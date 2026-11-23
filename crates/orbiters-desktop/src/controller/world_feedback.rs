@@ -10,7 +10,7 @@ use orbiters_contracts::world_feedback::{self as contract, Action as Line, Refus
 use orbiters_core::account::Api;
 use orbiters_core::vrchat_log::{LogEvent, LogWatcher};
 use orbiters_i18n::{mark, tr, tr_latin};
-use orbiters_core::world_feedback::{client_id, Action, Client, Failure, Known, Queue, Seen, Set, Stamp};
+use orbiters_core::world_feedback::{client_id, Action, Client, Failure, Known, Origin, Queue, Seen, Set, Stamp};
 use orbiters_n4n0_core::feedback::{CommentRow, FeedbackAsk, FeedbackView, LabelCount, Subject, Why, WorldFeedback, SUBJECTS_MAX};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -178,7 +178,12 @@ impl WorldFeedbackRuntime {
                 return;
             }
         }
-        self.queue.push_to(world, action, now_ms(), self.stamp.clone());
+        self.push_from(world, action, None);
+    }
+
+    /// [`Self::push`] for who asked (`None`: the person).
+    fn push_from(&mut self, world: &str, action: Action, from: Option<Origin>) {
+        self.queue.push_from(world, action, now_ms(), self.stamp.clone(), from);
         self.wanted.insert(world.to_string(), Instant::now());
         self.save();
     }
@@ -334,7 +339,7 @@ impl WorldFeedbackRuntime {
         let parked = self.parked.iter().any(|(stamp, until)| stamp.sends_as(&self.stamp) && now < *until);
         if let Some(i) = self.queue.due_for(now, &self.stamp).filter(|_| !parked) {
             let p = &self.queue.items[i];
-            return Some(Call::Send { world: p.world.clone(), action: p.action.clone(), op: p.op, to: self.stamp.clone() });
+            return Some(Call::Send { world: p.world.clone(), action: p.action.clone(), op: p.op, to: self.stamp.clone(), from: p.from });
         }
         let stale = |k: Option<&Known>| k.is_none_or(|k| now.saturating_sub(k.read_at) > READ_AGAIN.as_millis() as u64);
         let world = self.wanted.keys().find(|w| stale(self.known.get(*w))).cloned()?;
@@ -473,10 +478,11 @@ fn menu_action(ask: &FeedbackAsk) -> Option<(String, Action)> {
 enum Call {
     Read { world: String },
     /// An action waiting: its own number, and the server and account it was made for and goes as.
-    Send { world: String, action: Action, op: u64, to: Stamp },
+    Send { world: String, action: Action, op: u64, to: Stamp, from: Option<Origin> },
 }
 
-fn perform(call: &Call, api: Option<&(Api, String)>) -> Result<Option<orbiters_core::world_feedback::ServerView>, Failure> {
+/// Makes `call`, whose leave was taken just now.
+fn perform(call: &Call, _sending: super::through::Sending, api: Option<&(Api, String)>) -> Result<Option<orbiters_core::world_feedback::ServerView>, Failure> {
     let read_api;
     let client = match api {
         Some((api, token)) => Client { api, token: Some(token.as_str()) },
@@ -578,37 +584,57 @@ impl super::Controller {
         self.feedback_publish();
     }
 
-    /// [`Self::world_feedback_ask`] as the identity of `epoch`, or not at all.
-    pub(super) fn label_as(self: &Shared, epoch: u64, ask: FeedbackAsk) -> bool {
-        if self.account_api_of(epoch).is_none() {
-            return false;
+    /// A label change the add-on asked for (`from`), for the account signed in now: an entry of its own in the queue, whose
+    /// leave is taken as it is sent. The caller holds the identity.
+    pub(super) fn label_from(self: &Shared, from: Origin, ask: FeedbackAsk) -> bool {
+        let (Some(_), stamp) = self.account_api_for() else { return false };
+        let Some((world, action @ Action::Set(_))) = menu_action(&ask) else { return false };
+        {
+            let mut rt = self.world_feedback.lock().unwrap();
+            rt.set_stamp(stamp);
+            let world = world.to_ascii_lowercase();
+            rt.menu_errors.remove(&world);
+            rt.asked(&world);
+            rt.push_from(&world, action, Some(from));
         }
-        let label = match &ask {
-            FeedbackAsk::Label { world, label, on, .. } => Some((world.clone(), label.clone(), *on)),
-            _ => None,
-        };
-        self.world_feedback_ask(ask);
-        if self.identity_epoch() != epoch {
-            // Another identity came while it was queued: whoever's it was queued for, it was not asked for them.
-            self.drop_unsent_labels(&label.into_iter().collect::<Vec<_>>());
-            return false;
-        }
+        self.feedback_publish();
         true
     }
 
-    /// Label changes (world, label, given or taken back) that are not sent yet are not sent.
-    pub(super) fn drop_unsent_labels(self: &Shared, changes: &[(String, String, bool)]) {
-        if changes.is_empty() {
-            return;
-        }
+    /// Label changes of the add-on's that are not sent yet, and that `keep` (session, identity) says no to, are not sent. The
+    /// person's stay, whatever they are.
+    pub(super) fn keep_labels_from(self: &Shared, keep: &dyn Fn(u64, u64) -> bool) {
         {
             let mut rt = self.world_feedback.lock().unwrap();
-            if !rt.queue.drop_labels(changes) {
+            if !rt.queue.keep_from(|o| keep(o.session, o.epoch)) {
                 return;
             }
             rt.save();
         }
         self.feedback_publish();
+    }
+
+    /// Leave for `call`, taken as it is made: the person's own has it. The add-on's that may not go is dropped, or (the person
+    /// paused it) looked at again later.
+    fn feedback_leave(&self, call: &Call) -> Option<super::through::Sending> {
+        let Call::Send { world, op, from: Some(from), .. } = call else { return super::through::Leave::Person.now().ok() };
+        let not = match self.addon_label_leave(*from, world) {
+            Ok(sending) => return Some(sending),
+            Err(not) => not,
+        };
+        let mut rt = self.world_feedback.lock().unwrap();
+        if let Some(i) = rt.queue.items.iter().position(|p| p.op == *op) {
+            match not {
+                super::paced_publish::May::Drop => drop(rt.queue.items.remove(i)),
+                _ => rt.queue.items[i].due = now_ms() + 2000,
+            }
+            rt.save();
+        }
+        drop(rt);
+        if not == super::paced_publish::May::Drop {
+            self.addon_label_went(*from, world, false);
+        }
+        None
     }
 
     /// Why the N4N0 world cannot reach this app, when it cannot (for the window).
@@ -679,7 +705,16 @@ pub(super) fn spawn(ctl: Shared) {
                 std::thread::sleep(Duration::from_millis(300));
                 continue;
             };
-            let result = perform(&call, api.as_ref());
+            let Some(sending) = c.feedback_leave(&call) else {
+                c.feedback_publish();
+                continue;
+            };
+            let result = perform(&call, sending, api.as_ref());
+            if let Call::Send { world, from: Some(from), .. } = &call {
+                if matches!(result, Ok(_) | Err(Failure::Refused { .. })) {
+                    c.addon_label_went(*from, world, result.is_ok());
+                }
+            }
             if matches!(result, Err(Failure::SignedOut)) && api.is_none() {
                 // Nothing to send with: kept until an account is signed in.
                 if let Call::Send { op, .. } = &call {
@@ -1021,7 +1056,7 @@ mod tests {
         rt.push(WORLD, Action::Set(Set { liked: Some(true), ..Default::default() }));
         let read = Call::Read { world: WORLD.into() };
         let p = rt.queue.items[0].clone();
-        let send = Call::Send { world: p.world.clone(), action: p.action.clone(), op: p.op, to: Stamp::default() };
+        let send = Call::Send { world: p.world.clone(), action: p.action.clone(), op: p.op, to: Stamp::default(), from: None };
         let before = rt.scope;
         rt.environment_changed();
         let theirs = orbiters_core::world_feedback::ServerView { world_id: WORLD.into(), likes: 41, ..Default::default() };
@@ -1087,7 +1122,7 @@ mod tests {
     }
 
     /// VR1115 labels: what the add-on asks is what presses of Label it on the worlds page ask, into the same queue (one
-    /// coalesced set for the world, sent under the signed-in account), and reads back what the menus show.
+    /// coalesced set for the world, sent under the signed-in account, an entry of its own), and reads back what the menus show.
     #[test]
     fn a_label_goes_the_way_of_a_press() {
         use crate::addon::host::{Class, Host, Refusal};
@@ -1116,7 +1151,7 @@ mod tests {
                 set.labels.iter().map(|(k, v)| (k.as_str(), *v)).collect::<Vec<_>>(),
                 [("dark", false), ("mirror", true), ("pens", true)]
             );
-            assert!(Queue::load(&queue_path, now_ms()).items.len() == 1, "kept on disk at once, as a press");
+            assert!(Queue::load(&queue_path, now_ms()).items.is_empty(), "not past this run: whoever asked is gone then");
         }
         let known = host.labels(WORLD, false).unwrap();
         assert_eq!(known.pending, 1);
@@ -1141,5 +1176,76 @@ mod tests {
         assert_eq!((world.as_str(), set.justification.as_deref()), (WORLD, Some("x")));
         assert!(menu_action(&FeedbackAsk::Show { world: WORLD.into() }).is_none());
         assert!(matches!(menu_action(&FeedbackAsk::Comment { world: WORLD.into(), text: "hi".into() }), Some((_, Action::Comment { .. }))));
+    }
+
+    /// A host with a queue of its own, a label asked and not sent yet, due now; and the same choice of the person's.
+    fn labels_asked() -> (super::super::Shared, std::sync::Arc<super::super::addon_host::Core>, super::super::addon_host::Session, PathBuf) {
+        use crate::addon::host::{Class, Host};
+        let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
+        let path = std::env::temp_dir().join(format!("orbiters-feedback-origin-{}.json", uuid::Uuid::new_v4().simple()));
+        ctl.world_feedback.lock().unwrap().queue_in(path.clone());
+        let core = super::super::addon_host::Core::for_test(&ctl, "a");
+        let host = core.open();
+        core.been_in(&ctl, WORLD);
+        core.allow(Class::Labels);
+        host.label(WORLD, "mirror", true, None).unwrap();
+        ctl.world_feedback_ask(FeedbackAsk::Label { world: WORLD.into(), label: "mirror".into(), on: true, text: None });
+        {
+            let mut rt = ctl.world_feedback.lock().unwrap();
+            let stamp = rt.queue.items[0].to.clone().unwrap();
+            rt.set_stamp(stamp);
+            rt.queue.items.iter_mut().for_each(|p| p.due = 0);
+        }
+        (ctl, core, host, path)
+    }
+
+    fn origins(ctl: &super::super::Shared) -> Vec<bool> {
+        ctl.world_feedback.lock().unwrap().queue.items.iter().map(|p| p.from.is_some()).collect()
+    }
+
+    /// verify2-r24 B4: a label the add-on asked for is sent only with leave taken then: not once the person paused (it waits),
+    /// turned that permission off, or the session or the identity is over (it is dropped). The person's own, the very same
+    /// choice, is an entry of its own, and goes whatever became of the add-on's.
+    #[test]
+    fn a_label_of_the_add_on_s_is_sent_only_with_leave_taken_then() {
+        use crate::addon::host::Class;
+        use crate::addon::shown::Command;
+        let next = |ctl: &super::super::Shared| ctl.world_feedback.lock().unwrap().next_call().expect("one is due");
+        let (ctl, core, host, path) = labels_asked();
+        assert_eq!(origins(&ctl), [true, false], "two entries, though they are the same choice");
+        let theirs = next(&ctl);
+        assert!(matches!(theirs, Call::Send { from: Some(_), .. }) && ctl.feedback_leave(&theirs).is_some(), "with leave");
+        core.command(Command::Pause);
+        assert!(ctl.feedback_leave(&theirs).is_none());
+        assert_eq!(origins(&ctl), [true, false], "paused: it waits");
+        let persons = next(&ctl);
+        assert!(matches!(persons, Call::Send { from: None, .. }) && ctl.feedback_leave(&persons).is_some(), "the person's own goes meanwhile");
+        core.command(Command::Resume);
+        core.command(Command::Permission { class: Class::Labels, on: false });
+        assert!(ctl.feedback_leave(&theirs).is_none());
+        assert_eq!(origins(&ctl), [false], "permitted no more: dropped, and the person's own stays");
+        drop(host);
+        assert_eq!(origins(&ctl), [false]);
+        let _ = std::fs::remove_file(path);
+        // The session over, the person's Stop, another member: each takes the add-on's alone.
+        for take in [
+            (|_: &super::super::Shared, core: &std::sync::Arc<super::super::addon_host::Core>, host: super::super::addon_host::Session| {
+                drop(host);
+                core.tick();
+            }) as fn(&super::super::Shared, &std::sync::Arc<super::super::addon_host::Core>, super::super::addon_host::Session),
+            |_, core, _host| drop(core.command(Command::Stop)),
+            |ctl, core, _host| {
+                ctl.sign_in_for_test("b");
+                core.tick();
+            },
+        ] {
+            let (ctl, core, host, path) = labels_asked();
+            take(&ctl, &core, host);
+            assert_eq!(origins(&ctl), [false]);
+            // Kept for the next run of the app: the person's, and nothing of the add-on's.
+            let kept = std::fs::read_to_string(&path).unwrap();
+            assert!(!kept.contains("\"from\""), "{kept}");
+            let _ = std::fs::remove_file(path);
+        }
     }
 }

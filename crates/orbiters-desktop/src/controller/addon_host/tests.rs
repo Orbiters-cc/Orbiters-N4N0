@@ -1,7 +1,15 @@
 //! The app's side against a caller that presents what it was not given, asks when it may not, or goes away. No VRChat, no
 //! account, no server: the VRChats, their logs and their OSC are made up here, and nothing of this computer is looked at.
 
+use super::outside::{Library, Outside, Spawn, Spawned};
+use super::permit::{Permit, TakingBack};
 use super::session::{quit_command, vrchat_refusal};
+use crate::controller::launcher::MacMachine;
+use crate::controller::paced_publish::Job;
+use crate::controller::through::{Sending, Through};
+use orbiters_core::osc::Latest;
+use orbiters_core::world_feedback::Origin;
+use orbiters_n4n0_core::feedback::FeedbackAsk;
 use super::*;
 use crate::controller::launcher::Machine;
 use crate::roster::{Driver, VrchatRun};
@@ -10,19 +18,19 @@ use orbiters_core::settings::{Photo3dLength, PictureMode, Settings};
 use orbiters_core::vrchat_api::Error as VrchatError;
 use std::io::{Read, Write};
 
-const WORLD: &str = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";
-const USR: &str = "usr_11111111-2222-4333-8444-555555555555";
+pub(super) const WORLD: &str = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";
+pub(super) const USR: &str = "usr_11111111-2222-4333-8444-555555555555";
 
-fn folder(name: &str) -> PathBuf {
+pub(super) fn folder(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("orbiters-addon-host-{name}-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
 /// The VRChats the app sees: made up.
-struct Seen {
+pub(super) struct Seen {
     logs: PathBuf,
-    running: Mutex<Vec<(u32, u64)>>,
+    pub running: Mutex<Vec<(u32, u64)>>,
 }
 
 impl Eyes for Seen {
@@ -44,14 +52,14 @@ impl Eyes for Seen {
     }
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::SystemTime::UNIX_EPOCH).unwrap().as_secs()
 }
 
 /// Starts nothing, and says what it was asked to start.
 #[derive(Default)]
-struct Pretend {
-    started: Mutex<Vec<Vec<String>>>,
+pub(super) struct Pretend {
+    pub started: Mutex<Vec<Vec<String>>>,
     fails: AtomicBool,
 }
 
@@ -72,12 +80,155 @@ impl Machine for Pretend {
     }
 }
 
-struct Bench {
-    dir: PathBuf,
-    ctl: Shared,
-    core: Arc<Core>,
-    eyes: Arc<Seen>,
-    machine: Arc<Pretend>,
+/// What is done outside, kept: nothing is sent anywhere, and the rest is done to the app as it is.
+#[derive(Default)]
+pub(super) struct Watched {
+    pub calls: Mutex<Vec<&'static str>>,
+    /// What was started to be shared, and through what.
+    pub shared: Mutex<Vec<(Through, Vec<PathBuf>, bool)>>,
+}
+
+impl Watched {
+    fn note(&self, call: &'static str) {
+        self.calls.lock().unwrap().push(call);
+    }
+
+    pub(super) fn times(&self, call: &str) -> usize {
+        self.calls.lock().unwrap().iter().filter(|c| **c == call).count()
+    }
+}
+
+impl Outside for Watched {
+    fn make_instance(&self, _sending: Sending, _ctl: &Shared, _world: &str, _region: &str) -> anyhow::Result<String> {
+        self.note("make_instance");
+        Ok(format!("9~private({USR})~region(eu)"))
+    }
+    fn quit(&self, _sending: Sending, _program: &Path, _args: &[String]) -> Result<(), Refusal> {
+        self.note("quit");
+        Ok(())
+    }
+    fn reserve(&self, _permit: &Permit, _mac: &MacMachine, _own: Option<u64>) -> Result<u64, crate::controller::obelisk_cli::Refused> {
+        self.note("reserve");
+        Ok(1)
+    }
+    fn spawn(&self, permit: &Permit, how: Spawn, args: &[String]) -> Result<Spawned, Refusal> {
+        self.note("spawn");
+        outside::Real.spawn(permit, how, args)
+    }
+    fn bind(&self, permit: &Permit, ctl: &Shared, mark: SideMark) {
+        self.note("bind");
+        outside::Real.bind(permit, ctl, mark);
+    }
+    fn lend(&self, permit: &Permit, ctl: &Shared, mark: &SideMark, values: Latest, camera: Option<bool>, lasts: Duration) -> Option<u64> {
+        self.note("lend");
+        outside::Real.lend(permit, ctl, mark, values, camera, lasts)
+    }
+    fn place(&self, permit: &Permit, ctl: &Shared, pid: u32, pose: [f32; 6]) -> bool {
+        self.note("place");
+        outside::Real.place(permit, ctl, pid, pose)
+    }
+    fn environment(&self, _permit: &Permit, _ctl: &Shared, _development: bool) {
+        self.note("environment");
+    }
+    fn publish(&self, permit: &Permit, pacer: &Arc<Pacer>, job: Job) {
+        self.note("publish");
+        outside::Real.publish(permit, pacer, job);
+    }
+    fn delete(&self, permit: &Permit, ctl: &Shared, dir: &Path, everything: bool) -> anyhow::Result<u64> {
+        self.note("delete");
+        outside::Real.delete(permit, ctl, dir, everything)
+    }
+    fn label(&self, permit: &Permit, ctl: &Shared, origin: Origin, ask: FeedbackAsk) -> bool {
+        self.note("label");
+        outside::Real.label(permit, ctl, origin, ask)
+    }
+    fn refresh(&self, permit: &Permit, ctl: &Shared, world: &str) {
+        self.note("refresh");
+        outside::Real.refresh(permit, ctl, world);
+    }
+    fn share(&self, _permit: &Permit, _ctl: &Shared, to: Through, _world: String, _name: String, paths: Vec<PathBuf>, capture: bool) -> anyhow::Result<u64> {
+        self.note("share");
+        self.shared.lock().unwrap().push((to, paths, capture));
+        Ok(77)
+    }
+    fn projects(&self, permit: &Permit, ctl: &Shared) {
+        self.note("projects");
+        outside::Real.projects(permit, ctl);
+    }
+    fn stop_recording(&self, back: &TakingBack, ctl: &Shared, serial: u64) {
+        self.note("stop_recording");
+        outside::Real.stop_recording(back, ctl, serial);
+    }
+    fn unreserve(&self, _back: &TakingBack, _mac: &MacMachine, _token: u64) {
+        self.note("unreserve");
+    }
+    fn return_camera(&self, back: &TakingBack, ctl: &Shared, loan: u64) {
+        self.note("return_camera");
+        outside::Real.return_camera(back, ctl, loan);
+    }
+    fn unlabel(&self, back: &TakingBack, ctl: &Shared, keep: &dyn Fn(u64, u64) -> bool) {
+        outside::Real.unlabel(back, ctl, keep);
+    }
+}
+
+/// A person's library, made up.
+#[derive(Default)]
+pub(super) struct Shelf {
+    pub worlds: Mutex<Vec<crate::worlds::VisitedWorld>>,
+    /// The worlds their Unity projects make.
+    pub projects: Mutex<Vec<String>>,
+    pub card_needs: AtomicBool,
+}
+
+impl Shelf {
+    /// A world with these captures and VRChat pictures of it.
+    pub(super) fn world(&self, sessions: &[PathBuf], pictures: &[PathBuf]) {
+        let session = |dir: &PathBuf| orbiters_core::bundle::SessionSummary { dir: dir.clone(), manifest: Default::default(), has_thumbnail: false, size_bytes: 0, capture_bytes: 0, trimmed: false, picture: None, modified: 0, reconstruction: None, damaged: None };
+        let shot = |path: &PathBuf| orbiters_core::visited::Shot { path: path.clone(), size: 0, info: Default::default(), sha256: None, clean_sha256: None };
+        *self.worlds.lock().unwrap() =
+            vec![crate::worlds::VisitedWorld { id: WORLD.into(), name: "A World".into(), last: 1, visits: 1, shots: pictures.iter().map(shot).collect(), layers: Default::default(), sessions: sessions.iter().map(session).collect() }];
+        *self.projects.lock().unwrap() = vec![WORLD.into()];
+    }
+}
+
+impl Library for Shelf {
+    fn world(&self, _ctl: &Shared, world: &str) -> Option<crate::worlds::VisitedWorld> {
+        self.worlds.lock().unwrap().iter().find(|w| w.id == world).cloned()
+    }
+    fn is_projects_world(&self, world: &str) -> bool {
+        self.projects.lock().unwrap().iter().any(|w| w == world)
+    }
+    fn entry(&self, _server: orbiters_core::account::Server, dir: &Path) -> Option<crate::controller::shares::Entry> {
+        let mut entry = crate::controller::shares::remote_entry(Default::default());
+        entry.remote = None;
+        entry.world_id = WORLD.into();
+        entry.local = Some(crate::controller::shares::Local::Session(dir.into()));
+        Some(entry)
+    }
+    fn published(&self, _server: orbiters_core::account::Server, _dir: &Path) -> Option<PublishSeen> {
+        None
+    }
+    fn card_needs(&self, _dir: &Path) -> bool {
+        self.card_needs.load(Ordering::Relaxed)
+    }
+    fn visits(&self) -> orbiters_core::visited::History {
+        Default::default()
+    }
+    fn other_account(&self, _server: orbiters_core::account::Server) -> bool {
+        false
+    }
+}
+
+pub(super) struct Bench {
+    pub dir: PathBuf,
+    pub ctl: Shared,
+    pub core: Arc<Core>,
+    pub eyes: Arc<Seen>,
+    pub machine: Arc<Pretend>,
+    pub outside: Arc<Watched>,
+    pub shelf: Arc<Shelf>,
+    /// The pictures the queue sent, each after it had leave.
+    pub published: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 impl Drop for Bench {
@@ -86,32 +237,64 @@ impl Drop for Bench {
     }
 }
 
-fn bench(name: &str) -> Bench {
+pub(super) fn bench(name: &str) -> Bench {
     let dir = folder(name);
     for sub in ["captures", "logs", "config"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
     let ctl = Controller::new(Settings { sessions_dir: dir.join("captures"), ..Default::default() });
     ctl.world_feedback.lock().unwrap().queue_in(dir.join("queue.json"));
+    // No worker runs: what it would be told is kept.
+    *ctl.test_commands.lock().unwrap() = Some(Vec::new());
     let machine = Arc::new(Pretend::default());
     ctl.launcher_machine(machine.clone());
     let eyes = Arc::new(Seen { logs: dir.join("logs"), running: Mutex::default() });
-    let core = Core::for_test_with(&ctl, "a", eyes.clone(), Some(&dir.join("config")));
+    let (outside, shelf, published) = (Arc::new(Watched::default()), Arc::new(Shelf::default()), Arc::<Mutex<Vec<PathBuf>>>::default());
+    let core = Core::for_test_with(&ctl, "a", eyes.clone(), outside.clone(), shelf.clone(), sends(&published), Some(&dir.join("config")));
     ctl.sides.set_roster(Vec::new());
-    Bench { dir, ctl, core, eyes, machine }
+    Bench { dir, ctl, core, eyes, machine, outside, shelf, published }
 }
 
-fn run(pid: u32, profile: u32, osc_in: u16, driver: Driver) -> VrchatRun {
+/// A queue that sends nothing anywhere: what had leave to be sent is in `published`.
+pub(super) fn sends(published: &Arc<Mutex<Vec<PathBuf>>>) -> Arc<Pacer> {
+    let published = published.clone();
+    Pacer::new(
+        Arc::new(move |job: &Job, request, _| {
+            let _sending = (job.leave)().map_err(|_| anyhow::anyhow!("refused"))?;
+            published.lock().unwrap().push(job.dir.clone());
+            let item = orbiters_core::shares::Item { id: 1, public: request.public, ..Default::default() };
+            Ok(orbiters_core::shares::Shared::Item { explorer: None, item })
+        }),
+        Arc::new(|| {}),
+    )
+}
+
+pub(super) fn run(pid: u32, profile: u32, osc_in: u16, driver: Driver) -> VrchatRun {
     VrchatRun { pid, started_s: now(), profile, profile_known: true, log: None, osc_in, query: None, account: None, world: None, desktop: Some(true), camera: None, driver }
 }
 
-fn beside(profile: u32) -> Start {
+pub(super) fn beside(profile: u32) -> Start {
     Start { seat: Seat::Beside { profile, vr: false }, to: To::Home, width: 1280, height: 720 }
 }
 
 impl Bench {
+    /// Another run of the app, with what the last one kept.
+    pub(super) fn another_run(&self) -> Arc<Core> {
+        Core::new(Arc::downgrade(&self.ctl), self.eyes.clone(), self.outside.clone(), self.shelf.clone(), sends(&self.published), Some(&self.dir.join("config")))
+    }
+
+    /// The VRChat `pid` goes to another instance, as its log says.
+    pub(super) fn goes_to(&self, pid: u32, instance: &str) {
+        let path = self.dir.join("logs").join(format!("output_log_{pid}.txt"));
+        let stamp = "2026.11.23 10:05:00 Debug      -  ";
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        for line in [format!("[Behaviour] Joining {WORLD}:{instance}"), "[Behaviour] Joining or Creating Room: A World".into(), "[Behaviour] Initialized PlayerAPI \"Someone\" is local".into()] {
+            writeln!(file, "{stamp}{line}").unwrap();
+        }
+    }
+
     /// What a VRChat started with `args` writes first, and then `lines`.
-    fn log(&self, name: &str, args: &[String], lines: &[String]) -> PathBuf {
+    pub(super) fn log(&self, name: &str, args: &[String], lines: &[String]) -> PathBuf {
         let path = self.dir.join("logs").join(format!("output_log_{name}.txt"));
         let stamp = "2026.11.23 10:00:00 Debug      -  ";
         let mut text = format!("{stamp}Launching with args: {}\n", args.len() + 1);
@@ -126,7 +309,7 @@ impl Bench {
     }
 
     /// A VRChat the app started comes up as `pid`: what it writes says where it is, who is signed in, and its OSC service.
-    fn comes_up(&self, pid: u32, query: u16) {
+    pub(super) fn comes_up(&self, pid: u32, query: u16) {
         let args = self.machine.started.lock().unwrap().last().unwrap().clone();
         self.eyes.running.lock().unwrap().push((pid, now()));
         self.log(
@@ -146,7 +329,7 @@ impl Bench {
     }
 
     /// A side VRChat of `session`'s, up.
-    fn game(&self, session: &Session, profile: u32, pid: u32, query: u16) -> GameHandle {
+    pub(super) fn game(&self, session: &Session, profile: u32, pid: u32, query: u16) -> GameHandle {
         let handle = session.start_game(None, &beside(profile)).unwrap();
         self.comes_up(pid, query);
         assert_eq!(session.game(&handle).unwrap().pid, Some(pid), "found by its own log");
@@ -155,7 +338,7 @@ impl Bench {
     }
 
     /// The worker began writing recording `serial`.
-    fn worker_started(&self, serial: u64, name: &str) -> PathBuf {
+    pub(super) fn worker_started(&self, serial: u64, name: &str) -> PathBuf {
         let dir = self.dir.join("captures").join(name);
         std::fs::create_dir_all(&dir).unwrap();
         self.ctl.recording_worker_number.store(serial, Ordering::Release);
@@ -164,24 +347,24 @@ impl Bench {
     }
 
     /// A picture the app accepted for `session` as recording `serial`, nothing of it written yet.
-    fn accepted(&self, session: &Session, serial: u64) -> CaptureHandle {
+    pub(super) fn accepted(&self, session: &Session, serial: u64) -> CaptureHandle {
         let mut inner = self.core.inner.lock().unwrap();
         let (epoch, handle) = (inner.epoch, CaptureHandle::issue());
         let member = self.ctl.member_key(epoch).unwrap();
-        let new = Capture { handle: handle.clone(), session: session.id(), epoch, member, serial, world: Some((WORLD.into(), "A World".into())), dirs: Vec::new() };
+        let new = Capture { handle: handle.clone(), session: session.id(), epoch, member, serial, recording: format!("r{serial}"), game: None, world: Some((WORLD.into(), "A World".into())), dirs: Vec::new() };
         inner.captures.push(new);
         self.ctl.capture_serial.store(serial, Ordering::Release);
         self.ctl.update(|s| s.capture.state = CaptureState::Starting);
         handle
     }
 
-    fn idle(&self) {
+    pub(super) fn idle(&self) {
         self.ctl.update(|s| s.capture.state = CaptureState::Idle);
     }
 }
 
 /// A VRChat's OSCQuery service, saying its camera is open: its port.
-fn oscquery() -> u16 {
+pub(super) fn oscquery() -> u16 {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -206,12 +389,12 @@ fn oscquery() -> u16 {
 
 /// What a caller presents.
 #[derive(Clone)]
-struct Presents {
-    game: GameHandle,
-    lease: LeaseHandle,
-    instance: InstanceHandle,
-    capture: CaptureHandle,
-    media: MediaHandle,
+pub(super) struct Presents {
+    pub game: GameHandle,
+    pub lease: LeaseHandle,
+    pub instance: InstanceHandle,
+    pub capture: CaptureHandle,
+    pub media: MediaHandle,
 }
 
 impl Presents {
@@ -339,7 +522,7 @@ fn walk(dir: &Path) -> Vec<String> {
 }
 
 /// A session with one of everything.
-fn rich(b: &Bench) -> (Session, Presents) {
+pub(super) fn rich(b: &Bench) -> (Session, Presents) {
     let a = b.core.open();
     let game = b.game(&a, 1, 41, oscquery());
     let capture = b.accepted(&a, 5);
@@ -352,6 +535,7 @@ fn rich(b: &Bench) -> (Session, Presents) {
         inner.leases.push(Lease { handle: p.lease.clone(), session: a.id(), epoch, token: 77, ends: Instant::now() + Duration::from_secs(600) });
         inner.instances.push(Instance { handle: p.instance.clone(), session: a.id(), epoch, world: WORLD.into(), instance: format!("1~private({USR})~region(eu)"), made: Instant::now() });
         inner.media.push(Media { handle: p.media.clone(), session: a.id(), epoch, world: WORLD.into(), world_name: "A World".into(), path: b.dir.join("captures").join("x.png"), capture: false });
+        b.shelf.world(&[], &[b.dir.join("captures").join("x.png")]);
         p
     };
     (a, presents)
@@ -363,6 +547,8 @@ fn rich(b: &Bench) -> (Session, Presents) {
 fn a_handle_that_is_not_the_caller_s_does_nothing_whatever_is_asked_with_it() {
     let b = bench("handles");
     let (a, theirs) = rich(&b);
+    // (A world with something to share would have handles of it issued as it is listed.)
+    b.shelf.worlds.lock().unwrap().clear();
     let ask_all = |session: &Session, presents: &Presents, who: &str| {
         for (name, kind, ask) in requests() {
             let before = everything(&b);
@@ -507,7 +693,7 @@ fn a_picture_is_the_add_on_s_from_the_worker_s_word_never_from_a_look() {
     assert!(!own.contains(&persons));
     // Kept: another run of the app has them; another member has not; a folder of the same name elsewhere is not it.
     drop(a);
-    let again = Core::new(Arc::downgrade(&b.ctl), b.eyes.clone(), Some(&b.dir.join("config")));
+    let again = b.another_run();
     again.grant(true);
     let s = again.open();
     assert_eq!(s.captures().len(), 2);
@@ -521,21 +707,21 @@ fn a_picture_is_the_add_on_s_from_the_worker_s_word_never_from_a_look() {
     assert!(s.captures().is_empty(), "another member's");
 }
 
-/// Where the record cannot be read or kept, nothing is the add-on's, and no picture is taken for it.
+/// Where the record cannot be read or kept, nothing is the add-on's (and no picture is taken for it: `tests_permit.rs`).
 #[test]
-fn without_its_record_nothing_is_the_add_on_s_and_no_picture_is_taken() {
+fn without_its_record_nothing_is_the_add_on_s() {
     let b = bench("no-record");
-    std::fs::write(b.dir.join("config").join("addon-receipts.json"), b"{ cut").unwrap();
-    let core = Core::new(Arc::downgrade(&b.ctl), b.eyes.clone(), Some(&b.dir.join("config")));
+    std::fs::write(b.dir.join("config").join("addon-records.json"), b"{ cut").unwrap();
+    let core = b.another_run();
     core.grant(true);
     let a = core.open();
-    let game = a.start_game(None, &beside(1)).unwrap();
-    assert_eq!(a.start_capture(&game, Photo3dLength::Quick, PictureMode::World).err(), Some(Refusal::RecordsUnkept));
     // One begun all the same (the file went bad meanwhile) is nobody's but the person's.
     *b.ctl.addon_host.lock().unwrap() = Some(core.clone());
-    core.inner.lock().unwrap().captures.push(Capture { handle: CaptureHandle::issue(), session: a.id(), epoch: b.ctl.identity_epoch(), member: "x".into(), serial: 9, world: None, dirs: Vec::new() });
+    core.inner.lock().unwrap().captures.push(Capture { handle: CaptureHandle::issue(), session: a.id(), epoch: b.ctl.identity_epoch(), member: "x".into(), serial: 9, recording: "r9".into(), game: None, world: None, dirs: Vec::new() });
+    b.ctl.capture_serial.store(9, Ordering::Release);
+    b.ctl.update(|s| s.capture.state = CaptureState::Starting);
     b.worker_started(9, "2026-11-23_11-00-00_Nobodys");
-    assert!(a.captures().is_empty());
+    assert!(a.captures().is_empty() && b.ctl.view().capture.state == CaptureState::Stopping, "nobody's, and recorded no further");
 }
 
 // ---- Blocker 2: which recording it stops ----
@@ -546,7 +732,7 @@ fn the_person_s_recording_is_never_stopped_for_the_add_on() {
     let b = bench("stop");
     let a = b.core.open();
     let picture = b.accepted(&a, 1);
-    b.worker_started(1, "2026-11-23_09-00-00_Mine");
+    b.ctl.update(|s| s.capture.state = CaptureState::Recording);
     assert!(b.ctl.is_capturing());
     a.stop_capture(&picture).unwrap();
     assert!(!b.ctl.is_capturing(), "its own is stopped");
@@ -775,7 +961,7 @@ fn the_person_s_word_ends_what_was_lent() {
     b.core.tick();
     assert!(b.core.inner.lock().unwrap().leases.is_empty());
     assert!(a.game(&own.game).is_ok());
-    assert_eq!(b.core.may(a.id(), b.ctl.identity_epoch()), May::Drop);
+    assert_eq!(a.start_game(None, &beside(2)).err(), Some(Refusal::NotAuthorised));
 }
 
 // ---- Blocker 4: what reaches outside ----
@@ -800,12 +986,12 @@ fn nothing_reaches_outside_without_the_person_s_word_for_that_kind_of_thing() {
     assert_eq!(a.set_environment(true).err(), Some(Refusal::Declined(Class::Environment)));
     assert!(!b.ctl.with_settings(|s| s.development));
     let before = b.ctl.identity_epoch();
-    assert_eq!(a.share_media(std::slice::from_ref(&own.media)).err(), Some(Refusal::AskedPerson(Class::Publish)));
+    assert_eq!(a.share_media(std::slice::from_ref(&own.media)).err(), Some(Refusal::AskedPerson(Class::Pictures)));
     b.core.command(Command::Permission { class: Class::Environment, on: true });
     assert!(b.ctl.view().addon_consent.allowed.is_empty(), "never once and for all");
     assert_eq!(b.ctl.identity_epoch(), before);
     // What was asked is asked no more once the identity changed, and an answer that comes late does nothing.
-    let waiting = b.ctl.view().addon_consent.requests.iter().find(|r| r.class == Class::Publish).unwrap().id;
+    let waiting = b.ctl.view().addon_consent.requests.iter().find(|r| r.class == Class::Pictures).unwrap().id;
     b.ctl.sign_in_for_test("b");
     b.core.grant(true);
     assert!(b.ctl.view().addon_consent.requests.is_empty());
@@ -881,8 +1067,8 @@ fn what_is_read_has_nothing_of_the_person_s_in_it() {
         assert!(!said.contains(secret), "{said}");
         assert!(!said.contains("orbit-test"), "{said}");
     }
-    let line = a.state().games.unwrap().into_iter().find(|g| g.pid == 5).unwrap();
-    assert_eq!((line.driver, line.mine), (DrivenBy::Person, None), "that it runs, and no more");
+    let state = a.state();
+    assert_eq!((state.others, state.games.unwrap().iter().map(|g| g.pid).collect::<Vec<_>>()), (vec![5], vec![41]), "that it runs, and no more");
     // What VRChat's API said is passed on without its words.
     let error: anyhow::Error = VrchatError::Refused(403, secret.into()).into();
     assert_eq!(vrchat_refusal(&error), VrchatRefusal::Refused(403));

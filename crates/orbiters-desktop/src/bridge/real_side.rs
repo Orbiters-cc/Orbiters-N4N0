@@ -8,7 +8,7 @@ use super::input::Input;
 use super::real_game::{osc_failure, picture_failure, start_failure, RealGame, POSE};
 use super::sessions::{self, Eac};
 use super::win;
-use crate::addon::host::{DrivenBy, GameHandle, GameLine, GameSeen, Host, Refusal, Seat, Start, To};
+use crate::addon::host::{GameHandle, GameSeen, Host, Refusal, Seat, Start, State, To};
 use orbiters_booster::vrchat;
 use orbiters_core::osc::{Latest, OscValue};
 use orbiters_core::settings::{Photo3dLength, PictureMode};
@@ -207,37 +207,31 @@ impl Opener for RealOpener {
 
     fn vrchats(&self) -> serde_json::Value {
         let sides: Vec<(GameHandle, String)> = self.games.lock().unwrap().iter().filter_map(|(id, g)| Some((g.handle()?, id.clone()))).collect();
-        vrchats_json(&self.host.state().games.unwrap_or_default(), &sides)
+        vrchats_json(&self.host.state(), &sides)
     }
 
     fn left_by_bridge(&self) -> Vec<u32> {
-        self.host.state().games.unwrap_or_default().into_iter().filter(|g| g.driver == DrivenBy::Left).map(|g| g.pid).collect()
+        self.host.state().left
     }
 }
 
-/// The VRChats on this computer, for an agent (`list_sessions`, `get_state`): whose account and which world is theirs to know
-/// that are in it, and an agent's own session says its own.
-fn vrchats_json(runs: &[GameLine], sides: &[(GameHandle, String)]) -> serde_json::Value {
-    serde_json::Value::Array(
-        runs.iter()
-            .map(|r| {
-                let session = r.mine.as_ref().map(|h| sides.iter().find(|(s, _)| s == h).map_or("main", |(_, id)| id.as_str()));
-                serde_json::json!({
-                    "profile": r.profile,
-                    "mode": r.desktop.map(|d| if d { "desktop" } else { "vr" }),
-                    "camera_open": r.camera,
-                    "driven_by": match (r.driver, session) {
-                        (DrivenBy::Person, _) => "the person".to_string(),
-                        (_, Some(session)) => format!("session {session}"),
-                        (DrivenBy::Agent, None) => "an agent".to_string(),
-                        (DrivenBy::Left, None) => "nobody: the bridge started it for a session that is gone".to_string(),
-                    },
-                    "pictures_taken_here": r.target,
-                    "chosen_by_person": r.chosen,
-                })
-            })
-            .collect(),
-    )
+/// The VRChats on this computer, for an agent (`list_sessions`, `get_state`): its own sessions', and of the others only that
+/// they run.
+fn vrchats_json(state: &State, sides: &[(GameHandle, String)]) -> serde_json::Value {
+    let own = state.games.iter().flatten().map(|r| {
+        let session = sides.iter().find(|(s, _)| *s == r.mine).map_or("main", |(_, id)| id.as_str());
+        serde_json::json!({
+            "profile": r.profile,
+            "mode": r.desktop.map(|d| if d { "desktop" } else { "vr" }),
+            "camera_open": r.camera,
+            "driven_by": format!("session {session}"),
+            "pictures_taken_here": r.target,
+            "chosen_by_person": r.chosen,
+        })
+    });
+    let others = state.others.iter().map(|_| serde_json::json!({ "driven_by": "the person" })); // i18n: not shown (an AI client reads it)
+    let left = state.left.iter().map(|_| serde_json::json!({ "driven_by": "nobody: the bridge started it for a session that is gone" })); // i18n: not shown (an AI client reads it)
+    serde_json::Value::Array(own.chain(others).chain(left).collect())
 }
 
 pub(crate) struct SideGame {

@@ -20,12 +20,22 @@ pub(super) struct Loan {
     pub ends: Instant,
 }
 
-/// A recording's start made for the add-on, on this thread: asked under the start gate whether it still stands, and told the
-/// recording's number the moment it has one.
+/// A step of a recording's start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StartStep {
+    /// Asked for.
+    Asked,
+    /// Accepted: it has its number, and the worker has been told nothing.
+    Accepted(u64),
+    /// About to be sent to the worker.
+    Sent(u64),
+}
+
+/// A recording's start made for the add-on, on this thread: leave is taken under the start gate at each of its steps, and the
+/// start ends where it is refused.
 #[derive(Clone)]
 pub(super) struct AddonStart {
-    pub may: Rc<dyn Fn() -> bool>,
-    pub accepted: Rc<dyn Fn(u64)>,
+    pub leave: Rc<dyn Fn(StartStep) -> anyhow::Result<super::through::Sending>>,
 }
 
 thread_local! {
@@ -66,9 +76,9 @@ impl Controller {
         Some(id)
     }
 
-    /// Whether loan `id` is the one there is.
+    /// Whether loan `id` is the one there is, and in its time (looked at or not since).
     pub(super) fn loan_is(&self, id: u64) -> bool {
-        self.camera_loan.lock().unwrap().is_some_and(|l| l.id == id)
+        self.camera_loan.lock().unwrap().is_some_and(|l| l.id == id && l.ends > Instant::now())
     }
 
     /// Ends loan `id`, that one only: the app follows the person's VRChat again. One ended already, and another made since,

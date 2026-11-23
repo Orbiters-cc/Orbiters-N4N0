@@ -674,7 +674,7 @@ fn every_bridge_action_is_reachable() {
 #[cfg(feature = "bridge")]
 #[test]
 fn what_agents_may_do_is_switched_and_answered_in_the_card() {
-    use crate::addon::shown::{Class, Command, Consent, Part, Request, Status, Use};
+    use crate::addon::shown::{Class, Command, Consent, Outcome, Part, Request, Status, Use};
     let mut h = Harness::new();
     h.size = vec2(1280.0, 8000.0);
     h.snap.bridge = Status { part: Part::Included, allowed: true, listening: true, ..Default::default() };
@@ -682,14 +682,20 @@ fn what_agents_may_do_is_switched_and_answered_in_the_card() {
     h.snap.addon_consent = Consent {
         allowed: vec![Class::Labels],
         requests: vec![Request { id: 7, class: Class::Publish, about: "made-up picture".into(), at: 1_795_000_000 }],
-        uses: vec![Use { at: 1_795_000_000, class: Class::Labels, about: "made-up label".into() }],
+        uses: vec![Use { at: 1_795_000_000, class: Class::Labels, about: "made-up label".into(), outcome: Outcome::Stopped, id: 1 }],
         held: false,
     };
     let texts = super::super::rest::texts(&h.open("vrchat.bridge"));
-    for said in ["An agent asks you: made-up picture", "What agents may do", "Make private instances", "Label worlds", "Publish to Orbiters", "Delete its own pictures' files", "Switch Orbiters' environment", "made-up label"] {
+    for said in ["An agent asks you: made-up picture", "What agents may do", "Make private instances", "Label worlds", "Publish to Orbiters", "Delete its own pictures' files", "Switch Orbiters' environment", "Share your VRChat pictures", "made-up label (called off)"] {
         assert!(texts.contains(said), "{said}: {texts}");
     }
     assert!(h.unclaimed(Group::Vrchat).is_empty(), "{:?}", h.unclaimed(Group::Vrchat));
+    // verify2-r24 M4: Stop comes before what is asked, whatever the bridge says of itself.
+    h.snap.bridge.listening = false;
+    let off = super::super::rest::texts(&h.open("vrchat.bridge"));
+    let at = |text: &str| off.find(text).unwrap_or_else(|| panic!("{text}: {off}"));
+    assert!(at("Stop: take back control") < at("An agent asks you: made-up picture"));
+    h.snap.bridge.listening = true;
     assert!(press_control(&mut h, "Refuse"));
     assert!(press_control(&mut h, "Allow once"));
     let asked = h.recorder.bridge.lock().unwrap().clone();

@@ -59,23 +59,7 @@ fn file_key(meta: &std::fs::Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
-/// The log VRChat began after `since` whose own argument list holds `link`: this start's, and no other VRChat's.
-pub(crate) fn log_of_launch(dir: &Path, since: SystemTime, link: &str) -> Option<(PathBuf, Vec<String>)> {
-    let mut logs: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("output_log_"))
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .filter(|(modified, _)| *modified + Duration::from_secs(2) >= since)
-        .collect();
-    logs.sort();
-    logs.into_iter().rev().find_map(|(_, path)| {
-        let mut head = String::new();
-        std::fs::File::open(&path).ok()?.take(256 * 1024).read_to_string(&mut head).ok();
-        let args = orbiters_core::vrchat_head::complete_args(&head)?;
-        args.iter().any(|a| a == link).then_some((path, args))
-    })
-}
+pub(crate) use orbiters_core::vrchat_head::log_of_launch;
 
 /// Whether the log's world state says the local player arrived in the destination of the launch link `link` (its world
 /// and instance exactly): after the last join, never between it and the local player's arrival.
@@ -271,7 +255,7 @@ impl MacGame {
 
     /// A VRChat that is not the bridge's: Home's, the person's own, one left from before a restart of the service.
     fn others_game(&self, own: Option<u32>) -> Option<u32> {
-        self.host.state().games.unwrap_or_default().into_iter().filter(|g| g.mine.is_none()).map(|g| g.pid).find(|pid| Some(*pid) != own)
+        self.host.state().others.into_iter().find(|pid| Some(*pid) != own)
     }
 
     /// Follows the bridge's own start: its log, its window, its frames, the engine's word on its graphics.
@@ -712,7 +696,8 @@ impl MacOpener {
     }
 
     fn running(&self) -> Vec<u32> {
-        self.host.state().games.unwrap_or_default().into_iter().map(|g| g.pid).collect()
+        let state = self.host.state();
+        state.games.unwrap_or_default().into_iter().map(|g| g.pid).chain(state.others).collect()
     }
 }
 

@@ -86,6 +86,11 @@ impl super::game::Publish for RealPublish {
         self.pictures.folder(&*self.host)
     }
 
+    /// As the app's own record has it, in whichever captures folder it was made.
+    fn dir_of(&self, session: &str) -> PathBuf {
+        self.pictures.named(&*self.host, session).unwrap_or_else(|| self.sessions_dir().join(session))
+    }
+
     /// The app's own record says which are the bridge's: one from before it is the person's.
     fn takes_old_pictures(&self) -> bool {
         false

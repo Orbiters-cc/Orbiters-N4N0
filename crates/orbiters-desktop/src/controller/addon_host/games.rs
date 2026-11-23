@@ -5,13 +5,15 @@
 //!   app's own start passes), and the one VRChat that fits that log, when nothing else was made or started then. Anything
 //!   less certain is nothing: the start stays unresolved, its VRChat is left alone.
 //! - **On the default profile**: the VRChat whose own log lists the launch link of the instance the app made for that start.
-//! - **A Mac's shared start**: by its launch.
+//! - **A Mac's shared start**: by its launch, and the log whose own arguments list the link it was started with.
 
+use super::receipts::Started;
 use crate::addon::host::{GameHandle, Place, Seat};
 use crate::roster::VrchatRun;
 use orbiters_booster::vrchat::Identity;
 use orbiters_core::vrchat_head as head;
 use orbiters_core::vrchat_log::LogWatcher;
+use orbiters_projects::owned::{id_of, is_same, FileId};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -96,6 +98,9 @@ pub(super) struct Game {
     looked: Option<Instant>,
     /// It was seen in a world.
     pub arrived: bool,
+    /// A shared start's game runs, by its launch; and which file its log is, and how long it was at the last look.
+    up: bool,
+    log_is: Option<(FileId, u64)>,
 }
 
 impl Game {
@@ -127,6 +132,8 @@ impl Game {
             desktop: None,
             looked: None,
             arrived: false,
+            up: false,
+            log_is: None,
         }
     }
 
@@ -143,13 +150,22 @@ impl Game {
     }
 
     /// It is looked at at the next look, however soon.
-    #[cfg(test)]
     pub(super) fn look_again(&mut self) {
         self.looked = None;
     }
 
     pub(super) fn running(&self) -> bool {
-        self.pid.is_some()
+        self.pid.is_some() || self.up
+    }
+
+    /// It was started and its VRChat is not there yet.
+    pub(super) fn is_starting(&self) -> bool {
+        self.launch.is_none() && self.pid.is_none() && self.gone.is_none() && !self.unresolved && self.launched.elapsed() < STARTS_WITHIN
+    }
+
+    /// Its log, read to its end, says it arrived where it is.
+    pub(super) fn settled(&self) -> bool {
+        self.watcher.as_ref().is_some_and(|w| w.caught_up() && w.state.in_world && w.state.arrived)
     }
 
     /// Its log, and those of the starts before it.
@@ -267,25 +283,50 @@ impl Game {
         }
     }
 
-    /// Binds it to a VRChat the app started earlier, of which the app kept a record (`since`): only the one VRChat that runs
-    /// now with that profile and those ports, started since, with a log of its own that says so.
-    pub(super) fn resume(&mut self, eyes: &dyn Eyes, since_s: u64, others: &[u32]) -> bool {
-        let (Seat::Beside { profile, .. }, Some(osc), Some(dir)) = (self.seat, self.osc, eyes.logs()) else { return false };
-        let since = SystemTime::UNIX_EPOCH + Duration::from_secs(since_s);
-        self.launched_at = since;
-        // Written to lately, and not of a VRChat that quit.
-        let log = own_log(&dir, since, profile, osc, &[]).filter(|log| {
-            let written = std::fs::metadata(log).and_then(|m| m.modified());
-            written.is_ok_and(|t| t.elapsed().is_ok_and(|d| d < Duration::from_secs(180))) && !head::log_says_quit(&head::read_tail(log, 4096))
-        });
-        let Some((log, created)) = log.and_then(|l| made(&l).map(|c| (l, c))) else { return false };
-        let now = eyes.now_s();
-        let Some((pid, born)) = pair(created, Some(since_s), now, &[], others, &eyes.starts(), logs_made_near(&dir, created)) else { return false };
-        self.pid = Some(pid);
-        self.born = Some(born);
-        self.watcher = Some(LogWatcher::of_file(log.clone()));
-        self.log = Some(log);
-        true
+    /// It is the VRChat `started` recorded ([`is_the_one`]).
+    pub(super) fn resume(&mut self, started: &Started) {
+        self.launched_at = SystemTime::UNIX_EPOCH + Duration::from_secs(started.born);
+        self.link.clone_from(&started.link);
+        self.pid = Some(started.pid);
+        self.born = Some(started.born);
+        self.watcher = Some(LogWatcher::of_file(started.log.clone()));
+        self.log = Some(started.log.clone());
+    }
+
+    /// Looks at a shared start's game: its log, in `dir`, while `up` says it runs. The log is the one whose arguments list its
+    /// own launch link, and that very file for as long as it is followed: replaced, cut or lost, nothing it said counts.
+    pub(super) fn look_shared(&mut self, dir: &Path, up: bool) {
+        self.up = up;
+        if !up {
+            self.watcher = None;
+            return;
+        }
+        if let (None, Some(link)) = (&self.log, &self.link) {
+            if let Some((log, _)) = head::log_of_launch(dir, self.launched_at, link) {
+                if let (Ok(id), Ok(meta)) = (id_of(&log), std::fs::metadata(&log)) {
+                    self.watcher = Some(LogWatcher::of_file(log.clone()));
+                    self.log_is = Some((id, meta.len()));
+                    self.log = Some(log);
+                }
+            }
+        }
+        let (Some(log), Some((id, length)), Some(watcher)) = (&self.log, &mut self.log_is, self.watcher.as_mut()) else { return };
+        let now = std::fs::metadata(log).map(|m| m.len()).unwrap_or(0);
+        let continues = is_same(log, *id) && now >= *length;
+        *length = now;
+        watcher.poll();
+        let held = watcher.held().is_none_or(|(device, file)| FileId { volume: device, index: file } == *id);
+        if !continues || watcher.lost() || !held {
+            self.watcher = None;
+        }
+        self.arrived |= self.settled();
+    }
+
+    /// The world a shared start's game arrived in, where that start was to go and nowhere else.
+    pub(super) fn arrived_as_started(&self) -> Option<String> {
+        let place = self.place();
+        let (world, instance) = (place.world_id?, place.instance?);
+        (self.settled() && self.link.as_ref() == Some(&crate::controller::travel::link(&world, &instance))).then_some(world)
     }
 
     /// Whether the process that runs now is the one this start became.
@@ -315,6 +356,15 @@ pub(super) fn profile_of(seat: Seat) -> u32 {
         Seat::Main { profile, .. } | Seat::Beside { profile, .. } => profile,
         Seat::Shared { profile } => profile.unwrap_or(0),
     }
+}
+
+/// Whether what `started` recorded runs now: that process, started then, and its own log, that very file, with the profile, the
+/// ports and the link of that start in its arguments, and not of a VRChat that quit.
+pub(super) fn is_the_one(eyes: &dyn Eyes, started: &Started) -> bool {
+    let Some((osc_in, osc_out)) = head::ports_of(started.profile) else { return false };
+    let args = head::complete_args(&head::read_head(&started.log, 64 * 1024));
+    let told = args.is_some_and(|args| head::started_for(&args, started.profile, (osc_in, osc_out)) && started.link.as_ref().is_none_or(|l| args.contains(l)));
+    eyes.identity(started.pid) == Identity::Running(started.born) && is_same(&started.log, started.log_id) && told && !head::log_says_quit(&head::read_tail(&started.log, 4096))
 }
 
 fn made(path: &Path) -> Option<u64> {

@@ -4,7 +4,7 @@
 use super::super::{section, Cx};
 use super::{clients, row_shown, Row, State};
 use crate::addon::front_door::clients::{ClientStatus, Old, Registration};
-use crate::addon::shown::{Class, Command, Consent, Paused, HOTKEY};
+use crate::addon::shown::{Class, Command, Consent, Outcome, Paused, HOTKEY};
 use egui::{pos2, vec2, Sense, Ui};
 use orbiters_core::settings::ExperimentalSettings;
 use orbiters_i18n::{mark, tr};
@@ -96,9 +96,10 @@ pub(super) fn words(class: Class) -> (&'static str, &'static str) {
     match class {
         Class::Instances => (tr("Make private instances"), tr("Under your VRChat account, for the worlds it goes to. Off: it cannot go to a world on your account.")),
         Class::Labels => (tr("Label worlds"), tr("Under your Orbiters account, in worlds one of its VRChats was seen in. Off: it cannot.")),
-        Class::Publish => (tr("Publish to Orbiters"), tr("3D pictures it took, and pictures and 3D views of your Unity worlds. Off: each one asks you.")),
+        Class::Publish => (tr("Publish to Orbiters"), tr("3D pictures it took, also as the 3D views of your Unity worlds. Off: each one asks you.")),
         Class::Delete => (tr("Delete its own pictures' files"), tr("Only 3D pictures it took itself, never yours. Off: each one asks you.")),
         Class::Environment => (tr("Switch Orbiters' environment"), tr("It asks you each time.")),
+        Class::Pictures => (tr("Share your VRChat pictures"), tr("Of the worlds your Unity projects make. It asks you each time, with their names.")),
     }
 }
 
@@ -117,6 +118,7 @@ fn may_do(ui: &mut Ui, cx: &Cx, consent: &Consent, width: f32) {
                 Class::Publish => "agents-may-publish",
                 Class::Delete => "agents-may-delete",
                 Class::Environment => "agents-may-environment",
+                Class::Pictures => "agents-may-pictures",
             };
             if widgets::toggle(ui, id, &mut on) {
                 cx.ctl.bridge_command(Command::Permission { class, on });
@@ -124,14 +126,23 @@ fn may_do(ui: &mut Ui, cx: &Cx, consent: &Consent, width: f32) {
         });
         widgets::separator(ui);
     }
-    let (name, means) = words(Class::Environment);
-    widgets::field(ui, name, Some(means), 0.0, |_| {});
-    widgets::separator(ui);
+    for class in Class::ALL.into_iter().filter(|c| !c.standing()) {
+        let (name, means) = words(class);
+        widgets::field(ui, name, Some(means), 0.0, |_| {});
+        widgets::separator(ui);
+    }
     if !consent.uses.is_empty() {
         let mut galleys = vec![ui.painter().layout_job(Txt::new(tr("Done with your word"), 12.5).color(theme::FG_3).line_height(20.0).job(width))];
         for done in &consent.uses {
             let when = super::super::local_time_unix(done.at);
-            galleys.push(ui.painter().layout_job(Txt::new(format!("{when}  {}", done.about), 11.5).mono().color(theme::FG_2).line_height(17.0).job(width)));
+            let what = match done.outcome {
+                Outcome::Done => done.about.clone(),
+                Outcome::Begun => tr!("{what} (begun)", what = done.about),
+                Outcome::Failed => tr!("{what} (failed)", what = done.about),
+                Outcome::Stopped => tr!("{what} (called off)", what = done.about),
+            };
+            let color = if done.outcome == Outcome::Failed { theme::WARN } else { theme::FG_2 };
+            galleys.push(ui.painter().layout_job(Txt::new(format!("{when}  {what}"), 11.5).mono().color(color).line_height(17.0).job(width)));
         }
         let height = galleys.iter().map(|g| g.size().y).sum::<f32>() + 18.0;
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -184,6 +195,14 @@ pub(super) fn show(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft:
             });
         }
         let consent = &cx.snap.addon_consent;
+        // The way back, first and hard to miss, whatever the bridge says of itself and whatever it asks.
+        if draft.vrchat_bridge || status.listening {
+            let stop = Button::new(tr("Stop: take back control")).icon(icons::PROHIBIT).variant(Variant::Stop).size(Size::Lg).width(width).show(ui);
+            if stop.clicked() {
+                cx.ctl.bridge_command(Command::Stop);
+            }
+            ui.add_space(8.0);
+        }
         requests(ui, cx, consent, width);
         if !status.listening {
             // Off: an agent that has it can still be cleaned up, and nothing is offered that could not answer.
@@ -198,13 +217,6 @@ pub(super) fn show(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft:
             }
             return;
         }
-
-        // The way back, first and hard to miss.
-        let stop = Button::new(tr("Stop: take back control")).icon(icons::PROHIBIT).variant(Variant::Stop).size(Size::Lg).width(width).show(ui);
-        if stop.clicked() {
-            cx.ctl.bridge_command(Command::Stop);
-        }
-        ui.add_space(8.0);
 
         // What it is doing now, with the way to hold it.
         let (line, color) = status_line(cx);
@@ -320,7 +332,7 @@ mod tests {
     fn every_permission_says_what_off_means() {
         for class in Class::ALL {
             let (name, means) = words(class);
-            assert!(!name.is_empty() && means.contains(if class == Class::Environment { "each time" } else { "Off:" }), "{class:?}");
+            assert!(!name.is_empty() && means.contains(if class.standing() { "Off:" } else { "each time" }), "{class:?}");
             assert_eq!(means.contains("asks you"), class.asked(), "{class:?}");
         }
     }

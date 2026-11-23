@@ -114,6 +114,22 @@ pub fn started_for(args: &[String], profile: u32, osc: (u16, u16)) -> bool {
     profile != 0 && ports_of(profile) == Some(osc) && args.iter().any(|a| *a == format!("--profile={profile}")) && args.iter().any(|a| *a == osc_arg(osc.0, osc.1))
 }
 
+/// The log VRChat began after `since` whose own argument list holds `link`: this start's, and no other VRChat's.
+pub fn log_of_launch(dir: &std::path::Path, since: std::time::SystemTime, link: &str) -> Option<(std::path::PathBuf, Vec<String>)> {
+    let mut logs: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("output_log_"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .filter(|(modified, _)| *modified + std::time::Duration::from_secs(2) >= since)
+        .collect();
+    logs.sort();
+    logs.into_iter().rev().find_map(|(_, path)| {
+        let args = complete_args(&read_head(&path, 256 * 1024))?;
+        args.iter().any(|a| a == link).then_some((path, args))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

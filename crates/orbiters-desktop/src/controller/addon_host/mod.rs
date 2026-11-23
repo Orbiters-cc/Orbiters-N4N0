@@ -2,8 +2,9 @@
 //! labels and uploads, behind the rules of `addon/host.rs`. [`Core`] holds what was issued and to whom, one for the app;
 //! [`Session`] is what the add-on is given, and ends with it.
 //!
-//! Every request goes through [`Core::enter`] (who, whether, paused) and, when it names something, through the one table that
-//! says whose handle it is ([`Core::resolve_game`], [`Core::own_dir`]…). What reaches outside asks [`Core::consent`] next.
+//! A request that only reads goes through [`Core::enter`] (who, whether). One with an effect asks the person first when it
+//! needs their word ([`Core::request`]), and is done under a [`Permit`], judged whole as it happens ([`Core::effect`],
+//! `permit.rs`, which says what is guaranteed and what is not), by `outside.rs`, which has all there is to do with one.
 
 // Without the add-on (the feature `bridge` off) nothing asks for most of this, nor for a Mac's part of it elsewhere; its tests
 // still run.
@@ -11,23 +12,28 @@
 
 mod consent;
 mod games;
+mod outside;
+mod permit;
 mod receipts;
 mod session;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_permit;
 
 use super::paced_publish::{May, Pacer};
 use super::{Controller, NoticeKind, Shared};
 use crate::addon::host::*;
-use crate::addon::shown::Command;
+use crate::addon::shown::{Command, Outcome};
 use crate::addon::{ASK_EVERY, PROOF_LASTS};
 use crate::roster::SideMark;
 use crate::state::CaptureState;
-use consent::{Book, Said};
+use consent::{Approval, Book};
 use games::{Eyes, Game};
 use orbiters_core::features::Grant;
-use orbiters_core::osc::OscValue;
 use orbiters_i18n::tr;
+use outside::{Library, Outside};
+use permit::{Ticket, What};
 use receipts::Receipts;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -35,6 +41,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+pub(super) use permit::Permit;
 pub(super) use session::Session;
 #[cfg(unix)]
 pub(crate) use session::volume_of;
@@ -70,8 +77,11 @@ struct Capture {
     session: u64,
     epoch: u64,
     member: String,
-    /// Its recording's number (0: not one of this run's).
+    /// Its recording's number (0: not one of this run's), and the name its folders are marked with.
     serial: u64,
+    recording: String,
+    /// The game it is taken in.
+    game: Option<GameHandle>,
     /// The world the app saw its game in as it began.
     world: Option<(String, String)>,
     dirs: Vec<PathBuf>,
@@ -85,6 +95,13 @@ struct Media {
     world_name: String,
     path: PathBuf,
     capture: bool,
+}
+
+/// A label asked for, until it is sent or dropped.
+struct LabelAsked {
+    ticket: Ticket,
+    world: String,
+    approval: Option<Approval>,
 }
 
 struct Loan {
@@ -106,14 +123,16 @@ struct Inner {
     instances: Vec<Instance>,
     captures: Vec<Capture>,
     media: Vec<Media>,
-    /// The account each profile was seen signed in with, in the add-on's own games.
-    accounts: HashMap<u32, (String, String)>,
+    /// The account each profile was seen signed in with, in a game of that session's under that identity: forgotten once it is
+    /// seen signed out, or a start of another's takes the profile.
+    accounts: HashMap<(Ticket, u32), (String, String)>,
+    /// The VRChats started for the add-on (process, when it started), whoever holds a handle of theirs now.
+    spawned: Vec<(u32, u64)>,
     last_instance: Option<Instant>,
     loan: Option<Loan>,
-    /// Labels asked for (session, world, label, given or taken back), so that what is not sent yet can be dropped.
-    labels: Vec<(u64, String, String, bool)>,
-    /// Uploads started: session, the upload's number.
-    uploads: Vec<(u64, u64)>,
+    labels: Vec<LabelAsked>,
+    /// Uploads started: for whom, the upload's number, what it stands on.
+    uploads: Vec<(Ticket, u64, Option<Approval>)>,
 }
 
 impl Inner {
@@ -129,6 +148,7 @@ impl Inner {
             captures: Vec::new(),
             media: Vec::new(),
             accounts: HashMap::new(),
+            spawned: Vec::new(),
             last_instance: None,
             loan: None,
             labels: Vec::new(),
@@ -141,6 +161,10 @@ pub(super) struct Core {
     me: Weak<Core>,
     ctl: Weak<Controller>,
     eyes: Arc<dyn Eyes>,
+    outside: Arc<dyn Outside>,
+    library: Arc<dyn Library>,
+    /// Held shared by every effect, for as long as it is done (`permit.rs`).
+    gate: parking_lot::RwLock<()>,
     inner: Mutex<Inner>,
     book: Mutex<Book>,
     receipts: Mutex<Receipts>,
@@ -149,8 +173,13 @@ pub(super) struct Core {
     held: AtomicBool,
     asking: AtomicBool,
     sessions: AtomicU64,
+    /// This run of the app, as the records name it.
+    run: String,
     /// One picture, and one start of a game, at a time.
     starting: Mutex<()>,
+    /// A test's: called as each effect is about to be judged, with its name.
+    #[cfg(test)]
+    between: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
 }
 
 /// Adds to a list of handles, the oldest going past [`KEPT`].
@@ -162,19 +191,26 @@ fn keep<T>(list: &mut Vec<T>, new: T) {
 }
 
 impl Core {
-    fn new(ctl: Weak<Controller>, eyes: Arc<dyn Eyes>, folder: Option<&Path>) -> Arc<Self> {
+    fn new(ctl: Weak<Controller>, eyes: Arc<dyn Eyes>, outside: Arc<dyn Outside>, library: Arc<dyn Library>, pacer: Arc<Pacer>, folder: Option<&Path>) -> Arc<Self> {
+        let receipts = Receipts::at(folder.map(|f| f.join("addon-records.json")));
         Arc::new_cyclic(|me: &Weak<Core>| Self {
+            run: receipts.run.clone(),
             me: me.clone(),
-            pacer: Pacer::for_controller(ctl.clone()),
+            pacer,
             ctl,
             eyes,
+            outside,
+            library,
+            gate: parking_lot::RwLock::new(()),
             inner: Mutex::new(Inner::new()),
             book: Mutex::new(Book::at(folder.map(|f| f.join("addon-permissions.json")))),
-            receipts: Mutex::new(Receipts::at(folder.map(|f| f.join("addon-receipts.json")))),
+            receipts: Mutex::new(receipts),
             held: AtomicBool::new(false),
             asking: AtomicBool::new(false),
             sessions: AtomicU64::new(0),
             starting: Mutex::new(()),
+            #[cfg(test)]
+            between: Mutex::new(None),
         })
     }
 
@@ -202,7 +238,6 @@ impl Core {
                 inner.epoch = epoch;
                 inner.grant.forget();
                 inner.asked = false;
-                inner.accounts.clear();
                 inner.last_instance = None;
             }
             changed
@@ -220,8 +255,8 @@ impl Core {
         Authority { epoch, allowed: epoch.is_some() && inner.grant.allowed(Instant::now()), asked: inner.asked, enabled }
     }
 
-    /// The controller and the identity, when `session` may do this now.
-    fn enter(&self, session: u64, effect: bool) -> Result<(Shared, u64), Refusal> {
+    /// The controller, and whom a request of `session` is for now, when it may read (or ask): nothing is done on it.
+    fn enter(&self, session: u64) -> Result<(Shared, Ticket), Refusal> {
         let ctl = self.ctl()?;
         let authority = self.authority();
         if !self.inner.lock().unwrap().sessions.contains(&session) {
@@ -229,44 +264,24 @@ impl Core {
         }
         match authority.epoch.filter(|_| authority.allowed && authority.enabled) {
             None => Err(Refusal::NotAuthorised),
-            Some(_) if effect && self.is_held() => Err(Refusal::Paused),
-            Some(epoch) => Ok((ctl, epoch)),
+            Some(epoch) => Ok((ctl, Ticket { session, epoch })),
         }
     }
 
-    /// Whether a start accepted for `session` under `epoch` still stands. Asked under the recording gate: it only looks.
-    fn stands(&self, ctl: &Controller, session: u64, epoch: u64) -> bool {
-        let inner = self.inner.lock().unwrap();
-        ctl.identity_epoch() == epoch && inner.epoch == epoch && inner.sessions.contains(&session) && inner.grant.allowed(Instant::now()) && !self.is_held() && ctl.with_settings(|s| s.experimental.vrchat_bridge)
+    /// [`Core::enter`], for what only ends or gives back: whatever was turned off.
+    fn enter_to_end(&self, session: u64) -> Result<(Shared, Ticket), Refusal> {
+        let ctl = self.ctl()?;
+        self.sync();
+        Ok((ctl.clone(), Ticket { session, epoch: ctl.identity_epoch() }))
     }
 
-    /// Whether what `session` asked for under `epoch` may still go on: not once either is over, nor the person's word.
-    fn may(&self, session: u64, epoch: u64) -> May {
-        match self.enter(session, true) {
-            Ok((_, now)) if now == epoch => May::Go,
-            Err(Refusal::Paused) if self.ctl.upgrade().is_some_and(|c| c.identity_epoch() == epoch) => May::Wait,
-            _ => May::Drop,
-        }
+    /// Whether that session and that identity are still there.
+    fn there(&self, ctl: &Controller, ticket: Ticket) -> bool {
+        ctl.identity_epoch() == ticket.epoch && self.inner.lock().unwrap().sessions.contains(&ticket.session)
     }
 
     fn member(ctl: &Controller, epoch: u64) -> Result<String, Refusal> {
         ctl.member_key(epoch).ok_or(Refusal::NotAuthorised)
-    }
-
-    /// The person's word for `class`, for exactly `key` (told to them as `about`).
-    fn consent(&self, ctl: &Shared, session: u64, epoch: u64, class: Class, key: &str, about: &str) -> Result<(), Refusal> {
-        let member = Self::member(ctl, epoch)?;
-        let said = self.book.lock().unwrap().ask(&member, session, epoch, class, key, about);
-        if said == Said::Asked(true) {
-            ctl.notify(NoticeKind::Info, tr!("An agent asks you: {what}", what = about));
-        }
-        self.show_consent();
-        match said {
-            Said::Yes => Ok(()),
-            Said::Off => Err(Refusal::NeedsPermission(class)),
-            Said::Asked(_) => Err(Refusal::AskedPerson(class)),
-            Said::No => Err(Refusal::Declined(class)),
-        }
     }
 
     fn show_consent(&self) {
@@ -289,7 +304,13 @@ impl Core {
         match command {
             Command::Permission { class, on } => {
                 if let Some(member) = ctl.member_key(epoch) {
-                    self.book.lock().unwrap().permit(&member, class, on);
+                    let kept = self.book.lock().unwrap().permit(&member, class, on);
+                    if kept.is_err() {
+                        ctl.notify(NoticeKind::Error, if on { tr("This permission could not be saved, so it stays off.").to_string() } else { tr("This permission is off now, but that could not be saved: switch it off again after Orbiters restarts.").to_string() });
+                    }
+                }
+                if !on {
+                    self.barrier();
                 }
                 self.show_consent();
                 true
@@ -300,20 +321,24 @@ impl Core {
                 true
             }
             Command::Pause => {
-                self.held.store(true, Ordering::Relaxed);
+                self.held.store(true, Ordering::SeqCst);
+                self.barrier();
+                // What is under way of the person's own computer stops too: its picture, the camera lent for it, a start held.
+                self.release_leases(&ctl, |_, _| false);
                 self.show_consent();
                 false
             }
             Command::Resume => {
-                self.held.store(false, Ordering::Relaxed);
+                self.held.store(false, Ordering::SeqCst);
                 self.show_consent();
                 false
             }
             Command::Stop => {
                 ctl.update_settings(|s| s.experimental.vrchat_bridge = false);
-                self.held.store(false, Ordering::Relaxed);
-                self.release_leases(&ctl, |_, _| false);
-                self.pacer.cancel(|_, _| false);
+                self.barrier();
+                self.held.store(false, Ordering::SeqCst);
+                self.call_off(&ctl);
+                self.show_consent();
                 false
             }
             _ => false,
@@ -329,7 +354,7 @@ impl Core {
 
     /// Whether the person paused the add-on.
     pub(super) fn is_held(&self) -> bool {
-        self.held.load(Ordering::Relaxed)
+        self.held.load(Ordering::SeqCst)
     }
 
     // ---- what is held, and its end ----
@@ -347,11 +372,23 @@ impl Core {
         }
     }
 
-    /// Takes back all that was issued but what `keep` (session, epoch) says yes to.
+    /// The person's word, or the server's, is over: what was asked, allowed, lent, reserved, queued or begun is too. A game still
+    /// running keeps its handle, so that it can be closed.
+    fn call_off(&self, ctl: &Shared) {
+        self.book.lock().unwrap().forget(|_, _| false);
+        self.release_leases(ctl, |_, _| false);
+        self.pacer.cancel(|_, _| false);
+        self.outside.unlabel(&self.taking_back(), ctl, &|_, _| false);
+        self.inner.lock().unwrap().labels.clear();
+    }
+
+    /// Takes back all that was issued but what `keep` (session, epoch) says yes to. Whoever asks took it away first.
     fn take_back(&self, ctl: &Shared, keep: impl Fn(u64, u64) -> bool) {
+        self.barrier();
         self.release_leases(ctl, &keep);
         self.pacer.cancel(&keep);
         self.book.lock().unwrap().forget(&keep);
+        self.outside.unlabel(&self.taking_back(), ctl, &keep);
         let (gone, labels) = {
             let mut inner = self.inner.lock().unwrap();
             let (stay, gone): (Vec<Game>, Vec<Game>) = std::mem::take(&mut inner.games).into_iter().partition(|g| keep(g.session, g.epoch));
@@ -359,16 +396,18 @@ impl Core {
             inner.instances.retain(|i| keep(i.session, i.epoch));
             inner.captures.retain(|c| keep(c.session, c.epoch));
             inner.media.retain(|m| keep(m.session, m.epoch));
-            // A label and an upload carry no epoch of their own: a changed identity (`keep` of none) ends them all.
-            inner.uploads.retain(|(s, _)| keep(*s, 0));
-            let labels: Vec<(String, String, bool)> = inner.labels.iter().filter(|(s, ..)| !keep(*s, 0)).map(|(_, w, l, on)| (w.clone(), l.clone(), *on)).collect();
-            inner.labels.retain(|(s, ..)| keep(*s, 0));
+            inner.uploads.retain(|(t, ..)| keep(t.session, t.epoch));
+            inner.accounts.retain(|(t, _), _| keep(t.session, t.epoch));
+            let (stay, labels): (Vec<LabelAsked>, Vec<LabelAsked>) = std::mem::take(&mut inner.labels).into_iter().partition(|l| keep(l.ticket.session, l.ticket.epoch));
+            inner.labels = stay;
             (gone, labels)
         };
         for game in gone {
             self.forget(ctl, &game);
         }
-        ctl.drop_unsent_labels(&labels);
+        for label in labels {
+            self.book.lock().unwrap().over_if(label.approval.as_ref(), Outcome::Stopped);
+        }
         self.hold(ctl);
         self.show_consent();
     }
@@ -384,25 +423,28 @@ impl Core {
             let stop: Vec<u64> = inner.captures.iter().filter(|c| c.serial > 0 && !keep(c.session, c.epoch)).map(|c| c.serial).collect();
             (go, loan, stop)
         };
+        let back = self.taking_back();
         for lease in tokens {
             self.unreserve(lease.token);
         }
         for serial in stop {
-            self.stop_recording(ctl, serial);
+            self.outside.stop_recording(&back, ctl, serial);
         }
         if let Some(loan) = loan {
-            ctl.return_camera(loan.id);
-        }
-    }
-
-    fn stop_recording(&self, ctl: &Shared, serial: u64) {
-        if let Err(e) = ctl.stop_capture(super::StopOf::Recording(serial)) {
-            eprintln!("a recording of the add-on's could not be stopped: {e:#}"); // i18n: not shown (diagnostics)
+            self.outside.return_camera(&back, ctl, loan.id);
         }
     }
 
     fn unreserve(&self, token: u64) {
-        self.mac(|mac| mac.play().unreserve(token));
+        self.mac(|mac| self.outside.unreserve(&self.taking_back(), mac, token));
+    }
+
+    /// The person starts a VRChat: a start reserved for the add-on and not made yet is theirs.
+    fn yield_start(&self) {
+        let tokens: Vec<u64> = std::mem::take(&mut self.inner.lock().unwrap().leases).into_iter().map(|l| l.token).collect();
+        for token in tokens {
+            self.unreserve(token);
+        }
     }
 
     /// The app no longer knows that game as the add-on's (one beside the others, still running, is nobody's: never the
@@ -427,10 +469,8 @@ impl Core {
             self.ask_server(&ctl);
         }
         if !(authority.allowed && authority.enabled && authority.epoch.is_some()) {
-            // The person's word is over: what was lent, reserved or queued is too. A game still running keeps its handle, so
-            // that it can be closed.
-            self.release_leases(&ctl, |_, _| false);
-            self.pacer.cancel(|_, _| false);
+            self.barrier();
+            self.call_off(&ctl);
         }
         let lapsed: Vec<u64> = {
             let mut inner = self.inner.lock().unwrap();
@@ -443,7 +483,9 @@ impl Core {
             self.unreserve(token);
         }
         self.look(&ctl, None);
+        self.follow_recording(&ctl);
         self.follow_loan(&ctl);
+        self.follow_uploads(&ctl);
         self.hold(&ctl);
         ctl.end_lapsed_loan();
         self.show_consent();
@@ -479,24 +521,46 @@ impl Core {
     /// Looks at the games (or the one `only`), and has the roster know them.
     fn look(&self, ctl: &Shared, only: Option<&GameHandle>) {
         let roster = ctl.sides.roster();
+        // A Mac's shared starts, by their launches.
+        let shared: Vec<(GameHandle, u64)> = self.inner.lock().unwrap().games.iter().filter_map(|g| Some((g.handle.clone(), g.launch?))).collect();
+        let up: Vec<GameHandle> = shared.into_iter().filter(|(_, launch)| self.launch_seen(*launch).is_some_and(|l| l.running && !l.over && !l.lost)).map(|(h, _)| h).collect();
+        let log_dir = self.mac(|mac| orbiters_core::obelisk::vrchat_log_dir(mac.library()));
         let mut inner = self.inner.lock().unwrap();
-        let pids: Vec<(GameHandle, Option<u32>)> = inner.games.iter().map(|g| (g.handle.clone(), g.pid)).collect();
+        let Inner { games, accounts, spawned, .. } = &mut *inner;
+        let pids: Vec<(GameHandle, Option<u32>)> = games.iter().map(|g| (g.handle.clone(), g.pid)).collect();
         let main = ctl.sides.main_pid();
         let mut worlds: Vec<(u64, String)> = Vec::new();
-        let mut accounts: Vec<(u32, (String, String))> = Vec::new();
-        for game in inner.games.iter_mut().filter(|g| only.is_none_or(|h| *h == g.handle)) {
+        // What was found (or is gone) of those beside the others: epoch, profile, the record of it.
+        let mut starts: Vec<(u64, u32, Option<receipts::Started>)> = Vec::new();
+        for game in games.iter_mut().filter(|g| only.is_none_or(|h| *h == g.handle)) {
+            if game.launch.is_some() {
+                game.look_shared(log_dir.as_deref().unwrap_or(Path::new("")), up.contains(&game.handle));
+                worlds.extend(game.arrived_as_started().map(|w| (game.epoch, w)));
+                continue;
+            }
             let others: Vec<u32> = pids.iter().filter(|(h, _)| *h != game.handle).filter_map(|(_, p)| *p).chain(main.filter(|m| Some(*m) != game.pid)).collect();
             let before = (game.pid, game.log.clone(), game.query);
             game.look(self.eyes.as_ref(), &roster, &others);
-            if let (Some(account), Seat::Beside { profile, .. }) = (&game.account, game.seat) {
-                accounts.push((profile, account.clone()));
+            if let Seat::Beside { profile, .. } = game.seat {
+                let whose = (Ticket { session: game.session, epoch: game.epoch }, profile);
+                match &game.account {
+                    Some(account) => drop(accounts.insert(whose, account.clone())),
+                    None if game.needs_sign_in => drop(accounts.remove(&whose)),
+                    None => {}
+                }
             }
             let place = game.place();
             if let Some(world) = place.world_id.filter(|_| place.in_world) {
                 worlds.push((game.epoch, world));
             }
+            if let (None, Some(pid), Some(born)) = (before.0, game.pid, game.born) {
+                spawned.push((pid, born));
+            }
             match game.seat {
                 Seat::Beside { profile, .. } => {
+                    if before.0 != game.pid {
+                        starts.push((game.epoch, profile, self.start_record(game)));
+                    }
                     let over = game.gone.is_some_and(|t| t.elapsed() > games::RESTARTS_WITHIN) || (game.pid.is_none() && game.launched.elapsed() > games::HOLDS);
                     if over {
                         ctl.sides.remove(&game.mark);
@@ -510,16 +574,42 @@ impl Core {
                 _ => {}
             }
         }
-        if !inner.games.iter().any(|g| matches!(g.seat, Seat::Beside { .. }) && g.pid.is_none() && g.gone.is_none() && g.launched.elapsed() < Duration::from_secs(20)) {
+        if !games.iter().any(|g| matches!(g.seat, Seat::Beside { .. }) && g.pid.is_none() && g.gone.is_none() && g.launched.elapsed() < Duration::from_secs(20)) {
             ctl.sides.launching(false);
         }
-        inner.accounts.extend(accounts);
         drop(inner);
-        for (epoch, world) in worlds {
-            if let Some(member) = ctl.member_key(epoch) {
-                self.receipts.lock().unwrap().visited(&member, &world);
+        let mut receipts = self.receipts.lock().unwrap();
+        for (epoch, profile, found) in starts {
+            match found.zip(ctl.member_key(epoch)) {
+                Some((started, member)) => drop(receipts.start(receipts::Started { member, ..started })),
+                None => receipts.start_over(profile),
             }
         }
+        for (epoch, world) in worlds {
+            if let Some(member) = ctl.member_key(epoch) {
+                receipts.visited(&member, &world);
+            }
+        }
+    }
+
+    /// What is kept of a game beside the others, once it is the process it is (`None`: it is none).
+    fn start_record(&self, game: &Game) -> Option<receipts::Started> {
+        let (pid, born, log) = (game.pid?, game.born?, game.log.clone()?);
+        let log_id = orbiters_projects::owned::id_of(&log).ok()?;
+        let run = self.run.clone();
+        Some(receipts::Started { member: String::new(), run, epoch: game.epoch, profile: game.profile(), pid, born, log, log_id, link: game.link.clone() })
+    }
+
+    fn launch_seen(&self, id: u64) -> Option<LaunchSeen> {
+        self.mac(|mac| mac.play().launch(id)).flatten().map(|l| LaunchSeen {
+            lost: l.session.as_deref().is_some_and(session::picture_lost),
+            launcher: l.launcher,
+            session: l.session,
+            running: l.running,
+            ended: l.ended,
+            failure: l.failure.map(|f| session::plain(f.words)),
+            over: l.over,
+        })
     }
 
     /// Reconstructions wait while one of the add-on's games is about to start, or to start again in another world: for as
@@ -542,6 +632,58 @@ impl Core {
         }
     }
 
+    /// The recording of the add-on's under way goes on only while all it was let begin on still stands.
+    fn follow_recording(&self, ctl: &Shared) {
+        if ctl.is_capturing() {
+            let serial = ctl.recording_number();
+            if !self.may_go_on(serial) {
+                self.outside.stop_recording(&self.taking_back(), ctl, serial);
+            }
+        }
+    }
+
+    /// Whether recording `serial` may go on (in another folder, in another world, or as it is): one that is not the add-on's
+    /// is the person's, and always may.
+    fn may_go_on(&self, serial: u64) -> bool {
+        let of = self.inner.lock().unwrap().captures.iter().find(|c| serial > 0 && c.serial == serial).map(|c| Ticket { session: c.session, epoch: c.epoch });
+        of.is_none_or(|ticket| self.effect(ticket, &What::GoOn { serial }, None, |_| Ok(())).is_ok())
+    }
+
+    /// What came of the uploads asked for is written down once they end.
+    fn follow_uploads(&self, ctl: &Shared) {
+        use crate::state::UploadState;
+        let uploads = ctl.view().uploads.clone();
+        let ended: Vec<(Option<Approval>, Outcome)> = {
+            let mut inner = self.inner.lock().unwrap();
+            let mut ended = Vec::new();
+            for (_, id, approval) in inner.uploads.iter_mut().filter(|(_, _, a)| a.is_some()) {
+                let outcome = match uploads.iter().find(|u| u.id == *id).map(|u| &u.state) {
+                    Some(UploadState::Done { .. }) => Outcome::Done,
+                    Some(UploadState::Failed { .. }) | None => Outcome::Failed,
+                    Some(UploadState::Preparing | UploadState::Sending) => continue,
+                };
+                ended.push((approval.take(), outcome));
+            }
+            ended
+        };
+        for (approval, outcome) in ended {
+            self.over(approval.as_ref(), outcome);
+        }
+    }
+
+    /// A label of the add-on's was sent (or refused by Orbiters).
+    fn label_went(&self, ticket: Ticket, world: &str, sent: bool) {
+        let went = {
+            let mut inner = self.inner.lock().unwrap();
+            let (went, stay): (Vec<LabelAsked>, Vec<LabelAsked>) = std::mem::take(&mut inner.labels).into_iter().partition(|l| l.ticket == ticket && l.world.eq_ignore_ascii_case(world));
+            inner.labels = stay;
+            went
+        };
+        for label in went {
+            self.over(label.approval.as_ref(), if sent { Outcome::Done } else { Outcome::Failed });
+        }
+    }
+
     /// The camera goes back once the picture it was lent for is saved.
     fn follow_loan(&self, ctl: &Shared) {
         let (id, serial) = {
@@ -553,7 +695,7 @@ impl Core {
                 inner.loan = None;
                 drop(inner);
                 if let Some(serial) = serial {
-                    self.stop_recording(ctl, serial);
+                    self.outside.stop_recording(&self.taking_back(), ctl, serial);
                 }
                 return;
             }
@@ -563,60 +705,33 @@ impl Core {
         };
         if ctl.recording_number() != serial || ctl.view().capture.state == CaptureState::Idle {
             self.inner.lock().unwrap().loan = None;
-            ctl.return_camera(id);
-        }
-    }
-
-    // ---- handles ----
-
-    /// Runs `with` on the game `handle` names, when it was issued to `session` under the identity there is now.
-    fn resolve_game<R>(&self, session: u64, handle: &GameHandle, with: impl FnOnce(&mut Game) -> R) -> Result<R, Refusal> {
-        self.sync();
-        let mut inner = self.inner.lock().unwrap();
-        let epoch = inner.epoch;
-        if !inner.sessions.contains(&session) {
-            return Err(Refusal::SessionOver);
-        }
-        inner.games.iter_mut().find(|g| g.handle == *handle && g.session == session && g.epoch == epoch).map(with).ok_or(Refusal::NotYours)
-    }
-
-    fn resolve_capture<R>(&self, session: u64, handle: &CaptureHandle, with: impl FnOnce(&Capture) -> R) -> Result<R, Refusal> {
-        self.sync();
-        let inner = self.inner.lock().unwrap();
-        if !inner.sessions.contains(&session) {
-            return Err(Refusal::SessionOver);
-        }
-        inner.captures.iter().find(|c| c.handle == *handle && c.session == session && c.epoch == inner.epoch).map(with).ok_or(Refusal::NotYours)
-    }
-
-    /// The folder of one of the add-on's own pictures, and the app's record of it: as the record says, for this member, and
-    /// while it is that very folder.
-    fn own_dir(&self, session: u64, epoch: u64, handle: &CaptureHandle) -> Result<(PathBuf, receipts::Picture), Refusal> {
-        let (dir, member) = self.resolve_capture(session, handle, |c| (c.dirs.last().cloned(), c.member.clone()))?;
-        let dir = dir.ok_or(Refusal::NotACapture)?;
-        let ctl = self.ctl()?;
-        if Self::member(&ctl, epoch)? != member {
-            return Err(Refusal::NotYours);
-        }
-        let record = self.receipts.lock().unwrap().of(&member).into_iter().find(|p| p.dir() == dir).ok_or(Refusal::NotYours)?;
-        match record.here() {
-            Some(dir) => Ok((dir, record)),
-            None => Err(Refusal::NotACapture),
+            self.outside.return_camera(&self.taking_back(), ctl, id);
         }
     }
 
     /// The worker began to write recording `serial` in `dir` (`WorkerEvent::Started`, every session of it): when that
-    /// recording is one the app started for the add-on, this is its record, and the only moment there is for one.
+    /// recording is one the app started for the add-on, this is its record, and the only moment there is for one. What cannot
+    /// be recorded as its own, or may not go on there, is recorded no further.
     pub(super) fn began(&self, serial: u64, dir: &Path) {
-        let found = {
+        let Some(ctl) = self.ctl.upgrade() else { return };
+        let (recording, member, world) = {
             let inner = self.inner.lock().unwrap();
-            inner.captures.iter().find(|c| c.serial == serial && serial > 0).map(|c| (c.member.clone(), c.world.clone()))
+            let Some(c) = inner.captures.iter().find(|c| c.serial == serial && serial > 0) else { return };
+            // Where its game is now; the first, else, where it was as it began.
+            let place = c.game.as_ref().and_then(|h| inner.games.iter().find(|g| g.handle == *h)).map(|g| g.place()).unwrap_or_default();
+            let now = place.world_id.filter(|_| place.in_world).map(|id| (id, place.world_name.unwrap_or_default()));
+            (c.recording.clone(), c.member.clone(), now.or_else(|| c.world.clone().filter(|_| c.dirs.is_empty())))
         };
-        let Some((member, world)) = found else { return };
-        if self.receipts.lock().unwrap().picture(&member, dir, world) {
+        let kept = self.receipts.lock().unwrap().picture(&recording, &member, dir, world);
+        if kept {
             if let Some(capture) = self.inner.lock().unwrap().captures.iter_mut().find(|c| c.serial == serial) {
                 capture.dirs.push(dir.to_path_buf());
             }
+        } else {
+            eprintln!("a recording of the add-on's has no record: stopped"); // i18n: not shown (diagnostics)
+        }
+        if !kept || !self.may_go_on(serial) {
+            self.outside.stop_recording(&self.taking_back(), &ctl, serial);
         }
     }
 
@@ -651,7 +766,8 @@ impl Controller {
     /// Starts the add-on, or what stands in its place (the tray service: never the window's process, nor tests). Nothing
     /// acts until the server says yes for the account and Settings has it on.
     pub fn start_bridge(self: &Shared) {
-        let core = Core::new(Arc::downgrade(self), Arc::new(games::Real), Some(&orbiters_core::paths::config_dir()));
+        let pacer = Pacer::for_controller(Arc::downgrade(self));
+        let core = Core::new(Arc::downgrade(self), Arc::new(games::Real), Arc::new(outside::Real), Arc::new(outside::Here), pacer, Some(&orbiters_core::paths::config_dir()));
         *self.addon_host.lock().unwrap() = Some(core.clone());
         let weak = Arc::downgrade(&core);
         let _ = std::thread::Builder::new().name("addon-host".into()).spawn(move || {
@@ -734,11 +850,32 @@ impl Controller {
         })
     }
 
-    /// VRChat's camera was put at `pose`: a 3D picture starts from there, whether or not VRChat says it back (it says where
-    /// its camera is when it moves; what it does for a pose sent to it is not measured).
-    pub(super) fn camera_placed(&self, pose: [f32; 6]) {
-        let values = pose.iter().map(|v| OscValue::Float(*v)).collect();
-        self.osc_values.lock().unwrap().latest.record(super::burst::POSE.to_string(), values, orbiters_core::clock::now_ns());
+    /// Whether recording `serial` may go on in another folder or world: the add-on's only while it may; anybody else's, always.
+    pub(super) fn recording_may_go_on(&self, serial: u64) -> bool {
+        let host = self.addon_host.lock().unwrap().clone();
+        host.is_none_or(|host| host.may_go_on(serial))
+    }
+
+    /// The person starts a VRChat: nothing reserved for the add-on is in their way.
+    pub(super) fn addon_yields_start(&self) {
+        let host = self.addon_host.lock().unwrap().clone();
+        if let Some(host) = host {
+            host.yield_start();
+        }
+    }
+
+    /// Leave to send the label changes of `world` the add-on asked for (`from`); else whether they may go later, or never.
+    pub(super) fn addon_label_leave(&self, from: orbiters_core::world_feedback::Origin, world: &str) -> Result<super::through::Sending, May> {
+        let host = self.addon_host.lock().unwrap().clone().ok_or(May::Drop)?;
+        host.step(Ticket { session: from.session, epoch: from.epoch }, &What::SendLabel { world }, None)
+    }
+
+    /// What came of it.
+    pub(super) fn addon_label_went(&self, from: orbiters_core::world_feedback::Origin, world: &str, sent: bool) {
+        let host = self.addon_host.lock().unwrap().clone();
+        if let Some(host) = host {
+            host.label_went(Ticket { session: from.session, epoch: from.epoch }, world, sent);
+        }
     }
 }
 
@@ -746,16 +883,24 @@ impl Controller {
 impl Core {
     /// A test's host: member `user` signed in, granted, the person has it on, and nothing of this computer is looked at.
     pub(super) fn for_test(ctl: &Shared, user: &str) -> Arc<Self> {
-        Self::for_test_with(ctl, user, Arc::new(Blind), None)
+        Self::for_test_with(ctl, user, Arc::new(Blind), Arc::new(outside::Real), Arc::new(Blind), Pacer::for_controller(Arc::downgrade(ctl)), None)
     }
 
-    fn for_test_with(ctl: &Shared, user: &str, eyes: Arc<dyn Eyes>, folder: Option<&Path>) -> Arc<Self> {
+    fn for_test_with(ctl: &Shared, user: &str, eyes: Arc<dyn Eyes>, outside: Arc<dyn Outside>, library: Arc<dyn Library>, pacer: Arc<Pacer>, folder: Option<&Path>) -> Arc<Self> {
         ctl.sign_in_for_test(user);
         ctl.update(|s| s.settings.experimental.vrchat_bridge = true);
-        let core = Core::new(Arc::downgrade(ctl), eyes, folder);
+        let core = Core::new(Arc::downgrade(ctl), eyes, outside, library, pacer, folder);
         core.grant(true);
         *ctl.addon_host.lock().unwrap() = Some(core.clone());
         core
+    }
+
+    /// Runs what a test wants done between an effect's being asked for and its being done.
+    fn between(&self, name: &str) {
+        let hook = self.between.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook(name);
+        }
     }
 
     /// The server answered for the identity there is now.
@@ -794,5 +939,36 @@ impl Eyes for Blind {
 
     fn logs(&self) -> Option<PathBuf> {
         None
+    }
+}
+
+#[cfg(test)]
+impl Library for Blind {
+    fn world(&self, _ctl: &Shared, _world: &str) -> Option<crate::worlds::VisitedWorld> {
+        None
+    }
+
+    fn is_projects_world(&self, _world: &str) -> bool {
+        false
+    }
+
+    fn entry(&self, _server: orbiters_core::account::Server, _dir: &Path) -> Option<super::shares::Entry> {
+        None
+    }
+
+    fn published(&self, _server: orbiters_core::account::Server, _dir: &Path) -> Option<PublishSeen> {
+        None
+    }
+
+    fn card_needs(&self, _dir: &Path) -> bool {
+        false
+    }
+
+    fn visits(&self) -> orbiters_core::visited::History {
+        Default::default()
+    }
+
+    fn other_account(&self, _server: orbiters_core::account::Server) -> bool {
+        false
     }
 }

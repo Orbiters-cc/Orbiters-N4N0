@@ -288,6 +288,17 @@ pub struct Pending {
     /// was sent as, never another made for another account in the same millisecond, nor a Set changed while on its way.
     #[serde(default)]
     pub op: u64,
+    /// Asked by the app's add-on, not by the person: an entry of its own, never merged with theirs, sent only with leave taken
+    /// then, and not kept past this run of the app (`None`: the person's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Origin>,
+}
+
+/// Which session of the add-on's asked, under which identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    pub session: u64,
+    pub epoch: u64,
 }
 
 /// A new [`Pending::op`].
@@ -332,20 +343,11 @@ pub struct Queue {
 }
 
 impl Queue {
-    /// Takes label changes (world, label, given or taken back) out of what waits: whether any was there.
-    pub fn drop_labels(&mut self, changes: &[(String, String, bool)]) -> bool {
-        let mut any = false;
-        for item in &mut self.items {
-            let Action::Set(set) = &mut item.action else { continue };
-            for (world, label, on) in changes {
-                if item.world.eq_ignore_ascii_case(world) && set.labels.get(label) == Some(on) {
-                    set.labels.remove(label);
-                    any = true;
-                }
-            }
-        }
-        self.items.retain(|i| !matches!(&i.action, Action::Set(set) if set.liked.is_none() && set.labels.is_empty()));
-        any
+    /// The add-on's entries that `keep` says no to are not sent: whether there was any. The person's are never touched.
+    pub fn keep_from(&mut self, keep: impl Fn(Origin) -> bool) -> bool {
+        let before = self.items.len();
+        self.items.retain(|p| p.from.is_none_or(&keep));
+        self.items.len() != before
     }
 
     /// The queue's file in the app's folder.
@@ -379,6 +381,10 @@ impl Queue {
                     if p.op == 0 {
                         p.op = next_op();
                     }
+                    // What the add-on asked was for a session of then, and whoever asked is gone.
+                    if p.from.is_some() {
+                        continue;
+                    }
                     if p.to.is_none() {
                         // From before actions said where they go (nothing in the file tells which server or account):
                         // never sent where it may not be for, and never deleted: kept beside, unsent (below).
@@ -408,12 +414,14 @@ impl Queue {
         queue
     }
 
-    /// Writes it whole ([`crate::write_atomic`]: a crash or a power cut leaves the old queue or the new one).
+    /// Writes it whole ([`crate::write_atomic`]: a crash or a power cut leaves the old queue or the new one), but for what the
+    /// add-on asked: whoever asked is gone by the time it is read again.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        crate::write_atomic(path, &serde_json::to_vec(self)?)
+        let kept = Self { items: self.items.iter().filter(|p| p.from.is_none()).cloned().collect() };
+        crate::write_atomic(path, &serde_json::to_vec(&kept)?)
     }
 
     /// Adds an action: a world's likes and labels go into the one waiting for it (sent [`COALESCE`] after this
@@ -425,10 +433,15 @@ impl Queue {
     /// [`Queue::push`] for the server and account `to`: a world's likes and labels go together only with those made
     /// for the same.
     pub fn push_to(&mut self, world: &str, action: Action, now_ms: u64, to: Stamp) {
+        self.push_from(world, action, now_ms, to, None);
+    }
+
+    /// [`Queue::push_to`] for who asked: entries of one origin go together, never with another's nor the person's.
+    pub fn push_from(&mut self, world: &str, action: Action, now_ms: u64, to: Stamp, from: Option<Origin>) {
         let due = now_ms + COALESCE.as_millis() as u64;
         match action {
             Action::Set(set) => {
-                if let Some(p) = self.items.iter_mut().find(|p| p.world == world && matches!(p.action, Action::Set(_)) && p.to.as_ref() == Some(&to)) {
+                if let Some(p) = self.items.iter_mut().find(|p| p.world == world && matches!(p.action, Action::Set(_)) && p.to.as_ref() == Some(&to) && p.from == from) {
                     if let Action::Set(waiting) = &mut p.action {
                         waiting.merge(&set);
                     }
@@ -437,9 +450,9 @@ impl Queue {
                     p.op = next_op();
                     return;
                 }
-                self.items.push(Pending { world: world.into(), action: Action::Set(set), since: now_ms, due, tries: 0, to: Some(to), op: next_op() });
+                self.items.push(Pending { world: world.into(), action: Action::Set(set), since: now_ms, due, tries: 0, to: Some(to), op: next_op(), from });
             }
-            other => self.items.push(Pending { world: world.into(), action: other, since: now_ms, due: now_ms, tries: 0, to: Some(to), op: next_op() }),
+            other => self.items.push(Pending { world: world.into(), action: other, since: now_ms, due: now_ms, tries: 0, to: Some(to), op: next_op(), from }),
         }
     }
 

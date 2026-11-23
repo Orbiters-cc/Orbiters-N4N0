@@ -1,7 +1,7 @@
 //! The section where the add-on is included, as the owner sees it.
 
 use super::{client, scenario, Client, ClientStatus, Old, Registration, Scenario, Snapshot};
-use crate::addon::shown::{Class, ClientSeen, Consent, LogLine, Paused, Request, Status, Use};
+use crate::addon::shown::{Class, ClientSeen, Consent, LogLine, Outcome, Paused, Request, Status, Use};
 
 fn log() -> Vec<LogLine> {
     let now = orbiters_core::visited::now();
@@ -95,10 +95,10 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>, base: &Snapshot) {
     let mut asking = on;
     asking.addon_consent = Consent {
         allowed: vec![Class::Instances, Class::Labels],
-        requests: vec![Request { id: 1, class: Class::Publish, about: "publish the 3D picture of A Made-up World for everyone on Orbiters".into(), at: now }],
+        requests: vec![Request { id: 1, class: Class::Publish, about: "publish the 3D picture of A Made-up World (Nov 23, 2026, 10:00 AM) for everyone on Orbiters".into(), at: now }],
         uses: vec![
-            Use { at: now - 60, class: Class::Labels, about: "the label mirror on world wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b, on Orbiters".into() },
-            Use { at: now - 600, class: Class::Instances, about: "a private instance of world wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b".into() },
+            Use { id: 2, outcome: Outcome::Done, at: now - 60, class: Class::Labels, about: "the label mirror on world wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b, on Orbiters".into() },
+            Use { id: 1, outcome: Outcome::Failed, at: now - 600, class: Class::Instances, about: "a private instance of world wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b (region eu), made by Someone Made-up".into() },
         ],
         held: false,
     };

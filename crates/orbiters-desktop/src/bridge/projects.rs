@@ -38,9 +38,9 @@ const TOOLKIT: &str = "orbiters.toolkit";
 /// What only the tray service can do for these tools.
 pub trait Host: Send + Sync {
     /// Shares pictures of a world on Orbiters' Map explorer (the Worlds card's Pictures and Files), by their files' names.
-    fn upload_pictures(&self, world_id: &str, names: &[String]) -> Result<(), String>;
+    fn upload_pictures(&self, world_id: &str, names: &[String]) -> Result<(), Failure>;
     /// Shares a reconstructed capture as the world's 3D preview (the Worlds card's 3D capture), by its folder's name.
-    fn upload_preview(&self, world_id: &str, name: &str) -> Result<(), String>;
+    fn upload_preview(&self, world_id: &str, name: &str) -> Result<(), Failure>;
     /// The world's uploads, as the service lists them.
     fn uploads(&self, world_id: &str) -> Value;
     /// What this computer has of a world: its captures (`dir`, their folder's name; `recorded_utc`; `splats` once
@@ -1664,7 +1664,7 @@ impl Projects {
                     })?;
                     names.push(name.to_string());
                 }
-                host.upload_pictures(id, &names).map_err(|e| Failure::new("upload_failed", e, "Tell the person: they may have to sign in to Orbiters, or to allow it in Orbiters - N4N0."))?;
+                host.upload_pictures(id, &names)?;
                 self.changed();
                 Ok(json!({ "sending": files.len(), "next": "unity_world status shows how the upload goes." }))
             }
@@ -1675,7 +1675,7 @@ impl Projects {
                 if !known {
                     return Err(Failure::new("not_a_capture_of_it", format!("{session} is not a capture recorded in this world."), "unity_world status lists them in here.captures."));
                 }
-                host.upload_preview(id, name).map_err(|e| Failure::new("upload_failed", e, "Tell the person: reconstruct it first, sign in to Orbiters, or allow it in Orbiters - N4N0."))?;
+                host.upload_preview(id, name)?;
                 self.changed();
                 Ok(json!({ "sending": session, "note": "Its splats become the world's 3D preview on Orbiters, in place of an earlier one of this account.", "next": "unity_world status shows how the upload goes." }))
             }

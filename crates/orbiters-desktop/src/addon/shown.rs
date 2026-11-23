@@ -41,15 +41,17 @@ pub enum Class {
     Delete,
     /// The app moved to Orbiters' other environment.
     Environment,
+    /// The person's own VRChat pictures of a world of theirs put on Orbiters: each time, those very pictures.
+    Pictures,
 }
 
 impl Class {
     #[cfg_attr(not(feature = "bridge"), allow(dead_code))]
-    pub const ALL: [Self; 5] = [Self::Instances, Self::Labels, Self::Publish, Self::Delete, Self::Environment];
+    pub const ALL: [Self; 6] = [Self::Instances, Self::Labels, Self::Publish, Self::Delete, Self::Environment, Self::Pictures];
 
     /// Whether the person may allow it once and for all; the others are answered one by one.
     pub fn standing(self) -> bool {
-        self != Self::Environment
+        !matches!(self, Self::Environment | Self::Pictures)
     }
 
     /// Whether, not allowed once and for all, each is asked of the person; the others are just off.
@@ -69,6 +71,19 @@ pub struct Request {
     pub at: u64,
 }
 
+/// What came of something the add-on was let do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// Begun, and its end not known (it is under way, or the app ended meanwhile).
+    #[default]
+    Begun,
+    Done,
+    Failed,
+    /// It was called off before it was done.
+    Stopped,
+}
+
 /// A permission used.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Use {
@@ -76,6 +91,11 @@ pub struct Use {
     pub at: u64,
     pub class: Class,
     pub about: String,
+    #[serde(default)]
+    pub outcome: Outcome,
+    /// Which one it is, for its outcome.
+    #[serde(default)]
+    pub id: u64,
 }
 
 /// What the person allowed the add-on, what it asks them, and what it did with it.

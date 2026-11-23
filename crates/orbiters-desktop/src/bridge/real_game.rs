@@ -5,7 +5,7 @@ use super::capture;
 use super::game::{CaptureSeen, Failure, Find, Game, GameWindow, LaunchPlan, OscArg, PictureFiles, ReconstructionSeen, Seen, Shot, WorldPage};
 use super::input::Input;
 use super::win;
-use crate::addon::host::{CaptureHandle, Class, DrivenBy, GameHandle, GameSeen, Host, InstanceHandle, Refusal, Seat, Start, State, To, VrchatRefusal, WorldQuery};
+use crate::addon::host::{CaptureHandle, Class, GameHandle, GameSeen, Host, InstanceHandle, Refusal, Seat, Start, State, To, VrchatRefusal, WorldQuery};
 use orbiters_core::maps::{Spotlight, WorldList};
 use orbiters_core::settings::{Photo3dLength, PictureMode};
 use std::net::UdpSocket;
@@ -47,6 +47,12 @@ impl Pictures {
         self.find(host, |(d, h)| (h == handle).then(|| d.clone()))
     }
 
+    /// The folder of the one named `name`: the newest of that name.
+    pub(super) fn named(&self, host: &dyn Host, name: &str) -> Option<PathBuf> {
+        let of = |list: Vec<(PathBuf, CaptureHandle)>| list.into_iter().rev().map(|(d, _)| d).find(|d| d.file_name().is_some_and(|n| n == name));
+        of(self.now(host, PICTURES_FOR)).or_else(|| of(self.now(host, MISSED_FOR)))
+    }
+
     /// The folder they are in: the newest's.
     pub(super) fn folder(&self, host: &dyn Host) -> PathBuf {
         self.now(host, PICTURES_FOR).last().and_then(|(d, _)| d.parent().map(Path::to_path_buf)).unwrap_or_default()
@@ -80,6 +86,7 @@ fn class_name(class: Class) -> &'static str {
         Class::Publish => "Publishing to Orbiters", // i18n: not shown (an AI client reads it)
         Class::Delete => "Deleting this bridge's own pictures' files", // i18n: not shown (an AI client reads it)
         Class::Environment => "Switching Orbiters' environment", // i18n: not shown (an AI client reads it)
+        Class::Pictures => "Sharing the person's own VRChat pictures", // i18n: not shown (an AI client reads it)
     }
 }
 
@@ -105,6 +112,14 @@ pub(super) fn common_failure(refusal: &Refusal) -> Option<Failure> {
         )
         .retry_after(60),
         Refusal::Declined(class) => Failure::new("declined_by_person", format!("The person said no. {} was not done.", class_name(*class)), "Leave it, and say so in your report."), // i18n: not shown (an AI client reads it)
+        Refusal::AnswerLapsed(class) => Failure::new(
+            "answer_too_late",
+            format!("The person had said yes, and it was not asked again in time (ten minutes): {} was not done.", class_name(*class)), // i18n: not shown (an AI client reads it)
+            "Make the same call again: they are asked once more.", // i18n: not shown (an AI client reads it)
+        ),
+        Refusal::QuestionsFull => Failure::new("too_many_questions", "As many questions wait for the person as may: they were not asked this one, and nothing was done.", "Wait until they answered some, then make the same call again.").retry_after(120), // i18n: not shown (an AI client reads it)
+        Refusal::NotPrivate => Failure::new("not_private_instance", "This VRChat is not in a private instance made for it, or of its own account: nothing is done with it there.", "Call go_to_world with a world id, which makes one, or close_vrchat."), // i18n: not shown (an AI client reads it)
+        Refusal::RecordsUnkept => Failure::new("records_unkept", "Orbiters - N4N0 cannot keep its record of what the bridge does (its file cannot be read or written): nothing is done without it.", "Tell the person."), // i18n: not shown (an AI client reads it)
         Refusal::OrbitersSignedOut => Failure::new("orbiters_not_signed_in", "No Orbiters account is signed in in Orbiters - N4N0.", "Tell the person to sign in to Orbiters in its Settings."), // i18n: not shown (an AI client reads it)
         _ => return None,
     })
@@ -149,7 +164,6 @@ pub(super) fn picture_failure(refusal: Refusal) -> Failure {
         Refusal::Lent => Failure::new("picture_busy", "Another session is taking a 3D picture: one at a time on this computer.", "Try again in 30 s.").retry_after(30), // i18n: not shown
         Refusal::NotFollowed => Failure::new("picture_did_not_start", "Orbiters - N4N0 did not follow this session's VRChat in time.", "Try again; if it stays, tell the person."), // i18n: not shown
         Refusal::GameGone | Refusal::NotYours => Failure::new("vrchat_not_running", "This session's VRChat is not running in a world.", "Call get_state."), // i18n: not shown
-        Refusal::RecordsUnkept => Failure::new("picture_did_not_start", "Orbiters - N4N0 cannot keep its record of the bridge's pictures (its file cannot be read or written), so none is taken.", "Tell the person."), // i18n: not shown
         Refusal::CaptureFailed(said) => Failure::new("picture_did_not_start", said, "Call get_state and try again; if it stays, tell the person."), // i18n: not shown
         other => Failure::new("picture_did_not_start", format!("{other:?}"), "Call get_state and try again; if it stays, tell the person."), // i18n: not shown
     }
@@ -203,9 +217,9 @@ impl RealGame {
     pub(super) fn recording(&self, state: &State) -> CaptureSeen {
         let mine = self.picture.lock().unwrap().clone().and_then(|h| self.host.capture(&h).ok());
         match mine {
-            Some(c) if c.state != "idle" || !state.recording => CaptureSeen { state: c.state, session: c.dir, frames: c.frames, keyframes: c.keyframes, no_strip: c.no_strip, error: c.error },
+            Some(c) if c.state != "idle" || !state.busy => CaptureSeen { state: c.state, session: c.dir, frames: c.frames, keyframes: c.keyframes, no_strip: c.no_strip, error: c.error },
             // Somebody else's: the person's, or another session's.
-            other => CaptureSeen { state: if state.recording { "recording" } else { "idle" }.into(), session: other.and_then(|c| c.dir), ..Default::default() }, // i18n: not shown (a state's word)
+            other => CaptureSeen { state: if state.busy { "recording" } else { "idle" }.into(), session: other.and_then(|c| c.dir), ..Default::default() }, // i18n: not shown (a state's word)
         }
     }
 
@@ -299,7 +313,7 @@ impl Game for RealGame {
             // A VRChat that is not the bridge's is only known to run: where it is and whose it is are the person's.
             None => {
                 let theirs = match &state.games {
-                    Some(games) => games.iter().find(|g| g.driver == DrivenBy::Person).map(|g| g.pid),
+                    Some(_) => state.others.first().copied(),
                     None => orbiters_booster::vrchat::pids().first().copied(),
                 };
                 Seen { running: theirs.is_some(), pid: theirs, log_found: true, ..base }
@@ -440,8 +454,9 @@ impl Game for RealGame {
 
     fn set_camera_pose(&self, pose: [f32; 6]) -> Result<(), Failure> {
         let (game, _) = self.own().ok_or_else(|| osc_failure("VRChat is not running"))?; // i18n: not shown (the agent reads it)
-        self.send_osc_all(POSE, pose.iter().map(|v| rosc::OscType::Float(*v)).collect())?;
-        self.host.camera_placed(&game, pose).map_err(|refusal| common_failure(&refusal).unwrap_or_else(|| osc_failure("Orbiters - N4N0 does not follow this VRChat now"))) // i18n: not shown (the agent reads it)
+        // The app first: it says whether that camera may be moved at all.
+        self.host.camera_placed(&game, pose).map_err(|refusal| common_failure(&refusal).unwrap_or_else(|| osc_failure("Orbiters - N4N0 does not follow this VRChat now")))?; // i18n: not shown (the agent reads it)
+        self.send_osc_all(POSE, pose.iter().map(|v| rosc::OscType::Float(*v)).collect())
     }
 }
 
@@ -449,28 +464,34 @@ impl Game for RealGame {
 /// changed.
 pub struct RealProjectsHost(pub Arc<dyn Host>);
 
-fn words(refusal: Refusal) -> String {
+/// Why a world's media was not shared, as the agent reads it: what waits for the person says so, as everywhere else.
+fn media_failure(refusal: Refusal) -> Failure {
     if let Some(failure) = common_failure(&refusal) {
-        return failure.message;
+        return failure;
     }
     match refusal {
-        Refusal::NotYours | Refusal::NotOffered => "That is not one of this world's own files on this computer.".to_string(), // i18n: not shown (an AI client reads it in the tool's answer)
-        Refusal::Failed(why) => why,
-        other => format!("{other:?}"),
+        Refusal::NotYours | Refusal::NotOffered => Failure::new(
+            "not_this_worlds",
+            "That is not something of this world's that may be shared: a picture VRChat took in it, or a 3D picture the bridge took in it, of a world a Unity project here makes.", // i18n: not shown (an AI client reads it in the tool's answer)
+            "unity_world status lists them in here.", // i18n: not shown
+        ),
+        Refusal::Publishing => Failure::new("being_shared", "That is being shared already.", "unity_world status shows how it goes.").retry_after(60), // i18n: not shown (an AI client reads it)
+        Refusal::Failed(why) => Failure::new("upload_failed", why, "Tell the person: reconstruct it first, or sign in to Orbiters."), // i18n: not shown (an AI client reads it)
+        other => Failure::new("upload_failed", format!("{other:?}"), "Tell the person if it stays."), // i18n: not shown (an AI client reads it)
     }
 }
 
 impl super::projects::Host for RealProjectsHost {
-    fn upload_pictures(&self, world_id: &str, names: &[String]) -> Result<(), String> {
-        let media = self.0.world_media(world_id).map_err(words)?;
+    fn upload_pictures(&self, world_id: &str, names: &[String]) -> Result<(), Failure> {
+        let media = self.0.world_media(world_id).map_err(media_failure)?;
         let chosen: Option<Vec<_>> = names.iter().map(|n| media.newest.iter().find(|p| p.name == *n).map(|p| p.handle.clone())).collect();
-        self.0.share_media(&chosen.ok_or_else(|| words(Refusal::NotYours))?).map_err(words)
+        self.0.share_media(&chosen.ok_or_else(|| media_failure(Refusal::NotYours))?).map_err(media_failure)
     }
 
-    fn upload_preview(&self, world_id: &str, name: &str) -> Result<(), String> {
-        let media = self.0.world_media(world_id).map_err(words)?;
-        let capture = media.captures.iter().find(|c| c.name == name).ok_or_else(|| words(Refusal::NotYours))?;
-        self.0.share_media(std::slice::from_ref(&capture.handle)).map_err(words)
+    fn upload_preview(&self, world_id: &str, name: &str) -> Result<(), Failure> {
+        let media = self.0.world_media(world_id).map_err(media_failure)?;
+        let capture = media.captures.iter().find(|c| c.name == name).ok_or_else(|| media_failure(Refusal::NotYours))?;
+        self.0.share_media(std::slice::from_ref(&capture.handle)).map_err(media_failure)
     }
 
     fn uploads(&self, world_id: &str) -> serde_json::Value {
@@ -549,7 +570,6 @@ impl super::game::Feedback for RealFeedback {
                 world: world.to_string(),
                 loading: known.loading,
                 labels: known.labels.into_iter().map(|(id, count, mine)| LabelCount { id, count, mine }).collect(),
-                justification: known.reason,
                 pending: known.pending,
                 error: known.error,
                 ..Default::default()
@@ -585,7 +605,7 @@ fn label_failure(refusal: Refusal) -> Failure {
 mod tests {
     use super::*;
     use crate::addon::host::fake::Fake;
-    use crate::addon::host::{GameLine, Place};
+    use crate::addon::host::Place;
 
     fn plan() -> LaunchPlan {
         LaunchPlan { world_id: "wrld_x".into(), instance: "1~private(usr_x)".into(), width: 1280, height: 720, profile: None, osc: None, vr: false }
@@ -624,7 +644,11 @@ mod tests {
     #[test]
     fn nothing_of_the_person_s_vrchat_is_read() {
         let host = Arc::new(Fake::default());
-        host.state.lock().unwrap().games = Some(vec![GameLine { pid: 77, profile: 0, desktop: Some(true), camera: Some(true), driver: DrivenBy::Person, mine: None, target: true, chosen: false }]);
+        {
+            let mut state = host.state.lock().unwrap();
+            state.games = Some(Vec::new());
+            state.others = vec![77];
+        }
         let game = RealGame::new(host.clone(), PathBuf::new());
         let seen = game.seen();
         assert_eq!((seen.running, seen.pid), (true, Some(77)));
@@ -653,10 +677,14 @@ mod tests {
             (Refusal::AskedPerson(Class::Publish), "waiting_for_person", Some(60)),
             (Refusal::Declined(Class::Delete), "declined_by_person", None),
             (Refusal::Paused, "paused_by_person", Some(30)),
+            (Refusal::AnswerLapsed(Class::Publish), "answer_too_late", None),
+            (Refusal::QuestionsFull, "too_many_questions", Some(120)),
         ] {
             let failure = api_failure(refusal.clone(), "x");
             assert_eq!((failure.code, failure.retry_after_s), (code, wait));
-            assert_eq!((start_failure(refusal.clone()).code, picture_failure(refusal.clone()).code, label_failure(refusal).code), (code, code, code));
+            assert_eq!((start_failure(refusal.clone()).code, picture_failure(refusal.clone()).code, label_failure(refusal.clone()).code), (code, code, code));
+            // verify2-r24 M7: a world's media too, as the project tools hand it on.
+            assert_eq!((media_failure(refusal.clone()).code, media_failure(refusal).retry_after_s), (code, wait));
         }
     }
 

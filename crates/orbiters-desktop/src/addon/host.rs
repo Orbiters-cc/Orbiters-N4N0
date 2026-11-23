@@ -1,8 +1,8 @@
 //! What the app gives its add-on: [`Host`], and the plain data that crosses. The tray service's controller implements it
 //! (`controller/addon_host/`); nothing of the app's own insides goes through, and nothing of the add-on's is named here.
 //!
-//! **The app is the trusted side; what is on the other side of this trait is not.** It may be wrong, replaced, or another
-//! program one day. Nothing here relies on the caller having checked anything first:
+//! **The app is the trusted side; what is on the other side of this trait is its add-on**: the app's own program, which may be
+//! wrong, stale or late all the same. Nothing here relies on the caller having checked anything first:
 //!
 //! - **The person's word first.** Every request is refused ([`Refusal::NotAuthorised`]) unless the server says this account
 //!   may have the add-on (recently enough) and the person has it on in Settings. The person's Pause there refuses every
@@ -16,6 +16,10 @@
 //!   by the app, never told to it.
 //! - **What reaches outside asks the person** ([`Class`]): a permission they switched on for that kind of thing, or their
 //!   answer to this very request. Off until then.
+//! - **An effect is judged as it happens**, not as it is asked: the identity, the session, Pause, the person's word, whose
+//!   everything named is, and the product's rules on what is seen then (a game is acted in only while it is in a private
+//!   instance made for it). What is queued or done in steps is judged at each (`controller/addon_host/permit.rs`, which also
+//!   says against what the host holds, and against what it does not).
 //! - **Leases, not states.** A start reserved, the camera lent: bounded, released when the session ends, and the person's
 //!   before anybody's. Nothing queued outlives the identity or the session it was asked under.
 
@@ -85,6 +89,10 @@ pub enum Refusal {
     AskedPerson(Class),
     /// The person said no to this very request.
     Declined(Class),
+    /// They said yes, and it was made again too late: asked once more, they are asked again.
+    AnswerLapsed(Class),
+    /// As many of its requests wait for the person as may: nothing was asked.
+    QuestionsFull,
     /// Not on this computer.
     NotHere,
     /// VRChat's API said no.
@@ -107,6 +115,8 @@ pub enum Refusal {
     StartFailed(String),
     /// The game asked about is gone, or not up yet.
     GameGone,
+    /// The game is not in a private instance made for the add-on, nor of its own account's.
+    NotPrivate,
     /// The game could not be asked to close.
     CloseFailed(String),
     /// The person chose that VRChat for their own pictures.
@@ -125,7 +135,7 @@ pub enum Refusal {
     CameraClosed,
     /// The picture did not start.
     CaptureFailed(String),
-    /// The record of the add-on's own pictures cannot be kept: none is taken.
+    /// What the app keeps of the add-on's doings cannot be written: nothing is done that it could not show.
     RecordsUnkept,
     /// Not a capture of this computer's any more.
     NotACapture,
@@ -174,25 +184,14 @@ pub struct Authority {
     pub enabled: bool,
 }
 
-/// Who a VRChat on this computer is driven by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DrivenBy {
-    Person,
-    /// An agent's: this session's own when [`GameLine::mine`] says which.
-    Agent,
-    /// Nobody now: it was started beside the person's for a session that is gone.
-    Left,
-}
-
-/// A VRChat on this computer, with nothing of whose account it is or where it is.
+/// One of this session's own VRChats, as the roster has it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GameLine {
     pub pid: u32,
     pub profile: u32,
     pub desktop: Option<bool>,
     pub camera: Option<bool>,
-    pub driver: DrivenBy,
-    pub mine: Option<GameHandle>,
+    pub mine: GameHandle,
     /// The app's pictures are taken in it.
     pub target: bool,
     /// The person chose it.
@@ -214,13 +213,18 @@ pub struct Limits {
 pub struct State {
     /// The VRChat account signed in in Settings, by its id alone: what its private instances are checked against.
     pub vrchat_user: Option<String>,
-    /// The app records, whoever's recording it is.
+    /// The app records, for this session; and whoever's recording it is.
     pub recording: bool,
+    pub busy: bool,
     /// The camera is lent to one of the add-on's games.
     pub lent: Option<GameHandle>,
     pub steamvr: bool,
-    /// Every VRChat running, once they were looked at.
+    /// This session's own VRChats, once those running were looked at.
     pub games: Option<Vec<GameLine>>,
+    /// Any other running here, by its process alone: none of it is the add-on's to act on.
+    pub others: Vec<u32>,
+    /// Those started beside the person's for a session that is gone.
+    pub left: Vec<u32>,
     /// The reconstruction running now, when it is of one of the add-on's own pictures.
     pub reconstruction: Option<ReconstructionSeen>,
     /// The add-on's own pictures waiting for theirs, next first, and what the queue waits for.
@@ -445,14 +449,12 @@ pub struct LabelsSeen {
     pub loading: bool,
     /// How many gave each label, and whether the account did.
     pub labels: Vec<(String, u32, bool)>,
-    /// The account's own words for the label that needs some.
-    pub reason: Option<String>,
     /// Changes of the account's not sent yet.
     pub pending: u32,
     pub error: Option<String>,
 }
 
-/// What this computer has of a world that could be shared.
+/// What this computer has of a Unity project's world that could be shared.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaSeen {
     pub name: Option<String>,
@@ -523,7 +525,8 @@ pub trait Host: Send + Sync {
     /// Starts a VRChat for the add-on. The lease it was given goes with it, whatever comes of the start.
     fn start_game(&self, lease: Option<LeaseHandle>, start: &Start) -> Result<GameHandle, Refusal>;
     /// The VRChat the app itself started for the add-on on that profile earlier, for this same member, when it still runs
-    /// (an app restarted, a session that ended): proven by the app's own record of the start and the game's own log.
+    /// (an app restarted, a session that ended): that very process and its own log, as the app recorded them when it found
+    /// them, under the identity it was started under.
     fn resume_game(&self, profile: u32) -> Result<GameHandle, Refusal>;
     fn game(&self, game: &GameHandle) -> Result<GameSeen, Refusal>;
     /// Asks the game of a shared start to quit, as its own Quit does: that session only, never forced.
@@ -572,9 +575,11 @@ pub trait Host: Send + Sync {
 
     // ---- Unity projects (only what needs the app; the rest is `orbiters_projects`) ----
 
-    /// What this computer has of a world.
+    /// What this computer has of a Unity project's world that may be shared: the add-on's own pictures of it, and the person's
+    /// VRChat pictures.
     fn world_media(&self, world: &str) -> Result<MediaSeen, Refusal>;
-    /// Shares pictures of one world, or one capture as its 3D preview. Asks [`Class::Publish`].
+    /// Shares one of the add-on's own captures of a Unity project's world as its 3D view (asks [`Class::Publish`]), or the
+    /// person's VRChat pictures of it (asks [`Class::Pictures`], each time, with their names).
     fn share_media(&self, media: &[MediaHandle]) -> Result<(), Refusal>;
     /// Something the Unity projects tab shows changed: its window looks again.
     fn projects_changed(&self);

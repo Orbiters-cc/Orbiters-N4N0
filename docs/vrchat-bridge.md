@@ -53,29 +53,49 @@ Needed as well: signed in to VRChat in Settings (private instances are made with
 
 ## What the app allows it
 
-The bridge acts through one seam (`addon/host.rs`), and the app's side of it (`controller/addon_host/`) trusts nothing that comes
-through. It is written as if the bridge were another program:
+The bridge acts through one seam (`addon/host.rs`), and the app's side of it is `controller/addon_host/`.
+
+**Against what it holds.** The bridge is the app's own program: built from the private repository, signed with the add-on's own key,
+verified by the app before every start, and talking over a channel only the app opened. The host does not have to defeat a bridge made
+to harm, nor another program of the same user that edits that user's files (the permissions and records beside the settings are as safe
+as the settings are; what this run of the app recorded is held in its own memory, and what comes from a file is checked again at every
+use). What it guarantees, against mistakes, stale state and timing in either program: nothing of the person's (their VRChat, recording,
+captures, uploads, labels, account) is affected but by a consent that is theirs; every effect is authorised as it happens, for the
+identity and the session that asked; the product's rules (private instances only, the person first, Pause) hold whatever is asked.
 
 - **Handles.** A VRChat, a reserved start, a private instance, a picture, a world's media: each is named by a handle the app issued for
   something it did or found itself (122 random bits, for one session of the add-on, under one Orbiters identity). Nothing takes a
   process id, a path, a port, a recording number or a capture's name. Anything else is refused and nothing happens
   (`every_request_of_the_host_is_in_the_table`, `a_handle_that_is_not_the_caller_s_does_nothing_whatever_is_asked_with_it`).
+- **Leave for each effect** (`permit.rs`). What does anything (a start, a loan of the camera, a recording and each split of it, a
+  publication and each request of it, a deletion, a label and its sending, a switch, a share) is judged whole right as it is done:
+  session, identity, the server's and the person's switch, Pause, the person's word for exactly this, whose every object named is, and
+  the rules on what is seen then (a camera is lent, and a picture taken, only while its game is arrived in a private instance made for
+  it or of its own account). `outside.rs` has all there is to do, and nothing of it can be called without that leave (`Permit`,
+  `Sending`). What is queued, tried again or done in steps keeps what and for whom, and asks at every step. The test
+  `an_effect_does_not_happen_once_anything_it_stands_on_is_gone` takes each of those away between asking and doing, for every effect.
 - **The app sees for itself.** It composes the command line, starts VRChat, and pairs the process, its log and its ports with that
-  start (`games.rs`); it reads the camera's state from that game's own OSCQuery service; it records whose picture is whose as the
-  worker begins it (`receipts.rs`, `addon-receipts.json`). What it has no record of is the person's: pictures and worlds from before
-  this record, a file that cannot be read.
+  start (`games.rs`), on a Mac by the log whose arguments list that launch's own link; it reads the camera's state from that game's own
+  OSCQuery service; it records whose picture is whose: in its table before the worker is told to start, bound to the folder (its
+  identity on its disk and a marker in it, `addon.json`) as the worker begins each session of it, or the recording stops (`receipts.rs`,
+  `addon-records.json`). A VRChat left running is taken up again only as the very process and log that start became. What has no record
+  is the person's: pictures and worlds from before this record, one moved elsewhere, a file that cannot be read.
 - **The person's word** (`consent.rs`, `addon-permissions.json`, per member). Settings, Experimental, What agents may do:
 
   | What | Off | On |
   | --- | --- | --- |
   | Make private instances (on the app's VRChat account) | refused (`needs_permission`) | done |
   | Label worlds | refused (`needs_permission`) | done |
-  | Publish to Orbiters (pictures, world media) | each one asks (`waiting_for_person`) | done |
+  | Publish to Orbiters (pictures it took, also as a Unity world's 3D view) | each one asks (`waiting_for_person`) | done |
   | Delete its own pictures' files | each one asks | done |
+  | Share the person's VRChat pictures of a Unity world | each one asks, with the files' names | cannot be allowed once and for all |
   | Switch Orbiters' environment | each one asks | cannot be allowed once and for all |
 
-  A question shows in a card of the window and in Settings for ten minutes, and names what it is about; the same call made again after
-  a yes does it, once. What was done with a permission is listed there. Settings' Pause refuses every effect, whatever the bridge does.
+  A question shows in a card of the window and in Settings for ten minutes, and names exactly what (the picture by its world and when
+  it was taken, where it goes, for whom, what it replaces); the same call made again after a yes does it, once (made too late:
+  `answer_too_late`, and the next call asks anew; more than three waiting: `too_many_questions`, and nothing was asked). What was done
+  with a permission is listed there, with what came of it. Settings' Pause refuses every effect, ends the bridge's own recording and
+  gives the camera back; Stop also forgets what was asked and allowed. Both are there whatever the bridge says of itself.
 - **Leases end.** A reserved start (120 s), a mark of a start that never came up (10 min), the camera (130 s, and the person's at any
   press on Record or choice of a VRChat), reconstructions held (derived from what is starting): all of it ends with the session, the
   identity or the grant. A publication waiting in the queue is dropped when any of them changes.
@@ -102,7 +122,7 @@ through. It is written as if the bridge were another program:
 | `map_check` | The same map on a camera point, an `aim` from the camera, a `walk` from the avatar or a `walk_to`: free, near_solid, solid, unknown or outside; how far a walk is clear and what stops it. `aim_camera` and `walk` add this as a `map` note (a warning, never a refusal). |
 | `orbiters_environment` | Reads or switches the app's Orbiters environment (Settings' Development environment switch: account, labels, publishing, update feed, links), saying what changes; refused while labels wait; logged. `get_state.orbiters` always says it. |
 | `publish_3d_picture` | Publishes a reconstructed picture the bridge took to the active environment, as Photos & captures' share does (public, or private: an upload kept on the account and listed nowhere; the same upload records), answering the item's id and link. One at a time in the order asked; a 429 from Orbiters holds the queue for its `Retry-After` (answered `rate_limited` with `retry_after_s`) and it goes on by itself, never sending again what Orbiters accepted. One public capture per account and world: a world's others go private, the best public last. |
-| `pictures` | Every picture the bridge took, kept across restarts in `bridge-journal.json` (and those found in the sessions folder: 3D pictures in a strict private instance of a side session's own account, never the person's), with size on disk, reconstruction and publishing. |
+| `pictures` | Every picture the bridge took, kept across restarts in `bridge-journal.json`, with size on disk, reconstruction and publishing. |
 | `free_picture_files` | `capture_files`: keyframes, depth and leftover runs once reconstructed (`cleanup::drop_recording`: what a share reads stays); `everything`: the whole folder once published (or nothing can be). `get_state.disks` and `disk_warning` say the room left. |
 | `world_labels` | N4N0's world labels (the fixed list of contracts `Schemas/world-feedback-labels.json`, with the reason `ai-world` needs), a world's labels with their counts and the account's own, and the Orbiters account and server labels go under. Default: the session's world. |
 | `label_world` | Gives (`add`) or takes back (`remove`) labels on a world a bridge session arrived in (kept across restarts), through the very queue a person's Label it on the worlds page uses (`Controller::world_feedback_ask`): same rules, account and limits (120 changes an hour, one per world). Anything outside the list is refused and nothing is sent; no Orbiters account, `orbiters_not_signed_in`. The descriptions say labels are a published, person-facing judgement, given only for what the agent saw. |

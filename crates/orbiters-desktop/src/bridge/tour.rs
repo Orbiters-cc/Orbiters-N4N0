@@ -56,7 +56,7 @@ pub fn list() -> Vec<Value> {
         json!({
             "name": "pictures",
             "title": "List the pictures taken",
-            "description": "The 3D pictures this bridge's sessions took, newest first, kept across restarts of the app (and those taken before the app kept them, found in the sessions folder by their instance: a strict private instance of a side session's own VRChat account, never the person's): each one's world, length, size on this computer, reconstruction (waiting, running, done, failed) and publishing (none, running, done with id and link, failed) in the active environment. With picture: that one. unpublished: only those not published yet.",
+            "description": "The 3D pictures this bridge's sessions took, newest first, kept across restarts of the app (one that Orbiters - N4N0 has no record of, taken before it kept any, may still be listed: it is the person's, and cannot be published or freed here; they do that themselves in Photos & captures): each one's world, length, size on this computer, reconstruction (waiting, running, done, failed) and publishing (none, running, done with id and link, failed) in the active environment. With picture: that one. unpublished: only those not published yet.",
             "inputSchema": { "type": "object", "properties": {
                 "picture": { "type": "string" },
                 "unpublished": { "type": "boolean" },
@@ -162,8 +162,7 @@ impl Bridge {
             .retry_after(30));
         }
         let journal: Vec<String> = self.journal.lock().unwrap().pictures.iter().rev().take(200).map(|p| p.session.clone()).collect();
-        let dir = publish.sessions_dir();
-        if journal.iter().any(|s| matches!(publish.published(&dir.join(s)), PublishSeen::Running { .. } | PublishSeen::RateLimited { .. })) {
+        if journal.iter().any(|s| matches!(publish.published(&publish.dir_of(s)), PublishSeen::Running { .. } | PublishSeen::RateLimited { .. })) {
             return Err(Failure::new("publish_under_way", "A picture is being published to the active environment.", "Wait for it (pictures), then switch.").retry_after(30));
         }
         publish.set_environment(development)?;
@@ -210,11 +209,11 @@ impl Bridge {
                 "Pass a session name from take_3d_picture's answer, or from pictures.",
             ));
         };
-        Ok((publish.sessions_dir().join(&picture.session), picture))
+        Ok((publish.dir_of(&picture.session), picture))
     }
 
     fn picture_entry(&self, publish: &dyn Publish, picture: &journal::Picture) -> Value {
-        let dir = publish.sessions_dir().join(&picture.session);
+        let dir = publish.dir_of(&picture.session);
         let here = dir.is_dir();
         let seen = self.game.seen();
         json!({
@@ -240,10 +239,9 @@ impl Bridge {
         let limit = args["limit"].as_u64().unwrap_or(30).clamp(1, 200) as usize;
         let unpublished = args["unpublished"].as_bool().unwrap_or(false);
         let all: Vec<journal::Picture> = self.journal.lock().unwrap().pictures.iter().rev().cloned().collect();
-        let dir = publish.sessions_dir();
         let listed: Vec<Value> = all
             .iter()
-            .filter(|p| !unpublished || !matches!(publish.published(&dir.join(&p.session)), PublishSeen::Done { .. }))
+            .filter(|p| !unpublished || !matches!(publish.published(&publish.dir_of(&p.session)), PublishSeen::Done { .. }))
             .take(limit)
             .map(|p| self.picture_entry(&*publish, p))
             .collect();
@@ -366,7 +364,7 @@ impl Bridge {
         }
         if everything {
             // The world's map keeps what this picture saw (map_tool.rs).
-            self.map_keep(&publish.sessions_dir(), &picture.session);
+            self.map_keep(&publish.dir_of(&picture.session), &picture.session);
         }
         let freed = publish.delete(&dir, everything)?;
         let what = if everything { "everything" } else { "capture_files" };

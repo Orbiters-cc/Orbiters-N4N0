@@ -96,7 +96,7 @@ impl Maps {
     }
 
     /// A picture's share: kept, or read from its folder (and kept).
-    fn capture(&self, sessions_dir: &std::path::Path, session: &str) -> Result<Arc<Capture>, String> {
+    fn capture(&self, dir: &std::path::Path, session: &str) -> Result<Arc<Capture>, String> {
         if let Some(c) = self.captures.lock().unwrap().get(session) {
             return Ok(c);
         }
@@ -107,11 +107,10 @@ impl Maps {
             self.captures.lock().unwrap().insert(session, c.clone());
             return Ok(c);
         }
-        let dir = sessions_dir.join(session);
         if !dir.is_dir() {
             return Err("its files were deleted before a map was made of it".into());
         }
-        let c = Arc::new(Capture::read(&dir)?);
+        let c = Arc::new(Capture::read(dir)?);
         if let Some(file) = self.file(session) {
             if let Some(parent) = file.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -131,8 +130,8 @@ impl Maps {
     }
 
     /// Takes a picture's share before its folder is deleted, so the world's map keeps it.
-    pub fn keep_before_delete(&self, sessions_dir: &std::path::Path, session: &str) {
-        let _ = self.capture(sessions_dir, session);
+    pub fn keep_before_delete(&self, dir: &std::path::Path, session: &str) {
+        let _ = self.capture(dir, session);
     }
 
     fn record(&self, session: &str, world: Option<&str>, m: Move) {
@@ -250,7 +249,8 @@ impl Bridge {
     /// The map of a world from its finished pictures (or `only` of them), built once for the same pictures. Also what was
     /// left out and why.
     fn world_map(&self, world: &str, only: Option<&[String]>) -> Result<(Arc<Map>, Vec<Value>), Failure> {
-        let sessions_dir = self.publish.lock().unwrap().as_ref().map(|p| p.sessions_dir()).unwrap_or_default();
+        let publish = self.publish.lock().unwrap().clone();
+        let dir_of = |session: &str| publish.as_ref().map(|p| p.dir_of(session)).unwrap_or_default();
         let mut pictures: Vec<super::journal::Picture> =
             self.journal.lock().unwrap().pictures.iter().filter(|p| p.world_id.as_deref().is_some_and(|w| w.eq_ignore_ascii_case(world))).cloned().collect();
         if let Some(only) = only {
@@ -260,12 +260,13 @@ impl Bridge {
         let mut used = Vec::new();
         let mut left_out = Vec::new();
         for p in &pictures {
-            let state = if sessions_dir.join(&p.session).is_dir() { self.reconstruction_of(&self.main, &sessions_dir.join(&p.session), &self.game.seen())["state"].as_str().unwrap_or("none").to_string() } else { "done".into() };
+            let dir = dir_of(&p.session);
+            let state = if dir.is_dir() { self.reconstruction_of(&self.main, &dir, &self.game.seen())["state"].as_str().unwrap_or("none").to_string() } else { "done".into() };
             if matches!(state.as_str(), "running" | "waiting" | "recording") {
                 left_out.push(json!({ "picture": p.session, "why": format!("its reconstruction is {state}") }));
                 continue;
             }
-            match self.maps.capture(&sessions_dir, &p.session) {
+            match self.maps.capture(&dir, &p.session) {
                 Ok(c) => used.push(c),
                 Err(why) => left_out.push(json!({ "picture": p.session, "why": why })),
             }
@@ -565,8 +566,8 @@ impl Bridge {
     }
 
     /// Keeps a picture's share of its world's map before its files go.
-    pub(super) fn map_keep(&self, sessions_dir: &std::path::Path, session: &str) {
-        self.maps.keep_before_delete(sessions_dir, session);
+    pub(super) fn map_keep(&self, dir: &std::path::Path, session: &str) {
+        self.maps.keep_before_delete(dir, session);
     }
 
     /// Keeps the maps' pictures in `dir` from now on.

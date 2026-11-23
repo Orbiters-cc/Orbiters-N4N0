@@ -303,6 +303,10 @@ pub trait Publish: Send + Sync {
     fn set_environment(&self, development: bool) -> Result<(), Failure>;
     /// The sessions folder (pictures are named by their folder in it).
     fn sessions_dir(&self) -> PathBuf;
+    /// The folder of the picture named `session`: where it is, which need not be where the next one goes.
+    fn dir_of(&self, session: &str) -> PathBuf {
+        self.sessions_dir().join(session)
+    }
     /// Whether pictures from before the journal knew them may be taken in (journal.rs `adopt`).
     fn takes_old_pictures(&self) -> bool {
         true

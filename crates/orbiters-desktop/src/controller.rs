@@ -540,6 +540,7 @@ pub mod update;
 mod videos;
 pub(crate) mod vrchats;
 pub mod translate;
+mod through;
 pub mod travel;
 pub mod vrchat_data;
 pub mod vrchat_login;
@@ -1284,7 +1285,7 @@ impl Controller {
         // The add-on's start: only while what it was accepted on still stands. Anybody else's: the camera is the person's.
         if !rollover && !importing {
             match camera_loan::addon_start() {
-                Some(start) => anyhow::ensure!((start.may)(), "{}", tr("Finish the current capture first.")),
+                Some(start) => drop((start.leave)(camera_loan::StartStep::Asked)?),
                 None => self.person_takes_camera(),
             }
         }
@@ -1324,8 +1325,13 @@ impl Controller {
         } else {
             self.capture_serial.fetch_add(1, Ordering::AcqRel) + 1
         };
+        // Accepted for the add-on: written down as its own here, before the worker is told anything, or not started.
         if let Some(start) = camera_loan::addon_start().filter(|_| !rollover) {
-            (start.accepted)(number);
+            if let Err(refused) = (start.leave)(camera_loan::StartStep::Accepted(number)) {
+                // Refused, it takes no number (under the gate: no other start took one since).
+                self.capture_serial.store(number - 1, Ordering::Release);
+                return Err(refused);
+            }
         }
         let cmd = StartCapture {
             source: source.clone(),
@@ -1381,13 +1387,16 @@ impl Controller {
             let world = self.burst.lock().unwrap().picture_mode() == Some(orbiters_core::settings::PictureMode::World);
             self.start_hide_self(&vrchat, drive_camera, world);
         }
+        // The add-on's: for as long as that took, too.
+        let refused = camera_loan::addon_start().filter(|_| !rollover).is_some_and(|start| (start.leave)(camera_loan::StartStep::Sent(number)).is_err());
         let sent = {
             let mut osc = self.osc_values.lock().unwrap();
             // A stop came while VRChat's values were read: nothing starts. Checked under the lock `stop_capture`
             // takes to send its Stop, so a stop that comes later reaches the worker after this Start.
             if self.snapshot.lock().unwrap().capture.state == CaptureState::Stopping
                 || self.stop_generation.load(Ordering::Acquire) != stop_generation
-                || (spout && self.view().camera_open_said != Some(true)) {
+                || (spout && self.view().camera_open_said != Some(true))
+                || refused {
                 None
             } else {
                 // The previous session (a world change restarts it) gets its last values first.
@@ -3494,7 +3503,11 @@ fn spawn_watchers(ctl: Shared) {
                 };
                 let paused = state == CaptureState::Paused;
                 if split.take(state == CaptureState::Recording || paused, Instant::now()) {
-                    if split_session {
+                    let number = ctl.recording_number();
+                    if !ctl.recording_may_go_on(number) {
+                        // The add-on's picture does not follow its game out of its own private instance.
+                        let _ = ctl.stop_capture(StopOf::Recording(number));
+                    } else if split_session {
                         let source = ctl.last_source.lock().unwrap().clone();
                         if let Some(source) = source {
                             let from_osc = ctl.snapshot.lock().unwrap().capture.from_osc;

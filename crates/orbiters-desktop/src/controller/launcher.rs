@@ -1828,6 +1828,7 @@ impl Controller {
     }
 
     fn launcher_play(self: &Shared, mode: LaunchMode, destination: Option<Place>, account: Option<&str>) -> Notice {
+        self.addon_yields_start();
         if !self.view().launcher.possible.play {
             return Notice::Error(tr("VRChat runs on another device: Play works on the computer that runs it.").into());
         }
@@ -2053,6 +2054,7 @@ impl Controller {
     ///
     /// [`vrchat_launch::arguments_on`]: orbiters_core::vrchat_launch::arguments_on
     fn launcher_play_on(self: &Shared, mode: LaunchMode, profile: u32, destination: Option<Place>, account: Option<&str>) -> Notice {
+        self.addon_yields_start();
         if !self.view().launcher.possible.play {
             return Notice::Error(tr("VRChat runs on another device: Play works on the computer that runs it.").into());
         }

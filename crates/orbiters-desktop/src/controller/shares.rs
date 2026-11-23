@@ -1,4 +1,5 @@
 //! Background jobs for the gallery and its sharing dialogs. No disk or HTTP work in the painting code.
+use super::through::{Leave, Through};
 use orbiters_core::{
     account::{self, Api, Server},
     explicit::Content,
@@ -237,6 +238,11 @@ impl Whose {
         Self { server, api: Api::new(server), token: account.token, user: account.user }
     }
 
+    /// Orbiters as them, with `leave` taken before each thing it changes.
+    fn through(&self, leave: Leave) -> Through {
+        Through::new(self.api.clone(), self.token.clone(), leave)
+    }
+
     /// Their API and credential.
     pub fn api(&self) -> (Api, String) {
         (self.api.clone(), self.token.clone())
@@ -259,10 +265,10 @@ pub(super) fn signed_out() -> anyhow::Error {
 
 fn run_request(request: Request, whose: &Whose, report: Report) -> anyhow::Result<Outcome> {
     match request.operation {
-        Operation::Share(r) if request.extra.is_empty() => share_as(whose, request.entry, r, report).map(Outcome::Shared),
+        Operation::Share(r) if request.extra.is_empty() => share_as(whose, Leave::Person, request.entry, r, report).map(Outcome::Shared),
         Operation::Share(r) => {
             let entries = std::iter::once(request.entry).chain(request.extra).collect();
-            share_all(entries, report, |entry| share_as(whose, entry, r.clone(), &|_| {})).map(Outcome::Shared)
+            share_all(entries, report, |entry| share_as(whose, Leave::Person, entry, r.clone(), &|_| {})).map(Outcome::Shared)
         }
         Operation::Unshare(r) => unshare(whose, request.entry, r).map(Outcome::Unshared),
         Operation::Answer { id, approve, acknowledge_explicit } => {
@@ -1034,6 +1040,14 @@ pub fn keep_pictures_on_orbiters(dir: &Path) -> Vec<String> {
     }
     problems
 }
+/// Whether the capture in `dir` was uploaded by an account of this computer whose record of it has no picture on Orbiters: its
+/// gallery card would be left without one. Read here only, from the records: nothing is asked of Orbiters, nor changed.
+pub fn card_needs_folder(dir: &Path) -> bool {
+    [Server::Production, Server::Development].into_iter().any(|server| Whose::saved(server).and_then(|w| w.records()).is_ok_and(|file| card_needs_folder_in(&file, dir)))
+}
+fn card_needs_folder_in(records: &Path, dir: &Path) -> bool {
+    read_records(records).into_iter().any(|r| r.path == dir && r.uploaded.kind == Kind::Capture && !r.item.as_ref().and_then(|i| i.capture.as_ref()).is_some_and(|c| c.picture_url.is_some()))
+}
 /// [`keep_pictures_on_orbiters`] for one account's `records`: the capture's id when its picture was given now.
 pub(crate) fn keep_picture_with(api: &Api, token: &str, records: &Path, dir: &Path) -> anyhow::Result<Option<u64>> {
     let Some(record) = read_records(records).into_iter().find(|r| r.path == dir && r.uploaded.kind == Kind::Capture) else { return Ok(None) };
@@ -1100,35 +1114,11 @@ impl Drop for Changing {
 /// uploaded (as the gallery or its record says) is shared with one request, never sent or fetched again, unless it is a
 /// capture whose splats were edited since: its files on Orbiters are replaced first ([`update_with`]), so what is shared
 /// is what its 3D view shows. How long each step took goes to `%LOCALAPPDATA%/Orbiters/logs/shares.log`.
-/// Runs `share` on this thread for as long as `still` says yes: asked right before each thing it sends to Orbiters, and
-/// nothing more is sent once it says no.
-pub(super) fn while_still<R>(still: super::maps::Still, share: impl FnOnce() -> R) -> R {
-    struct Back(Option<super::maps::Still>);
-    impl Drop for Back {
-        fn drop(&mut self) {
-            STILL.with(|s| *s.borrow_mut() = self.0.take());
-        }
-    }
-    let _back = Back(STILL.with(|s| s.borrow_mut().replace(still)));
-    share()
-}
-
-thread_local! {
-    static STILL: std::cell::RefCell<Option<super::maps::Still>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Nothing is sent on this thread any more, when what asked for it is over.
-fn still() -> anyhow::Result<()> {
-    let still = STILL.with(|s| s.borrow().clone());
-    anyhow::ensure!(still.is_none_or(|still| still()), "{}", tr("It was stopped."));
-    Ok(())
-}
-
-/// Shares as `whose`.
-pub(super) fn share_as(whose: &Whose, entry: Entry, request: shares::Share, report: Report) -> anyhow::Result<shares::Shared> {
+/// Shares as `whose`, for as long as `leave` is had.
+pub(super) fn share_as(whose: &Whose, leave: Leave, entry: Entry, request: shares::Share, report: Report) -> anyhow::Result<shares::Shared> {
     let started = Instant::now();
     let mut steps = Vec::new();
-    let result = share_with(&whose.api, &whose.token, whose.records(), &entry, &request, report, &mut steps, &super::maps::web_preview);
+    let result = share_with(&whose.through(leave), whose.records(), &entry, &request, report, &mut steps, &super::maps::web_preview);
     let whom = match (request.public, request.recipients.len()) {
         (true, 0) => "publicly".to_string(),
         (public, n) => format!("{}with {n} friend{}", if public { "publicly and " } else { "" }, if n == 1 { "" } else { "s" }), // i18n: not shown
@@ -1161,8 +1151,7 @@ fn removed_on_orbiters(e: &anyhow::Error) -> bool {
 /// asked to share it. It stayed unshareable for good before: every share asked the dead id again (CTL2-4).
 #[allow(clippy::too_many_arguments)]
 fn share_with(
-    api: &Api,
-    token: &str,
+    to: &Through,
     records: anyhow::Result<PathBuf>,
     entry: &Entry,
     request: &shares::Share,
@@ -1173,7 +1162,7 @@ fn share_with(
     let records = records.map_err(|e| e.to_string());
     let again = || records.clone().map_err(anyhow::Error::msg);
     let recorded = entry.local.as_ref().and_then(|l| records.as_ref().ok().and_then(|p| read_records(p).into_iter().find(|r| r.path == l.path())));
-    let result = share_with_once(api, token, again(), entry, request, report, steps, prepare);
+    let result = share_with_once(to, again(), entry, request, report, steps, prepare);
     let (Err(e), Some(record), Ok(file)) = (&result, recorded, records.as_ref()) else { return result };
     // Only the id this computer's record named, and only when the entry had no other (a listed item is Orbiters' word).
     let named = entry.remote.as_ref().is_none_or(|i| (i.kind, i.id) == (record.uploaded.kind, record.uploaded.id));
@@ -1185,14 +1174,13 @@ fn share_with(
     forget_record_of(file, &record.path, record.uploaded.kind, record.uploaded.id);
     let mut fresh = entry.clone();
     fresh.remote = None;
-    share_with_once(api, token, again(), &fresh, request, report, steps, prepare)
+    share_with_once(to, again(), &fresh, request, report, steps, prepare)
 }
 
 /// One try of [`share_with`].
 #[allow(clippy::too_many_arguments)]
 fn share_with_once(
-    api: &Api,
-    token: &str,
+    to: &Through,
     records: anyhow::Result<PathBuf>,
     entry: &Entry,
     request: &shares::Share,
@@ -1221,7 +1209,7 @@ fn share_with_once(
         if let Some(now) = edits_now(entry)? {
             if now != uploaded_edits && known.0 == Kind::Capture {
                 let records = records.as_ref().map(|p| *p).map_err(|e| anyhow::anyhow!("{e}"));
-                let (_, made_with) = update_with(api, token, records, entry, report, steps, prepare).map_err(|e| anyhow::anyhow!("{}", not_updated(&e)))?;
+                let (_, made_with) = update_with(to, records, entry, report, steps, prepare).map_err(|e| anyhow::anyhow!("{}", not_updated(&e)))?;
                 at = Instant::now();
                 uploaded_edits = made_with;
             }
@@ -1261,10 +1249,9 @@ fn share_with_once(
                 metadata.as_object_mut().unwrap().extend(view.as_object().unwrap().clone());
                 // The upload's progress callback must be 'static: it reports over a channel read here.
                 let (tx, rx) = std::sync::mpsc::channel();
-                still()?;
                 std::thread::scope(|scope| {
                     let sending = scope.spawn(|| {
-                        api.add_preview(token, &entry.world_id, files, sky.as_deref(), picture, &metadata, move |sent, total| {
+                        to.add_preview(&entry.world_id, files, sky.as_deref(), picture, &metadata, move |sent, total| {
                             let _ = tx.send((sent, total));
                         })
                     });
@@ -1285,13 +1272,12 @@ fn share_with_once(
                 let part = Part::file("pictures", name.as_ref(), "image/png", &clean.path)?;
                 metadata["takenAt"] = serde_json::json!([iso(entry.taken)]);
                 report(Stage::Sending { sent: 0, total: length });
-                still()?;
-                let result = api.add_shared_pictures(token, &entry.world_id, vec![part], &metadata)?;
+                let result = to.add_shared_pictures(&entry.world_id, vec![part], &metadata)?;
                 step(steps, "sent and stored", &mut at); // i18n: not shown
                 match result.added.into_iter().next() {
                     Some(uploaded) => uploaded,
                     None => {
-                        let item = api.capture_by_source_key(token, &entry.world_id, Kind::Picture, &source_key)?.ok_or_else(|| {
+                        let item = to.capture_by_source_key(&entry.world_id, Kind::Picture, &source_key)?.ok_or_else(|| {
                             anyhow::anyhow!("{}", tr("The server skipped this picture, but its source identity is not available yet. Refresh the gallery and retry."))
                         })?;
                         Uploaded { kind: item.kind, id: item.id, visibility: if item.public { "public" } else { "private" }.into(), explorer: None }
@@ -1316,7 +1302,7 @@ fn share_with_once(
         if now.as_deref() != Some(sent.as_str()) {
             if request.public {
                 let withdraw = shares::Unshare { public: true, recipients: Vec::new(), all: false };
-                if let Err(e) = api.unshare_capture(token, kind, id, &withdraw) {
+                if let Err(e) = to.take_back(kind, id, &withdraw) {
                     step(steps, &format!("could not take it back from the public ({e})"), &mut at); // i18n: not shown
                 }
             }
@@ -1332,20 +1318,19 @@ fn share_with_once(
     // share it with nobody is refused ("Choose someone to share with.", an agent's first publish, 2026-11-15), so a
     // private share with no recipient asks nothing more than the item, to remember it.
     if !request.public && request.recipients.is_empty() {
-        let mut item = api.capture_item(token, kind, id)?;
+        let mut item = to.capture_item(kind, id)?;
         step(steps, "kept private", &mut at); // i18n: not shown
-        give_picture(api, token, entry, &mut item, steps, &mut at);
+        give_picture(to, entry, &mut item, steps, &mut at);
         save_record(records, entry, &item)?;
         return Ok(shares::Shared::Item { item, explorer: None });
     }
     report(Stage::Sharing);
-    still()?;
-    let shared = api.share_capture(token, kind, id, request);
+    let shared = to.share_capture(kind, id, request);
     step(steps, "shared", &mut at);
     match shared {
         Ok(mut result) => {
             if let shares::Shared::Item { item, explorer } = &mut result {
-                give_picture(api, token, entry, item, steps, &mut at);
+                give_picture(to, entry, item, steps, &mut at);
                 save_record(records, entry, item)?;
                 *explorer = match (upload_explorer, explorer.take()) {
                     (Some(up), Some(shared)) => Some(up.then(shared)),
@@ -1357,7 +1342,7 @@ fn share_with_once(
         Err(e) => {
             // Uploaded but not shared: its item is remembered whole all the same, so the gallery shows it uploaded.
             if uploaded_now {
-                if let Ok(item) = api.capture_item(token, kind, id) {
+                if let Ok(item) = to.capture_item(kind, id) {
                     let _ = save_record(records, entry, &item);
                 }
             }
@@ -1369,12 +1354,12 @@ fn share_with_once(
 /// A capture of this account uploaded without its picture (one uploaded before captures had them, or while its picture
 /// could not leave the app) gets it now, public or private alike: every gallery's card of it shows that picture once its
 /// folder here is gone, and its public page's link previews show it. A failure is noted and changes nothing else.
-fn give_picture(api: &Api, token: &str, entry: &Entry, item: &mut Item, steps: &mut Vec<String>, at: &mut Instant) {
+fn give_picture(to: &Through, entry: &Entry, item: &mut Item, steps: &mut Vec<String>, at: &mut Instant) {
     let Some(Local::Session(dir)) = entry.local.as_ref() else { return };
-    if item.kind != Kind::Capture || !item.mine || item.capture.as_ref().is_none_or(|c| c.picture_url.is_some()) || still().is_err() {
+    if item.kind != Kind::Capture || !item.mine || item.capture.as_ref().is_none_or(|c| c.picture_url.is_some()) {
         return;
     }
-    match crate::capture_picture::jpeg(dir).map(|jpeg| api.set_capture_picture(token, item.id, jpeg)) {
+    match crate::capture_picture::jpeg(dir).map(|jpeg| to.set_capture_picture(item.id, jpeg)) {
         Some(Ok(with_picture)) => {
             *item = with_picture;
             step(steps, "gave it its picture", at); // i18n: not shown
@@ -1394,7 +1379,7 @@ fn update(whose: &Whose, entry: Entry, report: Report) -> anyhow::Result<(Item, 
     let result = {
         let _one = Changing::of(&entry, report);
         let records = whose.records();
-        update_with(&whose.api, &whose.token, records.as_deref().map_err(|e| anyhow::anyhow!("{e}")), &entry, report, &mut steps, &super::maps::web_preview)
+        update_with(&whose.through(Leave::Person), records.as_deref().map_err(|e| anyhow::anyhow!("{e}")), &entry, report, &mut steps, &super::maps::web_preview)
     };
     let end = match &result {
         Ok((item, _)) => format!(", revision {}", item.capture.as_ref().map_or(1, shares::Capture::revision)), // i18n: not shown
@@ -1417,15 +1402,15 @@ fn not_updated(e: &anyhow::Error) -> String {
 /// for its edits now by `prepare`, sent to replace those of that revision; the record then keeps the edits they were made
 /// with.
 fn update_with(
-    api: &Api,
-    token: &str,
+    to: &Through,
     records: anyhow::Result<&Path>,
     entry: &Entry,
     report: Report,
     steps: &mut Vec<String>,
     prepare: Prepare,
 ) -> anyhow::Result<(Item, String)> {
-    still()?;
+    // Nothing is prepared that could not be sent.
+    to.worth_it()?;
     let mut at = Instant::now();
     let Some(Local::Session(dir)) = entry.local.as_ref() else { anyhow::bail!("{}", tr("Only a 3D capture of this computer can be updated.")) };
     let record = records.as_ref().ok().and_then(|p| read_records(p).into_iter().find(|r| r.path == *dir));
@@ -1438,7 +1423,7 @@ fn update_with(
         .ok_or_else(|| anyhow::anyhow!("{}", tr("It is not uploaded yet: share it to upload it.")))?;
     // Damaged edits stop it before anything is asked of Orbiters.
     edits_now(entry)?;
-    let current = match api.capture_item(token, Kind::Capture, id) {
+    let current = match to.capture_item(Kind::Capture, id) {
         Ok(item) => item,
         Err(e) if e.downcast_ref::<orbiters_core::account::ApiError>().is_some_and(|a| a.status == 404) => {
             if let Ok(path) = records.as_ref() {
@@ -1468,7 +1453,7 @@ fn update_with(
     let (tx, rx) = std::sync::mpsc::channel();
     let sent = std::thread::scope(|scope| {
         let sending = scope.spawn(|| {
-            api.replace_capture_files(token, id, revision, files, sky.as_deref(), picture, &metadata, move |sent, total| {
+            to.replace_capture_files(id, revision, files, sky.as_deref(), picture, &metadata, move |sent, total| {
                 let _ = tx.send((sent, total));
             })
         });
@@ -1499,7 +1484,7 @@ fn update_with(
             let switched = if refused {
                 None
             } else {
-                api.capture_item(token, Kind::Capture, id).ok().filter(|now| now.capture.as_ref().map_or(1, shares::Capture::revision) == revision + 1)
+                to.capture_item(Kind::Capture, id).ok().filter(|now| now.capture.as_ref().map_or(1, shares::Capture::revision) == revision + 1)
             };
             match switched {
                 Some(now) => {
@@ -1536,7 +1521,7 @@ pub(crate) type SharedPrepare = std::sync::Arc<dyn Fn(&Path) -> anyhow::Result<s
 pub(crate) fn update_against(api: Api, records: PathBuf, prepare: SharedPrepare) -> TestWork {
     std::sync::Arc::new(move |request: Request, report: Report| {
         let _one = Changing::of(&request.entry, report);
-        update_with(&api, "token", Ok(records.as_path()), &request.entry, report, &mut Vec::new(), &*prepare)
+        update_with(&Through::new(api.clone(), "token".into(), Leave::Person), Ok(records.as_path()), &request.entry, report, &mut Vec::new(), &*prepare)
             .map(|(item, edits)| Outcome::Updated { item, edits })
             .map_err(|e| anyhow::anyhow!("{}", not_updated(&e)))
     })
@@ -1586,6 +1571,16 @@ fn download(whose: &Whose, item: Item) -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    // As the person, through a stand-in Orbiters.
+    #[allow(clippy::too_many_arguments)]
+    fn share_with(api: &Api, token: &str, records: anyhow::Result<PathBuf>, entry: &Entry, request: &shares::Share, report: Report, steps: &mut Vec<String>, prepare: Prepare) -> anyhow::Result<shares::Shared> {
+        super::share_with(&Through::new(api.clone(), token.into(), Leave::Person), records, entry, request, report, steps, prepare)
+    }
+
+    fn update_with(api: &Api, token: &str, records: anyhow::Result<&Path>, entry: &Entry, report: Report, steps: &mut Vec<String>, prepare: Prepare) -> anyhow::Result<(Item, String)> {
+        super::update_with(&Through::new(api.clone(), token.into(), Leave::Person), records, entry, report, steps, prepare)
+    }
     #[test]
     fn grouping_never_assigns_another_world_or_a_future_join() {
         let mut h = visited::History::default();
@@ -2012,6 +2007,55 @@ pub(crate) mod tests {
         let refused = update_with(&api, "token", Ok(records.as_path()), &entry, &|_| {}, &mut Vec::new(), &prepared).unwrap_err().to_string();
         assert!(refused.contains("only partly saved"), "{refused}");
         assert_eq!(requests(&seen), ["GET /captures/capture/3"], "nothing sent");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// verify2-r24 B9: a replacement being prepared is not sent once leave for it is refused: leave is taken right before the
+    /// first byte, on whatever thread sends it, and not before the preparation only. Nor is a share, its picture or a new
+    /// upload.
+    #[test]
+    fn a_prepared_change_is_not_sent_once_leave_is_refused() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let over = std::sync::Arc::new(AtomicBool::new(false));
+        let leave = || {
+            let over = over.clone();
+            Leave::Asked(std::sync::Arc::new(move || if over.load(Ordering::SeqCst) { anyhow::bail!("over") } else { Leave::Person.now() }))
+        };
+        let revokes = |s: &Path| {
+            let made = prepared(s);
+            over.store(true, Ordering::SeqCst);
+            made
+        };
+        let (dir, session, records, mut entry) = uploaded_session("leave", None);
+        entry.edits = Some(Ok(delete_splat(&session, 2)));
+        let answers = || vec![("GET /captures/capture/3", 200, capture_at(3, 1)), ("PUT /captures/capture/3/files", 200, capture_at(3, 2)), ("POST /captures/capture/3/share", 200, capture_at(3, 2))];
+        let (api, seen) = stand_in(answers());
+        let to = Through::new(api, "token".into(), leave());
+        assert!(super::update_with(&to, Ok(records.as_path()), &entry, &|_| {}, &mut Vec::new(), &revokes).is_err());
+        let sent = |seen: &Mutex<Vec<(String, Vec<u8>)>>| requests(seen).into_iter().filter(|r| !r.starts_with("GET ")).collect::<Vec<_>>();
+        assert!(sent(&seen).is_empty(), "the files are not replaced: {:?}", requests(&seen));
+        // From the start: not even prepared.
+        let (api, seen) = stand_in(answers());
+        let to = Through::new(api, "token".into(), leave());
+        assert!(super::update_with(&to, Ok(records.as_path()), &entry, &|_| {}, &mut Vec::new(), &|_| panic!("prepared for nothing")).is_err());
+        assert!(requests(&seen).is_empty());
+        // A share that updates first, then shares: neither.
+        over.store(false, Ordering::SeqCst);
+        let (api, seen) = stand_in(answers());
+        let to = Through::new(api, "token".into(), leave());
+        let request = shares::Share { public: true, ..Default::default() };
+        assert!(super::share_with(&to, Ok(records.clone()), &entry, &request, &|_| {}, &mut Vec::new(), &revokes).is_err());
+        assert!(sent(&seen).is_empty(), "nor is it shared: {:?}", requests(&seen));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// verify2-r24 B5: whether a deletion would leave a gallery card without its picture is read from the records here, and
+    /// nothing is asked of Orbiters for it.
+    #[test]
+    fn whether_a_card_needs_its_folder_is_read_here_only() {
+        let (dir, session, records, _) = uploaded_session("card", None);
+        assert!(card_needs_folder_in(&records, &session), "uploaded, its record names no picture");
+        assert!(!card_needs_folder_in(&records, &dir.join("another")) && !card_needs_folder_in(&dir.join("none.json"), &session));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

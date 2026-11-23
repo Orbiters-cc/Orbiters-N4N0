@@ -434,7 +434,7 @@ impl Session {
                     ctl.sides.launching(false);
                     return Err(Refusal::StartFailed(plain(words)));
                 }
-                if let Some(member) = ctl.member_of(epoch) {
+                if let Some(member) = ctl.member_key(epoch) {
                     let at = game.launched_at.duration_since(std::time::SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                     self.core.receipts.lock().unwrap().start(&member, profile, at);
                 }

@@ -167,7 +167,7 @@ impl Bench {
     fn accepted(&self, session: &Session, serial: u64) -> CaptureHandle {
         let mut inner = self.core.inner.lock().unwrap();
         let (epoch, handle) = (inner.epoch, CaptureHandle::issue());
-        let member = self.ctl.member_of(epoch).unwrap();
+        let member = self.ctl.member_key(epoch).unwrap();
         let new = Capture { handle: handle.clone(), session: session.id(), epoch, member, serial, world: Some((WORLD.into(), "A World".into())), dirs: Vec::new() };
         inner.captures.push(new);
         self.ctl.capture_serial.store(serial, Ordering::Release);

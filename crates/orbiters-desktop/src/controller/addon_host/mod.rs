@@ -210,7 +210,7 @@ impl Core {
         if changed {
             self.take_back(&ctl, |_, e| e == epoch);
         }
-        ctl.member_of(epoch).map(|_| epoch)
+        ctl.member_key(epoch).map(|_| epoch)
     }
 
     fn authority(&self) -> Authority {
@@ -250,7 +250,7 @@ impl Core {
     }
 
     fn member(ctl: &Controller, epoch: u64) -> Result<String, Refusal> {
-        ctl.member_of(epoch).ok_or(Refusal::NotAuthorised)
+        ctl.member_key(epoch).ok_or(Refusal::NotAuthorised)
     }
 
     /// The person's word for `class`, for exactly `key` (told to them as `about`).
@@ -271,7 +271,7 @@ impl Core {
 
     fn show_consent(&self) {
         let Some(ctl) = self.ctl.upgrade() else { return };
-        let member = ctl.member_of(ctl.identity_epoch());
+        let member = ctl.member_key(ctl.identity_epoch());
         let shown = crate::addon::shown::Consent { held: self.is_held(), ..self.book.lock().unwrap().shown(member.as_deref()) };
         ctl.update_if(|s| {
             let changed = s.addon_consent != shown;
@@ -288,7 +288,7 @@ impl Core {
         let epoch = ctl.identity_epoch();
         match command {
             Command::Permission { class, on } => {
-                if let Some(member) = ctl.member_of(epoch) {
+                if let Some(member) = ctl.member_key(epoch) {
                     self.book.lock().unwrap().permit(&member, class, on);
                 }
                 self.show_consent();
@@ -516,7 +516,7 @@ impl Core {
         inner.accounts.extend(accounts);
         drop(inner);
         for (epoch, world) in worlds {
-            if let Some(member) = ctl.member_of(epoch) {
+            if let Some(member) = ctl.member_key(epoch) {
                 self.receipts.lock().unwrap().visited(&member, &world);
             }
         }
@@ -773,7 +773,7 @@ impl Core {
 
     /// One of the add-on's games was seen in `world`.
     pub(super) fn been_in(&self, ctl: &Controller, world: &str) {
-        let member = ctl.member_of(ctl.identity_epoch()).expect("signed in");
+        let member = ctl.member_key(ctl.identity_epoch()).expect("signed in");
         self.receipts.lock().unwrap().visited(&member, world);
     }
 }

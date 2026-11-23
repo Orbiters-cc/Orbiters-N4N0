@@ -34,8 +34,6 @@ mod link_smoke;
 mod mac;
 #[cfg(any(target_os = "macos", test))]
 mod mac_cover;
-#[cfg(any(target_os = "macos", test, feature = "bridge"))]
-mod mac_windows;
 #[cfg(target_os = "macos")]
 mod mac_display;
 #[cfg(target_os = "macos")]

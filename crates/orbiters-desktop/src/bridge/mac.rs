@@ -14,9 +14,9 @@ pub use imp::*;
 #[cfg(unix)]
 pub use orbiters_core::child::wait_until;
 
-pub use crate::mac_windows::MacWindow;
+pub use orbiters_core::mac_windows::MacWindow;
 #[cfg(target_os = "macos")]
-pub use crate::mac_windows::{front_window, windows};
+pub use orbiters_core::mac_windows::{front_window, windows};
 
 /// The title bar of the engine's windows, in points (measured: a 640 x 360 content in a 640 x 392 frame).
 pub const TITLE_BAR_POINTS: f64 = 32.0;

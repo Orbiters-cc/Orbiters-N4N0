@@ -23,6 +23,7 @@ pub mod launcher_local;
 mod launcher_live;
 #[cfg(target_os = "macos")]
 pub mod mac_process;
+pub mod mac_windows;
 pub mod maps;
 pub mod notice_log;
 pub mod obelisk;

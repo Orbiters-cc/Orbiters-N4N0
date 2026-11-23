@@ -18,8 +18,6 @@ pub struct MacWindow {
 pub use imp::*;
 
 #[cfg(target_os = "macos")]
-// (Without the bridge, only the windows on screen are asked for.)
-#[cfg_attr(not(feature = "bridge"), allow(dead_code))]
 mod imp {
     use super::MacWindow;
     use std::ffi::c_void;

@@ -9,7 +9,7 @@
 //! the next one and the window drew at the display's rate for as long as it was open: 22 to 30 % of a core, behind a
 //! full-screen VRChat, whose GPU shares its power and heat (docs/mac-performance.md).
 
-use crate::mac_windows::MacWindow;
+use orbiters_core::mac_windows::MacWindow;
 
 /// How often a window held hidden is looked for.
 pub const LOOK: f64 = 1.0;
@@ -107,7 +107,7 @@ pub fn seen(windows: &[MacWindow], own: u32, game: impl Fn(u32) -> bool) -> Seen
 /// [`seen`], asked of macOS now.
 #[cfg(target_os = "macos")]
 pub fn look() -> Seen {
-    let windows = crate::mac_windows::on_screen();
+    let windows = orbiters_core::mac_windows::on_screen();
     seen(&windows, std::process::id(), is_game)
 }
 

@@ -367,7 +367,7 @@ pub static ENTRIES: &[Entry] = &[
         .needs("vrchat.perf-report", |s| s.perf.hint.is_none().then_some(mark("Shown while N4N0 has a performance hint for you"))),
     #[cfg(feature = "bridge")]
     e("vrchat.bridge", Vrchat, mark("Experimental"), mark("VRChat bridge"), mark("Lets an agent such as Claude Code start VRChat in desktop mode, go from private instance to private instance, look around and take 3D pictures, through a service on this computer only. Your own keyboard or mouse pauses it."), mark("agent MCP automation bridge"))
-        .rows(&[mark("VRChat bridge"), mark("Screen recording"), mark("It stays closed"), mark("Address"), mark("Token"), mark("Taking over"), mark("Make private instances"), mark("Label worlds"), mark("Publish to Orbiters"), mark("Delete its own pictures' files"), mark("Switch Orbiters' environment")])
+        .rows(&[mark("VRChat bridge"), mark("Screen recording"), mark("It stays closed"), mark("Address"), mark("Token"), mark("Taking over"), mark("Make private instances"), mark("Label worlds"), mark("Publish to Orbiters"), mark("Delete its own pictures' files"), mark("Switch Orbiters' environment"), mark("Share your VRChat pictures")])
         .gate(Gate::Bridge).controls(&["vrchat-bridge", mark("Allow screen recording"), mark("Allow once"), mark("Refuse"), "agents-may-instances", "agents-may-labels", "agents-may-publish", "agents-may-delete"]),
     e("vrchat.bridge-absent", Vrchat, mark("Experimental"), mark("VRChat bridge"), mark("The VRChat bridge is not included in this Orbiters - N4N0."), mark("agent MCP automation bridge"))
         .rows(&[mark("VRChat bridge"), mark("It stays closed"), mark("Added before")])

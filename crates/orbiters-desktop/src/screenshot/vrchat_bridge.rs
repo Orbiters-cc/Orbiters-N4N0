@@ -47,7 +47,7 @@ fn scenario(name: &'static str, snapshot: Snapshot) -> Scenario {
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let mut base = scenarios[0].snapshot.clone();
-    base.account.state = AccountState::SignedIn { username: "Enzo".into() };
+    base.account.state = AccountState::SignedIn { username: "SampleMember".into() };
     let running = Status {
         allowed: true,
         listening: true,

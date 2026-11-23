@@ -23,6 +23,10 @@ fn older(name: &str) -> Option<&'static str> {
         "settings-smoothing-reset" => "vr.smoothing-reset",
         "network-settings" => "vrchat.network",
         "vrchat-bridge" => "vrchat.bridge",
+        // A build without the bridge, an account without it, and the card as it was made for.
+        n if n.starts_with("settings-experimental-absent") => "vrchat.bridge-absent",
+        "settings-experimental-member" => "vrchat",
+        n if n.starts_with("settings-experimental") => "vrchat.bridge",
         n if n.starts_with("vrchat-login") || n.starts_with("launcher-") => "account.vrchat",
         _ => return None,
     })

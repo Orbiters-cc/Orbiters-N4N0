@@ -26,3 +26,12 @@ pub fn process(pid: u32) -> Option<Process> {
 pub fn born(pid: u32) -> Option<(u64, u32)> {
     process(pid).map(|p| p.birth)
 }
+
+/// The executable of process `pid` while it runs.
+pub fn executable(pid: u32) -> Option<String> {
+    process(pid)?;
+    let mut buf = vec![0u8; 4 * libc::PATH_MAX as usize];
+    // SAFETY: the buffer and its length are ours.
+    let n = unsafe { libc::proc_pidpath(pid as i32, buf.as_mut_ptr() as *mut libc::c_void, buf.len() as u32) };
+    (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+}

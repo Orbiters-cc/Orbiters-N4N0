@@ -84,7 +84,8 @@ impl RealGame {
         let bytes = rosc::encoder::encode(&packet).map_err(|e| failed(e.to_string()))?;
         let mut sender = self.sender.lock().unwrap();
         if sender.is_none() {
-            *sender = Some(UdpSocket::bind(("0.0.0.0", 0)).map_err(|e| failed(e.to_string()))?);
+            // Its game is on this computer: nothing is bound beyond it.
+            *sender = Some(UdpSocket::bind(("127.0.0.1", 0)).map_err(|e| failed(e.to_string()))?);
         }
         sender.as_ref().expect("bound above").send_to(&bytes, to).map(drop).map_err(|e| failed(e.to_string()))
     }

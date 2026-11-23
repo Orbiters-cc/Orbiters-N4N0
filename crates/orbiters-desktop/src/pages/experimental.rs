@@ -309,7 +309,9 @@ fn absent(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State) {
         }
         if status.listening || status.keys_unreadable {
             widgets::separator(ui);
-            widgets::field(ui, tr("Added before"), Some(tr("An agent it was added to still finds its address on this computer, and is told that it is not installed.")), 140.0, |ui| {
+            // Closed, nobody is told anything: only what is true now is said.
+            let told = status.listening.then(|| tr("An agent it was added to still finds its address on this computer, and is told that it is not installed."));
+            widgets::field(ui, tr("Added before"), told, 140.0, |ui| {
                 if Button::new(tr("Turn off")).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
                     cx.ctl.bridge_command(Command::Stop);
                 }

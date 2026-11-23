@@ -697,7 +697,8 @@ fn without_the_bridge_its_card_says_so_and_offers_only_what_is_left_of_it() {
     assert!(texts.contains("is told that it is not installed") && !texts.contains("Token"), "{texts}");
     assert!(h.unclaimed(Group::Vrchat).is_empty(), "{:?}", h.unclaimed(Group::Vrchat));
     h.snap.bridge = Status { keys_unreadable: true, problem: Some("made-up".into()), ..absent };
-    assert!(super::super::rest::texts(&h.open("vrchat.bridge-absent")).contains("Reset the token"));
+    let texts = super::super::rest::texts(&h.open("vrchat.bridge-absent"));
+    assert!(texts.contains("Reset the token") && texts.contains("Turn off") && !texts.contains("is told that it is not installed"), "closed, nobody is told: {texts}");
     assert!(h.unclaimed(Group::Vrchat).is_empty(), "{:?}", h.unclaimed(Group::Vrchat));
     // Nothing of it, and an account without it: no trace.
     h.snap.bridge = Status { part: Part::NotIncluded, ..Default::default() };

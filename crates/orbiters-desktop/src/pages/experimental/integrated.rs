@@ -72,16 +72,19 @@ fn status_line(cx: &Cx) -> (String, egui::Color32) {
 /// What an agent asked the person for, with the answer's two buttons: first in the card, as nothing else waits for them.
 fn requests(ui: &mut Ui, cx: &Cx, consent: &Consent, width: f32) {
     for request in &consent.requests {
-        let text = ui.painter().layout_job(Txt::new(tr!("An agent asks you: {what}", what = request.about), 13.5).weight(weight::MEDIUM).line_height(19.0).job(width - 220.0));
+        let allow = Button::new(tr("Allow once")).variant(Variant::Primary).size(Size::Sm).id_salt(("allow", request.id));
+        let refuse = Button::new(tr("Refuse")).variant(Variant::Ghost).size(Size::Sm).id_salt(("refuse", request.id));
+        let room = width - 16.0 - 24.0 - allow.desired_width(ui) - 8.0 - refuse.desired_width(ui) - 14.0;
+        let text = ui.painter().layout_job(Txt::new(tr!("An agent asks you: {what}", what = request.about), 13.5).weight(weight::MEDIUM).line_height(19.0).job(room));
         let (rect, _) = ui.allocate_exact_size(vec2(width, text.size().y.max(32.0) + 24.0), Sense::hover());
         widgets::frame(ui.painter(), rect, 12.0, theme::ACCENT.gamma_multiply(0.10));
         ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - text.size().y * 0.5), text, theme::FG);
         let mut buttons = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(14.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        if Button::new(tr("Allow once")).variant(Variant::Primary).size(Size::Sm).id_salt(("allow", request.id)).show(&mut buttons).clicked() {
+        if allow.show(&mut buttons).clicked() {
             cx.ctl.bridge_command(Command::Answer { request: request.id, allow: true });
         }
         buttons.add_space(8.0);
-        if Button::new(tr("Refuse")).variant(Variant::Ghost).size(Size::Sm).id_salt(("refuse", request.id)).show(&mut buttons).clicked() {
+        if refuse.show(&mut buttons).clicked() {
             cx.ctl.bridge_command(Command::Answer { request: request.id, allow: false });
         }
         ui.add_space(10.0);
@@ -182,9 +185,6 @@ pub(super) fn show(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft:
         }
         let consent = &cx.snap.addon_consent;
         requests(ui, cx, consent, width);
-        if draft.vrchat_bridge {
-            may_do(ui, cx, consent, width);
-        }
         if !status.listening {
             // Off: an agent that has it can still be cleaned up, and nothing is offered that could not answer.
             for client in clients(status) {
@@ -192,6 +192,9 @@ pub(super) fn show(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft:
                     client_row(ui, cx, client, false);
                     widgets::separator(ui);
                 }
+            }
+            if draft.vrchat_bridge {
+                may_do(ui, cx, consent, width);
             }
             return;
         }
@@ -234,6 +237,7 @@ pub(super) fn show(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft:
             widgets::separator(ui);
         }
 
+        may_do(ui, cx, consent, width);
         // One click, per agent.
         for client in clients(status) {
             client_row(ui, cx, client, true);

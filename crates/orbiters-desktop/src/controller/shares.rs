@@ -630,7 +630,7 @@ fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::Histo
     entries
 }
 /// The entry of one session folder of this computer, as Photos & captures lists it ([`entries_of`]), for the bridge's
-/// publishing of the 3D pictures it took (controller/bridge_publish.rs); `None` for a folder without a readable manifest.
+/// publishing of the 3D pictures it took (paced_publish.rs); `None` for a folder without a readable manifest.
 pub fn session_entry(dir: &Path, server: Server) -> Option<Entry> {
     let manifest = orbiters_core::bundle::read_manifest(dir).ok()?;
     let world = manifest.world.clone().unwrap_or_default();

@@ -2,7 +2,8 @@
 
 An MCP service in the tray process that lets an agent such as Claude Code start VRChat in desktop mode, go from world to world in
 private instances, look at the screen, walk around, take 3D pictures, see them finish, and close the game. The code is in
-`crates/orbiters-desktop/src/bridge/`, with its real game in `controller/bridge_game.rs` and Settings' section in
+`crates/orbiters-desktop/src/bridge/`, with its real game in `bridge/real_game.rs` (what it asks of the app: `src/addon/host.rs`, done by
+`controller/addon_host.rs`) and Settings' section in
 `pages/experimental.rs`.
 
 ## What VRChat's rules say about this
@@ -41,7 +42,7 @@ Settings shows no section, and nothing listens.
 
 Settings, Experimental, VRChat bridge. It then shows Stop, whether a client is connected, a row per agent, the address and token for any other client, and the recent actions.
 
-**One click per agent.** Claude Code and Codex each have a row showing what that client itself answers, from `bridge/clients.rs`: not installed on this computer (nothing offered), not added (**Add to Claude Code**, **Add to Codex**), added (Remove), added with an old address or token (**Update**, Remove), added and it says it cannot connect, with its words. A new session of that client has the bridge with nothing else to do; one already open has to be restarted, and the row says so.
+**One click per agent.** Claude Code and Codex each have a row showing what that client itself answers, from `addon/front_door/clients.rs`: not installed on this computer (nothing offered), not added (**Add to Claude Code**, **Add to Codex**), added (Remove), added with an old address or token (**Update**, Remove), added and it says it cannot connect, with its words. A new session of that client has the bridge with nothing else to do; one already open has to be restarted, and the row says so.
 
 - **Claude Code:** `claude mcp add --scope user --transport http orbiters-vrchat <address> --header "Authorization: Bearer <token>"`, read back with `claude mcp get`, whose status comes from really connecting.
 - **Codex:** one block at the end of `~/.codex/config.toml`, read back with `codex mcp get --json`: `[mcp_servers.orbiters-vrchat]`, `url`, and `http_headers = { Authorization = "Bearer <token>" }`. The exception to using a client's own command, for two measured reasons: `codex mcp add` has no flag for a header, only `--bearer-token-env-var`, and an environment variable never reaches a terminal or editor already open, so the server would fail in those with nothing to say why; and on Enzo's file (Codex 0.166.0) `codex mcp add` rewrote all of its servers, dropping a marker comment another tool keeps there, every `enabled = true` and `args = []`, and reordering environment variables. Remove takes the block away, byte for byte, and any `codex mcp` command of the person's own may rewrite the file as it pleases: the entry survives that, in the form Codex writes it.
@@ -85,7 +86,7 @@ Every VRChat tool takes `session`; without it, it acts on the main session as be
 ### Sessions: several VRChats at once (2026-11-15)
 
 A **session** is one VRChat the bridge started, bound to a VRChat profile, driven by one agent. `bridge/sessions.rs` holds the rules,
-`controller/bridge_side.rs` the real side sessions, `lab.rs`'s `LabOpener` the fake ones the tests drive.
+`bridge/real_side.rs` the real side sessions, `lab.rs`'s `LabOpener` the fake ones the tests drive.
 
 - **main**: what the bridge always had, and what tools without `session` act on. The VRChat the app itself follows (default OSC ports
   9000/9001, the newest log, the capture), so only while the person runs no VRChat.
@@ -195,7 +196,7 @@ game started or closed). Settings shows the bridge's section on a Mac too, with 
 | `take_3d_picture`, `open_camera` | No Spout under the engine: the capture kit's strip lives in the stream camera's render target, and the window shows a scaled viewfinder. | Phase 3: an engine-side export of the stream camera's render target. |
 | `open_session`, `close_session`, profiles, VR sessions, travel by link | One Steam game per engine library; no SteamVR; no link pipe into a running game. | Out of scope. |
 
-How it is one verified game (`controller/bridge_mac.rs`):
+How it is one verified game (`bridge/real_mac.rs`):
 
 - **Start.** Through the very start Home's Play uses (`obelisk_cli::Play` in `MacMachine`): one start at a time, and **none within
   80 s of a start that ended early** (`start_wait` with `retry_after_s`; Home says the same). The wait is the longest of three: the
@@ -425,7 +426,7 @@ the part that must be this service's own (the checks before anything else) is mo
 ## The rules, and where they live
 
 - **Only loopback, a token, and its own name.** `127.0.0.1` only. A random token per install, kept with DPAPI (`vrchat-bridge.dat`). `Host` must be
-  this listener's, against DNS rebinding; an `Origin` other than its own gets 403; `application/json` only; no CORS header ever. `bridge/mcp.rs`.
+  this listener's, against DNS rebinding; an `Origin` other than its own gets 403; `application/json` only; no CORS header ever. `addon/front_door/mod.rs`.
 - **Nothing listens unless both allow.** `bridge/keeper.rs`. It also stays closed when the person cannot be heard or the guard cannot start.
 - **Only the game it started.** A VRChat the person started is theirs: not moved, not looked at, not closed. `tools.rs`, `ours`.
 - **Only private instances of the signed-in account.** `go_to_world` takes a world id and a region, nothing that names an instance. The answer of VRChat's

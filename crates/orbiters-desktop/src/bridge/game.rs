@@ -1,6 +1,6 @@
 //! What the bridge's tools act on: VRChat as seen from this app. [`Game`] is the seam between the tools, which hold every
 //! rule (private instances only, the person first, bounded input), and the world: the real one is the tray service's
-//! controller and Windows (`controller/bridge_game.rs`), the other a fake VRChat for tests and the lab (`lab.rs`), so
+//! app (`crate::addon::host`) and Windows (`real_game.rs`), the other a fake VRChat for tests and the lab (`lab.rs`), so
 //! that the whole loop runs without touching the real game or the desktop of the person playing on this computer.
 
 use serde_json::Value;
@@ -186,7 +186,7 @@ pub fn launch_link(world_id: &str, instance: &str) -> String {
     format!("vrchat://launch?ref=orbiters.cc&id={world_id}:{instance}")
 }
 
-/// What starts side sessions and knows this computer: the controller's for real (controller/bridge_side.rs), the lab's in
+/// What starts side sessions and knows this computer: real_side.rs for real, the lab's in
 /// tests.
 pub trait Opener: Send + Sync {
     /// A side session's game for `profile` on its own OSC ports: nothing started yet ([`Game::launch`] starts it).
@@ -246,7 +246,7 @@ pub trait Feedback: Send + Sync {
 }
 
 /// Publishing a session's 3D picture to Orbiters, the app's environment, and its files on this computer: the real one is the
-/// tray service's (controller/bridge_publish.rs, Photos & captures' own share), the other the lab's.
+/// app's (real_publish.rs, Photos & captures' own share), the other the lab's.
 pub trait Publish: Send + Sync {
     fn environment(&self) -> EnvironmentSeen;
     /// Turns the app's Development environment on or off, as its Settings switch does.

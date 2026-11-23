@@ -664,6 +664,48 @@ fn every_bridge_action_is_reachable() {
     assert!(texts.contains("made-up action 1\n"), "the oldest action is reachable");
 }
 
+/// A build without the bridge: its card says so, to those who have it, and offers only what is left of it here. Every row
+/// and control of it is a setting's or an action's, as everywhere; a search finds that card and nothing of the other one.
+#[test]
+fn without_the_bridge_its_card_says_so_and_offers_only_what_is_left_of_it() {
+    use crate::addon::front_door::clients::{Client, ClientStatus, Old, Registration};
+    use crate::addon::shown::{Part, Status};
+    let absent = Status { part: Part::NotIncluded, allowed: true, ..Default::default() };
+    let mut h = Harness::new();
+    h.size = vec2(1280.0, 8000.0);
+    h.snap.bridge = absent.clone();
+    let texts = super::super::rest::texts(&h.open("vrchat.bridge-absent"));
+    assert!(texts.contains("The VRChat bridge is not included in this Orbiters - N4N0."), "{texts}");
+    for promise in ["Lets an agent", "Token", "Address", "Taking over", "Recent actions", "Turn off", "Remove", "Add to", "Terms of Service forbid"] {
+        assert!(!texts.contains(promise), "{promise}: {texts}");
+    }
+    assert!(h.unclaimed(Group::Vrchat).is_empty(), "{:?}", h.unclaimed(Group::Vrchat));
+    let open = super::open_of(&h.snap, None);
+    let found = |q: &str| registry::search(q, &open).iter().map(|r| r.entry.id).collect::<Vec<_>>();
+    assert!(found("bridge").contains(&"vrchat.bridge-absent") && !found("bridge").contains(&"vrchat.bridge"), "{:?}", found("bridge"));
+    assert!(!found("token").iter().any(|id| id.starts_with("vrchat.bridge")), "{:?}", found("token"));
+    // Something of it left on this computer, whoever is signed in: turned off, taken away.
+    let client = |client, registration| ClientStatus { client, registration, busy: false, note: None, failed: false };
+    h.snap.bridge = Status {
+        allowed: false,
+        listening: true,
+        clients: vec![client(Client::ClaudeCode, Registration::Added), client(Client::Codex, Registration::Outdated(Old::Address))],
+        ..absent.clone()
+    };
+    let texts = super::super::rest::texts(&h.open("vrchat.bridge-absent"));
+    assert!(texts.contains("Turn off") && texts.matches("Remove").count() == 2 && !texts.contains("Update"), "{texts}");
+    assert!(texts.contains("is told that it is not installed") && !texts.contains("Token"), "{texts}");
+    assert!(h.unclaimed(Group::Vrchat).is_empty(), "{:?}", h.unclaimed(Group::Vrchat));
+    h.snap.bridge = Status { keys_unreadable: true, problem: Some("made-up".into()), ..absent };
+    assert!(super::super::rest::texts(&h.open("vrchat.bridge-absent")).contains("Reset the token"));
+    assert!(h.unclaimed(Group::Vrchat).is_empty(), "{:?}", h.unclaimed(Group::Vrchat));
+    // Nothing of it, and an account without it: no trace.
+    h.snap.bridge = Status { part: Part::NotIncluded, ..Default::default() };
+    let open = super::open_of(&h.snap, None);
+    assert!(!open.bridge && !open.bridge_absent);
+    assert!(!super::super::rest::texts(&h.open("vrchat")).contains("VRChat bridge"));
+}
+
 /// At the smallest window (1040 wide, the sidebar's 232 points off: 808 for the page), in English and French, every
 /// row leaves its text the room a row needs beside its control, every control stays in the room its row gave it, and
 /// nothing goes past the page.

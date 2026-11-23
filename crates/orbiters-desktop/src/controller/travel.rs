@@ -259,7 +259,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_bridge_session_owning_the_pipe_never_gets_the_link() {
+    fn another_vrchat_owning_the_pipe_never_gets_the_link() {
         // Its side session started first (2026-11-15): the pipe is its, the person's VRChat is 10.
         for (agents, side_args) in [(Agents { main: None, sides: vec![20] }, vec![]), (none(), vec![20])] {
             let pc = Fake { running: vec![20, 10], server: Some(20), side_args, ..Default::default() };
@@ -273,7 +273,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn no_vrchat_starts_one_in_the_instance_and_only_the_bridges_main_refuses() {
+    fn no_vrchat_starts_one_in_the_instance_and_only_an_agents_on_the_default_profile_refuses() {
         let pc = Fake::default();
         assert_eq!(go(&pc, false, &none(), W, I), Ok(Went::Started));
         assert_eq!(pc.started.lock().unwrap().len(), 1);

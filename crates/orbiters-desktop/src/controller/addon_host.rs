@@ -107,6 +107,8 @@ impl Receipts {
 
 /// Who may act: the account, and what the server said of it.
 struct Who {
+    /// The account now (`None`: nobody, or being changed), and the last there was.
+    here: bool,
     identity: Option<(String, String)>,
     generation: u64,
     grant: Grant,
@@ -135,7 +137,7 @@ impl ControllerHost {
         let pacer = Pacer::for_controller(ctl.clone());
         Self {
             ctl,
-            who: Mutex::new(Who { identity: None, generation: 0, grant: Grant::new(ASK_EVERY, PROOF_LASTS) }),
+            who: Mutex::new(Who { here: false, identity: None, generation: 0, grant: Grant::new(ASK_EVERY, PROOF_LASTS) }),
             made: Mutex::default(),
             launches: Mutex::default(),
             recording: Mutex::default(),
@@ -168,7 +170,10 @@ impl ControllerHost {
         #[cfg(test)]
         let identity = identity.or_else(|| self.stand_in.lock().unwrap().clone());
         let mut who = self.who.lock().unwrap();
-        if who.identity != identity {
+        who.here = identity.is_some();
+        // Another account or server than the last: what that one was granted is over. One that is being read again (nobody
+        // for a moment) is the same one once it is back.
+        if identity.is_some() && who.identity != identity {
             who.identity = identity;
             who.generation += 1;
             who.grant.forget();
@@ -325,7 +330,7 @@ pub(crate) fn volume_of(path: &Path) -> Option<std::path::PathBuf> {
 impl Host for ControllerHost {
     fn authority(&self) -> Authority {
         let enabled = self.ctl.upgrade().is_some_and(|ctl| ctl.with_settings(|s| s.experimental.vrchat_bridge));
-        self.who(|who| Authority { generation: who.identity.is_some().then_some(who.generation), allowed: who.identity.is_some() && who.grant.allowed(Instant::now()), enabled })
+        self.who(|who| Authority { generation: who.here.then_some(who.generation), allowed: who.here && who.grant.allowed(Instant::now()), enabled })
     }
 
     fn confirm_grant(&self) -> anyhow::Result<bool> {
@@ -1136,6 +1141,13 @@ mod tests {
         let second = host.authority();
         assert!(second.generation != first.generation && second.generation.is_some() && !second.allowed);
         refused_all(&host, "another account, not granted");
+        // Nobody for a moment (the account being read again): nothing is done, and it is the same one after.
+        host.who(|who| who.grant.answered(&Ok(true), Instant::now()));
+        let b = host.stand_in.lock().unwrap().take();
+        assert_eq!((host.authority().generation, host.authority().allowed), (None, false));
+        refused_all(&host, "nobody");
+        *host.stand_in.lock().unwrap() = b;
+        assert_eq!((host.authority().generation, host.authority().allowed), (second.generation, true));
         host.who(|who| who.grant.answered(&Ok(true), Instant::now()));
         assert!(host.authority().allowed);
         host.who(|who| who.grant.answered(&Ok(false), Instant::now()));

@@ -49,8 +49,9 @@ pub fn run_as(argument: Option<&str>, args: &[String]) -> Option<anyhow::Result<
     return crate::bridge::service::run_as(argument, args);
     #[cfg(not(feature = "bridge"))]
     {
-        let _ = (argument, args);
-        None
+        let _ = args;
+        // A helper asked for by name: there is none here, and nothing else is started in its place.
+        argument.filter(|a| a.starts_with("--bridge-")).map(|a| Err(anyhow::anyhow!("{a}: the VRChat bridge is not included in this Orbiters - N4N0"))) // i18n: not shown (a command line's answer)
     }
 }
 
@@ -58,3 +59,55 @@ pub fn run_as(argument: Option<&str>, args: &[String]) -> Option<anyhow::Result<
 pub const HARNESS_ARGUMENTS: &[&str] = if INCLUDED { &["--bridge-lab"] } else { &[] };
 #[cfg(test)]
 pub const ARGUMENTS: &[&str] = if INCLUDED { &["--bridge-shot", "--bridge-guard"] } else { &[] };
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    /// Every source of this program.
+    fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// The boundary, both ways. The app names the add-on's code in this one file (`--no-default-features` builds it without
+    /// any of it, which says the same of everything that compiles); the add-on's code names nothing of the app's but this
+    /// folder. Comments count: what is written of the other side belongs on the other side.
+    #[test]
+    fn the_app_and_its_addon_meet_in_this_folder_only() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut all = Vec::new();
+        sources(&root, &mut all);
+        assert!(all.len() > 100, "the sources are there");
+        let mut wrong = Vec::new();
+        for path in all {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let here = path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+            let addon = here.starts_with("bridge/");
+            for (n, line) in text.lines().enumerate() {
+                let reaches = |from: &str| {
+                    let mut rest = line;
+                    while let Some(at) = rest.find(from) {
+                        let name: String = rest[at + from.len()..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                        if addon && name != "addon" && name != "bridge" || !addon && name == "bridge" && here != "addon/mod.rs" {
+                            return true;
+                        }
+                        rest = &rest[at + from.len()..];
+                    }
+                    false
+                };
+                // Written in two halves, or this very file would be found.
+                if reaches(concat!("crate", "::")) {
+                    wrong.push(format!("{here}:{}: {}", n + 1, line.trim()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+}

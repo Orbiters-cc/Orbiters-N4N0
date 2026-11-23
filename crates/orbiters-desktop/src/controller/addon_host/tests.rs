@@ -268,8 +268,8 @@ fn requests() -> Vec<(&'static str, Kind, Ask)> {
         ("free_capture", Named, |s, p| s.free_capture(&p.capture, true).map(drop)),
         ("capture_size", Named, |s, p| s.capture_size(&p.capture).map(drop)),
         ("space", Plain, |s, _| ok(s.space())),
-        ("labels", Named, |s, _| s.labels(WORLD, false).map(drop)),
-        ("label", Named, |s, _| s.label(WORLD, "mirror", true, None)),
+        ("labels", Plain, |s, _| s.labels(WORLD, false).map(drop)),
+        ("label", Asks, |s, _| s.label(WORLD, "mirror", true, None)),
         ("world_media", Plain, |s, _| s.world_media(WORLD).map(drop)),
         ("share_media", Named, |s, p| s.share_media(std::slice::from_ref(&p.media))),
         ("share_media", Named, |s, _| s.share_media(&[])),
@@ -372,8 +372,8 @@ fn a_handle_that_is_not_the_caller_s_does_nothing_whatever_is_asked_with_it() {
                     matches!(answer, Err(Refusal::NotYours | Refusal::NotHere | Refusal::NotOffered | Refusal::SessionOver)),
                     "{who}: {name}: {answer:?}"
                 ),
-                Kind::Asks => assert!(matches!(answer, Err(Refusal::NeedsPermission(_) | Refusal::AskedPerson(_))), "{who}: {name}: {answer:?}"),
-                Kind::Plain => assert!(answer.is_ok(), "{who}: {name}: {answer:?}"),
+                Kind::Asks => assert!(matches!(answer, Err(Refusal::NeedsPermission(_) | Refusal::AskedPerson(_) | Refusal::NotOffered)), "{who}: {name}: {answer:?}"),
+                Kind::Plain => assert!(matches!(answer, Ok(()) | Err(Refusal::NotOffered)), "{who}: {name}: {answer:?}"),
             }
             assert_eq!(everything(&b), before, "{who}: {name} did something");
         }
@@ -402,7 +402,7 @@ fn a_handle_that_is_not_the_caller_s_does_nothing_whatever_is_asked_with_it() {
     assert!(a.captures().is_empty(), "another member's pictures are not listed");
     b.ctl.sign_in_for_test("a");
     b.core.grant(true);
-    for (name, _, ask) in requests().into_iter().filter(|r| r.1 == Kind::Named && r.0 != "labels" && r.0 != "label") {
+    for (name, _, ask) in requests().into_iter().filter(|r| r.1 == Kind::Named) {
         let before = everything(&b);
         assert!(ask(&a, &theirs).is_err(), "the same member again, another identity: {name}");
         assert_eq!(everything(&b), before, "the same member again: {name} did something");

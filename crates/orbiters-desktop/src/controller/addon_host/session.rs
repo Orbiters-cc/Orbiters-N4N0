@@ -391,6 +391,15 @@ impl Session {
     }
 
     fn start_here(&self, ctl: &Shared, epoch: u64, start: &Start, mut reserved: Reserved) -> Result<GameHandle, Refusal> {
+        // The main start's profiles are Home's own, one policy for both; a side one's are those that have ports.
+        let allowed = match start.seat {
+            Seat::Main { profile, .. } => orbiters_core::vrchat_launch::main_profile(u64::from(profile)).is_some(),
+            Seat::Shared { profile } => profile.is_none_or(|p| orbiters_core::vrchat_launch::main_profile(u64::from(p)).is_some()),
+            Seat::Beside { profile, .. } => orbiters_core::vrchat_head::ports_of(profile).is_some(),
+        };
+        if !allowed {
+            return Err(Refusal::NotYours);
+        }
         let link = self.destination(epoch, start)?;
         let _one = self.core.starting.lock().unwrap_or_else(|e| e.into_inner());
         let old_logs = self.room(ctl, start.seat)?;

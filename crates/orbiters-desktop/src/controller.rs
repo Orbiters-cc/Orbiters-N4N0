@@ -857,7 +857,7 @@ impl Controller {
     pub fn notify(&self, kind: NoticeKind, message: impl Into<String>) {
         let mut message = message.into();
         // Several VRChats on this computer: the camera to open is the target's, named (in any language the key came in).
-        if message == tr("Open VRChat's camera first") || message == "Open VRChat's camera first" { // i18n: not shown (the English key, as the bridge and N4N0 pass it)
+        if message == tr("Open VRChat's camera first") || message == "Open VRChat's camera first" { // i18n: not shown (the English key, as the add-on and N4N0 pass it)
             message = self.camera_first();
         }
         self.push_notice(Notice::Toast { kind, message });
@@ -2134,7 +2134,7 @@ impl Controller {
     }
 
     /// Stops a recording. A stop must say which: the person's own Stop (the button, the tray, the avatar's record toggle)
-    /// stops what records now and calls off a start waiting; anything automatic (a picture's flight, the bridge's
+    /// stops what records now and calls off a start waiting; anything automatic (a picture's flight, the add-on's
     /// clean-up, the storage limit) names the recording it is about, and a recording begun since is left alone
     /// (verify2-controller: no caller can stop "whatever is recording").
     pub fn stop_capture(self: &Shared, of: StopOf) -> anyhow::Result<()> {
@@ -4237,7 +4237,7 @@ mod tests {
     /// Enzo's case, 2026-11-15 13:48 (logs7/two-vrchats.png): his own VRChat (desktop, FRONTLINE KIZUNA) beside the world
     /// tour's (profile 1, held by no session after the update, its camera closed). A picture in his worked at 13:48:10 and
     /// put his camera back in Stream mode (the app wrote Mode 2); at 13:48:56 VRChat's menu closed the camera and he opened
-    /// it again in Stream mode; the next picture said "Open VRChat's camera first". Now: his VRChat is the target, the tour's
+    /// it again in Stream mode; the next picture said "Open VRChat's camera first". Now: his VRChat is the target, the agent's
     /// datagrams never reach the app, and his camera opened again is the proof a picture needs.
     #[test]
     fn his_camera_opened_again_after_a_picture_is_proof_beside_a_closed_bridge_vrchat() {
@@ -4246,7 +4246,7 @@ mod tests {
         ctl.sides.set_roster(vec![vrchat_run(8244, 1, 9010, Driver::Left, "Orbiters", "Audience Anarchy"), vrchat_run(37076, 0, 9000, Driver::Person, "blackorbit", "FRONTLINE KIZUNA")]);
         ctl.follow_target();
         ctl.publish_runs();
-        assert_eq!(ctl.sides.target().map(|t| t.pid), Some(37076), "his own, never the one the bridge left");
+        assert_eq!(ctl.sides.target().map(|t| t.pid), Some(37076), "his own, never the one the add-on left");
         assert_eq!(ctl.sides.app_pid(&[8244, 37076]), Some(37076));
         let shown = ctl.view().vrchat.runs.clone();
         assert_eq!(shown.len(), 2);
@@ -4260,7 +4260,7 @@ mod tests {
         ctl.camera_mode_command(2);
         let written = clock::now_ns();
         ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(2)])], written + 1_000_000);
-        // The tour's VRChat says its camera is closed: dropped, kept as its own.
+        // The agent's VRChat says its camera is closed: dropped, kept as its own.
         assert!(!takes_datagram(&ctl.sides, Some(8244), Some(37076), &mode_datagram(0)));
         assert_eq!(ctl.sides.camera_heard(8244).map(|h| h.0), Some(false));
         assert!(takes_datagram(&ctl.sides, Some(37076), Some(37076), &mode_datagram(0)), "his own is heard");
@@ -4278,7 +4278,7 @@ mod tests {
         ctl.shutdown();
     }
 
-    /// The reverse: the person chose a bridge session's VRChat (its camera open) while their own has its camera closed. The
+    /// The reverse: the person chose an agent's VRChat (its camera open) while their own has its camera closed. The
     /// target's camera is what counts, their own VRChat's datagrams are dropped, and the notice names the VRChat.
     #[test]
     fn a_chosen_bridge_vrchat_is_followed_and_the_persons_closed_camera_does_not_count() {

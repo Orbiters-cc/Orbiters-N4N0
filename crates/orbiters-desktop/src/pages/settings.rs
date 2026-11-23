@@ -51,7 +51,7 @@ pub struct State {
     vr_audio: super::vr_audio::State,
     /// VRChat on the network, where it does not run on this computer.
     network: super::network::State,
-    /// Experimental: the VRChat bridge.
+    /// Experimental: the add-on.
     experimental: super::experimental::State,
     /// The FPS booster's card.
     booster: super::booster_card::State,

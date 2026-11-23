@@ -576,9 +576,9 @@ struct Route {
     /// The input port of this machine's VRChat (loopback): a VRChat whose OSCQuery says another port is one the VRChat
     /// bridge started beside the person's with ports of its own (`--osc`), never the one this app talks with.
     local_port: Option<u16>,
-    /// A VRChat of the bridge's the app is lent to for a 3D picture: its input port and its OSCQuery service.
+    /// A VRChat of the add-on's the app is lent to for a 3D picture: its input port and its OSCQuery service.
     lent: Mutex<Option<(SocketAddr, SocketAddr)>>,
-    /// Whose datagrams are taken, by their source (`false`: dropped, a VRChat of the bridge's beside the person's).
+    /// Whose datagrams are taken, by their source (`false`: dropped, a VRChat of the add-on's beside the person's).
     filter: Mutex<Option<FilterSlot>>,
 }
 
@@ -634,7 +634,7 @@ impl Route {
     }
 
     /// Whether the VRChat OSCQuery service at `addr` is one this app talks with: it answers as VRChat and, on this
-    /// machine, takes input on the app's VRChat port (a side session of the bridge's says its own `--osc` port).
+    /// machine, takes input on the app's VRChat port (a side session of the add-on's says its own `--osc` port).
     fn answers(&self, addr: SocketAddr) -> bool {
         vrchat_client_port(addr).is_some_and(|port| self.local_port.is_none_or(|local| port == local))
     }
@@ -1037,7 +1037,7 @@ impl OscService {
         *self.vrchat_query.lock().unwrap()
     }
 
-    /// Lends the app to another VRChat on this machine for a while (the VRChat bridge's 3D picture in a session of its
+    /// Lends the app to another VRChat on this machine for a while (the add-on's 3D picture in a session of its
     /// own): messages go to `osc` and VRChat's tree is read from `query` until `None` gives it back.
     pub fn lend(&self, to: Option<(SocketAddr, SocketAddr)>) {
         *self.route.lent.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = to;
@@ -2007,7 +2007,7 @@ mod tests {
         assert!(!is_vrchat_client(host(r#"{"NAME":"VRCFT","OSC_IP":"127.0.0.1","OSC_PORT":9010}"#)), "another OSC app");
         assert!(!is_vrchat_client(host(r#"{"NAME":"Orbiters desktop","OSC_PORT":50000}"#)), "this one");
         assert!(!is_vrchat_client(host(r#"{"NAME":"VRChat-Client-A1B2C3"}"#)), "no OSC port");
-        // On this machine, only the VRChat on the app's port is the app's: one the bridge started with `--osc=9010:…`
+        // On this machine, only the VRChat on the app's port is the app's: one the add-on started with `--osc=9010:…`
         // is a side session, and the app never talks with it or reads its tree (measured 2026-11-15: each VRChat
         // advertises its own `VRChat-Client-*` service with its own OSC port).
         let route = Route::of(&Network::Loopback { vrchat_port: 9000 });

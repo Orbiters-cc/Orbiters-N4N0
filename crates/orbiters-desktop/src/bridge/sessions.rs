@@ -19,7 +19,7 @@
 use super::game::Failure;
 pub use orbiters_core::vrchat_head::{complete_args, log_says_quit, osc_arg, ports_of, read_head, read_tail};
 #[cfg(test)]
-use orbiters_core::vrchat_head::{signed_in, started_for};
+use orbiters_core::vrchat_head::{query_port, signed_in, started_for};
 use std::time::{Duration, Instant};
 
 /// The session of before, which tools without `session` act on.

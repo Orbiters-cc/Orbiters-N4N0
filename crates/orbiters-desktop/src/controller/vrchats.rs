@@ -1,7 +1,7 @@
 //! Every VRChat running on this computer (the roster), and the one the app follows: its **capture target**.
 //!
 //! Several VRChats run at once when one was started beside the person's (`crate::roster`), or is left running. 2026-11-15
-//! 13:48: a world tour's VRChat (profile 1, PID 8244, left by an earlier run of the app and held by no session after the
+//! 13:48: An agent's VRChat (profile 1, PID 8244, left by an earlier run of the app and held by no session after the
 //! update) ran beside Enzo's own; every watcher of the app took "a VRChat that is no session's" for his, and its datagrams
 //! reached the app unfiltered. Here each VRChat is known by its own evidence: its process, its own log (created with the
 //! process), that log's command line (`--profile`, `--osc`, marks no person's start has), who signed in, the world, desktop
@@ -456,7 +456,7 @@ mod tests {
 
     #[test]
     fn a_process_takes_the_log_made_as_it_started() {
-        // 12:24:58 a start that failed; 12:25:13 the tour's VRChat, log 12:25:15; 13:38:42 his own, log 13:38:44.
+        // 12:24:58 a start that failed; 12:25:13 the agent's VRChat, log 12:25:15; 13:38:42 his own, log 13:38:44.
         let logs = vec![(PathBuf::from("a-12-24-58"), 1000), (PathBuf::from("b-12-25-15"), 1017), (PathBuf::from("c-13-38-44"), 5446)];
         let procs = [(8244, 1015), (37076, 5444)];
         let m = match_logs(&procs, &logs, &HashMap::new());

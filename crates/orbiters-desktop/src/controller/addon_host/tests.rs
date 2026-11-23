@@ -92,8 +92,7 @@ fn bench(name: &str) -> Bench {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
     let ctl = Controller::new(Settings { sessions_dir: dir.join("captures"), ..Default::default() });
-    ctl.world_feedback.lock().unwrap().queue_path = dir.join("queue.json");
-    ctl.world_feedback.lock().unwrap().queue = Default::default();
+    ctl.world_feedback.lock().unwrap().queue_in(dir.join("queue.json"));
     let machine = Arc::new(Pretend::default());
     ctl.launcher_machine(machine.clone());
     let eyes = Arc::new(Seen { logs: dir.join("logs"), running: Mutex::default() });
@@ -314,7 +313,7 @@ fn everything(b: &Bench) -> String {
         b.ctl.recording_number(),
         view.settings.development,
         view.uploads.len(),
-        b.ctl.world_feedback.lock().unwrap().queue.items,
+        b.ctl.world_feedback.lock().unwrap().queued(),
         view.projects_changed * 0,
         b.machine.started.lock().unwrap().len(),
         inner.games.iter().map(|g| g.handle.clone()).collect::<Vec<_>>().len(),

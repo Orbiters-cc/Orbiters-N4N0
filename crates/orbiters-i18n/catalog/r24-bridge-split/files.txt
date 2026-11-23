@@ -6,7 +6,13 @@ crates/orbiters-desktop/src/addon/absent.rs
 crates/orbiters-desktop/src/addon/front_door/mod.rs
 crates/orbiters-desktop/src/addon/front_door/keys.rs
 crates/orbiters-desktop/src/addon/front_door/closed.rs
-crates/orbiters-desktop/src/controller/addon_host.rs
+crates/orbiters-desktop/src/controller/addon_host/mod.rs
+crates/orbiters-desktop/src/controller/addon_host/session.rs
+crates/orbiters-desktop/src/controller/addon_host/games.rs
+crates/orbiters-desktop/src/controller/addon_host/consent.rs
+crates/orbiters-desktop/src/controller/addon_host/receipts.rs
+crates/orbiters-desktop/src/pages/experimental/integrated.rs
+crates/orbiters-desktop/src/addon_ask.rs
 crates/orbiters-desktop/src/controller/camera_loan.rs
 crates/orbiters-desktop/src/bridge/service.rs
 crates/orbiters-desktop/src/roster.rs

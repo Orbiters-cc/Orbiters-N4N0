@@ -386,7 +386,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     toolkit_project.n4n0.avatar_id = Some("avtr_00000000-0000-4000-8000-000000000001".into());
     let mut toolkit_elsewhere = idle_after.clone();
     toolkit_elsewhere.n4n0.avatar_id = Some("avtr_4f3b5bc4-0000-4000-8000-000000000000".into());
-    // Several VRChats on this computer (controller/vrchats.rs): one; his own beside the world tour's; the tour's chosen; his
+    // Several VRChats on this computer (controller/vrchats.rs): one; his own beside an agent's; the agent's chosen; his
     // chosen with its camera closed.
     let vrchats = |target: u32, chosen: bool, own_camera: bool, tour: crate::state::VrchatDriverShown| {
         use crate::state::{VrchatDriverShown, VrchatRunShown};

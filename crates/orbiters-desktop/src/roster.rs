@@ -39,7 +39,7 @@ pub enum Driver {
     Session(String),
     /// Started beside others (its `--profile` of 1 or more with that profile's own `--osc`, marks no person's start has) but
     /// held by no session now: an earlier run of the app's, or one whose agent left it running. Never the person's
-    /// (2026-11-15 13:48: such a VRChat of a world tour's, PID 8244, was counted as the person's).
+    /// (2026-11-15 13:48: such a VRChat of An agent's, PID 8244, was counted as the person's).
     Left,
 }
 

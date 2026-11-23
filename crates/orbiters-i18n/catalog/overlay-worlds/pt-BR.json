@@ -274,7 +274,7 @@
   "Pick an instance, or make one: Orbiters takes you there in VRChat.": "Escolha uma instância ou crie uma: o Orbiters leva você até lá no VRChat.",
   "Making the instance, then taking you there…": "Criando a instância e levando você até lá…",
   "Taking you there…": "Levando você até lá…",
-  "Orbiters' AI bridge is using VRChat with your account on this computer: go there once it is done.": "A ponte de IA do Orbiters está usando o VRChat com a sua conta neste computador: vá quando ela terminar.",
+  "An agent is using VRChat with your account on this computer: go there once it is done.": "Um agente está usando o VRChat com a sua conta neste computador: vá quando ele terminar.",
   "VRChat could not be started there: {error}": "Não foi possível abrir o VRChat lá: {error}",
   "The instance could not be made: {e}": "Não foi possível criar a instância: {e}"
 }

@@ -253,7 +253,7 @@ mod tests {
         crate::controller::shares::remote_entry(shares::Item::default())
     }
 
-    /// The tour's case: Orbiters takes a few, then answers 429 with Retry-After. The queue goes one at a time, sends nothing
+    /// The agent's case: Orbiters takes a few, then answers 429 with Retry-After. The queue goes one at a time, sends nothing
     /// while asked to wait (each refused request counts in Orbiters' window), says the wait with its seconds and each
     /// picture's place, then goes on by itself with the same picture.
     #[test]

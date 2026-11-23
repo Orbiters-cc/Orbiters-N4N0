@@ -403,8 +403,8 @@ pub fn newest_log(dir: &Path) -> Option<PathBuf> {
     newest_log_where(dir, |_| true)
 }
 
-/// [`newest_log`] among the logs `keep` says yes to: the logs of the VRChats the bridge runs beside the person's are not
-/// the person's VRChat, and the app must not follow them (bridge/sessions.rs).
+/// [`newest_log`] among the logs `keep` says yes to: the logs of the VRChats the add-on runs beside the person's are not
+/// the person's VRChat, and the app must not follow them.
 pub fn newest_log_where(dir: &Path, keep: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let dated = |name: &str| {
         let b = name.as_bytes();
@@ -441,9 +441,9 @@ pub struct LogWatcher {
     live: bool,
     /// What the last poll read: the log's file name and the bytes from, to.
     last_read: Option<(String, u64, u64)>,
-    /// Follows this one log only (a VRChat the bridge started beside the person's: its own log, whatever is newer).
+    /// Follows this one log only (a VRChat the add-on started beside the person's: its own log, whatever is newer).
     only: Option<PathBuf>,
-    /// Logs never followed (the bridge's side sessions'), when it picks the newest.
+    /// Logs never followed (the add-on's side sessions'), when it picks the newest.
     skip: Option<SkipLog>,
     /// Following one log only: the file it is (device, inode) as first opened. Another file at its path, or none that
     /// opens, and the follower is lost for good: what it said is no longer that log's.

@@ -196,7 +196,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         // The pointer over ours: VRChat's own shape in the accent chosen (REQUEST15 item 5), at the size of VRChat's screen's cursors.
         // SAFETY: a plain query; a window gone answers 0, read as 96.
         cursor::follow(super::panels::look::accent(), unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window) });
-        // VRChat's camera panel: for the person's own VRChat only, never one an agent drives through the bridge (its sessions' VRChats, the app's when the bridge
+        // VRChat's camera panel: for the person's own VRChat only, never one an agent drives through the add-on (its sessions' VRChats, the app's when the add-on
         // started it, one lent to the app for a picture): those are the agent's, and it clicks on that panel.
         let camera_wanted = camera_tools_here(&snap);
         if !camera_wanted {
@@ -406,7 +406,7 @@ fn beat(meter: &mut crate::perf::TurnMeter, backend: &Ctl, turn: Instant) {
     }
 }
 
-/// Whether the camera's column is for this VRChat: the setting is on, and it is the person's own, not one an agent drives through the bridge.
+/// Whether the camera's column is for this VRChat: the setting is on, and it is the person's own, not one an agent drives through the add-on.
 fn camera_tools_here(snap: &Snapshot) -> bool {
     let driven = snap.vrchat.pid.is_some_and(|pid| snap.bridge.driven.contains(&pid));
     snap.settings.orbit.camera_tiles && !driven
@@ -2971,7 +2971,7 @@ mod tests {
         }
     }
 
-    /// The camera's column is the person's: a VRChat the bridge started (main's or a side session's, lent to the app or not) never gets it, as an agent clicks on
+    /// The camera's column is the person's: a VRChat the add-on started (main's or a side session's, lent to the app or not) never gets it, as an agent clicks on
     /// that panel; and the setting turns it off.
     #[test]
     fn the_camera_column_is_only_for_the_person_s_own_vrchat() {
@@ -2979,9 +2979,9 @@ mod tests {
         snap.vrchat.pid = Some(4242);
         assert!(camera_tools_here(&snap));
         snap.bridge.driven = vec![17, 4242];
-        assert!(!camera_tools_here(&snap), "a VRChat the bridge drives");
+        assert!(!camera_tools_here(&snap), "a VRChat the add-on drives");
         snap.bridge.driven = vec![17];
-        assert!(camera_tools_here(&snap), "the bridge drives another one beside it");
+        assert!(camera_tools_here(&snap), "the add-on drives another one beside it");
         snap.settings.orbit.camera_tiles = false;
         assert!(!camera_tools_here(&snap), "turned off in Settings");
     }

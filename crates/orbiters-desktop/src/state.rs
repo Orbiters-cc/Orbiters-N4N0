@@ -140,9 +140,9 @@ pub enum VrchatDriverShown {
     /// The person's own.
     #[default]
     Person,
-    /// An agent through the VRChat bridge, in this session (shortened id, `main` for the bridge's main session).
+    /// An agent through the add-on, in this session (shortened id, `main` for the add-on's main session).
     Agent { session: String },
-    /// Started by the bridge for an agent, held by no session now.
+    /// Started by the add-on for an agent, held by no session now.
     Left,
 }
 
@@ -284,7 +284,7 @@ impl NoStrip {
         tr(self.message_english())
     }
 
-    /// The same in English, for what AI clients read (the bridge's state): never translated.
+    /// The same in English, for what AI clients read (the add-on's state): never translated.
     pub fn message_english(self) -> &'static str {
         match self {
             Self::MaskOff => mark("VRChat's camera has Local User off, which hides your avatar from the camera and N4N0's capture kit with it, so there is no camera pose and there are no keyframes. Turn Local User on in the camera's Mask menu."),
@@ -714,7 +714,7 @@ pub struct Snapshot {
     /// What "When SteamVR starts" last did to Windows' sound devices (Settings).
     #[serde(default)]
     pub vr_audio: Slice<crate::controller::vr_audio::Status>,
-    /// The experimental VRChat bridge, the app's add-on (`crate::addon`): only filled in for an account the server says has it.
+    /// The experimental add-on, the app's add-on (`crate::addon`): only filled in for an account the server says has it.
     #[serde(default)]
     pub bridge: crate::addon::shown::Status,
     /// What the person allowed the add-on, what it asks them, and what it did with it.
@@ -746,7 +746,7 @@ pub struct Snapshot {
     /// picture, the member's points (controller/explorer.rs).
     #[serde(default)]
     pub explorer: crate::controller::explorer::Status,
-    /// Bumped each time the VRChat bridge's Unity projects tools change something the Unity projects tab shows: the tab
+    /// Bumped each time the add-on's Unity projects tools change something the Unity projects tab shows: the tab
     /// looks again.
     #[serde(default)]
     pub projects_changed: u64,

@@ -183,6 +183,19 @@ impl WorldFeedbackRuntime {
         self.save();
     }
 
+    /// A test's queue: kept in `path`, empty.
+    #[cfg(test)]
+    pub(super) fn queue_in(&mut self, path: std::path::PathBuf) {
+        self.queue = Default::default();
+        self.queue_path = path;
+    }
+
+    /// What waits to be sent.
+    #[cfg(test)]
+    pub(super) fn queued(&self) -> String {
+        format!("{:?}", self.queue.items)
+    }
+
     fn save(&self) {
         if let Err(e) = self.queue.save(&self.queue_path) {
             eprintln!("world feedback: the queue could not be kept: {e}");

@@ -65,7 +65,7 @@ pub fn slows(value: i64) -> bool {
 
 /// The programs step 1 may slow down, by exact exe name without `.exe`: browsers, editors and compilers. None is a host for
 /// what VR needs while someone plays. Left out on purpose: general hosts (Python, Node, .NET, Docker), which run trackers,
-/// face tracking, OSC and voice tools; recorders (ffmpeg); AI agents (Claude, Codex), which run Orbiters' own bridge.
+/// face tracking, OSC and voice tools; recorders (ffmpeg); AI agents (Claude, Codex), which run Orbiters' own add-on.
 pub const ALLOWLIST: [&str; 15] =
     ["chrome", "msedge", "firefox", "brave", "opera", "code", "devenv", "rider64", "Unity", "blender", "rustc", "cargo", "link", "cl", "msbuild"];
 

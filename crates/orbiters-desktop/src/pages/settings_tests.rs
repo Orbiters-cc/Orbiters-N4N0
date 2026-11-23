@@ -18,9 +18,13 @@ struct Recorder {
     n4n0: Mutex<Vec<N4n0Command>>,
     /// The worker's log as the service keeps it.
     worker: Mutex<Option<Vec<String>>>,
+    bridge: Mutex<Vec<crate::addon::shown::Command>>,
 }
 
 impl Backend for Recorder {
+    fn bridge_command(&self, command: crate::addon::shown::Command) {
+        self.bridge.lock().unwrap().push(command);
+    }
     fn n4n0(&self, command: N4n0Command) {
         self.n4n0.lock().unwrap().push(command);
     }
@@ -110,7 +114,7 @@ impl Harness {
         snap.bridge.allowed = true;
         // Calls open to this account (they start as "coming soon", their switch greyed).
         snap.n4n0.calls.link = crate::state::CallLink::Off;
-        // The bridge listening: its address, token, controls and recent actions show.
+        // The add-on listening: its address, token, controls and recent actions show.
         snap.bridge.listening = true;
         Self { ctx, recorder, ctl, snap, toasts: Toasts::default(), state: State::default(), time: 0.0, size: vec2(1280.0, 820.0), go: None }
     }
@@ -646,7 +650,8 @@ fn every_worker_log_line_is_reachable() {
     assert!(presses >= 4, "{presses} presses");
 }
 
-/// Minor 2: every action the bridge keeps can be reached the same way.
+/// Minor 2: every action the add-on keeps can be reached the same way.
+#[cfg(feature = "bridge")]
 #[test]
 fn every_bridge_action_is_reachable() {
     let mut h = Harness::new();
@@ -664,7 +669,33 @@ fn every_bridge_action_is_reachable() {
     assert!(texts.contains("made-up action 1\n"), "the oldest action is reachable");
 }
 
-/// A build without the bridge: its card says so, to those who have it, and offers only what is left of it here. Every row
+/// What agents may do is the person's to say: off until switched on, each press is the app's to hear, and what waits for their
+/// answer is first.
+#[cfg(feature = "bridge")]
+#[test]
+fn what_agents_may_do_is_switched_and_answered_in_the_card() {
+    use crate::addon::shown::{Class, Command, Consent, Part, Request, Status, Use};
+    let mut h = Harness::new();
+    h.size = vec2(1280.0, 8000.0);
+    h.snap.bridge = Status { part: Part::Included, allowed: true, listening: true, ..Default::default() };
+    h.snap.settings.experimental.vrchat_bridge = true;
+    h.snap.addon_consent = Consent {
+        allowed: vec![Class::Labels],
+        requests: vec![Request { id: 7, class: Class::Publish, about: "made-up picture".into(), at: 1_795_000_000 }],
+        uses: vec![Use { at: 1_795_000_000, class: Class::Labels, about: "made-up label".into() }],
+    };
+    let texts = super::super::rest::texts(&h.open("vrchat.bridge"));
+    for said in ["An agent asks you: made-up picture", "What agents may do", "Make private instances", "Label worlds", "Publish to Orbiters", "Delete its own pictures' files", "Switch Orbiters' environment", "made-up label"] {
+        assert!(texts.contains(said), "{said}: {texts}");
+    }
+    assert!(h.unclaimed(Group::Vrchat).is_empty(), "{:?}", h.unclaimed(Group::Vrchat));
+    assert!(press_control(&mut h, "Refuse"));
+    assert!(press_control(&mut h, "Allow once"));
+    let asked = h.recorder.bridge.lock().unwrap().clone();
+    assert_eq!(asked.iter().filter(|c| matches!(c, Command::Answer { .. })).collect::<Vec<_>>(), [&Command::Answer { request: 7, allow: false }, &Command::Answer { request: 7, allow: true }]);
+}
+
+/// A build without the add-on: its card says so, to those who have it, and offers only what is left of it here. Every row
 /// and control of it is a setting's or an action's, as everywhere; a search finds that card and nothing of the other one.
 #[test]
 fn without_the_bridge_its_card_says_so_and_offers_only_what_is_left_of_it() {
@@ -675,7 +706,7 @@ fn without_the_bridge_its_card_says_so_and_offers_only_what_is_left_of_it() {
     h.size = vec2(1280.0, 8000.0);
     h.snap.bridge = absent.clone();
     let texts = super::super::rest::texts(&h.open("vrchat.bridge-absent"));
-    assert!(texts.contains("The VRChat bridge is not included in this Orbiters - N4N0."), "{texts}");
+    assert!(texts.contains("The add-on is not included in this Orbiters - N4N0."), "{texts}");
     for promise in ["Lets an agent", "Token", "Address", "Taking over", "Recent actions", "Turn off", "Remove", "Add to", "Terms of Service forbid"] {
         assert!(!texts.contains(promise), "{promise}: {texts}");
     }
@@ -700,11 +731,16 @@ fn without_the_bridge_its_card_says_so_and_offers_only_what_is_left_of_it() {
     let texts = super::super::rest::texts(&h.open("vrchat.bridge-absent"));
     assert!(texts.contains("Reset the token") && texts.contains("Turn off") && !texts.contains("is told that it is not installed"), "closed, nobody is told: {texts}");
     assert!(h.unclaimed(Group::Vrchat).is_empty(), "{:?}", h.unclaimed(Group::Vrchat));
+    // Off, and not listening: an entry left is taken away here, and nothing says more than is true.
+    h.snap.bridge = Status { part: Part::NotIncluded, saved: true, clients: vec![client(Client::ClaudeCode, Registration::Added)], ..Default::default() };
+    let texts = super::super::rest::texts(&h.open("vrchat.bridge-absent"));
+    assert!(texts.contains("Remove") && texts.contains("does not answer") && !texts.contains("told that it is not installed") && !texts.contains("Turn off"), "{texts}");
+    assert!(h.unclaimed(Group::Vrchat).is_empty(), "{:?}", h.unclaimed(Group::Vrchat));
     // Nothing of it, and an account without it: no trace.
     h.snap.bridge = Status { part: Part::NotIncluded, ..Default::default() };
     let open = super::open_of(&h.snap, None);
     assert!(!open.bridge && !open.bridge_absent);
-    assert!(!super::super::rest::texts(&h.open("vrchat")).contains("VRChat bridge"));
+    assert!(!super::super::rest::texts(&h.open("vrchat")).contains("add-on"));
 }
 
 /// At the smallest window (1040 wide, the sidebar's 232 points off: 808 for the page), in English and French, every

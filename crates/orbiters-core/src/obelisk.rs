@@ -265,7 +265,7 @@ pub const NO_FRAMES_FOR: std::time::Duration = std::time::Duration::from_secs(60
 /// A game that ends this soon after it started did not start for the person (the engine, or VRChat in it, crashed).
 pub const EARLY_END: std::time::Duration = std::time::Duration::from_secs(150);
 /// How long VRChat is not started again after a start that ended early: one within about 80 s of an early end is what makes
-/// Easy Anti-Cheat fail (AGENTS.md, the VR sandbox's rules), whoever starts it (Home's Play or the bridge).
+/// Easy Anti-Cheat fail (AGENTS.md, the VR sandbox's rules), whoever starts it (Home's Play or the add-on).
 pub const AFTER_EARLY_END: std::time::Duration = std::time::Duration::from_secs(80);
 
 /// Reads a session record; anything else gives none.
@@ -647,7 +647,7 @@ pub fn game_arguments(desktop: Vec<String>) -> Vec<String> {
 }
 
 /// The render scale of Home's Play on a Mac when the person chose none: 58 % per side, a third of the pixels the Mac
-/// draws (the owner's choice, 2026-11-23). The bridge's own starts take none (`render_percent`).
+/// draws (the owner's choice, 2026-11-23). The add-on's own starts take none (`render_percent`).
 pub const DEFAULT_RENDER_PERCENT: u32 = 58;
 /// The range Settings offers.
 pub const RENDER_PERCENTS: std::ops::RangeInclusive<u32> = 25..=100;

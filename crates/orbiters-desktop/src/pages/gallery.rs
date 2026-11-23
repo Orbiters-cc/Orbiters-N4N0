@@ -171,7 +171,7 @@ pub struct State {
     review: Option<String>,
     review_elsewhere: Option<std::path::PathBuf>,
 }
-/// Screenshots: the world tour's captures of 2026-11-15 as Orbiters lists them once their folders here were deleted
+/// Screenshots: an agent's captures of 2026-11-15 as Orbiters lists them once their folders here were deleted
 /// (L-no-thumbnails): two worlds, private uploads and one public per world, each with its picture on Orbiters.
 fn server_only_feed(template: &orbiters_core::shares::Item) -> Vec<orbiters_core::shares::Item> {
     use orbiters_core::shares;

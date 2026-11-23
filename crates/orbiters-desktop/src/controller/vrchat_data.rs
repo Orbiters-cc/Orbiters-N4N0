@@ -98,7 +98,7 @@ pub enum Response {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorldError {
     AccountChanged, SignInRequired, InvalidWorld, NotListed, Full, Closed, NotJoinable,
-    /// Only Orbiters' AI bridge's own VRChat runs, with the person's account: none of the person's to take there.
+    /// Only an agent's own VRChat runs, with the person's account: none of the person's to take there.
     AgentBusy,
     /// VRChat could not be started in the instance, in its launcher's words.
     NotStarted(String),
@@ -1044,7 +1044,7 @@ mod tests {
         assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::Went(Went::Direct)));
         assert_eq!(*pc.written.lock().unwrap(), [format!("vrchat://launch?ref=orbiters.cc&id={world}:{MADE_ID}")]);
         assert!(!calls.lock().unwrap().iter().any(|(_, u)| u.contains("/invite/")), "no invite to accept");
-        // A bridge side session owns the pipe: nothing written there, the invite goes, and says why.
+        // A side session owns the pipe: nothing written there, the invite goes, and says why.
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         let world = DIRECT_WORLDS[1];
         let (_, calls) = ctl.test_vrchat(vec![(200, made_answer(DIRECT_WORLDS[1])), (200, made_answer(DIRECT_WORLDS[1])), (200, serde_json::json!({}))]);
@@ -1054,7 +1054,7 @@ mod tests {
         assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::Went(Went::Invited(Detour::OtherVrchat))));
         assert!(pc.written.lock().unwrap().is_empty());
         assert!(calls.lock().unwrap().last().unwrap().1.contains("/invite/myself/to/"));
-        // The bridge's main VRChat alone: nothing moved, nothing sent.
+        // The add-on's main VRChat alone: nothing moved, nothing sent.
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         let world = DIRECT_WORLDS[2];
         let (_, calls) = ctl.test_vrchat(vec![(200, made_answer(DIRECT_WORLDS[2])), (200, made_answer(DIRECT_WORLDS[2]))]);

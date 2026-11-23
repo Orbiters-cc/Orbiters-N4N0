@@ -108,12 +108,12 @@ mod tests {
         for (method, key) in [("tools/list", "tools"), ("resources/list", "resources"), ("resources/templates/list", "resourceTemplates"), ("prompts/list", "prompts")] {
             assert_eq!(exchange(port, "t0ken", &[], &rpc(method, json!({}))).1["result"][key], json!([]), "{method}");
         }
-        for tool in ["get_state", "unity_list_projects", "anything"] {
+        for tool in ["one_tool", "another_tool", "anything"] {
             let (status, body) = exchange(port, "t0ken", &[], &rpc("tools/call", json!({ "name": tool, "arguments": { "world_id": "wrld_x" } })));
             assert_eq!((status, &body["result"]["isError"], &body["result"]["structuredContent"]["code"]), (200, &json!(true), &json!(NOT_INSTALLED)), "{tool}");
         }
-        assert_eq!(exchange(port, "t0ken", &[], &rpc("resources/read", json!({ "uri": "bridge://guide" }))).1["error"]["code"], json!(-32602));
-        assert_eq!(exchange(port, "t0ken", &[], &rpc("prompts/get", json!({ "name": "world_tour" }))).1["error"]["code"], json!(-32602));
+        assert_eq!(exchange(port, "t0ken", &[], &rpc("resources/read", json!({ "uri": "made-up://guide" }))).1["error"]["code"], json!(-32602));
+        assert_eq!(exchange(port, "t0ken", &[], &rpc("prompts/get", json!({ "name": "made_up_prompt" }))).1["error"]["code"], json!(-32602));
         // The stateless era: discovered, nothing kept.
         let meta = json!({ "io.modelcontextprotocol/protocolVersion": MODERN, "io.modelcontextprotocol/clientInfo": { "name": "x" } });
         let modern = |method: &str, extra: Value, name: Option<&str>| {

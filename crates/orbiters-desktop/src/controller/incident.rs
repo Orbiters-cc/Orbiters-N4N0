@@ -1,6 +1,6 @@
-//! VRChat on a Mac, when it hangs or will not quit (docs/vrchat-bridge.md, "Incidents"): the engine's faults that nobody can
+//! VRChat on a Mac, when it hangs or will not quit: the engine's faults that nobody can
 //! cause on demand are kept as they happen. While N4N0 runs it follows whatever VRChat session the engine runs (Home's,
-//! the bridge's, one started from a terminal): its record's frames, the engine's log and VRChat's own log. When all three
+//! the add-on's, one started from a terminal): its record's frames, the engine's log and VRChat's own log. When all three
 //! stop together while the session lives (a stall), when VRChat said it quits and the session is still there long after
 //! (a quit that does not finish), or when the engine's log says the game's graphics went, it captures once per incident,
 //! without touching the game: the session, copies of both logs before the next start replaces them, the engine's process

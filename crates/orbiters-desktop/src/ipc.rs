@@ -286,7 +286,7 @@ pub enum ToService {
     Booster {
         command: crate::booster::Command,
     },
-    /// The VRChat bridge: Stop, Pause, Resume, a new token.
+    /// The add-on: Stop, Pause, Resume, a new token.
     Bridge {
         command: crate::addon::shown::Command,
     },

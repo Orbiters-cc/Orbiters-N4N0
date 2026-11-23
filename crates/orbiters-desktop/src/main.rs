@@ -7,6 +7,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod addon;
+#[cfg(feature = "bridge")]
+mod addon_ask;
 mod app;
 mod chat_bar;
 mod audio_devices;

@@ -644,7 +644,7 @@ fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::Histo
     entries.sort_by_key(|e| std::cmp::Reverse(e.taken));
     entries
 }
-/// The entry of one session folder of this computer, as Photos & captures lists it ([`entries_of`]), for the bridge's
+/// The entry of one session folder of this computer, as Photos & captures lists it ([`entries_of`]), for the add-on's
 /// publishing of the 3D pictures it took (paced_publish.rs); `None` for a folder without a readable manifest.
 pub fn session_entry(dir: &Path, server: Server) -> Option<Entry> {
     let manifest = orbiters_core::bundle::read_manifest(dir).ok()?;
@@ -905,7 +905,7 @@ fn read_records(path: &Path) -> Vec<Record> {
 
 /// The library moved (another sessions folder, another drive): a capture's upload record names the folder where it was.
 /// A record whose folder is gone is pointed at the folder of the same name in `sessions_dir`, when there is one, so that
-/// every path reading the records (N4N0's menu share, My World, the bridge's publish) still knows it uploaded and does
+/// every path reading the records (N4N0's menu share, My World, the add-on's publish) still knows it uploaded and does
 /// not send it again (CTL2-11 k). Pictures, and folders of that name that are not there, are left as they are.
 /// How many records moved.
 pub(crate) fn follow_moved_sessions(records_file: &Path, sessions_dir: &Path) -> usize {
@@ -967,7 +967,7 @@ fn save_record_edits(records: anyhow::Result<&Path>, entry: &Entry, item: &Item,
     }
     Ok(())
 }
-/// Before a capture's folder is deleted (the library's Delete, the bridge's `free_picture_files everything`): its uploads
+/// Before a capture's folder is deleted (the library's Delete, the add-on's): its uploads
 /// on Orbiters (this computer's records, each environment signed in) have their picture there, given now from the folder
 /// when one had none, so that its card in every gallery still shows it once the folder is gone. What could not be done,
 /// in words for a log; nothing asked of Orbiters when the records say the picture is there.
@@ -1287,7 +1287,7 @@ fn share_with_once(
         anyhow::ensure!(now == made_with, "{}", tr(EDITED_MEANWHILE));
     }
     // Kept on the account and listed nowhere: the upload already is that (sent with visibility private). Asking Orbiters to
-    // share it with nobody is refused ("Choose someone to share with.", the world tour's first publish, 2026-11-15), so a
+    // share it with nobody is refused ("Choose someone to share with.", an agent's first publish, 2026-11-15), so a
     // private share with no recipient asks nothing more than the item, to remember it.
     if !request.public && request.recipients.is_empty() {
         let mut item = api.capture_item(token, kind, id)?;
@@ -2304,7 +2304,7 @@ pub(crate) mod tests {
     }
 
     /// Private is an upload kept on the account and listed nowhere: no share with nobody is asked (Orbiters refuses it with
-    /// "Choose someone to share with.", the tour's first publish on 2026-11-15). A 429 is said with its Retry-After, and a
+    /// "Choose someone to share with.", the agent's first publish on 2026-11-15). A 429 is said with its Retry-After, and a
     /// publish stopped after its upload was accepted goes on with the share alone: nothing is sent twice.
     #[test]
     fn a_private_publish_is_kept_on_the_account_and_a_wait_is_said_and_resumed_without_sending_again() {
@@ -2678,7 +2678,7 @@ pub(crate) mod tests {
         Item { kind: Kind::Capture, id, mine: true, can_share: true, public, capture: Some(capture), ..Default::default() }
     }
 
-    /// L-no-thumbnails (2026-11-15): the world tour's captures, published and then deleted from this computer, showed
+    /// L-no-thumbnails (2026-11-15): an agent's captures, published and then deleted from this computer, showed
     /// grey cards in Photos & captures. Orbiters had every one's picture (`capture.pictureUrl`, private and public alike);
     /// the card of a capture on Orbiters only was given none (only a picture's own picture was asked for). Now it is
     /// that picture, read with the account and kept on this computer: shown again with Orbiters out of reach.
@@ -2741,7 +2741,7 @@ pub(crate) mod tests {
         Some(body[start..end].to_vec())
     }
 
-    /// The bridge's `publish_3d_picture` (its entry: `session_entry`) uploads exactly the picture Photos & captures' own
+    /// The add-on's publishing (its entry: `session_entry`) uploads exactly the picture Photos & captures' own
     /// share (its entry: the library's) uploads with a capture, private and public alike.
     #[test]
     fn the_bridges_publish_sends_the_picture_a_persons_share_sends() {
@@ -2766,7 +2766,7 @@ pub(crate) mod tests {
                 let (_, body) = seen.iter().find(|(r, _)| r.ends_with("/previews")).expect("uploaded");
                 pictures.push(part(body, "picture").unwrap_or_else(|| panic!("{who} sent no picture (public {public})")));
             }
-            assert_eq!(pictures[0], expected, "the bridge's picture (public {public})");
+            assert_eq!(pictures[0], expected, "the add-on's picture (public {public})");
             assert_eq!(pictures[0], pictures[1], "the same as a person's share (public {public})");
         }
         std::fs::remove_dir_all(root).ok();
@@ -2807,7 +2807,7 @@ pub(crate) mod tests {
         assert_eq!(keep_picture_with(&api, "token", &records, &session).unwrap(), Some(5));
         assert_eq!(requests(&seen), ["GET /captures/capture/5", "POST /captures/capture/5/picture"]);
         assert!(record_of(&records).unwrap().item.unwrap().capture.unwrap().picture_url.is_some());
-        // Nothing to make it from: said, so the bridge keeps the folder.
+        // Nothing to make it from: said, so the add-on keeps the folder.
         std::fs::remove_file(session.join(orbiters_core::bundle::PICTURE_THUMBNAIL_FILE)).unwrap();
         let mut kept = read_records(&records);
         kept[0].item = Some(capture_item(5, false, false));

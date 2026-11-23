@@ -423,7 +423,7 @@
   "VRChat world · {who}": "Monde VRChat · {who}",
   "VRChat · {who}": "VRChat · {who}",
   "Nothing yet: VRChat's camera, Stream mode": "Rien encore : caméra de VRChat, mode Stream",
-  "An agent drives this VRChat through the bridge. While you take a picture here, it waits, and its own pictures wait for you.": "Un agent pilote ce VRChat par le pont. Pendant que tu prends une photo ici, il attend, et ses propres photos attendent que tu aies fini.",
+  "An agent drives this VRChat. While you take a picture here, it waits, and its own pictures wait for you.": "Un agent pilote ce VRChat. Pendant que tu prends une photo ici, il attend, et ses propres photos attendent que tu aies fini.",
   "An agent started this VRChat and is gone: nobody drives it.": "Un agent a lancé ce VRChat et n’est plus là : personne ne le pilote.",
   "{count} VRChat on this computer": "{count} VRChat sur cet ordinateur",
   "{count} VRChats on this computer": "{count} VRChat sur cet ordinateur",

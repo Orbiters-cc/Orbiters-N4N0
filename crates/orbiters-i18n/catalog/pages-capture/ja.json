@@ -423,7 +423,7 @@
   "VRChat world · {who}": "VRChatワールド・{who}",
   "VRChat · {who}": "VRChat・{who}",
   "Nothing yet: VRChat's camera, Stream mode": "まだ何もありません：VRChatのカメラをStreamモードに",
-  "An agent drives this VRChat through the bridge. While you take a picture here, it waits, and its own pictures wait for you.": "エージェントがブリッジ経由でこのVRChatを操作しています。ここで撮影している間、エージェントは待機し、エージェント自身の撮影もあなたが終えるまで待ちます。",
+  "An agent drives this VRChat. While you take a picture here, it waits, and its own pictures wait for you.": "エージェントがこのVRChatを操作しています。ここで撮影している間、エージェントは待機し、エージェント自身の撮影もあなたが終えるまで待ちます。",
   "An agent started this VRChat and is gone: nobody drives it.": "エージェントがこのVRChatを起動し、もういません：誰も操作していません。",
   "{count} VRChat on this computer": "このコンピューターのVRChat {count}個",
   "{count} VRChats on this computer": "このコンピューターのVRChat {count}個",

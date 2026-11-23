@@ -80,7 +80,7 @@ pub trait Backend: Send + Sync {
     /// Signs in to Orbiters (the account the Unity tools share) through the browser: Connect on the page it opens.
     fn sign_in(&self);
     fn reopen_sign_in(&self);
-    /// What Settings asks of the VRChat bridge.
+    /// What Settings asks of the add-on.
     fn bridge_command(&self, _command: crate::addon::shown::Command) {}
     fn cancel_sign_in(&self);
     fn sign_out(&self);

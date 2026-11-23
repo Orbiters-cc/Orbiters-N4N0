@@ -1,6 +1,6 @@
 //! `--only orbit`: the panels around VRChat's menus (overlay/orbit) as they are painted, placed as in a window of each size around a stand-in of the wheel or the Quick
 //! Menu: `orbit-wheel-*.png`, `orbit-qm-*.png`, one per state; `orbit-takeover*.png` N4N0's menu in front of the Quick Menu. What the real game looks like with them is in
-//! reports/orbit-overlays (captured over the bridge).
+//! reports/orbit-overlays (captured over the add-on).
 
 use super::over_ground;
 use crate::overlay::orbit::panels::{self, Facts, Recent};
@@ -1081,7 +1081,7 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// L-desk-camera: the column beside VRChat's camera panel in desktop mode, in each of its states, over real frames of the game with the panel open (the bridge's
+/// L-desk-camera: the column beside VRChat's camera panel in desktop mode, in each of its states, over real frames of the game with the panel open (the add-on's
 /// Stream camera at 1280 x 720, and a darker one stretched to 1920 x 1080): the panel found on the frame as the desktop finds it ([`detect::camera_panel_in`]),
 /// the parts placed as the desktop places them ([`zones::camera_on_screen`]). `orbit-desk-camera-<state>.png`, `orbit-desk-camera-1080-idle.png`.
 fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {

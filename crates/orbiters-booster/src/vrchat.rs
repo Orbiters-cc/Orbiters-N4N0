@@ -5,7 +5,7 @@
 const UNIX_FROM_1601_S: u64 = 11_644_473_600;
 
 /// The processes running now: id, name (lower case), start (Unix seconds; 0 when unknown). One list of the system's, as Task
-/// Manager reads it (BRIDGE-3; sysinfo opened every process with memory-read rights, a few times a second).
+/// Manager reads it (review finding 3; sysinfo opened every process with memory-read rights, a few times a second).
 pub fn processes() -> Vec<(u32, String, u64)> {
     crate::programs::scan().into_iter().map(|p| (p.pid, p.name.to_lowercase(), (p.created / 10_000_000).saturating_sub(UNIX_FROM_1601_S))).collect()
 }
@@ -57,7 +57,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn processes_are_listed_without_opening_any() {
-        // BRIDGE-3: the system's own list, with names and start times (this test's process among them).
+        // review finding 3: the system's own list, with names and start times (this test's process among them).
         let me = processes().into_iter().find(|(pid, _, _)| *pid == std::process::id()).expect("this process is listed");
         let now = std::time::SystemTime::now().duration_since(std::time::SystemTime::UNIX_EPOCH).unwrap().as_secs();
         assert!(me.1.ends_with(".exe") && me.2 > 0 && me.2 <= now && now - me.2 < 3600, "{me:?}");

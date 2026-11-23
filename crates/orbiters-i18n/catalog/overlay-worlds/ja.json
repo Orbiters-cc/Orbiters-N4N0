@@ -274,7 +274,7 @@
   "Pick an instance, or make one: Orbiters takes you there in VRChat.": "インスタンスを選ぶか作成してください。OrbitersがVRChatでそこへ連れて行きます。",
   "Making the instance, then taking you there…": "インスタンスを作成して移動しています…",
   "Taking you there…": "移動しています…",
-  "Orbiters' AI bridge is using VRChat with your account on this computer: go there once it is done.": "このコンピューターではOrbitersのAIブリッジがあなたのアカウントでVRChatを使用中です。終わってから移動してください。",
+  "An agent is using VRChat with your account on this computer: go there once it is done.": "このコンピューターではエージェントがあなたのアカウントでVRChatを使用中です。終わってから移動してください。",
   "VRChat could not be started there: {error}": "そこでVRChatを起動できませんでした：{error}",
   "The instance could not be made: {e}": "インスタンスを作成できませんでした：{e}"
 }

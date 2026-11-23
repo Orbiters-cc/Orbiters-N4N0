@@ -447,7 +447,7 @@ mod tests {
     /// What the capture wrote: 5 × 1000 keyframes, 5 × 300 + 200 depth, a 5000 video, 4356 of performance streams.
     const CAPTURE: u64 = 5000 + 1700 + 5000 + 4356;
 
-    /// A tour's picture drops only what training read: its keyframes, depth and leftover runs; the streams a share reads
+    /// An agent's picture drops only what training read: its keyframes, depth and leftover runs; the streams a share reads
     /// (the skeleton band's ground and eye height), the 3D view and the person's own files stay; not without a 3D view.
     #[test]
     fn dropping_the_recording_keeps_what_a_share_and_the_view_read() {

@@ -834,7 +834,7 @@ mod tests {
         use orbiters_core::vrchat_log::{LogEvent, WorldState};
         let world = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";
         let ours = "11~private(usr_8784f94a-27ed-4a3b-9c1d-112233445566)~region(eu)~nonce(a)";
-        let link = super::game::launch_link(world, ours);
+        let link = crate::bridge::game::launch_link(world, ours);
         let mut state = WorldState::default();
         state.apply(&LogEvent::Joining { world_id: world.into(), instance: ours.into(), at: None });
         assert!(!arrived_at(&state, Some(&link)), "Joining: loading");
@@ -843,7 +843,7 @@ mod tests {
         state.apply(&LogEvent::LocalPlayer { name: "Me".into() });
         assert!(arrived_at(&state, Some(&link)));
         assert!(!arrived_at(&state, None), "no launch of the bridge's");
-        assert!(!arrived_at(&state, Some(&super::game::launch_link(world, "12~private(usr_8784f94a-27ed-4a3b-9c1d-112233445566)~region(eu)~nonce(b)"))), "another instance");
+        assert!(!arrived_at(&state, Some(&crate::bridge::game::launch_link(world, "12~private(usr_8784f94a-27ed-4a3b-9c1d-112233445566)~region(eu)~nonce(b)"))), "another instance");
         state.apply(&LogEvent::Joining { world_id: world.into(), instance: "12~private(usr_x)~region(eu)".into(), at: None });
         state.apply(&LogEvent::LocalPlayer { name: "Me".into() });
         assert!(!arrived_at(&state, Some(&link)), "moved on: the old destination is not where it is");

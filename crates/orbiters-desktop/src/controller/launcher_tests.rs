@@ -1173,13 +1173,13 @@ fn presses_at_the_same_moment_start_one_vrchat_on_a_profile() {
 }
 
 #[test]
-fn the_bridge_and_go_there_claim_the_profiles_home_starts_on() {
-    // A bridge session holds profile 2 (its mark is put before its VRChat starts): Home never starts there.
+fn an_agent_and_go_there_claim_the_profiles_home_starts_on() {
+    // A marked VRChat holds profile 2 (its mark is put before its VRChat starts): Home never starts there.
     let (machine, c) = running_profile_0();
     c.sides.put(crate::roster::SideMark { session: "p2-test".into(), profile: 2, osc_in: 9020, osc_out: 9021, pid: None, log: None, query: None });
     assert!(matches!(c.launcher_do(Action::PlayOn { mode: LaunchMode::Desktop, profile: 2 }), Some(Notice::Error(_))));
     assert!(machine.beside.lock().unwrap().is_empty());
-    // Another of Orbiters' starts (the bridge's main session, Go there) claimed profile 0 while none runs: Home's Play and
+    // Another of Orbiters' starts (an agent's, Go there) claimed profile 0 while none runs: Home's Play and
     // profile choice both wait, whatever the clock of the last Play says.
     let machine = Arc::new(Pretend { installed: true, ..Default::default() });
     let c = controller(machine.clone());
@@ -1343,7 +1343,7 @@ fn a_start_not_seen_after_three_minutes_needs_the_persons_second_press() {
     // Not for another profile.
     assert_eq!(c.launcher_do(Action::PlayOn { mode: LaunchMode::Desktop, profile: 2 }), Some(Notice::Sent { to: String::new(), action: SentKind::Launch }));
     c.launcher.lock().unwrap().starting.retain(|held| held.profile == 1);
-    // The bridge, which no person drives, never overrides it.
+    // An agent's, which no person presses, never overrides it.
     assert!(c.launcher_claim_unattended(1, LaunchMode::Desktop).is_err());
     assert!(c.launcher_claim_unattended(1, LaunchMode::Desktop).is_err());
     // The person: told first, nothing started; a second press goes.
@@ -1452,7 +1452,7 @@ fn join_says_a_lapsed_start_and_go_there_never_arms_the_second_press() {
     let machine = Arc::new(Pretend { installed: true, ..Default::default() });
     machine.running.lock().unwrap().push((20, false));
     let c = controller(machine.clone());
-    // Only a bridge side session runs: a Join starts the person's own VRChat (profile 0) through travel.
+    // Only a marked VRChat runs: a Join starts the person's own VRChat (profile 0) through travel.
     let fake = Arc::new(super::super::travel::tests::Fake { running: vec![20], side_args: vec![20], ..Default::default() });
     *c.travel.lock().unwrap() = Some(fake.clone() as Arc<dyn super::super::travel::Travel>);
     let claim = c.launcher_claim(0, LaunchMode::Vr).unwrap();
@@ -1487,7 +1487,7 @@ fn a_start_unseen_for_twenty_minutes_still_asks_the_person_before_another() {
     c.launcher_game(machine.as_ref());
     assert!(matches!(c.launcher_do(Action::PlayOn { mode: LaunchMode::Desktop, profile: 1 }), Some(Notice::Error(t)) if t.contains("press Play again")));
     assert!(machine.beside.lock().unwrap().is_empty(), "no second start without the person's say");
-    // The bridge (nobody pressing) may take it after its lapse.
+    // An agent (nobody pressing) may take it after its lapse.
     assert!(c.launcher_claim_unattended(1, LaunchMode::Desktop).is_ok());
 }
 

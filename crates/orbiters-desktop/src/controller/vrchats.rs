@@ -112,7 +112,7 @@ pub(crate) fn match_logs(procs: &[(u32, u64)], logs: &[(PathBuf, u64)], prior: &
     matched
 }
 
-/// One VRChat from what its log said (the driver the bridge's sessions know is put in by [`roster::Sides::set_roster`]).
+/// One VRChat from what its log said (the driver its mark names is put in by [`roster::Sides::set_roster`]).
 pub(crate) fn run_of(pid: u32, started_s: u64, log: Option<&Path>, facts: Option<&LogFacts>) -> VrchatRun {
     let empty = LogFacts::default();
     let facts = facts.unwrap_or(&empty);

@@ -269,6 +269,7 @@ impl Core {
                 if let Some(own) = own {
                     self.resolve_game(ctl, ticket, own, |_| ())?;
                 }
+                Self::own_account(ctl, 0)?;
                 plain(Found::Nothing)
             }
             What::Start { start, lease } => {
@@ -627,6 +628,7 @@ impl Core {
         let link = self.destination(ticket, start)?;
         if matches!(start.seat, Seat::Shared { .. }) {
             // This computer's one start is arbitrated by what runs it.
+            Self::own_account(ctl, games::profile_of(start.seat))?;
             return Ok(link);
         }
         self.look(ctl, None);
@@ -649,6 +651,16 @@ impl Core {
         }
         self.room(ctl, None)?;
         Ok(link)
+    }
+
+    /// A Mac's shared start goes into private instances of the account signed in in the app: to a VRChat proven to be that
+    /// account's only (the rule Home's starts are held to, `vrchat_launch::handing`). Elsewhere a start is told apart as it is.
+    fn own_account(ctl: &Shared, profile: u32) -> Result<(), Refusal> {
+        let machine = ctl.launcher_machine_now();
+        if machine.as_mac().is_some() && !ctl.launcher_is_own(machine.as_ref(), profile) {
+            return Err(Refusal::AccountUnknown);
+        }
+        Ok(())
     }
 
     /// Whether one more VRChat of the add-on's has room (`but`: one that runs and is not counted): those that run count,

@@ -109,6 +109,8 @@ pub enum Refusal {
     StartRecords(Option<Duration>),
     /// What runs VRChat here is missing.
     NotSetUp,
+    /// The profile it would start on is not known to be signed in with the VRChat account signed in in the app.
+    AccountUnknown,
     /// What runs VRChat here is too old for what was asked.
     ProgramTooOld,
     /// The start was made and failed.

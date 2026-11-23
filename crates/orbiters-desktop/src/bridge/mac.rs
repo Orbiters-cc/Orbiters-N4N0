@@ -14,9 +14,9 @@ pub use imp::*;
 #[cfg(unix)]
 pub use orbiters_core::child::wait_until;
 
-pub use orbiters_core::mac_windows::MacWindow;
+pub use orbiters_core::mac_windows::{most_covered, whole_display, Frame, MacWindow};
 #[cfg(target_os = "macos")]
-pub use orbiters_core::mac_windows::{front_window, windows};
+pub use orbiters_core::mac_windows::{display_frame, display_of, front_window, windows};
 
 /// The title bar of the engine's windows, in points (measured: a 640 x 360 content in a 640 x 392 frame).
 pub const TITLE_BAR_POINTS: f64 = 32.0;
@@ -74,19 +74,10 @@ pub use portable::*;
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use super::MacWindow;
+    use super::{display_of, MacWindow};
     use std::ffi::c_void;
 
     type CFTypeRef = *const c_void;
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct CGRect {
-        x: f64,
-        y: f64,
-        w: f64,
-        h: f64,
-    }
 
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
@@ -94,10 +85,7 @@ mod imp {
         fn CGRequestScreenCaptureAccess() -> bool;
         fn CGEventSourceSecondsSinceLastEventType(state: i32, kind: u32) -> f64;
         fn CGSessionCopyCurrentDictionary() -> CFTypeRef;
-        fn CGMainDisplayID() -> u32;
-        fn CGGetDisplaysWithRect(rect: CGRect, max: u32, displays: *mut u32, count: *mut u32) -> i32;
         fn CGDisplayCopyDisplayMode(display: u32) -> CFTypeRef;
-        fn CGDisplayBounds(display: u32) -> CGRect;
         fn CGDisplayModeGetWidth(mode: CFTypeRef) -> usize;
         fn CGDisplayModeGetPixelWidth(mode: CFTypeRef) -> usize;
         fn CGDisplayModeRelease(mode: CFTypeRef);
@@ -161,32 +149,6 @@ mod imp {
         }
     }
 
-    /// The display that shows most of `window` (by the area of each display it covers), else the main one.
-    fn display_of(window: &MacWindow) -> Option<u32> {
-        let rect = CGRect { x: window.x, y: window.y, w: window.width.max(1.0), h: window.height.max(1.0) };
-        let mut displays = [0u32; 8];
-        let mut count = 0u32;
-        // SAFETY: plain queries into buffers of ours.
-        unsafe {
-            if CGGetDisplaysWithRect(rect, displays.len() as u32, displays.as_mut_ptr(), &mut count) != 0 || count == 0 {
-                return Some(CGMainDisplayID());
-            }
-            let bounds: Vec<(u32, super::Frame)> = displays[..count as usize].iter().map(|d| {
-                let b = CGDisplayBounds(*d);
-                (*d, (b.x, b.y, b.w, b.h))
-            }).collect();
-            super::most_covered((window.x, window.y, window.width, window.height), &bounds).or(Some(CGMainDisplayID()))
-        }
-    }
-
-    /// The frame of the display that shows most of `window`, in points.
-    pub fn display_frame(window: &MacWindow) -> Option<super::Frame> {
-        let display = display_of(window)?;
-        // SAFETY: a plain query.
-        let b = unsafe { CGDisplayBounds(display) };
-        Some((b.x, b.y, b.w, b.h))
-    }
-
     /// Seconds since the last keyboard, mouse or trackpad event of the HID system, whoever's (the bridge sends none on a Mac).
     pub fn idle_seconds() -> f64 {
         // SAFETY: a plain query: `kCGEventSourceStateHIDSystemState` (1), `kCGAnyInputEventType` (!0).
@@ -226,24 +188,10 @@ impl Drop for Gone {
     }
 }
 
-/// A frame in points: x, y, width, height.
-pub type Frame = (f64, f64, f64, f64);
-
-/// The display (of `displays`: id, frame) that `window`'s frame covers the most of; `None` when it covers none.
-pub fn most_covered(window: Frame, displays: &[(u32, Frame)]) -> Option<u32> {
-    let area = |d: &(f64, f64, f64, f64)| {
-        let w = (window.0 + window.2).min(d.0 + d.2) - window.0.max(d.0);
-        let h = (window.1 + window.3).min(d.1 + d.3) - window.1.max(d.1);
-        w.max(0.0) * h.max(0.0)
-    };
-    displays.iter().map(|(id, d)| (*id, area(d))).filter(|(_, a)| *a > 0.0).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(id, _)| id)
-}
-
 /// The title bar of a window, in points: none when the window covers its whole display (the game borderless or full
 /// screen), else the engine's 32.
 pub fn title_points(window: &MacWindow, display: Option<Frame>) -> f64 {
-    let covers = display.is_some_and(|(x, y, w, h)| (window.x - x).abs() < 1.0 && (window.y - y).abs() < 1.0 && (window.width - w).abs() < 1.0 && (window.height - h).abs() < 1.0);
-    if covers {
+    if whole_display(window, display) {
         0.0
     } else {
         TITLE_BAR_POINTS
@@ -391,7 +339,7 @@ mod tests {
     use super::*;
 
     fn w(id: u32, width: f64, height: f64, layer: i64, on_screen: bool) -> MacWindow {
-        MacWindow { id, owner: 7, x: 0.0, y: 0.0, width, height, layer, on_screen }
+        MacWindow { id, owner: 7, x: 0.0, y: 0.0, width, height, layer, on_screen, alpha: Some(1.0) }
     }
 
     /// Fifth verification, finding 15: a swapchain that is not the window's size, stretched in a smaller borderless window,
@@ -508,7 +456,7 @@ mod tests {
     }
 
     /// R2: at both scales, the game's pixels, the window's points and a capture's pixels kept apart. Full screen on this
-    /// Mac (1470 x 956 points at 2x): 2940 x 1912 drawn at 100 %, 1705 x 1109 at 58 % (Home's default), while a capture
+    /// Mac (1470 x 956 points at 2x): 2940 x 1912 drawn at 100 %, 1705 x 1109 at 58 %, 1323 x 860 at 45 % (Home's default), while a capture
     /// stays 2940 x 1912 and has no title bar to cut; a 640 x 360-point window at 100 % is 1280 x 720 either way.
     #[test]
     fn the_game_s_pixels_follow_the_render_percent_and_a_capture_s_do_not() {
@@ -517,6 +465,7 @@ mod tests {
         assert_eq!(title, 0.0);
         assert_eq!(guest_pixels(&whole, 2.0, title, 100), (2940, 1912));
         assert_eq!(guest_pixels(&whole, 2.0, title, 58), (1705, 1109));
+        assert_eq!(guest_pixels(&whole, 2.0, title, orbiters_core::obelisk::DEFAULT_RENDER_PERCENT), (1323, 860));
         assert_eq!(content_pixels(&whole, 2.0, title), (2940, 1912), "the capture");
         assert_eq!(title_rows(1912, 956.0, title), 0);
         let windowed = w(3, 640.0, 392.0, 0, true);

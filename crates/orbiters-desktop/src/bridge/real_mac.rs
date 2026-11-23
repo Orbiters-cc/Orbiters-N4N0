@@ -727,7 +727,7 @@ impl super::game::Opener for MacOpener {
     }
 
     fn others_profiles(&self) -> Vec<u32> {
-        // One engine library, one Steam game: every VRChat here runs on the default profile.
+        // Which profile another's is on is not the bridge's to know: each counts on the default one, the bridge's own.
         self.running().iter().map(|_| 0).collect()
     }
 
@@ -762,7 +762,7 @@ impl super::game::Opener for MacOpener {
         serde_json::Value::Array(
             self.running()
                 .into_iter()
-                .map(|_| serde_json::json!({ "profile": 0, "account": null, "world_name": null, "desktop": true, "camera_open": null, "driven_by": null, "pictures_here": false }))
+                .map(|_| serde_json::json!({ "profile": null, "account": null, "world_name": null, "desktop": true, "camera_open": null, "driven_by": null, "pictures_here": false }))
                 .collect(),
         )
     }
@@ -792,6 +792,11 @@ fn start_failure(refusal: Refusal) -> Failure {
             "Tell the person: Orbiters - N4N0 gets a newer version a little after it starts; reopen it, then call go_to_world again.", // i18n: not shown
         ),
         Refusal::NotSetUp | Refusal::NotHere => Failure::new("vrchat_not_installed", "VRChat is not set up on this Mac.", "Ask the person to set it up from Orbiters - N4N0's Home."), // i18n: not shown
+        Refusal::AccountUnknown => Failure::new(
+            "game_account_unknown",
+            "VRChat's default profile on this Mac is not known to be signed in with the VRChat account signed in in Orbiters - N4N0, so no private instance goes to it.", // i18n: not shown (an AI client reads it)
+            "Ask the person to press Play on Home on profile 0, without a place, and to sign in there with that account once; then try again.", // i18n: not shown
+        ),
         Refusal::StartFailed(why) => Failure::new("start_failed", format!("VRChat did not start: {why}"), "Ask the person to look at Orbiters - N4N0's Home."), // i18n: not shown
         other => Failure::new("start_failed", format!("{other:?}"), "Call get_state."), // i18n: not shown (an AI client reads it)
     }

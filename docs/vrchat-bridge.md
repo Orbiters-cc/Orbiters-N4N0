@@ -243,7 +243,34 @@ game started or closed). Settings shows the bridge's section on a Mac too, with 
 | --- | --- | --- |
 | `walk`, `turn`, `press`, `mouse`, `focus_game`, `wear_avatar`, `aim_camera` | Person first: no synthetic input until a guard can release it after a crash and the engine has an input interface with targets, units and releases. OSC reaches the game (Phase 0 below), but nothing proves a datagram to port 9000 is this session's game rather than a headset's on the network. | Phase 2: OSC bound to the verified session's own `--osc` ports; clicks and keys through `wsd` (below). |
 | `take_3d_picture`, `open_camera` | No Spout under the engine: the capture kit's strip lives in the stream camera's render target, and the window shows a scaled viewfinder. | Phase 3: an engine-side export of the stream camera's render target. |
-| `open_session`, `close_session`, profiles, VR sessions, travel by link | One Steam game per engine library; no SteamVR; no link pipe into a running game. | Out of scope. |
+| `open_session`, `close_session`, profiles, VR sessions, travel by link | One Steam game per engine library; no SteamVR; no link pipe into a running game. The bridge's own start is the default profile's (Home's Play takes another, below): it would have to verify whose account and private destination a profile's are. | Out of scope. |
+
+**VRChat's profiles on a Mac are Home's** (2026-11-23): its Play has the profile choice of Windows' Home (0 to 15,
+`vrchat_launch::main_profile`), for one game at a time (`vrchat_launch::SEVERAL_HERE`). A nonzero one adds exactly `--profile=N` to
+the game's arguments, before the destination's link (`obelisk::game_arguments`, which lets nothing else of a PC's through), on every
+start of Home's: Play, Where's destination, an invite, a friend's Join, the first start after the set-up, and a restart after a lost
+picture, which is of the very arguments of the launch it is shown for. The launch keeps its profile (`obelisk_cli::Launch::profile`);
+what runs is on the profile its launcher's own command line says (whoever started it), else its launch's, else unknown. Who is signed
+in on it comes only from the log of that launch (`incident::SignedIn`: the one made since its launcher was born that begins with its
+launcher's very arguments, held open; none of two that say the same), and the bridge is told none of it: without one the profile's
+last known account is shown, or none. While a game starts or runs, whoever started it, no other profile starts: the one start refuses it
+as before, Home says why first, and no destination pressed for another profile waits for that game or is sent to its account.
+`get_state`'s `vrchats` says the profile of the VRChat that runs, `null` while it is not known.
+
+**A private place goes only to the game proven to be its account's** (2026-11-23, tenth verification), by one rule for every computer
+and every way there is (`vrchat_launch::handing`): anything but a public instance (`is_public_instance`: public, a group's public; a
+kind not known here is private), an invite whatever its instance, an instance made for the account signed in. Proven is by the user
+id the game's own log says (`VrchatRunShown::account_id`, never a name; nobody's while it is at its sign-in page or while its command
+line names several profiles), of the game that runs, else as that profile's own log last said (`LaunchSettings::profile_ids`,
+forgotten when it says nobody is signed in, and when a start asked for on it turns out to be on another: a saved flag). Not known is
+not eligible: Home says **Sign in on this profile first** with a start that goes to no place, and offers it no invite, no private
+event, no new instance of the account's. It is asked again at the hand-off, of the arguments launched (`launcher_may_start`: the
+link's instance, the profile they name), of the very process that takes a link on Windows (`launcher_may_hand`, else the account's
+own invite goes), at a restart after a lost picture, and before the bridge makes a private instance on a Mac (`game_account_unknown`;
+Windows' bridge is as it was). A press is one `Errand` (mode, profile, destination, account) through the set-up, a start under way and
+the hand-off; one whose account cannot be proven by then is dropped and said. Join into a game that runs (`JoinRunning`,
+`AcceptInviteRunning`) starts none. A saved `--profile` in the engine's `LaunchSettings` cannot be read before a start (the CLI has no
+command for it): it is only seen after, as above.
 
 How it is one verified game (`bridge/real_mac.rs`):
 
@@ -277,13 +304,22 @@ How it is one verified game (`bridge/real_mac.rs`):
   `start_wait` with `retry_after_s`, and the instance already made is **kept** (`Run::kept`, 15 minutes) with any failure before
   the launch (a `close_timeout`, a refused start): the next `go_to_world` to the same world and region resumes it instead of making
   another. Each start has a launch id; its outcome is kept by that id for whoever made it. The bridge starts nothing with an
-  obelisk-cli older than 0.1.11 (`obelisk::LEAST`; it needs the record's `shown`, below, from 0.1.5, a game that starts on one
+  obelisk-cli older than 0.1.12 (`obelisk::LEAST`; it needs the record's `shown`, below, from 0.1.5, a game that starts on one
   complete set of engine files from 0.1.9, from 0.1.10 no file of them replaced while anything of the engine runs and `steam
-  play --steam-id`, and from 0.1.11 one lock for the whole library and a repair compared with its archive); Home's Play neither, after trying to get the newest. A reservation is the computer's, not the process's: the
+  play --steam-id`, from 0.1.11 one lock for the whole library and a repair compared with its archive, and from 0.1.12 a lock file that cannot be
+  written held like any other and a release that lost its Wine named); Home's Play neither, after trying to get the newest. A reservation is the computer's, not the process's: the
   slot is a lock beside the gate's file, held from before a start is decided (the gate read again from its file, added to what this
   run knows) until how its game ended is known and kept there, so that two N4N0s (a cold start of both) never both reserve, neither
   creates an instance for a start the other makes, and neither decides on a gate the other has since closed. A launch whose program
-  was lost keeps it until its record says how it ended, or until neither its supervisor nor its game is there (an early end then).
+  was lost keeps it until its record says how it ended, or until neither its supervisor nor its game is there (an early end then):
+  this N4N0 starts nothing either meanwhile, and reserves only to close that very game, for as long as the slot is held for it: a
+  launch that has ended since it was looked at admits nothing. A wait after an early end that cannot be
+  written keeps it too, until it is written at a later look or is over. The lock's own file says a start from before it is made
+  (its boot and time, then the program that makes it, its session as soon as `starting` names it, and the end of a wait that could not
+  be written): a holder that dies leaves it there, and the next to take the slot reads it. Over by its session's record, it is what
+  the record says; while that session, or the program that makes it, or (where no session was said) any VRChat session of the engine's
+  records lives, by its supervisor or its game, nothing is reserved or started over it, whatever any wait says; else it counts as an
+  early end from when it was found, once. A slot file that cannot be written refuses the start with its path and what ends it.
 - **Arguments:** `--no-vr -screen-fullscreen 0 -screen-width 1280 -screen-height 720 vrchat://launch?ref=orbiters.cc&id=<world>:<instance>`,
   after Steam's own `--no-vr`, exactly as given (measured).
 - **Ownership.** A game is the bridge's only when it is its own launch's: the Game session the program names in `running`, whose
@@ -296,7 +332,8 @@ How it is one verified game (`bridge/real_mac.rs`):
   first, `LogWatcher::held`, which must be the one whose arguments were verified: replaced, cut, unreadable or gone, the follower is
   lost for good, what it said is forgotten, the place with it, and a screenshot is refused): VRChat's own folder in the engine's Wine prefix (`…/cc.orbiters.obelisk-cli/Prefixes/steam-438100-windows-linux/prefix/drive_c/users/crossover/AppData/LocalLow/VRChat/VRChat`,
   `obelisk::vrchat_log_dir`), the one file of this start, followed by its own `LogWatcher`. The app's other VRChat features on a
-  Mac still follow the VRChat on the network: they are not changed by this.
+  Mac still follow the VRChat on the network (Home's profile choice alone reads this log, only for who is signed in): they are not
+  changed by this.
 - **Arrival** is the local player in this launch's own destination (the world and instance of its launch link exactly) after the
   last `Joining` line (`WorldState::arrived`: never between the join and VRChat's "is local" line, the loading and spawning of
   01:06:33 to 01:07:02), in its own held log, **while the game draws** (renderer evidence): its window on screen **and its frames
@@ -376,9 +413,9 @@ How it is one verified game (`bridge/real_mac.rs`):
   arguments), `memory.txt` (pressure level, `memory_pressure -Q`, `vm_stat`), the end of the engine's and VRChat's logs (24 MiB
   each; a line that holds what could be a credential, a `vrchat://` link, a place, an instance's `~private(...)`, `~nonce(...)` and
   the like, or a `usr_`/`grp_` id is replaced whole, keeping only its time, its level and the frame counts it says: since the seventh
-  verification nothing before the field stays either). VRChat's own log is the one that begins with the command line this launch's
+  verification nothing before the field stays either, and since the eighth no count from inside quotes, since the ninth curly ones and their encodings too). VRChat's own log is the one that begins with the command line this launch's
   launcher starts the game with (`Launching with args: <n>` and its `Arg:` lines, compared one by one, kept nowhere); of two that say
-  the same, or two with nothing to tell them by, none is held. The engine's ring (`LKD_EVENT_RING`) has one path per game, not one
+  the same none is held, nor (since the eighth) any while that command line cannot be read. The engine's ring (`LKD_EVENT_RING`) has one path per game, not one
   per session: the shipped engine makes none (voile-lkd `bf0af9b` is held back), and a path per session would change the game's
   environment, so it stays told by its launcher's birth and life. Also two 2-second `/usr/bin/sample`s, 3 s apart, of the game's process
   (the largest in memory), the render server, `wsd` and the busiest, each process's birth checked before each round (a pid used
@@ -443,7 +480,9 @@ How it is one verified game (`bridge/real_mac.rs`):
   drop and read after it ends no loss, nor confirms one (since the sixth: a confirmation is the log read then, or a count taken that
   long after the drop; a log its supervisor does not write says nothing); a count repeated is no frame: only one that grew in its own
   swapchain ends a loss, and once a loss is confirmed (since the seventh) the first count of a new swapchain is only where its
-  counting begins: an increase after it is the frame; a game that says its presents more slowly is given twice its own pace (60 s at most); a
+  counting begins: an increase after it is the frame (since the eighth, as the log says a swapchain made: a first count above another
+  swapchain's last is no increase; since the ninth, the lines naming none, as many counts as there are swapchains not known to have
+  begun are taken for firsts); a game that says its presents more slowly is given twice its own pace (60 s at most); a
   loss the driver repeats without end is one, from its first word. It is **one decision per session** (`picture::of`, published by
   the follower every 5 s, stale after 30 s), which Home, the bridge's `renderer_lost` (before, its own rule, blind to an accepted
   quit) and the incident capture all use. Home offers **Restart VRChat** under its running line only for a confirmed loss
@@ -507,7 +546,9 @@ threads more than 4,096 times in 5 minutes (`lkd: ptrace: attach 4096:`), one ev
 ### Render scale and Low Power Mode (0.3.9-dev.30)
 
 Home's Play on a Mac starts VRChat at Settings' **Picture detail** (VRChat, Play VRChat), 25 to 100 % per side of the display's
-drawing resolution, 58 by default (ruling 1: a third of the pixels), "100 %" being the panel's own pixels (this Mac: 2558 x 1663,
+drawing resolution, 45 by default (a fifth of the pixels; the owner, 2026-11-23: about 39 frames a second in VRChat Home on his M3 Air,
+31 at 58 %, 19 at 100 %; until 0.3.9-dev.44 it was 58, ruling 1, which every settings file said whether it was chosen or not: a saved 58
+becomes 45 once, `settings::migrated`, and any other value stays), "100 %" being the panel's own pixels (this Mac: 2558 x 1663,
 the engine's 87 %), never more; the size is shown beside it. It goes to the CLI as `steam play --render-percent <engine percent>`
 for that launch only (0.1.7 and later: an older program would refuse the whole start, so it is given none), never written into the
 engine's settings (R7). The size shown is the engine's own result: capped at the panel (87 to 100 all say 87 % and one size on this

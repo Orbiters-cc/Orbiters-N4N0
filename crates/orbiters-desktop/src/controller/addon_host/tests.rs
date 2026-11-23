@@ -270,7 +270,7 @@ pub(super) fn sends(published: &Arc<Mutex<Vec<PathBuf>>>) -> Arc<Pacer> {
 }
 
 pub(super) fn run(pid: u32, profile: u32, osc_in: u16, driver: Driver) -> VrchatRun {
-    VrchatRun { pid, started_s: now(), profile, profile_known: true, log: None, osc_in, query: None, account: None, world: None, desktop: Some(true), camera: None, driver }
+    VrchatRun { pid, started_s: now(), profile, profile_known: true, log: None, osc_in, query: None, account: None, signed_out: false, one_profile: true, world: None, desktop: Some(true), camera: None, driver }
 }
 
 pub(super) fn beside(profile: u32) -> Start {

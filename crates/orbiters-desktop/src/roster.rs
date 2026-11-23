@@ -60,6 +60,10 @@ pub struct VrchatRun {
     pub query: Option<SocketAddr>,
     /// The account signed in (id, display name).
     pub account: Option<(String, String)>,
+    /// Its log says nobody is signed in now.
+    pub signed_out: bool,
+    /// Its command line names exactly one profile (or none: the default one).
+    pub one_profile: bool,
     pub world: Option<String>,
     /// Desktop (`--no-vr`) or in VR; unknown until its log said.
     pub desktop: Option<bool>,
@@ -232,6 +236,8 @@ impl Sides {
                     osc_in: mark.osc_in,
                     query: mark.query,
                     account: None,
+                    signed_out: false,
+                    one_profile: true,
                     world: None,
                     desktop: Some(true),
                     camera: None,
@@ -460,7 +466,7 @@ mod tests {
     }
 
     fn run(pid: u32, started_s: u64, driver: Driver) -> VrchatRun {
-        VrchatRun { pid, started_s, profile: 0, profile_known: true, log: None, osc_in: VRCHAT_OSC_IN, query: None, account: None, world: None, desktop: None, camera: None, driver }
+        VrchatRun { pid, started_s, profile: 0, profile_known: true, log: None, osc_in: VRCHAT_OSC_IN, query: None, account: None, signed_out: false, one_profile: true, world: None, desktop: None, camera: None, driver }
     }
 
     /// A person's two VRChats, nobody else on the computer: the one on VRChat's own ports, else the last started, until they

@@ -10,90 +10,10 @@
 //! SteamVR), and handing a link to a running game (no link pipe).
 
 use super::game::Failure;
-use serde::{Deserialize, Serialize};
+pub use crate::addon::shown::{Capabilities, Platform};
 use serde_json::Value;
 
-/// Which kind of computer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Platform {
-    Windows,
-    Macos,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Capabilities {
-    pub platform: Platform,
-    /// VRChats of their own beside others (`open_session`, `close_session`).
-    pub side_sessions: bool,
-    /// VRChat's `--profile` for the main session.
-    pub profiles: bool,
-    /// A running VRChat handed an instance's link (`send_link`).
-    pub travel_by_link: bool,
-    /// OSC input into the game: `walk`, `turn`, the OSC inputs of `press`, `wear_avatar`, `aim_camera`.
-    pub osc_input: bool,
-    /// Keys and clicks into the game's window: the keys of `press`, `mouse`, `focus_game`.
-    pub keys_and_mouse: bool,
-    /// 3D pictures through the app's capture (`take_3d_picture`, `open_camera`).
-    pub capture_3d: bool,
-    /// VR sessions in the developer sandbox (`open_session` with `vr`, `vr_sandbox`).
-    pub vr_sandbox: bool,
-    /// A hotkey that pauses the agent (Windows' Ctrl+Alt+F12).
-    pub hotkey: bool,
-    /// A screenshot only once the game is in a world, a private one of the account's (a Mac: its game's log can be lost
-    /// or replaced, and nothing between worlds is proven to be the instance made for it). Windows also takes the loading
-    /// screens between worlds.
-    pub screenshot_needs_arrival: bool,
-}
-
-impl Default for Capabilities {
-    fn default() -> Self {
-        Self::here()
-    }
-}
-
 impl Capabilities {
-    /// Everything: Windows, as the bridge always was.
-    pub const WINDOWS: Self = Self {
-        platform: Platform::Windows,
-        side_sessions: true,
-        profiles: true,
-        travel_by_link: true,
-        osc_input: true,
-        keys_and_mouse: true,
-        capture_3d: true,
-        vr_sandbox: true,
-        hotkey: true,
-        screenshot_needs_arrival: false,
-    };
-
-    /// A Mac: observe and travel (Phase 1 of docs/vrchat-bridge.md's Mac plan).
-    pub const MAC: Self = Self {
-        platform: Platform::Macos,
-        side_sessions: false,
-        profiles: false,
-        travel_by_link: false,
-        osc_input: false,
-        keys_and_mouse: false,
-        capture_3d: false,
-        vr_sandbox: false,
-        hotkey: false,
-        screenshot_needs_arrival: true,
-    };
-
-    /// This computer's.
-    pub fn here() -> Self {
-        if cfg!(target_os = "macos") {
-            Self::MAC
-        } else {
-            Self::WINDOWS
-        }
-    }
-
-    pub fn all(&self) -> bool {
-        *self == Self { platform: self.platform, ..Self::WINDOWS }
-    }
-
     /// Whether the tool `name` can be offered here at all (MCP's list). A tool whose every use needs what is missing is left
     /// out; one that only some arguments make impossible stays, and [`Capabilities::refusal`] answers those.
     pub fn offers(&self, name: &str) -> bool {

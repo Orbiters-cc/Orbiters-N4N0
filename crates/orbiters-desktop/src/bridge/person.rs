@@ -7,25 +7,13 @@
 //! (Windows keeps input for an elevated foreground window from it): input of any kind that is newer than the last of ours
 //! counts as the person's.
 
+pub use crate::addon::shown::{Paused, HOTKEY};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long the person must leave the computer alone before the agent goes on.
 pub const RESUME_AFTER: Duration = Duration::from_secs(30);
-/// The hotkey, as the person reads it.
-pub const HOTKEY: &str = "Ctrl+Alt+F12";
-
-/// Why the agent is paused now.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "by", rename_all = "snake_case")]
-pub enum Paused {
-    /// The person's own input: over `resumes_in_s` after the last of it.
-    Person { resumes_in_s: u64 },
-    /// The hotkey or the window's Pause: over when resumed.
-    Held,
-}
-
 /// When the person last touched anything, and whether the agent was told to stop until resumed.
 #[derive(Debug, Default)]
 pub struct Presence {

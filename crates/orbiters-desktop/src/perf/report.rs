@@ -35,7 +35,7 @@ pub fn settings(snap: &Snapshot) -> Value {
         "translate": { "enabled": s.translate.enabled, "provider": s.translate.provider },
         "window_gpu": s.window_gpu, "view_gpu": s.view_gpu, "reconstruct_while_playing": s.reconstruct_while_playing,
         "world_performance": s.world_performance, "rig_views": s.rig_views, "coverage_overlay": s.coverage_overlay, "dolly_streams": s.dolly_streams,
-        "reduce_motion": s.reduce_motion, "vrchat_bridge": s.experimental.vrchat_bridge, "usage": s.usage.enabled, "development": s.development, "language": s.language,
+        "reduce_motion": s.reduce_motion, "vrchat_bridge": s.experimental.vrchat_bridge && crate::addon::INCLUDED, "usage": s.usage.enabled, "development": s.development, "language": s.language,
     })
 }
 

@@ -3,15 +3,14 @@
 //! are one at a time), the log whose arguments carry its own `--osc` ports, its own OSC ports (input sent to `in`, what
 //! VRChat says heard on `out`), its own OSCQuery service (from that log), its window. What is the app's (VRChat's API
 //! with the account signed in in Settings, the capture for a 3D picture, the reconstructions) it borrows from the
-//! controller: a picture lends the app to this VRChat for the recording ([`Controller::lend_vrchat`]).
+//! app: a picture borrows its camera for the recording ([`Host::lend_camera`]).
 
-use super::bridge_game::{api_failure, RealGame};
-use super::{Controller, Shared};
-use crate::bridge::game::{CaptureSeen, Failure, Find, Game, GameWindow, LaunchPlan, Opener, OscArg, PictureFiles, ReconstructionSeen, Seen, Shot, WorldPage};
-use crate::bridge::input::Input;
-use crate::bridge::sessions::{self, Eac};
-use crate::bridge::win;
-use crate::roster::{Driver, SideMark, Sides};
+use super::game::{CaptureSeen, Failure, Find, Game, GameWindow, LaunchPlan, Opener, OscArg, PictureFiles, Seen, Shot, WorldPage};
+use super::input::Input;
+use super::real_game::{api_failure, common_failure, loan, owned, seen_of, RealGame, POSE};
+use super::sessions::{self, Eac};
+use super::win;
+use crate::addon::host::{DrivenBy, GameSeen, Host, OwnedGame, Refusal, StartAsk, StartLease};
 use orbiters_booster::vrchat;
 use orbiters_core::osc::{Latest, OscValue};
 use orbiters_core::settings::{Photo3dLength, PictureMode};
@@ -20,7 +19,7 @@ use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 /// A side session's log text read at most per look.
@@ -75,14 +74,14 @@ fn launcher_logs() -> Vec<PathBuf> {
 
 /// What the bridge asks of the computer for its sessions.
 pub(crate) struct RealOpener {
-    ctl: Weak<Controller>,
+    host: Arc<dyn Host>,
     exe: PathBuf,
     games: Mutex<HashMap<String, Arc<SideGame>>>,
 }
 
 impl RealOpener {
-    pub(crate) fn new(ctl: Weak<Controller>, exe: PathBuf) -> Self {
-        Self { ctl, exe, games: Mutex::default() }
+    pub(crate) fn new(host: Arc<dyn Host>, exe: PathBuf) -> Self {
+        Self { host, exe, games: Mutex::default() }
     }
 
     /// The bridge asks for a profile's game only while no session of it lives: a game still here on these ports is a start
@@ -93,17 +92,12 @@ impl RealOpener {
             self.forget(&id);
         }
     }
-
-    fn sides(&self) -> Option<Arc<Sides>> {
-        self.ctl.upgrade().map(|c| c.sides.clone())
-    }
 }
 
 impl Opener for RealOpener {
     fn side(&self, session: &str, profile: u32, osc: (u16, u16)) -> Result<Arc<dyn Game>, Failure> {
         self.drop_stale(osc);
-        let ctl = self.ctl.upgrade().ok_or_else(|| Failure::new("app_closing", "Orbiters - N4N0 is closing.", "Stop here."))?; // i18n: not shown
-        let game = SideGame::new(Arc::downgrade(&ctl), self.exe.clone(), session, profile, osc, ctl.sides.clone())?;
+        let game = SideGame::new(self.host.clone(), self.exe.clone(), session, profile, osc)?;
         self.games.lock().unwrap().insert(session.to_string(), game.clone());
         Ok(game)
     }
@@ -120,26 +114,14 @@ impl Opener for RealOpener {
                 let _ = listener.join();
             }
         }
-        if let Some(sides) = self.sides() {
-            sides.remove(session);
-        }
+        self.host.relinquish_game(session);
     }
 
     fn rename(&self, from: &str, to: &str) {
         let game = self.games.lock().unwrap().remove(from);
         if let Some(game) = game {
-            let lent = game.lent_to_me();
             *game.session.lock().unwrap() = to.to_string();
-            if let Some(sides) = self.sides() {
-                let mark = sides.marks().into_iter().find(|m| m.session == from);
-                sides.remove(from);
-                if let Some(mark) = mark {
-                    sides.put(SideMark { session: to.to_string(), ..mark });
-                }
-                if lent {
-                    sides.lend(Some(to));
-                }
-            }
+            self.host.rename_game(from, to);
             self.games.lock().unwrap().insert(to.to_string(), game);
         }
     }
@@ -150,8 +132,7 @@ impl Opener for RealOpener {
 
     fn others_profiles(&self) -> Vec<u32> {
         let Some(dir) = orbiters_core::paths::vrchat_log_dir() else { return Vec::new() };
-        let sides = self.sides();
-        let marks = sides.as_ref().map(|s| s.marks()).unwrap_or_default();
+        let marks = self.host.state().owned;
         let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
         // Logs written to in the last three minutes: the VRChats running (VRChat writes several lines a minute).
         entries
@@ -216,7 +197,7 @@ impl Opener for RealOpener {
     }
 
     fn limit(&self) -> usize {
-        let set = self.ctl.upgrade().map_or(0, |c| c.with_settings(|s| s.experimental.vrchat_bridge_sessions));
+        let set = self.host.state().limits.sessions;
         if set == 0 {
             sessions::DEFAULT_LIMIT
         } else {
@@ -228,31 +209,27 @@ impl Opener for RealOpener {
         win::foreground_pid()
     }
 
-    fn vr_rig(&self, session: &str) -> Option<Arc<dyn crate::bridge::vr::VrRig>> {
-        let set = self.ctl.upgrade()?.with_settings(|s| s.experimental.vrchat_bridge_vr_sandbox.clone());
-        let root = crate::bridge::vr::sandbox_root(&set)?;
-        Some(Arc::new(crate::bridge::vr::SandboxRig::new(root, session)))
+    fn vr_rig(&self, session: &str) -> Option<Arc<dyn super::vr::VrRig>> {
+        let set = self.host.state().limits.vr_sandbox;
+        let root = super::vr::sandbox_root(&set)?;
+        Some(Arc::new(super::vr::SandboxRig::new(root, session)))
     }
 
     fn set_main(&self, pid: Option<u32>) {
-        if let Some(sides) = self.sides() {
-            sides.set_main(pid);
-        }
+        self.host.set_main_game(pid);
     }
 
     fn vrchats(&self) -> serde_json::Value {
-        let Some(ctl) = self.ctl.upgrade() else { return serde_json::Value::Array(Vec::new()) };
-        vrchats_json(&ctl.view().vrchat.runs)
+        vrchats_json(&self.host.state().games)
     }
 
     fn left_by_bridge(&self) -> Vec<u32> {
-        self.sides().map(|s| s.roster().into_iter().filter(|r| r.driver == Driver::Left).map(|r| r.pid).collect()).unwrap_or_default()
+        self.host.state().left
     }
 }
 
 /// The VRChats on this computer as the Capture page shows them, for an agent (`list_sessions`, `get_state`).
-pub(crate) fn vrchats_json(runs: &[crate::state::VrchatRunShown]) -> serde_json::Value {
-    use crate::state::VrchatDriverShown;
+fn vrchats_json(runs: &[GameSeen]) -> serde_json::Value {
     serde_json::Value::Array(
         runs.iter()
             .map(|r| {
@@ -263,9 +240,9 @@ pub(crate) fn vrchats_json(runs: &[crate::state::VrchatRunShown]) -> serde_json:
                     "mode": r.desktop.map(|d| if d { "desktop" } else { "vr" }),
                     "camera_open": r.camera,
                     "driven_by": match &r.driver {
-                        VrchatDriverShown::Person => "the person".to_string(),
-                        VrchatDriverShown::Agent { session } => format!("session {session}"),
-                        VrchatDriverShown::Left => "nobody: the bridge started it for a session that is gone".to_string(),
+                        DrivenBy::Person => "the person".to_string(),
+                        DrivenBy::Agent(session) => format!("session {session}"),
+                        DrivenBy::Left => "nobody: the bridge started it for a session that is gone".to_string(),
                     },
                     "pictures_taken_here": r.target,
                     "chosen_by_person": r.chosen,
@@ -310,7 +287,7 @@ pub(crate) struct SideGame {
     session: Mutex<String>,
     profile: u32,
     osc: (u16, u16),
-    sides: Arc<Sides>,
+    host: Arc<dyn Host>,
     sender: UdpSocket,
     /// What its VRChat sent to its out port.
     values: Arc<Mutex<Latest>>,
@@ -324,7 +301,7 @@ pub(crate) struct SideGame {
 }
 
 impl SideGame {
-    fn new(ctl: Weak<Controller>, exe: PathBuf, session: &str, profile: u32, osc: (u16, u16), sides: Arc<Sides>) -> Result<Arc<Self>, Failure> {
+    fn new(host: Arc<dyn Host>, exe: PathBuf, session: &str, profile: u32, osc: (u16, u16)) -> Result<Arc<Self>, Failure> {
         let listener = UdpSocket::bind(("127.0.0.1", osc.1)).map_err(|e| {
             Failure::new(
                 "port_taken",
@@ -362,13 +339,13 @@ impl SideGame {
                 })
                 .map_err(|e| Failure::new("osc_failed", format!("No OSC listener: {e}"), "Tell the person."))? // i18n: not shown
         };
-        sides.put(SideMark { session: session.to_string(), profile, osc_in: osc.0, osc_out: osc.1, pid: None, log: None, query: None });
+        host.report_game(owned(session.to_string(), profile, osc));
         Ok(Arc::new(Self {
-            inner: RealGame::new(ctl, exe),
+            inner: RealGame::new(host.clone(), exe),
             session: Mutex::new(session.to_string()),
             profile,
             osc,
-            sides,
+            host,
             sender,
             values,
             stop,
@@ -376,10 +353,6 @@ impl SideGame {
             state: Mutex::default(),
             lending: Mutex::new(()),
         }))
-    }
-
-    fn ctl(&self) -> Result<Shared, Failure> {
-        self.inner.ctl()
     }
 
     fn id(&self) -> String {
@@ -391,7 +364,7 @@ impl SideGame {
     }
 
     fn lent_to_me(&self) -> bool {
-        self.sides.lent().is_some_and(|m| m.session == self.id())
+        self.host.state().lent.as_deref() == Some(self.id().as_str())
     }
 
     /// Follows its VRChat: the process, the log, who signed in, its OSCQuery service. At most a few times a second.
@@ -412,7 +385,7 @@ impl SideGame {
         }
         match st.pid {
             Some(pid) => {
-                use crate::bridge::game::Identity;
+                use super::game::Identity;
                 // The same process as the one paired with its log: its id and its start. Gone, or another process now: its
                 // log is never paired again (with whatever VRChat survives it).
                 let same = match vrchat::identity(pid) {
@@ -460,8 +433,8 @@ impl SideGame {
             watcher.poll();
         }
         if let Some(log) = st.log.clone() {
-            // Whole lines, counted in the file's bytes (controller/vrchats.rs, CTL2-6).
-            let (text, consumed) = super::vrchats::read_log_from(&log, st.read_to, LOG_CHUNK);
+            // Whole lines, counted in the file's bytes (CTL2-6).
+            let (text, consumed) = orbiters_core::vrchat_head::read_log_from(&log, st.read_to, LOG_CHUNK);
             st.read_to += consumed;
             let asked = text.rfind("No cached credentials found").or_else(|| text.rfind("AuthSelectionPage OnPageShown"));
             let signed = text.rfind("post login checks for ");
@@ -484,9 +457,9 @@ impl SideGame {
             }
         }
         if st.pid.is_some() && st.log.is_some() || launched.elapsed() > Duration::from_secs(20) {
-            self.sides.launching(false);
+            self.host.expect_game(false);
         }
-        self.sides.put(SideMark {
+        self.host.report_game(OwnedGame {
             session: self.id(),
             profile: self.profile,
             osc_in: self.osc.0,
@@ -502,16 +475,15 @@ impl SideGame {
     /// process 12:25:13, log 12:25:15) and not before the launch (`since_s`). Two such, or none: nothing is taken.
     fn process_of_log(&self, created_s: u64, since_s: Option<u64>, before: &[u32], logs_near: usize) -> Option<(u32, u64)> {
         let me = self.id();
-        let others: Vec<u32> = self.sides.marks().into_iter().filter(|m| m.session != me).filter_map(|m| m.pid).collect();
+        let state = self.host.state();
+        let others: Vec<u32> = state.owned.into_iter().filter(|m| m.session != me).filter_map(|m| m.pid).collect();
         let now_s = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        pair(created_s, since_s, now_s, before, &others, self.sides.main_pid(), &vrchat::starts(), logs_near)
+        pair(created_s, since_s, now_s, before, &others, state.main, &vrchat::starts(), logs_near)
     }
 
     /// Gives the app back (after a picture, or when it failed).
     fn unlend(&self) {
-        if let Ok(ctl) = self.ctl() {
-            ctl.lend_vrchat(None, None);
-        }
+        self.host.return_camera(&self.id());
         let mut st = self.state.lock().unwrap();
         st.lent_at = None;
         st.lent_since = None;
@@ -603,31 +575,22 @@ impl Game for SideGame {
 
     fn seen(&self) -> Seen {
         self.look();
-        let Ok(ctl) = self.ctl() else { return Seen::default() };
-        let snap = ctl.view();
-        let lent = self.lent_to_me();
+        let state = self.host.state();
+        let lent = state.lent.as_deref() == Some(self.id().as_str());
         let st = self.state.lock().unwrap();
         let world = st.watcher.as_ref().map(|w| w.state.clone()).unwrap_or_default();
         let running = st.pid.is_some();
         let values = self.values.lock().unwrap();
-        let pose_known = values.get(super::burst::POSE).is_some_and(|(v, _)| {
-            let floats = super::burst::floats(v);
+        let pose_known = values.get(POSE).is_some_and(|(v, _)| {
+            let floats = floats(v);
             floats.len() == 6 && floats.iter().any(|f| *f != 0.0)
         });
         let speed = match values.first("/avatar/parameters/VelocityMagnitude") {
             Some(OscValue::Float(v)) if v.is_finite() => Some(v),
             _ => None,
         };
-        let stats = snap.capture.stats.as_ref();
         let capture = if lent {
-            CaptureSeen {
-                state: serde_json::to_value(snap.capture.state).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
-                session: snap.capture.session_dir.clone(),
-                frames: stats.map_or(0, |s| s.frames),
-                keyframes: stats.map_or(0, |s| s.keyframes),
-                no_strip: snap.capture.no_strip.map(|n| n.message_english().to_string()),
-                error: snap.capture.error.clone(),
-            }
+            state.capture.clone()
         } else {
             CaptureSeen { state: "idle".into(), session: st.last_picture.clone(), ..Default::default() }
         };
@@ -643,24 +606,16 @@ impl Game for SideGame {
             local_player: world.local_player.clone(),
             avatar_name: world.avatar_name.clone().or_else(|| world.local_player.as_ref().and_then(|me| world.avatars.get(me).cloned())),
             others: world.others(),
-            vrchat_user: snap.vrchat_login.user.as_ref().map(|u| (u.id.clone(), u.display_name.clone())),
             desktop_mode: if running { st.desktop } else { None },
             osc_found: st.query.is_some(),
             camera_pose_known: pose_known,
             speed,
             capture,
-            reconstruction: snap.reconstruction.as_ref().map(|job| ReconstructionSeen {
-                session: job.session_dir.clone(),
-                stage: format!("{:?}", job.stage).to_lowercase(),
-                progress: job.progress,
-            }),
-            queue: (*snap.reconstruct_queue).clone(),
-            queue_waits_for: ctl.reconstruction_waits_for().to_string(),
-            steamvr: snap.steamvr.running,
             session_account: st.account.clone(),
             needs_sign_in: st.needs_sign_in,
             renderer_lost: false,
             start_failed: None,
+            ..seen_of(&state)
         }
     }
 
@@ -674,22 +629,25 @@ impl Game for SideGame {
 
     fn persons_capture_here(&self) -> bool {
         let pid = self.state.lock().unwrap().pid;
-        pid.is_some() && self.sides.chosen() == pid && !self.lent_to_me() && self.ctl().is_ok_and(|c| c.is_capturing())
+        {
+            let state = self.host.state();
+            pid.is_some() && state.chosen == pid && state.lent.as_deref() != Some(self.id().as_str()) && state.capturing
+        }
     }
 
     fn chosen_by_person(&self) -> bool {
         let pid = self.state.lock().unwrap().pid;
-        pid.is_some() && self.sides.chosen() == pid
+        pid.is_some() && self.host.state().chosen == pid
     }
 
     fn capture_kit(&self) -> Option<bool> {
         let query = self.state.lock().unwrap().query?;
         let values = orbiters_core::osc::vrchat_values(query, Duration::from_secs(1)).ok()?;
-        super::hide_self::kit_in(&values)
+        orbiters_core::osc::capture_kit_in(&values)
     }
 
     fn create_private_instance(&self, world: &str, region: &str) -> Result<String, Failure> {
-        self.ctl()?.vrchat_source().create_private_instance(world, region).map_err(|e| api_failure(e, "making the instance")) // i18n: not shown
+        self.host.create_private_instance(world, region).map_err(|e| api_failure(e, "making the instance")) // i18n: not shown
     }
 
     fn find_worlds(&self, find: &Find, page: usize) -> Result<WorldPage, Failure> {
@@ -712,17 +670,13 @@ impl Game for SideGame {
             *st = SideState { launched: Some((Instant::now(), SystemTime::now())), before: vrchat::pids(), last_picture, followed, account, ..Default::default() };
         }
         self.values.lock().unwrap().clone_from(&Latest::default());
-        // Never onto a profile Orbiters' Home (or Go there) is starting a VRChat on: checked under their start lock, which
-        // Home holds from its look at the bridge's sessions to its own claim (REQUEST15 fix B4).
-        let ctl = self.ctl()?;
-        let _started = ctl.launcher_started.lock().unwrap();
-        if ctl.launcher_profile_barred(self.profile) {
-            return Err(Failure::new("vrchat_starting", "Orbiters' Home is starting a VRChat on this profile.", "Use another profile.")); // i18n: not shown (an AI client reads it in the tool's answer)
-        }
-        self.sides.launching(true);
+        // Never onto a profile Orbiters' Home (or Go there) is starting a VRChat on (REQUEST15 fix B4).
+        let lease: StartLease = self.host.reserve_start(StartAsk::Beside { profile: self.profile }).map_err(|refusal| {
+            common_failure(&refusal).unwrap_or_else(|| Failure::new("vrchat_starting", "Orbiters' Home is starting a VRChat on this profile.", "Use another profile.")) // i18n: not shown (an AI client reads it in the tool's answer)
+        })?;
         let started = win::start_vrchat_beside(&plan.args());
         if started.is_err() {
-            self.sides.launching(false);
+            self.host.abandon_start(lease);
         }
         started
     }
@@ -777,11 +731,10 @@ impl Game for SideGame {
     }
 
     fn send_link(&self, plan: &LaunchPlan) -> Result<(), Failure> {
-        use super::travel::Travel as _;
         let Some(pid) = self.state.lock().unwrap().pid else {
             return Err(Failure::new("link_unavailable", "This session's VRChat is not running.", "It is started in the instance instead.")); // i18n: not shown (an AI client reads it)
         };
-        let (pipe, server) = super::travel::Real.connect().map_err(|e| Failure::new("link_unavailable", format!("VRChat's link pipe cannot be opened: {e}"), "It is started in the instance instead."))?; // i18n: not shown (an AI client reads it)
+        let (pipe, server) = orbiters_core::vrchat_pipe::connect().map_err(|e| Failure::new("link_unavailable", format!("VRChat's link pipe cannot be opened: {e}"), "It is started in the instance instead."))?; // i18n: not shown (an AI client reads it)
         // Only the first VRChat started serves the pipe: written to anyone else's, the link would move the person's VRChat.
         if server != Some(pid) {
             return Err(Failure::new(
@@ -790,7 +743,7 @@ impl Game for SideGame {
                 "It is started in the instance instead.", // i18n: not shown (an AI client reads it)
             ));
         }
-        pipe.send(&super::travel::link(&plan.world_id, &plan.instance)).map_err(|e| Failure::new("link_unavailable", format!("VRChat did not take the link: {e}"), "It is started in the instance instead.")) // i18n: not shown (an AI client reads it)
+        pipe.send(&super::game::launch_link(&plan.world_id, &plan.instance)).map_err(|e| Failure::new("link_unavailable", format!("VRChat did not take the link: {e}"), "It is started in the instance instead.")) // i18n: not shown (an AI client reads it)
     }
 
     fn window(&self, pid: u32) -> Option<GameWindow> {
@@ -846,16 +799,16 @@ impl Game for SideGame {
 
     fn camera_pose(&self) -> Option<[f32; 6]> {
         let values = self.values.lock().unwrap();
-        values.get(super::burst::POSE).and_then(|(v, _)| <[f32; 6]>::try_from(super::burst::floats(v).as_slice()).ok()).filter(|p| p.iter().any(|f| *f != 0.0))
+        values.get(POSE).and_then(|(v, _)| <[f32; 6]>::try_from(floats(v).as_slice()).ok()).filter(|p| p.iter().any(|f| *f != 0.0))
     }
 
     fn set_camera_pose(&self, pose: [f32; 6]) -> Result<(), Failure> {
-        let packet = rosc::OscPacket::Message(rosc::OscMessage { addr: super::burst::POSE.to_string(), args: pose.iter().map(|v| rosc::OscType::Float(*v)).collect() });
+        let packet = rosc::OscPacket::Message(rosc::OscMessage { addr: POSE.to_string(), args: pose.iter().map(|v| rosc::OscType::Float(*v)).collect() });
         let bytes = rosc::encoder::encode(&packet).map_err(|e| Failure::new("osc_failed", format!("OSC: {e}"), "Tell the person."))?; // i18n: not shown
         self.sender.send_to(&bytes, self.to_vrchat()).map_err(|e| Failure::new("osc_failed", format!("OSC to VRChat failed: {e}"), "Call get_state."))?; // i18n: not shown
         // What a picture starts from, and what a lend carries to the app.
         let values = pose.iter().map(|v| OscValue::Float(*v)).collect();
-        self.values.lock().unwrap().record(super::burst::POSE.to_string(), values, orbiters_core::clock::now_ns());
+        self.values.lock().unwrap().record(POSE.to_string(), values, orbiters_core::clock::now_ns());
         Ok(())
     }
 
@@ -870,7 +823,6 @@ impl Game for SideGame {
     /// Lends the app to this VRChat for the recording: refused while another VRChat is the app's (the person's, or the
     /// main session's) and while another session's picture runs.
     fn take_picture(&self, length: Photo3dLength, mode: PictureMode) -> Result<(), Failure> {
-        let ctl = self.ctl()?;
         let (pid, query) = {
             let st = self.state.lock().unwrap();
             (st.pid, st.query)
@@ -878,60 +830,21 @@ impl Game for SideGame {
         let (Some(pid), Some(query)) = (pid, query) else {
             return Err(Failure::new("osc_off", "This session's VRChat has not said where its OSC is yet.", "Wait a moment and call get_state.")); // i18n: not shown
         };
-        // The person chose this very VRChat for their own pictures: theirs while they keep it chosen.
-        if self.sides.chosen() == Some(pid) {
-            return Err(Failure::new(
-                "app_in_use",
-                "The person chose this session's VRChat for their own 3D pictures in Orbiters - N4N0 (the capture element of its Photos & captures): the capture is theirs here until they choose another.", // i18n: not shown
-                "Walk, look and screenshot meanwhile (your input waits while they record), and try again later; tell the person if you need pictures now.", // i18n: not shown
-            )
-            .retry_after(120));
-        }
-        // The main session's VRChat is the bridge's own: borrowed from it while it records nothing. With the roster known, a
-        // VRChat the bridge left running (its marks) is never counted as the person's.
-        let (sides, main) = (self.sides.side_pids(), self.sides.main_pid());
-        let persons = match self.sides.person_target() {
-            Some(t) => t.driver != Driver::Main,
-            None => !self.sides.roster_known() && vrchat::pids().iter().any(|p| !sides.contains(p) && Some(*p) != main),
-        };
-        if persons {
-            return Err(Failure::new(
-                "app_in_use",
-                "The person's own VRChat runs, which Orbiters - N4N0 follows: its capture is theirs, so no 3D picture can be taken in a side session meanwhile.", // i18n: not shown
-                "Walk, look and screenshot meanwhile, and try again once that VRChat is closed; tell the person if they want pictures now.", // i18n: not shown
-            )
-            .retry_after(300));
-        }
-        if !matches!(ctl.view().capture.state, crate::state::CaptureState::Idle) {
-            return Err(Failure::new("picture_busy", "Orbiters - N4N0 is recording already (another session's picture).", "Try again in 30 s.").retry_after(30)); // i18n: not shown
-        }
         // From the lend to the picture's start: `tick` leaves this lend alone meanwhile.
         let _lending = self.lending.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.sides.lend(Some(&self.id())) {
-            return Err(Failure::new("picture_busy", "Another session is taking a 3D picture: one at a time on this computer.", "Try again in 30 s.").retry_after(30)); // i18n: not shown
-        }
-        let mark = SideMark { pid: Some(pid), query: Some(query), ..self.sides.marks().into_iter().find(|m| m.session == self.id()).unwrap_or(SideMark {
-            session: self.id(),
-            profile: self.profile,
-            osc_in: self.osc.0,
-            osc_out: self.osc.1,
-            pid: None,
-            log: None,
-            query: None,
-        }) };
-        ctl.lend_vrchat(Some(mark), Some(self.values()));
+        self.host.lend_camera(loan(self.id(), pid, query, self.values())).map_err(loan_failure)?;
         self.state.lock().unwrap().lent_since = Some(Instant::now());
         // The app follows this VRChat once its watcher has looked (every 3 s) and read its log to the end.
         let world = self.state.lock().unwrap().watcher.as_ref().and_then(|w| w.state.world_id.clone());
         let began = Instant::now();
         while began.elapsed() < Duration::from_secs(10) {
-            let view = ctl.view();
-            if view.vrchat.pid == Some(pid) && view.vrchat.running && view.vrchat.world.world_id == world {
+            let followed = self.host.state().followed;
+            if followed.pid == Some(pid) && followed.running && followed.world_id == world {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        if ctl.view().vrchat.pid != Some(pid) {
+        if self.host.state().followed.pid != Some(pid) {
             self.unlend();
             return Err(Failure::new("picture_did_not_start", "Orbiters - N4N0 did not follow this session's VRChat in time.", "Try again; if it stays, tell the person.")); // i18n: not shown
         }
@@ -967,16 +880,44 @@ impl Game for SideGame {
             (st.lent_at, st.lent_since)
         };
         let Some(since) = since else { return };
-        let Ok(ctl) = self.ctl() else { return };
-        let view = ctl.view();
-        let idle = matches!(view.capture.state, crate::state::CaptureState::Idle);
+        let capture = self.host.state().capture;
+        let idle = capture.state == "idle";
         if give_back_due(started.map(|t| t.elapsed()), since.elapsed(), idle) {
-            if let Some(session) = view.capture.session_dir.clone() {
+            if let Some(session) = capture.session {
                 self.state.lock().unwrap().last_picture = Some(session);
             }
             self.unlend();
         }
     }
+}
+
+/// Why the app's camera was not lent, as the agent reads it.
+fn loan_failure(refusal: Refusal) -> Failure {
+    if let Some(failure) = common_failure(&refusal) {
+        return failure;
+    }
+    match refusal {
+        Refusal::ChosenByPerson => Failure::new(
+            "app_in_use",
+            "The person chose this session's VRChat for their own 3D pictures in Orbiters - N4N0 (the capture element of its Photos & captures): the capture is theirs here until they choose another.", // i18n: not shown
+            "Walk, look and screenshot meanwhile (your input waits while they record), and try again later; tell the person if you need pictures now.", // i18n: not shown
+        )
+        .retry_after(120),
+        Refusal::PersonsVrchat => Failure::new(
+            "app_in_use",
+            "The person's own VRChat runs, which Orbiters - N4N0 follows: its capture is theirs, so no 3D picture can be taken in a side session meanwhile.", // i18n: not shown
+            "Walk, look and screenshot meanwhile, and try again once that VRChat is closed; tell the person if they want pictures now.", // i18n: not shown
+        )
+        .retry_after(300),
+        Refusal::Recording => Failure::new("picture_busy", "Orbiters - N4N0 is recording already (another session's picture).", "Try again in 30 s.").retry_after(30), // i18n: not shown
+        Refusal::Lent => Failure::new("picture_busy", "Another session is taking a 3D picture: one at a time on this computer.", "Try again in 30 s.").retry_after(30), // i18n: not shown
+        _ => Failure::new("picture_did_not_start", "Orbiters - N4N0 did not follow this session's VRChat in time.", "Try again; if it stays, tell the person."), // i18n: not shown
+    }
+}
+
+/// The numbers of an OSC message's arguments.
+fn floats(values: &[OscValue]) -> Vec<f32> {
+    values.iter().filter_map(|v| if let OscValue::Float(f) = v { Some(*f) } else { None }).collect()
 }
 
 /// Whether a lend is over: its picture started (`started` ago) and the capture is Idle again a while after, or two
@@ -988,62 +929,6 @@ fn give_back_due(started: Option<Duration>, lent_for: Duration, idle: bool) -> b
 impl Drop for SideGame {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-    }
-}
-
-impl Controller {
-    /// Lends the app to a side session's VRChat for a 3D picture (`None`: gives it back to the person's VRChat): the
-    /// process and log watchers follow it, OSC goes to its input port and its tree, its datagrams are taken, and what it
-    /// said of its camera and avatar is what the app knows now.
-    pub(crate) fn lend_vrchat(&self, to: Option<SideMark>, values: Option<Latest>) {
-        // One lend or give-back at a time, whole: the bridge's tick (listener thread) and a picture (client thread) no
-        // longer interleave their four steps (CTL2-5).
-        let _one = self.lend_gate.lock().unwrap_or_else(|e| e.into_inner());
-        match &to {
-            Some(mark) => {
-                self.sides.lend(Some(&mark.session));
-            }
-            None => {
-                self.sides.lend(None);
-            }
-        }
-        let route = to.as_ref().and_then(|m| m.query.map(|q| (SocketAddr::from(([127, 0, 0, 1], m.osc_in)), q)));
-        let _ = self.with_osc(|o| o.lend(route));
-        // Another VRChat's camera from here: an answer asked before the loan (or the give-back) is not this one's.
-        self.camera_route_changed();
-        let mut osc = self.osc_values.lock().unwrap();
-        // The camera's opening was heard, on the session's own out port, by the session: the proof the app asks of a live
-        // camera before it records (`require_live_camera`) is that VRChat's, not a value the app wrote.
-        let camera_open = values.as_ref().and_then(|v| v.first(super::CAMERA_MODE)).map(|m| matches!(m, OscValue::Int(mode) if mode != 0));
-        osc.camera_received = camera_open;
-        osc.camera_command = None;
-        osc.camera_commanded.clear();
-        match values {
-            Some(values) => {
-                for (address, (args, at)) in values.iter() {
-                    osc.latest.record(address.clone(), args.clone(), *at);
-                }
-            }
-            // The person's VRChat says its own camera again when it moves: the lent one's pose is not theirs.
-            None => {
-                let mut kept = Latest::default();
-                for (address, (args, at)) in osc.latest.iter().filter(|(a, _)| a.as_str() != super::burst::POSE) {
-                    kept.record(address.clone(), args.clone(), *at);
-                }
-                osc.latest = kept;
-            }
-        }
-        drop(osc);
-        self.update(|s| s.camera_open_said = camera_open);
-        match to.and_then(|m| m.pid) {
-            // What was just put in is this VRChat's: followed as it stands.
-            Some(pid) => *self.followed.lock().unwrap() = Some(pid),
-            // Back to the VRChat the person's capture follows (theirs, or the one they chose), with its own camera state.
-            None => {
-                *self.followed.lock().unwrap() = None;
-                self.follow_target();
-            }
-        }
     }
 }
 
@@ -1077,16 +962,15 @@ mod tests {
     #[test]
     fn a_failed_starts_osc_listener_is_its_own_and_is_freed_for_the_next() {
         let osc = free_ports();
-        let opener = RealOpener::new(Weak::new(), PathBuf::new());
-        let left = SideGame::new(Weak::new(), PathBuf::new(), "p1-000000000001", 1, osc, Arc::new(Sides::default())).unwrap();
+        let host: Arc<dyn Host> = Arc::new(crate::addon::host::fake::Fake::default());
+        let opener = RealOpener::new(host.clone(), PathBuf::new());
+        let left = SideGame::new(host.clone(), PathBuf::new(), "p1-000000000001", 1, osc).unwrap();
         opener.games.lock().unwrap().insert("p1-000000000001".into(), left);
-        let taken = SideGame::new(Weak::new(), PathBuf::new(), "p1-000000000002", 1, osc, Arc::new(Sides::default())).err().expect("held by the left one");
+        let taken = SideGame::new(host, PathBuf::new(), "p1-000000000002", 1, osc).err().expect("held by the left one");
         assert_eq!(taken.code, "port_taken");
-        // What open_session does next: the left game goes, then the port is free (the app here is closing, so no game).
-        assert_eq!(opener.side("p1-000000000002", 1, osc).err().map(|f| f.code), Some("app_closing"));
-        assert!(opener.games.lock().unwrap().is_empty());
-        let next = SideGame::new(Weak::new(), PathBuf::new(), "p1-000000000003", 1, osc, Arc::new(Sides::default())).expect("the port is free again");
-        opener.games.lock().unwrap().insert("p1-000000000003".into(), next);
+        // What open_session does next: the left game goes, then the port is free.
+        assert!(opener.side("p1-000000000003", 1, osc).is_ok(), "the port is free again");
+        assert_eq!(opener.games.lock().unwrap().keys().cloned().collect::<Vec<_>>(), ["p1-000000000003"]);
         opener.forget("p1-000000000003");
         UdpSocket::bind(("127.0.0.1", osc.1)).expect("freed when forgotten");
     }

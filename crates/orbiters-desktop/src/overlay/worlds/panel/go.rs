@@ -66,7 +66,7 @@ pub fn went_words(gone: &GoneTo) -> (&'static str, String) {
         Went::Invited(Detour::Asked) => (tr("Invite sent"), invite.to_string()),
         Went::Invited(why) => {
             let because = match why {
-                Detour::OtherVrchat => tr("Another VRChat on this computer, one of Orbiters' AI bridge, receives VRChat's links: going there directly would move it, not yours."),
+                Detour::OtherVrchat => tr("Another VRChat on this computer receives VRChat's links: going there directly would move it, not yours."),
                 Detour::LinkRefused => tr("Your VRChat did not take the link to go there directly."),
                 Detour::Remote => tr("Your VRChat runs on another device: Orbiters cannot take it there directly."),
                 Detour::Asked => "",

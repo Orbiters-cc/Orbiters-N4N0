@@ -367,7 +367,7 @@ fn ask_shell(shell: &std::ffi::OsStr, limit: Duration) -> Option<Vec<u8>> {
         let _ = out.read_to_end(&mut bytes);
         let _ = sender.send(bytes);
     });
-    let status = super::mac::wait_until(&mut child, limit).ok()?;
+    let status = orbiters_core::child::wait_until(&mut child, limit).ok()?;
     // A process the profile left behind may hold the output open: it is waited for only until the same deadline, never
     // joined (the reader is let go).
     if !status.success() {

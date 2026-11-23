@@ -200,9 +200,9 @@ pub struct Controller {
     launcher: Mutex<launcher::Runtime>,
     /// When Play last started VRChat ("starting" until it shows up).
     launcher_started: Mutex<Option<Instant>>,
-    /// The VRChat bridge's keeper (`crate::bridge`), in the tray service once it started.
-    bridge: Mutex<Option<Arc<crate::bridge::keeper::Keeper>>>,
-    /// The VRChats the bridge runs beside the person's (bridge/sessions.rs): the app follows none of them, unless lent.
+    /// The add-on (`crate::addon`), in the tray service once it started.
+    addon: Mutex<Option<Arc<dyn crate::addon::AddOn>>>,
+    /// The VRChats on this computer, and the one the app follows (`crate::roster`).
     pub(crate) sides: Arc<crate::roster::Sides>,
     /// The VRChat the app's OSC, camera evidence and capture were last pointed at ([`Controller::follow_target`]).
     followed: Mutex<Option<u32>>,
@@ -210,11 +210,13 @@ pub struct Controller {
     quieted: Mutex<Vec<std::net::SocketAddr>>,
     /// How Go there reaches the person's VRChat (controller/travel.rs): this computer, or a test's.
     pub(crate) travel: Mutex<Option<Arc<dyn travel::Travel>>>,
-    /// The bridge restarts VRChat between two worlds: the moments it is closed start no reconstruction.
-    bridge_holds_reconstructions: AtomicBool,
+    /// A VRChat restarts between two worlds: the moments it is closed start no reconstruction until then, at most.
+    reconstructions_held_until: Mutex<Option<Instant>>,
+    /// When the camera, lent to another VRChat, is taken back if it was not given back by then.
+    camera_loan_ends: Mutex<Option<Instant>>,
     /// What the FPS booster holds back, and all it keeps here (controller/booster.rs).
     pub(crate) booster: booster::Hub,
-    /// Why a session's last reconstruction failed, for the VRChat bridge: a toast reaches no agent.
+    /// Why a session's last reconstruction failed, for the add-on: a toast reaches no agent.
     reconstruction_failures: Mutex<std::collections::HashMap<PathBuf, String>>,
     /// What this member added to the Map explorer, and the uploads' numbering (controller/maps.rs).
     /// The list with whose it is (server and credential), so another account's is never shown as mine.
@@ -495,11 +497,7 @@ pub mod assistant;
 mod around;
 mod booster;
 pub(crate) use booster::{dev_build as booster_dev_build, restore_at_sign_in as booster_restore_at_sign_in, store as booster_store};
-mod bridge_game;
-#[cfg(target_os = "macos")]
-mod bridge_mac;
-mod bridge_publish;
-mod bridge_side;
+mod addon_host;
 mod burst;
 #[cfg(all(test, windows))]
 mod pause_tests;
@@ -519,6 +517,7 @@ pub(crate) mod menu_shares;
 mod n4n0;
 mod perf;
 mod previous_invite;
+mod paced_publish;
 mod performance;
 pub mod publish_cost;
 pub mod picture_repair;
@@ -532,6 +531,7 @@ pub mod translate;
 pub mod travel;
 pub mod vrchat_data;
 pub mod vrchat_login;
+mod camera_loan;
 pub mod camera_tools;
 pub mod vr_audio;
 pub mod explorer;
@@ -592,12 +592,13 @@ impl Controller {
             vrchat_login: Mutex::new(vrchat_login::Runtime::default()),
             launcher: Mutex::new(launcher::Runtime::default()),
             launcher_started: Mutex::new(None),
-            bridge: Mutex::new(None),
+            addon: Mutex::new(None),
             sides: Arc::default(),
             followed: Mutex::new(None),
             quieted: Mutex::new(Vec::new()),
             travel: Mutex::new(None),
-            bridge_holds_reconstructions: AtomicBool::new(false),
+            reconstructions_held_until: Mutex::new(None),
+            camera_loan_ends: Mutex::new(None),
             booster: Default::default(),
             reconstruction_failures: Mutex::default(),
             maps_mine: Mutex::new(None),
@@ -2549,7 +2550,7 @@ impl Controller {
     /// Reconstructions wait for VRChat to close (settings' `reconstruct_while_playing`), or for a break: the headset off
     /// for a minute.
     fn held_for_vrchat(&self) -> bool {
-        if self.bridge_holds_reconstructions.load(Ordering::Relaxed) {
+        if self.reconstructions_held_until.lock().unwrap().is_some_and(|until| until > Instant::now()) {
             return true;
         }
         // The FPS booster's step 2. Headset off for a minute is a break here too: nothing has to wait through it.
@@ -3296,7 +3297,7 @@ fn spawn_watchers(ctl: Shared) {
     std::thread::Builder::new()
         .name("watchers".into())
         .spawn(move || {
-            // The bridge's side sessions' logs are theirs: the app follows its target's log only (bridge/sessions.rs).
+            // The marked VRChats' logs are theirs: the app follows its target's log only (`crate::roster`).
             let new_log = || {
                 let mut log = LogWatcher::new(None);
                 let sides = ctl.sides.clone();
@@ -3339,7 +3340,7 @@ fn spawn_watchers(ctl: Shared) {
                             })
                             .map(|p| p.pid().as_u32())
                     };
-                    // The person's VRChat (or the main session's), never one the bridge runs beside it, unless lent to it.
+                    // The person's VRChat, never a marked one beside it, unless lent to it.
                     let started: Vec<(u32, u64)> = system
                         .processes()
                         .values()
@@ -3356,6 +3357,7 @@ fn spawn_watchers(ctl: Shared) {
                             })
                         });
                         ctl.sides.set_roster(runs);
+                        ctl.end_lapsed_leases();
                         ctl.follow_target();
                         ctl.publish_runs();
                     }
@@ -3370,7 +3372,7 @@ fn spawn_watchers(ctl: Shared) {
                         }
                         log_target = now_target;
                     }
-                    // The developer VR sandbox's SteamVR (a bridge VR session's emulated headset) is not the person's VR: no
+                    // The developer VR sandbox's SteamVR (an emulated headset) is not the person's VR: no
                     // overlay, sound devices or start choice for it (steamvr_start::sandbox_runs).
                     let steamvr_pid = named(&["vrserver.exe", "vrserver"]).filter(|_| !crate::steamvr_start::sandbox_runs() || crate::steamvr_start::sandbox_test_app());
                     let steamvr = steamvr_pid.is_some();

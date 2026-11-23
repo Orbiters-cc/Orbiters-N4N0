@@ -206,6 +206,18 @@ pub(crate) mod imp {
         }
     }
 
+    /// The process keeps its multithreaded apartment: without it, COM would unload the capture's DLLs under the objects still
+    /// in use once the last thread in it ends.
+    fn hold_the_mta() {
+        static HELD: std::sync::Once = std::sync::Once::new();
+        HELD.call_once(|| {
+            // SAFETY: a plain call; its cookie is never handed back, so the apartment lasts as long as the process.
+            if let Err(e) = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() } {
+                eprintln!("COM: the multithreaded apartment could not be held ({e})"); // i18n: not shown (a log's line)
+            }
+        });
+    }
+
     pub(crate) fn graphics_capture(handle: isize) -> Result<Bgra, String> {
         let text = |what: &str, e: windows::core::Error| format!("{what}: {}", e.message());
         let window = HWND(handle as *mut _);
@@ -215,7 +227,7 @@ pub(crate) mod imp {
         }
         // SAFETY: WinRT in this thread's apartment; it stays for the process, which ends after this picture.
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
-        crate::hold_the_mta();
+        hold_the_mta();
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(|e| text("capture item", e))?; // i18n: not shown
         // SAFETY: a window handle; asking for one that is gone only fails.
         let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(window) }.map_err(|e| text("capture item", e))?; // i18n: not shown

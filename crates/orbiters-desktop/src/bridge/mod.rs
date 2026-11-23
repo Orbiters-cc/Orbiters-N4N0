@@ -15,7 +15,8 @@
 
 pub mod capture;
 pub mod caps;
-pub mod clients;
+pub use crate::addon::front_door::clients;
+pub use crate::addon::shown::{ClientSeen, Command, LogLine, Status};
 // It drives a real game window through Windows; the bridge does nothing where VRChat does not run.
 #[cfg(all(test, windows))]
 mod e2e;
@@ -34,7 +35,14 @@ pub mod map_tool;
 pub mod mcp;
 pub mod person;
 pub mod projects;
+mod real_game;
+#[cfg(target_os = "macos")]
+mod real_mac;
+mod real_publish;
+#[cfg(not(target_os = "macos"))]
+mod real_side;
 pub mod sandbox;
+pub mod service;
 pub mod sessions;
 pub mod tools;
 pub mod tour;
@@ -44,7 +52,6 @@ use game::{Failure, Game, OscArg};
 use guard::Guard;
 use input::{Held, Hold, Input};
 use person::{Heard, OwnInput, Paused, Presence};
-use serde::{Deserialize, Serialize};
 use orbiters_i18n::tr;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -72,81 +79,6 @@ impl Default for Timing {
     fn default() -> Self {
         Self { instance_every: Duration::from_secs(30), start_limit: Duration::from_secs(240), close_limit: Duration::from_secs(30) }
     }
-}
-
-/// One line of the log of recent actions.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LogLine {
-    /// Unix seconds.
-    pub at: u64,
-    pub text: String,
-    /// The action did what was asked.
-    pub ok: bool,
-}
-
-/// The client last heard from.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClientSeen {
-    pub name: String,
-    /// It made a request within the last minute, or one is running.
-    pub connected: bool,
-}
-
-/// What Settings shows. The token is in it because Settings shows it to give to a client: only for an account the server
-/// says has the feature, and only over the app's own link to its window.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Status {
-    /// The server says this account has the feature (recently enough): Settings shows the Experimental section.
-    pub allowed: bool,
-    pub listening: bool,
-    /// `http://127.0.0.1:<port>/mcp`.
-    pub address: Option<String>,
-    pub token: Option<String>,
-    pub client: Option<ClientSeen>,
-    pub paused: Option<Paused>,
-    /// An action is running right now.
-    pub acting: bool,
-    pub log: Vec<LogLine>,
-    /// Why it does not listen although it is on, or what does not work.
-    pub problem: Option<String>,
-    /// The hotkey was taken by another program: the person's input and Stop still work.
-    pub hotkey_taken: bool,
-    /// The agents it can be added to, and what each of them has.
-    pub clients: Vec<clients::ClientStatus>,
-    /// The VRChats its sessions started (process ids, main's and the side sessions'): they are the agent's, and the person's tools stay off them (the desktop's
-    /// camera column, `overlay::orbit::desktop`).
-    #[serde(default)]
-    pub driven: Vec<u32>,
-    /// What this computer's VRChat can be made to do (caps.rs): Settings says only what is true here.
-    #[serde(default)]
-    pub capabilities: caps::Capabilities,
-    /// Whether macOS lets the capturing process record the screen (`None`: not asked, or not a Mac).
-    #[serde(default)]
-    pub screen_recording: Option<bool>,
-    /// Its keys' file is there and cannot be read: Settings offers to reset the token (the file is kept aside).
-    #[serde(default)]
-    pub keys_unreadable: bool,
-}
-
-/// What Settings asks of the service.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Command {
-    /// Adds the bridge to an agent, updates what it has, or takes it away.
-    Client { client: clients::Client, change: clients::Change },
-    /// Settings is shown: what the agents have is asked again.
-    CheckClients,
-    /// Takes control back at once: releases input, ends what runs, and turns the bridge off.
-    Stop,
-    /// Pauses the agent until resumed.
-    Pause,
-    Resume,
-    /// A new token: clients have to be given it again.
-    NewToken,
-    /// While closed because its keys' file cannot be read: that file kept aside, new keys made, the agents updated.
-    ResetToken,
-    /// macOS: asks for the Screen Recording permission the screenshots need, for the process that captures (the service).
-    AllowScreenRecording,
 }
 
 /// A 3D picture the agent took in this run.

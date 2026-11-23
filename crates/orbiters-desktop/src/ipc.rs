@@ -288,7 +288,7 @@ pub enum ToService {
     },
     /// The VRChat bridge: Stop, Pause, Resume, a new token.
     Bridge {
-        command: crate::bridge::Command,
+        command: crate::addon::shown::Command,
     },
     /// Updates of an installed app (controller/update.rs).
     Updates {

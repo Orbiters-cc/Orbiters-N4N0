@@ -15,13 +15,13 @@ crates/orbiters-desktop/src/controller/world_feedback.rs
 crates/orbiters-desktop/src/controller/around.rs
 crates/orbiters-desktop/src/controller/pause_tests.rs
 crates/orbiters-desktop/src/controller/calls.rs
-crates/orbiters-desktop/src/controller/bridge_game.rs
+crates/orbiters-desktop/src/bridge/real_game.rs
 crates/orbiters-desktop/src/controller/shares.rs
 crates/orbiters-desktop/src/controller.rs
 crates/orbiters-desktop/src/state.rs
 crates/orbiters-desktop/src/splat_export.rs
 crates/orbiters-desktop/src/media.rs
-crates/orbiters-desktop/src/bridge/clients.rs
+crates/orbiters-desktop/src/addon/front_door/clients.rs
 crates/orbiters-desktop/src/bridge/keeper.rs
 crates/orbiters-desktop/src/bridge/mod.rs
 crates/orbiters-desktop/src/bridge/mcp.rs

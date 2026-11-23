@@ -714,9 +714,9 @@ pub struct Snapshot {
     /// What "When SteamVR starts" last did to Windows' sound devices (Settings).
     #[serde(default)]
     pub vr_audio: Slice<crate::controller::vr_audio::Status>,
-    /// The experimental VRChat bridge (`crate::bridge`): only filled in for an account the server says has it.
+    /// The experimental VRChat bridge, the app's add-on (`crate::addon`): only filled in for an account the server says has it.
     #[serde(default)]
-    pub bridge: crate::bridge::Status,
+    pub bridge: crate::addon::shown::Status,
     /// What the panels around VRChat's menus last said of themselves.
     #[serde(default)]
     pub orbit: Slice<OrbitStatus>,

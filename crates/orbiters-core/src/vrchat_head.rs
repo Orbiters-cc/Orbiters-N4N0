@@ -34,6 +34,40 @@ pub fn read_head(path: &Path, most: usize) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// A VRChat log's whole lines from byte `from`, at most `most` bytes of them, and how many bytes of the file they are.
+/// The bytes, not the text's length: a byte that is not UTF-8 becomes three bytes of text, and the next read started
+/// that much further, in the middle of a later line (C-6, CTL2-6). A line longer than `most` is passed over whole once it
+/// has ended (before, an empty read advanced nothing and the same bytes were read again on every look, for good).
+pub fn read_log_from(path: &Path, from: u64, most: u64) -> (String, u64) {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else { return (String::new(), 0) };
+    if file.seek(SeekFrom::Start(from)).is_err() {
+        return (String::new(), 0);
+    }
+    let mut bytes = Vec::new();
+    let _ = (&mut file).take(most).read_to_end(&mut bytes);
+    if let Some(last) = bytes.iter().rposition(|b| *b == b'\n') {
+        let end = last + 1;
+        return (String::from_utf8_lossy(&bytes[..end]).into_owned(), end as u64);
+    }
+    if (bytes.len() as u64) < most {
+        // The line is still being written: read again from here next time.
+        return (String::new(), 0);
+    }
+    // One line longer than a read: its end is looked for, and the whole line passed over.
+    let mut skipped = bytes.len() as u64;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) | Err(_) => return (String::new(), 0),
+            Ok(n) => match buf[..n].iter().position(|b| *b == b'\n') {
+                Some(i) => return (String::new(), skipped + i as u64 + 1),
+                None => skipped += n as u64,
+            },
+        }
+    }
+}
+
 /// A log's command line (`Launching with args: N` then N lines of `Arg: …`), once all of it is written.
 pub fn complete_args(head: &str) -> Option<Vec<String>> {
     let mut lines = head.lines();
@@ -103,5 +137,27 @@ mod tests {
         let said = "x Preforming post login checks for A B (usr_1)\ny Preforming post login checks for blackorbit 552a (usr_f5ff7d6e-58a9-49e9-8c73-a142139d552a)\n";
         assert_eq!(signed_in(said), Some(("usr_f5ff7d6e-58a9-49e9-8c73-a142139d552a".into(), "blackorbit 552a".into())));
         assert_eq!(signed_in("nothing"), None);
+    }
+
+    /// C-6 / CTL2-6: the offset moves by the file's bytes (a byte that is not UTF-8 is one byte, not three of text), and a
+    /// line longer than a read is passed over once it ended, the next one read.
+    #[test]
+    fn the_log_is_read_on_in_file_bytes_and_past_an_overlong_line() {
+        let file = std::env::temp_dir().join(format!("orbiters-log-{}.txt", std::process::id()));
+        let mut bytes = b"name \xE9t\xE9\nnext line\npartial".to_vec();
+        std::fs::write(&file, &bytes).unwrap();
+        let (text, consumed) = read_log_from(&file, 0, 1 << 20);
+        assert_eq!(consumed, "name \u{e9}t\u{e9}\nnext line\n".len() as u64 - 2, "the bytes of the file, not of the text");
+        assert!(text.ends_with("next line\n"));
+        let (rest, more) = read_log_from(&file, consumed, 1 << 20);
+        assert_eq!((rest.as_str(), more), ("", 0), "a line still being written waits");
+        // A line longer than a read, then an ordinary one.
+        bytes = vec![b'x'; 100];
+        bytes.extend_from_slice(b"\nafter\n");
+        std::fs::write(&file, &bytes).unwrap();
+        let (skipped, past) = read_log_from(&file, 0, 16);
+        assert_eq!((skipped.as_str(), past), ("", 101));
+        assert_eq!(read_log_from(&file, past, 16), ("after\n".to_string(), 6));
+        let _ = std::fs::remove_file(&file);
     }
 }

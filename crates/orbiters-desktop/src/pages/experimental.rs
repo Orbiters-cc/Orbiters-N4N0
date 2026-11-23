@@ -1,10 +1,9 @@
-//! Settings, Experimental: what the server says this account may try. For now that is the VRChat bridge (`crate::bridge`),
+//! Settings, Experimental: what the server says this account may try. For now that is the VRChat bridge (`crate::addon`),
 //! which an account without it never sees a trace of: the section is drawn only when the service says the server said yes.
 
 use super::{section, Cx};
-use crate::bridge::clients::{Change, Client, ClientStatus, Old, Registration};
-use crate::bridge::person::{Paused, HOTKEY};
-use crate::bridge::Command;
+use crate::addon::front_door::clients::{Change, Client, ClientStatus, Old, Registration};
+use crate::addon::shown::{Command, Part, Paused, Status, HOTKEY};
 use egui::{pos2, vec2, Sense, Ui};
 use orbiters_core::settings::ExperimentalSettings;
 use orbiters_i18n::{mark, tr};
@@ -71,7 +70,10 @@ fn row_of(status: &ClientStatus, listening: bool) -> Row {
 
 /// One agent's row: what it has, its one click, and the way back.
 fn client_row(ui: &mut Ui, cx: &Cx, status: &ClientStatus, listening: bool) {
-    let row = row_of(status, listening);
+    row_shown(ui, cx, status, row_of(status, listening));
+}
+
+fn row_shown(ui: &mut Ui, cx: &Cx, status: &ClientStatus, row: Row) {
     let width = ui.available_width();
     let text_width = width - 240.0;
     let said = ui.painter().layout_job(Txt::new(row.text, 12.5).color(row.color).line_height(18.0).job(text_width));
@@ -108,7 +110,7 @@ fn client_row(ui: &mut Ui, cx: &Cx, status: &ClientStatus, listening: bool) {
 }
 
 /// The agents, in a fixed order.
-fn clients(status: &crate::bridge::Status) -> Vec<&ClientStatus> {
+fn clients(status: &Status) -> Vec<&ClientStatus> {
     [Client::ClaudeCode, Client::Codex].iter().filter_map(|c| status.clients.iter().find(|s| s.client == *c)).collect()
 }
 
@@ -130,6 +132,10 @@ fn status_line(cx: &Cx) -> (String, egui::Color32) {
 pub fn show(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft: &mut ExperimentalSettings) -> bool {
     let mut changed = false;
     let status = &cx.snap.bridge;
+    if status.part == Part::NotIncluded {
+        absent(ui, cx, index, state);
+        return false;
+    }
     section(ui, cx, index, icons::FLASK, tr("Experimental"), Some(tr("Offered to this account by Orbiters, and not finished")), |ui| {
         let note = if status.capabilities.all() {
             tr("Lets an agent such as Claude Code start VRChat in desktop mode, go from private instance to private instance, look around and take 3D pictures, through a service on this computer only. Your own keyboard or mouse pauses it.")
@@ -167,7 +173,7 @@ pub fn show(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft: &mut E
         if !status.listening {
             // Off: an agent that has it can still be cleaned up, and nothing is offered that could not answer.
             for client in clients(status) {
-                if matches!(client.registration, Registration::Added | Registration::Outdated(_) | Registration::NotConnecting(_)) {
+                if has_it(client) {
                     client_row(ui, cx, client, false);
                     widgets::separator(ui);
                 }
@@ -281,9 +287,72 @@ pub fn show(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft: &mut E
     changed
 }
 
+/// The section in a build without the bridge: that it is not included, and what is left of it on this computer to turn off or
+/// take away. Nothing here offers it.
+fn absent(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State) {
+    let status = &cx.snap.bridge;
+    section(ui, cx, index, icons::FLASK, tr("Experimental"), None, |ui| {
+        widgets::field(ui, tr("VRChat bridge"), Some(tr("The VRChat bridge is not included in this Orbiters - N4N0.")), 0.0, |_| {});
+        // What the agents have is asked once a visit, only where something was ever added.
+        if state.checked != Some(cx.visit) && status.listening {
+            state.checked = Some(cx.visit);
+            cx.ctl.bridge_command(Command::CheckClients);
+        }
+        if let Some(problem) = &status.problem {
+            widgets::separator(ui);
+            let room = if status.keys_unreadable { 200.0 } else { 0.0 };
+            widgets::field(ui, tr("It stays closed"), Some(problem), room, |ui| {
+                if status.keys_unreadable && Button::new(tr("Reset the token")).icon(icons::ARROW_CLOCKWISE).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
+                    cx.ctl.bridge_command(Command::ResetToken);
+                }
+            });
+        }
+        if status.listening || status.keys_unreadable {
+            widgets::separator(ui);
+            widgets::field(ui, tr("Added before"), Some(tr("An agent it was added to still finds its address on this computer, and is told that it is not installed.")), 140.0, |ui| {
+                if Button::new(tr("Turn off")).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
+                    cx.ctl.bridge_command(Command::Stop);
+                }
+            });
+        }
+        for client in clients(status).into_iter().filter(|c| has_it(c)) {
+            widgets::separator(ui);
+            row_shown(ui, cx, client, absent_row(client));
+        }
+        ui.add_space(6.0);
+    });
+}
+
+/// Whether an agent's entry is there to take away.
+fn has_it(status: &ClientStatus) -> bool {
+    matches!(status.registration, Registration::Added | Registration::Outdated(_) | Registration::NotConnecting(_))
+}
+
+/// An agent that still has it, where the bridge is not included: nothing to add or update, only to take away.
+fn absent_row(status: &ClientStatus) -> Row {
+    let text = match &status.registration {
+        Registration::Added => tr("It still has the bridge, and is told that it is not installed."),
+        _ => tr("It still has the bridge, with an address or token that does not work."),
+    };
+    Row { text: text.into(), color: theme::FG_2, add: None, remove: true }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn without_the_bridge_an_agent_s_row_only_takes_it_away() {
+        for registration in [Registration::Added, Registration::Outdated(Old::Everything), Registration::NotConnecting("HTTP 401".into())] {
+            let row = absent_row(&status(registration.clone()));
+            assert!(has_it(&status(registration)));
+            assert!(row.remove && row.add.is_none());
+            assert!(row.text.contains("not installed") || row.text.contains("does not work"), "{}", row.text);
+        }
+        for registration in [Registration::Unknown, Registration::NotInstalled, Registration::NotAdded, Registration::Unreadable("x".into())] {
+            assert!(!has_it(&status(registration)));
+        }
+    }
 
     fn status(registration: Registration) -> ClientStatus {
         ClientStatus { client: Client::Codex, registration, busy: false, note: None, failed: false }

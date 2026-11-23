@@ -6,12 +6,14 @@
 // No console window in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod addon;
 mod app;
 mod chat_bar;
 mod audio_devices;
 mod backend;
 mod booster;
 mod bench;
+#[cfg(feature = "bridge")]
 mod bridge;
 mod capture_picture;
 mod controller;
@@ -153,15 +155,15 @@ fn main() -> anyhow::Result<()> {
         Some("--eye-picture") => overlay::eye_picture::run(&args[1..]),
         #[cfg(target_os = "macos")]
         Some("--apply-update") => mac_update::run(&args[1..]),
-        // The VRChat bridge's helpers: a window's picture, what releases input if this app dies, and its lab.
-        Some("--bridge-shot") => bridge::capture::run(&args[1..]),
-        Some("--bridge-guard") => bridge::guard::run(),
-        Some("--bridge-lab") => bridge::lab::run(&args[1..]),
         Some("--quit") => {
             single::signal(single::Request::Quit);
             Ok(())
         }
-        _ => service::run(args.iter().any(|a| a == "--hidden")),
+        // The add-on's helpers, where this build has one.
+        other => match addon::run_as(other, args.get(1..).unwrap_or_default()) {
+            Some(result) => result,
+            None => service::run(args.iter().any(|a| a == "--hidden")),
+        },
     };
     if let Some(private_roots) = private_roots { private_roots.cleanup()?; }
     result

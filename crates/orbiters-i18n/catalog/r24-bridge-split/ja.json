@@ -1,0 +1,8 @@
+{
+  "The VRChat bridge is not included in this Orbiters - N4N0.": "このOrbiters - N4N0にはVRChatブリッジが含まれていません。",
+  "Added before": "以前に追加",
+  "An agent it was added to still finds its address on this computer, and is told that it is not installed.": "追加済みのエージェントはこのコンピューターでそのアドレスを今も見つけられますが、インストールされていないと伝えられます。",
+  "Turn off": "オフにする",
+  "It still has the bridge, and is told that it is not installed.": "まだブリッジを持っていますが、インストールされていないと伝えられます。",
+  "It still has the bridge, with an address or token that does not work.": "まだブリッジを持っていますが、アドレスかトークンが使えません。"
+}

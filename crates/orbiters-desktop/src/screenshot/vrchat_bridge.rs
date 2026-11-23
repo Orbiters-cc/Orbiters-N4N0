@@ -2,9 +2,8 @@
 //! paused) and as everybody else sees it (not at all). Synthetic: nothing listens, and the token is a stand-in.
 
 use super::{Page, Scenario};
-use crate::bridge::clients::{Client, ClientStatus, Old, Registration};
-use crate::bridge::person::Paused;
-use crate::bridge::{ClientSeen, LogLine, Status};
+use crate::addon::front_door::clients::{Client, ClientStatus, Old, Registration};
+use crate::addon::shown::{ClientSeen, LogLine, Part, Paused, Status};
 use crate::state::{AccountState, Snapshot};
 
 fn log() -> Vec<LogLine> {
@@ -116,6 +115,30 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     held.bridge.log = vec![];
     held.bridge.hotkey_taken = true;
     scenarios.push(scenario("settings-experimental-held", held));
+
+    // A build without it: an account that has it is told so; with something left of it on this computer, what can be done.
+    let mut absent = base.clone();
+    absent.bridge = Status { part: Part::NotIncluded, allowed: true, ..Default::default() };
+    scenarios.push(scenario("settings-experimental-absent", absent));
+    let mut left = base.clone();
+    left.settings.experimental.vrchat_bridge = true;
+    left.bridge = Status {
+        part: Part::NotIncluded,
+        listening: true,
+        clients: vec![client(Client::ClaudeCode, Registration::Added), ClientStatus { note: None, ..client(Client::Codex, Registration::Outdated(Old::Token)) }],
+        ..Default::default()
+    };
+    scenarios.push(scenario("settings-experimental-absent-added", left));
+    let mut unreadable = base.clone();
+    unreadable.settings.experimental.vrchat_bridge = true;
+    unreadable.bridge = Status {
+        part: Part::NotIncluded,
+        allowed: true,
+        keys_unreadable: true,
+        problem: Some("The bridge's keys could not be read (made-up error), so it stays closed until they can be, or until you reset the token.".into()),
+        ..Default::default()
+    };
+    scenarios.push(scenario("settings-experimental-absent-unreadable", unreadable));
 
     // Anybody else: even with the setting on in their file, there is no section, as the server did not say yes.
     let mut member = base;

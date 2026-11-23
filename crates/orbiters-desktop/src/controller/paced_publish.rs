@@ -1,15 +1,14 @@
-//! What the VRChat bridge's tour tools (bridge/tour.rs) ask of the tray service: the Orbiters environment (its Settings'
-//! Development environment switch, the very switch a person turns), a session's 3D picture published as Photos & captures'
-//! Share publicly does it (controller/shares.rs `share`, its upload records, the same files), and a picture's files freed as
-//! the library's "Keep only the 3D view" and "Delete" do it (orbiters_core::cleanup).
-//!
-//! Publishing runs here, not through `Controller::capture_share`: that one tells the person of every share with a notice,
-//! and a tour publishes hundreds while nobody watches. The library and the Map explorer are refreshed after each all the same.
+//! Captures published one at a time and in the order asked, as Photos & captures' Share publicly does it
+//! (controller/shares.rs `share`, its upload records, the same files), without a notice for each: for hundreds of them while
+//! nobody watches. The library and the Map explorer are refreshed after each all the same.
 
-use super::{Controller, Shared};
-use crate::bridge::game::{DiskSeen, EnvironmentSeen, Failure, PublishSeen};
-use orbiters_core::account::{self, Server};
-use orbiters_core::shares::{self, Kind};
+// Without the add-on (the feature `bridge` off) nothing asks for most of this; its tests still run.
+#![cfg_attr(not(feature = "bridge"), allow(dead_code))]
+
+use super::Controller;
+use crate::addon::host::PublishSeen;
+use orbiters_core::account::Server;
+use orbiters_core::shares;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
@@ -19,11 +18,11 @@ use std::time::{Duration, Instant};
 type ShareFn = Arc<dyn Fn(Server, super::shares::Entry, shares::Share, super::shares::Report) -> anyhow::Result<shares::Shared> + Send + Sync>;
 
 /// A picture waiting to be published.
-struct Job {
-    dir: PathBuf,
-    server: Server,
-    entry: super::shares::Entry,
-    public: bool,
+pub(super) struct Job {
+    pub dir: PathBuf,
+    pub server: Server,
+    pub entry: super::shares::Entry,
+    pub public: bool,
 }
 
 /// Publishing, one picture at a time and in the order asked, pacing itself on Orbiters' answer: a 429 holds the queue until
@@ -50,6 +49,22 @@ impl Pacer {
         Arc::new(Self { jobs: Mutex::default(), queue: Mutex::default(), hold: Mutex::default(), working: Mutex::new(false), share, after })
     }
 
+    /// The real one: Photos & captures' own share, the library and the Map explorer refreshed after each.
+    pub fn for_controller(ctl: Weak<Controller>) -> Arc<Self> {
+        let after: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            if let Some(ctl) = ctl.upgrade() {
+                ctl.bump_library();
+                ctl.refresh_maps();
+            }
+        });
+        Self::new(Arc::new(|server, entry, request, report| super::shares::share(server, entry, request, report)), after)
+    }
+
+    /// Whether anything is queued or under way.
+    pub fn busy(&self) -> bool {
+        self.jobs.lock().unwrap().values().any(|(_, seen)| matches!(seen, PublishSeen::Running { .. } | PublishSeen::RateLimited { .. }))
+    }
+
     /// Seconds Orbiters still asked to wait, in that environment.
     fn wait_s(&self, server: Server) -> Option<u64> {
         let until = self.hold.lock().unwrap().iter().find(|(s, _)| *s == server)?.1;
@@ -58,7 +73,7 @@ impl Pacer {
     }
 
     /// Queued: published in its turn. A picture already queued or under way is not queued twice.
-    fn add(self: &Arc<Self>, job: Job) {
+    pub fn add(self: &Arc<Self>, job: Job) {
         {
             let mut jobs = self.jobs.lock().unwrap();
             if matches!(jobs.get(&job.dir), Some((_, PublishSeen::Running { .. } | PublishSeen::RateLimited { .. }))) {
@@ -71,7 +86,7 @@ impl Pacer {
         if !*working {
             *working = true;
             let me = self.clone();
-            if std::thread::Builder::new().name("bridge-publish".into()).spawn(move || me.work()).is_err() {
+            if std::thread::Builder::new().name("paced-publish".into()).spawn(move || me.work()).is_err() {
                 *working = false;
             }
         }
@@ -127,43 +142,13 @@ impl Pacer {
     }
 
     /// Where a picture publishing from here stands, a wait said with the seconds left now and its place in the queue.
-    fn seen(&self, dir: &Path) -> Option<(Server, PublishSeen)> {
+    pub fn seen(&self, dir: &Path) -> Option<(Server, PublishSeen)> {
         let (server, seen) = self.jobs.lock().unwrap().get(dir).cloned()?;
         let queued = self.queue.lock().unwrap().iter().filter(|j| j.server == server).position(|j| j.dir == dir);
         match (self.wait_s(server), queued, seen) {
             (Some(wait), Some(ahead), PublishSeen::Running { .. } | PublishSeen::RateLimited { .. }) => Some((server, PublishSeen::RateLimited { retry_after_s: wait, ahead })),
             (None, Some(_), PublishSeen::RateLimited { .. }) => Some((server, stage(super::shares::Stage::Waiting))),
             (_, _, seen) => Some((server, seen)),
-        }
-    }
-}
-
-pub(super) struct RealPublish {
-    pub(super) ctl: Weak<Controller>,
-    pacer: Arc<Pacer>,
-}
-
-impl RealPublish {
-    pub(super) fn new(ctl: Weak<Controller>) -> Self {
-        let weak = ctl.clone();
-        let after: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            if let Some(ctl) = weak.upgrade() {
-                ctl.bump_library();
-                ctl.refresh_maps();
-            }
-        });
-        Self { ctl, pacer: Pacer::new(Arc::new(|server, entry, request, report| super::shares::share(server, entry, request, report)), after) }
-    }
-
-    fn ctl(&self) -> Result<Shared, Failure> {
-        self.ctl.upgrade().ok_or_else(|| Failure::new("closing", "Orbiters - N4N0 is closing.", "Try again once it runs."))
-    }
-
-    fn server(&self) -> Server {
-        match self.ctl.upgrade() {
-            Some(ctl) if ctl.settings().development => Server::Development,
-            Some(_) => Server::Production,
-            None => Server::current(),
         }
     }
 }
@@ -177,7 +162,7 @@ fn link(server: Server, item: &shares::Item) -> String {
     }
 }
 
-fn done(server: Server, item: &shares::Item) -> PublishSeen {
+pub(super) fn done(server: Server, item: &shares::Item) -> PublishSeen {
     PublishSeen::Done { id: item.id, public: item.public, link: link(server, item), world_id: item.world.id.clone() }
 }
 
@@ -195,143 +180,11 @@ fn stage(stage: super::shares::Stage) -> PublishSeen {
     PublishSeen::Running { stage: name.into(), sent, total }
 }
 
-/// The drive a path is on (`C:`), or the path itself where there are no drive letters.
-fn drive(path: &Path) -> String {
-    #[cfg(unix)]
-    if let Some(volume) = volume_of(path) {
-        return volume.to_string_lossy().into_owned();
-    }
-    let text = path.to_string_lossy();
-    match text.get(..2) {
-        Some(d) if d.ends_with(':') => d.to_ascii_uppercase(),
-        _ => text.into_owned(),
-    }
-}
-
-/// The mount point of the volume `path` is on (its nearest existing folder's, walking up while the device stays the same):
-/// two folders of one disk are one disk, as `C:` is on Windows.
-#[cfg(unix)]
-pub(crate) fn volume_of(path: &Path) -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    let mut at = path.ancestors().find(|p| p.exists())?.canonicalize().ok()?;
-    let device = std::fs::metadata(&at).ok()?.dev();
-    while let Some(parent) = at.parent() {
-        if std::fs::metadata(parent).ok()?.dev() != device {
-            break;
-        }
-        at = parent.to_path_buf();
-    }
-    Some(at)
-}
-
-impl crate::bridge::game::Publish for RealPublish {
-    fn environment(&self) -> EnvironmentSeen {
-        let server = self.server();
-        let other = if server == Server::Development { Server::Production } else { Server::Development };
-        let ctl = self.ctl.upgrade();
-        // The account the app read for this environment (its account thread reads the other one within half a second of a switch).
-        let account = ctl.as_ref().and_then(|c| c.feedback_account()).filter(|(s, _, _)| *s == server).map(|(_, name, id)| (name, id));
-        EnvironmentSeen {
-            development: server == Server::Development,
-            server: server.api().to_string(),
-            website: server.website().to_string(),
-            account,
-            other_signed_in: account::modified(other).is_some(),
-            labels_pending: ctl.map_or(0, |c| c.feedback_pending()),
-        }
-    }
-
-    fn set_environment(&self, development: bool) -> Result<(), Failure> {
-        let ctl = self.ctl()?;
-        ctl.update_settings(|s| s.development = development);
-        Ok(())
-    }
-
-    fn sessions_dir(&self) -> PathBuf {
-        self.ctl.upgrade().map(|c| c.with_settings(|s| s.sessions_dir.clone())).unwrap_or_default()
-    }
-
-    fn publish(&self, session: &Path, world_id: &str, world_name: &str, public: bool) -> Result<(), Failure> {
-        let ctl = self.ctl()?;
-        let server = self.server();
-        let Some(mut entry) = super::shares::session_entry(session, server) else {
-            return Err(Failure::new("not_a_picture", "Its folder is not a session this app can read.", "Leave it."));
-        };
-        if entry.world_id.is_empty() {
-            entry.world_id = world_id.to_string();
-            entry.world_name = world_name.to_string();
-        }
-        drop(ctl);
-        self.pacer.add(Job { dir: session.to_path_buf(), server, entry, public });
-        Ok(())
-    }
-
-    fn published(&self, session: &Path) -> PublishSeen {
-        let server = self.server();
-        let mine = self.pacer.seen(session);
-        if let Some((s, seen)) = &mine {
-            if *s == server && !matches!(seen, PublishSeen::Done { .. }) {
-                return seen.clone();
-            }
-        }
-        // The upload records of this computer: what was published before, by the tour or by the person.
-        match super::shares::uploads(server).into_iter().find(|(path, item)| path == session && item.kind == Kind::Capture) {
-            Some((_, item)) => done(server, &item),
-            None => match mine {
-                Some((s, seen)) if s == server => seen,
-                _ => PublishSeen::None,
-            },
-        }
-    }
-
-    fn delete(&self, session: &Path, everything: bool) -> Result<u64, Failure> {
-        let ctl = self.ctl()?;
-        crate::upload_prep::forget(session);
-        let result = if everything {
-            // Its gallery card on Orbiters shows the picture Orbiters keeps of it: never deleted before that is there.
-            let problems = super::shares::keep_pictures_on_orbiters(session);
-            if !problems.is_empty() {
-                return Err(Failure::new(
-                    "picture_not_on_orbiters",
-                    format!("Its upload on Orbiters has no picture and none could be given from its folder: {}", problems.join("; ")),
-                    "Keep its files (capture_files frees most of them) and tell the person.",
-                ));
-            }
-            orbiters_core::cleanup::delete_session(session, &mut |_| {})
-        } else {
-            orbiters_core::cleanup::drop_recording(session, &mut |_| {})
-        };
-        ctl.bump_library();
-        result.map_err(|e| Failure::new("not_freed", format!("{e:#}"), "Leave it and tell the person if it stays."))
-    }
-
-    fn size(&self, session: &Path) -> u64 {
-        orbiters_core::bundle::folder_size(session)
-    }
-
-    fn disks(&self) -> Vec<DiskSeen> {
-        let mut disks: Vec<DiskSeen> = Vec::new();
-        let places = [(self.sessions_dir(), "pictures"), (orbiters_core::paths::config_dir(), "app")];
-        for (path, holds) in places {
-            if path.as_os_str().is_empty() {
-                continue;
-            }
-            let name = drive(&path);
-            if let Some(d) = disks.iter_mut().find(|d| d.drive == name) {
-                d.holds.push(holds);
-                continue;
-            }
-            let free = orbiters_projects::size::free_space(&path).unwrap_or(0);
-            disks.push(DiskSeen { drive: name, free_gb: (free as f64 / 1e8).round() / 10.0, holds: vec![holds] });
-        }
-        disks
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::controller::shares::{Entry, Stage};
+    use orbiters_core::shares::Kind;
 
     fn item(id: u64, public: bool) -> shares::Item {
         shares::Item { kind: Kind::Capture, id, public, mine: true, ..Default::default() }

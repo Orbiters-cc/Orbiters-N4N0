@@ -7,6 +7,7 @@ use serde_json::Value;
 use super::input::Input;
 use orbiters_core::settings::{Photo3dLength, PictureMode};
 use serde::Serialize;
+pub use crate::addon::host::{CaptureSeen, DiskSeen, EnvironmentSeen, FeedbackAccount, PublishSeen, ReconstructionSeen, WorldCard, WorldPage};
 pub use orbiters_booster::vrchat::Identity;
 use std::path::{Path, PathBuf};
 
@@ -38,27 +39,6 @@ pub struct GameWindow {
     /// The client area, in pixels: what a screenshot shows and what mouse coordinates mean.
     pub width: u32,
     pub height: u32,
-}
-
-/// What a recording looks like from outside it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub struct CaptureSeen {
-    /// `idle`, `starting`, `recording`, `paused`, `stopping` or `importing`.
-    pub state: String,
-    pub session: Option<PathBuf>,
-    pub frames: u64,
-    pub keyframes: u64,
-    /// Why frames come without the capture strip, in the app's own sentence.
-    pub no_strip: Option<String>,
-    pub error: Option<String>,
-}
-
-/// The reconstruction running now.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ReconstructionSeen {
-    pub session: PathBuf,
-    pub stage: String,
-    pub progress: f32,
 }
 
 /// Everything the tools read about the game, at one moment.
@@ -125,28 +105,6 @@ pub enum Find {
     Row(orbiters_core::maps::Row),
     /// A world playlist (favourite group) of the app's VRChat account, by its tag.
     FavoriteGroup(String),
-}
-
-/// A page of worlds, and whether another follows.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub struct WorldPage {
-    pub worlds: Vec<WorldCard>,
-    pub more: bool,
-}
-
-/// A world an agent can pick.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct WorldCard {
-    pub id: String,
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub author: Option<String>,
-    /// People in it now, when VRChat said.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub occupants: Option<u32>,
-    /// When this account was last there (Unix seconds), from the visited worlds.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_visit: Option<u64>,
 }
 
 /// A window's picture, ready for an MCP client.
@@ -274,18 +232,6 @@ pub trait Opener: Send + Sync {
     }
 }
 
-/// The Orbiters account world labels go under: the one signed in in Orbiters - N4N0's Settings, on the server its
-/// Development environment switch chose.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct FeedbackAccount {
-    /// The API's address (`https://api.orbiters.cc/`, or the development server's `http://127.0.0.1:4100/`).
-    pub server: String,
-    pub development: bool,
-    /// The account's name and numeric id, when the saved account names them.
-    pub name: Option<String>,
-    pub id: Option<String>,
-}
-
 /// N4N0's world feedback as the bridge's label tools use it: the real one is the tray service's (controller/world_feedback.rs,
 /// the very queue and calls a person's press on the worlds page goes through), the other the lab's.
 pub trait Feedback: Send + Sync {
@@ -297,49 +243,6 @@ pub trait Feedback: Send + Sync {
     fn feedback(&self, world: &str) -> orbiters_n4n0_core::feedback::WorldFeedback;
     /// What a person's press asks: queued on disk, sent under the account, retried.
     fn ask(&self, ask: orbiters_n4n0_core::feedback::FeedbackAsk);
-}
-
-/// The Orbiters environment the app talks to now (its Settings' Development environment switch): where labels, 3D picture
-/// shares and its updates go, and the account signed in there.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct EnvironmentSeen {
-    pub development: bool,
-    /// The API's address.
-    pub server: String,
-    /// The website, whose pages a published picture's link is on.
-    pub website: String,
-    /// The Orbiters account saved for this environment: name and numeric id (`None`: nobody is signed in there).
-    pub account: Option<(Option<String>, Option<String>)>,
-    /// Whether an account is saved for the other environment (switching there needs no sign-in).
-    pub other_signed_in: bool,
-    /// World labels and comments still waiting to be sent (they go to whichever environment is active when they are sent).
-    pub labels_pending: u32,
-}
-
-/// Where a 3D picture's publishing stands.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum PublishSeen {
-    /// Not published to the active environment from this computer.
-    None,
-    /// Under way: `preparing`, `sending` (bytes), `sharing`, `waiting`.
-    Running { stage: String, sent: u64, total: u64 },
-    /// On Orbiters: its item id, whether it is listed for everyone, its page.
-    Done { id: u64, public: bool, link: String, world_id: String },
-    Failed { message: String, explicit: bool },
-    /// Waits in the publishing queue because Orbiters asked to wait (429 with `Retry-After`): it goes by itself once
-    /// `retry_after_s` have passed, nothing is sent meanwhile, and what Orbiters already accepted of it is not sent again.
-    /// `ahead`: pictures queued before it.
-    RateLimited { retry_after_s: u64, ahead: usize },
-}
-
-/// A drive the pictures use, and what is free on it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct DiskSeen {
-    pub drive: String,
-    pub free_gb: f64,
-    /// What it holds for the pictures: `pictures` (the sessions folder), `app` (Orbiters - N4N0's data and logs).
-    pub holds: Vec<&'static str>,
 }
 
 /// Publishing a session's 3D picture to Orbiters, the app's environment, and its files on this computer: the real one is the

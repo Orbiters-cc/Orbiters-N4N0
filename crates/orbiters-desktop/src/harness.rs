@@ -7,7 +7,7 @@ use crate::link_smoke::Scratch;
 pub const PRIVATE: &[&str] = &[
     "--screenshot", "--gpu-bench", "--idle-frames", "--publish-cost", "--link-smoke",
     "--orbit-bench", "--orbit-paint-bench", "--n4n0-menu", "--world-view", "--world-timing", "--world-sequence",
-    "--n4n0-menu-strings", "--eye-picture", "--bridge-lab",
+    "--n4n0-menu-strings", "--eye-picture",
 ];
 
 /// Screenshot inputs are captured before private roots replace the platform paths. Keep documents private for
@@ -27,7 +27,7 @@ pub const REAL_DATA: &str = "--real-data";
 #[cfg(test)]
 const RUNTIME: &[&str] = &[
     "--window", "--overlay", "--orbit-desktop", "--prepare-upload", "--apply-update",
-    "--bridge-shot", "--bridge-guard", "--quit", "--hidden",
+    "--quit", "--hidden",
     // Repairs the pictures of the person's own captures (controller::picture_repair), on purpose in place.
     "--repair-capture-pictures",
 ];
@@ -41,7 +41,7 @@ pub fn prepare(args: &[String]) -> anyhow::Result<Option<Scratch>> {
         crate::link_smoke::sandbox(Path::new(root))?;
         return Ok(None);
     }
-    if !PRIVATE.contains(&mode) { return Ok(None); }
+    if !PRIVATE.contains(&mode) && !crate::addon::HARNESS_ARGUMENTS.contains(&mode) { return Ok(None); }
     let keep = args.iter().any(|a| a == "--keep") || (mode == "--screenshot" && std::env::var_os("ORBITERS_SCREENSHOT_KEEP_SANDBOX").is_some());
     // Screenshots: their private folders under the output folder, so that the run writes nowhere else (night6).
     let real = mode == "--screenshot" && args.iter().any(|a| a == REAL_DATA);
@@ -194,6 +194,11 @@ mod tests {
             let mode = part.split('"').next().unwrap();
             assert!(PRIVATE.contains(&mode) || RUNTIME.contains(&mode), "unclassified dispatch: {mode}");
         }
+        // The add-on's own ways to run the program are classified with it, and are there only with it.
+        let addon: Vec<&str> = crate::addon::HARNESS_ARGUMENTS.iter().chain(crate::addon::ARGUMENTS).copied().collect();
+        assert_eq!(addon.is_empty(), !crate::addon::INCLUDED);
+        assert!(dispatch.contains("addon::run_as("));
+        assert!(crate::addon::run_as(Some("--no-such-mode"), &[]).is_none() && crate::addon::run_as(None, &[]).is_none());
         assert!(main.find("harness::prepare(&args)").unwrap() < main.find("panic_log::install()").unwrap());
         assert!(main.find("panic_log::install()").unwrap() < main.find("match args.first()").unwrap());
         assert!(dispatch.contains("Some(orbiters_booster::system::RESTORE_ARGUMENT)"), "the production RunOnce restore remains explicit");

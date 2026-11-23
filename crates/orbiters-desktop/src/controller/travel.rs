@@ -134,8 +134,6 @@ pub enum GoFailure {
 /// This computer.
 pub struct Real;
 
-const PIPE: &str = r"\\.\pipe\VRChatURLLaunchPipe";
-
 impl Travel for Real {
     fn running(&self) -> Vec<u32> {
         // The system's own list: no process is opened (sysinfo opened each with memory-read rights).
@@ -175,9 +173,8 @@ impl Travel for Real {
     }
 
     fn connect(&self) -> std::io::Result<(Box<dyn LinkPipe>, Option<u32>)> {
-        let file = std::fs::OpenOptions::new().read(true).write(true).open(PIPE)?;
-        let server = pipe_server(&file);
-        Ok((Box::new(Pipe(file)), server))
+        let (pipe, server) = orbiters_core::vrchat_pipe::connect()?;
+        Ok((Box::new(pipe), server))
     }
 
     fn start(&self, link: &str) -> Result<(), String> {
@@ -190,44 +187,10 @@ fn side_osc(arg: &str) -> bool {
     arg.strip_prefix("--osc=").and_then(|rest| rest.split(':').next()).is_some_and(|port| port != "9000")
 }
 
-struct Pipe(std::fs::File);
-
-impl LinkPipe for Pipe {
+impl LinkPipe for orbiters_core::vrchat_pipe::Pipe {
     fn send(self: Box<Self>, link: &str) -> std::io::Result<()> {
-        use std::io::{Read, Write};
-        let mut file = self.0;
-        file.write_all(link.as_bytes())?;
-        file.flush()?;
-        // As launch.exe: VRChat may answer; the connection stays open a moment for it to read, then goes.
-        if let Ok(mut reader) = file.try_clone() {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let _ = std::thread::Builder::new().name("vrchat-link-pipe".into()).spawn(move || {
-                let mut answer = [0u8; 64];
-                let _ = reader.read(&mut answer);
-                let _ = tx.send(());
-            });
-            let _ = rx.recv_timeout(std::time::Duration::from_secs(3));
-        }
-        Ok(())
+        orbiters_core::vrchat_pipe::Pipe::send(*self, link)
     }
-}
-
-#[cfg(windows)]
-fn pipe_server(file: &std::fs::File) -> Option<u32> {
-    use std::os::windows::io::AsRawHandle;
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetNamedPipeServerProcessId(pipe: *mut core::ffi::c_void, pid: *mut u32) -> i32;
-    }
-    let mut pid = 0u32;
-    // SAFETY: the handle is the open file's for the call; Windows writes one u32.
-    let ok = unsafe { GetNamedPipeServerProcessId(file.as_raw_handle(), &mut pid) };
-    (ok != 0 && pid != 0).then_some(pid)
-}
-
-#[cfg(not(windows))]
-fn pipe_server(_: &std::fs::File) -> Option<u32> {
-    None
 }
 
 #[cfg(test)]

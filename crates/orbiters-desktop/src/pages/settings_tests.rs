@@ -164,7 +164,7 @@ impl Harness {
 }
 
 /// The gates the harness opens: no window GPU to choose here.
-const HERE: Open = Open { bridge: true, vrchat_login: true, gpu_choice: false, gpu_split: false };
+const HERE: Open = Open { bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false };
 
 impl Harness {
     /// Every switch and choice that hides another off, signed out of nothing else: the other conditional state.
@@ -651,7 +651,7 @@ fn every_worker_log_line_is_reachable() {
 fn every_bridge_action_is_reachable() {
     let mut h = Harness::new();
     h.size = vec2(1280.0, 8000.0);
-    h.snap.bridge.log = (1..=80).map(|i| crate::bridge::LogLine { at: 1_795_000_000 + i, text: format!("made-up action {i}"), ok: true }).collect();
+    h.snap.bridge.log = (1..=80).map(|i| crate::addon::shown::LogLine { at: 1_795_000_000 + i, text: format!("made-up action {i}"), ok: true }).collect();
     let texts = super::super::rest::texts(&h.open("vrchat.bridge"));
     assert!(texts.contains("made-up action 80"), "the last action: {texts}");
     assert!(!texts.contains("made-up action 1\n"), "the last actions only");

@@ -96,6 +96,12 @@ pub const AVATAR_NAME: &str = "/avatar/name";
 /// in the Action Menu, or the app while it records), whose changes start and stop recording, and its depth-frames
 /// toggle. [`CAPTURE_PARAMETERS`] are all of N4N0's capture parameters, the camera rig's included: the app's own.
 pub const RECORD_PARAMETER: &str = crate::contracts::n4n0::params::CAPTURE_RECORD;
+
+/// Whether the avatar in this VRChat tree has the capture kit (`None`: the tree says nothing of the avatar).
+pub fn capture_kit_in(vrchat: &[(String, OscValue)]) -> Option<bool> {
+    let says = vrchat.iter().any(|(p, _)| p.starts_with(PARAMETERS_PREFIX));
+    says.then(|| vrchat.iter().any(|(p, _)| p.strip_prefix(PARAMETERS_PREFIX) == Some(RECORD_PARAMETER)))
+}
 pub const DEPTH_FRAMES_PARAMETER: &str = crate::contracts::n4n0::params::CAPTURE_DEPTH;
 pub const CAPTURE_PARAMETERS: [&str; 9] = crate::contracts::n4n0::params::CAPTURE;
 /// Flipped while recording without the wearer: an avatar uploaded before it could be built has no such parameter.

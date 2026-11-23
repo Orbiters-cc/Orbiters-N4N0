@@ -398,7 +398,8 @@ fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
     // As `vrchat_account` decides to draw its card (a saved session being restored shows too).
     let connecting = status.presence() == crate::controller::vrchat_login::Presence::Connecting && status.methods.is_empty();
     Open {
-        bridge: snap.bridge.allowed,
+        bridge: snap.bridge.shown() && snap.bridge.part == crate::addon::shown::Part::Included,
+        bridge_absent: snap.bridge.shown() && snap.bridge.part == crate::addon::shown::Part::NotIncluded,
         vrchat_login: (status.allowed || status.waiting || connecting) && orbiters,
         gpu_choice: gpu_integrated.is_some(),
         gpu_split: gpu_integrated == Some(false),
@@ -863,8 +864,8 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
                 });
             }
             // Only for an account the server says has it: nobody else sees a trace of it. On a Mac too, where VRChat runs
-            // under Obelisk's engine: what it can do there is its capabilities' to say (bridge/caps.rs).
-            if snap.bridge.allowed {
+            // under Obelisk's engine: what it can do there is its capabilities' to say. In a build without it, that it is not included.
+            if snap.bridge.shown() {
                 apply |= place(&mut m, c, 4, mark("Experimental"), |ui| super::experimental::show(ui, cx, 4, &mut state.experimental, &mut draft.experimental));
             }
             // What VRChat on this very computer gives (Spout, its log, SteamVR) has no settings where it cannot run.

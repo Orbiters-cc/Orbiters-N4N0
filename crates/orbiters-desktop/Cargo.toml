@@ -9,6 +9,12 @@ publish.workspace = true
 name = "orbiters-desktop"
 path = "src/main.rs"
 
+[features]
+default = ["bridge"]
+# The VRChat bridge (src/bridge), the app's add-on. Without it (`--no-default-features`) none of its code is compiled:
+# the app does everything a person does by hand, and src/addon says what stands in its place.
+bridge = []
+
 [dependencies]
 # Draws the Steam sign-in's QR code on a Mac (Home), and the codes the scanner's tests read.
 qrcode = { version = "0.14", default-features = false }

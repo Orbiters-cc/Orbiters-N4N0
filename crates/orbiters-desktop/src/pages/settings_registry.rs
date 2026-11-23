@@ -107,6 +107,8 @@ pub enum Gate {
     Windows,
     /// The VRChat bridge, for an account the server offers it to (on a Mac too).
     Bridge,
+    /// The same in a build without it: that it is not included.
+    BridgeAbsent,
     /// A VRChat account can be connected (the server allows it).
     VrchatLogin,
     /// The window can choose its GPU.
@@ -119,6 +121,7 @@ pub enum Gate {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Open {
     pub bridge: bool,
+    pub bridge_absent: bool,
     pub vrchat_login: bool,
     pub gpu_choice: bool,
     pub gpu_split: bool,
@@ -132,6 +135,7 @@ impl Open {
             Gate::NotVrchatHere => !orbiters_core::osc::VRCHAT_RUNS_HERE,
             Gate::Windows => cfg!(windows),
             Gate::Bridge => self.bridge,
+            Gate::BridgeAbsent => self.bridge_absent,
             Gate::VrchatLogin => self.vrchat_login,
             Gate::GpuChoice => self.gpu_choice,
             Gate::GpuSplit => self.gpu_split,
@@ -139,7 +143,7 @@ impl Open {
     }
 
     /// Everything open (the tests, which draw every card).
-    pub const ALL: Open = Open { bridge: true, vrchat_login: true, gpu_choice: true, gpu_split: true };
+    pub const ALL: Open = Open { bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true };
 }
 
 /// One setting.
@@ -363,6 +367,9 @@ pub static ENTRIES: &[Entry] = &[
     e("vrchat.bridge", Vrchat, mark("Experimental"), mark("VRChat bridge"), mark("Lets an agent such as Claude Code start VRChat in desktop mode, go from private instance to private instance, look around and take 3D pictures, through a service on this computer only. Your own keyboard or mouse pauses it."), mark("agent MCP automation bridge"))
         .rows(&[mark("VRChat bridge"), mark("Screen recording"), mark("It stays closed"), mark("Address"), mark("Token"), mark("Taking over")])
         .gate(Gate::Bridge).controls(&["vrchat-bridge", mark("Allow screen recording")]),
+    e("vrchat.bridge-absent", Vrchat, mark("Experimental"), mark("VRChat bridge"), mark("The VRChat bridge is not included in this Orbiters - N4N0."), mark("agent MCP automation bridge"))
+        .rows(&[mark("VRChat bridge"), mark("It stays closed"), mark("Added before")])
+        .gate(Gate::BridgeAbsent).controls(&[mark("Turn off")]),
     e("vrchat.network", Vrchat, mark("VRChat on your network"), mark("VRChat on your network"), mark("When it is not found by itself (some routers keep devices from finding each other)."), mark("network LAN address headset phone PC"))
         .rows(&[mark("Allow the local network"), mark("Address you typed"), mark("VRChat on a headset or a phone"), mark("VRChat on another PC"), mark("Enter its address")])
         .gate(Gate::NotVrchatHere)

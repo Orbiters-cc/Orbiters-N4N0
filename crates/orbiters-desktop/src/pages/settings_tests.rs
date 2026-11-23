@@ -706,7 +706,7 @@ fn without_the_bridge_its_card_says_so_and_offers_only_what_is_left_of_it() {
     h.size = vec2(1280.0, 8000.0);
     h.snap.bridge = absent.clone();
     let texts = super::super::rest::texts(&h.open("vrchat.bridge-absent"));
-    assert!(texts.contains("The add-on is not included in this Orbiters - N4N0."), "{texts}");
+    assert!(texts.contains("The VRChat bridge is not included in this Orbiters - N4N0."), "{texts}");
     for promise in ["Lets an agent", "Token", "Address", "Taking over", "Recent actions", "Turn off", "Remove", "Add to", "Terms of Service forbid"] {
         assert!(!texts.contains(promise), "{promise}: {texts}");
     }
@@ -740,7 +740,7 @@ fn without_the_bridge_its_card_says_so_and_offers_only_what_is_left_of_it() {
     h.snap.bridge = Status { part: Part::NotIncluded, ..Default::default() };
     let open = super::open_of(&h.snap, None);
     assert!(!open.bridge && !open.bridge_absent);
-    assert!(!super::super::rest::texts(&h.open("vrchat")).contains("add-on"));
+    assert!(!super::super::rest::texts(&h.open("vrchat")).contains("VRChat bridge"));
 }
 
 /// At the smallest window (1040 wide, the sidebar's 232 points off: 808 for the page), in English and French, every
@@ -1017,6 +1017,7 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("language_card.rs"),
         include_str!("beta_feedback.rs"),
         include_str!("experimental.rs"),
+        if cfg!(feature = "bridge") { include_str!("experimental/integrated.rs") } else { "" },
         include_str!("network.rs"),
         include_str!("perf_card.rs"),
     ]

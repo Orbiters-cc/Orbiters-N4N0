@@ -37,6 +37,7 @@ crates/orbiters-desktop/src/bridge/real_publish.rs
 crates/orbiters-desktop/src/controller/paced_publish.rs
 # A made-up app, for tests.
 crates/orbiters-desktop/src/addon/host/fake.rs
+crates/orbiters-desktop/src/controller/addon_host/tests.rs
 # This crate, and the keyed menu texts it holds beside (crates/orbiters-n4n0-core/menu-strings are their translations).
 crates/orbiters-i18n
 crates/orbiters-n4n0-core/src/menu/strings.rs

@@ -497,15 +497,22 @@ pub static ACTIONS: &[(&str, &str)] = &[
     // N4N0's menu asked to find VRChat's OSC again.
     (mark("N4N0's menu"), mark("Reconnect")),
     // The add-on: pausing it, its agents' registrations, copying its address and token, a new token.
+    #[cfg(feature = "bridge")]
     (mark("Experimental"), mark("Pause")),
+    #[cfg(feature = "bridge")]
     (mark("Experimental"), mark("Resume")),
+    #[cfg(feature = "bridge")]
     (mark("Experimental"), mark("Stop: take back control")),
     (mark("Experimental"), mark("Remove")),
     (mark("Experimental"), mark("Working…")),
+    #[cfg(feature = "bridge")]
     (mark("Experimental"), mark("Update")),
+    #[cfg(feature = "bridge")]
     (mark("Experimental"), "Add to *"),
     (mark("Experimental"), mark("Copy")),
+    #[cfg(feature = "bridge")]
     (mark("Experimental"), mark("Copied")),
+    #[cfg(feature = "bridge")]
     (mark("Experimental"), mark("New token")),
     // Keys that can never be read: reset from the card that says it stays closed.
     (mark("Experimental"), mark("Reset the token")),

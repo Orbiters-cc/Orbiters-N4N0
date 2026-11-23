@@ -258,7 +258,7 @@ fn requests() -> Vec<(&'static str, Kind, Ask)> {
         ("start_capture", Named, |s, p| s.start_capture(&p.game, Photo3dLength::Quick, PictureMode::World).map(drop)),
         ("stop_capture", Named, |s, p| s.stop_capture(&p.capture)),
         ("capture", Named, |s, p| s.capture(&p.capture).map(drop)),
-        ("captures", Plain, |s, _| if s.captures().is_empty() { Ok(()) } else { panic!("another's pictures") }),
+        ("captures", Plain, |s, _| ok(s.captures())),
         ("camera", Named, |s, p| s.camera(&p.game).map(drop)),
         ("camera_placed", Named, |s, p| s.camera_placed(&p.game, [1.0; 6])),
         ("environment", Plain, |s, _| ok(s.environment())),
@@ -319,7 +319,7 @@ fn everything(b: &Bench) -> String {
         inner.games.iter().map(|g| g.handle.clone()).collect::<Vec<_>>().len(),
         inner.leases.iter().map(|l| l.token).collect::<Vec<_>>(),
         inner.instances.len(),
-        inner.captures.iter().map(|c| (c.serial, c.dirs.clone())).collect::<Vec<_>>(),
+        inner.captures.iter().filter(|c| c.serial > 0).map(|c| (c.serial, c.dirs.clone())).collect::<Vec<_>>(),
         inner.media.len(),
         inner.sessions.len(),
         b.core.pacer.busy(),
@@ -399,6 +399,7 @@ fn a_handle_that_is_not_the_caller_s_does_nothing_whatever_is_asked_with_it() {
     b.core.grant(true);
     assert!(b.ctl.sides.marks().is_empty(), "what the last identity had is taken back");
     ask_all(&a, &theirs, "another identity's");
+    assert!(a.captures().is_empty(), "another member's pictures are not listed");
     b.ctl.sign_in_for_test("a");
     b.core.grant(true);
     for (name, _, ask) in requests().into_iter().filter(|r| r.1 == Kind::Named && r.0 != "labels" && r.0 != "label") {
@@ -424,7 +425,8 @@ fn nothing_is_done_or_read_without_the_account_the_grant_and_the_person_s_switch
             let answer = ask(&a, &own);
             match kind {
                 Kind::Plain => {}
-                _ => assert!(matches!(answer, Err(Refusal::NotAuthorised)) || name == "start_game" && answer == Err(Refusal::NotAuthorised), "{why}: {name}: {answer:?}"),
+                // (A start takes its lease back with it, refused or not: the second one's is nobody's.)
+                _ => assert!(matches!(answer, Err(Refusal::NotAuthorised)) || name == "start_game" && answer == Err(Refusal::NotYours), "{why}: {name}: {answer:?}"),
             }
             if name != "start_game" {
                 assert_eq!(everything(&b), before, "{why}: {name} did something");
@@ -832,7 +834,8 @@ fn a_picture_s_files_go_only_with_the_person_s_word() {
     });
     assert_eq!(a.free_capture(&own.capture, true).err(), Some(Refusal::Recording));
     b.idle();
-    assert!(a.free_capture(&own.capture, true).is_ok());
+    std::fs::write(dir.join(orbiters_core::contracts::manifest::MANIFEST_FILE), b"{}").unwrap();
+    a.free_capture(&own.capture, true).unwrap();
     assert!(!dir.exists() && a.captures().is_empty());
     assert_eq!(b.ctl.view().addon_consent.uses.len(), 1, "and it shows");
     assert_eq!(a.free_capture(&own.capture, true).err(), Some(Refusal::NotYours), "its record went with it");

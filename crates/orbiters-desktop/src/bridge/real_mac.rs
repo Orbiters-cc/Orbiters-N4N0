@@ -31,6 +31,8 @@ use std::time::{Duration, Instant, SystemTime};
 const ENGINE_LOG_LOOK: usize = 8 << 20;
 /// How often the windows and the engine's log are looked at, at most: `seen` is asked many times a second while waiting.
 const LOOK_EVERY: Duration = Duration::from_millis(700);
+/// How often the bridge looks for a VRChat that is not its own, while none of its own runs.
+const OTHERS_EVERY: Duration = Duration::from_secs(1);
 /// The game draws while the frames it presented or showed grew within this (the engine counts shown frames every 2 s; its
 /// window server says its presents every 60 of them or so, about every 3 s at the game's usual rate).
 const DRAWING_WITHIN: Duration = Duration::from_secs(15);
@@ -199,11 +201,13 @@ pub(super) struct MacGame {
     mine: Mutex<Mine>,
     /// The shared start reserved by [`Game::admit_start`] for the next launch, until it is made or given back.
     reserved: Mutex<Option<LeaseHandle>>,
+    /// Another's VRChat as it was last looked for, and when.
+    others: Mutex<Option<(Instant, Option<u32>)>>,
 }
 
 impl MacGame {
     pub(super) fn new(host: Arc<dyn Host>, exe: PathBuf) -> Self {
-        Self { real: RealGame::new(host.clone(), exe), host, mine: Mutex::default(), reserved: Mutex::default() }
+        Self { real: RealGame::new(host.clone(), exe), host, mine: Mutex::default(), reserved: Mutex::default(), others: Mutex::default() }
     }
 
     /// The bridge's own launch as the shared start says it now.
@@ -251,6 +255,20 @@ impl MacGame {
         mine.forget_game();
         mine.ident = Some(Ident { session, launcher: pid, birth: now.birth, wsd: None, verified: Instant::now() });
         Some(pid)
+    }
+
+    /// [`Self::others_game`] for the bridge's own look, ten times a second while nobody plays through it: every session
+    /// record the engine ever wrote is read for it, so at most every [`OTHERS_EVERY`]. Whoever decides on a start asks anew.
+    fn others_game_lately(&self) -> Option<u32> {
+        let mut lately = self.others.lock().unwrap();
+        match *lately {
+            Some((at, found)) if at.elapsed() < OTHERS_EVERY => found,
+            _ => {
+                let found = self.others_game(None);
+                *lately = Some((Instant::now(), found));
+                found
+            }
+        }
     }
 
     /// A VRChat that is not the bridge's: Home's, the person's own, one left from before a restart of the service.
@@ -365,18 +383,12 @@ impl MacGame {
     }
 
     /// The title bar of the game's window `window`, in points: the window's own, as its window server says it; else from
-    /// the size the game renders (`swapchain`) and the frame when they say it; else none for a window covering its display or
-    /// one macOS gives no title, and the engine's 32 otherwise.
+    /// the size the game renders (`swapchain`) and the frame when they say it; else none.
     fn title_of(&self, window: &MacWindow, swapchain: Option<(u32, u32)>) -> f64 {
         let (scale, display) = (native::scale_of(window), native::display_frame(window));
         let covers = native::title_points(window, display) == 0.0;
         let said = self.mine.lock().unwrap().engine.as_ref().and_then(|e| e.windows.title((window.width, window.height), scale, covers));
-        if let Some(title) = said {
-            return title;
-        }
-        swapchain
-            .and_then(|(_, h)| native::title_from_guest(window.height, scale, h))
-            .unwrap_or_else(|| if window.titled { native::title_points(window, display) } else { 0.0 })
+        native::title_cut(said, swapchain.and_then(|(_, h)| native::title_from_guest(window.height, scale, h)))
     }
 
     /// Asks the program to quit the bridge's own game session, as the game's own Quit does: never forced.
@@ -489,7 +501,7 @@ impl Game for MacGame {
                         launch.ended.map(|(seconds, frames)| format!("VRChat ended after {} s with {} frames shown.", seconds.map_or("?".into(), |s| s.to_string()), frames.map_or("?".into(), |f| f.to_string()))) // i18n: not shown (an AI client reads it)
                     });
                 }
-                if let Some(pid) = self.others_game(None) {
+                if let Some(pid) = self.others_game_lately() {
                     // The person's (or one this run of the service did not start): running, and nothing else read.
                     seen.running = true;
                     seen.pid = Some(pid);

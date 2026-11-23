@@ -14,21 +14,9 @@ pub use imp::*;
 #[cfg(unix)]
 pub use orbiters_core::child::wait_until;
 
-/// A window of the engine's window server as macOS lists it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MacWindow {
-    pub id: u32,
-    pub owner: u32,
-    /// The frame in points, title bar included.
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-    pub layer: i64,
-    pub on_screen: bool,
-    /// Its title, when macOS gives it (only to a process allowed to record the screen).
-    pub titled: bool,
-}
+pub use crate::mac_windows::MacWindow;
+#[cfg(target_os = "macos")]
+pub use crate::mac_windows::{front_window, windows};
 
 /// The title bar of the engine's windows, in points (measured: a 640 x 360 content in a 640 x 392 frame).
 pub const TITLE_BAR_POINTS: f64 = 32.0;
@@ -90,10 +78,9 @@ mod imp {
     use std::ffi::c_void;
 
     type CFTypeRef = *const c_void;
-    type CFIndex = isize;
 
     #[repr(C)]
-    #[derive(Default, Clone, Copy)]
+    #[derive(Clone, Copy)]
     struct CGRect {
         x: f64,
         y: f64,
@@ -105,8 +92,6 @@ mod imp {
     extern "C" {
         fn CGPreflightScreenCaptureAccess() -> bool;
         fn CGRequestScreenCaptureAccess() -> bool;
-        fn CGWindowListCopyWindowInfo(option: u32, relative: u32) -> CFTypeRef;
-        fn CGRectMakeWithDictionaryRepresentation(dict: CFTypeRef, rect: *mut CGRect) -> bool;
         fn CGEventSourceSecondsSinceLastEventType(state: i32, kind: u32) -> f64;
         fn CGSessionCopyCurrentDictionary() -> CFTypeRef;
         fn CGMainDisplayID() -> u32;
@@ -116,31 +101,15 @@ mod imp {
         fn CGDisplayModeGetWidth(mode: CFTypeRef) -> usize;
         fn CGDisplayModeGetPixelWidth(mode: CFTypeRef) -> usize;
         fn CGDisplayModeRelease(mode: CFTypeRef);
-        static kCGWindowNumber: CFTypeRef;
-        static kCGWindowOwnerPID: CFTypeRef;
-        static kCGWindowBounds: CFTypeRef;
-        static kCGWindowLayer: CFTypeRef;
-        static kCGWindowIsOnscreen: CFTypeRef;
-        static kCGWindowName: CFTypeRef;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
-        fn CFArrayGetCount(array: CFTypeRef) -> CFIndex;
-        fn CFArrayGetValueAtIndex(array: CFTypeRef, index: CFIndex) -> CFTypeRef;
         fn CFDictionaryGetValue(dict: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
-        fn CFNumberGetValue(number: CFTypeRef, kind: CFIndex, out: *mut c_void) -> bool;
         fn CFBooleanGetValue(boolean: CFTypeRef) -> bool;
         fn CFRelease(object: CFTypeRef);
         fn CFStringCreateWithCString(allocator: CFTypeRef, text: *const std::ffi::c_char, encoding: u32) -> CFTypeRef;
     }
-
-    /// `kCGWindowListOptionAll`, `kCGWindowListOptionOnScreenOnly`, `kCGWindowListExcludeDesktopElements`.
-    const LIST_ALL: u32 = 0;
-    const ON_SCREEN_ONLY: u32 = 1;
-    const EXCLUDE_DESKTOP: u32 = 16;
-    /// `kCFNumberSInt64Type`.
-    const SINT64: CFIndex = 4;
 
     /// Whether this process may record the screen (no question is shown).
     pub fn screen_recording() -> Option<bool> {
@@ -156,49 +125,6 @@ mod imp {
         if !allowed {
             let _ = std::process::Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").spawn();
         }
-    }
-
-    fn number(dict: CFTypeRef, key: CFTypeRef) -> Option<i64> {
-        let mut out = 0i64;
-        // SAFETY: the dictionary is alive for the caller's list; the value is a CFNumber when present.
-        unsafe {
-            let value = CFDictionaryGetValue(dict, key);
-            (!value.is_null() && CFNumberGetValue(value, SINT64, &mut out as *mut i64 as *mut c_void)).then_some(out)
-        }
-    }
-
-    fn list(option: u32) -> Vec<MacWindow> {
-        let mut out = Vec::new();
-        // SAFETY: the list is ours (copied) and released once; its entries are read while it lives.
-        unsafe {
-            let array = CGWindowListCopyWindowInfo(option, 0);
-            if array.is_null() {
-                return out;
-            }
-            for i in 0..CFArrayGetCount(array) {
-                let dict = CFArrayGetValueAtIndex(array, i);
-                let (Some(id), Some(owner)) = (number(dict, kCGWindowNumber), number(dict, kCGWindowOwnerPID)) else { continue };
-                let mut rect = CGRect::default();
-                let bounds = CFDictionaryGetValue(dict, kCGWindowBounds);
-                if bounds.is_null() || !CGRectMakeWithDictionaryRepresentation(bounds, &mut rect) {
-                    continue;
-                }
-                let on = CFDictionaryGetValue(dict, kCGWindowIsOnscreen);
-                out.push(MacWindow {
-                    id: id as u32,
-                    owner: owner as u32,
-                    x: rect.x,
-                    y: rect.y,
-                    width: rect.w,
-                    height: rect.h,
-                    layer: number(dict, kCGWindowLayer).unwrap_or(-1),
-                    on_screen: !on.is_null() && CFBooleanGetValue(on),
-                    titled: !CFDictionaryGetValue(dict, kCGWindowName).is_null(),
-                });
-            }
-            CFRelease(array);
-        }
-        out
     }
 
     /// Whether the Mac's screen is locked now. Measured 2026-11-22: while it is, the engine's window server shows no frame of
@@ -217,16 +143,6 @@ mod imp {
             CFRelease(session);
             locked
         }
-    }
-
-    /// Every window, on screen or not, of every process.
-    pub fn windows() -> Vec<MacWindow> {
-        list(LIST_ALL)
-    }
-
-    /// The ordinary window in front of all others now.
-    pub fn front_window() -> Option<u32> {
-        list(ON_SCREEN_ONLY | EXCLUDE_DESKTOP).into_iter().find(|w| w.layer == 0 && w.width > 1.0 && w.height > 1.0).map(|w| w.id)
     }
 
     /// Backing pixels per point of the display that shows most of `window` (2 on a Retina display), from its display mode:
@@ -351,6 +267,12 @@ pub fn title_from_guest(frame_height: f64, scale: f64, guest_height: u32) -> Opt
     }
 }
 
+/// The title bar cut off a picture of a window, in points: the one its window server said it has, else the one the size the
+/// game renders shows; where neither tells, nothing is cut. A name macOS gives the window says nothing of its decorations.
+pub fn title_cut(said: Option<f64>, guest: Option<f64>) -> f64 {
+    said.or(guest).unwrap_or(0.0)
+}
+
 /// What the engine's window server says in its log of the windows it shows: whether each has a title bar, the window's own
 /// native fact, whatever size the game renders and however macOS stretches it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -469,7 +391,7 @@ mod tests {
     use super::*;
 
     fn w(id: u32, width: f64, height: f64, layer: i64, on_screen: bool) -> MacWindow {
-        MacWindow { id, owner: 7, x: 0.0, y: 0.0, width, height, layer, on_screen, titled: true }
+        MacWindow { id, owner: 7, x: 0.0, y: 0.0, width, height, layer, on_screen }
     }
 
     /// Fifth verification, finding 15: a swapchain that is not the window's size, stretched in a smaller borderless window,
@@ -567,6 +489,11 @@ mod tests {
         assert_eq!(title_from_guest(800.0, 2.0, 1600), Some(0.0));
         assert_eq!(title_from_guest(800.0, 2.0, 1100), None);
         assert_eq!(title_from_guest(800.0, 0.0, 1600), None);
+        // Seventh verification: a window whose style nothing tells is not cut (a name macOS gave it stood for a title bar).
+        assert_eq!(title_cut(None, title_from_guest(800.0, 2.0, 1100)), 0.0);
+        assert_eq!(title_cut(None, title_from_guest(392.0, 2.0, 720)), TITLE_BAR_POINTS);
+        assert_eq!(title_cut(Some(0.0), Some(TITLE_BAR_POINTS)), 0.0, "what its window server says comes first");
+        assert_eq!(title_cut(Some(TITLE_BAR_POINTS), None), TITLE_BAR_POINTS);
         // m17: a borderless game covering its display has no title bar to cut.
         let whole = MacWindow { x: 0.0, y: 0.0, width: 1470.0, height: 956.0, ..listed[2] };
         assert_eq!(title_points(&whole, Some((0.0, 0.0, 1470.0, 956.0))), 0.0);

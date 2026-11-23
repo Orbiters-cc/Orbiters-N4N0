@@ -176,6 +176,7 @@ impl Book {
             allowed: m.allowed.into_iter().filter(|c| c.standing()).collect(),
             requests: self.asked.iter().filter(|a| a.answer == Answer::Waiting).map(|a| a.shown.clone()).collect(),
             uses: m.uses.into_iter().rev().take(SHOWN).collect(),
+            held: false,
         }
     }
 }

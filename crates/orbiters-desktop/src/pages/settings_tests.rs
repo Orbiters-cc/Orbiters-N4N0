@@ -683,6 +683,7 @@ fn what_agents_may_do_is_switched_and_answered_in_the_card() {
         allowed: vec![Class::Labels],
         requests: vec![Request { id: 7, class: Class::Publish, about: "made-up picture".into(), at: 1_795_000_000 }],
         uses: vec![Use { at: 1_795_000_000, class: Class::Labels, about: "made-up label".into() }],
+        held: false,
     };
     let texts = super::super::rest::texts(&h.open("vrchat.bridge"));
     for said in ["An agent asks you: made-up picture", "What agents may do", "Make private instances", "Label worlds", "Publish to Orbiters", "Delete its own pictures' files", "Switch Orbiters' environment", "made-up label"] {

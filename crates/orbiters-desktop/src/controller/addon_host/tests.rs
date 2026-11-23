@@ -895,6 +895,30 @@ fn vrchats_answers_are_passed_on_for_what_they_are() {
     assert_eq!((of(VrchatError::NotFound), of(VrchatError::Unavailable)), (VrchatRefusal::NotFound, VrchatRefusal::Unavailable));
 }
 
+/// An error that names a folder, a file or an address is not passed on; a sentence is.
+#[test]
+fn an_error_s_words_are_passed_on_without_the_person_s_folders() {
+    use super::session::plain;
+    assert_eq!(plain("Move VRChat's camera once.".into()), "Move VRChat's camera once.");
+    for named in [r"C:\Users\someone\x is missing", "/Users/someone/x is missing", "/home/someone/x", "https://host/x?token=y refused"] {
+        assert!(!plain(named.into()).contains("someone") && !plain(named.into()).contains("token"), "{named}");
+    }
+}
+
+/// What the add-on says of itself decides nothing the app can say itself: which VRChats are its, whether the account has it.
+#[test]
+fn the_add_on_s_word_for_itself_is_not_the_app_s() {
+    use crate::addon::shown::Status;
+    let b = bench("status");
+    let (_a, _) = rich(&b);
+    b.ctl.show_addon(Status { allowed: true, driven: vec![5, 41], listening: true, ..Default::default() });
+    assert_eq!((b.ctl.view().bridge.allowed, b.ctl.view().bridge.driven.clone()), (true, vec![41]), "never the person's VRChat");
+    b.core.grant(false);
+    b.core.command(Command::Pause);
+    b.ctl.show_addon(Status { allowed: true, listening: true, ..Default::default() });
+    assert!(!b.ctl.view().bridge.allowed && b.ctl.view().bridge.paused == Some(crate::addon::shown::Paused::Held) && b.ctl.view().addon_consent.held);
+}
+
 #[test]
 fn only_an_exact_session_is_asked_to_quit() {
     assert_eq!(quit_command(Some("0.1.2"), "s").err(), Some(Refusal::ProgramTooOld), "an unqualified quit could end the person's");

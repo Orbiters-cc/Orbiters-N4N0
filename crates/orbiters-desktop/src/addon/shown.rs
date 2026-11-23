@@ -86,6 +86,9 @@ pub struct Consent {
     pub requests: Vec<Request>,
     /// The newest first.
     pub uses: Vec<Use>,
+    /// The person paused it in Settings: the app refuses every effect until they resume there.
+    #[serde(default)]
+    pub held: bool,
 }
 
 /// Why the agent is paused now.

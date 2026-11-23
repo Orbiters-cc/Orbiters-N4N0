@@ -272,7 +272,7 @@ impl Core {
     fn show_consent(&self) {
         let Some(ctl) = self.ctl.upgrade() else { return };
         let member = ctl.member_of(ctl.identity_epoch());
-        let shown = self.book.lock().unwrap().shown(member.as_deref());
+        let shown = crate::addon::shown::Consent { held: self.is_held(), ..self.book.lock().unwrap().shown(member.as_deref()) };
         ctl.update_if(|s| {
             let changed = s.addon_consent != shown;
             if changed {
@@ -301,10 +301,12 @@ impl Core {
             }
             Command::Pause => {
                 self.held.store(true, Ordering::Relaxed);
+                self.show_consent();
                 false
             }
             Command::Resume => {
                 self.held.store(false, Ordering::Relaxed);
+                self.show_consent();
                 false
             }
             Command::Stop => {
@@ -316,6 +318,13 @@ impl Core {
             }
             _ => false,
         }
+    }
+
+    /// The VRChats that are the add-on's, as the app itself found them.
+    fn driven(&self) -> Vec<u32> {
+        let mut pids: Vec<u32> = self.inner.lock().unwrap().games.iter().filter_map(|g| g.pid).collect();
+        pids.sort_unstable();
+        pids
     }
 
     /// Whether the person paused the add-on.
@@ -664,11 +673,14 @@ impl Controller {
         *self.addon.lock().unwrap() = addon;
     }
 
-    /// What the add-on says of itself, as Settings shows it: paused is the app's to say when the person paused it there.
+    /// What the add-on says of itself, as Settings shows it, but for what is the app's to say: whether the account has it,
+    /// which VRChats are its, and that the person paused it.
     fn show_addon(&self, status: crate::addon::shown::Status) {
-        let held = self.addon_host.lock().unwrap().as_ref().is_some_and(|h| h.is_held());
-        let paused = if held && status.listening { Some(crate::addon::shown::Paused::Held) } else { status.paused.clone() };
-        let status = crate::addon::shown::Status { paused, ..status };
+        use crate::addon::shown::{Paused, Status};
+        let host = self.addon_host.lock().unwrap().clone();
+        let Some(host) = host else { return };
+        let paused = if host.is_held() && status.listening { Some(Paused::Held) } else { status.paused.clone() };
+        let status = Status { paused, allowed: host.authority().allowed, driven: host.driven(), ..status };
         self.update_if(|s| {
             let changed = s.bridge != status;
             if changed {

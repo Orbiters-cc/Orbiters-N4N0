@@ -87,7 +87,7 @@ fn refused(why: super::super::obelisk_cli::Refused) -> Refusal {
         Refused::Busy => Refusal::StartUnderWay,
         Refused::Wait(wait) => Refusal::StartWait(wait),
         Refused::Records(trouble) => Refusal::StartRecords(trouble.wait()),
-        Refused::Failed(why) => Refusal::StartFailed(why),
+        Refused::Failed(why) => Refusal::StartFailed(plain(why)),
     }
 }
 
@@ -132,6 +132,15 @@ fn server_of(ctl: &Controller) -> Server {
         Server::Development
     } else {
         Server::Production
+    }
+}
+
+/// An error's words, when they name no folder or file of the person's.
+pub(super) fn plain(words: String) -> String {
+    if words.contains('\\') || words.contains("/Users/") || words.contains("/home/") || words.contains("://") {
+        "The app's own log says why.".into() // i18n: not shown (an AI client reads it)
+    } else {
+        words
     }
 }
 
@@ -315,7 +324,7 @@ impl Session {
                     Some(id) if !ctl.loan_is(id) => Refusal::TakenByPerson,
                     _ if said.contains(orbiters_n4n0::platform::CAMERA_CLOSED) => Refusal::CameraClosed,
                     _ if self.enter(true).is_err() => Refusal::NotAuthorised,
-                    _ => Refusal::CaptureFailed(said),
+                    _ => Refusal::CaptureFailed(plain(said)),
                 })
             }
         }
@@ -405,10 +414,11 @@ impl Session {
                 if let Err(words) = machine.start_beside(&args) {
                     ctl.sides.remove(&game.mark);
                     ctl.sides.launching(false);
-                    return Err(Refusal::StartFailed(words));
+                    return Err(Refusal::StartFailed(plain(words)));
                 }
                 if let Some(member) = ctl.member_of(epoch) {
-                    self.core.receipts.lock().unwrap().start(&member, profile, orbiters_core::visited::now());
+                    let at = game.launched_at.duration_since(std::time::SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    self.core.receipts.lock().unwrap().start(&member, profile, at);
                 }
             }
             Seat::Main { profile, vr } => {
@@ -423,7 +433,7 @@ impl Session {
                 let went = if sides { machine.start_beside(&args) } else { machine.start(&args) };
                 if let Err(words) = went {
                     ctl.launcher_unclaim(claim);
-                    return Err(Refusal::StartFailed(words));
+                    return Err(Refusal::StartFailed(plain(words)));
                 }
             }
             Seat::Shared { .. } => {
@@ -470,7 +480,7 @@ impl Session {
             session: l.session,
             running: l.running,
             ended: l.ended,
-            failure: l.failure.map(|f| f.words),
+            failure: l.failure.map(|f| plain(f.words)),
             over: l.over,
         })
     }
@@ -784,7 +794,7 @@ impl Host for Session {
             (_, Some("not_running")) => Ok(()),
             (_, Some("other_session")) => Err(Refusal::NotYours),
             (_, Some(other)) => Err(Refusal::CloseFailed(format!("The engine did not take the request to quit: {other}."))), // i18n: not shown (an AI client reads it)
-            (Err(e), None) => Err(Refusal::CloseFailed(format!("The engine could not be asked to quit VRChat: {e}"))), // i18n: not shown (an AI client reads it)
+            (Err(e), None) => Err(Refusal::CloseFailed(plain(format!("The engine could not be asked to quit VRChat: {e}")))), // i18n: not shown (an AI client reads it)
             (Ok(()), None) => Ok(()),
         }
     }
@@ -854,8 +864,8 @@ impl Host for Session {
             frames: stats.map_or(0, |s| s.frames),
             keyframes: stats.map_or(0, |s| s.keyframes),
             no_strip: snap.capture.no_strip.filter(|_| now).map(|n| n.message_english().to_string()),
-            error: snap.capture.error.clone().filter(|_| now),
-            reconstruction_failed: failed,
+            error: snap.capture.error.clone().filter(|_| now).map(plain),
+            reconstruction_failed: failed.map(plain),
         })
     }
 
@@ -1023,7 +1033,7 @@ impl Host for Session {
             labels: known.labels.iter().map(|l| (l.id.clone(), l.count, l.mine)).collect(),
             reason: known.justification.clone(),
             pending: known.pending,
-            error: known.error.clone(),
+            error: known.error.clone().map(plain),
         })
     }
 
@@ -1109,7 +1119,7 @@ impl Host for Session {
         } else {
             ctl.upload_pictures_as(account, Arc::new(still), world, name, paths)
         };
-        let upload = started.map_err(|e| Refusal::Failed(e.to_string()))?;
+        let upload = started.map_err(|e| Refusal::Failed(plain(e.to_string())))?;
         self.core.inner.lock().unwrap().uploads.push((self.id, upload));
         Ok(())
     }

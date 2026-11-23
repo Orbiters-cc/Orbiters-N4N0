@@ -3,7 +3,7 @@
 
 use super::super::{section, Cx};
 use super::{clients, row_shown, Row, State};
-use crate::addon::front_door::clients::{Client, ClientStatus, Old, Registration};
+use crate::addon::front_door::clients::{ClientStatus, Old, Registration};
 use crate::addon::shown::{Class, Command, Consent, Paused, HOTKEY};
 use egui::{pos2, vec2, Sense, Ui};
 use orbiters_core::settings::ExperimentalSettings;
@@ -60,7 +60,7 @@ fn status_line(cx: &Cx) -> (String, egui::Color32) {
     let status = &cx.snap.bridge;
     match (&status.paused, &status.client) {
         (Some(Paused::Person { .. }), _) => (tr("Paused: you are using the computer. The agent goes on 30 seconds after you stop.").into(), theme::WARN),
-        (Some(Paused::Held), _) if !status.capabilities.hotkey => (tr("Paused until you resume here.").into(), theme::WARN),
+        (Some(Paused::Held), _) if !status.capabilities.hotkey || cx.snap.addon_consent.held => (tr("Paused until you resume here.").into(), theme::WARN),
         (Some(Paused::Held), _) => (tr!("Paused until you resume (here, or {hotkey}).", hotkey = HOTKEY), theme::WARN),
         (None, Some(client)) if status.acting => (tr!("{name} is acting now.", name = client.name), theme::OK),
         (None, Some(client)) if client.connected => (tr!("{name} is connected.", name = client.name), theme::OK),
@@ -305,6 +305,7 @@ pub(super) fn show(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::addon::front_door::clients::Client;
 
     fn status(registration: Registration) -> ClientStatus {
         ClientStatus { client: Client::Codex, registration, busy: false, note: None, failed: false }

@@ -100,6 +100,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>, base: &Snapshot) {
             Use { at: now - 60, class: Class::Labels, about: "the label mirror on world wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b, on Orbiters".into() },
             Use { at: now - 600, class: Class::Instances, about: "a private instance of world wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b".into() },
         ],
+        held: false,
     };
     scenarios.push(scenario("settings-experimental-asking", asking));
 }

@@ -102,5 +102,8 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>, base: &Snapshot) {
         ],
         held: false,
     };
-    scenarios.push(scenario("settings-experimental-asking", asking));
+    scenarios.push(scenario("settings-experimental-asking", asking.clone()));
+    // Further down: what was done with the person's word.
+    asking.addon_consent.requests.clear();
+    scenarios.push(Scenario { scroll: 620.0, ..scenario("settings-experimental-asking-below", asking) });
 }

@@ -40,7 +40,7 @@ pub(super) use session::Session;
 pub(crate) use session::volume_of;
 
 /// Handles of one kind held at most: the oldest go.
-const KEPT: usize = 2048;
+const KEPT: usize = 16384;
 /// VRChats of the add-on's at once, unless Settings says otherwise, and at most.
 const SESSIONS: u8 = 2;
 const SESSIONS_MOST: u8 = 4;

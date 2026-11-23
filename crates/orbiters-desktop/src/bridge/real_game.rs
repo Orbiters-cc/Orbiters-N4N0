@@ -15,8 +15,9 @@ use std::time::{Duration, Instant};
 
 /// VRChat's camera over OSC: where it stands, and whether it is open.
 pub(super) const POSE: &str = "/usercamera/Pose";
-/// How long the list of the bridge's own pictures is good for.
-const PICTURES_FOR: Duration = Duration::from_secs(2);
+/// How long the list of the bridge's own pictures is good for, and how soon it is asked again for one it does not have.
+const PICTURES_FOR: Duration = Duration::from_secs(10);
+const MISSED_FOR: Duration = Duration::from_secs(1);
 
 /// The bridge's own pictures, as the app's record has them: which folder is which handle.
 #[derive(Default)]
@@ -25,26 +26,30 @@ pub(super) struct Pictures {
 }
 
 impl Pictures {
-    fn now(&self, host: &dyn Host) -> Vec<(PathBuf, CaptureHandle)> {
+    fn now(&self, host: &dyn Host, good_for: Duration) -> Vec<(PathBuf, CaptureHandle)> {
         let mut known = self.known.lock().unwrap();
-        if known.0.is_none_or(|t| t.elapsed() > PICTURES_FOR) {
+        if known.0.is_none_or(|t| t.elapsed() > good_for) {
             *known = (Some(Instant::now()), host.captures().into_iter().map(|c| (c.dir, c.handle)).collect());
         }
         known.1.clone()
     }
 
+    fn find<R>(&self, host: &dyn Host, find: impl Fn(&(PathBuf, CaptureHandle)) -> Option<R>) -> Option<R> {
+        [PICTURES_FOR, MISSED_FOR].into_iter().find_map(|good_for| self.now(host, good_for).iter().find_map(&find))
+    }
+
     /// The picture in `dir`, when the app says it is the bridge's.
     pub(super) fn handle(&self, host: &dyn Host, dir: &Path) -> Option<CaptureHandle> {
-        self.now(host).into_iter().find(|(d, _)| d == dir).map(|(_, h)| h)
+        self.find(host, |(d, h)| (d == dir).then(|| h.clone()))
     }
 
     pub(super) fn dir(&self, host: &dyn Host, handle: &CaptureHandle) -> Option<PathBuf> {
-        self.now(host).into_iter().find(|(_, h)| h == handle).map(|(d, _)| d)
+        self.find(host, |(d, h)| (h == handle).then(|| d.clone()))
     }
 
     /// The folder they are in: the newest's.
     pub(super) fn folder(&self, host: &dyn Host) -> PathBuf {
-        self.now(host).last().and_then(|(d, _)| d.parent().map(Path::to_path_buf)).unwrap_or_default()
+        self.now(host, PICTURES_FOR).last().and_then(|(d, _)| d.parent().map(Path::to_path_buf)).unwrap_or_default()
     }
 }
 

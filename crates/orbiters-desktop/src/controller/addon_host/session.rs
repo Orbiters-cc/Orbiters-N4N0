@@ -17,6 +17,7 @@ use orbiters_core::vrchat_log::is_world_id;
 use orbiters_core::obelisk;
 use orbiters_i18n::tr;
 use orbiters_n4n0_core::feedback::FeedbackAsk;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -881,7 +882,21 @@ impl Host for Session {
         let Ok((ctl, epoch)) = self.enter(false) else { return Vec::new() };
         let Ok(member) = Core::member(&ctl, epoch) else { return Vec::new() };
         let records = self.core.receipts.lock().unwrap().of(&member);
-        records.iter().filter_map(receipts::Picture::here).map(|dir| OwnCapture { handle: self.handle_of(epoch, &member, &dir), dir }).collect()
+        let here: Vec<PathBuf> = records.iter().filter_map(receipts::Picture::here).collect();
+        let mut inner = self.core.inner.lock().unwrap();
+        let known: HashMap<PathBuf, CaptureHandle> =
+            inner.captures.iter().filter(|c| c.session == self.id && c.epoch == epoch).filter_map(|c| Some((c.dirs.last()?.clone(), c.handle.clone()))).collect();
+        here.into_iter()
+            .map(|dir| {
+                let handle = known.get(&dir).cloned().unwrap_or_else(|| {
+                    let handle = CaptureHandle::issue();
+                    let new = Capture { handle: handle.clone(), session: self.id, epoch, member: member.clone(), serial: 0, world: None, dirs: vec![dir.clone()] };
+                    keep(&mut inner.captures, new);
+                    handle
+                });
+                OwnCapture { handle, dir }
+            })
+            .collect()
     }
 
     fn camera(&self, game: &GameHandle) -> Result<CameraSeen, Refusal> {

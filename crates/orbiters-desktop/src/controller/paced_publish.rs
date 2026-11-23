@@ -43,7 +43,7 @@ pub(super) struct Job {
 /// its `Retry-After` has passed (nothing is sent meanwhile: each refused request counts in Orbiters' window), then the
 /// same picture goes again. What Orbiters accepted of it before (its upload, by the upload records) is not sent again.
 ///
-/// Why: on the world tour (2026-11-15 05:55 to 05:58Z) twelve publishes went at once, the thirteenth and every retry got
+/// Why: with an agent's pictures (2026-11-15 05:55 to 05:58Z) twelve publishes went at once, the thirteenth and every retry got
 /// "Too many attempts": production's `POST /maps/worlds/:worldId/previews` allows 12 an hour (`maps-preview-upload`, a
 /// fixed window from the first upload).
 pub(super) struct Pacer {
@@ -253,7 +253,7 @@ mod tests {
         crate::controller::shares::remote_entry(shares::Item::default())
     }
 
-    /// The agent's case: Orbiters takes a few, then answers 429 with Retry-After. The queue goes one at a time, sends nothing
+    /// That case: Orbiters takes a few, then answers 429 with Retry-After. The queue goes one at a time, sends nothing
     /// while asked to wait (each refused request counts in Orbiters' window), says the wait with its seconds and each
     /// picture's place, then goes on by itself with the same picture.
     #[test]

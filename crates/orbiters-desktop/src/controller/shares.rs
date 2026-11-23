@@ -2744,9 +2744,9 @@ pub(crate) mod tests {
     /// The add-on's publishing (its entry: `session_entry`) uploads exactly the picture Photos & captures' own
     /// share (its entry: the library's) uploads with a capture, private and public alike.
     #[test]
-    fn the_bridges_publish_sends_the_picture_a_persons_share_sends() {
-        let (root, session) = pictured_session("bridge");
-        let bridge = session_entry(&session, Server::Development).unwrap();
+    fn the_add_on_s_publish_sends_the_picture_a_persons_share_sends() {
+        let (root, session) = pictured_session("add-on");
+        let addon = session_entry(&session, Server::Development).unwrap();
         let person = local_entries_at(&root, Default::default(), &root.join("no-history.json"), None)
             .into_iter()
             .find(|e| e.local.as_ref().is_some_and(|l| l.path() == session))
@@ -2758,7 +2758,7 @@ pub(crate) mod tests {
         for public in [false, true] {
             let request = shares::Share { public, ..Default::default() };
             let mut pictures = Vec::new();
-            for (who, entry) in [("bridge", &bridge), ("person", &person)] {
+            for (who, entry) in [("add-on", &addon), ("person", &person)] {
                 let records = root.join(format!("records-{who}-{public}.json"));
                 let (api, seen) = stand_in(vec![("POST /maps/worlds/", 200, added.clone()), ("GET /captures/capture/5", 200, item(public)), ("POST /captures/capture/5/share", 200, shared(public))]);
                 share_with(&api, "token", Ok(records), entry, &request, &|_| {}, &mut Vec::new(), &prepared).unwrap();

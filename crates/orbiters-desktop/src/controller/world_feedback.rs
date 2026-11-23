@@ -1092,7 +1092,7 @@ mod tests {
     fn a_label_goes_the_way_of_a_press() {
         use crate::addon::host::{Class, Host, Refusal};
         let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
-        let queue_path = std::env::temp_dir().join(format!("orbiters-feedback-bridge-{}.json", std::process::id()));
+        let queue_path = std::env::temp_dir().join(format!("orbiters-feedback-addon-{}.json", std::process::id()));
         {
             let mut rt = ctl.world_feedback.lock().unwrap();
             rt.queue = Queue::default();

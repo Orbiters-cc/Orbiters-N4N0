@@ -573,8 +573,8 @@ struct Route {
     target: Mutex<Option<SocketAddr>>,
     /// The VRChat chosen on the network, the only one heard (LAN).
     peer: Mutex<Option<Ipv4Addr>>,
-    /// The input port of this machine's VRChat (loopback): a VRChat whose OSCQuery says another port is one the VRChat
-    /// bridge started beside the person's with ports of its own (`--osc`), never the one this app talks with.
+    /// The input port of this machine's VRChat (loopback): a VRChat whose OSCQuery says another port is one the
+    /// app's add-on has beside the person's with ports of its own (`--osc`), never the one this app talks with.
     local_port: Option<u16>,
     /// A VRChat of the add-on's the app is lent to for a 3D picture: its input port and its OSCQuery service.
     lent: Mutex<Option<(SocketAddr, SocketAddr)>>,

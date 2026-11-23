@@ -735,7 +735,7 @@ pub(crate) mod tests {
             "com.docker.backend.exe",
             "java.exe",
         ] {
-            assert!(!may_lower(name), "{name}: hosts trackers, OSC or voice tools, records, or runs Orbiters' bridge");
+            assert!(!may_lower(name), "{name}: hosts trackers, OSC or voice tools, records, or runs Orbiters' add-on");
         }
         for name in ["Discord.exe", "obs64.exe", "explorer.exe", "audiodg.exe", "Spotify.exe", "svchost.exe", "chrome2.exe", "notchrome.exe", ""] {
             assert!(!may_lower(name), "{name}: only exact names");

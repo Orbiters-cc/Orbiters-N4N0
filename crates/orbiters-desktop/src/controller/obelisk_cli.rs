@@ -1345,7 +1345,7 @@ mod tests {
     }
 
     #[test]
-    fn each_start_s_outcome_is_kept_by_its_id_for_home_and_the_bridge_alike() {
+    fn each_start_s_outcome_is_kept_by_its_id_for_home_and_another_alike() {
         let dir = std::env::temp_dir().join(format!("orbiters-play-trace-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let library = dir.join("library");
@@ -1574,8 +1574,8 @@ mod tests {
         let _ = wait_for(&play, home, |l| l.over);
         clear(&play);
         assert_eq!(play.start(&program, &library, &[]), Err(Refused::Busy), "reserved");
-        let bridge = play.start_reserved(&program, &library, &[], Some(own)).expect("the reserver's launch");
-        let _ = wait_for(&play, bridge, |l| l.over);
+        let reserved = play.start_reserved(&program, &library, &[], Some(own)).expect("the reserver's launch");
+        let _ = wait_for(&play, reserved, |l| l.over);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

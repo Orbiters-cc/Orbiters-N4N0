@@ -256,7 +256,7 @@ pub struct Controller {
     updates: Mutex<update::UpdateRuntime>,
     /// Space being freed in the library (controller/cleanup.rs).
     cleanup: Mutex<cleanup::CleanupRuntime>,
-    /// Held for the whole of a lend to a side session's VRChat, or a give-back ([`Controller::lend_vrchat`]).
+    /// Held for the whole of a loan of the camera to another VRChat, or its end ([`Controller::lend_camera`]).
     lend_gate: Mutex<()>,
     /// The instances Go and Invite may send the person to (controller/vrchat_data.rs).
     instance_permits: Mutex<vrchat_data::InstancePermits>,
@@ -4237,12 +4237,12 @@ mod tests {
     }
 
     /// Enzo's case, 2026-11-15 13:48 (logs7/two-vrchats.png): his own VRChat (desktop, FRONTLINE KIZUNA) beside the world
-    /// tour's (profile 1, held by no session after the update, its camera closed). A picture in his worked at 13:48:10 and
+    /// agent's (profile 1, held by no session after the update, its camera closed). A picture in his worked at 13:48:10 and
     /// put his camera back in Stream mode (the app wrote Mode 2); at 13:48:56 VRChat's menu closed the camera and he opened
     /// it again in Stream mode; the next picture said "Open VRChat's camera first". Now: his VRChat is the target, the agent's
     /// datagrams never reach the app, and his camera opened again is the proof a picture needs.
     #[test]
-    fn his_camera_opened_again_after_a_picture_is_proof_beside_a_closed_bridge_vrchat() {
+    fn his_camera_opened_again_after_a_picture_is_proof_beside_an_agent_s_closed_one() {
         use crate::roster::{takes_datagram, Driver};
         let (ctl, _socket) = review_controller();
         ctl.sides.set_roster(vec![vrchat_run(8244, 1, 9010, Driver::Left, "Orbiters", "Audience Anarchy"), vrchat_run(37076, 0, 9000, Driver::Person, "blackorbit", "FRONTLINE KIZUNA")]);
@@ -4283,7 +4283,7 @@ mod tests {
     /// The reverse: the person chose an agent's VRChat (its camera open) while their own has its camera closed. The
     /// target's camera is what counts, their own VRChat's datagrams are dropped, and the notice names the VRChat.
     #[test]
-    fn a_chosen_bridge_vrchat_is_followed_and_the_persons_closed_camera_does_not_count() {
+    fn a_chosen_agent_s_vrchat_is_followed_and_the_persons_closed_camera_does_not_count() {
         use crate::roster::{takes_datagram, Driver};
         let (ctl, _socket) = review_controller();
         let session = "p1-3f2a9c0d1e2f".to_string();

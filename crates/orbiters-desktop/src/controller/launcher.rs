@@ -384,7 +384,7 @@ impl MacMachine {
 
     /// Home's start of VRChat with `args` through the shared start, at the render scale chosen in Settings (`render`,
     /// 25 to 100 % of the display's drawing resolution, the panel's pixels at most): its launch id, or why not. The
-    /// bridge's starts (`start_launch_reserved`) keep the engine's own size, which its coordinates are measured in.
+    /// add-on's starts (`start_launch_reserved`) keep the engine's own size, which its coordinates are measured in.
     pub fn start_launch(&self, args: &[String]) -> Result<u64, super::obelisk_cli::Refused> {
         let program = self.program_to_start()?;
         let render = self.render.load(Ordering::Relaxed);

@@ -76,7 +76,8 @@ impl Pacer {
         });
         let share: ShareFn = Arc::new(move |job, request, report| {
             // As the identity it was asked under, or not at all: the account is looked for again at each try.
-            let account = ctl.upgrade().and_then(|c| c.account_api_of(job.owner.1)).ok_or_else(over);
+            // (The upload records are of the account kept on this computer: the same one, or nothing goes.)
+            let account = ctl.upgrade().and_then(|c| c.account_api_of(job.owner.1)).filter(|(_, token)| orbiters_core::account::read(job.server).is_some_and(|a| a.token == *token)).ok_or_else(over);
             let may = job.may.clone();
             super::shares::while_still(Arc::new(move || may() == May::Go), || super::shares::share_as(account, job.server, job.entry.clone(), request, report))
         });

@@ -399,14 +399,17 @@ impl Session {
         let sides = self.core.inner.lock().unwrap().games.iter().any(|g| matches!(g.seat, Seat::Beside { .. }) && g.running());
         let args = games::arguments(start.seat, sides, start.width, start.height, link.as_deref());
         let machine = ctl.launcher_machine_now();
-        // A VRChat of the person's on that profile, as the app sees them: theirs, and never joined by another.
-        let persons = ctl.sides.roster().iter().any(|r| r.profile_known && r.profile == game.profile() && r.driver == Driver::Person && self.core.eyes.identity(r.pid) != orbiters_booster::vrchat::Identity::Gone);
+        // A VRChat on that profile already, as the app sees them: the person's is theirs, and no account is in two.
+        let there = ctl.sides.roster().into_iter().find(|r| r.profile_known && r.profile == game.profile() && self.core.eyes.identity(r.pid) != orbiters_booster::vrchat::Identity::Gone);
+        match there.map(|r| r.driver) {
+            _ if matches!(start.seat, Seat::Shared { .. }) => {}
+            None => {}
+            Some(Driver::Person) => return Err(Refusal::PersonsVrchat),
+            Some(_) => return Err(Refusal::StartUnderWay),
+        }
         match start.seat {
             Seat::Beside { profile, .. } => {
                 let (osc_in, osc_out) = game.osc.ok_or(Refusal::NotYours)?;
-                if persons {
-                    return Err(Refusal::PersonsVrchat);
-                }
                 // The mark, put before the look at Home's claims under its start lock, is what keeps Home off this profile from
                 // here (REQUEST15 fix B4); taken back if nothing is started.
                 let mark = SideMark { session: game.mark.clone(), profile, osc_in, osc_out, pid: None, log: None, query: None };
@@ -428,7 +431,7 @@ impl Session {
                 }
             }
             Seat::Main { profile, vr } => {
-                if persons || ctl.sides.roster().iter().any(|r| r.driver == Driver::Person && profile == 0 && !r.profile_known) {
+                if ctl.sides.roster().iter().any(|r| r.driver == Driver::Person && profile == 0 && !r.profile_known) {
                     return Err(Refusal::PersonsVrchat);
                 }
                 let mode = if vr { orbiters_core::launcher::LaunchMode::Vr } else { orbiters_core::launcher::LaunchMode::Desktop };

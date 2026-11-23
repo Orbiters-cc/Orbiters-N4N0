@@ -636,9 +636,11 @@ fn a_start_is_refused_where_the_person_s_is_or_there_are_enough() {
     let b = bench("arbitration");
     let a = b.core.open();
     b.eyes.running.lock().unwrap().push((5, now()));
-    b.ctl.sides.set_roster(vec![run(5, 2, 9020, Driver::Person), run(6, 0, 9000, Driver::Person)]);
-    b.eyes.running.lock().unwrap().push((6, now()));
+    b.ctl.sides.set_roster(vec![run(5, 2, 9020, Driver::Person), run(6, 0, 9000, Driver::Person), run(7, 5, 9050, Driver::Left), run(8, 6, 9060, Driver::Person)]);
+    b.eyes.running.lock().unwrap().extend([(6, now()), (7, now())]);
     assert_eq!(a.start_game(None, &beside(2)).err(), Some(Refusal::PersonsVrchat));
+    assert_eq!(a.start_game(None, &beside(5)).err(), Some(Refusal::StartUnderWay), "one left running there: no account is in two");
+    b.eyes.running.lock().unwrap().retain(|(p, _)| *p != 7);
     let claim = b.ctl.launcher_claim(3, orbiters_core::launcher::LaunchMode::Desktop).unwrap();
     assert_eq!(a.start_game(None, &beside(3)).err(), Some(Refusal::StartUnderWay));
     assert!(b.ctl.sides.marks().is_empty(), "a refused start leaves no mark");

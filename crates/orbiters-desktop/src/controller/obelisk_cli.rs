@@ -115,7 +115,7 @@ pub fn run_for(program: &Path, args: &[&str], limit: Duration, mut each: impl Fn
         }
     }
     // Its output ended; the program itself gets what is left of the time, and only its success is one.
-    let status = crate::bridge::mac::wait_until(&mut child, until.saturating_duration_since(std::time::Instant::now()).max(Duration::from_millis(100)))
+    let status = orbiters_core::child::wait_until(&mut child, until.saturating_duration_since(std::time::Instant::now()).max(Duration::from_millis(100)))
         .map_err(|_| tr!("It did not answer within {seconds} s.", seconds = limit.as_secs()))?;
     if status.success() {
         Ok(())

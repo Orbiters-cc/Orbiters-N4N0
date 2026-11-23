@@ -40,6 +40,7 @@ mod perf;
 mod pages;
 mod qr;
 mod reconstruct;
+mod roster;
 mod screenshot;
 mod service;
 mod single;

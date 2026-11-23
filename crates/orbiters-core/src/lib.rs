@@ -5,6 +5,7 @@ pub mod assets;
 pub mod bundle;
 pub mod call;
 pub mod cleanup;
+pub mod child;
 pub mod clock;
 pub mod community;
 mod dpapi;
@@ -20,6 +21,8 @@ pub mod launcher_feed;
 pub mod launcher_local;
 #[cfg(test)]
 mod launcher_live;
+#[cfg(target_os = "macos")]
+pub mod mac_process;
 pub mod maps;
 pub mod notice_log;
 pub mod obelisk;
@@ -42,9 +45,11 @@ pub mod visited;
 pub mod voice;
 pub mod vrchat_accounts;
 pub mod vrchat_api;
+pub mod vrchat_head;
 pub mod vrchat_launch;
 pub mod vrchat_log;
 pub mod vrchat_source;
+pub mod vrchat_start;
 pub mod world_feedback;
 
 pub use orbiters_contracts as contracts;

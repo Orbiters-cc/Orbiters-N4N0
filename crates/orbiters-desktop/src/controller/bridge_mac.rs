@@ -18,7 +18,8 @@ use super::{Controller, Shared};
 use crate::bridge::game::{CaptureSeen, Failure, Find, Game, GameWindow, Identity, LaunchPlan, OscArg, PictureFiles, Seen, Shot, WorldPage};
 use crate::bridge::input::Input;
 use crate::bridge::mac::{self as native, MacWindow};
-use orbiters_core::obelisk;
+use orbiters_core::mac_process::process;
+use orbiters_core::obelisk::{self, program_version, version_at_least};
 use orbiters_core::settings::{Photo3dLength, PictureMode};
 use orbiters_core::vrchat_log::LogWatcher;
 use std::io::{Read, Seek, SeekFrom};
@@ -35,33 +36,6 @@ const QUIT_LIMIT: Duration = Duration::from_secs(20);
 /// The game draws while the frames it presented or showed grew within this (the engine counts shown frames every 2 s; its
 /// window server says its presents every 60 of them or so, about every 3 s at the game's usual rate).
 const DRAWING_WITHIN: Duration = Duration::from_secs(15);
-
-/// A process as macOS tells it: its parent, and when it was born (seconds, microseconds), as the engine records it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Process {
-    parent: u32,
-    birth: (u64, u32),
-}
-
-/// Process `pid` while it runs.
-fn process(pid: u32) -> Option<Process> {
-    if pid <= 1 {
-        return None;
-    }
-    // SAFETY: a plain query into a structure of ours, its size passed.
-    unsafe {
-        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
-        let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-        let got = libc::proc_pidinfo(pid as i32, libc::PROC_PIDTBSDINFO, 0, &mut info as *mut _ as *mut libc::c_void, size);
-        // A zombie (SZOMB, 5) is gone.
-        (got == size && info.pbi_status != 5).then_some(Process { parent: info.pbi_ppid, birth: (info.pbi_start_tvsec, info.pbi_start_tvusec as u32) })
-    }
-}
-
-/// When process `pid` was born (seconds, microseconds) while it runs: what the engine records of its game.
-pub(super) fn born(pid: u32) -> Option<(u64, u32)> {
-    process(pid).map(|p| p.birth)
-}
 
 /// When process `pid` started (Unix seconds), while it runs.
 fn birth(pid: u32) -> Option<u64> {
@@ -490,17 +464,6 @@ fn quit_command(version: Option<&str>, session: &str) -> Result<Vec<String>, Fai
         ));
     }
     Ok(["steam", "quit", obelisk::STEAM_APP, "--session", session].map(String::from).to_vec())
-}
-
-/// The version of the obelisk-cli at `program`, from its release folder's name (`obelisk-cli-<version>-arm64`).
-pub(super) fn program_version(program: &Path) -> Option<String> {
-    program.parent()?.file_name()?.to_str()?.strip_prefix("obelisk-cli-")?.strip_suffix("-arm64").map(str::to_owned)
-}
-
-/// Whether obelisk-cli `version` is `least` or later.
-pub(super) fn version_at_least(version: &str, least: (u32, u32, u32)) -> bool {
-    let parts: Vec<u32> = version.split('.').map(|p| p.parse().ok()).collect::<Option<_>>().unwrap_or_default();
-    parts.len() >= 3 && (parts[0], parts[1], parts[2]) >= least
 }
 
 impl Game for MacGame {

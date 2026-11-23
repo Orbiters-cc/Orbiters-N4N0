@@ -11,6 +11,8 @@
 
 #[cfg(target_os = "macos")]
 pub use imp::*;
+#[cfg(unix)]
+pub use orbiters_core::child::wait_until;
 
 /// A window of the engine's window server as macOS lists it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -330,37 +332,6 @@ pub const CAPTURE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10
 pub fn next_shot() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Waits for `child` for at most `limit`: past it, the child is ended and waited for, and the wait fails.
-pub fn wait_until(child: &mut std::process::Child, limit: std::time::Duration) -> Result<std::process::ExitStatus, String> {
-    let until = std::time::Instant::now() + limit;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
-            Ok(None) if std::time::Instant::now() >= until => {
-                end(child);
-                return Err(format!("no answer within {} s", limit.as_secs())); // i18n: not shown (an AI client reads it)
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
-            Err(e) => {
-                end(child);
-                return Err(e.to_string());
-            }
-        }
-    }
-}
-
-/// Ends `child` and reaps it, waiting a moment at most: a kill that failed never leads to a wait without end.
-fn end(child: &mut std::process::Child) {
-    let _ = child.kill();
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while std::time::Instant::now() < until {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
 }
 
 /// Backing pixels per point of a display mode `pixel_width` pixels wide drawn `point_width` points wide (at least 1).

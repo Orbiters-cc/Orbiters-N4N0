@@ -119,7 +119,7 @@ impl RealGame {
 
 impl Game for RealGame {
     fn identity(&self, pid: u32) -> crate::bridge::game::Identity {
-        super::bridge_side::vrchat_identity(pid)
+        orbiters_booster::vrchat::identity(pid)
     }
 
     fn launch_args(&self, pid: u32) -> Option<Vec<String>> {

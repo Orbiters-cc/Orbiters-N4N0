@@ -9,8 +9,10 @@ use super::bridge_game::{api_failure, RealGame};
 use super::{Controller, Shared};
 use crate::bridge::game::{CaptureSeen, Failure, Find, Game, GameWindow, LaunchPlan, Opener, OscArg, PictureFiles, ReconstructionSeen, Seen, Shot, WorldPage};
 use crate::bridge::input::Input;
-use crate::bridge::sessions::{self, Eac, SideMark, Sides};
+use crate::bridge::sessions::{self, Eac};
 use crate::bridge::win;
+use crate::roster::{Driver, SideMark, Sides};
+use orbiters_booster::vrchat;
 use orbiters_core::osc::{Latest, OscValue};
 use orbiters_core::settings::{Photo3dLength, PictureMode};
 use orbiters_core::vrchat_log::LogWatcher;
@@ -24,52 +26,12 @@ use std::time::{Duration, Instant, SystemTime};
 /// A side session's log text read at most per look.
 const LOG_CHUNK: u64 = 4 << 20;
 
-/// The processes running now: id, name (lower case), start (Unix seconds; 0 when unknown). One list of the system's, as Task
-/// Manager reads it: no process is opened for it, VRChat's least of all (BRIDGE-3; sysinfo opened every process with
-/// memory-read rights, a few times a second).
-fn processes() -> Vec<(u32, String, u64)> {
-    // FILETIME (100 ns since 1601) to Unix seconds.
-    const UNIX_FROM_1601_S: u64 = 11_644_473_600;
-    orbiters_booster::programs::scan()
-        .into_iter()
-        .map(|p| (p.pid, p.name.to_lowercase(), (p.created / 10_000_000).saturating_sub(UNIX_FROM_1601_S)))
-        .collect()
-}
-
-fn is_vrchat(name: &str) -> bool {
-    matches!(name, "vrchat.exe" | "vrchat")
-}
-
 fn is_launcher(name: &str) -> bool {
     matches!(name, "start_protected_game.exe" | "launch.exe")
 }
 
-/// VRChat process `pid` as the system's list has it now: running since when, gone, or unknown (the list could not be read:
-/// that proves no exit).
-pub(super) fn vrchat_identity(pid: u32) -> crate::bridge::game::Identity {
-    use crate::bridge::game::Identity;
-    let all = processes();
-    if all.is_empty() {
-        return Identity::Unknown;
-    }
-    match all.into_iter().find(|(p, name, _)| *p == pid && is_vrchat(name)) {
-        Some((_, _, start)) => Identity::Running(start),
-        None => Identity::Gone,
-    }
-}
-
-/// The VRChats running now, by process id.
-pub(super) fn vrchat_pids() -> Vec<u32> {
-    processes().into_iter().filter(|(_, name, _)| is_vrchat(name)).map(|(pid, _, _)| pid).collect()
-}
-
-/// The VRChats running now with when each started (Unix seconds; 0 when Windows would not say).
-fn vrchat_starts() -> Vec<(u32, u64)> {
-    processes().into_iter().filter(|(_, name, _)| is_vrchat(name)).map(|(pid, _, start)| (pid, start)).collect()
-}
-
 fn launcher_runs() -> bool {
-    processes().iter().any(|(_, name, _)| is_launcher(name))
+    vrchat::processes().iter().any(|(_, name, _)| is_launcher(name))
 }
 
 /// A service's state from a short-lived `sc.exe queryex`, which is given 5 s and then ended: a hung query would hold a handle
@@ -183,7 +145,7 @@ impl Opener for RealOpener {
     }
 
     fn vrchat_pids(&self) -> Vec<u32> {
-        vrchat_pids()
+        vrchat::pids()
     }
 
     fn others_profiles(&self) -> Vec<u32> {
@@ -210,7 +172,7 @@ impl Opener for RealOpener {
         Eac {
             service: sc_state("EasyAntiCheat_EOS"),
             driver: sc_state("EasyAntiCheat_EOSSys"),
-            vrchat_runs: !vrchat_pids().is_empty(),
+            vrchat_runs: !vrchat::pids().is_empty(),
             launcher_runs: launcher_runs(),
             delete_pending: win::service_delete_pending("EasyAntiCheat_EOSSys"),
         }
@@ -226,7 +188,7 @@ impl Opener for RealOpener {
     fn end_launcher(&self, osc: (u16, u16)) -> usize {
         let arg = sessions::osc_arg(osc.0, osc.1);
         // Only VRChat's launchers are opened to read their command lines (never VRChat itself, nor any other process).
-        let launchers: Vec<sysinfo::Pid> = processes().into_iter().filter(|(_, name, _)| is_launcher(name)).map(|(pid, _, _)| sysinfo::Pid::from_u32(pid)).collect();
+        let launchers: Vec<sysinfo::Pid> = vrchat::processes().into_iter().filter(|(_, name, _)| is_launcher(name)).map(|(pid, _, _)| sysinfo::Pid::from_u32(pid)).collect();
         if launchers.is_empty() {
             return 0;
         }
@@ -284,7 +246,7 @@ impl Opener for RealOpener {
     }
 
     fn left_by_bridge(&self) -> Vec<u32> {
-        self.sides().map(|s| s.roster().into_iter().filter(|r| r.driver == sessions::Driver::Bridge).map(|r| r.pid).collect()).unwrap_or_default()
+        self.sides().map(|s| s.roster().into_iter().filter(|r| r.driver == Driver::Left).map(|r| r.pid).collect()).unwrap_or_default()
     }
 }
 
@@ -453,7 +415,7 @@ impl SideGame {
                 use crate::bridge::game::Identity;
                 // The same process as the one paired with its log: its id and its start. Gone, or another process now: its
                 // log is never paired again (with whatever VRChat survives it).
-                let same = match vrchat_identity(pid) {
+                let same = match vrchat::identity(pid) {
                     Identity::Running(start) => st.started.is_none_or(|s| s == start),
                     Identity::Unknown => true,
                     Identity::Gone => false,
@@ -542,7 +504,7 @@ impl SideGame {
         let me = self.id();
         let others: Vec<u32> = self.sides.marks().into_iter().filter(|m| m.session != me).filter_map(|m| m.pid).collect();
         let now_s = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        pair(created_s, since_s, now_s, before, &others, self.sides.main_pid(), &vrchat_starts(), logs_near)
+        pair(created_s, since_s, now_s, before, &others, self.sides.main_pid(), &vrchat::starts(), logs_near)
     }
 
     /// Gives the app back (after a picture, or when it failed).
@@ -747,7 +709,7 @@ impl Game for SideGame {
             // A handful is enough: older logs are minutes old, past any launch's moment.
             let drop_old = followed.len().saturating_sub(8);
             followed.drain(..drop_old);
-            *st = SideState { launched: Some((Instant::now(), SystemTime::now())), before: vrchat_pids(), last_picture, followed, account, ..Default::default() };
+            *st = SideState { launched: Some((Instant::now(), SystemTime::now())), before: vrchat::pids(), last_picture, followed, account, ..Default::default() };
         }
         self.values.lock().unwrap().clone_from(&Latest::default());
         // Never onto a profile Orbiters' Home (or Go there) is starting a VRChat on: checked under their start lock, which
@@ -929,8 +891,8 @@ impl Game for SideGame {
         // VRChat the bridge left running (its marks) is never counted as the person's.
         let (sides, main) = (self.sides.side_pids(), self.sides.main_pid());
         let persons = match self.sides.person_target() {
-            Some(t) => t.driver != sessions::Driver::Main,
-            None => !self.sides.roster_known() && vrchat_pids().iter().any(|p| !sides.contains(p) && Some(*p) != main),
+            Some(t) => t.driver != Driver::Main,
+            None => !self.sides.roster_known() && vrchat::pids().iter().any(|p| !sides.contains(p) && Some(*p) != main),
         };
         if persons {
             return Err(Failure::new(
@@ -1164,14 +1126,6 @@ mod tests {
         std::fs::write(&person, "2026.11.15 04:58:40 Debug      -  Launching with args: 1\n2026.11.15 04:58:40 Debug      -  Arg: --no-vr\n").unwrap();
         assert_eq!(own_log(&dir, since, 1, (9010, 9011), std::slice::from_ref(&new)), None);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn processes_are_listed_without_opening_any() {
-        // BRIDGE-3: the system's own list, with names and start times (this test's process among them).
-        let me = processes().into_iter().find(|(pid, _, _)| *pid == std::process::id()).expect("this process is listed");
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
-        assert!(me.1.ends_with(".exe") && me.2 > 0 && me.2 <= now && now - me.2 < 3600, "{me:?}");
     }
 
     #[test]

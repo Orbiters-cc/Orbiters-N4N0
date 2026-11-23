@@ -24,6 +24,7 @@ pub mod programs;
 pub mod steamvr;
 pub mod system;
 pub mod trial;
+pub mod vrchat;
 pub mod vrchat_read;
 pub mod vrsettings;
 

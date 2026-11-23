@@ -17,19 +17,14 @@
 //! VRChat's link pipe (`VRCNP: Failed to create server: All pipe instances are busy` in the others).
 
 use super::game::Failure;
-use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+pub use orbiters_core::vrchat_head::{complete_args, osc_arg, ports_of, query_port, read_head, signed_in, started_for};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// The session of before, which tools without `session` act on.
 pub const MAIN: &str = "main";
 /// A session no call came for in this long may be taken over by another agent (`open_session` with `take_over`).
 pub const LEASE_STALE: Duration = Duration::from_secs(10 * 60);
-/// Side sessions' OSC ports: profile N gets `9000 + 10 N` in and the next port out, away from VRChat's own 9000/9001 and
-/// from what OSC apps usually take (9002 to 9005).
-pub const PORT_BASE: u16 = 9000;
 /// VRChat sessions the bridge runs at most by default (main and side ones together), Settings' `vrchat_bridge_sessions`
 /// changing it. Measured here: a VRChat at its sign-in page holds 1.9 GB of memory and with one in a world the 16 GB card
 /// had 3 GB in use; a world usually takes 2 to 6 GB of graphics memory per VRChat (done6-bridge.md).
@@ -38,15 +33,6 @@ pub const DEFAULT_LIMIT: usize = 2;
 pub const MOST: usize = 4;
 /// Memory a new VRChat needs free, at least.
 pub const MEMORY_NEEDED: u64 = 4 << 30;
-
-/// A side session's OSC ports, from its profile.
-pub fn ports_of(profile: u32) -> Option<(u16, u16)> {
-    if profile == 0 {
-        return None;
-    }
-    let into = PORT_BASE.checked_add(u16::try_from(profile).ok()?.checked_mul(10)?)?;
-    Some((into, into.checked_add(1)?))
-}
 
 /// A session id an agent gets: the profile and an unguessable part, so that only the agent that opened it, or one it gave
 /// the id, drives it.
@@ -69,404 +55,11 @@ impl Lease {
     }
 }
 
-/// What the app needs to know about a side session (it reads these, never the bridge's sessions themselves).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SideMark {
-    pub session: String,
-    pub profile: u32,
-    pub osc_in: u16,
-    pub osc_out: u16,
-    pub pid: Option<u32>,
-    pub log: Option<PathBuf>,
-    /// Its VRChat's OSCQuery service (`Advertising Service VRChat-Client-… of type OSCQuery on <port>`).
-    pub query: Option<SocketAddr>,
-}
-
-/// Who drives a VRChat running on this computer.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Driver {
-    /// The person's own: started by them (Steam, VRChat's launcher, a link), never with the bridge's marks.
-    Person,
-    /// The bridge's main session (profile 0, VRChat's default ports): only while the person runs no VRChat of their own.
-    Main,
-    /// A side session of the bridge's, by its id.
-    Session(String),
-    /// Started by the bridge for a side session (its `--profile` of 1 or more and that profile's `--osc`, marks only the
-    /// bridge passes) but held by no session now: an earlier run of the app's, or one whose agent left it running. Never
-    /// the person's (2026-11-15 13:48: such a VRChat of the world tour's, PID 8244, was counted as the person's).
-    Bridge,
-}
-
-/// One VRChat running on this computer, as the app knows it ([`Sides::set_roster`]).
-#[derive(Clone, Debug, PartialEq)]
-pub struct VrchatRun {
-    pub pid: u32,
-    /// When its process started (Unix seconds; 0 when Windows would not say).
-    pub started_s: u64,
-    /// VRChat's `--profile` (0 without one).
-    pub profile: u32,
-    /// Whether `profile` is known: its log said its arguments, or the bridge started it on that profile.
-    pub profile_known: bool,
-    pub log: Option<PathBuf>,
-    /// Where it takes OSC input: its `--osc` in port, or VRChat's default.
-    pub osc_in: u16,
-    /// Its OSCQuery service (`Advertising Service VRChat-Client-… of type OSCQuery on <port>`).
-    pub query: Option<SocketAddr>,
-    /// The account signed in (id, display name).
-    pub account: Option<(String, String)>,
-    pub world: Option<String>,
-    /// Desktop (`--no-vr`) or in VR; unknown until its log said.
-    pub desktop: Option<bool>,
-    /// Whether its camera is open, as its own OSCQuery tree says (a mark for the picker, never proof for a recording).
-    pub camera: Option<bool>,
-    pub driver: Driver,
-}
-
-/// VRChat's own OSC input port, which a VRChat started without `--osc` takes.
-pub const VRCHAT_OSC_IN: u16 = 9000;
-
-/// The VRChat the app follows by default among `runs`: the person's own (the one on VRChat's default ports first, then
-/// the one started last), else the bridge's main session's. Never a side session's or one the bridge left running.
-pub fn default_target(runs: &[VrchatRun]) -> Option<&VrchatRun> {
-    runs.iter()
-        .filter(|r| r.driver == Driver::Person)
-        .min_by_key(|r| (r.osc_in != VRCHAT_OSC_IN, std::cmp::Reverse(r.started_s), r.pid))
-        .or_else(|| runs.iter().find(|r| r.driver == Driver::Main))
-}
-
-/// The side sessions, for the app's watchers and OSC: shared by the controller and the bridge. Also every VRChat running
-/// (the roster) and the one the app follows: its capture target, which the person may choose.
-#[derive(Default)]
-pub struct Sides {
-    inner: Mutex<SidesInner>,
-}
-
-#[derive(Default)]
-struct SidesInner {
-    marks: Vec<SideMark>,
-    /// The session the app is lent to for a 3D picture.
-    lent: Option<String>,
-    /// A side VRChat is being started: a log created meanwhile, whose arguments are not written yet, may be its own.
-    launching: Option<Instant>,
-    /// The main session's VRChat (the bridge's own, which the app follows when the person runs none).
-    main: Option<u32>,
-    /// Logs read for their arguments (only once they are all written).
-    heads: HashMap<PathBuf, Vec<String>>,
-    /// Every VRChat running, once the watcher looked (`None` before: the rules of before apply).
-    roster: Option<Vec<VrchatRun>>,
-    /// The VRChat the person chose to take pictures in, while it runs.
-    chosen: Option<u32>,
-    /// What a VRChat the app did not follow said of its camera over OSC (open, when), by process.
-    camera_heard: HashMap<u32, (bool, u64)>,
-}
-
-/// How long a launching side VRChat's new log may stay without its arguments before it counts as somebody else's.
-const LAUNCH_GRACE: Duration = Duration::from_secs(20);
-
-impl Sides {
-    pub fn put(&self, mark: SideMark) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.marks.retain(|m| m.session != mark.session);
-        inner.marks.push(mark);
-    }
-
-    pub fn remove(&self, session: &str) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.marks.retain(|m| m.session != session);
-        if inner.lent.as_deref() == Some(session) {
-            inner.lent = None;
-        }
-    }
-
-    pub fn marks(&self) -> Vec<SideMark> {
-        self.inner.lock().unwrap().marks.clone()
-    }
-
-    pub fn launching(&self, on: bool) {
-        self.inner.lock().unwrap().launching = on.then(Instant::now);
-    }
-
-    pub fn set_main(&self, pid: Option<u32>) {
-        self.inner.lock().unwrap().main = pid;
-    }
-
-    pub fn main_pid(&self) -> Option<u32> {
-        self.inner.lock().unwrap().main
-    }
-
-    pub fn side_pids(&self) -> Vec<u32> {
-        self.inner.lock().unwrap().marks.iter().filter_map(|m| m.pid).collect()
-    }
-
-    /// Lends the app to `session` (`None`: gives it back). Refused when it is lent to another.
-    pub fn lend(&self, session: Option<&str>) -> bool {
-        let mut inner = self.inner.lock().unwrap();
-        match (session, inner.lent.as_deref()) {
-            (Some(s), Some(l)) if s != l => false,
-            _ => {
-                inner.lent = session.map(str::to_string);
-                true
-            }
-        }
-    }
-
-    pub fn lent(&self) -> Option<SideMark> {
-        let inner = self.inner.lock().unwrap();
-        let lent = inner.lent.as_deref()?;
-        inner.marks.iter().find(|m| m.session == lent).cloned()
-    }
-
-    /// The VRChat the app follows among `running`: the side session it is lent to, else its target in the roster, else
-    /// (before the roster is known) one that is no side session's (the person's, or the main session's), else none.
-    pub fn app_pid(&self, running: &[u32]) -> Option<u32> {
-        let sides = self.side_pids();
-        if let Some(pid) = self.lent().and_then(|m| m.pid).filter(|p| running.contains(p)) {
-            return Some(pid);
-        }
-        if self.inner.lock().unwrap().roster.is_some() {
-            return self.target().map(|t| t.pid).filter(|p| running.contains(p));
-        }
-        running.iter().copied().find(|p| !sides.contains(p))
-    }
-
-    /// Every VRChat running, as the watcher last saw them, with each one's driver brought up to date with the sessions.
-    pub fn set_roster(&self, mut runs: Vec<VrchatRun>) {
-        let mut inner = self.inner.lock().unwrap();
-        for run in &mut runs {
-            if let Some(mark) = inner.marks.iter().find(|m| m.pid == Some(run.pid)) {
-                run.driver = Driver::Session(mark.session.clone());
-            } else if inner.main == Some(run.pid) {
-                run.driver = Driver::Main;
-            }
-        }
-        if inner.chosen.is_some_and(|c| !runs.iter().any(|r| r.pid == c)) {
-            inner.chosen = None;
-        }
-        inner.camera_heard.retain(|pid, _| runs.iter().any(|r| r.pid == *pid));
-        inner.roster = Some(runs);
-    }
-
-    /// Whether the watcher looked at the VRChats running yet.
-    pub fn roster_known(&self) -> bool {
-        self.inner.lock().unwrap().roster.is_some()
-    }
-
-    pub fn roster(&self) -> Vec<VrchatRun> {
-        self.inner.lock().unwrap().roster.clone().unwrap_or_default()
-    }
-
-    /// The person chooses which VRChat their pictures are taken in (`None`: the default, their own).
-    pub fn choose(&self, pid: Option<u32>) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.chosen = pid.filter(|p| inner.roster.as_ref().is_none_or(|r| r.iter().any(|x| x.pid == *p)));
-    }
-
-    pub fn chosen(&self) -> Option<u32> {
-        self.inner.lock().unwrap().chosen
-    }
-
-    /// The VRChat the person's capture follows: the one they chose, else [`default_target`]. A bridge picture's lend does not
-    /// change it.
-    pub fn person_target(&self) -> Option<VrchatRun> {
-        let inner = self.inner.lock().unwrap();
-        let runs = inner.roster.as_ref()?;
-        inner.chosen.and_then(|c| runs.iter().find(|r| r.pid == c)).or_else(|| default_target(runs)).cloned()
-    }
-
-    /// The VRChat the app follows now: the side session it is lent to for a picture, else [`Sides::person_target`].
-    pub fn target(&self) -> Option<VrchatRun> {
-        let lent = self.lent();
-        let inner = self.inner.lock().unwrap();
-        let runs = inner.roster.as_ref()?;
-        if let Some(mark) = lent {
-            let run = mark.pid.and_then(|p| runs.iter().find(|r| r.pid == p)).cloned();
-            return run.or_else(|| {
-                mark.pid.map(|pid| VrchatRun {
-                    pid,
-                    started_s: 0,
-                    profile: mark.profile,
-                    profile_known: true,
-                    log: mark.log.clone(),
-                    osc_in: mark.osc_in,
-                    query: mark.query,
-                    account: None,
-                    world: None,
-                    desktop: Some(true),
-                    camera: None,
-                    driver: Driver::Session(mark.session.clone()),
-                })
-            });
-        }
-        inner.chosen.and_then(|c| runs.iter().find(|r| r.pid == c)).or_else(|| default_target(runs)).cloned()
-    }
-
-    /// What a VRChat the app does not follow said of its camera over OSC, while it was not followed.
-    pub fn camera_heard(&self, pid: u32) -> Option<(bool, u64)> {
-        self.inner.lock().unwrap().camera_heard.get(&pid).copied()
-    }
-
-    pub fn hear_camera(&self, pid: u32, open: bool, at_ns: u64) {
-        self.inner.lock().unwrap().camera_heard.insert(pid, (open, at_ns));
-    }
-
-    /// The processes of every VRChat known to run (the roster's and the sessions').
-    pub fn known_pids(&self) -> Vec<u32> {
-        let inner = self.inner.lock().unwrap();
-        let mut pids: Vec<u32> = inner.roster.iter().flatten().map(|r| r.pid).collect();
-        pids.extend(inner.marks.iter().filter_map(|m| m.pid));
-        pids.extend(inner.main);
-        pids.sort_unstable();
-        pids.dedup();
-        pids
-    }
-
-    /// Whether the app leaves this log alone: a side session's that the app is not lent to. A log is a side session's when
-    /// the session knows it, or when its arguments name a side session's `--osc` ports; a log without its arguments yet,
-    /// new while a side VRChat starts, waits too (a person's VRChat starting in those seconds is followed a moment later).
-    pub fn skips_log(&self, path: &Path) -> bool {
-        // The roster names the target's log: that one, and no other (the VRChat followed and its log are one).
-        if let Some(target) = self.target() {
-            if let Some(log) = &target.log {
-                return log != path;
-            }
-        }
-        let mut inner = self.inner.lock().unwrap();
-        if inner.roster.iter().flatten().any(|r| r.log.as_deref() == Some(path)) {
-            // A log of a VRChat the app does not follow.
-            return true;
-        }
-        let lent_log = inner.lent.as_ref().and_then(|l| inner.marks.iter().find(|m| &m.session == l)).and_then(|m| m.log.clone());
-        if lent_log.as_deref() == Some(path) {
-            return false;
-        }
-        if inner.marks.iter().any(|m| m.log.as_deref() == Some(path)) {
-            return true;
-        }
-        if inner.marks.is_empty() && inner.launching.is_none() {
-            return false;
-        }
-        let args = match inner.heads.get(path) {
-            Some(args) => args.clone(),
-            None => {
-                let head = read_head(path, 64 * 1024);
-                match complete_args(&head) {
-                    Some(args) => {
-                        if inner.heads.len() > 64 {
-                            inner.heads.clear();
-                        }
-                        inner.heads.insert(path.to_path_buf(), args.clone());
-                        args
-                    }
-                    // Not written yet: a side VRChat's, while one starts.
-                    None => return inner.launching.is_some_and(|at| at.elapsed() < LAUNCH_GRACE),
-                }
-            }
-        };
-        let lent = inner.lent.clone();
-        inner.marks.iter().any(|m| Some(&m.session) != lent.as_ref() && args.iter().any(|a| *a == osc_arg(m.osc_in, m.osc_out)))
-    }
-}
-
-/// The app's OSC filter: a datagram whose source port belongs to a side session's VRChat is dropped (unless the app is
-/// lent to it). Measured 2026-11-15: a side VRChat finds the app's OSC service over mDNS like any VRChat and sends its
-/// avatar's values there too, from a UDP socket of its own process (profile 1 sent ~330 a second from port 57303, which
-/// Windows' UDP table lists under its process id).
-///
-/// With several VRChats (the roster), only the one the app follows is heard: a datagram of any other VRChat is dropped,
-/// and what it says of its camera kept for it ([`Sides::camera_heard`]), so that choosing it later knows whether its camera
-/// is open without waiting for it to say so again.
-pub fn datagram_filter(sides: std::sync::Arc<Sides>) -> orbiters_core::osc::DatagramFilter {
-    let owners: Mutex<(HashMap<u16, u32>, Option<Instant>)> = Mutex::new((HashMap::new(), None));
-    std::sync::Arc::new(move |from: SocketAddr, datagram: &[u8]| {
-        let known = sides.known_pids();
-        if known.len() < 2 && sides.side_pids().is_empty() {
-            return true;
-        }
-        let owner = {
-            let mut owners = owners.lock().unwrap();
-            if !owners.0.contains_key(&from.port()) && owners.1.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
-                *owners = (super::win::udp_owners(), Some(Instant::now()));
-            }
-            owners.0.get(&from.port()).copied()
-        };
-        let followed = sides.target().map(|t| t.pid).or_else(|| sides.lent().and_then(|m| m.pid));
-        takes_datagram(&sides, owner, followed, datagram)
-    })
-}
-
-/// [`datagram_filter`]'s rule, given the datagram's owning process and the VRChat followed.
-pub fn takes_datagram(sides: &Sides, owner: Option<u32>, followed: Option<u32>, datagram: &[u8]) -> bool {
-    let Some(pid) = owner else { return true };
-    if Some(pid) == followed {
-        return true;
-    }
-    let side = sides.side_pids().contains(&pid);
-    if !side && !sides.known_pids().contains(&pid) {
-        // Not a VRChat (another OSC program), or one not seen yet: as before.
-        return true;
-    }
-    if let Some(open) = camera_mode_in(datagram) {
-        sides.hear_camera(pid, open, orbiters_core::clock::now_ns());
-    }
-    false
-}
-
-/// Whether a datagram says VRChat's camera is open (`/usercamera/Mode` not 0), when it says.
-pub fn camera_mode_in(datagram: &[u8]) -> Option<bool> {
-    const MODE: &[u8] = b"/usercamera/Mode";
-    if !datagram.windows(MODE.len()).any(|w| w == MODE) {
-        return None;
-    }
-    fn find(packet: rosc::OscPacket) -> Option<bool> {
-        match packet {
-            rosc::OscPacket::Message(m) if m.addr == "/usercamera/Mode" => match m.args.first() {
-                Some(rosc::OscType::Int(mode)) => Some(*mode != 0),
-                _ => None,
-            },
-            rosc::OscPacket::Message(_) => None,
-            rosc::OscPacket::Bundle(b) => b.content.into_iter().filter_map(find).next_back(),
-        }
-    }
-    rosc::decoder::decode_udp(datagram).ok().and_then(|(_, p)| find(p))
-}
-
 /// A new strict private instance of `account`, as VRChat's own client names one: what a side session joins.
 pub fn own_private_instance(account: &str, region: &str) -> String {
     let id = uuid::Uuid::new_v4();
     let number = u32::from_le_bytes(id.as_bytes()[..4].try_into().unwrap_or_default()) % 90_000 + 10_000;
     format!("{number}~private({account})~region({region})~nonce({id})")
-}
-
-/// The `--osc` argument of a side session.
-pub fn osc_arg(osc_in: u16, osc_out: u16) -> String {
-    format!("--osc={osc_in}:127.0.0.1:{osc_out}")
-}
-
-pub fn read_head(path: &Path, most: usize) -> String {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    if let Ok(file) = std::fs::File::open(path) {
-        let _ = file.take(most as u64).read_to_end(&mut bytes);
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
-/// A log's command line (`Launching with args: N` then N lines of `Arg: …`), once all of it is written.
-pub fn complete_args(head: &str) -> Option<Vec<String>> {
-    let mut lines = head.lines();
-    let count: usize = lines.by_ref().find_map(|l| l.split_once("Launching with args: ").map(|(_, n)| n.trim().parse().ok()))??;
-    let args: Vec<String> = lines.filter_map(|l| l.split_once(" Arg: ").map(|(_, a)| a.to_string())).take(count).collect();
-    (args.len() == count).then_some(args)
-}
-
-/// Who a VRChat's log says is signed in: `Preforming post login checks for <name> (usr_…)` (sic, VRChat's spelling).
-pub fn signed_in(text: &str) -> Option<(String, String)> {
-    text.lines().rev().find_map(|l| {
-        let rest = l.split_once("post login checks for ")?.1;
-        let (name, id) = rest.rsplit_once(" (")?;
-        let id = id.trim_end().strip_suffix(')')?;
-        id.starts_with("usr_").then(|| (id.to_string(), name.to_string()))
-    })
 }
 
 /// Whether a VRChat's log says it waits at its sign-in page: no saved account (`No cached credentials found`), or a saved
@@ -475,11 +68,6 @@ pub fn needs_sign_in(text: &str) -> bool {
     let asked = text.rfind("No cached credentials found").or_else(|| text.rfind("AuthSelectionPage OnPageShown"));
     let signed = text.rfind("post login checks for ");
     asked.is_some_and(|a| signed.is_none_or(|s| s < a))
-}
-
-/// The OSCQuery port a VRChat's log says it advertises.
-pub fn query_port(text: &str) -> Option<u16> {
-    text.lines().find_map(|l| l.split_once("of type OSCQuery on ").and_then(|(_, p)| p.trim().parse().ok()))
 }
 
 /// Easy Anti-Cheat's state, as `sc queryex` says it (tools/vr-sandbox/vrchat_life.py's rule, measured 2026-11-13 and 15).
@@ -594,13 +182,6 @@ pub fn launch_failure(outcome: Option<&(i64, String)>, ended: usize) -> Failure 
     Failure::new("start_failed", format!("{said} {checked}"), next).retry_after(90)
 }
 
-/// Whether a VRChat's command line (its log's `Arg:` lines) is a start of the bridge's side session of `profile` on `osc`:
-/// that profile and those OSC ports, which only the bridge passes. Never one of the default profile (the person's and the
-/// main session's) or without these ports.
-pub fn started_for(args: &[String], profile: u32, osc: (u16, u16)) -> bool {
-    profile != 0 && ports_of(profile) == Some(osc) && args.iter().any(|a| *a == format!("--profile={profile}")) && args.iter().any(|a| *a == osc_arg(osc.0, osc.1))
-}
-
 /// Whether a VRChat log is of a VRChat that has quit: its last lines say so (`VRCApplication: HandleApplicationQuit`).
 /// Windows dates a log at its process's end, so a log written to a minute ago can be of a VRChat that is gone.
 pub fn log_says_quit(tail: &str) -> bool {
@@ -675,45 +256,6 @@ mod tests {
         assert_eq!(complete_args(head).unwrap()[2], osc_arg(9010, 9011));
         assert_eq!(complete_args(&head[..120]), None, "not all written yet");
         assert_eq!(query_port(head), Some(60102));
-    }
-
-    #[test]
-    fn the_app_follows_the_persons_vrchat_and_skips_the_side_sessions() {
-        let dir = std::env::temp_dir().join(format!("orbiters-sides-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let person = dir.join("output_log_2026-11-15_01-00-00.txt");
-        let side = dir.join("output_log_2026-11-15_01-08-16.txt");
-        let unknown_side = dir.join("output_log_2026-11-15_01-09-00.txt");
-        std::fs::write(&person, "t Debug      -  Launching with args: 1\nt Debug      -  Arg: C:\\VRChat.exe\n").unwrap();
-        std::fs::write(&side, "").unwrap();
-        std::fs::write(&unknown_side, "t Debug      -  Launching with args: 2\nt Debug      -  Arg: x\nt Debug      -  Arg: --osc=9020:127.0.0.1:9021\n").unwrap();
-        let sides = Sides::default();
-        assert!(!sides.skips_log(&person) && !sides.skips_log(&side), "no side session: nothing is skipped");
-        sides.put(SideMark { session: "p1-a".into(), profile: 1, osc_in: 9010, osc_out: 9011, pid: Some(20420), log: Some(side.clone()), query: None });
-        sides.put(SideMark { session: "p2-b".into(), profile: 2, osc_in: 9020, osc_out: 9021, pid: Some(41760), log: None, query: None });
-        assert!(sides.skips_log(&side), "known");
-        assert!(sides.skips_log(&unknown_side), "its --osc names a side session");
-        assert!(!sides.skips_log(&person));
-        assert_eq!(sides.app_pid(&[20420, 41760, 5000]), Some(5000), "the person's");
-        assert_eq!(sides.app_pid(&[20420, 41760]), None, "only side sessions run: the app follows none");
-        assert!(sides.lend(Some("p1-a")));
-        assert!(!sides.lend(Some("p2-b")), "one picture at a time");
-        assert_eq!(sides.app_pid(&[20420, 41760, 5000]), Some(20420), "lent");
-        assert!(!sides.skips_log(&side), "lent: followed");
-        assert!(sides.lend(None));
-        assert!(sides.skips_log(&side));
-        sides.remove("p1-a");
-        assert!(sides.skips_log(&unknown_side));
-        sides.remove("p2-b");
-        assert!(!sides.skips_log(&unknown_side), "gone");
-        // A brand-new log without its arguments yet, while a side VRChat starts.
-        let fresh = dir.join("output_log_2026-11-15_01-10-00.txt");
-        std::fs::write(&fresh, "t Debug      -  Launching with").unwrap();
-        sides.launching(true);
-        assert!(sides.skips_log(&fresh));
-        sides.launching(false);
-        assert!(!sides.skips_log(&fresh));
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

@@ -7,6 +7,7 @@ use serde_json::Value;
 use super::input::Input;
 use orbiters_core::settings::{Photo3dLength, PictureMode};
 use serde::Serialize;
+pub use orbiters_booster::vrchat::Identity;
 use std::path::{Path, PathBuf};
 
 /// Why a tool did not do what it was asked: a code a model can branch on, what happened, and what to do next.
@@ -220,15 +221,6 @@ impl LaunchPlan {
         }
         args
     }
-}
-
-/// A VRChat process as the system's list has it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Identity {
-    /// Running, started at this time (Unix seconds; 0 when the system did not say).
-    Running(u64),
-    Gone,
-    Unknown,
 }
 
 /// The launch link of an instance, as the bridge passes it to VRChat (and as VRChat's log lists it among its arguments).

@@ -203,7 +203,7 @@ pub struct Controller {
     /// The VRChat bridge's keeper (`crate::bridge`), in the tray service once it started.
     bridge: Mutex<Option<Arc<crate::bridge::keeper::Keeper>>>,
     /// The VRChats the bridge runs beside the person's (bridge/sessions.rs): the app follows none of them, unless lent.
-    pub(crate) sides: Arc<crate::bridge::sessions::Sides>,
+    pub(crate) sides: Arc<crate::roster::Sides>,
     /// The VRChat the app's OSC, camera evidence and capture were last pointed at ([`Controller::follow_target`]).
     followed: Mutex<Option<u32>>,
     /// The other VRChats whose Spout Stream a recording switched off (their OSC input), to switch on again after it.
@@ -2433,7 +2433,7 @@ impl Controller {
         });
         match result {
             Ok(service) => {
-                service.set_datagram_filter(Some(crate::bridge::sessions::datagram_filter(self.sides.clone())));
+                service.set_datagram_filter(Some(crate::roster::datagram_filter(self.sides.clone())));
                 if let Some(lent) = self.sides.lent() {
                     service.lend(lent.query.map(|q| (std::net::SocketAddr::from(([127, 0, 0, 1], lent.osc_in)), q)));
                 }
@@ -4184,8 +4184,8 @@ mod tests {
         ctl.shutdown();
     }
     /// A VRChat of the roster, as the watcher reads it from its log.
-    fn vrchat_run(pid: u32, profile: u32, osc_in: u16, driver: crate::bridge::sessions::Driver, account: &str, world: &str) -> crate::bridge::sessions::VrchatRun {
-        crate::bridge::sessions::VrchatRun {
+    fn vrchat_run(pid: u32, profile: u32, osc_in: u16, driver: crate::roster::Driver, account: &str, world: &str) -> crate::roster::VrchatRun {
+        crate::roster::VrchatRun {
             pid,
             started_s: u64::from(pid),
             profile,
@@ -4213,9 +4213,9 @@ mod tests {
     /// datagrams never reach the app, and his camera opened again is the proof a picture needs.
     #[test]
     fn his_camera_opened_again_after_a_picture_is_proof_beside_a_closed_bridge_vrchat() {
-        use crate::bridge::sessions::{takes_datagram, Driver};
+        use crate::roster::{takes_datagram, Driver};
         let (ctl, _socket) = review_controller();
-        ctl.sides.set_roster(vec![vrchat_run(8244, 1, 9010, Driver::Bridge, "Orbiters", "Audience Anarchy"), vrchat_run(37076, 0, 9000, Driver::Person, "blackorbit", "FRONTLINE KIZUNA")]);
+        ctl.sides.set_roster(vec![vrchat_run(8244, 1, 9010, Driver::Left, "Orbiters", "Audience Anarchy"), vrchat_run(37076, 0, 9000, Driver::Person, "blackorbit", "FRONTLINE KIZUNA")]);
         ctl.follow_target();
         ctl.publish_runs();
         assert_eq!(ctl.sides.target().map(|t| t.pid), Some(37076), "his own, never the one the bridge left");
@@ -4254,7 +4254,7 @@ mod tests {
     /// target's camera is what counts, their own VRChat's datagrams are dropped, and the notice names the VRChat.
     #[test]
     fn a_chosen_bridge_vrchat_is_followed_and_the_persons_closed_camera_does_not_count() {
-        use crate::bridge::sessions::{takes_datagram, Driver};
+        use crate::roster::{takes_datagram, Driver};
         let (ctl, _socket) = review_controller();
         let session = "p1-3f2a9c0d1e2f".to_string();
         ctl.sides.set_roster(vec![vrchat_run(8244, 1, 9010, Driver::Session(session.clone()), "Orbiters", "Audience Anarchy"), vrchat_run(37076, 0, 9000, Driver::Person, "blackorbit", "FRONTLINE KIZUNA")]);
@@ -4293,7 +4293,7 @@ mod tests {
     /// One VRChat: nothing new is shown, every datagram is taken as before, and the notice is the one of before.
     #[test]
     fn with_one_vrchat_nothing_changes() {
-        use crate::bridge::sessions::Driver;
+        use crate::roster::Driver;
         let (ctl, _socket) = review_controller();
         ctl.sides.set_roster(vec![vrchat_run(37076, 0, 9000, Driver::Person, "blackorbit", "FRONTLINE KIZUNA")]);
         ctl.follow_target();
@@ -4301,7 +4301,7 @@ mod tests {
         assert_eq!(ctl.view().vrchat.runs.len(), 1);
         assert!(ctl.view().vrchat.several_target().is_none(), "nothing to choose, nothing said");
         orbiters_i18n::in_language(orbiters_i18n::Language::En, || assert_eq!(ctl.camera_first(), "Open VRChat's camera first"));
-        let filter = crate::bridge::sessions::datagram_filter(ctl.sides.clone());
+        let filter = crate::roster::datagram_filter(ctl.sides.clone());
         assert!(filter(std::net::SocketAddr::from(([127, 0, 0, 1], 50000)), &mode_datagram(0)), "every datagram, as before");
         assert_eq!(ctl.sides.app_pid(&[37076]), Some(37076));
         ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(2)])], clock::now_ns());

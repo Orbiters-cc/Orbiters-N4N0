@@ -307,7 +307,7 @@ fn go_words(e: &crate::controller::vrchat_data::WorldError) -> String {
         WorldError::Full => tr("That instance is full now."),
         WorldError::Closed => tr("That instance has closed."),
         WorldError::NotJoinable => tr("You cannot join that instance."),
-        WorldError::BridgeBusy => tr("Orbiters' AI bridge is using VRChat with your account on this computer: go there once it is done."),
+        WorldError::AgentBusy => tr("Orbiters' AI bridge is using VRChat with your account on this computer: go there once it is done."),
         WorldError::NotStarted(e) => return tr!("VRChat could not be started there: {error}", error = e),
         WorldError::Api(e) => return e.to_string(),
     }

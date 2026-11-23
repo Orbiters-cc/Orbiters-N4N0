@@ -5,8 +5,32 @@
 
 use super::game::{Failure, GameWindow};
 use super::input::{Input, MouseButton};
+use orbiters_core::vrchat_start::{self, StartError};
 
 pub use imp::*;
+
+/// VRChat's start, as `orbiters_core::vrchat_start` makes it, in a tool's words.
+fn started(result: Result<(), StartError>) -> Result<(), Failure> {
+    result.map_err(|e| {
+        let next = match &e {
+            StartError::NoLauncher => "Ask the person to start VRChat once, so that it registers itself.", // i18n: not shown (an AI client reads it in the tool's answer)
+            StartError::NotInstalled => "Ask the person to install VRChat, or to start it once so that it registers itself.", // i18n: not shown (an AI client reads it in the tool's answer)
+            StartError::NotHere => return Failure::new("not_windows", "The bridge is for Windows.", "Run it on Windows."), // i18n: not shown (an AI client reads it in the tool's answer)
+            StartError::Spawn(_) => return Failure::new("start_failed", e.to_string(), "Ask the person to look at the computer."), // i18n: not shown
+        };
+        Failure::new("vrchat_not_installed", e.to_string(), next)
+    })
+}
+
+/// Starts VRChat the way a person does ([`vrchat_start::start`]).
+pub fn start_vrchat(args: &[String]) -> Result<(), Failure> {
+    started(vrchat_start::start(args))
+}
+
+/// Starts another VRChat beside those running ([`vrchat_start::start_beside`]).
+pub fn start_vrchat_beside(args: &[String]) -> Result<(), Failure> {
+    started(vrchat_start::start_beside(args))
+}
 
 /// `SendInput`'s scale for absolute positions: 0 to 65535 across the virtual desktop.
 pub fn absolute(pixel: i32, origin: i32, size: i32) -> i32 {
@@ -60,21 +84,6 @@ mod imp {
         Err(Failure::new("not_windows", "The bridge is for Windows.", "Run it on Windows.")) // i18n: not shown (an AI client reads it in the tool's answer)
     }
     pub fn release(_input: &[Input]) {}
-    pub fn steam_exe() -> Option<std::path::PathBuf> {
-        None
-    }
-    pub fn vrchat_launcher() -> Option<std::path::PathBuf> {
-        None
-    }
-    pub fn start_vrchat(_args: &[String]) -> Result<(), Failure> {
-        Err(Failure::new("not_windows", "The bridge is for Windows.", "Run it on Windows.")) // i18n: not shown (an AI client reads it in the tool's answer)
-    }
-    pub fn start_vrchat_beside(_args: &[String]) -> Result<(), Failure> {
-        Err(Failure::new("not_windows", "The bridge is for Windows.", "Run it on Windows.")) // i18n: not shown (an AI client reads it in the tool's answer)
-    }
-    pub fn udp_owners() -> std::collections::HashMap<u16, u32> {
-        std::collections::HashMap::new()
-    }
     pub fn foreground_pid() -> Option<u32> {
         None
     }
@@ -89,7 +98,7 @@ mod imp {
     use windows::core::{BOOL, HSTRING};
     use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::ClientToScreen;
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    use windows::Win32::System::Registry::RegGetValueW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK,
         MOUSEINPUT, MOUSE_EVENT_FLAGS,
@@ -284,84 +293,6 @@ mod imp {
         }
     }
 
-    /// A text value of the registry.
-    fn registry(root: windows::Win32::System::Registry::HKEY, key: &str, value: Option<&str>) -> Option<String> {
-        let mut buffer = [0u16; 1024];
-        let mut size = std::mem::size_of_val(&buffer) as u32;
-        let value = value.map(HSTRING::from).unwrap_or_default();
-        // SAFETY: the buffer and its size are passed; the names live for the call.
-        let status = unsafe { RegGetValueW(root, &HSTRING::from(key), &value, RRF_RT_REG_SZ, None, Some(buffer.as_mut_ptr().cast()), Some(&mut size)) };
-        status.is_ok().then(|| String::from_utf16_lossy(&buffer[..(size as usize / 2).saturating_sub(1)]))
-    }
-
-    /// Where Steam is, as Steam writes it.
-    pub fn steam_exe() -> Option<std::path::PathBuf> {
-        registry(HKEY_CURRENT_USER, r"Software\Valve\Steam", Some("SteamExe")).map(std::path::PathBuf::from).filter(|p| p.is_file())
-    }
-
-    /// VRChat's own launcher, from the `vrchat://` link it registers.
-    pub fn vrchat_launcher() -> Option<std::path::PathBuf> {
-        let command = registry(HKEY_CLASSES_ROOT, r"VRChat\shell\open\command", None)?;
-        launcher_of(&command).filter(|p| p.is_file())
-    }
-
-    /// Starts another VRChat beside those running: through VRChat's own `launch.exe` with `--profile` (measured 2026-11-15:
-    /// it then starts a process of its own every time, in 1.3 to 3.2 s, and never hands the link to a running VRChat).
-    /// Not Steam's `-applaunch`, which starts a game once. Never `VRChat.exe` itself: Easy Anti-Cheat starts from the
-    /// launcher.
-    pub fn start_vrchat_beside(args: &[String]) -> Result<(), Failure> {
-        let Some(launcher) = vrchat_launcher() else {
-            return Err(Failure::new(
-                "vrchat_not_installed",
-                "VRChat's launcher was not found on this computer.", // i18n: not shown (an AI client reads it in the tool's answer)
-                "Ask the person to start VRChat once, so that it registers itself.", // i18n: not shown (an AI client reads it in the tool's answer)
-            ));
-        };
-        let mut command = std::process::Command::new(launcher);
-        // As the registered link: the link first (as measured), then the options.
-        let (links, options): (Vec<&String>, Vec<&String>) = args.iter().partition(|a| a.starts_with("vrchat://"));
-        command.args(links).args(options).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        command.spawn().map(drop).map_err(|e| Failure::new("start_failed", format!("VRChat did not start: {e}"), "Ask the person to look at the computer.")) // i18n: not shown
-    }
-
-    /// Which process owns each IPv4 UDP port on this computer (`GetExtendedUdpTable`, what `netstat -ano` reads): a plain
-    /// query of the system's table, nothing opened in any process.
-    pub fn udp_owners() -> std::collections::HashMap<u16, u32> {
-        #[link(name = "iphlpapi")]
-        extern "system" {
-            fn GetExtendedUdpTable(table: *mut core::ffi::c_void, size: *mut u32, order: i32, family: u32, class: i32, reserved: u32) -> u32;
-        }
-        const AF_INET: u32 = 2;
-        const UDP_TABLE_OWNER_PID: i32 = 1;
-        let mut owners = std::collections::HashMap::new();
-        let mut size = 0u32;
-        // SAFETY: a size query with no buffer, then a call into a buffer of the size asked for, read within its length.
-        unsafe {
-            GetExtendedUdpTable(std::ptr::null_mut(), &mut size, 0, AF_INET, UDP_TABLE_OWNER_PID, 0);
-            for _ in 0..3 {
-                let mut buffer = vec![0u32; (size as usize).div_ceil(4) + 64];
-                let mut have = (buffer.len() * 4) as u32;
-                let status = GetExtendedUdpTable(buffer.as_mut_ptr().cast(), &mut have, 0, AF_INET, UDP_TABLE_OWNER_PID, 0);
-                if status == 122 {
-                    // ERROR_INSUFFICIENT_BUFFER: sockets came meanwhile.
-                    size = have;
-                    continue;
-                }
-                if status != 0 {
-                    break;
-                }
-                // MIB_UDPTABLE_OWNER_PID: a count, then rows of (address, port in network order, process id).
-                let count = (buffer[0] as usize).min((buffer.len() - 1) / 3);
-                for row in buffer[1..1 + count * 3].as_chunks::<3>().0 {
-                    let port = u16::from_be((row[1] & 0xFFFF) as u16);
-                    owners.insert(port, row[2]);
-                }
-                break;
-            }
-        }
-        owners
-    }
-
     /// Whether the service's registry key says Windows marked it for deletion (`DeleteFlag` 1): read from the registry, never
     /// through the service manager, so that the bridge holds no handle of the service at any moment.
     pub fn service_delete_pending(service: &str) -> bool {
@@ -390,39 +321,6 @@ mod imp {
         (pid != 0).then_some(pid)
     }
 
-    /// Starts VRChat the way a person does, so that its anti-cheat starts as ever: through Steam (`-applaunch`, which unlike
-    /// a `steam://` link asks nothing and passes the arguments on), else through the launcher VRChat registers for its
-    /// links. Never `VRChat.exe` itself.
-    pub fn start_vrchat(args: &[String]) -> Result<(), Failure> {
-        let mut command = if let Some(steam) = steam_exe() {
-            let mut command = std::process::Command::new(steam);
-            command.args(["-applaunch", "438100"]).args(args);
-            command
-        } else if let Some(launcher) = vrchat_launcher() {
-            let mut command = std::process::Command::new(launcher);
-            // As the registered link: the link first.
-            command.args(args.iter().rev().take(1)).args(&args[..args.len().saturating_sub(1)]);
-            command
-        } else {
-            return Err(Failure::new(
-                "vrchat_not_installed",
-                "Neither Steam nor VRChat's launcher was found on this computer.", // i18n: not shown (an AI client reads it in the tool's answer)
-                "Ask the person to install VRChat, or to start it once so that it registers itself.", // i18n: not shown (an AI client reads it in the tool's answer)
-            ));
-        };
-        command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        command.spawn().map(drop).map_err(|e| Failure::new("start_failed", format!("VRChat did not start: {e}"), "Ask the person to look at the computer.")) // i18n: not shown
-    }
-}
-
-/// The program in a registered command line: `"C:\…\launch.exe" "%1" %*`.
-pub fn launcher_of(command: &str) -> Option<std::path::PathBuf> {
-    let command = command.trim();
-    let program = match command.strip_prefix('"') {
-        Some(rest) => rest.split('"').next()?,
-        None => command.split(' ').next()?,
-    };
-    (!program.is_empty()).then(|| std::path::PathBuf::from(program))
 }
 
 #[cfg(test)]
@@ -451,15 +349,5 @@ mod tests {
         assert_eq!(button_flags(MouseButton::Left, true), 0x0002);
         assert_eq!(button_flags(MouseButton::Left, false), 0x0004);
         assert_eq!(button_flags(MouseButton::Right, false), 0x0010);
-    }
-
-    #[test]
-    fn the_registered_launcher_is_read_from_its_command_line() {
-        assert_eq!(
-            launcher_of(r#""C:\Program Files (x86)\Steam\steamapps\common\VRChat\launch.exe" "%1" %*"#).unwrap(),
-            std::path::PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\common\VRChat\launch.exe")
-        );
-        assert_eq!(launcher_of(r"C:\VRChat\launch.exe %1").unwrap(), std::path::PathBuf::from(r"C:\VRChat\launch.exe"));
-        assert_eq!(launcher_of(""), None);
     }
 }

@@ -2,10 +2,10 @@
 //! through VRChat's link pipe (`\\.\pipe\VRChatURLLaunchPipe`, what VRChat's `launch.exe` writes a `vrchat://` link to),
 //! or VRChat started right in it when none runs. An invite to oneself is the way only where that is impossible.
 //!
-//! Only the first VRChat started owns the pipe (docs/vrchat-bridge.md, measured 2026-11-15): with the bridge's side
-//! sessions running, a link written blindly can land in an AI's VRChat. So the pipe's server process is asked first
-//! (`GetNamedPipeServerProcessId`) and the link is written only when it is the person's own VRChat: never one the bridge
-//! started (its main session, a side session, or any VRChat whose `--osc` names other ports than VRChat's own 9000).
+//! Only the first VRChat started owns the pipe (measured 2026-11-15): with others started beside it, a
+//! link written blindly can land in another VRChat than the person's. So the pipe's server process is asked first
+//! (`GetNamedPipeServerProcessId`) and the link is written only when it is the person's own VRChat: never one an agent
+//! drives (`crate::roster`), or any VRChat whose `--osc` names other ports than VRChat's own 9000).
 
 use serde::{Deserialize, Serialize};
 
@@ -30,7 +30,7 @@ pub enum Went {
 pub enum Detour {
     /// The person asked for the invite.
     Asked,
-    /// VRChat's link pipe belongs to another VRChat of this computer (one of Orbiters' AI bridge sessions, started first).
+    /// VRChat's link pipe belongs to another VRChat of this computer (one of another profile, started first).
     OtherVrchat,
     /// The person's VRChat did not take the link.
     LinkRefused,
@@ -42,8 +42,8 @@ pub enum Detour {
 pub trait Travel: Send + Sync {
     /// The VRChats running on this computer, by process id.
     fn running(&self) -> Vec<u32>;
-    /// Whether this VRChat's command line names OSC ports of its own (`--osc=` other than VRChat's 9000): a bridge
-    /// side session, even one whose process the bridge has not recorded yet.
+    /// Whether this VRChat's command line names OSC ports of its own (`--osc=` other than VRChat's 9000): one started
+    /// beside others, even one no mark names yet.
     fn own_osc_ports(&self, pid: u32) -> bool;
     /// Connects to VRChat's link pipe: the connection, and the process serving it when Windows says.
     fn connect(&self) -> std::io::Result<(Box<dyn LinkPipe>, Option<u32>)>;
@@ -56,8 +56,8 @@ pub trait LinkPipe {
     fn send(self: Box<Self>, link: &str) -> std::io::Result<()>;
 }
 
-/// The VRChats Orbiters' bridge runs, by process id: its main session and its side sessions.
-pub struct Bridge {
+/// The VRChats of this computer an agent drives, by process id: one on the default profile, and those beside others (`crate::roster`).
+pub struct Agents {
     pub main: Option<u32>,
     pub sides: Vec<u32>,
 }
@@ -70,35 +70,35 @@ pub enum Route {
     /// No VRChat: start it in the instance.
     Start,
     Invite(Detour),
-    /// Only the bridge's own VRChat with the person's account runs: nothing of the person's to move.
-    BridgeBusy,
+    /// Only an agent's VRChat with the person's account runs: nothing of the person's to move.
+    AgentBusy,
 }
 
-pub fn route(remote: bool, running: &[u32], bridge: &Bridge, mut side_by_args: impl FnMut(u32) -> bool) -> Route {
+pub fn route(remote: bool, running: &[u32], agents: &Agents, mut side_by_args: impl FnMut(u32) -> bool) -> Route {
     if remote {
         return Route::Invite(Detour::Remote);
     }
-    let theirs: Vec<u32> = running.iter().copied().filter(|p| Some(*p) != bridge.main && !bridge.sides.contains(p) && !side_by_args(*p)).collect();
+    let theirs: Vec<u32> = running.iter().copied().filter(|p| Some(*p) != agents.main && !agents.sides.contains(p) && !side_by_args(*p)).collect();
     if !theirs.is_empty() {
         Route::Pipe
-    } else if bridge.main.is_some_and(|m| running.contains(&m)) {
-        Route::BridgeBusy
+    } else if agents.main.is_some_and(|m| running.contains(&m)) {
+        Route::AgentBusy
     } else {
-        // None, or only side sessions (their own profiles): the person's starts beside them in the default profile.
+        // None, or only marked ones (their own profiles): the person's starts beside them in the default profile.
         Route::Start
     }
 }
 
 /// Takes the person to `world`'s `instance`: the way taken, or why there is none (words for the page).
-pub fn go(travel: &dyn Travel, remote: bool, bridge: &Bridge, world: &str, instance: &str) -> Result<Went, GoFailure> {
+pub fn go(travel: &dyn Travel, remote: bool, agents: &Agents, world: &str, instance: &str) -> Result<Went, GoFailure> {
     let running = travel.running();
-    let chosen = route(remote, &running, bridge, |p| travel.own_osc_ports(p));
-    go_on(travel, chosen, &running, bridge, world, instance)
+    let chosen = route(remote, &running, agents, |p| travel.own_osc_ports(p));
+    go_on(travel, chosen, &running, agents, world, instance)
 }
 
 /// [`go`] along a route already chosen from `running` (the caller decided it once, under its start lock): the process
 /// list is not looked at again, so a VRChat that quits in between can never turn a pipe hand-off into a second start.
-pub fn go_on(travel: &dyn Travel, chosen: Route, running: &[u32], bridge: &Bridge, world: &str, instance: &str) -> Result<Went, GoFailure> {
+pub fn go_on(travel: &dyn Travel, chosen: Route, running: &[u32], agents: &Agents, world: &str, instance: &str) -> Result<Went, GoFailure> {
     // Ids come from the network: only VRChat's own grammar reaches the pipe, the link or `launch.exe`.
     if !orbiters_core::vrchat_launch::is_destination(world, instance) {
         return Err(GoFailure::BadDestination);
@@ -106,12 +106,12 @@ pub fn go_on(travel: &dyn Travel, chosen: Route, running: &[u32], bridge: &Bridg
     let link = link(world, instance);
     match chosen {
         Route::Invite(why) => Err(GoFailure::Invite(why)),
-        Route::BridgeBusy => Err(GoFailure::BridgeBusy),
+        Route::AgentBusy => Err(GoFailure::AgentBusy),
         Route::Start => travel.start(&link).map(|()| Went::Started).map_err(GoFailure::Start),
         Route::Pipe => {
             let Ok((pipe, server)) = travel.connect() else { return Err(GoFailure::Invite(Detour::LinkRefused)) };
-            // The person's: running, and none of the bridge's. Unknown or another: nothing is written.
-            let theirs = server.is_some_and(|s| running.contains(&s) && Some(s) != bridge.main && !bridge.sides.contains(&s) && !travel.own_osc_ports(s));
+            // The person's: running, and no agent's. Unknown or another: nothing is written.
+            let theirs = server.is_some_and(|s| running.contains(&s) && Some(s) != agents.main && !agents.sides.contains(&s) && !travel.own_osc_ports(s));
             if !theirs {
                 return Err(GoFailure::Invite(Detour::OtherVrchat));
             }
@@ -124,7 +124,7 @@ pub fn go_on(travel: &dyn Travel, chosen: Route, running: &[u32], bridge: &Bridg
 pub enum GoFailure {
     /// No direct way: an invite is the way, for this reason.
     Invite(Detour),
-    BridgeBusy,
+    AgentBusy,
     /// VRChat could not be started, in the launcher's words.
     Start(String),
     /// The world or instance id is not one of VRChat's: nothing was done.
@@ -139,14 +139,14 @@ const PIPE: &str = r"\\.\pipe\VRChatURLLaunchPipe";
 impl Travel for Real {
     fn running(&self) -> Vec<u32> {
         // The system's own list: no process is opened (sysinfo opened each with memory-read rights).
-        super::bridge_side::vrchat_pids()
+        orbiters_booster::vrchat::pids()
     }
 
     fn own_osc_ports(&self, pid: u32) -> bool {
         // Without opening the game (verify-n4n0 5): its command line as its own log lists it, the log made in the minute
-        // after the process started. Anything uncertain counts as maybe the bridge's: the person is then offered an invite,
+        // after the process started. Anything uncertain counts as maybe not theirs: the person is then offered an invite,
         // and nothing is written into a VRChat that may be an agent's.
-        let crate::bridge::game::Identity::Running(start) = super::bridge_side::vrchat_identity(pid) else { return true };
+        let orbiters_booster::vrchat::Identity::Running(start) = orbiters_booster::vrchat::identity(pid) else { return true };
         if start == 0 {
             return true;
         }
@@ -168,7 +168,7 @@ impl Travel for Real {
             })
             .unwrap_or_default();
         let [log] = &logs[..] else { return true };
-        match crate::bridge::sessions::complete_args(&crate::bridge::sessions::read_head(log, 64 * 1024)) {
+        match orbiters_core::vrchat_head::complete_args(&orbiters_core::vrchat_head::read_head(log, 64 * 1024)) {
             Some(args) => args.iter().any(|a| side_osc(a)),
             None => true,
         }
@@ -181,11 +181,11 @@ impl Travel for Real {
     }
 
     fn start(&self, link: &str) -> Result<(), String> {
-        crate::bridge::win::start_vrchat_beside(&[link.to_string(), "--profile=0".to_string()]).map_err(|f| f.message)
+        orbiters_core::vrchat_start::start_beside(&[link.to_string(), "--profile=0".to_string()]).map_err(|e| e.to_string())
     }
 }
 
-/// A `--osc=<in>:<ip>:<out>` argument whose port in is not VRChat's own 9000: the bridge's side sessions have these.
+/// A `--osc=<in>:<ip>:<out>` argument whose port in is not VRChat's own 9000: a VRChat started beside others has these.
 fn side_osc(arg: &str) -> bool {
     arg.strip_prefix("--osc=").and_then(|rest| rest.split(':').next()).is_some_and(|port| port != "9000")
 }
@@ -283,8 +283,8 @@ pub(crate) mod tests {
 
     const W: &str = "wrld_266523e8-9161-40da-acd0-6bd82e075833";
     const I: &str = "46657~hidden(usr_1)~region(eu)";
-    fn none() -> Bridge {
-        Bridge { main: None, sides: vec![] }
+    fn none() -> Agents {
+        Agents { main: None, sides: vec![] }
     }
 
     #[test]
@@ -298,9 +298,9 @@ pub(crate) mod tests {
     #[test]
     fn a_bridge_session_owning_the_pipe_never_gets_the_link() {
         // Its side session started first (2026-11-15): the pipe is its, the person's VRChat is 10.
-        for (bridge, side_args) in [(Bridge { main: None, sides: vec![20] }, vec![]), (none(), vec![20])] {
+        for (agents, side_args) in [(Agents { main: None, sides: vec![20] }, vec![]), (none(), vec![20])] {
             let pc = Fake { running: vec![20, 10], server: Some(20), side_args, ..Default::default() };
-            assert_eq!(go(&pc, false, &bridge, W, I), Err(GoFailure::Invite(Detour::OtherVrchat)));
+            assert_eq!(go(&pc, false, &agents, W, I), Err(GoFailure::Invite(Detour::OtherVrchat)));
             assert!(pc.written.lock().unwrap().is_empty(), "nothing written to an AI's VRChat");
         }
         // A server Windows does not name is not trusted either.
@@ -317,10 +317,10 @@ pub(crate) mod tests {
         assert_eq!(*pc.connects.lock().unwrap(), 0, "no pipe touched");
         // Only side sessions run: the person's starts beside them (default profile named).
         let pc = Fake { running: vec![20], server: Some(20), ..Default::default() };
-        assert_eq!(go(&pc, false, &Bridge { main: None, sides: vec![20] }, W, I), Ok(Went::Started));
+        assert_eq!(go(&pc, false, &Agents { main: None, sides: vec![20] }, W, I), Ok(Went::Started));
         assert!(pc.written.lock().unwrap().is_empty());
         let pc = Fake { running: vec![30], server: Some(30), ..Default::default() };
-        assert_eq!(go(&pc, false, &Bridge { main: Some(30), sides: vec![] }, W, I), Err(GoFailure::BridgeBusy));
+        assert_eq!(go(&pc, false, &Agents { main: Some(30), sides: vec![] }, W, I), Err(GoFailure::AgentBusy));
         assert!(pc.written.lock().unwrap().is_empty() && pc.started.lock().unwrap().is_empty());
         let pc = Fake { start_fails: true, ..Default::default() };
         assert!(matches!(go(&pc, false, &none(), W, I), Err(GoFailure::Start(_))));

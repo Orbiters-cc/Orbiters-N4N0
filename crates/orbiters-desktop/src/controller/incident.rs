@@ -423,7 +423,7 @@ pub(crate) fn follow(library: PathBuf, home: PathBuf, logs: PathBuf) {
             continue;
         };
         let Some(launcher) = record.game else { continue };
-        let alive = record.game_birth.is_some_and(|birth| super::bridge_mac::born(launcher) == Some(birth));
+        let alive = record.game_birth.is_some_and(|birth| orbiters_core::mac_process::born(launcher) == Some(birth));
         if current.as_ref().is_none_or(|(f, ..)| f.session != record.id || f.launcher != launcher) {
             // The engine's log is this start's from its beginning (a new one each start); VRChat's is found once it begins.
             let engine_log = orbiters_core::obelisk::engine_log(&home);

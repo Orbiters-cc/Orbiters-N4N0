@@ -117,6 +117,17 @@ pub fn program(tools: &Path) -> Option<PathBuf> {
         .map(|(_, program)| program)
 }
 
+/// The version of the obelisk-cli at `program`, from its release folder's name (`obelisk-cli-<version>-arm64`).
+pub fn program_version(program: &Path) -> Option<String> {
+    program.parent()?.file_name()?.to_str()?.strip_prefix("obelisk-cli-")?.strip_suffix("-arm64").map(str::to_owned)
+}
+
+/// Whether obelisk-cli `version` is `least` or later.
+pub fn version_at_least(version: &str, least: (u32, u32, u32)) -> bool {
+    let parts: Vec<u32> = version.split('.').map(|p| p.parse().ok()).collect::<Option<_>>().unwrap_or_default();
+    parts.len() >= 3 && (parts[0], parts[1], parts[2]) >= least
+}
+
 /// The folders one receipt file (`steam-installations-<steam id>.json`: an array of installations, each with Steam's
 /// `appId` and its `directory`) says VRChat is installed in. A text that is not such a file gives none.
 pub fn vrchat_directories(receipts: &str) -> Vec<PathBuf> {
@@ -907,5 +918,13 @@ mod tests {
         let whole = ["-screen-fullscreen", "1", "-window-mode", "borderless"];
         assert_eq!(game_arguments(args(&["--no-vr", "--process-priority=1", "--fps=90", "vrchat://launch?ref=vrchat.com&id=wrld_1:2"])), args(&[whole.as_slice(), &["vrchat://launch?ref=vrchat.com&id=wrld_1:2"]].concat()));
         assert_eq!(game_arguments(args(&["--no-vr"])), args(&whole));
+    }
+
+    #[test]
+    fn the_program_s_version_is_its_folder_s() {
+        assert_eq!(program_version(Path::new("/T/obelisk-cli/obelisk-cli-0.1.5-arm64/obelisk-cli")).as_deref(), Some("0.1.5"));
+        assert_eq!(program_version(Path::new("/T/obelisk-cli/other/obelisk-cli")), None);
+        assert!(version_at_least("0.1.5", (0, 1, 3)) && version_at_least("0.2.0", (0, 1, 3)));
+        assert!(!version_at_least("0.1.1", (0, 1, 3)) && !version_at_least("x", (0, 1, 3)) && !version_at_least("0.1.x", (0, 1, 3)));
     }
 }

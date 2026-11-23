@@ -99,7 +99,7 @@ pub enum Response {
 pub enum WorldError {
     AccountChanged, SignInRequired, InvalidWorld, NotListed, Full, Closed, NotJoinable,
     /// Only Orbiters' AI bridge's own VRChat runs, with the person's account: none of the person's to take there.
-    BridgeBusy,
+    AgentBusy,
     /// VRChat could not be started in the instance, in its launcher's words.
     NotStarted(String),
     Api(orbiters_core::vrchat_api::Error),
@@ -319,14 +319,14 @@ impl Controller {
                     if scope != Scope::of(&self.view()) { return Err(WorldError::AccountChanged); }
                     let detour = if direct {
                         let travel: std::sync::Arc<dyn super::travel::Travel> = self.travel.lock().unwrap().clone().unwrap_or_else(|| std::sync::Arc::new(super::travel::Real));
-                        let bridge = super::travel::Bridge { main: self.sides.main_pid(), sides: self.sides.side_pids() };
+                        let agents = super::travel::Agents { main: self.sides.main_pid(), sides: self.sides.side_pids() };
                         // The person's VRChat is started under Home's one start lock: never two at once, and while one
                         // is starting the invite to oneself goes instead (that VRChat shows it once up).
                         let remote = self.view().vrchat.remote;
                         let mut started = self.launcher_started.lock().unwrap();
                         // The route decided once, from one look at the processes, is the one taken.
                         let processes = travel.running();
-                        let chosen = super::travel::route(remote, &processes, &bridge, |p| travel.own_osc_ports(p));
+                        let chosen = super::travel::route(remote, &processes, &agents, |p| travel.own_osc_ports(p));
                         // A start claims profile 0 for itself, as Home's do (REQUEST15 fix B4). Go there says nothing of a
                         // start that never showed (it sends an invite instead): its claim never arms Home's second press.
                         let start = chosen == super::travel::Route::Start;
@@ -334,7 +334,7 @@ impl Controller {
                         let went = match claim {
                             Some(Err(_)) => Err(super::travel::GoFailure::Invite(super::travel::Detour::Asked)),
                             None if start => Err(super::travel::GoFailure::Invite(super::travel::Detour::Asked)),
-                            _ => super::travel::go_on(travel.as_ref(), chosen, &processes, &bridge, &world, &instance),
+                            _ => super::travel::go_on(travel.as_ref(), chosen, &processes, &agents, &world, &instance),
                         };
                         if went == Ok(super::travel::Went::Started) {
                             *started = Some(std::time::Instant::now());
@@ -344,7 +344,7 @@ impl Controller {
                         drop(started);
                         match went {
                             Ok(went) => return Ok(Response::Went(went)),
-                            Err(super::travel::GoFailure::BridgeBusy) => return Err(WorldError::BridgeBusy),
+                            Err(super::travel::GoFailure::AgentBusy) => return Err(WorldError::AgentBusy),
                             Err(super::travel::GoFailure::Start(words)) => return Err(WorldError::NotStarted(words)),
                             Err(super::travel::GoFailure::BadDestination) => return Err(WorldError::InvalidWorld),
                             Err(super::travel::GoFailure::Invite(why)) => why,
@@ -1062,7 +1062,7 @@ mod tests {
         fake_pc(&ctl, Fake { running: vec![30], server: Some(30), ..Default::default() });
         let scope = Scope::of(&ctl.view());
         ctl.vrchat_data(scope.clone(), make(world)).unwrap();
-        assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::WorldError(WorldError::BridgeBusy)));
+        assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::WorldError(WorldError::AgentBusy)));
         assert!(!calls.lock().unwrap().iter().any(|(_, u)| u.contains("/invite/")));
     }
 

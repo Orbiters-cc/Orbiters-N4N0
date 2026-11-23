@@ -1176,7 +1176,7 @@ fn presses_at_the_same_moment_start_one_vrchat_on_a_profile() {
 fn the_bridge_and_go_there_claim_the_profiles_home_starts_on() {
     // A bridge session holds profile 2 (its mark is put before its VRChat starts): Home never starts there.
     let (machine, c) = running_profile_0();
-    c.sides.put(crate::bridge::sessions::SideMark { session: "p2-test".into(), profile: 2, osc_in: 9020, osc_out: 9021, pid: None, log: None, query: None });
+    c.sides.put(crate::roster::SideMark { session: "p2-test".into(), profile: 2, osc_in: 9020, osc_out: 9021, pid: None, log: None, query: None });
     assert!(matches!(c.launcher_do(Action::PlayOn { mode: LaunchMode::Desktop, profile: 2 }), Some(Notice::Error(_))));
     assert!(machine.beside.lock().unwrap().is_empty());
     // Another of Orbiters' starts (the bridge's main session, Go there) claimed profile 0 while none runs: Home's Play and

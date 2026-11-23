@@ -424,7 +424,7 @@ pub(crate) fn capture(logs: &Path, kind: Kind, followed: &Followed, look: &Look,
 /// When process `pid` began (a pid used again by another process is another birth); `None` when it is gone.
 fn birth_of(pid: u32) -> Option<(u64, u32)> {
     #[cfg(target_os = "macos")]
-    return super::bridge_mac::born(pid);
+    return orbiters_core::mac_process::born(pid);
     #[cfg(not(target_os = "macos"))]
     {
         let _ = pid;

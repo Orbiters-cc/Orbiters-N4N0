@@ -103,7 +103,7 @@ mod tests {
                     false
                 };
                 // Written in two halves, or this very file would be found.
-                if reaches(concat!("crate", "::")) {
+                if reaches(concat!("crate", "::")) || (!addon && line.contains(concat!("super::", "bridge"))) {
                     wrong.push(format!("{here}:{}: {}", n + 1, line.trim()));
                 }
             }

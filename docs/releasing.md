@@ -69,6 +69,13 @@ release. Restart to update starts the program again (`--apply-update`, `mac_upda
 replaces, since macOS kills a copy of a hardened program elsewhere: it waits for the app to quit, unpacks the zip beside it, checks its bundle identifier and code signature, swaps the
 applications with two renames (the old one goes back if the second fails) and opens the app again.
 
+## Debug symbols
+
+A debug database (`.pdb`) built in a shared target directory keeps names of code the build no longer has (incremental types and
+test names of a feature that is off). Never publish one from there: symbols for a build without the add-on
+(`--no-default-features`) come from a clean target directory of their own (`CARGO_TARGET_DIR` to an empty folder), and the very file
+to be published is searched for the other side's names first. Releases publish none today.
+
 ## What each command does
 
 | Command | What it does |

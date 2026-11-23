@@ -4,6 +4,7 @@ use super::front_door::clients::{Change, Client, ClientStatus};
 use serde::{Deserialize, Serialize};
 
 /// The hotkey that pauses an agent, as the person reads it.
+#[cfg_attr(not(feature = "bridge"), allow(dead_code))]
 pub const HOTKEY: &str = "Ctrl+Alt+F12";
 
 /// Whether the add-on is there at all.
@@ -43,6 +44,7 @@ pub enum Class {
 }
 
 impl Class {
+    #[cfg_attr(not(feature = "bridge"), allow(dead_code))]
     pub const ALL: [Self; 5] = [Self::Instances, Self::Labels, Self::Publish, Self::Delete, Self::Environment];
 
     /// Whether the person may allow it once and for all; the others are answered one by one.

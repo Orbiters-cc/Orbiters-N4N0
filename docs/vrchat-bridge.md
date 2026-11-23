@@ -3,8 +3,8 @@
 An MCP service in the tray process that lets an agent such as Claude Code start VRChat in desktop mode, go from world to world in
 private instances, look at the screen, walk around, take 3D pictures, see them finish, and close the game. The code is in
 `crates/orbiters-desktop/src/bridge/`, with its real game in `bridge/real_game.rs` (what it asks of the app: `src/addon/host.rs`, done by
-`controller/addon_host.rs`) and Settings' section in
-`pages/experimental.rs`.
+`controller/addon_host/`) and Settings' section in
+`pages/experimental.rs` (its own card: `pages/experimental/integrated.rs`).
 
 ## What VRChat's rules say about this
 
@@ -50,6 +50,35 @@ Settings, Experimental, VRChat bridge. It then shows Stop, whether a client is c
 - **New token, moved port:** every time the bridge opens and after New token, an entry with old values is rewritten by the client's own commands, and Settings and the log say so. A session already open keeps what it read until it restarts.
 
 Needed as well: signed in to VRChat in Settings (private instances are made with that session); the same account in the game; OSC on in VRChat's Action Menu, Options, OSC; **an avatar with N4N0's capture kit** (else a recording has no keyframes: `get_state`'s `avatar.capture_kit` says so as soon as the game has arrived, and `take_3d_picture` refuses).
+
+## What the app allows it
+
+The bridge acts through one seam (`addon/host.rs`), and the app's side of it (`controller/addon_host/`) trusts nothing that comes
+through. It is written as if the bridge were another program:
+
+- **Handles.** A VRChat, a reserved start, a private instance, a picture, a world's media: each is named by a handle the app issued for
+  something it did or found itself (122 random bits, for one session of the add-on, under one Orbiters identity). Nothing takes a
+  process id, a path, a port, a recording number or a capture's name. Anything else is refused and nothing happens
+  (`every_request_of_the_host_is_in_the_table`, `a_handle_that_is_not_the_caller_s_does_nothing_whatever_is_asked_with_it`).
+- **The app sees for itself.** It composes the command line, starts VRChat, and pairs the process, its log and its ports with that
+  start (`games.rs`); it reads the camera's state from that game's own OSCQuery service; it records whose picture is whose as the
+  worker begins it (`receipts.rs`, `addon-receipts.json`). What it has no record of is the person's: pictures and worlds from before
+  this record, a file that cannot be read.
+- **The person's word** (`consent.rs`, `addon-permissions.json`, per member). Settings, Experimental, What agents may do:
+
+  | What | Off | On |
+  | --- | --- | --- |
+  | Make private instances (on the app's VRChat account) | refused (`needs_permission`) | done |
+  | Label worlds | refused (`needs_permission`) | done |
+  | Publish to Orbiters (pictures, world media) | each one asks (`waiting_for_person`) | done |
+  | Delete its own pictures' files | each one asks | done |
+  | Switch Orbiters' environment | each one asks | cannot be allowed once and for all |
+
+  A question shows in a card of the window and in Settings for ten minutes, and names what it is about; the same call made again after
+  a yes does it, once. What was done with a permission is listed there. Settings' Pause refuses every effect, whatever the bridge does.
+- **Leases end.** A reserved start (120 s), a mark of a start that never came up (10 min), the camera (130 s, and the person's at any
+  press on Record or choice of a VRChat), reconstructions held (derived from what is starting): all of it ends with the session, the
+  identity or the grant. A publication waiting in the queue is dropped when any of them changes.
 
 ## The tools
 

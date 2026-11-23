@@ -5,8 +5,9 @@
 //! Every request goes through [`Core::enter`] (who, whether, paused) and, when it names something, through the one table that
 //! says whose handle it is ([`Core::resolve_game`], [`Core::own_dir`]…). What reaches outside asks [`Core::consent`] next.
 
-// Without the add-on (the feature `bridge` off) nothing asks for most of this; its tests still run.
-#![cfg_attr(not(feature = "bridge"), allow(dead_code))]
+// Without the add-on (the feature `bridge` off) nothing asks for most of this, nor for a Mac's part of it elsewhere; its tests
+// still run.
+#![cfg_attr(any(not(feature = "bridge"), not(target_os = "macos")), allow(dead_code))]
 
 mod consent;
 mod games;
@@ -161,7 +162,7 @@ fn keep<T>(list: &mut Vec<T>, new: T) {
 }
 
 impl Core {
-    pub(super) fn new(ctl: Weak<Controller>, eyes: Arc<dyn Eyes>, folder: Option<&Path>) -> Arc<Self> {
+    fn new(ctl: Weak<Controller>, eyes: Arc<dyn Eyes>, folder: Option<&Path>) -> Arc<Self> {
         Arc::new_cyclic(|me: &Weak<Core>| Self {
             me: me.clone(),
             pacer: Pacer::for_controller(ctl.clone()),

@@ -19,8 +19,9 @@
 //! - **Leases, not states.** A start reserved, the camera lent: bounded, released when the session ends, and the person's
 //!   before anybody's. Nothing queued outlives the identity or the session it was asked under.
 
-// Without the add-on (the feature `bridge` off) nothing asks for most of this; its tests still run.
-#![cfg_attr(not(feature = "bridge"), allow(dead_code))]
+// Without the add-on (the feature `bridge` off) nothing asks for most of this, nor for a Mac's part of it elsewhere; its tests
+// still run.
+#![cfg_attr(any(not(feature = "bridge"), not(target_os = "macos")), allow(dead_code))]
 
 use orbiters_core::maps::WorldList;
 use orbiters_core::settings::{Photo3dLength, PictureMode};

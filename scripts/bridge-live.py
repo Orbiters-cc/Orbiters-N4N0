@@ -38,7 +38,7 @@ def blob(data):
 
 
 def keys():
-    """The port and token from the file the app seals them in (bridge/keeper.rs, Keys). On a Mac the file is this user's
+    """The port and token from the file the app seals them in (addon/front_door/keys.rs, Keys). On a Mac the file is this user's
     only and not sealed (orbiters_core::seal_for_user)."""
     if sys.platform == "darwin":
         path = os.path.expanduser("~/Library/Application Support/orbiters-desktop/vrchat-bridge.dat")

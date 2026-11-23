@@ -19,7 +19,7 @@ impl Answers for Closed {
     }
 
     fn instructions(&self) -> String {
-        format!("{MESSAGE} It offers no tools, resources or prompts here. {NEXT}")
+        format!("{MESSAGE} It offers no tools, resources or prompts here. {NEXT}") // i18n: not shown (an AI client reads it)
     }
 
     /// Nothing is kept: once it is installed, a client that asks again has it at once.

@@ -117,8 +117,8 @@ struct Who {
 pub(super) struct ControllerHost {
     ctl: Weak<Controller>,
     who: Mutex<Who>,
-    /// Private instances made for the add-on: world, instance.
-    made: Mutex<VecDeque<(String, String)>>,
+    /// Private instances made for the add-on: for which account, world, instance.
+    made: Mutex<VecDeque<(u64, String, String)>>,
     /// Shared starts made for it.
     launches: Mutex<Vec<u64>>,
     /// The recording of its last picture, whose folder is noted once it has one.
@@ -475,9 +475,11 @@ impl Host for ControllerHost {
     }
 
     fn create_private_instance(&self, world: &str, region: &str) -> Result<String, Refusal> {
-        let instance = self.authorised()?.vrchat_source().create_private_instance(world, region).map_err(|e| Refusal::Vrchat(vrchat_refusal(&e)))?;
+        let ctl = self.authorised()?;
+        let generation = self.who(|who| who.generation);
+        let instance = ctl.vrchat_source().create_private_instance(world, region).map_err(|e| Refusal::Vrchat(vrchat_refusal(&e)))?;
         let mut made = self.made.lock().unwrap();
-        made.push_back((world.to_string(), instance.clone()));
+        made.push_back((generation, world.to_string(), instance.clone()));
         while made.len() > MADE_KEPT {
             made.pop_front();
         }
@@ -544,8 +546,9 @@ impl Host for ControllerHost {
             None => None,
             Some(_) => return Err(Refusal::NotOwned),
         };
-        // Only home, or an instance made here for the add-on.
-        if !to.world_id.is_empty() && !self.made.lock().unwrap().iter().any(|(world, instance)| *world == to.world_id && *instance == to.instance) {
+        // Only home, or an instance made here for the add-on, under the account there is now.
+        let generation = self.who(|who| who.generation);
+        if !to.world_id.is_empty() && !self.made.lock().unwrap().iter().any(|(g, world, instance)| *g == generation && *world == to.world_id && *instance == to.instance) {
             return Err(Refusal::NotOwned);
         }
         let machine = ctl.launcher_machine_now();
@@ -917,10 +920,11 @@ impl Host for ControllerHost {
         let ctl = self.authorised()?;
         // The labels the worlds page offers, on a world: nothing else of the feedback is the add-on's to give.
         let offered = orbiters_contracts::world_feedback::labels().iter().any(|l| l.id == label);
-        if !offered || !orbiters_core::vrchat_log::is_world_id(world) {
+        let world = world.to_ascii_lowercase();
+        if !offered || !orbiters_core::vrchat_log::is_world_id(&world) {
             return Err(Refusal::NotOwned);
         }
-        ctl.world_feedback_ask(FeedbackAsk::Label { world: world.to_string(), label: label.to_string(), on, text: reason });
+        ctl.world_feedback_ask(FeedbackAsk::Label { world, label: label.to_string(), on, text: reason });
         Ok(())
     }
 
@@ -1194,6 +1198,11 @@ mod tests {
         assert_eq!(host.reserve_start(StartAsk::Shared { own: None }), Err(Refusal::NotHere));
         let to = Destination { world_id: WORLD.into(), instance: "1~private(usr_x)".into(), width: 1280, height: 720, profile: None };
         assert_eq!(host.commit_start(None, &to), Err(Refusal::NotOwned), "an instance the app did not make");
+        let generation = host.who(|who| who.generation);
+        host.made.lock().unwrap().push_back((generation, to.world_id.clone(), to.instance.clone()));
+        assert_eq!(host.commit_start(None, &to), Err(Refusal::NotSetUp), "one it made, where no shared start is");
+        host.made.lock().unwrap()[0].0 = generation + 1;
+        assert_eq!(host.commit_start(None, &to), Err(Refusal::NotOwned), "made for another account");
         assert_eq!((host.launch(1), host.close_launch(1)), (None, Err(Refusal::GameGone)), "a start the app did not make for it");
         let _ = std::fs::remove_dir_all(dir);
     }

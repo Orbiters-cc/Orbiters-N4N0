@@ -1,6 +1,6 @@
 """The two agent-client files a test build's bridge writes into: `~/.claude.json` and `~/.codex/config.toml`.
 
-A test program started in a sandbox session registers its own bridge there (crates/orbiters-desktop/src/bridge/clients.rs:
+A test program started in a sandbox session registers its own bridge there (crates/orbiters-desktop/src/addon/front_door/clients.rs:
 the `orbiters-vrchat` server, with the test build's port and token). Every other Claude Code and Codex session on this
 machine keeps writing these files during the session (SBX-2), so they are never put back as bytes: the session records the
 bridge's own entry as it was at the start and, at restore, puts back exactly that entry (or takes it away when there was

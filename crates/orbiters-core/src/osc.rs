@@ -1036,8 +1036,8 @@ impl OscService {
         *self.route.lent.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Which datagrams are taken, by their source: the VRChat bridge drops those of its own VRChats beside the person's,
-    /// which find these services over mDNS like any VRChat and would mix their avatar's values with the person's.
+    /// Which datagrams are taken, by their source: the app drops those of the VRChats started beside the person's, which
+    /// find these services over mDNS like any VRChat and would mix their avatar's values with the person's.
     pub fn set_datagram_filter(&self, filter: Option<DatagramFilter>) {
         *self.route.filter.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = filter.map(FilterSlot);
     }

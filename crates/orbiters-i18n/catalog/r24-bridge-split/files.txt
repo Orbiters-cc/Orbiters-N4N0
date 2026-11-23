@@ -2,7 +2,6 @@
 crates/orbiters-desktop/src/addon/mod.rs
 crates/orbiters-desktop/src/addon/shown.rs
 crates/orbiters-desktop/src/addon/host.rs
-crates/orbiters-desktop/src/addon/host/fake.rs
 crates/orbiters-desktop/src/addon/absent.rs
 crates/orbiters-desktop/src/addon/front_door/mod.rs
 crates/orbiters-desktop/src/addon/front_door/keys.rs

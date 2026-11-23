@@ -119,6 +119,9 @@ struct EngineLog {
     presents: Option<u64>,
     /// The size of the guest's last swapchain: what the game renders now (finding 10).
     swapchain: Option<(u32, u32)>,
+    /// The windows its window server says it shows, and the last line not whole yet.
+    windows: native::EngineWindows,
+    line: Vec<u8>,
 }
 
 /// Whether the game draws: the frames its Game session's record says it has shown, as they grow.
@@ -156,9 +159,6 @@ struct Mine {
     /// The engine's log file at the launch (the previous start's): the one found after it is this start's.
     engine_before: Option<(u64, u64)>,
     engine: Option<EngineLog>,
-    /// When the engine's log said the graphics server dropped this start's game: a loss once no frame came for
-    /// [`obelisk::PICTURE_LOST_AFTER`] since (R1: a context dropped and made again, a stall, a covered window are none).
-    dropped_at: Option<Instant>,
     /// The verified game.
     ident: Option<Ident>,
     /// This start's own VRChat log (its arguments name the launch link), which file it is and how long it was at the last
@@ -205,7 +205,6 @@ impl Mine {
         self.continuous = None;
         self.presents = None;
         self.presents_grew = None;
-        self.dropped_at = None;
         self.looked = None;
     }
 }
@@ -341,26 +340,22 @@ impl MacGame {
             if let Ok(file) = std::fs::File::open(obelisk::engine_log(&obelisk::home())) {
                 let key = file.metadata().ok().map(|m| file_key(&m));
                 if key.is_some() && key != mine.engine_before {
-                    mine.engine = Some(EngineLog { file, read: 0, tail: Vec::new(), presents: None, swapchain: None });
+                    mine.engine = Some(EngineLog { file, read: 0, tail: Vec::new(), presents: None, swapchain: None, windows: Default::default(), line: Vec::new() });
                 }
             }
         }
-        let read = mine.engine.as_mut().map(|engine| (read_engine_log(engine), engine.presents));
-        if let Some((lost, presents)) = read {
-            if let Some(presents) = presents {
+        let read = mine.engine.as_mut().and_then(|engine| {
+            read_engine_log(engine);
+            engine.presents
+        });
+        {
+            if let Some(presents) = read {
                 // The first count read (a backlog, or the first line) is where it stands, not a growth; a smaller count is
                 // a new swapchain counting from its own 0: its new base, not a growth.
                 if grown(mine.presents, presents) {
                     mine.presents_grew = Some(Instant::now());
                 }
                 mine.presents = Some(presents);
-            }
-            if lost && mine.dropped_at.is_none() {
-                mine.dropped_at = Some(Instant::now());
-            }
-            // a frame after the drop: the graphics came back
-            if mine.dropped_at.is_some_and(|at| mine.presents_grew.is_some_and(|grew| grew > at) || mine.grew.is_some_and(|grew| grew > at)) {
-                mine.dropped_at = None;
             }
         }
     }
@@ -385,9 +380,14 @@ impl MacGame {
         process(wsd).is_some_and(|p| p.parent == pid && p.birth == born) && native::game_window(&native::windows(), wsd).is_some_and(|w| w.id == id)
     }
 
-    /// The title bar of the game's window `window`, in points: from the size the game renders (`swapchain`) and the frame
-    /// when they say it, else none for a window covering its display and the engine's 32 otherwise.
+    /// The title bar of the game's window `window`, in points: the window's own, as its window server says it; else from
+    /// the size the game renders (`swapchain`) and the frame when they say it; else none for a window covering its display
+    /// and the engine's 32 otherwise.
     fn title_of(&self, window: &MacWindow, swapchain: Option<(u32, u32)>) -> f64 {
+        let said = self.mine.lock().unwrap().engine.as_ref().and_then(|e| e.windows.title());
+        if let Some(title) = said {
+            return title;
+        }
         swapchain
             .and_then(|(_, h)| native::title_from_guest(window.height, native::scale_of(window), h))
             .unwrap_or_else(|| native::title_points(window, native::display_frame(window)))
@@ -417,25 +417,32 @@ pub(crate) fn grown(before: Option<u64>, now: u64) -> bool {
     before.is_some_and(|before| now > before)
 }
 
-/// Reads what the held engine log gained since the last read, up to [`ENGINE_LOG_LOOK`] at a time (the rest next time):
-/// whether it says the game's graphics went.
-fn read_engine_log(engine: &mut EngineLog) -> bool {
+/// Reads what the held engine log gained since the last read, up to [`ENGINE_LOG_LOOK`] at a time (the rest next time).
+/// Whether the game's graphics went is the follower's one decision (`picture::of`).
+fn read_engine_log(engine: &mut EngineLog) {
     let len = engine.file.metadata().map_or(0, |m| m.len());
     if len <= engine.read || engine.file.seek(SeekFrom::Start(engine.read)).is_err() {
-        return false;
+        return;
     }
     let mut bytes = std::mem::take(&mut engine.tail);
     let before = bytes.len();
     let _ = (&mut engine.file).take(ENGINE_LOG_LOOK as u64).read_to_end(&mut bytes);
     engine.read += (bytes.len() - before) as u64;
+    for piece in bytes[before..].split_inclusive(|b| *b == b'\n') {
+        engine.line.extend_from_slice(piece);
+        if piece.ends_with(b"\n") {
+            let line = std::mem::take(&mut engine.line);
+            engine.windows.read(&String::from_utf8_lossy(&line));
+        } else if engine.line.len() > 1 << 16 {
+            engine.line.clear();
+        }
+    }
     let text = String::from_utf8_lossy(&bytes);
-    let lost = obelisk::renderer_lost(&text);
     // the last count said (each swapchain counts from its own 0: the largest would hide a new one's growth)
     engine.presents = obelisk::presents_last(&text).or(engine.presents);
     engine.swapchain = obelisk::swapchain_last(&text).or(engine.swapchain);
     // A line cut at the end is read again with what follows.
     engine.tail = bytes[bytes.len().saturating_sub(256)..].to_vec();
-    lost
 }
 
 impl Game for MacGame {
@@ -453,6 +460,7 @@ impl Game for MacGame {
             ..Default::default()
         };
         let own = self.own_launcher();
+        let lost = self.launch().is_some_and(|l| l.lost);
         match own {
             Some(launcher) => {
                 self.look(launcher, &library);
@@ -462,7 +470,8 @@ impl Game for MacGame {
                 let drawn = drawing(mine.continuous, mine.grew, mine.presents_grew, Instant::now());
                 // Lost only when the engine says so (or the game ends): frames that stop for a while (a long load, a
                 // suspended compositor) are no proof of drawing, which keeps the arrival from being given, and no loss.
-                seen.renderer_lost = mine.dropped_at.is_some_and(|at| at.elapsed().as_secs_f64() >= obelisk::PICTURE_LOST_AFTER);
+                // The one decision Home and the incident capture use too, of this very session (a quit accepted is none).
+                seen.renderer_lost = lost;
                 seen.desktop_mode = mine.args.as_ref().map(|a| a.iter().any(|x| x == "--no-vr"));
                 let mut mine = mine;
                 let link = mine.link.clone();
@@ -780,7 +789,7 @@ fn start_failure(refusal: Refusal) -> Failure {
         Refusal::StartRecords(wait) => records_failure(wait),
         Refusal::ProgramTooOld => Failure::new(
             "start_failed",
-            "What runs VRChat on this Mac is too old for the bridge (it cannot tell whether the game draws), so nothing was made or started.", // i18n: not shown (an AI client reads it)
+            "What runs VRChat on this Mac is too old for the bridge, so nothing was made or started.", // i18n: not shown (an AI client reads it)
             "Tell the person: Orbiters - N4N0 gets a newer version a little after it starts; reopen it, then call go_to_world again.", // i18n: not shown
         ),
         Refusal::NotSetUp | Refusal::NotHere => Failure::new("vrchat_not_installed", "VRChat is not set up on this Mac.", "Ask the person to set it up from Orbiters - N4N0's Home."), // i18n: not shown
@@ -844,7 +853,7 @@ mod tests {
     /// and a log replaced or cut ends what its follower said.
     #[test]
     fn only_the_recorded_launcher_and_its_own_whole_log_are_the_bridge_s() {
-        let record = |phase: &str| obelisk::SessionRecord { id: "s".into(), phase: phase.into(), game: Some(33466), seconds: None, frames: None, game_birth: Some((1795387812, 431)), shown: None, quit_accepted: None };
+        let record = |phase: &str| obelisk::SessionRecord { id: "s".into(), phase: phase.into(), game: Some(33466), seconds: None, frames: None, game_birth: Some((1795387812, 431)), shown: None, quit_accepted: None, account: None };
         assert!(record_names(&record("Running"), 33466, (1795387812, 431)));
         assert!(!record_names(&record("Running"), 33466, (1795387812, 432)), "the same number, another process");
         assert!(!record_names(&record("Running"), 33467, (1795387812, 431)));

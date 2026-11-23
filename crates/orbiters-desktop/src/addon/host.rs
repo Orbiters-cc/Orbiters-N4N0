@@ -397,6 +397,8 @@ pub struct LaunchSeen {
     pub failure: Option<String>,
     /// Nothing is attached to it any more.
     pub over: bool,
+    /// Its picture is gone for good, as the app judges it for Home too.
+    pub lost: bool,
 }
 
 /// The Orbiters environment the app talks to now.

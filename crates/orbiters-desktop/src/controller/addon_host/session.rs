@@ -91,9 +91,14 @@ fn refused(why: super::super::obelisk_cli::Refused) -> Refusal {
     }
 }
 
+/// Whether that session's picture is gone for good: the one decision there is.
+fn picture_lost(session: &str) -> bool {
+    super::super::picture::of(session) == super::super::picture::Picture::Lost
+}
+
 /// Whether the program has what a start for the add-on relies on.
 fn fit(mac: &super::super::launcher::MacMachine) -> Result<(), Refusal> {
-    let fits = mac.program().as_deref().and_then(obelisk::program_version).is_some_and(|v| obelisk::version_at_least(&v, CLI_SHOWN_FRAMES));
+    let fits = mac.program().as_deref().and_then(obelisk::program_version).is_some_and(|v| obelisk::version_at_least(&v, CLI_SHOWN_FRAMES) && obelisk::version_at_least(&v, obelisk::LEAST));
     fits.then_some(()).ok_or(Refusal::ProgramTooOld)
 }
 
@@ -476,6 +481,7 @@ impl Session {
 
     fn launch_seen(&self, id: u64) -> Option<LaunchSeen> {
         self.core.mac(|mac| mac.play().launch(id)).flatten().map(|l| LaunchSeen {
+            lost: l.session.as_deref().is_some_and(picture_lost),
             launcher: l.launcher,
             session: l.session,
             running: l.running,

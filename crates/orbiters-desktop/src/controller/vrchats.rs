@@ -236,6 +236,8 @@ impl super::Controller {
         if let Some(pid) = pid {
             anyhow::ensure!(self.sides.roster().iter().any(|r| r.pid == pid), "{}", orbiters_i18n::tr("That VRChat is not running any more."));
         }
+        // Their choice comes before anybody's loan.
+        self.person_takes_camera();
         let default = roster::default_target(&self.sides.roster()).map(|r| r.pid);
         // Choosing their own again is the default, which follows them when it restarts.
         self.sides.choose(pid.filter(|p| Some(*p) != default));

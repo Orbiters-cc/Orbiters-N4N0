@@ -2,32 +2,64 @@
 //! window, and OSC to its input port.
 
 use super::capture;
-use super::game::{Failure, Find, Game, GameWindow, LaunchPlan, OscArg, PictureFiles, Seen, Shot, WorldPage};
+use super::game::{CaptureSeen, Failure, Find, Game, GameWindow, LaunchPlan, OscArg, PictureFiles, ReconstructionSeen, Seen, Shot, WorldPage};
 use super::input::Input;
 use super::win;
-use crate::addon::host::{CaptureId, Host, LoanAsk, OscTarget, OwnedGame, Refusal, StartAsk, State, VrchatRefusal, WorldQuery};
+use crate::addon::host::{CaptureHandle, Class, DrivenBy, GameHandle, GameSeen, Host, InstanceHandle, Refusal, Seat, Start, State, To, VrchatRefusal, WorldQuery};
 use orbiters_core::maps::{Spotlight, WorldList};
 use orbiters_core::settings::{Photo3dLength, PictureMode};
-use orbiters_core::vrchat_head::{complete_args, read_head};
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-/// How far into VRChat's log its command line is, at most.
-const LOG_HEAD: usize = 256 * 1024;
 /// VRChat's camera over OSC: where it stands, and whether it is open.
 pub(super) const POSE: &str = "/usercamera/Pose";
+/// How long the list of the bridge's own pictures is good for.
+const PICTURES_FOR: Duration = Duration::from_secs(2);
+
+/// The bridge's own pictures, as the app's record has them: which folder is which handle.
+#[derive(Default)]
+pub(super) struct Pictures {
+    known: Mutex<(Option<Instant>, Vec<(PathBuf, CaptureHandle)>)>,
+}
+
+impl Pictures {
+    fn now(&self, host: &dyn Host) -> Vec<(PathBuf, CaptureHandle)> {
+        let mut known = self.known.lock().unwrap();
+        if known.0.is_none_or(|t| t.elapsed() > PICTURES_FOR) {
+            *known = (Some(Instant::now()), host.captures().into_iter().map(|c| (c.dir, c.handle)).collect());
+        }
+        known.1.clone()
+    }
+
+    /// The picture in `dir`, when the app says it is the bridge's.
+    pub(super) fn handle(&self, host: &dyn Host, dir: &Path) -> Option<CaptureHandle> {
+        self.now(host).into_iter().find(|(d, _)| d == dir).map(|(_, h)| h)
+    }
+
+    pub(super) fn dir(&self, host: &dyn Host, handle: &CaptureHandle) -> Option<PathBuf> {
+        self.now(host).into_iter().find(|(_, h)| h == handle).map(|(d, _)| d)
+    }
+
+    /// The folder they are in: the newest's.
+    pub(super) fn folder(&self, host: &dyn Host) -> PathBuf {
+        self.now(host).last().and_then(|(d, _)| d.parent().map(Path::to_path_buf)).unwrap_or_default()
+    }
+}
 
 pub struct RealGame {
     pub(super) host: Arc<dyn Host>,
     pub(super) exe: PathBuf,
     /// Where OSC to the game is sent from.
     sender: Mutex<Option<UdpSocket>>,
-    /// The log last looked at for its command line, and what it said.
-    desktop_mode: Mutex<(Option<PathBuf>, Option<bool>)>,
-    /// The recording the bridge's last picture started: its automatic stop stops that one, never the person's own
-    /// recording begun since (verify2-controller).
-    picture: Mutex<Option<u64>>,
+    /// The instances the app made, by world and instance.
+    made: Mutex<Vec<(String, String, InstanceHandle)>>,
+    /// The main session's VRChat, as the app started it.
+    game: Mutex<Option<GameHandle>>,
+    /// The bridge's last picture: what its automatic stop stops, never the person's own recording (verify2-controller).
+    picture: Mutex<Option<CaptureHandle>>,
+    pub(super) pictures: Pictures,
 }
 
 /// The app is closing.
@@ -35,76 +67,162 @@ pub(super) fn closing() -> Failure {
     Failure::new("app_closing", "Orbiters - N4N0 is closing.", "Stop here.") // i18n: not shown
 }
 
+/// What a kind of thing is called, for an agent to tell the person which permission it is.
+fn class_name(class: Class) -> &'static str {
+    match class {
+        Class::Instances => "Making private instances", // i18n: not shown (an AI client reads it)
+        Class::Labels => "Labelling worlds", // i18n: not shown (an AI client reads it)
+        Class::Publish => "Publishing to Orbiters", // i18n: not shown (an AI client reads it)
+        Class::Delete => "Deleting this bridge's own pictures' files", // i18n: not shown (an AI client reads it)
+        Class::Environment => "Switching Orbiters' environment", // i18n: not shown (an AI client reads it)
+    }
+}
+
 /// What the app refuses whatever was asked, as the agent reads it; `None` for what depends on the call.
 pub(super) fn common_failure(refusal: &Refusal) -> Option<Failure> {
-    match refusal {
-        Refusal::Closing => Some(closing()),
-        Refusal::NotAuthorised => Some(Failure::new(
+    Some(match refusal {
+        Refusal::Closing | Refusal::SessionOver => closing(),
+        Refusal::NotAuthorised => Failure::new(
             "bridge_closed",
             "The bridge is off in Orbiters - N4N0, or Orbiters no longer says this account has it.", // i18n: not shown (an AI client reads it in the tool's answer)
             "Wait 30 s, then call get_state: the bridge opens again by itself when it can.", // i18n: not shown (an AI client reads it in the tool's answer)
-        )),
-        _ => None,
+        ),
+        Refusal::Paused => Failure::new("paused_by_person", "The person paused the bridge in Orbiters - N4N0's Settings.", "Call wait_for with until not_paused.").retry_after(30), // i18n: not shown (an AI client reads it)
+        Refusal::NeedsPermission(class) => Failure::new(
+            "needs_permission",
+            format!("{} is off until the person allows it.", class_name(*class)), // i18n: not shown (an AI client reads it)
+            "Tell the person: Orbiters - N4N0's Settings, Experimental, the VRChat bridge's card, What agents may do. Only they can.", // i18n: not shown (an AI client reads it)
+        ),
+        Refusal::AskedPerson(class) => Failure::new(
+            "waiting_for_person",
+            format!("{} needs the person's yes: they were asked in Orbiters - N4N0, and nothing was done yet.", class_name(*class)), // i18n: not shown (an AI client reads it)
+            "Go on with something else and make the same call again in a minute: it is done once they said yes (the question lasts ten minutes). Publishing and deleting they can also allow once and for all, in its Settings, Experimental.", // i18n: not shown (an AI client reads it)
+        )
+        .retry_after(60),
+        Refusal::Declined(class) => Failure::new("declined_by_person", format!("The person said no. {} was not done.", class_name(*class)), "Leave it, and say so in your report."), // i18n: not shown (an AI client reads it)
+        Refusal::OrbitersSignedOut => Failure::new("orbiters_not_signed_in", "No Orbiters account is signed in in Orbiters - N4N0.", "Tell the person to sign in to Orbiters in its Settings."), // i18n: not shown (an AI client reads it)
+        _ => return None,
+    })
+}
+
+/// What a start was refused with, as the agent reads it.
+pub(super) fn start_failure(refusal: Refusal) -> Failure {
+    if let Some(failure) = common_failure(&refusal) {
+        return failure;
     }
+    match refusal {
+        Refusal::StartUnderWay => Failure::new("vrchat_starting", "A VRChat is starting on this profile already (from Orbiters' Home), or runs there.", "Wait a minute, then call get_state; or use another profile."), // i18n: not shown (an AI client reads it)
+        Refusal::PersonsVrchat => Failure::new("profile_in_use", "The person's own VRChat runs on this profile.", "Use another profile, or tell them."), // i18n: not shown (an AI client reads it)
+        Refusal::Full(most) => Failure::new("too_many_sessions", format!("As many VRChats run for the bridge as this computer is set to carry ({most})."), "Close a session you no longer need (close_session)."), // i18n: not shown (an AI client reads it)
+        Refusal::StartFailed(why) => Failure::new("launch_failed", format!("VRChat could not be started: {why}"), "Tell the person."), // i18n: not shown (an AI client reads it)
+        Refusal::NotYours => Failure::new("not_private_instance", "Orbiters - N4N0 did not make that instance for this bridge, or it is too old to start into.", "Call go_to_world again."), // i18n: not shown (an AI client reads it)
+        other => Failure::new("launch_failed", format!("{other:?}"), "Call get_state; tell the person if it stays."), // i18n: not shown (an AI client reads it)
+    }
+}
+
+/// Why a picture did not start, as the agent reads it.
+pub(super) fn picture_failure(refusal: Refusal) -> Failure {
+    if let Some(failure) = common_failure(&refusal) {
+        return failure;
+    }
+    match refusal {
+        Refusal::CameraClosed => Failure::new("camera_closed", "VRChat's camera is not open.", "press esc, screenshot, click the camera icon in the menu's bottom row, screenshot, click Stream Camera."), // i18n: not shown
+        Refusal::ChosenByPerson => Failure::new(
+            "app_in_use",
+            "The person chose this session's VRChat for their own 3D pictures in Orbiters - N4N0 (the capture element of its Photos & captures): the capture is theirs here until they choose another.", // i18n: not shown
+            "Walk, look and screenshot meanwhile (your input waits while they record), and try again later; tell the person if you need pictures now.", // i18n: not shown
+        )
+        .retry_after(120),
+        Refusal::PersonsVrchat => Failure::new(
+            "app_in_use",
+            "The person's own VRChat runs, which Orbiters - N4N0 follows: its capture is theirs, so no 3D picture can be taken in a side session meanwhile.", // i18n: not shown
+            "Walk, look and screenshot meanwhile, and try again once that VRChat is closed; tell the person if they want pictures now.", // i18n: not shown
+        )
+        .retry_after(300),
+        Refusal::TakenByPerson => Failure::new("app_in_use", "The person took Orbiters - N4N0's camera while this picture was starting: it is theirs.", "Walk, look and screenshot meanwhile, and try again later.").retry_after(60), // i18n: not shown
+        Refusal::Recording => Failure::new("picture_busy", "Orbiters - N4N0 is recording already (the person, or another session's picture).", "Try again in 30 s.").retry_after(30), // i18n: not shown
+        Refusal::Lent => Failure::new("picture_busy", "Another session is taking a 3D picture: one at a time on this computer.", "Try again in 30 s.").retry_after(30), // i18n: not shown
+        Refusal::NotFollowed => Failure::new("picture_did_not_start", "Orbiters - N4N0 did not follow this session's VRChat in time.", "Try again; if it stays, tell the person."), // i18n: not shown
+        Refusal::GameGone | Refusal::NotYours => Failure::new("vrchat_not_running", "This session's VRChat is not running in a world.", "Call get_state."), // i18n: not shown
+        Refusal::RecordsUnkept => Failure::new("picture_did_not_start", "Orbiters - N4N0 cannot keep its record of the bridge's pictures (its file cannot be read or written), so none is taken.", "Tell the person."), // i18n: not shown
+        Refusal::CaptureFailed(said) => Failure::new("picture_did_not_start", said, "Call get_state and try again; if it stays, tell the person."), // i18n: not shown
+        other => Failure::new("picture_did_not_start", format!("{other:?}"), "Call get_state and try again; if it stays, tell the person."), // i18n: not shown
+    }
+}
+
+pub(super) fn osc_failure(e: impl std::fmt::Display) -> Failure {
+    Failure::new(
+        "osc_failed",
+        format!("OSC to VRChat failed: {e}"), // i18n: not shown (the agent reads it, in English)
+        "Check get_state's osc_answers: OSC must be on in VRChat's Action Menu (r), Options, OSC.", // i18n: not shown (the agent reads it)
+    )
 }
 
 impl RealGame {
     pub fn new(host: Arc<dyn Host>, exe: PathBuf) -> Self {
-        Self { host, exe, sender: Mutex::new(None), desktop_mode: Mutex::new((None, None)), picture: Mutex::new(None) }
+        Self { host, exe, sender: Mutex::new(None), made: Mutex::default(), game: Mutex::new(None), picture: Mutex::new(None), pictures: Pictures::default() }
     }
 
-    /// Whether the game runs without VR, from the arguments VRChat's log starts with (`Arg: --no-vr`, `VR Disabled`).
-    fn desktop_mode(&self, log: Option<&PathBuf>) -> Option<bool> {
-        let log = log?;
-        let mut known = self.desktop_mode.lock().unwrap();
-        if known.0.as_ref() == Some(log) && known.1.is_some() {
-            return known.1;
+    /// The main session's VRChat, while the app says it is the bridge's.
+    fn own(&self) -> Option<(GameHandle, GameSeen)> {
+        let handle = self.game.lock().unwrap().clone()?;
+        match self.host.game(&handle) {
+            Ok(seen) => Some((handle, seen)),
+            Err(Refusal::NotYours | Refusal::SessionOver) => {
+                *self.game.lock().unwrap() = None;
+                None
+            }
+            Err(_) => None,
         }
-        let head = read_head(log, LOG_HEAD);
-        let said = desktop_mode_in(&head);
-        *known = (Some(log.clone()), said);
-        said
     }
 
-    /// Sends to the game's OSC input, where the app says it is.
+    /// The instance the app made, by what its game will say of it.
+    pub(super) fn made(&self, world: &str, instance: &str) -> Option<InstanceHandle> {
+        self.made.lock().unwrap().iter().find(|(w, i, _)| w == world && i == instance).map(|(_, _, h)| h.clone())
+    }
+
+    /// Sends to the game's OSC input, where the app says it is: only to a VRChat of the bridge's own.
     fn send_osc_all(&self, address: &str, args: Vec<rosc::OscType>) -> Result<(), Failure> {
-        let failed = |e: String| {
-            Failure::new(
-                "osc_failed",
-                format!("OSC to VRChat failed: {e}"), // i18n: not shown (the agent reads it, in English)
-                "Check get_state's osc_answers: OSC must be on in VRChat's Action Menu (r), Options, OSC.", // i18n: not shown (the agent reads it)
-            )
-        };
-        let to = match self.host.state().osc {
-            OscTarget::Off => return Err(Failure::new("osc_off", "OSC is off in Orbiters - N4N0.", "Tell the person to turn it on in its Settings.")), // i18n: not shown (the agent reads it)
-            OscTarget::NotFound => return Err(failed("VRChat was not found on the network yet".into())), // i18n: not shown (the agent reads it, in English)
-            OscTarget::At(to) => to,
-        };
+        let to = self.own().and_then(|(_, seen)| seen.osc).ok_or_else(|| osc_failure("VRChat was not found on the network yet, or OSC is off in Orbiters - N4N0"))?; // i18n: not shown (the agent reads it)
         let packet = rosc::OscPacket::Message(rosc::OscMessage { addr: address.to_string(), args });
-        let bytes = rosc::encoder::encode(&packet).map_err(|e| failed(e.to_string()))?;
+        let bytes = rosc::encoder::encode(&packet).map_err(osc_failure)?;
         let mut sender = self.sender.lock().unwrap();
         if sender.is_none() {
             // Its game is on this computer: nothing is bound beyond it.
-            *sender = Some(UdpSocket::bind(("127.0.0.1", 0)).map_err(|e| failed(e.to_string()))?);
+            *sender = Some(UdpSocket::bind(("127.0.0.1", 0)).map_err(osc_failure)?);
         }
-        sender.as_ref().expect("bound above").send_to(&bytes, to).map(drop).map_err(|e| failed(e.to_string()))
+        sender.as_ref().expect("bound above").send_to(&bytes, to).map(drop).map_err(osc_failure)
     }
 
-    /// The capture a session folder is, for the app.
-    pub(super) fn capture_of(&self, session: &Path) -> Option<CaptureId> {
-        CaptureId::of(session, &self.host.state().captures)
+    /// The bridge's own last picture, as its recording is now; what the app records otherwise is only known to record.
+    pub(super) fn recording(&self, state: &State) -> CaptureSeen {
+        let mine = self.picture.lock().unwrap().clone().and_then(|h| self.host.capture(&h).ok());
+        match mine {
+            Some(c) if c.state != "idle" || !state.recording => CaptureSeen { state: c.state, session: c.dir, frames: c.frames, keyframes: c.keyframes, no_strip: c.no_strip, error: c.error },
+            // Somebody else's: the person's, or another session's.
+            other => CaptureSeen { state: if state.recording { "recording" } else { "idle" }.into(), session: other.and_then(|c| c.dir), ..Default::default() }, // i18n: not shown (a state's word)
+        }
     }
-}
 
-/// What VRChat's log says of VR: `None` until it listed its arguments.
-fn desktop_mode_in(head: &str) -> Option<bool> {
-    if head.lines().any(|l| l.ends_with("Arg: --no-vr") || l.ends_with("VR Disabled")) {
-        return Some(true);
+    pub(super) fn take(&self, game: &GameHandle, length: Photo3dLength, mode: PictureMode) -> Result<(), Failure> {
+        let capture = self.host.start_capture(game, length, mode).map_err(picture_failure)?;
+        *self.picture.lock().unwrap() = Some(capture);
+        Ok(())
     }
-    head.lines()
-        .any(|l| l.contains("Launching with args:"))
-        .then_some(false)
-        .filter(|_| head.lines().any(|l| l.contains("VR Enabled") || l.contains("Starting VR")))
+
+    /// What the app says of itself that every game's view has.
+    pub(super) fn base(&self, state: &State) -> Seen {
+        let dir = |h: &CaptureHandle| self.pictures.dir(&*self.host, h);
+        Seen {
+            // Its id alone is the bridge's to know: what its private instances are checked against.
+            vrchat_user: state.vrchat_user.clone().map(|id| (id, "the VRChat account signed in in Orbiters - N4N0".to_string())), // i18n: not shown (an AI client reads it)
+            reconstruction: state.reconstruction.as_ref().and_then(|r| Some(ReconstructionSeen { session: dir(&r.capture)?, stage: r.stage.clone(), progress: r.progress })),
+            queue: state.queue.iter().filter_map(dir).collect(),
+            queue_waits_for: state.queue_waits_for.clone(),
+            steamvr: state.steamvr,
+            ..Default::default()
+        }
+    }
 }
 
 /// What the app refused of VRChat's API as the agent reads it.
@@ -114,7 +232,8 @@ pub(super) fn api_failure(refusal: Refusal, doing: &str) -> Failure {
     }
     let vrchat = match refusal {
         Refusal::Vrchat(vrchat) => vrchat,
-        other => VrchatRefusal::Other(format!("{other:?}")),
+        Refusal::TooSoon(wait) => VrchatRefusal::RateLimited(wait),
+        _ => VrchatRefusal::Other,
     };
     match vrchat {
         VrchatRefusal::RateLimited(wait) => {
@@ -133,22 +252,10 @@ pub(super) fn api_failure(refusal: Refusal, doing: &str) -> Failure {
             "Check the id with find_worlds, or go on with the next world.", // i18n: not shown
         ),
         VrchatRefusal::Unavailable => Failure::new("vrchat_unavailable", "VRChat's API could not be reached.", "Try again in a minute.").retry_after(60), // i18n: not shown
-        VrchatRefusal::Refused(status, said) => {
-            Failure::new("vrchat_refused", format!("VRChat refused ({status}): {said}"), "Go on with the next world. If it happens for all, tell the person.") // i18n: not shown
+        VrchatRefusal::Refused(status) => {
+            Failure::new("vrchat_refused", format!("VRChat refused ({status})."), "Go on with the next world. If it happens for all, tell the person.") // i18n: not shown
         }
-        VrchatRefusal::Other(error) => Failure::new("vrchat_api_error", format!("{doing} failed: {error}"), "Try again later, or go on with the next world."), // i18n: not shown
-    }
-}
-
-/// What the app says of itself that every game's view has.
-pub(super) fn seen_of(state: &State) -> Seen {
-    Seen {
-        vrchat_user: state.vrchat_user.clone(),
-        reconstruction: state.reconstruction.clone(),
-        queue: state.queue.clone(),
-        queue_waits_for: state.queue_waits_for.clone(),
-        steamvr: state.steamvr,
-        ..Default::default()
+        VrchatRefusal::Other => Failure::new("vrchat_api_error", format!("{doing} failed."), "Try again later, or go on with the next world."), // i18n: not shown
     }
 }
 
@@ -158,54 +265,58 @@ impl Game for RealGame {
     }
 
     fn launch_args(&self, pid: u32) -> Option<Vec<String>> {
-        // The pid and the log from one view of the app's: the log of that process, never another's.
-        let followed = self.host.state().followed;
-        if followed.pid != Some(pid) {
-            return None;
-        }
-        complete_args(&read_head(&followed.log?, LOG_HEAD))
+        // The app bound that very process to this start by its own log's arguments, or says nothing.
+        let (_, seen) = self.own()?;
+        (seen.pid == Some(pid)).then(|| seen.started_into.into_iter().collect())
     }
 
     fn seen(&self) -> Seen {
         let state = self.host.state();
-        let base = seen_of(&state);
-        let f = state.followed;
-        Seen {
-            // Arrival is proven only where it must be (a Mac's own game).
-            arrival: None,
-            running: f.running,
-            pid: f.pid,
-            log_found: f.log_found,
-            world_id: f.world_id,
-            world_name: f.world_name,
-            instance: f.instance,
-            in_world: f.in_world,
-            local_player: f.local_player,
-            avatar_name: f.avatar_name,
-            others: f.others,
-            desktop_mode: if f.running { self.desktop_mode(f.log.as_ref()) } else { None },
-            osc_found: state.osc_found,
-            camera_pose_known: state.camera_pose_known,
-            speed: f.speed,
-            capture: state.capture,
-            session_account: None,
-            needs_sign_in: false,
-            renderer_lost: false,
-            start_failed: None,
-            ..base
+        let base = Seen { capture: self.recording(&state), ..self.base(&state) };
+        match self.own().map(|(_, seen)| seen).filter(|seen| seen.pid.is_some()) {
+            Some(own) => Seen {
+                running: true,
+                pid: own.pid,
+                log_found: own.log_found,
+                world_id: own.place.world_id,
+                world_name: own.place.world_name,
+                instance: own.place.instance,
+                in_world: own.place.in_world,
+                local_player: own.place.local_player,
+                avatar_name: own.place.avatar_name,
+                others: own.place.others,
+                desktop_mode: own.desktop,
+                osc_found: own.osc_found,
+                camera_pose_known: own.camera_pose_known,
+                speed: own.speed,
+                ..base
+            },
+            // A VRChat that is not the bridge's is only known to run: where it is and whose it is are the person's.
+            None => {
+                let theirs = match &state.games {
+                    Some(games) => games.iter().find(|g| g.driver == DrivenBy::Person).map(|g| g.pid),
+                    None => orbiters_booster::vrchat::pids().first().copied(),
+                };
+                Seen { running: theirs.is_some(), pid: theirs, log_found: true, ..base }
+            }
         }
     }
 
     fn camera_open(&self) -> Option<bool> {
-        self.host.camera_open()
+        self.host.camera(&self.own()?.0).ok()?.open
     }
 
     fn capture_kit(&self) -> Option<bool> {
-        self.host.capture_kit()
+        self.host.camera(&self.own()?.0).ok()?.kit
     }
 
     fn create_private_instance(&self, world: &str, region: &str) -> Result<String, Failure> {
-        self.host.create_private_instance(world, region).map_err(|e| api_failure(e, "making the instance")) // i18n: not shown
+        let made = self.host.create_private_instance(world, region).map_err(|e| api_failure(e, "making the instance"))?; // i18n: not shown
+        let mut known = self.made.lock().unwrap();
+        known.push((world.to_string(), made.instance.clone(), made.handle));
+        let old = known.len().saturating_sub(64);
+        known.drain(..old);
+        Ok(made.instance)
     }
 
     fn find_worlds(&self, find: &Find, page: usize) -> Result<WorldPage, Failure> {
@@ -225,24 +336,12 @@ impl Game for RealGame {
     }
 
     fn launch(&self, plan: &LaunchPlan) -> Result<(), Failure> {
-        // Beside the bridge's side sessions, Steam would start nothing (a game runs once there): VRChat's own launcher, with
-        // the default profile named so that a running VRChat is never handed the link instead.
-        let sides_run = self.host.state().owned.iter().any(|g| g.pid.is_some());
-        let profile = plan.profile.unwrap_or(0);
-        // Claimed like Home's starts: never a second VRChat on a profile one is starting on.
-        let lease = self.host.reserve_start(StartAsk::Main { profile, vr: plan.vr }).map_err(|refusal| {
-            common_failure(&refusal).unwrap_or_else(|| Failure::new("vrchat_starting", "A VRChat is starting on this profile already (from Orbiters' Home).", "Wait a minute, then call get_state.")) // i18n: not shown (an AI client reads it in the tool's answer)
-        })?;
-        let started = if sides_run {
-            let plan = LaunchPlan { profile: Some(profile), ..plan.clone() };
-            win::start_vrchat_beside(&plan.args())
-        } else {
-            win::start_vrchat(&plan.args())
-        };
-        if started.is_err() {
-            self.host.abandon_start(lease);
-        }
-        started
+        let to = self.made(&plan.world_id, &plan.instance).map(To::Made).ok_or_else(|| start_failure(Refusal::NotYours))?;
+        let start = Start { seat: Seat::Main { profile: plan.profile.unwrap_or(0), vr: plan.vr }, to, width: plan.width, height: plan.height };
+        // Its last VRChat is over by now (the tools closed it): the app judges that, and whether the start can be made.
+        let game = self.host.start_game(None, &start).map_err(start_failure)?;
+        *self.game.lock().unwrap() = Some(game);
+        Ok(())
     }
 
     fn window(&self, pid: u32) -> Option<GameWindow> {
@@ -282,10 +381,11 @@ impl Game for RealGame {
     }
 
     fn osc_target(&self) -> Option<std::net::SocketAddr> {
-        match self.host.state().osc {
-            OscTarget::At(to) => Some(to),
-            _ => None,
-        }
+        self.own()?.1.osc
+    }
+
+    fn chosen_by_person(&self) -> bool {
+        self.own().is_some_and(|(_, seen)| seen.chosen)
     }
 
     fn inject(&self, window: &GameWindow, input: &[Input]) -> Result<(), Failure> {
@@ -297,26 +397,15 @@ impl Game for RealGame {
     }
 
     fn take_picture(&self, length: Photo3dLength, mode: PictureMode) -> Result<(), Failure> {
-        match self.host.start_capture(length, mode) {
-            Ok(number) => {
-                *self.picture.lock().unwrap() = Some(number);
-                Ok(())
-            }
-            Err(Refusal::CameraClosed) => Err(Failure::new("camera_closed", "VRChat's camera is not open.", "press esc, screenshot, click the camera icon in the menu's bottom row, screenshot, click Stream Camera.")), // i18n: not shown
-            Err(refusal) => Err(common_failure(&refusal).unwrap_or_else(|| {
-                let said = match refusal {
-                    Refusal::CaptureFailed(said) => said,
-                    other => format!("{other:?}"),
-                };
-                Failure::new("picture_did_not_start", said, "Call get_state and try again; if it stays, tell the person.") // i18n: not shown
-            })),
-        }
+        let (game, _) = self.own().ok_or_else(|| picture_failure(Refusal::GameGone))?;
+        self.take(&game, length, mode)
     }
 
     fn stop_picture(&self) {
-        // Its own picture's recording only: nothing when it started none, or that one ended and another began.
-        let Some(number) = *self.picture.lock().unwrap() else { return };
-        self.host.stop_capture(number);
+        // Its own picture's recording only: nothing when it started none.
+        if let Some(capture) = self.picture.lock().unwrap().clone() {
+            let _ = self.host.stop_capture(&capture);
+        }
     }
 
     fn picture_files(&self, session: &Path) -> PictureFiles {
@@ -325,13 +414,12 @@ impl Game for RealGame {
             frames: stats.as_ref().map_or(0, |s| s.frames),
             keyframes: stats.as_ref().map_or(0, |s| s.keyframes),
             reconstructed: orbiters_core::reconstruction::read_report(session).is_some(),
-            failed: self.capture_of(session).and_then(|c| self.host.reconstruction_failed(&c)),
+            failed: self.pictures.handle(&*self.host, session).and_then(|c| self.host.capture(&c).ok()?.reconstruction_failed),
         }
     }
 
-    fn hold_reconstructions(&self, hold: bool) {
-        self.host.hold_reconstructions(hold);
-    }
+    /// The app does it by itself, for its own games' starts.
+    fn hold_reconstructions(&self, _hold: bool) {}
 
     fn lent_away(&self) -> bool {
         self.host.state().lent.is_some()
@@ -342,13 +430,13 @@ impl Game for RealGame {
     }
 
     fn camera_pose(&self) -> Option<[f32; 6]> {
-        self.host.camera_pose()
+        self.host.camera(&self.own()?.0).ok()?.pose
     }
 
     fn set_camera_pose(&self, pose: [f32; 6]) -> Result<(), Failure> {
+        let (game, _) = self.own().ok_or_else(|| osc_failure("VRChat is not running"))?; // i18n: not shown (the agent reads it)
         self.send_osc_all(POSE, pose.iter().map(|v| rosc::OscType::Float(*v)).collect())?;
-        self.host.camera_placed(pose);
-        Ok(())
+        self.host.camera_placed(&game, pose).map_err(|refusal| common_failure(&refusal).unwrap_or_else(|| osc_failure("Orbiters - N4N0 does not follow this VRChat now"))) // i18n: not shown (the agent reads it)
     }
 }
 
@@ -357,30 +445,42 @@ impl Game for RealGame {
 pub struct RealProjectsHost(pub Arc<dyn Host>);
 
 fn words(refusal: Refusal) -> String {
+    if let Some(failure) = common_failure(&refusal) {
+        return failure.message;
+    }
     match refusal {
-        Refusal::Closing => "Orbiters - N4N0 is closing.".to_string(), // i18n: not shown (an AI client reads it in the tool's answer)
-        Refusal::NotOfThisWorld => "That is not one of this world's own files on this computer.".to_string(), // i18n: not shown (an AI client reads it in the tool's answer)
-        Refusal::NotAuthorised => "The bridge is off in Orbiters - N4N0.".to_string(), // i18n: not shown (an AI client reads it in the tool's answer)
+        Refusal::NotYours | Refusal::NotOffered => "That is not one of this world's own files on this computer.".to_string(), // i18n: not shown (an AI client reads it in the tool's answer)
         Refusal::Failed(why) => why,
         other => format!("{other:?}"),
     }
 }
 
 impl super::projects::Host for RealProjectsHost {
-    fn upload_pictures(&self, world_id: String, world_name: String, paths: Vec<PathBuf>) -> Result<(), String> {
-        self.0.share_pictures(world_id, world_name, paths).map_err(words)
+    fn upload_pictures(&self, world_id: &str, names: &[String]) -> Result<(), String> {
+        let media = self.0.world_media(world_id).map_err(words)?;
+        let chosen: Option<Vec<_>> = names.iter().map(|n| media.newest.iter().find(|p| p.name == *n).map(|p| p.handle.clone())).collect();
+        self.0.share_media(&chosen.ok_or_else(|| words(Refusal::NotYours))?).map_err(words)
     }
 
-    fn upload_preview(&self, world_id: String, world_name: String, session: PathBuf) -> Result<(), String> {
-        self.0.share_preview(world_id, world_name, session).map_err(words)
+    fn upload_preview(&self, world_id: &str, name: &str) -> Result<(), String> {
+        let media = self.0.world_media(world_id).map_err(words)?;
+        let capture = media.captures.iter().find(|c| c.name == name).ok_or_else(|| words(Refusal::NotYours))?;
+        self.0.share_media(std::slice::from_ref(&capture.handle)).map_err(words)
     }
 
     fn uploads(&self, world_id: &str) -> serde_json::Value {
-        self.0.uploads(world_id)
+        self.0.world_media(world_id).map_or(serde_json::Value::Null, |m| serde_json::to_value(m.shares).unwrap_or_default())
     }
 
     fn world_here(&self, world_id: &str) -> serde_json::Value {
-        self.0.world_here(world_id)
+        let media = self.0.world_media(world_id).unwrap_or_default();
+        serde_json::json!({
+            "name": media.name,
+            "captures": media.captures.iter().map(|c| serde_json::json!({ "dir": c.name, "recorded_utc": c.recorded_utc, "splats": c.splats })).collect::<Vec<_>>(),
+            "pictures": media.pictures,
+            // The pictures that may be shared: these only.
+            "picture_files": media.newest.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+        })
     }
 
     fn changed(&self) {
@@ -388,25 +488,39 @@ impl super::projects::Host for RealProjectsHost {
     }
 }
 
-/// The app's grant, as the keeper asks for it.
+/// The app's grant, as the keeper asks for it: the app's own word, which it asks the server for by itself.
 pub struct RealFlag(pub Arc<dyn Host>);
+
+/// How long the app may take to hear from the server.
+const GRANT_WITHIN: Duration = Duration::from_secs(20);
 
 impl super::keeper::Flag for RealFlag {
     fn identity(&self) -> Option<String> {
-        self.0.authority().generation.map(|g| g.to_string())
+        self.0.authority().epoch.map(|g| g.to_string())
     }
 
     fn ask(&self) -> anyhow::Result<bool> {
-        self.0.confirm_grant()
+        let until = Instant::now() + GRANT_WITHIN;
+        loop {
+            let authority = self.0.authority();
+            if authority.asked {
+                return Ok(authority.allowed);
+            }
+            anyhow::ensure!(authority.epoch.is_some() && Instant::now() < until, "not known yet"); // i18n: not shown (read only for whether it failed: features.rs Grant::answered)
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     fn enabled(&self) -> bool {
         self.0.authority().enabled
     }
 
-    fn turn_off(&self) {
-        self.0.turn_off();
+    fn still(&self) -> bool {
+        self.0.authority().allowed
     }
+
+    /// The person's Stop: the app took it before it reached here, and turned the setting off itself.
+    fn turn_off(&self) {}
 }
 
 /// The app's world feedback, as the label tools ask for it.
@@ -414,93 +528,151 @@ pub struct RealFeedback(pub Arc<dyn Host>);
 
 impl super::game::Feedback for RealFeedback {
     fn account(&self) -> Option<super::game::FeedbackAccount> {
-        self.0.feedback_account()
+        let env = self.0.environment();
+        // Under which account is the person's to know: that there is one, and where, is enough here.
+        env.signed_in.then(|| super::game::FeedbackAccount { server: super::real_publish::server(env.development).api().to_string(), development: env.development, name: None, id: None })
     }
 
     fn show(&self, world: &str) {
-        self.0.feedback_show(world);
+        let _ = self.0.labels(world, true);
     }
 
     fn feedback(&self, world: &str) -> orbiters_n4n0_core::feedback::WorldFeedback {
-        self.0.feedback(world)
-    }
-
-    fn ask(&self, ask: orbiters_n4n0_core::feedback::FeedbackAsk) {
-        use orbiters_n4n0_core::feedback::FeedbackAsk;
-        match ask {
-            FeedbackAsk::Show { world } => self.0.feedback_show(&world),
-            FeedbackAsk::Label { world, label, on, text } => {
-                let _ = self.0.label(&world, &label, on, text);
-            }
-            // A like or a comment is the person's alone: no tool asks for one, and the app has no way to be asked.
-            FeedbackAsk::Like { .. } | FeedbackAsk::Comment { .. } | FeedbackAsk::Uncomment { .. } => {}
+        use orbiters_n4n0_core::feedback::{LabelCount, WorldFeedback};
+        match self.0.labels(world, false) {
+            Ok(known) => WorldFeedback {
+                world: world.to_string(),
+                loading: known.loading,
+                labels: known.labels.into_iter().map(|(id, count, mine)| LabelCount { id, count, mine }).collect(),
+                justification: known.reason,
+                pending: known.pending,
+                error: known.error,
+                ..Default::default()
+            },
+            Err(refusal) => WorldFeedback { world: world.to_string(), error: Some(label_failure(refusal).message), ..Default::default() },
         }
     }
+
+    fn ask(&self, ask: orbiters_n4n0_core::feedback::FeedbackAsk) -> Result<(), Failure> {
+        use orbiters_n4n0_core::feedback::FeedbackAsk;
+        match ask {
+            FeedbackAsk::Show { world } => self.0.labels(&world, true).map(drop),
+            FeedbackAsk::Label { world, label, on, text } => self.0.label(&world, &label, on, text),
+            // A like or a comment is the person's alone: no tool asks for one, and the app has no way to be asked.
+            FeedbackAsk::Like { .. } | FeedbackAsk::Comment { .. } | FeedbackAsk::Uncomment { .. } => Ok(()),
+        }
+        .map_err(label_failure)
+    }
 }
 
-/// A game of a side session as the app is told of it.
-pub(super) fn owned(session: String, profile: u32, osc: (u16, u16)) -> OwnedGame {
-    OwnedGame { session, profile, osc_in: osc.0, osc_out: osc.1, pid: None, log: None, query: None }
-}
-
-pub(super) fn loan(session: String, pid: u32, query: std::net::SocketAddr, values: orbiters_core::osc::Latest) -> LoanAsk {
-    LoanAsk { session, pid, query, values }
+fn label_failure(refusal: Refusal) -> Failure {
+    common_failure(&refusal).unwrap_or_else(|| match refusal {
+        Refusal::NotOffered => Failure::new(
+            "not_seen_here",
+            "Orbiters - N4N0 has not seen a VRChat of this bridge's in that world (it keeps the worlds it saw them in from this version on): labels are only for worlds you saw yourself.", // i18n: not shown (an AI client reads it)
+            "go_to_world to it and look around with screenshots first, then label it.", // i18n: not shown (an AI client reads it)
+        ),
+        other => Failure::new("labels_not_taken", format!("{other:?}"), "Tell the person if it stays."), // i18n: not shown (an AI client reads it)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::addon::host::fake::Fake;
+    use crate::addon::host::{GameLine, Place};
+
+    fn plan() -> LaunchPlan {
+        LaunchPlan { world_id: "wrld_x".into(), instance: "1~private(usr_x)".into(), width: 1280, height: 720, profile: None, osc: None, vr: false }
+    }
+
+    /// A game the app started for the bridge.
+    fn started(host: &Arc<Fake>) -> RealGame {
+        let game = RealGame::new(host.clone(), PathBuf::new());
+        game.create_private_instance("wrld_x", "eu").unwrap();
+        game.launch(&plan()).unwrap();
+        game
+    }
 
     /// verify2-controller: closing a bridge session stops the bridge's own picture's recording, never another.
     #[test]
     fn the_bridges_stop_names_its_own_recording_only() {
         let host = Arc::new(Fake::default());
-        let game = RealGame::new(host.clone(), PathBuf::new());
+        let game = started(&host);
         game.stop_picture();
-        assert!(host.asked.lock().unwrap().is_empty(), "it started no picture: it stops nothing");
+        assert!(!host.asked.lock().unwrap().iter().any(|a| a.contains("stop")), "it started no picture: it stops nothing");
         game.take_picture(Photo3dLength::Quick, PictureMode::World).unwrap();
         game.stop_picture();
-        assert_eq!(host.asked.lock().unwrap().as_slice(), ["start_capture", "stop_capture 1"]);
+        assert_eq!(host.asked.lock().unwrap().as_slice(), ["create_private_instance", "start_game false made Main { profile: 0, vr: false }", "start_capture", "stop_capture"]);
     }
 
+    /// Only into an instance the app made for it.
     #[test]
-    fn the_logs_own_arguments_say_whether_it_runs_without_vr() {
-        // As in VRChat's log of 2026-11-04.
-        let desktop = "2026.11.04 22:01:04 Debug      -  Launching with args: 4\n2026.11.04 22:01:04 Debug      -  Arg: C:\\Steam\\VRChat.exe\n2026.11.04 22:01:04 Debug      -  Arg: --no-vr\n2026.11.04 22:01:04 Debug      -  VR Disabled\n";
-        assert_eq!(desktop_mode_in(desktop), Some(true));
-        assert_eq!(desktop_mode_in("nothing yet"), None);
+    fn a_start_goes_only_into_an_instance_the_app_made() {
+        let host = Arc::new(Fake::default());
+        let game = RealGame::new(host.clone(), PathBuf::new());
+        assert_eq!(game.launch(&plan()).unwrap_err().code, "not_private_instance");
+        assert!(host.asked.lock().unwrap().is_empty(), "the app is not even asked");
+    }
+
+    /// A VRChat that is not the bridge's is only known to run.
+    #[test]
+    fn nothing_of_the_person_s_vrchat_is_read() {
+        let host = Arc::new(Fake::default());
+        host.state.lock().unwrap().games = Some(vec![GameLine { pid: 77, profile: 0, desktop: Some(true), camera: Some(true), driver: DrivenBy::Person, mine: None, target: true, chosen: false }]);
+        let game = RealGame::new(host.clone(), PathBuf::new());
+        let seen = game.seen();
+        assert_eq!((seen.running, seen.pid), (true, Some(77)));
+        assert_eq!(Seen { running: false, pid: None, ..seen }, Seen { log_found: true, capture: CaptureSeen { state: "idle".into(), ..Default::default() }, ..Default::default() });
+        assert_eq!((game.camera_open(), game.capture_kit(), game.camera_pose(), game.osc_target(), game.launch_args(77)), (None, None, None, None, None));
+        assert_eq!(game.osc("/input/Jump", OscArg::Int(1)).unwrap_err().code, "osc_failed");
+        assert_eq!(game.take_picture(Photo3dLength::Quick, PictureMode::World).unwrap_err().code, "vrchat_not_running");
     }
 
     #[test]
     fn the_apis_errors_tell_the_agent_what_to_do() {
-        let failure = api_failure(Refusal::Vrchat(VrchatRefusal::RateLimited(std::time::Duration::from_secs(61))), "making the instance");
+        let failure = api_failure(Refusal::Vrchat(VrchatRefusal::RateLimited(Duration::from_secs(61))), "making the instance");
         assert_eq!((failure.code, failure.retry_after_s), ("rate_limited", Some(61)));
         assert_eq!(api_failure(Refusal::Vrchat(VrchatRefusal::SignedOut), "x").code, "vrchat_not_signed_in");
         assert_eq!(api_failure(Refusal::Vrchat(VrchatRefusal::NotFound), "x").code, "world_not_found");
-        assert_eq!(api_failure(Refusal::Vrchat(VrchatRefusal::Other("something else".into())), "x").code, "vrchat_api_error");
+        assert_eq!(api_failure(Refusal::Vrchat(VrchatRefusal::Other), "x").code, "vrchat_api_error");
         assert_eq!(api_failure(Refusal::Closing, "x").code, "app_closing");
         assert_eq!(api_failure(Refusal::NotAuthorised, "x").code, "bridge_closed");
+    }
+
+    /// What needs the person's word says so, with what the agent can do about it, whichever tool was asked.
+    #[test]
+    fn what_the_person_has_to_allow_is_said_as_such() {
+        for (refusal, code, wait) in [
+            (Refusal::NeedsPermission(Class::Instances), "needs_permission", None),
+            (Refusal::AskedPerson(Class::Publish), "waiting_for_person", Some(60)),
+            (Refusal::Declined(Class::Delete), "declined_by_person", None),
+            (Refusal::Paused, "paused_by_person", Some(30)),
+        ] {
+            let failure = api_failure(refusal.clone(), "x");
+            assert_eq!((failure.code, failure.retry_after_s), (code, wait));
+            assert_eq!((start_failure(refusal.clone()).code, picture_failure(refusal.clone()).code, label_failure(refusal).code), (code, code, code));
+        }
     }
 
     /// OSC to the main session's game goes from the bridge itself to where the app says that game listens, and nowhere
     /// while it does not say.
     #[test]
-    fn osc_goes_to_the_game_the_app_follows() {
+    fn osc_goes_to_the_bridge_s_own_game() {
         let host = Arc::new(Fake::default());
-        let game = RealGame::new(host.clone(), PathBuf::new());
-        assert_eq!(game.osc("/input/Jump", OscArg::Int(1)).unwrap_err().code, "osc_off");
-        host.state.lock().unwrap().osc = OscTarget::NotFound;
+        let game = started(&host);
         assert_eq!(game.osc("/input/Jump", OscArg::Int(1)).unwrap_err().code, "osc_failed");
         let vrchat = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
-        vrchat.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-        host.state.lock().unwrap().osc = OscTarget::At(vrchat.local_addr().unwrap());
+        vrchat.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let handle = game.own().unwrap().0;
+        host.set_game(&handle, GameSeen { pid: Some(5), osc: Some(vrchat.local_addr().unwrap()), place: Place { in_world: true, ..Default::default() }, ..Default::default() });
         game.osc("/input/Jump", OscArg::Int(1)).unwrap();
         let mut bytes = [0u8; 128];
         let n = vrchat.recv(&mut bytes).unwrap();
         let (_, packet) = rosc::decoder::decode_udp(&bytes[..n]).unwrap();
         assert!(matches!(packet, rosc::OscPacket::Message(m) if m.addr == "/input/Jump" && m.args == [rosc::OscType::Int(1)]));
         game.set_camera_pose([1.0, 2.0, 3.0, 0.0, 0.0, 0.0]).unwrap();
-        assert_eq!(host.asked.lock().unwrap().as_slice(), ["camera_placed"]);
+        assert_eq!(host.asked.lock().unwrap().last().unwrap(), "camera_placed");
+        assert!(game.seen().in_world && game.seen().pid == Some(5));
     }
 }

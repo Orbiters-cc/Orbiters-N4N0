@@ -717,6 +717,9 @@ pub struct Snapshot {
     /// The experimental VRChat bridge, the app's add-on (`crate::addon`): only filled in for an account the server says has it.
     #[serde(default)]
     pub bridge: crate::addon::shown::Status,
+    /// What the person allowed the add-on, what it asks them, and what it did with it.
+    #[serde(default)]
+    pub addon_consent: crate::addon::shown::Consent,
     /// What the panels around VRChat's menus last said of themselves.
     #[serde(default)]
     pub orbit: Slice<OrbitStatus>,
@@ -888,7 +891,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, camera_tools, explorer, projects_changed, window_rest],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, camera_tools, explorer, projects_changed, window_rest],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -983,6 +986,7 @@ impl Snapshot {
             cleanup: None,
             vr_audio: Default::default(),
             bridge: Default::default(),
+            addon_consent: Default::default(),
         }
     }
 

@@ -6,21 +6,31 @@ use std::sync::Mutex;
 pub struct Fake {
     pub state: Mutex<State>,
     pub authority: Mutex<Authority>,
-    /// What the server answers; `None`: out of reach.
-    pub grant: Mutex<Option<bool>>,
+    /// What each game is, by the handle [`Fake::add_game`] gave.
+    pub games: Mutex<Vec<(GameHandle, GameSeen)>>,
+    pub captures: Mutex<Vec<OwnCapture>>,
+    /// What a capture's start is refused with.
+    pub no_capture: Mutex<Option<Refusal>>,
+    /// What an effect that asks the person is refused with.
+    pub consent: Mutex<Option<Refusal>>,
+    pub environment: Mutex<EnvironmentSeen>,
+    pub media: Mutex<MediaSeen>,
     /// What was asked of it, in order.
     pub asked: Mutex<Vec<String>>,
-    pub recordings: Mutex<u64>,
 }
 
 impl Default for Fake {
     fn default() -> Self {
         Self {
             state: Mutex::default(),
-            authority: Mutex::new(Authority { generation: Some(1), allowed: true, enabled: true }),
-            grant: Mutex::new(Some(true)),
+            authority: Mutex::new(Authority { epoch: Some(1), allowed: true, asked: true, enabled: true }),
+            games: Mutex::default(),
+            captures: Mutex::default(),
+            no_capture: Mutex::default(),
+            consent: Mutex::default(),
+            environment: Mutex::default(),
+            media: Mutex::default(),
             asked: Mutex::default(),
-            recordings: Mutex::default(),
         }
     }
 }
@@ -29,26 +39,33 @@ impl Fake {
     fn note(&self, what: impl Into<String>) {
         self.asked.lock().unwrap().push(what.into());
     }
+
+    /// The next game started is this one.
+    pub fn set_game(&self, game: &GameHandle, seen: GameSeen) {
+        for (h, s) in self.games.lock().unwrap().iter_mut().filter(|(h, _)| h == game) {
+            let _ = h;
+            *s = seen.clone();
+        }
+    }
+
+    fn consent(&self) -> Result<(), Refusal> {
+        self.consent.lock().unwrap().clone().map_or(Ok(()), Err)
+    }
+
+    fn known(&self, game: &GameHandle) -> Result<GameSeen, Refusal> {
+        self.games.lock().unwrap().iter().find(|(h, _)| h == game).map(|(_, s)| s.clone()).ok_or(Refusal::NotYours)
+    }
 }
 
 impl Host for Fake {
     fn authority(&self) -> Authority {
         *self.authority.lock().unwrap()
     }
-    fn confirm_grant(&self) -> anyhow::Result<bool> {
-        self.note("confirm_grant");
-        let answer = self.grant.lock().unwrap().ok_or_else(|| anyhow::anyhow!("out of reach"));
-        if let Ok(yes) = answer {
-            self.authority.lock().unwrap().allowed = yes;
-        }
-        answer
-    }
-    fn turn_off(&self) {
-        self.note("turn_off");
-        self.authority.lock().unwrap().enabled = false;
-    }
     fn state(&self) -> State {
         self.state.lock().unwrap().clone()
+    }
+    fn end(&self) {
+        self.note("end");
     }
     fn worlds(&self, _query: &WorldQuery, _page: usize) -> Result<WorldPage, Refusal> {
         Ok(WorldPage::default())
@@ -56,134 +73,114 @@ impl Host for Fake {
     fn world_groups(&self) -> Result<Vec<(String, String)>, Refusal> {
         Ok(Vec::new())
     }
-    fn create_private_instance(&self, _world: &str, _region: &str) -> Result<String, Refusal> {
+    fn create_private_instance(&self, _world: &str, _region: &str) -> Result<Made, Refusal> {
         self.note("create_private_instance");
-        Err(Refusal::Vrchat(VrchatRefusal::SignedOut))
+        self.consent()?;
+        Ok(Made { handle: InstanceHandle::issue(), instance: "1~private(usr_x)".into() })
     }
-    fn reserve_start(&self, ask: StartAsk) -> Result<StartLease, Refusal> {
-        self.note(format!("reserve_start {ask:?}"));
-        Ok(StartLease { kind: LeaseKind::Beside })
+    fn reserve_start(&self, own: Option<&GameHandle>) -> Result<LeaseHandle, Refusal> {
+        self.note(format!("reserve_start {}", own.is_some()));
+        Ok(LeaseHandle::issue())
     }
-    fn abandon_start(&self, _lease: StartLease) {
+    fn abandon_start(&self, _lease: &LeaseHandle) -> Result<(), Refusal> {
         self.note("abandon_start");
-    }
-    fn commit_start(&self, _lease: Option<StartLease>, _to: &Destination) -> Result<u64, Refusal> {
-        Err(Refusal::NotHere)
+        Ok(())
     }
     fn start_ready(&self) -> Option<Duration> {
         None
     }
-    fn launch(&self, _id: u64) -> Option<LaunchSeen> {
-        None
+    fn start_game(&self, lease: Option<LeaseHandle>, start: &Start) -> Result<GameHandle, Refusal> {
+        let to = match &start.to {
+            To::Home => "home",
+            To::Made(_) => "made",
+            To::Own { .. } => "own",
+        };
+        self.note(format!("start_game {} {to} {:?}", lease.is_some(), start.seat));
+        let handle = GameHandle::issue();
+        self.games.lock().unwrap().push((handle.clone(), GameSeen::default()));
+        Ok(handle)
     }
-    fn close_launch(&self, _id: u64) -> Result<(), Refusal> {
+    fn resume_game(&self, profile: u32) -> Result<GameHandle, Refusal> {
+        self.note(format!("resume_game {profile}"));
         Err(Refusal::GameGone)
     }
-    fn running_games(&self) -> Vec<u32> {
-        Vec::new()
+    fn game(&self, game: &GameHandle) -> Result<GameSeen, Refusal> {
+        self.known(game)
     }
-    fn report_game(&self, game: OwnedGame) {
-        let mut state = self.state.lock().unwrap();
-        state.owned.retain(|g| g.session != game.session);
-        state.owned.push(game);
+    fn close_game(&self, game: &GameHandle) -> Result<(), Refusal> {
+        self.note("close_game");
+        self.known(game).map(drop)
     }
-    fn relinquish_game(&self, session: &str) {
-        self.state.lock().unwrap().owned.retain(|g| g.session != session);
-    }
-    fn rename_game(&self, from: &str, to: &str) {
-        for game in self.state.lock().unwrap().owned.iter_mut().filter(|g| g.session == from) {
-            game.session = to.to_string();
-        }
-    }
-    fn expect_game(&self, _starting: bool) {}
-    fn set_main_game(&self, pid: Option<u32>) {
-        self.state.lock().unwrap().main = pid;
-    }
-    fn start_capture(&self, _length: Photo3dLength, _mode: PictureMode) -> Result<u64, Refusal> {
-        self.note("start_capture");
-        let mut recordings = self.recordings.lock().unwrap();
-        *recordings += 1;
-        Ok(*recordings)
-    }
-    fn stop_capture(&self, recording: u64) {
-        self.note(format!("stop_capture {recording}"));
-    }
-    fn lend_camera(&self, ask: LoanAsk) -> Result<(), Refusal> {
-        self.note(format!("lend_camera {}", ask.session));
-        Err(Refusal::PersonsVrchat)
-    }
-    fn return_camera(&self, session: &str) {
-        self.note(format!("return_camera {session}"));
-    }
-    fn hold_reconstructions(&self, hold: bool) {
-        self.note(format!("hold_reconstructions {hold}"));
-    }
-    fn camera_open(&self) -> Option<bool> {
-        None
-    }
-    fn capture_kit(&self) -> Option<bool> {
-        None
-    }
-    fn camera_pose(&self) -> Option<[f32; 6]> {
-        None
-    }
-    fn camera_placed(&self, _pose: [f32; 6]) {
-        self.note("camera_placed");
-    }
-    fn reconstruction_failed(&self, _capture: &CaptureId) -> Option<String> {
-        None
-    }
-    fn environment(&self) -> EnvironmentSeen {
-        EnvironmentSeen { development: true, server: "http://127.0.0.1:4100/".into(), website: String::new(), account: None, other_signed_in: false, labels_pending: 0 }
-    }
-    fn set_environment(&self, _development: bool) -> Result<(), Refusal> {
-        self.note("set_environment");
-        Err(Refusal::NotAuthorised)
-    }
-    fn publish(&self, capture: &CaptureId, _world_id: &str, _world_name: &str, _public: bool) -> Result<(), Refusal> {
-        self.note(format!("publish {}", capture.name()));
-        Err(Refusal::NotOwned)
-    }
-    fn published(&self, _capture: &CaptureId) -> PublishSeen {
-        PublishSeen::None
-    }
-    fn free_capture(&self, capture: &CaptureId, _everything: bool) -> Result<u64, Refusal> {
-        self.note(format!("free_capture {}", capture.name()));
-        Err(Refusal::NotOwned)
-    }
-    fn capture_size(&self, _capture: &CaptureId) -> u64 {
-        0
-    }
-    fn disks(&self) -> Vec<DiskSeen> {
-        Vec::new()
-    }
-    fn feedback_account(&self) -> Option<FeedbackAccount> {
-        None
-    }
-    fn feedback_show(&self, _world: &str) {}
-    fn feedback(&self, _world: &str) -> WorldFeedback {
-        WorldFeedback::default()
-    }
-    fn label(&self, _world: &str, label: &str, _on: bool, _reason: Option<String>) -> Result<(), Refusal> {
-        self.note(format!("label {label}"));
+    fn release_game(&self, game: &GameHandle) -> Result<(), Refusal> {
+        self.note("release_game");
+        self.games.lock().unwrap().retain(|(h, _)| h != game);
         Ok(())
     }
-    fn share_pictures(&self, _world_id: String, _world_name: String, _pictures: Vec<PathBuf>) -> Result<(), Refusal> {
-        Err(Refusal::NotOfThisWorld)
+    fn start_capture(&self, game: &GameHandle, _length: Photo3dLength, _mode: PictureMode) -> Result<CaptureHandle, Refusal> {
+        self.note("start_capture");
+        self.known(game)?;
+        match self.no_capture.lock().unwrap().clone() {
+            Some(refusal) => Err(refusal),
+            None => Ok(CaptureHandle::issue()),
+        }
     }
-    fn share_preview(&self, _world_id: String, _world_name: String, _capture: PathBuf) -> Result<(), Refusal> {
-        Err(Refusal::NotOfThisWorld)
+    fn stop_capture(&self, _capture: &CaptureHandle) -> Result<(), Refusal> {
+        self.note("stop_capture");
+        Ok(())
     }
-    fn uploads(&self, _world_id: &str) -> serde_json::Value {
-        serde_json::Value::Null
+    fn capture(&self, _capture: &CaptureHandle) -> Result<CaptureSeen, Refusal> {
+        Ok(CaptureSeen { state: "recording".into(), ..Default::default() })
     }
-    fn world_here(&self, _world_id: &str) -> serde_json::Value {
-        serde_json::Value::Null
+    fn captures(&self) -> Vec<OwnCapture> {
+        self.captures.lock().unwrap().clone()
+    }
+    fn camera(&self, game: &GameHandle) -> Result<CameraSeen, Refusal> {
+        self.known(game).map(|_| CameraSeen::default())
+    }
+    fn camera_placed(&self, game: &GameHandle, _pose: [f32; 6]) -> Result<(), Refusal> {
+        self.note("camera_placed");
+        self.known(game).map(drop)
+    }
+    fn environment(&self) -> EnvironmentSeen {
+        *self.environment.lock().unwrap()
+    }
+    fn set_environment(&self, development: bool) -> Result<(), Refusal> {
+        self.note(format!("set_environment {development}"));
+        self.consent()
+    }
+    fn publish(&self, _capture: &CaptureHandle, public: bool) -> Result<(), Refusal> {
+        self.note(format!("publish {public}"));
+        self.consent()
+    }
+    fn published(&self, _capture: &CaptureHandle) -> Result<PublishSeen, Refusal> {
+        Ok(PublishSeen::None)
+    }
+    fn free_capture(&self, _capture: &CaptureHandle, everything: bool) -> Result<u64, Refusal> {
+        self.note(format!("free_capture {everything}"));
+        self.consent().map(|()| 7)
+    }
+    fn capture_size(&self, _capture: &CaptureHandle) -> Result<u64, Refusal> {
+        Ok(9)
+    }
+    fn space(&self) -> Vec<DiskSeen> {
+        Vec::new()
+    }
+    fn labels(&self, _world: &str, refresh: bool) -> Result<LabelsSeen, Refusal> {
+        self.note(format!("labels {refresh}"));
+        Ok(LabelsSeen { labels: vec![("good".into(), 3, true)], ..Default::default() })
+    }
+    fn label(&self, _world: &str, label: &str, on: bool, _reason: Option<String>) -> Result<(), Refusal> {
+        self.note(format!("label {label} {on}"));
+        self.consent()
+    }
+    fn world_media(&self, _world: &str) -> Result<MediaSeen, Refusal> {
+        Ok(self.media.lock().unwrap().clone())
+    }
+    fn share_media(&self, media: &[MediaHandle]) -> Result<(), Refusal> {
+        self.note(format!("share_media {}", media.len()));
+        self.consent()
     }
     fn projects_changed(&self) {
         self.note("projects_changed");
-    }
-    fn receipt(&self, _capture: &CaptureId) -> Option<bool> {
-        None
     }
 }

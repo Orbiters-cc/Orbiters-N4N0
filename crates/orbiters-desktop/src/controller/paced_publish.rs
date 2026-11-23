@@ -14,8 +14,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-/// How a queued picture is published: Photos & captures' share for real ([`super::shares::share`]), a stand-in in tests.
-type ShareFn = Arc<dyn Fn(Server, super::shares::Entry, shares::Share, super::shares::Report) -> anyhow::Result<shares::Shared> + Send + Sync>;
+/// How a queued picture is published: Photos & captures' share for real ([`super::shares::share_as`]), a stand-in in tests.
+type ShareFn = Arc<dyn Fn(&Job, shares::Share, super::shares::Report) -> anyhow::Result<shares::Shared> + Send + Sync>;
+
+/// Whether what was queued may still go on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum May {
+    Go,
+    /// Not now (the person paused it).
+    Wait,
+    /// Never: the identity or the session it was asked under is over, or the person took their word back.
+    Drop,
+}
 
 /// A picture waiting to be published.
 pub(super) struct Job {
@@ -23,6 +33,10 @@ pub(super) struct Job {
     pub server: Server,
     pub entry: super::shares::Entry,
     pub public: bool,
+    /// The session that asked, and the identity it asked under: whose account it is sent with, and no other's.
+    pub owner: (u64, u64),
+    /// Asked before each thing that is sent, each try again included.
+    pub may: Arc<dyn Fn() -> May + Send + Sync>,
 }
 
 /// Publishing, one picture at a time and in the order asked, pacing itself on Orbiters' answer: a 429 holds the queue until
@@ -42,22 +56,31 @@ pub(super) struct Pacer {
     share: ShareFn,
     /// After each picture (refresh the library and the Map explorer).
     after: Arc<dyn Fn() + Send + Sync>,
+    /// How long a paused picture waits before it is looked at again.
+    paused_for: Duration,
 }
 
 impl Pacer {
     fn new(share: ShareFn, after: Arc<dyn Fn() + Send + Sync>) -> Arc<Self> {
-        Arc::new(Self { jobs: Mutex::default(), queue: Mutex::default(), hold: Mutex::default(), working: Mutex::new(false), share, after })
+        Arc::new(Self { jobs: Mutex::default(), queue: Mutex::default(), hold: Mutex::default(), working: Mutex::new(false), share, after, paused_for: Duration::from_millis(500) })
     }
 
     /// The real one: Photos & captures' own share, the library and the Map explorer refreshed after each.
     pub fn for_controller(ctl: Weak<Controller>) -> Arc<Self> {
+        let refresh = ctl.clone();
         let after: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            if let Some(ctl) = ctl.upgrade() {
+            if let Some(ctl) = refresh.upgrade() {
                 ctl.bump_library();
                 ctl.refresh_maps();
             }
         });
-        Self::new(Arc::new(|server, entry, request, report| super::shares::share(server, entry, request, report)), after)
+        let share: ShareFn = Arc::new(move |job, request, report| {
+            // As the identity it was asked under, or not at all: the account is looked for again at each try.
+            let account = ctl.upgrade().and_then(|c| c.account_api_of(job.owner.1)).ok_or_else(over);
+            let may = job.may.clone();
+            super::shares::while_still(Arc::new(move || may() == May::Go), || super::shares::share_as(account, job.server, job.entry.clone(), request, report))
+        });
+        Self::new(share, after)
     }
 
     /// Whether anything is queued or under way.
@@ -104,6 +127,18 @@ impl Pacer {
                     }
                 }
             };
+            match (job.may)() {
+                May::Go => {}
+                May::Wait => {
+                    self.queue.lock().unwrap().push_front(job);
+                    std::thread::sleep(self.paused_for);
+                    continue;
+                }
+                May::Drop => {
+                    self.dropped(&job);
+                    continue;
+                }
+            }
             // Orbiters asked to wait: nothing goes until then.
             if let Some(wait) = self.wait_s(job.server) {
                 self.queue.lock().unwrap().push_front(job);
@@ -116,13 +151,15 @@ impl Pacer {
             };
             let request = shares::Share { public: job.public, recipients: Vec::new(), acknowledge_explicit: false, message: String::new() };
             let explicit = job.public && job.entry.content.explicit;
-            match (self.share)(server, job.entry.clone(), request, &report) {
+            match (self.share)(&job, request, &report) {
                 Ok(shares::Shared::Item { item, .. }) => {
                     self.jobs.lock().unwrap().insert(dir, (server, done(server, &item)));
                 }
                 Ok(_) => {
                     self.jobs.lock().unwrap().insert(dir, (server, PublishSeen::Failed { message: "Orbiters answered with a share request, not the item.".into(), explicit: false })); // i18n: not shown (an AI client reads it)
                 }
+                // What it was asked under ended while it was sent: nothing more of it goes, now or later.
+                Err(_) if (job.may)() == May::Drop => self.dropped(&job),
                 Err(e) => match e.downcast_ref::<shares::RateLimited>() {
                     Some(limited) => {
                         let mut hold = self.hold.lock().unwrap();
@@ -141,6 +178,24 @@ impl Pacer {
         }
     }
 
+    /// A picture that is not published after all.
+    fn dropped(&self, job: &Job) {
+        self.jobs.lock().unwrap().insert(job.dir.clone(), (job.server, PublishSeen::Failed { message: over().to_string(), explicit: false }));
+    }
+
+    /// Nothing queued by what `keep` (session, identity) says no to is published any more.
+    pub fn cancel(&self, keep: impl Fn(u64, u64) -> bool) {
+        let gone: Vec<Job> = {
+            let mut queue = self.queue.lock().unwrap();
+            let (stay, gone): (VecDeque<Job>, VecDeque<Job>) = std::mem::take(&mut *queue).into_iter().partition(|j| keep(j.owner.0, j.owner.1));
+            *queue = stay;
+            gone.into()
+        };
+        for job in &gone {
+            self.dropped(job);
+        }
+    }
+
     /// Where a picture publishing from here stands, a wait said with the seconds left now and its place in the queue.
     pub fn seen(&self, dir: &Path) -> Option<(Server, PublishSeen)> {
         let (server, seen) = self.jobs.lock().unwrap().get(dir).cloned()?;
@@ -151,6 +206,10 @@ impl Pacer {
             (_, _, seen) => Some((server, seen)),
         }
     }
+}
+
+fn over() -> anyhow::Error {
+    anyhow::anyhow!("What it was asked under (the account signed in, or the session that asked) is over: it was not published.") // i18n: not shown (an AI client reads it)
 }
 
 /// A published item's page: a public capture's own page, else the account's gallery (only its owner sees a private one).
@@ -204,8 +263,8 @@ mod tests {
         let at_once = Arc::new(Mutex::new((0usize, 0usize)));
         let share: ShareFn = {
             let (sent, allowed, at_once) = (sent.clone(), allowed.clone(), at_once.clone());
-            Arc::new(move |_server, entry: Entry, request: shares::Share, report: crate::controller::shares::Report| {
-                let dir = match entry.local.as_ref() {
+            Arc::new(move |job: &Job, request: shares::Share, report: crate::controller::shares::Report| {
+                let dir = match job.entry.local.as_ref() {
                     Some(crate::controller::shares::Local::Session(d)) => d.clone(),
                     _ => PathBuf::new(),
                 };
@@ -232,11 +291,11 @@ mod tests {
         for dir in &dirs {
             let mut e = entry();
             e.local = Some(crate::controller::shares::Local::Session(dir.clone()));
-            pacer.add(Job { dir: dir.clone(), server: Server::Production, entry: e, public: true });
+            pacer.add(Job { dir: dir.clone(), server: Server::Production, entry: e, public: true, owner: (1, 1), may: Arc::new(|| May::Go) });
             // Asked twice: queued once.
             let mut e = entry();
             e.local = Some(crate::controller::shares::Local::Session(dir.clone()));
-            pacer.add(Job { dir: dir.clone(), server: Server::Production, entry: e, public: true });
+            pacer.add(Job { dir: dir.clone(), server: Server::Production, entry: e, public: true, owner: (1, 1), may: Arc::new(|| May::Go) });
         }
         // Two go, the third is refused: the queue holds, says so, and sends nothing for 2 s.
         let until = Instant::now() + Duration::from_secs(5);
@@ -259,5 +318,87 @@ mod tests {
         assert_eq!(sent.iter().map(|(d, _)| d.clone()).collect::<Vec<_>>(), [&dirs[0], &dirs[1], &dirs[2], &dirs[2], &dirs[3]].map(|d| d.clone()), "in order, each once, the refused one again");
         assert!(sent[3].1.duration_since(refused_at) >= Duration::from_millis(1500), "nothing sent before Retry-After passed");
         assert_eq!(at_once.lock().unwrap().1, 1, "one at a time, never a burst");
+    }
+
+    fn job(dir: &str, owner: (u64, u64), may: &Arc<Mutex<May>>) -> Job {
+        let may = may.clone();
+        Job { dir: dir.into(), server: Server::Production, entry: entry(), public: true, owner, may: Arc::new(move || *may.lock().unwrap()) }
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let limit = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < limit, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A picture that waits for Orbiters, and the ones behind it, never go once what they were asked under is over: not at
+    /// the try again, not as the next account, not later.
+    #[test]
+    fn nothing_queued_goes_once_the_identity_or_the_session_it_was_asked_under_is_over() {
+        let sent: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let share: ShareFn = {
+            let sent = sent.clone();
+            Arc::new(move |job: &Job, _, _| {
+                sent.lock().unwrap().push(job.dir.clone());
+                Err(shares::RateLimited { retry_after_s: 1, message: "wait".into() }.into())
+            })
+        };
+        let pacer = Pacer::new(share, Arc::new(|| {}));
+        let may = Arc::new(Mutex::new(May::Go));
+        pacer.add(job("first", (1, 7), &may));
+        pacer.add(job("second", (1, 7), &may));
+        until("the first was tried", || sent.lock().unwrap().len() == 1);
+        *may.lock().unwrap() = May::Drop;
+        until("both are over", || ["first", "second"].iter().all(|d| matches!(pacer.seen(Path::new(d)), Some((_, PublishSeen::Failed { .. })))));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(*sent.lock().unwrap(), [PathBuf::from("first")], "tried once, as who asked; never again");
+        assert!(!pacer.busy());
+    }
+
+    /// What the host takes back leaves the queue at once, and what others asked stays.
+    #[test]
+    fn what_is_cancelled_leaves_the_queue_and_the_others_stay() {
+        let open = Arc::new(Mutex::new(false));
+        let share: ShareFn = {
+            let open = open.clone();
+            Arc::new(move |_: &Job, request: shares::Share, _| {
+                while !*open.lock().unwrap() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(shares::Shared::Item { explorer: None, item: item(1, request.public) })
+            })
+        };
+        let pacer = Pacer::new(share, Arc::new(|| {}));
+        let may = Arc::new(Mutex::new(May::Go));
+        for (dir, owner) in [("a", (1, 7)), ("b", (1, 7)), ("c", (2, 7)), ("d", (2, 8))] {
+            pacer.add(job(dir, owner, &may));
+        }
+        until("one is under way", || pacer.queue.lock().unwrap().len() == 3);
+        pacer.cancel(|session, epoch| session == 2 && epoch == 7);
+        assert!(["b", "d"].iter().all(|d| matches!(pacer.seen(Path::new(d)), Some((_, PublishSeen::Failed { .. })))));
+        *open.lock().unwrap() = true;
+        until("the other session's is published", || matches!(pacer.seen(Path::new("c")), Some((_, PublishSeen::Done { .. }))));
+    }
+
+    /// Paused by the person, nothing goes; resumed, it goes on.
+    #[test]
+    fn a_pause_holds_the_queue_until_it_is_over() {
+        let sent: Arc<Mutex<u32>> = Arc::default();
+        let share: ShareFn = {
+            let sent = sent.clone();
+            Arc::new(move |_: &Job, request: shares::Share, _| {
+                *sent.lock().unwrap() += 1;
+                Ok(shares::Shared::Item { explorer: None, item: item(1, request.public) })
+            })
+        };
+        let pacer = Pacer::new(share, Arc::new(|| {}));
+        let may = Arc::new(Mutex::new(May::Wait));
+        pacer.add(job("a", (1, 1), &may));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(*sent.lock().unwrap(), 0);
+        *may.lock().unwrap() = May::Go;
+        until("it goes on", || *sent.lock().unwrap() == 1);
     }
 }

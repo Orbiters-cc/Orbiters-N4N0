@@ -41,7 +41,7 @@ pub fn start(host: Arc<dyn Host>, published: Published) -> Option<Arc<dyn AddOn>
     #[cfg(not(target_os = "macos"))]
     bridge.set_opener(Arc::new(super::real_side::RealOpener::new(host.clone(), exe)));
     bridge.set_feedback(Arc::new(RealFeedback(host.clone())));
-    bridge.set_publish(Arc::new(RealPublish(host.clone())));
+    bridge.set_publish(Arc::new(RealPublish::new(host.clone())));
     bridge.keep_journal(&super::journal::Journal::file());
     bridge.keep_maps(orbiters_core::paths::config_dir().join("bridge-maps"));
     bridge.projects.set_host(Arc::new(RealProjectsHost(host.clone())));

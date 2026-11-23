@@ -104,6 +104,13 @@ pub struct ClientStatus {
     pub failed: bool,
 }
 
+impl ClientStatus {
+    /// Whether its entry is there to take away.
+    pub fn has_it(&self) -> bool {
+        matches!(self.registration, Registration::Added | Registration::Outdated(_) | Registration::NotConnecting(_))
+    }
+}
+
 /// What a client has under [`SERVER_NAME`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Entry {

@@ -332,6 +332,22 @@ pub struct Queue {
 }
 
 impl Queue {
+    /// Takes label changes (world, label, given or taken back) out of what waits: whether any was there.
+    pub fn drop_labels(&mut self, changes: &[(String, String, bool)]) -> bool {
+        let mut any = false;
+        for item in &mut self.items {
+            let Action::Set(set) = &mut item.action else { continue };
+            for (world, label, on) in changes {
+                if item.world.eq_ignore_ascii_case(world) && set.labels.get(label) == Some(on) {
+                    set.labels.remove(label);
+                    any = true;
+                }
+            }
+        }
+        self.items.retain(|i| !matches!(&i.action, Action::Set(set) if set.liked.is_none() && set.labels.is_empty()));
+        any
+    }
+
     /// The queue's file in the app's folder.
     pub fn file() -> PathBuf {
         crate::paths::config_dir().join("world-feedback-queue.json")

@@ -17,8 +17,9 @@
 //! VRChat's link pipe (`VRCNP: Failed to create server: All pipe instances are busy` in the others).
 
 use super::game::Failure;
-pub use orbiters_core::vrchat_head::{complete_args, osc_arg, ports_of, query_port, read_head, signed_in, started_for};
-use std::path::Path;
+pub use orbiters_core::vrchat_head::{complete_args, log_says_quit, osc_arg, ports_of, read_head, read_tail};
+#[cfg(test)]
+use orbiters_core::vrchat_head::{signed_in, started_for};
 use std::time::{Duration, Instant};
 
 /// The session of before, which tools without `session` act on.
@@ -180,23 +181,6 @@ pub fn launch_failure(outcome: Option<&(i64, String)>, ended: usize) -> Failure 
         ),
     };
     Failure::new("start_failed", format!("{said} {checked}"), next).retry_after(90)
-}
-
-/// Whether a VRChat log is of a VRChat that has quit: its last lines say so (`VRCApplication: HandleApplicationQuit`).
-/// Windows dates a log at its process's end, so a log written to a minute ago can be of a VRChat that is gone.
-pub fn log_says_quit(tail: &str) -> bool {
-    tail.contains("HandleApplicationQuit")
-}
-
-/// The end of a file, at most `most` bytes.
-pub fn read_tail(path: &Path, most: u64) -> String {
-    use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut file) = std::fs::File::open(path) else { return String::new() };
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let _ = file.seek(SeekFrom::Start(len.saturating_sub(most)));
-    let mut bytes = Vec::new();
-    let _ = file.take(most).read_to_end(&mut bytes);
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// `sc queryex`'s state line, `ABSENT` for a service that is not installed (1060).

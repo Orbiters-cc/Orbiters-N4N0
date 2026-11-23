@@ -6,35 +6,114 @@
 
 use super::Controller;
 use crate::roster::SideMark;
-use orbiters_core::osc::{Latest, OscValue};
+use orbiters_core::osc::Latest;
+use std::cell::RefCell;
 use std::net::SocketAddr;
-use std::time::Instant;
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+/// A loan of the camera: its own number (never another's), and its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Loan {
+    pub id: u64,
+    pub ends: Instant,
+}
+
+/// A recording's start made for the add-on, on this thread: asked under the start gate whether it still stands, and told the
+/// recording's number the moment it has one.
+#[derive(Clone)]
+pub(super) struct AddonStart {
+    pub may: Rc<dyn Fn() -> bool>,
+    pub accepted: Rc<dyn Fn(u64)>,
+}
+
+thread_local! {
+    static STARTING: RefCell<Option<AddonStart>> = const { RefCell::new(None) };
+}
+
+/// The start being made for the add-on on this thread. Anybody else's is the person's.
+pub(super) fn addon_start() -> Option<AddonStart> {
+    STARTING.with(|s| s.borrow().clone())
+}
 
 impl Controller {
-    /// Lends the app to a marked VRChat for a 3D picture (`None`: gives it back to the person's VRChat): the
-    /// process and log watchers follow it, OSC goes to its input port and its tree, its datagrams are taken, and what it
-    /// said of its camera and avatar is what the app knows now.
-    pub(crate) fn lend_vrchat(&self, to: Option<SideMark>, values: Option<Latest>) {
-        // One lend or give-back at a time, whole: two threads never interleave their four steps
-        // (CTL2-5).
-        let _one = self.lend_gate.lock().unwrap_or_else(|e| e.into_inner());
-        match &to {
-            Some(mark) => {
-                self.sides.lend(Some(&mark.session));
-            }
-            None => {
-                self.sides.lend(None);
+    /// Runs `start` (a recording's start) as the add-on's.
+    pub(super) fn start_for_addon<R>(&self, start_of: AddonStart, start: impl FnOnce() -> R) -> R {
+        struct Over;
+        impl Drop for Over {
+            fn drop(&mut self) {
+                STARTING.with(|s| s.borrow_mut().take());
             }
         }
-        let route = to.as_ref().and_then(|m| m.query.map(|q| (SocketAddr::from(([127, 0, 0, 1], m.osc_in)), q)));
+        STARTING.with(|s| *s.borrow_mut() = Some(start_of));
+        let _over = Over;
+        start()
+    }
+
+    /// Lends the app's camera to a marked VRChat, which the app follows from here: its process and log, its OSC input port and
+    /// tree, its datagrams, and what it said of its camera and avatar (`values`, `camera`: as the app itself read them). The
+    /// loan's number; `None` while it is lent already. It ends by itself after `lasts`.
+    pub(super) fn lend_camera(&self, mark: &SideMark, values: Latest, camera: Option<bool>, lasts: Duration) -> Option<u64> {
+        // One lend or give-back at a time, whole: two threads never interleave their steps (CTL2-5).
+        let _one = self.lend_gate.lock().unwrap_or_else(|e| e.into_inner());
+        if self.camera_loan.lock().unwrap().is_some() || !self.sides.lend(Some(&mark.session)) {
+            return None;
+        }
+        let id = self.camera_loans.fetch_add(1, Ordering::Relaxed) + 1;
+        *self.camera_loan.lock().unwrap() = Some(Loan { id, ends: Instant::now() + lasts });
+        self.route_camera(Some(mark), Some(values), camera);
+        Some(id)
+    }
+
+    /// Whether loan `id` is the one there is.
+    pub(super) fn loan_is(&self, id: u64) -> bool {
+        self.camera_loan.lock().unwrap().is_some_and(|l| l.id == id)
+    }
+
+    /// Ends loan `id`, that one only: the app follows the person's VRChat again. One ended already, and another made since,
+    /// is left alone.
+    pub(super) fn return_camera(&self, id: u64) -> bool {
+        self.end_loan(|l| l.id == id)
+    }
+
+    /// The person records, or chooses a VRChat: the camera is theirs at once, whoever it is lent to.
+    pub(super) fn person_takes_camera(&self) {
+        if self.end_loan(|_| true) {
+            eprintln!("the camera was lent, and the person takes it"); // i18n: not shown (diagnostics)
+        }
+    }
+
+    /// A loan not given back in its time is over, whatever became of its holder.
+    pub(super) fn end_lapsed_loan(&self) {
+        if self.end_loan(|l| l.ends <= Instant::now()) {
+            eprintln!("the camera was lent and not given back in time: taken back"); // i18n: not shown (diagnostics)
+        }
+    }
+
+    fn end_loan(&self, ends: impl Fn(&Loan) -> bool) -> bool {
+        let _one = self.lend_gate.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            // Compared and cleared inside the gate: never another's loan.
+            let mut loan = self.camera_loan.lock().unwrap();
+            if !loan.as_ref().is_some_and(&ends) {
+                return false;
+            }
+            *loan = None;
+        }
+        self.sides.lend(None);
+        self.route_camera(None, None, None);
+        true
+    }
+
+    /// Points the app at the VRChat of `to` (`None`: the person's). Called inside the gate.
+    fn route_camera(&self, to: Option<&SideMark>, values: Option<Latest>, camera: Option<bool>) {
+        let route = to.and_then(|m| m.query.map(|q| (SocketAddr::from(([127, 0, 0, 1], m.osc_in)), q)));
         let _ = self.with_osc(|o| o.lend(route));
         // Another VRChat's camera from here: an answer asked before the loan (or the give-back) is not this one's.
         self.camera_route_changed();
         let mut osc = self.osc_values.lock().unwrap();
-        // The camera's opening was heard on that VRChat's own out port: the proof the app asks of a live
-        // camera before it records (`require_live_camera`) is that VRChat's, not a value the app wrote.
-        let camera_open = values.as_ref().and_then(|v| v.first(super::CAMERA_MODE)).map(|m| matches!(m, OscValue::Int(mode) if mode != 0));
-        osc.camera_received = camera_open;
+        osc.camera_received = camera;
         osc.camera_command = None;
         osc.camera_commanded.clear();
         match values {
@@ -44,16 +123,10 @@ impl Controller {
                 }
             }
             // The person's VRChat says its own camera again when it moves: the lent one's pose is not theirs.
-            None => {
-                let mut kept = Latest::default();
-                for (address, (args, at)) in osc.latest.iter().filter(|(a, _)| a.as_str() != super::burst::POSE) {
-                    kept.record(address.clone(), args.clone(), *at);
-                }
-                osc.latest = kept;
-            }
+            None => osc.latest.forget(super::burst::POSE),
         }
         drop(osc);
-        self.update(|s| s.camera_open_said = camera_open);
+        self.update(|s| s.camera_open_said = camera);
         match to.and_then(|m| m.pid) {
             // What was just put in is this VRChat's: followed as it stands.
             Some(pid) => *self.followed.lock().unwrap() = Some(pid),
@@ -62,28 +135,6 @@ impl Controller {
                 *self.followed.lock().unwrap() = None;
                 self.follow_target();
             }
-        }
-    }
-
-    /// Gives the camera back: the app follows the person's VRChat (or the one they chose) again.
-    pub(super) fn take_camera_back(&self) {
-        *self.camera_loan_ends.lock().unwrap() = None;
-        self.lend_vrchat(None, None);
-    }
-
-    /// What was lent or held and not given back in its time is over (each look at the VRChats running): a holder that died
-    /// leaves the person's camera and reconstructions theirs.
-    pub(super) fn end_lapsed_leases(self: &super::Shared) {
-        let now = Instant::now();
-        let loan = { *self.camera_loan_ends.lock().unwrap() };
-        if loan.is_some_and(|ends| ends <= now) {
-            eprintln!("the camera was lent and not given back in time: taken back"); // i18n: not shown (diagnostics)
-            self.take_camera_back();
-        }
-        let held = { *self.reconstructions_held_until.lock().unwrap() };
-        if held.is_some_and(|until| until <= now) {
-            *self.reconstructions_held_until.lock().unwrap() = None;
-            self.next_reconstruction();
         }
     }
 }
@@ -101,29 +152,61 @@ mod tests {
         SideMark { session: "p1-test".into(), profile: 1, osc_in: 9010, osc_out: 9011, pid: Some(20), log: None, query: Some(([127, 0, 0, 1], 60102).into()) }
     }
 
-    /// A loan not given back ends by itself, on the VRChat the person chose meanwhile; a hold of reconstructions too.
-    #[test]
-    fn what_is_lent_or_held_ends_by_itself_and_goes_back_to_the_person() {
+    fn controller() -> super::super::Shared {
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         ctl.sides.put(mark());
         ctl.sides.set_roster(vec![run(5, 0, 9000, Driver::Person), run(20, 1, 9010, Driver::Person)]);
         ctl.follow_target();
+        ctl
+    }
+
+    /// A loan not given back ends by itself, on the VRChat the person chose meanwhile.
+    #[test]
+    fn a_loan_ends_by_itself_and_the_camera_goes_back_to_the_person() {
+        let ctl = controller();
         assert_eq!(*ctl.followed.lock().unwrap(), Some(5));
-        assert!(ctl.sides.lend(Some("p1-test")));
-        ctl.lend_vrchat(Some(mark()), Some(Latest::default()));
-        *ctl.camera_loan_ends.lock().unwrap() = Some(Instant::now() + std::time::Duration::from_secs(60));
-        ctl.end_lapsed_leases();
-        assert_eq!((*ctl.followed.lock().unwrap(), ctl.sides.lent().is_some()), (Some(20), true), "in its time");
-        // The person starts another of theirs and chooses it while it is lent.
+        let id = ctl.lend_camera(&mark(), Latest::default(), None, Duration::from_secs(60)).unwrap();
+        ctl.end_lapsed_loan();
+        assert_eq!((*ctl.followed.lock().unwrap(), ctl.sides.lent().is_some(), ctl.loan_is(id)), (Some(20), true, true), "in its time");
+        ctl.camera_loan.lock().unwrap().as_mut().unwrap().ends = Instant::now();
+        ctl.end_lapsed_loan();
+        assert_eq!((*ctl.followed.lock().unwrap(), ctl.sides.lent().is_some(), ctl.loan_is(id)), (Some(5), false, false));
+        // Nothing lent: nothing changes.
+        ctl.end_lapsed_loan();
+        assert_eq!(*ctl.followed.lock().unwrap(), Some(5));
+    }
+
+    /// Only the loan it names ends: one given back twice, or late, never ends the one made since.
+    #[test]
+    fn a_late_release_never_ends_the_next_loan() {
+        let ctl = controller();
+        let first = ctl.lend_camera(&mark(), Latest::default(), None, Duration::from_secs(60)).unwrap();
+        assert_eq!(ctl.lend_camera(&mark(), Latest::default(), None, Duration::from_secs(60)), None, "one at a time, its own holder's included: no loan is made longer by asking again");
+        assert!(ctl.return_camera(first));
+        let second = ctl.lend_camera(&mark(), Latest::default(), None, Duration::from_secs(60)).unwrap();
+        assert!(!ctl.return_camera(first) && ctl.loan_is(second) && *ctl.followed.lock().unwrap() == Some(20));
+        // Both at once, many times: never two, and never one ended by the other's number.
+        assert!(ctl.return_camera(second));
+        for _ in 0..50 {
+            let id = ctl.lend_camera(&mark(), Latest::default(), None, Duration::from_secs(60)).unwrap();
+            let ends: Vec<bool> = std::thread::scope(|s| [id, first, id].map(|n| s.spawn({ let ctl = &ctl; move || ctl.return_camera(n) })).map(|t| t.join().unwrap()).to_vec());
+            assert_eq!(ends.iter().filter(|e| **e).count(), 1);
+            assert_eq!(*ctl.followed.lock().unwrap(), Some(5));
+        }
+    }
+
+    /// The person choosing a VRChat, or recording, has the camera at once.
+    #[test]
+    fn the_person_takes_the_camera_at_any_moment() {
+        let ctl = controller();
+        let id = ctl.lend_camera(&mark(), Latest::default(), None, Duration::from_secs(60)).unwrap();
         ctl.sides.set_roster(vec![run(5, 0, 9000, Driver::Person), run(6, 2, 9000, Driver::Person), run(20, 1, 9010, Driver::Person)]);
-        ctl.sides.choose(Some(6));
-        *ctl.camera_loan_ends.lock().unwrap() = Some(Instant::now());
-        *ctl.reconstructions_held_until.lock().unwrap() = Some(Instant::now());
-        ctl.end_lapsed_leases();
-        assert_eq!((*ctl.followed.lock().unwrap(), ctl.sides.lent().is_some()), (Some(6), false), "back on the one they chose");
-        assert_eq!((*ctl.camera_loan_ends.lock().unwrap(), *ctl.reconstructions_held_until.lock().unwrap()), (None, None));
-        // Nothing lent, nothing held: nothing changes.
-        ctl.end_lapsed_leases();
-        assert_eq!(*ctl.followed.lock().unwrap(), Some(6));
+        ctl.choose_vrchat(Some(6)).unwrap();
+        assert_eq!((ctl.loan_is(id), *ctl.followed.lock().unwrap()), (false, Some(6)));
+        let id = ctl.lend_camera(&mark(), Latest::default(), None, Duration::from_secs(60)).unwrap();
+        assert_eq!(*ctl.followed.lock().unwrap(), Some(20));
+        // A press on Record: refused or not (no camera is open here), the camera is the person's from the press on.
+        let _ = ctl.start_capture(super::super::CapturePurpose::CameraOverlay);
+        assert_eq!((ctl.loan_is(id), *ctl.followed.lock().unwrap()), (false, Some(6)));
     }
 }

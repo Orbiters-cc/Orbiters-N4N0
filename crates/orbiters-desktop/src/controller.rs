@@ -204,6 +204,8 @@ pub struct Controller {
     launcher: Mutex<launcher::Runtime>,
     /// When Play last started VRChat ("starting" until it shows up).
     launcher_started: Mutex<Option<Instant>>,
+    /// What the app holds for its add-on, in the tray service once it started.
+    addon_host: Mutex<Option<Arc<addon_host::Core>>>,
     /// The add-on (`crate::addon`), in the tray service once it started.
     addon: Mutex<Option<Arc<dyn crate::addon::AddOn>>>,
     /// The VRChats on this computer, and the one the app follows (`crate::roster`).
@@ -217,7 +219,8 @@ pub struct Controller {
     /// A VRChat restarts between two worlds: the moments it is closed start no reconstruction until then, at most.
     reconstructions_held_until: Mutex<Option<Instant>>,
     /// When the camera, lent to another VRChat, is taken back if it was not given back by then.
-    camera_loan_ends: Mutex<Option<Instant>>,
+    camera_loan: Mutex<Option<camera_loan::Loan>>,
+    camera_loans: AtomicU64,
     /// What the FPS booster holds back, and all it keeps here (controller/booster.rs).
     pub(crate) booster: booster::Hub,
     /// Why a session's last reconstruction failed, for the add-on: a toast reaches no agent.
@@ -599,13 +602,15 @@ impl Controller {
             vrchat_login: Mutex::new(vrchat_login::Runtime::default()),
             launcher: Mutex::new(launcher::Runtime::default()),
             launcher_started: Mutex::new(None),
+            addon_host: Mutex::new(None),
             addon: Mutex::new(None),
             sides: Arc::default(),
             followed: Mutex::new(None),
             quieted: Mutex::new(Vec::new()),
             travel: Mutex::new(None),
             reconstructions_held_until: Mutex::new(None),
-            camera_loan_ends: Mutex::new(None),
+            camera_loan: Mutex::new(None),
+            camera_loans: AtomicU64::new(0),
             booster: Default::default(),
             reconstruction_failures: Mutex::default(),
             maps_mine: Mutex::new(None),
@@ -1055,6 +1060,8 @@ impl Controller {
                 if let Err(e) = content.save(&session_dir) {
                     self.notify(NoticeKind::Error, tr!("Could not save capture content flags: {error}", error = e));
                 }
+                // Whose it is, before anything can ask: the recording's own number, its own folder.
+                self.recording_began(self.recording_worker_number.load(Ordering::Acquire), &session_dir);
                 self.update(|s| {
                     // Stopping: a stop came before the worker started, and its Stop follows the Start.
                     if !matches!(s.capture.state, CaptureState::Importing | CaptureState::Stopping) {
@@ -1268,6 +1275,13 @@ impl Controller {
         if exclusive {
             self.ensure_capture_idle()?;
         }
+        // The add-on's start: only while what it was accepted on still stands. Anybody else's: the camera is the person's.
+        if !rollover && !importing {
+            match camera_loan::addon_start() {
+                Some(start) => anyhow::ensure!((start.may)(), "{}", tr("Finish the current capture first.")),
+                None => self.person_takes_camera(),
+            }
+        }
         anyhow::ensure!(!self.quitting.load(Ordering::Relaxed), "{}", tr("Orbiters - N4N0 is quitting."));
         let settings = self.settings();
         let spout = matches!(source, SourceSpec::Spout { .. });
@@ -1304,6 +1318,9 @@ impl Controller {
         } else {
             self.capture_serial.fetch_add(1, Ordering::AcqRel) + 1
         };
+        if let Some(start) = camera_loan::addon_start().filter(|_| !rollover) {
+            (start.accepted)(number);
+        }
         let cmd = StartCapture {
             source: source.clone(),
             sessions_dir: settings.sessions_dir.clone(),
@@ -2059,6 +2076,7 @@ impl Controller {
             return Ok(());
         }
         anyhow::ensure!(purpose != CapturePurpose::Avatar, "{}", tr("Open VRChat's camera first"));
+        self.person_takes_camera();
         let (name, dolly) = self.with_settings(|s| (s.spout_sender.clone(), s.dolly_streams));
         // The camera dolly's other streams (experimental): VRChat's own camera is then VRCSender1, whatever else sends.
         let (name, extra) = if dolly {
@@ -3365,7 +3383,7 @@ fn spawn_watchers(ctl: Shared) {
                             })
                         });
                         ctl.sides.set_roster(runs);
-                        ctl.end_lapsed_leases();
+                        ctl.end_lapsed_loan();
                         ctl.follow_target();
                         ctl.publish_runs();
                     }

@@ -1057,8 +1057,32 @@ impl Drop for Changing {
 pub fn share(server: Server, entry: Entry, request: shares::Share, report: Report) -> anyhow::Result<shares::Shared> {
     share_as(api(server), server, entry, request, report)
 }
+/// Runs `share` on this thread for as long as `still` says yes: asked right before each thing it sends to Orbiters, and
+/// nothing more is sent once it says no.
+pub(super) fn while_still<R>(still: super::maps::Still, share: impl FnOnce() -> R) -> R {
+    struct Back(Option<super::maps::Still>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            STILL.with(|s| *s.borrow_mut() = self.0.take());
+        }
+    }
+    let _back = Back(STILL.with(|s| s.borrow_mut().replace(still)));
+    share()
+}
+
+thread_local! {
+    static STILL: std::cell::RefCell<Option<super::maps::Still>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Nothing is sent on this thread any more, when what asked for it is over.
+fn still() -> anyhow::Result<()> {
+    let still = STILL.with(|s| s.borrow().clone());
+    anyhow::ensure!(still.is_none_or(|still| still()), "{}", tr("It was stopped."));
+    Ok(())
+}
+
 /// [`share`] as `account`.
-fn share_as(account: anyhow::Result<(Api, String)>, server: Server, entry: Entry, request: shares::Share, report: Report) -> anyhow::Result<shares::Shared> {
+pub(super) fn share_as(account: anyhow::Result<(Api, String)>, server: Server, entry: Entry, request: shares::Share, report: Report) -> anyhow::Result<shares::Shared> {
     let started = Instant::now();
     let mut steps = Vec::new();
     let result =
@@ -1195,6 +1219,7 @@ fn share_with_once(
                 metadata.as_object_mut().unwrap().extend(view.as_object().unwrap().clone());
                 // The upload's progress callback must be 'static: it reports over a channel read here.
                 let (tx, rx) = std::sync::mpsc::channel();
+                still()?;
                 std::thread::scope(|scope| {
                     let sending = scope.spawn(|| {
                         api.add_preview(token, &entry.world_id, files, sky.as_deref(), picture, &metadata, move |sent, total| {
@@ -1218,6 +1243,7 @@ fn share_with_once(
                 let part = Part::file("pictures", name.as_ref(), "image/png", &clean.path)?;
                 metadata["takenAt"] = serde_json::json!([iso(entry.taken)]);
                 report(Stage::Sending { sent: 0, total: length });
+                still()?;
                 let result = api.add_shared_pictures(token, &entry.world_id, vec![part], &metadata)?;
                 step(steps, "sent and stored", &mut at); // i18n: not shown
                 match result.added.into_iter().next() {
@@ -1271,6 +1297,7 @@ fn share_with_once(
         return Ok(shares::Shared::Item { item, explorer: None });
     }
     report(Stage::Sharing);
+    still()?;
     let shared = api.share_capture(token, kind, id, request);
     step(steps, "shared", &mut at);
     match shared {
@@ -1302,7 +1329,7 @@ fn share_with_once(
 /// folder here is gone, and its public page's link previews show it. A failure is noted and changes nothing else.
 fn give_picture(api: &Api, token: &str, entry: &Entry, item: &mut Item, steps: &mut Vec<String>, at: &mut Instant) {
     let Some(Local::Session(dir)) = entry.local.as_ref() else { return };
-    if item.kind != Kind::Capture || !item.mine || item.capture.as_ref().is_none_or(|c| c.picture_url.is_some()) {
+    if item.kind != Kind::Capture || !item.mine || item.capture.as_ref().is_none_or(|c| c.picture_url.is_some()) || still().is_err() {
         return;
     }
     match crate::capture_picture::jpeg(dir).map(|jpeg| api.set_capture_picture(token, item.id, jpeg)) {
@@ -1356,6 +1383,7 @@ fn update_with(
     steps: &mut Vec<String>,
     prepare: Prepare,
 ) -> anyhow::Result<(Item, String)> {
+    still()?;
     let mut at = Instant::now();
     let Some(Local::Session(dir)) = entry.local.as_ref() else { anyhow::bail!("{}", tr("Only a 3D capture of this computer can be updated.")) };
     let record = records.as_ref().ok().and_then(|p| read_records(p).into_iter().find(|r| r.path == *dir));

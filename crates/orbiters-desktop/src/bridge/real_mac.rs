@@ -16,8 +16,8 @@
 use super::game::{CaptureSeen, Failure, Find, Game, GameWindow, Identity, LaunchPlan, OscArg, PictureFiles, Seen, Shot, WorldPage};
 use super::input::Input;
 use super::mac::{self as native, MacWindow};
-use super::real_game::{common_failure, seen_of, RealGame};
-use crate::addon::host::{Destination, Host, LaunchSeen, Refusal, StartAsk, StartLease};
+use super::real_game::{common_failure, RealGame};
+use crate::addon::host::{GameHandle, Host, LaunchSeen, LeaseHandle, Refusal, Seat, Start, To};
 use orbiters_core::mac_process::process;
 use orbiters_core::obelisk;
 use orbiters_core::settings::{Photo3dLength, PictureMode};
@@ -149,8 +149,8 @@ pub(crate) fn drawing(continuous: Option<bool>, shown_grew: Option<Instant>, pre
 
 #[derive(Default)]
 struct Mine {
-    /// The shared start's launch id of the bridge's start, when it was asked, and its launch link.
-    launch: Option<u64>,
+    /// The bridge's start, as the app made it, and its launch link.
+    launch: Option<GameHandle>,
     at: Option<SystemTime>,
     link: Option<String>,
     /// The engine's log file at the launch (the previous start's): the one found after it is this start's.
@@ -215,7 +215,7 @@ pub(super) struct MacGame {
     host: Arc<dyn Host>,
     mine: Mutex<Mine>,
     /// The shared start reserved by [`Game::admit_start`] for the next launch, until it is made or given back.
-    reserved: Mutex<Option<StartLease>>,
+    reserved: Mutex<Option<LeaseHandle>>,
 }
 
 impl MacGame {
@@ -225,8 +225,8 @@ impl MacGame {
 
     /// The bridge's own launch as the shared start says it now.
     fn launch(&self) -> Option<LaunchSeen> {
-        let id = self.mine.lock().unwrap().launch?;
-        self.host.launch(id)
+        let game = self.mine.lock().unwrap().launch.clone()?;
+        self.host.game(&game).ok()?.launch
     }
 
     /// The bridge's own game while it runs: its launcher, verified with its Game session's record (the launcher's process
@@ -272,7 +272,7 @@ impl MacGame {
 
     /// A VRChat that is not the bridge's: Home's, the person's own, one left from before a restart of the service.
     fn others_game(&self, own: Option<u32>) -> Option<u32> {
-        self.host.running_games().into_iter().find(|pid| Some(*pid) != own)
+        self.host.state().games.unwrap_or_default().into_iter().filter(|g| g.mine.is_none()).map(|g| g.pid).find(|pid| Some(*pid) != own)
     }
 
     /// Follows the bridge's own start: its log, its window, its frames, the engine's word on its graphics.
@@ -396,10 +396,10 @@ impl MacGame {
     /// Asks the program to quit the bridge's own game session, as the game's own Quit does: never forced.
     fn quit(&self) -> Result<(), Failure> {
         let gone = || Failure::new("vrchat_not_running", "The VRChat this bridge started is gone.", "Call get_state."); // i18n: not shown (an AI client reads it)
-        let id = self.mine.lock().unwrap().launch.ok_or_else(gone)?;
-        self.host.close_launch(id).map_err(|refusal| match refusal {
+        let game = self.mine.lock().unwrap().launch.clone().ok_or_else(gone)?;
+        self.host.close_game(&game).map_err(|refusal| match refusal {
             Refusal::GameGone => gone(),
-            Refusal::NotOwned => Failure::new("not_started_by_bridge", "The VRChat running now is not the one this bridge started, so it was not asked to close.", "Leave it alone and tell the person."), // i18n: not shown
+            Refusal::NotYours => Failure::new("not_started_by_bridge", "The VRChat running now is not the one this bridge started, so it was not asked to close.", "Leave it alone and tell the person."), // i18n: not shown
             Refusal::ProgramTooOld => Failure::new(
                 "close_failed",
                 "What runs VRChat on this Mac is too old to close only the bridge's own game, so nothing was asked to close.", // i18n: not shown (an AI client reads it)
@@ -440,7 +440,7 @@ fn read_engine_log(engine: &mut EngineLog) -> bool {
 
 impl Game for MacGame {
     fn seen(&self) -> Seen {
-        let base = seen_of(&self.host.state());
+        let base = self.real.base(&self.host.state());
         let library = obelisk::library(&obelisk::home());
         let mut seen = Seen {
             log_found: obelisk::vrchat_log_dir(&library).is_dir(),
@@ -525,8 +525,18 @@ impl Game for MacGame {
         let engine_before = std::fs::metadata(obelisk::engine_log(&obelisk::home())).ok().map(|m| file_key(&m));
         let at = SystemTime::now();
         let lease = self.reserved.lock().unwrap().take();
-        let to = Destination { world_id: plan.world_id.clone(), instance: plan.instance.clone(), width: plan.width, height: plan.height, profile: plan.profile };
-        let id = self.host.commit_start(lease, &to).map_err(|refusal| match refusal {
+        let to = self.real.made(&plan.world_id, &plan.instance).map(To::Made).ok_or_else(|| super::real_game::start_failure(Refusal::NotYours));
+        let to = match to {
+            Ok(to) => to,
+            Err(failure) => {
+                if let Some(lease) = lease {
+                    let _ = self.host.abandon_start(&lease);
+                }
+                return Err(failure);
+            }
+        };
+        let start = Start { seat: Seat::Shared { profile: plan.profile }, to, width: plan.width, height: plan.height };
+        let id = self.host.start_game(lease, &start).map_err(|refusal| match refusal {
             Refusal::StartUnderWay => Failure::new("vrchat_starting", "A VRChat is starting already on this Mac (from Orbiters' Home, or another start).", "Wait a minute, then call get_state."), // i18n: not shown
             other => start_failure(other),
         })?;
@@ -536,9 +546,9 @@ impl Game for MacGame {
 
     fn admit_start(&self, own_running: bool) -> Result<(), Failure> {
         self.release_start();
-        let own = self.mine.lock().unwrap().launch.filter(|_| own_running);
+        let own = self.mine.lock().unwrap().launch.clone().filter(|_| own_running);
         // Reserved, not only looked at: from here no other start (Home's) is made until this one is or is given back.
-        match self.host.reserve_start(StartAsk::Shared { own }) {
+        match self.host.reserve_start(own.as_ref()) {
             Ok(lease) => {
                 *self.reserved.lock().unwrap() = Some(lease);
                 Ok(())
@@ -552,7 +562,7 @@ impl Game for MacGame {
 
     fn release_start(&self) {
         if let Some(lease) = self.reserved.lock().unwrap().take() {
-            self.host.abandon_start(lease);
+            let _ = self.host.abandon_start(&lease);
         }
     }
 
@@ -691,7 +701,7 @@ impl MacOpener {
     }
 
     fn running(&self) -> Vec<u32> {
-        self.host.running_games()
+        self.host.state().games.unwrap_or_default().into_iter().map(|g| g.pid).collect()
     }
 }
 
@@ -767,7 +777,7 @@ fn start_failure(refusal: Refusal) -> Failure {
     }
     match refusal {
         Refusal::StartWait(wait) => start_wait_failure(wait),
-        Refusal::StartRecords { file, wait } => records_failure(&file, wait),
+        Refusal::StartRecords(wait) => records_failure(wait),
         Refusal::ProgramTooOld => Failure::new(
             "start_failed",
             "What runs VRChat on this Mac is too old for the bridge (it cannot tell whether the game draws), so nothing was made or started.", // i18n: not shown (an AI client reads it)
@@ -780,18 +790,17 @@ fn start_failure(refusal: Refusal) -> Failure {
 }
 
 /// A start held by a record of the engine's that cannot be read: a wait while it may still be a start's, else the person.
-fn records_failure(file: &Path, wait: Option<Duration>) -> Failure {
-    let name = file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+fn records_failure(wait: Option<Duration>) -> Failure {
     match wait {
         Some(wait) => Failure::new(
             "start_wait",
-            format!("A record of an earlier VRChat start on this Mac cannot be read ({name}), so whether it ended early is not known yet and nothing was made or started."), // i18n: not shown (an AI client reads it)
+            "A record of an earlier VRChat start on this Mac cannot be read, so whether it ended early is not known yet and nothing was made or started.", // i18n: not shown (an AI client reads it)
             format!("Wait {} s, then call go_to_world again.", wait.as_secs().max(1)), // i18n: not shown
         )
         .retry_after(wait.as_secs().max(1)),
         None => Failure::new(
             "start_blocked",
-            format!("VRChat cannot be started on this Mac until a damaged record of its engine is set aside ({}).", file.display()), // i18n: not shown (an AI client reads it)
+            "VRChat cannot be started on this Mac until a damaged record of its engine is set aside.", // i18n: not shown (an AI client reads it)
             "Tell the person: Orbiters - N4N0's Home shows the record and a Set aside button.", // i18n: not shown
         ),
     }

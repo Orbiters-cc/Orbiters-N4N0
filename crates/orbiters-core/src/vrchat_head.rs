@@ -86,6 +86,23 @@ pub fn signed_in(text: &str) -> Option<(String, String)> {
     })
 }
 
+/// Whether a VRChat log is of a VRChat that has quit: its last lines say so (`VRCApplication: HandleApplicationQuit`).
+/// Windows dates a log at its process's end, so a log written to a minute ago can be of a VRChat that is gone.
+pub fn log_says_quit(tail: &str) -> bool {
+    tail.contains("HandleApplicationQuit")
+}
+
+/// The end of a file, at most `most` bytes.
+pub fn read_tail(path: &Path, most: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else { return String::new() };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = file.seek(SeekFrom::Start(len.saturating_sub(most)));
+    let mut bytes = Vec::new();
+    let _ = file.take(most).read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// The OSCQuery port a VRChat's log says it advertises.
 pub fn query_port(text: &str) -> Option<u16> {
     text.lines().find_map(|l| l.split_once("of type OSCQuery on ").and_then(|(_, p)| p.trim().parse().ok()))

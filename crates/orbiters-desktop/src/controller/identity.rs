@@ -87,6 +87,17 @@ impl Epochs {
         self.epoch
     }
 
+    /// The member signed in, by the environment and the id Orbiters gives them (their name while it gave none).
+    fn member(&self) -> Option<String> {
+        match &self.identity {
+            Identity::Anonymous => None,
+            Identity::Member { development, user, name } => {
+                let who = user.as_ref().map(|u| format!("id:{u}")).or_else(|| name.as_ref().map(|n| format!("name:{n}")))?;
+                Some(format!("{}:{who}", if *development { "development" } else { "production" }))
+            }
+        }
+    }
+
     /// `next` is signed in now. The new epoch when that is another identity; `None` when it is the same.
     pub(super) fn becomes(&mut self, next: Identity) -> Option<u64> {
         let same = self.identity.same(&next);
@@ -141,6 +152,13 @@ impl Controller {
             paused.forget_account(epoch);
         }
         out
+    }
+
+    /// The member signed in while the epoch is `epoch`, as what they allowed is kept for them: none when nobody is, or the
+    /// epoch moved.
+    pub(super) fn member_of(&self, epoch: u64) -> Option<String> {
+        let rt = self.account_runtime.lock().unwrap();
+        (rt.epochs.epoch() == epoch && rt.account.is_some()).then(|| rt.epochs.member()).flatten()
     }
 
     /// The epoch of the identity signed in (never 0).

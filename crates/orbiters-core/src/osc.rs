@@ -133,6 +133,11 @@ impl Latest {
         }
     }
 
+    /// What was said at `address` is not known any more.
+    pub fn forget(&mut self, address: &str) {
+        self.values.remove(address);
+    }
+
     /// The first argument VRChat last sent to `address`.
     pub fn first(&self, address: &str) -> Option<OscValue> {
         self.values.get(address).and_then(|(v, _)| v.first().cloned())
@@ -440,6 +445,13 @@ pub fn vrchat_value(addr: SocketAddr, path: &str, timeout: Duration) -> anyhow::
     tree_values(&node, &mut values);
     let value = values.into_iter().find(|(p, _)| p == path).map(|(_, v)| v);
     value.map(Some).ok_or_else(|| anyhow::anyhow!("{}", tr!("VRChat's {path} has no value", path = path)))
+}
+
+/// Every value of one node of VRChat's OSCQuery tree at `addr`, when they are all numbers (`/usercamera/Pose`: six).
+pub fn vrchat_node_values(addr: SocketAddr, path: &str, timeout: Duration) -> Option<Vec<OscValue>> {
+    let node: serde_json::Value = serde_json::from_str(&http_get(addr, path, timeout).ok()?).ok()?;
+    let values: Option<Vec<OscValue>> = node["VALUE"].as_array()?.iter().map(|v| v.as_f64().map(|f| f as f32).filter(|f| f.is_finite()).map(OscValue::Float)).collect();
+    values.filter(|v| !v.is_empty())
 }
 
 /// Current values of an OSCQuery tree: every node with a `VALUE`, by full path (first value of each node).

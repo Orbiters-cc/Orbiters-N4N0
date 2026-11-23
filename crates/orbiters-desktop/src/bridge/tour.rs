@@ -191,7 +191,7 @@ impl Bridge {
     fn adopt(&self, publish: &dyn Publish) -> usize {
         let persons = self.game.seen().vrchat_user.map(|u| u.0);
         let dir = publish.sessions_dir();
-        if dir.as_os_str().is_empty() {
+        if dir.as_os_str().is_empty() || !publish.takes_old_pictures() {
             return 0;
         }
         self.journal.lock().unwrap().adopt(&dir, persons.as_deref())

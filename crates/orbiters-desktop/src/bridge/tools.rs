@@ -3106,10 +3106,10 @@ impl Bridge {
         };
         for label in &add {
             let text = label.justify.and(reason.clone());
-            feedback.ask(FeedbackAsk::Label { world: world.clone(), label: label.id.clone(), on: true, text });
+            feedback.ask(FeedbackAsk::Label { world: world.clone(), label: label.id.clone(), on: true, text })?;
         }
         for label in &remove {
-            feedback.ask(FeedbackAsk::Label { world: world.clone(), label: label.id.clone(), on: false, text: None });
+            feedback.ask(FeedbackAsk::Label { world: world.clone(), label: label.id.clone(), on: false, text: None })?;
         }
         let wait = Duration::from_secs_f64(number(args, "wait_s", LABELS_WAIT_S).clamp(0.0, 30.0));
         let known = Self::feedback_until(&*feedback, &world, wait, |k| k.pending == 0 && !k.loading);

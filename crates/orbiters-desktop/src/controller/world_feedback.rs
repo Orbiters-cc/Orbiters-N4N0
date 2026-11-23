@@ -565,6 +565,39 @@ impl super::Controller {
         self.feedback_publish();
     }
 
+    /// [`Self::world_feedback_ask`] as the identity of `epoch`, or not at all.
+    pub(super) fn label_as(self: &Shared, epoch: u64, ask: FeedbackAsk) -> bool {
+        if self.account_api_of(epoch).is_none() {
+            return false;
+        }
+        let label = match &ask {
+            FeedbackAsk::Label { world, label, on, .. } => Some((world.clone(), label.clone(), *on)),
+            _ => None,
+        };
+        self.world_feedback_ask(ask);
+        if self.identity_epoch() != epoch {
+            // Another identity came while it was queued: whoever's it was queued for, it was not asked for them.
+            self.drop_unsent_labels(&label.into_iter().collect::<Vec<_>>());
+            return false;
+        }
+        true
+    }
+
+    /// Label changes (world, label, given or taken back) that are not sent yet are not sent.
+    pub(super) fn drop_unsent_labels(self: &Shared, changes: &[(String, String, bool)]) {
+        if changes.is_empty() {
+            return;
+        }
+        {
+            let mut rt = self.world_feedback.lock().unwrap();
+            if !rt.queue.drop_labels(changes) {
+                return;
+            }
+            rt.save();
+        }
+        self.feedback_publish();
+    }
+
     /// Why the N4N0 world cannot reach this app, when it cannot (for the window).
     pub fn world_feedback_note(&self) -> Option<String> {
         self.world_feedback.lock().unwrap().port_note.clone()
@@ -1044,7 +1077,7 @@ mod tests {
     /// coalesced set for the world, sent under the signed-in account), and reads back what the menus show.
     #[test]
     fn a_label_goes_the_way_of_a_press() {
-        use crate::addon::host::Host;
+        use crate::addon::host::{Class, Host, Refusal};
         let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
         let queue_path = std::env::temp_dir().join(format!("orbiters-feedback-bridge-{}.json", std::process::id()));
         {
@@ -1052,8 +1085,12 @@ mod tests {
             rt.queue = Queue::default();
             rt.queue_path = queue_path.clone();
         }
-        let host = super::super::addon_host::ControllerHost::granted(&ctl, "a");
-        assert!(host.feedback_account().is_none(), "a test has no Orbiters account");
+        let core = super::super::addon_host::Core::for_test(&ctl, "a");
+        let host = core.open();
+        core.been_in(&ctl, WORLD);
+        assert_eq!(host.label(WORLD, "mirror", true, None), Err(Refusal::NeedsPermission(Class::Labels)), "off until the person allows it");
+        assert!(ctl.world_feedback.lock().unwrap().queue.items.is_empty());
+        core.allow(Class::Labels);
         host.label(&WORLD.to_uppercase().replace("WRLD", "wrld"), "mirror", true, None).unwrap();
         host.label(WORLD, "pens", true, None).unwrap();
         host.label(WORLD, "dark", false, None).unwrap();
@@ -1068,10 +1105,19 @@ mod tests {
             );
             assert!(Queue::load(&queue_path, now_ms()).items.len() == 1, "kept on disk at once, as a press");
         }
-        let known = host.feedback(WORLD);
+        let known = host.labels(WORLD, false).unwrap();
         assert_eq!(known.pending, 1);
-        assert!(known.labels.iter().any(|l| l.id == "mirror" && l.mine) && known.labels.iter().any(|l| l.id == "pens" && l.mine), "{known:?}");
-        assert!(!known.labels.iter().any(|l| l.id == "dark" && l.mine));
+        assert!(known.labels.iter().any(|(id, _, mine)| id == "mirror" && *mine) && known.labels.iter().any(|(id, _, mine)| id == "pens" && *mine), "{known:?}");
+        assert!(!known.labels.iter().any(|(id, _, mine)| id == "dark" && *mine));
+        // The session ends, or another member signs in, before they are sent: they are not.
+        drop(host);
+        assert!(ctl.world_feedback.lock().unwrap().queue.items.is_empty() && Queue::load(&queue_path, now_ms()).items.is_empty());
+        let host = core.open();
+        host.label(WORLD, "pens", true, None).unwrap();
+        assert_eq!(ctl.world_feedback.lock().unwrap().queue.items.len(), 1);
+        ctl.sign_in_for_test("b");
+        core.tick();
+        assert!(ctl.world_feedback.lock().unwrap().queue.items.is_empty());
         let _ = std::fs::remove_file(&queue_path);
     }
 

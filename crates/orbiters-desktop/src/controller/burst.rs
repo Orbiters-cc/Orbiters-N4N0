@@ -405,6 +405,9 @@ impl super::Controller {
     fn start_3d_picture(self: &Shared, length: Photo3dLength, mode: PictureMode) -> anyhow::Result<u64> {
         anyhow::ensure!(self.snapshot.lock().unwrap().vrchat.running, "{}", tr("Start VRChat and open its camera first."));
         self.ensure_capture_idle()?;
+        if super::camera_loan::addon_start().is_none() {
+            self.person_takes_camera();
+        }
         let (pose, focus, smooth, eye_height) = {
             let osc = self.osc_values.lock().unwrap();
             let pose = osc.latest.get(POSE).map(|(v, _)| floats(v)).filter(|v| v.len() == 6 && v.iter().any(|f| *f != 0.0));

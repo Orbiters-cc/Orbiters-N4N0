@@ -1,28 +1,69 @@
 //! What the app gives its add-on: [`Host`], and the plain data that crosses. The tray service's controller implements it
-//! (`controller/addon_host.rs`); nothing of the app's own insides goes through, and nothing of the add-on's is named here.
+//! (`controller/addon_host/`); nothing of the app's own insides goes through, and nothing of the add-on's is named here.
 //!
-//! The rules it keeps on the app's side, whatever asks:
+//! **The app is the trusted side; what is on the other side of this trait is not.** It may be wrong, replaced, or another
+//! program one day. Nothing here relies on the caller having checked anything first:
 //!
-//! - **The person's word first.** Every request with an effect is refused ([`Refusal::NotAuthorised`]) unless the server
-//!   says this account may have the add-on (recently enough) and the person has it on in Settings. Turning it off, signing
-//!   out, another account or another server ends that at once ([`Authority::generation`]).
-//! - **Leases, not states.** A start reserved, the camera lent, reconstructions held: each has one holder and an end of its
-//!   own, so that an add-on that dies leaves nothing taken. The person's own Stop and choice come before any of them.
-//! - **The app's own records decide.** Which games were started beside the person's, which captures were taken for the
-//!   add-on, which private instances were made for it: the app's word, never the caller's.
-//! - **No raw primitive.** No OSC address, window, key, process, path, program or argument of the caller's choosing.
+//! - **The person's word first.** Every request is refused ([`Refusal::NotAuthorised`]) unless the server says this account
+//!   may have the add-on (recently enough) and the person has it on in Settings. The person's Pause there refuses every
+//!   request with an effect ([`Refusal::Paused`]).
+//! - **Nothing is addressed but by a handle the app issued** ([`GameHandle`], [`LeaseHandle`], [`InstanceHandle`],
+//!   [`CaptureHandle`], [`MediaHandle`]): for a game the app itself started, a picture it took in one, an instance it made.
+//!   A handle is good for the session it was issued to, under the identity signed in then, and for nothing else; any other
+//!   is [`Refusal::NotYours`], and nothing happens. No request takes a process, a path, a port, a log, a recording number
+//!   or a capture's name. What was not obtained through a handle is the person's.
+//! - **The app sees for itself.** Which process a game is, its log, its ports, where it is, whether its camera is open: read
+//!   by the app, never told to it.
+//! - **What reaches outside asks the person** ([`Class`]): a permission they switched on for that kind of thing, or their
+//!   answer to this very request. Off until then.
+//! - **Leases, not states.** A start reserved, the camera lent: bounded, released when the session ends, and the person's
+//!   before anybody's. Nothing queued outlives the identity or the session it was asked under.
 
 // Without the add-on (the feature `bridge` off) nothing asks for most of this; its tests still run.
 #![cfg_attr(not(feature = "bridge"), allow(dead_code))]
 
 use orbiters_core::maps::WorldList;
-use orbiters_core::osc::Latest;
 use orbiters_core::settings::{Photo3dLength, PictureMode};
-use orbiters_n4n0_core::feedback::WorldFeedback;
+pub use super::shown::Class;
 use serde::Serialize;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
+
+macro_rules! handles {
+    ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
+        $(#[$doc])*
+        #[derive(Clone, PartialEq, Eq, Hash)]
+        pub struct $name(uuid::Uuid);
+
+        impl $name {
+            /// A new one, not to be guessed (122 bits of the system's random source).
+            pub(crate) fn issue() -> Self {
+                Self(uuid::Uuid::new_v4())
+            }
+        }
+
+        // Never its value: a log line is not where a handle is passed on.
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(concat!(stringify!($name), "(…)"))
+            }
+        }
+    )+};
+}
+
+handles! {
+    /// A VRChat the app started for the add-on.
+    GameHandle,
+    /// A start reserved.
+    LeaseHandle,
+    /// A private instance the app made for the add-on.
+    InstanceHandle,
+    /// A 3D picture the app took for the add-on.
+    CaptureHandle,
+    /// One of a world's own pictures or captures on this computer that may be shared.
+    MediaHandle,
+}
 
 /// Why a request was not done.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,25 +72,39 @@ pub enum Refusal {
     Closing,
     /// Not for this account, not now, or off in Settings.
     NotAuthorised,
+    /// The person paused it in Settings.
+    Paused,
+    /// The session this came from ended.
+    SessionOver,
+    /// Not through a handle issued to this session, under this identity: nothing was done.
+    NotYours,
+    /// Off until the person switches this permission on in Settings.
+    NeedsPermission(Class),
+    /// The person was asked: their answer is waited for.
+    AskedPerson(Class),
+    /// The person said no to this very request.
+    Declined(Class),
     /// Not on this computer.
     NotHere,
     /// VRChat's API said no.
     Vrchat(VrchatRefusal),
+    /// Asked again too soon.
+    TooSoon(Duration),
     /// A start is under way, or holds that profile.
     StartUnderWay,
+    /// As many VRChats run for the add-on as Settings allows.
+    Full(u8),
     /// A start ended early a moment ago: none for this long.
     StartWait(Duration),
-    /// A record of an earlier start cannot be read: what holds it, and for how long when that is known.
-    StartRecords { file: PathBuf, wait: Option<Duration> },
+    /// A record of an earlier start cannot be read: for how long that holds it, when known.
+    StartRecords(Option<Duration>),
     /// What runs VRChat here is missing.
     NotSetUp,
     /// What runs VRChat here is too old for what was asked.
     ProgramTooOld,
     /// The start was made and failed.
     StartFailed(String),
-    /// Not one the app knows as the add-on's: a game, an instance, a capture.
-    NotOwned,
-    /// The game asked about is gone.
+    /// The game asked about is gone, or not up yet.
     GameGone,
     /// The game could not be asked to close.
     CloseFailed(String),
@@ -57,25 +112,39 @@ pub enum Refusal {
     ChosenByPerson,
     /// The person's own VRChat runs: the capture is theirs.
     PersonsVrchat,
+    /// The person took the camera meanwhile.
+    TakenByPerson,
     /// The app records already.
     Recording,
     /// The camera is lent elsewhere.
     Lent,
+    /// The app did not follow that game in time.
+    NotFollowed,
     /// VRChat's camera is not open.
     CameraClosed,
     /// The picture did not start.
     CaptureFailed(String),
-    /// Not a capture of this computer's.
+    /// The record of the add-on's own pictures cannot be kept: none is taken.
+    RecordsUnkept,
+    /// Not a capture of this computer's any more.
     NotACapture,
+    /// Its recording is all it has: its 3D view is not made.
+    NotMade,
+    /// Not published: deleting it whole would lose it.
+    NotPublished,
+    /// Its reconstruction needs these files.
+    Reconstructing,
     /// Its upload on Orbiters has no picture and none could be given: its files stay.
-    KeptFiles(String),
-    /// Not one of the pictures or captures of that world on this computer.
-    NotOfThisWorld,
+    KeptFiles,
     /// World labels still wait to be sent: they would go to another environment.
-    LabelsWaiting(u32),
+    LabelsWaiting,
     /// A capture is being published.
     Publishing,
-    /// Anything else, in the app's own words.
+    /// Nobody is signed in to Orbiters there.
+    OrbitersSignedOut,
+    /// A label not offered, or a world none of the add-on's games was seen in.
+    NotOffered,
+    /// Anything else, without what is the person's in it.
     Failed(String),
 }
 
@@ -86,41 +155,143 @@ pub enum VrchatRefusal {
     SignedOut,
     NotFound,
     Unavailable,
-    Refused(u16, String),
-    Other(String),
+    Refused(u16),
+    Other,
 }
 
 /// Whether the add-on may act now, and for whom.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Authority {
-    /// Changes with the account and with the server: what was granted to another generation is over.
-    /// (`None`: nobody is signed in to Orbiters.)
-    pub generation: Option<u64>,
+    /// The identity signed in to Orbiters, as its epoch (`controller/identity.rs`): what was issued under another is void.
+    /// `None`: nobody is signed in.
+    pub epoch: Option<u64>,
     /// The server says this account has it (recently enough).
     pub allowed: bool,
+    /// The server was asked for this identity, and answered or could not be reached.
+    pub asked: bool,
     /// The person has it on in Settings.
     pub enabled: bool,
 }
 
-/// Where OSC to the VRChat the app follows goes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum OscTarget {
-    /// OSC is off in the app.
-    #[default]
-    Off,
-    /// VRChat was not found yet.
-    NotFound,
-    At(SocketAddr),
+/// Who a VRChat on this computer is driven by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrivenBy {
+    Person,
+    /// An agent's: this session's own when [`GameLine::mine`] says which.
+    Agent,
+    /// Nobody now: it was started beside the person's for a session that is gone.
+    Left,
 }
 
-/// The VRChat the app follows, as its own log and OSC say.
+/// A VRChat on this computer, with nothing of whose account it is or where it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GameLine {
+    pub pid: u32,
+    pub profile: u32,
+    pub desktop: Option<bool>,
+    pub camera: Option<bool>,
+    pub driver: DrivenBy,
+    pub mine: Option<GameHandle>,
+    /// The app's pictures are taken in it.
+    pub target: bool,
+    /// The person chose it.
+    pub chosen: bool,
+}
+
+/// What Settings allows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Limits {
+    /// VRChats of the add-on's at once.
+    pub sessions: u8,
+    /// The developer sandbox's folder, as the person set it for the add-on (empty: none).
+    pub vr_sandbox: String,
+}
+
+/// What the add-on reads of the app, at one moment: nothing while it may not act, and never the person's account names,
+/// their VRChat's place, their files or anybody's credentials.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Followed {
-    pub running: bool,
+pub struct State {
+    /// The VRChat account signed in in Settings, by its id alone: what its private instances are checked against.
+    pub vrchat_user: Option<String>,
+    /// The app records, whoever's recording it is.
+    pub recording: bool,
+    /// The camera is lent to one of the add-on's games.
+    pub lent: Option<GameHandle>,
+    pub steamvr: bool,
+    /// Every VRChat running, once they were looked at.
+    pub games: Option<Vec<GameLine>>,
+    /// The reconstruction running now, when it is of one of the add-on's own pictures.
+    pub reconstruction: Option<ReconstructionSeen>,
+    /// The add-on's own pictures waiting for theirs, next first, and what the queue waits for.
+    pub queue: Vec<CaptureHandle>,
+    pub queue_waits_for: String,
+    pub limits: Limits,
+}
+
+/// The reconstruction of one of the add-on's pictures, running now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReconstructionSeen {
+    pub capture: CaptureHandle,
+    pub stage: String,
+    pub progress: f32,
+}
+
+/// What a recording of the add-on's looks like.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CaptureSeen {
+    /// `idle`, `starting`, `recording`, `paused` or `stopping`.
+    pub state: String,
+    /// Its folder, once it has one: the add-on's own picture's.
+    pub dir: Option<PathBuf>,
+    pub frames: u64,
+    pub keyframes: u64,
+    /// Why frames come without the capture strip, in the app's own sentence.
+    pub no_strip: Option<String>,
+    pub error: Option<String>,
+    /// Why its last reconstruction failed.
+    pub reconstruction_failed: Option<String>,
+}
+
+/// One of the add-on's own pictures.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnCapture {
+    pub handle: CaptureHandle,
+    pub dir: PathBuf,
+}
+
+/// One of the add-on's own games, as the app sees it for itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GameSeen {
+    pub profile: u32,
+    /// Running, as the process with this id started at `born` (Unix seconds): proven to be this start's.
     pub pid: Option<u32>,
+    pub born: Option<u64>,
+    /// It could not be told apart from other VRChats (or not in time): left alone.
+    pub unresolved: bool,
     pub log_found: bool,
-    /// Its log (an ordinary file of the person's).
-    pub log: Option<PathBuf>,
+    pub place: Place,
+    /// The account its own profile is signed in with, as its log says (id, name); a game on the app's account says none.
+    pub account: Option<(String, String)>,
+    pub needs_sign_in: bool,
+    pub desktop: Option<bool>,
+    /// Where it takes OSC, on this computer.
+    pub osc: Option<SocketAddr>,
+    /// It was found over OSC.
+    pub osc_found: bool,
+    /// The arguments its own log lists prove it is this start's: the link it was started into.
+    pub started_into: Option<String>,
+    pub camera_pose_known: bool,
+    pub speed: Option<f32>,
+    /// The person chose it for their own pictures, and records in it now.
+    pub chosen: bool,
+    pub recorded_by_person: bool,
+    /// Where the start is this computer's one, shared with Home's (a Mac).
+    pub launch: Option<LaunchSeen>,
+}
+
+/// Where a game is, as its own log says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Place {
     pub world_id: Option<String>,
     pub world_name: Option<String>,
     pub instance: Option<String>,
@@ -129,116 +300,16 @@ pub struct Followed {
     pub avatar_name: Option<String>,
     /// People in the instance other than the local player.
     pub others: usize,
-    /// How fast the avatar moves, metres a second.
-    pub speed: Option<f32>,
 }
 
-/// What a recording looks like from outside it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub struct CaptureSeen {
-    /// `idle`, `starting`, `recording`, `paused`, `stopping` or `importing`.
-    pub state: String,
-    pub session: Option<PathBuf>,
-    pub frames: u64,
-    pub keyframes: u64,
-    /// Why frames come without the capture strip, in the app's own sentence.
-    pub no_strip: Option<String>,
-    pub error: Option<String>,
-}
-
-/// The reconstruction running now.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ReconstructionSeen {
-    pub session: PathBuf,
-    pub stage: String,
-    pub progress: f32,
-}
-
-/// Who a VRChat on this computer is driven by.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DrivenBy {
-    Person,
-    /// An agent, by its session.
-    Agent(String),
-    /// Nobody now: it was started beside the person's for a session that is gone.
-    Left,
-}
-
-/// A VRChat on this computer as the Capture page shows it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct GameSeen {
-    pub pid: u32,
-    pub profile: u32,
-    pub account: Option<String>,
-    pub world: Option<String>,
-    pub desktop: Option<bool>,
-    pub camera: Option<bool>,
-    pub driver: DrivenBy,
-    /// The app's pictures are taken in it.
-    pub target: bool,
-    /// The person chose it.
-    pub chosen: bool,
-}
-
-/// A VRChat the add-on started beside the person's, as it reports it: on a profile of its own with that profile's OSC
-/// ports (`orbiters_core::vrchat_head::ports_of`), found by its own log.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OwnedGame {
-    pub session: String,
-    pub profile: u32,
-    pub osc_in: u16,
-    pub osc_out: u16,
-    pub pid: Option<u32>,
-    pub log: Option<PathBuf>,
-    /// Its VRChat's OSCQuery service.
-    pub query: Option<SocketAddr>,
-}
-
-/// What Settings allows.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Limits {
-    /// VRChats at once (0: the add-on's own number).
-    pub sessions: u8,
-    /// The developer sandbox's folder (empty: none).
-    pub vr_sandbox: String,
-}
-
-/// Everything the add-on reads of the app, at one moment. No token, cookie or account secret is in it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct State {
-    pub followed: Followed,
-    pub osc_found: bool,
-    pub osc: OscTarget,
-    /// VRChat told where its camera is (a 3D picture starts from there).
-    pub camera_pose_known: bool,
-    /// The VRChat account signed in in the app's Settings: id and name.
-    pub vrchat_user: Option<(String, String)>,
-    pub capture: CaptureSeen,
-    pub capturing: bool,
-    pub reconstruction: Option<ReconstructionSeen>,
-    /// Sessions waiting for their reconstruction, next first, and what they wait for.
-    pub queue: Vec<PathBuf>,
-    pub queue_waits_for: String,
-    pub steamvr: bool,
-    /// Every VRChat running.
-    pub games: Vec<GameSeen>,
-    /// Those started beside the person's for a session that is gone, by process id.
-    pub left: Vec<u32>,
-    /// Those reported as the add-on's.
-    pub owned: Vec<OwnedGame>,
-    /// The add-on's on the default profile.
-    pub main: Option<u32>,
-    /// The one the person chose for their pictures.
-    pub chosen: Option<u32>,
-    /// The one the person's capture follows (a loan does not change it).
-    pub persons: Option<(u32, DrivenBy)>,
-    /// Whether the VRChats running were looked at yet.
-    pub games_known: bool,
-    /// The session the camera is lent to.
-    pub lent: Option<String>,
-    /// The folder the captures are in.
-    pub captures: PathBuf,
-    pub limits: Limits,
+/// VRChat's camera in one of the add-on's games.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CameraSeen {
+    /// `None`: VRChat does not say.
+    pub open: Option<bool>,
+    /// The avatar worn has the capture kit.
+    pub kit: Option<bool>,
+    pub pose: Option<[f32; 6]>,
 }
 
 /// A page of worlds, and whether another follows.
@@ -272,48 +343,49 @@ pub enum WorldQuery {
     Visited,
 }
 
-/// What start is asked for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StartAsk {
-    /// The default way, on `profile`.
-    Main { profile: u32, vr: bool },
-    /// One beside others, already reported ([`Host::report_game`]).
-    Beside { profile: u32 },
-    /// This computer's one start, which Home's Play shares (a Mac); `own`: the add-on's launch still attached, which it
-    /// will close first.
-    Shared { own: Option<u64> },
-}
-
-/// A start reserved: no other is made on it until it is committed, abandoned or lapses.
-#[derive(Debug, PartialEq, Eq)]
-pub struct StartLease {
-    pub(crate) kind: LeaseKind,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum LeaseKind {
-    /// A claim on a profile.
-    Claim(u64),
-    /// Beside others: the report is the claim.
-    Beside,
-    /// The shared start's token.
-    Shared(u64),
-}
-
-/// Where a start goes: a private instance the app made for the add-on, or the account's home (`world_id` empty).
+/// A private instance made for the add-on.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Destination {
-    pub world_id: String,
+pub struct Made {
+    pub handle: InstanceHandle,
+    /// Its id, as its game's log will say it.
     pub instance: String,
+}
+
+/// Which VRChat a start is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seat {
+    /// The app's own account's, on VRChat's default ports: only while the person runs none on that profile.
+    Main { profile: u32, vr: bool },
+    /// Beside the others, on a profile and ports of its own.
+    Beside { profile: u32, vr: bool },
+    /// This computer's one start, which Home's Play shares (a Mac).
+    Shared { profile: Option<u32> },
+}
+
+/// Where a start goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum To {
+    /// The account's home ([`Seat::Beside`] only: the app could not tell it from the person's otherwise).
+    Home,
+    /// A private instance the app made.
+    Made(InstanceHandle),
+    /// A private instance of the account that game's own profile was seen signed in with, owned by it ([`Seat::Beside`]).
+    Own { world: String, instance: String },
+}
+
+/// A start, whole: the app makes the command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Start {
+    pub seat: Seat,
+    pub to: To,
+    /// The window's size.
     pub width: u32,
     pub height: u32,
-    pub profile: Option<u32>,
 }
 
 /// A shared start as it stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LaunchSeen {
-    pub id: u64,
     /// The process that runs the game, and its session, as the engine records them.
     pub launcher: Option<u32>,
     pub session: Option<String>,
@@ -326,31 +398,15 @@ pub struct LaunchSeen {
     pub over: bool,
 }
 
-/// A loan of the app's camera to one of the add-on's games, for one picture.
-#[derive(Clone, Debug)]
-pub struct LoanAsk {
-    pub session: String,
-    pub pid: u32,
-    pub query: SocketAddr,
-    /// What that game said over OSC so far (its camera, its avatar): what the app knows of it once it follows it.
-    pub values: Latest,
-}
-
-/// The Orbiters environment the app talks to now: where labels, 3D picture shares and its updates go, and the account
-/// signed in there.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// The Orbiters environment the app talks to now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EnvironmentSeen {
     pub development: bool,
-    /// The API's address.
-    pub server: String,
-    /// The website, whose pages a published picture's link is on.
-    pub website: String,
-    /// The Orbiters account saved for this environment: name and numeric id (`None`: nobody is signed in there).
-    pub account: Option<(Option<String>, Option<String>)>,
-    /// Whether an account is saved for the other environment (switching there needs no sign-in).
+    /// An Orbiters account is signed in there, and one is saved for the other environment.
+    pub signed_in: bool,
     pub other_signed_in: bool,
-    /// World labels and comments still waiting to be sent (they go to whichever environment is active when they are sent).
-    pub labels_pending: u32,
+    /// World labels still wait to be sent (they go to whichever environment is active when they are sent).
+    pub labels_pending: bool,
 }
 
 /// Where a 3D picture's publishing stands.
@@ -375,159 +431,150 @@ pub enum PublishSeen {
 pub struct DiskSeen {
     pub drive: String,
     pub free_gb: f64,
-    /// What it holds for the pictures: `pictures` (the sessions folder), `app` (Orbiters - N4N0's data and logs).
+    /// What it holds for the pictures: `pictures` (the captures folder), `app` (Orbiters - N4N0's data and logs).
     pub holds: Vec<&'static str>,
 }
 
-/// The Orbiters account world labels go under: the one signed in in the app's Settings, on the server its Development
-/// environment switch chose.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct FeedbackAccount {
-    /// The API's address.
-    pub server: String,
-    pub development: bool,
-    /// The account's name and numeric id, when the saved account names them.
+/// The labels of a world none of whose comments, likes or people are the add-on's to read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LabelsSeen {
+    /// Not read from Orbiters yet.
+    pub loading: bool,
+    /// How many gave each label, and whether the account did.
+    pub labels: Vec<(String, u32, bool)>,
+    /// The account's own words for the label that needs some.
+    pub reason: Option<String>,
+    /// Changes of the account's not sent yet.
+    pub pending: u32,
+    pub error: Option<String>,
+}
+
+/// What this computer has of a world that could be shared.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MediaSeen {
     pub name: Option<String>,
-    pub id: Option<String>,
+    pub captures: Vec<CaptureMedia>,
+    /// How many pictures VRChat took there; the newest of them, with the handle that shares one.
+    pub pictures: usize,
+    pub newest: Vec<PictureMedia>,
+    /// How the shares asked for through the add-on go.
+    pub shares: Vec<ShareSeen>,
 }
 
-/// A capture of this computer, by its folder's name in the captures folder: never a path.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct CaptureId(String);
-
-impl CaptureId {
-    /// The capture named `name`: one plain folder name, nothing else.
-    pub fn named(name: &str) -> Option<Self> {
-        let plain = !name.is_empty() && name.len() <= 200 && name != "." && name != ".." && !name.contains(['/', '\\', ':', '\0']);
-        plain.then(|| Self(name.to_string()))
-    }
-
-    /// The capture whose folder `dir` is, when it is one of `captures`' own folders.
-    pub fn of(dir: &std::path::Path, captures: &std::path::Path) -> Option<Self> {
-        (dir.parent() == Some(captures)).then(|| dir.file_name()?.to_str().and_then(Self::named)).flatten()
-    }
-
-    pub fn name(&self) -> &str {
-        &self.0
-    }
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptureMedia {
+    pub handle: MediaHandle,
+    /// Its folder's name.
+    pub name: String,
+    pub recorded_utc: String,
+    /// Its splats, once reconstructed.
+    pub splats: Option<u64>,
 }
 
-/// What the app offers its add-on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PictureMedia {
+    pub handle: MediaHandle,
+    /// Its file's name.
+    pub name: String,
+}
+
+/// A share of a world's media.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ShareSeen {
+    pub what: &'static str,
+    pub state: &'static str,
+    pub sent: u64,
+    pub total: u64,
+}
+
+/// What the app offers its add-on, to one session of it: the session is over when this is dropped (or [`Host::end`]), and
+/// everything it held is released.
 pub trait Host: Send + Sync {
     // ---- who, and whether ----
 
     /// Whether the add-on may act now.
     fn authority(&self) -> Authority;
-    /// Asks the server whether this account has the add-on, and keeps the answer. May take long.
-    fn confirm_grant(&self) -> anyhow::Result<bool>;
-    /// The person's Stop: off in Settings from now on.
-    fn turn_off(&self);
     /// One coherent view of the app.
     fn state(&self) -> State;
+    /// The session is over.
+    fn end(&self);
 
     // ---- worlds ----
 
     fn worlds(&self, query: &WorldQuery, page: usize) -> Result<WorldPage, Refusal>;
     /// The world playlists (favourite groups) of the VRChat account signed in: tag and name.
     fn world_groups(&self) -> Result<Vec<(String, String)>, Refusal>;
-    /// A new strict private instance of `world`, owned by the VRChat account signed in in the app. Only ever that kind;
-    /// the app remembers it as made for the add-on.
-    fn create_private_instance(&self, world: &str, region: &str) -> Result<String, Refusal>;
+    /// A new strict private instance of `world`, owned by the VRChat account signed in in the app. Only ever that kind.
+    /// Asks [`Class::Instances`].
+    fn create_private_instance(&self, world: &str, region: &str) -> Result<Made, Refusal>;
 
     // ---- starts ----
 
-    /// Reserves a start, as Home's starts are arbitrated.
-    fn reserve_start(&self, ask: StartAsk) -> Result<StartLease, Refusal>;
+    /// Reserves this computer's shared start (a Mac): no other is made on it until it is used, abandoned or lapses; `own`:
+    /// the add-on's game there now, which it will close first. Elsewhere [`Refusal::NotHere`]: a start reserves itself.
+    fn reserve_start(&self, own: Option<&GameHandle>) -> Result<LeaseHandle, Refusal>;
     /// Gives a reservation back: the start was not made.
-    fn abandon_start(&self, lease: StartLease);
-    /// Makes this computer's shared start (a Mac) to a destination the app made for the add-on; its launch id.
-    fn commit_start(&self, lease: Option<StartLease>, to: &Destination) -> Result<u64, Refusal>;
+    fn abandon_start(&self, lease: &LeaseHandle) -> Result<(), Refusal>;
     /// How long until the shared start can be made (`None`: now).
     fn start_ready(&self) -> Option<Duration>;
-    /// A shared start the add-on made.
-    fn launch(&self, id: u64) -> Option<LaunchSeen>;
-    /// Asks the game of a shared start the add-on made to quit, as its own Quit does: that session only, never forced.
-    fn close_launch(&self, id: u64) -> Result<(), Refusal>;
-    /// The VRChats the shared start's machine says run, by process id.
-    fn running_games(&self) -> Vec<u32>;
-
-    // ---- the add-on's own games ----
-
-    /// A game started beside the person's: the app leaves its log, window and datagrams alone.
-    fn report_game(&self, game: OwnedGame);
-    /// It went.
-    fn relinquish_game(&self, session: &str);
-    fn rename_game(&self, from: &str, to: &str);
-    /// One is being started: a log made meanwhile may be its own.
-    fn expect_game(&self, starting: bool);
-    /// The add-on's game on the default profile.
-    fn set_main_game(&self, pid: Option<u32>);
+    /// Starts a VRChat for the add-on. The lease it was given goes with it, whatever comes of the start.
+    fn start_game(&self, lease: Option<LeaseHandle>, start: &Start) -> Result<GameHandle, Refusal>;
+    /// The VRChat the app itself started for the add-on on that profile earlier, for this same member, when it still runs
+    /// (an app restarted, a session that ended): proven by the app's own record of the start and the game's own log.
+    fn resume_game(&self, profile: u32) -> Result<GameHandle, Refusal>;
+    fn game(&self, game: &GameHandle) -> Result<GameSeen, Refusal>;
+    /// Asks the game of a shared start to quit, as its own Quit does: that session only, never forced.
+    fn close_game(&self, game: &GameHandle) -> Result<(), Refusal>;
+    /// The add-on is done with a game: the app forgets it (it is not closed).
+    fn release_game(&self, game: &GameHandle) -> Result<(), Refusal>;
 
     // ---- pictures ----
 
-    /// Takes a 3D picture with the camera the app follows, as a person's press does: the number of its recording.
-    fn start_capture(&self, length: Photo3dLength, mode: PictureMode) -> Result<u64, Refusal>;
+    /// Takes a 3D picture in that game: the app's camera lent to it, its recording started, in one operation the person can
+    /// take back at any moment. It ends by itself.
+    fn start_capture(&self, game: &GameHandle, length: Photo3dLength, mode: PictureMode) -> Result<CaptureHandle, Refusal>;
     /// Stops that recording; never another.
-    fn stop_capture(&self, recording: u64);
-    /// Lends the app's camera to one of the add-on's games for one picture: refused while the person's VRChat runs, while
-    /// they chose that game, while anything records, while it is lent elsewhere. It ends by itself.
-    fn lend_camera(&self, ask: LoanAsk) -> Result<(), Refusal>;
-    /// Gives it back: the app follows the person's VRChat again.
-    fn return_camera(&self, session: &str);
-    /// Holds reconstructions back while a game restarts between two worlds; a hold ends by itself.
-    fn hold_reconstructions(&self, hold: bool);
-    /// Whether VRChat's camera is open, `None` when VRChat does not say (asks VRChat).
-    fn camera_open(&self) -> Option<bool>;
-    /// Whether the avatar worn has the capture kit (asks VRChat).
-    fn capture_kit(&self) -> Option<bool>;
-    /// Where VRChat's camera is, as it last said.
-    fn camera_pose(&self) -> Option<[f32; 6]>;
-    /// The add-on placed VRChat's camera there: a 3D picture starts from it.
-    fn camera_placed(&self, pose: [f32; 6]);
-    /// Why a capture's last reconstruction failed.
-    fn reconstruction_failed(&self, capture: &CaptureId) -> Option<String>;
+    fn stop_capture(&self, capture: &CaptureHandle) -> Result<(), Refusal>;
+    fn capture(&self, capture: &CaptureHandle) -> Result<CaptureSeen, Refusal>;
+    /// The pictures the app's own record says it took for the add-on, for this member.
+    fn captures(&self) -> Vec<OwnCapture>;
+    /// VRChat's camera in that game (asks VRChat).
+    fn camera(&self, game: &GameHandle) -> Result<CameraSeen, Refusal>;
+    /// The add-on placed the camera there, in a game the app follows: a 3D picture starts from it.
+    fn camera_placed(&self, game: &GameHandle, pose: [f32; 6]) -> Result<(), Refusal>;
 
     // ---- publishing and files ----
 
     fn environment(&self) -> EnvironmentSeen;
-    /// The app's Development environment switch, as Settings turns it. Refused while labels or a capture are on their way.
+    /// The app's Development environment switch, as Settings turns it. Asks [`Class::Environment`].
     fn set_environment(&self, development: bool) -> Result<(), Refusal>;
-    /// Queues a reconstructed capture for the active environment, through the app's own share: never past its
-    /// confirmation for explicit content.
-    fn publish(&self, capture: &CaptureId, world_id: &str, world_name: &str, public: bool) -> Result<(), Refusal>;
-    fn published(&self, capture: &CaptureId) -> PublishSeen;
-    /// Deletes a capture's recording, keeping its 3D view (`everything` false), or all of it: bytes freed.
-    fn free_capture(&self, capture: &CaptureId, everything: bool) -> Result<u64, Refusal>;
-    /// Bytes a capture holds now.
-    fn capture_size(&self, capture: &CaptureId) -> u64;
-    fn disks(&self) -> Vec<DiskSeen>;
+    /// Queues a reconstructed picture for the active environment, attached to the world the app saw it taken in, through
+    /// the app's own share: never past its confirmation for explicit content. Asks [`Class::Publish`].
+    fn publish(&self, capture: &CaptureHandle, public: bool) -> Result<(), Refusal>;
+    fn published(&self, capture: &CaptureHandle) -> Result<PublishSeen, Refusal>;
+    /// Deletes a picture's recording, keeping its 3D view (`everything` false), or all of it: bytes freed. Asks
+    /// [`Class::Delete`].
+    fn free_capture(&self, capture: &CaptureHandle, everything: bool) -> Result<u64, Refusal>;
+    /// Bytes a picture holds now.
+    fn capture_size(&self, capture: &CaptureHandle) -> Result<u64, Refusal>;
+    fn space(&self) -> Vec<DiskSeen>;
 
     // ---- world labels ----
 
-    fn feedback_account(&self) -> Option<FeedbackAccount>;
-    /// Asks Orbiters for `world`'s feedback now; [`Host::feedback`] has it once it came.
-    fn feedback_show(&self, world: &str);
-    fn feedback(&self, world: &str) -> WorldFeedback;
-    /// Gives or takes back one of the labels the worlds page offers, as a press there does; nothing else of it.
+    /// The labels of a world one of the add-on's games was seen in; `refresh` asks Orbiters for them now.
+    fn labels(&self, world: &str, refresh: bool) -> Result<LabelsSeen, Refusal>;
+    /// Gives or takes back one of the labels the worlds page offers, in a world one of the add-on's games was seen in.
+    /// Asks [`Class::Labels`].
     fn label(&self, world: &str, label: &str, on: bool, reason: Option<String>) -> Result<(), Refusal>;
 
     // ---- Unity projects (only what needs the app; the rest is `orbiters_projects`) ----
 
-    /// Shares pictures VRChat took in that world on this computer; any other file is refused.
-    fn share_pictures(&self, world_id: String, world_name: String, pictures: Vec<PathBuf>) -> Result<(), Refusal>;
-    /// Shares one of that world's own captures as its 3D preview.
-    fn share_preview(&self, world_id: String, world_name: String, capture: PathBuf) -> Result<(), Refusal>;
-    /// The world's uploads.
-    fn uploads(&self, world_id: &str) -> serde_json::Value;
     /// What this computer has of a world.
-    fn world_here(&self, world_id: &str) -> serde_json::Value;
+    fn world_media(&self, world: &str) -> Result<MediaSeen, Refusal>;
+    /// Shares pictures of one world, or one capture as its 3D preview. Asks [`Class::Publish`].
+    fn share_media(&self, media: &[MediaHandle]) -> Result<(), Refusal>;
     /// Something the Unity projects tab shows changed: its window looks again.
     fn projects_changed(&self);
-
-    // ---- the journal's hook ----
-
-    /// Whether the app's own records say that capture was taken for the add-on (`None`: it is from before they began).
-    fn receipt(&self, capture: &CaptureId) -> Option<bool>;
 }
 
 #[cfg(test)]
@@ -536,18 +583,12 @@ pub mod fake;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     #[test]
-    fn a_capture_is_one_plain_folder_of_the_captures_never_a_path() {
-        assert_eq!(CaptureId::named("2026-11-23_10-00-00_World").map(|c| c.name().to_string()).as_deref(), Some("2026-11-23_10-00-00_World"));
-        for bad in ["", ".", "..", "a/b", "a\\b", "C:", "C:evil", "a\0b"] {
-            assert_eq!(CaptureId::named(bad), None, "{bad:?}");
-        }
-        let captures = Path::new("root").join("captures");
-        assert!(CaptureId::of(&captures.join("one"), &captures).is_some());
-        assert_eq!(CaptureId::of(&captures.join("one").join("deeper"), &captures), None);
-        assert_eq!(CaptureId::of(Path::new("elsewhere").join("one").as_path(), &captures), None);
-        assert_eq!(CaptureId::of(&captures, &captures), None);
+    fn a_handle_is_never_the_same_twice_and_never_says_itself() {
+        let (a, b) = (GameHandle::issue(), GameHandle::issue());
+        assert_ne!(a, b);
+        assert_eq!(format!("{a:?}"), "GameHandle(…)");
+        assert!(!format!("{:?}", Start { seat: Seat::Shared { profile: None }, to: To::Made(InstanceHandle::issue()), width: 1, height: 1 }).contains('-'));
     }
 }

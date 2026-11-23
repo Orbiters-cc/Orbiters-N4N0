@@ -26,6 +26,10 @@ pub trait Flag: Send + Sync {
     fn ask(&self) -> anyhow::Result<bool>;
     /// Settings has it on.
     fn enabled(&self) -> bool;
+    /// The grant still stands, for whoever gave it (the app's own word, sooner than the next asking).
+    fn still(&self) -> bool {
+        true
+    }
     /// Stop: Settings has it off from now on.
     fn turn_off(&self);
 }
@@ -168,7 +172,7 @@ impl Keeper {
             }
         }
         let mut inner = self.inner.lock().unwrap();
-        let allowed = identity.is_some() && inner.grant.allowed(now);
+        let allowed = identity.is_some() && inner.grant.allowed(now) && self.flag.still();
         let wanted = allowed && self.flag.enabled();
         if wanted && inner.open.is_none() {
             self.open(&mut inner);
@@ -212,15 +216,16 @@ impl Keeper {
             return;
         }
         self.bridge.tell_guard_target();
-        let server = Server::start(self.bridge.clone(), keys.port, keys.token.clone()).or_else(|_| {
-            // Something else has that port: another, kept for next time, and told in Settings.
-            let server = Server::start(self.bridge.clone(), 0, keys.token.clone())?;
-            keys.port = server.port();
-            if let Err(e) = keys.save(&self.keys_file) {
-                eprintln!("the bridge's port was not saved: {e}");
-            }
-            Ok::<Server, std::io::Error>(server)
-        });
+        // Something else has that port: another, kept for next time before any agent is told of it. One that could not be
+        // kept is given to nobody: the next start would not have it.
+        let server = match Server::start(self.bridge.clone(), keys.port, keys.token.clone()) {
+            Ok(server) => Ok(server),
+            Err(_) => Server::start(self.bridge.clone(), 0, keys.token.clone()).map_err(|e| tr!("The bridge could not listen: {error}", error = e)).and_then(|server| {
+                keys.port = server.port();
+                keys.save(&self.keys_file).map_err(|e| tr!("The bridge's address could not be kept ({error}), so it stays closed until it can be.", error = e))?;
+                Ok(server)
+            }),
+        };
         match server {
             Ok(server) => {
                 let hotkey_taken = listener.hotkey_taken;
@@ -230,9 +235,9 @@ impl Keeper {
                 // Whatever moved since an agent was told, it is told now.
                 self.repair_due.store(true, Ordering::Relaxed);
             }
-            Err(e) => {
+            Err(problem) => {
                 self.bridge.stop_guard();
-                inner.problem = Some(tr!("The bridge could not listen: {error}", error = e));
+                inner.problem = Some(problem);
             }
         }
     }
@@ -268,6 +273,8 @@ impl Keeper {
                 // Whatever paused it is over with it: the next time it is on, it starts clean.
                 self.bridge.presence.lock().unwrap().resume();
             }
+            // The app's own, which it does itself and never hands on.
+            Command::Permission { .. } | Command::Answer { .. } => {}
             Command::Pause => self.bridge.hold(true),
             Command::Resume => self.bridge.hold(false),
             Command::NewToken => {

@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::input::Input;
 use orbiters_core::settings::{Photo3dLength, PictureMode};
 use serde::Serialize;
-pub use crate::addon::host::{CaptureSeen, DiskSeen, EnvironmentSeen, FeedbackAccount, PublishSeen, ReconstructionSeen, WorldCard, WorldPage};
+pub use crate::addon::host::{DiskSeen, PublishSeen, WorldCard, WorldPage};
 pub use orbiters_booster::vrchat::Identity;
 use std::path::{Path, PathBuf};
 
@@ -39,6 +39,56 @@ pub struct GameWindow {
     /// The client area, in pixels: what a screenshot shows and what mouse coordinates mean.
     pub width: u32,
     pub height: u32,
+}
+
+/// What a recording looks like from outside it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct CaptureSeen {
+    /// `idle`, `starting`, `recording`, `paused`, `stopping` or `importing`.
+    pub state: String,
+    pub session: Option<PathBuf>,
+    pub frames: u64,
+    pub keyframes: u64,
+    /// Why frames come without the capture strip, in the app's own sentence.
+    pub no_strip: Option<String>,
+    pub error: Option<String>,
+}
+
+/// The reconstruction running now.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ReconstructionSeen {
+    pub session: PathBuf,
+    pub stage: String,
+    pub progress: f32,
+}
+
+/// The Orbiters environment the app talks to now: where labels, 3D picture shares and its updates go, and the account
+/// signed in there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EnvironmentSeen {
+    pub development: bool,
+    /// The API's address.
+    pub server: String,
+    /// The website, whose pages a published picture's link is on.
+    pub website: String,
+    /// The Orbiters account saved for this environment: name and numeric id, when they are known here (`None`: nobody is
+    /// signed in there).
+    pub account: Option<(Option<String>, Option<String>)>,
+    /// Whether an account is saved for the other environment (switching there needs no sign-in).
+    pub other_signed_in: bool,
+    /// World labels still waiting to be sent (they go to whichever environment is active when they are sent).
+    pub labels_pending: u32,
+}
+
+/// The Orbiters account world labels go under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FeedbackAccount {
+    /// The API's address.
+    pub server: String,
+    pub development: bool,
+    /// The account's name and numeric id, when they are known here.
+    pub name: Option<String>,
+    pub id: Option<String>,
 }
 
 /// Everything the tools read about the game, at one moment.
@@ -241,8 +291,8 @@ pub trait Feedback: Send + Sync {
     fn show(&self, world: &str);
     /// What is known of `world`'s feedback now (its `loading` true until Orbiters answered once).
     fn feedback(&self, world: &str) -> orbiters_n4n0_core::feedback::WorldFeedback;
-    /// What a person's press asks: queued on disk, sent under the account, retried.
-    fn ask(&self, ask: orbiters_n4n0_core::feedback::FeedbackAsk);
+    /// What a person's press asks: queued on disk, sent under the account, retried. Refused, nothing of it is.
+    fn ask(&self, ask: orbiters_n4n0_core::feedback::FeedbackAsk) -> Result<(), Failure>;
 }
 
 /// Publishing a session's 3D picture to Orbiters, the app's environment, and its files on this computer: the real one is the
@@ -253,6 +303,10 @@ pub trait Publish: Send + Sync {
     fn set_environment(&self, development: bool) -> Result<(), Failure>;
     /// The sessions folder (pictures are named by their folder in it).
     fn sessions_dir(&self) -> PathBuf;
+    /// Whether pictures from before the journal knew them may be taken in (journal.rs `adopt`).
+    fn takes_old_pictures(&self) -> bool {
+        true
+    }
     /// Starts publishing a reconstructed session to the active environment; `public`: listed for everyone.
     fn publish(&self, session: &Path, world_id: &str, world_name: &str, public: bool) -> Result<(), Failure>;
     fn published(&self, session: &Path) -> PublishSeen;

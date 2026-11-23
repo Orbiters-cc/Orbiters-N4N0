@@ -1268,18 +1268,18 @@ impl Feedback for LabFeedback {
         }
     }
 
-    fn ask(&self, ask: FeedbackAsk) {
+    fn ask(&self, ask: FeedbackAsk) -> Result<(), Failure> {
         let mut st = self.state.lock().unwrap();
         st.asks.push(ask.clone());
-        let FeedbackAsk::Label { world, label, on, text } = ask else { return };
+        let FeedbackAsk::Label { world, label, on, text } = ask else { return Ok(()) };
         st.errors.remove(&world);
         if let Some(refusal) = st.refuses.clone() {
             st.errors.insert(world, refusal);
-            return;
+            return Ok(());
         }
         if st.offline {
             *st.pending.entry(world).or_default() += 1;
-            return;
+            return Ok(());
         }
         if let Some(text) = text {
             st.justification.insert(world.clone(), text);
@@ -1294,6 +1294,7 @@ impl Feedback for LabFeedback {
             None if on => labels.push((label, 1, true)),
             None => {}
         }
+        Ok(())
     }
 }
 

@@ -1,7 +1,7 @@
 //! What stands in the add-on's place in a build without it. It drives nothing, listens to nobody's keyboard, keeps no
 //! journal and no map, and reads none of what the add-on kept. What it does:
 //!
-//! - It says so in Settings, to an account the server says has the add-on, asked as rarely as ever.
+//! - It says so in Settings, to an account the server says has the add-on (the app's own word).
 //! - A client added to it on this computer before (its keys are there, and the person has it on) still finds its address:
 //!   the front door answers there that it is not installed ([`super::front_door::closed`]). No keys, or off: nothing
 //!   listens, and no keys are ever made here.
@@ -14,11 +14,10 @@ use super::front_door::keys::Keys;
 use super::front_door::{address_of, Server};
 use super::host::Host;
 use super::shown::{Command, Part, Status};
-use super::{AddOn, Published, ASK_EVERY, PROOF_LASTS};
-use orbiters_core::features::Grant;
+use super::{AddOn, Published};
 use orbiters_i18n::tr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,8 +27,6 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 const TRY_AGAIN: Duration = Duration::from_secs(10);
 
 struct Inner {
-    generation: Option<u64>,
-    grant: Grant,
     open: Option<(Server, Keys)>,
     /// The last try to open, and what came of it.
     tried: Option<Instant>,
@@ -42,9 +39,6 @@ pub struct Absent {
     keys_file: PathBuf,
     clients: Arc<Registrations>,
     inner: Mutex<Inner>,
-    asking: AtomicBool,
-    /// Bumped with every change of account: an answer for an older one is dropped.
-    asked_for: AtomicU64,
     published: Published,
     over: AtomicBool,
 }
@@ -62,9 +56,7 @@ impl Absent {
             host,
             keys_file,
             clients,
-            inner: Mutex::new(Inner { generation: None, grant: Grant::new(ASK_EVERY, PROOF_LASTS), open: None, tried: None, problem: None, keys_unreadable: false }),
-            asking: AtomicBool::new(false),
-            asked_for: AtomicU64::new(0),
+            inner: Mutex::new(Inner { open: None, tried: None, problem: None, keys_unreadable: false }),
             published,
             over: AtomicBool::new(false),
         })
@@ -82,28 +74,6 @@ impl Absent {
 
     fn tick(self: &Arc<Self>) {
         let authority = self.host.authority();
-        let ask = {
-            let mut inner = self.inner.lock().unwrap();
-            if inner.generation != authority.generation {
-                inner.generation = authority.generation;
-                inner.grant.forget();
-                self.asked_for.fetch_add(1, Ordering::Relaxed);
-            }
-            authority.generation.is_some() && inner.grant.due(Instant::now()) && !self.asking.swap(true, Ordering::Relaxed)
-        };
-        if ask {
-            let (me, asked_for) = (self.clone(), self.asked_for.load(Ordering::Relaxed));
-            let spawned = std::thread::Builder::new().name("addon-grant".into()).spawn(move || {
-                let answer = me.host.confirm_grant();
-                if me.asked_for.load(Ordering::Relaxed) == asked_for {
-                    me.inner.lock().unwrap().grant.answered(&answer, Instant::now());
-                }
-                me.asking.store(false, Ordering::Relaxed);
-            });
-            if spawned.is_err() {
-                self.asking.store(false, Ordering::Relaxed);
-            }
-        }
         let moved = {
             let mut inner = self.inner.lock().unwrap();
             if !authority.enabled || self.over.load(Ordering::Relaxed) {
@@ -148,24 +118,24 @@ impl Absent {
                 return None;
             }
         };
-        let before = keys.port;
-        let server = Server::start(Arc::new(Closed), keys.port, keys.token.clone()).or_else(|_| {
-            // Something else has that port: another, kept for next time.
-            let server = Server::start(Arc::new(Closed), 0, keys.token.clone())?;
-            keys.port = server.port();
-            if let Err(e) = keys.save(&self.keys_file) {
-                eprintln!("the front door's port was not saved: {e}");
-            }
-            Ok::<Server, std::io::Error>(server)
-        });
+        // Something else has that port: another, kept for next time before anything says it. One that could not be kept is
+        // given to nobody: the next start would not have it.
+        let server = match Server::start(Arc::new(Closed), keys.port, keys.token.clone()) {
+            Ok(server) => Ok((server, false)),
+            Err(_) => Server::start(Arc::new(Closed), 0, keys.token.clone()).map_err(|e| tr!("The bridge could not listen: {error}", error = e)).and_then(|server| {
+                keys.port = server.port();
+                keys.save(&self.keys_file).map_err(|e| tr!("The bridge's address could not be kept ({error}), so it stays closed until it can be.", error = e))?;
+                Ok((server, true))
+            }),
+        };
         match server {
-            Ok(server) => {
-                let wanted = (keys.port != before).then(|| Self::wanted_of(&keys, true));
+            Ok((server, moved)) => {
+                let wanted = moved.then(|| Self::wanted_of(&keys, true));
                 inner.open = Some((server, keys));
                 wanted
             }
-            Err(e) => {
-                inner.problem = Some(tr!("The bridge could not listen: {error}", error = e));
+            Err(problem) => {
+                inner.problem = Some(problem);
                 None
             }
         }
@@ -188,7 +158,8 @@ impl Absent {
     }
 
     fn reset(&self) {
-        if self.inner.lock().unwrap().open.is_some() {
+        // Only where they are there and cannot be read, as seen here: never a way to make keys there are none of.
+        if !self.inner.lock().unwrap().keys_unreadable || Keys::load(&self.keys_file).is_ok() {
             return;
         }
         match Keys::reset(&self.keys_file) {
@@ -215,6 +186,7 @@ impl Absent {
                 listening: inner.open.is_some(),
                 problem: inner.problem.clone(),
                 keys_unreadable: inner.keys_unreadable,
+                saved: self.keys_file.exists(),
                 ..Default::default()
             }
         };
@@ -231,7 +203,7 @@ impl Absent {
     fn act(self: &Arc<Self>, command: Command) {
         match command {
             Command::Stop => {
-                self.host.turn_off();
+                // The app turned the setting off before it said so.
                 self.close();
             }
             Command::Client { client, change: Change::Remove } => self.take_away(client),
@@ -243,6 +215,8 @@ impl Absent {
             Command::ResetToken => self.reset(),
             // Nothing to add to, pause, or allow: Settings offers none of them here, and an older window's press does nothing.
             Command::Client { change: Change::Add, .. } | Command::Pause | Command::Resume | Command::NewToken | Command::AllowScreenRecording => {}
+            // The app's own, which it does itself.
+            Command::Permission { .. } | Command::Answer { .. } => {}
         }
         self.tick();
     }
@@ -344,7 +318,7 @@ mod tests {
         }
     }
 
-    const SIGNED_OUT: Authority = Authority { generation: None, allowed: false, enabled: false };
+    const SIGNED_OUT: Authority = Authority { epoch: None, allowed: false, asked: false, enabled: false };
 
     /// A first start, whatever an old settings file says: nothing listens, no keys are made, no agent's program is run, and
     /// an account without it sees no card.
@@ -369,27 +343,17 @@ mod tests {
         }
     }
 
-    /// The account that has it is told that this build has none; asked once, not again at each look.
+    /// The account that has it is told that this build has none, by the app's own word; another is not.
     #[test]
     fn an_account_that_has_it_is_told_it_is_not_included() {
-        let b = bench(Authority { generation: Some(1), allowed: false, enabled: false });
-        let shown = b.settled(|s| s.allowed);
+        let b = bench(Authority { epoch: Some(1), allowed: true, asked: true, enabled: false });
+        b.absent.tick();
+        let shown = b.shown();
         assert!(shown.shown() && !shown.listening && shown.clients.iter().all(|c| c.registration == Registration::Unknown));
-        for _ in 0..5 {
-            b.absent.tick();
-        }
-        assert_eq!(b.host.asked.lock().unwrap().iter().filter(|a| *a == "confirm_grant").count(), 1);
-        // Another account is asked for anew, and an answer for the last one counts no more.
-        *b.host.grant.lock().unwrap() = Some(false);
-        *b.host.authority.lock().unwrap() = Authority { generation: Some(2), allowed: false, enabled: false };
-        let until = Instant::now() + Duration::from_secs(20);
-        while b.host.asked.lock().unwrap().iter().filter(|a| *a == "confirm_grant").count() < 2 {
-            assert!(Instant::now() < until);
-            b.absent.tick();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        *b.host.authority.lock().unwrap() = Authority { epoch: Some(2), allowed: false, asked: true, enabled: false };
         b.absent.tick();
         assert!(!b.shown().shown());
+        assert!(b.host.asked.lock().unwrap().is_empty(), "nothing else is asked of the app");
     }
 
     /// A computer it was on: the address the agents know answers at once, whoever is signed in; the keys, the agents' entries
@@ -416,9 +380,11 @@ mod tests {
         b.absent.command(Command::Client { client: Client::ClaudeCode, change: Change::Remove });
         b.settled(|s| s.clients.iter().any(|c| c.registration == Registration::NotAdded && !c.busy));
         assert!(b.agent.entry.lock().unwrap().is_none() && !b.agent.asked.lock().unwrap().contains(&"add"));
+        // The app turns the setting off, then says so.
+        b.host.authority.lock().unwrap().enabled = false;
         b.absent.command(Command::Stop);
-        assert_eq!((b.port(), b.shown().listening, b.host.authority().enabled), (None, false, false));
-        assert!(!b.shown().shown(), "nothing is left of it to show");
+        assert_eq!((b.port(), b.shown().listening), (None, false));
+        assert!(b.shown().shown() && b.shown().saved, "its keys are still here: what a client has of it can be looked at and taken away");
         assert!(file.exists(), "the keys stay for when it is there again");
     }
 
@@ -442,6 +408,68 @@ mod tests {
             let entry = b.agent.entry.lock().unwrap().clone();
             assert_eq!(entry.and_then(|e| e.address), has_it.then(|| address_of(moved)));
         }
+    }
+
+    /// Off since before this start, whoever is signed in: what a client still has of it can be looked at and taken away.
+    #[test]
+    fn off_an_entry_of_before_can_still_be_taken_away() {
+        let b = bench(SIGNED_OUT);
+        Keys { port: 40123, token: "t0ken".into() }.save(&b.dir.join("vrchat-bridge.dat")).unwrap();
+        *b.agent.entry.lock().unwrap() = Some(Entry { address: Some(address_of(40123)), token: Some("t0ken".into()), ..Default::default() });
+        b.absent.tick();
+        assert!(b.shown().shown() && b.port().is_none() && b.agent.asked.lock().unwrap().is_empty(), "a start runs no agent's program");
+        b.absent.command(Command::CheckClients);
+        b.settled(|s| s.clients.iter().any(|c| c.has_it() && !c.busy));
+        b.absent.command(Command::Client { client: Client::ClaudeCode, change: Change::Remove });
+        b.settled(|s| s.clients.iter().any(|c| c.registration == Registration::NotAdded && !c.busy));
+        assert!(b.agent.entry.lock().unwrap().is_none() && !b.agent.asked.lock().unwrap().contains(&"add"));
+    }
+
+    /// The port taken, and the new one not to be kept: nothing listens on it, no agent is told of it, and it is said. Once it
+    /// can be kept, it opens.
+    #[test]
+    fn an_address_that_could_not_be_kept_is_never_given_to_an_agent() {
+        let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let b = bench(Authority { enabled: true, ..SIGNED_OUT });
+        let file = b.dir.join("vrchat-bridge.dat");
+        Keys { port, token: "t0ken".into() }.save(&file).unwrap();
+        let before = std::fs::read(&file).unwrap();
+        *b.agent.entry.lock().unwrap() = Some(Entry { address: Some(address_of(port)), token: Some("t0ken".into()), ..Default::default() });
+        // A folder where the file's new text would be written: it cannot be.
+        let mut perms = std::fs::metadata(&file).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&file, perms.clone()).unwrap();
+        b.absent.tick();
+        let kept = std::fs::read(&file).unwrap() == before;
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&file, perms).unwrap();
+        // (Where a read-only file can be written over all the same, there is nothing to see here.)
+        if kept {
+            assert_eq!((b.port(), b.shown().listening), (None, false));
+            assert!(b.shown().problem.is_some() && b.shown().shown());
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(b.agent.asked.lock().unwrap().is_empty(), "no agent is told");
+            b.absent.inner.lock().unwrap().tried = None;
+            b.absent.tick();
+            let moved = b.port().expect("it can be kept now");
+            assert_eq!(Keys::load(&file).unwrap().map(|k| k.port), Some(moved));
+            b.settled(|s| s.clients.iter().any(|c| c.registration == Registration::Added && !c.busy));
+            assert_eq!(b.agent.entry.lock().unwrap().clone().and_then(|e| e.address), Some(address_of(moved)));
+        }
+    }
+
+    /// A press that has nothing to reset makes nothing.
+    #[test]
+    fn a_reset_where_nothing_is_unreadable_does_nothing() {
+        let b = bench(Authority { enabled: true, ..SIGNED_OUT });
+        b.absent.tick();
+        b.absent.command(Command::ResetToken);
+        assert!(!b.dir.join("vrchat-bridge.dat").exists(), "no keys are made where there were none");
+        Keys { port: 0, token: "t0ken".into() }.save(&b.dir.join("vrchat-bridge.dat")).unwrap();
+        b.absent.command(Command::ResetToken);
+        assert_eq!(Keys::load(&b.dir.join("vrchat-bridge.dat")).unwrap().unwrap().token, "t0ken");
     }
 
     /// Keys that cannot be read are never replaced by themselves; the person's reset keeps them aside.

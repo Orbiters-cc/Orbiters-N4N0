@@ -37,14 +37,14 @@ const TOOLKIT: &str = "orbiters.toolkit";
 
 /// What only the tray service can do for these tools.
 pub trait Host: Send + Sync {
-    /// Shares pictures of a world on Orbiters' Map explorer (the Worlds card's Pictures and Files).
-    fn upload_pictures(&self, world_id: String, world_name: String, paths: Vec<PathBuf>) -> Result<(), String>;
-    /// Shares a reconstructed capture as the world's 3D preview (the Worlds card's 3D capture).
-    fn upload_preview(&self, world_id: String, world_name: String, session: PathBuf) -> Result<(), String>;
+    /// Shares pictures of a world on Orbiters' Map explorer (the Worlds card's Pictures and Files), by their files' names.
+    fn upload_pictures(&self, world_id: &str, names: &[String]) -> Result<(), String>;
+    /// Shares a reconstructed capture as the world's 3D preview (the Worlds card's 3D capture), by its folder's name.
+    fn upload_preview(&self, world_id: &str, name: &str) -> Result<(), String>;
     /// The world's uploads, as the service lists them.
     fn uploads(&self, world_id: &str) -> Value;
-    /// What this computer has of a world: its captures (`dir`, `recorded_utc`, `splats` once reconstructed) and how many
-    /// pictures VRChat took there.
+    /// What this computer has of a world: its captures (`dir`, their folder's name; `recorded_utc`; `splats` once
+    /// reconstructed), how many pictures VRChat took there and the newest of them (`picture_files`, their files' names).
     fn world_here(&self, world_id: &str) -> Value;
     /// Something the Unity projects tab shows changed: its window looks again.
     fn changed(&self);
@@ -1650,31 +1650,32 @@ impl Projects {
                 if files.is_empty() {
                     return Err(bad("add_pictures needs files: pictures of this world on this computer.", "Pass their paths."));
                 }
-                // Only pictures VRChat took in this world, as this computer lists them (BRIDGE-7): never any other file.
-                let theirs: Vec<PathBuf> = here["picture_files"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(Value::as_str).filter_map(|p| std::fs::canonicalize(p).ok()).collect())
-                    .unwrap_or_default();
-                if let Some(f) = files.iter().find(|f| !on_a_local_drive(f) || std::fs::canonicalize(f).ok().is_none_or(|c| !theirs.contains(&c))) {
-                    return Err(Failure::new(
-                        "not_a_picture_of_it",
-                        format!("{} is not one of the pictures VRChat took in this world on this computer.", f.display()),
-                        "unity_world status lists them in here.picture_files.",
-                    ));
+                // Only pictures VRChat took in this world, as this computer lists them (BRIDGE-7): known by their names, and
+                // the app reads those it listed, never a file named here.
+                let theirs: Vec<&str> = here["picture_files"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+                let mut names = Vec::new();
+                for f in &files {
+                    let name = f.file_name().and_then(|n| n.to_str()).filter(|n| theirs.contains(n)).ok_or_else(|| {
+                        Failure::new(
+                            "not_a_picture_of_it",
+                            format!("{} is not one of the pictures VRChat took in this world on this computer.", f.display()),
+                            "unity_world status lists them in here.picture_files.",
+                        )
+                    })?;
+                    names.push(name.to_string());
                 }
-                // The verified files as the disk has them (the gallery's own paths), never the spelling given.
-                let files: Vec<PathBuf> = files.iter().map(|f| real_path(f)).collect();
-                host.upload_pictures(id.to_string(), name, files.clone()).map_err(|e| Failure::new("upload_failed", e, "Tell the person: they may have to sign in to Orbiters."))?;
+                host.upload_pictures(id, &names).map_err(|e| Failure::new("upload_failed", e, "Tell the person: they may have to sign in to Orbiters, or to allow it in Orbiters - N4N0."))?;
                 self.changed();
                 Ok(json!({ "sending": files.len(), "next": "unity_world status shows how the upload goes." }))
             }
             "set_preview" => {
                 let session = text(args, "session").ok_or_else(|| bad("set_preview needs session: one of this world's captures.", "unity_world status lists them in here.captures."))?;
-                let known = here["captures"].as_array().is_some_and(|c| c.iter().any(|c| c["dir"].as_str().is_some_and(|d| discovery::key(Path::new(d)) == discovery::key(Path::new(session)))));
+                let name = Path::new(session).file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                let known = here["captures"].as_array().is_some_and(|c| c.iter().any(|c| c["dir"].as_str() == Some(name)));
                 if !known {
                     return Err(Failure::new("not_a_capture_of_it", format!("{session} is not a capture recorded in this world."), "unity_world status lists them in here.captures."));
                 }
-                host.upload_preview(id.to_string(), name, PathBuf::from(session)).map_err(|e| Failure::new("upload_failed", e, "Tell the person: reconstruct it first, or sign in to Orbiters."))?;
+                host.upload_preview(id, name).map_err(|e| Failure::new("upload_failed", e, "Tell the person: reconstruct it first, sign in to Orbiters, or allow it in Orbiters - N4N0."))?;
                 self.changed();
                 Ok(json!({ "sending": session, "note": "Its splats become the world's 3D preview on Orbiters, in place of an earlier one of this account.", "next": "unity_world status shows how the upload goes." }))
             }

@@ -12,6 +12,7 @@ use orbiters_core::{bundle, reconstruction, visited};
 use orbiters_i18n::tr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// What Orbiters takes per picture, and per request.
@@ -160,18 +161,23 @@ impl Controller {
 
     /// Shares pictures of a world: VRChat screenshots, sent as they are, 12 per request.
     pub fn upload_pictures(self: &Shared, world_id: String, world_name: String, paths: Vec<PathBuf>) -> anyhow::Result<()> {
-        let Some((api, token)) = self.account_api() else { anyhow::bail!("{}", tr("Sign in to Orbiters first.")) };
+        let Some(account) = self.account_api() else { anyhow::bail!("{}", tr("Sign in to Orbiters first.")) };
+        self.upload_pictures_as(account, Arc::new(|| true), world_id, world_name, paths).map(drop)
+    }
+
+    /// [`Self::upload_pictures`] as `account`, for as long as `still` says yes: asked before each request. Its number.
+    pub(super) fn upload_pictures_as(self: &Shared, (api, token): (orbiters_core::account::Api, String), still: Still, world_id: String, world_name: String, paths: Vec<PathBuf>) -> anyhow::Result<u64> {
         anyhow::ensure!(!paths.is_empty(), "{}", tr("Choose pictures to share."));
         let id = self.start_upload(&world_id, &world_name, UploadKind::Pictures, paths.clone())?;
         let c = self.clone();
         std::thread::spawn(move || {
-            let state = match c.send_pictures(&api, &token, id, &world_id, &paths) {
+            let state = match c.send_pictures(&api, &token, id, &world_id, &paths, &still) {
                 Ok((added, skipped)) => UploadState::Done { added, skipped },
                 Err(e) => UploadState::Failed { message: e.to_string() },
             };
             c.finish_upload(id, state);
         });
-        Ok(())
+        Ok(id)
     }
 
     fn send_pictures(
@@ -181,6 +187,7 @@ impl Controller {
         id: u64,
         world_id: &str,
         paths: &[PathBuf],
+        still: &Still,
     ) -> anyhow::Result<(usize, usize)> {
         let sizes: Vec<u64> = paths.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).collect();
         if let Some(i) = sizes.iter().position(|s| *s > MAX_PICTURE_BYTES) {
@@ -206,6 +213,7 @@ impl Controller {
             let chunk_bytes: u64 = chunk_sizes.iter().sum();
             let mut report = self.progress(id);
             let base = done;
+            anyhow::ensure!(still(), "{}", tr("It was stopped."));
             let r = api.add_pictures(token, world_id, parts, &taken, move |sent, all| {
                 // The request's own bytes, scaled to these pictures' share of the whole upload.
                 let k = if all == 0 { 0.0 } else { sent as f64 / all as f64 };
@@ -220,7 +228,12 @@ impl Controller {
 
     /// Shares a session's reconstruction as the world's 3D preview (replacing this member's earlier one).
     pub fn upload_preview(self: &Shared, world_id: String, world_name: String, session: PathBuf) -> anyhow::Result<()> {
-        let Some((api, token)) = self.account_api() else { anyhow::bail!("{}", tr("Sign in to Orbiters first.")) };
+        let Some(account) = self.account_api() else { anyhow::bail!("{}", tr("Sign in to Orbiters first.")) };
+        self.upload_preview_as(account, Arc::new(|| true), world_id, world_name, session).map(drop)
+    }
+
+    /// [`Self::upload_preview`] as `account`, if `still` says yes once it is prepared. Its number.
+    pub(super) fn upload_preview_as(self: &Shared, (api, token): (orbiters_core::account::Api, String), still: Still, world_id: String, world_name: String, session: PathBuf) -> anyhow::Result<u64> {
         anyhow::ensure!(reconstruction::read_report(&session).is_some(), "{}", tr("Reconstruct this session first."));
         let id = self.start_upload(&world_id, &world_name, UploadKind::Preview, vec![session.clone()])?;
         let c = self.clone();
@@ -243,6 +256,7 @@ impl Controller {
                     }
                     None => false,
                 });
+                anyhow::ensure!(still(), "{}", tr("It was stopped."));
                 api.add_preview(&token, &world_id, files, sky.as_deref(), picture, &metadata, c.progress(id))?;
                 // A world's preview is public once uploaded: edited meanwhile, it says so (the next upload replaces it).
                 anyhow::ensure!(
@@ -257,9 +271,12 @@ impl Controller {
             };
             c.finish_upload(id, state);
         });
-        Ok(())
+        Ok(id)
     }
 }
+
+/// Whether an upload asked for may still go on.
+pub(super) type Still = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// What a share uploads of a session ([`web_preview`]): VRChat's three trees, the sky map, the upload's metadata, and
 /// the generation of the splat edits they were made with (orbiters_reconstruct::edit::generation), which the upload

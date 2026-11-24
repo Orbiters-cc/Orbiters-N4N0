@@ -8,6 +8,7 @@
 //!   never taken for the person's, with or without its process known yet.
 //! - For one recording the app may be **lent** to a marked VRChat ([`Sides::lend`]), one at a time, and is given back.
 
+use orbiters_booster::vrchat::BornNs;
 use orbiters_core::vrchat_head::{complete_args, osc_arg, read_head, VRCHAT_OSC_IN};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -47,8 +48,8 @@ pub enum Driver {
 #[derive(Clone, Debug, PartialEq)]
 pub struct VrchatRun {
     pub pid: u32,
-    /// When its process started (Unix seconds; 0 when Windows would not say).
-    pub started_s: u64,
+    /// When its process started (0 when Windows would not say).
+    pub started_ns: BornNs,
     /// VRChat's `--profile` (0 without one).
     pub profile: u32,
     /// Whether `profile` is known: its log said its arguments, or its mark did.
@@ -60,6 +61,10 @@ pub struct VrchatRun {
     pub query: Option<SocketAddr>,
     /// The account signed in (id, display name).
     pub account: Option<(String, String)>,
+    /// Whether that is who is signed in now, for certain (the last its log says, read to its end).
+    pub account_sure: bool,
+    /// Whether `log` is its own for certain: made at or after its start, and no other VRChat's.
+    pub log_sure: bool,
     /// Its log says nobody is signed in now.
     pub signed_out: bool,
     /// Its command line names exactly one profile (or none: the default one).
@@ -77,7 +82,7 @@ pub struct VrchatRun {
 pub fn default_target(runs: &[VrchatRun]) -> Option<&VrchatRun> {
     runs.iter()
         .filter(|r| r.driver == Driver::Person)
-        .min_by_key(|r| (r.osc_in != VRCHAT_OSC_IN, std::cmp::Reverse(r.started_s), r.pid))
+        .min_by_key(|r| (r.osc_in != VRCHAT_OSC_IN, std::cmp::Reverse(r.started_ns), r.pid))
         .or_else(|| runs.iter().find(|r| r.driver == Driver::Main))
 }
 
@@ -229,13 +234,15 @@ impl Sides {
             return run.or_else(|| {
                 mark.pid.map(|pid| VrchatRun {
                     pid,
-                    started_s: 0,
+                    started_ns: BornNs::default(),
                     profile: mark.profile,
                     profile_known: true,
                     log: mark.log.clone(),
                     osc_in: mark.osc_in,
                     query: mark.query,
                     account: None,
+                    account_sure: false,
+                    log_sure: false,
                     signed_out: false,
                     one_profile: true,
                     world: None,
@@ -465,8 +472,8 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
-    fn run(pid: u32, started_s: u64, driver: Driver) -> VrchatRun {
-        VrchatRun { pid, started_s, profile: 0, profile_known: true, log: None, osc_in: VRCHAT_OSC_IN, query: None, account: None, signed_out: false, one_profile: true, world: None, desktop: None, camera: None, driver }
+    fn run(pid: u32, started: u64, driver: Driver) -> VrchatRun {
+        VrchatRun { pid, started_ns: BornNs::of_ns(started * 1_000_000_000), profile: 0, profile_known: true, log: None, osc_in: VRCHAT_OSC_IN, query: None, account_sure: true, log_sure: true, account: None, signed_out: false, one_profile: true, world: None, desktop: None, camera: None, driver }
     }
 
     /// A person's two VRChats, nobody else on the computer: the one on VRChat's own ports, else the last started, until they

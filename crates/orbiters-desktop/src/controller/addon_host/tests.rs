@@ -340,7 +340,7 @@ pub(super) fn sends(published: &Arc<Mutex<Vec<PathBuf>>>, outside: &Arc<Watched>
 }
 
 pub(super) fn run(pid: u32, profile: u32, osc_in: u16, driver: Driver) -> VrchatRun {
-    VrchatRun { pid, started_s: now(), profile, profile_known: true, log: None, osc_in, query: None, account: None, signed_out: false, one_profile: true, world: None, desktop: Some(true), camera: None, driver }
+    VrchatRun { pid, started_ns: orbiters_booster::vrchat::BornNs::of_ns(now() * 1_000_000_000), profile, profile_known: true, log: None, osc_in, query: None, account: None, account_sure: true, log_sure: true, signed_out: false, one_profile: true, world: None, desktop: Some(true), camera: None, driver }
 }
 
 pub(super) fn beside(profile: u32) -> Start {
@@ -425,7 +425,7 @@ impl Bench {
     pub(super) fn accepted(&self, session: &Session, serial: u64) -> CaptureHandle {
         let mut inner = self.core.inner.lock().unwrap();
         let (epoch, handle) = (inner.epoch, CaptureHandle::issue());
-        let member = self.ctl.member_key(epoch).unwrap();
+        let member = self.ctl.member_key_of(epoch).unwrap();
         let new = Capture { handle: handle.clone(), session: session.id(), epoch, member, serial, recording: format!("r{serial}"), game: None, segments: vec![serial], world: Some((WORLD.into(), "A World".into())), dirs: Vec::new(), left: false };
         inner.captures.push(new);
         self.ctl.capture_serial.store(serial, Ordering::Release);

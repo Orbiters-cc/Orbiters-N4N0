@@ -209,7 +209,7 @@ impl Gone {
             Gone::Switch => r.b.ctl.update(|s| s.settings.experimental.vrchat_bridge = false),
             Gone::NoGrant => core.inner.lock().unwrap().grant.answered(&Ok(false), Instant::now()),
             Gone::Word => {
-                let member = r.b.ctl.member_key(r.b.ctl.identity_epoch()).unwrap();
+                let member = r.b.ctl.member_key_of(r.b.ctl.identity_epoch()).unwrap();
                 let mut book = core.book.lock().unwrap();
                 for class in Class::ALL {
                     book.permit(&member, class, false).unwrap();
@@ -275,7 +275,7 @@ fn cases() -> Vec<Case> {
     vec![
         Case { name: "instance", at: &[Wire], ready: none, ask: |r| drop(r.a.create_private_instance(WORLD, "eu")), made: |r| r.b.vrchat.lock().unwrap().iter().filter(|(method, _)| method == "POST").count(), not: &[Ownership, Private, LoanBack, Chosen] },
         Case {
-            // (On a Mac alone, where whose the next start is must be known too: the same effect, to the same sink.)
+            // (On a Mac alone, with one profile: the same effect, to the same sink.)
             name: "reserve",
             at: here,
             ready: none,
@@ -684,7 +684,7 @@ fn b2_every_split_is_bound_and_judged() {
     r.recording();
     let second = r.b.worker_started(5, "2026-11-23_10-01-00_Second");
     assert!(r.b.ctl.is_capturing() && r.a.captures().iter().any(|c| c.dir == second));
-    let member = r.b.ctl.member_key(r.b.ctl.identity_epoch()).unwrap();
+    let member = r.b.ctl.member_key_of(r.b.ctl.identity_epoch()).unwrap();
     let of: Vec<_> = r.b.core.receipts.lock().unwrap().of(&member);
     assert!(of.iter().all(|p| p.recording == "r5" && p.world.as_ref().is_some_and(|(w, _)| w == WORLD)), "{of:?}");
     // Its game goes somewhere public: nothing is recorded there.
@@ -758,7 +758,7 @@ fn b6_a_later_game_on_a_profile_is_not_resumed() {
     *r.b.eyes.running.lock().unwrap() = vec![(PID, now() + 100)];
     assert_eq!(a.resume_game(1).err(), Some(Refusal::GameGone));
     // Its own process, its log replaced (with the same words).
-    let born = { r.b.core.receipts.lock().unwrap().started(&r.b.ctl.member_key(r.b.ctl.identity_epoch()).unwrap(), r.b.ctl.identity_epoch(), 1).unwrap().born };
+    let born = { r.b.core.receipts.lock().unwrap().started(&r.b.ctl.member_key_of(r.b.ctl.identity_epoch()).unwrap(), r.b.ctl.identity_epoch(), 1).unwrap().born };
     *r.b.eyes.running.lock().unwrap() = vec![(PID, born)];
     let aside = r.b.dir.join("aside.txt");
     std::fs::rename(&log, &aside).unwrap();
@@ -773,7 +773,7 @@ fn b6_a_later_game_on_a_profile_is_not_resumed() {
     r.b.eyes.running.lock().unwrap().clear();
     r.b.core.inner.lock().unwrap().games[0].look_again();
     assert_eq!(a.game(&again).unwrap().pid, None);
-    assert!(r.b.core.receipts.lock().unwrap().started(&r.b.ctl.member_key(r.b.ctl.identity_epoch()).unwrap(), r.b.ctl.identity_epoch(), 1).is_none());
+    assert!(r.b.core.receipts.lock().unwrap().started(&r.b.ctl.member_key_of(r.b.ctl.identity_epoch()).unwrap(), r.b.ctl.identity_epoch(), 1).is_none());
 }
 
 /// B6: an account is a start's destination only as this session saw it sign in there, under this identity.
@@ -1379,4 +1379,22 @@ fn verify4_the_blind_flight_goes_through_its_own_camera() {
     let blind = &blind[..blind.find("ctl.stop_dolly()").unwrap()];
     let guards = blind.matches("ctl.on_recording_camera(").count();
     assert_eq!((blind.matches("ctl.place_rig(").count(), guards), (1, 2), "its poses and its dolly, each on its own camera");
+}
+
+/// Main's rule (R6), the host's now: on a Mac with several profiles no start of the add-on's is reserved or made, refused before
+/// anything is; with the default profile alone, and again once the last other one is off Home's choice, it is as it always was.
+#[test]
+fn a_mac_s_start_is_refused_where_there_are_several_profiles() {
+    let b = bench("several");
+    let _ = b.machine.mac.set(crate::controller::launcher::MacMachine::in_folder(&b.dir.join("mac")));
+    let a = b.core.open();
+    let reserved = || a.reserve_start(None).err();
+    assert_eq!(reserved(), None);
+    let shared = Start { seat: Seat::Shared { profile: None }, to: To::Home, width: 1280, height: 720 };
+    b.ctl.update_settings(|s| s.launch.profiles.extend([(0, "Sample Me".into()), (1, "Sample Alt".into())]));
+    let spawned = b.outside.times("spawn");
+    assert_eq!((reserved(), a.start_game(None, &shared).err()), (Some(Refusal::SeveralProfiles), Some(Refusal::SeveralProfiles)));
+    assert_eq!((b.outside.times("spawn"), b.core.inner.lock().unwrap().leases.len()), (spawned, 1));
+    b.ctl.launcher_do(orbiters_core::launcher::Action::ForgetProfile { profile: 1 });
+    assert_eq!(reserved(), None);
 }

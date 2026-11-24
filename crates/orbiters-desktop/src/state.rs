@@ -127,6 +127,9 @@ pub struct VrchatRunShown {
     /// Its log says nobody is signed in (its sign-in page).
     #[serde(default)]
     pub signed_out: bool,
+    /// Its own log is read: what it says of whose this VRChat is counts.
+    #[serde(default)]
+    pub logged: bool,
     pub world: Option<String>,
     /// Desktop or VR, once known.
     pub desktop: Option<bool>,
@@ -419,6 +422,10 @@ pub struct AccountStatus {
     pub development: bool,
     /// The last sign-in problem.
     pub error: Option<String>,
+    /// The member signed in, as pages key what is theirs: the environment and the id ("production/42"), never a name; none
+    /// while nobody is, or who it is is not known.
+    #[serde(default)]
+    pub member: Option<String>,
 }
 
 /// How Fast walk carries the person now, as the SteamVR overlay says it.

@@ -257,7 +257,7 @@ impl Core {
         if changed {
             self.take_back(&ctl, |_, e| e == epoch);
         }
-        ctl.member_key(epoch).map(|_| epoch)
+        ctl.member_key_of(epoch).map(|_| epoch)
     }
 
     fn authority(&self) -> Authority {
@@ -293,12 +293,12 @@ impl Core {
     }
 
     fn member(ctl: &Controller, epoch: u64) -> Result<String, Refusal> {
-        ctl.member_key(epoch).ok_or(Refusal::NotAuthorised)
+        ctl.member_key_of(epoch).ok_or(Refusal::NotAuthorised)
     }
 
     fn show_consent(&self) {
         let Some(ctl) = self.ctl.upgrade() else { return };
-        let member = ctl.member_key(ctl.identity_epoch());
+        let member = ctl.member_key_of(ctl.identity_epoch());
         let shown = crate::addon::shown::Consent { held: self.is_held(), ..self.book.lock().unwrap().shown(member.as_deref()) };
         ctl.update_if(|s| {
             let changed = s.addon_consent != shown;
@@ -315,7 +315,7 @@ impl Core {
         let epoch = ctl.identity_epoch();
         match command {
             Command::Permission { class, on } => {
-                if let Some(member) = ctl.member_key(epoch) {
+                if let Some(member) = ctl.member_key_of(epoch) {
                     let kept = self.book.lock().unwrap().permit(&member, class, on);
                     if kept.is_err() {
                         ctl.notify(NoticeKind::Error, if on { tr("This permission could not be saved, so it stays off.").to_string() } else { tr("This permission is off now, but that could not be saved: switch it off again after Orbiters restarts.").to_string() });
@@ -626,13 +626,13 @@ impl Core {
         drop(inner);
         let mut receipts = self.receipts.lock().unwrap();
         for (epoch, profile, found) in starts {
-            match found.zip(ctl.member_key(epoch)) {
+            match found.zip(ctl.member_key_of(epoch)) {
                 Some((started, member)) => drop(receipts.start(receipts::Started { member, ..started })),
                 None => receipts.start_over(profile),
             }
         }
         for (epoch, world) in worlds {
-            if let Some(member) = ctl.member_key(epoch) {
+            if let Some(member) = ctl.member_key_of(epoch) {
                 receipts.visited(&member, &world);
             }
         }
@@ -1053,7 +1053,7 @@ impl Core {
 
     /// One of the add-on's games was seen in `world`.
     pub(super) fn been_in(&self, ctl: &Controller, world: &str) {
-        let member = ctl.member_key(ctl.identity_epoch()).expect("signed in");
+        let member = ctl.member_key_of(ctl.identity_epoch()).expect("signed in");
         self.receipts.lock().unwrap().visited(&member, world);
     }
 }

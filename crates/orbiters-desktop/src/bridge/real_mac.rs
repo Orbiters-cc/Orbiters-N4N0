@@ -746,10 +746,10 @@ fn start_failure(refusal: Refusal) -> Failure {
             "Tell the person: Orbiters - N4N0 gets a newer version a little after it starts; reopen it, then call go_to_world again.", // i18n: not shown
         ),
         Refusal::NotSetUp | Refusal::NotHere => Failure::new("vrchat_not_installed", "VRChat is not set up on this Mac.", "Ask the person to set it up from Orbiters - N4N0's Home."), // i18n: not shown
-        Refusal::AccountUnknown => Failure::new(
-            "game_account_unknown",
-            "VRChat's default profile on this Mac is not known to be signed in with the VRChat account signed in in Orbiters - N4N0, so no private instance goes to it.", // i18n: not shown (an AI client reads it)
-            "Ask the person to press Play on Home on profile 0, without a place, and to sign in there with that account once; then try again.", // i18n: not shown
+        Refusal::SeveralProfiles => Failure::new(
+            "several_profiles",
+            "Several VRChat profiles are used on this Mac: a private instance goes to no VRChat that has not said whose account is signed in, so it goes with no start of the bridge's. Nothing was made or started.", // i18n: not shown (an AI client reads it)
+            "Tell the person: they can go to a private place from Orbiters - N4N0's Home, which starts VRChat first and invites them once it is proven to be their account's.", // i18n: not shown
         ),
         Refusal::StartFailed(why) => Failure::new("start_failed", format!("VRChat did not start: {why}"), "Ask the person to look at Orbiters - N4N0's Home."), // i18n: not shown
         other => Failure::new("start_failed", format!("{other:?}"), "Call get_state."), // i18n: not shown (an AI client reads it)
@@ -805,6 +805,20 @@ mod tests {
         assert_eq!(log_of_launch(&dir, since, "vrchat://launch?ref=orbiters.cc&id=wrld_1:3"), None, "a log naming another instance is not this start's");
         assert_eq!(log_of_launch(&dir, SystemTime::now() + Duration::from_secs(60), link), None, "a log from before the start is not this start's");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R6: no start of the bridge's carries its place where there are several profiles, refused before anything is made; with the
+    /// default profile alone, and again once the last other one is off Home's choice, it starts as it always did.
+    #[test]
+    fn the_bridge_starts_none_where_there_are_several_profiles() {
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let machine = ctl.launcher_machine_now();
+        let code = || one_profile(&ctl, &machine).err().map(|f| f.code);
+        assert_eq!(code(), None);
+        ctl.update_settings(|s| s.launch.profiles.extend([(0, "Sample Me".into()), (1, "Sample Alt".into())]));
+        assert_eq!(code(), Some("several_profiles"));
+        ctl.launcher_do(orbiters_core::launcher::Action::ForgetProfile { profile: 1 });
+        assert_eq!(code(), None);
     }
 
     /// The verifier's cases: the launcher is the record's only with its recorded birth (a reused process number is not),

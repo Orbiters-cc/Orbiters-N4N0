@@ -40,6 +40,39 @@ fn identity_in(all: &[(u32, String, u64)], pid: u32) -> Identity {
     }
 }
 
+/// When a process started, in Unix **nanoseconds**, as precisely as the system keeps it (0: it would not say). What says whose a log
+/// is goes by this alone: [`starts`] and [`Identity`] are in whole seconds, which say nothing of it, and are another type, so that
+/// neither is ever taken for the other:
+///
+/// ```compile_fail,E0308
+/// use orbiters_booster::vrchat::{starts, BornNs};
+/// let whose_log_is_whose: Vec<(u32, BornNs)> = starts();
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BornNs(u64);
+
+impl BornNs {
+    pub fn of_ns(ns: u64) -> Self {
+        Self(ns)
+    }
+
+    pub fn ns(self) -> u64 {
+        self.0
+    }
+
+    /// In whole seconds, as [`Identity::Running`] has it.
+    pub fn seconds(self) -> u64 {
+        self.0 / 1_000_000_000
+    }
+}
+
+/// When each process running now started, where the system says it precisely (Windows).
+pub fn births() -> std::collections::HashMap<u32, BornNs> {
+    // FILETIME (100 ns since 1601) to Unix nanoseconds.
+    const UNIX_FROM_1601: u64 = UNIX_FROM_1601_S * 10_000_000;
+    crate::programs::scan().into_iter().map(|p| (p.pid, BornNs(p.created.saturating_sub(UNIX_FROM_1601).saturating_mul(100)))).collect()
+}
+
 /// The VRChats running now, by process id.
 pub fn pids() -> Vec<u32> {
     starts().into_iter().map(|(pid, _)| pid).collect()
@@ -61,6 +94,16 @@ mod tests {
         let me = processes().into_iter().find(|(pid, _, _)| *pid == std::process::id()).expect("this process is listed");
         let now = std::time::SystemTime::now().duration_since(std::time::SystemTime::UNIX_EPOCH).unwrap().as_secs();
         assert!(me.1.ends_with(".exe") && me.2 > 0 && me.2 <= now && now - me.2 < 3600, "{me:?}");
+    }
+
+    /// The two ways a start is told agree on the second, and the precise one is at least as precise.
+    #[cfg(windows)]
+    #[test]
+    fn a_birth_in_nanoseconds_is_that_of_the_same_process_in_seconds() {
+        let me = std::process::id();
+        let seconds = processes().into_iter().find(|(pid, _, _)| *pid == me).expect("this process is listed").2;
+        let born = births()[&me];
+        assert_eq!((born.seconds(), born.ns() / 1_000_000_000), (seconds, seconds));
     }
 
     #[test]

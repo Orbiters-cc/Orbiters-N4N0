@@ -298,12 +298,12 @@ impl Game {
     fn find_main(&mut self, roster: &[VrchatRun], others: &[u32]) {
         let Some(link) = self.link.clone() else { return };
         let since = self.launched_at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        for run in roster.iter().filter(|r| !self.before.contains(&r.pid) && !others.contains(&r.pid) && r.started_s > 0 && r.started_s + 1 >= since) {
+        for run in roster.iter().filter(|r| !self.before.contains(&r.pid) && !others.contains(&r.pid) && r.started_ns.ns() > 0 && r.started_ns.seconds() + 1 >= since) {
             let Some(log) = &run.log else { continue };
             let Some(args) = head::complete_args(&head::read_head(log, 256 * 1024)) else { continue };
             if args.contains(&link) && run.profile == self.profile() {
                 self.pid = Some(run.pid);
-                self.born = Some(run.started_s);
+                self.born = Some(run.started_ns.seconds());
                 self.log = Some(log.clone());
                 self.watcher = Some(LogWatcher::of_file(log.clone()));
                 self.unresolved = false;

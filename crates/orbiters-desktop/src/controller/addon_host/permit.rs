@@ -283,7 +283,7 @@ impl Core {
                 if let Some(own) = own {
                     self.resolve_game(ctl, ticket, own, |_| ())?;
                 }
-                Self::own_account(ctl, 0)?;
+                Self::one_profile(ctl, 0)?;
                 plain(Found::Nothing)
             }
             What::Start { start, lease } => {
@@ -681,7 +681,7 @@ impl Core {
         let link = self.destination(ticket, start)?;
         if matches!(start.seat, Seat::Shared { .. }) {
             // This computer's one start is arbitrated by what runs it.
-            Self::own_account(ctl, games::profile_of(start.seat))?;
+            Self::one_profile(ctl, games::profile_of(start.seat))?;
             return Ok(link);
         }
         self.look(ctl, None);
@@ -706,12 +706,13 @@ impl Core {
         Ok(link)
     }
 
-    /// A Mac's shared start goes into private instances of the account signed in in the app: to a VRChat proven to be that
-    /// account's only (the rule Home's starts are held to, `vrchat_launch::handing`). Elsewhere a start is told apart as it is.
-    fn own_account(ctl: &Shared, profile: u32) -> Result<(), Refusal> {
+    /// A Mac's shared start carries its private place (the rule Home's starts are held to, `vrchat_launch::way`), which needs a Mac
+    /// with one VRChat profile, the one it starts on among them. Where there are several, a private place is delivered after the
+    /// start, as an invite a person takes in the game: there is nobody to take an agent's. Elsewhere a start is told apart as it is.
+    fn one_profile(ctl: &Shared, profile: u32) -> Result<(), Refusal> {
         let machine = ctl.launcher_machine_now();
-        if machine.as_mac().is_some() && !ctl.launcher_is_own(machine.as_ref(), profile) {
-            return Err(Refusal::AccountUnknown);
+        if machine.as_mac().is_some() && ctl.launcher_several(machine.as_ref(), Some(profile)) {
+            return Err(Refusal::SeveralProfiles);
         }
         Ok(())
     }

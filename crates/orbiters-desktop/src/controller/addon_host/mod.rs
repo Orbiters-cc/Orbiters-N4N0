@@ -87,6 +87,9 @@ struct Capture {
     /// The world the app saw its game in as it began.
     world: Option<(String, String)>,
     dirs: Vec<PathBuf>,
+    /// Its game left the place it was let record in, as it recorded: it goes on no more, and the folder it was writing is the
+    /// person's (what was recorded on the way out is in it).
+    left: bool,
 }
 
 struct Media {
@@ -349,6 +352,7 @@ impl Core {
                 self.barrier();
                 self.held.store(false, Ordering::SeqCst);
                 self.call_off(&ctl);
+                self.give_main_back(&ctl);
                 self.hold(&ctl);
                 self.show_consent();
                 false
@@ -394,6 +398,20 @@ impl Core {
         let labels = std::mem::take(&mut self.inner.lock().unwrap().labels);
         for label in labels {
             self.over(label.approval.as_ref(), Outcome::Stopped);
+        }
+    }
+
+    /// The person's own VRChat that the add-on drove is theirs at once, as it runs: nothing of the app's keeps off it any more. One
+    /// beside it stays the add-on's, to be closed.
+    fn give_main_back(&self, ctl: &Shared) {
+        let mains: Vec<Game> = {
+            let mut inner = self.inner.lock().unwrap();
+            let (mains, stay) = std::mem::take(&mut inner.games).into_iter().partition(|g| matches!(g.seat, Seat::Main { .. }));
+            inner.games = stay;
+            mains
+        };
+        for game in mains {
+            self.forget(ctl, &game);
         }
     }
 
@@ -486,6 +504,9 @@ impl Core {
         if !(authority.allowed && authority.enabled && authority.epoch.is_some()) {
             self.barrier();
             self.call_off(&ctl);
+            if !authority.enabled {
+                self.give_main_back(&ctl);
+            }
         }
         let lapsed: Vec<u64> = {
             let mut inner = self.inner.lock().unwrap();
@@ -675,7 +696,42 @@ impl Core {
     /// is the person's, and always may.
     fn may_go_on(&self, serial: u64) -> bool {
         let of = self.inner.lock().unwrap().captures.iter().find(|c| serial > 0 && c.serial == serial).map(|c| Ticket { session: c.session, epoch: c.epoch });
-        of.map_or_else(|| self.persons(serial), |ticket| self.effect(ticket, &What::GoOn { serial }, None, |_| Ok(())).is_ok())
+        of.map_or_else(
+            || self.persons(serial),
+            |ticket| {
+                let may = self.effect(ticket, &What::GoOn { serial }, None, |_| Ok(())).is_ok();
+                if !may {
+                    self.withhold(ticket, serial);
+                }
+                may
+            },
+        )
+    }
+
+    /// Recording `serial` may not go on. Where that is for its game's having left the place it was let record in, what it was
+    /// writing holds what was recorded until this was seen: that folder is the person's, with no record of the add-on's, and is
+    /// neither listed, published nor deleted for it.
+    fn withhold(&self, ticket: Ticket, serial: u64) {
+        let Some(ctl) = self.ctl.upgrade() else { return };
+        let game = {
+            let inner = self.inner.lock().unwrap();
+            inner.captures.iter().find(|c| c.serial == serial && !c.left).and_then(|c| c.game.clone())
+        };
+        let Some(game) = game else { return };
+        // (One that ended was there until it did.)
+        if !self.live(&ctl, ticket, &game).is_ok_and(|live| !(live.place.in_world && live.private)) {
+            return;
+        }
+        let dir = {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(capture) = inner.captures.iter_mut().find(|c| c.serial == serial) else { return };
+            capture.left = true;
+            capture.dirs.pop()
+        };
+        if let Some(dir) = dir {
+            self.receipts.lock().unwrap().disown(&dir);
+            self.inner.lock().unwrap().captures.retain(|c| c.serial > 0 || c.dirs.last() != Some(&dir));
+        }
     }
 
     /// Whether recording `serial`, of which the host has nothing (any more), is the person's: nothing that was started for the
@@ -763,6 +819,9 @@ impl Core {
             }
             Ok(())
         });
+        if may.is_err() {
+            self.withhold(ticket, serial);
+        }
         may.is_ok()
     }
 
@@ -794,6 +853,7 @@ impl Core {
         });
         if let Err(refusal) = bound {
             eprintln!("a recording of the add-on's may not go on ({refusal:?}): stopped"); // i18n: not shown (diagnostics)
+            self.withhold(ticket, serial);
             self.outside.stop_recording(&self.taking_back(), &ctl, serial);
         }
     }

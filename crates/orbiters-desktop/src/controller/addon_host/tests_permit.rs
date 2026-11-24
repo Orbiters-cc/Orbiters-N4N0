@@ -318,7 +318,7 @@ fn cases() -> Vec<Case> {
             made: |r| r.b.started_recordings(),
             not: &[Word],
         },
-        Case { name: "place", at: here, ready: none, ask: |r| drop(r.a.place_camera(&r.game, [1.0; 6])), made: |r| r.poses(), not: &[Word, LoanBack] },
+        Case { name: "place", at: here, ready: |r| r.b.followed(), ask: |r| drop(r.a.place_camera(&r.game, [1.0; 6])), made: |r| r.poses(), not: &[Word, LoanBack] },
         Case {
             name: "environment",
             at: here,
@@ -1314,4 +1314,69 @@ fn verify3_b7_claim_wait_for_unidentified_personal_profile() {
     b.eyes.running.lock().unwrap().push((5, now()));
     b.ctl.sides.set_roster(vec![crate::roster::VrchatRun { profile_known: false, ..run(5, 0, 9000, Driver::Person) }]);
     assert!(a.start_game(None, &beside(1)).is_err(), "a VRChat whose profile is not known yet may be on it");
+}
+
+// ---- verify4-r24 ----
+
+/// Major 2: what was recorded until its game was seen to have left its private instance is in the folder being written: that folder
+/// is the person's, listed, published and deleted for nobody else, in this run and the next. The folders before it stay the add-on's.
+#[test]
+fn verify4_tail_recorded_after_its_game_left_is_the_person_s() {
+    // Seen as it records, as it is split, and as a split's worker answers.
+    for seen in [(|r: &Rig| r.b.core.tick()) as fn(&Rig), |r| drop(r.b.ctl.segment_may_start(5, 6)), |r| drop(r.b.worker_started(5, "2026-11-23_10-02-00_Third"))] {
+        let r = Rig::new("v4tail");
+        r.recording();
+        let last = r.b.worker_started(5, "2026-11-23_10-01-00_Second");
+        r.b.core.allow(Class::Publish);
+        assert_eq!(r.a.captures().len(), 2);
+        r.b.goes_to(PID, "77777~region(eu)");
+        seen(&r);
+        r.b.core.tick();
+        r.b.idle();
+        let listed: Vec<PathBuf> = r.a.captures().into_iter().map(|c| c.dir).collect();
+        assert_eq!(listed, [r.dir.clone()], "the one it was writing is nobody's but the person's");
+        // Its handle names what came before it, and never that folder.
+        assert_eq!(r.a.capture(&r.capture).unwrap().dir, Some(r.dir.clone()));
+        r.a.publish(&r.capture, true).unwrap();
+        r.until("published", || !r.b.core.pacer.busy());
+        assert_eq!(*r.b.published.lock().unwrap(), [r.dir.clone()]);
+        // The next run of the app neither.
+        let again = r.b.another_run();
+        again.grant(true);
+        assert!(!again.open().captures().iter().any(|c| c.dir == last));
+        // Back in its instance, that recording goes on no more.
+        r.b.goes_to(PID, &format!("1~private({USR})~region(eu)"));
+        assert!(!r.b.core.may_go_on(5));
+    }
+}
+
+/// Major 2: of a recording of one folder nothing is left to publish; a game that ended was where it was let record until then.
+#[test]
+fn verify4_tail_of_one_folder_is_not_published_and_a_game_that_ended_keeps_its_picture() {
+    let r = Rig::new("v4tail1");
+    r.recording();
+    r.b.goes_to(PID, "77777~region(eu)");
+    r.b.core.tick();
+    assert!(matches!(r.b.ctl.view().capture.state, CaptureState::Stopping), "{:?}", r.b.ctl.view().capture.state);
+    r.b.idle();
+    assert!(r.a.captures().is_empty());
+    assert!(r.a.publish(&r.capture, true).is_err() && r.a.free_capture(&r.capture, true).is_err());
+    assert!(r.dir.is_dir(), "the person has it");
+    let r = Rig::new("v4tail2");
+    r.recording();
+    r.b.eyes.running.lock().unwrap().clear();
+    r.b.core.inner.lock().unwrap().games[0].look_again();
+    r.b.core.tick();
+    r.b.idle();
+    assert!(r.a.captures().iter().any(|c| c.dir == r.dir));
+}
+
+/// Minor 1: the older flight's poses, too, are sent on the camera the picture was started on: not on the person's, once taken back.
+#[test]
+fn verify4_the_blind_flight_goes_through_its_own_camera() {
+    let source = include_str!("../burst.rs");
+    let blind = &source[source.find("// Stopped during the opening turn").unwrap()..];
+    let blind = &blind[..blind.find("ctl.stop_dolly()").unwrap()];
+    let guards = blind.matches("ctl.on_recording_camera(").count();
+    assert_eq!((blind.matches("ctl.place_rig(").count(), guards), (1, 2), "its poses and its dolly, each on its own camera");
 }

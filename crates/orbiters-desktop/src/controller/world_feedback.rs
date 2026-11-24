@@ -487,14 +487,17 @@ enum Call {
     Send { world: String, action: Action, op: u64, to: Stamp, from: Option<Origin>, asks: Vec<u64> },
 }
 
-/// Makes `call`, its leave taken as it is handed to the network (`handoff`).
-fn perform(call: &Call, handoff: orbiters_core::handoff::Handoff, api: Option<&(Api, String)>) -> Result<Option<orbiters_core::world_feedback::ServerView>, Failure> {
+/// Makes `call`, its leave taken as it is handed to the network (`handoff`; none: the person's own, as it always went).
+fn perform(call: &Call, handoff: Option<orbiters_core::handoff::Handoff>, api: Option<&(Api, String)>) -> Result<Option<orbiters_core::world_feedback::ServerView>, Failure> {
     let (read_api, handing);
     let client = match api {
-        Some((api, token)) => {
-            handing = api.handing(handoff);
-            Client { api: &handing, token: Some(token.as_str()) }
-        }
+        Some((api, token)) => match handoff {
+            Some(handoff) => {
+                handing = api.handing(handoff);
+                Client { api: &handing, token: Some(token.as_str()) }
+            }
+            None => Client { api, token: Some(token.as_str()) },
+        },
         None => {
             read_api = Api::new(orbiters_core::account::Server::current());
             Client { api: &read_api, token: None }
@@ -626,7 +629,7 @@ impl super::Controller {
     /// `call`, made: with leave taken as it is handed to the network (the person's own has it), and the answer taken. The
     /// add-on's that may not go is dropped, or (the person paused it) looked at again later, and nothing of it was sent.
     fn feedback_call(self: &Shared, call: &Call, api: Option<&(Api, String)>) -> Option<Result<Option<orbiters_core::world_feedback::ServerView>, Failure>> {
-        let Call::Send { world, op, from: Some(from), asks, .. } = call else { return Some(perform(call, super::through::Leave::Person.handoff(), api)) };
+        let Call::Send { world, op, from: Some(from), asks, .. } = call else { return Some(perform(call, None, api)) };
         let not = std::sync::Arc::new(std::sync::Mutex::new(None));
         let handoff = {
             let (ctl, not, from, world) = (std::sync::Arc::downgrade(self), not.clone(), *from, world.clone());
@@ -639,7 +642,7 @@ impl super::Controller {
             })
             .with_wire(self.addon_wire())
         };
-        let result = perform(call, handoff, api);
+        let result = perform(call, Some(handoff), api);
         let not = not.lock().unwrap().take();
         let Some(not) = not else {
             if matches!(result, Ok(_) | Err(Failure::Refused { .. })) {

@@ -314,7 +314,7 @@ impl Core {
             What::GoOn { serial } => {
                 let game = {
                     let inner = self.inner.lock().unwrap();
-                    let capture = inner.captures.iter().find(|c| *serial > 0 && c.serial == *serial && c.session == ticket.session && c.epoch == ticket.epoch);
+                    let capture = inner.captures.iter().find(|c| *serial > 0 && c.serial == *serial && c.session == ticket.session && c.epoch == ticket.epoch && !c.left);
                     capture.and_then(|c| c.game.clone()).ok_or(Refusal::NotYours)?
                 };
                 let live = self.live(ctl, ticket, &game)?;
@@ -397,8 +397,8 @@ impl Core {
                 self.labelled(member, world)?;
                 plain(Found::Nothing)
             }
-            What::Share { media, server, .. } => {
-                let (world, name, paths, capture) = self.own_media(ctl, ticket, member, media)?;
+            What::Share { media, server, step } => {
+                let (world, name, paths, capture) = self.own_media(ctl, ticket, member, media, *step)?;
                 self.published_under(ctl, ticket, *server)?;
                 let environment = environment_name(*server);
                 // Those very files, as they are now: one changed since is another question. A capture's, its 3D view.
@@ -558,8 +558,9 @@ impl Core {
     }
 
     /// What `media` names: the world, its name, and its files; one capture of the add-on's own, or the person's pictures of a
-    /// Unity project's world.
-    fn own_media(&self, ctl: &Shared, ticket: Ticket, member: &str, media: &[MediaHandle]) -> Result<(String, String, Vec<PathBuf>, bool), Refusal> {
+    /// Unity project's world. `step`: of a sharing under way, whose library was read as it was let: what can change since is
+    /// looked at here, not the whole of it again (a request waits with its connection open).
+    fn own_media(&self, ctl: &Shared, ticket: Ticket, member: &str, media: &[MediaHandle], step: bool) -> Result<(String, String, Vec<PathBuf>, bool), Refusal> {
         if media.is_empty() || media.len() > SHARED_AT_ONCE {
             return Err(if media.is_empty() { Refusal::NotYours } else { Refusal::TooMany(SHARED_AT_ONCE) });
         }
@@ -574,6 +575,11 @@ impl Core {
             return Err(Refusal::NotOffered);
         }
         let paths: Vec<PathBuf> = chosen.into_iter().map(|(_, _, p, _)| p).collect();
+        if step {
+            let own = |dir: &PathBuf| self.receipts.lock().unwrap().of(member).iter().any(|p| p.dir() == *dir && p.here().is_some());
+            let still = self.library.is_projects_world(&world) && (!capture || paths.iter().all(own));
+            return if still { Ok((world, name, paths, capture)) } else { Err(Refusal::NotYours) };
+        }
         let offered = self.media_of(ctl, member, &world);
         let there = |p: &PathBuf| offered.as_ref().is_some_and(|o| if capture { o.captures.iter().any(|c| c.0 == *p) } else { o.pictures.contains(p) });
         if !paths.iter().all(there) {

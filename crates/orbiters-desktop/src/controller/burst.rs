@@ -593,7 +593,9 @@ impl super::Controller {
                         }
                         // The dolly moves the camera itself: the rig only follows.
                         let camera = (!dolly).then(|| camera(&p));
-                        ctl.place_rig(camera, &p);
+                        if !ctl.on_recording_camera(|| ctl.place_rig(camera, &p)) {
+                            break;
+                        }
                     }
                     if let Some(wait) = (tick * (i as u32 + 1)).checked_sub(begin.elapsed()) {
                         std::thread::sleep(wait);
@@ -606,7 +608,7 @@ impl super::Controller {
                     // Its Play(false) and what it reads of the dolly's streams under the gate too: a picture begun
                     // between the check and the send would have its dolly stopped and its counts told (verify2).
                     if ours {
-                        ctl.stop_dolly();
+                        ctl.on_recording_camera(|| ctl.stop_dolly());
                     }
                     drop(gate);
                 }

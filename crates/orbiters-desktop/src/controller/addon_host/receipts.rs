@@ -158,6 +158,18 @@ impl Receipts {
         self.keep(next);
     }
 
+    /// The picture in `dir` is not the add-on's after all: its record and its marker go, and whatever of it could not be
+    /// written, this run goes by it no more.
+    pub(super) fn disown(&mut self, dir: &Path) {
+        let _ = std::fs::remove_file(dir.join(MARKER));
+        let mut next = self.kept.clone();
+        next.pictures.retain(|p| p.dir() != dir);
+        let kept = next.clone();
+        if !self.keep(next) {
+            self.kept = kept;
+        }
+    }
+
     pub(super) fn of(&self, member: &str) -> Vec<Picture> {
         self.kept.pictures.iter().filter(|p| p.member == member).cloned().collect()
     }

@@ -426,7 +426,7 @@ impl Bench {
         let mut inner = self.core.inner.lock().unwrap();
         let (epoch, handle) = (inner.epoch, CaptureHandle::issue());
         let member = self.ctl.member_key(epoch).unwrap();
-        let new = Capture { handle: handle.clone(), session: session.id(), epoch, member, serial, recording: format!("r{serial}"), game: None, segments: vec![serial], world: Some((WORLD.into(), "A World".into())), dirs: Vec::new() };
+        let new = Capture { handle: handle.clone(), session: session.id(), epoch, member, serial, recording: format!("r{serial}"), game: None, segments: vec![serial], world: Some((WORLD.into(), "A World".into())), dirs: Vec::new(), left: false };
         inner.captures.push(new);
         self.ctl.capture_serial.store(serial, Ordering::Release);
         self.ctl.addon_recording.store(serial, Ordering::Release);
@@ -596,7 +596,7 @@ fn everything(b: &Bench) -> String {
         view.settings.development,
         view.uploads.len(),
         b.ctl.world_feedback.lock().unwrap().queued(),
-        view.projects_changed * 0,
+        view.projects_changed,
         b.machine.started.lock().unwrap().len(),
         inner.games.iter().map(|g| g.handle.clone()).collect::<Vec<_>>().len(),
         inner.leases.iter().map(|l| l.token).collect::<Vec<_>>(),
@@ -662,6 +662,10 @@ fn a_handle_that_is_not_the_caller_s_does_nothing_whatever_is_asked_with_it() {
                 ),
                 Kind::Asks => assert!(matches!(answer, Err(Refusal::NeedsPermission(_) | Refusal::AskedPerson(_) | Refusal::NotOffered | Refusal::Vrchat(VrchatRefusal::SignedOut))), "{who}: {name}: {answer:?}"),
                 Kind::Plain => assert!(matches!(answer, Ok(()) | Err(Refusal::NotOffered)), "{who}: {name}: {answer:?}"),
+            }
+            // (Its own to say, whoever it is: that its projects changed.)
+            if name == "projects_changed" {
+                b.ctl.update(|s| s.projects_changed -= 1);
             }
             assert_eq!(everything(&b), before, "{who}: {name} did something");
         }
@@ -821,7 +825,7 @@ fn without_its_record_nothing_is_the_add_on_s() {
     let a = core.open();
     // One begun all the same (the file went bad meanwhile) is nobody's but the person's.
     *b.ctl.addon_host.lock().unwrap() = Some(core.clone());
-    core.inner.lock().unwrap().captures.push(Capture { handle: CaptureHandle::issue(), session: a.id(), epoch: b.ctl.identity_epoch(), member: "x".into(), serial: 9, recording: "r9".into(), game: None, segments: vec![9], world: None, dirs: Vec::new() });
+    core.inner.lock().unwrap().captures.push(Capture { handle: CaptureHandle::issue(), session: a.id(), epoch: b.ctl.identity_epoch(), member: "x".into(), serial: 9, recording: "r9".into(), game: None, segments: vec![9], world: None, dirs: Vec::new(), left: false });
     b.ctl.capture_serial.store(9, Ordering::Release);
     b.ctl.update(|s| s.capture.state = CaptureState::Starting);
     b.worker_started(9, "2026-11-23_11-00-00_Nobodys");
@@ -1226,4 +1230,62 @@ fn a_start_s_command_line_is_the_app_s_own() {
     let args = games::arguments(Seat::Main { profile: 0, vr: true }, true, 1280, 720, Some("vrchat://x"));
     assert_eq!(args, ["-screen-fullscreen", "0", "-screen-width", "1280", "-screen-height", "720", "--profile=0", "vrchat://x"], "beside the add-on's others, named");
     assert!(!games::arguments(Seat::Main { profile: 0, vr: false }, false, 1280, 720, None).iter().any(|a| a.starts_with("--profile")));
+}
+
+/// verify4-r24, Major 1: the person's Stop (and the switch off in Settings) gives them the main session's VRChat at once, though it
+/// still runs: the desktop's camera column, the Capture page, Join and Go there are theirs in it again. A side session's stays the
+/// add-on's, to be closed.
+#[test]
+fn verify4_stop_gives_the_main_game_back_to_the_person() {
+    for off in [(|b: &Bench| drop(b.core.command(Command::Stop))) as fn(&Bench), |b| {
+        b.ctl.update(|s| s.settings.experimental.vrchat_bridge = false);
+        b.core.tick();
+    }] {
+        let b = bench("v4stop");
+        let a = b.core.open();
+        let instance = InstanceHandle::issue();
+        let epoch = b.ctl.identity_epoch();
+        b.core.inner.lock().unwrap().instances.push(Instance { handle: instance.clone(), session: a.id(), epoch, world: WORLD.into(), instance: format!("7~private({USR})~region(eu)~nonce(x)"), made: Instant::now() });
+        let side = b.game(&a, 1, PID, oscquery());
+        b.ctl.sides.set_roster(Vec::new());
+        let start = Start { seat: Seat::Main { profile: 0, vr: false }, to: To::Made(instance.clone()), width: 1280, height: 720 };
+        let game = a.start_game(None, &start).unwrap();
+        let args = b.machine.started.lock().unwrap().last().unwrap().clone();
+        let mine = b.log("mine", &args, &[]);
+        b.eyes.running.lock().unwrap().push((7, now()));
+        b.ctl.sides.set_roster(vec![VrchatRun { log: Some(mine), ..run(7, 0, 9000, Driver::Person) }]);
+        b.core.inner.lock().unwrap().games.iter_mut().for_each(Game::look_again);
+        assert_eq!(a.game(&game).unwrap().pid, Some(7));
+        assert_eq!((b.ctl.sides.main_pid(), b.core.driven()), (Some(7), vec![7, PID]));
+        off(&b);
+        assert_eq!((b.ctl.sides.main_pid(), b.core.driven()), (None, vec![PID]), "theirs at once");
+        for _ in 0..3 {
+            b.core.tick();
+        }
+        assert_eq!((b.ctl.sides.main_pid(), b.core.driven()), (None, vec![PID]), "and from then on");
+        assert!(a.game(&side).is_ok() && a.game(&game).is_err());
+    }
+}
+
+/// verify4-r24, Major 3: each way Home starts a VRChat takes back a start reserved for the add-on and not made yet.
+#[test]
+fn verify4_home_s_starts_take_back_a_start_reserved_for_the_add_on() {
+    use orbiters_core::launcher::{Action, LaunchMode, Place};
+    let there = || Place { world_id: WORLD.into(), world_name: String::new(), world_picture: String::new(), instance_id: "77777~region(eu)".into(), access: orbiters_core::launcher::InstanceAccess::Public, region: "eu".into() };
+    let mode = LaunchMode::Desktop;
+    for (how, action) in [
+        ("Play", Action::Play { mode, destination: None }),
+        ("Play there", Action::Play { mode, destination: Some(there()) }),
+        ("PlayOn", Action::PlayOn { mode, profile: 3 }),
+        ("PlayAt", Action::PlayAt { mode, profile: 3, destination: there() }),
+    ] {
+        let b = bench("v4home");
+        let a = b.core.open();
+        let lease = LeaseHandle::issue();
+        let epoch = b.ctl.identity_epoch();
+        b.core.inner.lock().unwrap().leases.push(Lease { handle: lease.clone(), session: a.id(), epoch, token: 77, ends: Instant::now() + Duration::from_secs(600) });
+        b.ctl.launcher_do(action);
+        assert!(b.core.inner.lock().unwrap().leases.is_empty(), "{how}: the person's start waits for nobody's");
+        assert_eq!(a.start_game(Some(lease), &beside(1)).err(), Some(Refusal::NotYours), "{how}: what was reserved is gone");
+    }
 }

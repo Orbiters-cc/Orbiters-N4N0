@@ -244,7 +244,7 @@ impl Session {
                         let world = live.place.world_id.clone().map(|id| (id, live.place.world_name.clone().unwrap_or_default()));
                         let recording = uuid::Uuid::new_v4().simple().to_string();
                         let mut inner = core.inner.lock().unwrap();
-                        let new = Capture { handle: capture.clone(), session: ticket.session, epoch: ticket.epoch, member: member.clone(), serial, recording, game: Some(game.clone()), segments: Vec::new(), world, dirs: Vec::new() };
+                        let new = Capture { handle: capture.clone(), session: ticket.session, epoch: ticket.epoch, member: member.clone(), serial, recording, game: Some(game.clone()), segments: Vec::new(), world, dirs: Vec::new(), left: false };
                         keep(&mut inner.captures, new);
                         if let Some(l) = inner.loan.as_mut().filter(|l| Some(l.id) == loan) {
                             l.serial = Some(serial);
@@ -360,7 +360,7 @@ impl Session {
         if let Some(c) = inner.captures.iter().find(|c| c.session == self.id && c.epoch == epoch && c.dirs.last().is_some_and(|d| d == dir)) {
             return c.handle.clone();
         }
-        let new = Capture { handle: CaptureHandle::issue(), session: self.id, epoch, member: member.into(), serial: 0, recording: String::new(), game: None, segments: Vec::new(), world: None, dirs: vec![dir.to_path_buf()] };
+        let new = Capture { handle: CaptureHandle::issue(), session: self.id, epoch, member: member.into(), serial: 0, recording: String::new(), game: None, segments: Vec::new(), world: None, dirs: vec![dir.to_path_buf()], left: false };
         let handle = new.handle.clone();
         keep(&mut inner.captures, new);
         handle
@@ -786,7 +786,7 @@ impl Host for Session {
             .map(|dir| {
                 let handle = known.get(&dir).cloned().unwrap_or_else(|| {
                     let handle = CaptureHandle::issue();
-                    let new = Capture { handle: handle.clone(), session: self.id, epoch, member: member.clone(), serial: 0, recording: String::new(), game: None, segments: Vec::new(), world: None, dirs: vec![dir.clone()] };
+                    let new = Capture { handle: handle.clone(), session: self.id, epoch, member: member.clone(), serial: 0, recording: String::new(), game: None, segments: Vec::new(), world: None, dirs: vec![dir.clone()], left: false };
                     keep(&mut inner.captures, new);
                     handle
                 });

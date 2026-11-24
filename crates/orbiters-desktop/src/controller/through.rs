@@ -48,10 +48,10 @@ impl Leave {
         Handoff::new(move || leave.now().map(drop)).with_wire(self.wire())
     }
 
-    fn undoing(&self) -> Handoff {
+    fn undoing(&self) -> Option<Handoff> {
         match self.clone() {
-            Leave::Person => Handoff::new(|| Ok(())),
-            Leave::Asked { undo, wire, .. } => Handoff::new(move || undo().map(drop)).with_wire(wire),
+            Leave::Person => None,
+            Leave::Asked { undo, wire, .. } => Some(Handoff::new(move || undo().map(drop)).with_wire(wire)),
         }
     }
 
@@ -89,7 +89,11 @@ impl Through {
 
     /// `request`, made with leave taken as it goes: refused, why.
     fn send<R>(&self, request: impl FnOnce(&Api, &str) -> anyhow::Result<R>) -> anyhow::Result<R> {
-        Self::handed(&self.api, &self.token, self.leave.handoff(), request)
+        match &self.leave {
+            // The person's own: as it always went, on the connection there is.
+            Leave::Person => request(&self.api, &self.token),
+            leave => Self::handed(&self.api, &self.token, leave.handoff(), request),
+        }
     }
 
     fn handed<R>(api: &Api, token: &str, handoff: Handoff, request: impl FnOnce(&Api, &str) -> anyhow::Result<R>) -> anyhow::Result<R> {
@@ -142,11 +146,21 @@ impl Through {
     /// item, as this account, while it is at the revision it was put there at (`revision`; changed since, by whoever, it is
     /// left as they have it).
     pub(super) fn take_back(&self, kind: Kind, id: u64, revision: Option<u64>) -> anyhow::Result<()> {
-        let now = self.capture_item(kind, id)?;
-        anyhow::ensure!(now.public, "it is not public any more"); // i18n: not shown (the share's log)
-        anyhow::ensure!(revision.is_none_or(|r| now.capture.as_ref().is_some_and(|c| c.revision() == r)), "it changed since"); // i18n: not shown
+        match self.capture_item(kind, id) {
+            Ok(now) => {
+                anyhow::ensure!(now.public, "it is not public any more"); // i18n: not shown (the share's log)
+                anyhow::ensure!(revision.is_none_or(|r| now.capture.as_ref().is_some_and(|c| c.revision() == r)), "it changed since"); // i18n: not shown
+            }
+            // Not known: the person's own is taken back all the same (it was put there a moment ago, by them).
+            Err(_) if matches!(self.leave, Leave::Person) => {}
+            Err(e) => return Err(e),
+        }
         let withdraw = shares::Unshare { public: true, recipients: Vec::new(), all: false };
-        Self::handed(&self.api, &self.token, self.leave.undoing(), |api, token| api.unshare_capture(token, kind, id, &withdraw)).map(drop)
+        let unshare = |api: &Api, token: &str| api.unshare_capture(token, kind, id, &withdraw);
+        match self.leave.undoing() {
+            None => unshare(&self.api, &self.token).map(drop),
+            Some(handoff) => Self::handed(&self.api, &self.token, handoff, unshare).map(drop),
+        }
     }
 }
 

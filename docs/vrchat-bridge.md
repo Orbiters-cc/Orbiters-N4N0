@@ -82,7 +82,8 @@ identity and the session that asked; the product's rules (private instances only
 - **A recording's segments.** Each start the worker is sent (the first, and each split) has a number of its own, which the worker says
   back when it begins. The host judges it right before it is sent, and again as the worker answers, and only a folder that was still
   allowed then is written down as the bridge's (`Core::segment_may_start`, `Core::began`). One refused is stopped, and is a picture of
-  nobody's but the person's.
+  nobody's but the person's. So is the folder being written when its game is seen to have left its private instance: what was recorded
+  until then is in it (`Core::withhold`).
 - **The camera.** A pose is sent by the app itself (`place_camera`): on its own route while it follows that game, else to the port that
   game's own start has, and it is known to be there once it was sent. What a picture changes of a camera (flight, zoom, smoothing, rig,
   kit, the avatar hidden) is put back on that camera alone: not once the person took the camera back or chose another VRChat.
@@ -111,9 +112,10 @@ identity and the session that asked; the product's rules (private instances only
   since is asked about anew, and what is sent is a copy that holds it, or nothing. The same call made again after a yes does it, once (made too late:
   `answer_too_late`, and the next call asks anew; more than three waiting: `too_many_questions`, and nothing was asked). What was done
   with a permission is listed there, with what came of that very label or upload. Settings' Pause refuses every effect, ends the bridge's own recording and
-  gives the camera back; Stop also forgets what was asked and allowed. Both are there whatever the bridge says of itself.
-- **Leases end.** A reserved start (120 s), a mark of a start that never came up (10 min), the camera (130 s, and the person's at any
-  press on Record or choice of a VRChat), reconstructions held (while a start is reserved, or a game is on its way to the instance it was
+  gives the camera back; Stop also forgets what was asked and allowed. Both are there whatever the bridge says of itself. After Stop the
+  main session's VRChat is the person's at once; a side session's is still the bridge's, to be closed.
+- **Leases end.** A reserved start (120 s), a mark of a start that never came up (10 min), the camera (130 s, and the person's when they choose
+  a VRChat, or press Record while nothing records: while the agent does, that press starts nothing), reconstructions held (while a start is reserved, or a game is on its way to the instance it was
   started into, or between two of those; never for a profile's own start, and not while paused): all of it ends with the session, the
   identity or the grant. A publication waiting in the queue is dropped when any of them changes.
 

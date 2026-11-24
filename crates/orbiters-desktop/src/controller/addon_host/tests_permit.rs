@@ -274,7 +274,18 @@ fn cases() -> Vec<Case> {
     let here: &[At] = &[Judged];
     vec![
         Case { name: "instance", at: &[Wire], ready: none, ask: |r| drop(r.a.create_private_instance(WORLD, "eu")), made: |r| r.b.vrchat.lock().unwrap().iter().filter(|(method, _)| method == "POST").count(), not: &[Ownership, Private, LoanBack, Chosen] },
-        Case { name: "reserve", at: here, ready: |r| r.mac(), ask: |r| drop(r.a.reserve_start(None)), made: |r| r.count("reserve"), not: &[Word, Ownership, Private, LoanBack, Chosen] },
+        Case {
+            // (On a Mac alone, where whose the next start is must be known too: the same effect, to the same sink.)
+            name: "reserve",
+            at: here,
+            ready: none,
+            ask: |r| {
+                let mac = crate::controller::launcher::MacMachine::in_folder(&r.b.dir.join("mac"));
+                let _ = r.b.core.effect(r.ticket(), &What::Reserve { own: Some(&r.game) }, None, |permit| r.b.outside.reserve(permit, &mac, None).map_err(|_| Refusal::NotHere));
+            },
+            made: |r| r.count("reserve"),
+            not: &[Word, Private, LoanBack, Chosen],
+        },
         Case {
             name: "start",
             at: here,
@@ -379,7 +390,7 @@ fn cases() -> Vec<Case> {
                 r.picture();
             },
             ask: |r| {
-                share(r).unwrap();
+                drop(share(r));
                 r.until("sent, or not", || !r.b.ctl.view().uploads.iter().any(|u| u.running()));
             },
             made: |r| r.writes(),
@@ -467,6 +478,8 @@ fn every_effect_is_in_the_table() {
 /// outside is `outside::Real` now, to the ends it has: VRChat's transport, Orbiters, a game's OSC port, the worker, the files.
 #[test]
 fn an_effect_does_not_happen_once_anything_it_stands_on_is_gone() {
+    // All of it is gone through, whatever is found on the way.
+    let mut wrong: Vec<String> = Vec::new();
     for case in cases() {
         for at in case.at {
             {
@@ -474,7 +487,10 @@ fn an_effect_does_not_happen_once_anything_it_stands_on_is_gone() {
                 (case.ready)(&r);
                 let before = (case.made)(&r);
                 (case.ask)(&r);
-                assert_eq!((case.made)(&r), before + 1, "{}: made when nothing is taken away", case.name);
+                let made = (case.made)(&r) - before;
+                if made != 1 {
+                    wrong.push(format!("{} ({at:?}): made {made} times when nothing is taken away", case.name));
+                }
                 r.b.ctl.update(|s| s.capture.state = CaptureState::Idle);
             }
             for gone in ALL {
@@ -505,9 +521,10 @@ fn an_effect_does_not_happen_once_anything_it_stands_on_is_gone() {
                     Worker => *r.b.ctl.test_before_worker.lock().unwrap() = Some(Arc::new(take)),
                 }
                 (case.ask)(&r);
-                assert!(taken.load(Ordering::SeqCst), "{} ({at:?}): never judged", case.name);
-                let expected = if case.not.contains(&gone) { before + 1 } else { before };
-                assert_eq!((case.made)(&r), expected, "{}, {gone:?} gone in between ({at:?})", case.name);
+                let (made, expected) = ((case.made)(&r) - before, usize::from(case.not.contains(&gone)));
+                if made != expected || !taken.load(Ordering::SeqCst) {
+                    wrong.push(format!("{} ({at:?}), {gone:?} gone in between: made {made} times, not {expected} (judged: {})", case.name, taken.load(Ordering::SeqCst)));
+                }
                 *r.b.core.between.lock().unwrap() = None;
                 *r.b.core.wire.lock().unwrap() = None;
                 *r.b.ctl.test_before_worker.lock().unwrap() = None;
@@ -515,6 +532,7 @@ fn an_effect_does_not_happen_once_anything_it_stands_on_is_gone() {
             }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Whoever takes something away waits for the effect under way, and finds nothing added afterwards: the person's Pause, the
@@ -955,7 +973,7 @@ fn m8_two_requests_at_once_make_one_instance() {
     r.b.core.allow(Class::Instances);
     let made: Vec<_> = std::thread::scope(|s| [0; 8].map(|_| s.spawn(|| r.a.create_private_instance(WORLD, "eu"))).map(|t| t.join().unwrap()).to_vec());
     assert_eq!(r.b.outside.times("make_instance"), 1);
-    assert!(made.iter().filter(|m| !matches!(m, Err(Refusal::Vrchat(_)))).all(|m| matches!(m, Err(Refusal::TooSoon(_)))), "{made:?}");
+    assert_eq!(made.iter().filter(|m| matches!(m, Err(Refusal::TooSoon(_)))).count(), 7, "{made:?}");
 }
 
 /// M6: a Mac's shared start: the host itself reads the log of that launch (its own link in its arguments), as the very file it
@@ -1082,6 +1100,7 @@ fn verify3_b3_a_pose_is_cached_only_once_it_was_sent() {
     assert_eq!(r.poses(), 1);
     assert!(r.b.ctl.camera_pose().is_some());
     // While it records, the flight has it.
+    r.b.give_back();
     r.recording();
     assert_eq!(r.a.place_camera(&r.game, [4.0; 6]).err(), Some(Refusal::NotFollowed));
     assert_eq!(r.poses(), 0);
@@ -1195,7 +1214,13 @@ fn verify3_m1_one_send_does_not_finish_later_labels_of_that_world() {
     let r = Rig::new("v3m1");
     r.orbiters();
     r.a.label(WORLD, "mirror", true, None).unwrap();
-    r.a.label(WORLD, "pens", true, None).unwrap();
+    // The second, while the first is on its way.
+    let (core, ticket) = (Arc::downgrade(&r.b.core), r.ticket());
+    *r.b.core.wire.lock().unwrap() = Some(Arc::new(move || {
+        let another = Session::of(core.upgrade().unwrap(), ticket.session);
+        another.label(WORLD, "pens", true, None).unwrap();
+        std::mem::forget(another);
+    }));
     let api = r.b.outside.orbiters.lock().unwrap().clone().unwrap();
     assert!(r.b.ctl.send_first(&(api, "token".into())));
     let done: Vec<_> = r.b.ctl.view().addon_consent.uses.iter().filter(|u| u.class == Class::Labels && u.outcome == Outcome::Done).map(|u| u.about.clone()).collect();

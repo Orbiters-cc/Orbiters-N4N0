@@ -638,7 +638,7 @@ mod tests {
         game.set_camera_pose([1.0; 6]).unwrap();
         assert!(posed());
         assert!(port.recv(&mut [0u8; 64]).is_err(), "sent past the app");
-        assert_eq!(std::mem::take(&mut *host.asked.lock().unwrap()).split_off(2), ["place_camera", "place_camera"]);
+        assert_eq!(host.asked.lock().unwrap().split_off(2), ["place_camera", "place_camera"]);
         game.let_go();
         assert_eq!(host.asked.lock().unwrap().as_slice(), ["start_game false home Beside { profile: 1, vr: false }", "start_game false own Beside { profile: 1, vr: false }", "release_game"]);
     }

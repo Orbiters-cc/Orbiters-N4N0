@@ -67,13 +67,27 @@ identity and the session that asked; the product's rules (private instances only
   something it did or found itself (122 random bits, for one session of the add-on, under one Orbiters identity). Nothing takes a
   process id, a path, a port, a recording number or a capture's name. Anything else is refused and nothing happens
   (`every_request_of_the_host_is_in_the_table`, `a_handle_that_is_not_the_caller_s_does_nothing_whatever_is_asked_with_it`).
-- **Leave for each effect** (`permit.rs`). What does anything (a start, a loan of the camera, a recording and each split of it, a
-  publication and each request of it, a deletion, a label and its sending, a switch, a share) is judged whole right as it is done:
-  session, identity, the server's and the person's switch, Pause, the person's word for exactly this, whose every object named is, and
-  the rules on what is seen then (a camera is lent, and a picture taken, only while its game is arrived in a private instance made for
-  it or of its own account). `outside.rs` has all there is to do, and nothing of it can be called without that leave (`Permit`,
-  `Sending`). What is queued, tried again or done in steps keeps what and for whom, and asks at every step. The test
-  `an_effect_does_not_happen_once_anything_it_stands_on_is_gone` takes each of those away between asking and doing, for every effect.
+- **Leave for each effect** (`permit.rs`). What does anything (a start, a loan of the camera, a camera pose, a recording and each split
+  of it, a publication and each request of it, a deletion, a label and its sending, a switch, a share) is judged whole right as it is
+  done: session, identity, the server's and the person's switch, Pause, the person's word for exactly this, whose every object named is,
+  and the rules on what is seen then (a camera is lent, and a picture taken, only while its game is arrived in a private instance made
+  for it or of its own account). `outside.rs` has all there is to do, and nothing of it can be called without that leave. What is done
+  here is done under it (`Permit`: a Pause, a session's end or another sign-in waits for it, and finds nothing added after). What is sent
+  (a private instance, an upload and each request of a publication, a label) is judged as its first byte goes
+  (`orbiters_core::handoff`), after its turn came, its payload was prepared and the connection was made, as the account it was asked for;
+  what has gone by then runs to its end. Undoing something of it on Orbiters has a leave of its own: the same account, and that very
+  item at the revision it was put there at. What is queued, tried again or done in steps keeps what and for whom, and asks at every
+  step. The test `an_effect_does_not_happen_once_anything_it_stands_on_is_gone` takes each of those away at the last moment there is,
+  for every effect, and looks at the very end of it: VRChat's transport, a stand-in Orbiters, a game's OSC port, the worker, the files.
+- **A recording's segments.** Each start the worker is sent (the first, and each split) has a number of its own, which the worker says
+  back when it begins. The host judges it right before it is sent, and again as the worker answers, and only a folder that was still
+  allowed then is written down as the bridge's (`Core::segment_may_start`, `Core::began`). One refused is stopped, and is a picture of
+  nobody's but the person's.
+- **The camera.** A pose is sent by the app itself (`place_camera`): on its own route while it follows that game, else to the port that
+  game's own start has, and it is known to be there once it was sent. What a picture changes of a camera (flight, zoom, smoothing, rig,
+  kit, the avatar hidden) is put back on that camera alone: not once the person took the camera back or chose another VRChat.
+- **One Pause.** Settings and `Ctrl+Alt+F12` are the same Pause: the app's (`Host::pause_pressed`), which tells the bridge. Paused is
+  shown as the person's own pause only while the app refuses every effect.
 - **The app sees for itself.** It composes the command line, starts VRChat, and pairs the process, its log and its ports with that
   start (`games.rs`), on a Mac by the log whose arguments list that launch's own link; it reads the camera's state from that game's own
   OSCQuery service; it records whose picture is whose: in its table before the worker is told to start, bound to the folder (its
@@ -88,16 +102,19 @@ identity and the session that asked; the product's rules (private instances only
   | Label worlds | refused (`needs_permission`) | done |
   | Publish to Orbiters (pictures it took, also as a Unity world's 3D view) | each one asks (`waiting_for_person`) | done |
   | Delete its own pictures' files | each one asks | done |
-  | Share the person's VRChat pictures of a Unity world | each one asks, with the files' names | cannot be allowed once and for all |
+  | Share the person's VRChat pictures of a Unity world (at most 40 at once: `too_many_pictures`) | each one asks, showing every file | cannot be allowed once and for all |
   | Switch Orbiters' environment | each one asks | cannot be allowed once and for all |
 
   A question shows in a card of the window and in Settings for ten minutes, and names exactly what (the picture by its world and when
-  it was taken, where it goes, for whom, what it replaces); the same call made again after a yes does it, once (made too late:
+  it was taken, where it goes, for whom, what it replaces), with every file: its name, folder, size and date (a card of the window with
+  no room for all of them has See all, which opens Settings, instead of Allow once). A yes is to what those files held then: one changed
+  since is asked about anew, and what is sent is a copy that holds it, or nothing. The same call made again after a yes does it, once (made too late:
   `answer_too_late`, and the next call asks anew; more than three waiting: `too_many_questions`, and nothing was asked). What was done
-  with a permission is listed there, with what came of it. Settings' Pause refuses every effect, ends the bridge's own recording and
+  with a permission is listed there, with what came of that very label or upload. Settings' Pause refuses every effect, ends the bridge's own recording and
   gives the camera back; Stop also forgets what was asked and allowed. Both are there whatever the bridge says of itself.
 - **Leases end.** A reserved start (120 s), a mark of a start that never came up (10 min), the camera (130 s, and the person's at any
-  press on Record or choice of a VRChat), reconstructions held (derived from what is starting): all of it ends with the session, the
+  press on Record or choice of a VRChat), reconstructions held (while a start is reserved, or a game is on its way to the instance it was
+  started into, or between two of those; never for a profile's own start, and not while paused): all of it ends with the session, the
   identity or the grant. A publication waiting in the queue is dropped when any of them changes.
 
 ## The tools

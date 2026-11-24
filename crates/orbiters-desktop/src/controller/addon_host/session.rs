@@ -377,7 +377,8 @@ impl Host for Session {
     }
 
     fn pause_pressed(&self) -> bool {
-        if let (Ok(ctl), true) = (self.core.ctl(), self.core.inner.lock().unwrap().sessions.contains(&self.id)) {
+        let open = self.core.inner.lock().unwrap().sessions.contains(&self.id);
+        if let (Ok(ctl), true) = (self.core.ctl(), open) {
             // The one transition there is, whichever way the person asked for it.
             ctl.bridge_command(if self.core.is_held() { Command::Resume } else { Command::Pause });
         }

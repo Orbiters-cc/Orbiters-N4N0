@@ -163,7 +163,7 @@ mod tests {
                 for (i, line) in code.lines().enumerate() {
                     let direct = line.contains(&format!("api.{call}")) || line.contains(&format!("Api.{call}"));
                     // The person's own, from the library, with no add-on in it: named here one by one.
-                    let persons = name == "shares.rs" && (line.contains("item = api.set_capture_picture(token, item.id, jpeg)?;") || line.contains("Operation::Unshare"));
+                    let persons = name == "shares.rs" && (line.contains("item = api.set_capture_picture(token, item.id, jpeg)?;") || line.contains("let item = whose.api.unshare_capture(&whose.token, item.kind, item.id, &request)?;"));
                     assert!(!direct || persons, "{name}:{}: {}", i + 1, line.trim());
                 }
             }

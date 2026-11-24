@@ -303,6 +303,11 @@ pub(super) fn bench(name: &str) -> Bench {
     ctl.sides.set_roster(Vec::new());
     // VRChat's API is a made-up one, its account signed in in the app.
     let made = serde_json::json!({ "instanceId": "1~private(usr_test)~region(eu)", "worldId": WORLD });
+    let server = orbiters_core::account::Server::current();
+    ctl.update(|s| {
+        s.account.state = crate::state::AccountState::SignedIn { username: "a".into() };
+        s.account.development = server == orbiters_core::account::Server::Development;
+    });
     let (_, vrchat) = ctl.test_vrchat_here(vec![(200, made); 8]);
     Bench { dir, ctl, core, eyes, machine, outside, shelf, vrchat, published }
 }
@@ -404,7 +409,10 @@ impl Bench {
         let dir = self.dir.join("captures").join(name);
         std::fs::create_dir_all(&dir).unwrap();
         self.ctl.recording_worker_number.store(serial, Ordering::Release);
-        self.ctl.on_worker_event(crate::controller::WorkerEvent::Started { session_dir: dir.clone(), source: "x".into(), segment: serial });
+        // Its answer to the last start it was sent of that recording (one of the person's: to a start of theirs).
+        let core = self.ctl.addon_host.lock().unwrap().clone().expect("a host");
+        let segment = core.inner.lock().unwrap().captures.iter().find(|c| c.serial == serial).and_then(|c| c.segments.last().copied()).unwrap_or(1000 + serial);
+        self.ctl.on_worker_event(crate::controller::WorkerEvent::Started { session_dir: dir.clone(), source: "x".into(), segment });
         dir
     }
 
@@ -620,6 +628,7 @@ pub(super) fn rich(b: &Bench) -> (Session, Presents) {
         inner.leases.push(Lease { handle: p.lease.clone(), session: a.id(), epoch, token: 77, ends: Instant::now() + Duration::from_secs(600) });
         inner.instances.push(Instance { handle: p.instance.clone(), session: a.id(), epoch, world: WORLD.into(), instance: format!("1~private({USR})~region(eu)"), made: Instant::now() });
         inner.media.push(Media { handle: p.media.clone(), session: a.id(), epoch, world: WORLD.into(), world_name: "A World".into(), path: b.dir.join("captures").join("x.png"), capture: false });
+        std::fs::write(b.dir.join("captures").join("x.png"), b"x").unwrap();
         b.shelf.world(&[], &[b.dir.join("captures").join("x.png")]);
         p
     };
@@ -643,7 +652,7 @@ fn a_handle_that_is_not_the_caller_s_does_nothing_whatever_is_asked_with_it() {
                     matches!(answer, Err(Refusal::NotYours | Refusal::NotHere | Refusal::NotOffered | Refusal::SessionOver)),
                     "{who}: {name}: {answer:?}"
                 ),
-                Kind::Asks => assert!(matches!(answer, Err(Refusal::NeedsPermission(_) | Refusal::AskedPerson(_) | Refusal::NotOffered)), "{who}: {name}: {answer:?}"),
+                Kind::Asks => assert!(matches!(answer, Err(Refusal::NeedsPermission(_) | Refusal::AskedPerson(_) | Refusal::NotOffered | Refusal::Vrchat(VrchatRefusal::SignedOut))), "{who}: {name}: {answer:?}"),
                 Kind::Plain => assert!(matches!(answer, Ok(()) | Err(Refusal::NotOffered)), "{who}: {name}: {answer:?}"),
             }
             assert_eq!(everything(&b), before, "{who}: {name} did something");

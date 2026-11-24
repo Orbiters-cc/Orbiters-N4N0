@@ -67,7 +67,21 @@ pub struct Request {
     pub class: Class,
     /// What it is about: the picture, the visibility, the world, where it would go.
     pub about: String,
+    /// Every file it is about, as the person finds it.
+    #[serde(default)]
+    pub items: Vec<Item>,
     /// Unix seconds.
+    pub at: u64,
+}
+
+/// One of the files a request is about.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Item {
+    pub name: String,
+    /// The folder it is in.
+    pub folder: String,
+    pub bytes: u64,
+    /// When it was last written (Unix seconds).
     pub at: u64,
 }
 

@@ -1,12 +1,16 @@
 //! Leave is taken as an effect happens: every effect there is, with everything it stands on taken away between its being asked
 //! for and its being done (verify2-r24).
 
+use super::games::Sight;
+use super::outside::Outside;
 use super::permit::{is_that_instance, seat_here, Permit};
 use super::tests::*;
 use super::*;
+use crate::controller::shares::tests::{capture_at, stand_in, Seen as Requests};
+use crate::controller::through::{Leave, Through};
 use crate::roster::Driver;
+use orbiters_core::protocol::{SourceSpec, WorkerCommand};
 use orbiters_core::settings::{Photo3dLength, PictureMode};
-use orbiters_core::world_feedback::Origin;
 
 /// Everything an effect could need, ready: a session with a game up in its own private instance, a picture recorded and bound,
 /// the person's word for every kind of thing.
@@ -16,13 +20,14 @@ struct Rig {
     game: GameHandle,
     capture: CaptureHandle,
     dir: PathBuf,
-    /// Where its game would take OSC: nobody's VRChat.
-    _osc: std::net::UdpSocket,
+    /// Where its game takes OSC: nobody's VRChat.
+    osc: std::net::UdpSocket,
     /// What of the direct ones was done.
     done: Arc<Mutex<Vec<&'static str>>>,
+    /// What the stand-in Orbiters was asked.
+    orbiters: Mutex<Option<Requests>>,
+    lease: Mutex<Option<LeaseHandle>>,
 }
-
-const PID: u32 = 41;
 
 impl Rig {
     fn new(name: &str) -> Self {
@@ -39,16 +44,15 @@ impl Rig {
         b.ctl.sides.set_roster(vec![run(PID, 1, port, Driver::Person)]);
         b.core.been_in(&b.ctl, WORLD);
         let capture = b.accepted(&a, 5);
-        b.core.inner.lock().unwrap().captures[0].game = Some(game.clone());
         // Its folder bound, as the worker begins; the camera is lent meanwhile.
-        b.lend_for(&game, Some(5));
+        b.records(&game, 5);
         let dir = b.worker_started(5, "2026-11-23_10-00-00_Mine");
         b.idle();
         b.give_back();
         for class in Class::ALL {
             b.core.allow(class);
         }
-        Self { b, a, game, capture, dir, _osc: osc, done: Arc::default() }
+        Self { b, a, game, capture, dir, osc, done: Arc::default(), orbiters: Mutex::default(), lease: Mutex::default() }
     }
 
     fn ticket(&self) -> Ticket {
@@ -89,6 +93,50 @@ impl Rig {
         self.b.ctl.update(|s| s.capture.state = CaptureState::Recording);
     }
 
+    /// Orbiters, from here: a stand-in that keeps what it was asked.
+    fn orbiters(&self) {
+        let item = || capture_at(3, 1);
+        let (api, seen) = stand_in(vec![("GET", 200, item()), ("PUT", 200, item()), ("DELETE", 200, item()), ("POST", 200, r#"{"added":1,"skipped":0}"#.into())]);
+        *self.b.outside.orbiters.lock().unwrap() = Some(api);
+        *self.orbiters.lock().unwrap() = Some(seen);
+    }
+
+    /// What changed something there: each request that was sent, whole.
+    fn writes(&self) -> usize {
+        self.orbiters.lock().unwrap().as_ref().map_or(0, |seen| seen.lock().unwrap().iter().filter(|(request, _)| !request.starts_with("GET")).count())
+    }
+
+    /// The camera poses its game was sent.
+    fn poses(&self) -> usize {
+        self.osc.set_read_timeout(Some(Duration::from_millis(60))).unwrap();
+        let mut bytes = [0u8; 1024];
+        let mut poses = 0;
+        while let Ok(n) = self.osc.recv(&mut bytes) {
+            if let Ok((_, rosc::OscPacket::Message(m))) = rosc::decoder::decode_udp(&bytes[..n]) {
+                poses += usize::from(m.addr == "/usercamera/Pose");
+            }
+        }
+        poses
+    }
+
+    fn told(&self, is: impl Fn(&WorkerCommand) -> bool) -> usize {
+        self.b.ctl.test_commands.lock().unwrap().as_ref().map_or(0, |c| c.iter().filter(|c| is(c)).count())
+    }
+
+    /// A VRChat picture of the person's, and their yes to its being shared.
+    fn picture(&self) {
+        let path = self.b.dir.join("shot.png");
+        image::RgbaImage::new(2, 2).save(&path).unwrap();
+        self.b.shelf.world(&[], std::slice::from_ref(&path));
+        assert_eq!(share(self).err(), Some(Refusal::AskedPerson(Class::Pictures)));
+        self.yes();
+    }
+
+    /// This computer is a Mac, as far as its starts go.
+    fn mac(&self) {
+        let _ = self.b.machine.mac.set(crate::controller::launcher::MacMachine::in_folder(&self.b.dir.join("mac")));
+    }
+
     fn media(&self, path: &Path, capture: bool) -> MediaHandle {
         let handle = MediaHandle::issue();
         let mut inner = self.b.core.inner.lock().unwrap();
@@ -107,18 +155,6 @@ impl Rig {
 }
 
 impl Bench {
-    fn lend_for(&self, game: &GameHandle, serial: Option<u64>) {
-        let mark = self.ctl.sides.marks().into_iter().find(|m| m.pid == Some(PID)).expect("its game is up");
-        let id = self.ctl.lend_camera(&mark, Default::default(), Some(true), Duration::from_secs(100)).expect("not lent");
-        self.core.inner.lock().unwrap().loan = Some(Loan { id, game: game.clone(), serial });
-    }
-
-    fn give_back(&self) {
-        if let Some(loan) = self.core.inner.lock().unwrap().loan.take() {
-            self.ctl.return_camera(loan.id);
-        }
-    }
-
     /// The app follows its game, and a worker is there to be told.
     fn followed(&self) {
         // Its OSC, to where its game takes it, and nothing of a VRChat's driven by a picture.
@@ -135,7 +171,6 @@ impl Bench {
     }
 
     fn started_recordings(&self) -> usize {
-        use orbiters_core::protocol::WorkerCommand;
         self.ctl.test_commands.lock().unwrap().as_ref().map_or(0, |c| c.iter().filter(|c| matches!(c, WorkerCommand::Start(_))).count())
     }
 }
@@ -206,9 +241,22 @@ impl Gone {
     }
 }
 
-/// One effect: what makes it, what shows that it was made, and what it stands on.
+/// Where something is taken away: right before the effect is judged where it is done here and now (its sink is then watched to
+/// be reached under that very judgement: [`Watched`]); else as late as there is anything left to judge it by.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum At {
+    /// As its judgement begins.
+    Judged,
+    /// Its turn came, it was prepared, the connection is made: the request's first byte is next.
+    Wire,
+    /// All of a recording's setup is done: the worker's Start is next.
+    Worker,
+}
+
+/// One effect: what makes it, what shows at the very end of it that it was made, and what it stands on.
 struct Case {
     name: &'static str,
+    at: &'static [At],
     ready: fn(&Rig),
     ask: fn(&Rig),
     made: fn(&Rig) -> usize,
@@ -216,47 +264,53 @@ struct Case {
     not: &'static [Gone],
 }
 
+use At::*;
 use Gone::*;
 /// What has nothing to do with a game's place, its camera or the person's choice of it.
 const NO_GAME: &[Gone] = &[Private, LoanBack, Chosen];
 
 fn cases() -> Vec<Case> {
     fn none(_: &Rig) {}
+    let here: &[At] = &[Judged];
     vec![
-        Case { name: "instance", ready: none, ask: |r| drop(r.a.create_private_instance(WORLD, "eu")), made: |r| r.count("make_instance"), not: &[Ownership, Private, LoanBack, Chosen] },
-        Case { name: "reserve", ready: none, ask: |r| r.direct("reserve", &What::Reserve { own: Some(&r.game) }), made: |r| r.count("reserve"), not: &[Word, Private, LoanBack, Chosen] },
+        Case { name: "instance", at: &[Wire], ready: none, ask: |r| drop(r.a.create_private_instance(WORLD, "eu")), made: |r| r.b.vrchat.lock().unwrap().iter().filter(|(method, _)| method == "POST").count(), not: &[Ownership, Private, LoanBack, Chosen] },
+        Case { name: "reserve", at: here, ready: |r| r.mac(), ask: |r| drop(r.a.reserve_start(None)), made: |r| r.count("reserve"), not: &[Word, Ownership, Private, LoanBack, Chosen] },
         Case {
             name: "start",
+            at: here,
             ready: |r| drop(r.b.core.inner.lock().unwrap().accounts.insert((r.ticket(), 2), (USR.into(), "Someone".into()))),
             ask: |r| drop(r.a.start_game(None, &Start { to: To::Own { world: WORLD.into(), instance: format!("3~private({USR})~region(eu)") }, ..beside(2) })),
-            made: |r| r.count("spawn"),
+            made: |r| r.b.machine.started.lock().unwrap().len(),
             not: &[Word, Private, LoanBack, Chosen],
         },
         Case {
             name: "resume",
+            at: here,
             ready: |r| r.a.release_game(&r.game).unwrap(),
             ask: |r| drop(r.a.resume_game(1)),
-            made: |r| r.count("bind"),
+            made: |r| r.b.ctl.sides.marks().iter().filter(|m| m.pid == Some(PID)).count() * usize::from(r.count("bind") > 0),
             not: &[Word, Private, LoanBack, Chosen],
         },
-        Case { name: "lend", ready: |r| r.b.followed(), ask: |r| drop(r.a.start_capture(&r.game, Photo3dLength::Quick, PictureMode::World)), made: |r| r.count("lend"), not: &[Word, LoanBack] },
-        Case { name: "record", ready: |r| r.b.followed(), ask: |r| drop(r.a.start_capture(&r.game, Photo3dLength::Quick, PictureMode::World)), made: |r| r.b.started_recordings(), not: &[Word] },
-        Case { name: "recording", ready: |r| r.b.followed(), ask: |r| drop(r.a.start_capture(&r.game, Photo3dLength::Quick, PictureMode::World)), made: |r| r.b.started_recordings(), not: &[Word] },
+        Case { name: "lend", at: here, ready: |r| r.b.followed(), ask: |r| drop(r.a.start_capture(&r.game, Photo3dLength::Quick, PictureMode::World)), made: |r| r.count("lend"), not: &[Word, LoanBack] },
+        Case { name: "record", at: &[Judged, Worker], ready: |r| r.b.followed(), ask: |r| drop(r.a.start_capture(&r.game, Photo3dLength::Quick, PictureMode::World)), made: |r| r.b.started_recordings(), not: &[Word] },
         Case {
             name: "go_on",
-            ready: |r| r.recording(),
-            ask: |r| {
-                if r.b.core.may_go_on(5) {
-                    r.done.lock().unwrap().push("go_on");
-                }
+            at: &[Worker],
+            ready: |r| {
+                r.b.followed();
+                r.recording();
             },
-            // (A recording whose entry is gone is the person's, which always may: its handle's going is another's test.)
-            made: |r| r.count("go_on"),
+            ask: |r| {
+                let generation = r.b.ctl.stop_generation.load(Ordering::Acquire);
+                let _ = r.b.ctl.start_segment(SourceSpec::Spout { name: "VRChat".into(), extra: Vec::new() }, false, false, generation, true);
+            },
+            made: |r| r.b.started_recordings(),
             not: &[Word],
         },
-        Case { name: "place", ready: |r| r.b.lend_for(&r.game, None), ask: |r| drop(r.a.camera_placed(&r.game, [1.0; 6])), made: |r| r.count("place"), not: &[Word] },
+        Case { name: "place", at: here, ready: none, ask: |r| drop(r.a.place_camera(&r.game, [1.0; 6])), made: |r| r.poses(), not: &[Word, LoanBack] },
         Case {
             name: "environment",
+            at: here,
             ready: |r| {
                 assert_eq!(r.a.set_environment(true).err(), Some(Refusal::AskedPerson(Class::Environment)));
                 r.yes();
@@ -265,66 +319,106 @@ fn cases() -> Vec<Case> {
             made: |r| r.count("environment"),
             not: &[Ownership, Private, LoanBack, Chosen],
         },
-        Case { name: "publish", ready: none, ask: |r| drop(r.a.publish(&r.capture, true)), made: |r| r.count("publish"), not: NO_GAME },
+        Case { name: "publish", at: here, ready: none, ask: |r| drop(r.a.publish(&r.capture, true)), made: |r| r.count("publish"), not: NO_GAME },
         Case {
             name: "publishing",
-            ready: none,
+            at: &[Wire],
+            ready: |r| r.orbiters(),
             ask: |r| {
                 drop(r.a.publish(&r.capture, true));
                 // Sent, dropped, or held back by the person's pause.
                 r.until("the queue went over it", || !r.b.core.pacer.busy() || r.b.core.is_held());
                 std::thread::sleep(Duration::from_millis(30));
             },
-            made: |r| r.b.published.lock().unwrap().len(),
+            made: |r| r.writes(),
             not: NO_GAME,
         },
         Case {
             name: "delete",
-            ready: |r| drop(r.b.ctl.reconstruction_failures.lock().unwrap().insert(r.dir.clone(), "no".into())),
+            at: here,
+            ready: |r| {
+                r.b.ctl.reconstruction_failures.lock().unwrap().insert(r.dir.clone(), "no".into());
+                std::fs::write(r.dir.join(orbiters_core::contracts::manifest::MANIFEST_FILE), b"{}").unwrap();
+            },
             ask: |r| drop(r.a.free_capture(&r.capture, true)),
-            made: |r| r.count("delete"),
+            made: |r| usize::from(!r.dir.exists()),
             not: NO_GAME,
         },
-        Case { name: "label", ready: none, ask: |r| drop(r.a.label(WORLD, "mirror", true, None)), made: |r| r.count("label"), not: &[Ownership, Private, LoanBack, Chosen] },
+        Case { name: "label", at: here, ready: none, ask: |r| drop(r.a.label(WORLD, "mirror", true, None)), made: |r| r.b.ctl.world_feedback.lock().unwrap().waiting(), not: &[Ownership, Private, LoanBack, Chosen] },
         Case {
             name: "send_label",
-            ready: none,
-            ask: |r| {
-                let t = r.ticket();
-                if r.b.ctl.addon_label_leave(Origin { session: t.session, epoch: t.epoch }, WORLD).is_ok() {
-                    r.done.lock().unwrap().push("send_label");
-                }
+            at: &[Wire],
+            ready: |r| {
+                r.orbiters();
+                r.a.label(WORLD, "mirror", true, None).unwrap();
             },
-            made: |r| r.count("send_label"),
+            ask: |r| {
+                let api = r.b.outside.orbiters.lock().unwrap().clone().unwrap();
+                r.b.ctl.send_first(&(api, "token".into()));
+            },
+            made: |r| r.writes(),
             not: &[Ownership, Private, LoanBack, Chosen],
         },
-        Case { name: "refresh", ready: none, ask: |r| drop(r.a.labels(WORLD, true)), made: |r| r.count("refresh"), not: &[Word, Ownership, Private, LoanBack, Chosen] },
-        Case { name: "share", ready: |r| r.b.shelf.world(std::slice::from_ref(&r.dir), &[]), ask: share, made: |r| r.count("share"), not: NO_GAME },
+        Case { name: "refresh", at: here, ready: none, ask: |r| drop(r.a.labels(WORLD, true)), made: |r| r.count("refresh"), not: &[Word, Ownership, Private, LoanBack, Chosen] },
         Case {
-            name: "sharing",
-            ready: |r| r.b.shelf.world(std::slice::from_ref(&r.dir), &[]),
-            ask: |r| {
-                share(r);
-                let shared = std::mem::take(&mut *r.b.outside.shared.lock().unwrap());
-                if shared.iter().any(|(to, ..)| to.worth_it().is_ok()) {
-                    r.done.lock().unwrap().push("sharing");
-                }
+            name: "share",
+            at: here,
+            ready: |r| {
+                r.orbiters();
+                r.picture();
             },
-            made: |r| r.count("sharing"),
+            ask: |r| drop(share(r)),
+            made: |r| r.b.ctl.view().uploads.len(),
             not: NO_GAME,
         },
-        Case { name: "projects", ready: none, ask: |r| r.a.projects_changed(), made: |r| r.count("projects"), not: &[Word, Ownership, Private, LoanBack, Chosen] },
-        // What gives back, or ends, stands on whose it is alone.
-        Case { name: "stop_capture", ready: |r| r.recording(), ask: |r| drop(r.a.stop_capture(&r.capture)), made: |r| r.count("stop_recording"), not: &[Pause, Switch, NoGrant, Word, Private, LoanBack, Chosen] },
         Case {
+            name: "sharing",
+            at: &[Wire],
+            ready: |r| {
+                r.orbiters();
+                r.picture();
+            },
+            ask: |r| {
+                share(r).unwrap();
+                r.until("sent, or not", || !r.b.ctl.view().uploads.iter().any(|u| u.running()));
+            },
+            made: |r| r.writes(),
+            not: NO_GAME,
+        },
+        Case { name: "projects", at: here, ready: none, ask: |r| r.a.projects_changed(), made: |r| r.b.ctl.view().projects_changed as usize, not: &[Word, Ownership, Private, LoanBack, Chosen] },
+        Case {
+            name: "undo",
+            at: &[Wire],
+            ready: |r| r.orbiters(),
+            ask: |r| {
+                let undo = r.b.core.undo(r.ticket());
+                let over = crate::controller::paced_publish::over;
+                let leave = Leave::Asked { send: Arc::new(move || Err(over())), undo: Arc::new(move || undo().map_err(|_| over())), wire: r.b.core.wire() };
+                let api = r.b.outside.orbiters.lock().unwrap().clone().unwrap();
+                let _ = Through::new(api, "token".into(), leave).take_back(orbiters_core::shares::Kind::Capture, 3, Some(1));
+            },
+            made: |r| r.writes(),
+            // It takes back what it put there: only that it is the same account's.
+            not: &[SessionOver, Pause, Switch, NoGrant, Word, Ownership, Private, LoanBack, Chosen],
+        },
+        // What gives back, or ends, stands on whose it is alone.
+        Case { name: "stop_capture", at: here, ready: |r| r.recording(), ask: |r| drop(r.a.stop_capture(&r.capture)), made: |r| r.told(|c| matches!(c, WorkerCommand::Stop)), not: &[Pause, Switch, NoGrant, Word, Private, LoanBack, Chosen] },
+        Case {
+            // (The program is asked on a Mac alone: the same request, to a sink of its own.)
             name: "close_game",
+            at: &[Wire],
             ready: |r| r.b.core.inner.lock().unwrap().games[0].launch = Some(1),
-            ask: |r| r.direct("close_game", &What::CloseGame { game: &r.game }),
-            made: |r| r.count("close_game"),
+            ask: |r| {
+                let (ticket, game) = (r.ticket(), r.game.clone());
+                let (handoff, _) = r.b.core.handoff(move |core| core.effect(ticket, &What::CloseGame { game: &game }, None, |permit| Ok(permit.sending())));
+                let _ = r.b.outside.quit(handoff, Path::new(""), &[]);
+            },
+            made: |r| r.count("quit"),
             not: &[Pause, Switch, NoGrant, Word, Private, LoanBack, Chosen],
         },
         Case {
             name: "release_game",
+            at: here,
             ready: none,
             ask: |r| {
                 if r.a.release_game(&r.game).is_ok() {
@@ -336,20 +430,25 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "abandon_start",
-            ready: none,
-            ask: |r| {
+            at: here,
+            ready: |r| {
+                r.mac();
                 let lease = r.lease();
-                r.direct("abandon_start", &What::AbandonStart { lease: &lease });
+                *r.lease.lock().unwrap() = Some(lease);
             },
-            made: |r| r.count("abandon_start"),
+            ask: |r| {
+                let lease = r.lease.lock().unwrap().clone().unwrap();
+                drop(r.a.abandon_start(&lease));
+            },
+            made: |r| r.count("unreserve"),
             not: &[Pause, Switch, NoGrant, Word, Private, LoanBack, Chosen],
         },
     ]
 }
 
-fn share(r: &Rig) {
-    let media = r.media(&r.dir, true);
-    drop(r.a.share_media(&[media]));
+fn share(r: &Rig) -> Result<(), Refusal> {
+    let media = r.media(&r.b.dir.join("shot.png"), false);
+    r.a.share_media(&[media])
 }
 
 /// Every effect there is has its line above: one added without it fails.
@@ -359,41 +458,61 @@ fn every_effect_is_in_the_table() {
     assert_eq!(named, What::NAMES);
 }
 
-/// Every effect, made: then again, with each thing it stands on taken away between its being asked for and its being done. It
-/// is not done. What it does not stand on changes nothing.
+/// Every effect, made, as far as it goes before what is outside: then again, with each thing it stands on taken away at the
+/// last moment there is. It is not done. What it does not stand on changes nothing.
+///
+/// verify3-r24 changed three of them and two of its changes went unseen here: the app's own `projects` no longer reached
+/// (seen), VRChat's client no longer reached by an instance's request (unseen: a stand-in was in the place of all of
+/// `outside::Real`), and a side game's camera pose no longer sent (unseen: nothing here got as far as a game). So what is
+/// outside is `outside::Real` now, to the ends it has: VRChat's transport, Orbiters, a game's OSC port, the worker, the files.
 #[test]
 fn an_effect_does_not_happen_once_anything_it_stands_on_is_gone() {
     for case in cases() {
-        {
-            let r = Rig::new(&format!("made-{}", case.name));
-            (case.ready)(&r);
-            let before = (case.made)(&r);
-            (case.ask)(&r);
-            assert_eq!((case.made)(&r), before + 1, "{}: made when nothing is taken away", case.name);
-            r.b.ctl.update(|s| s.capture.state = CaptureState::Idle);
-        }
-        for gone in ALL {
-            let r = Arc::new(Rig::new(&format!("{}-{gone:?}", case.name)));
-            (case.ready)(&r);
-            let before = (case.made)(&r);
-            let taken = Arc::new(AtomicBool::new(false));
-            let hook: Arc<dyn Fn(&str) + Send + Sync> = {
-                let (weak, taken, name) = (Arc::downgrade(&r), taken.clone(), case.name);
-                Arc::new(move |at: &str| {
-                    if at == name && !taken.swap(true, Ordering::SeqCst) {
-                        if let Some(r) = weak.upgrade() {
-                            gone.take(&r);
+        for at in case.at {
+            {
+                let r = Rig::new(&format!("made-{}", case.name));
+                (case.ready)(&r);
+                let before = (case.made)(&r);
+                (case.ask)(&r);
+                assert_eq!((case.made)(&r), before + 1, "{}: made when nothing is taken away", case.name);
+                r.b.ctl.update(|s| s.capture.state = CaptureState::Idle);
+            }
+            for gone in ALL {
+                let r = Arc::new(Rig::new(&format!("{}-{gone:?}", case.name)));
+                (case.ready)(&r);
+                let before = (case.made)(&r);
+                let taken = Arc::new(AtomicBool::new(false));
+                let take = {
+                    let (weak, taken) = (Arc::downgrade(&r), taken.clone());
+                    move || {
+                        if !taken.swap(true, Ordering::SeqCst) {
+                            if let Some(r) = weak.upgrade() {
+                                gone.take(&r);
+                            }
                         }
                     }
-                })
-            };
-            *r.b.core.between.lock().unwrap() = Some(hook);
-            (case.ask)(&r);
-            assert!(taken.load(Ordering::SeqCst), "{}: never judged", case.name);
-            let expected = if case.not.contains(&gone) { before + 1 } else { before };
-            assert_eq!((case.made)(&r), expected, "{}, {gone:?} gone in between", case.name);
-            *r.b.core.between.lock().unwrap() = None;
-            r.b.ctl.update(|s| s.capture.state = CaptureState::Idle);
+                };
+                match at {
+                    Judged => {
+                        let name = case.name;
+                        *r.b.core.between.lock().unwrap() = Some(Arc::new(move |judged: &str| {
+                            if judged == name {
+                                take();
+                            }
+                        }));
+                    }
+                    Wire => *r.b.core.wire.lock().unwrap() = Some(Arc::new(take)),
+                    Worker => *r.b.ctl.test_before_worker.lock().unwrap() = Some(Arc::new(take)),
+                }
+                (case.ask)(&r);
+                assert!(taken.load(Ordering::SeqCst), "{} ({at:?}): never judged", case.name);
+                let expected = if case.not.contains(&gone) { before + 1 } else { before };
+                assert_eq!((case.made)(&r), expected, "{}, {gone:?} gone in between ({at:?})", case.name);
+                *r.b.core.between.lock().unwrap() = None;
+                *r.b.core.wire.lock().unwrap() = None;
+                *r.b.ctl.test_before_worker.lock().unwrap() = None;
+                r.b.ctl.update(|s| s.capture.state = CaptureState::Idle);
+            }
         }
     }
 }
@@ -439,19 +558,24 @@ fn nothing_is_done_outside_without_a_permit() {
         assert!(!other.contains("Permit {") && !other.contains("TakingBack("));
     }
     assert_eq!(include_str!("../through.rs").matches("Sending(())").count(), 2, "a permit's, and the person's own");
+    // What is sent is judged by the host, as it goes, and by nobody else in its place.
+    for other in [include_str!("mod.rs"), include_str!("session.rs"), include_str!("outside.rs"), include_str!("games.rs")] {
+        assert!(!other.contains("Handoff::new("));
+    }
+    assert_eq!(permit.matches("Handoff::new(").count(), 1);
     let outside = include_str!("outside.rs");
     let start = outside.find("pub(super) trait Outside").unwrap();
     let body = &outside[start..start + outside[start..].find("/// How long the program may take").unwrap()];
     let mut effects = 0;
     for line in body.lines().map(str::trim).filter(|l| l.starts_with("fn ")) {
         effects += 1;
-        assert!(["_: &Permit", "permit: &Permit", "sending: Sending", "back: &TakingBack"].iter().any(|leave| line.contains(leave)), "{line}");
+        assert!(["_: &Permit", "permit: &Permit", "handoff: Handoff", "back: &TakingBack"].iter().any(|leave| line.contains(leave)), "{line}");
     }
     assert!(effects > 15);
     // What does something, called by name, nowhere else in the host.
     let sources = [("mod.rs", include_str!("mod.rs")), ("session.rs", include_str!("session.rs")), ("permit.rs", permit), ("games.rs", include_str!("games.rs")), ("consent.rs", include_str!("consent.rs")), ("receipts.rs", include_str!("receipts.rs"))];
     let does = [
-        ".create_private_instance(world", "run_for(", ".reserve(mac.library", ".start_beside(", ".start(args", ".start(&args", "start_launch_reserved", ".lend_camera(", ".return_camera(l", ".camera_placed(pid", "s.development =",
+        ".create_private_instance(world", "run_for(", ".reserve(mac.library", ".start_beside(", ".start(args", ".start(&args", "start_launch_reserved", ".lend_camera(", ".return_camera(l", "ctl.place_camera(", "s.development =",
         ".pacer.add(", "pacer.add(", "delete_session(", "drop_recording(", ".label_from(", "world_feedback_ask(", ".upload_preview_as(", ".upload_pictures_as(", "projects_changed =", ".stop_capture(super", "play().unreserve", "keep_labels_from(",
         "share_as(", "replace_capture_files", "add_preview(", "add_pictures(",
     ];
@@ -474,6 +598,7 @@ fn b1_only_its_own_captures_and_pictures_the_person_named_are_shared() {
     let persons = r.b.dir.join("captures").join("2026-01-01_00-00-00_Persons");
     std::fs::create_dir_all(&persons).unwrap();
     let pictures: Vec<PathBuf> = (0..6).map(|i| r.b.dir.join(format!("VRChat_{i}.png"))).collect();
+    pictures.iter().for_each(|p| std::fs::write(p, p.display().to_string()).unwrap());
     r.b.shelf.world(&[persons.clone(), r.dir.clone()], &pictures);
     let media = r.a.world_media(WORLD).unwrap();
     assert_eq!(media.captures.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["2026-11-23_10-00-00_Mine"], "the person's own is not even listed");
@@ -487,9 +612,9 @@ fn b1_only_its_own_captures_and_pictures_the_person_named_are_shared() {
     let all: Vec<MediaHandle> = media.newest.iter().map(|p| p.handle.clone()).collect();
     assert_eq!(r.a.share_media(&all).err(), Some(Refusal::AskedPerson(Class::Pictures)));
     let asked = r.b.ctl.view().addon_consent.requests[0].clone();
-    for said in ["VRChat_0.png", "VRChat_3.png", "2 more", "A World"] {
-        assert!(asked.about.contains(said), "{said}: {asked:?}");
-    }
+    assert!(asked.about.contains("A World") && asked.about.contains('6'), "{asked:?}");
+    let names: Vec<&str> = asked.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, (0..6).map(|i| format!("VRChat_{i}.png")).collect::<Vec<_>>(), "every one");
     r.yes();
     // Another selection is another question; the one they said yes to goes, once.
     assert_eq!(r.a.share_media(&all[..2]).err(), Some(Refusal::AskedPerson(Class::Pictures)));
@@ -796,6 +921,7 @@ fn m4_a_question_says_exactly_what_and_what_comes_of_it() {
     assert_eq!(r.a.free_capture(&r.capture, true).err(), Some(Refusal::AskedPerson(Class::Delete)));
     assert_eq!(r.a.set_environment(true).err(), Some(Refusal::AskedPerson(Class::Environment)));
     // No more than may wait: told so, and not that they were asked.
+    std::fs::write(r.b.dir.join("x.png"), b"x").unwrap();
     r.b.shelf.world(&[], &[r.b.dir.join("x.png")]);
     let picture = r.media(&r.b.dir.join("x.png"), false);
     assert_eq!(r.a.share_media(&[picture]).err(), Some(Refusal::QuestionsFull));
@@ -843,9 +969,16 @@ fn m6_a_shared_starts_arrival_is_the_host_s_own_to_see() {
     game.link = Some(link.clone());
     game.launch = Some(1);
     let dir = b.dir.join("logs");
+    // What is seen of it: its window, and more frames each time.
+    let seen = |frames| Some(Sight { window: true, shown: Some((frames, true)) });
+    let frames = std::cell::Cell::new(0);
+    let look = |game: &mut Game| {
+        frames.set(frames.get() + 10);
+        game.look_shared(&dir, seen(frames.get()));
+    };
     let log = b.log("engine", &["--no-vr".into(), link.clone()], &[]);
     b.log("other", &["--no-vr".into()], &[format!("[Behaviour] Joining {WORLD}:9~region(eu)")]);
-    game.look_shared(&dir, true);
+    look(&mut game);
     assert_eq!(game.arrived_as_started(), None, "up, and nowhere yet");
     let append = |lines: &[String]| {
         let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
@@ -855,28 +988,301 @@ fn m6_a_shared_starts_arrival_is_the_host_s_own_to_see() {
     };
     let arrives = |instance: &str| vec![format!("[Behaviour] Joining {WORLD}:{instance}"), "[Behaviour] Joining or Creating Room: A World".into(), "[Behaviour] Initialized PlayerAPI \"Someone\" is local".into()];
     append(&arrives(&format!("7~private({USR})~region(eu)"))[..2]);
-    game.look_shared(&dir, true);
+    look(&mut game);
     assert_eq!(game.arrived_as_started(), None, "between worlds");
     append(&arrives(&format!("7~private({USR})~region(eu)"))[2..]);
-    game.look_shared(&dir, true);
+    look(&mut game);
     assert_eq!(game.arrived_as_started().as_deref(), Some(WORLD));
     append(&arrives("9~region(eu)"));
-    game.look_shared(&dir, true);
+    look(&mut game);
     assert_eq!(game.arrived_as_started(), None, "elsewhere");
     append(&arrives(&format!("7~private({USR})~region(eu)")));
-    game.look_shared(&dir, true);
+    look(&mut game);
     assert!(game.arrived_as_started().is_some());
     // Cut, or another file at its path: what it said counts no more.
     let text = std::fs::read(&log).unwrap();
     std::fs::write(&log, &text[..200]).unwrap();
-    game.look_shared(&dir, true);
+    look(&mut game);
     assert_eq!(game.arrived_as_started(), None);
     // Ended, or its picture gone.
     let mut ended = Game::new(1, 1, Seat::Shared { profile: None });
     ended.link = Some(link);
     ended.launch = Some(2);
     std::fs::write(&log, &text).unwrap();
-    ended.look_shared(&dir, true);
-    ended.look_shared(&dir, false);
+    ended.look_shared(&dir, seen(1));
+    ended.look_shared(&dir, seen(2));
+    ended.look_shared(&dir, None);
     assert_eq!(ended.arrived_as_started(), None);
+}
+
+// ---- verify3-r24's own assertions, ported; each failed on a5881369 (request24/step1-fix3/before.txt) ----
+
+/// B1: paused after the request was let and before VRChat is asked: VRChat is asked nothing.
+#[test]
+fn verify3_b1_claim_instance_pause_at_handoff() {
+    let r = Rig::new("v3b1");
+    let core = r.b.core.clone();
+    *r.b.outside.at_send.lock().unwrap() = Some(Arc::new(move || drop(core.command(Command::Pause))));
+    assert_eq!(r.a.create_private_instance(WORLD, "eu").err(), Some(Refusal::Paused));
+    assert!(r.b.core.is_held());
+    assert!(r.b.vrchat.lock().unwrap().is_empty(), "made after Pause returned");
+}
+
+/// B1: another VRChat account signed in in the app since it was asked for makes nothing.
+#[test]
+fn verify3_b1_an_instance_is_made_by_the_account_it_was_asked_for() {
+    let r = Rig::new("v3b1a");
+    let ctl = r.b.ctl.clone();
+    *r.b.outside.at_send.lock().unwrap() = Some(Arc::new(move || ctl.update(|s| s.vrchat_login.user = Some(orbiters_core::vrchat_api::User { id: "usr_other".into(), ..Default::default() }))));
+    assert!(r.a.create_private_instance(WORLD, "eu").is_err());
+    assert!(r.b.vrchat.lock().unwrap().is_empty());
+}
+
+/// B2: a folder that was refused is no picture of the add-on's, whenever its worker begins.
+#[test]
+fn verify3_b2_a_folder_refused_continuation_never_becomes_shareable() {
+    let r = Rig::new("v3b2");
+    r.recording();
+    r.b.goes_to(PID, "77777~region(eu)");
+    assert!(!r.b.core.may_go_on(5));
+    let refused = r.b.worker_started(5, "2026-11-23_10-02-00_Refused");
+    assert!(!r.a.captures().iter().any(|c| c.dir == refused), "a segment refused is a capture of the add-on's");
+    r.b.idle();
+}
+
+/// B2: the worker's answer is of the start it was sent: one to another start (the person's, begun since) is not the add-on's
+/// recording's, whatever its number.
+#[test]
+fn b2_a_worker_s_answer_is_of_its_own_start() {
+    let r = Rig::new("v3b2s");
+    r.recording();
+    let dir = r.b.dir.join("captures").join("2026-11-23_10-03-00_Others");
+    std::fs::create_dir_all(&dir).unwrap();
+    r.b.ctl.recording_worker_number.store(5, Ordering::Release);
+    r.b.ctl.on_worker_event(crate::controller::WorkerEvent::Started { session_dir: dir.clone(), source: "x".into(), segment: 6 });
+    assert!(!r.a.captures().iter().any(|c| c.dir == dir));
+    r.b.idle();
+}
+
+/// B3: what is kept of where the camera is was sent: to its own game, on the app's route only while the app follows it; what
+/// was not sent is not said to be.
+#[test]
+fn verify3_b3_a_pose_is_cached_only_once_it_was_sent() {
+    let r = Rig::new("v3b3");
+    // Not followed: to that game, and nothing is kept of it for the person's.
+    r.a.place_camera(&r.game, [1.0; 6]).unwrap();
+    assert_eq!((r.poses(), r.b.ctl.camera_pose()), (1, None));
+    // Lent, with no OSC of the app's to send it on: refused, nothing kept.
+    r.b.lend_for(&r.game, None);
+    assert_eq!(r.a.place_camera(&r.game, [2.0; 6]).err(), Some(Refusal::NotFollowed));
+    assert_eq!((r.poses(), r.b.ctl.camera_pose()), (0, None));
+    // Lent, and sent: kept.
+    r.b.followed();
+    r.a.place_camera(&r.game, [3.0; 6]).unwrap();
+    assert_eq!(r.poses(), 1);
+    assert!(r.b.ctl.camera_pose().is_some());
+    // While it records, the flight has it.
+    r.recording();
+    assert_eq!(r.a.place_camera(&r.game, [4.0; 6]).err(), Some(Refusal::NotFollowed));
+    assert_eq!(r.poses(), 0);
+    r.b.idle();
+}
+
+/// B3: what a recording changed of a camera goes back to that camera: not to the person's, once they took it back.
+#[test]
+fn b3_nothing_is_restored_on_a_camera_that_is_the_person_s_again() {
+    let r = Rig::new("v3b3r");
+    r.b.followed();
+    r.recording();
+    *r.b.ctl.recording_camera.lock().unwrap() = Some(r.b.ctl.camera_owner());
+    let done = std::cell::Cell::new(0);
+    assert!(r.b.ctl.on_recording_camera(|| done.set(done.get() + 1)));
+    r.b.ctl.person_takes_camera();
+    assert!(!r.b.ctl.on_recording_camera(|| done.set(done.get() + 1)));
+    r.b.ctl.restore_osc(|_| {
+        done.set(done.get() + 1);
+        Ok(())
+    });
+    assert_eq!(done.get(), 1, "what is the person's is left alone");
+    r.b.idle();
+}
+
+/// B4: Settings says paused when the host refuses, and only then; the key and Settings are one Pause.
+#[test]
+fn verify3_b4_paused_is_said_only_when_the_host_refuses() {
+    use crate::addon::shown::{Paused, Status};
+    let r = Rig::new("v3b4");
+    r.b.ctl.show_addon(Status { paused: Some(Paused::Held), listening: true, ..Default::default() });
+    assert!(!r.b.core.is_held() && r.b.ctl.view().bridge.paused.is_none(), "said to be paused, and its effects go on");
+    // The key: the app's own Pause.
+    assert!(r.a.pause_pressed());
+    assert!(r.b.core.is_held());
+    r.b.ctl.show_addon(Status { paused: Some(Paused::Held), listening: true, ..Default::default() });
+    assert_eq!(r.b.ctl.view().bridge.paused, Some(Paused::Held));
+    assert_eq!(r.a.projects_changed(), ());
+    assert_eq!(r.a.place_camera(&r.game, [1.0; 6]).err(), Some(Refusal::Paused));
+    assert!(!r.a.pause_pressed());
+    assert_eq!(r.a.place_camera(&r.game, [1.0; 6]), Ok(()));
+    // A session that is over presses nothing.
+    let other = r.b.core.open();
+    other.end();
+    assert!(!other.pause_pressed() && !r.b.core.is_held());
+}
+
+/// B5: the person can tell every file they are asked about from any other.
+#[test]
+fn verify3_b5_person_can_identify_every_file_in_the_request() {
+    let r = Rig::new("v3b5");
+    let pictures: Vec<PathBuf> = (0..6).map(|i| r.b.dir.join(format!("shot_{i}.png"))).collect();
+    pictures.iter().for_each(|p| std::fs::write(p, p.display().to_string()).unwrap());
+    r.b.shelf.world(&[], &pictures);
+    let all: Vec<MediaHandle> = r.a.world_media(WORLD).unwrap().newest.iter().map(|p| p.handle.clone()).collect();
+    assert_eq!(r.a.share_media(&all).err(), Some(Refusal::AskedPerson(Class::Pictures)));
+    let asked = r.b.ctl.view().addon_consent.requests[0].clone();
+    for p in &pictures {
+        let item = asked.items.iter().find(|i| p.file_name().unwrap().to_str() == Some(i.name.as_str()));
+        assert!(item.is_some_and(|i| !i.folder.is_empty() && i.bytes > 0 && i.at > 0), "{}: {asked:?}", p.display());
+    }
+}
+
+/// B5: more than the person can be shown is not asked about.
+#[test]
+fn b5_no_more_is_asked_about_than_is_shown() {
+    let r = Rig::new("v3b5m");
+    let pictures: Vec<PathBuf> = (0..41).map(|i| r.b.dir.join(format!("shot_{i}.png"))).collect();
+    pictures.iter().for_each(|p| std::fs::write(p, p.display().to_string()).unwrap());
+    r.b.shelf.world(&[], &pictures);
+    let all: Vec<MediaHandle> = r.a.world_media(WORLD).unwrap().newest.iter().map(|p| p.handle.clone()).collect();
+    assert_eq!(r.a.share_media(&all).err(), Some(Refusal::TooMany(40)));
+    assert_eq!(r.a.share_media(&all[..40]).err(), Some(Refusal::AskedPerson(Class::Pictures)));
+    assert_eq!(r.b.ctl.view().addon_consent.requests[0].items.len(), 40);
+}
+
+/// B5: the person's yes is to what those files held: another picture put at a path since is another question.
+#[test]
+fn verify3_b5_a_file_replaced_since_is_not_the_one_approved() {
+    let r = Rig::new("v3b5r");
+    let picture = r.b.dir.join("shot.png");
+    std::fs::write(&picture, b"one").unwrap();
+    r.b.shelf.world(&[], std::slice::from_ref(&picture));
+    let all: Vec<MediaHandle> = r.a.world_media(WORLD).unwrap().newest.iter().map(|p| p.handle.clone()).collect();
+    assert_eq!(r.a.share_media(&all).err(), Some(Refusal::AskedPerson(Class::Pictures)));
+    r.yes();
+    std::fs::write(&picture, b"another").unwrap();
+    assert_eq!(r.a.share_media(&all).err(), Some(Refusal::AskedPerson(Class::Pictures)), "another picture went on that yes");
+}
+
+/// B5: nor does another picture go when it is put there after all was judged: what is sent is a copy that holds what was said
+/// yes to, or nothing.
+#[test]
+fn b5_the_bytes_that_go_are_the_ones_approved() {
+    let r = Rig::new("v3b5b");
+    r.orbiters();
+    r.picture();
+    let path = r.b.dir.join("shot.png");
+    // Judged, and changed before it is read to be sent.
+    let hashes = vec![orbiters_core::visited::sha256_file(&path).unwrap()];
+    image::RgbaImage::new(3, 3).save(&path).unwrap();
+    let api = r.b.outside.orbiters.lock().unwrap().clone().unwrap();
+    r.b.ctl.upload_pictures_as(Through::new(api, "token".into(), Leave::Person), WORLD.into(), "A World".into(), vec![path], Some(hashes)).unwrap();
+    r.until("sent, or not", || !r.b.ctl.view().uploads.iter().any(|u| u.running()));
+    assert_eq!(r.writes(), 0);
+}
+
+/// M1: what one label's own sending came to is that label's, and no other's of that world.
+#[test]
+fn verify3_m1_one_send_does_not_finish_later_labels_of_that_world() {
+    let r = Rig::new("v3m1");
+    r.orbiters();
+    r.a.label(WORLD, "mirror", true, None).unwrap();
+    r.a.label(WORLD, "pens", true, None).unwrap();
+    let api = r.b.outside.orbiters.lock().unwrap().clone().unwrap();
+    assert!(r.b.ctl.send_first(&(api, "token".into())));
+    let done: Vec<_> = r.b.ctl.view().addon_consent.uses.iter().filter(|u| u.class == Class::Labels && u.outcome == Outcome::Done).map(|u| u.about.clone()).collect();
+    assert!(done.len() == 1 && done[0].contains("mirror"), "{done:?}");
+}
+
+/// A label taken back has no words: they would be sent, and not shown.
+#[test]
+fn a_label_taken_back_has_no_words() {
+    let r = Rig::new("v3words");
+    assert_eq!(r.a.label(WORLD, "mirror", false, Some("because".into())).err(), Some(Refusal::NotOffered));
+    assert_eq!(r.b.ctl.world_feedback.lock().unwrap().waiting(), 0);
+    r.a.label(WORLD, "mirror", false, None).unwrap();
+}
+
+/// M2: reconstructions wait for a trip that may go on, and no longer.
+#[test]
+fn verify3_m2_claim_pause_releases_reconstruction_hold() {
+    let r = Rig::new("v3m2");
+    let held = || {
+        r.b.core.hold(&r.b.ctl);
+        r.b.ctl.reconstructions_held_until.lock().unwrap().is_some()
+    };
+    r.b.core.inner.lock().unwrap().accounts.insert((r.ticket(), 2), (USR.into(), "Someone".into()));
+    assert!(!held());
+    // To its home, to sign in: no trip.
+    r.a.start_game(None, &beside(3)).unwrap();
+    assert!(!held());
+    r.b.ctl.sides.set_roster(Vec::new());
+    for mark in r.b.ctl.sides.marks() {
+        r.b.ctl.sides.remove(&mark.session);
+    }
+    r.b.core.inner.lock().unwrap().games.clear();
+    r.a.start_game(None, &Start { to: To::Own { world: WORLD.into(), instance: format!("3~private({USR})~region(eu)") }, ..beside(2) }).unwrap();
+    assert!(held(), "on its way");
+    r.b.core.command(Command::Pause);
+    assert!(!held());
+    r.b.core.command(Command::Resume);
+    assert!(held());
+    r.b.core.command(Command::Stop);
+    assert!(!held());
+}
+
+/// M3: an arrival its log alone tells of, with no window and no frames, is no visit; nor with one of the two.
+#[test]
+fn verify3_m3_an_arrival_nobody_could_see_is_not_a_visit() {
+    let b = bench("v3m3");
+    let mut game = Game::new(1, 1, Seat::Shared { profile: None });
+    let link = crate::controller::travel::link(WORLD, &format!("7~private({USR})~region(eu)"));
+    game.link = Some(link.clone());
+    game.launch = Some(1);
+    b.log("engine", &["--no-vr".into(), link], &[format!("[Behaviour] Joining {WORLD}:7~private({USR})~region(eu)"), "[Behaviour] Joining or Creating Room: A World".into(), "[Behaviour] Initialized PlayerAPI \"Someone\" is local".into()]);
+    let dir = b.dir.join("logs");
+    let look = |game: &mut Game, window, frames| {
+        game.look_shared(&dir, Some(Sight { window, shown: frames }));
+        game.arrived_as_started()
+    };
+    assert_eq!(look(&mut game, false, None), None, "by its log alone: no window, no frame");
+    assert_eq!(look(&mut game, true, None), None, "a window alone");
+    assert_eq!(look(&mut game, true, Some((5, true))), None, "a first count is no growth");
+    assert_eq!(look(&mut game, true, Some((5, true))), None, "and it does not grow");
+    assert_eq!(look(&mut game, false, Some((9, true))), None, "frames, and no window");
+    assert_eq!(look(&mut game, true, Some((12, true))).as_deref(), Some(WORLD));
+    // A count that was not whole is none.
+    assert_eq!(look(&mut game, true, Some((20, false))), None);
+    assert_eq!(look(&mut game, true, Some((30, true))), None, "once lost, it does not come back");
+}
+
+/// B6, as it is in the integrated bridge on main too (BRIDGE-BACKLOG.md, 5).
+#[test]
+#[ignore = "backlog: a deletion does not wait for the person's own upload of that capture (on main too)"]
+fn verify3_b6_claim_no_delete_during_human_map_upload() {
+    use crate::state::{UploadKind, UploadState, UploadStatus};
+    let r = Rig::new("v3b6");
+    r.b.ctl.reconstruction_failures.lock().unwrap().insert(r.dir.clone(), "no".into());
+    let upload = UploadStatus { id: 1, world_id: WORLD.into(), world_name: "A World".into(), kind: UploadKind::Preview, state: UploadState::Preparing, sent: 0, total: 0, paths: vec![r.dir.clone()] };
+    r.b.ctl.update(|s| s.uploads.push(upload.clone()));
+    assert!(r.b.core.request(r.ticket(), &What::Delete { capture: &r.capture, everything: true }).is_err(), "it may be deleted while the person sends it");
+}
+
+/// B7, as it is in the integrated bridge on main too (BRIDGE-BACKLOG.md).
+#[test]
+#[ignore = "backlog: an unattended start beside a VRChat whose profile is not known yet (on main too)"]
+fn verify3_b7_claim_wait_for_unidentified_personal_profile() {
+    let b = bench("v3b7");
+    let a = b.core.open();
+    b.eyes.running.lock().unwrap().push((5, now()));
+    b.ctl.sides.set_roster(vec![crate::roster::VrchatRun { profile_known: false, ..run(5, 0, 9000, Driver::Person) }]);
+    assert!(a.start_game(None, &beside(1)).is_err(), "a VRChat whose profile is not known yet may be on it");
 }

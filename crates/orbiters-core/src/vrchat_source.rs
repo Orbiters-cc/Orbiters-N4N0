@@ -140,12 +140,10 @@ impl Source {
             None => Err(Error::Unauthorized.into()),
         }
     }
-    /// A new private instance of `world`, owned by the signed-in account. Needs the personal session.
-    pub fn create_private_instance(&self, world: &str, region: &str) -> anyhow::Result<String> {
-        match self.direct(|c| c.create_private_instance(world, region)) {
-            Some(r) => r,
-            None => Err(Error::Unauthorized.into()),
-        }
+    /// A new private instance of `world`, owned by `user`, who is signed in (another signed in meanwhile: refused). `handoff` is
+    /// asked as the request goes, after its turn came. Needs the personal session.
+    pub fn create_private_instance(&self, user: &str, handoff: crate::handoff::Handoff, world: &str, region: &str) -> crate::vrchat_api::Result<String> {
+        self.personal(user, || true, |c| c.with_handoff(handoff, |c| c.create_private_instance(world, region)))
     }
     /// An invite to oneself to `world`'s instance `instance`, shown in VRChat. Needs the personal session.
     pub fn invite_self(&self, world: &str, instance: &str) -> anyhow::Result<()> {

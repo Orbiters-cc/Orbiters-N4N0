@@ -19,10 +19,12 @@ pub mod lan;
 pub mod launcher;
 pub mod launcher_feed;
 pub mod launcher_local;
+pub mod handoff;
 #[cfg(test)]
 mod launcher_live;
 #[cfg(target_os = "macos")]
 pub mod mac_process;
+pub mod mac_sight;
 pub mod mac_windows;
 pub mod maps;
 pub mod notice_log;

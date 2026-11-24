@@ -15,6 +15,7 @@ pub struct Fake {
     pub consent: Mutex<Option<Refusal>>,
     pub environment: Mutex<EnvironmentSeen>,
     pub media: Mutex<MediaSeen>,
+    pub held: Mutex<bool>,
     /// What was asked of it, in order.
     pub asked: Mutex<Vec<String>>,
 }
@@ -30,6 +31,7 @@ impl Default for Fake {
             consent: Mutex::default(),
             environment: Mutex::default(),
             media: Mutex::default(),
+            held: Mutex::default(),
             asked: Mutex::default(),
         }
     }
@@ -137,8 +139,15 @@ impl Host for Fake {
     fn camera(&self, game: &GameHandle) -> Result<CameraSeen, Refusal> {
         self.known(game).map(|_| CameraSeen::default())
     }
-    fn camera_placed(&self, game: &GameHandle, _pose: [f32; 6]) -> Result<(), Refusal> {
-        self.note("camera_placed");
+    fn pause_pressed(&self) -> bool {
+        self.note("pause_pressed");
+        let mut held = self.held.lock().unwrap();
+        *held = !*held;
+        *held
+    }
+    fn place_camera(&self, game: &GameHandle, _pose: [f32; 6]) -> Result<(), Refusal> {
+        self.note("place_camera");
+        self.consent()?;
         self.known(game).map(drop)
     }
     fn environment(&self) -> EnvironmentSeen {

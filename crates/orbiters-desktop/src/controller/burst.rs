@@ -481,11 +481,17 @@ impl super::Controller {
                         if !ctl.owns_recording(owner) {
                             return false;
                         }
-                        if rig {
-                            // The camera and the rig in one bundle: VRChat applies them together.
-                            ctl.place_rig(Some(camera(p)), p);
-                        } else {
-                            send(POSE, p.iter().map(|v| rosc::OscType::Float(*v)).collect());
+                        // On the camera it was started on: taken back, or another chosen, this one flies no further.
+                        let flown = ctl.on_recording_camera(|| {
+                            if rig {
+                                // The camera and the rig in one bundle: VRChat applies them together.
+                                ctl.place_rig(Some(camera(p)), p);
+                            } else {
+                                send(POSE, p.iter().map(|v| rosc::OscType::Float(*v)).collect());
+                            }
+                        });
+                        if !flown {
+                            return false;
                         }
                     }
                     if let Some(wait) = (tick * (i as u32 + 1)).checked_sub(begin.elapsed()) {
@@ -608,13 +614,14 @@ impl super::Controller {
             // What the flight changed of the camera goes back, once, unless another recording began since: that one's camera
             // is not this picture's to move. Under the start gate, so none can begin in between.
             let gate = ctl.capture_start_gate.lock().unwrap();
-            let restore = ctl.no_recording_since(owner);
-            if restore {
-                send(POSE, pose.iter().map(|v| rosc::OscType::Float(*v)).collect());
-                if let Some((_, (_, back))) = zoom {
-                    send(ZOOM, vec![rosc::OscType::Float(back)]);
-                }
-            }
+            // Nor is another camera than the one it was started on: the person may have it since.
+            let restore = ctl.no_recording_since(owner)
+                && ctl.on_recording_camera(|| {
+                    send(POSE, pose.iter().map(|v| rosc::OscType::Float(*v)).collect());
+                    if let Some((_, (_, back))) = zoom {
+                        send(ZOOM, vec![rosc::OscType::Float(back)]);
+                    }
+                });
             drop(gate);
             if !around {
                 told.push("the older flight: blind, or the 1 s sweep".into()); // i18n: not shown
@@ -628,10 +635,12 @@ impl super::Controller {
             if restore {
                 let _gate = ctl.capture_start_gate.lock().unwrap();
                 if ctl.no_recording_since(owner) {
-                    ctl.hold_rig(false);
-                    if let Some(smooth) = smooth.filter(|s| *s) {
-                        send(SMOOTH, vec![rosc::OscType::Bool(smooth)]);
-                    }
+                    ctl.on_recording_camera(|| {
+                        ctl.hold_rig(false);
+                        if let Some(smooth) = smooth.filter(|s| *s) {
+                            send(SMOOTH, vec![rosc::OscType::Bool(smooth)]);
+                        }
+                    });
                 }
             }
             std::thread::sleep(Duration::from_millis(250));

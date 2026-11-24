@@ -33,8 +33,6 @@
   "move the app to {environment} (agents lose the VRChats they have now)": "pasar la aplicación a {environment} (los agentes pierden los VRChat que tienen ahora)",
   "the label {label} on world {id}, on {environment}, with the words: {words}": "la etiqueta {label} en el mundo {id}, en {environment}, con las palabras: {words}",
   "share the 3D view of {world} on {environment} for everyone, in place of the world's view there now": "compartir para todos la vista 3D de {world} en {environment}, en lugar de la que el mundo tiene ahí ahora",
-  "share {count} of your VRChat pictures of {world} on {environment} for everyone: {names}": "compartir para todos {count} de tus fotos de VRChat de {world} en {environment}: {names}",
-  "{count} more": "{count} más",
   "This permission could not be saved, so it stays off.": "Este permiso no se pudo guardar, así que sigue desactivado.",
   "This permission is off now, but that could not be saved: switch it off again after Orbiters restarts.": "Este permiso está desactivado ahora, pero no se pudo guardar: desactívalo otra vez después de reiniciar Orbiters.",
   "3D pictures it took, also as the 3D views of your Unity worlds. Off: each one asks you.": "Fotos 3D que tomó, también como vistas 3D de tus mundos de Unity. Desactivado: te pregunta por cada una.",
@@ -42,5 +40,8 @@
   "Of the worlds your Unity projects make. It asks you each time, with their names.": "De los mundos que crean tus proyectos de Unity. Te pregunta cada vez, con sus nombres.",
   "{what} (begun)": "{what} (empezado)",
   "{what} (failed)": "{what} (falló)",
-  "{what} (called off)": "{what} (cancelado)"
+  "{what} (called off)": "{what} (cancelado)",
+  "share {count} of your VRChat pictures of {world} on {environment} for everyone": "compartir para todos {count} de tus fotos de VRChat de {world} en {environment}",
+  "See all {count}": "Ver las {count}",
+  "{file} changed since it was asked about.": "{file} cambió desde la pregunta."
 }

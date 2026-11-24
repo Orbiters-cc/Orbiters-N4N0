@@ -19,3 +19,4 @@ crates/orbiters-desktop/src/roster.rs
 crates/orbiters-desktop/src/controller/addon_host/permit.rs
 crates/orbiters-desktop/src/controller/addon_host/outside.rs
 crates/orbiters-desktop/src/controller/through.rs
+crates/orbiters-core/src/handoff.rs

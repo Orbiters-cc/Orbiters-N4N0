@@ -527,7 +527,9 @@ impl Game for SideGame {
     }
 
     fn set_camera_pose(&self, pose: [f32; 6]) -> Result<(), Failure> {
-        self.send(POSE, pose.iter().map(|v| rosc::OscType::Float(*v)).collect())?;
+        // The app sends it, to this very game, when its camera may be moved at all.
+        let game = self.handle().ok_or_else(|| osc_failure("VRChat is not running"))?; // i18n: not shown (the agent reads it)
+        self.host.place_camera(&game, pose).map_err(|refusal| super::real_game::common_failure(&refusal).unwrap_or_else(|| osc_failure("this session's camera cannot be moved now")))?; // i18n: not shown (the agent reads it)
         // What its own answers say until VRChat says it back.
         let values = pose.iter().map(|v| OscValue::Float(*v)).collect();
         self.values.lock().unwrap().record(POSE.to_string(), values, orbiters_core::clock::now_ns());
@@ -610,8 +612,8 @@ mod tests {
     fn a_side_session_s_vrchat_is_the_one_the_app_started() {
         use crate::addon::host::fake::Fake;
         use crate::addon::host::Place;
-        let host = Arc::new(Fake::default());
-        let game = SideGame::new(host.clone(), PathBuf::new(), 1, free_ports()).unwrap();
+        let (osc, host) = (free_ports(), Arc::new(Fake::default()));
+        let game = SideGame::new(host.clone(), PathBuf::new(), 1, osc).unwrap();
         assert!(!game.seen().running && game.adopt(Some(SystemTime::now())).is_none());
         assert_eq!(game.take_picture(Photo3dLength::Quick, PictureMode::World).unwrap_err().code, "vrchat_not_running");
         assert!(host.asked.lock().unwrap().is_empty());
@@ -624,6 +626,19 @@ mod tests {
         assert_eq!((seen.pid, seen.in_world, seen.session_account.map(|a| a.0)), (Some(8), true, Some("usr_a".into())));
         game.launch(&LaunchPlan { world_id: "wrld_x".into(), instance: "1~private(usr_a)".into(), ..plan }).unwrap();
         assert_eq!(game.seen().session_account.map(|a| a.0), Some("usr_a".into()), "its profile's account does not change between its starts");
+        // verify3-r24 B3: its camera is moved by the app alone, which says whether it may be; nothing goes to the game from here,
+        // and what it answers of its pose is what was sent.
+        let port = UdpSocket::bind(("127.0.0.1", osc.0)).unwrap();
+        port.set_read_timeout(Some(Duration::from_millis(60))).unwrap();
+        let posed = || game.values.lock().unwrap().iter().any(|(address, _)| address == POSE);
+        *host.consent.lock().unwrap() = Some(crate::addon::host::Refusal::Paused);
+        assert!(game.set_camera_pose([1.0; 6]).is_err());
+        assert!(!posed());
+        *host.consent.lock().unwrap() = None;
+        game.set_camera_pose([1.0; 6]).unwrap();
+        assert!(posed());
+        assert!(port.recv(&mut [0u8; 64]).is_err(), "sent past the app");
+        assert_eq!(std::mem::take(&mut *host.asked.lock().unwrap()).split_off(2), ["place_camera", "place_camera"]);
         game.let_go();
         assert_eq!(host.asked.lock().unwrap().as_slice(), ["start_game false home Beside { profile: 1, vr: false }", "start_game false own Beside { profile: 1, vr: false }", "release_game"]);
     }

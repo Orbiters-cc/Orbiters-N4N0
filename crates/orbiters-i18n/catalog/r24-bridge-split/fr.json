@@ -33,8 +33,6 @@
   "move the app to {environment} (agents lose the VRChats they have now)": "passer l’application sur {environment} (les agents perdent les VRChat qu’ils ont maintenant)",
   "the label {label} on world {id}, on {environment}, with the words: {words}": "l’étiquette {label} sur le monde {id}, sur {environment}, avec les mots : {words}",
   "share the 3D view of {world} on {environment} for everyone, in place of the world's view there now": "partager pour tout le monde la vue 3D de {world} sur {environment}, à la place de celle que le monde y a maintenant",
-  "share {count} of your VRChat pictures of {world} on {environment} for everyone: {names}": "partager pour tout le monde {count} de tes photos VRChat de {world} sur {environment} : {names}",
-  "{count} more": "{count} de plus",
   "This permission could not be saved, so it stays off.": "Cette autorisation n’a pas pu être enregistrée : elle reste désactivée.",
   "This permission is off now, but that could not be saved: switch it off again after Orbiters restarts.": "Cette autorisation est désactivée maintenant, mais cela n’a pas pu être enregistré : désactive-la de nouveau après un redémarrage d’Orbiters.",
   "3D pictures it took, also as the 3D views of your Unity worlds. Off: each one asks you.": "Les photos 3D qu’il a prises, aussi comme vues 3D de tes mondes Unity. Désactivé : il te demande à chaque fois.",
@@ -42,5 +40,8 @@
   "Of the worlds your Unity projects make. It asks you each time, with their names.": "Des mondes que tes projets Unity créent. Il te demande à chaque fois, avec leurs noms.",
   "{what} (begun)": "{what} (commencé)",
   "{what} (failed)": "{what} (échoué)",
-  "{what} (called off)": "{what} (annulé)"
+  "{what} (called off)": "{what} (annulé)",
+  "share {count} of your VRChat pictures of {world} on {environment} for everyone": "partager pour tout le monde {count} de tes photos VRChat de {world} sur {environment}",
+  "See all {count}": "Voir les {count}",
+  "{file} changed since it was asked about.": "{file} a changé depuis la question."
 }

@@ -38,6 +38,15 @@ pub(super) const RESTARTS_WITHIN: Duration = Duration::from_secs(45);
 /// How long a start may take to arrive somewhere before reconstructions are no longer held for it.
 pub(super) const ARRIVES_WITHIN: Duration = Duration::from_secs(5 * 60);
 
+/// What is seen of a shared start's game on the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Sight {
+    /// The game's own window shows.
+    pub window: bool,
+    /// The frames its session's record says it has shown, and whether it has counted them all.
+    pub shown: Option<(u64, bool)>,
+}
+
 /// What the app looks with.
 pub(super) trait Eyes: Send + Sync {
     /// The VRChats running: process, when it started (Unix seconds).
@@ -45,6 +54,10 @@ pub(super) trait Eyes: Send + Sync {
     fn identity(&self, pid: u32) -> Identity;
     /// VRChat's log folder.
     fn logs(&self) -> Option<PathBuf>;
+    /// A shared start's game: that session, run by that launcher.
+    fn sight(&self, _library: &Path, _session: &str, _launcher: u32) -> Sight {
+        Sight::default()
+    }
     /// The time (Unix seconds).
     fn now_s(&self) -> u64 {
         SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -64,6 +77,13 @@ impl Eyes for Real {
 
     fn logs(&self) -> Option<PathBuf> {
         orbiters_core::paths::vrchat_log_dir()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sight(&self, library: &Path, session: &str, launcher: u32) -> Sight {
+        let window = orbiters_core::mac_process::window_server(launcher).is_some_and(|(wsd, _)| orbiters_core::mac_sight::game_window(&orbiters_core::mac_windows::windows(), wsd).is_some());
+        let shown = orbiters_core::obelisk::session_record_of(library, session).ok().flatten().and_then(|r| r.shown).map(|s| (s.frames, s.continuous));
+        Sight { window, shown }
     }
 }
 
@@ -101,6 +121,11 @@ pub(super) struct Game {
     /// A shared start's game runs, by its launch; and which file its log is, and how long it was at the last look.
     up: bool,
     log_is: Option<(FileId, u64)>,
+    /// Its window, and its frames as they grew.
+    window: bool,
+    shown: Option<u64>,
+    continuous: Option<bool>,
+    grew: Option<Instant>,
 }
 
 impl Game {
@@ -134,6 +159,10 @@ impl Game {
             arrived: false,
             up: false,
             log_is: None,
+            window: false,
+            shown: None,
+            continuous: None,
+            grew: None,
         }
     }
 
@@ -293,13 +322,23 @@ impl Game {
         self.log = Some(started.log.clone());
     }
 
-    /// Looks at a shared start's game: its log, in `dir`, while `up` says it runs. The log is the one whose arguments list its
+    /// Looks at a shared start's game: its log, in `dir`, and what is seen of it, while it runs (`sight`; `None`: it does not). The log is the one whose arguments list its
     /// own launch link, and that very file for as long as it is followed: replaced, cut or lost, nothing it said counts.
-    pub(super) fn look_shared(&mut self, dir: &Path, up: bool) {
-        self.up = up;
-        if !up {
+    pub(super) fn look_shared(&mut self, dir: &Path, sight: Option<Sight>) {
+        self.up = sight.is_some();
+        let Some(sight) = sight else {
             self.watcher = None;
+            self.window = false;
             return;
+        };
+        self.window = sight.window;
+        if let Some((frames, whole)) = sight.shown {
+            if orbiters_core::mac_sight::grown(self.shown, frames) {
+                self.grew = Some(Instant::now());
+            }
+            self.shown = Some(self.shown.map_or(frames, |before| before.max(frames)));
+            // Once lost, continuity does not come back.
+            self.continuous = Some(whole && self.continuous != Some(false));
         }
         if let (None, Some(link)) = (&self.log, &self.link) {
             if let Some((log, _)) = head::log_of_launch(dir, self.launched_at, link) {
@@ -322,8 +361,20 @@ impl Game {
         self.arrived |= self.settled();
     }
 
-    /// The world a shared start's game arrived in, where that start was to go and nowhere else.
+    /// Whether it is in a place by its log: what is worth looking at its screen for.
+    pub(super) fn settled_as_started(&self) -> bool {
+        self.log_of_start_says().is_some()
+    }
+
+    /// The world a shared start's game arrived in, where that start was to go and nowhere else, seen: its window shows, and its
+    /// frames grow (the arrival the bridge's own Mac game goes by).
     pub(super) fn arrived_as_started(&self) -> Option<String> {
+        use orbiters_core::mac_sight::{drawing, Drawing};
+        let drawn = drawing(self.continuous, self.grew, None, Instant::now()) == Drawing::Yes;
+        self.log_of_start_says().filter(|_| self.window && drawn)
+    }
+
+    fn log_of_start_says(&self) -> Option<String> {
         let place = self.place();
         let (world, instance) = (place.world_id?, place.instance?);
         (self.settled() && self.link.as_ref() == Some(&crate::controller::travel::link(&world, &instance))).then_some(world)

@@ -1695,6 +1695,7 @@ mod tests {
             consent: ConsentInfo::default(),
             folder_name: Some(name.into()),
             performance: Default::default(),
+            segment: 0,
         };
         let src = TestPatternSource::new(1280, 720, 30.0, 4, frames, false);
         let session = CaptureSession::start(&cmd, src.describe(), &src.folder_hint()).unwrap();
@@ -1985,6 +1986,7 @@ mod tests {
             consent: ConsentInfo::default(),
             folder_name: Some("unfinished".into()),
             performance: orbiters_core::protocol::PerformanceSpec { calibration: Some(calibration), ..Default::default() },
+            segment: 0,
         };
         let mut src = TestPatternSource::new(1280, 720, 30.0, 4, 20, false);
         let mut session = CaptureSession::start(&cmd, src.describe(), &src.folder_hint()).unwrap();
@@ -2136,6 +2138,7 @@ mod tests {
             consent: ConsentInfo::default(),
             folder_name: Some("pattern".into()),
             performance: Default::default(),
+            segment: 0,
         };
         let mut src = TestPatternSource::new(1280, 720, 30.0, 4, 60, false);
         let mut session = CaptureSession::start(&cmd, src.describe(), &src.folder_hint()).unwrap();

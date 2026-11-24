@@ -284,6 +284,27 @@ impl MacMachine {
     }
 }
 
+#[cfg(test)]
+impl MacMachine {
+    /// One whose program (nothing that runs) and records are in a test's folder.
+    pub(super) fn in_folder(root: &std::path::Path) -> Self {
+        let folder = root.join("tools/obelisk-cli-9.9.9-arm64");
+        std::fs::create_dir_all(folder.join("SteamNative")).unwrap();
+        std::fs::write(folder.join("SteamNative/obelisk-steam-host"), "").unwrap();
+        std::fs::write(folder.join("obelisk-cli"), "").unwrap();
+        MacMachine {
+            tools: root.join("tools"),
+            library: root.join("library"),
+            play: Arc::new(super::obelisk_cli::Play::default()),
+            signed_out: AtomicBool::new(false),
+            home_launch: std::sync::Mutex::new(Vec::new()),
+            render: std::sync::atomic::AtomicU32::new(100),
+            restarting: std::sync::Mutex::new(None),
+            repairing: AtomicBool::new(false),
+        }
+    }
+}
+
 impl MacMachine {
     /// Whether Game session `session` is one Home started here and it still runs (the program's word on that launch).
     fn home_session_running(&self, session: &str) -> bool {

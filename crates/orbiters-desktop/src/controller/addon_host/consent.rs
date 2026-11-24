@@ -7,7 +7,7 @@
 //! Asking gives an [`Approval`], which allows nothing by itself: every step of what it is for asks [`Book::holds`] again, and
 //! it holds only while what it stands on is still there (the permission still on; the answer not taken back since).
 
-use crate::addon::shown::{Class, Consent, Outcome, Request, Use};
+use crate::addon::shown::{Class, Consent, Item, Outcome, Request, Use};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -103,13 +103,18 @@ pub(super) enum Said {
 /// A name somebody else chose (a world's, a file's), as a request shows it: on one line, nothing that reorders or hides text,
 /// and never long enough to push out what is asked.
 pub(super) fn told(name: &str) -> String {
-    let hides = |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{61c}' | '\u{ad}');
-    let flat: String = name.chars().map(|c| if hides(c) { ' ' } else { c }).collect();
-    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = flat(name);
     match flat.char_indices().nth(NAME) {
         Some((at, _)) => format!("{}…", flat[..at].trim_end()),
         None => flat,
     }
+}
+
+/// Any text somebody else chose, on one line, with nothing in it that reorders or hides text.
+pub(super) fn flat(text: &str) -> String {
+    let hides = |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{61c}' | '\u{ad}');
+    let flat: String = text.chars().map(|c| if hides(c) { ' ' } else { c }).collect();
+    flat.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub(super) struct Book {
@@ -146,7 +151,8 @@ impl Book {
     }
 
     /// Whether `class` may be done, for `about`: the same `key` again is the same request. A yes is written down as begun.
-    pub(super) fn ask(&mut self, member: &str, session: u64, epoch: u64, class: Class, key: &str, about: &str) -> Said {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn ask(&mut self, member: &str, session: u64, epoch: u64, class: Class, key: &str, about: &str, items: &[Item]) -> Said {
         self.drop_old();
         if self.allowed(member, class) {
             return self.begin(member, session, epoch, class, key, about, None);
@@ -179,7 +185,7 @@ impl Book {
             return Said::Full;
         }
         let id = self.number();
-        let shown = Request { id, class, about: about.chars().take(ABOUT).collect(), at: orbiters_core::visited::now() };
+        let shown = Request { id, class, about: about.chars().take(ABOUT).collect(), items: items.to_vec(), at: orbiters_core::visited::now() };
         self.asked.push(Asked { shown, member: member.into(), session, epoch, key: key.into(), answer: Answer::Waiting, at: Instant::now() });
         Said::Asked(true)
     }
@@ -205,14 +211,15 @@ impl Book {
         }
     }
 
-    /// Whether `approval` still stands for exactly `class` and `key`, for that member, session and identity: the permission is
-    /// still on, or the answer has not been taken back.
+    /// Whether `approval` still stands for `class`, for that member, session and identity: the permission is still on; or the
+    /// answer has not been taken back, and is for exactly `key`.
     pub(super) fn holds(&self, approval: &Approval, member: &str, session: u64, epoch: u64, class: Class, key: &str) -> bool {
         let a = approval;
-        let same = a.class == class && a.key == key && a.member == member && a.session == session && a.epoch == epoch;
+        let same = a.class == class && a.member == member && a.session == session && a.epoch == epoch;
         same && match a.once {
             None => self.allowed(member, class),
-            Some(id) => self.asked.iter().any(|q| q.shown.id == id && q.answer == Answer::Used && q.member == member && q.session == session && q.epoch == epoch && q.shown.class == class && q.key == key),
+            // For those very things, as they were when the person was asked.
+            Some(id) => a.key == key && self.asked.iter().any(|q| q.shown.id == id && q.answer == Answer::Used && q.member == member && q.session == session && q.epoch == epoch && q.shown.class == class && q.key == key),
         }
     }
 
@@ -331,52 +338,52 @@ mod tests {
     #[test]
     fn nothing_is_allowed_until_the_person_says_so_and_only_for_the_member_who_did() {
         let mut book = Book::at(None);
-        assert_eq!(book.ask("a", 1, 1, Class::Instances, "w", "a world"), Said::Off);
-        assert_eq!(book.ask("a", 1, 1, Class::Labels, "w", "a label"), Said::Off);
+        assert_eq!(book.ask("a", 1, 1, Class::Instances, "w", "a world", &[]), Said::Off);
+        assert_eq!(book.ask("a", 1, 1, Class::Labels, "w", "a label", &[]), Said::Off);
         book.permit("a", Class::Instances, true).unwrap();
-        let approval = yes(book.ask("a", 1, 1, Class::Instances, "w", "a world"));
-        assert_eq!(book.ask("b", 1, 2, Class::Instances, "w", "a world"), Said::Off, "another member");
-        assert_eq!(book.ask("a", 1, 1, Class::Labels, "w", "a label"), Said::Off, "another kind of thing");
+        let approval = yes(book.ask("a", 1, 1, Class::Instances, "w", "a world", &[]));
+        assert_eq!(book.ask("b", 1, 2, Class::Instances, "w", "a world", &[]), Said::Off, "another member");
+        assert_eq!(book.ask("a", 1, 1, Class::Labels, "w", "a label", &[]), Said::Off, "another kind of thing");
         assert_eq!(book.shown(Some("a")).uses.len(), 1);
         assert!(book.shown(Some("b")).allowed.is_empty() && book.shown(None) == Consent::default());
         assert!(book.holds(&approval, "a", 1, 1, Class::Instances, "w"));
-        for (member, session, epoch, class, key) in [("b", 1, 1, Class::Instances, "w"), ("a", 2, 1, Class::Instances, "w"), ("a", 1, 2, Class::Instances, "w"), ("a", 1, 1, Class::Labels, "w"), ("a", 1, 1, Class::Instances, "x")] {
-            assert!(!book.holds(&approval, member, session, epoch, class, key), "{member} {session} {epoch} {class:?} {key}");
+        for (member, session, epoch, class) in [("b", 1, 1, Class::Instances), ("a", 2, 1, Class::Instances), ("a", 1, 2, Class::Instances), ("a", 1, 1, Class::Labels)] {
+            assert!(!book.holds(&approval, member, session, epoch, class, "w"), "{member} {session} {epoch} {class:?}");
         }
         book.permit("a", Class::Instances, false).unwrap();
         assert!(!book.holds(&approval, "a", 1, 1, Class::Instances, "w"), "taken back, under way or not");
-        assert_eq!(book.ask("a", 1, 1, Class::Instances, "w", "a world"), Said::Off, "taken back");
+        assert_eq!(book.ask("a", 1, 1, Class::Instances, "w", "a world", &[]), Said::Off, "taken back");
         // Never once and for all.
         for class in [Class::Environment, Class::Pictures] {
             book.permit("a", class, true).unwrap();
-            assert_eq!(book.ask("a", 1, 1, class, "dev", "x"), Said::Asked(true));
+            assert_eq!(book.ask("a", 1, 1, class, "dev", "x", &[]), Said::Asked(true));
         }
     }
 
     #[test]
     fn an_answer_is_for_one_request_of_one_session_under_one_identity_and_once() {
         let mut book = Book::at(None);
-        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p1", "picture 1"), Said::Asked(true));
-        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p1", "picture 1"), Said::Asked(false), "asked once");
+        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p1", "picture 1", &[]), Said::Asked(true));
+        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p1", "picture 1", &[]), Said::Asked(false), "asked once");
         let id = book.shown(Some("a")).requests[0].id;
         book.answer(2, id, true);
-        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p1", "picture 1"), Said::Asked(false), "an answer under another identity is none");
+        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p1", "picture 1", &[]), Said::Asked(false), "an answer under another identity is none");
         book.answer(1, id, true);
-        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p2", "picture 2"), Said::Asked(true), "another picture");
-        assert_eq!(book.ask("a", 2, 1, Class::Publish, "p1", "picture 1"), Said::Asked(true), "another session");
-        assert_eq!(book.ask("a", 1, 2, Class::Publish, "p1", "picture 1"), Said::Asked(true), "another identity");
-        assert_eq!(book.ask("a", 1, 1, Class::Delete, "p1", "picture 1"), Said::Asked(true), "another thing done to it");
-        let approval = yes(book.ask("a", 1, 1, Class::Publish, "p1", "picture 1"));
-        assert!(book.holds(&approval, "a", 1, 1, Class::Publish, "p1"));
-        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p1", "picture 1"), Said::Doing, "being done on that answer");
+        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p2", "picture 2", &[]), Said::Asked(true), "another picture");
+        assert_eq!(book.ask("a", 2, 1, Class::Publish, "p1", "picture 1", &[]), Said::Asked(true), "another session");
+        assert_eq!(book.ask("a", 1, 2, Class::Publish, "p1", "picture 1", &[]), Said::Asked(true), "another identity");
+        assert_eq!(book.ask("a", 1, 1, Class::Delete, "p1", "picture 1", &[]), Said::Asked(true), "another thing done to it");
+        let approval = yes(book.ask("a", 1, 1, Class::Publish, "p1", "picture 1", &[]));
+        assert!(book.holds(&approval, "a", 1, 1, Class::Publish, "p1") && !book.holds(&approval, "a", 1, 1, Class::Publish, "p1 changed"));
+        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p1", "picture 1", &[]), Said::Doing, "being done on that answer");
         book.over(&approval, Outcome::Done);
         assert!(!book.holds(&approval, "a", 1, 1, Class::Publish, "p1"), "over");
         assert_eq!(book.shown(Some("a")).uses[0].outcome, Outcome::Done);
         book.forget(|session, epoch| session != 1 || epoch == 1);
-        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p1", "picture 1"), Said::Asked(true), "once");
+        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p1", "picture 1", &[]), Said::Asked(true), "once");
         let id = book.shown(Some("a")).requests.last().unwrap().id;
         book.answer(1, id, false);
-        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p1", "picture 1"), Said::No);
+        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p1", "picture 1", &[]), Said::No);
         book.forget(|session, _| session != 1);
         assert!(book.asked.iter().all(|a| a.session == 2), "a session's end takes what it asked with it");
     }
@@ -387,19 +394,19 @@ mod tests {
     fn what_was_answered_before_it_was_all_turned_off_or_too_long_ago_allows_nothing() {
         let mut book = Book::at(None);
         for key in ["p1", "p2"] {
-            assert_eq!(book.ask("a", 1, 1, Class::Publish, key, key), Said::Asked(true));
+            assert_eq!(book.ask("a", 1, 1, Class::Publish, key, key, &[]), Said::Asked(true));
             let id = book.shown(Some("a")).requests.last().unwrap().id;
             book.answer(1, id, true);
         }
-        let doing = yes(book.ask("a", 1, 1, Class::Publish, "p1", "p1"));
+        let doing = yes(book.ask("a", 1, 1, Class::Publish, "p1", "p1", &[]));
         book.forget(|_, _| false);
         assert!(!book.holds(&doing, "a", 1, 1, Class::Publish, "p1"));
-        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p2", "p2"), Said::Asked(true), "asked anew");
+        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p2", "p2", &[]), Said::Asked(true), "asked anew");
         let id = book.shown(Some("a")).requests[0].id;
         book.answer(1, id, true);
         book.long_ago();
-        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p2", "p2"), Said::Lapsed);
-        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p2", "p2"), Said::Asked(true), "and then asked anew");
+        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p2", "p2", &[]), Said::Lapsed);
+        assert_eq!(book.ask("a", 1, 1, Class::Publish, "p2", "p2", &[]), Said::Asked(true), "and then asked anew");
     }
 
     #[test]
@@ -407,20 +414,20 @@ mod tests {
         let file = file();
         let mut book = Book::at(Some(file.clone()));
         book.permit("a", Class::Delete, true).unwrap();
-        yes(book.ask("a", 1, 1, Class::Delete, "p", "a picture"));
+        yes(book.ask("a", 1, 1, Class::Delete, "p", "a picture", &[]));
         let mut again = Book::at(Some(file.clone()));
         assert_eq!((again.shown(Some("a")).allowed, again.shown(Some("a")).uses.len()), (vec![Class::Delete], 1));
         std::fs::write(&file, b"{ not json").unwrap();
-        assert_eq!(Book::at(Some(file.clone())).ask("a", 1, 1, Class::Instances, "p", "x"), Said::Off);
+        assert_eq!(Book::at(Some(file.clone())).ask("a", 1, 1, Class::Instances, "p", "x", &[]), Said::Off);
         let _ = std::fs::remove_file(&file);
         // Nowhere to write: not allowed, and nothing is done that could not be shown.
         std::fs::create_dir_all(&file).unwrap();
         let mut book = Book::at(Some(file.clone()));
         assert!(book.permit("a", Class::Delete, true).is_err() && book.shown(Some("a")).allowed.is_empty());
-        assert_eq!(book.ask("a", 1, 1, Class::Delete, "p", "a picture"), Said::Asked(true));
+        assert_eq!(book.ask("a", 1, 1, Class::Delete, "p", "a picture", &[]), Said::Asked(true));
         let id = book.shown(Some("a")).requests[0].id;
         book.answer(1, id, true);
-        assert_eq!(book.ask("a", 1, 1, Class::Delete, "p", "a picture"), Said::Unkept);
+        assert_eq!(book.ask("a", 1, 1, Class::Delete, "p", "a picture", &[]), Said::Unkept);
         assert!(book.shown(Some("a")).uses.is_empty(), "what was not kept is not shown as done");
         // Taken away, it is, and said when the file still has it.
         book.kept.members.entry("a".into()).or_default().allowed.push(Class::Labels);
@@ -431,12 +438,12 @@ mod tests {
     #[test]
     fn a_flood_of_requests_stops_at_a_bound_and_says_so() {
         let mut book = Book::at(None);
-        let said: Vec<Said> = (0..200).map(|i| book.ask("a", 1, 1, Class::Publish, &format!("p{i}"), "x")).collect();
+        let said: Vec<Said> = (0..200).map(|i| book.ask("a", 1, 1, Class::Publish, &format!("p{i}"), "x", &[])).collect();
         assert_eq!(said.iter().filter(|s| **s == Said::Asked(true)).count(), REQUESTS_EACH);
         assert!(said[REQUESTS_EACH..].iter().all(|s| *s == Said::Full), "never told that it was asked when it was not");
         for session in 2..50 {
             for i in 0..10 {
-                book.ask("a", session, 1, Class::Publish, &format!("p{i}"), "x");
+                book.ask("a", session, 1, Class::Publish, &format!("p{i}"), "x", &[]);
             }
         }
         assert_eq!(book.shown(Some("a")).requests.len(), REQUESTS);

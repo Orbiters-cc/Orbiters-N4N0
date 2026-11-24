@@ -169,16 +169,17 @@ impl Controller {
     /// Shares pictures of a world: VRChat screenshots, sent as they are, 12 per request.
     pub fn upload_pictures(self: &Shared, world_id: String, world_name: String, paths: Vec<PathBuf>, epoch: u64) -> anyhow::Result<()> {
         let account = self.uploading_as(epoch)?;
-        self.upload_pictures_as(Through::new(account.0, account.1, Leave::Person), world_id, world_name, paths).map(drop)
+        self.upload_pictures_as(Through::new(account.0, account.1, Leave::Person), world_id, world_name, paths, None).map(drop)
     }
 
     /// [`Self::upload_pictures`] through `to`, whose leave is taken before each request. Its number.
-    pub(super) fn upload_pictures_as(self: &Shared, to: Through, world_id: String, world_name: String, paths: Vec<PathBuf>) -> anyhow::Result<u64> {
+    /// `hashes`: what those files hold, and no other bytes go (`None`: as they are).
+    pub(super) fn upload_pictures_as(self: &Shared, to: Through, world_id: String, world_name: String, paths: Vec<PathBuf>, hashes: Option<Vec<String>>) -> anyhow::Result<u64> {
         anyhow::ensure!(!paths.is_empty(), "{}", tr("Choose pictures to share."));
         let id = self.start_upload(&world_id, &world_name, UploadKind::Pictures, paths.clone())?;
         let c = self.clone();
         std::thread::spawn(move || {
-            let state = match c.send_pictures(&to, id, &world_id, &paths) {
+            let state = match c.send_pictures(&to, id, &world_id, &paths, hashes.as_deref()) {
                 Ok((added, skipped)) => UploadState::Done { added, skipped },
                 Err(e) => UploadState::Failed { message: e.to_string() },
             };
@@ -193,6 +194,7 @@ impl Controller {
         id: u64,
         world_id: &str,
         paths: &[PathBuf],
+        hashes: Option<&[String]>,
     ) -> anyhow::Result<(usize, usize)> {
         let sizes: Vec<u64> = paths.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).collect();
         if let Some(i) = sizes.iter().position(|s| *s > MAX_PICTURE_BYTES) {
@@ -207,7 +209,20 @@ impl Controller {
             // pixels as they are; the Map explorer knows it by that copy's hash as well (`worlds::map_hashes`). The
             // copies are removed when this chunk is sent or fails.
             let mut copies = Vec::with_capacity(chunk.len());
-            for p in chunk {
+            let mut pinned = Vec::new();
+            for original in chunk {
+                // One that was asked about: a copy of it, taken now, which is that very one or is not sent.
+                let copied = match hashes.zip(paths.iter().position(|p| p == original)) {
+                    None => None,
+                    Some((hashes, at)) => {
+                        let copy = crate::upload_prep::Pinned::copy(original)?;
+                        let same = visited::sha256_file(&copy).is_ok_and(|hash| hashes.get(at) == Some(&hash));
+                        anyhow::ensure!(same, "{}", tr!("{file} changed since it was asked about.", file = original.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                        Some(copy)
+                    }
+                };
+                let p = &copied.as_ref().map_or_else(|| original.clone(), |c| c.to_path_buf());
+                pinned.extend(copied);
                 taken.push(visited::read_shot(p).map(|i| iso(i.taken)).unwrap_or_default());
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "picture.png".into());
                 let copy = orbiters_core::png_meta::CleanCopy::of(p)?;

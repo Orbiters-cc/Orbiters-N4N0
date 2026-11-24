@@ -1,13 +1,14 @@
 //! Everything the host does for its add-on that anybody could notice, each with the leave it takes: a [`Permit`] for what is
-//! done here and now, a [`Sending`] for what is sent, a [`TakingBack`] for what only ends or gives back what is the add-on's
+//! done here and now, a [`Handoff`] for what is sent (asked as it goes), a [`TakingBack`] for what only ends or gives back what is the add-on's
 //! own. Nothing else of the host does any of it (`tests_permit.rs` holds the source to that).
 
-use super::permit::{Permit, TakingBack};
+use super::permit::{Live, Permit, TakingBack};
 use super::*;
 use crate::controller::launcher::{MacMachine, Machine};
 use crate::controller::paced_publish::Job;
-use crate::controller::through::{Sending, Through};
+use crate::controller::through::Through;
 use crate::roster::SideMark;
+use orbiters_core::handoff::Handoff;
 use orbiters_core::osc::{Latest, OscValue};
 use orbiters_core::world_feedback::Origin;
 use orbiters_n4n0_core::feedback::FeedbackAsk;
@@ -29,10 +30,10 @@ pub(super) enum Spawned {
 pub(super) trait Outside: Send + Sync {
     // ---- sent ----
 
-    /// A private instance of `world`, made by the VRChat account signed in in the app.
-    fn make_instance(&self, sending: Sending, ctl: &Shared, world: &str, region: &str) -> anyhow::Result<String>;
+    /// A private instance of `world`, made by the VRChat account `account`, while it is the one signed in in the app.
+    fn make_instance(&self, handoff: Handoff, ctl: &Shared, account: &str, world: &str, region: &str) -> anyhow::Result<String>;
     /// Asks the program to quit that very session (`args`).
-    fn quit(&self, sending: Sending, program: &Path, args: &[String]) -> Result<(), Refusal>;
+    fn quit(&self, handoff: Handoff, program: &Path, args: &[String]) -> Result<(), Refusal>;
 
     // ---- done here ----
 
@@ -41,15 +42,18 @@ pub(super) trait Outside: Send + Sync {
     /// A VRChat left running is the add-on's again.
     fn bind(&self, permit: &Permit, ctl: &Shared, mark: SideMark);
     fn lend(&self, permit: &Permit, ctl: &Shared, mark: &SideMark, values: Latest, camera: Option<bool>, lasts: Duration) -> Option<u64>;
-    /// VRChat's camera is at `pose`, in the VRChat `pid` the app follows: `false` when it does not (any more).
-    fn place(&self, permit: &Permit, ctl: &Shared, pid: u32, pose: [f32; 6]) -> bool;
+    /// VRChat's camera put at `pose` in that game, sent: `false`, and nothing, when it was not.
+    fn place(&self, permit: &Permit, ctl: &Shared, game: &Live, pose: [f32; 6]) -> bool;
     fn environment(&self, permit: &Permit, ctl: &Shared, development: bool);
     fn publish(&self, permit: &Permit, pacer: &Arc<Pacer>, job: Job);
     fn delete(&self, permit: &Permit, ctl: &Shared, dir: &Path, everything: bool) -> anyhow::Result<u64>;
-    fn label(&self, permit: &Permit, ctl: &Shared, origin: Origin, ask: FeedbackAsk) -> bool;
+    /// `number`: what it is told of by when it went.
+    fn label(&self, permit: &Permit, ctl: &Shared, origin: Origin, number: u64, ask: FeedbackAsk) -> bool;
     fn refresh(&self, permit: &Permit, ctl: &Shared, world: &str);
     /// Starts sending one capture as a world's 3D view, or pictures of it: the upload's number.
-    fn share(&self, permit: &Permit, ctl: &Shared, to: Through, world: String, name: String, paths: Vec<PathBuf>, capture: bool) -> anyhow::Result<u64>;
+    /// (`hashes`: what those files hold, as the person was asked about them: no other bytes go.)
+    #[allow(clippy::too_many_arguments)]
+    fn share(&self, permit: &Permit, ctl: &Shared, to: Through, world: String, name: String, paths: Vec<PathBuf>, hashes: Vec<String>, capture: bool) -> anyhow::Result<u64>;
     fn projects(&self, permit: &Permit, ctl: &Shared);
 
     // ---- given back ----
@@ -67,13 +71,12 @@ const QUIT_LIMIT: Duration = Duration::from_secs(20);
 pub(super) struct Real;
 
 impl Outside for Real {
-    fn make_instance(&self, sending: Sending, ctl: &Shared, world: &str, region: &str) -> anyhow::Result<String> {
-        let _sending = sending;
-        ctl.vrchat_source().create_private_instance(world, region)
+    fn make_instance(&self, handoff: Handoff, ctl: &Shared, account: &str, world: &str, region: &str) -> anyhow::Result<String> {
+        Ok(ctl.vrchat_source().create_private_instance(account, handoff, world, region)?)
     }
 
-    fn quit(&self, sending: Sending, program: &Path, args: &[String]) -> Result<(), Refusal> {
-        let _sending = sending;
+    fn quit(&self, handoff: Handoff, program: &Path, args: &[String]) -> Result<(), Refusal> {
+        handoff.now().map_err(|_| Refusal::GameGone)?;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut code = None;
         let ran = super::super::obelisk_cli::run_for(program, &args, QUIT_LIMIT, |line| {
@@ -110,8 +113,8 @@ impl Outside for Real {
         ctl.lend_camera(mark, values, camera, lasts)
     }
 
-    fn place(&self, _permit: &Permit, ctl: &Shared, pid: u32, pose: [f32; 6]) -> bool {
-        ctl.camera_placed(pid, pose)
+    fn place(&self, _permit: &Permit, ctl: &Shared, game: &Live, pose: [f32; 6]) -> bool {
+        ctl.place_camera(game, pose)
     }
 
     fn environment(&self, permit: &Permit, ctl: &Shared, development: bool) {
@@ -134,19 +137,19 @@ impl Outside for Real {
         result
     }
 
-    fn label(&self, _permit: &Permit, ctl: &Shared, origin: Origin, ask: FeedbackAsk) -> bool {
-        ctl.label_from(origin, ask)
+    fn label(&self, _permit: &Permit, ctl: &Shared, origin: Origin, number: u64, ask: FeedbackAsk) -> bool {
+        ctl.label_from(origin, number, ask)
     }
 
     fn refresh(&self, _permit: &Permit, ctl: &Shared, world: &str) {
         ctl.world_feedback_ask(FeedbackAsk::Show { world: world.into() });
     }
 
-    fn share(&self, _permit: &Permit, ctl: &Shared, to: Through, world: String, name: String, paths: Vec<PathBuf>, capture: bool) -> anyhow::Result<u64> {
+    fn share(&self, _permit: &Permit, ctl: &Shared, to: Through, world: String, name: String, paths: Vec<PathBuf>, hashes: Vec<String>, capture: bool) -> anyhow::Result<u64> {
         if capture {
             ctl.upload_preview_as(to, world, name, paths.into_iter().next().unwrap_or_default())
         } else {
-            ctl.upload_pictures_as(to, world, name, paths)
+            ctl.upload_pictures_as(to, world, name, paths, Some(hashes))
         }
     }
 
@@ -182,6 +185,10 @@ pub(super) trait Library: Send + Sync {
     fn entry(&self, server: orbiters_core::account::Server, dir: &Path) -> Option<crate::controller::shares::Entry>;
     /// The capture in `dir` published to `server` before, by the upload records here.
     fn published(&self, server: orbiters_core::account::Server, dir: &Path) -> Option<PublishSeen>;
+    /// What a file holds (its SHA-256); `None`: it cannot be read.
+    fn hash_of(&self, path: &Path) -> Option<String>;
+    /// What the 3D view of the capture in `dir` is now.
+    fn result_of(&self, dir: &Path) -> String;
     /// Whether its gallery card on Orbiters would be left without a picture if `dir` went.
     fn card_needs(&self, dir: &Path) -> bool;
     fn visits(&self) -> orbiters_core::visited::History;
@@ -210,6 +217,29 @@ impl Library for Here {
         records.into_iter().find(|(path, item)| path == dir && item.kind == orbiters_core::shares::Kind::Capture).map(|(_, item)| super::super::paced_publish::done(server, &item))
     }
 
+    fn hash_of(&self, path: &Path) -> Option<String> {
+        // Read once for as long as it is that very file, unchanged.
+        type Read = (orbiters_projects::owned::FileId, u64, std::time::SystemTime, String);
+        static READ: Mutex<Vec<(PathBuf, Read)>> = Mutex::new(Vec::new());
+        let meta = std::fs::symlink_metadata(path).ok().filter(|m| m.is_file())?;
+        let (id, length, modified) = (orbiters_projects::owned::id_of(path).ok()?, meta.len(), meta.modified().ok()?);
+        if let Some((_, (.., hash))) = READ.lock().unwrap().iter().find(|(p, (i, l, m, _))| p == path && (*i, *l, *m) == (id, length, modified)) {
+            return Some(hash.clone());
+        }
+        let hash = orbiters_core::visited::sha256_file(path).ok()?;
+        let mut read = READ.lock().unwrap();
+        read.retain(|(p, _)| p != path);
+        if read.len() >= 200 {
+            read.remove(0);
+        }
+        read.push((path.into(), (id, length, modified, hash.clone())));
+        Some(hash)
+    }
+
+    fn result_of(&self, dir: &Path) -> String {
+        format!("{:?}", crate::upload_prep::ResultIdentity::read(dir))
+    }
+
     fn card_needs(&self, dir: &Path) -> bool {
         super::super::shares::card_needs_folder(dir)
     }
@@ -224,17 +254,26 @@ impl Library for Here {
 }
 
 impl Controller {
-    /// VRChat's camera was put at `pose` in the VRChat `pid` the app follows: a 3D picture starts from there, whether or not
-    /// VRChat says it back (it says where its camera is when it moves; what it does for a pose sent to it is not measured).
-    /// `false`, and nothing: the app follows another, the person chose it, or it records.
-    fn camera_placed(&self, pid: u32, pose: [f32; 6]) -> bool {
-        // Whose camera it is does not change under it.
+    /// VRChat's camera put at `pose` in `game`, over OSC: on the app's own route when its camera is the one the app follows, which
+    /// does not change meanwhile, and known to be there once that was sent (a 3D picture starts from it, whether or not VRChat
+    /// says it back: it says where its camera is when it moves; what it does for a pose sent to it is not measured); else to
+    /// where that game's own start said it takes input. `false`, and nothing: not sent, or it records.
+    fn place_camera(&self, game: &Live, pose: [f32; 6]) -> bool {
         let _one = self.lend_gate.lock().unwrap_or_else(|e| e.into_inner());
-        if self.sides.target().map(|t| t.pid) != Some(pid) || self.sides.chosen() == Some(pid) || self.is_capturing() {
+        let args = || pose.iter().map(|v| rosc::OscType::Float(*v)).collect::<Vec<_>>();
+        if self.sides.target().map(|t| t.pid) == Some(game.pid) {
+            if self.is_capturing() || !self.with_osc(|o| o.send(super::super::burst::POSE, args())).is_some_and(|sent| sent.is_ok()) {
+                return false;
+            }
+            let values = pose.iter().map(|v| OscValue::Float(*v)).collect();
+            self.osc_values.lock().unwrap().latest.record(super::super::burst::POSE.to_string(), values, orbiters_core::clock::now_ns());
+            return true;
+        }
+        if !matches!(game.seat, Seat::Beside { .. }) {
             return false;
         }
-        let values = pose.iter().map(|v| OscValue::Float(*v)).collect();
-        self.osc_values.lock().unwrap().latest.record(super::super::burst::POSE.to_string(), values, orbiters_core::clock::now_ns());
-        true
+        let packet = rosc::OscPacket::Message(rosc::OscMessage { addr: super::super::burst::POSE.to_string(), args: args() });
+        let send = |bytes: &[u8]| std::net::UdpSocket::bind(("127.0.0.1", 0)).and_then(|s| s.send_to(bytes, ("127.0.0.1", game.mark.osc_in))).is_ok();
+        rosc::encoder::encode(&packet).is_ok_and(|bytes| send(&bytes))
     }
 }

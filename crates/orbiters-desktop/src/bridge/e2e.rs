@@ -791,6 +791,30 @@ fn the_person_always_wins() {
     assert_eq!(done["done"], false);
     bridge.heard(Heard::Hotkey);
     assert_eq!(client.tool("wait_for", json!({ "until": "not_paused", "timeout_s": 1 })).unwrap()["done"], true);
+    // verify3-r24 B4: with the app's own Pause there, the key presses that, once, and what the app says of it is what holds.
+    let (app, presses) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    bridge.set_pause({
+        let (app, presses) = (app.clone(), presses.clone());
+        Arc::new(move || {
+            assert!(!presses.swap(true, Ordering::Relaxed), "pressed twice");
+            !app.fetch_xor(true, Ordering::Relaxed)
+        })
+    });
+    bridge.heard(Heard::Hotkey);
+    assert!(app.load(Ordering::Relaxed) && presses.swap(false, Ordering::Relaxed));
+    client.fails("walk", json!({ "direction": "forward", "seconds": 1 }), "paused_held");
+    // Resumed in Settings (the app tells the bridge), and pressed again: paused, both.
+    app.store(false, Ordering::Relaxed);
+    bridge.hold(false);
+    client.tool("turn", json!({ "degrees": 5 })).expect("goes on");
+    bridge.heard(Heard::Hotkey);
+    assert!(app.load(Ordering::Relaxed));
+    client.fails("walk", json!({ "direction": "forward", "seconds": 1 }), "paused_held");
+    // What the app does not pause is not held here either.
+    bridge.set_pause(Arc::new(|| false));
+    bridge.hold(false);
+    bridge.heard(Heard::Hotkey);
+    client.tool("turn", json!({ "degrees": 5 })).expect("not held");
 }
 
 #[test]

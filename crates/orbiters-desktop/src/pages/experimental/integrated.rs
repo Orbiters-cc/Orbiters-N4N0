@@ -4,7 +4,7 @@
 use super::super::{section, Cx};
 use super::{clients, row_shown, Row, State};
 use crate::addon::front_door::clients::{ClientStatus, Old, Registration};
-use crate::addon::shown::{Class, Command, Consent, Outcome, Paused, HOTKEY};
+use crate::addon::shown::{Class, Command, Consent, Item, Outcome, Paused, HOTKEY};
 use egui::{pos2, vec2, Sense, Ui};
 use orbiters_core::settings::ExperimentalSettings;
 use orbiters_i18n::{mark, tr};
@@ -69,17 +69,40 @@ fn status_line(cx: &Cx) -> (String, egui::Color32) {
     }
 }
 
-/// What an agent asked the person for, with the answer's two buttons: first in the card, as nothing else waits for them.
+/// A file a request is about, in one line: its whole name, where it is, and which it is.
+pub(crate) fn item_line(item: &Item) -> String {
+    let mut line = format!("{}  ·  {}", item.name, item.folder);
+    if item.bytes > 0 {
+        line += &format!("  ·  {:.1} MB", item.bytes as f64 / 1e6);
+    }
+    if item.at > 0 {
+        line += &format!("  ·  {}", super::super::local_time_unix(item.at));
+    }
+    line
+}
+
+/// What an agent asked the person for, with the answer's two buttons, and everything it is about (all of it, in the page's own
+/// scroll): nothing else waits for them.
 fn requests(ui: &mut Ui, cx: &Cx, consent: &Consent, width: f32) {
     for request in &consent.requests {
         let allow = Button::new(tr("Allow once")).variant(Variant::Primary).size(Size::Sm).id_salt(("allow", request.id));
         let refuse = Button::new(tr("Refuse")).variant(Variant::Ghost).size(Size::Sm).id_salt(("refuse", request.id));
         let room = width - 16.0 - 24.0 - allow.desired_width(ui) - 8.0 - refuse.desired_width(ui) - 14.0;
         let text = ui.painter().layout_job(Txt::new(tr!("An agent asks you: {what}", what = request.about), 13.5).weight(weight::MEDIUM).line_height(19.0).job(room));
-        let (rect, _) = ui.allocate_exact_size(vec2(width, text.size().y.max(32.0) + 24.0), Sense::hover());
+        let items: Vec<_> = request.items.iter().map(|i| ui.painter().layout_job(Txt::new(item_line(i), 11.5).color(theme::FG_2).line_height(17.0).job(width - 32.0))).collect();
+        let head = text.size().y.max(32.0);
+        let below = if items.is_empty() { 0.0 } else { items.iter().map(|g| g.size().y).sum::<f32>() + 8.0 };
+        let (rect, _) = ui.allocate_exact_size(vec2(width, head + below + 24.0), Sense::hover());
         widgets::frame(ui.painter(), rect, 12.0, theme::ACCENT.gamma_multiply(0.10));
-        ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - text.size().y * 0.5), text, theme::FG);
-        let mut buttons = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(14.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        let top = egui::Rect::from_min_size(rect.min + vec2(0.0, 12.0), vec2(width, head));
+        ui.painter().galley(pos2(rect.left() + 16.0, top.center().y - text.size().y * 0.5), text, theme::FG);
+        let mut y = top.bottom() + 8.0;
+        for item in items {
+            let h = item.size().y;
+            ui.painter().galley(pos2(rect.left() + 16.0, y), item, theme::FG_2);
+            y += h;
+        }
+        let mut buttons = ui.new_child(egui::UiBuilder::new().max_rect(top.shrink2(vec2(14.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
         if allow.show(&mut buttons).clicked() {
             cx.ctl.bridge_command(Command::Answer { request: request.id, allow: true });
         }

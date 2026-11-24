@@ -454,9 +454,8 @@ impl Game for RealGame {
 
     fn set_camera_pose(&self, pose: [f32; 6]) -> Result<(), Failure> {
         let (game, _) = self.own().ok_or_else(|| osc_failure("VRChat is not running"))?; // i18n: not shown (the agent reads it)
-        // The app first: it says whether that camera may be moved at all.
-        self.host.camera_placed(&game, pose).map_err(|refusal| common_failure(&refusal).unwrap_or_else(|| osc_failure("Orbiters - N4N0 does not follow this VRChat now")))?; // i18n: not shown (the agent reads it)
-        self.send_osc_all(POSE, pose.iter().map(|v| rosc::OscType::Float(*v)).collect())
+        // The app sends it, where that game's camera is now, when it may be moved at all.
+        self.host.place_camera(&game, pose).map_err(|refusal| common_failure(&refusal).unwrap_or_else(|| osc_failure("Orbiters - N4N0 does not follow this VRChat now"))) // i18n: not shown (the agent reads it)
     }
 }
 
@@ -475,6 +474,7 @@ fn media_failure(refusal: Refusal) -> Failure {
             "That is not something of this world's that may be shared: a picture VRChat took in it, or a 3D picture the bridge took in it, of a world a Unity project here makes.", // i18n: not shown (an AI client reads it in the tool's answer)
             "unity_world status lists them in here.", // i18n: not shown
         ),
+        Refusal::TooMany(most) => Failure::new("too_many_pictures", format!("The person is shown every picture before they say yes, so at most {most} go at once."), "Share them a few at a time."), // i18n: not shown (an AI client reads it)
         Refusal::Publishing => Failure::new("being_shared", "That is being shared already.", "unity_world status shows how it goes.").retry_after(60), // i18n: not shown (an AI client reads it)
         Refusal::Failed(why) => Failure::new("upload_failed", why, "Tell the person: reconstruct it first, or sign in to Orbiters."), // i18n: not shown (an AI client reads it)
         other => Failure::new("upload_failed", format!("{other:?}"), "Tell the person if it stays."), // i18n: not shown (an AI client reads it)
@@ -705,7 +705,7 @@ mod tests {
         let (_, packet) = rosc::decoder::decode_udp(&bytes[..n]).unwrap();
         assert!(matches!(packet, rosc::OscPacket::Message(m) if m.addr == "/input/Jump" && m.args == [rosc::OscType::Int(1)]));
         game.set_camera_pose([1.0, 2.0, 3.0, 0.0, 0.0, 0.0]).unwrap();
-        assert_eq!(host.asked.lock().unwrap().last().unwrap(), "camera_placed");
+        assert_eq!(host.asked.lock().unwrap().last().unwrap(), "place_camera");
         assert!(game.seen().in_world && game.seen().pid == Some(5));
     }
 }

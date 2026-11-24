@@ -2014,6 +2014,10 @@ impl Controller {
     }
     pub(super) fn test_vrchat(&self, replies: Vec<(u16, serde_json::Value)>) -> (Arc<Mutex<Client>>, Arc<Mutex<Vec<(String, String)>>>) {
         self.test_account();
+        self.test_vrchat_here(replies)
+    }
+    /// [`Self::test_vrchat`], as whoever is signed in on Orbiters already.
+    pub(super) fn test_vrchat_here(&self, replies: Vec<(u16, serde_json::Value)>) -> (Arc<Mutex<Client>>, Arc<Mutex<Vec<(String, String)>>>) {
         let identity = self.vrchat_identity().unwrap();
         let mut rt = self.vrchat_login.lock().unwrap();
         assert!(rt.grant(Duration::from_secs(3600)));

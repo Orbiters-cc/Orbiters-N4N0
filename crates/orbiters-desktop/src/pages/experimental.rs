@@ -16,6 +16,8 @@ use orbiters_ui::widgets::{self, Button, Size, Variant};
 
 #[cfg(feature = "bridge")]
 mod integrated;
+#[cfg(feature = "bridge")]
+pub(crate) use integrated::item_line;
 
 #[derive(Default)]
 pub struct State {

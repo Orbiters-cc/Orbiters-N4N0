@@ -20,6 +20,20 @@ pub(super) struct Loan {
     pub ends: Instant,
 }
 
+/// Whose camera the app follows: the VRChat's process, and the loan it is followed under (the person's: none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CameraOwner {
+    pub process: Option<u32>,
+    pub loan: Option<u64>,
+}
+
+impl CameraOwner {
+    /// Whether `now` is this one: the same loan (or none), and the same VRChat when this one was known.
+    pub(super) fn still(self, now: Self) -> bool {
+        self.loan == now.loan && (self.process.is_none() || self.process == now.process)
+    }
+}
+
 /// A step of a recording's start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StartStep {
@@ -27,8 +41,8 @@ pub(super) enum StartStep {
     Asked,
     /// Accepted: it has its number, and the worker has been told nothing.
     Accepted(u64),
-    /// About to be sent to the worker.
-    Sent(u64),
+    /// About to change something of the camera and the avatar for it.
+    Setup(u64),
 }
 
 /// A recording's start made for the add-on, on this thread: leave is taken under the start gate at each of its steps, and the

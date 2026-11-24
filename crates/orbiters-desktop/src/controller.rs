@@ -176,6 +176,14 @@ pub struct Controller {
     /// camera answer asked for before is that VRChat's, and is not shown for the next one (C-8).
     camera_route: AtomicU64,
     capture_start_gate: Mutex<()>,
+    /// The number of the last start sent to the worker (`StartCapture::segment`): one for each, a world split's next part
+    /// included.
+    capture_segment: AtomicU64,
+    /// The number of the last recording started for the add-on: never the person's, whatever the host knows of it.
+    addon_recording: AtomicU64,
+    /// Whose camera the recording under way (or the last one) was started on: what it changed of it goes back there, or
+    /// nowhere.
+    recording_camera: Mutex<Option<camera_loan::CameraOwner>>,
     /// Bumped (under `capture_start_gate`) by every start of a new recording, a world split's next part excepted: what
     /// belongs to one recording (a scan's flight) checks it is still the current one under the gate (C-2).
     capture_serial: AtomicU64,
@@ -278,6 +286,9 @@ pub struct Controller {
     pending_start: Mutex<Option<(SourceSpec, bool, bool, u64)>>,
     #[cfg(test)]
     test_commands: Mutex<Option<Vec<WorkerCommand>>>,
+    /// A test's: called right before the worker is sent a start, after all that is before it.
+    #[cfg(test)]
+    test_before_worker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(test)]
     test_qr_events: Mutex<Option<orbiters_n4n0::QrEvents>>,
     /// Since when the running capture is being stopped (a worker that never says it finished is restarted).
@@ -592,6 +603,9 @@ impl Controller {
             osc_generation: AtomicU64::new(0),
             camera_route: AtomicU64::new(0),
             capture_start_gate: Mutex::new(()),
+            capture_segment: AtomicU64::new(0),
+            addon_recording: AtomicU64::new(0),
+            recording_camera: Mutex::new(None),
             capture_serial: AtomicU64::new(0),
             worker_incarnation: AtomicU64::new(0),
             recording_worker: AtomicU64::new(0),
@@ -650,6 +664,8 @@ impl Controller {
             pending_start: Mutex::new(None),
             #[cfg(test)]
             test_commands: Mutex::new(None),
+            #[cfg(test)]
+            test_before_worker: Mutex::new(None),
             #[cfg(test)]
             test_qr_events: Mutex::new(None),
             stopping_since: Mutex::new(None),
@@ -1052,7 +1068,7 @@ impl Controller {
             WorkerEvent::Sources { mics, .. } => {
                 self.update_if(|s| s.mics.set(mics));
             }
-            WorkerEvent::Started { session_dir, source } => {
+            WorkerEvent::Started { session_dir, source, segment } => {
                 // Worker events run off the UI thread. Save before publishing the new recording.
                 let mut content = orbiters_core::explicit::Content::parameters(
                     self.osc_values.lock().unwrap().latest.keys().filter(|n| n.starts_with(PARAMETERS_PREFIX)).map(String::as_str),
@@ -1068,8 +1084,8 @@ impl Controller {
                 if let Err(e) = content.save(&session_dir) {
                     self.notify(NoticeKind::Error, tr!("Could not save capture content flags: {error}", error = e));
                 }
-                // Whose it is, before anything can ask: the recording's own number, its own folder.
-                self.recording_began(self.recording_worker_number.load(Ordering::Acquire), &session_dir);
+                // Whose it is, before anything can ask: the very start it answers, its own folder.
+                self.recording_began(segment, &session_dir);
                 self.update(|s| {
                     // Stopping: a stop came before the worker started, and its Stop follows the Start.
                     if !matches!(s.capture.state, CaptureState::Importing | CaptureState::Stopping) {
@@ -1333,8 +1349,16 @@ impl Controller {
                 self.capture_serial.store(number - 1, Ordering::Release);
                 return Err(refused);
             }
+            self.addon_recording.store(number, Ordering::Release);
+        }
+        let segment = self.capture_segment.fetch_add(1, Ordering::AcqRel) + 1;
+        // The add-on's recording goes on in another folder only while it may.
+        if rollover && !self.segment_may_start(number, segment) {
+            let _ = self.stop_capture_now();
+            anyhow::bail!("{}", tr("Finish the current capture first."));
         }
         let cmd = StartCapture {
+            segment,
             source: source.clone(),
             sessions_dir: settings.sessions_dir.clone(),
             mode: settings.capture_mode,
@@ -1378,6 +1402,12 @@ impl Controller {
         // Menu did), with depth frames while its depth toggle is (only the app sets it); the camera rig follows the camera.
         let drive_avatar = !importing && settings.osc.enabled && spout;
         let vrchat = if record_parameters || drive_camera || drive_avatar { self.vrchat_values() } else { Vec::new() };
+        // What is changed of a camera and an avatar from here is that one's, and goes back there.
+        if !rollover {
+            *self.recording_camera.lock().unwrap() = Some(self.camera_owner());
+        }
+        let setup = camera_loan::addon_start().filter(|_| !rollover).is_none_or(|start| (start.leave)(camera_loan::StartStep::Setup(number)).is_ok());
+        let (drive_camera, drive_avatar) = (drive_camera && setup, drive_avatar && setup);
         if drive_camera && self.view().camera_open_said == Some(true) {
             self.open_stream_camera(&vrchat);
         }
@@ -1388,8 +1418,20 @@ impl Controller {
             let world = self.burst.lock().unwrap().picture_mode() == Some(orbiters_core::settings::PictureMode::World);
             self.start_hide_self(&vrchat, drive_camera, world);
         }
+        #[cfg(test)]
+        {
+            let hook = self.test_before_worker.lock().unwrap().clone();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
         // The add-on's: for as long as that took, too.
-        let refused = camera_loan::addon_start().filter(|_| !rollover).is_some_and(|start| (start.leave)(camera_loan::StartStep::Sent(number)).is_err());
+        let refused = !setup || !self.segment_may_start(number, segment);
+        if refused && rollover {
+            // Nothing is recorded where it went; what was is kept, and ends here.
+            let _ = self.stop_capture_now();
+            anyhow::bail!("{}", tr("Finish the current capture first."));
+        }
         let sent = {
             let mut osc = self.osc_values.lock().unwrap();
             // A stop came while VRChat's values were read: nothing starts. Checked under the lock `stop_capture`
@@ -1480,11 +1522,29 @@ impl Controller {
     /// gate, so no other recording can begin between the check and the effect. Whether it was done.
     pub(super) fn for_recording(&self, owner: u64, effect: impl FnOnce()) -> bool {
         let _gate = self.capture_start_gate.lock().unwrap();
-        let ours = self.owns_recording(owner);
-        if ours {
+        self.owns_recording(owner) && self.on_recording_camera(effect)
+    }
+
+    /// Whose camera the app follows now.
+    pub(super) fn camera_owner(&self) -> camera_loan::CameraOwner {
+        camera_loan::CameraOwner { process: *self.followed.lock().unwrap(), loan: self.camera_loan.lock().unwrap().map(|l| l.id) }
+    }
+
+    /// Does `effect` (something sent to VRChat's camera or avatar) while the camera the recording was started on is the one the
+    /// app follows, which cannot change meanwhile. Whether it was done: the person may have taken the camera, or chosen another
+    /// VRChat, and what comes after is theirs.
+    pub(super) fn on_recording_camera(&self, effect: impl FnOnce()) -> bool {
+        let _one = self.lend_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let same = self.recording_camera.lock().unwrap().is_none_or(|camera| camera.still(self.camera_owner()));
+        if same {
             effect();
         }
-        ours
+        same
+    }
+
+    /// Sends what puts VRChat back as it was before a recording: on the camera that recording was started on, or not at all.
+    pub(super) fn restore_osc(&self, send: impl FnOnce(&OscService) -> anyhow::Result<()>) {
+        self.on_recording_camera(|| drop(self.with_osc(send)));
     }
 
     /// A flight that gives its start up (it never reached Recording, or its thread could not start): `flag` (what said
@@ -1593,7 +1653,7 @@ impl Controller {
     /// runs any more, and depth frames as they were.
     fn restore_kit(&self) {
         let Some(before) = self.avatar_before.lock().unwrap().take() else { return };
-        let _ = self.with_osc(|o| {
+        self.restore_osc(|o| {
             o.send(&format!("{PARAMETERS_PREFIX}{RECORD_PARAMETER}"), vec![rosc::OscType::Bool(false)])?;
             o.send(&format!("{PARAMETERS_PREFIX}{DEPTH_FRAMES_PARAMETER}"), vec![rosc::OscType::Bool(before.depth)])
         });
@@ -1663,14 +1723,19 @@ impl Controller {
         if owners.iter().any(|on| *on) { return; }
         self.unquiet_other_streams();
         let Some(before) = self.camera_before.lock().unwrap().take() else { return };
-        let _ = self.with_osc(|o| {
+        let put_back = |o: &OscService| {
             o.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(before.streaming)])?;
             // Closing the real camera wins over restoration. Writing a nonzero Mode while closed
             // changes its stored query value and would falsely certify the next live start.
             if self.view().camera_open_said == Some(false) || self.received_camera_closed(&self.osc_values.lock().unwrap()) { return Ok(()); }
             self.camera_mode_command(before.mode);
             o.send(CAMERA_MODE, vec![rosc::OscType::Int(before.mode)])
-        });
+        };
+        if owner == 0 {
+            self.restore_osc(put_back);
+        } else {
+            let _ = self.with_osc(put_back);
+        }
     }
 
     fn performance_spec(&self, settings: &Settings) -> PerformanceSpec {

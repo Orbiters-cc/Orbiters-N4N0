@@ -38,6 +38,12 @@ pub fn executable(pid: u32) -> Option<String> {
     (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
 }
 
+/// The engine's window server the launcher `launcher` started (its child `wsd`), with its birth.
+pub fn window_server(launcher: u32) -> Option<(u32, (u64, u32))> {
+    let named = |pid: &u32| executable(*pid).is_some_and(|exe| exe.rsplit('/').next() == Some("wsd"));
+    pids().into_iter().filter(|pid| process(*pid).is_some_and(|p| p.parent == launcher)).find(named).and_then(|pid| Some((pid, process(pid).filter(|p| p.parent == launcher)?.birth)))
+}
+
 /// A process of this user's, as [`processes`] lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listed {

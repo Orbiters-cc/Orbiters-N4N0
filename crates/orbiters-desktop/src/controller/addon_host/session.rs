@@ -7,9 +7,10 @@ use super::super::through::{Leave, Sending, Through};
 use super::super::{burst, Controller, Shared, CAMERA_MODE};
 use super::games::{self, Game};
 use super::outside::{Spawn, Spawned};
-use super::permit::{server_of, Found, Ticket, What, PICTURES};
+use super::permit::{server_of, Found, Ticket, What, PICTURES, SHARED_AT_ONCE};
 use super::{keep, receipts, Capture, Core, Instance, LabelAsked, Lease, Loan, Media, Outcome, Reserved};
 use crate::addon::host::*;
+use crate::addon::shown::Command;
 use crate::roster::{Driver, SideMark};
 use crate::state::{CaptureState, UploadKind, UploadState};
 use orbiters_core::account::Server;
@@ -187,7 +188,7 @@ impl Session {
         let live = core.live(ctl, ticket, handle)?;
         if !matches!(live.seat, Seat::Beside { .. }) {
             // The app follows it: nothing is lent, and nothing is taken.
-            return core.effect(ticket, &What::Record { game: handle, loan: None, serial: None }, None, |_| Ok(None));
+            return core.effect(ticket, &What::Record { game: handle, loan: None }, None, |_| Ok(None));
         }
         let Some(query) = live.query else { return Err(Refusal::NotFollowed) };
         // Asked of VRChat before the camera is taken from anybody.
@@ -204,7 +205,7 @@ impl Session {
         // The app follows it once its watcher has looked (every 3 s) and read its log to the end.
         let until = Instant::now() + FOLLOWS_WITHIN;
         loop {
-            let there = core.effect(ticket, &What::Record { game: handle, loan: Some(id), serial: None }, None, |permit| {
+            let there = core.effect(ticket, &What::Record { game: handle, loan: Some(id) }, None, |permit| {
                 let Found::Game(live) = &permit.found else { return Err(Refusal::NotYours) };
                 let view = ctl.view();
                 Ok(view.vrchat.running && view.vrchat.pid == Some(live.pid) && view.vrchat.world.world_id == live.place.world_id)
@@ -229,10 +230,10 @@ impl Session {
         let leave = {
             let (core, game, capture, why) = (self.core.clone(), handle.clone(), capture.clone(), why.clone());
             move |step: StartStep| -> anyhow::Result<Sending> {
-                let what = |serial| What::Record { game: &game, loan, serial };
+                let what = What::Record { game: &game, loan };
                 let left = match step {
-                    StartStep::Asked => core.effect(ticket, &what(None), None, |permit| Ok(permit.sending())),
-                    StartStep::Accepted(serial) => core.effect(ticket, &what(None), None, |permit| {
+                    StartStep::Asked => core.effect(ticket, &what, None, |permit| Ok(permit.sending())),
+                    StartStep::Accepted(serial) => core.effect(ticket, &what, None, |permit| {
                         let Found::Game(live) = &permit.found else { return Err(Refusal::NotYours) };
                         // Nothing is taken that could not be told from the person's afterwards.
                         if !core.receipts.lock().unwrap().keeps() {
@@ -241,7 +242,7 @@ impl Session {
                         let world = live.place.world_id.clone().map(|id| (id, live.place.world_name.clone().unwrap_or_default()));
                         let recording = uuid::Uuid::new_v4().simple().to_string();
                         let mut inner = core.inner.lock().unwrap();
-                        let new = Capture { handle: capture.clone(), session: ticket.session, epoch: ticket.epoch, member: member.clone(), serial, recording, game: Some(game.clone()), world, dirs: Vec::new() };
+                        let new = Capture { handle: capture.clone(), session: ticket.session, epoch: ticket.epoch, member: member.clone(), serial, recording, game: Some(game.clone()), segments: Vec::new(), world, dirs: Vec::new() };
                         keep(&mut inner.captures, new);
                         if let Some(l) = inner.loan.as_mut().filter(|l| Some(l.id) == loan) {
                             l.serial = Some(serial);
@@ -249,7 +250,7 @@ impl Session {
                         drop(inner);
                         Ok(permit.sending())
                     }),
-                    StartStep::Sent(serial) => core.effect(ticket, &what(Some(serial)), None, |permit| Ok(permit.sending())),
+                    StartStep::Setup(serial) => core.effect(ticket, &What::GoOn { serial }, None, |permit| Ok(permit.sending())),
                 };
                 left.map_err(|refusal| {
                     let said = anyhow::anyhow!("{refusal:?}");
@@ -357,7 +358,7 @@ impl Session {
         if let Some(c) = inner.captures.iter().find(|c| c.session == self.id && c.epoch == epoch && c.dirs.last().is_some_and(|d| d == dir)) {
             return c.handle.clone();
         }
-        let new = Capture { handle: CaptureHandle::issue(), session: self.id, epoch, member: member.into(), serial: 0, recording: String::new(), game: None, world: None, dirs: vec![dir.to_path_buf()] };
+        let new = Capture { handle: CaptureHandle::issue(), session: self.id, epoch, member: member.into(), serial: 0, recording: String::new(), game: None, segments: Vec::new(), world: None, dirs: vec![dir.to_path_buf()] };
         let handle = new.handle.clone();
         keep(&mut inner.captures, new);
         handle
@@ -373,6 +374,14 @@ impl Host for Session {
 
     fn end(&self) {
         self.core.close(self.id);
+    }
+
+    fn pause_pressed(&self) -> bool {
+        if let (Ok(ctl), true) = (self.core.ctl(), self.core.inner.lock().unwrap().sessions.contains(&self.id)) {
+            // The one transition there is, whichever way the person asked for it.
+            ctl.bridge_command(if self.core.is_held() { Command::Resume } else { Command::Pause });
+        }
+        self.core.is_held()
     }
 
     fn state(&self) -> State {
@@ -487,6 +496,8 @@ impl Host for Session {
     fn create_private_instance(&self, world: &str, region: &str) -> Result<Made, Refusal> {
         let (ctl, ticket) = self.enter()?;
         let core = &self.core;
+        // Who makes it, from here to its being made: another signed in meanwhile makes nothing.
+        let account = ctl.view().vrchat_login.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
         // The turn is taken as it is looked at: two requests at once are one, and one that comes to nothing gives it back.
         let (turn, before) = {
             let mut inner = core.inner.lock().unwrap();
@@ -496,26 +507,28 @@ impl Host for Session {
             let turn = Instant::now();
             (turn, inner.last_instance.replace(turn))
         };
-        let what = What::Instance { world, region };
-        let approval = core.request(ticket, &what);
-        let leave = approval.as_ref().map_err(Clone::clone).and_then(|approval| core.effect(ticket, &what, approval.as_ref(), |permit| Ok(permit.sending())));
-        let approval = approval.ok().flatten();
-        let sending = match leave {
-            Ok(sending) => sending,
-            Err(refusal) => {
-                let mut inner = core.inner.lock().unwrap();
-                if inner.last_instance == Some(turn) {
-                    inner.last_instance = before;
-                }
-                drop(inner);
-                core.over(approval.as_ref(), Outcome::Stopped);
-                return Err(refusal);
+        let give_back = || {
+            let mut inner = core.inner.lock().unwrap();
+            if inner.last_instance == Some(turn) {
+                inner.last_instance = before;
             }
         };
-        let owner = ctl.view().vrchat_login.user.as_ref().map(|u| u.id.clone());
-        let made = core.outside.make_instance(sending, &ctl, world, region).map_err(|e| Refusal::Vrchat(vrchat_refusal(&e)));
+        let what = What::Instance { world, region, account: &account };
+        let approval = core.request(ticket, &what).inspect_err(|_| give_back())?;
+        let (handoff, why) = {
+            let (world, region, account, approval) = (world.to_string(), region.to_string(), account.clone(), approval.clone());
+            core.handoff(move |core| core.effect(ticket, &What::Instance { world: &world, region: &region, account: &account }, approval.as_ref(), |permit| Ok(permit.sending())))
+        };
+        let made = core.outside.make_instance(handoff, &ctl, &account, world, region);
+        if let Some(refusal) = why.lock().unwrap().take() {
+            // Called off as it was to go: nothing was asked of VRChat.
+            give_back();
+            core.over(approval.as_ref(), Outcome::Stopped);
+            return Err(refusal);
+        }
+        let made = made.map_err(|e| Refusal::Vrchat(vrchat_refusal(&e)));
         // What came from the outside is checked again: nothing but a private instance of the account's own is a destination.
-        let made = made.and_then(|i| if owner.is_some_and(|me| private_instance_of(&i, &me)) { Ok(i) } else { Err(Refusal::Vrchat(VrchatRefusal::Other)) });
+        let made = made.and_then(|i| if private_instance_of(&i, &account) { Ok(i) } else { Err(Refusal::Vrchat(VrchatRefusal::Other)) });
         let instance = core.went(approval.as_ref(), made)?;
         if !core.there(&ctl, ticket) {
             return Err(Refusal::NotAuthorised);
@@ -665,14 +678,18 @@ impl Host for Session {
         // Closing what it started is allowed whatever was turned off since.
         let (_, ticket) = self.core.enter_to_end(self.id)?;
         let core = &self.core;
-        let (sending, program, args) = core.effect(ticket, &What::CloseGame { game }, None, |permit| {
+        let (program, args) = core.effect(ticket, &What::CloseGame { game }, None, |permit| {
             let Found::Launch(launch) = permit.found else { return Err(Refusal::NotHere) };
             let session = core.launch_seen(launch).and_then(|l| l.session).ok_or(Refusal::GameGone)?;
             let program = core.mac(|mac| mac.program()).flatten().ok_or(Refusal::NotSetUp)?;
             let args = quit_command(obelisk::program_version(&program).as_deref(), &session)?;
-            Ok((permit.sending(), program, args))
+            Ok((program, args))
         })?;
-        core.outside.quit(sending, &program, &args)
+        let (handoff, _) = {
+            let game = game.clone();
+            core.handoff(move |core| core.effect(ticket, &What::CloseGame { game: &game }, None, |permit| Ok(permit.sending())))
+        };
+        core.outside.quit(handoff, &program, &args)
     }
 
     fn release_game(&self, game: &GameHandle) -> Result<(), Refusal> {
@@ -766,7 +783,7 @@ impl Host for Session {
             .map(|dir| {
                 let handle = known.get(&dir).cloned().unwrap_or_else(|| {
                     let handle = CaptureHandle::issue();
-                    let new = Capture { handle: handle.clone(), session: self.id, epoch, member: member.clone(), serial: 0, recording: String::new(), game: None, world: None, dirs: vec![dir.clone()] };
+                    let new = Capture { handle: handle.clone(), session: self.id, epoch, member: member.clone(), serial: 0, recording: String::new(), game: None, segments: Vec::new(), world: None, dirs: vec![dir.clone()] };
                     keep(&mut inner.captures, new);
                     handle
                 });
@@ -791,11 +808,11 @@ impl Host for Session {
         Ok(CameraSeen { open: ctl.camera_open(), kit: ctl.worn_avatar_has_kit(), pose: ctl.camera_pose() })
     }
 
-    fn camera_placed(&self, game: &GameHandle, pose: [f32; 6]) -> Result<(), Refusal> {
+    fn place_camera(&self, game: &GameHandle, pose: [f32; 6]) -> Result<(), Refusal> {
         let (ctl, ticket) = self.enter()?;
         self.core.effect(ticket, &What::Place { game, pose: &pose }, None, |permit| {
             let Found::Game(live) = &permit.found else { return Err(Refusal::NotFollowed) };
-            self.core.outside.place(permit, &ctl, live.pid, pose).then_some(()).ok_or(Refusal::NotFollowed)
+            self.core.outside.place(permit, &ctl, live, pose).then_some(()).ok_or(Refusal::NotFollowed)
         })
     }
 
@@ -870,7 +887,7 @@ impl Host for Session {
                     }
                 }
             };
-            let job = Job { dir: dir.clone(), server, entry, public, member: member.clone(), owner: (ticket.session, ticket.epoch), leave: Arc::new(leave), over: Arc::new(over) };
+            let job = Job { dir: dir.clone(), server, entry, public, member: member.clone(), owner: (ticket.session, ticket.epoch), leave: Arc::new(leave), undo: core.undo(ticket), wire: core.wire(), over: Arc::new(over) };
             core.outside.publish(permit, &core.pacer, job);
             Ok(())
         });
@@ -955,10 +972,13 @@ impl Host for Session {
         let approval = core.request(ticket, &what)?;
         let done = core.effect(ticket, &what, approval.as_ref(), |permit| {
             let ask = FeedbackAsk::Label { world: world.clone(), label: label.to_string(), on, text: reason.clone() };
-            if !core.outside.label(permit, &ctl, Origin { session: ticket.session, epoch: ticket.epoch }, ask) {
+            // Registered before it is queued: whatever becomes of it finds it.
+            let number = core.asks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            core.inner.lock().unwrap().labels.push(LabelAsked { ticket, ask: number, approval: approval.clone() });
+            if !core.outside.label(permit, &ctl, Origin { session: ticket.session, epoch: ticket.epoch }, number, ask) {
+                core.inner.lock().unwrap().labels.retain(|l| l.ask != number);
                 return Err(Refusal::OrbitersSignedOut);
             }
-            core.inner.lock().unwrap().labels.push(LabelAsked { ticket, world: world.clone(), approval: approval.clone() });
             Ok(())
         });
         if done.is_err() {
@@ -993,12 +1013,12 @@ impl Host for Session {
         let (ctl, ticket) = self.enter()?;
         let core = &self.core;
         // Bounded before anything is done with it.
-        let media: Vec<MediaHandle> = media.iter().take(PICTURES + 1).cloned().collect();
+        let media: Vec<MediaHandle> = media.iter().take(SHARED_AT_ONCE + 1).cloned().collect();
         let server = server_of(&ctl);
         let what = What::Share { media: &media, server, step: false };
         let approval = core.request(ticket, &what)?;
         let done = core.effect(ticket, &what, approval.as_ref(), |permit| {
-            let Found::Media { world, name, paths, capture } = &permit.found else { return Err(Refusal::NotYours) };
+            let Found::Media { world, name, paths, capture, hashes } = &permit.found else { return Err(Refusal::NotYours) };
             let (api, token) = ctl.account_api_of(ticket.epoch).ok_or(Refusal::OrbitersSignedOut)?;
             let leave = {
                 let (core, media, approval) = (Arc::downgrade(core), media.clone(), approval.clone());
@@ -1007,8 +1027,9 @@ impl Host for Session {
                     left.map_err(|_| super::super::paced_publish::over())
                 }
             };
-            let to = Through::new(api, token, Leave::Asked(Arc::new(leave)));
-            let upload = core.outside.share(permit, &ctl, to, world.clone(), name.clone(), paths.clone(), *capture).map_err(|e| Refusal::Failed(plain(e.to_string())))?;
+            let undo = core.undo(ticket);
+            let to = Through::new(api, token, Leave::Asked { send: Arc::new(leave), undo: Arc::new(move || undo().map_err(|_| super::super::paced_publish::over())), wire: core.wire() });
+            let upload = core.outside.share(permit, &ctl, to, world.clone(), name.clone(), paths.clone(), hashes.clone(), *capture).map_err(|e| Refusal::Failed(plain(e.to_string())))?;
             core.inner.lock().unwrap().uploads.push((ticket, upload, approval.clone()));
             Ok(())
         });

@@ -625,10 +625,10 @@ impl super::Controller {
             (std::mem::take(&mut hide.turned_on), std::mem::take(&mut hide.others_off))
         };
         if others_off {
-            let _ = self.with_osc(|o| o.send(REMOTE_PLAYER, vec![rosc::OscType::Bool(true)]));
+            self.restore_osc(|o| o.send(REMOTE_PLAYER, vec![rosc::OscType::Bool(true)]));
         }
         if turned_on {
-            let _ = self.with_osc(|o| o.send(LOCAL_PLAYER, vec![rosc::OscType::Bool(false)]));
+            self.restore_osc(|o| o.send(LOCAL_PLAYER, vec![rosc::OscType::Bool(false)]));
         }
         if turned_on || others_off {
             self.note_masks();

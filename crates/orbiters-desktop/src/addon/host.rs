@@ -139,6 +139,8 @@ pub enum Refusal {
     CaptureFailed(String),
     /// What the app keeps of the add-on's doings cannot be written: nothing is done that it could not show.
     RecordsUnkept,
+    /// More pictures than one question can show.
+    TooMany(usize),
     /// Not a capture of this computer's any more.
     NotACapture,
     /// Its recording is all it has: its 3D view is not made.
@@ -505,6 +507,9 @@ pub trait Host: Send + Sync {
     fn state(&self) -> State;
     /// The session is over.
     fn end(&self);
+    /// The person pressed the add-on's own pause key: paused, if it was not, else going on, for everything the app does for it,
+    /// as Settings' Pause and Resume. Whether it is paused now.
+    fn pause_pressed(&self) -> bool;
 
     // ---- worlds ----
 
@@ -548,8 +553,9 @@ pub trait Host: Send + Sync {
     fn captures(&self) -> Vec<OwnCapture>;
     /// VRChat's camera in that game (asks VRChat).
     fn camera(&self, game: &GameHandle) -> Result<CameraSeen, Refusal>;
-    /// The add-on placed the camera there, in a game the app follows: a 3D picture starts from it.
-    fn camera_placed(&self, game: &GameHandle, pose: [f32; 6]) -> Result<(), Refusal>;
+    /// Puts VRChat's camera at `pose` in that game, which the app sends it itself: a 3D picture starts from there once it was
+    /// sent, in a game the app's camera is on.
+    fn place_camera(&self, game: &GameHandle, pose: [f32; 6]) -> Result<(), Refusal>;
 
     // ---- publishing and files ----
 

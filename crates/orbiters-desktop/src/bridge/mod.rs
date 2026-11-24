@@ -349,6 +349,8 @@ pub struct Bridge {
     pub(crate) opener: Mutex<Option<Arc<dyn game::Opener>>>,
     /// N4N0's world feedback, for the label tools (`None`: they say it is not there).
     pub(crate) feedback: Mutex<Option<Arc<dyn game::Feedback>>>,
+    /// What the pause key does.
+    pause: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
     /// Publishing pictures, the app's environment and the pictures' files (`None`: those tools say it is not there).
     pub(crate) publish: Mutex<Option<Arc<dyn game::Publish>>>,
     /// The worlds arrived in and the pictures taken, kept across restarts (journal.rs).
@@ -392,6 +394,7 @@ impl Bridge {
             sides: Mutex::new(Vec::new()),
             opener: Mutex::new(None),
             feedback: Mutex::new(None),
+            pause: Mutex::new(None),
             publish: Mutex::new(None),
             journal: Mutex::default(),
             launching: Mutex::new(()),
@@ -530,24 +533,36 @@ impl Bridge {
                 self.release_all();
             }
             Heard::Hotkey => {
-                let held = {
-                    let mut presence = self.presence.lock().unwrap();
-                    let held = !presence.held();
-                    if held {
-                        presence.set_held(true);
-                    } else {
-                        presence.resume();
+                // The app's own state is the one there is: it tells this bridge ([`Bridge::hold`]), and everybody else.
+                let pause = self.pause.lock().unwrap().clone();
+                match pause {
+                    Some(pause) => {
+                        let want = !self.presence.lock().unwrap().held();
+                        self.set_held(want);
+                        let held = pause();
+                        if held != want {
+                            self.set_held(held);
+                        }
+                        self.log(true, if held { tr("Paused by the hotkey.") } else { tr("Going on: resumed by the hotkey.") });
                     }
-                    held
-                };
-                self.release_all();
-                self.log(true, if held { tr("Paused by the hotkey.") } else { tr("Going on: resumed by the hotkey.") });
+                    // Nobody else's (the lab): its own.
+                    None => {
+                        let held = !self.presence.lock().unwrap().held();
+                        self.set_held(held);
+                        self.log(true, if held { tr("Paused by the hotkey.") } else { tr("Going on: resumed by the hotkey.") });
+                    }
+                }
             }
         }
     }
 
-    /// Settings' Pause and Resume.
-    pub fn hold(&self, held: bool) {
+    /// What the pause key does: the app's pause, for everything it does for this bridge. Whether it is paused then.
+    pub fn set_pause(&self, pause: Arc<dyn Fn() -> bool + Send + Sync>) {
+        *self.pause.lock().unwrap() = Some(pause);
+    }
+
+    /// Held, or going on: what it held comes up.
+    fn set_held(&self, held: bool) {
         {
             let mut presence = self.presence.lock().unwrap();
             if held {
@@ -557,7 +572,15 @@ impl Bridge {
             }
         }
         self.release_all();
-        self.log(true, if held { tr("Paused from Settings.") } else { tr("Going on: resumed from Settings.") });
+    }
+
+    /// The person paused, or goes on: as the app says it (Settings, or the pause key, which the app is told of first).
+    pub fn hold(&self, held: bool) {
+        let already = self.presence.lock().unwrap().held() == held;
+        self.set_held(held);
+        if !already {
+            self.log(true, if held { tr("Paused from Settings.") } else { tr("Going on: resumed from Settings.") });
+        }
     }
 
     /// The person takes control back: everything held comes up, what runs ends, a recording stops, and the game (left as

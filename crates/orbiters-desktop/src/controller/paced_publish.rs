@@ -40,6 +40,10 @@ pub(super) struct Job {
     pub owner: (u64, u64),
     /// Leave, taken before each thing that is sent, each try again included: none is kept.
     pub leave: Arc<dyn Fn() -> Result<Sending, May> + Send + Sync>,
+    /// Leave to undo what it did there, which needs less.
+    pub undo: Arc<dyn Fn() -> Result<Sending, May> + Send + Sync>,
+    /// A test's, called as a request of it is about to go.
+    pub wire: super::through::Wire,
     /// Told what came of it, once.
     pub over: Arc<dyn Fn(Outcome) + Send + Sync>,
 }
@@ -92,8 +96,9 @@ impl Pacer {
         let share: ShareFn = Arc::new(move |job, request, report| {
             // As the identity it was asked under, or not at all: the account, and its records, are looked for again at each try.
             let whose = ctl.upgrade().ok_or_else(over).and_then(|c| super::shares::Whose::of(&c, job.owner.1, job.server).map_err(|_| over()))?;
-            let leave = job.leave.clone();
-            super::shares::share_as(&whose, Leave::Asked(Arc::new(move || leave().map_err(|_| over()))), job.entry.clone(), request, report)
+            let (leave, undo) = (job.leave.clone(), job.undo.clone());
+            let leave = Leave::Asked { send: Arc::new(move || leave().map_err(|_| over())), undo: Arc::new(move || undo().map_err(|_| over())), wire: job.wire.clone() };
+            super::shares::share_as(&whose, leave, job.entry.clone(), request, report)
         });
         Self::new(share, after)
     }
@@ -325,11 +330,11 @@ mod tests {
         for dir in &dirs {
             let mut e = entry();
             e.local = Some(crate::controller::shares::Local::Session(dir.clone()));
-            pacer.add(Job { dir: dir.clone(), server: Server::Production, entry: e, public: true, member: "a".into(), owner: (1, 1), leave: Arc::new(|| go(May::Go)), over: Arc::new(|_| ()) });
+            pacer.add(Job { dir: dir.clone(), server: Server::Production, entry: e, public: true, member: "a".into(), owner: (1, 1), leave: Arc::new(|| go(May::Go)), undo: Arc::new(|| go(May::Go)), wire: None, over: Arc::new(|_| ()) });
             // Asked twice: queued once.
             let mut e = entry();
             e.local = Some(crate::controller::shares::Local::Session(dir.clone()));
-            pacer.add(Job { dir: dir.clone(), server: Server::Production, entry: e, public: true, member: "a".into(), owner: (1, 1), leave: Arc::new(|| go(May::Go)), over: Arc::new(|_| ()) });
+            pacer.add(Job { dir: dir.clone(), server: Server::Production, entry: e, public: true, member: "a".into(), owner: (1, 1), leave: Arc::new(|| go(May::Go)), undo: Arc::new(|| go(May::Go)), wire: None, over: Arc::new(|_| ()) });
         }
         // Two go, the third is refused: the queue holds, says so, and sends nothing for 2 s.
         let until = Instant::now() + Duration::from_secs(5);
@@ -356,7 +361,7 @@ mod tests {
 
     fn job(dir: &str, owner: (u64, u64), may: &Arc<Mutex<May>>) -> Job {
         let may = may.clone();
-        Job { dir: dir.into(), server: Server::Production, entry: entry(), public: true, member: "a".into(), owner, leave: Arc::new(move || go(*may.lock().unwrap())), over: Arc::new(|_| ()) }
+        Job { dir: dir.into(), server: Server::Production, entry: entry(), public: true, member: "a".into(), owner, leave: Arc::new(move || go(*may.lock().unwrap())), undo: Arc::new(|| go(May::Go)), wire: None, over: Arc::new(|_| ()) }
     }
 
     /// Leave, when `may` says so.

@@ -21,8 +21,8 @@
 //! ([`Core::judged`]): the session open, the identity the one it was asked under, the server's and the person's switch, Pause,
 //! whose every object named is, the product's rules on what is seen now, and the person's word for exactly this. Only then is
 //! there a [`Permit`], for as long as the effect takes; `outside.rs` has everything there is to do with one, and nothing of it
-//! can be done without. What is sent takes a [`Sending`], made by a permit and used up by the request, so that a wait for a
-//! server's answer holds nobody.
+//! can be done without. What is sent is judged as it is handed to the network ([`Core::handoff`]: after its turn came, the
+//! connection was made and the body was prepared, before its first byte), and a wait for a server's answer holds nobody.
 //!
 //! What is queued, deferred, tried again or done in steps keeps **what** to do and **for whom** ([`Ticket`], handles, the
 //! [`Approval`] it stands on), never a permit: each step asks anew, and is dropped when refused.
@@ -35,7 +35,9 @@
 use super::consent::{told, Approval, Said};
 use super::games::{self, Game};
 use super::*;
+use crate::addon::shown::Item;
 use crate::controller::through::Sending;
+use orbiters_core::handoff::Handoff;
 use crate::roster::{Driver, SideMark};
 use crate::state::CaptureState;
 use orbiters_core::account::Server;
@@ -46,10 +48,11 @@ use std::net::SocketAddr;
 
 /// The longest reason with a label.
 const REASON: usize = 2000;
-/// Pictures shared at once.
+/// Pictures of a world whose handles are issued; and those shared at once: as many as one question shows, all of them.
 pub(super) const PICTURES: usize = 500;
-/// Names of the pictures a request shows, at most.
-const NAMED: usize = 4;
+pub(super) const SHARED_AT_ONCE: usize = 40;
+/// The longest name of a file, as a question shows it.
+const FILE_NAME: usize = 160;
 /// How long an instance made is good for a start.
 const INSTANCE_LASTS: Duration = Duration::from_secs(30 * 60);
 
@@ -62,15 +65,16 @@ pub(in crate::controller) struct Ticket {
 
 /// An effect asked for.
 pub(super) enum What<'a> {
-    Instance { world: &'a str, region: &'a str },
+    /// `account`: the VRChat account that makes it, which the person is told of.
+    Instance { world: &'a str, region: &'a str, account: &'a str },
     Reserve { own: Option<&'a GameHandle> },
     /// `lease`: until when what it was reserved with holds.
     Start { start: &'a Start, lease: Option<Instant> },
     Resume { profile: u32 },
     Lend { game: &'a GameHandle },
-    /// A picture in that game, its camera lent (`loan`); `serial`: the recording accepted for it.
-    Record { game: &'a GameHandle, loan: Option<u64>, serial: Option<u64> },
-    /// The recording under way goes on.
+    /// A picture in that game, its camera lent (`loan`).
+    Record { game: &'a GameHandle, loan: Option<u64> },
+    /// Its recording, accepted, writes: at each Start the worker is sent, at each folder it opens, and as it goes on.
     GoOn { serial: u64 },
     Place { game: &'a GameHandle, pose: &'a [f32; 6] },
     Environment { development: bool },
@@ -82,6 +86,8 @@ pub(super) enum What<'a> {
     Refresh { world: &'a str },
     Share { media: &'a [MediaHandle], server: Server, step: bool },
     Projects,
+    /// What was sent to Orbiters is taken back there, as it was sent: by the account that sent it, whatever else is over.
+    Undo,
     // What only gives back or ends what is the session's own: allowed whatever was turned off since.
     StopCapture { capture: &'a CaptureHandle },
     CloseGame { game: &'a GameHandle },
@@ -93,8 +99,8 @@ impl What<'_> {
     /// Every one there is.
     #[cfg(test)]
     pub(super) const NAMES: [&'static str; 23] = [
-        "instance", "reserve", "start", "resume", "lend", "record", "recording", "go_on", "place", "environment", "publish", "publishing", "delete", "label", "send_label", "refresh", "share", "sharing",
-        "projects", "stop_capture", "close_game", "release_game", "abandon_start",
+        "instance", "reserve", "start", "resume", "lend", "record", "go_on", "place", "environment", "publish", "publishing", "delete", "label", "send_label", "refresh", "share", "sharing",
+        "projects", "undo", "stop_capture", "close_game", "release_game", "abandon_start",
     ];
 
     pub(super) fn name(&self) -> &'static str {
@@ -104,8 +110,7 @@ impl What<'_> {
             What::Start { .. } => "start",
             What::Resume { .. } => "resume",
             What::Lend { .. } => "lend",
-            What::Record { serial: None, .. } => "record",
-            What::Record { .. } => "recording",
+            What::Record { .. } => "record",
             What::GoOn { .. } => "go_on",
             What::Place { .. } => "place",
             What::Environment { .. } => "environment",
@@ -118,6 +123,7 @@ impl What<'_> {
             What::Share { step: false, .. } => "share",
             What::Share { .. } => "sharing",
             What::Projects => "projects",
+            What::Undo => "undo",
             What::StopCapture { .. } => "stop_capture",
             What::CloseGame { .. } => "close_game",
             What::ReleaseGame { .. } => "release_game",
@@ -143,7 +149,7 @@ pub(super) enum Found {
     Started(receipts::Started),
     Picture(PathBuf, receipts::Picture),
     /// A world (id, name) and its files to share; a capture's, or pictures.
-    Media { world: String, name: String, paths: Vec<PathBuf>, capture: bool },
+    Media { world: String, name: String, paths: Vec<PathBuf>, capture: bool, hashes: Vec<String> },
 }
 
 /// One of the add-on's games, up now.
@@ -162,6 +168,8 @@ struct Demand {
     class: Class,
     key: String,
     about: String,
+    /// Every file it is about.
+    items: Vec<Item>,
 }
 
 struct Judged {
@@ -212,6 +220,11 @@ impl Core {
 
     /// The whole judgement of `what` for `ticket`, now, but for the person's word.
     fn judged(&self, ctl: &Shared, ticket: Ticket, what: &What<'_>) -> Result<Judged, Refusal> {
+        if matches!(what, What::Undo) {
+            // The account's own, undone as that account and while it is the one signed in: nothing else is needed, or the person's
+            // word taken back would keep what it took back.
+            return if ctl.identity_epoch() == ticket.epoch { Ok(Judged { found: Found::Nothing, demand: None }) } else { Err(Refusal::NotAuthorised) };
+        }
         if !self.inner.lock().unwrap().sessions.contains(&ticket.session) {
             return Err(Refusal::SessionOver);
         }
@@ -255,15 +268,16 @@ impl Core {
     /// The product's rules for `what`, and whose every object it names is.
     fn rules(&self, ctl: &Shared, ticket: Ticket, member: &str, what: &What<'_>) -> Result<Judged, Refusal> {
         let plain = |found| Ok(Judged { found, demand: None });
-        let asks = |found, class, key: String, about: String| Ok(Judged { found, demand: Some(Demand { class, key, about }) });
+        let asks_with = |found, class, key: String, about: String, items| Ok(Judged { found, demand: Some(Demand { class, key, about, items }) });
+        let asks = |found, class, key: String, about: String| asks_with(found, class, key, about, Vec::new());
         match what {
-            What::Instance { world, region } => {
+            What::Instance { world, region, account } => {
                 if !is_world_id(world) || !["eu", "us", "use", "jp"].contains(region) {
                     return Err(Refusal::Vrchat(VrchatRefusal::NotFound));
                 }
-                let me = ctl.view().vrchat_login.user.as_ref().map(|u| told(&u.display_name)).unwrap_or_default();
-                let about = tr!("a private instance of world {id} (region {region}), made by {account}", id = world, region = region, account = me);
-                asks(Found::Nothing, Class::Instances, format!("{world}|{region}"), about)
+                let me = ctl.view().vrchat_login.user.clone().filter(|u| u.id == *account).ok_or(Refusal::Vrchat(VrchatRefusal::SignedOut))?;
+                let about = tr!("a private instance of world {id} (region {region}), made by {account}", id = world, region = region, account = told(&me.display_name));
+                asks(Found::Nothing, Class::Instances, format!("{world}|{region}|{account}"), about)
             }
             What::Reserve { own } => {
                 if let Some(own) = own {
@@ -291,9 +305,9 @@ impl Core {
                 }
                 plain(Found::Game(live))
             }
-            What::Record { game, loan, serial } => {
+            What::Record { game, loan } => {
                 let live = self.live(ctl, ticket, game)?;
-                self.may_record(ctl, &live, *serial)?;
+                self.may_record(ctl, &live, None)?;
                 Self::routed(ctl, &live, *loan)?;
                 plain(Found::Game(live))
             }
@@ -312,8 +326,7 @@ impl Core {
             What::Place { game, pose } => {
                 let live = self.live(ctl, ticket, game)?;
                 let bounded = pose.iter().all(|v| v.is_finite() && v.abs() <= 100_000.0);
-                let loan = self.inner.lock().unwrap().loan.as_ref().filter(|l| l.game == **game).map(|l| l.id);
-                if !bounded || ctl.is_capturing() || ctl.sides.chosen() == Some(live.pid) || Self::routed(ctl, &live, loan).is_err() {
+                if !bounded || ctl.sides.chosen() == Some(live.pid) {
                     return Err(Refusal::NotFollowed);
                 }
                 Self::private(&live)?;
@@ -339,8 +352,9 @@ impl Core {
                 } else {
                     tr!("put the 3D picture of {world} on {environment}, unlisted", world = picture, environment = environment)
                 };
-                let key = format!("{}|{}|{public}|{}", record.recording, record.name, server.api());
-                asks(Found::Picture(dir, record), Class::Publish, key, about)
+                let key = format!("{}|{}|{public}|{}|{}", record.recording, record.name, server.api(), self.library.result_of(&dir));
+                let items = vec![item_of(&dir)];
+                asks_with(Found::Picture(dir, record), Class::Publish, key, about, items)
             }
             What::Delete { capture, everything } => {
                 let (dir, record) = self.own_dir(ctl, ticket, capture)?;
@@ -352,12 +366,14 @@ impl Core {
                     tr!("delete the recording behind the 3D picture of {world}, keeping its 3D view", world = picture)
                 };
                 let key = format!("{}|{}|{everything}", record.recording, record.name);
-                asks(Found::Picture(dir, record), Class::Delete, key, about)
+                let items = vec![item_of(&dir)];
+                asks_with(Found::Picture(dir, record), Class::Delete, key, about, items)
             }
             What::Label { world, label, on, reason } => {
                 self.labelled(member, world)?;
-                // The labels the worlds page offers: nothing else of the feedback is the add-on's to give.
-                if !orbiters_contracts::world_feedback::labels().iter().any(|l| l.id == *label) || reason.is_some_and(|r| r.chars().count() > REASON) {
+                // The labels the worlds page offers: nothing else of the feedback is the add-on's to give, and no words with one
+                // taken back (the person is told of what is sent, whole).
+                if !orbiters_contracts::world_feedback::labels().iter().any(|l| l.id == *label) || reason.is_some_and(|r| r.chars().count() > REASON || !on && !r.trim().is_empty()) {
                     return Err(Refusal::NotOffered);
                 }
                 ctl.account_api_of(ticket.epoch).ok_or(Refusal::OrbitersSignedOut)?;
@@ -385,23 +401,25 @@ impl Core {
                 let (world, name, paths, capture) = self.own_media(ctl, ticket, member, media)?;
                 self.published_under(ctl, ticket, *server)?;
                 let environment = environment_name(*server);
-                let file = |p: &PathBuf| p.file_name().map(|n| told(&n.to_string_lossy())).unwrap_or_default();
+                // Those very files, as they are now: one changed since is another question. A capture's, its 3D view.
+                let hashes: Vec<String> = if capture {
+                    vec![self.library.result_of(&paths[0])]
+                } else {
+                    paths.iter().map(|p| self.library.hash_of(p).ok_or(Refusal::NotYours)).collect::<Result<_, _>>()?
+                };
                 let (class, about) = if capture {
                     let record = self.receipts.lock().unwrap().of(member).into_iter().find(|p| p.dir() == paths[0]);
                     let picture = record.map(|r| picture_name(&r)).unwrap_or_else(|| told(&name));
                     (Class::Publish, tr!("share the 3D view of {world} on {environment} for everyone, in place of the world's view there now", world = picture, environment = environment))
                 } else {
-                    let mut names: Vec<String> = paths.iter().take(NAMED).map(file).collect();
-                    if paths.len() > NAMED {
-                        names.push(tr!("{count} more", count = paths.len() - NAMED));
-                    }
-                    (Class::Pictures, tr!("share {count} of your VRChat pictures of {world} on {environment} for everyone: {names}", count = paths.len(), world = told(&name), environment = environment, names = names.join(", ")))
+                    (Class::Pictures, tr!("share {count} of your VRChat pictures of {world} on {environment} for everyone", count = paths.len(), world = told(&name), environment = environment))
                 };
-                let key = format!("{world}|{capture}|{}|{paths:?}", server.api());
-                asks(Found::Media { world, name, paths, capture }, class, key, about)
+                let key = format!("{world}|{capture}|{}|{paths:?}|{hashes:?}", server.api());
+                let items = paths.iter().map(|p| item_of(p)).collect();
+                asks_with(Found::Media { world, name, paths, capture, hashes }, class, key, about, items)
             }
             What::Projects => plain(Found::Nothing),
-            What::StopCapture { .. } | What::CloseGame { .. } | What::ReleaseGame { .. } | What::AbandonStart { .. } => Err(Refusal::NotAuthorised),
+            What::Undo | What::StopCapture { .. } | What::CloseGame { .. } | What::ReleaseGame { .. } | What::AbandonStart { .. } => Err(Refusal::NotAuthorised),
         }
     }
 
@@ -409,9 +427,9 @@ impl Core {
     /// Nothing is done here.
     pub(super) fn request(&self, ticket: Ticket, what: &What<'_>) -> Result<Option<Approval>, Refusal> {
         let ctl = self.ctl()?;
-        let Some(Demand { class, key, about }) = self.judged(&ctl, ticket, what)?.demand else { return Ok(None) };
+        let Some(Demand { class, key, about, items }) = self.judged(&ctl, ticket, what)?.demand else { return Ok(None) };
         let member = Self::member(&ctl, ticket.epoch)?;
-        let said = self.book.lock().unwrap().ask(&member, ticket.session, ticket.epoch, class, &key, &about);
+        let said = self.book.lock().unwrap().ask(&member, ticket.session, ticket.epoch, class, &key, &about, &items);
         if said == Said::Asked(true) {
             ctl.notify(NoticeKind::Info, tr!("An agent asks you: {what}", what = about));
         }
@@ -454,6 +472,35 @@ impl Core {
             Refusal::Paused => May::Wait,
             _ => May::Drop,
         })
+    }
+
+    /// What undoing something of `ticket`'s on Orbiters asks.
+    pub(super) fn undo(&self, ticket: Ticket) -> Arc<dyn Fn() -> Result<Sending, May> + Send + Sync> {
+        let me = self.me.clone();
+        Arc::new(move || me.upgrade().ok_or(May::Drop)?.step(ticket, &What::Undo, None))
+    }
+
+    /// What is asked as a request of `ticket`'s is handed to the network: `judge`, then. Refused, why is in what comes with it.
+    pub(super) fn handoff(&self, judge: impl Fn(&Core) -> Result<Sending, Refusal> + Send + Sync + 'static) -> (Handoff, Arc<Mutex<Option<Refusal>>>) {
+        let (me, why) = (self.me.clone(), Arc::<Mutex<Option<Refusal>>>::default());
+        let said = why.clone();
+        let handoff = Handoff::new(move || {
+            let judged = me.upgrade().ok_or(Refusal::Closing).and_then(|core| judge(&core));
+            judged.map(drop).map_err(|refusal| {
+                *said.lock().unwrap() = Some(refusal);
+                super::super::paced_publish::over()
+            })
+        })
+        .with_wire(self.wire());
+        (handoff, why)
+    }
+
+    /// What a test wants done as a request is about to go, after all that is before it.
+    pub(super) fn wire(&self) -> crate::controller::through::Wire {
+        #[cfg(test)]
+        return self.wire.lock().unwrap().clone();
+        #[cfg(not(test))]
+        None
     }
 
     /// What `approval` was for is over, as `outcome` says.
@@ -513,8 +560,8 @@ impl Core {
     /// What `media` names: the world, its name, and its files; one capture of the add-on's own, or the person's pictures of a
     /// Unity project's world.
     fn own_media(&self, ctl: &Shared, ticket: Ticket, member: &str, media: &[MediaHandle]) -> Result<(String, String, Vec<PathBuf>, bool), Refusal> {
-        if media.is_empty() || media.len() > PICTURES {
-            return Err(if media.is_empty() { Refusal::NotYours } else { Refusal::NotOffered });
+        if media.is_empty() || media.len() > SHARED_AT_ONCE {
+            return Err(if media.is_empty() { Refusal::NotYours } else { Refusal::TooMany(SHARED_AT_ONCE) });
         }
         let chosen: Vec<(String, String, PathBuf, bool)> = {
             let inner = self.inner.lock().unwrap();
@@ -835,4 +882,13 @@ pub(super) fn environment_name(server: Server) -> &'static str {
 fn picture_name(record: &receipts::Picture) -> String {
     let name = record.world.as_ref().map(|(_, name)| told(name)).filter(|n| !n.is_empty()).unwrap_or_else(|| told(&record.name));
     format!("{name} ({})", crate::pages::local_time_unix(record.at))
+}
+
+/// A file (or a picture's folder) as the person finds it: its whole name, told from another of the same name by where it is.
+fn item_of(path: &Path) -> Item {
+    let plain = |name: &std::ffi::OsStr| super::consent::flat(&name.to_string_lossy()).chars().take(FILE_NAME).collect::<String>();
+    let meta = std::fs::metadata(path).ok();
+    let at = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let folder = path.parent().map(|p| super::consent::flat(&p.to_string_lossy())).unwrap_or_default();
+    Item { name: path.file_name().map(plain).unwrap_or_default(), folder, bytes: meta.filter(|m| m.is_file()).map_or(0, |m| m.len()), at }
 }

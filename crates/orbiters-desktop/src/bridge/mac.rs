@@ -18,20 +18,7 @@ pub use orbiters_core::mac_windows::{most_covered, whole_display, Frame, MacWind
 #[cfg(target_os = "macos")]
 pub use orbiters_core::mac_windows::{display_frame, display_of, front_window, windows};
 
-/// The title bar of the engine's windows, in points (measured: a 640 x 360 content in a 640 x 392 frame).
-pub const TITLE_BAR_POINTS: f64 = 32.0;
-
-/// The game's window among a window server's: the largest ordinary one (layer 0) at least 320 x 200 points, never the
-/// engine's 400 x 225 splash (measured at every start), the crash box (195 x 138) or the 1470 x 33 strips it keeps off
-/// screen. A window macOS does not show is not the game's yet.
-pub fn game_window(windows: &[MacWindow], owner: u32) -> Option<MacWindow> {
-    windows
-        .iter()
-        .filter(|w| w.owner == owner && w.layer == 0 && w.on_screen && w.height > TITLE_BAR_POINTS)
-        .filter(|w| w.width >= 320.0 && w.height - TITLE_BAR_POINTS >= 200.0 && !(w.width == 400.0 && w.height == 225.0))
-        .max_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height)))
-        .copied()
-}
+pub use orbiters_core::mac_sight::{game_window, TITLE_BAR_POINTS};
 
 /// The content of `window` in backing pixels at `scale`, its title bar of `title` points left out.
 pub fn content_pixels(window: &MacWindow, scale: f64, title: f64) -> (u32, u32) {

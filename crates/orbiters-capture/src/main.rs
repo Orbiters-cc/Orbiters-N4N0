@@ -218,6 +218,7 @@ fn cli_record(args: &[String]) -> anyhow::Result<()> {
             tracking_hz: flag(args, "--tracking-hz").and_then(|p| p.parse().ok()),
             calibration: None,
         },
+        segment: 0,
     };
     let mut source = match &source_spec {
         SourceSpec::TestPattern { width, height, fps, depth_every, frames } => {
@@ -368,7 +369,7 @@ fn start_session(start: Box<StartCapture>, source: Option<Box<dyn FrameSource>>,
     match opened.and_then(|source| Ok((CaptureSession::start(&start, source.describe(), &source.folder_hint())?, source))) {
         Ok((session, source)) => {
             let described = source.describe();
-            out.emit(&WorkerEvent::Started { session_dir: session.dir(), source: described.clone() });
+            out.emit(&WorkerEvent::Started { session_dir: session.dir(), source: described.clone(), segment: start.segment });
             let mut running = Running { session, source, start, told: Told::default(), described };
             // After `Started`: an error before it would end the start in the service.
             tell(out, &mut running);
@@ -639,6 +640,7 @@ mod tests {
             consent: ConsentInfo::default(),
             folder_name: None,
             performance: PerformanceSpec { tracking_hz: Some(90.0), ..Default::default() },
+            segment: 0,
         };
         let lobby = WorldInfo { name: Some("Lobby".into()), ..Default::default() };
         keep_current(&mut start, &WorkerCommand::SetWorld { world: Some(lobby.clone()) });

@@ -45,6 +45,8 @@ pub fn start(host: Arc<dyn Host>, published: Published) -> Option<Arc<dyn AddOn>
     bridge.keep_journal(&super::journal::Journal::file());
     bridge.keep_maps(orbiters_core::paths::config_dir().join("bridge-maps"));
     bridge.projects.set_host(Arc::new(RealProjectsHost(host.clone())));
+    let pausing = host.clone();
+    bridge.set_pause(Arc::new(move || pausing.pause_pressed()));
     let keeper = Keeper::for_service(bridge, Arc::new(RealFlag(host)), published);
     keeper.start();
     Some(Arc::new(keeper))

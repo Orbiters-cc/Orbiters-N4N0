@@ -83,6 +83,9 @@ pub struct StartCapture {
     /// What to record besides the frames.
     #[serde(default)]
     pub performance: PerformanceSpec,
+    /// The service's own number of this start, which `Started` says again: whose a folder is, is told by the start it answers.
+    #[serde(default)]
+    pub segment: u64,
 }
 
 /// Performance streams of a session (avatar parameters arrive as `Osc` commands).
@@ -264,6 +267,9 @@ pub enum WorkerEvent {
     Started {
         session_dir: PathBuf,
         source: String,
+        /// Of the start it answers ([`StartCapture::segment`]), however late it comes.
+        #[serde(default)]
+        segment: u64,
     },
     Stats(CaptureStats),
     /// The avatar's hips as the latest colour frame's skeleton band gave them (world position, and rotation x, y, z,
@@ -340,6 +346,7 @@ mod tests {
             consent: ConsentInfo::default(),
             folder_name: None,
             performance: PerformanceSpec::default(),
+            segment: 0,
         }));
         let line = c.to_line();
         assert!(line.contains(r#""cmd":"start""#) && line.contains(r#""kind":"spout""#));

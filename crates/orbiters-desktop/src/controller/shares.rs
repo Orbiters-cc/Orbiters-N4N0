@@ -1301,8 +1301,8 @@ fn share_with_once(
     if let (Some(sent), Ok(now)) = (&sent_edits, edits_now(entry)) {
         if now.as_deref() != Some(sent.as_str()) {
             if request.public {
-                let withdraw = shares::Unshare { public: true, recipients: Vec::new(), all: false };
-                if let Err(e) = to.take_back(kind, id, &withdraw) {
+                // What this very work put there: the item it uploaded, as it uploaded it.
+                if let Err(e) = to.take_back(kind, id, (kind == Kind::Capture).then_some(1)) {
                     step(steps, &format!("could not take it back from the public ({e})"), &mut at); // i18n: not shown
                 }
             }
@@ -1702,7 +1702,10 @@ pub(crate) mod tests {
                     }
                 }
                 let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
+                if reader.read_exact(&mut body).is_err() {
+                    // Called off as it was to go.
+                    continue;
+                }
                 let request = line.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
                 log.lock().unwrap().push((request.clone(), body));
                 let matching: Vec<usize> = answers.iter().enumerate().filter(|(_, (start, ..))| request.starts_with(start)).map(|(i, _)| i).collect();
@@ -2019,7 +2022,7 @@ pub(crate) mod tests {
         let over = std::sync::Arc::new(AtomicBool::new(false));
         let leave = || {
             let over = over.clone();
-            Leave::Asked(std::sync::Arc::new(move || if over.load(Ordering::SeqCst) { anyhow::bail!("over") } else { Leave::Person.now() }))
+            Leave::Asked { send: std::sync::Arc::new(move || if over.load(Ordering::SeqCst) { anyhow::bail!("over") } else { Leave::Person.now() }), undo: std::sync::Arc::new(|| Leave::Person.now()), wire: None }
         };
         let revokes = |s: &Path| {
             let made = prepared(s);
@@ -2641,7 +2644,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
         ctl.osc_values.lock().unwrap().latest.record("/avatar/parameters/NSFW/Toggle".into(), vec![orbiters_core::osc::OscValue::Bool(false)], 0);
-        ctl.on_worker_event(orbiters_core::protocol::WorkerEvent::Started { session_dir: dir.clone(), source: "fixture".into() });
+        ctl.on_worker_event(orbiters_core::protocol::WorkerEvent::Started { session_dir: dir.clone(), source: "fixture".into(), segment: 0 });
         let content = Content::read(&dir);
         assert!(content.explicit);
         assert_eq!(content.explicit_reasons, ["osc-parameter:NSFW/Toggle"]);

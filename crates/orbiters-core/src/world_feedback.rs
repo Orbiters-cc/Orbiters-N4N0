@@ -292,6 +292,9 @@ pub struct Pending {
     /// then, and not kept past this run of the app (`None`: the person's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<Origin>,
+    /// What the add-on asked for that is in it, by its own numbers.
+    #[serde(skip)]
+    pub asks: Vec<u64>,
 }
 
 /// Which session of the add-on's asked, under which identity.
@@ -436,8 +439,10 @@ impl Queue {
         self.push_from(world, action, now_ms, to, None);
     }
 
-    /// [`Queue::push_to`] for who asked: entries of one origin go together, never with another's nor the person's.
-    pub fn push_from(&mut self, world: &str, action: Action, now_ms: u64, to: Stamp, from: Option<Origin>) {
+    /// [`Queue::push_to`] for who asked (`from`: the add-on, and the number of what it asked): entries of one origin go
+    /// together, never with another's nor the person's.
+    pub fn push_from(&mut self, world: &str, action: Action, now_ms: u64, to: Stamp, from: Option<(Origin, u64)>) {
+        let (from, ask) = (from.map(|f| f.0), from.map(|f| f.1));
         let due = now_ms + COALESCE.as_millis() as u64;
         match action {
             Action::Set(set) => {
@@ -448,11 +453,12 @@ impl Queue {
                     p.due = p.due.max(due);
                     // Another number: an answer to the values sent before does not take these later ones away.
                     p.op = next_op();
+                    p.asks.extend(ask);
                     return;
                 }
-                self.items.push(Pending { world: world.into(), action: Action::Set(set), since: now_ms, due, tries: 0, to: Some(to), op: next_op(), from });
+                self.items.push(Pending { world: world.into(), action: Action::Set(set), since: now_ms, due, tries: 0, to: Some(to), op: next_op(), from, asks: ask.into_iter().collect() });
             }
-            other => self.items.push(Pending { world: world.into(), action: other, since: now_ms, due: now_ms, tries: 0, to: Some(to), op: next_op(), from }),
+            other => self.items.push(Pending { world: world.into(), action: other, since: now_ms, due: now_ms, tries: 0, to: Some(to), op: next_op(), from, asks: ask.into_iter().collect() }),
         }
     }
 

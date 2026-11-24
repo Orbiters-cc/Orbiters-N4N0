@@ -33,26 +33,9 @@ const ENGINE_LOG_LOOK: usize = 8 << 20;
 const LOOK_EVERY: Duration = Duration::from_millis(700);
 /// How often the bridge looks for a VRChat that is not its own, while none of its own runs.
 const OTHERS_EVERY: Duration = Duration::from_secs(1);
-/// The game draws while the frames it presented or showed grew within this (the engine counts shown frames every 2 s; its
-/// window server says its presents every 60 of them or so, about every 3 s at the game's usual rate).
-const DRAWING_WITHIN: Duration = Duration::from_secs(15);
-
 /// When process `pid` started (Unix seconds), while it runs.
 fn birth(pid: u32) -> Option<u64> {
     process(pid).map(|p| p.birth.0)
-}
-
-/// The engine's window server the launcher `launcher` started (its child `wsd`), with its birth.
-fn window_server(launcher: u32) -> Option<(u32, (u64, u32))> {
-    let mut system = sysinfo::System::new();
-    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
-    let pid = system
-        .processes()
-        .values()
-        .find(|p| p.parent() == Some(sysinfo::Pid::from_u32(launcher)) && p.name().to_string_lossy() == "wsd")
-        .map(|p| p.pid().as_u32())?;
-    let found = process(pid).filter(|p| p.parent == launcher)?;
-    Some((pid, found.birth))
 }
 
 /// Which file a path is now (device, inode), to tell it from one put at its path since.
@@ -61,6 +44,8 @@ fn file_key(meta: &std::fs::Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+use orbiters_core::mac_process::window_server;
+use orbiters_core::mac_sight::{drawing, grown, Drawing};
 pub(crate) use orbiters_core::vrchat_head::log_of_launch;
 
 /// Whether the log's world state says the local player arrived in the destination of the launch link `link` (its world
@@ -108,32 +93,6 @@ struct EngineLog {
     /// The windows its window server says it shows, and the last line not whole yet.
     windows: native::EngineWindows,
     line: Vec<u8>,
-}
-
-/// Whether the game draws: the frames its Game session's record says it has shown, as they grow.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Drawing {
-    /// No count yet, or one that lost its continuity: nothing proven either way.
-    Unknown,
-    /// The count grew within [`DRAWING_WITHIN`].
-    Yes,
-    /// The count stopped growing.
-    Stalled,
-}
-
-/// What the frames say at `now`: the shown frames of the Game session's record (`continuous` while counted whole, last grown
-/// at `shown_grew`) and the presents of this start's window server (last grown at `presents_grew`). Either growing is a game
-/// that draws. A covered window or a locked screen shows nothing while the game still presents, so only both stalled is a
-/// frozen game, and only when the presents are known.
-pub(crate) fn drawing(continuous: Option<bool>, shown_grew: Option<Instant>, presents_grew: Option<Instant>, now: Instant) -> Drawing {
-    let recent = |at: Option<Instant>| at.is_some_and(|at| now.duration_since(at) <= DRAWING_WITHIN);
-    if (continuous == Some(true) && recent(shown_grew)) || recent(presents_grew) {
-        Drawing::Yes
-    } else if presents_grew.is_some() {
-        Drawing::Stalled
-    } else {
-        Drawing::Unknown
-    }
 }
 
 #[derive(Default)]
@@ -408,11 +367,6 @@ impl MacGame {
             other => common_failure(&other).unwrap_or_else(|| Failure::new("close_failed", format!("{other:?}"), "Tell the person.")), // i18n: not shown
         })
     }
-}
-
-/// Whether a count grew: from one already read of this launch, never from none (a first count, even 0, proves nothing).
-pub(crate) fn grown(before: Option<u64>, now: u64) -> bool {
-    before.is_some_and(|before| now > before)
 }
 
 /// Reads what the held engine log gained since the last read, up to [`ENGINE_LOG_LOOK`] at a time (the rest next time).

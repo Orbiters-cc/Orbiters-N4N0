@@ -681,11 +681,15 @@ fn what_agents_may_do_is_switched_and_answered_in_the_card() {
     h.snap.settings.experimental.vrchat_bridge = true;
     h.snap.addon_consent = Consent {
         allowed: vec![Class::Labels],
-        requests: vec![Request { id: 7, class: Class::Publish, about: "made-up picture".into(), at: 1_795_000_000 }],
+        requests: vec![Request { id: 7, class: Class::Publish, about: "made-up picture".into(), items: (0..9).map(|i| crate::addon::shown::Item { name: format!("made-up {i}.png"), folder: format!("C:/made-up {i}"), bytes: 1_500_000, at: 0 }).collect(), at: 1_795_000_000 }],
         uses: vec![Use { at: 1_795_000_000, class: Class::Labels, about: "made-up label".into(), outcome: Outcome::Stopped, id: 1 }],
         held: false,
     };
     let texts = super::super::rest::texts(&h.open("vrchat.bridge"));
+    // verify3-r24 B5: every file it is about, each told from another.
+    for i in 0..9 {
+        assert!(texts.contains(&format!("made-up {i}.png  ·  C:/made-up {i}  ·  1.5 MB")), "{i}: {texts}");
+    }
     for said in ["An agent asks you: made-up picture", "What agents may do", "Make private instances", "Label worlds", "Publish to Orbiters", "Delete its own pictures' files", "Switch Orbiters' environment", "Share your VRChat pictures", "made-up label (called off)"] {
         assert!(texts.contains(said), "{said}: {texts}");
     }

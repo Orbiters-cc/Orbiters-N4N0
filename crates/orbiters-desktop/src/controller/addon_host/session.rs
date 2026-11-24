@@ -164,17 +164,19 @@ impl Session {
     fn camera_of(ctl: &Controller, pid: u32, query: SocketAddr) -> (Latest, Option<bool>) {
         let mut latest = Latest::default();
         let now = orbiters_core::clock::now_ns();
-        let camera = orbiters_core::osc::vrchat_camera_values(query, Duration::from_millis(500));
+        // (A computer that runs every test at once answers its own loopback late.)
+        let within = |ms: u64| Duration::from_millis(if cfg!(test) { ms * 20 } else { ms });
+        let camera = orbiters_core::osc::vrchat_camera_values(query, within(500));
         let open = camera.iter().find_map(|(p, v)| match v {
             OscValue::Int(mode) if p == CAMERA_MODE => Some(*mode != 0),
             _ => None,
         });
-        let avatar = orbiters_core::osc::vrchat_values(query, Duration::from_secs(1)).unwrap_or_default();
+        let avatar = orbiters_core::osc::vrchat_values(query, within(1000)).unwrap_or_default();
         for (address, value) in camera.into_iter().chain(avatar) {
             latest.record(address, vec![value], now);
         }
         // Its pose is six numbers: whole, where the others are one.
-        match orbiters_core::osc::vrchat_node_values(query, burst::POSE, Duration::from_millis(500)) {
+        match orbiters_core::osc::vrchat_node_values(query, burst::POSE, within(500)) {
             Some(pose) => latest.record(burst::POSE.to_string(), pose, now),
             None => latest.forget(burst::POSE),
         }

@@ -807,18 +807,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// R6: no start of the bridge's carries its place where there are several profiles, refused before anything is made; with the
-    /// default profile alone, and again once the last other one is off Home's choice, it starts as it always did.
+    /// R6, judged by the app (`controller/addon_host/tests_permit.rs` has the rule): told as what it is.
     #[test]
-    fn the_bridge_starts_none_where_there_are_several_profiles() {
-        let ctl = Controller::new(orbiters_core::settings::Settings::default());
-        let machine = ctl.launcher_machine_now();
-        let code = || one_profile(&ctl, &machine).err().map(|f| f.code);
-        assert_eq!(code(), None);
-        ctl.update_settings(|s| s.launch.profiles.extend([(0, "Sample Me".into()), (1, "Sample Alt".into())]));
-        assert_eq!(code(), Some("several_profiles"));
-        ctl.launcher_do(orbiters_core::launcher::Action::ForgetProfile { profile: 1 });
-        assert_eq!(code(), None);
+    fn several_profiles_are_told() {
+        assert_eq!(start_failure(Refusal::SeveralProfiles).code, "several_profiles");
     }
 
     /// The verifier's cases: the launcher is the record's only with its recorded birth (a reused process number is not),

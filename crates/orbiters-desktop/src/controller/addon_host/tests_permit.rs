@@ -544,7 +544,7 @@ fn an_effect_does_not_happen_once_anything_it_stands_on_is_gone() {
 #[test]
 fn what_is_taken_away_waits_for_the_effect_under_way() {
     for (how, take) in [
-        ("pause", (|b: &Bench, _: u64| drop(b.core.command(Command::Pause))) as fn(&Bench, u64)),
+        ("pause", (|b: &Bench, _: u64| assert!(!b.core.command(Command::Pause))) as fn(&Bench, u64)),
         ("the session's end", |b, session| b.core.close(session)),
         ("another member", |b, _| {
             b.ctl.sign_in_for_test("b");
@@ -884,7 +884,7 @@ fn m1_a_game_is_seen_only_while_it_may_be_and_while_it_is_there() {
     r.b.core.inner.lock().unwrap().games[0].look_again();
     let gone = r.a.game(&r.game).unwrap();
     assert_eq!((gone.pid, gone.osc, gone.account, gone.place.in_world), (None, None, None, false));
-    assert_eq!(r.a.authority().allowed, true);
+    assert!(r.a.authority().allowed);
     r.a.end();
     assert_eq!(r.a.authority(), Authority::default(), "over");
 }
@@ -963,7 +963,7 @@ fn m4_a_question_says_exactly_what_and_what_comes_of_it() {
     r.yes();
     r.a.publish(&r.capture, true).unwrap();
     r.until("published", || r.b.ctl.view().addon_consent.uses.first().is_some_and(|u| u.outcome == Outcome::Done));
-    assert_eq!(*r.b.published.lock().unwrap(), [r.dir.clone()]);
+    assert_eq!(*r.b.published.lock().unwrap(), std::slice::from_ref(&r.dir));
 }
 
 /// M8: two requests at once make one instance; one that came to nothing gives its turn back.
@@ -1044,7 +1044,7 @@ fn m6_a_shared_starts_arrival_is_the_host_s_own_to_see() {
 fn verify3_b1_claim_instance_pause_at_handoff() {
     let r = Rig::new("v3b1");
     let core = r.b.core.clone();
-    *r.b.outside.at_send.lock().unwrap() = Some(Arc::new(move || drop(core.command(Command::Pause))));
+    *r.b.outside.at_send.lock().unwrap() = Some(Arc::new(move || assert!(!core.command(Command::Pause))));
     assert_eq!(r.a.create_private_instance(WORLD, "eu").err(), Some(Refusal::Paused));
     assert!(r.b.core.is_held());
     assert!(r.b.vrchat.lock().unwrap().is_empty(), "made after Pause returned");
@@ -1323,7 +1323,7 @@ fn verify3_b7_claim_wait_for_unidentified_personal_profile() {
 #[test]
 fn verify4_tail_recorded_after_its_game_left_is_the_person_s() {
     // Seen as it records, as it is split, and as a split's worker answers.
-    for seen in [(|r: &Rig| r.b.core.tick()) as fn(&Rig), |r| drop(r.b.ctl.segment_may_start(5, 6)), |r| drop(r.b.worker_started(5, "2026-11-23_10-02-00_Third"))] {
+    for seen in [(|r: &Rig| r.b.core.tick()) as fn(&Rig), |r| assert!(!r.b.ctl.segment_may_start(5, 6)), |r| drop(r.b.worker_started(5, "2026-11-23_10-02-00_Third"))] {
         let r = Rig::new("v4tail");
         r.recording();
         let last = r.b.worker_started(5, "2026-11-23_10-01-00_Second");
@@ -1334,12 +1334,12 @@ fn verify4_tail_recorded_after_its_game_left_is_the_person_s() {
         r.b.core.tick();
         r.b.idle();
         let listed: Vec<PathBuf> = r.a.captures().into_iter().map(|c| c.dir).collect();
-        assert_eq!(listed, [r.dir.clone()], "the one it was writing is nobody's but the person's");
+        assert_eq!(listed, std::slice::from_ref(&r.dir), "the one it was writing is nobody's but the person's");
         // Its handle names what came before it, and never that folder.
         assert_eq!(r.a.capture(&r.capture).unwrap().dir, Some(r.dir.clone()));
         r.a.publish(&r.capture, true).unwrap();
         r.until("published", || !r.b.core.pacer.busy());
-        assert_eq!(*r.b.published.lock().unwrap(), [r.dir.clone()]);
+        assert_eq!(*r.b.published.lock().unwrap(), std::slice::from_ref(&r.dir));
         // The next run of the app neither.
         let again = r.b.another_run();
         again.grant(true);
@@ -1390,7 +1390,9 @@ fn a_mac_s_start_is_refused_where_there_are_several_profiles() {
     let a = b.core.open();
     let reserved = || a.reserve_start(None).err();
     assert_eq!(reserved(), None);
-    let shared = Start { seat: Seat::Shared { profile: None }, to: To::Home, width: 1280, height: 720 };
+    let (instance, epoch) = (InstanceHandle::issue(), b.ctl.identity_epoch());
+    b.core.inner.lock().unwrap().instances.push(Instance { handle: instance.clone(), session: a.id(), epoch, world: WORLD.into(), instance: format!("7~private({USR})~region(eu)"), made: Instant::now() });
+    let shared = Start { seat: Seat::Shared { profile: None }, to: To::Made(instance), width: 1280, height: 720 };
     b.ctl.update_settings(|s| s.launch.profiles.extend([(0, "Sample Me".into()), (1, "Sample Alt".into())]));
     let spawned = b.outside.times("spawn");
     assert_eq!((reserved(), a.start_game(None, &shared).err()), (Some(Refusal::SeveralProfiles), Some(Refusal::SeveralProfiles)));

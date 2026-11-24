@@ -419,7 +419,7 @@ impl Host for Session {
         let left: Vec<u32> = roster.iter().filter(|r| r.driver == Driver::Left).map(|r| r.pid).collect();
         let mut others: Vec<u32> = roster.iter().map(|r| r.pid).filter(|p| own(*p).is_none() && !left.contains(p)).collect();
         let mut known = ctl.sides.roster_known();
-        if let Some(pids) = self.core.mac(|mac| super::super::launcher::Machine::running(mac)) {
+        if let Some(pids) = self.core.mac(super::super::launcher::Machine::running) {
             // A Mac's game is the engine's: whose it is, its launch says.
             known = true;
             let own: Vec<(u32, GameHandle)> = {

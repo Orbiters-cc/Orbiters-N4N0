@@ -67,6 +67,8 @@ pub(super) struct Pretend {
     fails: AtomicBool,
     /// Where this computer is a Mac.
     pub mac: std::sync::OnceLock<MacMachine>,
+    /// The session of Home's whose picture is lost.
+    pub lost: Mutex<Option<String>>,
 }
 
 impl Machine for Pretend {
@@ -78,6 +80,9 @@ impl Machine for Pretend {
     }
     fn as_mac(&self) -> Option<&MacMachine> {
         self.mac.get()
+    }
+    fn picture_lost(&self) -> Option<String> {
+        self.lost.lock().unwrap().clone()
     }
     fn start(&self, args: &[String]) -> Result<(), String> {
         self.started.lock().unwrap().push(args.to_vec());
@@ -555,7 +560,10 @@ fn requests() -> Vec<(&'static str, Kind, Ask)> {
         ("world_media", Plain, |s, _| s.world_media(WORLD).map(drop)),
         ("share_media", Named, |s, p| s.share_media(std::slice::from_ref(&p.media))),
         ("share_media", Named, |s, _| s.share_media(&[])),
-        ("projects_changed", Plain, |s, _| ok(s.projects_changed())),
+        ("projects_changed", Plain, |s, _| {
+            s.projects_changed();
+            Ok(())
+        }),
     ]
 }
 
@@ -1237,7 +1245,7 @@ fn a_start_s_command_line_is_the_app_s_own() {
 /// add-on's, to be closed.
 #[test]
 fn verify4_stop_gives_the_main_game_back_to_the_person() {
-    for off in [(|b: &Bench| drop(b.core.command(Command::Stop))) as fn(&Bench), |b| {
+    for off in [(|b: &Bench| assert!(!b.core.command(Command::Stop))) as fn(&Bench), |b| {
         b.ctl.update(|s| s.settings.experimental.vrchat_bridge = false);
         b.core.tick();
     }] {
@@ -1278,8 +1286,10 @@ fn verify4_home_s_starts_take_back_a_start_reserved_for_the_add_on() {
         ("Play there", Action::Play { mode, destination: Some(there()) }),
         ("PlayOn", Action::PlayOn { mode, profile: 3 }),
         ("PlayAt", Action::PlayAt { mode, profile: 3, destination: there() }),
+        ("a lost game started again", Action::RestartLostGame { session: "lost".into() }),
     ] {
         let b = bench("v4home");
+        *b.machine.lost.lock().unwrap() = Some("lost".into());
         let a = b.core.open();
         let lease = LeaseHandle::issue();
         let epoch = b.ctl.identity_epoch();

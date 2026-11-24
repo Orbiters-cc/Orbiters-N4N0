@@ -1683,51 +1683,61 @@ pub(crate) mod tests {
         let api = Api::at(&format!("http://{}/", listener.local_addr().unwrap()));
         let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
+        let answers = std::sync::Arc::new(Mutex::new(answers));
         std::thread::spawn(move || {
-            let mut answers = answers;
             for mut stream in listener.incoming().flatten() {
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let (mut line, mut length) = (String::new(), 0);
-                if reader.read_line(&mut line).is_err() {
-                    continue;
-                }
-                loop {
-                    let mut header = String::new();
-                    reader.read_line(&mut header).unwrap();
-                    if header.trim().is_empty() {
-                        break;
+                let (answers, log) = (answers.clone(), log.clone());
+                // Each on its own: whoever else finds this port (a test's client looking for its server of before) and says
+                // nothing keeps nobody waiting.
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let (mut line, mut length) = (String::new(), 0);
+                    if reader.read_line(&mut line).is_err() {
+                        return;
                     }
-                    if let Some(v) = header.to_ascii_lowercase().strip_prefix("content-length:") {
-                        length = v.trim().parse().unwrap();
+                    loop {
+                        let mut header = String::new();
+                        if reader.read_line(&mut header).is_err() {
+                            return;
+                        }
+                        if header.trim().is_empty() {
+                            break;
+                        }
+                        if let Some(v) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                            length = v.trim().parse().unwrap();
+                        }
                     }
-                }
-                let mut body = vec![0; length];
-                if reader.read_exact(&mut body).is_err() {
-                    // Called off as it was to go.
-                    continue;
-                }
-                let request = line.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
-                log.lock().unwrap().push((request.clone(), body));
-                let matching: Vec<usize> = answers.iter().enumerate().filter(|(_, (start, ..))| request.starts_with(start)).map(|(i, _)| i).collect();
-                let (status, answer) = match matching.as_slice() {
-                    [] => (200, "{}".to_string()),
-                    [only] => (answers[*only].1, answers[*only].2.clone()),
-                    [first, ..] => {
-                        let (_, status, answer) = answers.remove(*first);
-                        (status, answer)
+                    let mut body = vec![0; length];
+                    if reader.read_exact(&mut body).is_err() {
+                        // Called off as it was to go.
+                        return;
                     }
-                };
-                if status == 0 {
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
-                    continue;
-                }
-                // As Orbiters' limiter: a refusal for coming too often says when to come back.
-                let wait = if status == 429 { "Retry-After: 1200\r\n" } else { "" };
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\n{wait}Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
-                    answer.len()
-                );
+                    let request = line.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+                    let (status, answer) = {
+                        let mut answers = answers.lock().unwrap();
+                        log.lock().unwrap().push((request.clone(), body));
+                        let matching: Vec<usize> = answers.iter().enumerate().filter(|(_, (start, ..))| request.starts_with(start)).map(|(i, _)| i).collect();
+                        match matching.as_slice() {
+                            [] => (200, "{}".to_string()),
+                            [only] => (answers[*only].1, answers[*only].2.clone()),
+                            [first, ..] => {
+                                let (_, status, answer) = answers.remove(*first);
+                                (status, answer)
+                            }
+                        }
+                    };
+                    if status == 0 {
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                        return;
+                    }
+                    // As Orbiters' limiter: a refusal for coming too often says when to come back.
+                    let wait = if status == 429 { "Retry-After: 1200\r\n" } else { "" };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\n{wait}Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                        answer.len()
+                    );
+                });
             }
         });
         (api, seen)

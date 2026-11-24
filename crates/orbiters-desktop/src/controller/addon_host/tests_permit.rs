@@ -469,6 +469,43 @@ fn every_effect_is_in_the_table() {
     assert_eq!(named, What::NAMES);
 }
 
+/// How often `case` was made with `gone` taken away `at` the last moment, and whether there was such a moment.
+fn made(case: &Case, at: At, gone: Option<Gone>) -> (usize, bool) {
+    let r = Arc::new(Rig::new(&format!("{}-{gone:?}", case.name)));
+    (case.ready)(&r);
+    let before = (case.made)(&r);
+    let reached = Arc::new(AtomicBool::new(false));
+    let take = {
+        let (weak, reached) = (Arc::downgrade(&r), reached.clone());
+        move || {
+            if !reached.swap(true, Ordering::SeqCst) {
+                if let (Some(r), Some(gone)) = (weak.upgrade(), gone) {
+                    gone.take(&r);
+                }
+            }
+        }
+    };
+    match at {
+        Judged => {
+            let name = case.name;
+            *r.b.core.between.lock().unwrap() = Some(Arc::new(move |judged: &str| {
+                if judged == name {
+                    take();
+                }
+            }));
+        }
+        Wire => *r.b.core.wire.lock().unwrap() = Some(Arc::new(take)),
+        Worker => *r.b.ctl.test_before_worker.lock().unwrap() = Some(Arc::new(take)),
+    }
+    (case.ask)(&r);
+    let made = (case.made)(&r) - before;
+    *r.b.core.between.lock().unwrap() = None;
+    *r.b.core.wire.lock().unwrap() = None;
+    *r.b.ctl.test_before_worker.lock().unwrap() = None;
+    r.b.ctl.update(|s| s.capture.state = CaptureState::Idle);
+    (made, reached.load(Ordering::SeqCst))
+}
+
 /// Every effect, made, as far as it goes before what is outside: then again, with each thing it stands on taken away at the
 /// last moment there is. It is not done. What it does not stand on changes nothing.
 ///
@@ -482,53 +519,20 @@ fn an_effect_does_not_happen_once_anything_it_stands_on_is_gone() {
     let mut wrong: Vec<String> = Vec::new();
     for case in cases() {
         for at in case.at {
-            {
-                let r = Rig::new(&format!("made-{}", case.name));
-                (case.ready)(&r);
-                let before = (case.made)(&r);
-                (case.ask)(&r);
-                let made = (case.made)(&r) - before;
-                if made != 1 {
-                    wrong.push(format!("{} ({at:?}): made {made} times when nothing is taken away", case.name));
-                }
-                r.b.ctl.update(|s| s.capture.state = CaptureState::Idle);
-            }
-            for gone in ALL {
-                let r = Arc::new(Rig::new(&format!("{}-{gone:?}", case.name)));
-                (case.ready)(&r);
-                let before = (case.made)(&r);
-                let taken = Arc::new(AtomicBool::new(false));
-                let take = {
-                    let (weak, taken) = (Arc::downgrade(&r), taken.clone());
-                    move || {
-                        if !taken.swap(true, Ordering::SeqCst) {
-                            if let Some(r) = weak.upgrade() {
-                                gone.take(&r);
-                            }
-                        }
+            for gone in std::iter::once(None).chain(ALL.map(Some)) {
+                // Made although it may not be is wrong, whenever. A computer too busy to answer its own loopback in half a second
+                // starts nothing to judge, which proves nothing: tried again.
+                let expected = usize::from(gone.is_none_or(|g| case.not.contains(&g)));
+                let mut seen = (0, false);
+                for _ in 0..3 {
+                    seen = made(&case, *at, gone);
+                    if seen.0 > expected || seen == (expected, true) {
+                        break;
                     }
-                };
-                match at {
-                    Judged => {
-                        let name = case.name;
-                        *r.b.core.between.lock().unwrap() = Some(Arc::new(move |judged: &str| {
-                            if judged == name {
-                                take();
-                            }
-                        }));
-                    }
-                    Wire => *r.b.core.wire.lock().unwrap() = Some(Arc::new(take)),
-                    Worker => *r.b.ctl.test_before_worker.lock().unwrap() = Some(Arc::new(take)),
                 }
-                (case.ask)(&r);
-                let (made, expected) = ((case.made)(&r) - before, usize::from(case.not.contains(&gone)));
-                if made != expected || !taken.load(Ordering::SeqCst) {
-                    wrong.push(format!("{} ({at:?}), {gone:?} gone in between: made {made} times, not {expected} (judged: {})", case.name, taken.load(Ordering::SeqCst)));
+                if seen != (expected, true) {
+                    wrong.push(format!("{} ({at:?}), {gone:?} gone in between: made {} times, not {expected} (judged: {})", case.name, seen.0, seen.1));
                 }
-                *r.b.core.between.lock().unwrap() = None;
-                *r.b.core.wire.lock().unwrap() = None;
-                *r.b.ctl.test_before_worker.lock().unwrap() = None;
-                r.b.ctl.update(|s| s.capture.state = CaptureState::Idle);
             }
         }
     }

@@ -465,17 +465,20 @@ pub(super) fn oscquery() -> u16 {
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let mut stream = stream;
-            let mut head = [0u8; 2048];
-            let n = stream.read(&mut head).unwrap_or(0);
-            let body = if String::from_utf8_lossy(&head[..n]).starts_with("GET /usercamera/Pose") {
-                r#"{"FULL_PATH":"/usercamera/Pose","TYPE":"ffffff","VALUE":[1.0,2.0,3.0,0.0,0.0,0.0]}"#
-            } else if String::from_utf8_lossy(&head[..n]).starts_with("GET /usercamera") {
-                r#"{"FULL_PATH":"/usercamera","CONTENTS":{"Mode":{"FULL_PATH":"/usercamera/Mode","TYPE":"i","VALUE":[2]}}}"#
-            } else {
-                r#"{"FULL_PATH":"/avatar","CONTENTS":{}}"#
-            };
-            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            // Each on its own: one that says nothing keeps nobody waiting.
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut head = [0u8; 2048];
+                let n = stream.read(&mut head).unwrap_or(0);
+                let body = if String::from_utf8_lossy(&head[..n]).starts_with("GET /usercamera/Pose") {
+                    r#"{"FULL_PATH":"/usercamera/Pose","TYPE":"ffffff","VALUE":[1.0,2.0,3.0,0.0,0.0,0.0]}"#
+                } else if String::from_utf8_lossy(&head[..n]).starts_with("GET /usercamera") {
+                    r#"{"FULL_PATH":"/usercamera","CONTENTS":{"Mode":{"FULL_PATH":"/usercamera/Mode","TYPE":"i","VALUE":[2]}}}"#
+                } else {
+                    r#"{"FULL_PATH":"/avatar","CONTENTS":{}}"#
+                };
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            });
         }
     });
     port

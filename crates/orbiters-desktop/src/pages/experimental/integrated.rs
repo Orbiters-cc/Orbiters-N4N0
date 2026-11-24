@@ -69,9 +69,10 @@ fn status_line(cx: &Cx) -> (String, egui::Color32) {
     }
 }
 
-/// A file a request is about, in one line: its whole name, where it is, and which it is.
+/// A file a request is about: its whole name, and under it where it is and which it is.
 pub(crate) fn item_line(item: &Item) -> String {
-    let mut line = format!("{}  ·  {}", item.name, item.folder);
+    let mut line = format!("{}
+{}", item.name, item.folder);
     if item.bytes > 0 {
         line += &format!("  ·  {:.1} MB", item.bytes as f64 / 1e6);
     }

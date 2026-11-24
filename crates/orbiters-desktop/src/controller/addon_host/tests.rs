@@ -281,6 +281,11 @@ pub(super) struct Bench {
 
 impl Drop for Bench {
     fn drop(&mut self) {
+        // What it had running ends with it.
+        self.ctl.update(|s| s.capture.state = CaptureState::Idle);
+        self.ctl.quitting.store(true, Ordering::Relaxed);
+        let osc = self.ctl.osc.lock().unwrap().take();
+        drop(osc);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

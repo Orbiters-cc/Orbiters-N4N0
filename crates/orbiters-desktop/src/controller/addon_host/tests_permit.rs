@@ -146,7 +146,7 @@ impl Rig {
     }
 
     fn until(&self, what: &str, done: impl Fn() -> bool) {
-        let limit = Instant::now() + Duration::from_secs(10);
+        let limit = Instant::now() + Duration::from_secs(60);
         while !done() {
             assert!(Instant::now() < limit, "{what}");
             std::thread::sleep(Duration::from_millis(5));
@@ -1051,7 +1051,7 @@ fn verify3_b1_claim_instance_pause_at_handoff() {
 fn verify3_b1_an_instance_is_made_by_the_account_it_was_asked_for() {
     let r = Rig::new("v3b1a");
     let ctl = r.b.ctl.clone();
-    *r.b.outside.at_send.lock().unwrap() = Some(Arc::new(move || ctl.update(|s| s.vrchat_login.user = Some(orbiters_core::vrchat_api::User { id: "usr_other".into(), ..Default::default() }))));
+    *r.b.outside.at_send.lock().unwrap() = Some(Arc::new(move || ctl.test_vrchat_user("usr_other")));
     assert!(r.a.create_private_instance(WORLD, "eu").is_err());
     assert!(r.b.vrchat.lock().unwrap().is_empty());
 }

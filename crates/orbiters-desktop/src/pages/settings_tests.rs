@@ -688,7 +688,8 @@ fn what_agents_may_do_is_switched_and_answered_in_the_card() {
     let texts = super::super::rest::texts(&h.open("vrchat.bridge"));
     // verify3-r24 B5: every file it is about, each told from another.
     for i in 0..9 {
-        assert!(texts.contains(&format!("made-up {i}.png  ·  C:/made-up {i}  ·  1.5 MB")), "{i}: {texts}");
+        assert!(texts.contains(&format!("made-up {i}.png
+C:/made-up {i}  ·  1.5 MB")), "{i}: {texts}");
     }
     for said in ["An agent asks you: made-up picture", "What agents may do", "Make private instances", "Label worlds", "Publish to Orbiters", "Delete its own pictures' files", "Switch Orbiters' environment", "Share your VRChat pictures", "made-up label (called off)"] {
         assert!(texts.contains(said), "{said}: {texts}");

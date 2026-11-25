@@ -419,7 +419,7 @@ impl super::Controller {
         // VRChat's camera must be open: OSC switches its mode once it is (to Stream, for Spout), nothing opens it
         // (VRChat's `/usercamera/Mode` changes nothing while the camera is closed, measured again 2026-11-06: it only stores what
         // the tree then says, no camera shows and a recording gets no frame; there is no endpoint to open it).
-        anyhow::ensure!(self.camera_open() != Some(false), orbiters_n4n0::platform::CAMERA_CLOSED);
+        anyhow::ensure!(self.camera_open() != Some(false), super::camera_loan::CameraNotOpen(orbiters_n4n0::platform::CAMERA_CLOSED));
         let Some(pose) = pose else {
             anyhow::bail!("{}", tr("Move VRChat's camera once so Orbiters knows where it is, then try again."));
         };

@@ -2212,7 +2212,7 @@ impl Controller {
         let received = self.osc_values.lock().unwrap().camera_received == Some(true);
         let now = clock::now_ns();
         let seen = self.view().orbit.camera_panel_seen_ns.is_some_and(|at| at > 0 && at <= now && now-at < 2_000_000_000);
-        anyhow::ensure!(open && self.view().camera_open_said == Some(true) && (received || seen), "{}", tr("Open VRChat's camera first"));
+        anyhow::ensure!(open && self.view().camera_open_said == Some(true) && (received || seen), camera_loan::CameraNotOpen(tr("Open VRChat's camera first")));
         Ok(())
     }
 

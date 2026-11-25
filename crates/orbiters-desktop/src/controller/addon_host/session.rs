@@ -1,7 +1,7 @@
 //! One session of the add-on's: every request there is ([`Host`]), each refused here whatever the caller checked. One with an
 //! effect is done under a permit (`permit.rs`), by `outside.rs`; nothing here does one by itself.
 
-use super::super::camera_loan::{AddonStart, StartStep};
+use super::super::camera_loan::{AddonStart, CameraNotOpen, StartStep};
 use super::super::paced_publish::{Job, May};
 use super::super::through::{Leave, Sending, Through};
 use super::super::{burst, Controller, Shared, CAMERA_MODE};
@@ -276,12 +276,11 @@ impl Session {
             Ok(_) => Ok(capture),
             Err(e) => {
                 self.core.inner.lock().unwrap().captures.retain(|c| c.handle != capture);
-                let said = e.to_string();
                 Err(match (why.borrow_mut().take(), loan) {
                     (Some(refusal), _) => refusal,
                     (None, Some(id)) if !ctl.loan_is(id) => Refusal::TakenByPerson,
-                    _ if said.contains(orbiters_n4n0::platform::CAMERA_CLOSED) => Refusal::CameraClosed,
-                    _ => Refusal::CaptureFailed(plain(said)),
+                    _ if e.is::<CameraNotOpen>() => Refusal::CameraClosed,
+                    _ => Refusal::CaptureFailed(plain(e.to_string())),
                 })
             }
         }

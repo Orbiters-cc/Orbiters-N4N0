@@ -34,6 +34,18 @@ impl CameraOwner {
     }
 }
 
+/// A start that goes no further because VRChat's camera is not open, as far as is known: in whichever words the person is told.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CameraNotOpen(pub &'static str);
+
+impl std::fmt::Display for CameraNotOpen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for CameraNotOpen {}
+
 /// A step of a recording's start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StartStep {

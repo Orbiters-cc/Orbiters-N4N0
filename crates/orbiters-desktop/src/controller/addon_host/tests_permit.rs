@@ -1489,7 +1489,25 @@ fn brg3_nor_one_of_the_main_game() {
     });
     let pose = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0].map(orbiters_core::osc::OscValue::Float).to_vec();
     b.ctl.osc_values.lock().unwrap().latest.record(crate::controller::burst::POSE.to_string(), pose, crate::controller::clock::now_ns());
-    assert_eq!((a.start_capture(&game, Photo3dLength::Quick, PictureMode::World).err(), b.started_recordings()), (Some(Refusal::NotFollowed), 0), "the app is still in the world before");
+    let started = || (a.start_capture(&game, Photo3dLength::Quick, PictureMode::World).err(), b.started_recordings());
+    assert_eq!(started(), (Some(Refusal::NotFollowed), 0), "the app is still in the world before");
+    // BRG-9: followed, and nothing says its camera is open: that is what is said, and by what it is, not by its words.
+    let game_s_own = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let osc = game_s_own.local_addr().unwrap();
+    b.ctl.update(|s| {
+        s.vrchat.world.world_id = Some(WORLD.into());
+        // Nothing a test sends reaches a VRChat.
+        s.settings.osc.vrchat_port = osc.port();
+    });
+    b.ctl.start_osc_with(false);
+    b.ctl.update(|s| s.settings.osc.enabled = false);
+    assert_eq!(started(), (Some(Refusal::CameraClosed), 0));
+    b.ctl.update(|s| s.vrchat.world.world_id = None);
+    // Its camera is open, as its own service says and as it was heard.
+    let query = ([127, 0, 0, 1], oscquery()).into();
+    b.ctl.with_osc(|o| o.lend(Some((osc, query))));
+    b.ctl.osc_values.lock().unwrap().camera_received = Some(true);
+    b.ctl.update(|s| s.camera_open_said = Some(true));
     // Followed a little later, as it comes to be.
     std::thread::scope(|s| {
         let picture = s.spawn(|| a.start_capture(&game, Photo3dLength::Quick, PictureMode::World));

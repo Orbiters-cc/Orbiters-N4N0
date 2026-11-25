@@ -173,7 +173,7 @@ pub struct Real;
 impl Travel for Real {
     fn running(&self) -> Vec<u32> {
         // The system's own list: no process is opened (sysinfo opened each with memory-read rights).
-        orbiters_booster::vrchat::pids()
+        super::vrchats::vrchat_pids()
     }
 
     fn whose(&self, pid: u32) -> Side {
@@ -201,12 +201,20 @@ impl Travel for Real {
     }
 
     fn connect(&self) -> std::io::Result<(Box<dyn LinkPipe>, Option<u32>)> {
+        // (A Wine pipe lives in wineserver: nothing outside reaches it.)
+        if !orbiters_core::here::HERE.link_pipe {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
         let (pipe, server) = orbiters_core::vrchat_pipe::connect()?;
         Ok((Box::new(pipe), server))
     }
 
     fn start(&self, link: &str) -> Result<(), String> {
-        orbiters_core::vrchat_start::start_beside(&[link.to_string(), "--profile=0".to_string()]).map_err(|e| e.to_string())
+        let args = [link.to_string(), "--profile=0".to_string()];
+        #[cfg(target_os = "linux")]
+        return super::linux_vrchat::start(&args);
+        #[cfg(not(target_os = "linux"))]
+        orbiters_core::vrchat_start::start_beside(&args).map_err(|e| e.to_string())
     }
 }
 

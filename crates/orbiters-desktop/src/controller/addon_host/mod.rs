@@ -889,6 +889,10 @@ impl Controller {
     /// Starts the add-on, or what stands in its place (the tray service: never the window's process, nor tests). Nothing
     /// acts until the server says yes for the account and Settings has it on.
     pub fn start_bridge(self: &Shared) {
+        // (Not offered on this kind of computer: nothing of it runs, what stands in its place neither.)
+        if !orbiters_core::here::HERE.bridge {
+            return;
+        }
         let pacer = Pacer::for_controller(Arc::downgrade(self));
         let core = Core::new(Arc::downgrade(self), Arc::new(games::Real), Arc::new(outside::Real), Arc::new(outside::Here), pacer, Some(&orbiters_core::paths::config_dir()));
         *self.addon_host.lock().unwrap() = Some(core.clone());

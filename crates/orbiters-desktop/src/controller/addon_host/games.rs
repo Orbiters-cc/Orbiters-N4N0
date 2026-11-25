@@ -354,7 +354,7 @@ impl Game {
         let continues = is_same(log, *id) && now >= *length;
         *length = now;
         watcher.poll();
-        let held = watcher.held().is_none_or(|(device, file)| FileId { volume: device, index: file } == *id);
+        let held = watcher.held().is_none_or(|(device, file)| (id.volume, id.index) == (device, file));
         if !continues || watcher.lost() || !held {
             self.watcher = None;
         }

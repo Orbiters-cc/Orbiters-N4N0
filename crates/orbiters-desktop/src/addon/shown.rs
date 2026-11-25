@@ -141,6 +141,7 @@ pub enum Paused {
 pub enum Platform {
     Windows,
     Macos,
+    Linux,
 }
 
 /// What this computer's VRChat can be made to do: Settings says only what is true here.
@@ -204,10 +205,16 @@ impl Capabilities {
         screenshot_needs_arrival: true,
     };
 
+    /// Linux: nothing, and the bridge is not offered there (`orbiters_core::here::Here::bridge`, the owner's decision): what still
+    /// asks is refused.
+    pub const LINUX: Self = Self { platform: Platform::Linux, ..Self::MAC };
+
     /// This computer's.
     pub fn here() -> Self {
         if cfg!(target_os = "macos") {
             Self::MAC
+        } else if cfg!(target_os = "linux") {
+            Self::LINUX
         } else {
             Self::WINDOWS
         }

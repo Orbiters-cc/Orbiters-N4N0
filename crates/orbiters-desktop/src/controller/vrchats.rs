@@ -124,6 +124,7 @@ pub(super) fn made_at(meta: &std::fs::Metadata) -> Option<u64> {
 }
 
 /// The VRChats in `system`'s list with when each started, as precisely as the system keeps it. No process is opened for it.
+#[cfg(not(target_os = "linux"))]
 pub(super) fn vrchat_births(system: &sysinfo::System) -> Vec<(u32, BornNs)> {
     let exact = orbiters_booster::vrchat::births();
     system
@@ -135,11 +136,32 @@ pub(super) fn vrchat_births(system: &sysinfo::System) -> Vec<(u32, BornNs)> {
         .collect()
 }
 
+/// The VRChats among `processes` with when each started (as precisely as the kernel keeps it).
+#[cfg(target_os = "linux")]
+pub(super) fn vrchat_births(processes: &[orbiters_core::processes::Process]) -> Vec<(u32, BornNs)> {
+    processes.iter().filter(|p| p.is_vrchat()).map(|p| (p.pid, BornNs::of_ns(p.started_ns))).collect()
+}
+
 /// The VRChats that run now, with when each started ([`vrchat_births`]).
+#[cfg(target_os = "linux")]
+pub(super) fn vrchats_now() -> Vec<(u32, BornNs)> {
+    vrchat_births(&orbiters_core::processes::all())
+}
+
+/// The VRChats that run now, with when each started ([`vrchat_births`]).
+#[cfg(not(target_os = "linux"))]
 pub(super) fn vrchats_now() -> Vec<(u32, BornNs)> {
     let mut system = sysinfo::System::new();
     system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
     vrchat_births(&system)
+}
+
+/// The VRChats that run now, by process id.
+pub(super) fn vrchat_pids() -> Vec<u32> {
+    #[cfg(target_os = "linux")]
+    return vrchats_now().into_iter().map(|(pid, _)| pid).collect();
+    #[cfg(not(target_os = "linux"))]
+    orbiters_booster::vrchat::pids()
 }
 
 /// Which log is which VRChat's: a process keeps the log it was matched with while both last (and it is that process's: a number

@@ -296,7 +296,7 @@ mod tests {
         let root = folder();
         let file = root.join("records.json");
         let mut r = Receipts::at(Some(file.clone()));
-        let one = |r: &Receipts, member: &str, epoch, pid| Started { member: member.into(), run: r.run.clone(), epoch, profile: 1, pid, born: 10, log: root.join("l"), log_id: FileId { volume: 1, index: 2 }, link: None };
+        let one = |r: &Receipts, member: &str, epoch, pid| Started { member: member.into(), run: r.run.clone(), epoch, profile: 1, pid, born: 10, log: root.join("l"), log_id: FileId { volume: 1, index: 2, born: 0 }, link: None };
         assert!(r.start(one(&r, "a", 3, 41)));
         assert_eq!(r.started("a", 3, 1).unwrap().pid, 41);
         assert!(r.started("a", 4, 1).is_none() && r.started("b", 3, 1).is_none() && r.started("a", 3, 2).is_none());

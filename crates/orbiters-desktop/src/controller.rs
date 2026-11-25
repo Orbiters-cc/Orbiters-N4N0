@@ -17,7 +17,7 @@ use orbiters_core::reconstruction::Event as ReconstructEvent;
 use orbiters_core::settings::{Settings, WhilePlaying};
 use orbiters_core::visited;
 use orbiters_i18n::{mark, tr};
-use orbiters_core::vrchat_log::{LogEvent, LogWatcher, WorldState};
+use orbiters_core::vrchat_log::{LogEvent, WorldState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -146,6 +146,8 @@ pub struct Controller {
     osc: Mutex<Option<OscService>>,
     /// VRChat on the network, where it does not run on this computer.
     lan: lan::Runtime,
+    #[cfg(target_os = "macos")]
+    mac_game: mac_game::Runtime,
     osc_values: Mutex<OscValues>,
     worker_log: Mutex<VecDeque<String>>,
     notices: Mutex<Vec<Notice>>,
@@ -289,6 +291,12 @@ pub struct Controller {
     /// How many times the settings were changed: taken under `snapshot` with the change, so the writer can tell the
     /// newer of two copies whatever order they reach it in.
     settings_revision: AtomicU64,
+    settings_changes: Mutex<SettingsChanges>,
+    /// Held while the OSC service is started for the settings: a later start reads later settings.
+    osc_starting: Mutex<()>,
+    /// A test's look at a change about to be acted on (`false`), and acted on.
+    #[cfg(test)]
+    test_settings_acted: Mutex<Option<Arc<dyn Fn(&Settings, bool) + Send + Sync>>>,
     /// A capture asked for while the last one was still being saved: it starts once that one is (source, importing,
     /// started from the record toggle).
     pending_start: Mutex<Option<(SourceSpec, bool, bool, u64)>>,
@@ -395,6 +403,20 @@ const QUIT_PAUSE_LIMIT: Duration = Duration::from_secs(10);
 const HEADSET_BREAK: Duration = Duration::from_secs(60);
 
 /// `calibration.json` in the config folder: the latest calibration, kept across restarts.
+/// A change of the settings, made and not acted on yet.
+struct SettingsChange {
+    previous: orbiters_core::slice::Slice<Settings>,
+    settings: orbiters_core::slice::Slice<Settings>,
+    echo: bool,
+}
+
+/// The changes of the settings waiting to be acted on, in the order they were made, by one thread at a time.
+#[derive(Default)]
+struct SettingsChanges {
+    waiting: VecDeque<SettingsChange>,
+    acting: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct StoredCalibration {
     utc_ms: u64,
@@ -541,6 +563,8 @@ mod groups_ledger;
 pub(crate) mod hide_self;
 pub use hide_self::{upload_can_hide, uploaded_avatar_name};
 mod lan;
+#[cfg(target_os = "macos")]
+mod mac_game;
 #[cfg(target_os = "linux")]
 mod linux_vrchat;
 pub mod launcher;
@@ -591,6 +615,7 @@ impl Controller {
         let mut snapshot = Snapshot::with(settings);
         let calibration = read_calibration();
         snapshot.steamvr.calibration = calibration.as_ref().map(calibration_info);
+        let sides = Arc::<crate::roster::Sides>::default();
         // N4N0 lives in the controller and reaches it through a weak link: no cycle keeps either alive.
         Arc::new_cyclic(|me| Self {
             published: Mutex::new(Arc::new(snapshot.clone())),
@@ -600,6 +625,8 @@ impl Controller {
             worker: Mutex::new(None),
             osc: Mutex::new(None),
             lan: Default::default(),
+            #[cfg(target_os = "macos")]
+            mac_game: Default::default(),
             osc_values: Mutex::new(OscValues::default()),
             worker_log: Mutex::new(VecDeque::new()),
             notices: Mutex::new(Vec::new()),
@@ -640,7 +667,7 @@ impl Controller {
             launcher_started: Mutex::new(None),
             addon_host: Mutex::new(None),
             addon: Mutex::new(None),
-            sides: Arc::default(),
+            sides: sides.clone(),
             followed: Mutex::new(None),
             quieted: Mutex::new(Vec::new()),
             travel: Mutex::new(None),
@@ -661,7 +688,7 @@ impl Controller {
             performance: Mutex::new(performance::PerformanceRuntime::default()),
             burst: Mutex::new(burst::BurstRuntime::default()),
             world_captures: Mutex::new(world_captures::WorldCapturesRuntime::default()),
-            world_feedback: Mutex::new(world_feedback::WorldFeedbackRuntime::default()),
+            world_feedback: Mutex::new(world_feedback::WorldFeedbackRuntime::new(vrchats::TargetLog::new(None, sides))),
             scan: Mutex::new(scan::ScanRuntime::default()),
             rig: Mutex::new(rig::RigRuntime::default()),
             // (Counted on from the moment it starts: a press that waited in a window since before is for no call of now.)
@@ -682,6 +709,10 @@ impl Controller {
             groups_admitted: Arc::default(),
             lend_gate: Mutex::new(()),
             settings_revision: AtomicU64::new(0),
+            settings_changes: Mutex::default(),
+            osc_starting: Mutex::new(()),
+            #[cfg(test)]
+            test_settings_acted: Mutex::default(),
             pending_start: Mutex::new(None),
             #[cfg(test)]
             test_commands: Mutex::new(None),
@@ -968,6 +999,13 @@ impl Controller {
         let handle = WorkerHandle::spawn(on_event, on_log, on_exit).inspect_err(|e| {
             self.update(|s| s.worker.error = Some(e.to_string()));
         })?;
+        // A Mac's is told first whose frames it reads.
+        #[cfg(target_os = "macos")]
+        let handle = {
+            let mut handle = handle;
+            let _ = handle.send(&self.worker_host());
+            handle
+        };
         *guard = Some(handle);
         Ok(())
     }
@@ -1256,14 +1294,22 @@ impl Controller {
         }
     }
 
+    /// The world VRChat is in: a Mac's own game's, where one runs, which is said for captures alone.
+    pub(super) fn world_of_captures(&self) -> orbiters_core::vrchat_log::WorldState {
+        #[cfg(target_os = "macos")]
+        if self.own_game() {
+            return self.mac_world();
+        }
+        (*self.snapshot.lock().unwrap().vrchat.world).clone()
+    }
+
     fn current_world(&self) -> Option<WorldInfo> {
-        let s = self.snapshot.lock().unwrap();
-        let w = &s.vrchat.world;
+        let w = self.world_of_captures();
         (w.in_world && (w.world_id.is_some() || w.world_name.is_some())).then(|| WorldInfo {
-            id: w.world_id.clone(),
-            name: w.world_name.clone(),
+            id: w.world_id,
+            name: w.world_name,
             author_name: None,
-            instance: w.instance.clone(),
+            instance: w.instance,
         })
     }
 
@@ -2326,7 +2372,7 @@ impl Controller {
     /// strength goes to the avatar's Walk boost radial (not when that radial set it: the contract has only the
     /// slider's changes sent, and the echo would fight a radial still moving).
     fn apply_settings(self: &Shared, f: impl FnOnce(&mut Settings), echo: bool) {
-        let (previous, settings) = {
+        let (revision, settings) = {
             let mut s = self.snapshot.lock().unwrap();
             let previous = s.settings.clone();
             f(&mut s.settings);
@@ -2340,10 +2386,50 @@ impl Controller {
             // Numbered under the lock that made the change: two changes on two threads can reach the writer in
             // either order, and the higher number is the one that holds both.
             let revision = self.settings_revision.fetch_add(1, Ordering::SeqCst) + 1;
-            (previous, (revision, s.settings.clone()))
+            // With the change itself: which server this process talks to is never another than the settings say.
+            if previous.development != s.settings.development {
+                use_environment(s.settings.development);
+            }
+            self.settings_changes.lock().unwrap().waiting.push_back(SettingsChange { previous, settings: s.settings.clone(), echo });
+            (revision, s.settings.clone())
         };
-        let (revision, settings) = settings;
         self.publish();
+        self.queue_save(revision, (*settings).clone());
+        self.act_on_settings();
+    }
+
+    /// Acts on the changes of the settings waiting, in the order they were made: two on two threads never leave what runs as
+    /// the older one had it. One made while another thread acts (or by what acting does) is acted on by that one, after it.
+    fn act_on_settings(self: &Shared) {
+        struct Acting<'a>(&'a Mutex<SettingsChanges>);
+        impl Drop for Acting<'_> {
+            fn drop(&mut self) {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).acting = false;
+            }
+        }
+        loop {
+            let change = {
+                let mut changes = self.settings_changes.lock().unwrap();
+                if changes.acting {
+                    return;
+                }
+                let Some(change) = changes.waiting.pop_front() else { return };
+                changes.acting = true;
+                change
+            };
+            let _acting = Acting(&self.settings_changes);
+            #[cfg(test)]
+            let (look, changed) = (self.test_settings_acted.lock().unwrap().clone(), change.settings.clone());
+            #[cfg(test)]
+            look.iter().for_each(|look| look(&changed, false));
+            self.settings_changed(change);
+            #[cfg(test)]
+            look.iter().for_each(|look| look(&changed, true));
+        }
+    }
+
+    /// What a change of the settings does to what runs.
+    fn settings_changed(self: &Shared, SettingsChange { previous, settings, echo }: SettingsChange) {
         if echo && previous.walk_boost.strength != settings.walk_boost.strength {
             self.n4n0.send_parameter(orbiters_contracts::n4n0::params::WALK_BOOST, rosc::OscType::Float(settings.walk_boost.strength));
         }
@@ -2360,7 +2446,6 @@ impl Controller {
         }
         if previous.development != settings.development {
             // The account thread reads the other server's account within half a second; the updates look there now.
-            use_environment(settings.development);
             // Signed out until it is, with nothing of the last one's credential left to send anywhere.
             self.account_environment_changed();
             // What was read of worlds' feedback is the other environment's.
@@ -2369,7 +2454,6 @@ impl Controller {
             self.update_action(crate::ipc::UpdateAction::Check);
         }
         let (osc_changed, sessions_changed) = (previous.osc != settings.osc, previous.sessions_dir != settings.sessions_dir);
-        self.queue_save(revision, (*settings).clone());
         if osc_changed || sessions_changed {
             let ctl = self.clone();
             std::thread::spawn(move || {
@@ -2501,6 +2585,7 @@ impl Controller {
     }
 
     fn start_osc(self: &Shared) {
+        let _one = self.osc_starting.lock().unwrap();
         self.start_osc_with(true);
     }
 
@@ -2695,6 +2780,12 @@ impl Controller {
             return true;
         }
         self.settings().reconstruct_while_playing == WhilePlaying::AfterVrchat && self.snapshot.lock().unwrap().vrchat.runs_here() && !self.headset_on_break()
+    }
+
+    /// The person's own VRChat runs on this Mac, through the engine (elsewhere its process is seen).
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn own_game(&self) -> bool {
+        false
     }
 
     /// Whether VRChat runs on this very Mac, through the engine: what looks at the Mac now and then does so less often beside it
@@ -3437,16 +3528,11 @@ fn spawn_watchers(ctl: Shared) {
         .name("watchers".into())
         .spawn(move || {
             // The marked VRChats' logs are theirs: the app follows its target's log only (`crate::roster`).
-            let new_log = || {
-                let mut log = LogWatcher::new(None);
-                let sides = ctl.sides.clone();
-                log.set_skip(Arc::new(move |path: &std::path::Path| sides.skips_log(path)));
-                log
-            };
-            let mut log = new_log();
+            let mut log = vrchats::TargetLog::new(None, ctl.sides.clone());
             // Every VRChat running, and which the app follows (controller/vrchats.rs).
             let mut roster = vrchats::Roster::seeing(ctl.launcher_machine_now().vrchats_seen().unwrap_or_default());
-            let mut log_target: Option<(u32, Option<PathBuf>)> = None;
+            #[cfg(target_os = "macos")]
+            let (mut own_game, library) = (mac_game::OwnGame::default(), orbiters_core::paths::roots().is_none().then(|| orbiters_core::obelisk::library(&orbiters_core::obelisk::home())));
             let mut split = WorldSplit::default();
             // The worlds visited, kept from VRChat's logs before VRChat deletes them (the Visited worlds page).
             let history_file = visited::history_file();
@@ -3508,16 +3594,6 @@ fn spawn_watchers(ctl: Shared) {
                         ctl.publish_runs();
                     }
                     let pid = ctl.sides.app_pid(&vrchats);
-                    // Another VRChat followed: its log from its last world, as at a start (never its whole past as news).
-                    let target = ctl.sides.target();
-                    let now_target = target.as_ref().map(|t| (t.pid, t.log.clone()));
-                    if now_target != log_target {
-                        let followed_log = log.state.log_file.clone();
-                        if target.as_ref().is_some_and(|t| t.log.is_some() && followed_log.is_some() && t.log != followed_log) {
-                            log = new_log();
-                        }
-                        log_target = now_target;
-                    }
                     // The developer VR sandbox's SteamVR (an emulated headset) is not the person's VR: no
                     // overlay, sound devices or start choice for it (steamvr_start::sandbox_runs).
                     let steamvr_pid = named(&["vrserver.exe", "vrserver"]).filter(|_| !crate::steamvr_start::sandbox_runs() || crate::steamvr_start::sandbox_test_app());
@@ -3525,8 +3601,9 @@ fn spawn_watchers(ctl: Shared) {
                     let was = running;
                     // A VRChat on the network counts as running, for N4N0 and the interface; `remote` says it costs
                     // this computer nothing.
-                    let remote = pid.is_none() && ctl.lan.alive();
-                    running = pid.is_some() || remote;
+                    let own = ctl.own_game();
+                    let remote = pid.is_none() && !own && ctl.lan.alive();
+                    running = pid.is_some() || own || remote;
                     vrchat_since = if running { vrchat_since.or(Some(Instant::now())) } else { None };
                     let mut started = None;
                     ctl.update_if(|s| {
@@ -3598,6 +3675,11 @@ fn spawn_watchers(ctl: Shared) {
                     changed
                 });
                 split.read(&events, log.live(), Instant::now());
+                #[cfg(target_os = "macos")]
+                if let Some(library) = &library {
+                    let (events, live) = own_game.turn(&ctl, library, tick);
+                    split.read(&events, live, Instant::now());
+                }
                 // A world joined: the avatar's default state goes back once it loaded there.
                 ctl.n4n0.states_log(&events, log.live());
                 let (state, split_session) = {
@@ -3633,8 +3715,10 @@ fn spawn_watchers(ctl: Shared) {
                 ctl.check_stopping();
                 ctl.check_pausing();
 
-                // Spout senders, every 2 s.
-                #[cfg(windows)]
+                // Spout senders, every 2 s: on a Mac, those of the VRChat Home started, through its engine.
+                #[cfg(target_os = "macos")]
+                ctl.follow_camera_host();
+                #[cfg(any(windows, target_os = "macos"))]
                 if tick.is_multiple_of(2) {
                     let sources: Vec<_> = orbiters_spout::list_senders()
                         .into_iter()
@@ -4909,6 +4993,38 @@ mod tests {
         assert_eq!(sent.len(), 2, "record and depth switched on once: {sent:?}");
         ctl.update(|s| s.capture.state = CaptureState::Idle);
         ctl.shutdown();
+    }
+
+    /// DCT-2: two changes at once are acted on in the order they were made, whichever thread is the slower: what runs is as the
+    /// newest has it. A change made by what acting does comes after, and waits for nobody.
+    #[test]
+    fn settings_are_acted_on_in_the_order_they_changed() {
+        let ctl = Controller::new(Settings::default());
+        let (first, stalled) = mpsc::channel();
+        let (go, wait) = mpsc::channel::<()>();
+        let wait = Mutex::new(Some(wait));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (first, acted, weak) = (Mutex::new(first), seen.clone(), Arc::downgrade(&ctl));
+        *ctl.test_settings_acted.lock().unwrap() = Some(Arc::new(move |s, done| {
+            if done {
+                return acted.lock().unwrap().push((s.walk_boost.strength, s.walk_boost.enabled));
+            }
+            let held = wait.lock().unwrap().take();
+            if let Some(wait) = held {
+                first.lock().unwrap().send(()).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(20));
+                weak.upgrade().unwrap().update_settings(|s| s.walk_boost.enabled = true);
+            }
+        }));
+        std::thread::scope(|scope| {
+            scope.spawn(|| ctl.set_walk_boost(0.25, false));
+            stalled.recv().unwrap();
+            // The second is made, and its thread is done, while the first is still acted on.
+            scope.spawn(|| ctl.set_walk_boost(0.75, false)).join().unwrap();
+            assert_eq!(ctl.settings().walk_boost.strength, 0.75);
+            go.send(()).unwrap();
+        });
+        assert_eq!(*seen.lock().unwrap(), [(0.25, false), (0.75, false), (0.75, true)]);
     }
 
     #[test]

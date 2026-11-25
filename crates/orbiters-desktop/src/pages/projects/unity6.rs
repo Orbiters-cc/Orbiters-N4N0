@@ -75,6 +75,8 @@ pub(crate) struct Fixture {
 #[derive(Default)]
 pub(crate) struct U6 {
     pub look: Option<unity6::Look>,
+    /// The incomplete copy whose deletion waits for its confirmation.
+    pub deleting: Option<String>,
     look_job: Job<(u64, u64, unity6::Look)>,
     /// Which list of projects this is: one more each time the scan gives it anew, the same paths or not (second
     /// verification's M6: a project changed in place is looked at again).
@@ -510,7 +512,7 @@ mod tests {
         assert!(!acts.iter().any(|(_, a)| *a == super::super::menus::ProjectAct::Open), "no Open in its menu");
         let ctx = egui::Context::default();
         state.open_unity(&ctx, &project, false);
-        assert!(!state.action.running() && state.error.as_deref().is_some_and(|e| e.contains("Creator Companion")));
+        assert!(!state.action.running() && state.opening.note.as_ref().is_some_and(|n| n.project == path && n.words.contains("Creator Companion")), "said beside its button");
         // Not finished, or the first copy once Creator Companion's own copy was taken: the same.
         let mut l = look(&[]);
         l.trials = vec![(trial_job(&path, None), trial::Status::Unfinished)];
@@ -675,7 +677,8 @@ mod tests {
             unity: "6000.0.67f1".into(),
             avatars: vec![orbiters_projects::avatars::Avatar { id: "avtr_a".into(), ..Default::default() }],
             ..Default::default()
-        }];
+        }]
+        .into();
         assert_eq!(state.toolkit_offer("avtr_a"), ToolkitOffer::Looking);
         state.u6.apply(1, 0, look(&[]));
         assert!(matches!(state.toolkit_offer("avtr_a"), ToolkitOffer::Project(_)), "its own worker asks again before anything");

@@ -12,6 +12,7 @@ use crate::addon::host::{GameHandle, Place, Seat};
 use crate::roster::VrchatRun;
 use orbiters_booster::vrchat::Identity;
 use orbiters_core::vrchat_head as head;
+use orbiters_core::vrchat_log::{Account, Lines};
 use orbiters_core::vrchat_log::LogWatcher;
 use orbiters_projects::owned::{id_of, is_same, FileId};
 use std::net::SocketAddr;
@@ -110,7 +111,8 @@ pub(super) struct Game {
     pub unresolved: bool,
     pub log: Option<PathBuf>,
     watcher: Option<LogWatcher>,
-    read_to: u64,
+    lines: Lines,
+    said: Account,
     pub account: Option<(String, String)>,
     pub needs_sign_in: bool,
     pub query: Option<SocketAddr>,
@@ -150,7 +152,8 @@ impl Game {
             unresolved: false,
             log: None,
             watcher: None,
-            read_to: 0,
+            lines: Lines::default(),
+            said: Account::default(),
             account: None,
             needs_sign_in: false,
             query: None,
@@ -245,26 +248,27 @@ impl Game {
             self.arrived |= watcher.state.in_world && watcher.state.arrived;
         }
         if let Some(log) = self.log.clone().filter(|_| self.gone.is_none()) {
-            let (text, consumed) = head::read_log_from(&log, self.read_to, LOG_CHUNK);
-            self.read_to += consumed;
+            let mut text = String::new();
+            if let Ok(file) = std::fs::File::open(&log) {
+                let len = file.metadata().map_or(0, |m| m.len());
+                // Cut shorter: what it said before is not what it says now.
+                if len < self.lines.position() {
+                    (self.lines, self.said) = (Lines::default(), Account::default());
+                }
+                let _ = self.lines.read(&file, len, LOG_CHUNK, |line| {
+                    text.push_str(&String::from_utf8_lossy(line));
+                    text.push('\n');
+                });
+            }
             self.read(&text);
         }
     }
 
     fn read(&mut self, text: &str) {
-        let asked = text.rfind("No cached credentials found").or_else(|| text.rfind("AuthSelectionPage OnPageShown"));
-        let signed = text.rfind("post login checks for ");
-        match (asked, signed) {
-            (Some(a), s) if s.is_none_or(|s| s < a) => {
-                self.needs_sign_in = true;
-                self.account = None;
-            }
-            (_, Some(_)) => {
-                self.needs_sign_in = false;
-                self.account = head::signed_in(text);
-            }
-            _ => {}
-        }
+        self.said.read(text);
+        // Named by a record of VRChat's alone, and by nothing it said since.
+        self.account = self.said.who.clone().filter(|_| self.said.sure);
+        self.needs_sign_in = self.said.signed_out;
         if self.query.is_none() {
             self.query = head::query_port(text).map(|p| SocketAddr::from(([127, 0, 0, 1], p)));
         }

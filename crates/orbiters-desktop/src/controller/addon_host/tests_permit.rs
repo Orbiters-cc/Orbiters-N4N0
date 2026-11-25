@@ -1477,7 +1477,7 @@ fn brg3_nor_one_of_the_main_game() {
     b.core.inner.lock().unwrap().instances.push(Instance { handle: instance.clone(), session: a.id(), epoch, world: WORLD.into(), instance: made.clone(), made: Instant::now() });
     let game = a.start_game(None, &Start { seat: Seat::Main { profile: 0, vr: false }, to: To::Made(instance), width: 1280, height: 720 }).unwrap();
     let args = b.machine.started.lock().unwrap().last().unwrap().clone();
-    let log = b.log("mine", &args, &[format!("post login checks for Someone ({USR})"), format!("[Behaviour] Joining {WORLD}:{made}"), "[Behaviour] Joining or Creating Room: A World".into(), "[Behaviour] Initialized PlayerAPI \"Someone\" is local".into()]);
+    let log = b.log("mine", &args, &[format!("[Authentication - x] Preforming post login checks for Someone ({USR})"), format!("[Behaviour] Joining {WORLD}:{made}"), "[Behaviour] Joining or Creating Room: A World".into(), "[Behaviour] Initialized PlayerAPI \"Someone\" is local".into()]);
     b.eyes.running.lock().unwrap().push((7, now()));
     b.ctl.sides.set_roster(vec![VrchatRun { log: Some(log), account: Some((USR.into(), "Someone".into())), ..run(7, 0, 9000, Driver::Person) }]);
     b.core.inner.lock().unwrap().games[0].look_again();

@@ -100,7 +100,7 @@ fn time_left(seconds: f64) -> String {
 impl State {
     /// A Library move of this project is running.
     pub(super) fn repairing(&self, path: &Path) -> bool {
-        self.storage.run.as_ref().is_some_and(|r| discovery::key(&r.project) == discovery::key(path))
+        self.storage.run.as_ref().is_some_and(|r| discovery::same(&r.project, path))
     }
 
     /// Open in Unity, from wherever it is offered. `quiet`: no word when it worked (the setup dialog goes on by itself).
@@ -114,22 +114,27 @@ impl State {
     }
 
     fn open_unity_with(&mut self, ctx: &egui::Context, project: &Project, quiet: bool, open: fn(&Project) -> anyhow::Result<orbiters_projects::Opened>) {
-        if self.u6.waiting(&project.path) {
-            self.error = Some(tr("This trial waits for Creator Companion's migration: Orbiters does not open it or change its packages before.").into());
-            return;
+        let refused = if self.u6.waiting(&project.path) {
+            Some(tr("This trial waits for Creator Companion's migration: Orbiters does not open it or change its packages before.").to_string())
+        } else if self.repairing(&project.path) {
+            Some(tr!("Orbiters is moving the Library of {name}. Unity can open it once that ends, or after Cancel.", name = project.name))
+        } else if self.action.running() {
+            // A menu's Open is not greyed out by another action, and saying nothing would look like a click that did nothing.
+            Some(tr!("Unity was not opened: wait for this to end first ({action}).", action = self.action_label.trim_end_matches('…')))
+        } else {
+            None
+        };
+        if let Some(words) = refused {
+            return self.not_opened(ctx, super::opening::Note::said(&project.path, words));
         }
-        if self.repairing(&project.path) {
-            self.error = Some(tr!("Orbiters is moving the Library of {name}. Unity can open it once that ends, or after Cancel.", name = project.name));
-            return;
-        }
-        // A menu's Open is not greyed out by another action, and saying nothing would look like a click that did nothing.
-        if self.action.running() {
-            self.error = Some(tr!("Unity was not opened: wait for this to end first ({action}).", action = self.action_label.trim_end_matches('…')));
-            return;
-        }
+        self.opening.note = None;
+        self.opening.now = Some(project.path.clone());
         let p = project.clone();
         self.task(ctx, tr("Opening Unity…"), move || {
-            let opened = open(&p)?;
+            let opened = match open(&p) {
+                Ok(opened) => opened,
+                Err(e) => return Ok(super::opening::outcome(&p, &e)),
+            };
             if quiet {
                 return Ok(super::state::Outcome::Picked(None));
             }
@@ -204,7 +209,7 @@ impl State {
     /// fraction, whether Cancel does something).
     pub(super) fn repair_capsule(&self) -> Option<(String, String, Option<f32>, bool)> {
         let run = self.storage.run.as_ref()?;
-        if self.selected.as_ref().is_some_and(|p| discovery::key(p) == discovery::key(&run.project)) {
+        if self.selected.as_ref().is_some_and(|p| discovery::same(p, &run.project)) {
             return None;
         }
         let p = run.progress.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -226,7 +231,7 @@ impl State {
             self.storage.plan_for = None;
         }
         self.storage.was_open = open;
-        if self.storage.plan_for.as_deref().is_some_and(|p| discovery::key(p) == discovery::key(project)) {
+        if self.storage.plan_for.as_deref().is_some_and(|p| discovery::same(p, project)) {
             return;
         }
         // Another project's measurement has nothing more to say.
@@ -398,7 +403,7 @@ pub(super) fn card(ui: &mut Ui, state: &mut State, project: &Project) {
     }
     let plan = match &fixture {
         Some(f) if f.plan.is_some() => f.plan.clone(),
-        _ => state.storage.plan.as_ref().filter(|(p, _)| discovery::key(p) == discovery::key(&project.path)).map(|(_, plan)| plan.clone()),
+        _ => state.storage.plan.as_ref().filter(|(p, _)| discovery::same(p, &project.path)).map(|(_, plan)| plan.clone()),
     };
     let measuring = fixture.as_ref().and_then(|f| f.measuring.clone()).or_else(|| plan.is_none().then(|| state.storage.plan_progress.lock().unwrap_or_else(|e| e.into_inner()).clone()));
     let other_running = state.storage.run.as_ref().map(|r| r.name.clone());
@@ -573,7 +578,8 @@ mod tests {
         let mut state = State::default();
         let project = Project { name: "Avatorbit".into(), path: PathBuf::from(r"H:\metaverse\unity projects\Avatorbit"), ..Default::default() };
         state.storage.run = Some(Run {
-            project: PathBuf::from("h:/metaverse/unity projects/avatorbit/"),
+            // (Where names differ by their case, it is the same name.)
+            project: if cfg!(any(windows, target_os = "macos")) { PathBuf::from("h:/metaverse/unity projects/avatorbit/") } else { project.path.clone() },
             name: project.name.clone(),
             progress: SharedProgress::default(),
             cancel: Arc::default(),
@@ -583,7 +589,9 @@ mod tests {
         });
         assert!(state.repairing(&project.path), "the same folder, however it is written");
         state.open_unity(&ctx, &project, false);
-        assert!(state.error.as_deref().is_some_and(|e| e.contains("moving the Library of Avatorbit")));
+        let note = state.opening.note.clone().expect("said beside the button");
+        assert!(note.words.contains("moving the Library of Avatorbit") && note.project == project.path);
+        assert_eq!(state.selected.as_ref(), Some(&project.path), "pressed from a card's menu: its panel opens, where that is");
         assert!(!state.action.running(), "no attempt to open it was started");
         // Another project opens meanwhile: the move holds nothing of the page's (one action at a time is for short ones).
         let other = Project { name: "Other".into(), path: PathBuf::from("Z:/no/such/project"), ..Default::default() };

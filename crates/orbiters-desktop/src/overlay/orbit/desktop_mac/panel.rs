@@ -300,23 +300,38 @@ pub enum Layer {
     With(u32),
 }
 
+/// How many levels above the parts of a menu the part in `zone` lies. **A click on a window raises it above the others of its level** (macOS does, whatever becomes of the
+/// click: a page whose head was clicked had its back over it, plain grey, until the page itself was clicked: the owner's first session, 2026-11-25). What lies over one
+/// another is at levels of its own, and no click changes that.
+fn rank(zone: Zone) -> isize {
+    match zone {
+        Zone::SheetBack => 1,
+        Zone::SheetHint => 2,
+        Zone::Takeover => 3,
+        Zone::SheetPeek => 4,
+        _ => 0,
+    }
+}
+
+/// How many levels above the first the arrow is.
+const ARROW_RANK: isize = 5;
+
 /// Lays the windows `ours` (bottom first) where `layer` says, in that order.
-pub fn lay(ours: &[&PanelWindow], layer: Layer) {
-    let panels = ours.iter().map(|w| &w.panel);
+pub fn lay(ours: &[(Zone, &PanelWindow)], layer: Layer) {
     match layer {
         Layer::Above(level) => {
-            for panel in panels {
-                panel.setLevel(level);
-                panel.orderFrontRegardless();
+            for (zone, w) in ours {
+                w.panel.setLevel(level + rank(*zone));
+                w.panel.orderFrontRegardless();
             }
         }
         Layer::With(game) => {
-            // Each right above the one before it, from the game's window up: under whatever covers the game.
+            // Each right above the one before it, from the game's window up: under whatever covers the game. (Nothing of ours takes a click there.)
             let mut under = game as isize;
-            for panel in panels {
-                panel.setLevel(0);
-                panel.orderWindow_relativeTo(NSWindowOrderingMode::Above, under);
-                under = panel.windowNumber();
+            for (_, w) in ours {
+                w.panel.setLevel(0);
+                w.panel.orderWindow_relativeTo(NSWindowOrderingMode::Above, under);
+                under = w.panel.windowNumber();
             }
         }
     }
@@ -438,8 +453,8 @@ impl Arrow {
         let tip = super::super::desk_shared::arrow::TIP.to_vec2() * (px as f32 / ARROW as f32);
         let spot = at - tip;
         if window.place(game, [spot.x.round() as i32, spot.y.round() as i32], 255, false) {
-            // Above every part, and not moved in the order while it shows.
-            window.panel.setLevel(level + 1);
+            // Above every part's level, and not moved in the order while it shows.
+            window.panel.setLevel(level + ARROW_RANK);
             window.panel.orderFrontRegardless();
         }
     }
@@ -449,6 +464,112 @@ impl Arrow {
             w.hide();
         }
     }
+}
+
+/// Says what a 3D picture is doing while no menu is up: nothing else can then. The mouse passes through it, and it is only there while it has something to say.
+#[derive(Default)]
+pub struct Pill {
+    window: Option<PanelWindow>,
+    canvas: Option<crate::overlay::Canvas>,
+    words: Option<(String, String)>,
+    scale: f64,
+}
+
+/// The pill's size, in its units, and how far under the game's top: Windows' own.
+const PILL: Vec2 = vec2(560.0, 56.0);
+const PILL_TOP: f32 = 96.0;
+
+impl Pill {
+    pub fn show(&mut self, mtm: MainThreadMarker, words: Option<(String, String)>, game: &Game, level: isize) {
+        let Some(said) = words else { return self.hide() };
+        let client = game.client();
+        let zoom = (client.y / 720.0).max(0.5);
+        let px = [(PILL.x * zoom).ceil() as u32, (PILL.y * zoom).ceil() as u32];
+        if self.scale != game.scale || self.window.as_ref().is_none_or(|w| w.px() != px) {
+            self.window = Some(PanelWindow::new(mtm, px, game.scale));
+            self.canvas = Some(crate::overlay::Canvas::zoomed(px[0], px[1], zoom));
+            self.scale = game.scale;
+            self.words = None;
+        }
+        let (Some(window), Some(canvas)) = (self.window.as_mut(), self.canvas.as_mut()) else { return };
+        if self.words.as_ref() != Some(&said) {
+            let pixels = canvas.paint(0.0, |p| super::super::panels::draw_words(p, Rect::from_min_size(pos2(0.0, 0.0), PILL), &said.0, &said.1));
+            window.picture(pixels, [0, 0, px[0], px[1]]);
+            self.words = Some(said);
+        }
+        let spot = [((client.x - px[0] as f32) / 2.0) as i32, (PILL_TOP * zoom) as i32];
+        if window.place(game, spot, 255, false) {
+            window.panel.setLevel(level);
+            window.panel.orderFrontRegardless();
+        }
+    }
+
+    pub fn hide(&mut self) {
+        if let Some(w) = self.window.as_mut() {
+            w.hide();
+        }
+    }
+}
+
+/// How much of a rest on a tool has passed ([`super::gesture`]): a ring round the arrow that closes as it does.
+#[derive(Default)]
+pub struct RestRing {
+    window: Option<PanelWindow>,
+    look: Option<([u8; 3], u32, u32)>,
+}
+
+/// Its size, in points, and in how many steps it closes.
+const REST_RING: f64 = 46.0;
+const REST_STEPS: f32 = 40.0;
+
+impl RestRing {
+    /// Round `at` (pixels of the game's picture), `passed` of it closed; none of it shows none.
+    pub fn show(&mut self, mtm: MainThreadMarker, game: &Game, at: Pos2, passed: f32, level: isize) {
+        if passed <= 0.0 {
+            return self.hide();
+        }
+        let accent = super::super::panels::look::accent();
+        let px = (REST_RING * game.scale).round() as u32;
+        let step = (passed.min(1.0) * REST_STEPS).round() as u32;
+        let look = ([accent.r(), accent.g(), accent.b()], px, step);
+        if self.window.as_ref().is_some_and(|w| w.px() != [px, px]) {
+            self.window = None;
+        }
+        let window = self.window.get_or_insert_with(|| PanelWindow::new(mtm, [px, px], game.scale));
+        if self.look != Some(look) {
+            self.look = Some(look);
+            window.picture(&rest_ring(px, step as f32 / REST_STEPS, accent), [0, 0, px, px]);
+        }
+        let spot = at - vec2(px as f32, px as f32) / 2.0;
+        if window.place(game, [spot.x.round() as i32, spot.y.round() as i32], 255, false) {
+            window.panel.setLevel(level + ARROW_RANK);
+            window.panel.orderFrontRegardless();
+        }
+    }
+
+    pub fn hide(&mut self) {
+        if let Some(w) = self.window.as_mut() {
+            w.hide();
+        }
+    }
+}
+
+/// The ring in a square of `px` pixels, `passed` (0 to 1) of it closed clockwise from the top, RGBA premultiplied.
+fn rest_ring(px: u32, passed: f32, colour: egui::Color32) -> Vec<u8> {
+    let mut canvas = crate::overlay::Canvas::new(px, px);
+    canvas.paint(0.0, |p| {
+        let (middle, radius, width) = (pos2(px as f32 / 2.0, px as f32 / 2.0), px as f32 * 0.38, px as f32 * 0.09);
+        p.circle_stroke(middle, radius, egui::Stroke::new(width + px as f32 * 0.03, egui::Color32::from_black_alpha(150)));
+        let n = (64.0 * passed).ceil().max(1.0) as usize;
+        let points: Vec<Pos2> = (0..=n)
+            .map(|i| {
+                let angle = std::f32::consts::TAU * passed * i as f32 / n as f32;
+                middle + vec2(angle.sin(), -angle.cos()) * radius
+            })
+            .collect();
+        p.add(egui::Shape::line(points, egui::Stroke::new(width, colour)));
+    });
+    canvas.pixels().to_vec()
 }
 
 /// Whether a press at `at` (pixels of the game's picture) is on a painted pixel of a part that takes presses.
@@ -463,6 +584,28 @@ pub fn part_at<'a>(parts: impl Iterator<Item = (&'a Zone, &'a PanelWindow)>, at:
 mod tests {
     use super::super::super::zones::{self, Around};
     use super::*;
+
+    /// The ring round the arrow closes from the top, clockwise.
+    #[test]
+    fn the_rest_shows_as_a_ring_that_closes() {
+        let px = 92u32;
+        let colour = egui::Color32::from_rgb(0, 218, 109);
+        let lit = |passed: f32| {
+            let pixels = rest_ring(px, passed, colour);
+            assert_eq!(pixels.len(), (px * px * 4) as usize);
+            (0..24)
+                .filter(|i| {
+                    let angle = std::f32::consts::TAU * (*i as f32 + 0.5) / 24.0;
+                    let at = pos2(46.0, 46.0) + vec2(angle.sin(), -angle.cos()) * (px as f32 * 0.38);
+                    let p = (at.y as usize * px as usize + at.x as usize) * 4;
+                    pixels[p + 1] > 150 && pixels[p + 3] > 200
+                })
+                .collect::<Vec<usize>>()
+        };
+        assert_eq!(lit(0.5), (0..12).collect::<Vec<_>>());
+        assert_eq!(lit(0.25), (0..6).collect::<Vec<_>>());
+        assert_eq!(lit(1.0).len(), 24);
+    }
 
     #[test]
     fn rectangles_that_leave_a_pixel_in_sight_do_not_cover() {
@@ -496,6 +639,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What lies over one another is at levels of its own: macOS raises a window that is clicked among those of its level (the page's back, whose head has the tabs, came over the
+    /// page: plain grey), and no click reorders these. The arrow is over them all.
+    #[test]
+    fn a_click_puts_no_part_over_the_page() {
+        assert!(rank(Zone::WingWorlds) < rank(Zone::SheetBack) && rank(Zone::SheetBack) < rank(Zone::Takeover), "the page over its back, its back over the tiles");
+        assert!(rank(Zone::SheetBack) < rank(Zone::SheetHint));
+        assert!(rank(Zone::Takeover) < rank(Zone::SheetPeek), "the way back over what it brings back");
+        let most = [Zone::SheetBack, Zone::SheetHint, Zone::Takeover, Zone::SheetPeek, Zone::WheelWorlds].map(rank).into_iter().max().unwrap();
+        assert!(ARROW_RANK > most);
     }
 
     #[test]

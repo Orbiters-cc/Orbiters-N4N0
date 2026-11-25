@@ -17,7 +17,7 @@ use super::vrchat_scope::{By, MachineParts, Session, Stamp};
 use super::{Controller, Shared};
 use orbiters_core::launcher::{Action, EngineSetup, Game, Invite, JoinFailure, JoinStep, Joining, LaunchMode, LauncherState, LogTrouble, Notice, Place, Possible, Profile, SentKind, Source, Whereabouts};
 use orbiters_core::launcher_feed::{self, Cooldowns, Decorations};
-use orbiters_core::vrchat_api::{Client, Error};
+use orbiters_core::vrchat_api::{Asks, Client, Error, Turns};
 use orbiters_core::vrchat_launch::{desktop_window, SavedWindow, To, Way};
 use orbiters_i18n::tr;
 use std::collections::{BTreeMap, HashMap};
@@ -96,6 +96,8 @@ pub trait Machine: Send + Sync {
     fn start(&self, args: &[String]) -> Result<(), String>;
     /// On a Mac, the render scale Home's next start asks for (25 to 100 %); nothing elsewhere.
     fn set_render_percent(&self, _percent: u32) {}
+    /// On a Mac, whether Home's starts ask the engine for the mouse and the camera (Settings); nothing elsewhere.
+    fn set_mouse_and_camera(&self, _on: bool) {}
     /// Starts one more VRChat beside those running, with these arguments (`--profile=N` among them): through VRChat's own
     /// launcher, since Steam starts a game once.
     fn start_beside(&self, args: &[String]) -> Result<(), String> {
@@ -156,6 +158,10 @@ pub trait Machine: Send + Sync {
     /// Of the VRChats `running` here, the person's own whose window the panels around VRChat's menus lie over (a Mac's; elsewhere the watchers know it).
     fn desktop_game(&self, _running: &[u32]) -> Option<u32> {
         None
+    }
+    /// The engine there gives VRChat's stream camera (a Mac's; elsewhere it is VRChat's own Spout); `game`: the process of the person's own VRChat that runs.
+    fn camera(&self, _game: Option<u32>) -> bool {
+        false
     }
     /// Why the last start failed after `start` returned, told once.
     fn start_failure(&self) -> Option<String> {
@@ -290,6 +296,10 @@ pub struct MacMachine {
     home_launch: std::sync::Mutex<Vec<HomeLaunch>>,
     /// The render scale Home's next Play asks for (Settings, `LaunchSettings::mac_render_percent`).
     render: std::sync::atomic::AtomicU32,
+    /// Home's next Play asks the engine for the mouse and the camera (Settings, `OrbitSettings::mac_mouse_and_camera`).
+    mouse_and_camera: AtomicBool,
+    /// What each program said it takes of them, or when it last gave no answer. Asked once for each release.
+    host_options: std::sync::Mutex<Option<(std::path::PathBuf, Result<Vec<&'static str>, Instant>)>>,
     /// The session being quit and started again: one at a time.
     restarting: std::sync::Mutex<Option<String>>,
     repairing: AtomicBool,
@@ -349,6 +359,8 @@ impl MacMachine {
             signed_out: AtomicBool::new(false),
             home_launch: std::sync::Mutex::new(Vec::new()),
             render: std::sync::atomic::AtomicU32::new(orbiters_core::obelisk::DEFAULT_RENDER_PERCENT),
+            mouse_and_camera: AtomicBool::new(true),
+            host_options: std::sync::Mutex::new(None),
             restarting: std::sync::Mutex::new(None),
             repairing: AtomicBool::new(false),
         }
@@ -370,6 +382,8 @@ impl MacMachine {
             signed_out: AtomicBool::new(false),
             home_launch: std::sync::Mutex::new(Vec::new()),
             render: std::sync::atomic::AtomicU32::new(100),
+            mouse_and_camera: AtomicBool::new(true),
+            host_options: std::sync::Mutex::new(None),
             restarting: std::sync::Mutex::new(None),
             repairing: AtomicBool::new(false),
         }
@@ -527,7 +541,24 @@ impl MacMachine {
         #[cfg(not(target_os = "macos"))]
         let sizes: Option<((u32, u32), (u32, u32))> = None;
         let percent = sizes.map(|(backing, panel)| orbiters_core::obelisk::render_percent(render, backing.0, panel.0));
-        self.play.start_rendered(&program, &self.library, args, percent, steam)
+        self.play.start_rendered(&program, &self.library, args, percent, steam, &self.host_options(&program))
+    }
+
+    /// What a start of Home's asks the engine for: what Settings lets it and `program` says it takes. One that does not answer is
+    /// asked nothing, and again a minute later.
+    fn host_options(&self, program: &std::path::Path) -> Vec<&'static str> {
+        if !self.mouse_and_camera.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        let mut said = self.host_options.lock().unwrap();
+        match said.as_ref().filter(|(of, _)| of == program) {
+            Some((_, Ok(options))) => return options.clone(),
+            Some((_, Err(at))) if at.elapsed() < Duration::from_secs(60) => return Vec::new(),
+            _ => {}
+        }
+        let options = super::obelisk_cli::host_options(program);
+        *said = Some((program.to_path_buf(), options.clone().map_err(|_| Instant::now())));
+        options.unwrap_or_default()
     }
 
     /// The same, with a reservation's `token` (`Play::reserve`).
@@ -607,6 +638,14 @@ impl Machine for MacMachine {
         running.iter().copied().find(|pid| !self.agents(*pid) && !(self.play.program() == Some(*pid) && self.newest_is_an_agents()))
     }
 
+    fn camera(&self, game: Option<u32>) -> bool {
+        match game {
+            // The game that runs was started with it, or was not, whatever a next start asks.
+            Some(game) => orbiters_core::obelisk::host_folder(&orbiters_core::obelisk::user_tmp(), game).join("shared").is_dir(),
+            None => self.program().is_some_and(|p| self.host_options(&p).contains(&orbiters_core::obelisk::SHARED_TEXTURES)),
+        }
+    }
+
     fn newest_launch(&self) -> Option<(u64, Option<u32>)> {
         self.play.newest().map(|l| (l.id, l.launcher.filter(|_| !l.over)))
     }
@@ -633,6 +672,10 @@ impl Machine for MacMachine {
 
     fn set_render_percent(&self, percent: u32) {
         self.render.store(percent, Ordering::Relaxed);
+    }
+
+    fn set_mouse_and_camera(&self, on: bool) {
+        self.mouse_and_camera.store(on, Ordering::Relaxed);
     }
 
     fn start(&self, args: &[String]) -> Result<(), String> {
@@ -1336,12 +1379,13 @@ fn now() -> i64 {
 /// Everything VRChat says, read once: friends (online pages then offline pages), the account, favourite groups and who
 /// is in them, invites and boops waiting. Each call is paced by the client (one a second per kind).
 pub fn read_signed_in(client: &Mutex<Client>) -> Result<(LauncherState, Vec<(String, String)>, BTreeMap<String, Decorations>), Error> {
+    let mut vrchat = Turns::new(client);
     let mut friends = BTreeMap::new();
     let mut worn = BTreeMap::new();
     let mut fields = PictureFields::default();
     for offline in [false, true] {
         for page in 0..50 {
-            let items = client.lock().unwrap().friends_page(offline, page * 100)?;
+            let items = vrchat.ask(Some("friends"), |c| c.friends_page(offline, page * 100))?;
             let n = items.len();
             for v in &items {
                 if let Some(f) = launcher_feed::friend(v, !offline) {
@@ -1358,15 +1402,14 @@ pub fn read_signed_in(client: &Mutex<Client>) -> Result<(LauncherState, Vec<(Str
         }
     }
     crate::worlds::profile_pictures::note(&fields.line());
-    let me_value = client.lock().unwrap().current_user_value()?;
-    let mut me_value = me_value;
+    let mut me_value = vrchat.ask(Some("auth"), Client::current_user_value)?;
     me_value["state"] = serde_json::Value::String("online".into());
     let me = launcher_feed::friend(&me_value, false);
-    let groups = launcher_feed::favourite_groups(&client.lock().unwrap().favourite_groups_value()?);
-    let members = launcher_feed::favourites(&client.lock().unwrap().favourite_friends_value()?);
+    let groups = launcher_feed::favourite_groups(&vrchat.ask(Some("favorites"), Client::favourite_groups_value)?);
+    let members = launcher_feed::favourites(&Client::favourite_friends_value(&mut vrchat)?);
     // Notifications are a nicety: their failure leaves the list.
-    let invites: Vec<_> = client.lock().unwrap().notifications().unwrap_or_default().iter().filter_map(launcher_feed::invite).collect();
-    let boops: Vec<_> = client.lock().unwrap().notifications_v2().unwrap_or_default().iter().filter_map(launcher_feed::boop).collect();
+    let invites: Vec<_> = Client::notifications(&mut vrchat).unwrap_or_default().iter().filter_map(launcher_feed::invite).collect();
+    let boops: Vec<_> = vrchat.ask(Some("notifications"), Client::notifications_v2).unwrap_or_default().iter().filter_map(launcher_feed::boop).collect();
     let mut state = LauncherState {
         source: Source::SignedIn { user_id: me.as_ref().map(|m| m.id.clone()).unwrap_or_default(), name: me.as_ref().map(|m| m.name.clone()).unwrap_or_default() },
         possible: Possible { live_status: true, invites: true, request_invite: true, boop: true, play: true },
@@ -1760,6 +1803,9 @@ impl Controller {
         let trouble = if here { machine.start_trouble() } else { None };
         let picture_lost = if here { machine.picture_lost() } else { None };
         let desktop_game = if here { machine.desktop_game(&running.iter().map(|(pid, _)| *pid).collect::<Vec<_>>()) } else { None };
+        machine.set_mouse_and_camera(view.settings.orbit.mac_mouse_and_camera);
+        let camera = here && machine.camera(desktop_game);
+        orbiters_core::here::engine_gives_camera(camera);
         let repairing = self.launcher.lock().unwrap().repairing;
         let engine_trouble = if here { machine.engine_problem() } else { None }.map(|p| orbiters_core::launcher::EngineTrouble { paths: p.paths, action: p.action, repairing: repairing.is_some(), percent: repairing.flatten() });
         // A start that failed after it was asked for (the game's own start, far from the press): said, and over.
@@ -1847,6 +1893,7 @@ impl Controller {
             m.log_trouble = log_trouble;
             m.picture_lost = picture_lost;
             m.desktop_game = desktop_game;
+            m.camera = camera;
             m.engine_trouble = engine_trouble;
             m.unresolved = unresolved;
             m.start_trouble = trouble;
@@ -3390,6 +3437,7 @@ impl Controller {
             return Notice::Sent { to: destination.map(|p| p.world_id).unwrap_or_default(), action: SentKind::Launch };
         }
         machine.set_render_percent(self.view().settings.launch.mac_render_percent);
+        machine.set_mouse_and_camera(self.view().settings.orbit.mac_mouse_and_camera);
         // Checked on what is launched: the account that is signed in, and the one of the profile it starts on.
         if errand.scoped() && !self.launcher_live(account) {
             return changed_account();

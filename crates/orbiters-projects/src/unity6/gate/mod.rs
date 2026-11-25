@@ -219,6 +219,7 @@ impl ReadRoot {
 /// A folder (or file) the original can see: a trial never goes into it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Protected {
+    /// `None`: what a link of it says and that is not there.
     pub id: Option<FileId>,
     pub real: PathBuf,
     /// As a person writes it.
@@ -322,8 +323,12 @@ impl Destination {
         if held.remote() || sys::final_path(&held.dir).is_err() {
             return Err(Refused::NotLocal);
         }
+        // The folder to be made.
+        let new = missing.iter().fold(held.real.clone(), |at, m| at.join(m)).join(name);
         for p in protected {
-            if p.id == Some(held.id) || sys::within(&held.real, &p.real) {
+            // (Where a link leads that is not there: a folder made there, or around it, would be what it leads to.)
+            let nowhere = p.id.is_none() && (sys::within(&new, &p.real) || sys::within(&p.real, &new));
+            if p.id == Some(held.id) || sys::within(&held.real, &p.real) || nowhere {
                 return Err(Refused::Shared(p.shown.clone()));
             }
         }
@@ -457,8 +462,14 @@ pub enum Role {
     Migrated,
 }
 
-/// A folder made during a copy, held while this lives.
-pub struct HeldDir(#[allow(dead_code)] File);
+/// A folder made during a copy, held while this lives (Windows: nobody can rename, move or delete it meanwhile). Elsewhere holding
+/// it open keeps nobody from anything, and a process may only open so many files (256 for a Mac app, and a copy makes thousands of
+/// folders: PRJ-2): nothing is held, each use asks again ([`WriteRoot::inside`]).
+pub struct HeldDir {
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    held: File,
+}
 
 /// A file being made.
 pub struct NewFile {
@@ -554,7 +565,14 @@ impl WriteRoot {
     pub fn make_dir(&self, rel: &Path) -> io::Result<(FileId, HeldDir)> {
         let (parent, name) = split(rel)?;
         let made = self.inside(sys::open_at(&self.dir(parent)?, name, Want::NewDir, false)?, rel)?;
-        Ok((id_of_file(&made)?, HeldDir(made)))
+        let id = id_of_file(&made)?;
+        Ok((
+            id,
+            HeldDir {
+                #[cfg(windows)]
+                held: made,
+            },
+        ))
     }
 
     /// A new file at `rel`: never one that is there.
@@ -615,20 +633,9 @@ pub fn apart(own: &[&Path], protected: &[Protected]) -> Result<(), Refused> {
     Ok(())
 }
 
-/// Whether Unity holds the project's lock file, asked by reading only (the original is never opened for writing): a read that
-/// shares the file with no writer fails while anybody has it open to write, or to themselves alone.
+/// Whether Unity holds the project's lock file, asked by reading only (the original is never opened for writing).
 pub fn unity_holds(project: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        let opened = std::fs::OpenOptions::new().read(true).share_mode(1 | 4).open(project.join("Temp/UnityLockfile"));
-        // Not there: not open. Anything else that refuses the read is taken for Unity.
-        opened.is_err_and(|e| !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory))
-    }
-    #[cfg(not(windows))]
-    {
-        crate::unity_open(project)
-    }
+    crate::unity_open(project)
 }
 
 /// The program at `path`, held so that nothing replaces it while it is looked at and started (Windows; elsewhere a program

@@ -584,6 +584,42 @@ pub fn window_server_socket(tmp: &Path, launcher: u32) -> PathBuf {
     tmp.join(format!("obelisk-engine-{launcher}")).join("wsd.sock")
 }
 
+/// This person's temporary folder, whatever the environment says: where the engine makes its sessions' folders.
+pub fn user_tmp() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        let mut buffer = [0u8; 1024];
+        // SAFETY: the buffer is this call's own and its size is said; what comes back is a C string within it.
+        let n = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buffer.as_mut_ptr().cast(), buffer.len()) };
+        if let Some(end) = buffer.iter().position(|b| *b == 0).filter(|end| n > 1 && *end > 0) {
+            return PathBuf::from(String::from_utf8_lossy(&buffer[..end]).into_owned());
+        }
+    }
+    std::env::temp_dir()
+}
+
+/// The folder of the session whose engine's launcher is `launcher` (its record's `game.pid`) for programs outside the engine (obelisk-cli 0.1.15): what the engine says of the
+/// mouse, and the textures its game shares. The game does not see it.
+pub fn host_folder(tmp: &Path, launcher: u32) -> PathBuf {
+    tmp.join(format!("obelisk-engine-{launcher}.host"))
+}
+
+/// Where the engine says who has the mouse (voile-lkd's `wsd/wsd_pointer.h`), in a session's host folder.
+pub fn pointer_channel(host: &Path) -> PathBuf {
+    host.join("pointer.sock")
+}
+
+/// What `steam play` can ask of the engine for the programs outside it, for that launch alone (obelisk-cli 0.1.15): the mouse let go where VRChat does and said so on a
+/// channel, and its stream camera's frames.
+pub const FREE_POINTER: &str = "--free-pointer";
+pub const SHARED_TEXTURES: &str = "--shared-textures";
+
+/// Of those, what the program takes: those its `status` names among `steam play`'s options ([`Event::Status::play_options`]; one from before names none, and refuses a
+/// whole start for an option it does not know).
+pub fn host_options(play_options: &[String]) -> Vec<&'static str> {
+    [FREE_POINTER, SHARED_TEXTURES].into_iter().filter(|o| play_options.iter().any(|p| p == o)).collect()
+}
+
 /// The first obelisk-cli N4N0 starts VRChat with (0.1.14: a paused thread resumes where it stopped, which crashed VRChat under heavy
 /// loading; 0.1.13: `steam play --no-saved-arguments`, which every start is made with: the profile it names is the only one the game is given; 0.1.12: a lock file that cannot be written is held all the same, a release that
 /// lost its Wine says so; 0.1.11: one lock for the whole library between every launch and every change
@@ -631,8 +667,8 @@ pub enum Phase {
 /// One line of what the program says (its JSON Lines), as far as N4N0 acts on it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// `status`: the Steam account signed in, if one is.
-    Status { account: Option<String>, steam_id: Option<String> },
+    /// `status`: the Steam account signed in, if one is, and the options `steam play` takes (0.1.15 and later say them).
+    Status { account: Option<String>, steam_id: Option<String>, play_options: Vec<String> },
     /// The address to show as a QR code, for the Steam app on the person's phone.
     Challenge { qr_url: String },
     SignedIn { account: String },
@@ -691,7 +727,9 @@ pub fn event(line: &str) -> Option<Event> {
     Some(match value.get("event")?.as_str()? {
         "status" => {
             let account = |field: &str| value.get("account").and_then(|a| a.get(field)).and_then(serde_json::Value::as_str).map(str::to_owned);
-            Event::Status { account: account("account_name"), steam_id: account("steam_id") }
+            let options = value.get("play_options").and_then(serde_json::Value::as_array);
+            let play_options = options.into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_owned).collect();
+            Event::Status { account: account("account_name"), steam_id: account("steam_id"), play_options }
         }
         "challenge" => Event::Challenge { qr_url: Some(text("qr_url")).filter(|url| url.starts_with("https://"))? },
         "signed_in" => Event::SignedIn { account: text("account_name") },
@@ -808,6 +846,20 @@ mod tests {
         assert_eq!(effective_percent(25, (1920, 1080), (1920, 1080)), 44);
         assert_eq!(render_size(25, backing, panel), (738, 480));
         assert_eq!(render_size(58, (1920, 1080), (1920, 1080)), (1114, 626), "above the floor: as asked");
+    }
+
+    /// The mouse and the camera are asked of an engine that says it takes it, each by itself: never by its version.
+    #[test]
+    fn what_a_start_asks_of_the_engine_is_what_its_status_names() {
+        let options = |line: &str| match event(line) {
+            Some(Event::Status { play_options, .. }) => host_options(&play_options),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(options(r#"{"event":"status","version":"0.1.14","account":null,"keychain":"ok"}"#), [""; 0], "an older one says nothing of it");
+        let said = r#"{"event":"status","version":"0.1.15","account":null,"play_options":["--steam-id","--render-percent","--no-saved-arguments","--free-pointer","--shared-textures"]}"#;
+        assert_eq!(options(said), ["--free-pointer", "--shared-textures"]);
+        assert_eq!(options(r#"{"event":"status","version":"9.9.9","account":null,"play_options":["--shared-textures",4,"--other"]}"#), ["--shared-textures"]);
+        assert_eq!(options(r#"{"event":"status","version":"9.9.9","account":null,"play_options":"--free-pointer"}"#), [""; 0], "no list");
     }
 
     #[test]
@@ -1115,14 +1167,15 @@ mod tests {
         assert!(renderer_lost("neptune: ring fatal error\nclient: VTEST_CLIENT_ERROR_CONTEXT_LOST\n"));
         assert!(renderer_lost("Nov 22 20:53:33  virgl_render_server[19563] <Debug>: npt: destroying Neptune context 1"));
         assert!(!renderer_lost("wsd: window 1 overlay: frame held 100.0 ms"));
+        assert_eq!(pointer_channel(&host_folder(Path::new("/var/folders/x/T"), 12777)), PathBuf::from("/var/folders/x/T/obelisk-engine-12777.host/pointer.sock"));
         assert_eq!(window_server_socket(Path::new("/var/folders/x/T"), 12777), PathBuf::from("/var/folders/x/T/obelisk-engine-12777/wsd.sock"));
         assert!(vrchat_log_dir(Path::new("/L")).ends_with("users/crossover/AppData/LocalLow/VRChat/VRChat"));
     }
 
     #[test]
     fn the_program_s_lines_are_read_as_what_n4n0_acts_on() {
-        assert_eq!(event(r#"{"event":"status","version":"0.1.0","account":null,"keychain":"ok"}"#), Some(Event::Status { account: None, steam_id: None }));
-        assert_eq!(event(r#"{"event":"status","account":{"steam_id":"7656","account_name":"someone"}}"#), Some(Event::Status { account: Some("someone".into()), steam_id: Some("7656".into()) }));
+        assert_eq!(event(r#"{"event":"status","version":"0.1.0","account":null,"keychain":"ok"}"#), Some(Event::Status { account: None, steam_id: None, play_options: Vec::new() }));
+        assert_eq!(event(r#"{"event":"status","account":{"steam_id":"7656","account_name":"someone"}}"#), Some(Event::Status { account: Some("someone".into()), steam_id: Some("7656".into()), play_options: Vec::new() }));
         assert_eq!(event(r#"{"event":"challenge","qr_url":"https://s.team/q/1/2"}"#), Some(Event::Challenge { qr_url: "https://s.team/q/1/2".into() }));
         assert_eq!(event(r#"{"event":"challenge","qr_url":"javascript:alert(1)"}"#), None, "only a web address is ever shown as a code");
         assert_eq!(event(r#"{"event":"signed_in","steam_id":"7656","account_name":"someone"}"#), Some(Event::SignedIn { account: "someone".into() }));

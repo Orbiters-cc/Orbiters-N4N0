@@ -393,7 +393,7 @@ impl Bench {
             &format!("{pid}"),
             &args,
             &[
-                format!("post login checks for Someone ({USR})"),
+                format!("[Authentication - x] Preforming post login checks for Someone ({USR})"),
                 format!("Advertising Service VRChat-Client-X of type OSCQuery on {query}"),
                 format!("[Behaviour] Joining {WORLD}:1~private({USR})~region(eu)"),
                 "[Behaviour] Joining or Creating Room: A World".into(),

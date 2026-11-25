@@ -847,7 +847,7 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
             if here.around() {
                 apply |= place(&mut m, c, 1, registry::CARD_AROUND, |ui| {
                     let mut apply = false;
-                    let beside = if here.camera_frames { tr("Orbiters beside VRChat's Quick Menu, its wheel and its camera") } else { tr("Orbiters beside VRChat's Quick Menu and its wheel") };
+                    let beside = if orbiters_core::here::camera_frames() { tr("Orbiters beside VRChat's Quick Menu, its wheel and its camera") } else { tr("Orbiters beside VRChat's Quick Menu and its wheel") };
                     section(ui, cx, 1, icons::STACK, tr(registry::CARD_AROUND), Some(beside), |ui| {
                         apply = orbit_settings(ui, snap, &mut draft.orbit, &mut smoothing_reset, &mut allow);
                     });
@@ -947,7 +947,7 @@ fn capture_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mut
     let snap = cx.snap;
     let mut apply = false;
     section(ui, cx, index, icons::GAUGE, tr("Capture"), Some(tr("How frames become a session")), |ui| {
-        if orbiters_core::here::HERE.camera_frames {
+        if orbiters_core::here::camera_frames() {
             let kf = &mut draft.keyframes;
             widgets::field(ui, tr("Keyframe distance"), Some(tr("A new lossless keyframe after the camera moves this far.")), 284.0, |ui| {
                 apply |= widgets::slider(ui, "kf-distance", &mut kf.min_translation, 0.05..=2.0, 0.05, |v| format!("{v:.2} m"));
@@ -1043,6 +1043,10 @@ fn osc_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
             },
         );
         if !orbiters_core::here::HERE.vrchat_runs {
+            if orbiters_core::here::camera_frames() {
+                widgets::separator(ui);
+                camera_rows(ui, draft, &mut apply);
+            }
             return;
         }
         widgets::separator(ui);
@@ -2025,7 +2029,7 @@ fn orbit_settings(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core:
     widgets::field(ui, tr("Around the Action Menu's wheel"), Some(tr(registry::AROUND_WHEEL)), 48.0, |ui| {
         apply |= widgets::toggle(ui, "orbit-wheel", &mut orbit.wheel);
     });
-    if here.camera_frames {
+    if orbiters_core::here::camera_frames() {
         orbit_camera(ui, snap, orbit, &mut apply);
     }
     if here.vr_overlay {
@@ -2038,6 +2042,31 @@ fn orbit_settings(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core:
     widgets::field(ui, tr("Around the Quick Menu"), Some(tr(registry::AROUND_QUICK_MENU)), 48.0, |ui| {
         apply |= widgets::toggle(ui, "orbit-quick-menu", &mut orbit.quick_menu);
     });
+    if cfg!(target_os = "macos") {
+        use orbiters_core::settings::{OrbitSettings, WheelPick};
+        widgets::separator(ui);
+        let picks = [SegOption::new(WheelPick::Both, tr("Scroll or rest")), SegOption::new(WheelPick::Scroll, tr("Scroll")), SegOption::new(WheelPick::Rest, tr("Rest"))];
+        widgets::field(ui, tr("Open a tool around the wheel"), Some(tr(registry::WHEEL_PICK)), 300.0, |ui| {
+            apply |= widgets::segmented(ui, "orbit-wheel-pick", &mut orbit.wheel_pick, &picks, true);
+        });
+        widgets::separator(ui);
+        let (least, most) = (*OrbitSettings::WHEEL_REST_MS.start() as f32, *OrbitSettings::WHEEL_REST_MS.end() as f32);
+        let mut rest = orbit.wheel_rest_ms as f32;
+        widgets::field(ui, tr("How long a rest opens it"), Some(tr(registry::WHEEL_REST)), 300.0, |ui| {
+            if widgets::slider(ui, "orbit-wheel-rest", &mut rest, least..=most, 50.0, |v| format!("{:.2} s", v / 1000.0)) {
+                orbit.wheel_rest_ms = rest.round() as u32;
+                apply = true;
+            }
+        });
+        widgets::separator(ui);
+        widgets::field(ui, tr("Use VRChat's mouse and camera"), Some(tr(registry::MOUSE_AND_CAMERA)), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "orbit-mouse-and-camera", &mut orbit.mac_mouse_and_camera);
+        });
+        widgets::separator(ui);
+        widgets::field(ui, tr("Keep a picture when a menu is not found"), Some(tr(registry::KEEP_LOOKS)), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "orbit-keep-looks", &mut orbit.keep_looks);
+        });
+    }
     if here.vr_overlay {
         orbit_headset(ui, orbit, reset, &mut apply);
     }
@@ -2065,7 +2094,8 @@ fn orbit_now(snap: &Snapshot) -> (Option<String>, Option<crate::state::OrbitNeed
         // The panels' own word while a game runs; with none, whether macOS would let them see one is asked here, at most every two seconds.
         static ASKED: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
         if snap.launcher.desktop_game.is_some() {
-            return (snap.orbit.note.as_ref().map(|note| tr(note).to_string()), snap.orbit.needs);
+            let now = snap.orbit.note.as_deref().or(snap.orbit.pointing.map(crate::state::OrbitPointing::words));
+            return (now.map(|now| tr(now).to_string()), snap.orbit.needs);
         }
         let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
         let allowed = match *asked {

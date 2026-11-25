@@ -1,8 +1,8 @@
 //! `--orbit-lab`: the Mac's overlay with no game, no service and no person, for `tools/mac-overlay/check.py`. Everything it does is in a private folder ([`crate::harness`]).
 //!
-//! - `frames <testdata> <out> <width> <height>` writes `wheel.bgra`, `qm.bgra` and `none.bgra`: pictures of that size with the real frames of VRChat's menus in their places.
-//! - `desk <launcher's process>` turns the overlay's loop over the window of that process's window server, with a keyboard read from its standard input: `press esc|r|option|1..9`,
-//!   `let go ...`, `button down|up`, `point <zone>` (the pointer over that part, while the keyboard is ours), `click`, `type <code>`, `say`, `cpu`, `quit`. Each change of what it
+//! - `frames <testdata> <out> <width> <height>` writes `wheel.bgra`, `qm.bgra`, `none.bgra`, `beside.bgra` and `camera.bgra`: pictures of that size with the real frames of VRChat's menus in their places.
+//! - `desk <launcher's process> [<the engine's host folder>]` turns the overlay's loop over the window of that process's window server, with a keyboard read from its standard input: `press esc|r|option|1..9`,
+//!   `let go ...`, `button down|up`, `scroll` (a notch of the wheel), `point <zone>` (the pointer over that part, while the keyboard is ours), `click`, `type <code>`, `say`, `cpu`, `quit`. Each change of what it
 //!   does, and each `say`, is a line of JSON on its standard output.
 //! - `picture <window> <process> <width> <height> <out.png>`: one look's picture of a window.
 
@@ -27,7 +27,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["frames", data, out, w, h] => frames(Path::new(data), Path::new(out), w.parse()?, h.parse()?),
-        ["desk", launcher, ..] => desk(launcher.parse()?),
+        ["desk", launcher] => desk(launcher.parse()?, None),
+        ["desk", launcher, host, ..] => desk(launcher.parse()?, Some(PathBuf::from(host))),
         _ => bail!("--orbit-lab frames <testdata> <out> <width> <height> | desk <process>"), // i18n: not shown (a developer's command)
     }
 }
@@ -40,15 +41,20 @@ pub enum Shows {
     Wheel,
     QuickMenu,
     Nothing,
+    /// The wheel, a little off its place and smaller: where the first-person view, the avatar's height or VRChat itself may have it ([`BESIDE`]).
+    Beside,
 }
 
+/// How far off its place (in radii) and how large that wheel is.
+pub const BESIDE: (Vec2, f32) = (Vec2::new(-0.06, 0.04), 0.93);
+
 impl Shows {
-    const ALL: [(Shows, &'static str); 3] = [(Shows::Wheel, "wheel"), (Shows::QuickMenu, "qm"), (Shows::Nothing, "none")];
+    const ALL: [(Shows, &'static str); 4] = [(Shows::Wheel, "wheel"), (Shows::QuickMenu, "qm"), (Shows::Nothing, "none"), (Shows::Beside, "beside")];
 
     /// The real frames it is made of ([`super::super::detect`]'s own), by what they show: the wheel's part and the icons' row, of a 1280 x 720 window.
     fn fixtures(self) -> [&'static str; 2] {
         match self {
-            Shows::Wheel => ["wheel-forest-1280x720", "wheel-forest-1280x720-row"],
+            Shows::Wheel | Shows::Beside => ["wheel-forest-1280x720", "wheel-forest-1280x720-row"],
             Shows::QuickMenu => ["qm-forest-1280x720", "qm-forest-1280x720-row"],
             Shows::Nothing => ["none-forest-1280x720", "none-forest-1280x720-row"],
         }
@@ -125,7 +131,11 @@ pub fn frame(data: &Path, shows: Shows, client: Vec2) -> anyhow::Result<Picture>
     for (name, menu) in shows.fixtures().into_iter().zip([zones::Around::Wheel, zones::Around::QuickMenu]) {
         let (part, of, corner) = fixture(data, name)?;
         let (from, to) = (zones::frame(menu, of), zones::frame(menu, client));
-        let k = to.1 / from.1;
+        let (mut to, mut k) = (to, to.1 / from.1);
+        if shows == Shows::Beside && menu == zones::Around::Wheel {
+            to.0 += BESIDE.0 * zones::wheel(client).1;
+            k *= BESIDE.1;
+        }
         let at = to.0 + (corner - from.0) * k;
         let (pw, ph) = ((part.width as f32 * k).round() as usize, (part.height as f32 * k).round() as usize);
         let scaled = part.stretched(pw.max(1), ph.max(1));
@@ -143,12 +153,29 @@ pub fn frame(data: &Path, shows: Shows, client: Vec2) -> anyhow::Result<Picture>
     Ok(out)
 }
 
+/// A window's whole picture with VRChat's camera panel in its middle: a real frame, as high as the window, its sides cut or drawn out.
+fn camera_frame(data: &Path, w: usize, h: usize) -> anyhow::Result<Picture> {
+    let image = image::open(data.parent().unwrap_or(data).join("testdata_camera/desktop/panel-flying.jpg"))?.to_rgba8();
+    let (iw, ih) = image.dimensions();
+    let real = Picture { width: iw as usize, height: ih as usize, bgra: image.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect() };
+    let k = ih as f32 / h as f32;
+    let left = (iw as f32 - w as f32 * k) / 2.0;
+    let mut bgra = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            bgra.extend(real.at(left + (x as f32 + 0.5) * k - 0.5, (y as f32 + 0.5) * k - 0.5));
+        }
+    }
+    Ok(Picture { width: w, height: h, bgra })
+}
+
 fn frames(data: &Path, out: &Path, w: u32, h: u32) -> anyhow::Result<()> {
     std::fs::create_dir_all(out)?;
     for (shows, name) in Shows::ALL {
         let picture = frame(data, shows, vec2(w as f32, h as f32))?;
         std::fs::write(out.join(format!("{name}.bgra")), &picture.bgra)?;
     }
+    std::fs::write(out.join("camera.bgra"), &camera_frame(data, w as usize, h as usize)?.bgra)?;
     Ok(())
 }
 
@@ -229,6 +256,7 @@ struct Pressed {
     held: Rc<RefCell<Vec<u16>>>,
     downs: Rc<Cell<u32>>,
     button: Rc<Cell<bool>>,
+    scrolls: Rc<Cell<u32>>,
 }
 
 impl Source for Pressed {
@@ -240,6 +268,12 @@ impl Source for Pressed {
     }
     fn button(&self) -> bool {
         self.button.get()
+    }
+    fn any_button(&self) -> bool {
+        self.button.get()
+    }
+    fn scrolls(&self) -> u32 {
+        self.scrolls.get()
     }
     fn r(&self) -> u16 {
         0x0f
@@ -270,7 +304,7 @@ fn cpu() -> f64 {
     }
 }
 
-fn desk(launcher: u32) -> anyhow::Result<()> {
+fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
     let mtm = MainThreadMarker::new().context("not on the main thread")?; // i18n: not shown
     super::stay_awake();
     let mut snap = Snapshot::new(orbiters_core::settings::Settings::default());
@@ -278,6 +312,7 @@ fn desk(launcher: u32) -> anyhow::Result<()> {
     let stub = Arc::new(Stub { view: Mutex::new(Arc::new(snap)), said: Mutex::default() });
     let keys = Pressed::default();
     let mut desk = Desk::new(mtm, stub.clone(), Box::new(keys.clone()));
+    desk.host = host;
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
         for line in crate::worker::log_lines(std::io::stdin()) {
@@ -308,7 +343,45 @@ fn desk(launcher: u32) -> anyhow::Result<()> {
                     keys.held.borrow_mut().retain(|held| *held != code);
                 }
                 ["button", to] => keys.button.set(*to == "down"),
+                // The engine gives VRChat's stream camera, and VRChat says over OSC that its camera is open, or closed, or nothing yet.
+                ["camera", said] => {
+                    let mut view = stub.view.lock().unwrap();
+                    let snap = Arc::make_mut(&mut view);
+                    snap.launcher.camera = true;
+                    snap.camera_open_said = match *said {
+                        "open" => Some(true),
+                        "closed" => Some(false),
+                        _ => None,
+                    };
+                }
+                ["scroll"] => keys.scrolls.set(keys.scrolls.get() + 1),
+                ["pick", how, rest] => {
+                    let mut view = stub.view.lock().unwrap();
+                    let orbit = &mut Arc::make_mut(&mut view).settings.orbit;
+                    orbit.wheel_pick = serde_json::from_value(serde_json::json!(how))?;
+                    orbit.wheel_rest_ms = rest.parse()?;
+                }
                 ["point", zone] => println!("{}", serde_json::json!({ "pointed": point(&mut desk, zone) })),
+                // Where a part, or the control of one that does `action`, is on the screen: for the person's own pointer.
+                ["place", zone] => println!("{}", serde_json::json!({ "place": place(&desk, zone, None) })),
+                ["place", zone, action] => println!("{}", serde_json::json!({ "place": place(&desk, zone, Some(action)) })),
+                ["spot", zone] => println!("{}", serde_json::json!({ "spot": desk.windows.list.iter().find(|(z, w)| format!("{z:?}") == *zone && w.shown()).and_then(|(_, w)| w.spot()) })),
+                // Whose window is in front under the pointer: a real click is for ours and the game's alone, never for a question of macOS's that lies over them.
+                ["top"] => {
+                    let (x, y) = panel::pointer_at();
+                    let server = desk.finder.server();
+                    let top = orbiters_core::mac_windows::on_screen().unwrap_or_default().into_iter().find(|w| {
+                        (0..1000).contains(&w.layer) && w.width > 40.0 && w.height > 40.0 && x >= w.x && x < w.x + w.width && y >= w.y && y < w.y + w.height
+                    });
+                    let whose = top.map_or("none", |w| if w.owner == std::process::id() { "ours" } else if Some(w.owner) == server { "game" } else { "other" });
+                    println!("{}", serde_json::json!({ "top": whose }));
+                }
+                ["scale"] => println!("{}", serde_json::json!({ "scale": desk.last.map(|g| g.scale) })),
+                ["client"] => println!("{}", serde_json::json!({ "client": desk.last.map(|g| [g.client().x, g.client().y]) })),
+                // The pointer over the control of a part that does `action`, as macOS' own pointer goes.
+                ["control", zone, action] => println!("{}", serde_json::json!({ "pointed": control(&mut desk, zone, action) })),
+                // What a person sees of a part: macOS's own picture of its window (how much of it is painted, how much it varies), and which of ours lie over it.
+                ["panel", zone] => println!("{}", serde_json::json!({ "panel": seen_of(&desk, zone) })),
                 // As macOS gives our own windows what was clicked and typed on them.
                 ["click"] => {
                     post_button(mtm, true);
@@ -368,6 +441,9 @@ fn desk(launcher: u32) -> anyhow::Result<()> {
             "held": doing.held,
             "keyboard": doing.keyboard,
             "pointing": doing.pointing,
+            "mouse": doing.mouse,
+            "pointer": doing.pointer.map(|p| format!("{p:?}")),
+            "lit": doing.lit.map(|z| format!("{z:?}")),
             "sheet": doing.sheet,
             "looking": doing.looking.0,
             "left_out": doing.left_out.map(|z| format!("{z:?}")),
@@ -407,11 +483,60 @@ fn save(desk: &Desk, path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Where the middle of the part named is, or of its control that does `action` (its name's start), in points of the screen.
+fn place(desk: &Desk, zone: &str, action: Option<&str>) -> Option<(f64, f64)> {
+    let p = desk.panels.all().find(|p| format!("{:?}", p.zone) == zone && p.shown)?;
+    let at = match action {
+        None => middle(p.zone, p.placed),
+        Some(action) => {
+            let item = p.items.iter().find(|i| format!("{:?}", i.action).starts_with(action))?;
+            p.placed.rect.min + item.rect.center().to_vec2() / p.logical * p.placed.rect.size()
+        }
+    };
+    Some(desk.last?.point(at))
+}
+
 /// The pointer over the middle of the part named, while the keyboard is ours.
 fn point(desk: &mut Desk, zone: &str) -> bool {
-    let Some(game) = desk.last else { return false };
-    let Some(at) = desk.panels.all().find(|p| format!("{:?}", p.zone) == zone && p.shown).map(|p| middle(p.zone, p.placed)) else { return false };
-    panel::put_pointer(&desk.hold, game.point(at))
+    place(desk, zone, None).is_some_and(|at| panel::put_pointer(&desk.hold, at))
+}
+
+/// The pointer over the control that does `action` (its name's start) on the part in `zone`.
+fn control(desk: &mut Desk, zone: &str, action: &str) -> bool {
+    place(desk, zone, Some(action)).is_some_and(|at| panel::put_pointer(&desk.hold, at))
+}
+
+/// A picture of one of ours, as macOS draws it, as a PNG.
+fn picture_of(window: u32) -> Option<Vec<u8>> {
+    let file = std::env::temp_dir().join(format!("orbiters-overlay-lab-{}-{window}.png", std::process::id()));
+    let done = std::process::Command::new("/usr/sbin/screencapture").args(["-l", &window.to_string(), "-o", "-x", "-t", "png"]).arg(&file).status();
+    let picture = std::fs::read(&file).ok().filter(|_| done.is_ok_and(|status| status.success()));
+    let _ = std::fs::remove_file(file);
+    picture
+}
+
+fn seen_of(desk: &Desk, zone: &str) -> serde_json::Value {
+    let Some(window) = desk.windows.list.iter().find(|(z, w)| format!("{z:?}") == zone && w.shown()).map(|(_, w)| w) else { return serde_json::Value::Null };
+    let number = u32::try_from(window.number()).unwrap_or(0);
+    let list = orbiters_core::mac_windows::on_screen().unwrap_or_default();
+    let ours = desk.doing().shown;
+    let me = list.iter().find(|w| w.id == number).copied();
+    let over: Vec<u32> = list
+        .iter()
+        .take_while(|w| w.id != number)
+        .filter(|w| ours.contains(&w.id) && me.is_some_and(|m| w.x < m.x + m.width && m.x < w.x + w.width && w.y < m.y + m.height && m.y < w.y + w.height))
+        // (what is wide and tall enough to hide it: the arrow, a tile's corner are not)
+        .filter(|w| me.is_some_and(|m| w.width * w.height > m.width * m.height / 4.0))
+        .map(|w| w.id)
+        .collect();
+    let picture = picture_of(number).and_then(|png| image::load_from_memory(&png).ok()).map(|i| i.to_rgba8());
+    let (opaque, spread) = picture.map_or((0.0, 0.0), |p| {
+        let n = (p.width() * p.height()).max(1) as f64;
+        let grey = |p: &image::Rgba<u8>| (f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2])) / 3.0;
+        let mean = p.pixels().map(grey).sum::<f64>() / n;
+        (p.pixels().filter(|p| p[3] > 0).count() as f64 / n, (p.pixels().map(|p| (grey(p) - mean).powi(2)).sum::<f64>() / n).sqrt())
+    });
+    serde_json::json!({ "opaque": opaque, "spread": spread, "over": over })
 }
 
 fn middle(zone: Zone, placed: zones::Placed) -> Pos2 {
@@ -452,6 +577,8 @@ mod tests {
     fn expected(shows: Shows) -> Option<Around> {
         match shows {
             Shows::Wheel => Some(Around::Wheel),
+            // (not in its place: what looks around it finds)
+            Shows::Beside => None,
             Shows::QuickMenu => Some(Around::QuickMenu),
             Shows::Nothing => None,
         }
@@ -493,6 +620,30 @@ mod tests {
                                 bgra[(y * w + x) * 4..][..4].copy_from_slice(&taken(&guest, game.client(), &shot, x, y));
                             }
                         }
+                    }
+                    if shows == Shows::Beside {
+                        // (the whole of it is read: in place it is no wheel, around it is one, where it is)
+                        let mut bgra = vec![0u8; w * h * 4];
+                        for (i, px) in bgra.chunks_exact_mut(4).enumerate() {
+                            px.copy_from_slice(&taken(&guest, game.client(), &shot, i % w, i / w));
+                        }
+                        assert_eq!(capture::look(&bgra, w, h, w * 4, &shot).unwrap().0, None, "in place, {percent} %");
+                        let found = capture::measure(&bgra, w, h, w * 4, &shot, &capture::Search::Around).unwrap();
+                        assert_eq!(found.menu, Some(Around::Wheel), "around its place, {percent} %: {:?}", found.fit);
+                        let fit = found.fit.unwrap();
+                        let want = BESIDE.0 * 0.139;
+                        assert!((fit.off - want).length() <= 0.139 * 0.03 && (fit.size - BESIDE.1).abs() <= 0.03, "{fit}, not {want:?} {}", BESIDE.1);
+                        // Where it was found, it stays found; and nothing is there once it is gone.
+                        let at = capture::Search::At(fit);
+                        assert_eq!(capture::measure(&bgra, w, h, w * 4, &shot, &at).unwrap().menu, Some(Around::Wheel));
+                        let none = frame(&data(), Shows::Nothing, shot.client()).unwrap();
+                        for search in [at, capture::Search::Around] {
+                            assert_eq!(capture::measure(&none.bgra, w, h, w * 4, &shot, &search).unwrap().menu, None);
+                        }
+                        // What the log says of a look that found nothing names where it is.
+                        let anywhere = super::super::wheel::anywhere(&super::super::super::detect::Part { x0: 0, y0: 0, width: w as u32, height: h as u32, stride: w as u32 * 4, bgra: &bgra }, shot.client()).unwrap();
+                        assert!((anywhere.off - want).length() <= 0.139 * 0.06, "{anywhere}");
+                        continue;
                     }
                     let found = capture::look(&bgra, w, h, w * 4, &shot).expect("a frame of the size asked");
                     assert_eq!(found.0, expected(shows), "{name} at {percent} % of {:?}", game.client());
@@ -542,6 +693,115 @@ mod tests {
             }
         }
         assert!(tried >= 40, "{tried}");
+    }
+
+    /// Every real frame with no wheel, and the Quick Menu's, looked at around the wheel's place: none is taken for one, at what is asked there. And every real wheel is one there too.
+    #[test]
+    fn around_its_place_only_a_wheel_is_one() {
+        use super::super::super::detect::Part;
+        use super::super::wheel;
+        let (mut tried, mut most) = (0, 0.0f32);
+        for entry in std::fs::read_dir(data()).unwrap() {
+            let path = entry.unwrap().path();
+            let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let kind = stem.split('-').next().unwrap_or_default().to_owned();
+            let fields: Vec<&str> = stem.split('_').collect();
+            if !["wheel", "qm", "none"].contains(&kind.as_str()) || fields.len() != 4 || fields[0].ends_with("-row") {
+                continue;
+            }
+            let (part, client, corner) = fixture(&data(), fields[0]).unwrap();
+            let seen = Part { x0: corner.x as u32, y0: corner.y as u32, width: part.width as u32, height: part.height as u32, stride: part.width as u32 * 4, bgra: &part.bgra };
+            let best = wheel::near(&seen, client);
+            tried += 1;
+            if kind == "wheel" {
+                let best = best.expect("a wheel");
+                assert!(best.scores.has(&wheel::FIT), "{stem}: {best}");
+                assert!(best.off.length() < 0.139 * 0.045 && (best.size - 1.0).abs() < 0.045, "{stem}: {best}");
+                assert!(wheel::still(&seen, client, &best), "{stem}");
+            } else if let Some(best) = best {
+                most = most.max(best.scores.of(&wheel::FIT));
+                assert!(best.scores.of(&wheel::FIT) < 0.9, "{stem}: {best}");
+            }
+        }
+        // And every whole frame of a world there is here, laid under the wheel's place at many places.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let Ok(image) = image::open(&path) else { continue };
+            let image = image.to_rgba8();
+            let (w, h) = image.dimensions();
+            let bgra: Vec<u8> = image.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+            let client = vec2(w as f32, h as f32);
+            for (x, y) in [(0, 0), (w / 6, 0), (w / 3, 0), (0, h / 5), (w / 6, h / 5), (w / 3, h / 5)] {
+                // (a part that starts there, taken for the whole: another piece of the world under the wheel's place)
+                let part = Part { x0: 0, y0: 0, width: w - x, height: h - y, stride: w * 4, bgra: &bgra[((y * w + x) * 4) as usize..] };
+                tried += 1;
+                if let Some(best) = wheel::near(&part, client) {
+                    most = most.max(best.scores.of(&wheel::FIT));
+                    assert!(!best.scores.has(&wheel::FIT), "{} at {x} {y}: {best}", path.display());
+                }
+            }
+        }
+        assert!(tried >= 60, "{tried}");
+        println!("{tried} looked at; the nearest to a wheel where none is: {most:.2} of what is asked");
+    }
+
+    /// VRChat's camera panel, on the real frames of it, drawn at part of a Mac's screen's pixels and stretched over it as the engine does, title bar or none: found where it is, in the
+    /// game's own picture, once open is what VRChat says, and where it is already shown; and none where there is none.
+    #[test]
+    fn vrchat_s_camera_panel_is_found_through_the_engine_s_stretching() {
+        use super::super::super::detect::{self, Rim};
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+        let (mut panels, mut none, mut missed) = (0, 0, Vec::new());
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let image = image::open(&path).unwrap().to_rgba8();
+            let (w, h) = image.dimensions();
+            let bgra: Vec<u8> = image.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+            let real = detect::camera_panel_in(&bgra, w, h);
+            let real_frame = Picture { width: w as usize, height: h as usize, bgra };
+            // A screen of that shape, as high as this Mac's, drawn at 45 %; and a window of it with a title bar. (58 % and 100 % of a screen were tried as well, 2026-11-25.)
+            let aspect = w as f32 / h as f32;
+            for (client, percent, title) in [(vec2((1912.0 * aspect).round(), 1912.0), 45.0, 0), (vec2((900.0 * aspect).round(), 900.0), 100.0, 32)] {
+                let drawn = real_frame.stretched((client.x * percent / 100.0) as usize, (client.y * percent / 100.0) as usize);
+                let k = (1080.0 / client.y).min(1.0);
+                let shot = Shot { width: (client.x * k).round() as u32, height: (client.y * k).round() as u32 + title, title };
+                let content = Shot { height: shot.height - title, title: 0, ..shot };
+                let (fw, fh) = (shot.width as usize, shot.height as usize);
+                // (a row's padding, as macOS gives)
+                let stride = (fw * 4).next_multiple_of(64);
+                let mut frame = vec![90u8; stride * fh];
+                // Only what a look reads is made.
+                for part in detect::camera_parts(content.client()) {
+                    for y in part.min.y as usize..(part.max.y.ceil() as usize + 1).min(fh - title as usize) {
+                        for x in part.min.x as usize..(part.max.x.ceil() as usize + 1).min(fw) {
+                            let at = (y + title as usize) * stride + x * 4;
+                            frame[at..at + 4].copy_from_slice(&taken(&drawn, client, &content, x, y));
+                        }
+                    }
+                }
+                let ask = capture::CameraAsk { client, shown: None, open: real.is_some() };
+                let look = capture::camera(&frame, fw, fh, stride, &shot, &ask).expect("a frame of the size asked");
+                let Some(real) = real else {
+                    none += 1;
+                    assert_eq!(look.found, None, "{name} at {percent} % of {client:?}");
+                    continue;
+                };
+                panels += 1;
+                let up = client.y / h as f32;
+                let want = egui::Rect::from_min_max((real.min.to_vec2() * up).to_pos2(), (real.max.to_vec2() * up).to_pos2());
+                let off = look.found.map(|f| (f.min - want.min).length().max((f.max - want.max).length()) / client.y);
+                if off.is_none_or(|off| off > 0.012) {
+                    missed.push(format!("{name} at {percent} % of {client:?}: {:?}, not {want:?}", look.found));
+                    continue;
+                }
+                let again = capture::CameraAsk { shown: look.found, ..ask };
+                assert_eq!(capture::camera(&frame, fw, fh, stride, &shot, &again).unwrap().at_shown, Rim::There, "{name} at {percent} %");
+            }
+        }
+        assert!(panels >= 12 && none >= 8, "{panels} {none}");
+        assert!(missed.len() * 10 <= panels, "{} of {panels}: {missed:#?}", missed.len());
     }
 
     /// A frame of the window's older size says nothing, and a title bar is not looked at.

@@ -2139,6 +2139,7 @@ dependencies = [
  "time",
  "tokio",
  "ufbx",
+ "ureq",
  "url",
  "uuid",
  "vrc-get-litedb",

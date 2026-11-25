@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 
 pub(super) enum ScanEvent {
     /// The projects hidden from the lists, read before the cached scan.
-    Hidden(BTreeSet<String>),
+    /// The hidden projects, and how many of the changes made here were saved when they were read.
+    Hidden(BTreeSet<String>, u64),
     Update(Scan),
     Done(Result<Scan, String>),
 }
@@ -42,14 +43,14 @@ pub(super) enum Modal {
 #[derive(Default)]
 pub(super) struct Dup {
     /// The project measured, with Library or not, and what a copy of it takes.
-    pub measured: Option<(PathBuf, bool, Result<u64, String>)>,
-    pub measure: Job<(PathBuf, bool, Result<u64, String>)>,
+    pub measured: Option<(PathBuf, bool, Result<size::Need, String>)>,
+    pub measure: Job<(PathBuf, bool, Result<size::Need, String>)>,
     pub name: String,
     pub location: String,
     pub library: bool,
     /// The (location, name) last checked: whether that folder exists already, and the room on its disk.
-    pub checked: Option<(String, String, bool, Option<u64>)>,
-    pub check: Job<((String, String, bool, Option<u64>), Option<String>)>,
+    pub checked: Option<(String, String, bool, Option<size::Room>)>,
+    pub check: Job<((String, String, bool, Option<size::Room>), Option<String>)>,
     /// Why no copy can be made at the place last checked (a share, inside another project).
     pub refused: Option<String>,
     /// The folder dialog of its location.
@@ -74,6 +75,8 @@ pub(super) enum Outcome {
     Picked(Option<PathBuf>),
     /// Done, with only this to say (a program opened).
     Said(String),
+    /// A project Unity did not open: what is said beside the button.
+    NotOpened(Box<super::opening::Note>),
     /// A package change refused for a conflict: the project and the plan making it coherent.
     Conflict(PathBuf, orbiters_projects::coherent::Plan),
 }
@@ -210,6 +213,8 @@ pub struct State {
     /// Screenshots: a real run's Repair storage was pressed.
     pub(super) stage_repair_started: bool,
     pub(super) error: Option<String>,
+    /// Open in Unity: what it came to, and the editor being installed (`opening`).
+    pub(super) opening: super::opening::Opening,
     pub(super) query: String,
     pub(super) package_query: String,
     pub(super) prerelease: bool,
@@ -243,10 +248,11 @@ pub struct State {
     /// Screenshots (`projects-revisit`): the pictures asked for again after the page's second visit, the same but one.
     pub(super) fixture_arrivals: Vec<(String, TextureHandle, u64)>,
     /// Projects hidden from the lists ([`hidden`], by [`discovery::key`] of their folder), how many changes were made
-    /// to it here (each save numbered; a list read later than one never replaces it), and whether the lists show them
-    /// anyway, dimmed and marked.
+    /// to it here and how many of them are saved (a list read before one was never replaces it), and whether the lists show
+    /// them anyway, dimmed and marked.
     pub(super) hidden: BTreeSet<String>,
     pub(super) hidden_changes: u64,
+    pub(super) hidden_saved: Arc<std::sync::atomic::AtomicU64>,
     pub(super) show_hidden: bool,
     /// Projects' sizes on disk as last measured ([`size`]), the projects looked up since the page opened, the lookup
     /// and the walk running (one project at a time) and its cancel.
@@ -295,11 +301,11 @@ pub struct State {
     pub(super) last_change: Option<(PathBuf, vpm::Change)>,
     /// Packages a project needs that no repository lists: the error card with "Add their repositories".
     pub(super) missing: Option<super::missing_card::Card>,
-    /// Each project's Unity editor (by `discovery::key`), and since when Unity's save question was answered.
-    pub(super) sessions: HashMap<String, (editor::Session, Option<Instant>)>,
+    /// Each project's Unity editor, and since when Unity's save question was answered.
+    pub(super) sessions: HashMap<PathBuf, (editor::Session, Option<Instant>)>,
     /// The editors as a look at the processes sees them, by project, taken on a thread while the page shows; and when
     /// a look was last taken in.
-    pub(super) editors: crate::pages::Watch<u64, HashMap<String, Option<(u32, bool)>>>,
+    pub(super) editors: crate::pages::Watch<u64, HashMap<PathBuf, Option<(u32, bool)>>>,
     pub(super) editors_at: Option<Instant>,
     /// Show, Save & Exit or Kill running (not the page's one action: Unity may be asked while packages change).
     pub(super) editor_action: Job<Result<(), String>>,
@@ -400,6 +406,7 @@ impl Default for State {
             storage: Default::default(),
             stage_repair_started: false,
             error: None,
+            opening: Default::default(),
             query: String::new(),
             package_query: String::new(),
             prerelease: false,
@@ -428,6 +435,7 @@ impl Default for State {
             fixture_arrivals: vec![],
             hidden: BTreeSet::new(),
             hidden_changes: 0,
+            hidden_saved: Arc::default(),
             show_hidden: false,
             sizes: HashMap::new(),
             sizes_asked: HashSet::new(),
@@ -586,9 +594,11 @@ impl State {
         let retained = (!self.scan.projects.is_empty()).then(|| self.scan.clone());
         // Work of the window (it writes the projects' list it keeps): the window does not close to the tray meanwhile.
         let working = super::super::Working::begin();
+        let hidden_saved = self.hidden_saved.clone();
         std::thread::spawn(move || {
             let _working = working;
-            let _ = tx.send(ScanEvent::Hidden(hidden::load()));
+            let saved = hidden_saved.load(Ordering::SeqCst);
+            let _ = tx.send(ScanEvent::Hidden(hidden::load(), saved));
             let scan = retained.unwrap_or_else(discovery::cached);
             let _ = tx.send(ScanEvent::Update(scan.clone()));
             ctx.request_repaint();
@@ -703,6 +713,8 @@ impl State {
     }
     pub(super) fn poll(&mut self, ctx: &egui::Context, cx: &mut Cx) {
         self.server_now = Some(server(cx));
+        // What the repositories list is kept read while a project is shown, and let go of after.
+        orbiters_projects::listings::hold(self.selected.is_some() && !self.fixture);
         // An agent changed packages, repositories or projects through the bridge: the page looks again, as after its own.
         let changes = cx.snap.projects_changed;
         if self.bridge_changes.replace(changes).is_some_and(|seen| seen != changes) && self.started && !self.fixture {
@@ -726,8 +738,8 @@ impl State {
             while let Ok(event) = rx.try_recv() {
                 match event {
                     // A list read before a change made here would undo it.
-                    ScanEvent::Hidden(list) if self.hidden_changes == 0 => self.hidden = list,
-                    ScanEvent::Hidden(_) => {}
+                    ScanEvent::Hidden(list, saved) if saved == self.hidden_changes => self.hidden = list,
+                    ScanEvent::Hidden(..) => {}
                     ScanEvent::Update(scan) => {
                         self.scan = scan;
                         self.scan_serial += 1;
@@ -783,8 +795,10 @@ impl State {
             let c = c.or_what_was_loaded(&self.catalog);
             self.set_catalog(c);
         }
+        self.poll_opening(ctx, cx);
         if let Some(result) = self.action.take() {
             self.action_label.clear();
+            self.opening.now = None;
             self.adding_repositories = false;
             self.busy_package = None;
             self.repo_adding = None;
@@ -805,6 +819,15 @@ impl State {
                         self.close_modal(ctx);
                     }
                     self.reveal = Some(path);
+                    self.load_view(ctx, false);
+                    self.refresh(ctx, false);
+                }
+                Ok(Outcome::NotOpened(note)) => {
+                    // (what the set-up dialog was to go on with did not come)
+                    if let Some(f) = self.flow.as_mut() {
+                        f.unity_open = false;
+                    }
+                    self.not_opened(ctx, *note);
                     self.load_view(ctx, false);
                     self.refresh(ctx, false);
                 }
@@ -1118,12 +1141,14 @@ impl State {
             return;
         }
         self.hidden_changes += 1;
-        let (list, generation) = (self.hidden.clone(), self.hidden_changes);
+        let (change, saved) = (hidden::Change::new(path, hide), self.hidden_saved.clone());
         let working = super::super::Working::begin();
         std::thread::spawn(move || {
             let _working = working;
-            if let Err(e) = hidden::save(&list, generation) {
-                eprintln!("hidden projects: {e:#}");
+            match change.save() {
+                Ok(()) => drop(saved.fetch_add(1, Ordering::SeqCst)),
+                // (Not counted as saved: the list as it is here stays.)
+                Err(e) => eprintln!("hidden projects: {e:#}"),
             }
         });
     }
@@ -1609,6 +1634,30 @@ impl State {
                 self.git = None;
                 self.fixture_view_loading = true;
             }
+            name if name.starts_with("projects-opening-") => {
+                use orbiters_projects::unity_install::{End, Step, Wanted};
+                self.selected = Some(first.path.clone());
+                let wanted = Wanted { version: first.unity.clone(), changeset: Some("887be4894c44".into()), project: first.path.clone(), name: first.name.clone() };
+                let gb = 1_000_000_000u64;
+                let (step, ended) = match name {
+                    "projects-opening-installing" => (Some(Step::Editor { percent: 43, installing: false, bytes: 3_813_490_806 }), None),
+                    "projects-opening-licence" => (Some(Step::Licence { signed_in: false }), None),
+                    "projects-opening-room" => (None, Some(End::Room { at: "/Applications/Unity/Hub/Editor".into(), need: 16 * gb, free: Some(9 * gb) })),
+                    "projects-opening-failed" => (None, Some(End::Failed("Unity Hub could not install it: the connection was lost.".into()))), // i18n: not shown (sample data of the screenshot scenes)
+                    _ => (None, None),
+                };
+                self.opening = super::opening::Opening::fixture(wanted.clone(), step, ended);
+                if matches!(name, "projects-opening-missing" | "projects-opening-elsewhere" | "projects-opening-scrolled") {
+                    self.opening.offers = Some(name != "projects-opening-elsewhere");
+                    let error = anyhow::Error::new(orbiters_projects::unity_install::NotInstalled {
+                        version: wanted.version.clone(),
+                        revision: wanted.changeset,
+                        found: None,
+                        words: tr!("Unity {version} is not installed. Open Unity Hub to install this version.", version = wanted.version),
+                    });
+                    self.opening.note = Some(super::opening::Note::of(&first, &error));
+                }
+            }
             "projects-error" => {
                 self.error = Some("Creator Companion's project list cannot be read now: its projects are shown as they last were.".into()); // i18n: not shown (sample data of the screenshot scenes)
                 self.scan.warnings = vec!["D: could not be searched: access denied".into()]; // i18n: not shown (sample data of the screenshot scenes)
@@ -1621,6 +1670,7 @@ impl State {
                     total: 4310,
                     file: "Assets/MasculineCanine/Textures/Body_Albedo.png".into(),
                     phase: String::from(mark("Copying project")),
+                    ..Default::default()
                 };
             }
             "projects-search" => self.query = "avatar".into(),
@@ -1749,6 +1799,7 @@ impl State {
                     total: 4310,
                     file: "Assets/MasculineCanine/Textures/Body_Albedo.png".into(),
                     phase: String::from(mark("Copying project")),
+                    ..Default::default()
                 };
             }
             "projects-avatars" => {
@@ -1933,7 +1984,7 @@ impl State {
                     name: copy.into(),
                     location: STAND_IN_PROJECTS.into(),
                     library: name == "projects-duplicate-library",
-                    checked: Some((STAND_IN_PROJECTS.into(), copy.into(), name == "projects-duplicate-taken", Some(412_000_000_000))),
+                    checked: Some((STAND_IN_PROJECTS.into(), copy.into(), name == "projects-duplicate-taken", Some(size::Room { free: 412_000_000_000, unit: 4096 }))),
                     ..Default::default()
                 };
                 if name == "projects-duplicate-copying" {
@@ -1943,6 +1994,7 @@ impl State {
                         total: 4310,
                         file: "Assets/MasculineCanine/Textures/Body_Albedo.png".into(),
                         phase: String::from(mark("Copying project")),
+                    ..Default::default()
                     };
                 }
             }

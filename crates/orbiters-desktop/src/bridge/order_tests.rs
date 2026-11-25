@@ -153,12 +153,10 @@ fn the_latest_of_the_app_s_words_holds_whichever_comes_last() {
 
 /// A guard of a test's own: a program that says it is ready and then either keeps what it is told in a file, or waits for a
 /// test to end it.
-#[cfg(windows)]
 struct Stand {
     dir: PathBuf,
 }
 
-#[cfg(windows)]
 impl Stand {
     fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("orbiters-bridge-guard-{}", uuid::Uuid::new_v4().simple()));
@@ -193,7 +191,6 @@ impl Stand {
     }
 }
 
-#[cfg(windows)]
 impl Drop for Stand {
     fn drop(&mut self) {
         let _ = std::fs::write(self.dir.join("stop.txt"), b"");
@@ -202,7 +199,6 @@ impl Drop for Stand {
     }
 }
 
-#[cfg(windows)]
 fn guarded(name: &str, stand: &Stand) -> (Arc<super::lab::LabGame>, Arc<Bridge>, super::mcp::Server, super::e2e::Client) {
     let found = super::e2e::lab_guarded(name, stand.exe());
     found.1.start_guard().expect("the guard starts");
@@ -211,7 +207,6 @@ fn guarded(name: &str, stand: &Stand) -> (Arc<super::lab::LabGame>, Arc<Bridge>,
 }
 
 /// BRG-12: a guard that ended is not a guard: nothing is pressed while there is none, and it is said.
-#[cfg(windows)]
 #[test]
 fn brg12_nothing_is_pressed_without_a_guard() {
     let stand = Stand::new();
@@ -236,7 +231,6 @@ fn brg12_nothing_is_pressed_without_a_guard() {
 }
 
 /// BRG-12: another takes its place, and knows what it has to.
-#[cfg(windows)]
 #[test]
 fn brg12_another_guard_takes_its_place_and_is_told() {
     let stand = Stand::new();
@@ -254,7 +248,6 @@ fn brg12_another_guard_takes_its_place_and_is_told() {
 }
 
 /// BRG-12: one that ends while something is down: another is told of it at once, or what is down comes up and the call ends.
-#[cfg(windows)]
 #[test]
 fn brg12_a_guard_that_ends_while_something_is_down() {
     for works in [true, false] {

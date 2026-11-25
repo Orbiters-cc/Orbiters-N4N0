@@ -22,7 +22,7 @@ pub use crate::addon::shown::{ClientSeen, Command, LogLine, Status};
 mod e2e;
 #[cfg(test)]
 mod flow_tests;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod order_tests;
 pub mod game;
 pub mod guard;

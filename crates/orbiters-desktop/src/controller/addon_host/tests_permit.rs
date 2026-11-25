@@ -1412,9 +1412,10 @@ fn brg3_a_picture_does_not_start_while_the_app_is_in_another_world() {
     let taken = |step: u64| {
         let r = Rig::new("brg3");
         r.b.followed();
-        let at = Arc::new(AtomicU64::new(0));
-        let (weak, counted) = (Arc::downgrade(&r.b.ctl), at.clone());
+        let (at, after) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let (weak, counted, later) = (Arc::downgrade(&r.b.ctl), at.clone(), after.clone());
         *r.b.core.between.lock().unwrap() = Some(Arc::new(move |judged: &str| {
+            later.fetch_add(u64::from(judged == "go_on"), Ordering::SeqCst);
             if judged == "record" && counted.fetch_add(1, Ordering::SeqCst) == step {
                 if let Some(ctl) = weak.upgrade() {
                     elsewhere(&ctl);
@@ -1425,13 +1426,16 @@ fn brg3_a_picture_does_not_start_while_the_app_is_in_another_world() {
         *r.b.core.between.lock().unwrap() = None;
         let seen = (taken.err(), r.b.started_recordings(), r.b.ctl.sides.lent().is_some());
         r.b.idle();
-        (seen, at.load(Ordering::SeqCst))
+        (seen, at.load(Ordering::SeqCst), after.load(Ordering::SeqCst))
     };
-    let (undisturbed, steps) = taken(u64::MAX);
+    let (undisturbed, steps, after) = taken(u64::MAX);
     assert_eq!(undisturbed, (None, 1, true));
-    assert!(steps >= 3, "waited for, asked for, accepted: {steps}");
+    assert!(steps >= 3 && after > 0, "waited for, asked for, accepted, and then what goes on: {steps}, {after}");
     for step in 0..steps {
-        assert_eq!(taken(step).0, (Some(Refusal::NotFollowed), 0, false), "at judgement {step} of {steps}");
+        let (seen, judged, after) = taken(step);
+        assert_eq!(seen, (Some(Refusal::NotFollowed), 0, false), "at judgement {step} of {steps}");
+        // At that very one, and nothing after it (the first is the wait, which asks again).
+        assert!((step == 0 || judged == step + 1) && after == 0, "at judgement {step} of {steps}: {judged}, {after}");
     }
     // Accepted, before anything of the camera or the avatar changes for it.
     let r = Rig::new("brg3-setup");

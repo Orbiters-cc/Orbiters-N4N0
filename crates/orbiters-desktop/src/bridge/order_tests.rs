@@ -225,6 +225,13 @@ fn brg12_nothing_is_pressed_without_a_guard() {
     }
     assert_eq!((game.last_value("/input/MoveForward"), game.pressed_and_released().len()), (None, 0));
     assert!(bridge.main.held.is_empty());
+    // It ended since it was looked at: the line that does not reach it is enough.
+    let hold = Hold::OscButton("/input/MoveForward");
+    let order = bridge.main.held.order();
+    let pressed = bridge.go_down(&order, &bridge.main, &hold, Instant::now() + Duration::from_secs(1), || panic!("sent")); // i18n: not shown
+    assert_eq!(pressed.err().map(|f| f.code), Some("input_guard_gone"));
+    assert!(bridge.main.held.is_empty());
+    drop(order);
     bridge.stop_guard();
 }
 

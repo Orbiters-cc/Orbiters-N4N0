@@ -2305,3 +2305,16 @@ fn a_vr_session_tours_while_the_person_uses_the_computer() {
     client.tool("close_session", json!({ "session": id })).unwrap();
     assert_eq!(rig.calls.lock().unwrap().last().map(String::as_str), Some("release"), "{:?}", rig.calls.lock().unwrap());
 }
+
+/// BRG-9: what `wait_for` says `signed_in` waits for is what it waits for.
+#[test]
+fn brg9_signed_in_is_described_as_it_is_waited_for() {
+    let (_main, opener, _bridge, _server, client) = lab_with_sessions("brg9-signed-in");
+    let id = open_and_arrive(&client, 1, LAB_WORLD_A);
+    opener.game_of(1).unwrap().set_behaviour(|b| b.needs_sign_in = true);
+    let asked = client.tool("wait_for", json!({ "session": id, "until": "signed_in", "timeout_s": 1 })).unwrap();
+    let described = super::tools::tool_schema(&super::caps::Capabilities::WINDOWS, "wait_for").unwrap();
+    let said = described["properties"]["until"]["description"].as_str().unwrap().to_string();
+    let ends_on_the_question = said.contains("asks for a sign-in)");
+    assert_eq!(asked["done"], ends_on_the_question, "{asked}: {said}");
+}

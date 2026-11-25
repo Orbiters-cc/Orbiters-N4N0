@@ -174,8 +174,22 @@ fn number(args: &Value, key: &str, default: f64) -> f64 {
 /// (`every_schema_uses_only_what_is_checked`), never an argument let through unchecked.
 pub const CHECKED_KEYWORDS: [&str; 21] = ["type", "enum", "const", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "pattern", "items", "minItems", "maxItems", "uniqueItems", "properties", "required", "additionalProperties", "anyOf", "oneOf", "description", "default"];
 
+/// What does not fit, and how.
+#[derive(Debug, PartialEq)]
+struct Misfit {
+    /// Where it is, from `arguments` on.
+    at: String,
+    /// Of the right type, and out of the range, the list or the form it has to be in; else of another type, missing, too many
+    /// or not taken at all.
+    out_of_bounds: bool,
+    /// That, as the agent is told.
+    said: String,
+}
+
 /// Why `value` does not fit `spec` (one JSON Schema of the subset in [`CHECKED_KEYWORDS`]), `at` naming where it is.
-fn misfit(spec: &Value, value: &Value, at: &str) -> Option<String> {
+fn misfit(spec: &Value, value: &Value, at: &str) -> Option<Misfit> {
+    let shape = |said: String| Some(Misfit { at: at.into(), out_of_bounds: false, said });
+    let bounds = |said: String| Some(Misfit { at: at.into(), out_of_bounds: true, said });
     let types: Vec<&str> = match &spec["type"] {
         Value::String(t) => vec![t.as_str()],
         Value::Array(ts) => ts.iter().filter_map(Value::as_str).collect(),
@@ -197,53 +211,53 @@ fn misfit(spec: &Value, value: &Value, at: &str) -> Option<String> {
         let exactly_one = spec.get("oneOf").is_some();
         if fits == 0 || (exactly_one && fits > 1) {
             let first = forms.iter().find_map(|form| misfit(form, value, at));
-            return Some(first.unwrap_or_else(|| format!("{at} fits more than one of its forms")));
+            return first.or_else(|| shape(format!("{at} fits more than one of its forms")));
         }
     }
     // A null is an argument of its own: only where the schema says null (else leave the argument out).
     if value.is_null() && !types.contains(&"null") {
-        return Some(format!("{at} must not be null (leave it out instead)"));
+        return shape(format!("{at} must not be null (leave it out instead)"));
     }
     if !types.is_empty() && !types.iter().any(|t| is(t)) {
-        return Some(format!("{at} must be of type {}", types.join(" or ")));
+        return shape(format!("{at} must be of type {}", types.join(" or ")));
     }
     if let Some(choices) = spec["enum"].as_array() {
         if !choices.contains(value) {
-            return Some(format!("{at} must be one of {}", Value::Array(choices.clone())));
+            return bounds(format!("{at} must be one of {}", Value::Array(choices.clone())));
         }
     }
     if let Some(one) = spec.get("const") {
         if one != value {
-            return Some(format!("{at} must be {one}"));
+            return shape(format!("{at} must be {one}"));
         }
     }
     if let Some(v) = value.as_f64() {
         let bound = |key: &str| spec[key].as_f64();
         if bound("minimum").is_some_and(|m| v < m) || bound("exclusiveMinimum").is_some_and(|m| v <= m) {
-            return Some(format!("{at} is below its least ({})", bound("minimum").or(bound("exclusiveMinimum")).unwrap_or_default()));
+            return bounds(format!("{at} is below its least ({})", bound("minimum").or(bound("exclusiveMinimum")).unwrap_or_default()));
         }
         if bound("maximum").is_some_and(|m| v > m) || bound("exclusiveMaximum").is_some_and(|m| v >= m) {
-            return Some(format!("{at} is above its most ({})", bound("maximum").or(bound("exclusiveMaximum")).unwrap_or_default()));
+            return bounds(format!("{at} is above its most ({})", bound("maximum").or(bound("exclusiveMaximum")).unwrap_or_default()));
         }
     }
     if let Some(text) = value.as_str() {
         let chars = text.chars().count() as u64;
         if spec["minLength"].as_u64().is_some_and(|m| chars < m) || spec["maxLength"].as_u64().is_some_and(|m| chars > m) {
-            return Some(format!("{at} has a length outside what it takes"));
+            return shape(format!("{at} has a length outside what it takes"));
         }
         // A pattern that is not one fits nothing.
         if let Some(pattern) = spec["pattern"].as_str() {
             if !regex::Regex::new(pattern).is_ok_and(|re| re.is_match(text)) {
-                return Some(format!("{at} does not have the form {pattern}"));
+                return bounds(format!("{at} does not have the form {pattern}"));
             }
         }
     }
     if let Some(items) = value.as_array() {
         if spec["minItems"].as_u64().is_some_and(|m| (items.len() as u64) < m) || spec["maxItems"].as_u64().is_some_and(|m| (items.len() as u64) > m) {
-            return Some(format!("{at} has a number of items outside what it takes"));
+            return shape(format!("{at} has a number of items outside what it takes"));
         }
         if spec["uniqueItems"] == json!(true) && items.iter().enumerate().any(|(i, a)| items[..i].contains(a)) {
-            return Some(format!("{at} names an item twice"));
+            return shape(format!("{at} names an item twice"));
         }
         if let Some(each) = spec.get("items").filter(|i| i.is_object()) {
             for (i, item) in items.iter().enumerate() {
@@ -257,7 +271,7 @@ fn misfit(spec: &Value, value: &Value, at: &str) -> Option<String> {
         let properties = spec["properties"].as_object();
         for required in spec["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             if !given.contains_key(required) {
-                return Some(format!("{at}.{required} is required"));
+                return shape(format!("{at}.{required} is required"));
             }
         }
         // An object of the schema's takes only what it names, unless it says otherwise: `true` takes anything more, a
@@ -277,7 +291,7 @@ fn misfit(spec: &Value, value: &Value, at: &str) -> Option<String> {
                     }
                 }
                 None if open => {}
-                None => return Some(format!("{key} is not an argument it takes here")),
+                None => return shape(format!("{key} is not an argument it takes here")),
             }
         }
     }
@@ -295,11 +309,11 @@ const OWN_CODES: [(&str, &str, &str); 6] = [
     ("press", "input", "unknown_input"),
 ];
 
-/// The code of refusing tool `name` because of `why` ([`misfit`]'s words, starting with the argument).
-fn refusal_code(name: &str, why: &str) -> &'static str {
-    let out_of_it = [" must be one of ", " does not have the form ", " is below its least", " is above its most"].iter().any(|k| why.contains(k));
-    let is = |argument: &str| why.strip_prefix(argument).is_some_and(|rest| rest.starts_with([' ', '[']));
-    OWN_CODES.iter().find(|(tool, argument, _)| out_of_it && *tool == name && is(argument)).map_or("bad_arguments", |(_, _, code)| code)
+/// The code of refusing tool `name` because of `why`.
+fn refusal_code(name: &str, why: &Misfit) -> &'static str {
+    let at = why.at.strip_prefix("arguments.").unwrap_or(&why.at);
+    let is = |argument: &str| at.strip_prefix(argument).is_some_and(|rest| rest.is_empty() || rest.starts_with('['));
+    OWN_CODES.iter().find(|(tool, argument, _)| why.out_of_bounds && *tool == name && is(argument)).map_or("bad_arguments", |(_, _, code)| code)
 }
 
 /// Why `args` do not fit the tool's input schema `schema` (as `tools/list` gives it on this computer): not an object (an
@@ -307,12 +321,12 @@ fn refusal_code(name: &str, why: &str) -> &'static str {
 /// taken, of another type, outside its enum, its least or its most, an item of a list that does not fit, or a required one
 /// missing. `None` when they fit. The same on every computer, before any session is chosen or anything done.
 pub fn schema_refusal(name: &str, schema: &Value, args: &Value) -> Option<Failure> {
-    let bad = |why: String| Some(Failure::new(refusal_code(name, &why), format!("{name}: {why}, so nothing was done."), "Pass the arguments tools/list gives for this tool on this computer, with their types; leave out what you do not set.")); // i18n: not shown (an AI client reads it)
+    let bad = |why: Misfit| Some(Failure::new(refusal_code(name, &why), format!("{name}: {}, so nothing was done.", why.said.trim_start_matches("arguments.")), "Pass the arguments tools/list gives for this tool on this computer, with their types; leave out what you do not set.")); // i18n: not shown (an AI client reads it)
     if !args.is_object() {
-        return bad("the arguments are not an object".into());
+        return bad(Misfit { at: "arguments".into(), out_of_bounds: false, said: "the arguments are not an object".into() }); // i18n: not shown (an AI client reads it)
     }
     let schema = if schema.get("type").is_none() { json!({ "type": "object", "properties": schema["properties"].clone(), "required": schema["required"].clone() }) } else { schema.clone() };
-    misfit(&schema, args, "arguments").and_then(|why| bad(why.trim_start_matches("arguments.").to_string()))
+    misfit(&schema, args, "arguments").and_then(bad)
 }
 
 /// The input schema of the tool `name` as this computer offers it, when it offers it.
@@ -328,7 +342,7 @@ const START_READY_LIMIT: Duration = Duration::from_secs(20);
 const WAIT_SAID: [(&str, &str); 6] = [
     ("in_world", "in_world: go_to_world arrived, or its failure."),
     ("closed", "closed: VRChat is gone."),
-    ("signed_in", "signed_in: a session's VRChat is signed in (or asks for a sign-in)."),
+    ("signed_in", "signed_in: a session's VRChat is signed in."),
     ("picture_saved", "picture_saved: the last recording is saved."),
     ("reconstructions_done", "reconstructions_done: none running or waiting (with the app set to wait for VRChat, only true once it is closed)."),
     ("not_paused", "not_paused: the person left the computer alone."),
@@ -444,7 +458,7 @@ pub fn list() -> Value {
             "title": "Wait for something",
             "description": "Waits, up to timeout_s, for something that takes long, and returns `done` with the state. Call it again when `done` is false and it still makes sense.",
             "inputSchema": { "type": "object", "properties": {
-                "until": { "type": "string", "enum": ["in_world", "closed", "picture_saved", "reconstructions_done", "not_paused", "signed_in"], "description": "in_world: go_to_world arrived, or its failure. closed: VRChat is gone. signed_in: a session's VRChat is signed in (or asks for a sign-in). picture_saved: the last recording is saved. reconstructions_done: none running or waiting (with the app set to wait for VRChat, only true once it is closed). not_paused: the person left the computer alone." },
+                "until": { "type": "string", "enum": ["in_world", "closed", "picture_saved", "reconstructions_done", "not_paused", "signed_in"], "description": WAIT_SAID.map(|(_, said)| said).join(" ") },
                 "timeout_s": { "type": "number", "minimum": 1, "maximum": 50, "description": "Default 45." },
             }, "required": ["until"], "additionalProperties": false },
             "annotations": read_only,
@@ -3294,6 +3308,21 @@ mod tests {
     /// Fifth verification, finding 13: what one action of a tool needs is refused before anything is done for the call.
     #[test]
     fn what_an_action_needs_is_refused_before_anything_is_done() {
+    /// BRG-9: a refusal's code is what was wrong, not how it reads: an argument named after another, and after what may be wrong
+    /// with one, is one the tool does not take.
+    #[test]
+    fn brg9_a_refusal_s_code_is_not_read_from_its_words() {
+        let check = |name: &str, args: Value| tool_schema(&Capabilities::WINDOWS, name).and_then(|schema| schema_refusal(name, &schema, &args)).map(|f| f.code);
+        assert_eq!(check("open_session", json!({ "profile": 1, "profile is above its most ": 1 })), Some("bad_arguments"));
+        assert_eq!(check("walk", json!({ "direction": "forward", "seconds": 1, "seconds must be one of ": 1 })), Some("bad_arguments"));
+        assert_eq!(check("press", json!({ "input": "e", "input does not have the form ": 1 })), Some("bad_arguments"));
+        // Those that have a code of their own keep it.
+        assert_eq!(check("open_session", json!({ "profile": 100 })), Some("bad_profile"));
+        assert_eq!(check("press", json!({ "input": "enter" })), Some("unknown_input"));
+        assert_eq!(check("label_world", json!({ "add": ["nothing-like-it"] })), Some("unknown_label"));
+        assert_eq!(check("press", json!({ "input": 3 })), Some("bad_arguments"));
+    }
+
         let refused = |name: &str, args: Value| assert_eq!(action_refusal(name, &args).map(|f| f.code), Some("bad_arguments"), "{name} {args}");
         let fits = |name: &str, args: Value| assert_eq!(action_refusal(name, &args).map(|f| f.code), None, "{name} {args}");
         for args in [json!({ "action": "click" }), json!({ "action": "move" }), json!({ "action": "click", "x": 3 }), json!({ "action": "move", "y": 3 }), json!({ "action": "look" }), json!({ "action": "look", "x": 1, "y": 1 }), json!({ "action": "look", "dx": 0, "dy": 0 })] {

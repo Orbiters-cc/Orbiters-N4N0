@@ -214,6 +214,8 @@
   "The reconstruction worker stopped unexpectedly.": "Le processus de reconstruction s’est arrêté de façon inattendue.",
   "The reconstruction's progress could not be kept ({message}). It continues from an earlier pause when it can.": "La progression de la reconstruction n’a pas pu être conservée ({message}). Elle reprend à une pause précédente dès que possible.",
   "The reconstruction's progress could not be kept ({message}). It starts over when it can.": "La progression de la reconstruction n’a pas pu être conservée ({message}). Elle repart de zéro dès que possible.",
+  "The record of worlds visited and pictures taken could not be read ({error}): it stays as it is, and is tried again before anything is added to it.": "Le registre des mondes visités et des photos prises n’a pas pu être lu ({error}) : il reste tel quel, et une nouvelle lecture sera tentée avant tout ajout.",
+  "The record of worlds visited and pictures taken was damaged: what could be read of it is used, and it is kept as it was in {path}.": "Le registre des mondes visités et des photos prises était endommagé : ce qui a pu en être lu est utilisé, et il est conservé tel quel dans {path}.",
   "The request names no VRChat world: upload the world once, then publish its captures.": "La demande ne nomme aucun monde VRChat : téléverse d’abord le monde, puis publie ses captures.",
   "The request names no raw capture.": "La demande ne nomme aucune capture brute.",
   "The request names no session.": "La demande ne nomme aucune session.",

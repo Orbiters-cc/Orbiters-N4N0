@@ -513,7 +513,13 @@ impl Bridge {
 
     /// Keeps the journal in `path` from now on (read from it now).
     pub fn keep_journal(&self, path: &std::path::Path) {
-        *self.journal.lock().unwrap() = journal::Journal::at(path);
+        let (journal, loaded) = journal::Journal::at(path);
+        *self.journal.lock().unwrap() = journal;
+        match loaded {
+            journal::Loaded::Whole => {}
+            journal::Loaded::Aside(aside) => self.log(false, tr!("The record of worlds visited and pictures taken was damaged: what could be read of it is used, and it is kept as it was in {path}.", path = aside.display())),
+            journal::Loaded::Not(error) => self.log(false, tr!("The record of worlds visited and pictures taken could not be read ({error}): it stays as it is, and is tried again before anything is added to it.", error = error)),
+        }
     }
 
     /// What the person's listener heard.

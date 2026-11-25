@@ -1400,3 +1400,19 @@ fn a_mac_s_start_is_refused_where_there_are_several_profiles() {
     b.ctl.launcher_do(orbiters_core::launcher::Action::ForgetProfile { profile: 1 });
     assert_eq!(reserved(), None);
 }
+
+/// BRG-19 (its sibling): permissions that cannot be made out allow nothing, and stay as they were found beside what is kept next.
+#[test]
+fn brg19_permissions_that_cannot_be_made_out_are_not_lost() {
+    let dir = folder("brg19-book");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("addon-permissions.json");
+    let damaged = br#"{"members":{"m":{"allowed":["Pictures"#;
+    std::fs::write(&file, damaged).unwrap();
+    let mut book = consent::Book::at(Some(file.clone()));
+    assert!(book.shown(Some("m")).allowed.is_empty());
+    book.permit("m", Class::ALL[0], true).unwrap();
+    assert!(std::fs::read(&file).unwrap() != damaged);
+    assert!(std::fs::read_dir(&dir).unwrap().flatten().any(|e| std::fs::read(e.path()).is_ok_and(|b| b == damaged)));
+    std::fs::remove_dir_all(dir).unwrap();
+}

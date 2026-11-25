@@ -125,9 +125,18 @@ pub(super) struct Book {
 }
 
 impl Book {
-    /// What was kept in `file` (`None`: nowhere, tests). A file that cannot be read allows nothing.
+    /// What was kept in `file` (`None`: nowhere, tests). A file that cannot be read, or made out, allows nothing, and is kept
+    /// as it is beside the one that is written next (`orbiters_core::write_atomic` does that for one that was not read).
     pub(super) fn at(file: Option<PathBuf>) -> Self {
-        let kept = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let text = file.as_ref().and_then(|f| orbiters_core::read_text(f).ok()).flatten();
+        let kept = text.and_then(|text| {
+            let kept = serde_json::from_str(&text);
+            if let (Err(_), Some(file)) = (&kept, &file) {
+                orbiters_core::keep_aside(file);
+            }
+            kept.ok()
+        });
+        let kept = kept.unwrap_or_default();
         Self { kept, file, asked: Vec::new(), numbers: 0 }
     }
 
@@ -419,10 +428,8 @@ mod tests {
         assert_eq!((again.shown(Some("a")).allowed, again.shown(Some("a")).uses.len()), (vec![Class::Delete], 1));
         std::fs::write(&file, b"{ not json").unwrap();
         assert_eq!(Book::at(Some(file.clone())).ask("a", 1, 1, Class::Instances, "p", "x", &[]), Said::Off);
-        let _ = std::fs::remove_file(&file);
         // Nowhere to write: not allowed, and nothing is done that could not be shown.
-        std::fs::create_dir_all(&file).unwrap();
-        let mut book = Book::at(Some(file.clone()));
+        let mut book = Book::at(Some(file.join("permissions.json")));
         assert!(book.permit("a", Class::Delete, true).is_err() && book.shown(Some("a")).allowed.is_empty());
         assert_eq!(book.ask("a", 1, 1, Class::Delete, "p", "a picture", &[]), Said::Asked(true));
         let id = book.shown(Some("a")).requests[0].id;
@@ -432,7 +439,11 @@ mod tests {
         // Taken away, it is, and said when the file still has it.
         book.kept.members.entry("a".into()).or_default().allowed.push(Class::Labels);
         assert!(book.permit("a", Class::Labels, false).is_err() && book.shown(Some("a")).allowed.is_empty());
-        let _ = std::fs::remove_dir_all(&file);
+        // It, and what was kept aside of it.
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        for entry in std::fs::read_dir(file.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&name)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 
     #[test]

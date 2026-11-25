@@ -214,6 +214,8 @@
   "The reconstruction worker stopped unexpectedly.": "再構築処理が予期せず停止しました。",
   "The reconstruction's progress could not be kept ({message}). It continues from an earlier pause when it can.": "再構築の進行状況を保存できませんでした({message})。可能になったら、以前の一時停止の位置から再開します。",
   "The reconstruction's progress could not be kept ({message}). It starts over when it can.": "再構築の進行状況を保存できませんでした({message})。可能になったら、最初からやり直します。",
+  "The record of worlds visited and pictures taken could not be read ({error}): it stays as it is, and is tried again before anything is added to it.": "訪れたワールドと撮った写真の記録を読み込めませんでした（{error}）：そのまま残し、何かを書き加える前にもう一度読み込みます。",
+  "The record of worlds visited and pictures taken was damaged: what could be read of it is used, and it is kept as it was in {path}.": "訪れたワールドと撮った写真の記録が壊れていました：読み取れた分を使い、元のファイルはそのまま {path} に残してあります。",
   "The request names no VRChat world: upload the world once, then publish its captures.": "リクエストにVRChatのワールドが指定されていません。先にワールドをアップロードしてから、キャプチャを公開してください。",
   "The request names no raw capture.": "リクエストに元のキャプチャが指定されていません。",
   "The request names no session.": "リクエストにセッションが指定されていません。",

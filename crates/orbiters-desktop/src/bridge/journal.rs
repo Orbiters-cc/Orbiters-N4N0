@@ -52,6 +52,20 @@ pub struct Journal {
     /// Where it is kept; `None`: in memory only (tests that do not ask for a file).
     #[serde(skip)]
     path: Option<PathBuf>,
+    /// The file is there, and was not read: what it holds is added before anything is written over it.
+    #[serde(skip)]
+    unread: bool,
+}
+
+/// How reading the file went.
+#[derive(Debug, PartialEq)]
+pub enum Loaded {
+    /// There is none yet, or all of it was read.
+    Whole,
+    /// Some or all of it could not be made out: as it was found, it is kept in that file.
+    Aside(PathBuf),
+    /// It could not be read (or kept aside) for now: it is tried again before anything is kept.
+    Not(String),
 }
 
 fn now() -> u64 {
@@ -59,11 +73,43 @@ fn now() -> u64 {
 }
 
 impl Journal {
-    /// The journal kept in `path` (empty when there is none or it cannot be read).
-    pub fn at(path: &Path) -> Self {
-        let mut journal: Journal = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        journal.path = Some(path.to_path_buf());
-        journal
+    /// The journal kept in `path`, as far as it can be made out, and how that went.
+    pub fn at(path: &Path) -> (Self, Loaded) {
+        let mut journal = Self { path: Some(path.to_path_buf()), ..Default::default() };
+        let loaded = journal.take_in();
+        (journal, loaded)
+    }
+
+    /// Adds what the file holds before what is known here. A file that cannot be made out whole is never written over: it is
+    /// copied aside first, or it stays unread.
+    fn take_in(&mut self) -> Loaded {
+        let Some(path) = self.path.clone() else { return Loaded::Whole };
+        self.unread = true;
+        let text = match orbiters_core::read_text(&path) {
+            Ok(Some(text)) => text,
+            Ok(None) => String::from("{}"),
+            Err(e) => return Loaded::Not(e.to_string()),
+        };
+        let (kept, left_out) = orbiters_core::json_lenient::<Journal>(&text);
+        let mut loaded = Loaded::Whole;
+        if !left_out.is_empty() {
+            match orbiters_core::keep_aside(&path) {
+                Some(aside) => loaded = Loaded::Aside(aside),
+                None => return Loaded::Not(std::io::Error::from(std::io::ErrorKind::InvalidData).to_string()),
+            }
+        }
+        self.unread = false;
+        // What came since is the newer of the two.
+        let mut since = std::mem::replace(&mut self.visits, kept.visits);
+        self.visits.retain(|old| !since.iter().any(|new| new.world == old.world));
+        self.visits.append(&mut since);
+        let mut since = std::mem::replace(&mut self.pictures, kept.pictures);
+        self.pictures.retain(|old| !since.iter().any(|new| new.session == old.session));
+        self.pictures.append(&mut since);
+        let mut since = std::mem::replace(&mut self.accounts, kept.accounts);
+        self.accounts.retain(|old| !since.contains(old));
+        self.accounts.append(&mut since);
+        loaded
     }
 
     /// The service's own file.
@@ -71,7 +117,13 @@ impl Journal {
         orbiters_core::paths::config_dir().join("bridge-journal.json")
     }
 
-    fn save(&self) {
+    fn save(&mut self) {
+        if self.unread {
+            if let Loaded::Not(e) = self.take_in() {
+                eprintln!("bridge journal: not read yet, so not written: {e}"); // i18n: not shown (diagnostics)
+                return;
+            }
+        }
         let Some(path) = &self.path else { return };
         if let Ok(bytes) = serde_json::to_vec(self) {
             if let Err(e) = orbiters_core::write_atomic(path, &bytes) {
@@ -181,17 +233,71 @@ mod tests {
         let path = std::env::temp_dir().join(format!("orbiters-bridge-journal-test-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
         {
-            let mut j = Journal::at(&path);
+            let mut j = Journal::at(&path).0;
             j.arrived("WRLD_A", Some("A"), 1);
             j.arrived("wrld_a", Some("A"), 1);
             j.pictured(Picture { session: "A 2026-11-15 10-00-00".into(), world_id: Some("wrld_b".into()), length_s: 8, profile: 1, at: 1, ..Default::default() });
         }
-        let j = Journal::at(&path);
+        let j = Journal::at(&path).0;
         assert_eq!(j.visits.len(), 1, "one entry a world");
         assert!(j.was_in("wrld_a") && j.was_in("WRLD_B"), "a world arrived in, and one pictured");
         assert!(!j.was_in("wrld_c"));
         assert_eq!(j.picture("A 2026-11-15 10-00-00").map(|p| p.length_s), Some(8));
         let _ = std::fs::remove_file(&path);
+    }
+
+    fn kept(dir: &Path, bytes: &[u8]) -> bool {
+        std::fs::read_dir(dir).unwrap().flatten().any(|e| std::fs::read(e.path()).is_ok_and(|b| b == bytes))
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("orbiters-bridge-journal-{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// BRG-19: a journal that cannot be made out is not an empty one: as it was found, it stays.
+    #[test]
+    fn brg19_a_damaged_journal_outlives_the_next_visit() {
+        let dir = folder("damaged");
+        let path = dir.join("bridge-journal.json");
+        for damaged in [&br#"{"visits":[{"world":"wrld_old","profile":1,"at":5}],"pictures":["#[..], b"", b"null", b"{\"visits\":3}"] {
+            std::fs::write(&path, damaged).unwrap();
+            let (mut j, loaded) = Journal::at(&path);
+            assert!(matches!(loaded, Loaded::Aside(_)), "{loaded:?}");
+            j.arrived("wrld_new", Some("New"), 1);
+            assert!(kept(&dir, damaged) || damaged.is_empty(), "{:?}", String::from_utf8_lossy(damaged));
+            // What came after is kept too, as usual.
+            assert!(Journal::at(&path).0.was_in("wrld_new"));
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                std::fs::remove_file(entry.path()).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// BRG-19: one that could not be read for a moment is read again before anything is written over it.
+    #[cfg(windows)]
+    #[test]
+    fn brg19_a_journal_that_could_not_be_read_is_not_written_over() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = folder("busy");
+        let path = dir.join("bridge-journal.json");
+        Journal::at(&path).0.arrived("wrld_old", Some("Old"), 2);
+        let before = std::fs::read(&path).unwrap();
+        // Another program has it, for nobody else to read.
+        let busy = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let (mut j, loaded) = Journal::at(&path);
+        assert!(matches!(loaded, Loaded::Not(_)), "{loaded:?}");
+        j.arrived("wrld_meanwhile", None, 1);
+        drop(busy);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        // Free again: what was there, and what came since.
+        j.arrived("wrld_new", None, 1);
+        for j in [&j, &Journal::at(&path).0] {
+            assert!(j.was_in("wrld_old") && j.was_in("wrld_meanwhile") && j.was_in("wrld_new"), "{j:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Pictures a bridge session took before the journal existed are taken in from the sessions folder by their instance's

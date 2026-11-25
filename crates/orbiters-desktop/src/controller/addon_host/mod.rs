@@ -114,6 +114,8 @@ struct Loan {
     /// The controller's number of it.
     id: u64,
     game: GameHandle,
+    /// The app was seen to follow that game, where it is ([`Core::followed`]).
+    followed: bool,
     /// The recording made under it.
     serial: Option<u64>,
 }
@@ -813,9 +815,13 @@ impl Core {
     fn segment_may_start(&self, serial: u64, segment: u64) -> bool {
         let of = self.inner.lock().unwrap().captures.iter().find(|c| serial > 0 && c.serial == serial).map(|c| Ticket { session: c.session, epoch: c.epoch });
         let Some(ticket) = of else { return self.persons(serial) };
-        let may = self.effect(ticket, &What::GoOn { serial }, None, |_| {
-            if let Some(c) = self.inner.lock().unwrap().captures.iter_mut().find(|c| c.serial == serial) {
-                c.segments.push(segment);
+        let Some(ctl) = self.ctl.upgrade() else { return false };
+        let may = self.effect(ticket, &What::GoOn { serial }, None, |permit| {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(capture) = inner.captures.iter_mut().find(|c| c.serial == serial) else { return Err(Refusal::NotYours) };
+            // It begins: in the world the app will say it is of.
+            if capture.segments.is_empty() {
+                Self::followed(&ctl, &permit.found)?;
             }
             Ok(())
         });
@@ -850,6 +856,7 @@ impl Core {
                 capture.dirs.push(dir.to_path_buf());
             }
             Ok(())
+            capture.segments.push(segment);
         });
         if let Err(refusal) = bound {
             eprintln!("a recording of the add-on's may not go on ({refusal:?}): stopped"); // i18n: not shown (diagnostics)

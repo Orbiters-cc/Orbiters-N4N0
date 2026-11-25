@@ -8,7 +8,7 @@ use super::tests::*;
 use super::*;
 use crate::controller::shares::tests::{capture_at, stand_in, Seen as Requests};
 use crate::controller::through::{Leave, Through};
-use crate::roster::Driver;
+use crate::roster::{Driver, VrchatRun};
 use orbiters_core::protocol::{SourceSpec, WorkerCommand};
 use orbiters_core::settings::{Photo3dLength, PictureMode};
 
@@ -1415,4 +1415,104 @@ fn brg19_permissions_that_cannot_be_made_out_are_not_lost() {
     assert!(std::fs::read(&file).unwrap() != damaged);
     assert!(std::fs::read_dir(&dir).unwrap().flatten().any(|e| std::fs::read(e.path()).is_ok_and(|b| b == damaged)));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ---- BRG-3, and the orders the host's interface holds ----
+
+/// BRG-3: a picture starts only while the app follows that very game, in the world the game is in: at each of the start's
+/// steps, not once before them. Else nothing is sent to the worker, and the camera goes back.
+#[test]
+fn brg3_a_picture_does_not_start_while_the_app_is_in_another_world() {
+    let elsewhere = |ctl: &Shared| ctl.update(|s| s.vrchat.world.world_id = Some("wrld_00000000-0000-4000-8000-000000000000".into()));
+    // The same process, and a world the app has not followed it out of, or into: from the start, or seen by one of its steps.
+    let taken = |step: u64| {
+        let r = Rig::new("brg3");
+        r.b.followed();
+        let at = Arc::new(AtomicU64::new(0));
+        let (weak, counted) = (Arc::downgrade(&r.b.ctl), at.clone());
+        *r.b.core.between.lock().unwrap() = Some(Arc::new(move |judged: &str| {
+            if judged == "record" && counted.fetch_add(1, Ordering::SeqCst) == step {
+                if let Some(ctl) = weak.upgrade() {
+                    elsewhere(&ctl);
+                }
+            }
+        }));
+        let taken = r.a.start_capture(&r.game, Photo3dLength::Quick, PictureMode::World);
+        *r.b.core.between.lock().unwrap() = None;
+        let seen = (taken.err(), r.b.started_recordings(), r.b.ctl.sides.lent().is_some());
+        r.b.idle();
+        (seen, at.load(Ordering::SeqCst))
+    };
+    let (undisturbed, steps) = taken(u64::MAX);
+    assert_eq!(undisturbed, (None, 1, true));
+    assert!(steps >= 3, "waited for, asked for, accepted: {steps}");
+    for step in 0..steps {
+        assert_eq!(taken(step).0, (Some(Refusal::NotFollowed), 0, false), "at judgement {step} of {steps}");
+    }
+    // Accepted, before anything of the camera or the avatar changes for it.
+    let r = Rig::new("brg3-setup");
+    r.b.followed();
+    let (weak, at) = (Arc::downgrade(&r.b.ctl), AtomicBool::new(false));
+    *r.b.core.between.lock().unwrap() = Some(Arc::new(move |judged: &str| {
+        if let Some(ctl) = weak.upgrade().filter(|_| judged == "go_on" && !at.swap(true, Ordering::SeqCst)) {
+            elsewhere(&ctl);
+        }
+    }));
+    let taken = r.a.start_capture(&r.game, Photo3dLength::Quick, PictureMode::World);
+    *r.b.core.between.lock().unwrap() = None;
+    assert_eq!((taken.err(), r.b.started_recordings(), r.b.ctl.sides.lent().is_some()), (Some(Refusal::NotFollowed), 0, false), "before its setup");
+    r.b.idle();
+    // Right before the worker's start.
+    let r = Rig::new("brg3-worker");
+    r.b.followed();
+    let weak = Arc::downgrade(&r.b.ctl);
+    *r.b.ctl.test_before_worker.lock().unwrap() = Some(Arc::new(move || {
+        if let Some(ctl) = weak.upgrade() {
+            elsewhere(&ctl);
+        }
+    }));
+    let _ = r.a.start_capture(&r.game, Photo3dLength::Quick, PictureMode::World);
+    *r.b.ctl.test_before_worker.lock().unwrap() = None;
+    assert_eq!(r.b.started_recordings(), 0, "right before the worker");
+    r.b.idle();
+}
+
+/// BRG-3: the same for the main session's game, whose camera is not lent: the app follows it by itself, a little later.
+#[test]
+fn brg3_nor_one_of_the_main_game() {
+    let b = bench("brg3-main");
+    b.ctl.update(|s| s.settings.consent_acknowledged = true);
+    let a = b.core.open();
+    let instance = InstanceHandle::issue();
+    let epoch = b.ctl.identity_epoch();
+    let made = format!("7~private({USR})~region(eu)~nonce(x)");
+    b.core.inner.lock().unwrap().instances.push(Instance { handle: instance.clone(), session: a.id(), epoch, world: WORLD.into(), instance: made.clone(), made: Instant::now() });
+    let game = a.start_game(None, &Start { seat: Seat::Main { profile: 0, vr: false }, to: To::Made(instance), width: 1280, height: 720 }).unwrap();
+    let args = b.machine.started.lock().unwrap().last().unwrap().clone();
+    let log = b.log("mine", &args, &[format!("post login checks for Someone ({USR})"), format!("[Behaviour] Joining {WORLD}:{made}"), "[Behaviour] Joining or Creating Room: A World".into(), "[Behaviour] Initialized PlayerAPI \"Someone\" is local".into()]);
+    b.eyes.running.lock().unwrap().push((7, now()));
+    b.ctl.sides.set_roster(vec![VrchatRun { log: Some(log), account: Some((USR.into(), "Someone".into())), ..run(7, 0, 9000, Driver::Person) }]);
+    b.core.inner.lock().unwrap().games[0].look_again();
+    assert_eq!(a.game(&game).unwrap().pid, Some(7));
+    // As the roster has it from then on.
+    b.ctl.sides.set_roster(b.ctl.sides.roster().into_iter().map(|r| VrchatRun { driver: Driver::Main, ..r }).collect());
+    assert_eq!(b.ctl.sides.target().map(|t| t.pid), Some(7));
+    b.ctl.update(|s| {
+        s.vrchat.running = true;
+        s.vrchat.pid = Some(7);
+        s.vrchat.world.world_id = Some("wrld_00000000-0000-4000-8000-000000000000".into());
+        s.vrchat.world.in_world = true;
+    });
+    let pose = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0].map(orbiters_core::osc::OscValue::Float).to_vec();
+    b.ctl.osc_values.lock().unwrap().latest.record(crate::controller::burst::POSE.to_string(), pose, crate::controller::clock::now_ns());
+    assert_eq!((a.start_capture(&game, Photo3dLength::Quick, PictureMode::World).err(), b.started_recordings()), (Some(Refusal::NotFollowed), 0), "the app is still in the world before");
+    // Followed a little later, as it comes to be.
+    std::thread::scope(|s| {
+        let picture = s.spawn(|| a.start_capture(&game, Photo3dLength::Quick, PictureMode::World));
+        std::thread::sleep(Duration::from_millis(300));
+        b.ctl.update(|s| s.vrchat.world.world_id = Some(WORLD.into()));
+        assert_eq!(picture.join().unwrap().err(), None);
+    });
+    assert_eq!(b.started_recordings(), 1);
+    b.idle();
 }

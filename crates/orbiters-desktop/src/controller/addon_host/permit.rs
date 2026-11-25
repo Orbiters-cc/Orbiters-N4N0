@@ -675,6 +675,15 @@ impl Core {
         }
     }
 
+    /// The app follows that very game, in the world the game is in: what it records now is that. (What follows a game is a
+    /// moment behind it: after its camera was lent, after it went somewhere.)
+    pub(super) fn followed(ctl: &Controller, found: &Found) -> Result<(), Refusal> {
+        let Found::Game(game) = found else { return Err(Refusal::NotYours) };
+        let app = ctl.view().vrchat.clone();
+        let there = app.running && app.pid == Some(game.pid) && app.world.world_id.is_some() && app.world.world_id == game.place.world_id;
+        there.then_some(()).ok_or(Refusal::NotFollowed)
+    }
+
     /// Where a start goes, when it may be made now: its launch link (`None`: home).
     fn may_start(&self, ctl: &Shared, ticket: Ticket, start: &Start) -> Result<Option<String>, Refusal> {
         seat_here(ctl.launcher_machine_now().as_mac().is_some(), start.seat)?;

@@ -184,36 +184,40 @@ impl Session {
         (latest, ctl.sides.camera_heard(pid).map(|(open, _)| open).or(open))
     }
 
-    /// The camera lent to that game and followed by the app: the loan's number (`None`: the app follows it already).
+    /// The app's camera on that game, and the app following it there ([`Core::followed`]): the loan's number (`None`: it is the
+    /// game the app follows by itself).
     fn lend(&self, ctl: &Shared, ticket: Ticket, handle: &GameHandle) -> Result<Option<u64>, Refusal> {
         let core = &self.core;
         let live = core.live(ctl, ticket, handle)?;
-        if !matches!(live.seat, Seat::Beside { .. }) {
-            // The app follows it: nothing is lent, and nothing is taken.
-            return core.effect(ticket, &What::Record { game: handle, loan: None }, None, |_| Ok(None));
-        }
-        let Some(query) = live.query else { return Err(Refusal::NotFollowed) };
-        // Asked of VRChat before the camera is taken from anybody.
-        let (values, camera) = Self::camera_of(ctl, live.pid, query);
-        if camera == Some(false) {
-            return Err(Refusal::CameraClosed);
-        }
-        let id = core.effect(ticket, &What::Lend { game: handle }, None, |permit| {
-            let Found::Game(live) = &permit.found else { return Err(Refusal::NotYours) };
-            let id = core.outside.lend(permit, ctl, &live.mark, values, camera, LOAN_LASTS).ok_or(Refusal::Lent)?;
-            core.inner.lock().unwrap().loan = Some(Loan { id, game: handle.clone(), serial: None });
-            Ok(id)
-        })?;
+        let loan = if matches!(live.seat, Seat::Beside { .. }) {
+            let Some(query) = live.query else { return Err(Refusal::NotFollowed) };
+            // Asked of VRChat before the camera is taken from anybody.
+            let (values, camera) = Self::camera_of(ctl, live.pid, query);
+            if camera == Some(false) {
+                return Err(Refusal::CameraClosed);
+            }
+            let id = core.effect(ticket, &What::Lend { game: handle }, None, |permit| {
+                let Found::Game(live) = &permit.found else { return Err(Refusal::NotYours) };
+                let id = core.outside.lend(permit, ctl, &live.mark, values, camera, LOAN_LASTS).ok_or(Refusal::Lent)?;
+                core.inner.lock().unwrap().loan = Some(Loan { id, game: handle.clone(), followed: false, serial: None });
+                Ok(id)
+            })?;
+            Some(id)
+        } else {
+            None
+        };
         // The app follows it once its watcher has looked (every 3 s) and read its log to the end.
         let until = Instant::now() + FOLLOWS_WITHIN;
         loop {
-            let there = core.effect(ticket, &What::Record { game: handle, loan: Some(id) }, None, |permit| {
-                let Found::Game(live) = &permit.found else { return Err(Refusal::NotYours) };
-                let view = ctl.view();
-                Ok(view.vrchat.running && view.vrchat.pid == Some(live.pid) && view.vrchat.world.world_id == live.place.world_id)
+            let there = core.effect(ticket, &What::Record { game: handle, loan }, None, |permit| {
+                let there = Core::followed(ctl, &permit.found).is_ok();
+                if let Some(l) = core.inner.lock().unwrap().loan.as_mut().filter(|l| there && Some(l.id) == loan) {
+                    l.followed = true;
+                }
+                Ok(there)
             })?;
             if there {
-                return Ok(Some(id));
+                return Ok(loan);
             }
             if Instant::now() >= until {
                 return Err(Refusal::NotFollowed);
@@ -230,11 +234,15 @@ impl Session {
         let capture = CaptureHandle::issue();
         let why: Rc<RefCell<Option<Refusal>>> = Rc::default();
         let leave = {
-            let (core, game, capture, why) = (self.core.clone(), handle.clone(), capture.clone(), why.clone());
+            let (core, ctl, game, capture, why) = (self.core.clone(), ctl.clone(), handle.clone(), capture.clone(), why.clone());
             move |step: StartStep| -> anyhow::Result<Sending> {
                 let what = What::Record { game: &game, loan };
                 let left = match step {
-                    StartStep::Asked => core.effect(ticket, &what, None, |permit| Ok(permit.sending())),
+                    StartStep::Asked => core.effect(ticket, &what, None, |permit| {
+                        Core::followed(&ctl, &permit.found)?;
+                        Ok(permit.sending())
+                    }),
+                        Core::followed(&ctl, &permit.found)?;
                     StartStep::Accepted(serial) => core.effect(ticket, &what, None, |permit| {
                         let Found::Game(live) = &permit.found else { return Err(Refusal::NotYours) };
                         // Nothing is taken that could not be told from the person's afterwards.
@@ -252,7 +260,10 @@ impl Session {
                         drop(inner);
                         Ok(permit.sending())
                     }),
-                    StartStep::Setup(serial) => core.effect(ticket, &What::GoOn { serial }, None, |permit| Ok(permit.sending())),
+                    StartStep::Setup(serial) => core.effect(ticket, &What::GoOn { serial }, None, |permit| {
+                        Core::followed(&ctl, &permit.found)?;
+                        Ok(permit.sending())
+                    }),
                 };
                 left.map_err(|refusal| {
                     let said = anyhow::anyhow!("{refusal:?}");

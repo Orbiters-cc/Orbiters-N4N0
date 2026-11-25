@@ -450,7 +450,7 @@ impl Bench {
     pub(super) fn lend_for(&self, game: &GameHandle, serial: Option<u64>) {
         let mark = self.ctl.sides.marks().into_iter().find(|m| m.pid == Some(PID)).expect("its game is up");
         let id = self.ctl.lend_camera(&mark, Default::default(), Some(true), Duration::from_secs(100)).expect("not lent");
-        self.core.inner.lock().unwrap().loan = Some(Loan { id, game: game.clone(), serial });
+        self.core.inner.lock().unwrap().loan = Some(Loan { id, game: game.clone(), followed: true, serial });
     }
 
     pub(super) fn give_back(&self) {

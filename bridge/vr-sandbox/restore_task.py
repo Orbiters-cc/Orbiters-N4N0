@@ -71,7 +71,7 @@ def task_xml(python, restorer, user):
     return f'''<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Puts SteamVR's files back after an Orbiters developer VR sandbox session that ended without its restore (tools/vr-sandbox/restore_task.py).</Description>
+    <Description>Puts SteamVR's files back after an Orbiters developer VR sandbox session that ended without its restore (bridge/vr-sandbox/restore_task.py).</Description>
   </RegistrationInfo>
   <Triggers>
     <TimeTrigger>

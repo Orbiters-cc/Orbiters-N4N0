@@ -199,11 +199,8 @@ impl Drop for Stand {
     }
 }
 
-fn guarded(name: &str, stand: &Stand) -> (Arc<super::lab::LabGame>, Arc<Bridge>, super::mcp::Server, super::e2e::Client) {
-    let found = super::e2e::lab_guarded(name, stand.exe());
-    found.1.start_guard().expect("the guard starts");
-    found.1.tell_guard_target();
-    found
+fn guarded(name: &str, stand: &Stand) -> (Arc<super::lab::LabGame>, Arc<Bridge>, orbiters_addon::front_door::Server, super::e2e::Client) {
+    super::e2e::lab_guarded(name, stand.exe())
 }
 
 /// BRG-12: a guard that ended is not a guard: nothing is pressed while there is none, and it is said.

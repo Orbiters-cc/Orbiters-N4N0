@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Calls the VRChat bridge's tools over its real transport, by hand, as an agent would: for looking at the real game when a
-Claude Code or Codex session is more than the job needs. See docs/vrchat-bridge.md, "Running it live".
+Claude Code or Codex session is more than the job needs. See bridge/docs/vrchat-bridge.md, "Running it live".
 
     python scripts/bridge-live.py get_state
     python scripts/bridge-live.py find_worlds '{"source":"trending"}'

@@ -1,13 +1,13 @@
 //! What the bridge's tools act on: VRChat as seen from this app. [`Game`] is the seam between the tools, which hold every
 //! rule (private instances only, the person first, bounded input), and the world: the real one is the tray service's
-//! app (`crate::addon::host`) and Windows (`real_game.rs`), the other a fake VRChat for tests and the lab (`lab.rs`), so
+//! app (`orbiters_addon::host`) and Windows (`real_game.rs`), the other a fake VRChat for tests and the lab (`lab.rs`), so
 //! that the whole loop runs without touching the real game or the desktop of the person playing on this computer.
 
 use serde_json::Value;
 use super::input::Input;
 use orbiters_core::settings::{Photo3dLength, PictureMode};
 use serde::Serialize;
-pub use crate::addon::host::{DiskSeen, PublishSeen, WorldCard, WorldPage};
+pub use orbiters_addon::host::{DiskSeen, PublishSeen, WorldCard, WorldPage};
 pub use orbiters_booster::vrchat::Identity;
 use std::path::{Path, PathBuf};
 
@@ -183,6 +183,15 @@ pub struct PictureFiles {
 pub enum OscArg {
     Int(i32),
     Float(f32),
+}
+
+impl OscArg {
+    pub fn of(self) -> rosc::OscType {
+        match self {
+            Self::Int(i) => rosc::OscType::Int(i),
+            Self::Float(f) => rosc::OscType::Float(f),
+        }
+    }
 }
 
 /// How to start VRChat.
@@ -403,6 +412,10 @@ pub trait Game: Send + Sync {
     /// The window's own picture (never the desktop), at most `max_width` wide.
     fn capture(&self, window: &GameWindow, max_width: u32) -> Result<Shot, Failure>;
     fn osc(&self, address: &str, value: OscArg) -> Result<(), Failure>;
+    /// What [`Game::osc`] put down comes up, as `rest`: where it went, whatever may be sent by then.
+    fn osc_up(&self, address: &str, rest: OscArg) -> Result<(), Failure> {
+        self.osc(address, rest)
+    }
     /// Asks VRChat to wear an avatar, over OSC.
     fn wear(&self, avatar_id: &str) -> Result<(), Failure>;
     /// Where OSC goes, for the guard that releases input when this process dies.

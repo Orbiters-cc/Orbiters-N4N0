@@ -8,7 +8,7 @@ use super::input::Input;
 use super::real_game::{osc_failure, picture_failure, start_failure, RealGame, POSE};
 use super::sessions::{self, Eac};
 use super::win;
-use crate::addon::host::{GameHandle, GameSeen, Host, Refusal, Seat, Start, State, To};
+use orbiters_addon::host::{GameHandle, GameSeen, Host, Refusal, Seat, Start, State, To};
 use orbiters_booster::vrchat;
 use orbiters_core::osc::{Latest, OscValue};
 use orbiters_core::settings::{Photo3dLength, PictureMode};
@@ -502,11 +502,7 @@ impl Game for SideGame {
     }
 
     fn osc(&self, address: &str, value: OscArg) -> Result<(), Failure> {
-        let arg = match value {
-            OscArg::Int(i) => rosc::OscType::Int(i),
-            OscArg::Float(f) => rosc::OscType::Float(f),
-        };
-        self.send(address, vec![arg])
+        self.send(address, vec![value.of()])
     }
 
     fn wear(&self, avatar_id: &str) -> Result<(), Failure> {
@@ -594,7 +590,7 @@ mod tests {
     #[test]
     fn a_failed_starts_osc_listener_is_its_own_and_is_freed_for_the_next() {
         let osc = free_ports();
-        let host: Arc<dyn Host> = Arc::new(crate::addon::host::fake::Fake::default());
+        let host: Arc<dyn Host> = Arc::new(orbiters_addon::host::fake::Fake::default());
         let opener = RealOpener::new(host.clone(), PathBuf::new());
         let left = SideGame::new(host.clone(), PathBuf::new(), 1, osc).unwrap();
         opener.games.lock().unwrap().insert("p1-000000000001".into(), left);
@@ -610,8 +606,8 @@ mod tests {
     /// A side session does nothing to a VRChat the app did not start for it, and starts only what the app makes.
     #[test]
     fn a_side_session_s_vrchat_is_the_one_the_app_started() {
-        use crate::addon::host::fake::Fake;
-        use crate::addon::host::Place;
+        use orbiters_addon::host::fake::Fake;
+        use orbiters_addon::host::Place;
         let (osc, host) = (free_ports(), Arc::new(Fake::default()));
         let game = SideGame::new(host.clone(), PathBuf::new(), 1, osc).unwrap();
         assert!(!game.seen().running && game.adopt(Some(SystemTime::now())).is_none());
@@ -631,7 +627,7 @@ mod tests {
         let port = UdpSocket::bind(("127.0.0.1", osc.0)).unwrap();
         port.set_read_timeout(Some(Duration::from_millis(60))).unwrap();
         let posed = || game.values.lock().unwrap().iter().any(|(address, _)| address == POSE);
-        *host.consent.lock().unwrap() = Some(crate::addon::host::Refusal::Paused);
+        *host.consent.lock().unwrap() = Some(orbiters_addon::host::Refusal::Paused);
         assert!(game.set_camera_pose([1.0; 6]).is_err());
         assert!(!posed());
         *host.consent.lock().unwrap() = None;

@@ -19,11 +19,11 @@ name as owner:
 ```powershell
 # 1. Take a turn (waits in line; starts SteamVR if no session runs). Your test exe must be inside
 #    C:/Users/Enzo/.orbiters-build/vr-sandbox; its logs go to --logs (default <sandbox>/logs, never Enzo's).
-python tools/vr-sandbox/sandbox.py acquire --owner vr1113b/shell --app C:/Users/Enzo/.orbiters-build/vr-sandbox/orbiters-sandbox-shell5.exe
+python bridge/vr-sandbox/sandbox.py acquire --owner vr1113b/shell --app C:/Users/Enzo/.orbiters-build/vr-sandbox/orbiters-sandbox-shell5.exe
 # 2. Drive it: through your exe's bridge (vr_sandbox tool, client.Bench), or directly:
-python tools/vr-sandbox/sandbox.py call --owner vr1113b/shell '{"action":"capture","output_prefix":"C:/Users/Enzo/.orbiters-build/vr-feedback-1111/x/a"}'
+python bridge/vr-sandbox/sandbox.py call --owner vr1113b/shell '{"action":"capture","output_prefix":"C:/Users/Enzo/.orbiters-build/vr-feedback-1111/x/a"}'
 # 3. Give the turn back as soon as you have your pictures (before building, before reading long logs):
-python tools/vr-sandbox/sandbox.py release --owner vr1113b/shell
+python bridge/vr-sandbox/sandbox.py release --owner vr1113b/shell
 ```
 
 - **VRChat**: if `status` (or `acquire`'s answer) shows `vrchat` running, use it;
@@ -59,7 +59,7 @@ python tools/vr-sandbox/sandbox.py release --owner vr1113b/shell
   launch it again with `vrchat`. Everything else (your exe, its logs folder,
   poses, worlds) changes within a turn.
 - **Enzo wins**: the session gives SteamVR back to him at once when he runs
-  `python tools/vr-sandbox/sandbox.py yield`, creates the file
+  `python bridge/vr-sandbox/sandbox.py yield`, creates the file
   `C:/Users/Enzo/.orbiters-build/vr-sandbox/YIELD`, or his headset connects to
   Virtual Desktop (a streamer connection to a local-network device for 10 s).
   The turn ends, VRChat closes cleanly, his SteamVR files and app are restored,
@@ -114,15 +114,15 @@ reboot; the controller then refuses to launch and says so.
 From this worktree, use Windows Python with `psutil` and Visual Studio C++ tools:
 
 ```powershell
-& tools/vr-sandbox/build.ps1
-& tools/vr-sandbox/build-motion.ps1
+& bridge/vr-sandbox/build.ps1
+& bridge/vr-sandbox/build-motion.ps1
 ```
 
 Build Rust through the shared `deskcargo.sh` queue, with its existing target.
 Release your turn before compiling. Do not delete another stream's build artifacts
 (or the sandbox exes another stream may still use) to make space.
 The sandbox bridge adapter exists only in debug builds and only when
-`ORBITERS_VR_SANDBOX_ROOT` points to this worktree's `tools/vr-sandbox` directory.
+`ORBITERS_VR_SANDBOX_ROOT` points to this worktree's `bridge/vr-sandbox` directory.
 The normal bridge's authentication and feature gate remain in effect.
 
 A new session refuses existing VR processes and takes
@@ -166,7 +166,7 @@ Tools route opens the camera; writing OSC Mode is not evidence of opening it.
 
 ## Bridge VR sessions (`--keep-app`, `profile`, `point`)
 
-The VRChat bridge's VR sessions (docs/vrchat-bridge.md, "VR sessions") take turns here like any agent, as owner
+The VRChat bridge's VR sessions (bridge/docs/vrchat-bridge.md, "VR sessions") take turns here like any agent, as owner
 `bridge-<session id>`:
 
 - `acquire --keep-app` starts a session that leaves the person's installed Orbiters running: its bridge drives the
@@ -187,7 +187,7 @@ both VRChats.
 ## Recovery
 
 ```powershell
-python tools/vr-sandbox/sandbox.py restore
+python bridge/vr-sandbox/sandbox.py restore
 ```
 
 Recovery needs no MCP connection. The controller journals original file bytes
@@ -220,9 +220,9 @@ Since night-1119 (find-sandbox.md SBX-1..16):
   VRChat's saved window values (registry `Screenmanager *`) are put back.
 - The scheduled task runs a fixed copy in `<root>/restorer` (refreshed at each session
   start), every 5 minutes and at logon, one line per run in `restore-task.log`:
-  `python tools/vr-sandbox/sandbox.py install-restore-task` writes the task XML and
+  `python bridge/vr-sandbox/sandbox.py install-restore-task` writes the task XML and
   prints the `schtasks` command (it never creates the task itself).
-- Tests: `python -I -m unittest discover -s tools/vr-sandbox -p "test_*.py"`; every
+- Tests: `python -I -m unittest discover -s bridge/vr-sandbox -p "test_*.py"`; every
   machine path is moved into a temp folder (`sandbox_testbase.py`), the registry is a fake.
 
 Other installed drivers are disabled only in the sandbox's temporary settings.
@@ -254,7 +254,7 @@ build root, then drive VRChat through its bridge:
 
 ```python
 import sys
-sys.path.insert(0, 'tools/vr-sandbox')
+sys.path.insert(0, 'bridge/vr-sandbox')
 import sandbox
 sandbox.acquire_turn('vr1113b/shell', app='C:/Users/Enzo/.orbiters-build/vr-sandbox/orbiters-sandbox-shell5.exe')
 from client import Bench

@@ -1,9 +1,9 @@
 # The VRChat bridge (experimental)
 
-An MCP service in the tray process that lets an agent such as Claude Code start VRChat in desktop mode, go from world to world in
+An add-on of Orbiters - N4N0, a program of its own whose tools an MCP client finds behind the app's front door, that lets an agent such as Claude Code start VRChat in desktop mode, go from world to world in
 private instances, look at the screen, walk around, take 3D pictures, see them finish, and close the game. The code is in
-`crates/orbiters-desktop/src/bridge/`, with its real game in `bridge/real_game.rs` (what it asks of the app: `src/addon/host.rs`, done by
-`controller/addon_host/`) and Settings' section in
+`bridge/orbiters-bridge/src/`, with its real game in `orbiters-bridge/src/real_game.rs` (what it asks of the app: `orbiters-addon`'s `host`, done by
+`controller/addon_host/`; the app's side, `docs/addon.md` of the public repository) and Settings' section is the app's, in
 `pages/experimental.rs` (its own card: `pages/experimental/integrated.rs`).
 
 ## What VRChat's rules say about this
@@ -33,8 +33,9 @@ The server decides: `GET /features/mine?names=n4n0-vrchat-bridge`, on the server
 Orbiters account. The backend's `checkFeatureAccessBatch` gives owners every feature and everybody else only what a `Feature` row
 grants; no row names this one, so it is owners only, on production and on development, with no server change. A row would widen it.
 
-The keeper (`bridge/keeper.rs`) asks every 5 minutes. A no, or a credential the server refuses, ends it at once; no answer ends it once the
-last yes is 30 minutes old; signing out or changing server ends it at once; and without a yes nothing starts. The answer is in the
+The app asks every 5 minutes, and says so in its word (`Authority`): a no, or a credential the server refuses, ends it at once; no
+answer ends it once the last yes is 30 minutes old; signing out or changing server ends it at once; and without a yes nothing starts.
+The keeper (`orbiters-bridge/src/keeper.rs`) follows that word, and the app ends the program as well. The answer is in the
 process's memory only: `experimental.vrchat_bridge` in the settings file can only turn it off for someone who has it. For everybody else
 Settings shows no section, and nothing listens.
 
@@ -42,7 +43,7 @@ Settings shows no section, and nothing listens.
 
 Settings, Experimental, VRChat bridge. It then shows Stop, whether a client is connected, a row per agent, the address and token for any other client, and the recent actions.
 
-**One click per agent.** Claude Code and Codex each have a row showing what that client itself answers, from `addon/front_door/clients.rs`: not installed on this computer (nothing offered), not added (**Add to Claude Code**, **Add to Codex**), added (Remove), added with an old address or token (**Update**, Remove), added and it says it cannot connect, with its words. A new session of that client has the bridge with nothing else to do; one already open has to be restarted, and the row says so.
+**One click per agent.** Claude Code and Codex each have a row showing what that client itself answers, from `orbiters-addon`'s `front_door/clients.rs`: not installed on this computer (nothing offered), not added (**Add to Claude Code**, **Add to Codex**), added (Remove), added with an old address or token (**Update**, Remove), added and it says it cannot connect, with its words. A new session of that client has the bridge with nothing else to do; one already open has to be restarted, and the row says so.
 
 - **Claude Code:** `claude mcp add --scope user --transport http orbiters-vrchat <address> --header "Authorization: Bearer <token>"`, read back with `claude mcp get`, whose status comes from really connecting.
 - **Codex:** one block at the end of `~/.codex/config.toml`, read back with `codex mcp get --json`: `[mcp_servers.orbiters-vrchat]`, `url`, and `http_headers = { Authorization = "Bearer <token>" }`. The exception to using a client's own command, for two measured reasons: `codex mcp add` has no flag for a header, only `--bearer-token-env-var`, and an environment variable never reaches a terminal or editor already open, so the server would fail in those with nothing to say why; and on Enzo's file (Codex 0.166.0) `codex mcp add` rewrote all of its servers, dropping a marker comment another tool keeps there, every `enabled = true` and `args = []`, and reordering environment variables. Remove takes the block away, byte for byte, and any `codex mcp` command of the person's own may rewrite the file as it pleases: the entry survives that, in the form Codex writes it.
@@ -53,7 +54,7 @@ Needed as well: signed in to VRChat in Settings (private instances are made with
 
 ## What the app allows it
 
-The bridge acts through one seam (`addon/host.rs`), and the app's side of it is `controller/addon_host/`.
+The bridge acts through one seam (`orbiters-addon`'s `host`), and the app's side of it is `controller/addon_host/`, over the wire of `docs/addon.md`.
 
 **Against what it holds.** The bridge is the app's own program: built from the private repository, signed with the add-on's own key,
 verified by the app before every start, and talking over a channel only the app opened. The host does not have to defeat a bridge made
@@ -89,12 +90,12 @@ identity and the session that asked; the product's rules (private instances only
   kit, the avatar hidden) is put back on that camera alone: not once the person took the camera back or chose another VRChat.
 - **One Pause.** Settings and `Ctrl+Alt+F12` are the same Pause: the app's (`Host::pause_pressed`), which tells the bridge. Paused is
   shown as the person's own pause only while the app refuses every effect.
-- **Three orders are part of the interface** (`addon/host.rs`), because what crosses it can arrive late, twice or the other way round:
+- **Three orders are part of the interface** (`orbiters-addon`'s `host`), because what crosses it can arrive late, twice or the other way round:
   - *The app's word.* Who is signed in, the server's and the person's yes, Pause: any change has the next `Authority::revision`, made and
     numbered under one lock (`Core::word`), and a press of the pause key is decided in that same step. Every way the word comes (asked
     for, answered, told with a command) carries its number; the bridge goes by the latest number it has (`Bridge::stand`), not by the last
     to arrive. An answer of the server's counts for the identity it was asked for, or not at all.
-  - *Input.* Each session has one turn to send (`bridge/input.rs`, `Held::order`). In it: whoever took over meanwhile is looked for
+  - *Input.* Each session has one turn to send (`orbiters-bridge/src/input.rs`, `Held::order`). In it: whoever took over meanwhile is looked for
     (`Bridge::its_turn`), the hold is written down, the guard is told, the press goes out. A release takes the same turn. So a takeover comes
     before the press, which is refused, or after it, and brings it up; a Pause is answered only when nothing is down.
   - *The camera.* A lease has a number that is never another's and goes through lent, followed, recording, over (`CameraLease`). The app
@@ -149,7 +150,7 @@ identity and the session that asked; the product's rules (private instances only
 | `wear_avatar` | Changes to an avatar by its `avtr_` id, over OSC, and waits for the change. Only when the person asked. Says `changed` false when VRChat did not take it, and `avatar.capture_kit`. |
 | `take_3d_picture` | 1, 4 or 8 seconds, then the session and its reconstruction's state. |
 | `aim_camera` | Moves VRChat's open camera itself over `/usercamera/Pose` (forward, right, up from where it is and the way it looks, turn, pitch; at most 25 m a call), taken as the pose the next picture starts from. Vantage without walking or menus. |
-| `map_plan` | This world's finished 3D pictures (bridge pictures whose reconstruction is done; kept per picture in `bridge-maps/` of the app folder from the first read, so `free_picture_files everything` does not lose them) as a plan from above: voxels of 0.25 m solid where two splats or more fell, open where rays from the flight to what it saw crossed, unknown elsewhere; per 0.5 m cell the ground grown from where the avatar stood, and blocked/floor/open/unknown. Answers the size, a verdict on how many pictures the world needs (one for a very simple world), the earlier centres, the camera and the avatar (from the last picture's `skeleton.bin`, then the bridge's own walks and turns), up to three suggestions 10 m or more from every centre with `aim_camera` calls and a walk plan, and a PNG of the plan. Pictures over 150 m from the newest are another part of the world (teleports) and left out. Frame and its proof: `bridge/map.rs`. |
+| `map_plan` | This world's finished 3D pictures (bridge pictures whose reconstruction is done; kept per picture in `bridge-maps/` of the app folder from the first read, so `free_picture_files everything` does not lose them) as a plan from above: voxels of 0.25 m solid where two splats or more fell, open where rays from the flight to what it saw crossed, unknown elsewhere; per 0.5 m cell the ground grown from where the avatar stood, and blocked/floor/open/unknown. Answers the size, a verdict on how many pictures the world needs (one for a very simple world), the earlier centres, the camera and the avatar (from the last picture's `skeleton.bin`, then the bridge's own walks and turns), up to three suggestions 10 m or more from every centre with `aim_camera` calls and a walk plan, and a PNG of the plan. Pictures over 150 m from the newest are another part of the world (teleports) and left out. Frame and its proof: `orbiters-bridge/src/map.rs`. |
 | `map_check` | The same map on a camera point, an `aim` from the camera, a `walk` from the avatar or a `walk_to`: free, near_solid, solid, unknown or outside; how far a walk is clear and what stops it. `aim_camera` and `walk` add this as a `map` note (a warning, never a refusal). |
 | `orbiters_environment` | Reads or switches the app's Orbiters environment (Settings' Development environment switch: account, labels, publishing, update feed, links), saying what changes; refused while labels wait; logged. `get_state.orbiters` always says it. |
 | `publish_3d_picture` | Publishes a reconstructed picture the bridge took to the active environment, as Photos & captures' share does (public, or private: an upload kept on the account and listed nowhere; the same upload records), answering the item's id and link. One at a time in the order asked; a 429 from Orbiters holds the queue for its `Retry-After` (answered `rate_limited` with `retry_after_s`) and it goes on by itself, never sending again what Orbiters accepted. One public capture per account and world: a world's others go private, the best public last. |
@@ -165,8 +166,8 @@ Every VRChat tool takes `session`; without it, it acts on the main session as be
 
 ### Sessions: several VRChats at once (2026-11-15)
 
-A **session** is one VRChat the bridge started, bound to a VRChat profile, driven by one agent. `bridge/sessions.rs` holds the rules,
-`bridge/real_side.rs` the real side sessions, `lab.rs`'s `LabOpener` the fake ones the tests drive.
+A **session** is one VRChat the bridge started, bound to a VRChat profile, driven by one agent. `orbiters-bridge/src/sessions.rs` holds the rules,
+`orbiters-bridge/src/real_side.rs` the real side sessions, `lab.rs`'s `LabOpener` the fake ones the tests drive.
 
 - **main**: what the bridge always had, and what tools without `session` act on. The VRChat the app itself follows (default OSC ports
   9000/9001, the newest log, the capture), so only while the person runs no VRChat.
@@ -207,7 +208,7 @@ for every world. Window captures and OSC movement work in the background.
 
 `open_session {profile, vr: true}` makes a **VR session**:
 
-- It takes a turn on the developer VR sandbox (`tools/vr-sandbox`, `sandbox.py acquire --keep-app`): SteamVR with the emulated headset
+- It takes a turn on the developer VR sandbox (`bridge/vr-sandbox`, `sandbox.py acquire --keep-app`): SteamVR with the emulated headset
   and controllers, the person's installed app left running. It only exists where `experimental.vrchat_bridge_vr_sandbox` names that
   folder; otherwise `vr_unavailable`. The person's own VR refuses it (`vr_busy`): their headset on Virtual Desktop, their SteamVR, or
   their VRChat.
@@ -230,7 +231,7 @@ The resource `bridge://guide` and the prompt `world_tour` explain the loop to an
 ### The Unity projects tools
 
 The same server, behind the same gate, address and token, also does what the **Unity projects** tab does
-(`crates/orbiters-desktop/src/bridge/projects.rs`). They run in the tray service and call what the tab's buttons call
+(`bridge/orbiters-bridge/src/projects.rs`). They run in the add-on and call what the tab's buttons call
 (`orbiters_projects`: vrc-get in Orbiters' own environment, VCC's and ALCOM's files read and never written, the projects found on the disks, Unity's editors, the Library
 move, the templates), so they work with the window closed and behave as the tab does; each change bumps the snapshot's
 `projects_changed`, and the tab looks again. Their guide is the resource `bridge://unity-projects`.
@@ -265,7 +266,7 @@ the VRChat account, which the bridge does not make).
 VRChat runs on an Apple-silicon Mac under Obelisk's engine (`obelisk-cli`, `orbiters_core::obelisk`), and the bridge there
 **observes and travels**: `go_to_world` starts VRChat in a new private instance of the account's own, `screenshot` looks at its
 window, `wait_for`, `get_state`, `find_worlds`, the label, picture and Unity tools work as on Windows, and `close_vrchat` asks the
-game to quit. What a computer can do is one set of capabilities (`bridge/caps.rs`): Windows has every one, so nothing changed there;
+game to quit. What a computer can do is one set of capabilities (`orbiters-bridge/src/caps.rs`): Windows has every one, so nothing changed there;
 on a Mac the tool list (`tools/list`), the guide (`bridge://guide`, `tools::GUIDE_MAC`), the prompt and the server's instructions
 leave out what cannot work, and a call to it anyway answers `not_on_this_computer` before anything is done (no instance made, no
 game started or closed). Settings shows the bridge's section on a Mac too, with its own sentence and a **Screen recording** row.
@@ -335,7 +336,7 @@ instance of X can reach a VRChat signed in as Y (its arguments, its log); the ow
 account, never against the one of the VRChat that takes it, and the rules above hold Home, not it. A side session makes an instance
 of its own account, and travels only from it.
 
-How it is one verified game (`bridge/real_mac.rs`):
+How it is one verified game (`orbiters-bridge/src/real_mac.rs`):
 
 - **Start.** Through the very start Home's Play uses (`obelisk_cli::Play` in `MacMachine`): one start at a time, and **none within
   80 s of a start that ended early** (`start_wait` with `retry_after_s`; Home says the same). The wait is the longest of three: the
@@ -723,8 +724,8 @@ the part that must be this service's own (the checks before anything else) is mo
 ## The rules, and where they live
 
 - **Only loopback, a token, and its own name.** `127.0.0.1` only. A random token per install, kept sealed (`vrchat-bridge.dat`: DPAPI on Windows, a key of the login keychain on a Mac). `Host` must be
-  this listener's, against DNS rebinding; an `Origin` other than its own gets 403; `application/json` only; no CORS header ever. `addon/front_door/mod.rs`.
-- **Nothing listens unless both allow.** `bridge/keeper.rs`. It also stays closed when the person cannot be heard or the guard cannot start.
+  this listener's, against DNS rebinding; an `Origin` other than its own gets 403; `application/json` only; no CORS header ever. `orbiters-addon`'s `front_door/mod.rs`.
+- **Nothing listens unless both allow.** `orbiters-bridge/src/keeper.rs`. It also stays closed when the person cannot be heard or the guard cannot start.
 - **Only the game it started.** A VRChat the person started is theirs: not moved, not looked at, not closed. `tools.rs`, `ours`.
 - **Only private instances of the signed-in account.** `go_to_world` takes a world id and a region, nothing that names an instance. The answer of VRChat's
   API is checked, and so is what the game's log says: `private_instance_of` accepts `~private(<me>)` only, not invite+, friends, friends+, group, public or
@@ -740,11 +741,11 @@ the part that must be this service's own (the checks before anything else) is mo
   menus, invites and avatars included: the guide and the tool's description forbid those, and nothing can enforce it. An avatar the person named goes through `wear_avatar`, never the menus.
 - **The person always wins.** Any real key or mouse movement (Raw Input, whichever window has the focus, told from our own by having a device;
   `GetLastInputInfo` as a second opinion) pauses the agent and releases input; it goes on 30 s after the last of it. `Ctrl+Alt+F12` or Pause pause it until resumed. Stop
-  turns the bridge off, ends what runs (a recording too), closes the port, and leaves the game as it is, no longer the bridge's. `bridge/person.rs`.
+  turns the bridge off, ends what runs (a recording too), closes the port, and leaves the game as it is, no longer the bridge's. `orbiters-bridge/src/person.rs`.
 - **Nothing stays down.** A press lives in one call, at most 10 s, and comes up at its end, when the client disconnects, the person takes over, the instance stops
   being private or the focus goes. A sweep brings up anything past its time. If the app itself dies, `--bridge-guard`, told what is down on its standard input,
   brings it up when that input ends. Nothing is pressed unless it runs and took the line that says so: one that ended has another in its place,
-  told of all that is down then, and without one what is down comes up and presses answer `input_guard_gone`. `bridge/input.rs`, `bridge/guard.rs`.
+  told of all that is down then, and without one what is down comes up and presses answer `input_guard_gone`. `orbiters-bridge/src/input.rs`, `orbiters-bridge/src/guard.rs`.
 - **Restraint with VRChat's API.** The session's own limiter (one request a second per family, 429 backoff across accounts), and at most one world every 30 s.
 - **The GPU rules stand.** Reconstructions follow Settings' "Reconstruct while VRChat runs" as ever (the default, Graphics card, trains beside the game and gives way to its frames). Set to wait for VRChat, they do not slip into the moments the game is closed between two worlds.
 
@@ -763,12 +764,12 @@ Each start of VRChat makes Easy Anti-Cheat delete and install its driver service
 
 ## Testing
 
-Nothing here may touch the person playing on the computer. `bridge/lab.rs` is a fake VRChat: a real window off every screen and never activated, found, captured and closed through the
+Nothing here may touch the person playing on the computer. `orbiters-bridge/src/lab.rs` is a fake VRChat: a real window off every screen and never activated, found, captured and closed through the
 real calls; a real UDP listener for OSC; a log in VRChat's format read back by the real `LogWatcher`; and a stand-in for `features/mine`, asked through the real `Api`. It records keyboard
 and mouse input instead of sending it, and "having the foreground" is a switch for the same reason (off, the real check on the real window says no).
 
-- `cargo test -p orbiters-desktop bridge::`: the rules and the whole loop over the real transport (`bridge/e2e.rs`).
-- `node scripts/bridge-lab.mjs <orbiters-desktop.exe> <folder with @modelcontextprotocol/sdk>`: the same from MCP's official client against `--bridge-lab`, including killing the
+- `cargo test --manifest-path bridge/Cargo.toml`: the rules and the whole loop over the real transport (`bridge/e2e.rs`).
+- `node bridge/scripts/bridge-lab.mjs <orbiters-bridge.exe> <folder with @modelcontextprotocol/sdk>`: the same from MCP's official client against `--bridge-lab`, including killing the
   process mid-walk and hearing the guard release it.
 
 ## Running it live

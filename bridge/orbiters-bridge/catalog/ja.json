@@ -1,0 +1,18 @@
+{
+  "An MCP client": "MCPクライアント",
+  "Going on: resumed by the hotkey.": "再開しました：ホットキーで再開されました。",
+  "Going on: resumed from Settings.": "再開しました：設定から再開されました。",
+  "Input was still down past its time: released.": "入力が時間を過ぎても押されたままだったため、解除しました。",
+  "Orbiters no longer says this account has the bridge: it closed.": "このアカウントでブリッジを使えるとOrbitersが確認できなくなったため、閉じました。",
+  "Paused by the hotkey.": "ホットキーで一時停止しました。",
+  "Paused from Settings.": "設定から一時停止しました。",
+  "Stopped from Settings: control is back with the person.": "設定から停止しました。操作は本人に戻りました。",
+  "The Orbiters account or server changed: the bridge closed.": "Orbitersのアカウントまたはサーバーが変わったため、ブリッジを閉じました。",
+  "The app is closing.": "アプリを終了します。",
+  "The bridge was turned off.": "ブリッジをオフにしました。",
+  "The input guard did not start: {error}": "入力ガードを起動できませんでした：{error}",
+  "The record of worlds visited and pictures taken could not be read ({error}): it stays as it is, and is tried again before anything is added to it.": "訪れたワールドと撮った写真の記録を読み込めませんでした（{error}）：そのまま残し、何かを書き加える前にもう一度読み込みます。",
+  "The record of worlds visited and pictures taken was damaged: what could be read of it is used, and it is kept as it was in {path}.": "訪れたワールドと撮った写真の記録が壊れていました：読み取れた分を使い、元のファイルはそのまま {path} に残してあります。",
+  "Windows would not let the bridge hear the keyboard and mouse, so it stays closed: an agent that cannot tell the person is here may not run.": "Windowsがブリッジによるキーボードとマウスの監視を許可しなかったため、閉じたままです。本人がいることを検知できないエージェントは動かせません。",
+  "{error}, so the bridge stays closed: input could stay down if the app crashed.": "{error}。そのため、ブリッジは閉じたままです。アプリがクラッシュすると、入力が押されたままになる可能性があります。"
+}

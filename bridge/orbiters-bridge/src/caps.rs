@@ -10,13 +10,22 @@
 //! SteamVR), and handing a link to a running game (no link pipe).
 
 use super::game::Failure;
-pub use crate::addon::shown::{Capabilities, Platform};
+pub use orbiters_addon::shown::{Capabilities, Platform};
 use serde_json::Value;
 
-impl Capabilities {
+/// What a computer's bridge offers, by what its VRChat can be made to do.
+pub trait Offers {
+    fn offers(&self, name: &str) -> bool;
+    fn refusal(&self, name: &str, args: &Value) -> Option<Failure>;
+    fn waits(&self) -> Vec<&'static str>;
+    fn platform_name(&self) -> &'static str;
+    fn missing(&self) -> Vec<&'static str>;
+}
+
+impl Offers for Capabilities {
     /// Whether the tool `name` can be offered here at all (MCP's list). A tool whose every use needs what is missing is left
-    /// out; one that only some arguments make impossible stays, and [`Capabilities::refusal`] answers those.
-    pub fn offers(&self, name: &str) -> bool {
+    /// out; one that only some arguments make impossible stays, and [`Offers::refusal`] answers those.
+    fn offers(&self, name: &str) -> bool {
         match name {
             _ if self.platform == Platform::Linux => false,
             "walk" | "turn" | "wear_avatar" | "aim_camera" => self.osc_input,
@@ -31,7 +40,7 @@ impl Capabilities {
     }
 
     /// Why `name` with `args` cannot be done on this computer, before anything is done; `None` when it can.
-    pub fn refusal(&self, name: &str, args: &Value) -> Option<Failure> {
+    fn refusal(&self, name: &str, args: &Value) -> Option<Failure> {
         if self.platform == Platform::Linux {
             return Some(Failure::new(
                 "not_on_this_computer",
@@ -75,7 +84,7 @@ impl Capabilities {
     }
 
     /// The `until` values of `wait_for` this computer can wait for.
-    pub fn waits(&self) -> Vec<&'static str> {
+    fn waits(&self) -> Vec<&'static str> {
         ["in_world", "closed", "picture_saved", "reconstructions_done", "not_paused", "signed_in"]
             .into_iter()
             .filter(|until| match *until {
@@ -95,7 +104,7 @@ impl Capabilities {
     }
 
     /// What this computer cannot do, for `get_state` and the guide.
-    pub fn missing(&self) -> Vec<&'static str> {
+    fn missing(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         for (have, what) in [
             (self.osc_input, "walk, turn, wear_avatar, aim_camera (OSC input)"),

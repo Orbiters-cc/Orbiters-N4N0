@@ -1,6 +1,6 @@
 """VRChat's life in the sandbox: safe launch, clean close, the URL pipe, and Easy Anti-Cheat instrumentation.
 
-Facts this module relies on (2026-11-13, see docs/vr-sandbox.md "Easy Anti-Cheat"):
+Facts this module relies on (2026-11-13, see bridge/docs/vr-sandbox.md "Easy Anti-Cheat"):
 - launch.exe first tries the named pipe \\\\.\\pipe\\VRChatURLLaunchPipe. When VRChat already runs, the
   vrchat://launch link goes to that running game and NO anti-cheat bootstrap happens. Otherwise it starts
   start_protected_game.exe (EAC bootstrapper), which installs/starts the EasyAntiCheat_EOS service and the
@@ -125,7 +125,7 @@ def windows_of(pid):
 
 
 def bridge_session(pid, process=None):
-    """Whether a VRChat.exe is a session of Orbiters' VRChat bridge beside this one (crates/orbiters-desktop/src/bridge/
+    """Whether a VRChat.exe is a session of Orbiters' VRChat bridge beside this one (bridge/orbiters-bridge/src/
     sessions.rs): desktop mode, a profile of its own (1 or more, its own account) and OSC ports of its own. Such a VRChat
     is not the owner's VR session and not the sandbox's: it neither blocks the sandbox nor is ever stopped by it."""
     try:

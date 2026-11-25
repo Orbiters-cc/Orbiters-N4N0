@@ -2,6 +2,7 @@
 //! done, and say when to use them and what comes back. A refusal always says why (`code`, `message`) and what to do next
 //! (`next`), and the state a model reads is one call away (`get_state`).
 
+use super::caps::Offers as _;
 use super::game::{Failure, Feedback, FeedbackAccount, Find, GameWindow, LaunchPlan, OscArg, Seen, Shot};
 use super::input::{self, Hold, Input, MouseButton, KEYS, OSC_INPUTS};
 use super::person::{Paused, HOTKEY, RESUME_AFTER};
@@ -3226,7 +3227,7 @@ fn is_avatar_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::caps::Capabilities;
+    use crate::caps::Capabilities;
 
     /// B5: the same validation on both computers' tool lists (Windows' every capability, a Mac's), pure logic over the
     /// schema: a malformed close never reaches session selection, `{}` stays the valid no-argument close.
@@ -3284,7 +3285,7 @@ mod tests {
             assert_eq!(orbiters_core::vrchat_launch::main_profile(u64::from(profile)), Some(profile));
             let home = orbiters_core::vrchat_launch::profile_arg(profile);
             assert!(home.is_none_or(|arg| arg == format!("--profile={profile}")), "as Home's argument");
-            let plan = crate::bridge::game::LaunchPlan { world_id: "wrld_x".into(), instance: "1".into(), width: 1280, height: 720, profile: Some(profile), osc: None, vr: false };
+            let plan = crate::game::LaunchPlan { world_id: "wrld_x".into(), instance: "1".into(), width: 1280, height: 720, profile: Some(profile), osc: None, vr: false };
             assert!(plan.args().contains(&format!("--profile={profile}")), "carried to VRChat as it is");
         }
         assert_eq!(check("go_to_world", json!({ "world_id": "wrld_x", "profile": -1 })), Some("bad_arguments"));

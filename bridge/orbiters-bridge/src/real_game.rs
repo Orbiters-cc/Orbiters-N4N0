@@ -5,10 +5,11 @@ use super::capture;
 use super::game::{CaptureSeen, Failure, Find, Game, GameWindow, LaunchPlan, OscArg, PictureFiles, ReconstructionSeen, Seen, Shot, WorldPage};
 use super::input::Input;
 use super::win;
-use crate::addon::host::{CaptureHandle, Class, GameHandle, GameSeen, Host, InstanceHandle, Refusal, Seat, Start, State, To, VrchatRefusal, WorldQuery};
+use orbiters_addon::host::{CaptureHandle, Class, GameHandle, GameSeen, Host, InstanceHandle, Refusal, Seat, Start, State, To, VrchatRefusal, WorldQuery};
 use orbiters_core::maps::{Spotlight, WorldList};
 use orbiters_core::settings::{Photo3dLength, PictureMode};
-use std::net::UdpSocket;
+use std::collections::HashMap;
+use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -64,6 +65,8 @@ pub struct RealGame {
     pub(super) exe: PathBuf,
     /// Where OSC to the game is sent from.
     sender: Mutex<Option<UdpSocket>>,
+    /// Where what is down of it went: it comes up there, whatever the app says by then (nothing at all, while paused).
+    pressed: Mutex<HashMap<String, SocketAddr>>,
     /// The instances the app made, by world and instance.
     made: Mutex<Vec<(String, String, InstanceHandle)>>,
     /// The main session's VRChat, as the app started it.
@@ -99,6 +102,7 @@ pub(super) fn common_failure(refusal: &Refusal) -> Option<Failure> {
             "The bridge is off in Orbiters - N4N0, or Orbiters no longer says this account has it.", // i18n: not shown (an AI client reads it in the tool's answer)
             "Wait 30 s, then call get_state: the bridge opens again by itself when it can.", // i18n: not shown (an AI client reads it in the tool's answer)
         ),
+        Refusal::Stale => Failure::new("taken_back", "The person paused the bridge, or took something of it back, while this was being asked: it was not done.", "Call get_state: it says where things stand now."), // i18n: not shown (an AI client reads it)
         Refusal::Paused => Failure::new("paused_by_person", "The person paused the bridge in Orbiters - N4N0's Settings.", "Call wait_for with until not_paused.").retry_after(30), // i18n: not shown (an AI client reads it)
         Refusal::NeedsPermission(class) => Failure::new(
             "needs_permission",
@@ -179,7 +183,7 @@ pub(super) fn osc_failure(e: impl std::fmt::Display) -> Failure {
 
 impl RealGame {
     pub fn new(host: Arc<dyn Host>, exe: PathBuf) -> Self {
-        Self { host, exe, sender: Mutex::new(None), made: Mutex::default(), game: Mutex::new(None), picture: Mutex::new(None), pictures: Pictures::default() }
+        Self { host, exe, sender: Mutex::new(None), pressed: Mutex::default(), made: Mutex::default(), game: Mutex::new(None), picture: Mutex::new(None), pictures: Pictures::default() }
     }
 
     /// The main session's VRChat, while the app says it is the bridge's.
@@ -200,9 +204,12 @@ impl RealGame {
         self.made.lock().unwrap().iter().find(|(w, i, _)| w == world && i == instance).map(|(_, _, h)| h.clone())
     }
 
-    /// Sends to the game's OSC input, where the app says it is: only to a VRChat of the bridge's own.
-    fn send_osc_all(&self, address: &str, args: Vec<rosc::OscType>) -> Result<(), Failure> {
-        let to = self.own().and_then(|(_, seen)| seen.osc).ok_or_else(|| osc_failure("VRChat was not found on the network yet, or OSC is off in Orbiters - N4N0"))?; // i18n: not shown (the agent reads it)
+    /// Where the game's OSC input is, as the app says it: only a VRChat of the bridge's own, and never while it is paused.
+    fn osc_now(&self) -> Result<SocketAddr, Failure> {
+        self.own().and_then(|(_, seen)| seen.osc).ok_or_else(|| osc_failure("VRChat was not found on the network yet, or OSC is off in Orbiters - N4N0")) // i18n: not shown (the agent reads it)
+    }
+
+    fn send_osc(&self, to: SocketAddr, address: &str, args: Vec<rosc::OscType>) -> Result<(), Failure> {
         let packet = rosc::OscPacket::Message(rosc::OscMessage { addr: address.to_string(), args });
         let bytes = rosc::encoder::encode(&packet).map_err(osc_failure)?;
         let mut sender = self.sender.lock().unwrap();
@@ -388,19 +395,22 @@ impl Game for RealGame {
     }
 
     fn osc(&self, address: &str, value: OscArg) -> Result<(), Failure> {
-        let arg = match value {
-            OscArg::Int(i) => rosc::OscType::Int(i),
-            OscArg::Float(f) => rosc::OscType::Float(f),
-        };
-        self.send_osc_all(address, vec![arg])
+        let to = self.osc_now()?;
+        self.pressed.lock().unwrap().insert(address.to_string(), to);
+        self.send_osc(to, address, vec![value.of()])
+    }
+
+    fn osc_up(&self, address: &str, rest: OscArg) -> Result<(), Failure> {
+        let pressed = self.pressed.lock().unwrap().remove(address);
+        self.send_osc(pressed.map_or_else(|| self.osc_now(), Ok)?, address, vec![rest.of()])
     }
 
     fn wear(&self, avatar_id: &str) -> Result<(), Failure> {
-        self.send_osc_all(orbiters_core::osc::AVATAR_CHANGE, vec![rosc::OscType::String(avatar_id.to_string())])
+        self.send_osc(self.osc_now()?, orbiters_core::osc::AVATAR_CHANGE, vec![rosc::OscType::String(avatar_id.to_string())])
     }
 
-    fn osc_target(&self) -> Option<std::net::SocketAddr> {
-        self.own()?.1.osc
+    fn osc_target(&self) -> Option<SocketAddr> {
+        self.osc_now().ok().or_else(|| self.pressed.lock().unwrap().values().next().copied())
     }
 
     fn chosen_by_person(&self) -> bool {
@@ -514,41 +524,6 @@ impl super::projects::Host for RealProjectsHost {
     }
 }
 
-/// The app's grant, as the keeper asks for it: the app's own word, which it asks the server for by itself.
-pub struct RealFlag(pub Arc<dyn Host>);
-
-/// How long the app may take to hear from the server.
-const GRANT_WITHIN: Duration = Duration::from_secs(20);
-
-impl super::keeper::Flag for RealFlag {
-    fn identity(&self) -> Option<String> {
-        self.0.authority().epoch.map(|g| g.to_string())
-    }
-
-    fn ask(&self) -> anyhow::Result<bool> {
-        let until = Instant::now() + GRANT_WITHIN;
-        loop {
-            let authority = self.0.authority();
-            if authority.asked {
-                return Ok(authority.allowed);
-            }
-            anyhow::ensure!(authority.epoch.is_some() && Instant::now() < until, "not known yet"); // i18n: not shown (read only for whether it failed: features.rs Grant::answered)
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-
-    fn enabled(&self) -> bool {
-        self.0.authority().enabled
-    }
-
-    fn still(&self) -> bool {
-        self.0.authority().allowed
-    }
-
-    /// The person's Stop: the app took it before it reached here, and turned the setting off itself.
-    fn turn_off(&self) {}
-}
-
 /// The app's world feedback, as the label tools ask for it.
 pub struct RealFeedback(pub Arc<dyn Host>);
 
@@ -604,8 +579,8 @@ fn label_failure(refusal: Refusal) -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::addon::host::fake::Fake;
-    use crate::addon::host::Place;
+    use orbiters_addon::host::fake::Fake;
+    use orbiters_addon::host::Place;
 
     fn plan() -> LaunchPlan {
         LaunchPlan { world_id: "wrld_x".into(), instance: "1~private(usr_x)".into(), width: 1280, height: 720, profile: None, osc: None, vr: false }
@@ -699,11 +674,24 @@ mod tests {
         vrchat.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let handle = game.own().unwrap().0;
         host.set_game(&handle, GameSeen { pid: Some(5), osc: Some(vrchat.local_addr().unwrap()), place: Place { in_world: true, ..Default::default() }, ..Default::default() });
+        let heard = |value: i32| {
+            let mut bytes = [0u8; 128];
+            let n = vrchat.recv(&mut bytes).unwrap();
+            let (_, packet) = rosc::decoder::decode_udp(&bytes[..n]).unwrap();
+            assert!(matches!(packet, rosc::OscPacket::Message(m) if m.addr == "/input/Jump" && m.args == [rosc::OscType::Int(value)]));
+        };
         game.osc("/input/Jump", OscArg::Int(1)).unwrap();
-        let mut bytes = [0u8; 128];
-        let n = vrchat.recv(&mut bytes).unwrap();
-        let (_, packet) = rosc::decoder::decode_udp(&bytes[..n]).unwrap();
-        assert!(matches!(packet, rosc::OscPacket::Message(m) if m.addr == "/input/Jump" && m.args == [rosc::OscType::Int(1)]));
+        heard(1);
+        // Paused, the app says no more where it listens: what is down comes up where it went, and nothing else goes.
+        host.set_game(&handle, GameSeen { pid: Some(5), osc: None, place: Place { in_world: true, ..Default::default() }, ..Default::default() });
+        assert_eq!(game.osc_target(), Some(vrchat.local_addr().unwrap()));
+        game.osc_up("/input/Jump", OscArg::Int(0)).unwrap();
+        heard(0);
+        for failure in [game.osc("/input/Jump", OscArg::Int(1)), game.osc_up("/input/Jump", OscArg::Int(0)), game.wear("avtr_x")] {
+            assert_eq!(failure.unwrap_err().code, "osc_failed");
+        }
+        assert_eq!(game.osc_target(), None);
+        host.set_game(&handle, GameSeen { pid: Some(5), osc: Some(vrchat.local_addr().unwrap()), place: Place { in_world: true, ..Default::default() }, ..Default::default() });
         game.set_camera_pose([1.0, 2.0, 3.0, 0.0, 0.0, 0.0]).unwrap();
         assert_eq!(host.asked.lock().unwrap().last().unwrap(), "place_camera");
         assert!(game.seen().in_world && game.seen().pid == Some(5));

@@ -1,0 +1,18 @@
+{
+  "An MCP client": "Um cliente MCP",
+  "Going on: resumed by the hotkey.": "Retomado: continuado pelo atalho de teclado.",
+  "Going on: resumed from Settings.": "Retomado: continuado em Configurações.",
+  "Input was still down past its time: released.": "Uma entrada ficou pressionada além do tempo: foi solta.",
+  "Orbiters no longer says this account has the bridge: it closed.": "O Orbiters não diz mais que esta conta tem a ponte: ela foi fechada.",
+  "Paused by the hotkey.": "Pausado pelo atalho de teclado.",
+  "Paused from Settings.": "Pausado em Configurações.",
+  "Stopped from Settings: control is back with the person.": "Parado em Configurações: o controle voltou para a pessoa.",
+  "The Orbiters account or server changed: the bridge closed.": "A conta ou o servidor do Orbiters mudou: a ponte foi fechada.",
+  "The app is closing.": "O app está fechando.",
+  "The bridge was turned off.": "A ponte foi desativada.",
+  "The input guard did not start: {error}": "A proteção de entrada não iniciou: {error}",
+  "The record of worlds visited and pictures taken could not be read ({error}): it stays as it is, and is tried again before anything is added to it.": "Não foi possível ler o registro dos mundos visitados e das fotos tiradas ({error}): ele fica como está, e uma nova leitura será tentada antes de acrescentar algo.",
+  "The record of worlds visited and pictures taken was damaged: what could be read of it is used, and it is kept as it was in {path}.": "O registro dos mundos visitados e das fotos tiradas estava danificado: o que pôde ser lido é usado, e ele fica guardado como estava em {path}.",
+  "Windows would not let the bridge hear the keyboard and mouse, so it stays closed: an agent that cannot tell the person is here may not run.": "O Windows não deixou a ponte ouvir o teclado e o mouse, então ela continua fechada: um agente que não consegue saber que a pessoa está presente não deve rodar.",
+  "{error}, so the bridge stays closed: input could stay down if the app crashed.": "{error}, então a ponte continua fechada: uma entrada poderia ficar pressionada se o app travasse."
+}

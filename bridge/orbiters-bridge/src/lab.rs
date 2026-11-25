@@ -4,10 +4,14 @@
 //! `LogWatcher`). What it cannot do for real is send keyboard and mouse input: it records them. Whether the fake window "has
 //! the foreground" is a switch for the same reason, off by default, when the real check on the real window says no.
 //!
-//! `orbiters-desktop --bridge-lab` runs it with the real MCP listener and the real keeper, behind a stand-in for Orbiters'
-//! `features/mine`, so that any MCP client can drive it: `scripts/bridge-lab.mjs` does, with the official SDK.
+//! `orbiters-bridge --bridge-lab` runs it with the app's front door and the real keeper, so that any MCP client can drive it:
+//! `scripts/bridge-lab.mjs` does, with the official SDK.
 
 use super::game::{CaptureSeen, DiskSeen, EnvironmentSeen, Failure, Feedback, FeedbackAccount, Publish, PublishSeen, Find, Game, GameWindow, LaunchPlan, OscArg, PictureFiles, ReconstructionSeen, Seen, Shot, WorldCard, WorldPage};
+use orbiters_addon::front_door::Server;
+use orbiters_addon::host::Authority;
+use orbiters_addon::shown::Order;
+use orbiters_addon::wire::addon::Serves;
 use orbiters_n4n0_core::feedback::{FeedbackAsk, LabelCount, WorldFeedback};
 use super::input::{Input, MouseButton};
 use orbiters_core::settings::{Photo3dLength, PictureMode};
@@ -1064,87 +1068,8 @@ mod window {
     }
 }
 
-/// The stand-in for Orbiters: `GET /features/mine?names=…` with the lab's credential, saying what `owner` says. With
-/// `reachable` off it closes connections without an answer.
-pub struct StandIn {
-    pub address: String,
-    pub owner: Arc<AtomicBool>,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub reachable: Arc<AtomicBool>,
-}
-
-impl StandIn {
-    pub fn start() -> Self {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a port");
-        let address = format!("http://{}", listener.local_addr().expect("its address"));
-        let owner = Arc::new(AtomicBool::new(true));
-        let reachable = Arc::new(AtomicBool::new(true));
-        let (is_owner, is_reachable) = (owner.clone(), reachable.clone());
-        let _ = std::thread::Builder::new().name("lab-orbiters".into()).spawn(move || {
-            use std::io::Read;
-            for stream in listener.incoming().flatten() {
-                let (is_owner, is_reachable) = (is_owner.clone(), is_reachable.clone());
-                std::thread::spawn(move || {
-                    let mut stream = stream;
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                    let mut request = Vec::new();
-                    let mut buffer = [0u8; 2048];
-                    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                        match stream.read(&mut buffer) {
-                            Ok(n) if n > 0 => request.extend_from_slice(&buffer[..n]),
-                            _ => return,
-                        }
-                    }
-                    if !is_reachable.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
-                    let (status, body) = if !request.contains("authorization: bearer orbit-lab") {
-                        ("401 Unauthorized", r#"{"message":"expired"}"#.to_string()) // i18n: not shown
-                    } else if request.starts_with("get /features/mine?names=n4n0-vrchat-bridge ") {
-                        ("200 OK", format!(r#"{{"features":{{"n4n0-vrchat-bridge":{}}}}}"#, is_owner.load(Ordering::Relaxed)))
-                    } else {
-                        ("404 Not Found", r#"{"message":"no"}"#.to_string()) // i18n: not shown
-                    };
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                });
-            }
-        });
-        Self { address, owner, reachable }
-    }
-}
-
-/// The keeper's view of the lab: signed in, on the stand-in server, with Settings' switch here.
-pub struct LabFlag {
-    pub api: orbiters_core::account::Api,
-    pub signed_in: AtomicBool,
-    pub enabled: AtomicBool,
-}
-
-impl super::keeper::Flag for LabFlag {
-    fn identity(&self) -> Option<String> {
-        self.signed_in.load(Ordering::Relaxed).then(|| self.api.url(""))
-    }
-
-    fn ask(&self) -> anyhow::Result<bool> {
-        self.api.member_feature("orbit-lab", orbiters_core::features::VRCHAT_BRIDGE)
-    }
-
-    fn enabled(&self) -> bool {
-        self.enabled.load(Ordering::Relaxed)
-    }
-
-    fn turn_off(&self) {
-        self.enabled.store(false, Ordering::Relaxed);
-    }
-}
-
-/// `--bridge-lab [dir]`: the real listener and keeper around the fake game, with the bridge switched on and the stand-in
-/// saying owner. Prints a line of JSON with its address and token, then takes lines on standard input and answers each with
+/// `--bridge-lab [dir]`: the app's front door and the real keeper around the fake game, with the bridge switched on and the
+/// account having it. Prints a line of JSON with its address and token, then takes lines on standard input and answers each with
 /// a line of JSON: `owner on|off`, `signed-in on|off`, `foreground on|off`, `person`, `hotkey`, `stop`, `heard`, `injected`,
 /// `launches`, `quit`.
 pub fn run(args: &[String]) -> anyhow::Result<()> {
@@ -1158,27 +1083,35 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     bridge.set_opener(LabOpener::new(&dir.join("sessions")));
     bridge.set_feedback(LabFeedback::signed_in());
     bridge.set_publish(LabPublish::new(&dir));
-    let stand_in = StandIn::start();
-    let flag = Arc::new(LabFlag { api: orbiters_core::account::Api::at(&stand_in.address), signed_in: AtomicBool::new(true), enabled: AtomicBool::new(true) });
-    let keeper = super::keeper::Keeper::new(
-        bridge.clone(),
-        flag.clone(),
-        dir.join("keys.dat"),
-        Duration::from_secs(1),
-        // Long enough for a loaded machine: the real one is half an hour, and a server's no ends it at once all the same.
-        Duration::from_secs(30),
-        Box::new(|_| {}),
-        Box::new(|_| Some(super::person::Listener::none())),
-    );
-    keeper.start();
-    let begin = Instant::now();
-    while keeper.port().is_none() && begin.elapsed() < Duration::from_secs(10) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let keys = super::keeper::Keys::load_or_create(&dir.join("keys.dat")).expect("the lab's keys");
+    let word = Mutex::new(Authority { revision: 1, withdrawn: 0, epoch: Some(1), allowed: true, asked: true, enabled: true, paused: false });
+    let keeper = super::keeper::Keeper::new(bridge.clone(), *word.lock().unwrap(), Box::new(|_| Some(super::person::Listener::none())), Box::new(|_| {}));
+    keeper.start()?;
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    // What the app does: the same address, for as long as the bridge is open.
+    let mut server: Option<Server> = None;
+    let mut port = 0;
+    let mut door = || -> anyhow::Result<Option<u16>> {
+        keeper.look();
+        if !keeper.is_open() {
+            server = None;
+        } else if server.is_none() {
+            let opened = Server::start(bridge.clone(), port, token.clone())?;
+            port = opened.port();
+            server = Some(opened);
+        }
+        Ok(server.as_ref().map(Server::port))
+    };
+    let says = |change: &dyn Fn(&mut Authority)| {
+        let mut word = word.lock().unwrap();
+        change(&mut word);
+        word.revision += 1;
+        keeper.word(*word);
+        word.standing()
+    };
+    let port = door()?.unwrap_or(0);
     println!(
         "{}",
-        serde_json::json!({ "address": format!("http://127.0.0.1:{}/mcp", keeper.port().unwrap_or(0)), "token": keys.token, "dir": dir, "world_a": LAB_WORLD_A, "world_b": LAB_WORLD_B, "camera_icon": CAMERA_ICON, "pid": std::process::id() })
+        serde_json::json!({ "address": format!("http://127.0.0.1:{port}/mcp"), "token": token, "dir": dir, "world_a": LAB_WORLD_A, "world_b": LAB_WORLD_B, "camera_icon": CAMERA_ICON, "pid": std::process::id() })
     );
     let _ = std::io::stdout().flush();
     let on = |word: Option<&str>| word == Some("on");
@@ -1187,11 +1120,13 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let mut words = line.split(' ');
         let answer = match words.next().unwrap_or_default() {
             "owner" => {
-                stand_in.owner.store(on(words.next()), Ordering::Relaxed);
+                let has = on(words.next());
+                says(&|w| w.allowed = has);
                 serde_json::json!({ "ok": true })
             }
             "signed-in" => {
-                flag.signed_in.store(on(words.next()), Ordering::Relaxed);
+                let epoch = on(words.next()).then_some(1);
+                says(&|w| w.epoch = epoch);
                 serde_json::json!({ "ok": true })
             }
             "foreground" => {
@@ -1209,14 +1144,16 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 serde_json::json!({ "ok": true })
             }
             "resume" => {
-                bridge.hold(false);
+                let standing = says(&|w| w.paused = false);
+                keeper.order(Order::Resume, standing);
                 serde_json::json!({ "ok": true })
             }
             "stop" => {
-                keeper.command(super::Command::Stop, bridge.next_word(false));
-                serde_json::json!({ "ok": true, "port": keeper.port() })
+                let standing = says(&|w| w.enabled = false);
+                keeper.order(Order::Stop, standing);
+                serde_json::json!({ "ok": true, "port": door()? })
             }
-            "port" => serde_json::json!({ "port": keeper.port() }),
+            "port" => serde_json::json!({ "port": door()? }),
             "heard" => serde_json::json!(game.heard().iter().map(|(h, _)| serde_json::json!([h.address, h.value])).collect::<Vec<_>>()),
             "injected" => serde_json::json!(game.injected().len()),
             "launches" => serde_json::json!(game.launches().iter().map(LaunchPlan::args).collect::<Vec<_>>()),
@@ -1227,7 +1164,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         println!("{answer}");
         let _ = std::io::stdout().flush();
     }
-    keeper.shutdown();
+    keeper.over();
     Ok(())
 }
 
@@ -1459,7 +1396,7 @@ impl Publish for LabPublish {
     }
 
     fn disks(&self) -> Vec<DiskSeen> {
-        vec![DiskSeen { drive: "L:".into(), free_gb: self.state.lock().unwrap().free_gb, holds: vec!["pictures", "app"] }]
+        vec![DiskSeen { drive: "L:".into(), free_gb: self.state.lock().unwrap().free_gb, holds: vec!["pictures".into(), "app".into()] }]
     }
 }
 

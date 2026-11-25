@@ -1,9 +1,9 @@
 // The VRChat bridge driven end to end by MCP's official TypeScript client, over the real transport, against the fake VRChat
-// of `orbiters-desktop --bridge-lab`: nothing here touches the real game or this computer's desktop.
+// of `orbiters-bridge --bridge-lab`: nothing here touches the real game or this computer's desktop.
 //
-//   node scripts/bridge-lab.mjs <path to orbiters-desktop.exe> <folder with node_modules/@modelcontextprotocol/sdk>
+//   node bridge/scripts/bridge-lab.mjs <path to orbiters-bridge.exe> <folder with node_modules/@modelcontextprotocol/sdk>
 //
-// Exits 0 only when every check held. See docs/vrchat-bridge.md.
+// Exits 0 only when every check held. See bridge/docs/vrchat-bridge.md.
 import { spawn } from 'node:child_process';
 import { createSocket } from 'node:dgram';
 import { createInterface } from 'node:readline';
@@ -14,7 +14,7 @@ import { pathToFileURL } from 'node:url';
 
 const [exe, sdkDir] = process.argv.slice(2);
 if (!exe || !sdkDir) {
-  console.error('usage: node scripts/bridge-lab.mjs <orbiters-desktop.exe> <folder with node_modules>');
+  console.error('usage: node bridge/scripts/bridge-lab.mjs <orbiters-bridge.exe> <folder with node_modules>');
   process.exit(2);
 }
 const sdk = (path) => import(pathToFileURL(resolve(sdkDir, 'node_modules/@modelcontextprotocol/sdk/dist/esm', path)).href);

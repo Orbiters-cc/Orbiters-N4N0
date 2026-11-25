@@ -3,7 +3,7 @@
 
 use super::game::{DiskSeen, EnvironmentSeen, Failure, PublishSeen};
 use super::real_game::{common_failure, Pictures};
-use crate::addon::host::{CaptureHandle, Host, Refusal};
+use orbiters_addon::host::{CaptureHandle, Host, Refusal};
 use orbiters_core::account::Server;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

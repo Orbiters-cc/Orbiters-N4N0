@@ -1,0 +1,18 @@
+{
+  "An MCP client": "Un cliente MCP",
+  "Going on: resumed by the hotkey.": "Se reanuda: reanudado con el atajo de teclado.",
+  "Going on: resumed from Settings.": "Se reanuda: reanudado desde Configuración.",
+  "Input was still down past its time: released.": "Una entrada seguía pulsada más de lo debido: se soltó.",
+  "Orbiters no longer says this account has the bridge: it closed.": "Orbiters ya no indica que esta cuenta tenga el puente: se cerró.",
+  "Paused by the hotkey.": "Pausado con el atajo de teclado.",
+  "Paused from Settings.": "Pausado desde Configuración.",
+  "Stopped from Settings: control is back with the person.": "Detenido desde Configuración: el control vuelve a la persona.",
+  "The Orbiters account or server changed: the bridge closed.": "La cuenta o el servidor de Orbiters cambió: el puente se cerró.",
+  "The app is closing.": "La aplicación se está cerrando.",
+  "The bridge was turned off.": "Se desactivó el puente.",
+  "The input guard did not start: {error}": "La protección de entrada no se inició: {error}",
+  "The record of worlds visited and pictures taken could not be read ({error}): it stays as it is, and is tried again before anything is added to it.": "No se pudo leer el registro de mundos visitados y fotos tomadas ({error}): se queda como está, y se volverá a intentar antes de añadirle nada.",
+  "The record of worlds visited and pictures taken was damaged: what could be read of it is used, and it is kept as it was in {path}.": "El registro de mundos visitados y fotos tomadas estaba dañado: se usa lo que se pudo leer, y se conserva tal como estaba en {path}.",
+  "Windows would not let the bridge hear the keyboard and mouse, so it stays closed: an agent that cannot tell the person is here may not run.": "Windows no dejó que el puente escuche el teclado y el ratón, así que sigue cerrado: un agente que no puede saber que la persona está presente no debe ejecutarse.",
+  "{error}, so the bridge stays closed: input could stay down if the app crashed.": "{error}, así que el puente sigue cerrado: una entrada podría quedarse pulsada si la aplicación fallara."
+}

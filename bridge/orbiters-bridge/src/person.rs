@@ -7,7 +7,7 @@
 //! (Windows keeps input for an elevated foreground window from it): input of any kind that is newer than the last of ours
 //! counts as the person's.
 
-pub use crate::addon::shown::{Paused, HOTKEY};
+pub use orbiters_addon::shown::{Paused, HOTKEY};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

@@ -74,7 +74,7 @@ def check(state, owner, token, action, now):
         return
     holder = state['holder']
     if holder is None:
-        raise LeaseError('Nobody holds the sandbox: take a turn first (python tools/vr-sandbox/sandbox.py acquire --owner <stream>)')
+        raise LeaseError('Nobody holds the sandbox: take a turn first (python bridge/vr-sandbox/sandbox.py acquire --owner <stream>)')
     if owner != holder['owner'] or token != holder['token']:
         who = owner or 'a caller without a turn'
         raise LeaseError(f"Not your turn: {holder['owner']} holds the sandbox ({who} asked for {action})")

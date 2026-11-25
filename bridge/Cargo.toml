@@ -1,0 +1,20 @@
+# The VRChat bridge, the add-on of Orbiters - N4N0: a program of its own, in a repository of its own, placed at `bridge/` of the
+# public one, whose crates it is built with. Nothing of the public repository names it.
+[workspace]
+resolver = "2"
+members = ["orbiters-bridge"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+authors = ["Enzo DUTRA / blackorbit"]
+publish = false
+
+# As the public repository's.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"

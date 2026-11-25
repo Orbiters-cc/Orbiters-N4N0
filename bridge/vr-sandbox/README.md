@@ -5,7 +5,7 @@ This directory is development tooling, outside the installer and independent of
 
 Integration points inspected at base dc1ef14b:
 
-- `crates/orbiters-desktop/src/bridge/{mcp,tools,win}.rs`: existing authenticated,
+- `bridge/orbiters-bridge/src/{mcp,tools,win}.rs`: existing authenticated,
   owner-gated `orbiters-vrchat` server. The current launcher forces `--no-vr`.
 - `crates/orbiters-openvr`: runtime client, eye readback and overlay operations.
 - `crates/orbiters-smooth-driver`: server provider ABI and real-device smoothing;

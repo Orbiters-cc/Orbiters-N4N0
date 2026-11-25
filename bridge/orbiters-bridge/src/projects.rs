@@ -1774,7 +1774,7 @@ impl Projects {
                 outcome["upload_warning"] = json!(warning);
             }
             if let (Some(avatar), Some(asset), Some(leave)) = (avatar, server.n4n0_gallery_asset_id(), &leave) {
-                let r = orbiters_projects::setup::request(avatar, asset, server.api(), env!("ORBITERS_VERSION")).map_err(|e| failed("setup_failed", e, "Tell the person."))?;
+                let r = orbiters_projects::setup::request(avatar, asset, server.api(), orbiters_core::app_version()).map_err(|e| failed("setup_failed", e, "Tell the person."))?;
                 orbiters_projects::setup::write(&path, &r, leave).map_err(|e| failed("setup_failed", e, "Tell the person."))?;
                 outcome["setup_request"] = json!(r.id);
                 outcome["next"] = json!("The Toolkit in Unity adds N4N0 to the avatar and saves the scene: open the project (unity_editor open), then unity_get_job shows the setup's result under result.now.");
@@ -2321,7 +2321,7 @@ mod tests {
     #[test]
     fn header_maps_and_a_solver_s_plan_round_trip_through_the_validator() {
         let schema = |name: &str| list().into_iter().find(|t| t["name"] == name).unwrap()["inputSchema"].clone();
-        let refusal = |name: &str, args: Value| crate::bridge::tools::schema_refusal(name, &schema(name), &args);
+        let refusal = |name: &str, args: Value| crate::tools::schema_refusal(name, &schema(name), &args);
         let repo = json!({ "action": "add", "url": "https://vpm.example/index.json", "headers": { "Authorization": "Bearer x", "X-Api": "y" } });
         assert!(refusal("unity_repositories", repo).is_none(), "a map of strings");
         let bad = json!({ "action": "add", "url": "https://vpm.example/index.json", "headers": { "X-Api": 3 } });

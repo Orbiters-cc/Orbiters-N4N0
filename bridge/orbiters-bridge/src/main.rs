@@ -1,27 +1,33 @@
-//! The VRChat bridge: an experimental MCP service in the tray process that lets an agent start VRChat in desktop mode, go
-//! from private instance to private instance, look at the screen, walk around, take 3D pictures and close the game.
+//! The VRChat bridge: the add-on of Orbiters - N4N0, a program of its own that lets an agent start VRChat in desktop mode, go from
+//! private instance to private instance, look at the screen, walk around, take 3D pictures and close the game.
 //! `docs/vrchat-bridge.md` tells the whole of it; in short:
 //!
-//! - It exists for accounts the server says have the `n4n0-vrchat-bridge` feature, asked again every few minutes
-//!   ([`keeper`]), and only while Settings has it on. Without both nothing listens and nothing shows.
-//! - It listens on 127.0.0.1 only, wants a token, and refuses other `Host`s and `Origin`s ([`mcp`]).
-//! - The rules live in the tools ([`tools`]), between the agent and [`game::Game`]: only a game the bridge itself started,
-//!   only strict private instances of the signed-in account, keyboard and mouse only into the foreground game window, the
-//!   person's own input pausing everything ([`person`]), and every press bounded and released ([`input`], [`guard`]).
+//! - The app starts it, over pipes only the two of them have ([`orbiters_addon::wire`]), for accounts the server says have the
+//!   `n4n0-vrchat-bridge` feature, and only while Settings has it on. Without both nothing is done ([`keeper`]).
+//! - Agents reach it through the app's own front door (127.0.0.1 only, a token, no other `Host` or `Origin`:
+//!   [`orbiters_addon::front_door`]); it listens nowhere itself. What it answers there is [`mcp`].
+//! - What is the app's (instances, games, the capture, Orbiters) is asked of it ([`orbiters_addon::host`]), and decided there.
+//! - The rules of what is done here live in the tools ([`tools`]), between the agent and [`game::Game`]: only a game the bridge
+//!   itself started, only strict private instances of the signed-in account, keyboard and mouse only into the foreground game
+//!   window, the person's own input pausing everything ([`person`]), and every press bounded and released ([`input`], [`guard`]).
 //! - It reads the game's log and window, and sends startup arguments, OSC and ordinary window input. It opens no handle to
 //!   the game's process, reads none of its memory, injects nothing, and does nothing around Easy Anti-Cheat.
 //! - It also does what the Unity projects tab does ([`projects`]): projects, packages, repositories, Unity's editors, new
 //!   projects and copies, the Library move, Orbiters' packages and world uploads, behind the same gate, address and token.
 
+// No console window in release builds on Windows.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 pub mod capture;
 pub mod caps;
-pub use crate::addon::front_door::clients;
-pub use crate::addon::shown::{ClientSeen, Command, LogLine, Status};
+use orbiters_addon::shown::{ClientSeen, LogLine, Said};
 // It drives a real game window through Windows; the bridge does nothing where VRChat does not run.
 #[cfg(all(test, windows))]
 mod e2e;
 #[cfg(test)]
 mod flow_tests;
+#[cfg(test)]
+mod stand;
 #[cfg(all(test, windows))]
 mod order_tests;
 pub mod game;
@@ -49,10 +55,30 @@ pub mod sessions;
 pub mod tools;
 pub mod tour;
 pub mod win;
+mod words;
+
+fn main() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    prepare();
+    orbiters_core::panic_log::install();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    service::run(&args)
+}
+
+/// Only Windows' own libraries are looked for from here on, and the process's multithreaded COM apartment is held until it ends
+/// (what threads that join none of their own use, `orbiters-desktop`'s `hold_the_mta` tells).
+#[cfg(windows)]
+fn prepare() {
+    // SAFETY: plain calls; the cookie is never handed back, so the apartment lasts as long as the process.
+    unsafe {
+        let _ = windows::Win32::System::LibraryLoader::SetDefaultDllDirectories(windows::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32);
+        let _ = windows::Win32::System::Com::CoIncrementMTAUsage();
+    }
+}
 
 use game::{Failure, Game, OscArg};
 use guard::Guard;
-use crate::addon::host::Standing;
+use orbiters_addon::host::Standing;
 use input::{Held, Hold, Input, Order};
 use person::{Heard, OwnInput, Paused, Presence};
 use orbiters_i18n::tr;
@@ -358,7 +384,7 @@ impl Guarding {
     }
 }
 
-/// The running bridge's state and rules. Lives for as long as the service; [`mcp::Server`] comes and goes around it.
+/// The running bridge's state and rules. Lives for as long as the program; [`keeper::Keeper`] opens and closes it.
 pub struct Bridge {
     /// The main session's game: the app's own VRChat.
     pub game: Arc<dyn Game>,
@@ -462,16 +488,12 @@ impl Bridge {
     }
 
     /// Fills in what the bridge itself knows.
-    pub fn status_into(&self, status: &mut Status) {
-        status.capabilities = self.capabilities();
-        status.paused = self.paused_for_status();
-        status.client = self.client_seen();
-        status.acting = self.in_flight.load(Ordering::Relaxed) > 0;
-        status.log = self.log.lock().unwrap().iter().cloned().collect();
-        let mut driven: Vec<u32> = self.sessions().iter().filter_map(|s| s.run.lock().unwrap().pid).collect();
-        driven.sort_unstable();
-        driven.dedup();
-        status.driven = driven;
+    pub fn said_into(&self, said: &mut Said) {
+        said.capabilities = self.capabilities();
+        said.paused = self.paused_for_status();
+        said.client = self.client_seen();
+        said.acting = self.in_flight.load(Ordering::Relaxed) > 0;
+        said.log = self.log.lock().unwrap().iter().cloned().collect();
     }
 
     /// The pause as Settings shows it: which kind, not its countdown, or the state would change every second.
@@ -608,11 +630,15 @@ impl Bridge {
                 let pause = self.pause.lock().unwrap().clone();
                 let held = match pause {
                     Some(pause) => {
-                        // At once, if that is what it is to be; going on waits for the app's word.
-                        if !self.presence.lock().unwrap().held() {
-                            self.set_held(true);
+                        {
+                            // No word of the app's is gone by meanwhile ([`Bridge::follow`]).
+                            let _one = self.standing.lock().unwrap();
+                            self.by_key.store(true, Ordering::SeqCst);
+                            // At once, if that is what it is to be; going on waits for the app's word.
+                            if !self.presence.lock().unwrap().held() {
+                                self.set_held(true);
+                            }
                         }
-                        self.by_key.store(true, Ordering::SeqCst);
                         let word = pause();
                         self.by_key.store(false, Ordering::SeqCst);
                         self.stand(word);
@@ -659,6 +685,19 @@ impl Bridge {
         }
     }
 
+    /// Paused or not, as the app's word is by now, however it came: nothing changes, nothing comes up, by one that says the same.
+    pub fn follow(&self, word: Standing) {
+        let mut heard = self.standing.lock().unwrap();
+        // The person's key is on its way to the app, which answers it.
+        if word.revision <= *heard || self.by_key.load(Ordering::SeqCst) {
+            return;
+        }
+        *heard = word.revision;
+        if self.presence.lock().unwrap().held() != word.paused {
+            self.set_held(word.paused);
+        }
+    }
+
     /// The person paused, or goes on, in Settings: the app's word of it.
     pub fn told(&self, word: Standing) {
         let held = || self.presence.lock().unwrap().held();
@@ -691,6 +730,11 @@ impl Bridge {
     /// once it listens again (BRIDGE-5).
     pub fn wind_down(&self, why: &str) {
         self.close_down(why, false);
+    }
+
+    /// What a call is told that comes while the bridge is closed.
+    pub(crate) fn closed_failure() -> Failure {
+        Failure::new("bridge_closed", "The bridge is closed in Orbiters - N4N0 now.", "Wait 30 s, then call get_state: the bridge opens again by itself when it can.").retry_after(30) // i18n: not shown (an AI client reads it in the tool's answer)
     }
 
     /// Why the calls running now were ended: the person's Stop, or the bridge closing by itself.
@@ -829,9 +873,11 @@ impl Bridge {
     /// Sends `holds` up, which are not known as down any more. The guard hears of it afterwards: what it would bring up too if
     /// this process died meanwhile is harmless.
     fn lift_now(&self, _order: &Order<'_>, session: &Session, holds: &[Hold]) {
+        // Each with where it went, which is forgotten once it is up.
+        let lines: Vec<String> = holds.iter().map(|hold| format!("up {}", Self::guard_line(session, hold))).collect(); // i18n: not shown (what the guard reads)
         for hold in holds {
             if let Some((address, rest)) = hold.osc_rest() {
-                let _ = session.game.osc(address, rest);
+                let _ = session.game.osc_up(address, rest);
             }
             if let Some(up) = hold.up() {
                 self.own_input_sent();
@@ -839,8 +885,8 @@ impl Bridge {
                 self.own_input_sent();
             }
         }
-        for hold in holds {
-            self.tell_guard(&format!("up {}", Self::guard_line(session, hold))); // i18n: not shown (what the guard reads)
+        for line in &lines {
+            self.tell_guard(line);
         }
     }
 

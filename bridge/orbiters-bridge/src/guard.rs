@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn every_kind_of_hold_has_its_release_and_nothing_else_does() {
-        use crate::bridge::input::{Hold, MouseButton};
+        use crate::input::{Hold, MouseButton};
         for hold in [
             Hold::OscButton("/input/MoveForward"),
             Hold::OscAxis("/input/Vertical"),

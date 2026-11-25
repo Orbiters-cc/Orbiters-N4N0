@@ -1,6 +1,6 @@
 """Developer SteamVR session controller; never installed with Orbiters.
 
-Shared session (default, see docs/vr-sandbox.md):
+Shared session (default, see bridge/docs/vr-sandbox.md):
 python sandbox.py acquire --owner vr1113b/shell [--app EXE] [--render 2112x2304|default] [--cold] [--wait 3600]
 python sandbox.py call --owner vr1113b/shell '{"action":"pose", "device":"head", "position":[0,1.6,0]}'
 python sandbox.py release --owner vr1113b/shell
@@ -533,7 +533,7 @@ def note_unrestored(session, why, by):
           f'Last attempt {now} by {by}: {why}\n\n'
           'SteamVR then says "Headset Not Detected". To heal: close SteamVR (and a VRChat started in VR); the watcher or the\n'
           'scheduled task "Orbiters VR sandbox restore" puts the files back within minutes (at the latest at the next logon), or run\n'
-          '  python tools/vr-sandbox/sandbox.py restore-orphan\n'
+          '  python bridge/vr-sandbox/sandbox.py restore-orphan\n'
           'Every attempt: '+str(ORPHAN_LOG)+'\n')
     write_file_atomic(MARKER,text.encode('utf-8'))
 
@@ -1505,7 +1505,7 @@ def main(argv):
     a=parser.parse_intermixed_args(argv)
     cmd=a.command
     if cmd in ('call','release','renew','shutdown','neutral','app_stop') and not controller_alive():
-        raise SystemExit('No shared sandbox session runs; take a turn first: python tools/vr-sandbox/sandbox.py acquire --owner <stream>')
+        raise SystemExit('No shared sandbox session runs; take a turn first: python bridge/vr-sandbox/sandbox.py acquire --owner <stream>')
     if cmd=='start':serve(owner=a.owner,stream=a.owner or 'shared',keep_app=a.keep_app);return
     if cmd=='acquire':
         if not a.owner:raise SystemExit('acquire needs --owner <stream>')
@@ -1553,7 +1553,7 @@ def main(argv):
         print(json.dumps(remote(args,owner=a.owner)));return
     if cmd=='call':print(json.dumps(remote(json.loads(a.json),owner=a.owner)));return
     if cmd=='request':
-        # The bridge's path (crates/orbiters-desktop/src/bridge/sandbox.rs): owner and token come from the test
+        # The bridge's path (bridge/orbiters-bridge/src/sandbox.rs): owner and token come from the test
         # program's environment, set by the `app` action.
         args=json.loads(a.json);action=args['action']
         if action=='restore':answer=restore()

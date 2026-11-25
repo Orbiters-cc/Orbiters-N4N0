@@ -1,12 +1,9 @@
-//! What the bridge answers behind the app's front door (`crate::addon::front_door`: the address, its checks and the protocol):
+//! What the bridge answers behind the app's front door (`orbiters_addon::front_door`: the address, its checks and the protocol):
 //! its tools, its guides, its prompt, and what it says of itself.
 
 use super::tools::{self, Answer};
 use super::Bridge;
-pub use crate::addon::front_door::Server;
-#[cfg(test)]
-pub use crate::addon::front_door::{LEGACY, MODERN};
-use crate::addon::front_door::Answers;
+use orbiters_addon::front_door::Answers;
 use base64::Engine as _;
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
@@ -121,10 +118,7 @@ impl Answers for Bridge {
     }
 
     fn call(&self, name: &str, arguments: &Value, gone: Arc<AtomicBool>) -> Value {
-        let call = self.begin_call(gone);
-        let answer = Bridge::call(self, name, arguments, &call);
-        self.end_call();
-        tool_result(name, answer)
+        self.call_if(name, arguments, gone, || true)
     }
 
     fn heard(&self, name: Option<&str>) {
@@ -133,6 +127,21 @@ impl Answers for Bridge {
 
     fn tick(&self) {
         Bridge::tick(self);
+    }
+}
+
+impl Bridge {
+    /// A client's call of `name`, if `lets` says so once it has begun: whatever ends the calls that run, after that, ends it too.
+    pub fn call_if(&self, name: &str, arguments: &Value, gone: Arc<AtomicBool>, lets: impl FnOnce() -> bool) -> Value {
+        struct Ends<'a>(&'a Bridge);
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.0.end_call();
+            }
+        }
+        let call = self.begin_call(gone);
+        let _ends = Ends(self);
+        tool_result(name, if lets() { Bridge::call(self, name, arguments, &call) } else { Err(Self::closed_failure()) })
     }
 }
 

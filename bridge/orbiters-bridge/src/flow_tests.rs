@@ -5,7 +5,7 @@
 
 use super::caps::Capabilities;
 use super::lab::{LabGame, LAB_WORLD_A, LAB_WORLD_B};
-use super::mcp::{Server, MODERN};
+use orbiters_addon::front_door::{Server, MODERN};
 use super::{Bridge, Timing};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -79,7 +79,7 @@ impl Flow {
         let game = LabGame::new(&dir, None);
         let bridge = Bridge::with_timing(game.clone(), None, Timing { instance_every: Duration::from_millis(50), start_limit: Duration::from_secs(30), close_limit });
         bridge.set_capabilities(caps);
-        let server = Server::start(bridge.clone(), 0, TOKEN.to_string()).expect("a free port");
+        let server = super::stand::serve(bridge.clone(), TOKEN);
         Self { game, bridge, server }
     }
 

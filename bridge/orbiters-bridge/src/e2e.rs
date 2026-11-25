@@ -3,14 +3,14 @@
 //! records keyboard and mouse input, and its window (real, found, captured and closed through the real calls) is off every
 //! screen and never activated.
 
-use crate::addon::host::Standing;
-use super::clients::{Change, Client as Agent, ClientCli, Entry, Registration, Registrations};
 use super::input::{Hold, Input};
-use super::keeper::{Flag, Keeper};
-use super::lab::{Behaviour, LabFlag, LabGame, LabWindow, StandIn, AVATAR_NOT_ALLOWED, CAMERA_ICON, LAB_USER, LAB_WORLD_A, LAB_WORLD_B};
-use super::mcp::{Server, LEGACY, MODERN};
-use super::person::{Heard, Listener};
-use super::{Bridge, Command, Status, Timing};
+use super::lab::{Behaviour, LabGame, LabWindow, AVATAR_NOT_ALLOWED, CAMERA_ICON, LAB_USER, LAB_WORLD_A, LAB_WORLD_B};
+use super::person::Heard;
+use super::{stand, Bridge, Timing};
+use orbiters_addon::front_door::{Server, LEGACY, MODERN};
+use orbiters_addon::host::Standing;
+use orbiters_addon::shown::{Order, Said};
+use orbiters_addon::AddOn as _;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -127,7 +127,7 @@ impl Client {
 /// is quick keeps its own short limit.
 const PATIENCE: Duration = Duration::from_secs(30);
 
-/// The bridge on a free port with the lab game: no keeper, as if the flag said yes. A start may take [`PATIENCE`] to arrive:
+/// The bridge on a free port with the lab game: behind the app's front door and the wire, open. A start may take [`PATIENCE`] to arrive:
 /// the lab loads in 200 ms, which a busy machine stretched past the two seconds this used to allow.
 pub(super) fn lab(name: &str) -> (Arc<LabGame>, Arc<Bridge>, Server, Client) {
     lab_timed(name, PATIENCE)
@@ -151,7 +151,7 @@ fn lab_with(name: &str, start_limit: Duration, guard: Option<std::path::PathBuf>
     let dir = std::env::temp_dir().join(format!("orbiters-bridge-e2e-{name}-{}", uuid::Uuid::new_v4().simple()));
     let game = LabGame::new(&dir, None);
     let bridge = Bridge::with_timing(game.clone(), guard, Timing { instance_every: Duration::from_millis(50), start_limit, close_limit: Duration::from_secs(30) });
-    let server = Server::start(bridge.clone(), 0, TOKEN.to_string()).expect("a free port");
+    let server = stand::serve(bridge.clone(), TOKEN);
     let client = Client { port: server.port() };
     (game, bridge, server, client)
 }
@@ -174,260 +174,152 @@ pub(super) fn arrive(client: &Client) -> Value {
     arrived
 }
 
-// ---- The flag
+// ---- The app's word
 
-struct Keeping {
-    keeper: Arc<Keeper>,
-    flag: Arc<LabFlag>,
-    stand_in: StandIn,
-    status: Arc<Mutex<Status>>,
-}
-
-fn keeping(name: &str, proof: Duration) -> Keeping {
+/// The bridge and the app around it, with the lab game.
+fn kept(name: &str) -> (Arc<LabGame>, Arc<Bridge>, Arc<stand::App>, Server, Client) {
     let dir = std::env::temp_dir().join(format!("orbiters-bridge-keeper-{name}-{}", uuid::Uuid::new_v4().simple()));
     let game = LabGame::new(&dir, None);
-    let bridge = Bridge::with_timing(game, None, Timing::default());
-    let stand_in = StandIn::start();
-    let flag = Arc::new(LabFlag { api: orbiters_core::account::Api::at(&stand_in.address), signed_in: AtomicBool::new(true), enabled: AtomicBool::new(true) });
-    let status: Arc<Mutex<Status>> = Arc::default();
-    let published = status.clone();
-    let keys = dir.join("keys.dat");
-    // A port of its own, so that tests in parallel and an app running on this computer do not meet.
-    let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = probe.local_addr().unwrap().port();
-    drop(probe);
-    super::keeper::Keys { port, token: TOKEN.to_string() }.save(&keys).expect("the lab's keys are saved");
-    let keeper = Keeper::new(
-        bridge,
-        flag.clone(),
-        keys,
-        Duration::from_millis(100),
-        proof,
-        Box::new(move |s| *published.lock().unwrap() = s),
-        Box::new(|_| Some(Listener::none())),
-    );
-    keeper.start();
-    Keeping { keeper, flag, stand_in, status }
-}
-
-impl Keeping {
-    fn listening(&self) -> bool {
-        self.keeper.port().is_some()
-    }
-
-    fn allowed(&self) -> bool {
-        self.status.lock().unwrap().allowed
-    }
-}
-
-/// A client's list of servers, as a real client's command would change it.
-#[derive(Default)]
-struct FakeClient(Mutex<Option<Entry>>);
-
-impl ClientCli for FakeClient {
-    fn client(&self) -> Agent {
-        Agent::ClaudeCode
-    }
-    fn installed(&self) -> bool {
-        true
-    }
-    fn read(&self) -> Result<Option<Entry>, String> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-    fn add(&self, address: &str, token: &str) -> Result<(), String> {
-        *self.0.lock().unwrap() = Some(Entry { address: Some(address.into()), token: Some(token.into()), ..Default::default() });
-        Ok(())
-    }
-    fn remove(&self) -> Result<(), String> {
-        *self.0.lock().unwrap() = None;
-        Ok(())
-    }
+    let bridge = Bridge::with_timing(game.clone(), None, Timing { instance_every: Duration::from_millis(50), start_limit: PATIENCE, close_limit: Duration::from_secs(30) });
+    let app = stand::open(bridge.clone());
+    let server = app.door(TOKEN, stand::LOOK);
+    let client = Client { port: server.port() };
+    (game, bridge, app, server, client)
 }
 
 #[test]
 fn stop_after_the_bridge_closed_by_itself_still_makes_its_vrchat_the_person_s() {
-    // verify-n4n0 (4): Orbiters' grant lapsed (the bridge closed by itself, keeping its VRChat), then the person pressed Stop:
-    // with no listener open, Stop did nothing, and a later re-enable could take the game back.
-    let k = keeping("stop-closed", Duration::from_secs(60));
-    assert!(until(PATIENCE, || k.listening()));
-    k.flag.signed_in.store(false, std::sync::atomic::Ordering::Relaxed);
-    assert!(until(PATIENCE, || !k.listening()), "closed by itself");
-    // What its close kept (no tick runs once the listener is closed).
-    k.keeper.bridge.main.run.lock().unwrap().pid = Some(7777);
-    k.keeper.command(Command::Stop, Standing::default());
-    assert_eq!(k.keeper.bridge.main.run.lock().unwrap().pid, None, "the person's Stop: theirs");
+    // verify-n4n0 (4): Orbiters' grant lapsed (the bridge closed by itself, keeping its VRChat), then the person pressed Stop: with
+    // nothing open, Stop did nothing, and a later re-enable could take the game back.
+    let (_game, bridge, app, _server, _client) = kept("stop-closed");
+    app.says(|w| w.allowed = false);
+    assert!(until(PATIENCE, || !app.keeper.is_open()), "closed by itself");
+    // What its close kept (no tick runs once it is closed).
+    bridge.main.run.lock().unwrap().pid = Some(7777);
+    app.stop();
+    assert_eq!(bridge.main.run.lock().unwrap().pid, None, "the person's Stop: theirs");
 }
 
+/// It is open while the app says the account has it and Settings has it on, and at no other time: an agent then finds its tools
+/// listed and nothing done.
 #[test]
-fn settings_buttons_reach_the_client_and_a_new_token_or_an_open_keeps_it_right() {
-    let k = keeping("clients", Duration::from_secs(60));
-    let fake = Arc::new(FakeClient::default());
-    k.keeper.registrations.set(Registrations::new(vec![fake.clone()], Box::new(|_, _| {}))).ok().expect("first");
-    assert!(until(PATIENCE, || k.listening()));
-    let state = || k.status.lock().unwrap().clients.first().cloned();
-    let registration = || state().map(|c| c.registration);
-
-    // A look, and what Settings shows.
-    k.keeper.command(Command::CheckClients, Standing::default());
-    assert!(until(PATIENCE, || registration() == Some(Registration::NotAdded)), "{:?}", state());
-
-    // The one click.
-    k.keeper.command(Command::Client { client: Agent::ClaudeCode, change: Change::Add }, Standing::default());
-    assert!(until(PATIENCE, || registration() == Some(Registration::Added)), "{:?}", state());
-    let added = fake.0.lock().unwrap().clone().unwrap();
-    assert_eq!(added.token.as_deref(), Some(TOKEN));
-    assert_eq!(added.address, Some(format!("http://127.0.0.1:{}/mcp", k.keeper.port().unwrap())));
-
-    // A new token: the entry follows, and the row says what still needs doing.
-    k.keeper.command(Command::NewToken, Standing::default());
-    assert!(until(PATIENCE, || fake.0.lock().unwrap().as_ref().is_some_and(|e| e.token.as_deref() != Some(TOKEN))), "{:?}", state());
-    assert!(until(PATIENCE, || registration() == Some(Registration::Added) && state().is_some_and(|c| !c.busy)), "{:?}", state());
-    assert!(state().unwrap().note.unwrap().contains("session already open"));
-    assert_eq!(fake.0.lock().unwrap().as_ref().unwrap().token, k.status.lock().unwrap().token, "the one the bridge now wants");
-
-    // The address changed behind its back, as a port moved by another program does: the next opening fixes it.
-    fake.0.lock().unwrap().as_mut().unwrap().address = Some("http://127.0.0.1:1/mcp".into());
-    k.flag.enabled.store(false, Ordering::Relaxed);
-    assert!(until(PATIENCE, || !k.listening()));
-    k.flag.enabled.store(true, Ordering::Relaxed);
-    assert!(until(PATIENCE, || k.listening()));
-    let port = k.keeper.port().unwrap();
-    assert!(
-        until(PATIENCE, || fake.0.lock().unwrap().as_ref().is_some_and(|e| e.address == Some(format!("http://127.0.0.1:{port}/mcp")))),
-        "{:?}",
-        state()
-    );
-
-    // And the way back.
-    assert!(until(PATIENCE, || state().is_some_and(|c| !c.busy)));
-    k.keeper.command(Command::Client { client: Agent::ClaudeCode, change: Change::Remove }, Standing::default());
-    assert!(until(PATIENCE, || registration() == Some(Registration::NotAdded)), "{:?}", state());
-    assert!(fake.0.lock().unwrap().is_none());
+fn only_an_account_that_has_it_with_the_setting_on_is_served() {
+    let (game, _bridge, app, _server, client) = kept("word");
+    let takes: [(&str, fn(&mut orbiters_addon::host::Authority)); 3] = [("off", |w| w.enabled = false), ("not allowed", |w| w.allowed = false), ("signed out", |w| w.epoch = None)];
+    for (what, take) in takes {
+        assert!(until(PATIENCE, || app.keeper.is_open() && app.said().open), "{what}");
+        assert!(client.state()["vrchat"].is_object(), "{what}");
+        app.says(take);
+        assert!(until(Duration::from_secs(2), || !app.keeper.is_open() && !app.said().open), "{what}: closed");
+        client.fails("go_to_world", json!({ "world_id": LAB_WORLD_A }), "bridge_closed");
+        app.says(|w| *w = stand::IN);
+    }
+    assert!(game.instances().is_empty() && game.launches().is_empty());
+    // Another account: closed, then open for it.
+    assert!(until(PATIENCE, || app.keeper.is_open()));
+    app.says(|w| w.epoch = Some(2));
+    assert!(until(PATIENCE, || app.said().log.iter().any(|l| l.text.contains("account or server changed"))), "{:?}", app.said().log);
+    assert!(until(PATIENCE, || app.keeper.is_open()));
 }
 
+/// What runs ends with the app's word, and what is down comes up: the grant gone, the account gone, the app gone.
 #[test]
-fn only_an_account_the_server_says_has_it_with_the_setting_on_gets_a_listener() {
-    let k = keeping("flag", Duration::from_secs(60));
-    // Owner, setting on: it opens, and the status shows address and token.
-    assert!(until(Duration::from_secs(5), || k.listening()), "opens for an owner");
-    let port = k.keeper.port().unwrap();
-    assert!(until(Duration::from_secs(2), || k.status.lock().unwrap().listening));
-    assert_eq!(k.status.lock().unwrap().address.as_deref(), Some(format!("http://127.0.0.1:{port}/mcp").as_str()));
-    assert_eq!(k.status.lock().unwrap().token.as_deref(), Some(TOKEN));
-    assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
-
-    // The setting off: nothing listens, though the section still shows.
-    k.flag.enabled.store(false, Ordering::Relaxed);
-    assert!(until(Duration::from_secs(5), || !k.listening()));
-    assert!(until(Duration::from_secs(2), || TcpStream::connect(("127.0.0.1", port)).is_err()), "the port closed");
-    assert!(k.allowed());
-    assert_eq!(k.status.lock().unwrap().token, None, "no listener, no token shown");
-
-    // On again; then the server stops saying owner: closed, and the section goes too.
-    k.flag.enabled.store(true, Ordering::Relaxed);
-    assert!(until(Duration::from_secs(5), || k.listening()));
-    k.stand_in.owner.store(false, Ordering::Relaxed);
-    assert!(until(Duration::from_secs(5), || !k.listening()), "closes when the server says no");
-    assert!(until(Duration::from_secs(2), || !k.allowed()));
-    assert!(until(Duration::from_secs(2), || TcpStream::connect(("127.0.0.1", port)).is_err()));
-    assert_eq!(*k.status.lock().unwrap(), Status::default(), "nothing of it is left for Settings to show");
-
-    // Owner again, then signed out: closed at once, without waiting for anything.
-    k.stand_in.owner.store(true, Ordering::Relaxed);
-    assert!(until(Duration::from_secs(5), || k.listening()));
-    k.flag.signed_in.store(false, Ordering::Relaxed);
-    assert!(until(Duration::from_millis(1500), || !k.listening()), "signed out closes it");
-    assert!(until(Duration::from_secs(1), || !k.allowed()), "and Settings hears of it");
-    k.keeper.shutdown();
+fn a_walk_ends_with_the_app_s_word() {
+    let ends: [(&str, fn(&stand::App), &str); 4] = [
+        ("not allowed", |app| { app.says(|w| w.allowed = false); }, "bridge_closed"),
+        ("another account", |app| { app.says(|w| w.epoch = Some(2)); }, "bridge_closed"),
+        ("turned off", |app| { app.says(|w| w.enabled = false); }, "stopped"),
+        ("paused", |app| app.pause(true), "paused_held"),
+    ];
+    for (what, end, code) in ends {
+        let (game, _bridge, app, _server, client) = kept("walk-ends");
+        arrive(&client);
+        let walking = std::thread::spawn(move || client.tool("walk", json!({ "direction": "forward", "seconds": 8 })));
+        assert!(until(Duration::from_secs(3), || game.last_value("/input/MoveForward") == Some(1.0)), "{what}: walking");
+        let ended = Instant::now();
+        end(&app);
+        assert!(until(Duration::from_secs(1), || game.last_value("/input/MoveForward") == Some(0.0)), "{what}: released");
+        assert!(ended.elapsed() < Duration::from_secs(1), "{what}: at once: {:?}", ended.elapsed());
+        assert_eq!(walking.join().unwrap().unwrap_err()["code"], code, "{what}");
+    }
+    let (game, bridge, app, server, client) = kept("walk-app-gone");
+    arrive(&client);
+    let walking = std::thread::spawn(move || client.tool("walk", json!({ "direction": "forward", "seconds": 8 })));
+    assert!(until(Duration::from_secs(3), || game.last_value("/input/MoveForward") == Some(1.0)), "walking");
+    app.link.quit();
+    assert!(until(Duration::from_secs(1), || game.last_value("/input/MoveForward") == Some(0.0)), "released");
+    assert_eq!(walking.join().unwrap().unwrap_err()["code"], "bridge_ended");
+    assert!(until(Duration::from_secs(2), || app.heard.over.load(Ordering::SeqCst)) && bridge.main.held.is_empty());
+    drop(server);
 }
 
+/// Paused, an order is done when it returns; what the app says goes on without one, too, and a word that says the same changes
+/// nothing that is down.
 #[test]
-fn a_server_out_of_reach_ends_it_once_the_proof_is_too_old_and_starts_nothing_without_proof() {
-    let k = keeping("reach", Duration::from_millis(1500));
-    assert!(until(Duration::from_secs(5), || k.listening()));
-    k.stand_in.reachable.store(false, Ordering::Relaxed);
-    let lost = Instant::now();
-    assert!(k.listening(), "a recent proof stands for a moment");
-    assert!(until(Duration::from_secs(10), || !k.listening()), "fails closed when the proof is old");
-    assert!(lost.elapsed() >= Duration::from_millis(500), "not before: {:?}", lost.elapsed());
-    k.keeper.shutdown();
-
-    // Never reachable: nothing ever opens, the setting on or not.
-    let dir = std::env::temp_dir().join(format!("orbiters-bridge-never-{}", uuid::Uuid::new_v4().simple()));
-    let flag =
-        Arc::new(LabFlag { api: orbiters_core::account::Api::at("http://127.0.0.1:9"), signed_in: AtomicBool::new(true), enabled: AtomicBool::new(true) });
-    let keeper = Keeper::new(
-        Bridge::new(LabGame::new(&dir, None), None),
-        flag,
-        dir.join("keys.dat"),
-        Duration::from_millis(100),
-        Duration::from_secs(60),
-        Box::new(|_| {}),
-        Box::new(|_| Some(Listener::none())),
-    );
-    keeper.start();
-    std::thread::sleep(Duration::from_millis(800));
-    assert_eq!(keeper.port(), None);
+fn a_word_that_says_the_same_brings_nothing_up() {
+    let (game, bridge, app, _server, client) = kept("same-word");
+    arrive(&client);
+    let walking = std::thread::spawn(move || client.tool("walk", json!({ "direction": "forward", "seconds": 1.2 })));
+    assert!(until(Duration::from_secs(3), || game.last_value("/input/MoveForward") == Some(1.0)), "walking");
+    for _ in 0..4 {
+        app.says(|w| w.asked = true);
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(game.last_value("/input/MoveForward"), Some(1.0), "still walking");
+    }
+    assert!(walking.join().unwrap().is_ok());
+    app.says(|w| w.paused = true);
+    assert!(until(PATIENCE, || bridge.presence.lock().unwrap().held()), "a word alone pauses it");
+    app.says(|w| w.paused = false);
+    assert!(until(PATIENCE, || !bridge.presence.lock().unwrap().held()));
+    app.pause(true);
+    assert!(bridge.presence.lock().unwrap().held(), "an order is done when it returns");
+    // An earlier word on its way is nothing by then.
+    bridge.follow(Standing { revision: 1, paused: false });
+    assert!(bridge.presence.lock().unwrap().held());
+    assert_eq!(app.heard.stuck.load(Ordering::SeqCst), 0);
 }
 
 #[test]
 fn it_stays_closed_when_the_person_cannot_be_heard() {
     let dir = std::env::temp_dir().join(format!("orbiters-bridge-deaf-{}", uuid::Uuid::new_v4().simple()));
-    let stand_in = StandIn::start();
-    let flag = Arc::new(LabFlag { api: orbiters_core::account::Api::at(&stand_in.address), signed_in: AtomicBool::new(true), enabled: AtomicBool::new(true) });
-    let status: Arc<Mutex<Status>> = Arc::default();
-    let published = status.clone();
-    let keeper = Keeper::new(
-        Bridge::new(LabGame::new(&dir, None), None),
-        flag,
-        dir.join("keys.dat"),
-        Duration::from_millis(100),
-        Duration::from_secs(60),
-        Box::new(move |s| *published.lock().unwrap() = s),
-        Box::new(|_| None),
-    );
-    keeper.start();
-    assert!(until(Duration::from_secs(5), || status.lock().unwrap().problem.is_some()), "it says why");
-    assert_eq!(keeper.port(), None);
+    let app = stand::around(Bridge::new(LabGame::new(&dir, None), None), stand::IN, Box::new(|_| None));
+    assert!(until(Duration::from_secs(5), || app.said().problem.is_some()), "it says why");
+    assert!(!app.keeper.is_open() && !app.said().open);
+    let server = app.door(TOKEN, stand::LOOK);
+    Client { port: server.port() }.fails("get_state", json!({}), "bridge_closed");
 }
 
 #[test]
-fn stop_takes_control_back_at_once_and_turns_it_off() {
-    let dir = std::env::temp_dir().join(format!("orbiters-bridge-stop-{}", uuid::Uuid::new_v4().simple()));
-    let game = LabGame::new(&dir, None);
-    let bridge = Bridge::with_timing(game.clone(), None, Timing { instance_every: Duration::from_millis(50), start_limit: Duration::from_secs(2), close_limit: Duration::from_secs(30) });
-    let stand_in = StandIn::start();
-    let flag = Arc::new(LabFlag { api: orbiters_core::account::Api::at(&stand_in.address), signed_in: AtomicBool::new(true), enabled: AtomicBool::new(true) });
-    let keys = dir.join("keys.dat");
-    let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = probe.local_addr().unwrap().port();
-    drop(probe);
-    super::keeper::Keys { port, token: TOKEN.to_string() }.save(&keys).expect("the lab's keys are saved");
-    let keeper = Keeper::new(
-        bridge.clone(),
-        flag.clone(),
-        keys,
-        Duration::from_millis(200),
-        Duration::from_secs(60),
-        Box::new(|_| {}),
-        Box::new(|_| Some(Listener::none())),
-    );
-    keeper.start();
-    assert!(until(Duration::from_secs(5), || keeper.port().is_some()));
-    let client = Client { port };
+fn stop_takes_control_back_at_once_and_stays() {
+    let (game, _bridge, app, _server, client) = kept("stop");
     arrive(&client);
+    let port = client.port;
     let walking = std::thread::spawn(move || client.tool("walk", json!({ "direction": "forward", "seconds": 8 })));
     assert!(until(Duration::from_secs(3), || game.last_value("/input/MoveForward") == Some(1.0)), "walking");
     let stopped = Instant::now();
-    keeper.command(Command::Stop, Standing::default());
-    assert!(until(Duration::from_secs(1), || game.last_value("/input/MoveForward") == Some(0.0)), "released");
+    app.stop();
+    assert_eq!(game.last_value("/input/MoveForward"), Some(0.0), "released when it returns");
     assert!(stopped.elapsed() < Duration::from_secs(1), "at once: {:?}", stopped.elapsed());
     assert_eq!(walking.join().unwrap().unwrap_err()["code"], "stopped", "the agent is told");
-    assert!(!flag.enabled(), "the setting is off, so it stays closed");
-    assert_eq!(keeper.port(), None);
-    assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "the port closed");
+    Client { port }.fails("walk", json!({ "direction": "forward", "seconds": 1 }), "bridge_closed");
+    // An earlier word, on its way since, opens nothing; nor does it come back by itself.
+    app.keeper.look();
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(keeper.port(), None, "and it does not come back by itself");
+    assert!(!app.keeper.is_open(), "and it does not come back by itself");
+    app.says(|w| w.enabled = true);
+    assert!(until(PATIENCE, || app.keeper.is_open()), "until the person turns it on");
+}
+
+/// The person's Stop is done before the app's word on it arrives: the word of before, still the last one known, opens nothing.
+#[test]
+fn a_stop_before_its_word_opens_nothing_again() {
+    let (_game, _bridge, app, _server, _client) = kept("stop-first");
+    app.link.order(Order::Stop, Standing { revision: 2, paused: false });
+    app.keeper.look();
+    assert!(!app.keeper.is_open(), "the word that is known is of before it");
+    app.says(|w| w.enabled = false);
+    app.says(|w| w.enabled = true);
+    assert!(until(PATIENCE, || app.keeper.is_open()));
 }
 
 // ---- The doors
@@ -669,7 +561,7 @@ fn a_vrchat_that_does_not_close_is_said_so_and_nothing_acts_on_it() {
     for (refused, ignored) in [(true, false), (false, true)] {
         let game = LabGame::new(&std::env::temp_dir().join(format!("orbiters-bridge-e2e-closefail-{}", uuid::Uuid::new_v4().simple())), None);
         let bridge = Bridge::with_timing(game.clone(), None, Timing { instance_every: Duration::from_millis(50), start_limit: PATIENCE, close_limit: Duration::from_secs(2) });
-        let server = Server::start(bridge.clone(), 0, TOKEN.to_string()).expect("a free port");
+        let server = stand::serve(bridge.clone(), TOKEN);
         let client = Client { port: server.port() };
         game.set_behaviour(|b| {
             b.land_in = Some("12345~region(eu)".to_string());
@@ -1045,7 +937,7 @@ fn worlds_are_changed_at_a_sensible_pace() {
     let dir = std::env::temp_dir().join(format!("orbiters-bridge-pace-{}", uuid::Uuid::new_v4().simple()));
     let game = LabGame::new(&dir, None);
     let bridge = Bridge::with_timing(game.clone(), None, Timing { instance_every: Duration::from_secs(30), start_limit: Duration::from_secs(2), close_limit: Duration::from_secs(30) });
-    let server = Server::start(bridge, 0, TOKEN.to_string()).unwrap();
+    let server = stand::serve(bridge, TOKEN);
     let client = Client { port: server.port() };
     arrive(&client);
     let failure = client.fails("go_to_world", json!({ "world_id": LAB_WORLD_B }), "too_soon");
@@ -1233,21 +1125,6 @@ fn tour(client: &Client, game: &LabGame) {
     assert!(state["bridge"]["last_event"].is_null(), "closing it was the agent's own doing, no news: {state}");
 }
 
-/// What the app's status says of the VRChats the bridge's sessions started: the desktop's camera column stays off those (L-desk-camera).
-#[test]
-fn the_status_names_the_vrchats_the_bridge_drives() {
-    let (_game, bridge, _server, _client) = lab("driven");
-    let mut status = Status::default();
-    bridge.status_into(&mut status);
-    assert!(status.driven.is_empty(), "none started yet");
-    bridge.main.run.lock().unwrap().pid = Some(4242);
-    bridge.status_into(&mut status);
-    assert_eq!(status.driven, [4242]);
-    bridge.main.run.lock().unwrap().pid = None;
-    bridge.status_into(&mut status);
-    assert!(status.driven.is_empty(), "closed: no longer the agent's");
-}
-
 #[test]
 fn the_whole_loop_runs_unattended() {
     let (game, bridge, _server, client) = lab("tour");
@@ -1256,8 +1133,8 @@ fn the_whole_loop_runs_unattended() {
     });
     tour(&client, &game);
     assert!(bridge.main.held.is_empty(), "nothing left down at the end");
-    let mut status = Status::default();
-    bridge.status_into(&mut status);
+    let mut status = Said::default();
+    bridge.said_into(&mut status);
     assert!(status.log.iter().any(|l| l.text.contains("3D picture") && l.ok), "the log tells what it did");
     let state = client.state();
     let last = state["pictures"].as_array().unwrap().last().unwrap().clone();
@@ -1418,7 +1295,7 @@ fn an_answer_does_not_wait_for_the_look_at_its_socket() {
     let look = Duration::from_secs(60);
     let dir = std::env::temp_dir().join(format!("orbiters-bridge-e2e-latency-{}", uuid::Uuid::new_v4().simple()));
     let bridge = Bridge::with_timing(LabGame::new(&dir, None), None, Timing { instance_every: Duration::from_millis(50), start_limit: PATIENCE, close_limit: Duration::from_secs(30) });
-    let server = Server::start_looking_every(bridge, 0, TOKEN.to_string(), look).expect("a free port");
+    let server = stand::open(bridge).door(TOKEN, look);
     let client = Client { port: server.port() };
     let begin = Instant::now();
     for _ in 0..10 {
@@ -1881,8 +1758,8 @@ fn a_tour_publishes_its_pictures_where_it_was_told_and_frees_them_once_safe() {
     assert_eq!(publish.state.lock().unwrap().switches, [false]);
     let again = client.tool("orbiters_environment", json!({ "action": "switch", "to": "production" })).unwrap();
     assert_eq!(again["switched"], false, "{again}");
-    let mut logged = crate::bridge::Status::default();
-    bridge.status_into(&mut logged);
+    let mut logged = Said::default();
+    bridge.said_into(&mut logged);
     assert!(logged.log.iter().any(|l| l.text.contains("switched to production")), "the switch is in the bridge's log");
 
     // Three 8 s pictures in a row, the camera opened once.

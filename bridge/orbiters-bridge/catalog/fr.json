@@ -1,0 +1,18 @@
+{
+  "An MCP client": "Un client MCP",
+  "Going on: resumed by the hotkey.": "Reprise : relancé avec le raccourci clavier.",
+  "Going on: resumed from Settings.": "Reprise : relancé depuis les paramètres.",
+  "Input was still down past its time: released.": "Une entrée était restée enfoncée trop longtemps : relâchée.",
+  "Orbiters no longer says this account has the bridge: it closed.": "Orbiters n’indique plus que ce compte a le pont : il s’est fermé.",
+  "Paused by the hotkey.": "Mis en pause avec le raccourci clavier.",
+  "Paused from Settings.": "Mis en pause depuis les paramètres.",
+  "Stopped from Settings: control is back with the person.": "Arrêté depuis les paramètres : le contrôle revient à la personne.",
+  "The Orbiters account or server changed: the bridge closed.": "Le compte ou le serveur Orbiters a changé : le pont s’est fermé.",
+  "The app is closing.": "L’application se ferme.",
+  "The bridge was turned off.": "Le pont a été désactivé.",
+  "The input guard did not start: {error}": "La protection des entrées n’a pas démarré : {error}",
+  "The record of worlds visited and pictures taken could not be read ({error}): it stays as it is, and is tried again before anything is added to it.": "Le registre des mondes visités et des photos prises n’a pas pu être lu ({error}) : il reste tel quel, et une nouvelle lecture sera tentée avant tout ajout.",
+  "The record of worlds visited and pictures taken was damaged: what could be read of it is used, and it is kept as it was in {path}.": "Le registre des mondes visités et des photos prises était endommagé : ce qui a pu en être lu est utilisé, et il est conservé tel quel dans {path}.",
+  "Windows would not let the bridge hear the keyboard and mouse, so it stays closed: an agent that cannot tell the person is here may not run.": "Windows n’a pas laissé le pont écouter le clavier et la souris, donc il reste fermé : un agent qui ne peut pas savoir que la personne est là ne doit pas tourner.",
+  "{error}, so the bridge stays closed: input could stay down if the app crashed.": "{error}, donc le pont reste fermé : une entrée pourrait rester enfoncée si l’application plantait."
+}

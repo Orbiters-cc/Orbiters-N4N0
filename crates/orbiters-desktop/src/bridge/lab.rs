@@ -147,6 +147,7 @@ struct State {
     injected: Vec<Input>,
     worn: Option<String>,
     released: Vec<Input>,
+    reached: Vec<Input>,
     menu_open: bool,
     camera_open: bool,
     pose_known: bool,
@@ -187,6 +188,9 @@ pub struct LabGame {
     /// Called as input goes out, for what must be true by then.
     #[allow(clippy::type_complexity)]
     pub(crate) sending: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// Called as an OSC message goes out (its address and value), before it does.
+    #[allow(clippy::type_complexity)]
+    pub(crate) saying: Mutex<Option<Arc<dyn Fn(&str, f32) + Send + Sync>>>,
     dir: PathBuf,
     state: Mutex<State>,
     watcher: Mutex<LogWatcher>,
@@ -229,6 +233,7 @@ impl LabGame {
         });
         Arc::new(Self {
             sending: Mutex::default(),
+            saying: Mutex::default(),
             dir: dir.to_path_buf(),
             state: Mutex::new(State { capture_state: "idle".into(), ..Default::default() }),
             watcher: Mutex::new(LogWatcher::new(Some(dir.to_path_buf()))),
@@ -303,6 +308,12 @@ impl LabGame {
     #[cfg(test)]
     pub fn released(&self) -> Vec<Input> {
         self.state.lock().unwrap().released.clone()
+    }
+
+    /// The keys and buttons that reached it, down and up, in the order they did.
+    #[cfg(test)]
+    pub fn pressed_and_released(&self) -> Vec<Input> {
+        self.state.lock().unwrap().reached.clone()
     }
 
     /// The VR sandbox's camera route reached this VRChat (vr.rs): its camera opens, and says where it is.
@@ -736,6 +747,13 @@ impl Game for LabGame {
             OscArg::Int(i) => rosc::OscType::Int(i),
             OscArg::Float(f) => rosc::OscType::Float(f),
         }];
+        let saying = self.saying.lock().unwrap().clone();
+        if let Some(saying) = saying {
+            saying(address, match value {
+                OscArg::Int(i) => i as f32,
+                OscArg::Float(f) => f,
+            });
+        }
         let bytes = rosc::encoder::encode(&rosc::OscPacket::Message(rosc::OscMessage { addr: address.to_string(), args })).expect("an OSC message encodes");
         self.osc_out.send_to(&bytes, self.osc_in).map(drop).map_err(|e| Failure::new("osc_failed", e.to_string(), "This is the lab."))?; // i18n: not shown
         if let Some(also) = self.osc_also {
@@ -787,6 +805,9 @@ impl Game for LabGame {
         // Recorded, never sent: this computer's input belongs to the person at it.
         for event in input {
             state.injected.push(*event);
+            if matches!(event, Input::Key { .. } | Input::Button { .. }) {
+                state.reached.push(*event);
+            }
             match *event {
                 Input::Key { scan: 0x01, down: true, .. } => {
                     state.menu_open = !state.menu_open;
@@ -814,7 +835,9 @@ impl Game for LabGame {
     }
 
     fn release(&self, input: &[Input]) {
-        self.state.lock().unwrap().released.extend_from_slice(input);
+        let mut state = self.state.lock().unwrap();
+        state.released.extend_from_slice(input);
+        state.reached.extend_from_slice(input);
     }
 
     fn take_picture(&self, length: Photo3dLength, _mode: PictureMode) -> Result<(), Failure> {

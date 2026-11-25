@@ -5,7 +5,7 @@
 
 use super::game::{Failure, OscArg};
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Keyboard and mouse input for the game's window. Mouse positions are the window's own pixels.
@@ -138,9 +138,13 @@ pub fn input_names() -> Vec<&'static str> {
     OSC_INPUTS.iter().map(|i| i.0).chain(KEYS.iter().map(|k| k.0)).collect()
 }
 
-/// What is down now, and until when at the latest.
+/// What is down in a session, and the one order it goes down and comes up in: whatever is sent to the game, down or up, is
+/// sent by whoever has the [`Order`], and what is known as down changes with it. A release that comes first finds nothing
+/// down and what would have gone down refused ([`super::Bridge::its_turn`]); one that comes second brings up what went down. There
+/// is no third.
 #[derive(Default)]
 pub struct Held {
+    order: Mutex<()>,
     inner: Mutex<HeldInner>,
 }
 
@@ -150,17 +154,46 @@ struct HeldInner {
     until: Option<Instant>,
 }
 
+/// A session's turn to send: while it is held, nobody else of that session's sends anything.
+pub struct Order<'a> {
+    held: &'a Held,
+    _turn: MutexGuard<'a, ()>,
+}
+
 impl Held {
-    /// `hold` went down, to be up by `until` at the latest. Whether it was up before.
+    /// The turn to send, waited for: as long as one message, or one batch of input, takes to go out.
+    pub fn order(&self) -> Order<'_> {
+        // A panic while sending leaves nothing half done here: what is down is down.
+        Order { _turn: self.order.lock().unwrap_or_else(|e| e.into_inner()), held: self }
+    }
+
+    /// What should be up by now and is not.
+    pub fn overdue(&self, now: Instant) -> bool {
+        let inner = self.inner.lock().unwrap();
+        !inner.down.is_empty() && inner.until.is_none_or(|t| now > t + OVERDUE_MARGIN)
+    }
+
+    /// What is down, or about to be.
+    pub fn down(&self) -> Vec<Hold> {
+        self.inner.lock().unwrap().down.iter().cloned().collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inner.lock().unwrap().down.is_empty()
+    }
+}
+
+impl Order<'_> {
+    /// `hold` goes down, to be up by `until` at the latest. Whether it was up before.
     pub fn press(&self, hold: Hold, until: Instant) -> bool {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.held.inner.lock().unwrap();
         inner.until = Some(inner.until.map_or(until, |t| t.max(until)));
         inner.down.insert(hold)
     }
 
-    /// `hold` came up. Whether it was down.
+    /// `hold` comes up. Whether it was down.
     pub fn lift(&self, hold: &Hold) -> bool {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.held.inner.lock().unwrap();
         let was = inner.down.remove(hold);
         if inner.down.is_empty() {
             inner.until = None;
@@ -170,20 +203,9 @@ impl Held {
 
     /// Everything down, emptied: the caller brings them up.
     pub fn take_all(&self) -> Vec<Hold> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.held.inner.lock().unwrap();
         inner.until = None;
         inner.down.drain().collect()
-    }
-
-    /// What should be up by now and is not.
-    pub fn overdue(&self, now: Instant) -> bool {
-        let inner = self.inner.lock().unwrap();
-        !inner.down.is_empty() && inner.until.is_none_or(|t| now > t + OVERDUE_MARGIN)
-    }
-
-    #[cfg(test)]
-    pub fn is_empty(&self) -> bool {
-        self.inner.lock().unwrap().down.is_empty()
     }
 }
 
@@ -245,15 +267,15 @@ mod tests {
         let held = Held::default();
         let now = Instant::now();
         let w = Hold::Key { scan: 0x11, extended: false };
-        assert!(held.press(w.clone(), now + Duration::from_secs(1)));
-        assert!(!held.press(w.clone(), now + Duration::from_secs(1)), "already down");
-        assert!(held.press(Hold::OscButton("/input/MoveForward"), now + Duration::from_secs(2)));
+        assert!(held.order().press(w.clone(), now + Duration::from_secs(1)));
+        assert!(!held.order().press(w.clone(), now + Duration::from_secs(1)), "already down");
+        assert!(held.order().press(Hold::OscButton("/input/MoveForward"), now + Duration::from_secs(2)));
         assert!(!held.overdue(now));
         assert!(!held.overdue(now + Duration::from_secs(2)), "within the margin");
         assert!(held.overdue(now + Duration::from_secs(3)), "the sweep's turn");
-        assert!(held.lift(&w));
-        assert!(!held.lift(&w));
-        assert_eq!(held.take_all(), vec![Hold::OscButton("/input/MoveForward")]);
+        assert!(held.order().lift(&w));
+        assert!(!held.order().lift(&w));
+        assert_eq!(held.order().take_all(), vec![Hold::OscButton("/input/MoveForward")]);
         assert!(held.is_empty());
         assert!(!held.overdue(now + Duration::from_secs(9)), "nothing to do");
     }

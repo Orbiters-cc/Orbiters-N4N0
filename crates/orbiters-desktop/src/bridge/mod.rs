@@ -22,6 +22,8 @@ pub use crate::addon::shown::{ClientSeen, Command, LogLine, Status};
 mod e2e;
 #[cfg(test)]
 mod flow_tests;
+#[cfg(test)]
+mod order_tests;
 pub mod game;
 pub mod guard;
 pub mod input;
@@ -50,7 +52,7 @@ pub mod win;
 
 use game::{Failure, Game, OscArg};
 use guard::Guard;
-use input::{Held, Hold, Input};
+use input::{Held, Hold, Input, Order};
 use person::{Heard, OwnInput, Paused, Presence};
 use orbiters_i18n::tr;
 use std::collections::VecDeque;
@@ -203,8 +205,12 @@ pub struct Session {
     ///   (`session_of`). Never `run` -> `sides`.
     /// - `Session::run` -> leaves only: `Bridge::journal`, `Bridge::log`, and the game's own locks (the lab's `state`). Two
     ///   sessions' `run` at once only in `open_session`'s rename, whose new session nobody else holds yet.
-    /// - Nothing that waits is called under `run`: a session's held input coming up (`release_session`: OSC, `SendInput`,
-    ///   the guard's pipe), a window looked for (`GetWindowTextW` sends to the window's thread) or asked to close. Those
+    /// - `Bridge::standing` -> `Bridge::presence`, `Bridge::sides`, a session's turn: the app's words are done one at a time.
+    /// - A session's turn to send (`Held::order`) -> `Bridge::presence`, `Session::presence`, `Bridge::last_close`,
+    ///   `Bridge::guard` (-> `Held`'s own set), and the game's `osc`, `inject` and `release`. Never two sessions' turns at
+    ///   once, and never taken under `run`, `sides` or a presence; a release waits there for the one message going out.
+    /// - Nothing that waits is called under `run`: a session's held input coming up (`release_session`: its turn, OSC,
+    ///   `SendInput`, the guard's pipe), a window looked for (`GetWindowTextW` sends to the window's thread) or asked to close. Those
     ///   run after `run` is let go, with what must hold meanwhile marked first (`Run::closing_out`).
     /// - Game calls never take a bridge lock (`Game`'s methods and the lab's are leaves).
     pub(crate) run: Mutex<Run>,
@@ -331,6 +337,26 @@ impl Call {
     }
 }
 
+/// What releases input if this process dies (guard.rs), while the bridge listens.
+#[derive(Default)]
+struct Guarding {
+    /// It is to be there.
+    on: bool,
+    guard: Option<Guard>,
+}
+
+impl Guarding {
+    /// Whether `line` reached it.
+    fn tell(&mut self, line: &str) -> bool {
+        let told = self.guard.as_mut().is_some_and(|guard| guard.alive() && guard.tell(line).is_ok());
+        if !told {
+            // One that cannot be told is none: the next that is needed is another.
+            self.guard = None;
+        }
+        told
+    }
+}
+
 /// The running bridge's state and rules. Lives for as long as the service; [`mcp::Server`] comes and goes around it.
 pub struct Bridge {
     /// The main session's game: the app's own VRChat.
@@ -339,7 +365,9 @@ pub struct Bridge {
     /// The person: their input anywhere on this computer, the hotkey and Settings' Pause.
     pub(crate) presence: Mutex<Presence>,
     pub(crate) own_input: Arc<OwnInput>,
-    guard: Mutex<Option<Guard>>,
+    guard: Mutex<Guarding>,
+    /// How often the guard was lost with something down, and no other could be had: what was down came up.
+    unguarded: AtomicU64,
     guard_exe: Option<PathBuf>,
     /// The session of before, which tools without `session` act on.
     pub(crate) main: Arc<Session>,
@@ -389,7 +417,8 @@ impl Bridge {
             timing,
             presence: Mutex::default(),
             own_input: Arc::default(),
-            guard: Mutex::new(None),
+            guard: Mutex::default(),
+            unguarded: AtomicU64::new(0),
             guard_exe,
             sides: Mutex::new(Vec::new()),
             opener: Mutex::new(None),
@@ -481,15 +510,23 @@ impl Bridge {
     /// Paused for this session: the main session as [`Bridge::paused`] (as ever); a side session by the hotkey, Settings,
     /// or the person's own input in its window, not by their input elsewhere (OSC and screenshots need nothing of theirs).
     pub fn paused_in(&self, session: &Session) -> Option<Paused> {
-        if session.is_main() {
-            return self.paused();
+        match self.persons(session, false) {
+            Some(Paused::Person { .. }) | None if !session.is_main() && session.game.persons_capture_here() => {
+                // The person records in this session's VRChat (they chose it on the Capture page): its input waits for them.
+                Some(Paused::Person { resumes_in_s: 30 })
+            }
+            paused => paused,
         }
         let now = Instant::now();
         match self.presence.lock().unwrap().paused(now) {
-            Some(Paused::Held) => Some(Paused::Held),
-            // The person records in this session's VRChat (they chose it on the Capture page): its input waits for them.
-            _ if session.game.persons_capture_here() => Some(Paused::Person { resumes_in_s: 30 }),
+            Some(paused) if computer || session.is_main() || paused == Paused::Held => Some(paused),
+            _ if session.is_main() => None,
             _ => session.presence.lock().unwrap().paused(now),
+    }
+
+    /// What of `session`'s the person has, by what they did: its input through the keyboard and the mouse (`computer`), which
+    /// waits for them on the whole computer, or its own (OSC).
+    fn persons(&self, session: &Session, computer: bool) -> Option<Paused> {
         }
     }
 
@@ -499,6 +536,27 @@ impl Bridge {
     }
 
     /// What starts side sessions and knows the computer.
+    /// `session`'s turn to send, if it may still: nobody took over since `call` began (the hotkey, Settings, the person's own
+    /// input, Stop, the bridge's own closing). Looked at under the turn: each of those says so first, and then releases what is
+    /// down under the turn too. So what is sent in this one was let before they did, and comes up by them; or is not sent.
+    pub(crate) fn its_turn<'s>(&self, session: &'s Session, call: &Call, computer: bool) -> Result<Order<'s>, Failure> {
+        let order = session.held.order();
+        if call.client_gone() {
+            return Err(Self::client_gone());
+        }
+        if self.stopped_since(call) {
+            return Err(self.stopped_failure());
+        }
+        match self.persons(session, computer) {
+            Some(paused) => Err(tools::paused_failure(&paused)),
+            None => Ok(order),
+        }
+    }
+
+    fn client_gone() -> Failure {
+        Failure::new("client_gone", "The client disconnected: input was released.", "Call the tool again if this still makes sense.") // i18n: not shown (an AI client reads it in the tool's answer)
+    }
+
     pub fn set_opener(&self, opener: Arc<dyn game::Opener>) {
         *self.opener.lock().unwrap() = Some(opener);
     }
@@ -660,18 +718,33 @@ impl Bridge {
     pub(crate) fn start_guard(&self) -> Result<(), String> {
         let Some(exe) = &self.guard_exe else { return Ok(()) };
         let guard = Guard::spawn(exe).map_err(|e| tr!("The input guard did not start: {error}", error = e))?;
-        *self.guard.lock().unwrap() = Some(guard);
+        *self.guard.lock().unwrap() = Guarding { on: true, guard: Some(guard) };
         Ok(())
     }
 
     /// Ends the guard; called when the service stops listening, with everything released.
     pub(crate) fn stop_guard(&self) {
-        *self.guard.lock().unwrap() = None;
+        *self.guard.lock().unwrap() = Guarding::default();
     }
 
-    fn tell_guard(&self, line: String) {
-        if let Some(guard) = self.guard.lock().unwrap().as_mut() {
-            guard.tell(&line);
+    /// Whether the guard knows `line` (true where there is to be none: a lab's, a test's).
+    fn tell_guard(&self, line: &str) -> bool {
+        self.guard_exe.is_none() || self.guard.lock().unwrap().tell(line)
+    }
+
+    /// The guard is there. One that ended has another in its place, which knows what is down by now; without one, nothing may
+    /// go down. Never called in a session's turn: starting one takes its time.
+    fn guard_ready(&self) -> Result<(), Failure> {
+        let Some(exe) = &self.guard_exe else { return Ok(()) };
+        {
+            let mut guarding = self.guard.lock().unwrap();
+            if !guarding.on {
+                return Err(Self::guard_gone());
+            }
+            if guarding.guard.as_mut().is_some_and(Guard::alive) {
+                return Ok(());
+            }
+            guarding.guard = None;
         }
     }
 
@@ -682,29 +755,89 @@ impl Bridge {
         }
     }
 
-    /// Brings up what is down in one session.
+    /// Brings up what is down in one session, in its turn.
     pub(crate) fn release_session(&self, session: &Session) {
-        for hold in session.held.take_all() {
-            self.lift_now(session, &hold);
+        let order = session.held.order();
+        let holds = order.take_all();
+        self.lift_now(&order, session, &holds);
+    }
+
+    /// Sends `holds` up, which are not known as down any more. The guard hears of it afterwards: what it would bring up too if
+    /// this process died meanwhile is harmless.
+    fn lift_now(&self, _order: &Order<'_>, session: &Session, holds: &[Hold]) {
+        for hold in holds {
+            if let Some((address, rest)) = hold.osc_rest() {
+                let _ = session.game.osc(address, rest);
+            }
+            if let Some(up) = hold.up() {
+                self.own_input_sent();
+                session.game.release(&[up]);
+                self.own_input_sent();
+            }
+        }
+        for hold in holds {
+            self.tell_guard(&format!("up {}", Self::guard_line(session, hold))); // i18n: not shown (what the guard reads)
         }
     }
 
-    fn lift_now(&self, session: &Session, hold: &Hold) {
-        if let Some((address, rest)) = hold.osc_rest() {
-            let _ = session.game.osc(address, rest);
+    /// `hold` goes down, as `send` sends it: known as down, here and by the guard, before anything of it goes out. However it
+    /// ends, the caller brings it up ([`Bridge::come_up`]).
+    pub(crate) fn go_down(&self, order: &Order<'_>, session: &Session, hold: &Hold, until: Instant, send: impl FnOnce() -> Result<(), Failure>) -> Result<(), Failure> {
+        order.press(hold.clone(), until);
+        if !self.tell_guard(&format!("down {}", Self::guard_line(session, hold))) { // i18n: not shown (what the guard reads)
+            // Nothing of it went: it is not down.
+            order.lift(hold);
+            return Err(Self::guard_gone());
         }
-        if let Some(up) = hold.up() {
-            self.own_input_sent();
-            session.game.release(&[up]);
-            self.own_input_sent();
-        }
-        self.tell_guard(format!("up {}", Self::guard_line(session, hold)));
+        send()
+    }
+
+    /// Those of `holds` that are still down come up: what a takeover released is not sent up again.
+    pub(crate) fn come_up(&self, session: &Session, holds: &[Hold]) {
+        let order = session.held.order();
+        let down: Vec<Hold> = holds.iter().filter(|hold| order.lift(hold)).cloned().collect();
+        self.lift_now(&order, session, &down);
     }
 
     /// The guard's line for a hold: an OSC one names where it goes (each session has its own input port).
     fn guard_line(session: &Session, hold: &Hold) -> String {
-        match (hold.osc_rest(), session.game.osc_target()) {
+        Self::guard_words(hold, session.game.osc_target())
+    }
+
+    fn guard_words(hold: &Hold, target: Option<std::net::SocketAddr>) -> String {
+        match (hold.osc_rest(), target) {
             (Some(_), Some(target)) => format!("{} @{target}", hold.guard_line()), // i18n: not shown (what the guard reads)
+        let started = Guard::spawn(exe);
+        let targets: Vec<(Arc<Session>, Option<std::net::SocketAddr>)> = self.sessions().into_iter().map(|s| (s.clone(), s.game.osc_target())).collect();
+        let mut guarding = self.guard.lock().unwrap();
+        match started {
+            Ok(guard) if guarding.on => {
+                guarding.guard = Some(guard);
+                // What went down since the last one ended, or before. What comes up meanwhile is told after this; what goes down, too.
+                let target = targets.iter().find(|(s, _)| s.is_main()).and_then(|(_, t)| *t);
+                let target = target.map(|t| format!("target {t}")); // i18n: not shown (what the guard reads)
+                let down = targets.iter().flat_map(|(s, t)| s.held.down().into_iter().map(|hold| format!("down {}", Self::guard_words(&hold, *t)))); // i18n: not shown (what the guard reads)
+                let lines: Vec<String> = target.into_iter().chain(down).collect();
+                if lines.iter().all(|line| guarding.tell(line)) {
+                    return Ok(());
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                drop(guarding);
+                self.log(false, tr!("The input guard did not start: {error}", error = e));
+            }
+        }
+        Err(Self::guard_gone())
+    }
+
+    fn guard_gone() -> Failure {
+        Failure::new(
+            "input_guard_gone",
+            "What releases input if Orbiters - N4N0 ends is not running, and did not start again: nothing is pressed without it.", // i18n: not shown (an AI client reads it in the tool's answer)
+            "Try once more in a minute. If it stays so, tell the person: turning the bridge off and on in Settings starts it anew.", // i18n: not shown (an AI client reads it in the tool's answer)
+        )
+        .retry_after(60)
             _ => hold.guard_line(),
         }
     }
@@ -748,6 +881,11 @@ impl Bridge {
     /// from it, however it ends.
     pub(crate) fn press_for(
         &self,
+        // What is down is only down while something brings it up if this process dies.
+        if self.sessions().iter().any(|s| !s.held.is_empty()) && self.guard_ready().is_err() {
+            self.unguarded.fetch_add(1, Ordering::SeqCst);
+            self.release_all();
+        }
         session: &Session,
         call: &Call,
         holds: &[(Hold, Option<OscArg>, Option<Input>)],
@@ -763,11 +901,7 @@ impl Bridge {
         }
         impl Drop for Lifted<'_> {
             fn drop(&mut self) {
-                for hold in &self.holds {
-                    if self.session.held.lift(hold) {
-                        self.bridge.lift_now(self.session, hold);
-                    }
-                }
+                self.bridge.come_up(self.session, &self.holds);
             }
         }
         self.tell_guard_target();
@@ -775,23 +909,22 @@ impl Bridge {
         let until = begin + seconds;
         let mut lifted = Lifted { bridge: self, session, holds: Vec::new() };
         for (hold, osc, key) in holds {
-            session.held.press(hold.clone(), until);
+            let order = self.its_turn(session, call, window.is_some())?;
             lifted.holds.push(hold.clone());
-            self.tell_guard(format!("down {}", Self::guard_line(session, hold))); // i18n: not shown (what the AI reads)
-            if let Some(address) = match hold {
-                Hold::OscButton(a) | Hold::OscAxis(a) => Some(*a),
-                _ => None,
-            } {
-                session.game.osc(address, osc.unwrap_or(OscArg::Int(1)))?;
-            }
-            if let (Some(key), Some(window)) = (key, window) {
-                self.send_own(session, window, &[*key])?;
-            }
+            self.go_down(&order, session, hold, until, || {
+                if let Hold::OscButton(address) | Hold::OscAxis(address) = hold {
+                    session.game.osc(address, osc.unwrap_or(OscArg::Int(1)))?;
+                }
+                if let (Some(key), Some(window)) = (key, window) {
+                    self.send_own(&order, session, window, &[*key])?;
+                }
+                Ok(())
+            })?;
         }
         let mut looked = begin;
         while Instant::now() < until {
             if call.client_gone() {
-                return Err(Failure::new("client_gone", "The client disconnected: input was released.", "Call the tool again if this still makes sense.")); // i18n: not shown (an AI client reads it in the tool's answer)
+                return Err(Self::client_gone());
             }
             if self.stopped_since(call) {
                 return Err(self.stopped_failure());
@@ -802,7 +935,9 @@ impl Bridge {
             }
             if looked.elapsed() > Duration::from_millis(200) {
                 looked = Instant::now();
+        self.guard_ready()?;
                 still_ok()?;
+        let unguarded = self.unguarded.load(Ordering::SeqCst);
             }
             // A person's input is heard on another thread and released at once: this only ends the call.
             std::thread::sleep(Duration::from_millis(10).min(until.saturating_duration_since(Instant::now())));
@@ -813,7 +948,7 @@ impl Bridge {
     /// Sends input into the game as our own. Said before as well as after: the raw input of `SendInput` wakes the thread that
     /// hears the person at once, and told only afterwards, that thread took the bridge's own click for the person's, and paused it
     /// for 30 s after each click and key in the first run on the real game (2026-11-06).
-    pub(crate) fn send_own(&self, session: &Session, window: &game::GameWindow, input: &[Input]) -> Result<(), Failure> {
+    pub(crate) fn send_own(&self, _order: &Order<'_>, session: &Session, window: &game::GameWindow, input: &[Input]) -> Result<(), Failure> {
         self.own_input_sent();
         let sent = session.game.inject(window, input);
         self.own_input_sent();
@@ -828,9 +963,12 @@ impl Bridge {
     }
 
     /// Tells the guard where the main session's OSC goes (a side session's lines name their own).
+            if self.unguarded.load(Ordering::SeqCst) != unguarded {
+                return Err(Self::guard_gone());
+            }
     pub(crate) fn tell_guard_target(&self) {
         if let Some(target) = self.main.game.osc_target() {
-            self.tell_guard(format!("target {target}")); // i18n: not shown (what the AI reads)
+            self.tell_guard(&format!("target {target}")); // i18n: not shown (what the guard reads)
         }
     }
 }

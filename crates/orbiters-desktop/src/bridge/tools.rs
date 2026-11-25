@@ -2221,7 +2221,8 @@ impl Bridge {
         match action {
             "move" => {
                 let (x, y) = inside()?;
-                self.send_own(s, &window, &[Input::MoveTo { x, y }])?;
+                let order = self.its_turn(s, call, true)?;
+                self.send_own(&order, s, &window, &[Input::MoveTo { x, y }])?;
                 Ok(Answer::Data(json!({ "moved_to": [x, y] })))
             }
             "click" => {
@@ -2234,7 +2235,9 @@ impl Bridge {
                 };
                 // The pointer first, and time for the game to see it there: VRChat's menus only take a press on what the pointer has
                 // been over for a moment, so that with both in one go the first click on anything only highlighted it.
-                self.send_own(s, &window, &[Input::MoveTo { x, y }])?;
+                let order = self.its_turn(s, call, true)?;
+                self.send_own(&order, s, &window, &[Input::MoveTo { x, y }])?;
+                drop(order);
                 std::thread::sleep(CLICK_HOVER);
                 // Looked at again right before the press, all of it (BRIDGE-2, verify-n4n0 4): the person (anywhere on the
                 // computer: keys and clicks need them away from all of it), a Stop meanwhile, and that it is still this
@@ -2249,19 +2252,18 @@ impl Bridge {
                 if still != pid {
                     return Err(Failure::new("not_started_by_bridge", "VRChat changed during the click: nothing was pressed.", "Take a screenshot and try again."));
                 }
+                self.guard_ready()?;
                 let hold = Hold::Button(button);
-                s.held.press(hold.clone(), Instant::now() + CLICK_HOLD * 5);
-                self.tell_guard(format!("down {}", hold.guard_line()));
+                let order = self.its_turn(s, call, true)?;
                 // The pointer put back where the agent asked and the button pressed in one batch: no input of the person's
                 // can come between them, so the press is at (x, y) whatever the pointer did meanwhile.
-                let sent = self.send_own(s, &window, &[Input::MoveTo { x, y }, Input::Button { button, down: true }]);
+                let sent = self.go_down(&order, s, &hold, Instant::now() + CLICK_HOLD * 5, || self.send_own(&order, s, &window, &[Input::MoveTo { x, y }, Input::Button { button, down: true }]));
+                drop(order);
                 if sent.is_ok() {
                     // Long enough for a game that samples its input each frame, at the frame rates it has with a capture running.
                     std::thread::sleep(CLICK_HOLD);
                 }
-                if s.held.lift(&hold) {
-                    self.lift_now(s, &hold);
-                }
+                self.come_up(s, &[hold]);
                 sent?;
                 Ok(Answer::Data(
                     json!({ "clicked": [x, y], "button": args["button"].as_str().unwrap_or("left"), "next": "Look with screenshot to see what it did." }),
@@ -2276,7 +2278,8 @@ impl Bridge {
                         "Pass mouse counts: how far that turns depends on VRChat's sensitivity.",
                     ));
                 }
-                self.send_own(s, &window, &[Input::MoveBy { dx, dy }])?;
+                let order = self.its_turn(s, call, true)?;
+                self.send_own(&order, s, &window, &[Input::MoveBy { dx, dy }])?;
                 Ok(Answer::Data(json!({ "looked": [dx, dy] })))
             }
             _ => Err(Failure::new("bad_arguments", "action must be move, click or look.", "Pass one of those.")),
@@ -3305,9 +3308,6 @@ mod tests {
         assert!(schema_refusal("t", &either, &json!({ "v": true })).is_some());
     }
 
-    /// Fifth verification, finding 13: what one action of a tool needs is refused before anything is done for the call.
-    #[test]
-    fn what_an_action_needs_is_refused_before_anything_is_done() {
     /// BRG-9: a refusal's code is what was wrong, not how it reads: an argument named after another, and after what may be wrong
     /// with one, is one the tool does not take.
     #[test]
@@ -3323,6 +3323,9 @@ mod tests {
         assert_eq!(check("press", json!({ "input": 3 })), Some("bad_arguments"));
     }
 
+    /// Fifth verification, finding 13: what one action of a tool needs is refused before anything is done for the call.
+    #[test]
+    fn what_an_action_needs_is_refused_before_anything_is_done() {
         let refused = |name: &str, args: Value| assert_eq!(action_refusal(name, &args).map(|f| f.code), Some("bad_arguments"), "{name} {args}");
         let fits = |name: &str, args: Value| assert_eq!(action_refusal(name, &args).map(|f| f.code), None, "{name} {args}");
         for args in [json!({ "action": "click" }), json!({ "action": "move" }), json!({ "action": "click", "x": 3 }), json!({ "action": "move", "y": 3 }), json!({ "action": "look" }), json!({ "action": "look", "x": 1, "y": 1 }), json!({ "action": "look", "dx": 0, "dy": 0 })] {

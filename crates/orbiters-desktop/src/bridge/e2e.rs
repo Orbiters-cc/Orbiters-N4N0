@@ -84,8 +84,8 @@ fn modern_message(method: &str, params: Value) -> String {
 }
 
 /// A client of the current revision.
-struct Client {
-    port: u16,
+pub(super) struct Client {
+    pub(super) port: u16,
 }
 
 impl Client {
@@ -97,7 +97,7 @@ impl Client {
     }
 
     /// A tool's outcome: `Ok(structured)` or `Err(failure)`.
-    fn tool(&self, name: &str, arguments: Value) -> Result<Value, Value> {
+    pub(super) fn tool(&self, name: &str, arguments: Value) -> Result<Value, Value> {
         let (status, body) = self.rpc("tools/call", json!({ "name": name, "arguments": arguments }));
         assert_eq!(status, 200, "{name}: {body}");
         assert_eq!(body["result"]["resultType"], "complete", "{name}: {body}");
@@ -113,7 +113,7 @@ impl Client {
         self.tool("get_state", json!({})).expect("get_state always answers")
     }
 
-    fn fails(&self, name: &str, arguments: Value, code: &str) -> Value {
+    pub(super) fn fails(&self, name: &str, arguments: Value, code: &str) -> Value {
         let failure = self.tool(name, arguments).expect_err(&format!("{name} should fail with {code}"));
         assert_eq!(failure["code"], code, "{name}: {failure}");
         assert!(!failure["next"].as_str().unwrap_or_default().is_empty(), "every failure says what to do next: {failure}");
@@ -128,7 +128,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 
 /// The bridge on a free port with the lab game: no keeper, as if the flag said yes. A start may take [`PATIENCE`] to arrive:
 /// the lab loads in 200 ms, which a busy machine stretched past the two seconds this used to allow.
-fn lab(name: &str) -> (Arc<LabGame>, Arc<Bridge>, Server, Client) {
+pub(super) fn lab(name: &str) -> (Arc<LabGame>, Arc<Bridge>, Server, Client) {
     lab_timed(name, PATIENCE)
 }
 
@@ -139,14 +139,23 @@ fn lab_giving_up(name: &str) -> (Arc<LabGame>, Arc<Bridge>, Server, Client) {
 
 fn lab_timed(name: &str, start_limit: Duration) -> (Arc<LabGame>, Arc<Bridge>, Server, Client) {
     let dir = std::env::temp_dir().join(format!("orbiters-bridge-e2e-{name}-{}", uuid::Uuid::new_v4().simple()));
+    lab_with(name, start_limit, None)
+}
+
+/// [`lab`], with a guard (not started yet).
+pub(super) fn lab_guarded(name: &str, guard: std::path::PathBuf) -> (Arc<LabGame>, Arc<Bridge>, Server, Client) {
+    lab_with(name, PATIENCE, Some(guard))
+}
+
+fn lab_with(name: &str, start_limit: Duration, guard: Option<std::path::PathBuf>) -> (Arc<LabGame>, Arc<Bridge>, Server, Client) {
     let game = LabGame::new(&dir, None);
-    let bridge = Bridge::with_timing(game.clone(), None, Timing { instance_every: Duration::from_millis(50), start_limit, close_limit: Duration::from_secs(30) });
+    let bridge = Bridge::with_timing(game.clone(), guard, Timing { instance_every: Duration::from_millis(50), start_limit, close_limit: Duration::from_secs(30) });
     let server = Server::start(bridge.clone(), 0, TOKEN.to_string()).expect("a free port");
     let client = Client { port: server.port() };
     (game, bridge, server, client)
 }
 
-fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+pub(super) fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let begin = Instant::now();
     while begin.elapsed() < limit {
         if done() {
@@ -158,7 +167,7 @@ fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
 }
 
 /// Goes to world A and waits for it.
-fn arrive(client: &Client) -> Value {
+pub(super) fn arrive(client: &Client) -> Value {
     let arrived = client.tool("go_to_world", json!({ "world_id": LAB_WORLD_A })).expect("go_to_world");
     assert_eq!(arrived["arrived"], true, "{arrived}");
     arrived
@@ -745,7 +754,7 @@ fn a_client_going_away_releases_what_it_held() {
 #[test]
 fn the_sweep_brings_up_what_stayed_down_past_its_time() {
     let (game, bridge, _server, _client) = lab("sweep");
-    bridge.main.held.press(Hold::OscButton("/input/MoveForward"), Instant::now() - Duration::from_secs(5));
+    bridge.main.held.order().press(Hold::OscButton("/input/MoveForward"), Instant::now() - Duration::from_secs(5));
     assert!(until(Duration::from_secs(2), || bridge.main.held.is_empty()), "the listener's tick took care of it");
     assert!(until(Duration::from_secs(1), || game.last_value("/input/MoveForward") == Some(0.0)));
 }

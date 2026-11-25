@@ -731,7 +731,8 @@ the part that must be this service's own (the checks before anything else) is mo
   turns the bridge off, ends what runs (a recording too), closes the port, and leaves the game as it is, no longer the bridge's. `bridge/person.rs`.
 - **Nothing stays down.** A press lives in one call, at most 10 s, and comes up at its end, when the client disconnects, the person takes over, the instance stops
   being private or the focus goes. A sweep brings up anything past its time. If the app itself dies, `--bridge-guard`, told what is down on its standard input,
-  brings it up when that input ends. `bridge/input.rs`, `bridge/guard.rs`.
+  brings it up when that input ends. Nothing is pressed unless it runs and took the line that says so: one that ended has another in its place,
+  told of all that is down then, and without one what is down comes up and presses answer `input_guard_gone`. `bridge/input.rs`, `bridge/guard.rs`.
 - **Restraint with VRChat's API.** The session's own limiter (one request a second per family, 429 backoff across accounts), and at most one world every 30 s.
 - **The GPU rules stand.** Reconstructions follow Settings' "Reconstruct while VRChat runs" as ever (the default, Graphics card, trains beside the game and gives way to its frames). Set to wait for VRChat, they do not slip into the moments the game is closed between two worlds.
 

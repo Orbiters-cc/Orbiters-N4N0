@@ -9,6 +9,11 @@ use super::input::{Input, MouseButton};
 use std::io::{BufRead, Write};
 use std::net::SocketAddr;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::time::Duration;
+
+/// What a guard says once it listens, and how long it has to.
+const READY: &str = "ready";
+const READY_WITHIN: Duration = Duration::from_secs(5);
 
 /// The running guard.
 pub struct Guard {
@@ -17,28 +22,49 @@ pub struct Guard {
 }
 
 impl Guard {
+    /// A guard that runs, and said so: until then nothing is guarded.
     pub fn spawn(exe: &std::path::Path) -> std::io::Result<Self> {
         let mut command = Command::new(exe);
-        command.arg("--bridge-guard").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        command.arg("--bridge-guard").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
         let mut child = command.spawn()?;
-        let stdin = child.stdin.take();
-        Ok(Self { child, stdin })
+        let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+        let mut guard = Self { child, stdin };
+        let (said, says) = std::sync::mpsc::channel();
+        std::thread::Builder::new().name("bridge-guard-ready".into()).spawn(move || {
+            let mut line = String::new();
+            let read = stdout.map(|out| std::io::BufReader::new(out).read_line(&mut line));
+            let _ = said.send(matches!(read, Some(Ok(_))) && line.trim() == READY);
+        })?;
+        match says.recv_timeout(READY_WITHIN) {
+            Ok(true) => Ok(guard),
+            not => {
+                let _ = guard.child.kill();
+                Err(if not.is_ok() { std::io::ErrorKind::UnexpectedEof } else { std::io::ErrorKind::TimedOut }.into())
+            }
+        }
     }
 
-    pub fn tell(&mut self, line: &str) {
-        if let Some(stdin) = self.stdin.as_mut() {
-            let _ = writeln!(stdin, "{line}");
+    /// Whether it is there to bring anything up.
+    pub fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// Tells it a line: an error when it did not get there.
+    pub fn tell(&mut self, line: &str) -> std::io::Result<()> {
+        match self.stdin.as_mut() {
+            Some(stdin) => stdin.write_all(format!("{line}\n").as_bytes()),
+            None => Err(std::io::ErrorKind::BrokenPipe.into()),
         }
     }
 }
 
 impl Drop for Guard {
-    /// The ordinary end: nothing is down by then, and its standard input closing sends it home.
+    /// The ordinary end: its standard input closing has it bring up what it was told is down (nothing, by then) and go home.
     fn drop(&mut self) {
         self.stdin = None;
         let _ = self.child.wait();
@@ -100,6 +126,8 @@ pub fn release_of(what: &str) -> Option<Release> {
 
 /// Reads until the app is gone, then releases.
 pub fn run() -> anyhow::Result<()> {
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "{READY}").and_then(|()| out.flush());
     let mut reading = Reading::default();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };

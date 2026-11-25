@@ -20,6 +20,12 @@
 //!   everything named is, and the product's rules on what is seen then (a game is acted in only while it is in a private
 //!   instance made for it). What is queued or done in steps is judged at each (`controller/addon_host/permit.rs`, which also
 //!   says against what the host holds, and against what it does not).
+//! - **Every word has its number.** What the app says of the add-on's standing (who is signed in, the server's and the person's
+//!   yes, Pause) comes with a [`Authority::revision`] that only grows, whether it is asked for ([`Host::authority`]), answered
+//!   ([`Host::pause_pressed`]) or told ([`super::AddOn::command`]). The add-on goes by the latest it has, not by the last to
+//!   arrive. Told of a Pause or a Stop, it sends nothing more, brings up what it has down, and only then returns.
+//! - **The camera goes from hand to hand in steps** ([`CameraLease`]): lent, followed, recording, over. The app looks again at each
+//!   that it is that very lease, that game and that world, and at the last moment before anything is recorded.
 //! - **Leases, not states.** A start reserved, the camera lent: bounded, released when the session ends, and the person's
 //!   before anybody's. Nothing queued outlives the identity or the session it was asked under.
 
@@ -177,6 +183,9 @@ pub enum VrchatRefusal {
 /// Whether the add-on may act now, and for whom.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Authority {
+    /// The number of this word of the app's. Any change of the rest has a later one; of two, the one with the later number is
+    /// what holds, whichever arrived last.
+    pub revision: u64,
     /// The identity signed in to Orbiters, as its epoch (`controller/identity.rs`): what was issued under another is void.
     /// `None`: nobody is signed in.
     pub epoch: Option<u64>,
@@ -186,6 +195,43 @@ pub struct Authority {
     pub asked: bool,
     /// The person has it on in Settings.
     pub enabled: bool,
+    /// The person paused it: every effect is refused until they go on.
+    pub paused: bool,
+}
+
+impl Authority {
+    /// Of it, whether the add-on is paused.
+    pub fn standing(&self) -> Standing {
+        Standing { revision: self.revision, paused: self.paused }
+    }
+}
+
+/// Whether the add-on is paused, as of the app's word `revision` ([`Authority::revision`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Standing {
+    pub revision: u64,
+    pub paused: bool,
+}
+
+/// The app's camera, lent to one of the add-on's games for one picture. It goes through its stages in this order and no other
+/// way, and is over at any of them when the camera is the person's again, the session or the identity is gone, or its time is
+/// up: then there is none, and whatever was going to be done under that number is refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CameraLease {
+    /// Never another's: one that is over is never had again, and nothing done under it counts for the next.
+    pub number: u64,
+    pub game: GameHandle,
+    pub stage: CameraStage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CameraStage {
+    /// Its camera is routed to that game; the app does not follow the game yet, and nothing is recorded.
+    Lent,
+    /// The app follows that game, in the world that game is in. A picture may begin, if that still holds as it does.
+    Followed,
+    /// That picture is recorded under it.
+    Recording(CaptureHandle),
 }
 
 /// One of this session's own VRChats, as the roster has it.
@@ -221,7 +267,7 @@ pub struct State {
     pub recording: bool,
     pub busy: bool,
     /// The camera is lent to one of the add-on's games.
-    pub lent: Option<GameHandle>,
+    pub lent: Option<CameraLease>,
     pub steamvr: bool,
     /// This session's own VRChats, once those running were looked at.
     pub games: Option<Vec<GameLine>>,
@@ -508,8 +554,9 @@ pub trait Host: Send + Sync {
     /// The session is over.
     fn end(&self);
     /// The person pressed the add-on's own pause key: paused, if it was not, else going on, for everything the app does for it,
-    /// as Settings' Pause and Resume. Whether it is paused now.
-    fn pause_pressed(&self) -> bool;
+    /// as Settings' Pause and Resume (the add-on is told of it as it is of those, [`super::AddOn::command`]). What it is from here
+    /// on, as of which word: nothing once a later one was heard.
+    fn pause_pressed(&self) -> Standing;
 
     // ---- worlds ----
 

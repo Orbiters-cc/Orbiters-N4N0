@@ -1213,7 +1213,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 serde_json::json!({ "ok": true })
             }
             "stop" => {
-                keeper.command(super::Command::Stop);
+                keeper.command(super::Command::Stop, bridge.next_word(false));
                 serde_json::json!({ "ok": true, "port": keeper.port() })
             }
             "port" => serde_json::json!({ "port": keeper.port() }),

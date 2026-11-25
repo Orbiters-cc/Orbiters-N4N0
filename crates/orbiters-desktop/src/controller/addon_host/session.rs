@@ -10,7 +10,6 @@ use super::outside::{Spawn, Spawned};
 use super::permit::{server_of, Found, Ticket, What, PICTURES, SHARED_AT_ONCE};
 use super::{keep, receipts, Capture, Core, Instance, LabelAsked, Lease, Loan, Media, Outcome, Reserved};
 use crate::addon::host::*;
-use crate::addon::shown::Command;
 use crate::roster::{Driver, SideMark};
 use crate::state::{CaptureState, UploadKind, UploadState};
 use orbiters_core::account::Server;
@@ -242,8 +241,8 @@ impl Session {
                         Core::followed(&ctl, &permit.found)?;
                         Ok(permit.sending())
                     }),
-                        Core::followed(&ctl, &permit.found)?;
                     StartStep::Accepted(serial) => core.effect(ticket, &what, None, |permit| {
+                        Core::followed(&ctl, &permit.found)?;
                         let Found::Game(live) = &permit.found else { return Err(Refusal::NotYours) };
                         // Nothing is taken that could not be told from the person's afterwards.
                         if !core.receipts.lock().unwrap().keeps() {
@@ -389,13 +388,13 @@ impl Host for Session {
         self.core.close(self.id);
     }
 
-    fn pause_pressed(&self) -> bool {
+    fn pause_pressed(&self) -> Standing {
         let open = self.core.inner.lock().unwrap().sessions.contains(&self.id);
         if let (Ok(ctl), true) = (self.core.ctl(), open) {
             // The one transition there is, whichever way the person asked for it.
-            ctl.bridge_command(if self.core.is_held() { Command::Resume } else { Command::Pause });
+            return ctl.addon_pause_pressed(&self.core);
         }
-        self.core.is_held()
+        self.core.authority().standing()
     }
 
     fn state(&self) -> State {
@@ -408,7 +407,15 @@ impl Host for Session {
         };
         let lent = {
             let inner = self.core.inner.lock().unwrap();
-            inner.loan.as_ref().filter(|l| ctl.loan_is(l.id)).map(|l| l.game.clone()).filter(|h| inner.games.iter().any(|g| g.handle == *h && g.session == self.id))
+            inner.loan.as_ref().filter(|l| ctl.loan_is(l.id) && inner.games.iter().any(|g| g.handle == l.game && g.session == self.id)).map(|l| CameraLease {
+                number: l.id,
+                game: l.game.clone(),
+                stage: match inner.captures.iter().find(|c| l.serial == Some(c.serial)) {
+                    Some(capture) => CameraStage::Recording(capture.handle.clone()),
+                    None if l.followed => CameraStage::Followed,
+                    None => CameraStage::Lent,
+                },
+            })
         };
         let roster = ctl.sides.roster();
         let own = |pid: u32| mine.iter().find(|(p, _)| *p == pid).map(|(_, h)| h.clone());

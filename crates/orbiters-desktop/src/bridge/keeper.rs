@@ -7,6 +7,7 @@ use super::clients::{Change, Client, Registrations, Wanted};
 use super::mcp::Server;
 use super::person::Listener;
 pub use crate::addon::front_door::keys::Keys;
+use crate::addon::host::Standing;
 use crate::addon::front_door::keys::FIRST_PORT;
 pub use crate::addon::{ASK_EVERY, PROOF_LASTS};
 use super::{Bridge, Command, Status};
@@ -262,8 +263,8 @@ impl Keeper {
         }
     }
 
-    /// What Settings asked.
-    pub fn command(self: &Arc<Self>, command: Command) {
+    /// What Settings asked, under the app's word `word`.
+    pub fn command(self: &Arc<Self>, command: Command, word: Standing) {
         match command {
             Command::Stop => {
                 self.flag.turn_off();
@@ -271,12 +272,11 @@ impl Keeper {
                 self.close(&mut inner, tr("Stopped from Settings: control is back with the person."), true);
                 drop(inner);
                 // Whatever paused it is over with it: the next time it is on, it starts clean.
-                self.bridge.presence.lock().unwrap().resume();
+                self.bridge.stand(word);
             }
             // The app's own, which it does itself and never hands on.
             Command::Permission { .. } | Command::Answer { .. } => {}
-            Command::Pause => self.bridge.hold(true),
-            Command::Resume => self.bridge.hold(false),
+            Command::Pause | Command::Resume => self.bridge.told(word),
             Command::NewToken => {
                 // Only a token that was kept replaces the old one.
                 let renewed = Keys::load(&self.keys_file).map(|keys| keys.unwrap_or(Keys { port: FIRST_PORT, token: String::new() })).and_then(|mut keys| {

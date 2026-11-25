@@ -12,7 +12,7 @@ use super::front_door::clients::{Change, Client, Registrations, Wanted};
 use super::front_door::closed::Closed;
 use super::front_door::keys::Keys;
 use super::front_door::{address_of, Server};
-use super::host::Host;
+use super::host::{Host, Standing};
 use super::shown::{Command, Part, Status};
 use super::{AddOn, Published};
 use orbiters_i18n::tr;
@@ -223,7 +223,7 @@ impl Absent {
 }
 
 impl AddOn for Arc<Absent> {
-    fn command(&self, command: Command) {
+    fn command(&self, command: Command, _word: Standing) {
         self.act(command);
     }
 
@@ -318,7 +318,7 @@ mod tests {
         }
     }
 
-    const SIGNED_OUT: Authority = Authority { epoch: None, allowed: false, asked: false, enabled: false };
+    const SIGNED_OUT: Authority = Authority { revision: 0, epoch: None, allowed: false, asked: false, enabled: false, paused: false };
 
     /// A first start, whatever an old settings file says: nothing listens, no keys are made, no agent's program is run, and
     /// an account without it sees no card.
@@ -334,7 +334,7 @@ mod tests {
             assert!(!shown.shown() && shown.part == Part::NotIncluded && !shown.allowed, "{shown:?}");
             // Even a press an older window makes adds nothing.
             for command in [Command::CheckClients, Command::Client { client: Client::ClaudeCode, change: Change::Add }, Command::NewToken, Command::Pause, Command::Resume, Command::AllowScreenRecording] {
-                b.absent.command(command);
+                b.absent.command(command, Standing::default());
             }
             std::thread::sleep(Duration::from_millis(50));
             assert!(b.agent.asked.lock().unwrap().is_empty(), "no agent's program was run");
@@ -346,11 +346,11 @@ mod tests {
     /// The account that has it is told that this build has none, by the app's own word; another is not.
     #[test]
     fn an_account_that_has_it_is_told_it_is_not_included() {
-        let b = bench(Authority { epoch: Some(1), allowed: true, asked: true, enabled: false });
+        let b = bench(Authority { epoch: Some(1), allowed: true, asked: true, enabled: false, ..SIGNED_OUT });
         b.absent.tick();
         let shown = b.shown();
         assert!(shown.shown() && !shown.listening && shown.clients.iter().all(|c| c.registration == Registration::Unknown));
-        *b.host.authority.lock().unwrap() = Authority { epoch: Some(2), allowed: false, asked: true, enabled: false };
+        *b.host.authority.lock().unwrap() = Authority { epoch: Some(2), allowed: false, asked: true, enabled: false, ..SIGNED_OUT };
         b.absent.tick();
         assert!(!b.shown().shown());
         assert!(b.host.asked.lock().unwrap().is_empty(), "nothing else is asked of the app");
@@ -374,15 +374,15 @@ mod tests {
         assert!(b.agent.asked.lock().unwrap().is_empty(), "a start runs no agent's program");
         // Settings looks at the agents, and takes it away from one.
         *b.agent.entry.lock().unwrap() = Some(Entry { address: Some(address_of(port)), token: Some("t0ken".into()), ..Default::default() });
-        b.absent.command(Command::CheckClients);
+        b.absent.command(Command::CheckClients, Standing::default());
         let shown = b.settled(|s| s.clients.iter().any(|c| c.registration == Registration::Added && !c.busy));
         assert_eq!(shown.clients.len(), 1);
-        b.absent.command(Command::Client { client: Client::ClaudeCode, change: Change::Remove });
+        b.absent.command(Command::Client { client: Client::ClaudeCode, change: Change::Remove }, Standing::default());
         b.settled(|s| s.clients.iter().any(|c| c.registration == Registration::NotAdded && !c.busy));
         assert!(b.agent.entry.lock().unwrap().is_none() && !b.agent.asked.lock().unwrap().contains(&"add"));
         // The app turns the setting off, then says so.
         b.host.authority.lock().unwrap().enabled = false;
-        b.absent.command(Command::Stop);
+        b.absent.command(Command::Stop, Standing::default());
         assert_eq!((b.port(), b.shown().listening), (None, false));
         assert!(b.shown().shown() && b.shown().saved, "its keys are still here: what a client has of it can be looked at and taken away");
         assert!(file.exists(), "the keys stay for when it is there again");
@@ -418,9 +418,9 @@ mod tests {
         *b.agent.entry.lock().unwrap() = Some(Entry { address: Some(address_of(40123)), token: Some("t0ken".into()), ..Default::default() });
         b.absent.tick();
         assert!(b.shown().shown() && b.port().is_none() && b.agent.asked.lock().unwrap().is_empty(), "a start runs no agent's program");
-        b.absent.command(Command::CheckClients);
+        b.absent.command(Command::CheckClients, Standing::default());
         b.settled(|s| s.clients.iter().any(|c| c.has_it() && !c.busy));
-        b.absent.command(Command::Client { client: Client::ClaudeCode, change: Change::Remove });
+        b.absent.command(Command::Client { client: Client::ClaudeCode, change: Change::Remove }, Standing::default());
         b.settled(|s| s.clients.iter().any(|c| c.registration == Registration::NotAdded && !c.busy));
         assert!(b.agent.entry.lock().unwrap().is_none() && !b.agent.asked.lock().unwrap().contains(&"add"));
     }
@@ -465,10 +465,10 @@ mod tests {
     fn a_reset_where_nothing_is_unreadable_does_nothing() {
         let b = bench(Authority { enabled: true, ..SIGNED_OUT });
         b.absent.tick();
-        b.absent.command(Command::ResetToken);
+        b.absent.command(Command::ResetToken, Standing::default());
         assert!(!b.dir.join("vrchat-bridge.dat").exists(), "no keys are made where there were none");
         Keys { port: 0, token: "t0ken".into() }.save(&b.dir.join("vrchat-bridge.dat")).unwrap();
-        b.absent.command(Command::ResetToken);
+        b.absent.command(Command::ResetToken, Standing::default());
         assert_eq!(Keys::load(&b.dir.join("vrchat-bridge.dat")).unwrap().unwrap().token, "t0ken");
     }
 
@@ -482,7 +482,7 @@ mod tests {
         let shown = b.shown();
         assert!(shown.keys_unreadable && shown.problem.is_some() && shown.shown() && !shown.listening);
         assert_eq!(std::fs::read(&file).unwrap(), b"sealed by another user");
-        b.absent.command(Command::ResetToken);
+        b.absent.command(Command::ResetToken, Standing::default());
         assert!(b.port().is_some() && !b.shown().keys_unreadable && b.shown().problem.is_none());
         assert!(std::fs::read_dir(&b.dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".unreadable-")), "kept aside");
     }

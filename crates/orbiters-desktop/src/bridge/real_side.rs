@@ -345,7 +345,7 @@ impl SideGame {
 
     fn lent_to_me(&self) -> bool {
         let handle = self.handle();
-        handle.is_some() && self.host.state().lent == handle
+        handle.is_some() && self.host.state().lent.map(|l| l.game) == handle
     }
 
     fn send(&self, addr: &str, args: Vec<rosc::OscType>) -> Result<(), Failure> {
@@ -394,7 +394,7 @@ impl Game for SideGame {
         };
         // Its own picture's recording; what the app records otherwise is not in this VRChat.
         let capture = self.inner.recording(&state);
-        let capture = if state.lent.is_some() && state.lent == self.handle() { capture } else { CaptureSeen { state: "idle".into(), ..capture } };
+        let capture = if state.lent.is_some() && state.lent.as_ref().map(|l| l.game.clone()) == self.handle() { capture } else { CaptureSeen { state: "idle".into(), ..capture } };
         Seen {
             running,
             pid: own.pid,

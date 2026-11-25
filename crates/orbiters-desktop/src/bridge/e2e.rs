@@ -3,6 +3,7 @@
 //! records keyboard and mouse input, and its window (real, found, captured and closed through the real calls) is off every
 //! screen and never activated.
 
+use crate::addon::host::Standing;
 use super::clients::{Change, Client as Agent, ClientCli, Entry, Registration, Registrations};
 use super::input::{Hold, Input};
 use super::keeper::{Flag, Keeper};
@@ -138,7 +139,6 @@ fn lab_giving_up(name: &str) -> (Arc<LabGame>, Arc<Bridge>, Server, Client) {
 }
 
 fn lab_timed(name: &str, start_limit: Duration) -> (Arc<LabGame>, Arc<Bridge>, Server, Client) {
-    let dir = std::env::temp_dir().join(format!("orbiters-bridge-e2e-{name}-{}", uuid::Uuid::new_v4().simple()));
     lab_with(name, start_limit, None)
 }
 
@@ -148,6 +148,7 @@ pub(super) fn lab_guarded(name: &str, guard: std::path::PathBuf) -> (Arc<LabGame
 }
 
 fn lab_with(name: &str, start_limit: Duration, guard: Option<std::path::PathBuf>) -> (Arc<LabGame>, Arc<Bridge>, Server, Client) {
+    let dir = std::env::temp_dir().join(format!("orbiters-bridge-e2e-{name}-{}", uuid::Uuid::new_v4().simple()));
     let game = LabGame::new(&dir, None);
     let bridge = Bridge::with_timing(game.clone(), guard, Timing { instance_every: Duration::from_millis(50), start_limit, close_limit: Duration::from_secs(30) });
     let server = Server::start(bridge.clone(), 0, TOKEN.to_string()).expect("a free port");
@@ -253,7 +254,7 @@ fn stop_after_the_bridge_closed_by_itself_still_makes_its_vrchat_the_person_s() 
     assert!(until(PATIENCE, || !k.listening()), "closed by itself");
     // What its close kept (no tick runs once the listener is closed).
     k.keeper.bridge.main.run.lock().unwrap().pid = Some(7777);
-    k.keeper.command(Command::Stop);
+    k.keeper.command(Command::Stop, Standing::default());
     assert_eq!(k.keeper.bridge.main.run.lock().unwrap().pid, None, "the person's Stop: theirs");
 }
 
@@ -267,18 +268,18 @@ fn settings_buttons_reach_the_client_and_a_new_token_or_an_open_keeps_it_right()
     let registration = || state().map(|c| c.registration);
 
     // A look, and what Settings shows.
-    k.keeper.command(Command::CheckClients);
+    k.keeper.command(Command::CheckClients, Standing::default());
     assert!(until(PATIENCE, || registration() == Some(Registration::NotAdded)), "{:?}", state());
 
     // The one click.
-    k.keeper.command(Command::Client { client: Agent::ClaudeCode, change: Change::Add });
+    k.keeper.command(Command::Client { client: Agent::ClaudeCode, change: Change::Add }, Standing::default());
     assert!(until(PATIENCE, || registration() == Some(Registration::Added)), "{:?}", state());
     let added = fake.0.lock().unwrap().clone().unwrap();
     assert_eq!(added.token.as_deref(), Some(TOKEN));
     assert_eq!(added.address, Some(format!("http://127.0.0.1:{}/mcp", k.keeper.port().unwrap())));
 
     // A new token: the entry follows, and the row says what still needs doing.
-    k.keeper.command(Command::NewToken);
+    k.keeper.command(Command::NewToken, Standing::default());
     assert!(until(PATIENCE, || fake.0.lock().unwrap().as_ref().is_some_and(|e| e.token.as_deref() != Some(TOKEN))), "{:?}", state());
     assert!(until(PATIENCE, || registration() == Some(Registration::Added) && state().is_some_and(|c| !c.busy)), "{:?}", state());
     assert!(state().unwrap().note.unwrap().contains("session already open"));
@@ -299,7 +300,7 @@ fn settings_buttons_reach_the_client_and_a_new_token_or_an_open_keeps_it_right()
 
     // And the way back.
     assert!(until(PATIENCE, || state().is_some_and(|c| !c.busy)));
-    k.keeper.command(Command::Client { client: Agent::ClaudeCode, change: Change::Remove });
+    k.keeper.command(Command::Client { client: Agent::ClaudeCode, change: Change::Remove }, Standing::default());
     assert!(until(PATIENCE, || registration() == Some(Registration::NotAdded)), "{:?}", state());
     assert!(fake.0.lock().unwrap().is_none());
 }
@@ -418,7 +419,7 @@ fn stop_takes_control_back_at_once_and_turns_it_off() {
     let walking = std::thread::spawn(move || client.tool("walk", json!({ "direction": "forward", "seconds": 8 })));
     assert!(until(Duration::from_secs(3), || game.last_value("/input/MoveForward") == Some(1.0)), "walking");
     let stopped = Instant::now();
-    keeper.command(Command::Stop);
+    keeper.command(Command::Stop, Standing::default());
     assert!(until(Duration::from_secs(1), || game.last_value("/input/MoveForward") == Some(0.0)), "released");
     assert!(stopped.elapsed() < Duration::from_secs(1), "at once: {:?}", stopped.elapsed());
     assert_eq!(walking.join().unwrap().unwrap_err()["code"], "stopped", "the agent is told");
@@ -803,10 +804,10 @@ fn the_person_always_wins() {
     // verify3-r24 B4: with the app's own Pause there, the key presses that, once, and what the app says of it is what holds.
     let (app, presses) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     bridge.set_pause({
-        let (app, presses) = (app.clone(), presses.clone());
+        let (app, presses, words) = (app.clone(), presses.clone(), std::sync::atomic::AtomicU64::new(0));
         Arc::new(move || {
             assert!(!presses.swap(true, Ordering::Relaxed), "pressed twice");
-            !app.fetch_xor(true, Ordering::Relaxed)
+            Standing { revision: 100 * (1 + words.fetch_add(1, Ordering::Relaxed)), paused: !app.fetch_xor(true, Ordering::Relaxed) }
         })
     });
     bridge.heard(Heard::Hotkey);
@@ -820,7 +821,7 @@ fn the_person_always_wins() {
     assert!(app.load(Ordering::Relaxed));
     client.fails("walk", json!({ "direction": "forward", "seconds": 1 }), "paused_held");
     // What the app does not pause is not held here either.
-    bridge.set_pause(Arc::new(|| false));
+    bridge.set_pause(Arc::new(|| Standing { revision: 10_000, paused: false }));
     bridge.hold(false);
     bridge.heard(Heard::Hotkey);
     client.tool("turn", json!({ "degrees": 5 })).expect("not held");

@@ -89,6 +89,18 @@ identity and the session that asked; the product's rules (private instances only
   kit, the avatar hidden) is put back on that camera alone: not once the person took the camera back or chose another VRChat.
 - **One Pause.** Settings and `Ctrl+Alt+F12` are the same Pause: the app's (`Host::pause_pressed`), which tells the bridge. Paused is
   shown as the person's own pause only while the app refuses every effect.
+- **Three orders are part of the interface** (`addon/host.rs`), because what crosses it can arrive late, twice or the other way round:
+  - *The app's word.* Who is signed in, the server's and the person's yes, Pause: any change has the next `Authority::revision`, made and
+    numbered under one lock (`Core::word`), and a press of the pause key is decided in that same step. Every way the word comes (asked
+    for, answered, told with a command) carries its number; the bridge goes by the latest number it has (`Bridge::stand`), not by the last
+    to arrive. An answer of the server's counts for the identity it was asked for, or not at all.
+  - *Input.* Each session has one turn to send (`bridge/input.rs`, `Held::order`). In it: whoever took over meanwhile is looked for
+    (`Bridge::its_turn`), the hold is written down, the guard is told, the press goes out. A release takes the same turn. So a takeover comes
+    before the press, which is refused, or after it, and brings it up; a Pause is answered only when nothing is down.
+  - *The camera.* A lease has a number that is never another's and goes through lent, followed, recording, over (`CameraLease`). The app
+    follows that game, in the world that game is in (`Core::followed`): waited for, and looked at again as the picture is asked for, as it is
+    accepted, before anything of the camera or the avatar changes, and right before the worker's start, for the main session's game too. Not
+    so at one of them: nothing is sent to the worker and the camera goes back (`picture_did_not_start`).
 - **The app sees for itself.** It composes the command line, starts VRChat, and pairs the process, its log and its ports with that
   start (`games.rs`), on a Mac by the log whose arguments list that launch's own link; it reads the camera's state from that game's own
   OSCQuery service; it records whose picture is whose: in its table before the worker is told to start, bound to the folder (its

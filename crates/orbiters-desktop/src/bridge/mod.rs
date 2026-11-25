@@ -52,6 +52,7 @@ pub mod win;
 
 use game::{Failure, Game, OscArg};
 use guard::Guard;
+use crate::addon::host::Standing;
 use input::{Held, Hold, Input, Order};
 use person::{Heard, OwnInput, Paused, Presence};
 use orbiters_i18n::tr;
@@ -378,7 +379,11 @@ pub struct Bridge {
     /// N4N0's world feedback, for the label tools (`None`: they say it is not there).
     pub(crate) feedback: Mutex<Option<Arc<dyn game::Feedback>>>,
     /// What the pause key does.
-    pause: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
+    pause: Mutex<Option<Arc<dyn Fn() -> Standing + Send + Sync>>>,
+    /// The number of the app's latest word on Pause that was gone by ([`Bridge::stand`]).
+    standing: Mutex<u64>,
+    /// The pause key is being handed to the app: what it says meanwhile is that.
+    by_key: AtomicBool,
     /// Publishing pictures, the app's environment and the pictures' files (`None`: those tools say it is not there).
     pub(crate) publish: Mutex<Option<Arc<dyn game::Publish>>>,
     /// The worlds arrived in and the pictures taken, kept across restarts (journal.rs).
@@ -424,6 +429,8 @@ impl Bridge {
             opener: Mutex::new(None),
             feedback: Mutex::new(None),
             pause: Mutex::new(None),
+            standing: Mutex::new(0),
+            by_key: AtomicBool::new(false),
             publish: Mutex::new(None),
             journal: Mutex::default(),
             launching: Mutex::new(()),
@@ -517,25 +524,19 @@ impl Bridge {
             }
             paused => paused,
         }
-        let now = Instant::now();
-        match self.presence.lock().unwrap().paused(now) {
-            Some(paused) if computer || session.is_main() || paused == Paused::Held => Some(paused),
-            _ if session.is_main() => None,
-            _ => session.presence.lock().unwrap().paused(now),
     }
 
     /// What of `session`'s the person has, by what they did: its input through the keyboard and the mouse (`computer`), which
     /// waits for them on the whole computer, or its own (OSC).
     fn persons(&self, session: &Session, computer: bool) -> Option<Paused> {
+        let now = Instant::now();
+        match self.presence.lock().unwrap().paused(now) {
+            Some(paused) if computer || session.is_main() || paused == Paused::Held => Some(paused),
+            _ if session.is_main() => None,
+            _ => session.presence.lock().unwrap().paused(now),
         }
     }
 
-    /// Every session, main first.
-    pub fn sessions(&self) -> Vec<Arc<Session>> {
-        std::iter::once(self.main.clone()).chain(self.sides.lock().unwrap().iter().cloned()).collect()
-    }
-
-    /// What starts side sessions and knows the computer.
     /// `session`'s turn to send, if it may still: nobody took over since `call` began (the hotkey, Settings, the person's own
     /// input, Stop, the bridge's own closing). Looked at under the turn: each of those says so first, and then releases what is
     /// down under the turn too. So what is sent in this one was let before they did, and comes up by them; or is not sent.
@@ -557,6 +558,12 @@ impl Bridge {
         Failure::new("client_gone", "The client disconnected: input was released.", "Call the tool again if this still makes sense.") // i18n: not shown (an AI client reads it in the tool's answer)
     }
 
+    /// Every session, main first.
+    pub fn sessions(&self) -> Vec<Arc<Session>> {
+        std::iter::once(self.main.clone()).chain(self.sides.lock().unwrap().iter().cloned()).collect()
+    }
+
+    /// What starts side sessions and knows the computer.
     pub fn set_opener(&self, opener: Arc<dyn game::Opener>) {
         *self.opener.lock().unwrap() = Some(opener);
     }
@@ -597,31 +604,34 @@ impl Bridge {
                 self.release_all();
             }
             Heard::Hotkey => {
-                // The app's own state is the one there is: it tells this bridge ([`Bridge::hold`]), and everybody else.
+                // The app's own state is the one there is: it tells this bridge ([`Bridge::told`]), and everybody else.
                 let pause = self.pause.lock().unwrap().clone();
-                match pause {
+                let held = match pause {
                     Some(pause) => {
-                        let want = !self.presence.lock().unwrap().held();
-                        self.set_held(want);
-                        let held = pause();
-                        if held != want {
-                            self.set_held(held);
+                        // At once, if that is what it is to be; going on waits for the app's word.
+                        if !self.presence.lock().unwrap().held() {
+                            self.set_held(true);
                         }
-                        self.log(true, if held { tr("Paused by the hotkey.") } else { tr("Going on: resumed by the hotkey.") });
+                        self.by_key.store(true, Ordering::SeqCst);
+                        let word = pause();
+                        self.by_key.store(false, Ordering::SeqCst);
+                        self.stand(word);
+                        word.paused
                     }
                     // Nobody else's (the lab): its own.
                     None => {
                         let held = !self.presence.lock().unwrap().held();
                         self.set_held(held);
-                        self.log(true, if held { tr("Paused by the hotkey.") } else { tr("Going on: resumed by the hotkey.") });
+                        held
                     }
-                }
+                };
+                self.log(true, if held { tr("Paused by the hotkey.") } else { tr("Going on: resumed by the hotkey.") });
             }
         }
     }
 
-    /// What the pause key does: the app's pause, for everything it does for this bridge. Whether it is paused then.
-    pub fn set_pause(&self, pause: Arc<dyn Fn() -> bool + Send + Sync>) {
+    /// What the pause key does: the app's pause, for everything it does for this bridge. What the app then says.
+    pub fn set_pause(&self, pause: Arc<dyn Fn() -> Standing + Send + Sync>) {
         *self.pause.lock().unwrap() = Some(pause);
     }
 
@@ -638,13 +648,36 @@ impl Bridge {
         self.release_all();
     }
 
-    /// The person paused, or goes on: as the app says it (Settings, or the pause key, which the app is told of first).
-    pub fn hold(&self, held: bool) {
-        let already = self.presence.lock().unwrap().held() == held;
-        self.set_held(held);
-        if !already {
-            self.log(true, if held { tr("Paused from Settings.") } else { tr("Going on: resumed from Settings.") });
+    /// Paused or not as the app's word says, unless a later one was heard (they can come by different ways: an answer, a
+    /// command). When this returns, nothing is down from before it.
+    pub fn stand(&self, word: Standing) {
+        // One at a time: the latest is the last to be done, too.
+        let mut heard = self.standing.lock().unwrap();
+        if word.revision >= *heard {
+            *heard = word.revision;
+            self.set_held(word.paused);
         }
+    }
+
+    /// The person paused, or goes on, in Settings: the app's word of it.
+    pub fn told(&self, word: Standing) {
+        let held = || self.presence.lock().unwrap().held();
+        let before = held();
+        self.stand(word);
+        let now = held();
+        if before != now && !self.by_key.load(Ordering::SeqCst) {
+            self.log(true, if now { tr("Paused from Settings.") } else { tr("Going on: resumed from Settings.") });
+        }
+    }
+
+    /// The app's next word, where there is no app: in the lab and in tests.
+    pub fn next_word(&self, paused: bool) -> Standing {
+        Standing { revision: *self.standing.lock().unwrap() + 1, paused }
+    }
+
+    /// The app pauses it, or has it go on, where there is no app.
+    pub fn hold(&self, held: bool) {
+        self.told(self.next_word(held));
     }
 
     /// The person takes control back: everything held comes up, what runs ends, a recording stops, and the game (left as
@@ -746,6 +779,37 @@ impl Bridge {
             }
             guarding.guard = None;
         }
+        let started = Guard::spawn(exe);
+        let targets: Vec<(Arc<Session>, Option<std::net::SocketAddr>)> = self.sessions().into_iter().map(|s| (s.clone(), s.game.osc_target())).collect();
+        let mut guarding = self.guard.lock().unwrap();
+        match started {
+            Ok(guard) if guarding.on => {
+                guarding.guard = Some(guard);
+                // What went down since the last one ended, or before. What comes up meanwhile is told after this; what goes down, too.
+                let target = targets.iter().find(|(s, _)| s.is_main()).and_then(|(_, t)| *t);
+                let target = target.map(|t| format!("target {t}")); // i18n: not shown (what the guard reads)
+                let down = targets.iter().flat_map(|(s, t)| s.held.down().into_iter().map(|hold| format!("down {}", Self::guard_words(&hold, *t)))); // i18n: not shown (what the guard reads)
+                let lines: Vec<String> = target.into_iter().chain(down).collect();
+                if lines.iter().all(|line| guarding.tell(line)) {
+                    return Ok(());
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                drop(guarding);
+                self.log(false, tr!("The input guard did not start: {error}", error = e));
+            }
+        }
+        Err(Self::guard_gone())
+    }
+
+    fn guard_gone() -> Failure {
+        Failure::new(
+            "input_guard_gone",
+            "What releases input if Orbiters - N4N0 ends is not running, and did not start again: nothing is pressed without it.", // i18n: not shown (an AI client reads it in the tool's answer)
+            "Try once more in a minute. If it stays so, tell the person: turning the bridge off and on in Settings starts it anew.", // i18n: not shown (an AI client reads it in the tool's answer)
+        )
+        .retry_after(60)
     }
 
     /// Brings up everything that is down, in every session.
@@ -807,37 +871,6 @@ impl Bridge {
     fn guard_words(hold: &Hold, target: Option<std::net::SocketAddr>) -> String {
         match (hold.osc_rest(), target) {
             (Some(_), Some(target)) => format!("{} @{target}", hold.guard_line()), // i18n: not shown (what the guard reads)
-        let started = Guard::spawn(exe);
-        let targets: Vec<(Arc<Session>, Option<std::net::SocketAddr>)> = self.sessions().into_iter().map(|s| (s.clone(), s.game.osc_target())).collect();
-        let mut guarding = self.guard.lock().unwrap();
-        match started {
-            Ok(guard) if guarding.on => {
-                guarding.guard = Some(guard);
-                // What went down since the last one ended, or before. What comes up meanwhile is told after this; what goes down, too.
-                let target = targets.iter().find(|(s, _)| s.is_main()).and_then(|(_, t)| *t);
-                let target = target.map(|t| format!("target {t}")); // i18n: not shown (what the guard reads)
-                let down = targets.iter().flat_map(|(s, t)| s.held.down().into_iter().map(|hold| format!("down {}", Self::guard_words(&hold, *t)))); // i18n: not shown (what the guard reads)
-                let lines: Vec<String> = target.into_iter().chain(down).collect();
-                if lines.iter().all(|line| guarding.tell(line)) {
-                    return Ok(());
-                }
-            }
-            Ok(_) => {}
-            Err(e) => {
-                drop(guarding);
-                self.log(false, tr!("The input guard did not start: {error}", error = e));
-            }
-        }
-        Err(Self::guard_gone())
-    }
-
-    fn guard_gone() -> Failure {
-        Failure::new(
-            "input_guard_gone",
-            "What releases input if Orbiters - N4N0 ends is not running, and did not start again: nothing is pressed without it.", // i18n: not shown (an AI client reads it in the tool's answer)
-            "Try once more in a minute. If it stays so, tell the person: turning the bridge off and on in Settings starts it anew.", // i18n: not shown (an AI client reads it in the tool's answer)
-        )
-        .retry_after(60)
             _ => hold.guard_line(),
         }
     }
@@ -848,6 +881,11 @@ impl Bridge {
         let now = Instant::now();
         if let Some(opener) = self.opener.lock().unwrap().clone() {
             opener.set_main(self.main.pid());
+        }
+        // What is down is only down while something brings it up if this process dies.
+        if self.sessions().iter().any(|s| !s.held.is_empty()) && self.guard_ready().is_err() {
+            self.unguarded.fetch_add(1, Ordering::SeqCst);
+            self.release_all();
         }
         for session in self.sessions() {
             if session.held.overdue(now) {
@@ -881,11 +919,6 @@ impl Bridge {
     /// from it, however it ends.
     pub(crate) fn press_for(
         &self,
-        // What is down is only down while something brings it up if this process dies.
-        if self.sessions().iter().any(|s| !s.held.is_empty()) && self.guard_ready().is_err() {
-            self.unguarded.fetch_add(1, Ordering::SeqCst);
-            self.release_all();
-        }
         session: &Session,
         call: &Call,
         holds: &[(Hold, Option<OscArg>, Option<Input>)],
@@ -904,7 +937,9 @@ impl Bridge {
                 self.bridge.come_up(self.session, &self.holds);
             }
         }
+        self.guard_ready()?;
         self.tell_guard_target();
+        let unguarded = self.unguarded.load(Ordering::SeqCst);
         let begin = Instant::now();
         let until = begin + seconds;
         let mut lifted = Lifted { bridge: self, session, holds: Vec::new() };
@@ -929,15 +964,16 @@ impl Bridge {
             if self.stopped_since(call) {
                 return Err(self.stopped_failure());
             }
+            if self.unguarded.load(Ordering::SeqCst) != unguarded {
+                return Err(Self::guard_gone());
+            }
             // Keys need the person away from the whole computer; OSC only from this session's window.
             if let Some(paused) = if window.is_some() { self.paused() } else { self.paused_in(session) } {
                 return Err(tools::paused_failure(&paused));
             }
             if looked.elapsed() > Duration::from_millis(200) {
                 looked = Instant::now();
-        self.guard_ready()?;
                 still_ok()?;
-        let unguarded = self.unguarded.load(Ordering::SeqCst);
             }
             // A person's input is heard on another thread and released at once: this only ends the call.
             std::thread::sleep(Duration::from_millis(10).min(until.saturating_duration_since(Instant::now())));
@@ -963,9 +999,6 @@ impl Bridge {
     }
 
     /// Tells the guard where the main session's OSC goes (a side session's lines name their own).
-            if self.unguarded.load(Ordering::SeqCst) != unguarded {
-                return Err(Self::guard_gone());
-            }
     pub(crate) fn tell_guard_target(&self) {
         if let Some(target) = self.main.game.osc_target() {
             self.tell_guard(&format!("target {target}")); // i18n: not shown (what the guard reads)

@@ -754,7 +754,7 @@ fn the_person_s_pause_refuses_every_effect() {
     let (a, own) = rich(&b);
     b.core.allow(Class::Instances);
     b.core.allow(Class::Publish);
-    assert!(!b.core.command(Command::Pause), "the add-on is told too");
+    assert!(b.core.command(Command::Pause).is_some(), "the add-on is told too");
     for (name, answer) in [
         ("create_private_instance", a.create_private_instance(WORLD, "eu").err()),
         ("start_game", a.start_game(None, &beside(3)).err()),
@@ -1245,7 +1245,7 @@ fn a_start_s_command_line_is_the_app_s_own() {
 /// add-on's, to be closed.
 #[test]
 fn verify4_stop_gives_the_main_game_back_to_the_person() {
-    for off in [(|b: &Bench| assert!(!b.core.command(Command::Stop))) as fn(&Bench), |b| {
+    for off in [(|b: &Bench| assert!(b.core.command(Command::Stop).is_some())) as fn(&Bench), |b| {
         b.ctl.update(|s| s.settings.experimental.vrchat_bridge = false);
         b.core.tick();
     }] {

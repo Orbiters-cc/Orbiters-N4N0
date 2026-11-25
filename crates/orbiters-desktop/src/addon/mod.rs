@@ -12,7 +12,7 @@ pub mod front_door;
 pub mod host;
 pub mod shown;
 
-use host::Host;
+use host::{Host, Standing};
 use shown::{Command, Status};
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,8 +26,10 @@ pub const PROOF_LASTS: Duration = Duration::from_secs(30 * 60);
 
 /// The add-on as the app sees it.
 pub trait AddOn: Send + Sync {
-    /// What Settings asked.
-    fn command(&self, command: Command);
+    /// What Settings asked, under the app's word on it all at the time ([`host::Authority::revision`]): one that comes after a
+    /// later one changes nothing of that. When this returns from a Pause or a Stop, nothing the add-on sent is down, and it sends
+    /// nothing more until it is told to go on.
+    fn command(&self, command: Command, word: Standing);
     /// The app quits: everything it holds is let go, while OSC still works.
     fn shutdown(&self);
 }

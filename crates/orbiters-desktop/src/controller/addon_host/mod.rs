@@ -179,6 +179,8 @@ pub(super) struct Core {
     pacer: Arc<Pacer>,
     /// The person paused the add-on in Settings.
     held: AtomicBool,
+    /// The last word given on it all ([`Core::authority`]), and its number.
+    said: Mutex<Authority>,
     asking: AtomicBool,
     sessions: AtomicU64,
     asks: AtomicU64,
@@ -217,6 +219,7 @@ impl Core {
             book: Mutex::new(Book::at(folder.map(|f| f.join("addon-permissions.json")))),
             receipts: Mutex::new(receipts),
             held: AtomicBool::new(false),
+            said: Mutex::default(),
             asking: AtomicBool::new(false),
             sessions: AtomicU64::new(0),
             asks: AtomicU64::new(0),
@@ -262,11 +265,39 @@ impl Core {
         ctl.member_key_of(epoch).map(|_| epoch)
     }
 
+    /// The app's word on it all, as it is now. Each that differs from the one before has the next number: made and numbered
+    /// under one lock, so a later number is never an older word.
     fn authority(&self) -> Authority {
-        let epoch = self.sync();
-        let enabled = self.ctl.upgrade().is_some_and(|ctl| ctl.with_settings(|s| s.experimental.vrchat_bridge));
-        let inner = self.inner.lock().unwrap();
-        Authority { epoch, allowed: epoch.is_some() && inner.grant.allowed(Instant::now()), asked: inner.asked, enabled }
+        self.sync();
+        self.word(&mut self.said.lock().unwrap())
+    }
+
+    fn word(&self, said: &mut Authority) -> Authority {
+        let ctl = self.ctl.upgrade();
+        let epoch = ctl.as_ref().and_then(|ctl| {
+            let epoch = ctl.identity_epoch();
+            ctl.member_key_of(epoch).map(|_| epoch)
+        });
+        let enabled = ctl.is_some_and(|ctl| ctl.with_settings(|s| s.experimental.vrchat_bridge));
+        let mut now = {
+            let inner = self.inner.lock().unwrap();
+            // An identity nothing here was told of yet has no grant of its own.
+            let known = epoch == Some(inner.epoch);
+            Authority { revision: said.revision, epoch, allowed: known && inner.grant.allowed(Instant::now()), asked: known && inner.asked, enabled, paused: self.is_held() }
+        };
+        if now != *said {
+            now.revision += 1;
+            *said = now;
+        }
+        now
+    }
+
+    /// The person's Pause, or its end, as `to` makes of what it is: the word from here on, numbered.
+    fn pause(&self, to: impl FnOnce(bool) -> bool) -> Authority {
+        self.sync();
+        let mut said = self.said.lock().unwrap();
+        self.held.store(to(self.is_held()), Ordering::SeqCst);
+        self.word(&mut said)
     }
 
     /// The controller, and whom a request of `session` is for now, when it may read (or ask): nothing is done on it.
@@ -311,9 +342,10 @@ impl Core {
         });
     }
 
-    /// What Settings asks that is the app's own to do. `true`: all of it.
-    pub(super) fn command(&self, command: Command) -> bool {
-        let Some(ctl) = self.ctl.upgrade() else { return true };
+    /// What Settings asks that is the app's own to do. What is then the add-on's to do too is handed on under the word
+    /// returned; `None`: there is nothing to hand on.
+    pub(super) fn command(&self, command: Command) -> Option<Standing> {
+        let ctl = self.ctl.upgrade()?;
         let epoch = ctl.identity_epoch();
         match command {
             Command::Permission { class, on } => {
@@ -327,40 +359,41 @@ impl Core {
                     self.barrier();
                 }
                 self.show_consent();
-                true
+                None
             }
             Command::Answer { request, allow } => {
                 self.book.lock().unwrap().answer(epoch, request, allow);
                 self.show_consent();
-                true
+                None
             }
-            Command::Pause => {
-                self.held.store(true, Ordering::SeqCst);
-                self.barrier();
-                // What is under way of the person's own computer stops too: its picture, the camera lent for it, a start held, the
-                // reconstructions waiting for it.
-                self.release_leases(&ctl, |_, _| false);
-                self.hold(&ctl);
-                self.show_consent();
-                false
-            }
-            Command::Resume => {
-                self.held.store(false, Ordering::SeqCst);
-                self.show_consent();
-                false
-            }
+            Command::Pause => Some(self.paused_now(&ctl, |_| true)),
+            Command::Resume => Some(self.paused_now(&ctl, |_| false)),
             Command::Stop => {
                 ctl.update_settings(|s| s.experimental.vrchat_bridge = false);
                 self.barrier();
-                self.held.store(false, Ordering::SeqCst);
+                let word = self.pause(|_| false);
                 self.call_off(&ctl);
                 self.give_main_back(&ctl);
                 self.hold(&ctl);
                 self.show_consent();
-                false
+                Some(word.standing())
             }
-            _ => false,
+            _ => Some(self.authority().standing()),
         }
+    }
+
+    /// Paused, or going on, as `to` makes of what it is, with all that comes of it here.
+    fn paused_now(&self, ctl: &Shared, to: impl FnOnce(bool) -> bool) -> Standing {
+        let word = self.pause(to);
+        if word.paused {
+            self.barrier();
+            // What is under way of the person's own computer stops too: its picture, the camera lent for it, a start held, the
+            // reconstructions waiting for it.
+            self.release_leases(ctl, |_, _| false);
+            self.hold(ctl);
+        }
+        self.show_consent();
+        word.standing()
     }
 
     /// The VRChats that are the add-on's, as the app itself found them.
@@ -823,6 +856,7 @@ impl Core {
             if capture.segments.is_empty() {
                 Self::followed(&ctl, &permit.found)?;
             }
+            capture.segments.push(segment);
             Ok(())
         });
         if may.is_err() {
@@ -856,7 +890,6 @@ impl Core {
                 capture.dirs.push(dir.to_path_buf());
             }
             Ok(())
-            capture.segments.push(segment);
         });
         if let Err(refusal) = bound {
             eprintln!("a recording of the add-on's may not go on ({refusal:?}): stopped"); // i18n: not shown (diagnostics)
@@ -944,13 +977,28 @@ impl Controller {
     /// What Settings asks of the add-on: the app does its own part first, whatever the add-on does with the rest.
     pub fn bridge_command(&self, command: Command) {
         let host = self.addon_host.lock().unwrap().clone();
-        if host.is_some_and(|host| host.command(command)) {
-            return;
+        let word = match host {
+            Some(host) => host.command(command),
+            None => Some(Standing::default()),
+        };
+        if let Some(word) = word {
+            self.tell_addon(command, word);
         }
+    }
+
+    fn tell_addon(&self, command: Command, word: Standing) {
         let addon = self.addon.lock().unwrap().clone();
         if let Some(addon) = addon {
-            addon.command(command);
+            addon.command(command, word);
         }
+    }
+
+    /// The add-on's own pause key was pressed: paused, or going on, whichever it is not. Decided and numbered as one thing, and
+    /// the add-on is told as of a press in Settings.
+    fn addon_pause_pressed(self: &Shared, host: &Core) -> Standing {
+        let word = host.paused_now(self, |held| !held);
+        self.tell_addon(if word.paused { Command::Pause } else { Command::Resume }, word);
+        word
     }
 
     /// The app quits: what the add-on holds is released while OSC still works.

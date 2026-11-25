@@ -112,6 +112,45 @@ fn brg1_what_has_not_gone_out_at_a_takeover_never_does() {
     let _ = (MouseButton::Left, client);
 }
 
+/// The app's words on Pause, by whichever way and in whatever order they come: the latest is what holds.
+#[test]
+fn the_latest_of_the_app_s_words_holds_whichever_comes_last() {
+    let (_game, bridge, _server, _client) = lab("words");
+    let word = |revision, paused| Standing { revision, paused };
+    let held = || bridge.paused() == Some(Paused::Held);
+    for (told, holds) in [(word(4, true), true), (word(6, false), false), (word(5, true), false), (word(6, false), false), (word(7, true), true), (word(6, false), true)] {
+        bridge.told(told);
+        assert_eq!(held(), holds, "{told:?}");
+    }
+    // The key's answer, made before what was told meanwhile.
+    let telling = Arc::downgrade(&bridge);
+    bridge.set_pause(Arc::new(move || {
+        let bridge = telling.upgrade().unwrap();
+        // The press made it go on (8), and by then the person had paused it again in Settings (9).
+        bridge.told(Standing { revision: 9, paused: true });
+        Standing { revision: 8, paused: false }
+    }));
+    bridge.heard(Heard::Hotkey);
+    assert!(held(), "paused since");
+    // A press whose word is the latest, told before it is answered, as the app does.
+    let telling = Arc::downgrade(&bridge);
+    bridge.set_pause(Arc::new(move || {
+        telling.upgrade().unwrap().told(Standing { revision: 10, paused: false });
+        Standing { revision: 10, paused: false }
+    }));
+    bridge.heard(Heard::Hotkey);
+    assert!(!held());
+    // Whoever pauses, what is down is up before they are answered.
+    let call = bridge.begin_call(Arc::default());
+    bridge.main.held.order().press(Hold::OscButton("/input/MoveForward"), Instant::now() + Duration::from_secs(9));
+    bridge.told(word(11, true));
+    assert!(bridge.main.held.is_empty());
+    assert!(bridge.its_turn(&bridge.main, &call, false).is_err());
+    bridge.told(word(10, false));
+    assert!(bridge.its_turn(&bridge.main, &call, false).is_err(), "an older word opens nothing");
+    bridge.end_call();
+}
+
 /// A guard of a test's own: a program that says it is ready and then either keeps what it is told in a file, or waits for a
 /// test to end it.
 #[cfg(windows)]

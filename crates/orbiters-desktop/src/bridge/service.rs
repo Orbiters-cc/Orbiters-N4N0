@@ -5,14 +5,14 @@ use super::keeper::Keeper;
 use super::real_game::{RealFeedback, RealFlag, RealProjectsHost};
 use super::real_publish::RealPublish;
 use super::Bridge;
-use crate::addon::host::Host;
+use crate::addon::host::{Host, Standing};
 use crate::addon::shown::Command;
 use crate::addon::{AddOn, Published};
 use std::sync::Arc;
 
 impl AddOn for Arc<Keeper> {
-    fn command(&self, command: Command) {
-        Keeper::command(self, command);
+    fn command(&self, command: Command, word: Standing) {
+        Keeper::command(self, command, word);
     }
 
     fn shutdown(&self) {

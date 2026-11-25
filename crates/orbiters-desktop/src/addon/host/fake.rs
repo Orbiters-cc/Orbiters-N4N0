@@ -24,7 +24,7 @@ impl Default for Fake {
     fn default() -> Self {
         Self {
             state: Mutex::default(),
-            authority: Mutex::new(Authority { epoch: Some(1), allowed: true, asked: true, enabled: true }),
+            authority: Mutex::new(Authority { epoch: Some(1), allowed: true, asked: true, enabled: true, ..Default::default() }),
             games: Mutex::default(),
             captures: Mutex::default(),
             no_capture: Mutex::default(),
@@ -139,11 +139,14 @@ impl Host for Fake {
     fn camera(&self, game: &GameHandle) -> Result<CameraSeen, Refusal> {
         self.known(game).map(|_| CameraSeen::default())
     }
-    fn pause_pressed(&self) -> bool {
+    fn pause_pressed(&self) -> Standing {
         self.note("pause_pressed");
         let mut held = self.held.lock().unwrap();
         *held = !*held;
-        *held
+        let mut authority = self.authority.lock().unwrap();
+        authority.revision += 1;
+        authority.paused = *held;
+        authority.standing()
     }
     fn place_camera(&self, game: &GameHandle, _pose: [f32; 6]) -> Result<(), Refusal> {
         self.note("place_camera");

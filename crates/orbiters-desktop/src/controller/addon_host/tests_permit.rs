@@ -544,7 +544,7 @@ fn an_effect_does_not_happen_once_anything_it_stands_on_is_gone() {
 #[test]
 fn what_is_taken_away_waits_for_the_effect_under_way() {
     for (how, take) in [
-        ("pause", (|b: &Bench, _: u64| assert!(!b.core.command(Command::Pause))) as fn(&Bench, u64)),
+        ("pause", (|b: &Bench, _: u64| assert!(b.core.command(Command::Pause).is_some())) as fn(&Bench, u64)),
         ("the session's end", |b, session| b.core.close(session)),
         ("another member", |b, _| {
             b.ctl.sign_in_for_test("b");
@@ -1044,7 +1044,7 @@ fn m6_a_shared_starts_arrival_is_the_host_s_own_to_see() {
 fn verify3_b1_claim_instance_pause_at_handoff() {
     let r = Rig::new("v3b1");
     let core = r.b.core.clone();
-    *r.b.outside.at_send.lock().unwrap() = Some(Arc::new(move || assert!(!core.command(Command::Pause))));
+    *r.b.outside.at_send.lock().unwrap() = Some(Arc::new(move || assert!(core.command(Command::Pause).is_some())));
     assert_eq!(r.a.create_private_instance(WORLD, "eu").err(), Some(Refusal::Paused));
     assert!(r.b.core.is_held());
     assert!(r.b.vrchat.lock().unwrap().is_empty(), "made after Pause returned");
@@ -1138,18 +1138,18 @@ fn verify3_b4_paused_is_said_only_when_the_host_refuses() {
     r.b.ctl.show_addon(Status { paused: Some(Paused::Held), listening: true, ..Default::default() });
     assert!(!r.b.core.is_held() && r.b.ctl.view().bridge.paused.is_none(), "said to be paused, and its effects go on");
     // The key: the app's own Pause.
-    assert!(r.a.pause_pressed());
+    assert!(r.a.pause_pressed().paused);
     assert!(r.b.core.is_held());
     r.b.ctl.show_addon(Status { paused: Some(Paused::Held), listening: true, ..Default::default() });
     assert_eq!(r.b.ctl.view().bridge.paused, Some(Paused::Held));
     assert_eq!(r.a.projects_changed(), ());
     assert_eq!(r.a.place_camera(&r.game, [1.0; 6]).err(), Some(Refusal::Paused));
-    assert!(!r.a.pause_pressed());
+    assert!(!r.a.pause_pressed().paused);
     assert_eq!(r.a.place_camera(&r.game, [1.0; 6]), Ok(()));
     // A session that is over presses nothing.
     let other = r.b.core.open();
     other.end();
-    assert!(!other.pause_pressed() && !r.b.core.is_held());
+    assert!(!other.pause_pressed().paused && !r.b.core.is_held());
 }
 
 /// B5: the person can tell every file they are asked about from any other.
@@ -1401,22 +1401,6 @@ fn a_mac_s_start_is_refused_where_there_are_several_profiles() {
     assert_eq!(reserved(), None);
 }
 
-/// BRG-19 (its sibling): permissions that cannot be made out allow nothing, and stay as they were found beside what is kept next.
-#[test]
-fn brg19_permissions_that_cannot_be_made_out_are_not_lost() {
-    let dir = folder("brg19-book");
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("addon-permissions.json");
-    let damaged = br#"{"members":{"m":{"allowed":["Pictures"#;
-    std::fs::write(&file, damaged).unwrap();
-    let mut book = consent::Book::at(Some(file.clone()));
-    assert!(book.shown(Some("m")).allowed.is_empty());
-    book.permit("m", Class::ALL[0], true).unwrap();
-    assert!(std::fs::read(&file).unwrap() != damaged);
-    assert!(std::fs::read_dir(&dir).unwrap().flatten().any(|e| std::fs::read(e.path()).is_ok_and(|b| b == damaged)));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 // ---- BRG-3, and the orders the host's interface holds ----
 
 /// BRG-3: a picture starts only while the app follows that very game, in the world the game is in: at each of the start's
@@ -1515,4 +1499,146 @@ fn brg3_nor_one_of_the_main_game() {
     });
     assert_eq!(b.started_recordings(), 1);
     b.idle();
+}
+
+/// What the app's Pause is, the add-on's is: whichever of two commands reaches it last.
+#[test]
+fn a_pause_that_reaches_the_add_on_after_its_resume_does_not_hold_it() {
+    #[derive(Default)]
+    struct Late {
+        resumed: AtomicBool,
+        arrived: Mutex<Vec<(Command, Standing)>>,
+    }
+    impl crate::addon::AddOn for Late {
+        fn command(&self, command: Command, word: Standing) {
+            if command == Command::Pause {
+                // On its way while the person goes on.
+                let until = Instant::now() + Duration::from_secs(5);
+                while !self.resumed.load(Ordering::SeqCst) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            self.arrived.lock().unwrap().push((command, word));
+            self.resumed.store(true, Ordering::SeqCst);
+        }
+        fn shutdown(&self) {}
+    }
+    let b = bench("order");
+    let a = b.core.open();
+    let late = Arc::new(Late::default());
+    *b.ctl.addon.lock().unwrap() = Some(late.clone());
+    std::thread::scope(|s| {
+        s.spawn(|| b.ctl.bridge_command(Command::Pause));
+        let until = Instant::now() + Duration::from_secs(5);
+        while !b.core.is_held() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // By its own key.
+        assert!(!a.pause_pressed().paused);
+    });
+    let arrived = late.arrived.lock().unwrap().clone();
+    assert_eq!(arrived.iter().map(|(c, _)| *c).collect::<Vec<_>>(), [Command::Resume, Command::Pause], "the other way round");
+    assert!(arrived.iter().all(|(c, word)| word.paused == (*c == Command::Pause)), "each with the word it was asked under: {arrived:?}");
+    let latest = arrived.iter().map(|(_, word)| *word).max_by_key(|w| w.revision).unwrap();
+    assert_eq!((latest, b.core.is_held()), (a.authority().standing(), false), "the app goes on, and so does whoever goes by the latest");
+    *b.ctl.addon.lock().unwrap() = None;
+}
+
+/// BRG-19 (its sibling): permissions that cannot be made out allow nothing, and stay as they were found beside what is kept next.
+#[test]
+fn brg19_permissions_that_cannot_be_made_out_are_not_lost() {
+    let dir = folder("brg19-book");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("addon-permissions.json");
+    let damaged = br#"{"members":{"m":{"allowed":["Pictures"#;
+    std::fs::write(&file, damaged).unwrap();
+    let mut book = consent::Book::at(Some(file.clone()));
+    assert!(book.shown(Some("m")).allowed.is_empty());
+    book.permit("m", Class::ALL[0], true).unwrap();
+    assert!(std::fs::read(&file).unwrap() != damaged);
+    assert!(std::fs::read_dir(&dir).unwrap().flatten().any(|e| std::fs::read(e.path()).is_ok_and(|b| b == damaged)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The app's word on the add-on's standing is numbered: each change has a later number, the same word the same one; and the
+/// key's own answer is the word it made, whatever was said meanwhile.
+#[test]
+fn every_word_of_the_app_s_has_its_number_and_a_later_one_is_never_older() {
+    let b = bench("word");
+    let a = b.core.open();
+    let first = a.authority();
+    assert!(first.allowed && first.enabled && !first.paused && first.revision > 0);
+    assert_eq!(a.authority(), first, "nothing changed");
+    let mut last = first.revision;
+    for (what, change) in [
+        ("Pause", (|b: &Bench| drop(b.core.command(Command::Pause))) as fn(&Bench)),
+        ("Resume", |b| drop(b.core.command(Command::Resume))),
+        ("the server's no", |b| b.core.grant(false)),
+        ("off", |b| b.ctl.update(|s| s.settings.experimental.vrchat_bridge = false)),
+        ("another member", |b| b.ctl.sign_in_for_test("b")),
+        ("signed out", |b| b.ctl.sign_in_for_test("a")),
+    ] {
+        change(&b);
+        let now = a.authority();
+        assert!(now.revision > last, "{what}: {now:?}");
+        last = now.revision;
+    }
+    // Pause pressed and pressed again, read and set by many at once: one order, and the last word is what is.
+    let words: Mutex<Vec<Standing>> = Mutex::default();
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                for _ in 0..50 {
+                    let word = a.pause_pressed();
+                    let read = a.authority().standing();
+                    assert!(read.revision >= word.revision, "read after it was made");
+                    words.lock().unwrap().extend([word, read]);
+                }
+            });
+        }
+    });
+    let mut words = words.into_inner().unwrap();
+    words.sort_by_key(|w| w.revision);
+    assert!(words.windows(2).all(|w| w[0].revision != w[1].revision || w[0].paused == w[1].paused), "one number, one word");
+    let made: std::collections::BTreeMap<u64, bool> = words.iter().map(|w| (w.revision, w.paused)).collect();
+    assert_eq!(made.len(), 200, "each press is a word");
+    assert!(made.values().zip(made.values().skip(1)).all(|(one, next)| one != next), "and turns it");
+    assert_eq!(*made.last_key_value().unwrap().1, b.core.is_held());
+}
+
+/// The camera's hand-off is in steps that are seen: its number is one picture's alone, and it is over when the camera goes back.
+#[test]
+fn a_camera_lease_is_lent_followed_recording_and_over() {
+    let r = Rig::new("lease");
+    let lease = || r.a.state().lent;
+    assert_eq!(lease(), None);
+    let seen: Arc<Mutex<Vec<CameraStage>>> = Arc::default();
+    let (weak, seeing) = (Arc::downgrade(&r.b.ctl), seen.clone());
+    // As each judgement of the start begins, where it stands; and the app follows the game a moment after it has the camera.
+    let core = Arc::downgrade(&r.b.core);
+    *r.b.core.between.lock().unwrap() = Some(Arc::new(move |judged: &str| {
+        let (Some(ctl), Some(core)) = (weak.upgrade(), core.upgrade()) else { return };
+        if judged == "record" {
+            let stage = core.inner.lock().unwrap().loan.as_ref().map(|l| if l.followed { CameraStage::Followed } else { CameraStage::Lent });
+            seeing.lock().unwrap().extend(stage);
+            if seeing.lock().unwrap().len() == 2 {
+                ctl.update(|s| s.vrchat.world.world_id = Some(WORLD.into()));
+            }
+        }
+    }));
+    r.b.followed();
+    r.b.ctl.update(|s| s.vrchat.world.world_id = None);
+    let picture = r.a.start_capture(&r.game, Photo3dLength::Quick, PictureMode::World).unwrap();
+    *r.b.core.between.lock().unwrap() = None;
+    let stages = seen.lock().unwrap().clone();
+    let followed = stages.iter().position(|s| *s == CameraStage::Followed).expect("followed before it is recorded");
+    assert!(followed >= 2 && stages[..followed].iter().all(|s| *s == CameraStage::Lent) && stages[followed..].iter().all(|s| *s == CameraStage::Followed), "{stages:?}");
+    let first = lease().expect("lent");
+    assert_eq!((&first.game, &first.stage), (&r.game, &CameraStage::Recording(picture)));
+    r.b.idle();
+    r.b.core.tick();
+    assert_eq!(lease(), None, "the picture is saved: over");
+    r.a.start_capture(&r.game, Photo3dLength::Quick, PictureMode::World).unwrap();
+    assert!(lease().unwrap().number > first.number, "another picture's is another");
+    r.b.idle();
 }

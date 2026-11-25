@@ -2,8 +2,6 @@
 //! (controller/shares.rs `share`, its upload records, the same files), without a notice for each: for hundreds of them while
 //! nobody watches. The library and the Map explorer are refreshed after each all the same.
 
-// Without the add-on (the feature `bridge` off) nothing asks for most of this; its tests still run.
-#![cfg_attr(not(feature = "bridge"), allow(dead_code))]
 
 use super::Controller;
 use super::through::{Leave, Sending};

@@ -4,27 +4,62 @@ use super::front_door::clients::{Change, Client, ClientStatus};
 use serde::{Deserialize, Serialize};
 
 /// The hotkey that pauses an agent, as the person reads it.
-#[cfg_attr(not(feature = "bridge"), allow(dead_code))]
 pub const HOTKEY: &str = "Ctrl+Alt+F12";
 
-/// Whether the add-on is there at all.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// Where the add-on is, between not being there and running: as the app itself verified it, whatever the add-on says.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "at", rename_all = "snake_case")]
 pub enum Part {
-    Included,
-    /// This build of the app has none.
-    NotIncluded,
+    /// None is installed, and none is offered to this account for this computer (the server says no more than that).
+    #[default]
+    None,
+    /// None is installed, and whether one is offered is not known: nothing that counts answered.
+    Unknown,
+    /// One is offered: its version, and how much it would fetch.
+    Offered { version: String, bytes: u64 },
+    /// It is being fetched and checked: how much of how much.
+    Getting { version: String, bytes: u64, of: u64 },
+    /// Installed.
+    Installed { version: String, run: Run, update: Option<String> },
 }
 
-/// What this build has.
-impl Default for Part {
-    fn default() -> Self {
-        if super::INCLUDED {
-            Self::Included
-        } else {
-            Self::NotIncluded
-        }
+impl Part {
+    pub fn installed(&self) -> bool {
+        matches!(self, Self::Installed { .. })
     }
+}
+
+/// Whether the installed add-on runs, and why not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "run", rename_all = "snake_case")]
+pub enum Run {
+    /// It is not asked for: off in Settings, or not for this account.
+    Off,
+    /// The server is asked first, or it is starting.
+    Starting,
+    Running,
+    /// It may not run, or does not: why.
+    Not { why: Why },
+}
+
+/// Why an installed add-on does not run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub enum Why {
+    /// The server has not answered lately, or said no.
+    NotAnswered,
+    /// What is allowed no longer has this version (or has not yet): an update, or a newer Orbiters - N4N0, may.
+    NotAllowed,
+    /// It speaks another protocol than this Orbiters - N4N0.
+    Protocol,
+    /// What says it is allowed is over, and no newer one came.
+    Over,
+    /// This computer's clock is before a time already seen.
+    Clock,
+    /// Its files are not the ones that were verified.
+    Files,
+    /// It ended by itself, or would not start: again and again.
+    Ends { said: String },
 }
 
 /// What of the add-on's reaches outside this computer's own VRChats, and so asks the person.
@@ -46,8 +81,7 @@ pub enum Class {
 }
 
 impl Class {
-    #[cfg_attr(not(feature = "bridge"), allow(dead_code))]
-    pub const ALL: [Self; 6] = [Self::Instances, Self::Labels, Self::Publish, Self::Delete, Self::Environment, Self::Pictures];
+        pub const ALL: [Self; 6] = [Self::Instances, Self::Labels, Self::Publish, Self::Delete, Self::Environment, Self::Pictures];
 
     /// Whether the person may allow it once and for all; the others are answered one by one.
     pub fn standing(self) -> bool {
@@ -247,9 +281,12 @@ pub struct ClientSeen {
 /// says has the feature, and only over the app's own link to its window.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Status {
-    /// Whether the add-on is there.
+    /// Where the add-on is.
     #[serde(default)]
     pub part: Part,
+    /// Why it was not installed, when it was asked to be.
+    #[serde(default)]
+    pub install_failed: Option<String>,
     /// The server says this account has the feature (recently enough): Settings shows the Experimental section.
     pub allowed: bool,
     pub listening: bool,
@@ -289,8 +326,36 @@ impl Status {
     /// Whether Settings has a card for it: the account has the feature, or (without the add-on) something of it is left on this
     /// computer that the person can turn off, put right or take away.
     pub fn shown(&self) -> bool {
-        self.allowed || (self.part == Part::NotIncluded && (self.listening || self.keys_unreadable || self.saved || self.problem.is_some()))
+        self.allowed || (!self.part.installed() && (self.listening || self.keys_unreadable || self.saved || self.problem.is_some()))
     }
+}
+
+/// What the add-on says of itself, whole: what it alone knows. The rest of [`Status`] is the app's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Said {
+    /// It hears the person and its guard runs: a client's requests can be given to it.
+    pub open: bool,
+    /// Why not, although it is on.
+    pub problem: Option<String>,
+    pub client: Option<ClientSeen>,
+    pub paused: Option<Paused>,
+    pub acting: bool,
+    pub log: Vec<LogLine>,
+    pub hotkey_taken: bool,
+    pub capabilities: Capabilities,
+    pub screen_recording: Option<bool>,
+}
+
+/// What of the person's the add-on does itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Order {
+    /// Takes control back: releases input, ends what runs, and lets the game be.
+    Stop,
+    Pause,
+    Resume,
+    /// macOS: asks for the Screen Recording permission, for the process that captures.
+    AllowScreenRecording,
 }
 
 /// What Settings asks of the service.
@@ -316,6 +381,25 @@ pub enum Command {
     Permission { class: Class, on: bool },
     /// The person's answer to a request. The app's own too.
     Answer { request: u64, allow: bool },
+    /// Fetches, checks and installs the add-on the server offers, or the newer one.
+    Install,
+    /// Leaves that off.
+    CancelInstall,
+    /// Takes the installed add-on off this computer.
+    Uninstall,
+}
+
+impl Command {
+    /// What of it is the add-on's.
+    pub fn order(self) -> Option<Order> {
+        match self {
+            Self::Stop => Some(Order::Stop),
+            Self::Pause => Some(Order::Pause),
+            Self::Resume => Some(Order::Resume),
+            Self::AllowScreenRecording => Some(Order::AllowScreenRecording),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -324,21 +408,23 @@ mod tests {
 
     #[test]
     fn a_card_is_shown_to_those_who_have_it_or_have_something_left_of_it() {
-        let integrated = Status { part: Part::Included, ..Default::default() };
-        assert!(!integrated.shown(), "an account without it sees no trace of it");
-        assert!(Status { allowed: true, ..integrated.clone() }.shown());
-        assert!(!Status { problem: Some("x".into()), listening: true, ..integrated }.shown());
-        let absent = Status { part: Part::NotIncluded, ..Default::default() };
-        assert!(!absent.shown());
-        assert!(Status { listening: true, ..absent.clone() }.shown(), "something answers here: it can be turned off");
-        assert!(Status { keys_unreadable: true, ..absent.clone() }.shown());
-        assert!(Status { problem: Some("the port is taken".into()), ..absent.clone() }.shown(), "on, and it cannot listen");
-        assert!(Status { saved: true, ..absent.clone() }.shown(), "off, and a client may still have it: it can be looked at and taken away");
-        assert!(Status { allowed: true, ..absent }.shown(), "told that this build has none");
-        // A status sent without the part is of what this build is.
+        let run = Run::Running;
+        let installed = Status { part: Part::Installed { version: "1.0.0".into(), run, update: None }, ..Default::default() };
+        assert!(!installed.shown(), "an account without it sees no trace of it");
+        assert!(Status { allowed: true, ..installed.clone() }.shown());
+        assert!(!Status { problem: Some("x".into()), listening: true, ..installed }.shown());
+        for part in [Part::None, Part::Unknown, Part::Offered { version: "1.0.0".into(), bytes: 1 }] {
+            let absent = Status { part, ..Default::default() };
+            assert!(!absent.shown());
+            assert!(Status { listening: true, ..absent.clone() }.shown(), "something answers here: it can be turned off");
+            assert!(Status { keys_unreadable: true, ..absent.clone() }.shown());
+            assert!(Status { problem: Some("the port is taken".into()), ..absent.clone() }.shown(), "on, and it cannot listen");
+            assert!(Status { saved: true, ..absent.clone() }.shown(), "off, and a client may still have it: it can be looked at and taken away");
+            assert!(Status { allowed: true, ..absent }.shown(), "told that there is none");
+        }
+        // A status sent without the part says none.
         let mut old = serde_json::to_value(Status::default()).unwrap();
         old.as_object_mut().unwrap().remove("part");
-        assert_eq!(serde_json::from_value::<Status>(old).unwrap().part, Part::default());
-        assert_eq!(Part::default() == Part::Included, crate::addon::INCLUDED);
+        assert_eq!(serde_json::from_value::<Status>(old).unwrap().part, Part::None);
     }
 }

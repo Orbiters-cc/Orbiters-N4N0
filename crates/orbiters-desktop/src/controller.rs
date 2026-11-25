@@ -217,7 +217,7 @@ pub struct Controller {
     /// What the app holds for its add-on, in the tray service once it started.
     addon_host: Mutex<Option<Arc<addon_host::Core>>>,
     /// The add-on (`crate::addon`), in the tray service once it started.
-    addon: Mutex<Option<Arc<dyn crate::addon::AddOn>>>,
+    addon: Mutex<Option<Arc<dyn crate::addon::Manages>>>,
     /// The VRChats on this computer, and the one the app follows (`crate::roster`).
     pub(crate) sides: Arc<crate::roster::Sides>,
     /// The VRChat the app's OSC, camera evidence and capture were last pointed at ([`Controller::follow_target`]).

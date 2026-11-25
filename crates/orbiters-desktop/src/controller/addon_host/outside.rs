@@ -8,6 +8,7 @@ use crate::controller::launcher::{MacMachine, Machine};
 use crate::controller::paced_publish::Job;
 use crate::controller::through::Through;
 use crate::roster::SideMark;
+use crate::worlds;
 use orbiters_core::handoff::Handoff;
 use orbiters_core::osc::{Latest, OscValue};
 use orbiters_core::world_feedback::Origin;
@@ -178,7 +179,7 @@ impl Outside for Real {
 
 /// What this computer has of the person's worlds, as the host reads it: their library, their projects, their upload records.
 pub(super) trait Library: Send + Sync {
-    fn world(&self, ctl: &Shared, world: &str) -> Option<crate::worlds::VisitedWorld>;
+    fn world(&self, ctl: &Shared, world: &str) -> Option<worlds::VisitedWorld>;
     /// Whether a Unity project here makes that world.
     fn is_projects_world(&self, world: &str) -> bool;
     /// The capture in `dir` as Photos & captures shares it.
@@ -199,9 +200,9 @@ pub(super) trait Library: Send + Sync {
 pub(super) struct Here;
 
 impl Library for Here {
-    fn world(&self, ctl: &Shared, world: &str) -> Option<crate::worlds::VisitedWorld> {
+    fn world(&self, ctl: &Shared, world: &str) -> Option<worlds::VisitedWorld> {
         let sessions_dir = ctl.with_settings(|s| s.sessions_dir.clone());
-        crate::worlds::load(&sessions_dir).into_iter().find(|w| w.id == world)
+        worlds::load(&sessions_dir).into_iter().find(|w| w.id == world)
     }
 
     fn is_projects_world(&self, world: &str) -> bool {

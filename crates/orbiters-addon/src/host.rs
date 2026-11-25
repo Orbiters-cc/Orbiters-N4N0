@@ -29,14 +29,10 @@
 //! - **Leases, not states.** A start reserved, the camera lent: bounded, released when the session ends, and the person's
 //!   before anybody's. Nothing queued outlives the identity or the session it was asked under.
 
-// Without the add-on (the feature `bridge` off) nothing asks for most of this, nor for a Mac's part of it elsewhere; its tests
-// still run.
-#![cfg_attr(any(not(feature = "bridge"), not(target_os = "macos")), allow(dead_code))]
-
 use orbiters_core::maps::WorldList;
 use orbiters_core::settings::{Photo3dLength, PictureMode};
 pub use super::shown::Class;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -44,12 +40,13 @@ use std::time::Duration;
 macro_rules! handles {
     ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
         $(#[$doc])*
-        #[derive(Clone, PartialEq, Eq, Hash)]
+        #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
         pub struct $name(uuid::Uuid);
 
         impl $name {
             /// A new one, not to be guessed (122 bits of the system's random source).
-            pub(crate) fn issue() -> Self {
+            pub fn issue() -> Self {
                 Self(uuid::Uuid::new_v4())
             }
         }
@@ -77,7 +74,7 @@ handles! {
 }
 
 /// Why a request was not done.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Refusal {
     /// The app is closing.
     Closing,
@@ -85,6 +82,8 @@ pub enum Refusal {
     NotAuthorised,
     /// The person paused it in Settings.
     Paused,
+    /// Asked under a word of the app's since taken back ([`Authority::withdrawn`]): paused, off or another's meanwhile.
+    Stale,
     /// The session this came from ended.
     SessionOver,
     /// Not through a handle issued to this session, under this identity: nothing was done.
@@ -170,7 +169,7 @@ pub enum Refusal {
 }
 
 /// What VRChat's API answered instead of doing it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VrchatRefusal {
     RateLimited(Duration),
     SignedOut,
@@ -181,11 +180,15 @@ pub enum VrchatRefusal {
 }
 
 /// Whether the add-on may act now, and for whom.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Authority {
     /// The number of this word of the app's. Any change of the rest has a later one; of two, the one with the later number is
     /// what holds, whichever arrived last.
     pub revision: u64,
+    /// The last of them that took something back (a Pause, off, the server's no, another identity): what was asked under an
+    /// earlier one is refused, even once all is allowed again.
+    #[serde(default)]
+    pub withdrawn: u64,
     /// The identity signed in to Orbiters, as its epoch (`controller/identity.rs`): what was issued under another is void.
     /// `None`: nobody is signed in.
     pub epoch: Option<u64>,
@@ -207,7 +210,7 @@ impl Authority {
 }
 
 /// Whether the add-on is paused, as of the app's word `revision` ([`Authority::revision`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Standing {
     pub revision: u64,
     pub paused: bool,
@@ -216,7 +219,7 @@ pub struct Standing {
 /// The app's camera, lent to one of the add-on's games for one picture. It goes through its stages in this order and no other
 /// way, and is over at any of them when the camera is the person's again, the session or the identity is gone, or its time is
 /// up: then there is none, and whatever was going to be done under that number is refused.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CameraLease {
     /// Never another's: one that is over is never had again, and nothing done under it counts for the next.
     pub number: u64,
@@ -224,7 +227,7 @@ pub struct CameraLease {
     pub stage: CameraStage,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CameraStage {
     /// Its camera is routed to that game; the app does not follow the game yet, and nothing is recorded.
     Lent,
@@ -235,7 +238,7 @@ pub enum CameraStage {
 }
 
 /// One of this session's own VRChats, as the roster has it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GameLine {
     pub pid: u32,
     pub profile: u32,
@@ -249,7 +252,7 @@ pub struct GameLine {
 }
 
 /// What Settings allows.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     /// VRChats of the add-on's at once.
     pub sessions: u8,
@@ -259,7 +262,7 @@ pub struct Limits {
 
 /// What the add-on reads of the app, at one moment: nothing while it may not act, and never the person's account names,
 /// their VRChat's place, their files or anybody's credentials.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     /// The VRChat account signed in in Settings, by its id alone: what its private instances are checked against.
     pub vrchat_user: Option<String>,
@@ -284,7 +287,7 @@ pub struct State {
 }
 
 /// The reconstruction of one of the add-on's pictures, running now.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReconstructionSeen {
     pub capture: CaptureHandle,
     pub stage: String,
@@ -292,7 +295,7 @@ pub struct ReconstructionSeen {
 }
 
 /// What a recording of the add-on's looks like.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CaptureSeen {
     /// `idle`, `starting`, `recording`, `paused` or `stopping`.
     pub state: String,
@@ -308,14 +311,14 @@ pub struct CaptureSeen {
 }
 
 /// One of the add-on's own pictures.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OwnCapture {
     pub handle: CaptureHandle,
     pub dir: PathBuf,
 }
 
 /// One of the add-on's own games, as the app sees it for itself.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GameSeen {
     pub profile: u32,
     /// Running, as the process with this id started at `born` (Unix seconds): proven to be this start's.
@@ -345,7 +348,7 @@ pub struct GameSeen {
 }
 
 /// Where a game is, as its own log says.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Place {
     pub world_id: Option<String>,
     pub world_name: Option<String>,
@@ -358,7 +361,7 @@ pub struct Place {
 }
 
 /// VRChat's camera in one of the add-on's games.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CameraSeen {
     /// `None`: VRChat does not say.
     pub open: Option<bool>,
@@ -368,29 +371,29 @@ pub struct CameraSeen {
 }
 
 /// A page of worlds, and whether another follows.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WorldPage {
     pub worlds: Vec<WorldCard>,
     pub more: bool,
 }
 
 /// A world that can be picked.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorldCard {
     pub id: String,
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
     /// People in it now, when VRChat said.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occupants: Option<u32>,
     /// When this account was last there (Unix seconds), from the visited worlds.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_visit: Option<u64>,
 }
 
 /// Which worlds.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorldQuery {
     /// One of VRChat's lists, a search, a favourite group.
     List(WorldList),
@@ -399,7 +402,7 @@ pub enum WorldQuery {
 }
 
 /// A private instance made for the add-on.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Made {
     pub handle: InstanceHandle,
     /// Its id, as its game's log will say it.
@@ -407,7 +410,7 @@ pub struct Made {
 }
 
 /// Which VRChat a start is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Seat {
     /// The app's own account's, on VRChat's default ports: only while the person runs none on that profile.
     Main { profile: u32, vr: bool },
@@ -418,7 +421,7 @@ pub enum Seat {
 }
 
 /// Where a start goes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum To {
     /// The account's home ([`Seat::Beside`] only: the app could not tell it from the person's otherwise).
     Home,
@@ -429,7 +432,7 @@ pub enum To {
 }
 
 /// A start, whole: the app makes the command line.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Start {
     pub seat: Seat,
     pub to: To,
@@ -439,7 +442,7 @@ pub struct Start {
 }
 
 /// A shared start as it stands.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchSeen {
     /// The process that runs the game, and its session, as the engine records them.
     pub launcher: Option<u32>,
@@ -456,7 +459,7 @@ pub struct LaunchSeen {
 }
 
 /// The Orbiters environment the app talks to now.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvironmentSeen {
     pub development: bool,
     /// An Orbiters account is signed in there, and one is saved for the other environment.
@@ -467,7 +470,7 @@ pub struct EnvironmentSeen {
 }
 
 /// Where a 3D picture's publishing stands.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum PublishSeen {
     /// Not published to the active environment from this computer.
@@ -484,16 +487,16 @@ pub enum PublishSeen {
 }
 
 /// A drive the pictures use, and what is free on it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DiskSeen {
     pub drive: String,
     pub free_gb: f64,
     /// What it holds for the pictures: `pictures` (the captures folder), `app` (Orbiters - N4N0's data and logs).
-    pub holds: Vec<&'static str>,
+    pub holds: Vec<String>,
 }
 
 /// The labels of a world none of whose comments, likes or people are the add-on's to read.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LabelsSeen {
     /// Not read from Orbiters yet.
     pub loading: bool,
@@ -505,7 +508,7 @@ pub struct LabelsSeen {
 }
 
 /// What this computer has of a Unity project's world that could be shared.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MediaSeen {
     pub name: Option<String>,
     pub captures: Vec<CaptureMedia>,
@@ -516,7 +519,7 @@ pub struct MediaSeen {
     pub shares: Vec<ShareSeen>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CaptureMedia {
     pub handle: MediaHandle,
     /// Its folder's name.
@@ -526,7 +529,7 @@ pub struct CaptureMedia {
     pub splats: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PictureMedia {
     pub handle: MediaHandle,
     /// Its file's name.
@@ -534,10 +537,10 @@ pub struct PictureMedia {
 }
 
 /// A share of a world's media.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShareSeen {
-    pub what: &'static str,
-    pub state: &'static str,
+    pub what: String,
+    pub state: String,
     pub sent: u64,
     pub total: u64,
 }
@@ -640,7 +643,7 @@ pub trait Host: Send + Sync {
     fn projects_changed(&self);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "fake"))]
 pub mod fake;
 
 #[cfg(test)]

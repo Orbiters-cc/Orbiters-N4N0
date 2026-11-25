@@ -10,9 +10,10 @@
 //! object: nothing here streams, and no stream is offered. A client that goes away during a call is noticed on its socket
 //! and the call ends, releasing what it held.
 //!
-//! What answers behind it is an [`Answers`]: the add-on, or [`closed::Closed`] where there is none. The address, the token
+//! What answers behind it is an [`Answers`]: the add-on ([`behind::Behind`]), or [`closed::Closed`] where there is none. The address, the token
 //! ([`keys`]) and what each client has of them ([`clients`]) are the app's either way.
 
+pub mod behind;
 pub mod clients;
 pub mod closed;
 pub mod keys;
@@ -104,7 +105,7 @@ impl Server {
 
     /// [`Server::start`] with its sockets looked at every `look` ([`LOOK_EVERY`]): a test makes it long, so that whether an
     /// answer waits for a look is plain whatever the speed of the machine.
-    pub(crate) fn start_looking_every(answers: Arc<dyn Answers>, port: u16, token: String, look: Duration) -> std::io::Result<Self> {
+    pub fn start_looking_every(answers: Arc<dyn Answers>, port: u16, token: String, look: Duration) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", port))?;
         let port = listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
@@ -221,7 +222,13 @@ pub fn origin_ok(origin: Option<&str>, port: u16) -> bool {
 /// Whether the `Authorization` header holds the token, compared in constant time.
 pub fn token_ok(header: Option<&str>, token: &str) -> bool {
     let Some(given) = header.and_then(|h| h.trim().strip_prefix("Bearer ")) else { return false };
-    !token.is_empty() && crate::ipc::same_token(given.trim(), token)
+    !token.is_empty() && same_token(given.trim(), token)
+}
+
+/// Whether a token is the one there is, in a time that does not depend on where they differ.
+pub fn same_token(given: &str, expected: &str) -> bool {
+    let (a, b) = (given.as_bytes(), expected.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// One connection: its requests, one after the other.

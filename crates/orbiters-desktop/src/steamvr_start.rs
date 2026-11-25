@@ -46,8 +46,8 @@ pub fn ready_session() -> Option<Session> {
     ready.then_some(server)
 }
 
-/// Whether the SteamVR that runs is the developer VR sandbox's (`tools/vr-sandbox`, an emulated headset that a VR session of
-/// the add-on drives, docs/vr-sandbox.md): its driver is the one external driver in `openvrpaths.vrpath`. The app
+/// Whether the SteamVR that runs is the developer VR sandbox's (an emulated headset, which a VR session of
+/// the add-on uses): its driver is the one external driver in `openvrpaths.vrpath`. The app
 /// then leaves it alone, as if no SteamVR ran (no overlay, no sound devices, no SteamVR start choice): it is not the
 /// person's VR, and the person goes on working beside it (nofocus, 2026-11-15).
 pub fn sandbox_runs() -> bool {

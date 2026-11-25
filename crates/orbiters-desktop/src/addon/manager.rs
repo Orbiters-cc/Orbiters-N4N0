@@ -1,0 +1,797 @@
+//! The add-on's manager: asks Orbiters whether this account may have it, fetches, checks and installs it when the person says so, runs
+//! the one that was verified, and keeps it running while it may. What an answer, a file or a clock comes to is decided by
+//! `orbiters_addon::package`; what is kept is [`super::store`]'s; what the add-on may do is the host's, never decided here.
+//!
+//! One session of the host's for each program started: over as the program is.
+
+use super::door::{Door, For};
+use super::fetch::{self, Account, NotFetched};
+use super::run::{self, Ends, Running, Starts};
+use super::store::{self, Kept, Store};
+use super::Manages;
+use orbiters_addon::front_door::clients::Registrations;
+use orbiters_addon::front_door::closed::Closed;
+use orbiters_addon::host::{Authority, Host, Standing};
+use orbiters_addon::package::decide::{step, Answer, Event, Here, Memory, Outcome, State};
+use orbiters_addon::package::documents::{Environment, Keys, Manifest, Platform};
+use orbiters_addon::shown::{Command, Part, Run, Said, Status, Why};
+use orbiters_addon::wire::{app, PROTOCOL};
+use orbiters_addon::AddOn as _;
+use orbiters_i18n::tr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant, SystemTime};
+
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// A look this late after the one before: the computer slept (or this process did not run, which is the same to whoever waits).
+const SLEPT: Duration = Duration::from_secs(20);
+/// How soon the manifest route is asked again, where nothing says sooner: what is installed is wanted, and it did not answer.
+const ASK_AGAIN: Duration = Duration::from_secs(30);
+/// How long a program has to end once it is told to.
+const END_WITHIN: Duration = Duration::from_secs(4);
+/// Ended by itself this often within [`ENDS_IN`]: it is left alone for [`REST`].
+const ENDS_MOST: usize = 3;
+const ENDS_IN: Duration = Duration::from_secs(120);
+const REST: Duration = Duration::from_secs(300);
+
+/// What the manager asks of the app.
+pub trait App: Send + Sync {
+    /// The app's word on the add-on, now.
+    fn authority(&self) -> Authority;
+    /// A new session of the host's, for a program about to be spoken to.
+    fn session(&self) -> Arc<dyn Host>;
+    /// The account of that identity, to ask Orbiters as.
+    fn account(&self, epoch: u64) -> Option<Account>;
+    fn environment(&self) -> Environment;
+    fn publish(&self, status: Status);
+}
+
+/// The time, for tests.
+pub trait Clock: Send + Sync {
+    /// Unix milliseconds.
+    fn now(&self) -> i64;
+    /// The monotonic clock's.
+    fn mono(&self) -> i64;
+}
+
+struct Real(Instant);
+
+impl Clock for Real {
+    fn now(&self) -> i64 {
+        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+    }
+    fn mono(&self) -> i64 {
+        self.0.elapsed().as_millis() as i64
+    }
+}
+
+/// What the manager stands on: the real ones, or a test's.
+pub struct Parts {
+    pub app: Arc<dyn App>,
+    pub starts: Arc<dyn Starts>,
+    pub clock: Arc<dyn Clock>,
+    pub keys: Arc<dyn Fn(Environment) -> Keys + Send + Sync>,
+    pub store: Arc<dyn Fn(Environment) -> Store + Send + Sync>,
+    pub platform: Option<Platform>,
+    pub keys_file: PathBuf,
+    pub clients: Arc<Registrations>,
+}
+
+/// A package being fetched.
+struct Getting {
+    digest: String,
+    /// Where to.
+    staging: PathBuf,
+    version: String,
+    of: u64,
+    got: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+}
+
+/// The program running.
+struct Now {
+    /// Which start it is.
+    id: u64,
+    link: Arc<app::Link>,
+    program: Box<dyn Ends>,
+    /// What it says of itself, from its first words on.
+    said: Arc<Mutex<Said>>,
+}
+
+impl Now {
+    fn said(&self) -> Said {
+        self.said.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// It is there, and takes what clients ask.
+    fn open(&self) -> bool {
+        self.link.alive() && self.said.lock().unwrap_or_else(|e| e.into_inner()).open
+    }
+}
+
+struct Inner {
+    here: Option<Here>,
+    store: Store,
+    state: State,
+    memory: Memory,
+    /// The identity all of this is under.
+    who: Option<u64>,
+    /// When the route was asked last, and what came of it: whether it said no, or answered something that counts.
+    asked: Option<Instant>,
+    asking: bool,
+    ask_now: bool,
+    answered: bool,
+    /// The person asked for it to be installed.
+    wanted: bool,
+    getting: Option<Getting>,
+    install_failed: Option<String>,
+    starting: bool,
+    running: Option<Now>,
+    /// Programs told to end that have not yet: the next one waits for them.
+    ending: Arc<AtomicUsize>,
+    /// Why the last start did not come to run.
+    not: Option<Why>,
+    /// When it ended by itself lately, and until when it is left alone.
+    ended: Vec<Instant>,
+    rest_until: Option<Instant>,
+    looked: Instant,
+}
+
+/// A program that was met: which start it is, the line to it, its end, what it says of itself.
+type Met = (u64, app::Link, Box<dyn Ends>, Arc<Mutex<Said>>);
+
+pub struct Manager {
+    parts: Parts,
+    door: Door,
+    inner: Arc<Mutex<Inner>>,
+    starts: AtomicU64,
+    over: AtomicBool,
+    me: Weak<Manager>,
+}
+
+impl Manager {
+    /// The real one, on a thread of its own for the life of the process.
+    pub fn start(app: Arc<dyn App>) -> Arc<Self> {
+        let keys = |environment: Environment| {
+            Keys::of(match environment {
+                Environment::Prod => orbiters_addon::package::PRODUCTION_KEYS,
+                Environment::Dev => orbiters_addon::package::DEVELOPMENT_KEYS,
+            })
+        };
+        let manager = Self::new(Parts {
+            app,
+            starts: Arc::new(run::Verified),
+            clock: Arc::new(Real(Instant::now())),
+            keys: Arc::new(keys),
+            store: Arc::new(Store::of),
+            platform: Platform::here(),
+            keys_file: orbiters_addon::front_door::keys::Keys::file(),
+            clients: Registrations::real(Box::new(|_, _| {})),
+        });
+        let weak = Arc::downgrade(&manager);
+        let _ = std::thread::Builder::new().name("addon-manager".into()).spawn(move || loop {
+            let Some(me) = weak.upgrade().filter(|me| !me.over.load(Ordering::Relaxed)) else { break };
+            me.tick();
+            drop(me);
+            std::thread::sleep(LOOK_EVERY);
+        });
+        manager
+    }
+
+    pub fn new(parts: Parts) -> Arc<Self> {
+        let environment = parts.app.environment();
+        let inner = Arc::new(Mutex::new(Inner {
+            here: None,
+            store: (parts.store)(environment),
+            state: State::default(),
+            memory: Memory::default(),
+            who: None,
+            asked: None,
+            asking: false,
+            ask_now: false,
+            answered: false,
+            wanted: false,
+            getting: None,
+            install_failed: None,
+            starting: false,
+            running: None,
+            not: None,
+            ended: Vec::new(),
+            rest_until: None,
+            ending: Arc::default(),
+            looked: Instant::now(),
+        }));
+        let answering = Arc::downgrade(&inner);
+        let who = Box::new(move || {
+            let inner = answering.upgrade().ok_or(Closed::NotRunning)?;
+            let inner = inner.lock().unwrap();
+            match &inner.running {
+                Some(now) if now.open() => Ok(now.link.clone()),
+                _ if inner.state.installed.is_some() => Err(Closed::NotRunning),
+                _ => Err(Closed::NotInstalled),
+            }
+        });
+        let door = Door::new(parts.keys_file.clone(), parts.clients.clone(), who);
+        let manager = Arc::new_cyclic(|me: &Weak<Self>| Self { door, inner, starts: AtomicU64::new(0), over: AtomicBool::new(false), me: me.clone(), parts });
+        manager.load(&mut manager.lock(), environment);
+        manager
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What is kept for `environment`, read: nothing of another's is gone by.
+    fn load(&self, inner: &mut Inner, environment: Environment) {
+        inner.store = (self.parts.store)(environment);
+        inner.here = self.parts.platform.map(|platform| Here { environment, platform, protocol: PROTOCOL, keys: (self.parts.keys)(environment) });
+        (inner.state, inner.memory) = (State::default(), Memory::default());
+        let Some(here) = inner.here.clone() else { return };
+        match inner.store.read(&here.keys) {
+            Kept::State(state) => {
+                inner.state = state;
+                self.happens(inner, &Event::Restart);
+            }
+            Kept::Lost(kept) => drop(self.happens(inner, &Event::StateLost { kept })),
+        }
+        inner.store.tidy(&inner.state);
+    }
+
+    /// What comes of `event`, kept before it is acted on. What cannot be kept is not gone by: nothing runs and nothing is installed.
+    fn happens(&self, inner: &mut Inner, event: &Event) -> Outcome {
+        let Some(here) = inner.here.clone() else { return Outcome::default() };
+        let before = inner.state.clone();
+        let out = step(&here, &mut inner.state, &mut inner.memory, event, self.parts.clock.now(), self.parts.clock.mono());
+        if let Some(digest) = &out.install {
+            return self.install(inner, before, digest, out.clone());
+        }
+        if inner.state != before && inner.store.keep(&inner.state).is_err() {
+            inner.state = before;
+            inner.memory = Memory::default();
+            return Outcome::default();
+        }
+        out
+    }
+
+    /// The package `digest` was offered again after all of it was verified: its folder is put in its place, and then it is the
+    /// installed one.
+    fn install(&self, inner: &mut Inner, before: State, digest: &str, out: Outcome) -> Outcome {
+        let manifest = inner.state.installed.as_ref().map(|i| i.manifest.clone()).unwrap_or_default();
+        inner.wanted = false;
+        let staged = inner.getting.take().map(|g| g.staging);
+        let placed = staged.as_ref().is_some_and(|staged| inner.store.place(staged, digest, &manifest).is_ok());
+        if !placed || inner.store.keep(&inner.state).is_err() {
+            if let Some(staged) = staged {
+                let _ = inner.store.discard(&staged);
+            }
+            let _ = inner.store.remove(digest);
+            inner.state = before;
+            inner.memory = Memory::default();
+            inner.install_failed = Some(tr("It could not be put in its place on this computer.").into());
+            return Outcome::default();
+        }
+        inner.install_failed = None;
+        (inner.not, inner.rest_until) = (None, None);
+        inner.ended.clear();
+        // The one before it ends: the new one starts in its place.
+        self.stop(inner);
+        out
+    }
+
+    // ---- the program ----
+
+    /// Ends the program, if it runs: told to, and ended when it does not.
+    fn stop(&self, inner: &mut Inner) {
+        let Some(mut now) = inner.running.take() else { return };
+        now.link.quit();
+        let (link, ending) = (now.link.clone(), inner.ending.clone());
+        ending.fetch_add(1, Ordering::SeqCst);
+        let waiting = std::thread::Builder::new().name("addon-end".into()).spawn(move || {
+            let until = Instant::now() + END_WITHIN;
+            while !now.program.ended() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            now.program.end();
+            now.link.ended();
+            ending.fetch_sub(1, Ordering::SeqCst);
+        });
+        if waiting.is_err() {
+            // (the program ends with its pipes)
+            link.ended();
+            inner.ending.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Starts the installed program, on a thread of its own: its files are read again and held until it runs.
+    fn begin(&self, inner: &mut Inner) {
+        let (Some(here), Some(installed)) = (inner.here.clone(), inner.state.installed.clone()) else { return };
+        let Some(manifest) = here.installed(&inner.state) else { return };
+        inner.starting = true;
+        let (me, who) = (self.me.clone(), inner.who);
+        let started = std::thread::Builder::new().name("addon-start".into()).spawn(move || {
+            if let Some(me) = me.upgrade() {
+                me.begun(who, &installed.package_digest, &manifest);
+            }
+        });
+        if started.is_err() {
+            inner.starting = false;
+        }
+    }
+
+    fn begun(&self, who: Option<u64>, digest: &str, manifest: &Manifest) {
+        let store = (self.parts.store)(manifest.environment);
+        let met = self.meet(&store, digest, manifest);
+        let mut inner = self.lock();
+        inner.starting = false;
+        match met {
+            Err(why) => self.ended_early(&mut inner, why),
+            Ok((id, link, mut program, said)) => {
+                let still = inner.who == who && inner.state.installed.as_ref().is_some_and(|i| i.package_digest == digest) && !self.over.load(Ordering::SeqCst);
+                if still && self.happens(&mut inner, &Event::Check).run && link.alive() {
+                    inner.not = None;
+                    inner.running = Some(Now { id, link: Arc::new(link), program, said });
+                } else {
+                    // Not any more: taken back while it started.
+                    drop(inner);
+                    link.quit();
+                    program.end();
+                    link.ended();
+                }
+            }
+        }
+    }
+
+    fn meet(&self, store: &Store, digest: &str, manifest: &Manifest) -> Result<Met, Why> {
+        let held = store.held(digest, manifest).ok_or(Why::Files)?;
+        if !run::signed(&held.folder, manifest.mac.as_ref()) {
+            return Err(Why::Files);
+        }
+        let Running { from, out, mut program } = self.parts.starts.start(&held).map_err(|e| Why::Ends { said: e.to_string() })?;
+        let id = self.starts.fetch_add(1, Ordering::SeqCst) + 1;
+        let secret = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        let said: Arc<Mutex<Said>> = Arc::default();
+        let hears = Arc::new(Hears { id, inner: Arc::downgrade(&self.inner), said: said.clone() });
+        let met = app::meet(from, out, &secret, orbiters_core::app_version(), self.parts.app.session(), hears);
+        // Its files are its own from here: what runs is what was read.
+        drop(held);
+        match met {
+            Ok(link) => Ok((id, link, program, said)),
+            Err(not) => {
+                program.end();
+                Err(match not {
+                    app::NotMet::Protocol(..) => Why::Protocol,
+                    app::NotMet::Silent => Why::Ends { said: tr("It did not answer.").into() },
+                    app::NotMet::Stranger => Why::Files,
+                })
+            }
+        }
+    }
+
+    /// It ended by itself, or would not start: left alone a while when that is all it does.
+    fn ended_early(&self, inner: &mut Inner, why: Why) {
+        inner.memory.running = false;
+        let now = Instant::now();
+        inner.ended.retain(|at| now.duration_since(*at) < ENDS_IN);
+        inner.ended.push(now);
+        let again = matches!(why, Why::Ends { .. }) && inner.ended.len() < ENDS_MOST;
+        inner.rest_until = Some(now + if again { Duration::from_secs(1 << inner.ended.len()) } else { REST });
+        inner.not = Some(why);
+    }
+
+    // ---- asking ----
+
+    fn ask(&self, inner: &mut Inner) {
+        let (Some(here), Some(who), false) = (&inner.here, inner.who, inner.asking) else { return };
+        if here.keys.is_empty() {
+            // Nothing an answer says could be believed: it is not asked. (`Part::None`: there is none for this app.)
+            inner.ask_now = false;
+            inner.answered = true;
+            return;
+        }
+        let Some(account) = self.parts.app.account(who) else { return };
+        (inner.asking, inner.ask_now, inner.asked) = (true, false, Some(Instant::now()));
+        let (me, platform) = (self.me.clone(), here.platform);
+        let started = std::thread::Builder::new().name("addon-ask".into()).spawn(move || {
+            let answer = fetch::ask(&account, platform, PROTOCOL);
+            if let Some(me) = me.upgrade() {
+                me.answered(who, answer);
+            }
+        });
+        if started.is_err() {
+            inner.asking = false;
+        }
+    }
+
+    fn answered(&self, who: u64, answer: Option<Answer>) {
+        let mut inner = self.lock();
+        inner.asking = false;
+        // An answer to somebody who left is nobody's.
+        if inner.who != Some(who) {
+            return;
+        }
+        let no = matches!(answer, Some(Answer { status: 401 | 403 | 404, .. }));
+        let good = inner.memory.good;
+        let out = self.happens(&mut inner, &Event::Answer(answer));
+        inner.answered = no || inner.memory.good != good;
+        let offered = inner.memory.pending.as_ref().map(|p| p.package_digest.clone());
+        if inner.getting.as_ref().is_some_and(|g| Some(&g.digest) != offered.as_ref()) {
+            // What is being fetched is not what is offered any more.
+            self.leave_off(&mut inner);
+        }
+        if !out.run && inner.running.is_some() {
+            self.stop(&mut inner);
+        }
+        if inner.wanted {
+            if inner.memory.pending.is_some() {
+                self.get(&mut inner);
+            } else if inner.getting.is_none() {
+                // What the person asked for is not there: asked for again, it is another press.
+                inner.wanted = false;
+                inner.install_failed = Some(if inner.answered { tr("It is not available to this account any more.") } else { tr("Orbiters did not answer.") }.into());
+            }
+        }
+    }
+
+    // ---- fetching ----
+
+    fn leave_off(&self, inner: &mut Inner) {
+        if let Some(getting) = inner.getting.take() {
+            getting.cancel.store(true, Ordering::SeqCst);
+            let _ = inner.store.discard(&getting.staging);
+        }
+    }
+
+    /// Fetches the package offered, when there is one and it is not being fetched.
+    fn get(&self, inner: &mut Inner) {
+        let (Some(here), Some(who), None) = (inner.here.clone(), inner.who, &inner.getting) else { return };
+        let (Some(pending), Some(manifest)) = (inner.memory.pending.clone(), here.pending(&inner.memory)) else { return };
+        if pending.verified {
+            return;
+        }
+        let Some(account) = self.parts.app.account(who) else { return };
+        let (got, cancel) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+        inner.install_failed = None;
+        let staging = inner.store.staging(&pending.package_digest);
+        inner.getting = Some(Getting { digest: pending.package_digest.clone(), staging: staging.clone(), version: manifest.version.clone(), of: manifest.files.iter().map(|f| f.size).sum(), got: got.clone(), cancel: cancel.clone() });
+        let me = self.me.clone();
+        let started = std::thread::Builder::new().name("addon-fetch".into()).spawn(move || {
+            let Some(store) = me.upgrade().map(|me| (me.parts.store)(manifest.environment)) else { return };
+            let fetched = fetch_all(&store, &account, &staging, &manifest, &got, &cancel);
+            match me.upgrade() {
+                Some(me) => me.fetched(&pending.package_digest, &staging, fetched),
+                None => drop(store.discard(&staging)),
+            }
+        });
+        if started.is_err() {
+            inner.getting = None;
+        }
+    }
+
+    fn fetched(&self, digest: &str, staging: &Path, fetched: Result<(), NotFetched>) {
+        let mut inner = self.lock();
+        // Left off, or another is fetched by now: it is nothing.
+        if inner.getting.as_ref().is_none_or(|g| g.staging != staging) {
+            let _ = inner.store.discard(staging);
+            return;
+        }
+        match fetched {
+            // The server is asked once more: that answer is the last word.
+            Ok(()) => {
+                if self.happens(&mut inner, &Event::Verified(digest.into())).ask {
+                    inner.ask_now = true;
+                }
+            }
+            Err(not) => {
+                inner.getting = None;
+                inner.wanted = false;
+                let _ = inner.store.discard(staging);
+                inner.install_failed = match not {
+                    NotFetched::Gone => {
+                        inner.ask_now = true;
+                        Some(tr("It is not available to this account any more.").into())
+                    }
+                    NotFetched::Failed => Some(tr("It could not be fetched, or what came was not it.").into()),
+                    NotFetched::Unwritable => Some(tr("It could not be written on this computer.").into()),
+                    NotFetched::Cancelled => None,
+                };
+            }
+        }
+    }
+
+    // ---- looking ----
+
+    /// One look: who is signed in, whether it may run, whether it does, and what the person sees of it.
+    pub fn tick(&self) {
+        if self.over.load(Ordering::SeqCst) {
+            return;
+        }
+        let word = self.parts.app.authority();
+        let environment = self.parts.app.environment();
+        let (open, status) = {
+            let mut inner = self.lock();
+            let inner = &mut *inner;
+            self.follow(inner, word, environment);
+            self.go_on(inner, word);
+            (self.door_for(inner, word), self.status(inner, word))
+        };
+        self.door.keep(open);
+        let mut status = status;
+        self.door.status(&mut status);
+        self.parts.app.publish(status);
+    }
+
+    /// Another identity, another environment, or a computer that slept: nothing from before counts.
+    fn follow(&self, inner: &mut Inner, word: Authority, environment: Environment) {
+        let slept = inner.looked.elapsed() > SLEPT;
+        inner.looked = Instant::now();
+        let moved = inner.here.as_ref().is_some_and(|h| h.environment != environment);
+        if inner.who != word.epoch || moved {
+            self.leave_off(inner);
+            self.stop(inner);
+            self.happens(inner, &Event::SignedOut);
+            (inner.who, inner.asked, inner.answered, inner.wanted, inner.ask_now) = (word.epoch, None, false, false, false);
+            (inner.install_failed, inner.not, inner.rest_until) = (None, None, None);
+            inner.ended.clear();
+            if moved {
+                self.load(inner, environment);
+            }
+        } else if slept {
+            self.leave_off(inner);
+            self.happens(inner, &Event::Sleep);
+            inner.ask_now = true;
+        }
+    }
+
+    fn go_on(&self, inner: &mut Inner, word: Authority) {
+        // The program ended by itself.
+        let ended = inner.running.as_mut().is_some_and(|now| now.program.ended() || !now.link.alive());
+        if ended {
+            let why = Why::Ends { said: tr("It ended by itself.").into() };
+            self.stop(inner);
+            self.ended_early(inner, why);
+        }
+        let wants = word.allowed && word.enabled && inner.here.is_some();
+        if inner.running.is_some() {
+            // Turned off, not for this account, or not allowed any more.
+            if !wants || !self.happens(inner, &Event::Check).run {
+                self.stop(inner);
+                inner.memory.running = false;
+            }
+        } else {
+            self.happens(inner, &Event::Check);
+        }
+        if let Some(now) = &inner.running {
+            now.link.word(word);
+        }
+        if wants && inner.state.installed.is_some() && inner.running.is_none() && !inner.starting && inner.ending.load(Ordering::SeqCst) == 0 && inner.rest_until.is_none_or(|t| Instant::now() >= t) {
+            let out = self.happens(inner, &Event::Start);
+            if out.run {
+                self.begin(inner);
+            } else {
+                inner.memory.running = false;
+                if out.ask {
+                    inner.not = Some(self.why(inner));
+                }
+            }
+        }
+        if self.due(inner, word, wants) {
+            self.ask(inner);
+        }
+    }
+
+    /// Whether the manifest route is to be asked now: at the start and after a sign-in, as often as the policy says while it runs, and
+    /// when something waits for the answer.
+    fn due(&self, inner: &Inner, word: Authority, wants: bool) -> bool {
+        if !word.allowed || inner.asking || inner.who.is_none() {
+            return false;
+        }
+        let Some(asked) = inner.asked else { return true };
+        let since = asked.elapsed();
+        let every = inner.state.policy.as_ref().map_or(ASK_AGAIN, |p| Duration::from_secs(p.value.recheck_after_seconds.clamp(30, 300)));
+        if inner.running.is_some() {
+            // Sooner than it has to be known, so that an answer is never too late for what runs.
+            return since >= every.mul_f32(0.8) || inner.ask_now;
+        }
+        let waits = wants && inner.state.installed.is_some() || inner.getting.is_some();
+        inner.ask_now && since >= Duration::from_secs(1) || waits && since >= ASK_AGAIN
+    }
+
+    /// Why what is installed may not run now.
+    fn why(&self, inner: &Inner) -> Why {
+        let Some(here) = &inner.here else { return Why::NotAllowed };
+        let now = self.parts.clock.now();
+        if orbiters_addon::package::decide::clock_of(&inner.state, now).is_none() {
+            return Why::Clock;
+        }
+        if here.installed(&inner.state).is_none() {
+            return Why::Protocol;
+        }
+        match &inner.state.policy {
+            Some(policy) if policy.ended => Why::Over,
+            _ if inner.memory.good.is_none() => Why::NotAnswered,
+            _ if !here.allowed(&inner.state, now) => Why::NotAllowed,
+            _ => Why::NotAnswered,
+        }
+    }
+
+    fn door_for(&self, inner: &Inner, word: Authority) -> For {
+        let open = inner.running.as_ref().is_some_and(Now::open);
+        match (word.enabled, inner.state.installed.is_some()) {
+            (true, _) if open && word.allowed => For::AddOn,
+            // Those it was added to are told why it does not answer.
+            (true, _) => For::Before,
+            (false, _) => For::Nobody,
+        }
+    }
+
+    fn status(&self, inner: &Inner, word: Authority) -> Status {
+        let offered = inner.here.as_ref().and_then(|here| here.pending(&inner.memory));
+        let part = match (&inner.getting, &inner.state.installed) {
+            (Some(g), _) => Part::Getting { version: g.version.clone(), bytes: g.got.load(Ordering::Relaxed).min(g.of), of: g.of },
+            (None, Some(_)) => {
+                let version = inner.state.highest.as_ref().map(|h| h.version.clone()).unwrap_or_default();
+                let run = match (&inner.running, &inner.not) {
+                    (Some(_), _) => Run::Running,
+                    _ if !word.enabled || !word.allowed => Run::Off,
+                    (None, _) if inner.starting => Run::Starting,
+                    (None, Some(why)) if !inner.asking || inner.asked.is_some_and(|a| a.elapsed() > Duration::from_secs(3)) => Run::Not { why: why.clone() },
+                    _ => Run::Starting,
+                };
+                Part::Installed { version, run, update: offered.map(|m| m.version) }
+            }
+            (None, None) => match offered {
+                Some(m) => Part::Offered { bytes: m.files.iter().map(|f| f.size).sum(), version: m.version },
+                // (not for this account, it is not asked)
+                None if inner.answered || inner.here.is_none() || !word.allowed => Part::None,
+                None => Part::Unknown,
+            },
+        };
+        let said = inner.running.as_ref().map(Now::said).unwrap_or_default();
+        Status {
+            part,
+            install_failed: inner.install_failed.clone(),
+            allowed: word.allowed,
+            client: said.client,
+            paused: said.paused,
+            acting: said.acting,
+            log: said.log,
+            problem: said.problem,
+            hotkey_taken: said.hotkey_taken,
+            capabilities: said.capabilities,
+            screen_recording: said.screen_recording,
+            ..Default::default()
+        }
+    }
+
+    fn act(&self, command: Command) {
+        match command {
+            Command::Stop => self.door.keep(For::Nobody),
+            Command::Client { client, change } => self.door.change(client, change),
+            Command::CheckClients => {
+                self.door.check();
+                // Settings is looked at: what is offered is asked for again.
+                let mut inner = self.lock();
+                inner.ask_now |= inner.asked.is_some_and(|a| a.elapsed() > ASK_AGAIN);
+            }
+            Command::NewToken => self.door.new_token(),
+            Command::ResetToken => self.door.reset(),
+            Command::Install => {
+                let mut inner = self.lock();
+                inner.wanted = true;
+                inner.install_failed = None;
+                if inner.memory.pending.is_some() {
+                    self.get(&mut inner);
+                } else {
+                    inner.ask_now = true;
+                }
+            }
+            Command::CancelInstall => {
+                let mut inner = self.lock();
+                inner.wanted = false;
+                self.leave_off(&mut inner);
+                self.happens(&mut inner, &Event::Cancel);
+                inner.ask_now = true;
+            }
+            Command::Uninstall => {
+                let mut inner = self.lock();
+                inner.wanted = false;
+                self.leave_off(&mut inner);
+                self.stop(&mut inner);
+                let before = inner.state.clone();
+                if let Some(installed) = inner.state.installed.take() {
+                    if inner.store.keep(&inner.state).is_ok() {
+                        inner.memory = Memory::default();
+                        (inner.not, inner.ask_now) = (None, true);
+                        // (its files may be in use a moment longer: what is left is none at the next start)
+                        let _ = inner.store.remove(&installed.package_digest);
+                    } else {
+                        inner.state = before;
+                        inner.install_failed = Some(tr("It could not be taken off this computer.").into());
+                    }
+                }
+            }
+            Command::Pause | Command::Resume | Command::AllowScreenRecording | Command::Permission { .. } | Command::Answer { .. } => {}
+        }
+    }
+}
+
+impl Manages for Manager {
+    fn command(&self, command: Command, word: Standing) {
+        // What is the add-on's first, whether or not its door stays.
+        let link = self.lock().running.as_ref().map(|now| now.link.clone());
+        if let (Some(order), Some(link)) = (command.order(), link) {
+            link.order(order, word);
+        }
+        self.act(command);
+        self.tick();
+    }
+
+    fn shutdown(&self) {
+        self.over.store(true, Ordering::SeqCst);
+        self.door.keep(For::Nobody);
+        let running = {
+            let mut inner = self.lock();
+            self.leave_off(&mut inner);
+            inner.running.take()
+        };
+        if let Some(mut now) = running {
+            now.link.quit();
+            let until = Instant::now() + END_WITHIN;
+            while !now.program.ended() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            now.program.end();
+            now.link.ended();
+        }
+    }
+}
+
+/// Hears one program.
+struct Hears {
+    id: u64,
+    inner: Weak<Mutex<Inner>>,
+    said: Arc<Mutex<Said>>,
+}
+
+impl app::Hears for Hears {
+    fn said(&self, said: Said) {
+        *self.said.lock().unwrap_or_else(|e| e.into_inner()) = said;
+    }
+    /// (The next look finds it.)
+    fn over(&self) {}
+    fn stuck(&self) {
+        let Some(inner) = self.inner.upgrade() else { return };
+        let mut inner = inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(now) = inner.running.as_mut().filter(|now| now.id == self.id) {
+            now.program.end();
+        }
+    }
+}
+
+/// Every file of the package, into its staging folder, and then all of it checked.
+fn fetch_all(store: &Store, account: &Account, staging: &Path, manifest: &Manifest, got: &AtomicU64, cancel: &AtomicBool) -> Result<(), NotFetched> {
+    store.stage(staging).map_err(|_| NotFetched::Unwritable)?;
+    for file in &manifest.files {
+        let came = |n: u64| {
+            got.fetch_add(n, Ordering::Relaxed);
+            !cancel.load(Ordering::SeqCst)
+        };
+        let wait = |long: Duration| {
+            let until = Instant::now() + long;
+            while Instant::now() < until && !cancel.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        fetch::file(file, &store::fetched(staging, file), &|from| fetch::part(account, file, from), &came, &wait)?;
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return Err(NotFetched::Cancelled);
+    }
+    let whole = store::unpack(staging, manifest) && run::signed(staging, manifest.mac.as_ref());
+    whole.then_some(()).ok_or(NotFetched::Failed)
+}
+
+#[cfg(test)]
+#[path = "manager_tests.rs"]
+mod tests;

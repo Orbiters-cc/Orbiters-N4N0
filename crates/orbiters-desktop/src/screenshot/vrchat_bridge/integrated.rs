@@ -1,28 +1,25 @@
-//! The section where the add-on is included, as the owner sees it.
+//! The section where the add-on is installed, as the owner sees it.
 
 use super::{client, scenario, Client, ClientStatus, Old, Registration, Scenario, Snapshot};
-use crate::addon::shown::{Class, ClientSeen, Consent, Item, LogLine, Outcome, Paused, Request, Status, Use};
+use crate::addon::shown::{Class, ClientSeen, Consent, Item, LogLine, Outcome, Part, Paused, Request, Run, Status, Use, Why};
 
 fn log() -> Vec<LogLine> {
     let now = orbiters_core::visited::now();
     let line = |back: u64, ok: bool, text: &str| LogLine { at: now - back, text: text.to_string(), ok };
     vec![
-        line(640, true, "Listening on 127.0.0.1:47615."),
-        line(420, true, "go to wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b"),
-        line(380, true, "screenshot"),
-        line(372, false, "press esc: not_foreground"),
-        line(360, true, "bring VRChat forward"),
-        line(355, true, "press esc"),
-        line(350, true, "mouse click at 148, 212"),
-        line(330, true, "turn about 45°"),
-        line(300, true, "walk forward 4.0 s"),
+        line(640, true, "Open."),
+        line(420, true, "A world visited"),
+        line(380, true, "A look around"),
+        line(372, false, "A step that did not go: another window was in front"),
         line(260, true, "3D picture of 8 s"),
-        line(120, true, "walk forward 2.5 s"),
+        line(120, true, "A step"),
     ]
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>, base: &Snapshot) {
+    let part = |run, update: Option<&str>| Part::Installed { version: "1.2.0".into(), run, update: update.map(str::to_string) };
     let running = Status {
+        part: part(Run::Running, None),
         allowed: true,
         listening: true,
         address: Some("http://127.0.0.1:47615/mcp".into()),
@@ -36,13 +33,25 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>, base: &Snapshot) {
 
     // The owner, the switch off: the section and what it means, nothing listening.
     let mut off = base.clone();
-    off.bridge = Status { allowed: true, ..Default::default() };
+    off.bridge = Status { part: part(Run::Off, None), allowed: true, ..Default::default() };
     scenarios.push(scenario("settings-experimental-owner-off", off.clone()));
 
     let mut on = base.clone();
     on.settings.experimental.vrchat_bridge = true;
     on.bridge = running.clone();
     scenarios.push(scenario("settings-experimental-owner", on.clone()));
+
+    // Installed, and it does not run: why; and a newer one.
+    for (name, run, update) in [
+        ("settings-experimental-starting", Run::Starting, None),
+        ("settings-experimental-not-allowed", Run::Not { why: Why::NotAllowed }, Some("1.3.0")),
+        ("settings-experimental-ends", Run::Not { why: Why::Ends { said: "it ended by itself".into() } }, None),
+    ] {
+        let mut shot = base.clone();
+        shot.settings.experimental.vrchat_bridge = true;
+        shot.bridge = Status { part: part(run, update), allowed: true, ..Default::default() };
+        scenarios.push(scenario(name, shot));
+    }
 
     // Each state an agent's row can be in.
     let mut states = |name, claude: ClientStatus, codex: ClientStatus| {

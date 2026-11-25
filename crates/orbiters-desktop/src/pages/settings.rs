@@ -405,8 +405,8 @@ fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
     // As `vrchat_account` decides to draw its card (a saved session being restored shows too).
     let connecting = status.presence() == crate::controller::vrchat_login::Presence::Connecting && status.methods.is_empty();
     Open {
-        bridge: orbiters_core::here::HERE.bridge && snap.bridge.shown() && snap.bridge.part == crate::addon::shown::Part::Included,
-        bridge_absent: orbiters_core::here::HERE.bridge && snap.bridge.shown() && snap.bridge.part == crate::addon::shown::Part::NotIncluded,
+        bridge: orbiters_core::here::HERE.bridge && snap.bridge.shown() && snap.bridge.part.installed(),
+        bridge_absent: orbiters_core::here::HERE.bridge && snap.bridge.shown() && !snap.bridge.part.installed(),
         vrchat_login: (status.allowed || status.waiting || connecting) && orbiters,
         gpu_choice: gpu_integrated.is_some(),
         gpu_split: gpu_integrated == Some(false),

@@ -1,8 +1,6 @@
 //! The app's camera lent to another VRChat of this computer (a marked one, `crate::roster`) for one picture, and given back to
 //! the person's: whose process, log, OSC and camera the app follows meanwhile.
 
-// Without the add-on (the feature `bridge` off) nothing asks for most of this; its tests still run.
-#![cfg_attr(not(feature = "bridge"), allow(dead_code))]
 
 use super::Controller;
 use crate::roster::SideMark;

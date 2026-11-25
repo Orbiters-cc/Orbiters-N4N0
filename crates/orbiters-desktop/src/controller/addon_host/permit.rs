@@ -897,7 +897,7 @@ pub(super) fn environment_name(server: Server) -> &'static str {
 /// How people see a picture in a request: its world's name (else its folder's), and when it was taken.
 fn picture_name(record: &receipts::Picture) -> String {
     let name = record.world.as_ref().map(|(_, name)| told(name)).filter(|n| !n.is_empty()).unwrap_or_else(|| told(&record.name));
-    format!("{name} ({})", crate::pages::local_time_unix(record.at))
+    format!("{name} ({})", crate::words::local_time_unix(record.at))
 }
 
 /// A file (or a picture's folder) as the person finds it: its whole name, told from another of the same name by where it is.

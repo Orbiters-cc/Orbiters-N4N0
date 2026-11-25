@@ -1,10 +1,10 @@
-//! The bridge's own card, where it is included: its switch, what it means, what agents may do with it, who has it, and what it
+//! The bridge's own card, where it is installed: its switch, what it means, what agents may do with it, who has it, and what it
 //! did.
 
 use super::super::{section, Cx};
-use super::{clients, row_shown, Row, State};
+use super::{clients, not_installed, run_said, row_shown, Row, State};
 use crate::addon::front_door::clients::{ClientStatus, Old, Registration};
-use crate::addon::shown::{Class, Command, Consent, Item, Outcome, Paused, HOTKEY};
+use crate::addon::shown::{Class, Command, Consent, Item, Outcome, Part, Paused, HOTKEY};
 use egui::{pos2, vec2, Sense, Ui};
 use orbiters_core::settings::ExperimentalSettings;
 use orbiters_i18n::{mark, tr};
@@ -180,6 +180,27 @@ fn may_do(ui: &mut Ui, cx: &Cx, consent: &Consent, width: f32) {
     ui.add_space(6.0);
 }
 
+/// The program itself: which version, whether it runs, the newer one, and taking it off this computer.
+fn program(ui: &mut Ui, cx: &Cx) {
+    let status = &cx.snap.bridge;
+    let Part::Installed { version, run, update } = &status.part else { return };
+    let newer = update.as_ref().map(|v| tr!("Version {version} is available.", version = v)).unwrap_or_default();
+    let said = format!("{} {} {newer}", tr!("Version {version}.", version = version), run_said(run));
+    widgets::field(ui, tr("Installed on this computer"), Some(said.trim_end()), 300.0, |ui| {
+        if Button::new(tr("Take it off this computer")).variant(Variant::Ghost).size(Size::Sm).show(ui).clicked() {
+            cx.ctl.bridge_command(Command::Uninstall);
+        }
+        if update.is_some() {
+            ui.add_space(8.0);
+            if Button::new(tr("Update it")).icon(icons::DOWNLOAD_SIMPLE).variant(Variant::Primary).size(Size::Sm).show(ui).clicked() {
+                cx.ctl.bridge_command(Command::Install);
+            }
+        }
+    });
+    not_installed(ui, status);
+    widgets::separator(ui);
+}
+
 /// The section; true when `draft` changed.
 pub(super) fn show(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft: &mut ExperimentalSettings) -> bool {
     let mut changed = false;
@@ -193,6 +214,8 @@ pub(super) fn show(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft:
         widgets::field(ui, tr("VRChat bridge"), Some(note), 48.0, |ui| {
             changed |= widgets::toggle(ui, "vrchat-bridge", &mut draft.vrchat_bridge);
         });
+
+        program(ui, cx);
 
         // The risk, in a filled note: on or off, this is what the switch above means.
         let width = ui.available_width();

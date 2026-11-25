@@ -241,7 +241,7 @@ pub struct ExperimentalSettings {
     pub vrchat_bridge: bool,
     /// How many VRChats the add-on may run at once (its sessions); 0: the default, 2.
     pub vrchat_bridge_sessions: u8,
-    /// The developer VR sandbox's folder (`tools/vr-sandbox` of a checkout of this repository, with Python and psutil), for the
+    /// The developer VR sandbox's folder (with Python and psutil), for the
     /// bridge's VR sessions: empty, none. Not shown in Settings.
     pub vrchat_bridge_vr_sandbox: String,
 }

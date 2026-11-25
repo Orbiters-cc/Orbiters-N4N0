@@ -573,7 +573,7 @@ const APART: [&str; 3] = ["world_groups", "end", "pause_pressed"];
 /// The table above is of every request of the trait, as its source has them: one added without its line here fails.
 #[test]
 fn every_request_of_the_host_is_in_the_table() {
-    let source = include_str!("../../addon/host.rs");
+    let source = include_str!("../../../../orbiters-addon/src/host.rs");
     let start = source.find("pub trait Host").unwrap();
     let body = &source[start..start + source[start..].find("\n}\n").unwrap_or(source[start..].find("\r\n}\r\n").unwrap())];
     let there: Vec<&str> = body.lines().filter_map(|l| l.trim().strip_prefix("fn ")).map(|l| &l[..l.find('(').unwrap()]).collect();
@@ -883,6 +883,13 @@ fn a_game_is_the_one_the_app_started_and_found_by_itself() {
     let seen = a.game(&game).unwrap();
     assert_eq!((seen.pid, seen.place.world_id.as_deref(), seen.account.as_ref().map(|a| a.0.as_str())), (Some(41), Some(WORLD), Some(USR)));
     assert_eq!(b.ctl.sides.marks()[0].query, Some(([127, 0, 0, 1], 50123).into()), "its service, as its own log says, on this computer");
+    // Where it takes input is said, and not while the add-on is paused: everything else of it still is.
+    assert!(seen.osc.is_some() && seen.osc_found);
+    b.core.command(Command::Pause);
+    let held = a.game(&game).unwrap();
+    assert_eq!((held.osc, held.pid, held.place.world_id.as_deref()), (None, Some(41), Some(WORLD)));
+    b.core.command(Command::Resume);
+    assert_eq!(a.game(&game).unwrap().osc, seen.osc);
     // Its process goes and another takes its number: not it.
     for r in b.eyes.running.lock().unwrap().iter_mut().filter(|(p, _)| *p == 41) {
         r.1 += 3;

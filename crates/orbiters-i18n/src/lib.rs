@@ -124,6 +124,17 @@ pub fn in_language<R>(language: Language, f: impl FnOnce() -> R) -> R {
 /// The catalogs built in: (area, language tag, its JSON).
 pub const CATALOGS: &[(&str, &str, &str)] = include!(concat!(env!("OUT_DIR"), "/catalogs.rs"));
 
+/// A program's own catalogs, beside those built in here: (language tag, its JSON).
+pub type Own = &'static [(&'static str, &'static str)];
+
+static OWN: OnceLock<Own> = OnceLock::new();
+
+/// What this program says that is in no catalog here, translated (a program that is not of this repository): given once, before
+/// anything is said.
+pub fn add(own: Own) {
+    let _ = OWN.set(own);
+}
+
 /// One language's texts, from every area. An area that is not valid JSON fails its test, and is left out here rather than taking the app down.
 fn table(language: Language) -> Option<&'static HashMap<&'static str, &'static str>> {
     static TABLES: [OnceLock<HashMap<&'static str, &'static str>>; 5] = [const { OnceLock::new() }; 5];
@@ -132,7 +143,9 @@ fn table(language: Language) -> Option<&'static HashMap<&'static str, &'static s
     }
     Some(TABLES[language as usize].get_or_init(|| {
         let mut table = HashMap::new();
-        for (_, tag, json) in CATALOGS.iter().filter(|c| c.1 == language.tag()) {
+        let own = OWN.get().copied().unwrap_or_default().iter();
+        let all = CATALOGS.iter().map(|(_, tag, json)| (*tag, *json)).chain(own.copied());
+        for (tag, json) in all.filter(|c| c.0 == language.tag()) {
             let Ok(serde_json::Value::Object(entries)) = serde_json::from_str::<serde_json::Value>(json) else {
                 eprintln!("translations for {tag} could not be read");
                 continue;

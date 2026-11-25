@@ -8,10 +8,39 @@ use std::sync::Arc;
 
 /// The code a call is answered with.
 pub const NOT_INSTALLED: &str = "bridge_not_installed";
-const MESSAGE: &str = "The VRChat bridge is not installed in this Orbiters - N4N0."; // i18n: not shown (an AI client reads it)
-const NEXT: &str = "Nothing can be done through it here: stop calling it and tell the person."; // i18n: not shown (an AI client reads it)
+pub const NOT_RUNNING: &str = "bridge_not_running";
 
-pub struct Closed;
+/// Why nothing answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closed {
+    /// There is no add-on on this computer.
+    NotInstalled,
+    /// It is installed, and does not run now.
+    NotRunning,
+}
+
+impl Closed {
+    fn code(self) -> &'static str {
+        match self {
+            Self::NotInstalled => NOT_INSTALLED,
+            Self::NotRunning => NOT_RUNNING,
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::NotInstalled => "The VRChat bridge is not installed in this Orbiters - N4N0.", // i18n: not shown (an AI client reads it)
+            Self::NotRunning => "The VRChat bridge does not run now.", // i18n: not shown (an AI client reads it)
+        }
+    }
+
+    fn next(self) -> &'static str {
+        match self {
+            Self::NotInstalled => "Nothing can be done through it here: stop calling it and tell the person.", // i18n: not shown (an AI client reads it)
+            Self::NotRunning => "Wait a minute and try once more. If it stays so, tell the person: Orbiters - N4N0's Settings, Experimental, says why.", // i18n: not shown (an AI client reads it)
+        }
+    }
+}
 
 impl Answers for Closed {
     fn info(&self) -> Value {
@@ -19,7 +48,7 @@ impl Answers for Closed {
     }
 
     fn instructions(&self) -> String {
-        format!("{MESSAGE} It offers no tools, resources or prompts here. {NEXT}") // i18n: not shown (an AI client reads it)
+        format!("{} It offers no tools, resources or prompts here. {}", self.message(), self.next()) // i18n: not shown (an AI client reads it)
     }
 
     /// Nothing is kept: once it is installed, a client that asks again has it at once.
@@ -36,7 +65,7 @@ impl Answers for Closed {
     }
 
     fn resource(&self, _uri: Option<&str>) -> Result<Value, (i64, String)> {
-        Err((-32602, MESSAGE.to_string()))
+        Err((-32602, self.message().to_string()))
     }
 
     fn prompts(&self) -> Value {
@@ -44,11 +73,11 @@ impl Answers for Closed {
     }
 
     fn prompt(&self, _name: Option<&str>, _arguments: &Value) -> Result<Value, (i64, String)> {
-        Err((-32602, MESSAGE.to_string()))
+        Err((-32602, self.message().to_string()))
     }
 
     fn call(&self, _name: &str, _arguments: &Value, _gone: Arc<AtomicBool>) -> Value {
-        let data = json!({ "code": NOT_INSTALLED, "message": MESSAGE, "next": NEXT });
+        let data = json!({ "code": self.code(), "message": self.message(), "next": self.next() });
         json!({ "content": [{ "type": "text", "text": data.to_string() }], "structuredContent": data, "isError": true })
     }
 
@@ -97,7 +126,7 @@ mod tests {
     /// read from before is told the same each time. The checks of the door are the same as ever.
     #[test]
     fn a_client_added_before_is_told_it_is_not_installed_in_both_eras() {
-        let server = Server::start(Arc::new(Closed), 0, "t0ken".into()).unwrap();
+        let server = Server::start(Arc::new(Closed::NotInstalled), 0, "t0ken".into()).unwrap();
         let port = server.port();
         // The era that starts with initialize.
         let (status, body) = exchange(port, "t0ken", &[], &rpc("initialize", json!({ "protocolVersion": LEGACY[0], "clientInfo": { "name": "x" } })));
@@ -131,7 +160,7 @@ mod tests {
         assert_eq!(body["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], json!("orbiters-n4n0"));
         let (_, body) = modern("tools/list", json!({}), None);
         assert_eq!((&body["result"]["tools"], &body["result"]["ttlMs"]), (&json!([]), &json!(0)));
-        let (_, body) = modern("tools/call", json!({ "name": "walk", "arguments": {} }), Some("walk"));
+        let (_, body) = modern("tools/call", json!({ "name": "one_tool", "arguments": {} }), Some("one_tool"));
         assert_eq!(body["result"]["structuredContent"]["code"], json!(NOT_INSTALLED));
         // The door's own checks stay.
         assert_eq!(exchange(port, "wrong", &[], &rpc("tools/list", json!({}))).0, 401);

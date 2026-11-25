@@ -1531,7 +1531,7 @@ fn a_pause_that_reaches_the_add_on_after_its_resume_does_not_hold_it() {
         resumed: AtomicBool,
         arrived: Mutex<Vec<(Command, Standing)>>,
     }
-    impl crate::addon::AddOn for Late {
+    impl crate::addon::Manages for Late {
         fn command(&self, command: Command, word: Standing) {
             if command == Command::Pause {
                 // On its way while the person goes on.
@@ -1592,17 +1592,22 @@ fn every_word_of_the_app_s_has_its_number_and_a_later_one_is_never_older() {
     assert!(first.allowed && first.enabled && !first.paused && first.revision > 0);
     assert_eq!(a.authority(), first, "nothing changed");
     let mut last = first.revision;
-    for (what, change) in [
-        ("Pause", (|b: &Bench| drop(b.core.command(Command::Pause))) as fn(&Bench)),
-        ("Resume", |b| drop(b.core.command(Command::Resume))),
-        ("the server's no", |b| b.core.grant(false)),
-        ("off", |b| b.ctl.update(|s| s.settings.experimental.vrchat_bridge = false)),
-        ("another member", |b| b.ctl.sign_in_for_test("b")),
-        ("signed out", |b| b.ctl.sign_in_for_test("a")),
+    for (what, change, takes) in [
+        ("Pause", (|b: &Bench| drop(b.core.command(Command::Pause))) as fn(&Bench), true),
+        ("Resume", |b| drop(b.core.command(Command::Resume)), false),
+        ("the server's no", |b| b.core.grant(false), true),
+        ("the server's yes", |b| b.core.grant(true), false),
+        ("off", |b| b.ctl.update(|s| s.settings.experimental.vrchat_bridge = false), true),
+        ("on", |b| b.ctl.update(|s| s.settings.experimental.vrchat_bridge = true), false),
+        ("another member", |b| b.ctl.sign_in_for_test("b"), true),
+        ("signed out", |b| b.ctl.sign_in_for_test("a"), true),
     ] {
+        let before = a.authority();
         change(&b);
         let now = a.authority();
         assert!(now.revision > last, "{what}: {now:?}");
+        // What takes something back is the number below which nothing asked is done any more; what gives leaves it.
+        assert_eq!(now.withdrawn, if takes { now.revision } else { before.withdrawn }, "{what}: {now:?}");
         last = now.revision;
     }
     // Pause pressed and pressed again, read and set by many at once: one order, and the last word is what is.

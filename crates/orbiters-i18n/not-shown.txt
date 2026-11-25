@@ -26,24 +26,13 @@ crates/orbiters-n4n0/src/tests_fix5.rs
 crates/orbiters-n4n0/src/tests_identity.rs
 # The tests of N4N0's bar and chat (REQUEST21 3).
 crates/orbiters-desktop/src/chat_bar/tests.rs
-crates/orbiters-desktop/src/bridge/tools.rs
-crates/orbiters-desktop/src/bridge/caps.rs
-crates/orbiters-desktop/src/bridge/flow_tests.rs
 crates/orbiters-projects/src/no_write_tests.rs
-crates/orbiters-desktop/src/bridge/projects.rs
-crates/orbiters-desktop/src/bridge/sandbox.rs
-crates/orbiters-desktop/src/bridge/vr.rs
-crates/orbiters-desktop/src/bridge/sessions.rs
-crates/orbiters-desktop/src/bridge/real_side.rs
-crates/orbiters-desktop/src/bridge/tour.rs
-crates/orbiters-desktop/src/bridge/journal.rs
-crates/orbiters-desktop/src/bridge/map.rs
-crates/orbiters-desktop/src/bridge/map_tool.rs
-crates/orbiters-desktop/src/bridge/map_tests.rs
-crates/orbiters-desktop/src/bridge/real_publish.rs
 crates/orbiters-desktop/src/controller/paced_publish.rs
-# A made-up app, for tests.
-crates/orbiters-desktop/src/addon/host/fake.rs
+# A made-up app, and the add-on's tests.
+crates/orbiters-addon/src/wire/tests.rs
+crates/orbiters-addon/src/package/tests.rs
+crates/orbiters-desktop/src/addon/manager_tests.rs
+crates/orbiters-addon/src/host/fake.rs
 crates/orbiters-desktop/src/controller/addon_host/tests.rs
 crates/orbiters-desktop/src/controller/addon_host/tests_permit.rs
 # This crate, and the keyed menu texts it holds beside (crates/orbiters-n4n0-core/menu-strings are their translations).

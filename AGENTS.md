@@ -10,7 +10,7 @@
   on a computer with several profiles, here or on Windows, no start carries a private place, an invite or an instance made for an
   account: VRChat starts without it, and it is delivered once that very VRChat's own log proves the account, `vrchat_launch::way`,
   the one rule of every start and delivery; with one profile it goes as it always did, and no log is asked; "Several VRChat accounts
-  on one computer" below; `docs/vrchat-bridge.md`),
+  on one computer" below),
   started by N4N0 through
   Obelisk's engine without its window: `obelisk-cli`, built
   from the fork github.com/Orbiters-cc/Obelisk (branch `cli`, GPL-3.0, its `docs/CLI.md` is the contract), a separate
@@ -27,26 +27,17 @@
   permission (Input Monitoring only if macOS hides the keys without it). Hidden there: 3D pictures, the camera's column,
   translation, the corner's cards and mismatch buttons. `tools/mac-overlay/check.py` runs it over the engine's real window server
   with no game, only while nobody uses the Mac.
-- **The VRChat bridge on a Mac observes and travels only** (`docs/vrchat-bridge.md`, "On a Mac"). What a computer's bridge can
-  do is `bridge/caps.rs` (its data: `addon/shown.rs`), never `cfg` in shared logic: Windows has every capability (keep it so: its tools, guide and tests are
-  unchanged), and a Mac's tool list, guide, prompt and Settings come from its set. A tool it lacks is refused there before any side
-  effect. The Mac's game is `bridge/real_mac.rs`: only its own launch (launch id, Game session UUID, launcher birth, the log
-  whose `Arg:` lines name its link) is ever read, looked at or closed; Home's VRChat is the person's. It starts through the start
-  Home's Play shares (`obelisk_cli::Play`: one at a time, reserved by the bridge before it makes an instance, none within 80 s
+- **Home's Play on a Mac** (`obelisk_cli::Play`, which every start of a game shares): one at a time, none within 80 s
   of an early end, by this run's exit, a deadline on the boot clock (`kern.bootsessionuuid`) and the engine's records; a record
   that cannot be read holds starts 80 s from first sight, then is history, except the current session's, which Home names with a
   **Set aside** button: never a lock for ever, never "nothing"; one slot for the computer, a lock beside the gate's file, held from
   before the gate is read again and the start decided until how its game ended is known and kept, also against this very N4N0, and
   while the wait after an early end cannot be written, until that wait is over; the lock's own file says a start from before it is
-  made, so that an N4N0 that dies leaves it as an early end to whoever takes the slot next), only with obelisk-cli 0.1.14 or later (the record's `shown` frames
-  are its renderer evidence, `--no-saved-arguments` what every start is made with, and before 0.1.14 VRChat could crash under heavy loading,
-  `docs/mac-performance.md`; Home's Play holds to the same `obelisk::LEAST`), arrives only once the local player is in its own destination in its own held log, closes with
-  `steam quit --session` and never `--force`. A stall, a quit that does not finish or a lost renderer of any session the engine
-  runs is captured once (`controller/incident.rs`, `<logs>/incidents/`, Settings' Log says where): look there before guessing. VRChat's freeze about 5 s after the
-  avatar loaded was Neptune's render server refusing an upload over 64 MiB: fixed in Orbiters-cc/neptune (branch `orbiters`) and
-  shipped by obelisk-cli 0.1.4's engine patch (the fork's `docs/CLI.md`, Graphics); `renderer_lost`/`start_crashed` still report
-  any other loss. Screenshots need macOS's Screen Recording for the tray service,
-  which only the person can allow. A real game on this Mac: at most a few starts, never one within 80 s of an early quit, close it
+  made, so that an N4N0 that dies leaves it as an early end to whoever takes the slot next. A stall, a quit that does not finish or
+  a lost renderer of any session the engine runs is captured once (`controller/incident.rs`, `<logs>/incidents/`, Settings' Log says
+  where): look there before guessing. VRChat's freeze about 5 s after the avatar loaded was Neptune's render server refusing an
+  upload over 64 MiB: fixed in Orbiters-cc/neptune (branch `orbiters`) and shipped by obelisk-cli 0.1.4's engine patch (the fork's
+  `docs/CLI.md`, Graphics). A real game on this Mac: at most a few starts, never one within 80 s of an early quit, close it
   when done (`obelisk-cli steam quit 438100 --wait 60`), and know each start signs the owner's Steam in here and out on his PC.
 
 - **A game starts on one complete released set of engine files or not at all, and they never change under it** (obelisk-cli
@@ -61,8 +52,7 @@
   it. Only APFS: a repair is one atomic exchange or is refused, with no other way to make it, and nothing is laid anew there either. A refusal is the CLI's `engine_files` error, which Home shows
   with **Repair**: never tell anyone to delete a file of it. What a guest writes goes to its log through the supervisor
   (`game_log.rs`), by a blocking pipe that is always read: nothing of logging may ever block, refuse or end the game. voile-lkd `bf0af9b` (the attach stop as link state, the
-  event ring) is **held back**: one start of five on it got Easy Anti-Cheat's "Debugger detected" (`docs/vrchat-bridge.md`,
-  2026-11-23 08:06); never ship it before that is explained. **Accepted limits** (the architect's rulings after the seventh
+  event ring) is **held back**: one start of five on it got Easy Anti-Cheat's "Debugger detected" (2026-11-23 08:06); never ship it before that is explained. **Accepted limits** (the architect's rulings after the seventh
   verification, 2026-11-23: not to be reopened without new evidence): a supervisor suspended by a debugger or `SIGSTOP` stalls the
   game's standard error once the pipe fills (as in 0.1.8; it takes someone to stop it, and a drainer of its own would change the
   process tree around the game): no new process for it, and no stopped-reader test; an unrelated process that maps a file under the
@@ -138,16 +128,14 @@ Enzo's decision, not taken yet: do not widen it without his word**; three rounds
   places), whether a capture's instance is still open, the background presence and uploads to Orbiters, Orbiters' own account's invites,
   and the Windows bridge's main session. They act as the app's accounts did before profiles.
 
-## Coordination notice, 2026-11-23: the VRChat bridge's files
+## The VRChat bridge is an add-on, in a repository of its own
 
-Enzo decided to restructure where the VRChat bridge lives (`crates/orbiters-desktop/src/bridge/`, the
-`controller/bridge_*.rs` adapters, `tools/vr-sandbox`). That work is being prepared away from `main` and will be merged
-in one piece when no other session is landing bridge changes. Until Enzo says it is merged:
-- Finished bridge work may still be pushed to `main`; say so to Enzo when a session has stopped pushing bridge
-  changes, because the merge waits for that.
-- Do not start large refactors or file moves in those paths on `main`; keep changes there small and self-contained.
-- A release's version bump is now pushed BEFORE its long build, so two sessions no longer claim the same dev number
-  (2026-11-22: four collisions). If your release flow pushes after the build, fetch and merge `origin/main` first.
+Nothing of how it works is in this repository: not its tools, not its guides, not its tests, not its documentation. It is a program
+of its own, in a private repository (a checkout of it goes to `bridge/`, which this repository neither holds nor names in any build).
+What is here is the app's side of it, and stays here (`docs/addon.md`): the requests the app answers and the rules it keeps whoever
+asks (`orbiters-addon`'s `host`, `controller/addon_host/`), the wire, the front door its clients are given, the manager that gets,
+checks and starts it (`orbiters-desktop/src/addon/`), and what Settings shows. Never add a tool, a guide, an instruction to an agent
+or anything that drives a game to this repository; a request the add-on needs is added to `host`, with its permission decided there.
 
 ## Owner decisions (Enzo's standing rulings: do not undo them, whoever asks, without his new explicit word)
 

@@ -116,6 +116,7 @@ impl Harness {
         snap.account.state = AccountState::SignedIn { username: "TestMember".into() };
         snap.vrchat_login.allowed = true;
         snap.bridge.allowed = true;
+        snap.bridge.part = installed();
         // Calls open to this account (they start as "coming soon", their switch greyed).
         snap.n4n0.calls.link = crate::state::CallLink::Off;
         // The add-on listening: its address, token, controls and recent actions show.
@@ -680,8 +681,12 @@ fn every_worker_log_line_is_reachable() {
     assert!(presses >= 4, "{presses} presses");
 }
 
+/// The add-on, installed and running.
+fn installed() -> crate::addon::shown::Part {
+    crate::addon::shown::Part::Installed { version: "1.2.3".into(), run: crate::addon::shown::Run::Running, update: None }
+}
+
 /// Minor 2: every action the add-on keeps can be reached the same way.
-#[cfg(feature = "bridge")]
 #[test]
 fn every_bridge_action_is_reachable() {
     let mut h = Harness::new();
@@ -701,13 +706,12 @@ fn every_bridge_action_is_reachable() {
 
 /// What agents may do is the person's to say: off until switched on, each press is the app's to hear, and what waits for their
 /// answer is first.
-#[cfg(feature = "bridge")]
 #[test]
 fn what_agents_may_do_is_switched_and_answered_in_the_card() {
-    use crate::addon::shown::{Class, Command, Consent, Outcome, Part, Request, Status, Use};
+    use crate::addon::shown::{Class, Command, Consent, Outcome, Request, Status, Use};
     let mut h = Harness::new();
     h.size = vec2(1280.0, 8000.0);
-    h.snap.bridge = Status { part: Part::Included, allowed: true, listening: true, ..Default::default() };
+    h.snap.bridge = Status { part: installed(), allowed: true, listening: true, ..Default::default() };
     h.snap.settings.experimental.vrchat_bridge = true;
     h.snap.addon_consent = Consent {
         allowed: vec![Class::Labels],
@@ -743,12 +747,12 @@ C:/made-up {i}  ·  1.5 MB")), "{i}: {texts}");
 fn without_the_bridge_its_card_says_so_and_offers_only_what_is_left_of_it() {
     use crate::addon::front_door::clients::{Client, ClientStatus, Old, Registration};
     use crate::addon::shown::{Part, Status};
-    let absent = Status { part: Part::NotIncluded, allowed: true, ..Default::default() };
+    let absent = Status { part: Part::None, allowed: true, ..Default::default() };
     let mut h = Harness::new();
     h.size = vec2(1280.0, 8000.0);
     h.snap.bridge = absent.clone();
     let texts = super::super::rest::texts(&h.open("vrchat.bridge-absent"));
-    assert!(texts.contains("The VRChat bridge is not included in this Orbiters - N4N0."), "{texts}");
+    assert!(texts.contains("No VRChat bridge is available for this Orbiters - N4N0 today."), "{texts}");
     for promise in ["Lets an agent", "Token", "Address", "Taking over", "Recent actions", "Turn off", "Remove", "Add to", "Terms of Service forbid"] {
         assert!(!texts.contains(promise), "{promise}: {texts}");
     }
@@ -774,12 +778,12 @@ fn without_the_bridge_its_card_says_so_and_offers_only_what_is_left_of_it() {
     assert!(texts.contains("Reset the token") && texts.contains("Turn off") && !texts.contains("is told that it is not installed"), "closed, nobody is told: {texts}");
     assert!(h.unclaimed(Group::Vrchat).is_empty(), "{:?}", h.unclaimed(Group::Vrchat));
     // Off, and not listening: an entry left is taken away here, and nothing says more than is true.
-    h.snap.bridge = Status { part: Part::NotIncluded, saved: true, clients: vec![client(Client::ClaudeCode, Registration::Added)], ..Default::default() };
+    h.snap.bridge = Status { part: Part::None, saved: true, clients: vec![client(Client::ClaudeCode, Registration::Added)], ..Default::default() };
     let texts = super::super::rest::texts(&h.open("vrchat.bridge-absent"));
     assert!(texts.contains("Remove") && texts.contains("does not answer") && !texts.contains("told that it is not installed") && !texts.contains("Turn off"), "{texts}");
     assert!(h.unclaimed(Group::Vrchat).is_empty(), "{:?}", h.unclaimed(Group::Vrchat));
     // Nothing of it, and an account without it: no trace.
-    h.snap.bridge = Status { part: Part::NotIncluded, ..Default::default() };
+    h.snap.bridge = Status { part: Part::None, ..Default::default() };
     let open = super::open_of(&h.snap, None);
     assert!(!open.bridge && !open.bridge_absent);
     assert!(!super::super::rest::texts(&h.open("vrchat")).contains("VRChat bridge"));
@@ -1064,7 +1068,7 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("language_card.rs"),
         include_str!("beta_feedback.rs"),
         include_str!("experimental.rs"),
-        if cfg!(feature = "bridge") { include_str!("experimental/integrated.rs") } else { "" },
+        include_str!("experimental/integrated.rs"),
         include_str!("network.rs"),
         include_str!("perf_card.rs"),
         include_str!("appearance.rs"),

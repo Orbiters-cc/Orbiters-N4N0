@@ -437,13 +437,12 @@ pub static ENTRIES: &[Entry] = &[
         .gate(Gate::Performance)
         .controls(&[mark("Don't tell me again")])
         .needs("vrchat.perf-report", |s| s.perf.hint.is_none().then_some(mark("Shown while N4N0 has a performance hint for you"))),
-    #[cfg(feature = "bridge")]
     e("vrchat.bridge", Vrchat, mark("Experimental"), mark("VRChat bridge"), mark("Lets an agent such as Claude Code start VRChat in desktop mode, go from private instance to private instance, look around and take 3D pictures, through a service on this computer only. Your own keyboard or mouse pauses it."), mark("agent MCP automation bridge"))
-        .rows(&[mark("VRChat bridge"), mark("Screen recording"), mark("It stays closed"), mark("Address"), mark("Token"), mark("Taking over"), mark("Make private instances"), mark("Label worlds"), mark("Publish to Orbiters"), mark("Delete its own pictures' files"), mark("Switch Orbiters' environment"), mark("Share your VRChat pictures")])
-        .gate(Gate::Bridge).controls(&["vrchat-bridge", mark("Allow screen recording"), mark("Allow once"), mark("Refuse"), "agents-may-instances", "agents-may-labels", "agents-may-publish", "agents-may-delete"]),
-    e("vrchat.bridge-absent", Vrchat, mark("Experimental"), mark("VRChat bridge"), mark("The VRChat bridge is not included in this Orbiters - N4N0."), mark("agent MCP automation bridge"))
-        .rows(&[mark("VRChat bridge"), mark("It stays closed"), mark("Added before")])
-        .gate(Gate::BridgeAbsent).controls(&[mark("Turn off")]),
+        .rows(&[mark("VRChat bridge"), mark("Installed on this computer"), mark("That did not work"), mark("Screen recording"), mark("It stays closed"), mark("Address"), mark("Token"), mark("Taking over"), mark("Make private instances"), mark("Label worlds"), mark("Publish to Orbiters"), mark("Delete its own pictures' files"), mark("Switch Orbiters' environment"), mark("Share your VRChat pictures")])
+        .gate(Gate::Bridge).controls(&["vrchat-bridge", mark("Update it"), mark("Take it off this computer"), mark("Allow screen recording"), mark("Allow once"), mark("Refuse"), "agents-may-instances", "agents-may-labels", "agents-may-publish", "agents-may-delete"]),
+    e("vrchat.bridge-absent", Vrchat, mark("Experimental"), mark("VRChat bridge"), mark("An agent drives VRChat through a program of its own, installed here."), mark("agent MCP automation bridge"))
+        .rows(&[mark("VRChat bridge"), mark("That did not work"), mark("It stays closed"), mark("Added before")])
+        .gate(Gate::BridgeAbsent).controls(&[mark("Install"), "bridge-install-cancel", mark("Turn off")]),
     e("vrchat.network", Vrchat, mark("VRChat on your network"), mark("VRChat on your network"), mark("When it is not found by itself (some routers keep devices from finding each other)."), mark("network LAN address headset phone PC"))
         .rows(&[mark("Allow the local network"), mark("Address you typed"), mark("VRChat on a headset or a phone"), mark("VRChat on another PC"), mark("Enter its address")])
         .gate(Gate::NotVrchatHere)
@@ -584,22 +583,15 @@ pub static ACTIONS: &[(&str, &str)] = &[
     // N4N0's menu asked to find VRChat's OSC again.
     (mark("N4N0's menu"), mark("Reconnect")),
     // The add-on: pausing it, its agents' registrations, copying its address and token, a new token.
-    #[cfg(feature = "bridge")]
     (mark("Experimental"), mark("Pause")),
-    #[cfg(feature = "bridge")]
     (mark("Experimental"), mark("Resume")),
-    #[cfg(feature = "bridge")]
     (mark("Experimental"), mark("Stop: take back control")),
     (mark("Experimental"), mark("Remove")),
     (mark("Experimental"), mark("Working…")),
-    #[cfg(feature = "bridge")]
     (mark("Experimental"), mark("Update")),
-    #[cfg(feature = "bridge")]
     (mark("Experimental"), "Add to *"),
     (mark("Experimental"), mark("Copy")),
-    #[cfg(feature = "bridge")]
     (mark("Experimental"), mark("Copied")),
-    #[cfg(feature = "bridge")]
     (mark("Experimental"), mark("New token")),
     // Keys that can never be read: reset from the card that says it stays closed.
     (mark("Experimental"), mark("Reset the token")),

@@ -216,10 +216,8 @@ never cut by it. Settings › About has **Look now**.
 ### Coming soon and experimental
 
 - **Calls** between two Orbiters - N4N0 apps appear in the menus but say *Coming soon*: they are not open to accounts yet.
-- **VRChat bridge** (experimental, off by default): an [MCP](https://modelcontextprotocol.io/) service that lets an AI
-  agent run VRChat in desktop mode in private instances to take 3D pictures. Only the project owner's account can turn
-  it on today (the server decides); for everyone else Settings shows nothing and nothing listens. Its rules, and how
-  it stands against VRChat's Terms of Service, are in [docs/vrchat-bridge.md](docs/vrchat-bridge.md).
+- **VRChat bridge** (experimental, off by default): an add-on for the accounts that have it, which this repository does not hold.
+  For everyone else Settings shows nothing and nothing listens. The app's side of it is in [docs/addon.md](docs/addon.md).
 
 ### On a Mac
 
@@ -320,8 +318,7 @@ recorded replies. The interface can be reviewed without a window: `orbiters-desk
 [--only <scenario>] [--language <tag>]` renders pages offscreen with made-up data (this README's pictures were made
 so). After a dependency change, regenerate the licence file with `python scripts/third_party_licenses.py`.
 
-More: [docs/releasing.md](docs/releasing.md) (releases), [docs/vr-sandbox.md](docs/vr-sandbox.md) (the SteamVR test
-sandbox), and the other notes in [docs/](docs/).
+More: [docs/releasing.md](docs/releasing.md) (releases), and the other notes in [docs/](docs/).
 
 ## Project layout
 

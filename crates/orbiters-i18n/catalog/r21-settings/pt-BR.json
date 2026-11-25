@@ -166,5 +166,6 @@
   "{count} matching setting": "{count} configuração correspondente",
   "{count} matching settings": "{count} configurações correspondentes",
   "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ para mover, Enter para abrir, Esc para limpar",
-  "resolution render scale pixels sharp fast Mac": "resolução escala de renderização pixels nítido rápido Mac"
+  "resolution render scale pixels sharp fast Mac": "resolução escala de renderização pixels nítido rápido Mac",
+  "An agent drives VRChat through a program of its own, installed here.": "Um agente controla o VRChat por meio de um programa próprio, instalado aqui."
 }

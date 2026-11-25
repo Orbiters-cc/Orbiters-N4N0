@@ -7,7 +7,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod addon;
-#[cfg(feature = "bridge")]
 mod addon_ask;
 mod app;
 mod appearance;
@@ -17,8 +16,6 @@ mod backend;
 mod background_bench;
 mod booster;
 mod bench;
-#[cfg(feature = "bridge")]
-mod bridge;
 mod capture_picture;
 mod controller;
 mod coverage_window;
@@ -178,11 +175,9 @@ fn main() -> anyhow::Result<()> {
             single::signal(single::Request::Quit);
             Ok(())
         }
-        // The add-on's helpers, where this build has one.
-        other => match addon::run_as(other, args.get(1..).unwrap_or_default()) {
-            Some(result) => result,
-            None => service::run(args.iter().any(|a| a == "--hidden")),
-        },
+        // (What was the add-on's own in this program once: nothing is started in its place.)
+        Some(other) if other.starts_with("--bridge-") => Err(anyhow::anyhow!("{other}: that is not in this program any more")), // i18n: not shown (a command line's answer)
+        _ => service::run(args.iter().any(|a| a == "--hidden")),
     };
     if let Some(private_roots) = private_roots { private_roots.cleanup()?; }
     result

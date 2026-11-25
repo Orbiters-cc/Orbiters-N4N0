@@ -8,7 +8,7 @@
 
 // Without the add-on (the feature `bridge` off) nothing asks for most of this, nor for a Mac's part of it elsewhere; its tests
 // still run.
-#![cfg_attr(any(not(feature = "bridge"), not(target_os = "macos")), allow(dead_code))]
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 mod consent;
 mod games;
@@ -283,10 +283,14 @@ impl Core {
             let inner = self.inner.lock().unwrap();
             // An identity nothing here was told of yet has no grant of its own.
             let known = epoch == Some(inner.epoch);
-            Authority { revision: said.revision, epoch, allowed: known && inner.grant.allowed(Instant::now()), asked: known && inner.asked, enabled, paused: self.is_held() }
+            Authority { revision: said.revision, withdrawn: said.withdrawn, epoch, allowed: known && inner.grant.allowed(Instant::now()), asked: known && inner.asked, enabled, paused: self.is_held() }
         };
         if now != *said {
             now.revision += 1;
+            // What was asked under an earlier word is not done under this one, if this takes anything back.
+            if now.paused && !said.paused || said.allowed && !now.allowed || said.enabled && !now.enabled || now.epoch != said.epoch {
+                now.withdrawn = now.revision;
+            }
             *said = now;
         }
         now
@@ -944,20 +948,12 @@ impl Controller {
                 std::thread::sleep(LOOK_EVERY);
             }
         });
-        let ctl = Arc::downgrade(self);
-        let addon = crate::addon::start(
-            Arc::new(core.open()),
-            Box::new(move |status| {
-                if let Some(ctl) = ctl.upgrade() {
-                    ctl.show_addon(status);
-                }
-            }),
-        );
-        *self.addon.lock().unwrap() = addon;
+        let manager = crate::addon::manager::Manager::start(Arc::new(OfTheApp { ctl: Arc::downgrade(self), core }));
+        *self.addon.lock().unwrap() = Some(manager);
     }
 
-    /// What the add-on says of itself, as Settings shows it, but for what is the app's to say: whether the account has it,
-    /// which VRChats are its, and that the person paused it.
+    /// What Settings shows of the add-on, with what is the host's to say: whether the account has it, which VRChats are its, and that
+    /// the person paused it.
     fn show_addon(&self, status: crate::addon::shown::Status) {
         use crate::addon::shown::{Paused, Status};
         let host = self.addon_host.lock().unwrap().clone();
@@ -1069,6 +1065,41 @@ impl Controller {
         let host = self.addon_host.lock().unwrap().clone();
         if let Some(host) = host {
             host.labels_went(asks, outcome);
+        }
+    }
+}
+
+/// What the add-on's manager asks of the app.
+struct OfTheApp {
+    ctl: Weak<Controller>,
+    core: Arc<Core>,
+}
+
+impl crate::addon::manager::App for OfTheApp {
+    fn authority(&self) -> Authority {
+        self.core.authority()
+    }
+
+    fn session(&self) -> Arc<dyn Host> {
+        Arc::new(self.core.open())
+    }
+
+    fn account(&self, epoch: u64) -> Option<crate::addon::fetch::Account> {
+        let (api, token) = self.ctl.upgrade()?.account_api_of(epoch)?;
+        Some(crate::addon::fetch::Account { api, token })
+    }
+
+    fn environment(&self) -> orbiters_addon::package::documents::Environment {
+        use orbiters_addon::package::documents::Environment;
+        match orbiters_core::account::Server::current() {
+            orbiters_core::account::Server::Production => Environment::Prod,
+            orbiters_core::account::Server::Development => Environment::Dev,
+        }
+    }
+
+    fn publish(&self, status: crate::addon::shown::Status) {
+        if let Some(ctl) = self.ctl.upgrade() {
+            ctl.show_addon(status);
         }
     }
 }

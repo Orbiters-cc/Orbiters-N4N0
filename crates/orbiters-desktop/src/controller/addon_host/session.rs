@@ -672,6 +672,8 @@ impl Host for Session {
         if !live {
             return Ok(seen);
         }
+        // Where it takes input is not said while the add-on is paused: what it has down, it knows where it sent it.
+        let held = self.core.is_held();
         if let Some((osc_in, _)) = osc {
             seen.osc = Some(SocketAddr::from(([127, 0, 0, 1], osc_in)));
             seen.osc_found = query.is_some();
@@ -686,6 +688,7 @@ impl Host for Session {
                 seen.place.avatar_name = snap.vrchat.world.avatar_name.clone();
             }
         }
+        seen.osc = seen.osc.filter(|_| !held);
         seen.chosen = ctl.sides.chosen() == seen.pid;
         seen.recorded_by_person = seen.chosen && snap.is_capturing() && {
             let number = ctl.recording_number();
@@ -955,11 +958,11 @@ impl Host for Session {
             }
             let name = drive(&path);
             if let Some(d) = disks.iter_mut().find(|d| d.drive == name) {
-                d.holds.push(holds);
+                d.holds.push(holds.into());
                 continue;
             }
             let free = orbiters_projects::size::free_space(&path).unwrap_or(0);
-            disks.push(DiskSeen { drive: name, free_gb: (free as f64 / 1e8).round() / 10.0, holds: vec![holds] });
+            disks.push(DiskSeen { drive: name, free_gb: (free as f64 / 1e8).round() / 10.0, holds: vec![holds.into()] });
         }
         disks
     }
@@ -1090,13 +1093,14 @@ impl Session {
             .iter()
             .filter(|u| u.world_id == world && mine.contains(&u.id))
             .map(|u| ShareSeen {
-                what: if u.kind == UploadKind::Preview { "preview" } else { "pictures" },
+                what: if u.kind == UploadKind::Preview { "preview" } else { "pictures" }.into(),
                 state: match &u.state {
                     UploadState::Preparing => "preparing",
                     UploadState::Sending => "sending",
                     UploadState::Done { .. } => "done",
                     UploadState::Failed { .. } => "failed",
-                },
+                }
+                .into(),
                 sent: u.sent,
                 total: u.total,
             })

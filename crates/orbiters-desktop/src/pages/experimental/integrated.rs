@@ -36,12 +36,12 @@ fn row_of(status: &ClientStatus, listening: bool) -> Row {
     let row = |text: String, color, add: Option<String>, remove| Row { text, color, add, remove };
     let update = || Some(tr("Update").to_string());
     match &status.registration {
-        Registration::Unknown => row(tr("Looking…").into(), theme::FG_3, None, false),
-        Registration::NotInstalled => row(tr("Not installed on this computer.").into(), theme::FG_3, None, false),
-        Registration::NotAdded if listening => row(tr("Not added yet. New sessions get it the moment you add it.").into(), theme::FG_2, Some(tr!("Add to {name}", name = name)), false),
-        Registration::NotAdded => row(tr("Not added.").into(), theme::FG_3, None, false),
+        Registration::Unknown => row(tr("Looking…").into(), theme::fg_3(), None, false),
+        Registration::NotInstalled => row(tr("Not installed on this computer.").into(), theme::fg_3(), None, false),
+        Registration::NotAdded if listening => row(tr("Not added yet. New sessions get it the moment you add it.").into(), theme::fg_2(), Some(tr!("Add to {name}", name = name)), false),
+        Registration::NotAdded => row(tr("Not added.").into(), theme::fg_3(), None, false),
         Registration::Added if listening => row(tr("Added. New sessions have it.").into(), theme::OK, None, true),
-        Registration::Added => row(tr("Added. It answers while the bridge is on.").into(), theme::FG_2, None, true),
+        Registration::Added => row(tr("Added. It answers while the bridge is on.").into(), theme::fg_2(), None, true),
         Registration::Outdated(Old::Token) => row(tr("Added with an old token, so it cannot connect.").into(), theme::WARN, update(), true),
         Registration::Outdated(Old::Address) => row(tr("Added with an old address, so it cannot connect.").into(), theme::WARN, update(), true),
         Registration::Outdated(Old::Everything) => row(tr("Added with an old address and token, so it cannot connect.").into(), theme::WARN, update(), true),
@@ -64,8 +64,8 @@ fn status_line(cx: &Cx) -> (String, egui::Color32) {
         (Some(Paused::Held), _) => (tr!("Paused until you resume (here, or {hotkey}).", hotkey = HOTKEY), theme::WARN),
         (None, Some(client)) if status.acting => (tr!("{name} is acting now.", name = client.name), theme::OK),
         (None, Some(client)) if client.connected => (tr!("{name} is connected.", name = client.name), theme::OK),
-        (None, Some(client)) => (tr!("{name} was here, and is not connected now.", name = client.name), theme::FG_2),
-        (None, None) => (tr("Waiting for an MCP client. No client has connected.").into(), theme::FG_2),
+        (None, Some(client)) => (tr!("{name} was here, and is not connected now.", name = client.name), theme::fg_2()),
+        (None, None) => (tr("Waiting for an MCP client. No client has connected.").into(), theme::fg_2()),
     }
 }
 
@@ -90,17 +90,17 @@ fn requests(ui: &mut Ui, cx: &Cx, consent: &Consent, width: f32) {
         let refuse = Button::new(tr("Refuse")).variant(Variant::Ghost).size(Size::Sm).id_salt(("refuse", request.id));
         let room = width - 16.0 - 24.0 - allow.desired_width(ui) - 8.0 - refuse.desired_width(ui) - 14.0;
         let text = ui.painter().layout_job(Txt::new(tr!("An agent asks you: {what}", what = request.about), 13.5).weight(weight::MEDIUM).line_height(19.0).job(room));
-        let items: Vec<_> = request.items.iter().map(|i| ui.painter().layout_job(Txt::new(item_line(i), 11.5).color(theme::FG_2).line_height(17.0).job(width - 32.0))).collect();
+        let items: Vec<_> = request.items.iter().map(|i| ui.painter().layout_job(Txt::new(item_line(i), 11.5).color(theme::fg_2()).line_height(17.0).job(width - 32.0))).collect();
         let head = text.size().y.max(32.0);
         let below = if items.is_empty() { 0.0 } else { items.iter().map(|g| g.size().y).sum::<f32>() + 8.0 };
         let (rect, _) = ui.allocate_exact_size(vec2(width, head + below + 24.0), Sense::hover());
-        widgets::frame(ui.painter(), rect, 12.0, theme::ACCENT.gamma_multiply(0.10));
+        widgets::frame(ui.painter(), rect, 12.0, theme::accent().gamma_multiply(0.10));
         let top = egui::Rect::from_min_size(rect.min + vec2(0.0, 12.0), vec2(width, head));
-        ui.painter().galley(pos2(rect.left() + 16.0, top.center().y - text.size().y * 0.5), text, theme::FG);
+        ui.painter().galley(pos2(rect.left() + 16.0, top.center().y - text.size().y * 0.5), text, theme::fg());
         let mut y = top.bottom() + 8.0;
         for item in items {
             let h = item.size().y;
-            ui.painter().galley(pos2(rect.left() + 16.0, y), item, theme::FG_2);
+            ui.painter().galley(pos2(rect.left() + 16.0, y), item, theme::fg_2());
             y += h;
         }
         let mut buttons = ui.new_child(egui::UiBuilder::new().max_rect(top.shrink2(vec2(14.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
@@ -156,7 +156,7 @@ fn may_do(ui: &mut Ui, cx: &Cx, consent: &Consent, width: f32) {
         widgets::separator(ui);
     }
     if !consent.uses.is_empty() {
-        let mut galleys = vec![ui.painter().layout_job(Txt::new(tr("Done with your word"), 12.5).color(theme::FG_3).line_height(20.0).job(width))];
+        let mut galleys = vec![ui.painter().layout_job(Txt::new(tr("Done with your word"), 12.5).color(theme::fg_3()).line_height(20.0).job(width))];
         for done in &consent.uses {
             let when = super::super::local_time_unix(done.at);
             let what = match done.outcome {
@@ -165,7 +165,7 @@ fn may_do(ui: &mut Ui, cx: &Cx, consent: &Consent, width: f32) {
                 Outcome::Failed => tr!("{what} (failed)", what = done.about),
                 Outcome::Stopped => tr!("{what} (called off)", what = done.about),
             };
-            let color = if done.outcome == Outcome::Failed { theme::WARN } else { theme::FG_2 };
+            let color = if done.outcome == Outcome::Failed { theme::WARN } else { theme::fg_2() };
             galleys.push(ui.painter().layout_job(Txt::new(format!("{when}  {what}"), 11.5).mono().color(color).line_height(17.0).job(width)));
         }
         let height = galleys.iter().map(|g| g.size().y).sum::<f32>() + 18.0;
@@ -173,7 +173,7 @@ fn may_do(ui: &mut Ui, cx: &Cx, consent: &Consent, width: f32) {
         let mut y = rect.top() + 8.0;
         for g in galleys {
             let h = g.size().y;
-            ui.painter().galley(pos2(rect.left(), y), g, theme::FG_2);
+            ui.painter().galley(pos2(rect.left(), y), g, theme::fg_2());
             y += h;
         }
     }
@@ -196,11 +196,11 @@ pub(super) fn show(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft:
 
         // The risk, in a filled note: on or off, this is what the switch above means.
         let width = ui.available_width();
-        let text = ui.painter().layout_job(Txt::new(tr(TERMS), 12.0).color(theme::FG_2).line_height(18.0).job(width - 70.0));
+        let text = ui.painter().layout_job(Txt::new(tr(TERMS), 12.0).color(theme::fg_2()).line_height(18.0).job(width - 70.0));
         let (rect, _) = ui.allocate_exact_size(vec2(width, text.size().y + 24.0), Sense::hover());
         widgets::frame(ui.painter(), rect, 12.0, theme::WARN.gamma_multiply(0.09));
         widgets::icon(ui.painter(), egui::pos2(rect.left() + 26.0, rect.top() + 21.0), icons::WARNING, 17.0, theme::WARN);
-        ui.painter().galley(egui::pos2(rect.left() + 50.0, rect.top() + 12.0), text, theme::FG_2);
+        ui.painter().galley(egui::pos2(rect.left() + 50.0, rect.top() + 12.0), text, theme::fg_2());
         ui.add_space(12.0);
 
         // What the agents have is asked once a visit: it may have changed in a terminal.
@@ -318,10 +318,10 @@ pub(super) fn show(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft:
         }
         let mut galleys = Vec::new();
         if status.log.is_empty() {
-            galleys.push((ui.painter().layout_job(Txt::new(tr("Nothing yet."), 11.5).mono().color(theme::FG_3).line_height(17.0).job(width - 24.0)), theme::FG_3));
+            galleys.push((ui.painter().layout_job(Txt::new(tr("Nothing yet."), 11.5).mono().color(theme::fg_3()).line_height(17.0).job(width - 24.0)), theme::fg_3()));
         }
         for line in status.log.iter().skip(status.log.len().saturating_sub(state.shown)) {
-            let color = if line.ok { theme::FG_2 } else { theme::WARN };
+            let color = if line.ok { theme::fg_2() } else { theme::WARN };
             // Today's actions: the time says enough.
             let when = super::super::local_time_unix(line.at);
             let time = when.rsplit(", ").next().unwrap_or(&when);
@@ -330,7 +330,7 @@ pub(super) fn show(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, draft:
         }
         let height = galleys.iter().map(|(g, _)| g.size().y).sum::<f32>() + 24.0;
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-        ui.painter().rect_filled(rect, theme::radius(12.0), theme::INK_900);
+        ui.painter().rect_filled(rect, theme::radius(12.0), theme::ink_900());
         let mut y = rect.top() + 12.0;
         for (g, color) in galleys {
             let h = g.size().y;

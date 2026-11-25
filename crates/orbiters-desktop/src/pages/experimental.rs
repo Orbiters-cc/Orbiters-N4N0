@@ -44,7 +44,7 @@ fn row_shown(ui: &mut Ui, cx: &Cx, status: &ClientStatus, row: Row) {
     let width = ui.available_width();
     let text_width = width - 240.0;
     let said = ui.painter().layout_job(Txt::new(row.text, 12.5).color(row.color).line_height(18.0).job(text_width));
-    let note_color = if status.failed { theme::WARN } else { theme::FG_3 };
+    let note_color = if status.failed { theme::WARN } else { theme::fg_3() };
     let noted = status.note.as_deref().map(|n| ui.painter().layout_job(Txt::new(n, 12.0).color(note_color).line_height(17.0).job(text_width)));
     let body = 20.0 + said.size().y + noted.as_ref().map_or(0.0, |n| n.size().y + 2.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, body.max(40.0) + 20.0), Sense::hover());
@@ -138,7 +138,7 @@ fn absent_row(status: &ClientStatus, listening: bool) -> Row {
         Registration::Added => tr("It still has the bridge, and is told that it is not installed."),
         _ => tr("It still has the bridge, with an address or token that does not work."),
     };
-    Row { text: text.into(), color: theme::FG_2, add: None, remove: true }
+    Row { text: text.into(), color: theme::fg_2(), add: None, remove: true }
 }
 
 #[cfg(test)]

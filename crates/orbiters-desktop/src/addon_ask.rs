@@ -38,7 +38,7 @@ pub fn window(ctx: &Context, ctl: &Ctl, consent: &Consent, lift: f32) -> (f32, b
     let mut height = 0.0;
     orbiters_ui::front::area(ctx, id, Order::Foreground, false).fixed_pos(screen.min).interactable(true).show(ctx, |ui| {
         let words = ui.painter().layout_job(Txt::new(request.about.as_str(), 13.5).line_height(19.0).job(WIDTH - 32.0 - 34.0));
-        let items: Vec<_> = request.items.iter().filter(|_| whole(request)).map(|i| ui.painter().layout_job(Txt::new(crate::pages::experimental::item_line(i), 11.5).color(theme::FG_2).line_height(16.0).job(WIDTH - 32.0 - 34.0))).collect();
+        let items: Vec<_> = request.items.iter().filter(|_| whole(request)).map(|i| ui.painter().layout_job(Txt::new(crate::pages::experimental::item_line(i), 11.5).color(theme::fg_2()).line_height(16.0).job(WIDTH - 32.0 - 34.0))).collect();
         let below = if items.is_empty() { 0.0 } else { items.iter().map(|g| g.size().y).sum::<f32>() + 6.0 };
         height = words.size().y + below + 96.0;
         let base = Rect::from_min_size(pos2(screen.right() - MARGIN - WIDTH, screen.bottom() - MARGIN - lift - height), vec2(WIDTH, height));
@@ -48,13 +48,13 @@ pub fn window(ctx: &Context, ctl: &Ctl, consent: &Consent, lift: f32) -> (f32, b
         // The card itself takes the clicks around its buttons (nothing under it is pressed through it).
         ui.interact(rect, id.with("card"), Sense::click());
         widgets::panel(&p, rect, 16.0);
-        widgets::icon(&p, pos2(rect.left() + 28.0, rect.top() + 25.0), icons::FLASK, 18.0, theme::ACCENT);
+        widgets::icon(&p, pos2(rect.left() + 28.0, rect.top() + 25.0), icons::FLASK, 18.0, theme::accent());
         widgets::text_truncated(&p, pos2(rect.left() + 48.0, rect.top() + 25.0), Align2::LEFT_CENTER, &Txt::new(tr("An agent asks you"), 15.5).weight(weight::SEMIBOLD), WIDTH - 64.0);
         let mut item_y = rect.top() + 44.0 + words.size().y + 6.0;
-        p.galley(pos2(rect.left() + 48.0, rect.top() + 44.0), words, theme::FG);
+        p.galley(pos2(rect.left() + 48.0, rect.top() + 44.0), words, theme::fg());
         for item in items {
             let h = item.size().y;
-            p.galley(pos2(rect.left() + 48.0, item_y), item, theme::FG_2);
+            p.galley(pos2(rect.left() + 48.0, item_y), item, theme::fg_2());
             item_y += h;
         }
         // More than it has room for: said yes to only where they all are.

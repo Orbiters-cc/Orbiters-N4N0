@@ -14,9 +14,9 @@ pub use imp::*;
 #[cfg(unix)]
 pub use orbiters_core::child::wait_until;
 
-pub use orbiters_core::mac_windows::{most_covered, whole_display, Frame, MacWindow};
+pub use orbiters_core::mac_windows::{ask_screen_recording, mode_scale, most_covered, screen_recording, title_points, title_rows, whole_display, Frame, MacWindow};
 #[cfg(target_os = "macos")]
-pub use orbiters_core::mac_windows::{display_frame, display_of, front_window, windows};
+pub use orbiters_core::mac_windows::{display_frame, display_of, front_window, scale_of, windows};
 
 pub use orbiters_core::mac_sight::{game_window, TITLE_BAR_POINTS};
 
@@ -36,46 +36,26 @@ pub fn guest_pixels(window: &MacWindow, scale: f64, title: f64, render_percent: 
     content_pixels(window, scale * f64::from(render_percent.clamp(1, 100)) / 100.0, title)
 }
 
-/// The rows of a window capture that are its title bar of `title` points, at the capture's own size: a capture of a frame
-/// `frame_height` points high `image_height` pixels tall.
-pub fn title_rows(image_height: u32, frame_height: f64, title: f64) -> u32 {
-    if frame_height <= title || title <= 0.0 {
-        return 0;
-    }
-    ((image_height as f64) * title / frame_height).round() as u32
-}
-
 #[cfg(not(target_os = "macos"))]
 mod portable {
     /// Elsewhere nothing of macOS is asked.
-    pub fn screen_recording() -> Option<bool> {
-        None
-    }
     pub fn screen_locked() -> bool {
         false
     }
-    pub fn ask_screen_recording() {}
 }
 #[cfg(not(target_os = "macos"))]
 pub use portable::*;
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use super::{display_of, MacWindow};
     use std::ffi::c_void;
 
     type CFTypeRef = *const c_void;
 
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
-        fn CGPreflightScreenCaptureAccess() -> bool;
-        fn CGRequestScreenCaptureAccess() -> bool;
         fn CGEventSourceSecondsSinceLastEventType(state: i32, kind: u32) -> f64;
         fn CGSessionCopyCurrentDictionary() -> CFTypeRef;
-        fn CGDisplayCopyDisplayMode(display: u32) -> CFTypeRef;
-        fn CGDisplayModeGetWidth(mode: CFTypeRef) -> usize;
-        fn CGDisplayModeGetPixelWidth(mode: CFTypeRef) -> usize;
-        fn CGDisplayModeRelease(mode: CFTypeRef);
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -84,22 +64,6 @@ mod imp {
         fn CFBooleanGetValue(boolean: CFTypeRef) -> bool;
         fn CFRelease(object: CFTypeRef);
         fn CFStringCreateWithCString(allocator: CFTypeRef, text: *const std::ffi::c_char, encoding: u32) -> CFTypeRef;
-    }
-
-    /// Whether this process may record the screen (no question is shown).
-    pub fn screen_recording() -> Option<bool> {
-        // SAFETY: a plain query.
-        Some(unsafe { CGPreflightScreenCaptureAccess() })
-    }
-
-    /// Asks macOS for Screen Recording for this process: its own question the first time, else nothing but the entry in
-    /// System Settings, which is opened for the person to switch it on.
-    pub fn ask_screen_recording() {
-        // SAFETY: a plain call; macOS shows its own question at most once.
-        let allowed = unsafe { CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() };
-        if !allowed {
-            let _ = std::process::Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").spawn();
-        }
     }
 
     /// Whether the Mac's screen is locked now. Measured 2026-11-22: while it is, the engine's window server shows no frame of
@@ -117,22 +81,6 @@ mod imp {
             CFRelease(key);
             CFRelease(session);
             locked
-        }
-    }
-
-    /// Backing pixels per point of the display that shows most of `window` (2 on a Retina display), from its display mode:
-    /// `CGDisplayPixelsWide` and `CGDisplayBounds` both count points (1470 on this Mac's 2940-pixel panel).
-    pub fn scale_of(window: &MacWindow) -> f64 {
-        let Some(display) = display_of(window) else { return 1.0 };
-        // SAFETY: plain queries; the mode is released.
-        unsafe {
-            let mode = CGDisplayCopyDisplayMode(display);
-            if mode.is_null() {
-                return 1.0;
-            }
-            let scale = super::mode_scale(CGDisplayModeGetPixelWidth(mode), CGDisplayModeGetWidth(mode));
-            CGDisplayModeRelease(mode);
-            scale
         }
     }
 
@@ -172,16 +120,6 @@ pub struct Gone(pub std::path::PathBuf);
 impl Drop for Gone {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// The title bar of a window, in points: none when the window covers its whole display (the game borderless or full
-/// screen), else the engine's 32.
-pub fn title_points(window: &MacWindow, display: Option<Frame>) -> f64 {
-    if whole_display(window, display) {
-        0.0
-    } else {
-        TITLE_BAR_POINTS
     }
 }
 
@@ -311,14 +249,6 @@ pub const CAPTURE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10
 pub fn next_shot() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Backing pixels per point of a display mode `pixel_width` pixels wide drawn `point_width` points wide (at least 1).
-pub fn mode_scale(pixel_width: usize, point_width: usize) -> f64 {
-    if point_width == 0 || pixel_width == 0 {
-        return 1.0;
-    }
-    (pixel_width as f64 / point_width as f64).max(1.0)
 }
 
 #[cfg(test)]

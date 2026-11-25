@@ -34,6 +34,47 @@ pub fn whole_display(window: &MacWindow, display: Option<Frame>) -> bool {
     display.is_some_and(|(x, y, w, h)| (window.x - x).abs() < 1.0 && (window.y - y).abs() < 1.0 && (window.width - w).abs() < 1.0 && (window.height - h).abs() < 1.0)
 }
 
+/// The title bar the engine's window server gives the game's window, in points.
+pub use crate::mac_sight::TITLE_BAR_POINTS;
+
+/// The title bar of a window, in points: none when the window covers its whole display (the game borderless or full
+/// screen), else the engine's 32.
+pub fn title_points(window: &MacWindow, display: Option<Frame>) -> f64 {
+    if whole_display(window, display) {
+        0.0
+    } else {
+        TITLE_BAR_POINTS
+    }
+}
+
+/// The rows of a window capture that are its title bar of `title` points, at the capture's own size: a capture of a frame
+/// `frame_height` points high `image_height` pixels tall.
+pub fn title_rows(image_height: u32, frame_height: f64, title: f64) -> u32 {
+    if frame_height <= title || title <= 0.0 {
+        return 0;
+    }
+    ((image_height as f64) * title / frame_height).round() as u32
+}
+
+/// Backing pixels per point of a display mode `pixel_width` pixels wide drawn `point_width` points wide (at least 1).
+pub fn mode_scale(pixel_width: usize, point_width: usize) -> f64 {
+    if point_width == 0 || pixel_width == 0 {
+        return 1.0;
+    }
+    (pixel_width as f64 / point_width as f64).max(1.0)
+}
+
+#[cfg(not(target_os = "macos"))]
+mod portable {
+    /// Elsewhere nothing of macOS is asked.
+    pub fn screen_recording() -> Option<bool> {
+        None
+    }
+    pub fn ask_screen_recording() {}
+}
+#[cfg(not(target_os = "macos"))]
+pub use portable::*;
+
 #[cfg(target_os = "macos")]
 pub use imp::*;
 
@@ -56,7 +97,14 @@ mod imp {
 
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
+        fn CGDisplayCopyDisplayMode(display: u32) -> CFTypeRef;
+        fn CGDisplayModeGetWidth(mode: CFTypeRef) -> usize;
+        fn CGDisplayModeGetPixelWidth(mode: CFTypeRef) -> usize;
+        fn CGDisplayModeRelease(mode: CFTypeRef);
         fn CGWindowListCopyWindowInfo(option: u32, relative: u32) -> CFTypeRef;
+        fn CGWindowListCreateDescriptionFromArray(windows: CFTypeRef) -> CFTypeRef;
         fn CGRectMakeWithDictionaryRepresentation(dict: CFTypeRef, rect: *mut CGRect) -> bool;
         static kCGWindowNumber: CFTypeRef;
         static kCGWindowOwnerPID: CFTypeRef;
@@ -71,6 +119,7 @@ mod imp {
 
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
+        fn CFArrayCreate(allocator: CFTypeRef, values: *const CFTypeRef, count: CFIndex, callbacks: CFTypeRef) -> CFTypeRef;
         fn CFArrayGetCount(array: CFTypeRef) -> CFIndex;
         fn CFArrayGetValueAtIndex(array: CFTypeRef, index: CFIndex) -> CFTypeRef;
         fn CFDictionaryGetValue(dict: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
@@ -103,11 +152,31 @@ mod imp {
 
     /// The windows, and whether that is all of them: the list was given, and every entry of it could be read.
     fn listed(option: u32) -> (Vec<MacWindow>, bool) {
+        // SAFETY: a plain query; the list is ours (copied).
+        read(unsafe { CGWindowListCopyWindowInfo(option, 0) })
+    }
+
+    /// The window `id` alone, on screen or not; `None` when there is none.
+    pub fn window(id: u32) -> Option<MacWindow> {
+        let ids = [id as usize as CFTypeRef];
+        // SAFETY: the array of window numbers (no objects: no callbacks) is ours and released once; the list is ours (copied).
+        unsafe {
+            let array = CFArrayCreate(std::ptr::null(), ids.as_ptr(), 1, std::ptr::null());
+            if array.is_null() {
+                return None;
+            }
+            let list = CGWindowListCreateDescriptionFromArray(array);
+            CFRelease(array);
+            read(list).0.into_iter().find(|w| w.id == id)
+        }
+    }
+
+    /// What a list of macOS's says of its windows, and whether every entry could be read. The list is released.
+    fn read(array: CFTypeRef) -> (Vec<MacWindow>, bool) {
         let mut out = Vec::new();
         let mut whole = true;
-        // SAFETY: the list is ours (copied) and released once; its entries are read while it lives.
+        // SAFETY: the list is the caller's, given over, and released once; its entries are read while it lives.
         unsafe {
-            let array = CGWindowListCopyWindowInfo(option, 0);
             if array.is_null() {
                 return (out, false);
             }
@@ -184,5 +253,43 @@ mod imp {
         // SAFETY: a plain query.
         let b = unsafe { CGDisplayBounds(display) };
         Some((b.x, b.y, b.w, b.h))
+    }
+
+    /// The main display's height, in points: macOS's global coordinates start at its top left, AppKit's at its foot.
+    pub fn main_display_height() -> f64 {
+        // SAFETY: plain queries.
+        unsafe { CGDisplayBounds(CGMainDisplayID()) }.h
+    }
+
+    /// Backing pixels per point of the display that shows most of `window` (2 on a Retina display), from its display mode:
+    /// `CGDisplayPixelsWide` and `CGDisplayBounds` both count points (1470 on this Mac's 2940-pixel panel).
+    pub fn scale_of(window: &MacWindow) -> f64 {
+        let Some(display) = display_of(window) else { return 1.0 };
+        // SAFETY: plain queries; the mode is released.
+        unsafe {
+            let mode = CGDisplayCopyDisplayMode(display);
+            if mode.is_null() {
+                return 1.0;
+            }
+            let scale = super::mode_scale(CGDisplayModeGetPixelWidth(mode), CGDisplayModeGetWidth(mode));
+            CGDisplayModeRelease(mode);
+            scale
+        }
+    }
+
+    /// Whether this process may record the screen (no question is shown).
+    pub fn screen_recording() -> Option<bool> {
+        // SAFETY: a plain query.
+        Some(unsafe { CGPreflightScreenCaptureAccess() })
+    }
+
+    /// Asks macOS for Screen Recording for this process: its own question the first time, else nothing but the entry in
+    /// System Settings, which is opened for the person to switch it on.
+    pub fn ask_screen_recording() {
+        // SAFETY: a plain call; macOS shows its own question at most once.
+        let allowed = unsafe { CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() };
+        if !allowed {
+            let _ = std::process::Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").spawn();
+        }
     }
 }

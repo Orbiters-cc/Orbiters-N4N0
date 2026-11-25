@@ -161,7 +161,7 @@ impl Stand {
     fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("orbiters-bridge-guard-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
-        let script = "@echo off\r\necho ready\r\nif exist \"%~dp0healthy.txt\" findstr \"^\" > \"%~dp0told.txt\" & exit\r\nfor /l %%i in (0,0,1) do if exist \"%~dp0stop.txt\" exit\r\n";
+        let script = "@echo off\r\necho ready\r\nif exist \"%~dp0healthy.txt\" findstr \"^\" > \"%~dp0told.txt\" & exit\r\nfor /l %%i in (0,0,1) do if exist \"%~dp0stop.txt\" (echo x> \"%~dp0ended.txt\" & exit)\r\n";
         std::fs::write(dir.join("guard.cmd"), script).unwrap();
         Self { dir }
     }
@@ -173,6 +173,11 @@ impl Stand {
     /// The one running ends.
     fn ends(&self) {
         std::fs::write(self.dir.join("stop.txt"), b"").unwrap();
+        // It says so as it goes (on a busy computer it takes its time to look).
+        let begun = Instant::now();
+        while !self.dir.join("ended.txt").is_file() && begun.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         std::thread::sleep(Duration::from_millis(500));
     }
 

@@ -148,7 +148,7 @@ impl Service {
     /// devices while SteamVR runs, a recording's coverage on the desktop.
     pub(crate) fn keep(self: &Arc<Self>) -> std::io::Result<()> {
         // A sandboxed service starts nothing that reaches a game or the computer's sound (`run`).
-        if crate::harness::sandboxed_service().is_some() {
+        if crate::children::sandboxed_service().is_some() {
             return Ok(());
         }
         let svc = self.clone();
@@ -235,7 +235,7 @@ impl Service {
             cmd.arg("--splash");
         }
         // A sandboxed service's window works over its folder, and does not take the foreground from the person.
-        if let Some(root) = crate::harness::sandboxed_service() {
+        if let Some(root) = crate::children::sandboxed_service() {
             cmd.arg("--sandbox").arg(root).arg("--no-focus");
         }
         #[cfg(windows)]
@@ -462,7 +462,7 @@ impl Service {
             running = self.file_work_done.wait_timeout_locked(running, left).0;
         }
         drop(running);
-        if crate::harness::sandboxed_service().is_none() {
+        if crate::children::sandboxed_service().is_none() {
             self.ctl.booster_quit();
         }
         self.ctl.shutdown();
@@ -1221,14 +1221,14 @@ fn allow_foreground(pid: u32) {
 
 /// Runs the service until Quit. `hidden` starts in the tray without opening the window.
 ///
-/// With `--hidden --sandbox <folder>` (`harness::sandboxed_service`) it is a whole app of its own over that folder, for the
+/// With `--hidden --sandbox <folder>` (`children::sandboxed_service`) it is a whole app of its own over that folder, for the
 /// test of Quit (quit.rs) and the measurement of what the app holds with its window closed: its own single instance, its
 /// programs started over the same folder, and nothing of what reaches beyond it: no tray icon, keyboard hook, network
 /// listening, FPS booster, SteamVR overlay or panels around VRChat's menus, sound devices or SteamVR start. It refuses to
 /// start beside VRChat or SteamVR.
 pub fn run(hidden: bool) -> anyhow::Result<()> {
-    if crate::harness::sandboxed_service().is_some() {
-        crate::idle_service::require_idle_host()?;
+    if crate::children::sandboxed_service().is_some() {
+        crate::children::require_idle_host()?;
         std::env::set_var("ORBITERS_NO_NETWORK_LISTENING", "1");
     }
     // A second launch shows the window instead (or quits the app with `--quit`); a hidden one (Windows or SteamVR
@@ -1263,7 +1263,7 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
     std::fs::create_dir_all(&settings.raw_captures_dir).or_log("a folder could not be made");
     let ctl = Controller::new(settings);
     // What an earlier run of the FPS booster left comes back before anything else starts.
-    if crate::harness::sandboxed_service().is_none() {
+    if crate::children::sandboxed_service().is_none() {
         ctl.start_booster();
     }
     // What writes killed between their temporary file and its rename left beside the settings (REL-14 c).
@@ -1344,7 +1344,7 @@ fn tray_loop(service: &Arc<Service>) -> anyhow::Result<()> {
     const CAPTURE_CHANGED: u32 = WM_APP + 1;
 
     // A sandboxed service (`run`) shows no icon beside the person's app.
-    let mut tray = match crate::harness::sandboxed_service().map_or_else(|| crate::tray::Tray::new(service.clone()).map(Some), |_| Ok(None)) {
+    let mut tray = match crate::children::sandboxed_service().map_or_else(|| crate::tray::Tray::new(service.clone()).map(Some), |_| Ok(None)) {
         Ok(t) => t,
         Err(e) => {
             log_warn!("tray icon: {e}", e = e);

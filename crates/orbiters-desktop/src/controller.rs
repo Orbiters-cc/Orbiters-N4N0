@@ -752,7 +752,7 @@ impl Controller {
         // The computer's keyboard for N4N0's menu keyboard: its keys go to N4N0, off the hook's thread.
         let (tx, rx) = mpsc::channel();
         // Not in a sandboxed service (service::run): the computer's keyboard is the person's app's.
-        if crate::harness::sandboxed_service().is_none() {
+        if crate::children::sandboxed_service().is_none() {
             crate::keys::start(tx);
         }
         let ctl = Arc::downgrade(self);

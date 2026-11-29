@@ -10,9 +10,9 @@ pub enum Request {
 }
 
 /// What tells this app's instance apart from another's: nothing for the app, a mark of its folder for a sandboxed service
-/// (`harness::sandboxed_service`), which never sees the person's app nor is seen by it.
+/// (`children::sandboxed_service`), which never sees the person's app nor is seen by it.
 fn suffix() -> String {
-    crate::harness::sandboxed_service().map_or_else(String::new, |root| {
+    crate::children::sandboxed_service().map_or_else(String::new, |root| {
         // FNV-1a of the folder: the same folder, the same instance.
         let hash = root.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
         format!(".sandbox-{hash:016x}") // i18n: not shown (a name of the app's own, never read by a person)

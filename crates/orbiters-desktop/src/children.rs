@@ -183,6 +183,37 @@ impl Known {
     }
 }
 
+/// The folder a whole sandboxed service runs in (`--hidden --sandbox <folder>`, and `--show`/`--quit --sandbox <folder>` for
+/// it, set by `harness::prepare`): a test's or a measurement's own app, with its own single instance, beside the person's
+/// (`service::run` says what it leaves out).
+static SANDBOXED: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// [`SANDBOXED`], in a service started so (and in `--show`/`--quit` for it).
+pub fn sandboxed_service() -> Option<&'static std::path::Path> {
+    SANDBOXED.get().map(std::path::PathBuf::as_path)
+}
+
+/// `harness::prepare` names the sandbox of a whole service, once.
+pub fn set_sandboxed_service(root: std::path::PathBuf) -> anyhow::Result<()> {
+    SANDBOXED.set(root).map_err(|_| anyhow::anyhow!("the sandbox was given already")) // i18n: not shown (a developer's command line)
+}
+
+/// Neither VRChat nor SteamVR runs here: what `--idle-service` and a sandboxed service ask before they start.
+pub fn require_idle_host() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    let processes = orbiters_booster::programs::scan().into_iter().map(|p| p.name);
+    #[cfg(target_os = "linux")]
+    let processes = orbiters_core::processes::all().into_iter().map(|p| p.name);
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let processes = std::iter::empty::<String>();
+    let names = ["vrchat.exe", "vrchat", "vrserver.exe", "vrserver"];
+    anyhow::ensure!(
+        !processes.into_iter().any(|p| names.iter().any(|name| p.eq_ignore_ascii_case(name))),
+        "VRChat or SteamVR runs: not an idle computer" // i18n: not shown (a developer's command line)
+    );
+    Ok(())
+}
+
 /// A development build's test of Quit (quit_tests.rs) makes `role` hang when told to leave: `ORBITERS_TEST_HANG_AT_QUIT`.
 /// A release build never reads it.
 pub fn test_hang(role: &str) -> bool {

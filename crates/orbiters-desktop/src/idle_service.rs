@@ -31,7 +31,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let (seconds, settle) = (number("--seconds", 60).max(1), number("--settle", 30));
     // mDNS binds every interface, and Windows' firewall asks the person about each new program that does.
     std::env::set_var("ORBITERS_NO_NETWORK_LISTENING", "1");
-    require_idle_host()?;
+    crate::children::require_idle_host()?;
     let mut settings = Settings::default();
     // Nothing is sent anywhere, whatever was noted.
     settings.usage.enabled = false;
@@ -76,22 +76,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     }).collect();
     println!("{:.1} controller loop turns a minute: {turns:?}", a_minute(turns.iter().map(|(_, n)| n).sum()));
     ctl.shutdown();
-    require_idle_host()
-}
-
-pub(crate) fn require_idle_host() -> anyhow::Result<()> {
-    #[cfg(windows)]
-    let processes = orbiters_booster::programs::scan().into_iter().map(|p| p.name);
-    #[cfg(target_os = "linux")]
-    let processes = orbiters_core::processes::all().into_iter().map(|p| p.name);
-    #[cfg(not(any(windows, target_os = "linux")))]
-    let processes = std::iter::empty::<String>();
-    let names = ["vrchat.exe", "vrchat", "vrserver.exe", "vrserver"];
-    anyhow::ensure!(
-        !processes.into_iter().any(|p| names.iter().any(|name| p.eq_ignore_ascii_case(name))),
-        "VRChat or SteamVR runs: not an idle computer"
-    );
-    Ok(())
+    crate::children::require_idle_host()
 }
 
 #[cfg(windows)]

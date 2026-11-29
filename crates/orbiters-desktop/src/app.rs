@@ -556,10 +556,8 @@ impl App {
             return;
         }
         let rows = || vec![(tr("Hide window"), icons::EYE_SLASH, Act::Hide), (tr("Exit all N4N0 processes"), icons::POWER, Act::Exit)];
-        let picked = orbiters_ui::popup::context_menu(ui, close, "close", rows, |(label, glyph, act)| {
-            let item = orbiters_ui::popup::Item::new(label).icon(glyph);
-            if matches!(act, Act::Exit) { item.danger() } else { item }
-        });
+        // Not drawn as a danger: quitting loses nothing (the recording under way is saved), as the tray's Quit.
+        let picked = orbiters_ui::popup::context_menu(ui, close, "close", rows, |(label, glyph, _)| orbiters_ui::popup::Item::new(label).icon(glyph));
         match picked.map(|(_, _, act)| act) {
             Some(Act::Hide) if self.windowed => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
             // The service closes this window first, then ends everything else (`Service::quit`).

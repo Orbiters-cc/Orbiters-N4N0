@@ -171,6 +171,13 @@ impl State {
         }
     }
 
+    /// Where's destination, chosen on a card of N4N0's chat (batch 1129 I): a new instance of the world (`new`), or this
+    /// instance; taken at Home's next frame by the previous instances' path, Home itself in view. Nothing starts.
+    pub fn choose_place(&mut self, world_id: String, instance: String, name: String, new: bool) {
+        self.back_home();
+        self.launcher.choose_from_n4n0(super::launcher::previous::Visit { world_id, instance, name, at: 0 }, new);
+    }
+
     /// Home itself, its Groups section in view (N4N0's assistant: "open my groups"; REQUEST22 1).
     pub fn open_groups(&mut self) {
         self.back_home();

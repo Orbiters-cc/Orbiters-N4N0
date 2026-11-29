@@ -639,3 +639,57 @@ fn a_tool_that_was_not_offered_is_gated_all_the_same() {
     assert!(t.app_intents.lock().unwrap().is_empty());
     assert_eq!(t.view().assistant.log.iter().map(|l| l.outcome).collect::<Vec<_>>(), vec![Outcome::Asked, Outcome::Offered]);
 }
+
+/// An answer streamed in one piece, then its turn's end.
+fn answered(text: &str) -> String {
+    format!("event: text\ndata: {}\n\n{}", json!({ "delta": text }), done(json!([{ "role": "user", "content": "x" }, { "role": "assistant", "content": text }]), json!([])))
+}
+
+/// The owner's screenshot (batch 1129 I): "good map for chilling with sun" answered with two worlds' names as bare text.
+/// The worlds the app's search gave the model by id go with the answer that names them, as references the window shows;
+/// a name no tool gave stays text; a later answer may name one again; a new conversation starts with none.
+#[test]
+fn an_answer_carries_the_things_it_names_by_their_ids() {
+    let (t, n) = ready();
+    let (w1, w2, w3) = ("wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b", "wrld_0a1b2c3d-0000-4000-8000-000000000002", "wrld_0a1b2c3d-0000-4000-8000-000000000003");
+    t.app_answers.lock().unwrap().insert(
+        "world_search",
+        json!({ "items": [
+            { "ref": w1, "name": "Sunset Chill House", "author": "Mira", "people_now": 12 },
+            { "ref": w2, "name": "Sunset Retreat", "author": null, "people_now": 0 },
+            { "ref": w3, "name": "Rainy Rooftop", "people_now": 3 },
+        ]}),
+    );
+    let search = json!([call("s1", "orbiters_worlds", json!({ "intent": "world_search", "query": "sun chill" }))]);
+    let (base, bodies) = orbiters(vec![
+        done(json!([{ "role": "user", "content": "x" }]), search),
+        answered("Try \"Sunset Chill House\" or \"Sunset Retreat.\" Or \"Sunny Beach\", whatever. Go find real people there."),
+    ]);
+    t.sign_in(base, "orbit-test");
+    n.asked("good map for chilling with sun".into(), "typed");
+    turn_ended(&n, &bodies, 2);
+    let answer = t.view().lines.iter().rev().find(|l| l.who == N4n0Who::N4n0).cloned().expect("an answer");
+    let ids: Vec<&str> = answer.refs.iter().map(|r| r.key().1).collect();
+    assert_eq!(ids, [w1, w2], "the two named, in the answer's order; the made-up one and the unnamed one are not");
+    assert!(matches!(&answer.refs[0], crate::cited::Cited::World { author: Some(a), people: Some(12), .. } if a == "Mira"));
+    // The model's own copy of the results is what it was: the ids go nowhere new.
+    let (results, _) = result_of(&bodies, 1, "s1");
+    assert_eq!(results["untrusted_text_from_others"]["items"][0]["ref"], w1);
+
+    // The next answer names one of them again, with no tool of its own.
+    let (base, bodies) = orbiters(vec![answered("Rainy Rooftop has 3 people now.")]);
+    t.sign_in(base, "orbit-test");
+    n.asked("and the third?".into(), "typed");
+    turn_ended(&n, &bodies, 1);
+    let answer = t.view().lines.iter().rev().find(|l| l.who == N4n0Who::N4n0).cloned().unwrap();
+    assert_eq!(answer.refs.iter().map(|r| r.key().1).collect::<Vec<_>>(), [w3]);
+
+    // A new conversation: nothing of the last one's results is cited any more.
+    n.command(Command::NewConversation { conversation: Some(t.view().conversation), stamp: n.stamped() });
+    let (base, bodies) = orbiters(vec![answered("Sunset Chill House is nice.")]);
+    t.sign_in(base, "orbit-test");
+    n.asked("any idea?".into(), "typed");
+    turn_ended(&n, &bodies, 1);
+    let answer = t.view().lines.iter().rev().find(|l| l.who == N4n0Who::N4n0).cloned().unwrap();
+    assert!(answer.refs.is_empty(), "{:?}", answer.refs);
+}

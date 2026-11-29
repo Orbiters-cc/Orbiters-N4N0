@@ -64,6 +64,8 @@ const MIN_WAIT: Duration = Duration::from_millis(4);
 const STREAM_EVERY: Duration = Duration::from_millis(60);
 /// Lines of the conversation the window keeps.
 const MAX_LINES: usize = 60;
+/// What the app's tools gave with an id that later answers of a conversation may still name, at most.
+const CITED_KEPT: usize = 200;
 /// Tool rounds of one turn: requests that bring tool results, after the first (contracts `Docs/n4n0-assistant.md`).
 const MAX_ROUNDS: usize = 8;
 /// What waits for the owner's yes is dropped after this.
@@ -262,6 +264,8 @@ struct TurnTools {
     /// Those of them this turn is about (its words, what it opened, what it called): the next turn carries them too, and
     /// the ones inherited from the turn before go no further, so a conversation's requests do not grow.
     own_groups: std::collections::BTreeSet<orbiters_n4n0_core::intents::route::ToolGroup>,
+    /// What the app's tools of this turn gave the model with an id ([`crate::cited`]): what its answer may cite.
+    found: Vec<crate::cited::Cited>,
 }
 
 #[derive(Default)]
@@ -858,6 +862,7 @@ impl N4n0Runtime {
         self.presented.clear();
         self.panel_question = None;
         self.screen.answer_question = None;
+        self.assistant.cited.clear();
         self.generation += 1;
         if let Some(sender) = self.sender.as_mut().filter(|s| s.streaming()) {
             sender.hide();
@@ -873,7 +878,16 @@ impl N4n0Runtime {
     }
 
     pub(crate) fn line(&mut self, who: N4n0Who, text: impl Into<String>) {
-        self.lines.push(N4n0Line { who, text: text.into(), at_ms: crate::unix_ms(), streaming: false });
+        self.push_line(N4n0Line { who, text: text.into(), at_ms: crate::unix_ms(), streaming: false, refs: Vec::new() });
+    }
+
+    /// N4N0's whole answer, with what it cites ([`crate::cited`]).
+    pub(crate) fn answer_line(&mut self, text: String, refs: Vec<crate::cited::Cited>) {
+        self.push_line(N4n0Line { who: N4n0Who::N4n0, text, at_ms: crate::unix_ms(), streaming: false, refs });
+    }
+
+    fn push_line(&mut self, line: N4n0Line) {
+        self.lines.push(line);
         let excess = self.lines.len().saturating_sub(MAX_LINES);
         self.lines.drain(..excess);
     }
@@ -886,7 +900,7 @@ impl N4n0Runtime {
             Some(i) => self.lines.remove(i).at_ms,
             None => crate::unix_ms(),
         };
-        self.lines.push(N4n0Line { who: N4n0Who::N4n0, text: text.to_string(), at_ms, streaming: true });
+        self.lines.push(N4n0Line { who: N4n0Who::N4n0, text: text.to_string(), at_ms, streaming: true, refs: Vec::new() });
         let excess = self.lines.len().saturating_sub(MAX_LINES);
         self.lines.drain(..excess);
     }
@@ -3059,6 +3073,10 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
     match outcome {
         Ok(()) => {
             rt.assistant.last_groups = std::mem::take(&mut tools_run.own_groups);
+            // What Orbiters' own tools (run on the server: an event's world search) gave the model with ids, in what this
+            // turn added to the conversation.
+            let added = if conversation.len() >= sent.len() { &conversation[sent.len()..] } else { &conversation[..] };
+            tools_run.found.extend(crate::cited::of_server_results(added));
             let (all, mut others) = crate::conversation::merged(full, marks, &sent, some, conversation, tools_run.taint);
             rt.conversation = assistant::trim(all, MAX_CONVERSATION);
             rt.conversation_others = others.split_off(others.len() - rt.conversation.len());
@@ -3079,8 +3097,13 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
             }
             let (question, on_panel) = questions(&tools_run.waiting);
             if !shown.is_empty() {
-                rt.line(N4n0Who::N4n0, shown.clone());
+                // What it names that the app's tools gave with an id goes with it, as cards in the window.
+                let refs = crate::cited::cite(&shown, &tools_run.found, &rt.assistant.cited);
+                rt.answer_line(shown.clone(), refs);
             }
+            rt.assistant.cited.extend(std::mem::take(&mut tools_run.found));
+            let excess = rt.assistant.cited.len().saturating_sub(CITED_KEPT);
+            rt.assistant.cited.drain(..excess);
             if !tools_run.waiting.is_empty() {
                 // The app's own question, last: what a yes does is what it says, whatever the answer said.
                 let n = rt.new_question();
@@ -3592,6 +3615,7 @@ impl Fence<'_> {
                 let (what, changes) = (intent.what(), intent.spec().changes);
                 // The gate said so above; the fence says it again, for every tool alike.
                 let Some(permit) = self.permit(&action, turn.taint.any()) else { return result("Not without the owner's yes.", true) }; // i18n: not shown
+                let listing = crate::cited::kind_of(&intent).map(|_| intent.clone());
                 let outcome = self.intent_run(&permit, intent, Via::Model);
                 // An error's words may name what others wrote (the names a list has).
                 turn.taint |= Taint::others(reads || outcome.is_err());
@@ -3599,6 +3623,10 @@ impl Fence<'_> {
                     Ok(content) => {
                         if changes {
                             turn.done.push(what);
+                        }
+                        // What it listed with ids, as the model reads it: what the answer may name.
+                        if let Some(listing) = &listing {
+                            turn.found.extend(crate::cited::of_result(listing, &content));
                         }
                         result(&content.to_string(), false)
                     }

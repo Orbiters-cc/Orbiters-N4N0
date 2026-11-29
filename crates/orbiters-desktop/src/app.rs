@@ -211,6 +211,36 @@ impl App {
         }
     }
 
+    /// What a card under one of N4N0's answers asked (batch 1129 I): the page it goes by, as its other ways there do.
+    fn chat_handoff(&mut self, ctx: &egui::Context, handoff: crate::chat_bar::Handoff, now: f64) {
+        use crate::chat_bar::Handoff;
+        match handoff {
+            Handoff::Place { world_id, instance, name, new } => {
+                self.set_page(Page::Home, now);
+                self.home.choose_place(world_id, instance, name, new);
+            }
+            Handoff::Profile => {
+                self.set_page(Page::Home, now);
+                self.home.back_home();
+            }
+            Handoff::Capture { dir, share: false } => {
+                // As a capture turning on a sheet opens here ("session:").
+                self.set_page(Page::Sessions, now);
+                let middle = ctx.content_rect().center();
+                self.sessions.open_session(ctx, dir, Rect::from_center_size(middle, vec2(300.0, 200.0)));
+            }
+            Handoff::Capture { dir, share: true } => {
+                // As "Share to …" beside VRChat's camera opens here ("share-to:").
+                let server = if self.ctl.view().settings.development { orbiters_core::account::Server::Development } else { orbiters_core::account::Server::Production };
+                if let Some(entry) = crate::controller::shares::session_entry(&dir, server) {
+                    self.set_page(Page::Sessions, now);
+                    self.sessions.gallery_mut().open_share_to(ctx, entry);
+                }
+            }
+            Handoff::Told(text) => self.toasts.push(ctx, toast::Kind::Info, text),
+        }
+    }
+
     /// The capture element of Photos & captures (screenshots stage it).
     pub fn capture_mut(&mut self) -> &mut pages::capture::State {
         &mut self.capture
@@ -390,6 +420,9 @@ impl App {
         // N4N0's bar in the strip, on every page, and the chat it grows into over the page (REQUEST21 3).
         if content_ready {
             self.chat.show(ui, &self.ctl, &snap, strip, self.gpu.as_ref());
+            if let Some(handoff) = self.chat.take_handoff() {
+                self.chat_handoff(&ctx, handoff, now);
+            }
         }
         self.toasts.show(&ctx);
         // "Talk with N4N0?": the wake word heard during a call.

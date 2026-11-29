@@ -1321,7 +1321,7 @@ pub(crate) mod tests {
         match round % 9 {
             0 => s.vrchat.motion = Some(crate::state::AvatarMotion { in_station: false, seated: false, speed: round as f32 * 0.25, speed_at_ms: None }),
             1 => s.n4n0.panel = Some(format!("N4N0's panel, round {round}")),
-            2 => s.n4n0.lines.push(crate::state::N4n0Line { who: crate::state::N4n0Who::N4n0, text: format!("line {round}"), at_ms: round as u64, streaming: false }),
+            2 => s.n4n0.lines.push(crate::state::N4n0Line { who: crate::state::N4n0Who::N4n0, text: format!("line {round}"), at_ms: round as u64, streaming: false, refs: Vec::new() }),
             3 => {
                 s.vrchat.world.players.insert(format!("usr_{round}"), format!("Someone {round}"));
             }

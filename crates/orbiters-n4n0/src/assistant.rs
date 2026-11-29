@@ -158,6 +158,9 @@ pub(crate) struct AssistantRuntime {
     share_next: Option<ShareNext>,
     /// The last failed message, which Retry sends again once.
     pub(crate) retry: Option<Retrying>,
+    /// What the app's tools gave the model with an id in this conversation's turns so far, newest last ([`crate::cited`]):
+    /// an answer may name one of them again. Gone with the conversation and with the account.
+    pub(crate) cited: Vec<crate::cited::Cited>,
 }
 
 impl AssistantRuntime {
@@ -557,7 +560,7 @@ impl Fence<'_> {
                 let videos: Vec<_> = results.videos.into_iter().take(LIST_ITEMS).collect();
                 let items: Vec<Value> = videos
                     .iter()
-                    .map(|v| json!({ "title": context::data(&v.title, NAME_CHARS), "channel": context::data(&v.channel, NAME_CHARS), "duration": v.duration, "live": v.live }))
+                    .map(|v| json!({ "ref": v.link(), "title": context::data(&v.title, NAME_CHARS), "channel": context::data(&v.channel, NAME_CHARS), "duration": v.duration, "live": v.live }))
                     .collect();
                 self.n4n0.locked().assistant.youtube = videos;
                 let items = self.keep_list(intent, items);

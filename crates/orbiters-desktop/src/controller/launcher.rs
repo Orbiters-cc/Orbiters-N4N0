@@ -2285,7 +2285,9 @@ impl Controller {
             return Err(HandFailure::Said(changed_account()));
         }
         let may = |pid: Option<u32>| (to.is_none() || pid == to) && self.launcher_may_hand(machine, pid, &place.instance_id, errand.bound, account);
-        super::travel::go_on(travel, chosen, processes, bridge, &place.world_id, &place.instance_id, &may).map_err(HandFailure::Not)
+        // A start is Home's Play in the errand's mode, with the default profile's Options (VRChat started beside the bridge's).
+        let options = orbiters_core::vrchat_launch::arguments(errand.mode, &self.view().settings.launch, None);
+        super::travel::go_on(travel, chosen, processes, bridge, &place.world_id, &place.instance_id, &options, &may).map_err(HandFailure::Not)
     }
 
     /// What is said of how it went; the account's own invite to itself is sent where that is the way (no start is held by then: it
@@ -3202,12 +3204,14 @@ impl Controller {
         let saved = machine.saved_window();
         let mut keep_window = None;
         match mode {
+            // A window chosen in Home's Options is the one asked for: nothing given back over it.
+            LaunchMode::Desktop if settings.chosen(0).sets_window() => {}
             LaunchMode::Desktop => {
                 let extra = desktop_window(saved, settings.desktop_window);
                 let link = args.iter().position(|a| a.starts_with("vrchat://")).unwrap_or(args.len());
                 args.splice(link..link, extra);
             }
-            LaunchMode::Vr if settings.performance && settings.small_window_in_vr => keep_window = saved.filter(SavedWindow::normal).filter(|w| settings.desktop_window != Some(*w)),
+            LaunchMode::Vr if settings.tiny_window_on(0) => keep_window = saved.filter(SavedWindow::normal).filter(|w| settings.desktop_window != Some(*w)),
             LaunchMode::Vr => {}
         }
         if scoped && !self.launcher_live(account) {
@@ -3424,7 +3428,7 @@ impl Controller {
         let window = match mode {
             LaunchMode::Desktop => desktop_window(saved, settings.desktop_window),
             LaunchMode::Vr => {
-                if runs.is_empty() && settings.performance && settings.small_window_in_vr {
+                if runs.is_empty() && settings.tiny_window_on(profile) {
                     keep_window = saved.filter(SavedWindow::normal).filter(|w| settings.desktop_window != Some(*w));
                 }
                 Vec::new()

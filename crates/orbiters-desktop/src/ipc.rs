@@ -881,6 +881,10 @@ impl Client {
                         c.show.store(true, Ordering::Relaxed);
                     }
                     ToClient::Close => {
+                        // A test of Quit: a window that hangs (it never closes, and its link is never seen to end).
+                        if role == Role::Window && crate::children::test_hang("window") {
+                            crate::children::hang_here();
+                        }
                         c.because("the service asked it to close".into()); // i18n: not shown (a log's line)
                         c.close.store(true, Ordering::Relaxed);
                         leave_soon();

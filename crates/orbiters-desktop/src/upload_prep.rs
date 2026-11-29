@@ -496,7 +496,7 @@ pub fn start_next(integrated: bool, on_log: impl Fn(String) + Send + 'static, on
             // CREATE_NO_WINDOW; it picks its own priority class (orbiters_reconstruct::priority), as the reconstruction does.
             cmd.creation_flags(0x0800_0000);
         }
-        Ok(cmd.spawn()?)
+        Ok(crate::children::start(&mut cmd, "upload preparation", crate::children::Tie::Job)?) // i18n: not shown (a process's role, in the log)
     })();
     let mut child = match spawned {
         Ok(child) => child,
@@ -505,7 +505,6 @@ pub fn start_next(integrated: bool, on_log: impl Fn(String) + Send + 'static, on
             return Err(e);
         }
     };
-    crate::worker::keep_with_service(&child);
     let stderr = child.stderr.take();
     let child = Arc::new(Mutex::new(child));
     let done = Arc::new((Mutex::new(false), Condvar::new()));

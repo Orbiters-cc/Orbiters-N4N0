@@ -13,6 +13,7 @@ pub(crate) mod hero;
 pub mod list;
 pub mod mine;
 mod modal;
+pub(crate) mod options;
 pub mod points;
 pub mod previous;
 mod row;
@@ -22,6 +23,7 @@ pub mod states;
 use orbiters_core::app_log::OrLog as _;
 pub use hero::hero;
 pub use mine::card as mine_card;
+pub use options::show as options_dialog;
 
 use super::Cx;
 use egui::{pos2, vec2, Align2, Color32, Id, Key, LayerId, Order, Pos2, Rect, Sense, Ui, UiBuilder};
@@ -142,6 +144,9 @@ pub struct State {
     warmed: u64,
     /// Where VRChat starts into, above the Play buttons (REQUEST20 2).
     pub places: destinations::Places,
+    /// VRChat's launch options' dialog while it is out (batch 1129 E1), and the last one's number.
+    options: Option<options::Open>,
+    options_serial: u64,
 }
 
 impl Default for State {
@@ -181,6 +186,8 @@ impl Default for State {
             warmed_for: None,
             warmed: 0,
             places: destinations::Places::default(),
+            options: None,
+            options_serial: 0,
         }
     }
 }
@@ -434,10 +441,16 @@ impl State {
         !matches!(d.source, orbiters_core::launcher::Source::Nothing) || d.possible.play || d.game != orbiters_core::launcher::Game::NotRunning
     }
 
+    /// Screenshots: VRChat's launch options open over Home (out of the Play heading's place), on the profile chosen, with
+    /// `extra` typed in its extra arguments.
+    pub(crate) fn stand_in_options(&mut self, extra: Option<&str>) {
+        options::stand_in(self, extra);
+    }
+
     /// A friend's profile (or another of its windows) is open, or the account's own is being changed
     /// (`crate::window_rest`).
     pub fn holds(&self) -> bool {
-        self.modal.is_some() || self.mine.editing.is_some() || self.places.previous.is_up()
+        self.modal.is_some() || self.mine.editing.is_some() || self.places.previous.is_up() || self.options.is_some()
     }
 
     /// A boop or request the service could not send: its "Sent" (shown at the press) is taken back; the toast says why.

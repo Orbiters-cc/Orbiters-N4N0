@@ -204,6 +204,10 @@ pub struct ChatBar {
     expanded: Option<(u64, String)>,
     /// The answer whose cards are being drawn (its line's time).
     drawing_line: u64,
+    /// The world favourites were asked to be read for the stars (once a run); a star was pressed, after the press's word
+    /// of this number (said once a newer one comes).
+    favorites_read: bool,
+    favorite_pressed: Option<u64>,
 }
 
 /// Keyboard events: what the page does not get while the chat has the keyboard.

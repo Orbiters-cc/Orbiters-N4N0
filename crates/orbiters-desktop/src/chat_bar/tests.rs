@@ -237,11 +237,12 @@ struct Recorder {
     launcher: Mutex<Vec<orbiters_core::launcher::Action>>,
     worn: Mutex<Vec<(String, String)>>,
     asked: Mutex<Vec<crate::controller::vrchat_data::Request>>,
+    favorites: Mutex<Vec<String>>,
 }
 
 impl Recorder {
     fn new(snap: Snapshot) -> Arc<Self> {
-        Arc::new(Self { snap: Mutex::new(Arc::new(snap)), n4n0: Mutex::default(), patches: Mutex::default(), signed_in: Mutex::new(0), launcher: Mutex::default(), worn: Mutex::default(), asked: Mutex::default() })
+        Arc::new(Self { snap: Mutex::new(Arc::new(snap)), n4n0: Mutex::default(), patches: Mutex::default(), signed_in: Mutex::new(0), launcher: Mutex::default(), worn: Mutex::default(), asked: Mutex::default(), favorites: Mutex::default() })
     }
 
     fn set(&self, f: impl FnOnce(&mut Snapshot)) {
@@ -275,6 +276,12 @@ impl Backend for Recorder {
     }
     fn wear_avatar(&self, account: String, avatar: String) {
         self.worn.lock().unwrap().push((account, avatar));
+    }
+    fn world_favorites_read(&self) {
+        self.favorites.lock().unwrap().push("read".into());
+    }
+    fn world_favorite(&self, world: &str, group: Option<&str>, on: bool) {
+        self.favorites.lock().unwrap().push(format!("{} {world} {group:?}", if on { "add" } else { "remove" }));
     }
     /// VRChat as a recording: a world's two public instances, an invite sent; nothing reaches VRChat.
     fn vrchat_data(&self, _scope: crate::controller::vrchat_data::Scope, request: crate::controller::vrchat_data::Request) -> crate::controller::vrchat_data::Result {
@@ -1611,4 +1618,27 @@ fn a_world_s_card_lists_its_instances_and_invite_me_asks_for_that_one() {
     let asked = w.backend.asked.lock().unwrap().clone();
     assert!(asked.iter().any(|r| matches!(r, Request::InviteSelf { world, instance } if world == WORLD && instance == "111~region(eu)")), "the last row drawn is the last instance listed: {asked:?}");
     assert!(w.chat().is_open(), "the list stays in the chat, the row says Invite sent");
+}
+
+/// Stream D's star on a world's card (its control, its path): the favourites are read once for it, a press puts the world in
+/// them for the account signed in, and one already there shows filled with its list's name.
+#[test]
+fn a_world_s_card_has_the_favourites_star() {
+    let me = "usr_0a1b2c3d-0000-4000-8000-0000000000ff";
+    let mut snap = cited();
+    snap.vrchat_login.user = Some(orbiters_core::vrchat_api::User { id: me.into(), ..Default::default() });
+    snap.world_favorites = crate::world_favorites::Status { user: Some(me.into()), read: true, ..Default::default() };
+    let mut w = opened(snap.clone());
+    assert_eq!(w.backend.favorites.lock().unwrap().first().map(String::as_str), Some("read"));
+    let (star, live) = orbiters_ui::widgets::control(&w.ctx, "Add to your VRChat favorites").expect("the world's star");
+    assert!(live);
+    w.press(star.center());
+    w.settle();
+    assert!(w.backend.favorites.lock().unwrap().iter().any(|f| f == &format!("add {WORLD} None")), "{:?}", w.backend.favorites.lock().unwrap());
+    // Already a favourite: filled, its list named.
+    let mut there = snap;
+    there.world_favorites.groups = vec![("worlds1".into(), "Chill".into())];
+    there.world_favorites.worlds = vec![orbiters_core::vrchat_api::WorldFavorite { id: "fvrt_1".into(), world: WORLD.into(), group: "worlds1".into() }];
+    let w = opened(there);
+    assert!(orbiters_ui::widgets::control(&w.ctx, "In your favorites: Chill").is_some());
 }

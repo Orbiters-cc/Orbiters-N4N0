@@ -227,6 +227,18 @@ impl ChatBar {
         self.scope = Some(crate::controller::vrchat_data::Scope::of(snap));
         self.follow_instances(ui.ctx());
         self.drawing_line = line;
+        // The account's world favourites, read once for the stars of world cards (the service reads at most once a minute);
+        // what a star's press did, said once it is known.
+        if refs.iter().any(|c| matches!(c, Cited::World { .. })) && !self.favorites_read {
+            self.favorites_read = true;
+            ctl.world_favorites_read();
+        }
+        if let (Some(before), Some(said)) = (self.favorite_pressed, snap.world_favorites.said.as_ref()) {
+            if said.id > before {
+                self.favorite_pressed = None;
+                self.handoff = Some(Handoff::Told(said.words.clone()));
+            }
+        }
         for (i, cited) in refs.iter().enumerate() {
             ui.allocate_exact_size(vec2(width, GAP), Sense::hover());
             let (rect, _) = ui.allocate_exact_size(vec2(width, CARD_H), Sense::hover());
@@ -424,6 +436,17 @@ impl ChatBar {
         let bw = b.desired_width(ui);
         let more = Rect::from_center_size(pos2(rect.right() - 12.0 - 16.0, rect.center().y), vec2(32.0, 32.0));
         let main_rect = Rect::from_min_size(pos2(more.left() - 6.0 - bw, rect.center().y - 16.0), vec2(bw, 32.0));
+        // A world's star (stream D's, as on Previous instances): in the account's favourites or not, and a press to change it.
+        let mut text_right = main_rect.left();
+        if let Cited::World { id: world, .. } = cited {
+            let at = pos2(main_rect.left() - 6.0 - 15.0, rect.center().y);
+            text_right = at.x - 15.0;
+            let favorites = crate::pages::launcher::previous::Favorites::of(snap);
+            if let Some(starred) = crate::pages::launcher::previous::star(ui, &favorites, at, world) {
+                ctl.world_favorite(&starred.world, starred.group.as_deref(), starred.on);
+                self.favorite_pressed = snap.world_favorites.said.as_ref().map_or(Some(0), |s| Some(s.id));
+            }
+        }
         let mut picked = None;
         if widgets::activated_fresh(&b.show_at(ui, main_rect)) {
             picked = Some(0);
@@ -453,7 +476,7 @@ impl ChatBar {
         // What it is: its picture, its name, a line of what is known of it.
         let pic = self.visual(ui, snap, cited, rect);
         let text_left = pic.right() + 12.0;
-        let text_w = (main_rect.left() - 12.0 - text_left).max(40.0);
+        let text_w = (text_right - 12.0 - text_left).max(40.0);
         let name = Txt::new(cited.name(), 13.5).weight(weight::SEMIBOLD).color(theme::fg());
         widgets::text_truncated(&p, pos2(text_left, rect.center().y - 9.0), Align2::LEFT_CENTER, &name, text_w);
         let (glyph, line) = self.line_of(snap, cited);

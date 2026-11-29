@@ -1,0 +1,152 @@
+//! A picture of the person's own behind the window's pages (Settings, Appearance; batch 1129 E3): the file they chose is
+//! read once, made no bigger than a large screen needs, and kept as a JPEG of ours in `paths::backgrounds_dir`, by a name
+//! made of its own bytes; the settings say only that name. Shown "cover", under the same wash and veil as every
+//! background, so that words stay readable whatever its colours (`appearance::Wallpaper`).
+
+use egui::{Color32, ColorImage};
+use orbiters_core::appearance::is_picture_name;
+use std::path::{Path, PathBuf};
+
+/// The most a kept picture has on its long and short sides: a 1440p screen's, filled "cover".
+pub const LONG: u32 = 2560;
+pub const SHORT: u32 = 1600;
+
+/// The pictures a person may pick.
+pub const KINDS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
+
+/// Why a picture could not be kept.
+#[derive(Debug)]
+pub enum Refused {
+    /// Not a picture this app reads.
+    NotAPicture,
+    /// It could not be read or written.
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::NotAPicture => f.write_str(orbiters_i18n::tr("That file is not a picture Orbiters can read (PNG, JPEG or WebP).")),
+            Refused::Io(e) => f.write_str(&orbiters_i18n::tr!("The picture could not be kept: {reason}", reason = e.to_string())),
+        }
+    }
+}
+
+fn folder() -> PathBuf {
+    orbiters_core::paths::backgrounds_dir()
+}
+
+/// Where the kept picture `name` is, when `name` is one this app gives.
+pub fn path_of(name: &str) -> Option<PathBuf> {
+    is_picture_name(name).then(|| folder().join(name))
+}
+
+/// The size `w` by `h` made to fit [`LONG`] by [`SHORT`] (either way round), its proportions kept; never bigger.
+pub fn fitted(w: u32, h: u32) -> (u32, u32) {
+    let (long, short) = if w >= h { (LONG, SHORT) } else { (SHORT, LONG) };
+    let k = (long as f64 / w.max(1) as f64).min(short as f64 / h.max(1) as f64).min(1.0);
+    (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1))
+}
+
+/// Reads the picture at `from`, keeps a copy of it at a sensible size, and says its name. The same picture chosen twice is
+/// one file.
+pub fn keep(from: &Path) -> Result<String, Refused> {
+    use sha2::Digest;
+    let bytes = std::fs::read(from).map_err(Refused::Io)?;
+    let picture = image::load_from_memory(&bytes).map_err(|_| Refused::NotAPicture)?;
+    let (w, h) = fitted(picture.width(), picture.height());
+    let picture = if (w, h) == (picture.width(), picture.height()) { picture } else { picture.resize_exact(w, h, image::imageops::FilterType::Triangle) };
+    let rgb = picture.to_rgb8();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&rgb).map_err(|_| Refused::NotAPicture)?;
+    let digest = sha2::Sha256::digest(&jpeg);
+    let name = format!("{}.jpg", digest.iter().take(10).map(|b| format!("{b:02x}")).collect::<String>());
+    let dir = folder();
+    std::fs::create_dir_all(&dir).map_err(Refused::Io)?;
+    let to = dir.join(&name);
+    if !to.is_file() {
+        // Whole or not at all: written beside, then put in place.
+        let part = dir.join(format!("{name}.part"));
+        std::fs::write(&part, &jpeg).map_err(Refused::Io)?;
+        std::fs::rename(&part, &to).map_err(|e| {
+            let _ = std::fs::remove_file(&part);
+            Refused::Io(e)
+        })?;
+    }
+    Ok(name)
+}
+
+/// Gives back the kept picture `name` (one of ours, by its name), when no other name is the one kept now.
+pub fn forget(name: &str, kept: &str) {
+    if name != kept {
+        if let Some(path) = path_of(name) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// A kept picture, read for the screen, and the brightest its words can lie on: the brightest of its parts the size of a
+/// word, or so (a 32 × 18 grid's).
+pub struct Shown {
+    pub image: ColorImage,
+    pub peak: Color32,
+}
+
+pub fn load(name: &str) -> Option<Shown> {
+    let path = path_of(name)?;
+    let picture = image::load_from_memory(&std::fs::read(path).ok()?).ok()?.to_rgba8();
+    let small = image::imageops::resize(&picture, 32, 18, image::imageops::FilterType::Triangle);
+    let peak = small
+        .pixels()
+        .map(|p| Color32::from_rgb(p[0], p[1], p[2]))
+        .max_by(|a, b| orbiters_ui::look::luminance(*a).total_cmp(&orbiters_ui::look::luminance(*b)))
+        .unwrap_or(Color32::BLACK);
+    let size = [picture.width() as usize, picture.height() as usize];
+    Some(Shown { image: ColorImage::from_rgba_unmultiplied(size, picture.as_raw()), peak })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn written(name: &str, w: u32, h: u32, color: [u8; 3]) -> PathBuf {
+        let dir = orbiters_core::paths::stand_ins().join("wallpaper-picture");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        image::RgbImage::from_fn(w, h, |x, _| if x < w / 2 { image::Rgb(color) } else { image::Rgb([10, 10, 10]) }).save(&path).unwrap();
+        path
+    }
+
+    /// A big picture is kept at a large screen's size, in the app's own folder (the tests' own), as a JPEG named by its bytes;
+    /// the same picture again is the same file; what is not a picture is refused and nothing is kept.
+    #[test]
+    fn a_picture_is_kept_small_enough_once_and_read_back_with_its_brightest_part() {
+        assert_eq!(fitted(6000, 4000), (2400, 1600));
+        assert_eq!(fitted(4000, 6000), (1600, 2400));
+        assert_eq!(fitted(3840, 1080), (2560, 720));
+        assert_eq!(fitted(800, 600), (800, 600), "never bigger");
+        let big = written("big.png", 3000, 2000, [250, 240, 230]);
+        let name = keep(&big).unwrap();
+        assert!(is_picture_name(&name), "{name}");
+        let kept = path_of(&name).unwrap();
+        assert!(kept.starts_with(orbiters_core::paths::backgrounds_dir()) && kept.is_file());
+        let back = image::open(&kept).unwrap();
+        assert_eq!((back.width(), back.height()), (2400, 1600));
+        assert_eq!(keep(&big).unwrap(), name, "the same picture is the same file");
+        let shown = load(&name).unwrap();
+        assert_eq!(shown.image.size, [2400, 1600]);
+        assert!(orbiters_ui::look::luminance(shown.peak) > 0.7, "its bright half: {:?}", shown.peak);
+        // Not a picture: refused, nothing more kept.
+        let text = orbiters_core::paths::stand_ins().join("wallpaper-picture").join("notes.png");
+        std::fs::write(&text, b"not a picture").unwrap();
+        let before = std::fs::read_dir(orbiters_core::paths::backgrounds_dir()).unwrap().count();
+        assert!(matches!(keep(&text), Err(Refused::NotAPicture)));
+        assert_eq!(std::fs::read_dir(orbiters_core::paths::backgrounds_dir()).unwrap().count(), before);
+        // Forgotten: its file goes, unless it is the one kept now; a name not of ours is never looked for.
+        forget(&name, &name);
+        assert!(kept.is_file());
+        forget(&name, "");
+        assert!(!kept.is_file());
+        assert!(load(&name).is_none() && load("../settings.json").is_none() && path_of("..\\x.jpg").is_none());
+    }
+}

@@ -40,6 +40,255 @@ mod profile_keys {
     }
 }
 
+/// How VRChat decodes the videos of worlds (`--enable-hw-video-decoding`, `--disable-hw-video-decoding`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoDecoding {
+    /// By the graphics card.
+    Hardware,
+    /// By the processor.
+    Software,
+}
+
+/// One VRChat profile's own launch options, as Home's Options sets them: VRChat's documented options
+/// (docs.vrchat.com/docs/launch-options, as read on 2026-11-29) and Unity's window options it lists, each left to its
+/// default (`None`, off) until chosen, and the free "Extra arguments". What Orbiters sets itself is never here: the mode
+/// (`--no-vr`, by the Play button pressed), the profile (`--profile=N`, Home's choice), the instance's link, and VRChat's
+/// OSC ports (`--osc`: the ones Orbiters talks with). Those of the performance set ([`LaunchSettings::performance`]) are
+/// that set's values while none is chosen here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LaunchOptions {
+    /// `-screen-width N`, `-screen-height N`, `-screen-fullscreen 0|1`: Unity's window. Any of them chosen replaces the
+    /// tiny window in VR and the window a Desktop start gives back.
+    pub screen_width: Option<u32>,
+    pub screen_height: Option<u32>,
+    pub fullscreen: Option<bool>,
+    /// `-monitor N`: the screen it opens on, from 1.
+    pub monitor: Option<u32>,
+    /// `--fps=N`.
+    pub fps: Option<u32>,
+    /// `--process-priority=N`, `--main-thread-priority=N`: -2 to 2.
+    pub process_priority: Option<i8>,
+    pub main_thread_priority: Option<i8>,
+    /// `--affinity=HEX`: the processor threads it runs on, as a bit mask.
+    pub affinity: Option<String>,
+    pub video_decoding: Option<VideoDecoding>,
+    /// `--enable-amd-stutter-workaround`.
+    pub amd_stutter_workaround: bool,
+    /// `--enable-debug-gui`, `--enable-sdk-log-levels`, `--enable-udon-debug-logging`, `--watch-worlds`, `--watch-avatars`,
+    /// `--enforce-world-server-checks`.
+    pub debug_gui: bool,
+    pub sdk_log_levels: bool,
+    pub udon_debug_logging: bool,
+    pub watch_worlds: bool,
+    pub watch_avatars: bool,
+    pub enforce_world_server_checks: bool,
+    /// `--midi=NAME`: part of a MIDI device's name.
+    pub midi: Option<String>,
+    /// `--ignore-trackers=A,B`: the serial numbers of trackers to ignore, as typed (comma separated; spaces sent as `%20`).
+    pub ignore_trackers: Option<String>,
+    /// `--skip-registry-install`.
+    pub skip_registry_install: bool,
+    /// Anything else, as typed ([`extra_arguments`]).
+    pub extra: String,
+}
+
+impl LaunchOptions {
+    /// Whether one of Unity's window options is chosen.
+    pub fn sets_window(&self) -> bool {
+        self.screen_width.is_some() || self.screen_height.is_some() || self.fullscreen.is_some()
+    }
+
+    /// Whether anything differs from the defaults (Home's Options button shows a dot).
+    pub fn changed(&self) -> bool {
+        *self != Self::default()
+    }
+
+    /// What is wrong with a value chosen, the first one; none when every one can be given to VRChat.
+    pub fn problem(&self) -> Option<Problem> {
+        let out = |v: Option<u32>, range: std::ops::RangeInclusive<u32>| v.is_some_and(|v| !range.contains(&v));
+        if out(self.screen_width, SCREEN) {
+            return Some(Problem::Range(Field::ScreenWidth));
+        }
+        if out(self.screen_height, SCREEN) {
+            return Some(Problem::Range(Field::ScreenHeight));
+        }
+        if out(self.monitor, MONITORS) {
+            return Some(Problem::Range(Field::Monitor));
+        }
+        if out(self.fps, FPS) {
+            return Some(Problem::Range(Field::Fps));
+        }
+        if [self.process_priority, self.main_thread_priority].iter().any(|p| p.is_some_and(|p| !(-2..=2).contains(&p))) {
+            return Some(Problem::Range(Field::Priority));
+        }
+        if self.affinity.as_deref().is_some_and(|a| affinity(a).is_none()) {
+            return Some(Problem::Affinity);
+        }
+        if self.midi.as_deref().is_some_and(|m| midi(m).is_none()) {
+            return Some(Problem::Midi);
+        }
+        if self.ignore_trackers.as_deref().is_some_and(|t| trackers(t).is_none()) {
+            return Some(Problem::Trackers);
+        }
+        extra_arguments(&self.extra).err().map(Problem::Extra)
+    }
+}
+
+/// Unity's window sizes, the screens, the frame caps that are taken.
+pub const SCREEN: std::ops::RangeInclusive<u32> = 64..=16384;
+pub const MONITORS: std::ops::RangeInclusive<u32> = 1..=16;
+pub const FPS: std::ops::RangeInclusive<u32> = 10..=1000;
+
+/// A field of [`LaunchOptions`] whose value is out of its range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    ScreenWidth,
+    ScreenHeight,
+    Monitor,
+    Fps,
+    Priority,
+}
+
+/// Why options cannot be given as they are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    Range(Field),
+    /// Not a mask of hexadecimal digits (1 to 16 of them, not all zero).
+    Affinity,
+    /// Empty, or with characters VRChat's command line would split or misread.
+    Midi,
+    Trackers,
+    Extra(ExtraProblem),
+}
+
+/// What is wrong in the "Extra arguments" text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExtraProblem {
+    /// A quote opened and not closed.
+    Unclosed,
+    /// An argument with a space in it: Steam passes VRChat a command line it splits at spaces.
+    Space(String),
+    /// A character that has no place on that line (quotes inside a word, `&`, `|`, `<`, `>`, `^`, `"`…).
+    Character(String),
+    /// One that Orbiters sets itself: the mode, the profile, the OSC ports, an instance's link.
+    Managed(String),
+    /// One that a control of the Options sets: chosen there, so that it is never given twice.
+    Covered(String),
+}
+
+/// The characters an argument may have: what VRChat's and Unity's options are written with, and nothing a command line
+/// rebuilt by Steam could take for something else.
+fn plain(arg: &str) -> bool {
+    !arg.is_empty() && arg.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_=.,:/+%#@()[]{}*!?~$".contains(&b))
+}
+
+fn affinity(mask: &str) -> Option<String> {
+    let mask = mask.trim();
+    let mask = mask.strip_prefix("0x").or_else(|| mask.strip_prefix("0X")).unwrap_or(mask);
+    (!mask.is_empty() && mask.len() <= 16 && mask.bytes().all(|b| b.is_ascii_hexdigit()) && mask.bytes().any(|b| b != b'0')).then(|| mask.to_ascii_uppercase())
+}
+
+fn midi(name: &str) -> Option<String> {
+    let name = name.trim();
+    (name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) && !name.is_empty()).then(|| name.to_string())
+}
+
+/// The serial numbers as VRChat takes them: comma separated, a space inside one as `%20` (as its documentation says).
+fn trackers(list: &str) -> Option<String> {
+    let serials: Vec<String> = list.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|s| s.split_whitespace().collect::<Vec<_>>().join("%20")).collect();
+    (!serials.is_empty() && serials.iter().all(|s| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.%".contains(&b)))).then(|| serials.join(","))
+}
+
+/// The options Orbiters gives VRChat itself, or that are part of how it starts it: never typed.
+fn managed(arg: &str) -> bool {
+    let name = arg.split('=').next().unwrap_or(arg);
+    matches!(name, "--no-vr" | "--profile" | "--osc") || arg.contains("://")
+}
+
+/// The options a control of [`LaunchOptions`] (or the performance set) gives.
+fn covered(arg: &str) -> bool {
+    let name = arg.split('=').next().unwrap_or(arg);
+    matches!(
+        name,
+        "-screen-width"
+            | "-screen-height"
+            | "-screen-fullscreen"
+            | "-monitor"
+            | "--fps"
+            | "--process-priority"
+            | "--main-thread-priority"
+            | "--affinity"
+            | "--enable-hw-video-decoding"
+            | "--disable-hw-video-decoding"
+            | "--enable-amd-stutter-workaround"
+            | "--enable-debug-gui"
+            | "--enable-sdk-log-levels"
+            | "--enable-udon-debug-logging"
+            | "--watch-worlds"
+            | "--watch-avatars"
+            | "--enforce-world-server-checks"
+            | "--midi"
+            | "--ignore-trackers"
+            | "--skip-registry-install"
+    )
+}
+
+/// The "Extra arguments" text as the arguments it gives: split at spaces; a word in quotes (`"--x=1"`, `'--x=1'`) is the word,
+/// and a quoted text with a space in it is refused, as is any character a command line rebuilt by Steam could misread, an
+/// option Orbiters sets itself and one a control of the Options sets.
+pub fn extra_arguments(text: &str) -> Result<Vec<String>, ExtraProblem> {
+    let mut words = Vec::new();
+    let mut chars = text.chars().peekable();
+    loop {
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        let Some(&first) = chars.peek() else { break };
+        let word: String = if first == '"' || first == '\'' {
+            chars.next();
+            let mut inside = String::new();
+            loop {
+                match chars.next() {
+                    None => return Err(ExtraProblem::Unclosed),
+                    Some(c) if c == first => break,
+                    Some(c) => inside.push(c),
+                }
+            }
+            if inside.chars().any(char::is_whitespace) {
+                return Err(ExtraProblem::Space(inside));
+            }
+            // A quote must end the word.
+            if chars.peek().is_some_and(|c| !c.is_whitespace()) {
+                let rest: String = std::iter::from_fn(|| chars.next_if(|c| !c.is_whitespace())).collect();
+                return Err(ExtraProblem::Character(format!("{first}{inside}{first}{rest}")));
+            }
+            inside
+        } else {
+            std::iter::from_fn(|| chars.next_if(|c| !c.is_whitespace())).collect()
+        };
+        if word.is_empty() {
+            continue;
+        }
+        if !plain(&word) {
+            return Err(ExtraProblem::Character(word));
+        }
+        if managed(&word) {
+            return Err(ExtraProblem::Managed(word));
+        }
+        if covered(&word) {
+            return Err(ExtraProblem::Covered(word));
+        }
+        words.push(word);
+    }
+    Ok(words)
+}
+
+/// A command line as it would be typed: each argument as it is, in double quotes where it has a space (none that Orbiters
+/// gives has one; the line shown is VRChat's, word for word).
+pub fn command_line(args: &[String]) -> String {
+    args.iter().map(|a| if a.is_empty() || a.chars().any(|c| c.is_whitespace() || c == '"') { format!("\"{}\"", a.replace('"', "\\\"")) } else { a.clone() }).collect::<Vec<_>>().join(" ")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LaunchSettings {
@@ -75,6 +324,17 @@ pub struct LaunchSettings {
     /// The default that was when these were saved: a file that says none was saved while it was 58 %, and its 58 was that
     /// default as far as can be told (not a setting).
     pub mac_render_default: u32,
+    /// Home's Options, per VRChat profile, those that differ from the defaults alone, by profile. A list, not a map: a
+    /// window's change of it replaces it whole (`Settings::patched` changes the keys a map already has, and adds none).
+    pub options: Vec<ProfileOptions>,
+}
+
+/// One profile's [`LaunchOptions`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileOptions {
+    pub profile: u32,
+    pub options: LaunchOptions,
 }
 
 impl Default for LaunchSettings {
@@ -93,27 +353,73 @@ impl Default for LaunchSettings {
             profiles: std::collections::BTreeMap::new(),
             mac_render_percent: crate::obelisk::DEFAULT_RENDER_PERCENT,
             mac_render_default: crate::obelisk::DEFAULT_RENDER_PERCENT,
+            options: Vec::new(),
         }
     }
 }
 
 impl LaunchSettings {
-    /// The options as VRChat takes them, in this mode.
+    /// The options as VRChat takes them, in this mode, on the default profile.
     pub fn options(&self, mode: LaunchMode) -> Vec<String> {
-        if !self.performance {
-            return Vec::new();
+        self.options_on(mode, 0)
+    }
+
+    /// Home's Options of `profile` (the defaults when none were chosen).
+    pub fn chosen(&self, profile: u32) -> LaunchOptions {
+        self.options.iter().find(|o| o.profile == profile).map(|o| o.options.clone()).unwrap_or_default()
+    }
+
+    /// `profile`'s Options set to `options`: kept only while something differs from the defaults, in the order of the profiles.
+    pub fn choose(&mut self, profile: u32, options: LaunchOptions) {
+        self.options.retain(|o| o.profile != profile);
+        if options.changed() {
+            self.options.push(ProfileOptions { profile, options });
+            self.options.sort_by_key(|o| o.profile);
         }
-        let mut out = vec![
-            format!("--process-priority={}", self.process_priority.clamp(-2, 2)),
-            format!("--main-thread-priority={}", self.main_thread_priority.clamp(-2, 2)),
-        ];
-        if self.fps > 0 {
-            out.push(format!("--fps={}", self.fps.clamp(10, 1000)));
+    }
+
+    /// Whether a VR start on `profile` asks for the tiny desktop window: the performance set's, while its Options choose no
+    /// window of their own.
+    pub fn tiny_window_on(&self, profile: u32) -> bool {
+        self.performance && self.small_window_in_vr && !self.chosen(profile).sets_window()
+    }
+
+    /// The options as VRChat takes them, in this mode, on `profile`: the performance set's (or the value Options chose in
+    /// their place), then the other Options, then their extra arguments. A value out of its range adds nothing.
+    pub fn options_on(&self, mode: LaunchMode, profile: u32) -> Vec<String> {
+        let o = self.chosen(profile);
+        let perf = self.performance;
+        let mut out = Vec::new();
+        let priority = |p: i8| (-2..=2).contains(&p).then_some(p);
+        if let Some(p) = o.process_priority.and_then(priority).or(perf.then(|| self.process_priority.clamp(-2, 2))) {
+            out.push(format!("--process-priority={p}"));
         }
-        if self.hw_video_decoding {
-            out.push("--enable-hw-video-decoding".into());
+        if let Some(p) = o.main_thread_priority.and_then(priority).or(perf.then(|| self.main_thread_priority.clamp(-2, 2))) {
+            out.push(format!("--main-thread-priority={p}"));
         }
-        if mode == LaunchMode::Vr && self.small_window_in_vr {
+        let fps = o.fps.filter(|f| FPS.contains(f)).or((perf && self.fps > 0).then(|| self.fps.clamp(*FPS.start(), *FPS.end())));
+        if let Some(fps) = fps {
+            out.push(format!("--fps={fps}"));
+        }
+        match o.video_decoding {
+            Some(VideoDecoding::Hardware) => out.push("--enable-hw-video-decoding".into()),
+            Some(VideoDecoding::Software) => out.push("--disable-hw-video-decoding".into()),
+            None if perf && self.hw_video_decoding => out.push("--enable-hw-video-decoding".into()),
+            None => {}
+        }
+        if o.sets_window() {
+            let size = |v: Option<u32>| v.filter(|v| SCREEN.contains(v));
+            for (k, v) in [("-screen-width", size(o.screen_width)), ("-screen-height", size(o.screen_height))] {
+                if let Some(v) = v {
+                    out.push(k.into());
+                    out.push(v.to_string());
+                }
+            }
+            if let Some(full) = o.fullscreen {
+                out.push("-screen-fullscreen".into());
+                out.push(if full { "1" } else { "0" }.into());
+            }
+        } else if mode == LaunchMode::Vr && self.tiny_window_on(profile) {
             for (k, v) in [("-screen-width", self.window_width.clamp(64, 8192)), ("-screen-height", self.window_height.clamp(64, 8192))] {
                 out.push(k.into());
                 out.push(v.to_string());
@@ -121,6 +427,34 @@ impl LaunchSettings {
             out.push("-screen-fullscreen".into());
             out.push("0".into());
         }
+        if let Some(m) = o.monitor.filter(|m| MONITORS.contains(m)) {
+            out.push("-monitor".into());
+            out.push(m.to_string());
+        }
+        if let Some(mask) = o.affinity.as_deref().and_then(affinity) {
+            out.push(format!("--affinity={mask}"));
+        }
+        let flags = [
+            (o.amd_stutter_workaround, "--enable-amd-stutter-workaround"),
+            (o.debug_gui, "--enable-debug-gui"),
+            (o.sdk_log_levels, "--enable-sdk-log-levels"),
+            (o.udon_debug_logging, "--enable-udon-debug-logging"),
+            (o.watch_worlds, "--watch-worlds"),
+            (o.watch_avatars, "--watch-avatars"),
+            (o.enforce_world_server_checks, "--enforce-world-server-checks"),
+        ];
+        out.extend(flags.into_iter().filter(|(on, _)| *on).map(|(_, flag)| flag.to_string()));
+        if let Some(name) = o.midi.as_deref().and_then(midi) {
+            out.push(format!("--midi={name}"));
+        }
+        if let Some(list) = o.ignore_trackers.as_deref().and_then(trackers) {
+            out.push(format!("--ignore-trackers={list}"));
+        }
+        if o.skip_registry_install {
+            out.push("--skip-registry-install".into());
+        }
+        // Only a text that reads whole: one that does not gives nothing rather than half of it.
+        out.extend(extra_arguments(&o.extra).unwrap_or_default());
         out
     }
 }
@@ -186,11 +520,16 @@ pub fn link(world: &str, instance: &str) -> String {
 /// What follows `steam.exe -applaunch 438100`: the mode, the options, then the destination's link when there is one.
 /// Desktop mode is `--no-vr`; VR mode names nothing (VRChat starts in VR with SteamVR).
 pub fn arguments(mode: LaunchMode, settings: &LaunchSettings, destination: Option<(&str, &str)>) -> Vec<String> {
+    arguments_of(mode, settings, 0, destination)
+}
+
+/// [`arguments`] with the Options of `profile`.
+fn arguments_of(mode: LaunchMode, settings: &LaunchSettings, profile: u32, destination: Option<(&str, &str)>) -> Vec<String> {
     let mut out = Vec::new();
     if mode == LaunchMode::Desktop {
         out.push("--no-vr".to_string());
     }
-    out.extend(settings.options(mode));
+    out.extend(settings.options_on(mode, profile));
     if let Some((world, instance)) = destination {
         // Only what an instance is made of (its number and tags): no space, quote or link character can become an
         // option of its own on the command line Steam builds again.
@@ -204,10 +543,13 @@ pub fn arguments(mode: LaunchMode, settings: &LaunchSettings, destination: Optio
 /// A start on a VRChat profile (Home's Play with its profile choice, REQUEST15 7a) and, with Home's Where (REQUEST20 2),
 /// into a destination: the mode and the options as [`arguments`], then `window` (what a Desktop start adds, see
 /// [`desktop_window`]), then `--profile=N` ([`profile_arg`]), and the destination's link last, as [`arguments`] puts it.
-/// A destination that is not of VRChat's own grammar ([`is_destination`]) adds nothing.
+/// A destination that is not of VRChat's own grammar ([`is_destination`]) adds nothing. The Options are `profile`'s; a window
+/// they choose replaces `window`.
 pub fn arguments_on(mode: LaunchMode, settings: &LaunchSettings, window: Vec<String>, profile: u32, destination: Option<(&str, &str)>) -> Vec<String> {
-    let mut out = arguments(mode, settings, None);
-    out.extend(window);
+    let mut out = arguments_of(mode, settings, profile, None);
+    if !settings.chosen(profile).sets_window() {
+        out.extend(window);
+    }
     out.extend(profile_arg(profile));
     if let Some((world, instance)) = destination {
         if is_destination(world, instance) {
@@ -614,6 +956,156 @@ mod tests {
         assert_eq!(back, launch);
         let odd: LaunchSettings = serde_json::from_str(r#"{"profiles": {"2": "Sample Alt", "x": "nobody"}}"#).unwrap();
         assert_eq!(odd.profiles, [(2, "Sample Alt".to_string())].into(), "a key that is no number is dropped, the rest kept");
+    }
+
+    /// Home's Options: each typed option as VRChat's documentation writes it, after the performance set (whose values a
+    /// chosen one replaces), per profile, and nothing out of range.
+    #[test]
+    fn the_options_of_a_profile_are_given_in_vrchats_own_words() {
+        let mut s = LaunchSettings::default();
+        let options = LaunchOptions {
+            fps: Some(144),
+            process_priority: Some(0),
+            video_decoding: Some(VideoDecoding::Software),
+            monitor: Some(2),
+            affinity: Some("0xff".into()),
+            debug_gui: true,
+            sdk_log_levels: true,
+            udon_debug_logging: true,
+            watch_worlds: true,
+            watch_avatars: true,
+            enforce_world_server_checks: true,
+            amd_stutter_workaround: true,
+            midi: Some(" nanoKEY ".into()),
+            ignore_trackers: Some("LHR-1A2B, Serial Number ,".into()),
+            skip_registry_install: true,
+            extra: "--some-new-option \"--quoted=1\"".into(),
+            ..Default::default()
+        };
+        s.choose(2, options.clone());
+        assert_eq!(
+            arguments_on(LaunchMode::Desktop, &s, Vec::new(), 2, None),
+            [
+                "--no-vr",
+                "--process-priority=0",
+                "--main-thread-priority=1",
+                "--fps=144",
+                "--disable-hw-video-decoding",
+                "-monitor",
+                "2",
+                "--affinity=FF",
+                "--enable-amd-stutter-workaround",
+                "--enable-debug-gui",
+                "--enable-sdk-log-levels",
+                "--enable-udon-debug-logging",
+                "--watch-worlds",
+                "--watch-avatars",
+                "--enforce-world-server-checks",
+                "--midi=nanoKEY",
+                "--ignore-trackers=LHR-1A2B,Serial%20Number",
+                "--skip-registry-install",
+                "--some-new-option",
+                "--quoted=1",
+                "--profile=2",
+            ]
+        );
+        // Another profile keeps its defaults: the performance set alone.
+        assert_eq!(arguments_on(LaunchMode::Desktop, &s, Vec::new(), 0, None), arguments(LaunchMode::Desktop, &LaunchSettings::default(), None));
+        // With the performance set off, only what was chosen.
+        let off = LaunchSettings { performance: false, ..s.clone() };
+        let args = arguments_on(LaunchMode::Vr, &off, Vec::new(), 2, None);
+        assert_eq!(&args[..3], ["--process-priority=0", "--fps=144", "--disable-hw-video-decoding"]);
+        // Out of range: nothing of it, and a problem said.
+        let mut wrong = options.clone();
+        wrong.fps = Some(5);
+        wrong.process_priority = Some(7);
+        assert_eq!(wrong.problem(), Some(Problem::Range(Field::Fps)));
+        s.choose(2, wrong);
+        let args = arguments_on(LaunchMode::Desktop, &s, Vec::new(), 2, None);
+        assert!(args.contains(&"--process-priority=1".to_string()) && args.contains(&"--fps=90".to_string()), "the performance set's instead: {args:?}");
+        // Back to the defaults: nothing kept for the profile.
+        s.choose(2, LaunchOptions::default());
+        assert!(s.options.is_empty());
+    }
+
+    /// A window chosen in the Options replaces the tiny VR window and the window a Desktop start gives back.
+    #[test]
+    fn a_window_chosen_replaces_the_tiny_one_and_the_one_given_back() {
+        let mut s = LaunchSettings::default();
+        s.choose(0, LaunchOptions { screen_width: Some(1920), screen_height: Some(1080), fullscreen: Some(true), ..Default::default() });
+        assert!(!s.tiny_window_on(0) && s.tiny_window_on(1));
+        let vr = arguments(LaunchMode::Vr, &s, None);
+        assert_eq!(&vr[vr.len() - 6..], ["-screen-width", "1920", "-screen-height", "1080", "-screen-fullscreen", "1"]);
+        let back = desktop_window(Some(SavedWindow { width: 100, height: 100, mode: 3 }), None);
+        let desk = arguments_on(LaunchMode::Desktop, &s, back.clone(), 0, None);
+        assert_eq!(desk.iter().filter(|a| a.as_str() == "-screen-width").count(), 1, "{desk:?}");
+        assert!(desk.contains(&"1920".to_string()));
+        // On another profile, the window given back still goes.
+        assert!(arguments_on(LaunchMode::Desktop, &s, back, 1, None).contains(&"1280".to_string()));
+    }
+
+    /// The extra arguments: words split at spaces, a quoted word unquoted, and refused where Steam's rebuilt command line could
+    /// split or misread them, where Orbiters sets them itself, or where a control sets them.
+    #[test]
+    fn extra_arguments_are_read_whole_or_refused() {
+        let ok = |t: &str| extra_arguments(t).unwrap();
+        assert_eq!(ok(""), Vec::<String>::new());
+        assert_eq!(ok("  --a   --b=1\t-c 2 "), ["--a", "--b=1", "-c", "2"]);
+        assert_eq!(ok("\"--a=x\" '--b'"), ["--a=x", "--b"]);
+        assert_eq!(extra_arguments("\"--a=x y\""), Err(ExtraProblem::Space("--a=x y".into())));
+        assert_eq!(extra_arguments("--a \"--b"), Err(ExtraProblem::Unclosed));
+        assert_eq!(extra_arguments("\"--a\"x"), Err(ExtraProblem::Character("\"--a\"x".into())));
+        for bad in ["--a=b&c", "--x|y", "--x>y", "--x<y", "--x^y", "--a=\"b\"", "--a;b", "--é"] {
+            assert!(matches!(extra_arguments(bad), Err(ExtraProblem::Character(_))), "{bad}");
+        }
+        for managed in ["--no-vr", "--profile=3", "--profile", "--osc=9000:127.0.0.1:9001", "vrchat://launch?id=x"] {
+            assert!(matches!(extra_arguments(managed), Err(ExtraProblem::Managed(_))), "{managed}");
+        }
+        for covered in ["--fps=60", "-screen-width", "--watch-worlds", "--affinity=FF", "--enable-hw-video-decoding"] {
+            assert!(matches!(extra_arguments(covered), Err(ExtraProblem::Covered(_))), "{covered}");
+        }
+        // A text that does not read gives nothing at a start, never half of it.
+        let mut s = LaunchSettings { performance: false, ..Default::default() };
+        s.choose(0, LaunchOptions { extra: "--ok --profile=2".into(), ..Default::default() });
+        assert!(arguments(LaunchMode::Vr, &s, None).is_empty());
+        assert_eq!(s.chosen(0).problem(), Some(Problem::Extra(ExtraProblem::Managed("--profile=2".into()))));
+        // The line shown quotes nothing VRChat is given (no argument has a space), and would quote one that had.
+        assert_eq!(command_line(&ok("--a \"--b=1\"")), "--a --b=1");
+        assert_eq!(command_line(&["a b".to_string(), String::new(), "c\"d".into()]), "\"a b\" \"\" \"c\\\"d\"");
+        // The typed fields: a bad mask, name or serial is a problem, not an argument.
+        for (o, p) in [
+            (LaunchOptions { affinity: Some("0".into()), ..Default::default() }, Problem::Affinity),
+            (LaunchOptions { affinity: Some("FFFG".into()), ..Default::default() }, Problem::Affinity),
+            (LaunchOptions { midi: Some("my keyboard".into()), ..Default::default() }, Problem::Midi),
+            (LaunchOptions { ignore_trackers: Some(" , ".into()), ..Default::default() }, Problem::Trackers),
+            (LaunchOptions { ignore_trackers: Some("a&b".into()), ..Default::default() }, Problem::Trackers),
+            (LaunchOptions { screen_width: Some(10), ..Default::default() }, Problem::Range(Field::ScreenWidth)),
+            (LaunchOptions { monitor: Some(0), ..Default::default() }, Problem::Range(Field::Monitor)),
+        ] {
+            assert_eq!(o.problem(), Some(p.clone()), "{o:?}");
+            let mut s = LaunchSettings { performance: false, ..Default::default() };
+            s.choose(0, o);
+            assert!(arguments(LaunchMode::Desktop, &s, None) == ["--no-vr"], "{p:?}");
+        }
+    }
+
+    /// The Options of each profile are kept in the settings file with the profile's number, and a window's change of them
+    /// (a patch of the fields it changed) adds, changes and takes away a profile's.
+    #[test]
+    fn the_options_per_profile_survive_the_file_and_a_tagged_message() {
+        #[derive(Serialize, Deserialize)]
+        #[serde(tag = "event", rename_all = "snake_case")]
+        enum Message {
+            State { launch: LaunchSettings },
+        }
+        let mut launch = LaunchSettings::default();
+        launch.choose(3, LaunchOptions { watch_worlds: true, extra: "--x".into(), ..Default::default() });
+        let text = serde_json::to_string(&Message::State { launch: launch.clone() }).unwrap();
+        assert!(text.contains(r#""options":[{"profile":3,"options":{"#), "{text}");
+        let Message::State { launch: back } = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, launch);
+        let odd: LaunchSettings = serde_json::from_str(r#"{"options": [{"profile": 1, "options": {"debug_gui": true}}]}"#).unwrap();
+        assert!(odd.chosen(1).debug_gui && !odd.chosen(0).changed());
     }
 
     #[test]

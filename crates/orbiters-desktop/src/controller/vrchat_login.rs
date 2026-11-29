@@ -570,6 +570,42 @@ impl Controller {
         }
         self.settle_vrchat_status(matches!(orbiters, Orbiters::Gone));
     }
+    /// The session waits for Orbiters, which was asked and did not answer (out of reach), or whose last yes is too old.
+    pub(super) fn vrchat_orbiters_unanswered(&self) -> bool {
+        let offline = matches!(self.view().account.state, AccountState::Offline { .. });
+        let rt = self.vrchat_login.locked();
+        match rt.identity.as_ref() {
+            Some(id) => rt.grants.get(id).is_some_and(|g| g.unanswered(Instant::now())),
+            // No credential of the environment chosen is usable: Orbiters' own check is what waits.
+            None => offline,
+        }
+    }
+
+    /// The saved session was read back and VRChat (or the network) did not answer: it is read again later by itself.
+    pub(super) fn vrchat_restore_unanswered(&self) -> bool {
+        self.vrchat_login.locked().restore_again.is_some()
+    }
+
+    /// The person's "Try again" on a list that does not follow VRChat: Orbiters asked again now (its account and its yes for
+    /// the VRChat sign-in), a saved session VRChat did not answer read back now. Nothing that would not happen by itself a
+    /// little later; one request each.
+    pub(super) fn vrchat_try_again(&self) {
+        {
+            let mut rt = self.vrchat_login.locked();
+            if let Some(id) = rt.identity.clone() {
+                if let Some(grant) = rt.grants.get_mut(&id) {
+                    if !grant.allowed(Instant::now()) {
+                        grant.ask_again();
+                    }
+                }
+            }
+            if rt.restore_again.is_some() {
+                rt.restore_again = Some(Instant::now());
+            }
+        }
+        self.account_recheck_now();
+        self.rests.wake("vrchat-feature");
+    }
     /// The identity's grant holds: the gate goes on (pushed to the proof's end), or a new one takes the session over.
     fn vrchat_keep_grant(&self, rt: &mut Runtime, remaining: Duration) {
         if rt.gate.allowed() {
@@ -2195,6 +2231,10 @@ impl Controller {
         self.finish_vrchat(generation, &(api.url(""), token), &stamp, result, None);
     }
     pub(super) fn test_vrchat(&self, replies: Vec<(u16, serde_json::Value)>) -> (Arc<ClientLock>, Arc<Mutex<Vec<(String, String)>>>) {
+        self.test_vrchat_as("usr_test", replies)
+    }
+    /// [`Self::test_vrchat`] signed in as `user`.
+    pub(super) fn test_vrchat_as(&self, user: &str, replies: Vec<(u16, serde_json::Value)>) -> (Arc<ClientLock>, Arc<Mutex<Vec<(String, String)>>>) {
         self.test_account();
         let identity = self.vrchat_identity().unwrap();
         let mut rt = self.vrchat_login.lock().unwrap();
@@ -2203,13 +2243,13 @@ impl Controller {
         rt.identity = Some(id.clone());
         rt.grants.entry(id).or_insert_with(new_grant).answered(&Ok(true), Instant::now());
         rt.restored = true;
-        let (client, calls) = orbiters_core::vrchat_api::test_client(rt.gate.clone(), replies);
+        let (client, calls) = orbiters_core::vrchat_api::test_client_as(rt.gate.clone(), user, replies);
         rt.client = Arc::new(ClientLock::new(client));
         let client = rt.client.clone();
         drop(rt);
         let now = self.vrchat_now();
         self.vrchat_login.lock().unwrap().status_for = now;
-        self.update(|s| { s.vrchat_login.allowed = true; s.vrchat_login.user = Some(User { id: "usr_test".into(), ..Default::default() }); });
+        self.update(|s| { s.vrchat_login.allowed = true; s.vrchat_login.user = Some(User { id: user.into(), ..Default::default() }); });
         (client, calls)
     }
 }

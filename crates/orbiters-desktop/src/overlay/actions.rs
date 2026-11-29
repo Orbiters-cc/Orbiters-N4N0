@@ -637,10 +637,10 @@ impl Actions {
         self.sticks_taken
     }
 
-    /// VRChat's menu button of each hand, held.
-    pub fn orbit_menu_buttons(&self, steamvr: &vr::Client) -> [bool; 2] {
-        let (Some(orbit), Ok(input)) = (self.orbit, steamvr.input()) else { return [false; 2] };
-        orbit.menu.map(|action| input.digital(action).is_ok_and(|d| d.active && d.state))
+    /// VRChat's menu button of each hand: held, and SteamVR's time of its last change relative to now (seconds, negative: before).
+    pub fn orbit_menu_buttons(&self, steamvr: &vr::Client) -> [(bool, f32); 2] {
+        let (Some(orbit), Ok(input)) = (self.orbit, steamvr.input()) else { return [(false, 0.0); 2] };
+        orbit.menu.map(|action| input.digital(action).ok().filter(|d| d.active).map_or((false, 0.0), |d| (d.state, d.update_time)))
     }
 
     /// Each hand's trigger held. A hand blocked reads it from the set that takes it (it takes it from this application's lower sets too).

@@ -525,6 +525,10 @@ pub struct LauncherState {
     /// since: when it was last live. `None` once read.
     #[serde(default)]
     pub kept: Option<i64>,
+    /// A signed-in account's list that is not following VRChat now, why, and since when (batch 1129 B: a list two days old
+    /// showed as live with a small grey date). `None` while it follows VRChat.
+    #[serde(default)]
+    pub behind: Option<Behind>,
     /// VRChat's profiles on this computer: the ones running, starting or used before, by number.
     #[serde(default)]
     pub profiles: Vec<GameProfile>,
@@ -568,6 +572,34 @@ pub struct LauncherState {
     /// On a Mac: the engine there gives VRChat's stream camera ([`crate::here::camera_frames`]).
     #[serde(default)]
     pub camera: bool,
+}
+
+/// Why a signed-in account's list is not following VRChat ([`LauncherState::behind`]), and since when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Behind {
+    /// When the list was last known to be VRChat's own (Unix seconds); `None` when it never was in this run nor before.
+    pub since: Option<i64>,
+    pub why: BehindWhy,
+}
+
+/// What keeps a list from following VRChat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BehindWhy {
+    /// The VRChat sign-in is being connected (Orbiters asked, the saved session read back): a passing state, said quietly.
+    Connecting,
+    /// N4N0 uses the VRChat sign-in only once Orbiters said this Orbiters account may, and Orbiters cannot be reached.
+    Orbiters,
+    /// VRChat did not answer the last read of the list: VRChat's words (or the network's), in the page's language.
+    Vrchat(String),
+    /// VRChat's live updates (its pipeline) dropped and are being connected again: the list is read in full meanwhile.
+    Live,
+}
+
+impl Behind {
+    /// Whether the page says it plainly (a reason and a way out), rather than quietly as a moment of connecting.
+    pub fn loud(&self) -> bool {
+        !matches!(self.why, BehindWhy::Connecting)
+    }
 }
 
 /// A private place on its way to a VRChat that was started without it ([`LauncherState::joining`]): its world's name alone.
@@ -780,6 +812,7 @@ pub fn sample() -> LauncherState {
         notice: None,
         loading: false,
         kept: None,
+        behind: None,
         unresolved: 0,
         profiles: vec![
             GameProfile { profile: 0, account: Some("Sample Me".into()), ..GameProfile::default() },

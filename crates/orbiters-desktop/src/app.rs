@@ -211,6 +211,36 @@ impl App {
         }
     }
 
+    /// What a card under one of N4N0's answers asked (batch 1129 I): the page it goes by, as its other ways there do.
+    fn chat_handoff(&mut self, ctx: &egui::Context, handoff: crate::chat_bar::Handoff, now: f64) {
+        use crate::chat_bar::Handoff;
+        match handoff {
+            Handoff::Place { world_id, instance, name, new } => {
+                self.set_page(Page::Home, now);
+                self.home.choose_place(world_id, instance, name, new);
+            }
+            Handoff::Profile => {
+                self.set_page(Page::Home, now);
+                self.home.back_home();
+            }
+            Handoff::Capture { dir, share: false } => {
+                // As a capture turning on a sheet opens here ("session:").
+                self.set_page(Page::Sessions, now);
+                let middle = ctx.content_rect().center();
+                self.sessions.open_session(ctx, dir, Rect::from_center_size(middle, vec2(300.0, 200.0)));
+            }
+            Handoff::Capture { dir, share: true } => {
+                // As "Share to …" beside VRChat's camera opens here ("share-to:").
+                let server = if self.ctl.view().settings.development { orbiters_core::account::Server::Development } else { orbiters_core::account::Server::Production };
+                if let Some(entry) = crate::controller::shares::session_entry(&dir, server) {
+                    self.set_page(Page::Sessions, now);
+                    self.sessions.gallery_mut().open_share_to(ctx, entry);
+                }
+            }
+            Handoff::Told(text) => self.toasts.push(ctx, toast::Kind::Info, text),
+        }
+    }
+
     /// The capture element of Photos & captures (screenshots stage it).
     pub fn capture_mut(&mut self) -> &mut pages::capture::State {
         &mut self.capture
@@ -390,6 +420,9 @@ impl App {
         // N4N0's bar in the strip, on every page, and the chat it grows into over the page (REQUEST21 3).
         if content_ready {
             self.chat.show(ui, &self.ctl, &snap, strip, self.gpu.as_ref());
+            if let Some(handoff) = self.chat.take_handoff() {
+                self.chat_handoff(&ctx, handoff, now);
+            }
         }
         self.toasts.show(&ctx);
         // "Talk with N4N0?": the wake word heard during a call.
@@ -525,6 +558,9 @@ impl App {
             let p = ui.painter();
             p.rect_filled(br, theme::radius(8.0), bg);
             widgets::icon(p, br.center(), glyph, size, fg);
+            if i == 2 {
+                self.close_menu(ui, &resp);
+            }
             if resp.clicked() && self.windowed {
                 match i {
                     0 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
@@ -538,6 +574,29 @@ impl App {
             }
         }
         strip
+    }
+
+    /// The close button's right-click menu (batch 1129 A): hide the window, as its click does (the app goes on in the tray, or
+    /// the menu bar), or end every process of the app, as the tray's Quit does. Where closing already quits (Linux, no tray
+    /// yet) the click is all there is.
+    fn close_menu(&mut self, ui: &Ui, close: &egui::Response) {
+        #[derive(Clone, Copy)]
+        enum Act {
+            Hide,
+            Exit,
+        }
+        if cfg!(target_os = "linux") {
+            return;
+        }
+        let rows = || vec![(tr("Hide window"), icons::EYE_SLASH, Act::Hide), (tr("Exit all N4N0 processes"), icons::POWER, Act::Exit)];
+        // Not drawn as a danger: quitting loses nothing (the recording under way is saved), as the tray's Quit.
+        let picked = orbiters_ui::popup::context_menu(ui, close, "close", rows, |(label, glyph, _)| orbiters_ui::popup::Item::new(label).icon(glyph));
+        match picked.map(|(_, _, act)| act) {
+            Some(Act::Hide) if self.windowed => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+            // The service closes this window first, then ends everything else (`Service::quit`).
+            Some(Act::Exit) => self.ctl.quit(),
+            _ => {}
+        }
     }
 
     /// A Mac's window buttons, where and as every Mac window has them: close, minimize and full screen as red, yellow
@@ -560,6 +619,9 @@ impl App {
             p.circle_stroke(c, 6.0, egui::Stroke::new(0.5, theme::black(0.2)));
             if over {
                 widgets::icon(p, c, glyph, 8.5, theme::black(0.6));
+            }
+            if i == 0 {
+                self.close_menu(ui, &resp);
             }
             if resp.clicked() && self.windowed {
                 match i {

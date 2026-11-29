@@ -1,0 +1,3 @@
+# Batch 1129, stream G: Share to … puts who was there first (pages/sharing.rs), Copy puts the picture itself beside its
+# file (pages/gallery_select.rs). Its texts live in files other areas cover (pages-gallery); kept here so that areas
+# translated side by side never edit the same file. Covers no file of its own.

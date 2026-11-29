@@ -3547,6 +3547,14 @@ pub fn test_client(gate: Arc<Gate>, replies: Vec<(u16, serde_json::Value)>) -> (
     (c, calls)
 }
 
+/// [`test_client`] signed in as `user` (a well-formed `usr_…` id, so that what it reads is that account's).
+#[cfg(feature = "test-support")]
+pub fn test_client_as(gate: Arc<Gate>, user: &str, replies: Vec<(u16, serde_json::Value)>) -> (Client, Arc<Mutex<Vec<(String, String)>>>) {
+    let (mut c, calls) = test_client(gate, replies);
+    c.set_user(Some(User { id: user.into(), ..Default::default() }));
+    (c, calls)
+}
+
 /// What a [`scripted_client`] answers to the next request.
 #[cfg(feature = "test-support")]
 pub enum Scripted {

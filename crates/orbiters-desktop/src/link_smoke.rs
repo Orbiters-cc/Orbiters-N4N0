@@ -287,7 +287,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     run.step("a plain value changes", &ctl, &shown, soon, &|_| ctl.update(|s| s.projects_changed += 1));
     run.step("N4N0's panel text changes", &ctl, &shown, soon, &|_| ctl.update(|s| s.n4n0.panel = Some("Seen by a real process".into())));
     run.step("a line of the conversation is added", &ctl, &shown, soon, &|_| {
-        ctl.update(|s| s.n4n0.lines.push(crate::state::N4n0Line { who: crate::state::N4n0Who::N4n0, text: "A line more".into(), at_ms: 1, streaming: false }))
+        ctl.update(|s| s.n4n0.lines.push(crate::state::N4n0Line { who: crate::state::N4n0Who::N4n0, text: "A line more".into(), at_ms: 1, streaming: false, refs: Vec::new() }))
     });
     run.step("someone joins the world", &ctl, &shown, soon, &|_| {
         ctl.update(|s| {

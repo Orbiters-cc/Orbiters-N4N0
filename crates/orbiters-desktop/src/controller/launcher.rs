@@ -18,7 +18,7 @@ use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use super::vrchat_scope::{By, MachineParts, Session, Stamp};
 use super::{Controller, Shared};
-use orbiters_core::launcher::{Action, EngineSetup, Game, Invite, JoinFailure, JoinStep, Joining, LaunchMode, LauncherState, LogTrouble, Notice, Place, Possible, Profile, SentKind, Source, Whereabouts};
+use orbiters_core::launcher::{Action, Behind, BehindWhy, EngineSetup, Game, Invite, JoinFailure, JoinStep, Joining, LaunchMode, LauncherState, LogTrouble, Notice, Place, Possible, Profile, SentKind, Source, Whereabouts};
 use orbiters_core::launcher_feed::{self, Cooldowns, Decorations};
 use orbiters_core::vrchat_api::{Asks, Client, Error, Turns};
 use orbiters_core::vrchat_launch::{desktop_window, SavedWindow, To, Way};
@@ -1271,6 +1271,27 @@ pub(super) struct Runtime {
     unknown_confirm: Option<(u32, Instant, Vec<u32>)>,
     /// The account's own profile changes no sooner than this ([`mine::CHANGE_EVERY`] apart).
     mine_next: Option<Instant>,
+    /// How the list follows VRChat (batch 1129 B): when it was last known to be VRChat's own, the pipeline, the reads.
+    following: Following,
+}
+
+/// How the list on show follows VRChat: what says it is current, what keeps it from being so ([`Behind`]).
+#[derive(Default)]
+struct Following {
+    /// When the list on show was last known to be VRChat's own (Unix seconds): a full read, or a look with the pipeline up.
+    live_at: Option<i64>,
+    /// The pipeline's connection is up (its last word).
+    pipeline_up: bool,
+    /// Since when the pipeline is not up: opened and not connected yet, or dropped (none while up).
+    pipeline_down: Option<Instant>,
+    /// The words of the last read that failed, while reads fail; and whether it was VRChat's "too many requests" (whose
+    /// own wait stands even when the pipeline comes back).
+    failed: Option<String>,
+    rate_limited: bool,
+    /// The end of the last look, by both clocks: a gap far longer than the looks' pace is a computer that slept.
+    looked: Option<(Instant, i64)>,
+    /// What the page was last told (for the log: each change once).
+    told: Option<Behind>,
 }
 
 impl Runtime {
@@ -1386,6 +1407,7 @@ impl Default for Runtime {
             mine_next: None,
             unknown_since: HashMap::new(),
             unknown_confirm: None,
+            following: Following::default(),
         }
     }
 }
@@ -1401,26 +1423,36 @@ pub fn read_signed_in(client: &ClientLock) -> Result<(LauncherState, Vec<(String
     let mut friends = BTreeMap::new();
     let mut worn = BTreeMap::new();
     let mut fields = PictureFields::default();
+    let mut pages = Vec::new();
     for offline in [false, true] {
         for page in 0..50 {
             let items = vrchat.ask(Some("friends"), |c| c.friends_page(offline, page * 100))?;
             let n = items.len();
-            for v in &items {
-                if let Some(f) = launcher_feed::friend(v, !offline) {
-                    if !friends.contains_key(&f.id) {
-                        fields.count(&f.id, v);
-                    }
-                    worn.insert(f.id.clone(), launcher_feed::decorations(v));
-                    friends.entry(f.id.clone()).or_insert(f);
-                }
-            }
+            pages.push((offline, items));
             if n < 100 {
                 break;
             }
         }
     }
-    crate::worlds::profile_pictures::note(&fields.line());
     let mut me_value = vrchat.ask(Some("auth"), Client::current_user_value)?;
+    // Which section each friend is in, as the account itself says (VRCX's rule), over what their entry lets guess.
+    let states = launcher_feed::friend_states(&me_value);
+    for (offline, items) in &pages {
+        for v in items {
+            let mut v = std::borrow::Cow::Borrowed(v);
+            if let Some(state) = v.get("id").and_then(serde_json::Value::as_str).and_then(|id| states.get(id)) {
+                v.to_mut()["state"] = serde_json::Value::String((*state).into());
+            }
+            if let Some(f) = launcher_feed::friend(&v, !offline) {
+                if !friends.contains_key(&f.id) {
+                    fields.count(&f.id, &v);
+                }
+                worn.insert(f.id.clone(), launcher_feed::decorations(&v));
+                friends.entry(f.id.clone()).or_insert(f);
+            }
+        }
+    }
+    crate::worlds::profile_pictures::note(&fields.line());
     me_value["state"] = serde_json::Value::String("online".into());
     let me = launcher_feed::friend(&me_value, false);
     let groups = launcher_feed::favourite_groups(&vrchat.ask(Some("favorites"), Client::favourite_groups_value)?);
@@ -1477,6 +1509,62 @@ impl PictureFields {
         let none: Vec<&str> = self.none.iter().take(40).map(String::as_str).collect();
         format!("friends list pictures from: {}; none {} {}", from.join(", "), self.none.len(), none.join(" ")) // i18n: not shown (a log line)
     }
+}
+
+/// A look this long after the last one (by either clock) follows a sleep of the computer (or a process that stood still): the
+/// looks' own pace is two minutes at the most.
+const SLEPT_AFTER: Duration = Duration::from_secs(4 * 60);
+/// The pipeline down this long is said on the page, and the list is read in full every [`FULL_WHILE_DOWN`] until it is back.
+const LIVE_GRACE: Duration = Duration::from_secs(2 * 60);
+const FULL_WHILE_DOWN: Duration = Duration::from_secs(10 * 60);
+/// The pipeline down this long missed messages: read the list again once it is back.
+const MISSED_AFTER: Duration = Duration::from_secs(30);
+
+/// Whether a look `gap` after the last one by the steady clock, `wall` seconds after it by the wall clock (which goes on
+/// while a Mac sleeps, as Windows' steady clock does), follows a sleep.
+fn slept(gap: Duration, wall: i64) -> bool {
+    gap.max(Duration::from_secs(wall.max(0) as u64)) > SLEPT_AFTER
+}
+
+/// What a look knows of how a signed-in account's list follows VRChat.
+#[derive(Clone, Debug, Default)]
+struct Grounds {
+    /// The VRChat session is not usable now: it waits for Orbiters' yes, or is being read back.
+    waiting: bool,
+    /// It waits for Orbiters, which did not answer (out of reach), or whose last yes is too old.
+    orbiters: bool,
+    /// The saved session is being read back and VRChat did not answer it.
+    vrchat_unanswered: bool,
+    /// The list was read in this run (not the one kept from before).
+    read: bool,
+    /// The words of the last failed read, while reads fail.
+    failed: Option<String>,
+    pipeline_up: bool,
+    down_for: Option<Duration>,
+}
+
+/// Why the list does not follow VRChat now, or `None`. The pipeline's live updates make a list current even while full reads
+/// fail; a list never read in this run is current only once read.
+fn behind_why(g: &Grounds) -> Option<BehindWhy> {
+    if g.orbiters {
+        return Some(BehindWhy::Orbiters);
+    }
+    if g.vrchat_unanswered {
+        return Some(BehindWhy::Vrchat(Error::Unavailable.to_string()));
+    }
+    if g.waiting {
+        return Some(BehindWhy::Connecting);
+    }
+    if let Some(failed) = g.failed.as_ref().filter(|_| !g.pipeline_up || !g.read) {
+        return Some(BehindWhy::Vrchat(failed.clone()));
+    }
+    if !g.read {
+        return Some(BehindWhy::Connecting);
+    }
+    if !g.pipeline_up && g.down_for.is_some_and(|d| d > LIVE_GRACE) {
+        return Some(BehindWhy::Live);
+    }
+    None
 }
 
 /// How long after the `failures`-th failed read in a row the next one is: 30 s doubling to 10 minutes, spread by
@@ -1595,8 +1683,22 @@ impl Controller {
         read.min(if by_hand { GAME_EVERY } else if signed_in { AT_REST } else { LOCAL_EVERY }).max(TURN)
     }
 
-    /// One look: is the source still the one read, is a read due, is the game running.
+    /// One look: is the source still the one read, is a read due, is the game running; then what the page says of how the
+    /// list follows VRChat. A look long after the last one (the computer slept) opens the pipeline again and reads the list.
     pub(super) fn launcher_tick(self: &Shared) {
+        let woke = {
+            let rt = self.launcher.locked();
+            rt.following.looked.is_some_and(|(at, wall)| slept(at.elapsed(), now() - wall))
+        };
+        if woke {
+            log_info!("friends list: a look after a sleep: the pipeline opened again and the list read in full"); // i18n: not shown (a log line)
+        }
+        self.launcher_look(woke);
+        self.launcher_follow();
+        self.launcher.locked().following.looked = Some((Instant::now(), now()));
+    }
+
+    fn launcher_look(self: &Shared, woke: bool) {
         // The VRChat session waits for Orbiters (the environment or account just changed, Orbiters out of reach): the list
         // on show stays as it is, neither cleared nor replaced by the local copy, and nothing is read until it is back (r20).
         let session = self.launcher_client();
@@ -1642,9 +1744,12 @@ impl Controller {
             let changed = rt.loaded_for.as_ref() != Some(&account) || another;
             // The same account signed in again (a new grant, a new client): its old connection stops, a new one opens.
             let regranted = !changed && rt.pipeline.is_some() && !matches!((&rt.pipeline_client, &client), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
-            if changed || regranted {
+            // After a sleep the connection may be dead without knowing it yet (nothing told it): a new one opens at once.
+            if changed || regranted || woke {
                 if let Some(stop) = rt.pipeline.take() {
                     stop.store(true, Ordering::Release);
+                    rt.following.pipeline_up = false;
+                    rt.following.pipeline_down.get_or_insert_with(Instant::now);
                 }
                 rt.pipeline_client = None;
                 rt.pipeline_by = None;
@@ -1663,6 +1768,7 @@ impl Controller {
             if changed {
                 rt.failures = 0;
                 rt.retry_at = None;
+                rt.following = Following { looked: rt.following.looked, ..Following::default() };
                 // What one account was shown (or refused) is not another's: its caches, its accepted invites, its
                 // destination waiting for a Mac's game.
                 rt.worlds.clear();
@@ -1686,10 +1792,18 @@ impl Controller {
                     }
                 }
             }
-            let every = if account.is_some() { FULL_EVERY } else { LOCAL_EVERY };
+            // While the live updates are down, the list is read in full more often (they are tried again meanwhile).
+            let live_down = rt.following.pipeline_down.is_some_and(|t| t.elapsed() > LIVE_GRACE);
+            let every = match account {
+                Some(_) if live_down => FULL_WHILE_DOWN,
+                Some(_) => FULL_EVERY,
+                None => LOCAL_EVERY,
+            };
             // The pipeline came back: a full read, but not more often than every few minutes (kept pending meanwhile).
             let resync = rt.resync.load(Ordering::Acquire) && rt.loaded_at.is_none_or(|t| t.elapsed() > RESYNC_AFTER);
+            // Woken from a sleep: read now, unless VRChat itself asked to wait.
             let due = changed
+                || (woke && account.is_some() && !rt.following.rate_limited)
                 || match rt.retry_at {
                     // After a failure only its own clock counts.
                     Some(at) => Instant::now() >= at,
@@ -2171,7 +2285,9 @@ impl Controller {
             return Err(HandFailure::Said(changed_account()));
         }
         let may = |pid: Option<u32>| (to.is_none() || pid == to) && self.launcher_may_hand(machine, pid, &place.instance_id, errand.bound, account);
-        super::travel::go_on(travel, chosen, processes, bridge, &place.world_id, &place.instance_id, &may).map_err(HandFailure::Not)
+        // A start is Home's Play in the errand's mode, with the default profile's Options (VRChat started beside the bridge's).
+        let options = orbiters_core::vrchat_launch::arguments(errand.mode, &self.view().settings.launch, None);
+        super::travel::go_on(travel, chosen, processes, bridge, &place.world_id, &place.instance_id, &options, &may).map_err(HandFailure::Not)
     }
 
     /// What is said of how it went; the account's own invite to itself is sent where that is the way (no start is held by then: it
@@ -2363,6 +2479,11 @@ impl Controller {
                     rt.loaded_at = Some(Instant::now());
                     rt.failures = 0;
                     rt.retry_at = None;
+                    rt.following.live_at = Some(now());
+                    rt.following.failed = None;
+                    rt.following.rate_limited = false;
+                    // What the pipeline missed while it was down is in this read.
+                    rt.resync.store(false, Ordering::Release);
                     rt.favourite_groups = groups;
                     rt.worn = worn;
                     rt.cooldowns.mark(&mut state.friends, now());
@@ -2392,6 +2513,8 @@ impl Controller {
                     rt.loaded_by = Some(by.stamp.clone());
                     rt.failures += 1;
                     rt.retry_at = Some(Instant::now() + retry_wait(rt.failures, &e, random()));
+                    rt.following.failed = Some(error_text(&e));
+                    rt.following.rate_limited = matches!(e, Error::RateLimited(_));
                 }
                 let text = error_text(&e);
                 // Said once per run of failures (an expired session, VRChat unreachable), not at every try again.
@@ -2435,13 +2558,15 @@ impl Controller {
     /// The one pipeline connection, until the account changes (or the session ends).
     fn launcher_pipeline(self: &Shared, client: Arc<ClientLock>, by: By) {
         let stop = Arc::new(AtomicBool::new(false));
-        let resync = {
+        {
             let mut rt = self.launcher.locked();
             rt.pipeline = Some(stop.clone());
             rt.pipeline_client = Some(client.clone());
             rt.pipeline_by = Some(by);
-            rt.resync.clone()
-        };
+            // Down until it says it is up (since the drop, when it dropped before).
+            rt.following.pipeline_up = false;
+            rt.following.pipeline_down.get_or_insert_with(Instant::now);
+        }
         // Tests never open a websocket to VRChat.
         if cfg!(test) {
             return;
@@ -2449,7 +2574,6 @@ impl Controller {
         let weak = Arc::downgrade(self);
         let mine = stop.clone();
         let spawned = std::thread::Builder::new().name("vrchat-pipeline".into()).spawn(move || {
-            let mut first = true;
             let ended = orbiters_core::pipeline::run(
                 &stop,
                 || pipeline_token(&client),
@@ -2460,8 +2584,8 @@ impl Controller {
                     }
                 },
                 |up| {
-                    if up && !std::mem::take(&mut first) {
-                        resync.store(true, Ordering::Release);
+                    if let Some(ctl) = weak.upgrade() {
+                        ctl.launcher_pipeline_says(&stop, up);
                     }
                 },
             );
@@ -2471,6 +2595,8 @@ impl Controller {
                     if rt.pipeline.as_ref().is_some_and(|p| Arc::ptr_eq(p, &stop)) {
                         rt.pipeline = None;
                         rt.pipeline_client = None;
+                        rt.following.pipeline_up = false;
+                        rt.following.pipeline_down.get_or_insert_with(Instant::now);
                     }
                 }
             }
@@ -2481,6 +2607,87 @@ impl Controller {
                 rt.pipeline = None;
                 rt.pipeline_client = None;
             }
+        }
+    }
+
+    /// The pipeline `from` is up, or down (only while it is still the launcher's). Up after it was down a while: what came
+    /// meanwhile was missed, so the list is read in full (at once after failed reads: VRChat is reachable again, unless it
+    /// asked to wait). The same path the pipeline's thread takes; tests call it for a made-up connection.
+    pub(super) fn launcher_pipeline_says(&self, from: &Arc<AtomicBool>, up: bool) {
+        let mut rt = self.launcher.locked();
+        if !rt.pipeline.as_ref().is_some_and(|p| Arc::ptr_eq(p, from)) || from.load(Ordering::Acquire) {
+            return;
+        }
+        let was_down = rt.following.pipeline_down.map(|t| t.elapsed());
+        rt.following.pipeline_up = up;
+        if !up {
+            rt.following.pipeline_down.get_or_insert_with(Instant::now);
+            return;
+        }
+        rt.following.pipeline_down = None;
+        rt.following.live_at = Some(now());
+        if was_down.is_some_and(|d| d > MISSED_AFTER) {
+            rt.resync.store(true, Ordering::Release);
+        }
+        let read_now = rt.failures > 0 && !rt.following.rate_limited;
+        if read_now {
+            rt.retry_at = Some(Instant::now());
+        }
+        drop(rt);
+        if read_now || was_down.is_some_and(|d| d > MISSED_AFTER) {
+            self.rests.wake("launcher");
+        }
+    }
+
+    /// What the page says of how the list follows VRChat: nothing while it does; else why not and since when.
+    fn launcher_follow(&self) {
+        let view = self.view();
+        let user = match &view.launcher.source {
+            Source::SignedIn { user_id, .. } => Some(user_id.clone()),
+            _ => None,
+        };
+        let signed_in = user.is_some();
+        let login = &view.vrchat_login;
+        let session = self.vrchat_session().is_some();
+        // The sign-in's own lock, never under the launcher's.
+        let orbiters = login.waiting && self.vrchat_orbiters_unanswered();
+        let vrchat_unanswered = !session && login.restoring && self.vrchat_restore_unanswered();
+        let grounds = {
+            let mut rt = self.launcher.locked();
+            if rt.following.pipeline_up {
+                rt.following.live_at = Some(now());
+            }
+            Grounds {
+                waiting: login.waiting || (!session && login.restoring),
+                orbiters,
+                vrchat_unanswered,
+                // Read in this run, for this very account (not the list kept from before).
+                read: rt.loaded_at.is_some() && rt.loaded_for.as_ref() == Some(&user) && view.launcher.kept.is_none(),
+                failed: rt.following.failed.clone(),
+                pipeline_up: rt.following.pipeline_up,
+                down_for: rt.following.pipeline_down.map(|t| t.elapsed()),
+            }
+        };
+        let behind = signed_in.then(|| behind_why(&grounds)).flatten().map(|why| {
+            let since = view.launcher.kept.or(self.launcher.locked().following.live_at);
+            Behind { since, why }
+        });
+        {
+            let mut rt = self.launcher.locked();
+            if rt.following.told != behind {
+                let why = match behind.as_ref().map(|b| &b.why) {
+                    None => "following VRChat",                         // i18n: not shown (a log line)
+                    Some(BehindWhy::Connecting) => "connecting",        // i18n: not shown (a log line)
+                    Some(BehindWhy::Orbiters) => "waiting for Orbiters", // i18n: not shown (a log line)
+                    Some(BehindWhy::Vrchat(_)) => "VRChat not answering", // i18n: not shown (a log line)
+                    Some(BehindWhy::Live) => "live updates down",       // i18n: not shown (a log line)
+                };
+                log_info!("friends list: {why}", why = why); // i18n: not shown (a log line)
+                rt.following.told = behind.clone();
+            }
+        }
+        if view.launcher.behind != behind {
+            self.forget_launcher(|l| l.behind = behind.filter(|_| matches!(l.source, Source::SignedIn { .. })));
         }
     }
 
@@ -2807,9 +3014,14 @@ impl Controller {
                 None
             }
             Action::Refresh => {
-                let mut rt = self.launcher.locked();
-                rt.loaded_at = None;
-                rt.retry_at = None;
+                {
+                    let mut rt = self.launcher.locked();
+                    rt.loaded_at = None;
+                    rt.retry_at = None;
+                }
+                // A list that waits for Orbiters or for VRChat to answer the saved session: those are asked again now too.
+                self.vrchat_try_again();
+                self.rests.wake("launcher");
                 None
             }
         }
@@ -2992,12 +3204,14 @@ impl Controller {
         let saved = machine.saved_window();
         let mut keep_window = None;
         match mode {
+            // A window chosen in Home's Options is the one asked for: nothing given back over it.
+            LaunchMode::Desktop if settings.chosen(0).sets_window() => {}
             LaunchMode::Desktop => {
                 let extra = desktop_window(saved, settings.desktop_window);
                 let link = args.iter().position(|a| a.starts_with("vrchat://")).unwrap_or(args.len());
                 args.splice(link..link, extra);
             }
-            LaunchMode::Vr if settings.performance && settings.small_window_in_vr => keep_window = saved.filter(SavedWindow::normal).filter(|w| settings.desktop_window != Some(*w)),
+            LaunchMode::Vr if settings.tiny_window_on(0) => keep_window = saved.filter(SavedWindow::normal).filter(|w| settings.desktop_window != Some(*w)),
             LaunchMode::Vr => {}
         }
         if scoped && !self.launcher_live(account) {
@@ -3214,7 +3428,7 @@ impl Controller {
         let window = match mode {
             LaunchMode::Desktop => desktop_window(saved, settings.desktop_window),
             LaunchMode::Vr => {
-                if runs.is_empty() && settings.performance && settings.small_window_in_vr {
+                if runs.is_empty() && settings.tiny_window_on(profile) {
                     keep_window = saved.filter(SavedWindow::normal).filter(|w| settings.desktop_window != Some(*w));
                 }
                 Vec::new()

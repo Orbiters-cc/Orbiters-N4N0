@@ -334,7 +334,7 @@ impl Controller {
                             Whereabouts::Website => "on the website".into(), // i18n: not shown
                             _ => String::new(),
                         };
-                        json!({ "name": data(&f.name, NAME_CHARS), "section": if f.presence == Presence::InGame { "in the game" } else { "on the website" }, "status": format!("{:?}", f.status), "status_text": data(&f.status_text, NAME_CHARS), "where": place }) // i18n: not shown
+                        json!({ "ref": f.id, "name": data(&f.name, NAME_CHARS), "section": if f.presence == Presence::InGame { "in the game" } else { "on the website" }, "status": format!("{:?}", f.status), "status_text": data(&f.status_text, NAME_CHARS), "where": place }) // i18n: not shown
                     })
                     .collect();
                 if items.is_empty() && !matches!(s.launcher.source, Source::SignedIn { .. } | Source::Database { .. }) {

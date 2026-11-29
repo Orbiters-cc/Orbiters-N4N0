@@ -1012,6 +1012,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                     if let Some(orbit)=t.orbit.as_mut() { orbit.invalidate_camera_tracking(); }
                 }
                 vr::event::PROPERTY_CHANGED => poses.forget(&e),
+                // The headset came off: VRChat's menus are no longer what anyone looks at, and nothing of ours stays up for when it comes back on.
+                vr::event::TRACKED_DEVICE_USER_INTERACTION_ENDED if e.device == 0 => {
+                    if let Some(orbit) = t.orbit.as_mut() {
+                        orbit.headset_off();
+                    }
+                }
                 _ => {
                     // A recenter, room setup, another universe: walk boost ends its carry; its own previews' echoes
                     // change nothing.

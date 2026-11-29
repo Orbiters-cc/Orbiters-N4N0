@@ -56,8 +56,45 @@ pub(super) const NAMES: [&str; 35] = [
     "launcher-sections-copy",
 ];
 
+/// Batch 1129 B: a signed-in account's list that does not follow VRChat, said at its head: waiting for Orbiters out of reach
+/// (the list kept from two days before), VRChat not answering, the live updates cut, a moment of connecting (quiet), the
+/// pointer on Try again; and a session VRChat ended (the list put away, said as that).
+pub(super) const BEHIND: [&str; 6] = ["launcher-behind-orbiters", "launcher-behind-vrchat", "launcher-behind-live", "launcher-behind-connecting", "launcher-behind-hover", "launcher-session-ended"];
+
+/// The sign-in as each of [`BEHIND`] has it.
+fn behind_login(s: &mut crate::state::Snapshot, name: &str) {
+    use crate::controller::vrchat_login::Status;
+    let me = orbiters_core::vrchat_api::User { id: "usr_00000000-0000-4000-8000-000000000000".into(), display_name: "Sample Me".into(), ..Default::default() };
+    // Verified for a made-up member, whom the scenario's service stands in as signed in to Orbiters (`vrchat_kept::member`).
+    let verified_for = Some(VerifiedFor { epoch: 1, member: "00000000000000000000000000000b29".into(), user: Some(me.id.clone()) });
+    s.vrchat_login = match name {
+        "launcher-behind-orbiters" | "launcher-behind-hover" => Status { waiting: true, restoring: true, known: Some(me), verified_for, ..Status::default() },
+        "launcher-behind-connecting" => Status { restoring: true, known: Some(me), verified_for, ..Status::default() },
+        "launcher-session-ended" => Status { known: Some(me.clone()), error: Some(orbiters_i18n::tr!("VRChat ended the session of {name}. Sign in again to use it here.", name = me.display_name)), verified_for, ..Status::default() },
+        _ => Status { allowed: true, user: Some(me), verified_for, ..Status::default() },
+    };
+}
+
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let base = scenarios[0].snapshot.clone();
+    for name in BEHIND {
+        let mut snapshot = base.clone();
+        behind_login(&mut snapshot, name);
+        scenarios.push(Scenario {
+            name,
+            page: Page::Home,
+            snapshot,
+            frames: 100,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: (name == "launcher-behind-hover").then_some(pos2(1025.0, 311.0)),
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
     // Settings' Play VRChat card (its launch options), scrolled to.
     // REQUEST15 4: the FPS booster's slider in Settings (scrolled down to its card).
     for (name, scroll) in [("launcher-settings", 1500.0), ("launcher-settings-2", 2000.0), ("launcher-settings-booster", 820.0)] {
@@ -203,6 +240,31 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             library: None,
         });
     }
+    // Batch 1129 E1/E2: Home's launch options (the dialog; options of the profile's own, with the button's dot; what cannot be
+    // given) and Customize under the pointer.
+    let mut chosen = base.clone();
+    chosen.settings.launch.choose(
+        0,
+        orbiters_core::vrchat_launch::LaunchOptions {
+            fps: Some(144),
+            monitor: Some(2),
+            fullscreen: Some(true),
+            watch_worlds: true,
+            debug_gui: true,
+            video_decoding: Some(orbiters_core::vrchat_launch::VideoDecoding::Hardware),
+            extra: "--sample-flag".into(),
+            ..Default::default()
+        },
+    );
+    for (name, snapshot, pointer) in [
+        ("launcher-options", base.clone(), None),
+        ("launcher-options-changed", chosen.clone(), None),
+        ("launcher-options-problem", base.clone(), None),
+        ("launcher-options-dot", chosen, None),
+        ("launcher-customize", base.clone(), Some(OPTIONS_CUSTOMIZE)),
+    ] {
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll: 0.0, world: None, home: None, library: None });
+    }
     for name in NAMES {
         scenarios.push(Scenario {
             name,
@@ -220,6 +282,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         });
     }
 }
+
+/// Where the pointer is for Home's Customize (its hint), in a 1440 × 900 window.
+const OPTIONS_CUSTOMIZE: egui::Pos2 = egui::Pos2 { x: 960.0, y: 92.0 };
 
 /// REQUEST20 2's pictures: Where with an invite, an event, the last instance and the places visited most
 /// ("launcher-where"; its second page; a card chosen; a new instance's kind changed and its list open; one being
@@ -638,6 +703,25 @@ pub(super) fn data(name: &str) -> LauncherState {
         let groups: Vec<(String, String)> = s.groups.iter().filter(|g| g.kind == GroupKind::Favourite).map(|g| (g.id.clone(), g.name.clone())).collect();
         orbiters_core::launcher_feed::regroup(&mut s, &groups);
     }
+    // Batch 1129 B: what the service says of a list that does not follow VRChat.
+    let behind = |since: i64, why: BehindWhy| Some(Behind { since: Some(since), why });
+    match name {
+        "launcher-behind-orbiters" | "launcher-behind-hover" => {
+            s.kept = Some(NOW - 2 * 86_400 - 3_000);
+            s.behind = behind(NOW - 2 * 86_400 - 3_000, BehindWhy::Orbiters);
+        }
+        "launcher-behind-vrchat" => s.behind = behind(NOW - 3 * 3_600, BehindWhy::Vrchat(orbiters_core::vrchat_api::Error::Unavailable.to_string())),
+        "launcher-behind-live" => s.behind = behind(NOW - 14 * 60, BehindWhy::Live),
+        "launcher-behind-connecting" => {
+            s.kept = Some(NOW - 40 * 60);
+            s.behind = behind(NOW - 40 * 60, BehindWhy::Connecting);
+        }
+        // VRChat ended the session: its list was put away (nobody's), Play alone.
+        "launcher-session-ended" => {
+            s = LauncherState { possible: Possible { play: true, ..Default::default() }, ..LauncherState::default() };
+        }
+        _ => {}
+    }
     if name == "launcher-database" || name == "launcher-sections-copy" {
         // A VRCX copy: who and what was last known, nothing live.
         s.source = Source::Database { app: DatabaseApp::Vrcx, read_at: NOW - 420 };
@@ -902,6 +986,8 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
             state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
         }
         "launcher-small-drawer" if f == 30 => state.open_drawer(ctx),
+        "launcher-options" | "launcher-options-changed" if f == 30 => state.stand_in_options(None),
+        "launcher-options-problem" if f == 30 => state.stand_in_options(Some("--sample-flag --profile=2")),
         "launcher-profiles" | "launcher-small-profiles" | "launcher-profile-starting" | "launcher-where-unknown-profile" if f == 1 => state.stand_in_profile(1),
         "launcher-stale" | "launcher-small-stale" if f == 10 => state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0))),
         "launcher-stale" | "launcher-small-stale" if f == 40 => state.stand_in_login(None),

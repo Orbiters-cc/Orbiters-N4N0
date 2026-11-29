@@ -252,6 +252,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("chat-bar") {
         return chat_bar::shots(&mut Offscreen::new()?, &out, &settings, scale);
     }
+    if only.as_deref() == Some("chat-cards") {
+        return chat_bar::cards_shots(&mut Offscreen::new()?, &out, &settings, scale);
+    }
     if only.as_deref() == Some("language-live") {
         return language_live::walk(&mut Offscreen::new()?, &out, &settings, scale);
     }
@@ -2464,6 +2467,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         "gallery-friends",
         "gallery-friends-error",
         "gallery-friends-search",
+        "gallery-friends-there",
+        "gallery-window-menu",
+        "gallery-window-copied",
         "gallery-explicit",
         "gallery-error",
         "gallery-picture",
@@ -2609,6 +2615,21 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             library: None,
         });
     }
+    // The window's close button, its right-click menu open (batch 1129 A).
+    scenarios.push(Scenario {
+        name: "close-menu",
+        page: Page::Home,
+        snapshot: scenarios[0].snapshot.clone(),
+        frames: 110,
+        splash: false,
+        open_detail: false,
+        toasts: vec![],
+        pointer: None,
+        scroll: 0.0,
+        world: None,
+        home: None,
+        library: None,
+    });
     // Last: they read a picture folder on another drive, and what comes after them can wait on a slow or failing one.
     gallery_folders::append(&mut scenarios);
 
@@ -2860,6 +2881,14 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 None => {}
             }
         }
+        // The close button's right-click menu: a right press on the button, top right of the window.
+        if sc.name == "close-menu" && f == 70 {
+            let p = pos2(size.x - 4.0 - 22.0, 4.0 + 16.0);
+            input.events.push(Event::PointerMoved(p));
+            input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE });
+            release = Some(p);
+            release_button = egui::PointerButton::Secondary;
+        }
         // A Visited worlds card's right-click menu.
         if sc.name == "world-card-menu" && f == 70 {
             if let Some(r) = app.worlds_mut().first_card() {
@@ -2899,6 +2928,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 "gallery-copied" if f == 70 => gallery.stage_select(2),
                 "gallery-copied" if f == 100 => gallery.stage_copied(&ctx, "Copied 2 pictures"),
                 "gallery-copy-link" if f + 8 == sc.frames => gallery.stage_copied_link(&ctx),
+                // The window's Copy (batch 1129 G2): its picture's menu open; what Copy said over the window.
+                "gallery-window-menu" | "gallery-window-copied" if f == 70 => gallery.open_card(&ctx, 0),
+                "gallery-window-menu" if f == 110 => gallery.stage_window_menu(&ctx),
+                "gallery-window-copied" if f == 110 => gallery.stage_window_copied(&ctx),
                 _ => {}
             }
             // The layouts and a multi-layer picture, on made-up pictures.
@@ -3694,7 +3727,7 @@ fn n4n0_snapshot(base: &Snapshot) -> Snapshot {
     s.settings.n4n0.afk_message_enabled = true;
     s.settings.n4n0.afk_message = "Getting food, back in 10!".into();
     s.settings.n4n0.pins = vec![orbiters_core::settings::Pin { parameter: "Hoodie".into(), value: orbiters_core::osc::OscValue::Bool(true) }];
-    let line = |who, text: &str| N4n0Line { who, text: text.into(), at_ms: 0, streaming: false };
+    let line = |who, text: &str| N4n0Line { who, text: text.into(), at_ms: 0, streaming: false, refs: Vec::new() };
     let o = &mut s.n4n0;
     o.avatar_id = Some("avtr_7f3c2b1e-0d4a-4a7b-9c55-1f0e9a2b6c11".into());
     o.prop_sync = Some(8);

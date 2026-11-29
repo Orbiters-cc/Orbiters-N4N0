@@ -23,7 +23,29 @@ pub(super) fn parse(text: &str) -> Option<AppearanceSettings> {
 }
 
 fn background(id: &str) -> Option<Background> {
+    if id == "picture" {
+        return Some(Background::Picture);
+    }
     crate::appearance::BACKGROUNDS.into_iter().find(|b| crate::appearance::scene(*b).id() == id)
+}
+
+/// A made-up picture of one's own (a dusk sky over hills, painted here), kept as the app keeps a chosen one: its name.
+fn sample_picture() -> Option<String> {
+    let dir = orbiters_core::paths::stand_ins().join("appearance");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("dusk.png");
+    let (w, h) = (1920u32, 1080u32);
+    let image = image::RgbImage::from_fn(w, h, |x, y| {
+        let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+        let hill = 0.72 + 0.06 * (u * 7.0).sin() + 0.03 * (u * 17.0 + 1.0).sin();
+        let sun = ((u - 0.68).powi(2) + ((v - 0.52) * 0.56).powi(2)).sqrt();
+        let sky = [40.0 + 200.0 * v, 30.0 + 90.0 * v, 90.0 - 30.0 * v];
+        let glow = (1.0 - (sun / 0.09).min(1.0)) * 255.0;
+        let px = if v > hill { [18.0 + 10.0 * u, 14.0, 30.0] } else { [sky[0] + glow * 0.3, sky[1] + glow * 0.25, sky[2] + glow * 0.1] };
+        image::Rgb(px.map(|c| c.clamp(0.0, 255.0) as u8))
+    });
+    image.save(&path).ok()?;
+    crate::wallpaper_picture::keep(&path).ok()
 }
 
 /// A scene's look, after its name: `appearance-<page>-<palette>`, `-font-<font>`, `-bg-<background>`.
@@ -40,6 +62,9 @@ fn look_of(name: &str) -> Option<AppearanceSettings> {
     }
     if let Some((_, id)) = rest.split_once("bg-") {
         a.background = background(id)?;
+        if a.background == Background::Picture {
+            a.picture = sample_picture()?;
+        }
     }
     if rest == "dark-accent" {
         a.accent = [0x23, 0x2a, 0x78];
@@ -90,6 +115,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "appearance-bg-pattern-waves",
         "appearance-bg-gradient-ascii",
         "appearance-bg-leaf-shadow",
+        // Batch 1129 E3: Neon Glyphs, a picture of one's own.
+        "appearance-bg-neon-glyphs",
+        "appearance-bg-picture",
     ] {
         add(name, Page::Settings);
     }
@@ -102,6 +130,8 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "appearance-home-bg-pattern-waves",
         "appearance-home-bg-gradient-ascii",
         "appearance-home-bg-leaf-shadow",
+        "appearance-home-bg-neon-glyphs",
+        "appearance-home-bg-picture",
     ] {
         add(name, Page::Home);
     }

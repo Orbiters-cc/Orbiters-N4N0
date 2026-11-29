@@ -11,6 +11,8 @@ crates/orbiters-desktop/src/controller/publish_cost.rs
 crates/orbiters-desktop/src/controller/picture_repair.rs
 crates/orbiters-desktop/src/link_smoke.rs
 crates/orbiters-desktop/src/link_between.rs
+# The test of Quit over the built programs (batch 1129 A).
+crates/orbiters-desktop/src/quit_tests.rs
 # What AI clients read, not people.
 crates/orbiters-n4n0-core/src/intents/model.rs
 # What the assistant's offline path hears (phrases matched, never shown), and its tests.

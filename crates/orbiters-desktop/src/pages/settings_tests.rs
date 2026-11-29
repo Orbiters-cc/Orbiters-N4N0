@@ -758,9 +758,10 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 19] = [
+const DEPENDENT: [&str; 20] = [
     "appearance.background-colors",
     "appearance.motion",
+    "appearance.picture",
     "account.explorer-points",
     "n4n0.afk-message",
     "n4n0.direct-calls",
@@ -803,8 +804,16 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
     use orbiters_core::settings::TranslateProvider as P;
     use orbiters_core::appearance::Background;
     vec![
-        ("appearance.background-colors", vec![("a background", |h| h.snap.settings.appearance.background = Background::Grainient, None), ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background"))]),
-        ("appearance.motion", vec![("a background", |h| h.snap.settings.appearance.background = Background::LeafShadow, None), ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background"))]),
+        ("appearance.background-colors", vec![("a background", |h| h.snap.settings.appearance.background = Background::Grainient, None), ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background")), ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), Some("Shown with an animated background"))]),
+        ("appearance.motion", vec![("a background", |h| h.snap.settings.appearance.background = Background::LeafShadow, None), ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background")), ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), Some("Shown with an animated background"))]),
+        // Batch 1129 E3: a picture of one's own has its own row, and neither colours nor motion.
+        (
+            "appearance.picture",
+            vec![
+                ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), None),
+                ("a scene", |h| h.snap.settings.appearance.background = Background::Grainient, Some("Shown with a picture of your own as the background")),
+            ],
+        ),
         (
             "account.explorer-points",
             vec![

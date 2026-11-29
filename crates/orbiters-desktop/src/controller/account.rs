@@ -237,6 +237,16 @@ impl Controller {
         due.map(|due| due.max(LOOK_APART))
     }
 
+    /// Orbiters out of reach is asked again at the next look rather than a minute after the last (the person's "Try again").
+    pub(super) fn account_recheck_now(&self) {
+        let mut rt = self.account_runtime.locked();
+        if rt.offline_since.is_some() {
+            rt.offline_since = Instant::now().checked_sub(RECHECK_OFFLINE + Duration::from_secs(1));
+            drop(rt);
+            self.rests.wake("account");
+        }
+    }
+
     /// A sign-in ended while it was replacing a saved account's check.
     /// Check the file again even when its contents stayed the same.
     fn check_restored_account(&self, rt: &mut AccountRuntime, before: &AccountState) {

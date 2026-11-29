@@ -221,6 +221,16 @@ pub(super) fn button(ui: &mut Ui, state: &mut State, right_center: Pos2) -> f32 
 /// and an instance chosen before who is signed in was known (or chosen for another account or profile than now's): asked
 /// about as soon as there is someone to ask for, or given up when it takes this account no more.
 pub(super) fn follow(state: &mut State, cx: &Cx, clock: f64) {
+    // A place chosen on a card of N4N0's chat: as a row of the previous instances is (a new instance of a world, else asked
+    // of VRChat whether it is still open). Nothing starts: Play is the person's.
+    if let Some((visit, new)) = state.places.from_n4n0.take() {
+        if new {
+            take_new(state, &visit, Origin::N4n0);
+        } else {
+            pick(state, cx, &visit, Origin::N4n0);
+        }
+        state.places.reveal = true;
+    }
     // Who left comes first: an answer that came with the news of it starts nothing there (verify3-r21 M3).
     friend_left(state, clock);
     for outcome in state.places.desk.take(Instant::now()) {

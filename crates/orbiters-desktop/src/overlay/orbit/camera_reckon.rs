@@ -15,10 +15,18 @@
 //! - **Measured, for the avatar worn** (Request 18). [`FROM_WRIST`] and [`PANEL_WIDTH_M`] were fitted in the sandbox, with its avatar and its
 //!   person's height; in Enzo's headset (2026-11-20, his pictures 4 and 6) the tools stood 4 to 7 cm low and 1 to 3 cm in, about a tenth too large:
 //!   where the panel opens from VRChat's wrist, and how large it is in the room, change with the avatar's size against the person's. So at each
-//!   opening the picture reader looks at the panel lying where it opened; two sightings with both eyes that agree ([`Fit::agrees`]) re-lay it
-//!   ([`Reckon::reanchor`]) and the offset and width they give ([`Fit::from_sighting`]) are kept for the next openings ([`Fit::load`]).
+//!   opening the picture reader looked at the panel lying where it opened; two sightings with both eyes that agree re-laid it and the offset and
+//!   width they gave were kept for the next openings (now [`Correcting`] and [`Fits`], below).
 //! - **Close.** Its X closes it; VRChat's laser is the one measured on Touch controllers ([`space::vrchat_touch_laser`]). A trigger pressed while
 //!   that laser is on the X is seen here ([`Reckon::step`]), with no overlay over VRChat's button, so VRChat gets its click whole.
+//! - **Corrected whenever it is seen, held or not** (batch 1129 J). Enzo's headset, 2026-11-29: the tools stood 43 mm under VRChat's panel and
+//!   12 mm to its right, at its tilt and size, with the camera held. His log said why: every opening was laid by the sandbox's fit
+//!   ("to be measured by the picture"), a hand took the panel about a second later, and the measuring stopped there (it only read a panel lying
+//!   where it opened); `camera-panel-fit.json` had never been written. A grab carries the panel rigidly, so the opening's error went with it
+//!   whatever way it was held. That error is constant in the panel's own frame however the panel is moved since ([`Reckon::offset_seen`]): any
+//!   two sightings that agree, lying or held, now correct it ([`Correcting`]), and the opening they imply is kept for the next openings, per
+//!   avatar ([`Fits`]). Where nothing is measured yet, a headset opens by [`HEADSET_NUDGE_M`], measured on his pictures; and the person can
+//!   line the tools up by hand ([`Reckon::drag_to`], [`Reckon::resize_to`]), which is kept for the avatar worn.
 
 use orbiters_core::locks::*;
 use orbiters_openvr::Matrix34;
@@ -136,6 +144,29 @@ pub fn opening(head: &Matrix34, left: &Matrix34) -> Matrix34 {
 /// head said (-0.05, 1.75, -0.05) where SteamVR had it), so nothing is registered between them.
 pub const FROM_WRIST: [f32; 3] = [0.0424, -0.1735, -0.0884];
 
+/// **The constants of where VRChat's panel is, measured in a real headset, in one place.** In the panel's own frame (metres: to its right, up
+/// along it, towards the eyes): where VRChat's panel was against the place [`FROM_WRIST`] lays it, on Enzo's headset pictures (Quest Pro over
+/// Virtual Desktop), read off VRChat's own glyphs (its X at the picture's top left, [`PANEL_X`], and the chevron over its row of buttons,
+/// [`super::camera_track::PANEL_CHEVRON`]) against our corners around where we had its picture:
+/// - 2026-11-20 (`request18/4-camera-align.png`, just opened, not held): VRChat's middle 9.3 units left of ours and 65.5 up (6.5 mm, 46.0 mm);
+/// - 2026-11-29 (`batch-1129/img/camera-overlay-misaligned.png`, held tilted 6 degrees): 17.4 units left and 62 up (12.2 mm, 43.5 mm).
+///
+/// Their mean. Both at the same tilt as ours within 1.6 degrees and the same size within 3.5 %, so nothing else is corrected. The sandbox's
+/// emulated controllers open it where [`FROM_WRIST`] says (10 opens within 10 mm): this is for a headset's, until a sighting or the person
+/// measures the avatar worn.
+pub const HEADSET_NUDGE_M: [f32; 3] = [-0.0094, 0.0448, 0.0];
+/// A correction smaller than this (metres) is left alone: two sightings that agree on so little are the picture's own noise.
+pub const CORRECTION_DEADBAND_M: f32 = 0.004;
+/// A sighting this soon after a hand took the panel or let it go says nothing of the offset (VRChat's own grab, and the picture's age, are in it).
+pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
+/// While held, the hand must have moved less than this over the [`STILL_OVER`] before a sighting (metres, degrees): the picture is older than the
+/// pose it is compared with by up to its age.
+pub const STILL_M: f32 = 0.008;
+pub const STILL_DEG: f32 = 3.0;
+pub const STILL_OVER: std::time::Duration = std::time::Duration::from_millis(120);
+/// How near a scanning corner a press resizes, rather than moves, while lining up (the panel's units).
+pub const LINE_UP_CORNER: f32 = 48.0;
+
 /// Where the panel appears, from VRChat's own left wrist: right even when the avatar's arm cannot reach the controller (sandbox: 24 cm off by the
 /// controller rule with the head moved back and the hand tilted, 4.4 mm by the wrist).
 pub fn opening_by_wrist(head: &Matrix34, wrist: &Matrix34) -> Matrix34 {
@@ -215,6 +246,13 @@ pub struct Fit {
     pub from_wrist: [f32; 3],
     /// The panel's width in the room (metres).
     pub width_m: f32,
+    /// Then moved this far in the panel's own frame (metres: right, up, towards the eyes): [`HEADSET_NUDGE_M`] for a headset's guess, nothing
+    /// for a measure (which is all in `from_wrist`).
+    #[serde(default)]
+    pub nudge_m: [f32; 3],
+    /// The person lined the tools up with VRChat's panel by hand: the picture does not overrule it.
+    #[serde(default)]
+    pub by_person: bool,
 }
 
 /// Two sightings agree when they give offsets this near (metres) and widths within this share.
@@ -225,58 +263,168 @@ pub const FIT_MOST_OFF_M: f32 = 0.25;
 pub const FIT_WIDTHS_M: [f32; 2] = [0.15, 0.5];
 
 impl Fit {
-    pub const SANDBOX: Fit = Fit { from_wrist: FROM_WRIST, width_m: PANEL_WIDTH_M };
+    pub const SANDBOX: Fit = Fit { from_wrist: FROM_WRIST, width_m: PANEL_WIDTH_M, nudge_m: [0.0; 3], by_person: false };
+    /// A headset's guess before anything is measured for the avatar worn: the sandbox's, moved by what Enzo's pictures showed.
+    pub const HEADSET: Fit = Fit { from_wrist: FROM_WRIST, width_m: PANEL_WIDTH_M, nudge_m: HEADSET_NUDGE_M, by_person: false };
 
-    /// What a sighting of the panel lying where it opened (`seen`, `width_m` measured with both eyes) says of this fit, from VRChat's wrist at the
-    /// opening. None when it is too far from anything VRChat does (a misreading).
+    /// What a sighting of the panel where it opened (`seen`, `width_m` measured with both eyes, or the opening a later sighting implies) says of
+    /// this fit, from VRChat's wrist at the opening. None when it is too far from anything VRChat does (a misreading).
+    #[cfg(test)]
     pub fn from_sighting(wrist: &Matrix34, seen: &Matrix34, width_m: f32) -> Option<Fit> {
         let w = undone(wrist);
         let from_wrist = add(turn(&w, column(seen, 3)), column(&w, 3));
         let off = sub(from_wrist, FROM_WRIST);
-        (dot(off, off).sqrt() <= FIT_MOST_OFF_M && (FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(&width_m)).then_some(Fit { from_wrist, width_m })
+        (dot(off, off).sqrt() <= FIT_MOST_OFF_M && (FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(&width_m)).then_some(Fit { from_wrist, width_m, nudge_m: [0.0; 3], by_person: false })
     }
 
     /// Whether two measures are of the same panel.
+    #[cfg(test)]
     pub fn agrees(&self, other: &Fit) -> bool {
         let d = sub(self.from_wrist, other.from_wrist);
         dot(d, d).sqrt() <= FIT_AGREE_M && (self.width_m / other.width_m - 1.0).abs() <= FIT_AGREE_WIDTH
     }
 
-    /// The mean of two that agree.
-    pub fn mean(&self, other: &Fit) -> Fit {
-        Fit { from_wrist: std::array::from_fn(|i| (self.from_wrist[i] + other.from_wrist[i]) / 2.0), width_m: (self.width_m + other.width_m) / 2.0 }
-    }
-
-    /// Where the panel opens by this fit: from VRChat's wrist, facing the head, its long side level.
+    /// Where the panel opens by this fit: from VRChat's wrist, facing the head, its long side level, then moved by [`Fit::nudge_m`] in its own frame.
     pub fn opening(&self, head: &Matrix34, wrist: &Matrix34) -> Matrix34 {
-        facing(add(column(wrist, 3), turn(wrist, self.from_wrist)), column(head, 3))
+        then(&facing(add(column(wrist, 3), turn(wrist, self.from_wrist)), column(head, 3)), &moved_by(self.nudge_m))
     }
 
-    /// The panel's unit (its picture is [`PANEL_SIZE`] units across).
-    pub fn unit(&self) -> f32 {
-        self.width_m / PANEL_SIZE[0]
+    /// Whether it is one VRChat could have (a file edited by hand, or written by another version, may hold anything).
+    fn sound(&self) -> bool {
+        let off = sub(self.from_wrist, FROM_WRIST);
+        self.from_wrist.iter().chain(&self.nudge_m).all(|v| v.is_finite())
+            && dot(off, off).sqrt() <= FIT_MOST_OFF_M
+            && dot(self.nudge_m, self.nudge_m).sqrt() <= FIT_MOST_OFF_M
+            && (FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(&self.width_m)
     }
+}
 
+/// A translation by `by` (metres), as a frame.
+pub fn moved_by(by: [f32; 3]) -> Matrix34 {
+    Matrix34 { m: std::array::from_fn(|i| { let mut r = [0.0; 4]; r[i] = 1.0; r[3] = by[i]; r }) }
+}
+
+/// What was measured of VRChat's panel, per avatar (its id, as VRChat's OSC says it): where it opens from the wrist and how wide it is depend on
+/// the avatar worn against its person (Request 18), so a measure is kept for the avatar it was made with; the latest serves an avatar with none
+/// yet, as a better guess than the sandbox's. In `camera-panel-fit.json`; a file from before (one fit) is read as that latest.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Fits {
+    #[serde(default)]
+    pub avatars: std::collections::BTreeMap<String, Fit>,
+    #[serde(default)]
+    pub latest: Option<Fit>,
+}
+
+/// How many avatars' measures are kept: the latest ones.
+const FITS_KEPT: usize = 64;
+
+impl Fits {
     fn file() -> std::path::PathBuf {
         orbiters_core::paths::local_data_root().join("camera-panel-fit.json")
     }
 
-    /// The fit measured at an earlier opening, if any.
-    pub fn load() -> Option<Fit> {
-        let fit: Fit = serde_json::from_str(&std::fs::read_to_string(Self::file()).ok()?).ok()?;
-        Fit::from_parts(fit.from_wrist, fit.width_m)
+    /// What earlier openings measured. Read at each opening: small, and the person may have asked for it to be forgotten meanwhile.
+    pub fn load() -> Fits {
+        std::fs::read_to_string(Self::file()).ok().map(|text| Self::parse(&text)).unwrap_or_default()
     }
 
-    fn from_parts(from_wrist: [f32; 3], width_m: f32) -> Option<Fit> {
-        let off = sub(from_wrist, FROM_WRIST);
-        (from_wrist.iter().all(|v| v.is_finite()) && dot(off, off).sqrt() <= FIT_MOST_OFF_M && (FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(&width_m)).then_some(Fit { from_wrist, width_m })
+    /// The text of the file, as either shape; what is not sound is left out.
+    pub fn parse(text: &str) -> Fits {
+        let mut fits = serde_json::from_str::<Fits>(text).unwrap_or_default();
+        if fits.avatars.is_empty() && fits.latest.is_none() {
+            fits.latest = serde_json::from_str::<Fit>(text).ok();
+        }
+        fits.avatars.retain(|_, fit| fit.sound());
+        fits.latest = fits.latest.filter(Fit::sound);
+        fits
     }
 
-    /// Kept for the next openings.
+    /// The fit for `avatar`, and whether it is that avatar's own (not the latest of another).
+    pub fn for_avatar(&self, avatar: Option<&str>) -> Option<(Fit, bool)> {
+        avatar.and_then(|id| self.avatars.get(id)).map(|fit| (*fit, true)).or_else(|| self.latest.map(|fit| (fit, false)))
+    }
+
+    /// `fit` measured for `avatar`: its own, and the latest.
+    pub fn keep(&mut self, avatar: Option<&str>, fit: Fit) {
+        if let Some(id) = avatar {
+            self.avatars.insert(id.to_string(), fit);
+            while self.avatars.len() > FITS_KEPT {
+                let Some(first) = self.avatars.keys().find(|k| k.as_str() != id).cloned() else { break };
+                self.avatars.remove(&first);
+            }
+        }
+        self.latest = Some(fit);
+    }
+
+    /// Written for the next openings.
     pub fn save(&self) {
         if let Err(e) = serde_json::to_string_pretty(self).map_err(|e| e.to_string()).and_then(|text| std::fs::write(Self::file(), text).map_err(|e| e.to_string())) {
             log_warn!("{}: {e}", Self::file().display(), e = e);
         }
+    }
+}
+
+/// One look of the picture reader at VRChat's panel with both eyes: when the picture was made, where it saw the panel and how wide, and each
+/// controller where it was then; and whether the hand holding it was still then ([`STILL_M`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Sighting {
+    pub at: std::time::Instant,
+    pub frame: Matrix34,
+    pub width_m: f32,
+    pub hands: [Option<Matrix34>; 2],
+    pub still: bool,
+}
+
+/// What one sighting says of the reckoning: how far VRChat's panel is from where the reckoning had it when the picture was made, in the panel's
+/// own frame (metres: right, up, towards the eyes), and how wide it is. Constant under whatever moved the panel since it opened, as each grab
+/// carries both rigidly: so one measured while held is the same as one measured where it opened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Offset {
+    pub by: [f32; 3],
+    pub width_m: f32,
+}
+
+impl Offset {
+    fn agrees(&self, other: &Offset) -> bool {
+        let d = sub(self.by, other.by);
+        dot(d, d).sqrt() <= FIT_AGREE_M && (self.width_m / other.width_m - 1.0).abs() <= FIT_AGREE_WIDTH
+    }
+    fn mean(&self, other: &Offset) -> Offset {
+        Offset { by: std::array::from_fn(|i| (self.by[i] + other.by[i]) / 2.0), width_m: (self.width_m + other.width_m) / 2.0 }
+    }
+}
+
+/// Sightings turned into corrections: two that agree move the panel by their mean (the picture misreads now and then; a wrong tool is worse
+/// than a late one).
+#[derive(Clone, Debug, Default)]
+pub struct Correcting {
+    pending: Vec<Offset>,
+    /// How many corrections were made since the opening.
+    pub made: u32,
+}
+
+impl Correcting {
+    /// A sighting: the correction it completes, if it does; or why it says nothing.
+    pub fn sighting(&mut self, reckon: &mut Reckon, seen: &Sighting) -> Result<Option<Offset>, &'static str> {
+        let offset = reckon.offset_seen(seen)?;
+        if dot(offset.by, offset.by).sqrt() > FIT_MOST_OFF_M || !(FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(&offset.width_m) {
+            return Err("too far from the panel, or not its size: a misreading"); // i18n: not shown (a log's reason)
+        }
+        let Some(agreed) = self.pending.iter().find(|o| o.agrees(&offset)).map(|o| o.mean(&offset)) else {
+            self.pending.push(offset);
+            if self.pending.len() > 4 {
+                self.pending.remove(0);
+            }
+            return Ok(None);
+        };
+        // Each offset was measured against the reckoning before this: they are all stale once it moves.
+        self.pending.clear();
+        let small = dot(agreed.by, agreed.by).sqrt() < CORRECTION_DEADBAND_M && (agreed.width_m / (reckon.unit() * PANEL_SIZE[0]) - 1.0).abs() < FIT_AGREE_WIDTH;
+        if !small {
+            reckon.shift(agreed.by, Some(agreed.width_m));
+        }
+        self.made += 1;
+        Ok(Some(agreed))
     }
 }
 
@@ -310,6 +458,13 @@ pub struct Reckon {
     grips: [bool; 2],
     triggers: [bool; 2],
     closed: bool,
+    /// Where it was laid when it opened, and how far it was corrected since, in its own frame: where it really opened is the one moved by the other.
+    laid: Option<Matrix34>,
+    shifted: [f32; 3],
+    /// When a hand last took it or let it go.
+    changed: Option<std::time::Instant>,
+    /// The fit it was laid by, from VRChat's wrist (none when the controller laid it).
+    laid_by: Option<Fit>,
 }
 
 impl Reckon {
@@ -325,20 +480,81 @@ impl Reckon {
             Some(wrist) => (fit.opening(head, wrist), fit.width_m / PANEL_WIDTH_M),
             None => (opening(head, left), 1.0),
         };
-        *self = Self { at: Some(panel), scale, grips: self.grips, triggers: self.triggers, ..Self::default() };
+        let laid_by = wrist.map(|_| *fit);
+        *self = Self { at: Some(panel), scale, grips: self.grips, triggers: self.triggers, laid: Some(panel), laid_by, ..Self::default() };
         panel
     }
 
-    /// The picture saw the panel at `frame`, `width_m` wide, while it lies where it opened: laid there. Not while a hand has it, nor once one took it
-    /// (where it lies then is the hand's doing, not the opening's). Whether it was.
-    pub fn reanchor(&mut self, frame: Matrix34, width_m: f32) -> bool {
-        if self.at.is_none() || self.held.is_some() || self.taken_since_open {
-            return false;
+    /// Where the reckoning had the panel when `seen` was made: lying, or in the hand that held it then (the hand's pose then, not now).
+    fn then_at(&self, seen: &Sighting) -> Result<Matrix34, &'static str> {
+        let at = self.at.ok_or("the panel is not open")?; // i18n: not shown (a log's reason)
+        if self.changed.is_some_and(|changed| seen.at < changed + SETTLE) {
+            return Err("a hand took it or let it go just before"); // i18n: not shown (a log's reason)
         }
-        self.at = Some(frame);
-        self.last = Some(frame);
-        self.scale = width_m / PANEL_WIDTH_M;
-        true
+        match self.held {
+            None => Ok(at),
+            Some(_) if !seen.still => Err("the hand holding it was moving"), // i18n: not shown (a log's reason)
+            Some(hand) => seen.hands[hand].map(|pose| then(&pose, &at)).ok_or("the hand holding it was not tracked"), // i18n: not shown (a log's reason)
+        }
+    }
+
+    /// How far VRChat's panel, as `seen`, is from where this reckoning had it then, in the panel's own frame ([`Offset`]).
+    pub fn offset_seen(&self, seen: &Sighting) -> Result<Offset, &'static str> {
+        let was = self.then_at(seen)?;
+        let by = add(turn(&undone(&was), column(&seen.frame, 3)), column(&undone(&was), 3));
+        Ok(Offset { by, width_m: seen.width_m })
+    }
+
+    /// Moved by `by` in its own frame (metres), and `width_m` wide if said: lying or held, the same move ([`Offset`]).
+    pub fn shift(&mut self, by: [f32; 3], width_m: Option<f32>) {
+        let Some(at) = self.at else { return };
+        let step = moved_by(by);
+        self.at = Some(then(&at, &step));
+        self.last = self.last.map(|last| then(&last, &step));
+        self.shifted = add(self.shifted, by);
+        if let Some(width) = width_m.filter(|w| (FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(w)) {
+            self.scale = width / PANEL_WIDTH_M;
+        }
+    }
+
+    /// Where it really opened, as the corrections since say: what a fit is measured from ([`Fit::from_sighting`]).
+    #[cfg(test)]
+    pub fn opening_known(&self) -> Option<Matrix34> {
+        self.laid.map(|laid| then(&laid, &moved_by(self.shifted)))
+    }
+
+    /// The fit that lays the next openings where this one really was: the one it was laid by, moved by the corrections since in the panel's own
+    /// frame (Enzo's two pictures, of two openings, had VRChat's panel at the same place in that frame within 6 mm) and as wide as it is now.
+    /// None when the controller laid it (VRChat said nothing of its wrist).
+    pub fn fit_now(&self) -> Option<Fit> {
+        self.laid_by.map(|fit| Fit { nudge_m: add(fit.nudge_m, self.shifted), width_m: self.width_m(), by_person: false, ..fit }).filter(Fit::sound)
+    }
+
+    /// The panel's width in the room now (metres).
+    pub fn width_m(&self) -> f32 {
+        PANEL_WIDTH_M * self.scale()
+    }
+
+    /// Lining up by hand: the point of the panel at `grabbed` (its units from its middle, y down) moved to where `room` says it now is (a laser's
+    /// spot on its plane, the same units), the panel's turn kept.
+    pub fn drag_to(&mut self, grabbed: [f32; 2], now: [f32; 2]) {
+        let unit = self.unit();
+        self.shift([(now[0] - grabbed[0]) * unit, -(now[1] - grabbed[1]) * unit, 0.0], None);
+    }
+
+    /// Lining up by hand: the panel made larger or smaller about the corner `fixed` (units from its middle, y down) so that the point it had at
+    /// `grabbed` comes to `now` along the line between them (its shape kept). By at most a tenth a frame, and never outside VRChat's sizes.
+    pub fn resize_to(&mut self, fixed: [f32; 2], grabbed: [f32; 2], now: [f32; 2]) {
+        let (g, n) = ([grabbed[0] - fixed[0], grabbed[1] - fixed[1]], [now[0] - fixed[0], now[1] - fixed[1]]);
+        let length = g[0] * g[0] + g[1] * g[1];
+        if length < 1.0 {
+            return;
+        }
+        let width = self.width_m();
+        let factor = ((n[0] * g[0] + n[1] * g[1]) / length).clamp(0.9, 1.1).clamp((FIT_WIDTHS_M[0] / width).min(1.0), (FIT_WIDTHS_M[1] / width).max(1.0));
+        let unit = self.unit();
+        // The fixed corner stays: the middle goes towards it by (1 - factor) of the way.
+        self.shift([fixed[0] * unit * (1.0 - factor), -fixed[1] * unit * (1.0 - factor), 0.0], Some(width * factor));
     }
 
     /// Where it lies in the room, while no hand has it.
@@ -452,6 +668,9 @@ impl Reckon {
             *self = Self { grips, triggers, closed: true, ..Self::default() };
             return (None, happened);
         }
+        if happened.taken.is_some() || happened.let_go.is_some() {
+            self.changed = Some(std::time::Instant::now());
+        }
         self.last = Some(room);
         (Some(room), happened)
     }
@@ -461,7 +680,7 @@ impl Reckon {
 impl Reckon {
     /// A panel already lying at `frame`, for replaying recorded moves from there.
     pub fn lying_at(frame: Matrix34) -> Self {
-        Self { at: Some(frame), last: Some(frame), ..Self::default() }
+        Self { at: Some(frame), last: Some(frame), laid: Some(frame), ..Self::default() }
     }
 }
 
@@ -752,7 +971,7 @@ mod tests {
             assert!(e <= if name == "spawn4-w3" { 0.03 } else { 0.015 }, "{name}: {:.1} mm", e * 1000.0);
         }
         // Another avatar: VRChat lays its panel 5 cm lower and 2 cm in, from its wrist, 10 % smaller. Measured once, the next opening is there.
-        let truth = Fit { from_wrist: [FROM_WRIST[0] + 0.02, FROM_WRIST[1] - 0.05, FROM_WRIST[2]], width_m: PANEL_WIDTH_M * 0.9 };
+        let truth = Fit { from_wrist: [FROM_WRIST[0] + 0.02, FROM_WRIST[1] - 0.05, FROM_WRIST[2]], width_m: PANEL_WIDTH_M * 0.9, ..Fit::SANDBOX };
         let (head, wrist) = (m(&first["head"]), wrist_of(first));
         let seen = truth.opening(&head, &wrist);
         let measured = Fit::from_sighting(&wrist, &seen, truth.width_m).unwrap();
@@ -768,34 +987,157 @@ mod tests {
         assert!(Fit::from_sighting(&wrist, &seen, 1.0).is_none());
     }
 
-    /// Request 18: a sighting re-lays the panel only while it lies where it opened: not while a hand has it, nor after one took it.
+    /// A frame turned `yaw`, then `pitch`, then `roll` (degrees, about Y, X, Z of the room), at `at`.
+    pub(crate) fn posed(yaw: f32, pitch: f32, roll: f32, at: [f32; 3]) -> Matrix34 {
+        let (y, p, r) = (yaw.to_radians(), pitch.to_radians(), roll.to_radians());
+        let ry = Matrix34 { m: [[y.cos(), 0.0, y.sin(), 0.0], [0.0, 1.0, 0.0, 0.0], [-y.sin(), 0.0, y.cos(), 0.0]] };
+        let rx = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, p.cos(), -p.sin(), 0.0], [0.0, p.sin(), p.cos(), 0.0]] };
+        let rz = Matrix34 { m: [[r.cos(), -r.sin(), 0.0, 0.0], [r.sin(), r.cos(), 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] };
+        then(&moved_by(at), &then(&ry, &then(&rx, &rz)))
+    }
+
+    /// Where VRChat's panel was in Enzo's headset against the place the sandbox's fit lays it, on 2026-11-29 (its own frame, metres): the
+    /// offset this batch measured on his picture.
+    pub(crate) const ENZO_2026_11_29: [f32; 3] = [-0.0122, 0.0435, 0.0];
+
+    fn sighting(at: std::time::Instant, frame: Matrix34, width_m: f32, hands: [Option<Matrix34>; 2], still: bool) -> Sighting {
+        Sighting { at, frame, width_m, hands, still }
+    }
+
+    /// Batch 1129 J, Enzo's picture of 2026-11-29: the panel was taken about a second after it opened, before anything measured it, and the
+    /// opening's error went along with the hand, at the panel's tilt. Sightings while it is held now correct it; before this change only a panel
+    /// lying where it opened was ever corrected (`reanchor` refused once a hand had taken it), so it stayed 45 mm off for as long as it was open.
     #[test]
-    fn a_sighting_re_lays_the_panel_only_where_it_opened() {
-        let data = recorded();
-        // A grab VRChat took (its panel moved).
-        let grab = data["grabs"].as_array().unwrap().iter().find(|g| g["after"].as_array().is_some_and(|_| apart(&m(&g["after"]), &m(&g["before"])) > 0.02)).unwrap();
-        let before = m(&grab["before"]);
-        let side = if grab["hand"] == "left" { 0 } else { 1 };
-        let mut reckon = Reckon::lying_at(before);
-        let moved = Matrix34 { m: std::array::from_fn(|i| { let mut r = before.m[i]; r[3] += if i == 1 { -0.05 } else { 0.0 }; r }) };
-        assert!(reckon.reanchor(moved, PANEL_WIDTH_M * 1.1));
-        let (now, _) = reckon.step([None, None], [false; 2], [false; 2]);
-        assert!(apart(&now.unwrap(), &moved) < 1e-6);
-        assert!((reckon.unit() - PANEL_WIDTH_M * 1.1 / PANEL_SIZE[0]).abs() < 1e-6);
-        // Taken: no more re-laying from the opening's sightings.
-        let mut reckon = Reckon::lying_at(before);
-        let mut hands = [None; 2];
-        hands[side] = Some(at(&grab["at_grip"]));
+    fn sightings_while_it_is_held_correct_the_opening_s_error() {
+        let head = posed(0.0, -20.0, 0.0, [0.0, 1.65, 0.0]);
+        let wrist = posed(-10.0, 35.0, 80.0, [-0.22, 1.25, -0.30]);
+        // VRChat's panel where it really opened (Enzo's offset), and ours by the sandbox's fit.
+        let truth_open = then(&Fit::SANDBOX.opening(&head, &wrist), &moved_by(ENZO_2026_11_29));
+        let mut reckon = Reckon::default();
+        let laid = reckon.open_fitted(&head, &wrist, Some(&wrist), &Fit::SANDBOX);
+        assert!((apart(&laid, &truth_open) - 0.0452).abs() < 0.001, "{:.1} mm", apart(&laid, &truth_open) * 1000.0);
+        // The left hand takes it at once (as in his log, 1 s after it opened), and turns it 6 degrees, as in his picture, and more.
+        let grip_at = then(&truth_open, &posed(0.0, 0.0, 0.0, [0.0, -0.02, 0.06]));
+        let mut hands = [Some(grip_at), None];
         reckon.step(hands, [false; 2], [false; 2]);
-        assert!(!reckon.taken_since_open());
-        let mut grips = [false; 2];
-        grips[side] = true;
-        let (_, happened) = reckon.step(hands, grips, [false; 2]);
-        assert_eq!(happened.taken, Some(side));
-        assert!(!reckon.reanchor(moved, PANEL_WIDTH_M), "held");
-        let (_, happened) = reckon.step(hands, [false; 2], [false; 2]);
-        assert_eq!(happened.let_go, Some(side));
-        assert!(reckon.taken_since_open() && !reckon.reanchor(moved, PANEL_WIDTH_M), "let go where the hand left it: not the opening's");
+        assert_eq!(reckon.step(hands, [true, false], [false; 2]).1.taken, Some(0));
+        let taken_at = std::time::Instant::now();
+        let carried = |hand: &Matrix34, truth_open: &Matrix34| then(hand, &then(&undone(&grip_at), truth_open));
+        let held_hand = then(&grip_at, &posed(15.0, -10.0, 6.0, [0.03, 0.05, 0.02]));
+        hands[0] = Some(held_hand);
+        let (ours, _) = reckon.step(hands, [true, false], [false; 2]);
+        let truth = carried(&held_hand, &truth_open);
+        assert!(apart(&ours.unwrap(), &truth) > 0.044, "held, the error goes with it");
+        assert!(reckon.taken_since_open(), "what the measuring of Request 18 stopped at");
+        let mut correcting = Correcting::default();
+        // Right after the take, and with the hand moving: nothing.
+        assert!(correcting.sighting(&mut reckon, &sighting(taken_at, truth, PANEL_WIDTH_M, hands, true)).is_err());
+        let later = taken_at + SETTLE + std::time::Duration::from_millis(50);
+        assert!(correcting.sighting(&mut reckon, &sighting(later, truth, PANEL_WIDTH_M, hands, false)).is_err());
+        // Two still looks that agree (the second 3 mm off, the picture's noise): corrected.
+        assert_eq!(correcting.sighting(&mut reckon, &sighting(later, truth, PANEL_WIDTH_M, hands, true)), Ok(None));
+        let noisy = then(&truth, &moved_by([0.003, 0.0, 0.0]));
+        let made = correcting.sighting(&mut reckon, &sighting(later, noisy, PANEL_WIDTH_M, hands, true)).unwrap().unwrap();
+        assert!((made.by[1] - ENZO_2026_11_29[1]).abs() < 0.001 && (made.by[0] - ENZO_2026_11_29[0] - 0.0015).abs() < 0.001, "{made:?}");
+        let (ours, _) = reckon.step(hands, [true, false], [false; 2]);
+        assert!(apart(&ours.unwrap(), &truth) < 0.002, "{:.1} mm", apart(&ours.unwrap(), &truth) * 1000.0);
+        // Wherever the hand goes next, and when it lets go: on VRChat's.
+        for hand in [posed(40.0, 30.0, -90.0, [0.1, 1.3, -0.4]), posed(180.0, 0.0, 180.0, [-0.2, 1.0, -0.2])] {
+            hands[0] = Some(hand);
+            let (ours, _) = reckon.step(hands, [true, false], [false; 2]);
+            assert!(apart(&ours.unwrap(), &carried(&hand, &truth_open)) < 0.002);
+        }
+        let (dropped, h) = reckon.step(hands, [false; 2], [false; 2]);
+        assert_eq!(h.let_go, Some(0));
+        assert!(apart(&dropped.unwrap(), &carried(&hands[0].unwrap(), &truth_open)) < 0.002, "dropped, it stays on VRChat's");
+        // The opening it implies is VRChat's: what the next openings are laid by.
+        assert!(apart(&reckon.opening_known().unwrap(), &truth_open) < 0.002);
+        let fit = reckon.fit_now().unwrap();
+        assert!(apart(&fit.opening(&head, &wrist), &truth_open) < 0.002);
+        // His two pictures, of two openings, put VRChat's panel at the same place in its own frame within 6 mm: kept as such.
+        let (head2, wrist2) = (posed(30.0, -10.0, 0.0, [0.4, 1.7, -0.2]), posed(20.0, 50.0, 85.0, [0.2, 1.3, -0.5]));
+        let truth2 = then(&Fit::SANDBOX.opening(&head2, &wrist2), &moved_by(ENZO_2026_11_29));
+        assert!(apart(&fit.opening(&head2, &wrist2), &truth2) < 0.002, "{:.1} mm", apart(&fit.opening(&head2, &wrist2), &truth2) * 1000.0);
+        // Opened by the controller (VRChat said nothing of its wrist): nothing to keep.
+        let mut by_controller = Reckon::default();
+        by_controller.open_fitted(&head, &wrist, None, &Fit::SANDBOX);
+        assert_eq!(by_controller.fit_now(), None);
+    }
+
+    /// A misreading, a sighting while a hand takes it, or one too small to matter changes nothing; a later agreeing pair still does.
+    #[test]
+    fn a_correction_needs_two_agreeing_looks_and_ignores_the_picture_s_noise() {
+        let panel = facing([0.0, 1.34, -0.35], [0.0, 1.65, 0.0]);
+        let mut reckon = Reckon::lying_at(panel);
+        let now = std::time::Instant::now();
+        let mut correcting = Correcting::default();
+        let far = then(&panel, &moved_by([0.4, 0.0, 0.0]));
+        assert!(correcting.sighting(&mut reckon, &sighting(now, far, PANEL_WIDTH_M, [None; 2], true)).is_err(), "40 cm off is not VRChat's panel");
+        assert!(correcting.sighting(&mut reckon, &sighting(now, panel, 1.0, [None; 2], true)).is_err(), "1 m wide is not either");
+        let a = then(&panel, &moved_by([0.0, 0.03, 0.0]));
+        let b = then(&panel, &moved_by([0.0, -0.03, 0.0]));
+        assert_eq!(correcting.sighting(&mut reckon, &sighting(now, a, PANEL_WIDTH_M, [None; 2], true)), Ok(None));
+        assert_eq!(correcting.sighting(&mut reckon, &sighting(now, b, PANEL_WIDTH_M, [None; 2], true)), Ok(None), "6 cm apart: they do not agree");
+        assert!(apart(&reckon.lying().unwrap(), &panel) < 1e-6);
+        let tiny = then(&panel, &moved_by([0.002, 0.0, 0.0]));
+        correcting.sighting(&mut reckon, &sighting(now, tiny, PANEL_WIDTH_M, [None; 2], true)).unwrap();
+        assert!(correcting.sighting(&mut reckon, &sighting(now, tiny, PANEL_WIDTH_M, [None; 2], true)).unwrap().is_some());
+        assert!(apart(&reckon.lying().unwrap(), &panel) < 1e-6, "2 mm is the picture's noise: left alone");
+        correcting.sighting(&mut reckon, &sighting(now, a, PANEL_WIDTH_M * 1.03, [None; 2], true)).unwrap();
+        correcting.sighting(&mut reckon, &sighting(now, a, PANEL_WIDTH_M * 1.03, [None; 2], true)).unwrap();
+        assert!(apart(&reckon.lying().unwrap(), &a) < 1e-5 && (reckon.width_m() / (PANEL_WIDTH_M * 1.03) - 1.0).abs() < 1e-4);
+    }
+
+    /// What the picture or the person measured is kept per avatar; an avatar with none gets the latest; a file from before is read; a broken one is not.
+    #[test]
+    fn fits_are_kept_per_avatar() {
+        let older = r#"{ "from_wrist": [0.05, -0.15, -0.09], "width_m": 0.29 }"#;
+        let fits = Fits::parse(older);
+        assert_eq!(fits.for_avatar(Some("avtr_a")).map(|(f, own)| (f.width_m, own)), Some((0.29, false)));
+        let mut fits = Fits::default();
+        assert_eq!(fits.for_avatar(Some("avtr_a")), None);
+        let a = Fit { width_m: 0.27, by_person: true, ..Fit::SANDBOX };
+        let b = Fit { width_m: 0.31, ..Fit::SANDBOX };
+        fits.keep(Some("avtr_a"), a);
+        fits.keep(Some("avtr_b"), b);
+        assert_eq!(fits.for_avatar(Some("avtr_a")), Some((a, true)));
+        assert_eq!(fits.for_avatar(Some("avtr_c")), Some((b, false)), "the latest, for an avatar not measured");
+        assert_eq!(fits.for_avatar(None), Some((b, false)));
+        let again = Fits::parse(&serde_json::to_string(&fits).unwrap());
+        assert_eq!(again, fits);
+        assert_eq!(Fits::parse(r#"{ "from_wrist": [9.0, 0.0, 0.0], "width_m": 0.29 }"#), Fits::default(), "9 m from the wrist is no fit");
+        assert_eq!(Fits::parse("not json"), Fits::default());
+        for i in 0..100 {
+            fits.keep(Some(&format!("avtr_{i:03}")), b);
+        }
+        assert!(fits.avatars.len() <= FITS_KEPT && fits.avatars.contains_key("avtr_099"));
+    }
+
+    /// Lining up by hand: a drag moves the panel under the laser, a corner's drag makes it larger or smaller about the opposite corner; its turn
+    /// is kept, and the opening it implies follows.
+    #[test]
+    fn lining_up_by_hand_moves_and_resizes_it() {
+        let panel = facing([0.0, 1.34, -0.35], [0.0, 1.65, 0.0]);
+        let mut reckon = Reckon::lying_at(panel);
+        let unit = reckon.unit();
+        // Grabbed 20 units right of the middle, the laser now 30 units further right and 50 up (y down).
+        reckon.drag_to([20.0, 0.0], [50.0, -50.0]);
+        let moved = reckon.lying().unwrap();
+        let back = then(&undone(&panel), &moved);
+        assert!((back.m[0][3] - 30.0 * unit).abs() < 1e-6 && (back.m[1][3] - 50.0 * unit).abs() < 1e-6 && back.m[2][3].abs() < 1e-6);
+        assert!(turned(&moved, &panel) < 0.1, "its turn is kept");
+        assert!(apart(&reckon.opening_known().unwrap(), &moved) < 1e-6);
+        // The bottom right corner pulled out along the diagonal by 5 %: the top left corner stays where it was in the room.
+        let corner = |r: &Reckon, x: f32, y: f32| { let p = r.lying().unwrap(); add(column(&p, 3), turn(&p, [x * r.unit(), -y * r.unit(), 0.0])) };
+        let fixed = [-213.0, -118.0];
+        let before = corner(&reckon, fixed[0], fixed[1]);
+        reckon.resize_to(fixed, [213.0, 118.0], [213.0 + 426.0 * 0.05, 118.0 + 236.0 * 0.05]);
+        assert!((reckon.width_m() / PANEL_WIDTH_M - 1.05).abs() < 1e-4, "{}", reckon.width_m());
+        let after = corner(&reckon, fixed[0], fixed[1]);
+        assert!(dot(sub(after, before), sub(after, before)).sqrt() < 1e-5);
+        // At most a tenth a frame.
+        reckon.resize_to(fixed, [213.0, 118.0], [2000.0, 2000.0]);
+        assert!((reckon.width_m() / (PANEL_WIDTH_M * 1.05) - 1.1).abs() < 1e-4);
     }
 
     /// m3's grips, with the controller where SteamVR had it (the sandbox commanded it 12 cm off, by the standing offset): the same rule as m1's.

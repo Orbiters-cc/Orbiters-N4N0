@@ -829,21 +829,24 @@ fn laser_on(quads: &[(Quad, Placed)], origin: V3, direction: V3) -> Option<(usiz
 /// How long the picture reader looks at VRChat's camera panel after it opened, to measure where it lies (Request 18). The tools show once it is measured,
 /// at once where an earlier opening measured it, and after this at the latest (the reckoning's own guess): never at a place known wrong for long.
 pub const MEASURE_FOR: Duration = Duration::from_millis(2500);
-/// How long it is read at most: a measure that comes after the tools showed at the guess still lays them right (once, while the panel lies where it
-/// opened).
+/// How long it is read at most: a measure that comes after the tools showed at the guess still lays them right, lying or held (batch 1129 J:
+/// Enzo takes the camera about a second after it opens).
 pub const LOOK_FOR: Duration = Duration::from_secs(8);
 
-/// One opening's measuring of the panel by the picture (Request 18).
+/// One opening's measuring of the panel by the picture (Request 18, batch 1129 J).
 #[derive(Clone, Debug, Default)]
 pub struct Measuring {
-    /// When it opened, and VRChat's left wrist then (no measuring without it: the fit is from the wrist).
+    /// When it opened, and VRChat's left wrist then (without it the controller laid it, and nothing is kept for the next openings).
     pub opened: Option<Instant>,
     pub wrist: Option<Matrix34>,
-    /// Laid by a fit an earlier opening measured: shown at once.
+    /// Laid by a fit an earlier opening measured for the avatar worn: shown at once.
     pub kept: bool,
-    /// What each sighting so far measured, the last one taken, and whether two agreed.
-    pub seen: Vec<super::camera_reckon::Fit>,
-    pub last: Option<Instant>,
+    /// That fit was the person's own lining up: the picture does not overrule it, and lining up is not offered again.
+    pub by_person: bool,
+    /// The avatar worn at the opening, whose fit a measure is kept as.
+    pub avatar: Option<String>,
+    /// Sightings turned into corrections.
+    pub correcting: super::camera_reckon::Correcting,
     pub measured: bool,
 }
 
@@ -1087,7 +1090,7 @@ impl OrbitVr {
     /// Where VRChat's camera panel is now by VRChat's own rules (`camera_reckon`), with no picture read: laid by the left hand when it opens,
     /// carried by the hand that grips it, gone when a trigger presses its X. `sandbox`: each new sighting of the picture reader is written
     /// beside it to `camera-truth.jsonl`, the error of this prototype measured.
-    fn camera_reckon_turn(&mut self, steamvr: &vr::Client, actions: &Actions, input_read: bool, prediction: f32, wanted: bool, sandbox: bool) -> Option<Plane> {
+    fn camera_reckon_turn(&mut self, steamvr: &vr::Client, actions: &Actions, input_read: bool, prediction: f32, wanted: bool, sandbox: bool, avatar: Option<&str>) -> Option<Plane> {
         use super::camera_reckon::PANEL_WIDTH_M;
         if !wanted {
             return None;
@@ -1113,15 +1116,22 @@ impl OrbitVr {
             }
             self.camera_grab_clicks = Some(clicks);
             if let (Some(head), Some(left)) = (head, hands[0]) {
+                use super::camera_reckon::{Fit, Fits};
                 let wrist = super::camera_reckon::left_wrist(Duration::from_millis(500));
-                if !self.camera_fit_read {
-                    self.camera_fit_read = true;
-                    self.camera_fit = super::camera_reckon::Fit::load();
-                }
-                let fit = self.camera_fit.unwrap_or(super::camera_reckon::Fit::SANDBOX);
+                // Read at each opening: what was measured for the avatar worn, else the latest measure, else the guess (the sandbox's in the
+                // sandbox, a headset's measured on Enzo's pictures elsewhere).
+                let found = Fits::load().for_avatar(avatar);
+                let fit = found.map_or(if sandbox { Fit::SANDBOX } else { Fit::HEADSET }, |(fit, _)| fit);
+                let own = found.is_some_and(|(_, own)| own) && wrist.is_some();
                 let panel = self.camera_reckon.open_fitted(&head, &left, wrist.as_ref(), &fit);
-                self.camera_measuring = Measuring { opened: Some(Instant::now()), wrist, kept: self.camera_fit.is_some() && wrist.is_some(), ..Default::default() };
-                super::super::vr_log::line(&format!("camera reckon: opened by the left hand ({}), {} {fit:?}, panel {panel:?}", if wrist.is_some() { "VRChat's wrist" } else { "controller" }, if self.camera_measuring.kept { "by the fit measured at an earlier opening" } else { "by the sandbox's fit, to be measured by the picture" })); // i18n: not shown (diagnostics)
+                self.camera_measuring = Measuring { opened: Some(Instant::now()), wrist, kept: own, by_person: own && fit.by_person, avatar: avatar.map(str::to_string), ..Default::default() };
+                let how = match found {
+                    Some((fit, true)) if fit.by_person => "by the person's lining up for this avatar", // i18n: not shown (diagnostics)
+                    Some((_, true)) => "by the picture's measure for this avatar", // i18n: not shown (diagnostics)
+                    Some((_, false)) => "by the latest measure (another avatar), to be measured by the picture", // i18n: not shown (diagnostics)
+                    None => "by the guess, to be measured by the picture", // i18n: not shown (diagnostics)
+                };
+                super::super::vr_log::line(&format!("camera reckon: opened by the left hand ({}), {how} {fit:?}, panel {panel:?}", if wrist.is_some() { "VRChat's wrist" } else { "controller" })); // i18n: not shown (diagnostics)
             }
         }
         let held = self.camera_reckon.held_hand();
@@ -1174,35 +1184,42 @@ impl OrbitVr {
         Some(Plane { frame, unit })
     }
 
-    /// While the panel lies where it opened, each new sighting with both eyes measures where VRChat laid it from its wrist; two that agree re-lay it there
-    /// and are kept for the next openings (Request 18).
+    /// Each new sighting with both eyes measures how far VRChat's panel is from where the reckoning has it, lying or held (batch 1129 J); two that
+    /// agree correct it, and the opening they imply is kept for the next openings of the avatar worn. Not while the person lines it up, nor over
+    /// what the person lined up.
     fn camera_measure(&mut self) {
-        use super::camera_reckon::Fit;
+        let Some(seen) = self.camera_stereo_sighting.take() else { return };
         let m = &self.camera_measuring;
-        let (Some(opened), Some(wrist), Some((at, seen, unit))) = (m.opened, m.wrist, self.camera_stereo_sighting) else { return };
-        if m.measured || at <= opened || m.last == Some(at) || self.camera_reckon.taken_since_open() || self.camera_reckon.held_hand().is_some() {
+        if m.opened.is_none_or(|opened| seen.at <= opened) || m.by_person || self.camera_lining {
             return;
         }
-        self.camera_measuring.last = Some(at);
-        let Some(fit) = Fit::from_sighting(&wrist, &seen, unit * camera_track::PANEL_SIZE[0]) else {
-            super::super::vr_log::line(&format!("camera reckon: a sighting too far from any VRChat panel, left aside: {seen:?}")); // i18n: not shown (diagnostics)
-            return;
-        };
-        let Some(agreed) = self.camera_measuring.seen.iter().find(|f| f.agrees(&fit)).map(|f| f.mean(&fit)) else {
-            self.camera_measuring.seen.push(fit);
-            return;
-        };
         let laid = self.camera_reckon.lying();
-        if self.camera_reckon.reanchor(seen, agreed.width_m) {
-            let off = laid.map(|laid| {
-                let back = super::camera_reckon::undone(&laid);
-                std::array::from_fn::<f32, 3, _>(|i| (back.m[i][0] * seen.m[0][3] + back.m[i][1] * seen.m[1][3] + back.m[i][2] * seen.m[2][3] + back.m[i][3]) * 1000.0)
-            });
-            super::super::vr_log::line(&format!("camera reckon: measured by the picture at this opening: {off:?} mm from where it was laid (its right, up, towards the eyes), {:.3} m wide (the sandbox's {:.3}); kept for the next openings: {agreed:?}", agreed.width_m, super::camera_reckon::PANEL_WIDTH_M)); // i18n: not shown (diagnostics)
-            self.camera_measuring.measured = true;
-            self.camera_fit = Some(agreed);
-            agreed.save();
+        match self.camera_measuring.correcting.sighting(&mut self.camera_reckon, &seen) {
+            Err(why) => {
+                if self.camera_reckon_logged.due(Duration::from_millis(500)) {
+                    super::super::vr_log::line(&format!("camera reckon: a sighting left aside: {why}")); // i18n: not shown (diagnostics)
+                }
+            }
+            Ok(None) => {}
+            Ok(Some(offset)) => {
+                super::super::vr_log::line(&format!("camera reckon: corrected by the picture: {:?} mm (its right, up, towards the eyes), {:.3} m wide; held {:?}, lying before {:?}", offset.by.map(|v| (v * 1000.0).round()), offset.width_m, self.camera_reckon.held_hand(), laid.is_some())); // i18n: not shown (diagnostics)
+                self.camera_measuring.measured = true;
+                self.keep_camera_fit(false);
+            }
         }
+    }
+
+    /// Where the panel really opened, as corrected, kept for the next openings of the avatar worn (`by_person`: the person lined it up).
+    fn keep_camera_fit(&mut self, by_person: bool) {
+        use super::camera_reckon::Fits;
+        let Some(fit) = self.camera_reckon.fit_now().map(|fit| super::camera_reckon::Fit { by_person, ..fit }) else {
+            super::super::vr_log::line("camera reckon: corrected for this opening only: the controller laid it (VRChat said nothing of its wrist)"); // i18n: not shown (diagnostics)
+            return;
+        };
+        let mut fits = Fits::load();
+        fits.keep(self.camera_measuring.avatar.as_deref(), fit);
+        fits.save();
+        super::super::vr_log::line(&format!("camera reckon: kept for {}: {fit:?}", if self.camera_measuring.avatar.is_some() { "the avatar worn" } else { "any avatar (none said)" })); // i18n: not shown (diagnostics)
     }
 
     /// Where VRChat's camera panel is now, while it is being watched and was seen.
@@ -1326,7 +1343,9 @@ impl OrbitVr {
                 self.camera_seen = Some(now);
                 self.camera_sighting = Some((seen.at, frame));
                 if accepted.width_from == camera_track::WidthFrom::Stereo {
-                    self.camera_stereo_sighting = Some((seen.at, frame, unit));
+                    // With the hands as they were when the picture was made: a panel held is compared with the hand then, not now.
+                    let still = self.camera_reckon.held_hand().is_none_or(|hand| hand_still(&self.camera_heads, then, hand));
+                    self.camera_stereo_sighting = Some(super::camera_reckon::Sighting { at: then, frame, width_m: unit * camera_track::PANEL_SIZE[0], hands: captured_hands, still });
                 }
 
                 if self.camera_stereo_recent() {
@@ -1388,6 +1407,31 @@ impl OrbitVr {
             Plane { frame, unit }
         })
     }
+}
+
+/// Where a press on the corners while lining up resizes: near a corner (in the panel's units from its middle, y down), the opposite corner, which
+/// stays; elsewhere nothing (the press moves them all).
+fn line_up_corner(spot: [f32; 2]) -> Option<[f32; 2]> {
+    let corner = [zones::CAMERA_HALF[0] + zones::CAMERA_SCAN_OUT, zones::CAMERA_HALF[1] + zones::CAMERA_SCAN_OUT];
+    [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+        .into_iter()
+        .map(|(x, y): (f32, f32)| [x * corner[0], y * corner[1]])
+        .find(|c| (spot[0] - c[0]).hypot(spot[1] - c[1]) <= super::camera_reckon::LINE_UP_CORNER)
+        .map(|c| [-c[0], -c[1]])
+}
+
+/// Whether `hand` moved less than [`super::camera_reckon::STILL_M`] and [`super::camera_reckon::STILL_DEG`] over the
+/// [`super::camera_reckon::STILL_OVER`] up to `at`, as the poses kept each turn say (with none kept then, it is not known still).
+fn hand_still(heads: &std::collections::VecDeque<(Instant, Matrix34, [Option<Matrix34>; 2])>, at: Instant, hand: usize) -> bool {
+    use super::camera_reckon::{STILL_DEG, STILL_M, STILL_OVER};
+    let from = at.checked_sub(STILL_OVER).unwrap_or(at);
+    let poses: Vec<Matrix34> = heads.iter().filter(|(t, ..)| *t >= from && *t <= at + Duration::from_millis(15)).filter_map(|(_, _, hands)| hands[hand]).collect();
+    let Some(last) = poses.last() else { return false };
+    poses.iter().all(|pose| {
+        let moved = space::length(space::sub(space::position(pose), space::position(last)));
+        let trace: f32 = (0..3).map(|c| space::dot(space::axis(pose, c), space::axis(last, c))).sum();
+        moved <= STILL_M && ((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees() <= STILL_DEG
+    }) && poses.len() >= 2
 }
 
 /// A part's overlay, made the first time it shows. Its order is said to SteamVR and read back into the VR test log: Enzo's IMG2 had a pane of order 0 drawn over the
@@ -1830,12 +1874,14 @@ pub struct OrbitVr {
     camera_reckon_logged: super::super::vr_log::Every,
     /// The last panel the picture reader placed, and when: in the sandbox, what the reckoning is checked against.
     camera_sighting: Option<(Instant, Matrix34)>,
-    /// The last one placed with both eyes (its width measured): when, where and its unit. What measures the panel at an opening (Request 18).
-    camera_stereo_sighting: Option<(Instant, Matrix34, f32)>,
-    /// What the picture measured of VRChat's panel at an earlier opening (read once from its file), and this opening's measuring.
-    camera_fit: Option<super::camera_reckon::Fit>,
-    camera_fit_read: bool,
+    /// The last one placed with both eyes (its width measured), not yet used: what measures the panel (Request 18, batch 1129 J).
+    camera_stereo_sighting: Option<super::camera_reckon::Sighting>,
+    /// This opening's measuring.
     camera_measuring: Measuring,
+    /// The laser dragging the camera's tools onto VRChat's camera while the person lines them up: its hand, the point of the panel it took (units
+    /// from the middle, y down), and the corner that stays when it took a corner (batch 1129 J).
+    camera_drag: Option<(usize, [f32; 2], Option<[f32; 2]>)>,
+    camera_lining: bool,
     camera_epoch: Instant,
     camera_side: camera_track::Side,
     hole_logged: super::super::vr_log::Every,
@@ -1934,9 +1980,9 @@ impl OrbitVr {
             camera_reckon_logged: Default::default(),
             camera_sighting: None,
             camera_stereo_sighting: None,
-            camera_fit: None,
-            camera_fit_read: false,
             camera_measuring: Measuring::default(),
+            camera_drag: None,
+            camera_lining: false,
             camera_epoch: now,
             camera_side: Default::default(),
             hole_logged: Default::default(),
@@ -2202,6 +2248,10 @@ impl OrbitVr {
         if !camera_wanted || camera_just_opened {
             self.camera_measuring = Measuring::default();
             self.camera_stereo_sighting = None;
+            // Lining up ends with the camera, and nothing of it is kept (Done keeps it).
+            self.camera_drag = None;
+            self.camera_lining = false;
+            self.panels.end_line_up();
         }
         // At each opening the picture is read a moment, to measure where VRChat laid its panel (Request 18).
         let camera_measure = camera_wanted && !settings.camera_pattern && self.camera_measuring.looking();
@@ -2250,7 +2300,7 @@ impl OrbitVr {
                     (self.camera_side, self.camera_clearance) = (side, clearance);
                 }
             }
-            self.camera_reckon_turn(cx.steamvr, &*cx.actions, cx.input_read, cx.prediction, camera_wanted, camera_sandbox)
+            self.camera_reckon_turn(cx.steamvr, &*cx.actions, cx.input_read, cx.prediction, camera_wanted, camera_sandbox, cx.snap.n4n0.avatar_id.as_deref())
         };
         // Camera status changes independently of SteamVR's one-time input override setup.
         let mut status=self.told.clone().unwrap_or_default();
@@ -2330,6 +2380,20 @@ impl OrbitVr {
         // What the camera's tiles say lines up on their side; they say where the camera is not seen yet; the column stands off by what the fit is unsure of.
         // "Finding" only until a look placed them: a width measured by one eye is enough to stand beside it.
         self.panels.camera_tracking(self.camera_side == camera_track::Side::Right,self.camera_watch.is_some() && self.camera_panel_seen_ns.is_none());
+        // Lining the tools up by hand (batch 1129 J): offered while where they are is a guess (nothing measured it at this opening, and the person
+        // has not lined them up for the avatar worn); Done keeps where they are for that avatar.
+        if self.panels.take_line_up_done() {
+            self.camera_drag = None;
+            self.keep_camera_fit(true);
+            self.camera_measuring.by_person = true;
+            super::super::vr_log::line("camera reckon: lined up by the person"); // i18n: not shown (diagnostics)
+        }
+        let line_up_offered = menu == Some(Around::Camera) && !settings.camera_pattern && !self.camera_measuring.by_person && !self.camera_measuring.measured;
+        self.panels.camera_line_up_offered(line_up_offered);
+        self.camera_lining = self.panels.lining_up() && menu == Some(Around::Camera);
+        if !self.camera_lining {
+            self.camera_drag = None;
+        }
         if menu == Some(Around::Camera) {
             camera_column_out(&mut places, self.camera_clearance, self.camera_side == camera_track::Side::Right);
             if let Some(row) = self.panels.share_row_up() {
@@ -2476,6 +2540,10 @@ impl OrbitVr {
                 if !sheet_pressable(where_seen[hit.0].1.zone, sheet_unshown) {
                     return None;
                 }
+                // The line under VRChat's buttons is ours only where its button is: the line-up button is narrower than it (batch 1129 J).
+                if where_seen[hit.0].1.zone == Zone::CameraAct && self.panels.all().nth(hit.0).is_some_and(|p| super::panels::hit(&p.items, p.to_logical(hit.1)).is_none()) {
+                    return None;
+                }
                 if camera_panel.is_some_and(|c| Zone::CAMERA.contains(&where_seen[hit.0].1.zone) && super::camera_reckon::by_the_close(&c.frame, c.unit, o, d)) {
                     by_the_x[i] = true;
                     return None;
@@ -2529,10 +2597,36 @@ impl OrbitVr {
             let x = flipping.and_then(|h| cx.pads.get_or_insert_with(|| cx.actions.pads(cx.steamvr)).map(|pads| pads.sticks[h].x)).unwrap_or(0.0);
             turn.clicked |= self.panels.flip_stick(x);
         }
+        // Lining up: the corners follow the laser that took them while its trigger is held, wherever it points (its press stays ours until let go).
+        if let (Some((hand, grabbed, fixed)), Some(panel)) = (self.camera_drag, camera_panel.filter(|_| self.camera_lining)) {
+            match lasers[hand].filter(|_| triggers[hand]) {
+                Some(tip) => {
+                    let (o, d) = space::ray(&tip);
+                    if let Some(now) = super::camera_reckon::laser_spot(&panel.frame, panel.unit, o, d) {
+                        match fixed {
+                            Some(fixed) => self.camera_reckon.resize_to(fixed, grabbed, now),
+                            None => self.camera_reckon.drag_to(grabbed, now),
+                        }
+                    }
+                }
+                None => self.camera_drag = None,
+            }
+        }
         if let Some(h) = self.active {
             let (down, was) = (triggers[h], self.trigger_was[h]);
+            let on_line_up = hits[h].is_some_and(|(panel, _, _)| where_seen.get(panel).is_some_and(|(_, p)| p.zone == Zone::CameraLineUp));
             // Only a press that began blocked is the panels'.
-            if down && !was && blocked_before[h] {
+            if down && !was && blocked_before[h] && on_line_up && self.camera_lining {
+                // On the corners while lining up: a drag, of all of them or, near one, of that corner (the opposite one stays).
+                let spot = camera_panel.zip(lasers[h]).and_then(|(panel, tip)| {
+                    let (o, d) = space::ray(&tip);
+                    super::camera_reckon::laser_spot(&panel.frame, panel.unit, o, d)
+                });
+                if let Some(spot) = spot {
+                    self.camera_drag = Some((h, spot, line_up_corner(spot)));
+                    turn.clicked = true;
+                }
+            } else if down && !was && blocked_before[h] {
                 let pressed = self.panels.press(cx.snap);
                 turn.clicked |= pressed.clicked;
             } else if !down && was && let_go.is_none() {
@@ -3854,7 +3948,7 @@ mod tests {
                     let row = egui::Rect::from_min_max(egui::pos2(-zones::VRCHAT_CAMERA_ROW[0], zones::CAMERA_HALF[1]), egui::pos2(zones::VRCHAT_CAMERA_ROW[1], zones::VRCHAT_CAMERA_ROW[2]));
                     let mut places: Vec<Placed> = Zone::CAMERA.iter().map(|z| zones::in_units(*z)).map(|p| if right { p.mirrored() } else { p }).collect();
                     camera_column_out(&mut places, 10.0, right);
-                    for placed in places.iter().filter(|p| !matches!(p.zone, Zone::CameraScan | Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser | Zone::CameraShareDesk)) {
+                    for placed in places.iter().filter(|p| !matches!(p.zone, Zone::CameraScan | Zone::CameraLineUp | Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser | Zone::CameraShareDesk)) {
                         let quad = plane.camera_quad(placed);
                         assert!((quad.width - placed.rect.width() * unit).abs() < 1e-6 && (quad.height - placed.rect.height() * unit).abs() < 1e-6, "{name}: scales with the panel");
                         let corners: Vec<egui::Pos2> = [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)]
@@ -3872,6 +3966,135 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Batch 1129 J, Enzo's picture of 2026-11-29: VRChat's camera held tilted, our corners 43 mm under its picture and 12 mm to its right, the tiles
+    /// with them. Laid by the reckoning (the sandbox's fit, as on his headset: nothing had ever measured the avatar worn), taken by a hand at once,
+    /// then two still looks with both eyes while held, as the picture reader gives them: wherever the camera is held (level, tilted as in his
+    /// picture, rolled 90 degrees, upside down), in either hand, dropped in the room, and at a small and a large avatar's size, the corners land on
+    /// the corners of VRChat's picture within 3 of its units (about 2 mm), and no tile covers its picture or its row of buttons. Before this change
+    /// the looks were refused once a hand had taken the camera, and the corners stayed 45 mm off for as long as it was open (checked first here).
+    #[test]
+    fn the_camera_tools_land_on_vrchat_s_camera_however_it_is_held() {
+        use super::super::camera_reckon::{moved_by, then, undone, Correcting, Fit, Reckon, Sighting, PANEL_WIDTH_M, SETTLE};
+        fn posed(yaw: f32, pitch: f32, roll: f32, at: V3) -> Matrix34 {
+            let (y, p, r) = (yaw.to_radians(), pitch.to_radians(), roll.to_radians());
+            let ry = Matrix34 { m: [[y.cos(), 0.0, y.sin(), 0.0], [0.0, 1.0, 0.0, 0.0], [-y.sin(), 0.0, y.cos(), 0.0]] };
+            let rx = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, p.cos(), -p.sin(), 0.0], [0.0, p.sin(), p.cos(), 0.0]] };
+            let rz = Matrix34 { m: [[r.cos(), -r.sin(), 0.0, 0.0], [r.sin(), r.cos(), 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] };
+            then(&moved_by(at), &then(&ry, &then(&rx, &rz)))
+        }
+        // Where VRChat's panel was against the sandbox's fit on his picture, in its own frame (camera_reckon::HEADSET_NUDGE_M's second measure).
+        const ENZO: V3 = [-0.0122, 0.0435, 0.0];
+        let head = posed(0.0, -20.0, 0.0, [0.0, 1.65, 0.0]);
+        let wrist = posed(-10.0, 35.0, 80.0, [-0.22, 1.25, -0.30]);
+        // Where the hand that took it goes (relative to where it took it), whether it then lets go, and how wide VRChat's panel is.
+        let cases: [(&str, usize, Matrix34, bool, f32); 8] = [
+            ("level", 1, posed(0.0, 0.0, 0.0, [0.02, 0.03, 0.0]), false, PANEL_WIDTH_M),
+            ("tilted as on his picture", 0, posed(10.0, -15.0, 6.4, [0.05, -0.04, 0.03]), false, PANEL_WIDTH_M),
+            ("rolled 90 degrees", 1, posed(0.0, 0.0, 90.0, [0.0, 0.1, 0.0]), false, PANEL_WIDTH_M),
+            ("upside down", 0, posed(0.0, 0.0, 180.0, [0.0, 0.05, 0.05]), false, PANEL_WIDTH_M),
+            ("in the left hand, turned away", 0, posed(60.0, 20.0, -10.0, [-0.1, 0.0, -0.1]), false, PANEL_WIDTH_M),
+            ("dropped in the room", 1, posed(-30.0, 10.0, 15.0, [0.2, -0.1, -0.2]), true, PANEL_WIDTH_M),
+            ("a small avatar's", 1, posed(5.0, -5.0, 3.0, [0.0, 0.0, 0.0]), false, 0.22),
+            ("a large avatar's", 0, posed(-5.0, 5.0, -3.0, [0.0, 0.0, 0.0]), false, 0.36),
+        ];
+        let picture_corners = [[-1.0f32, -1.0f32], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]].map(|[x, y]| [x * (zones::CAMERA_HALF[0] + zones::CAMERA_SCAN_OUT), y * (zones::CAMERA_HALF[1] + zones::CAMERA_SCAN_OUT)]);
+        let picture = egui::Rect::from_min_max(egui::pos2(-zones::CAMERA_HALF[0], -zones::CAMERA_HALF[1]), egui::pos2(zones::CAMERA_HALF[0], zones::CAMERA_HALF[1]));
+        let row = egui::Rect::from_min_max(egui::pos2(-zones::VRCHAT_CAMERA_ROW[0], zones::CAMERA_HALF[1]), egui::pos2(zones::VRCHAT_CAMERA_ROW[1], zones::VRCHAT_CAMERA_ROW[2]));
+        for (name, hand, moved, drop, width) in cases {
+            // VRChat's panel where it opened, and how wide; ours laid by the sandbox's fit at the sandbox's width.
+            let truth_open = then(&Fit::SANDBOX.opening(&head, &wrist), &moved_by(ENZO));
+            let true_unit = width / camera_track::PANEL_SIZE[0];
+            let mut reckon = Reckon::default();
+            reckon.open_fitted(&head, &wrist, Some(&wrist), &Fit::SANDBOX);
+            // The hand takes it 6 cm in front of its middle, and moves.
+            let grip = then(&truth_open, &posed(0.0, 0.0, 0.0, [0.0, -0.02, 0.06]));
+            let mut hands = [None; 2];
+            hands[hand] = Some(grip);
+            reckon.step(hands, [false; 2], [false; 2]);
+            let mut grips = [false; 2];
+            grips[hand] = true;
+            assert_eq!(reckon.step(hands, grips, [false; 2]).1.taken, Some(hand), "{name}");
+            let now_hand = then(&grip, &moved);
+            hands[hand] = Some(now_hand);
+            let truth = then(&now_hand, &then(&undone(&grip), &truth_open));
+            reckon.step(hands, grips, [false; 2]);
+            if drop {
+                assert_eq!(reckon.step(hands, [false; 2], [false; 2]).1.let_go, Some(hand), "{name}");
+                hands[hand] = Some(posed(0.0, 0.0, 0.0, [0.0, 1.0, 0.0]));
+            }
+            let lay = |reckon: &Reckon, hands: [Option<Matrix34>; 2], right: bool| -> Vec<(Zone, Vec<egui::Pos2>)> {
+                let mut r = *reckon;
+                let (frame, _) = r.step(hands, if drop { [false; 2] } else { grips }, [false; 2]);
+                let plane = Plane { frame: frame.unwrap(), unit: r.unit() };
+                let back = space::inverse(&truth);
+                let mut places: Vec<Placed> = Zone::CAMERA.iter().map(|z| zones::in_units(*z)).map(|p| if right { p.mirrored() } else { p }).collect();
+                camera_column_out(&mut places, 10.0, right);
+                places
+                    .iter()
+                    .filter(|p| !matches!(p.zone, Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser | Zone::CameraShareDesk))
+                    .map(|placed| {
+                        let quad = plane.camera_quad(placed);
+                        let corners = [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)].map(|(u, v)| {
+                            // Into VRChat's own panel, in its own units (y down).
+                            let local = space::apply(&back, space::apply(&quad.transform, [u * quad.width, v * quad.height, 0.0]));
+                            assert!(local[2].abs() < 0.002, "{name}: {:?} off VRChat's plane by {:.1} mm", placed.zone, local[2] * 1000.0);
+                            egui::pos2(local[0] / true_unit, -local[1] / true_unit)
+                        });
+                        (placed.zone, corners.to_vec())
+                    })
+                    .collect()
+            };
+            let corners_off = |laid: &[(Zone, Vec<egui::Pos2>)]| -> f32 {
+                let scan = &laid.iter().find(|(z, _)| *z == Zone::CameraScan).unwrap().1;
+                // Each corner of VRChat's picture to the nearest of ours (the quad's corners come in its own order).
+                picture_corners.iter().map(|c| scan.iter().map(|p| (p.x - c[0]).hypot(p.y - c[1])).fold(f32::MAX, f32::min)).fold(0.0, f32::max)
+            };
+            // As it was: the corners well off VRChat's picture, however it is held.
+            assert!(corners_off(&lay(&reckon, hands, false)) > 50.0, "{name}: the defect reproduces ({:.0} units)", corners_off(&lay(&reckon, hands, false)));
+            // Two still looks with both eyes, as the picture reader gives them (the second 2 mm off, its noise), after the hand settled.
+            let at = std::time::Instant::now() + SETTLE + Duration::from_millis(100);
+            let mut correcting = Correcting::default();
+            let seen = |frame: Matrix34| Sighting { at, frame, width_m: width, hands, still: true };
+            assert_eq!(correcting.sighting(&mut reckon, &seen(truth)), Ok(None), "{name}");
+            assert!(correcting.sighting(&mut reckon, &seen(then(&truth, &moved_by([0.0, 0.002, 0.0])))).unwrap().is_some(), "{name}: corrected");
+            for right in [false, true] {
+                let laid = lay(&reckon, hands, right);
+                assert!(corners_off(&laid) <= 3.0, "{name}, right {right}: the corners {:.1} units off VRChat's picture", corners_off(&laid));
+                for (zone, corners) in laid.iter().filter(|(z, _)| !matches!(z, Zone::CameraScan | Zone::CameraLineUp)) {
+                    let r = egui::Rect::from_points(corners).shrink(0.01);
+                    assert!(!r.intersects(picture), "{name}, right {right}: {zone:?} covers VRChat's picture ({r:?})");
+                    assert!(!r.intersects(row), "{name}, right {right}: {zone:?} covers VRChat's row of buttons ({r:?})");
+                }
+            }
+        }
+    }
+
+    /// Lining up by hand: the press on the corners decides what is dragged.
+    #[test]
+    fn a_press_near_a_corner_resizes_and_elsewhere_moves() {
+        let corner = [zones::CAMERA_HALF[0] + zones::CAMERA_SCAN_OUT, zones::CAMERA_HALF[1] + zones::CAMERA_SCAN_OUT];
+        assert_eq!(line_up_corner([corner[0] - 10.0, corner[1] - 5.0]), Some([-corner[0], -corner[1]]), "the bottom right corner: the top left stays");
+        assert_eq!(line_up_corner([-corner[0] + 3.0, corner[1]]), Some([corner[0], -corner[1]]));
+        assert_eq!(line_up_corner([0.0, 0.0]), None, "the middle moves them all");
+        assert_eq!(line_up_corner([0.0, corner[1]]), None, "the middle of an edge too");
+    }
+
+    /// While the camera is held, a look is compared with the hand where it was then only if it was still: a hand that moved within the last
+    /// 120 ms is not.
+    #[test]
+    fn a_hand_is_still_when_its_last_poses_agree() {
+        let now = Instant::now();
+        let at = |x: f32| Some(space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [x, 1.2, -0.3]));
+        let head = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.6, 0.0]);
+        let kept = |xs: &[(u64, f32)]| xs.iter().map(|(ms, x)| (now + Duration::from_millis(*ms), head, [None, at(*x)])).collect::<std::collections::VecDeque<_>>();
+        let still = kept(&[(0, 0.0), (40, 0.002), (80, 0.004), (120, 0.005)]);
+        assert!(hand_still(&still, now + Duration::from_millis(120), 1));
+        let moving = kept(&[(0, 0.0), (40, 0.01), (80, 0.02), (120, 0.03)]);
+        assert!(!hand_still(&moving, now + Duration::from_millis(120), 1));
+        assert!(!hand_still(&still, now + Duration::from_millis(120), 0), "the other hand: not tracked, not known still");
+        assert!(!hand_still(&kept(&[(0, 0.0)]), now, 1), "one pose says nothing of a move");
     }
 
     /// Request 18: the tools show only where the panel is known: laid by a fit measured at an earlier opening (at once), measured now, or after

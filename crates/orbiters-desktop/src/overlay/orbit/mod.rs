@@ -1111,6 +1111,9 @@ pub struct Panels {
     stop_asked: Option<Instant>,
     /// Where the camera's panel is not seen yet: its tools show where it most likely is ([`super::vr`]).
     pub camera_finding: bool,
+    /// Lining the camera's tools up with VRChat's camera by hand, and whether Done was pressed since [`Panels::take_line_up_done`] (batch 1129 J).
+    camera_line_up: panels::LineUp,
+    line_up_done: bool,
     /// The page a code found beside the camera opened over it, and which of the camera's scans found it.
     web: Option<camera_web::CameraWeb>,
     /// The share buttons after a 3D picture: the first time's question, the friends' chooser (REQUEST13).
@@ -1253,6 +1256,8 @@ impl Panels {
             camera_right: false,
             stop_asked: None,
             camera_finding: false,
+            camera_line_up: panels::LineUp::Hidden,
+            line_up_done: false,
             web: None,
             share: Default::default(),
             share_held: None,
@@ -2203,7 +2208,7 @@ impl Panels {
         };
         let web = self.web.as_ref().map(camera_web::CameraWeb::facts);
         let share = self.share.view(snap);
-        panels::CameraNow { finding: self.camera_finding, kit: snap.worn_kit, demo, qr, web, on_the_right: self.camera_right, share }
+        panels::CameraNow { finding: self.camera_finding, kit: snap.worn_kit, demo, qr, web, on_the_right: self.camera_right, share, line_up: self.camera_line_up }
     }
 
     /// A code's page in the computer's own browser, off this thread (the shell may take a moment). Tests count it rather than open anything.
@@ -2257,6 +2262,39 @@ impl Panels {
     fn camera_tracking(&mut self,right:bool,finding:bool) {
         if (self.camera_right,self.camera_finding)!=(right,finding) {
             self.camera_right=right;self.camera_finding=finding;self.camera_dirty();
+        }
+    }
+
+    /// Whether lining the camera's tools up by hand is offered ([`super::vr`]: where they are is a guess). Under way, it stays until Done.
+    pub(super) fn camera_line_up_offered(&mut self, offered: bool) {
+        let next = match self.camera_line_up {
+            panels::LineUp::On => panels::LineUp::On,
+            _ if offered => panels::LineUp::Offered,
+            _ => panels::LineUp::Hidden,
+        };
+        if next != self.camera_line_up {
+            self.camera_line_up = next;
+            self.camera_dirty();
+        }
+    }
+
+    /// Lining up is under way.
+    pub(super) fn lining_up(&self) -> bool {
+        self.camera_line_up == panels::LineUp::On
+    }
+
+    /// Done was pressed since this was last asked.
+    pub(super) fn take_line_up_done(&mut self) -> bool {
+        std::mem::take(&mut self.line_up_done)
+    }
+
+    /// VRChat's camera closed: lining up ends, and nothing of it is kept.
+    pub(super) fn end_line_up(&mut self) {
+        self.line_up_done = false;
+        self.camera_line_up_offered(false);
+        if self.camera_line_up == panels::LineUp::On {
+            self.camera_line_up = panels::LineUp::Hidden;
+            self.camera_dirty();
         }
     }
 
@@ -3541,6 +3579,16 @@ impl Panels {
                 } else {
                     out.clicked = false;
                 }
+            }
+            // Lining the tools up with VRChat's camera by hand: begun, or Done (kept by `vr.rs` for the avatar worn).
+            Action::CameraLineUp => {
+                if self.camera_line_up == panels::LineUp::On {
+                    self.camera_line_up = panels::LineUp::Hidden;
+                    self.line_up_done = true;
+                } else {
+                    self.camera_line_up = panels::LineUp::On;
+                }
+                self.camera_dirty();
             }
             // The camera's own scan: around the camera, no page (Enzo, F17).
             Action::CameraQr => {

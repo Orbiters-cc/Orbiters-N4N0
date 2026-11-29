@@ -1661,6 +1661,31 @@ pub fn r20_ask_shots(out: &Path) -> anyhow::Result<()> {
             };
             qm_scene(&format!("r23-ask-retry-wait-{tag}"), out, hd, &failed(now), None, Some(Sheet::Talk))?;
             qm_scene(&format!("r23-ask-retry-{tag}"), out, hd, &failed(now + 25_000), None, Some(Sheet::Talk))?;
+            // 7. Batch 1129 I: what an answer names, as cards under it, with their VR buttons (made-up worlds and people).
+            {
+                use orbiters_n4n0::cited::Cited;
+                let world = "wrld_0a1b2c3d-0000-4000-8000-000000000001";
+                let cards = Facts {
+                    talk_lines: vec![
+                        (true, said("good map for chilling with sun, and is Pebble around?", "une map pour chiller au soleil, et Pebble est là ?", "日差しの中でのんびりできるマップと、Pebbleはいる？")),
+                        (false, said("Try \u{201c}Sunset Chill House\u{201d}. Pebble is in Sunset Chill House right now.", "Essaie « Sunset Chill House ». Pebble est dans Sunset Chill House en ce moment.", "「Sunset Chill House」はどう？Pebbleは今Sunset Chill Houseにいるよ。")),
+                    ],
+                    talk_refs: vec![
+                        Vec::new(),
+                        vec![
+                            Cited::World { id: world.into(), name: "Sunset Chill House".into(), author: Some("Mira Lane".into()), people: Some(14) },
+                            Cited::Instance { location: format!("{world}:222~region(eu)"), world: "Sunset Chill House".into() },
+                            Cited::User { id: "usr_0a1b2c3d-0000-4000-8000-0000000000a1".into(), name: "Pebble".into() },
+                        ],
+                    ],
+                    talk_worlds: true,
+                    talk_account: Some("usr_0a1b2c3d-0000-4000-8000-0000000000ff".into()),
+                    ..idle.clone()
+                };
+                qm_scene(&format!("b1129-ask-cards-{tag}"), out, hd, &cards, None, Some(Sheet::Talk))?;
+                // Signed out of VRChat: Profile is greyed.
+                qm_scene(&format!("b1129-ask-cards-signed-out-{tag}"), out, hd, &Facts { talk_account: None, ..cards }, None, Some(Sheet::Talk))?;
+            }
             Ok(())
         })?;
     }

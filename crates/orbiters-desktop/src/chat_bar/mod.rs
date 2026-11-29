@@ -194,6 +194,20 @@ pub struct ChatBar {
     staged: std::collections::HashMap<String, egui::TextureHandle>,
     /// A card's "…" menu was open in the last frame: the list in front is the chat's own, not a page's.
     own_menu: bool,
+    /// The VRChat session the cards' pictures are read with (an avatar's), as the frame drawn shows it.
+    scope: Option<crate::controller::vrchat_data::Scope>,
+    /// The pictures' file sizes, which name their thumbnails, read once.
+    sizes: std::collections::HashMap<std::path::PathBuf, u64>,
+    /// Worlds' public instances, by world, as cards asked for them; and the world card whose list is open (its answer's line,
+    /// the world).
+    instances: std::collections::HashMap<String, cards::Instances>,
+    expanded: Option<(u64, String)>,
+    /// The answer whose cards are being drawn (its line's time).
+    drawing_line: u64,
+    /// The world favourites were asked to be read for the stars (once a run); a star was pressed, after the press's word
+    /// of this number (said once a newer one comes).
+    favorites_read: bool,
+    favorite_pressed: Option<u64>,
 }
 
 /// Keyboard events: what the page does not get while the chat has the keyboard.

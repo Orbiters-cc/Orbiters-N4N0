@@ -788,29 +788,29 @@ fn row(ui: &mut Ui, state: &mut State, favorites: &Favorites, r: Rect, v: &Visit
 const STAR: f32 = 30.0;
 
 /// What the stars of the rows go by this frame: the VRChat account signed in here (none: no star) and its favourites.
-struct Favorites<'a> {
+pub(crate) struct Favorites<'a> {
     user: Option<String>,
     status: &'a crate::controller::world_favorites::Status,
 }
 
 impl<'a> Favorites<'a> {
-    fn of(snap: &'a crate::state::Snapshot) -> Self {
+    pub(crate) fn of(snap: &'a crate::state::Snapshot) -> Self {
         let user = snap.vrchat_login.user.as_ref().map(|u| u.id.clone());
         Favorites { user, status: &snap.world_favorites }
     }
 }
 
 /// A star pressed: its world put in `group` (`on`), or taken out.
-struct Starred {
-    world: String,
-    group: Option<String>,
-    on: bool,
+pub(crate) struct Starred {
+    pub(crate) world: String,
+    pub(crate) group: Option<String>,
+    pub(crate) on: bool,
 }
 
 /// `world`'s star centred at `at`: filled in amber with its list's name on hover when it is in the account's favorites, else
 /// outlined; pressed, a list of the account's world favorite lists to put it in (a full one dim, saying so), or, filled, the
 /// one way to take it out. While its favorites are read, or a press is under way, it waits.
-fn star(ui: &mut Ui, favorites: &Favorites, at: Pos2, world: &str) -> Option<Starred> {
+pub(crate) fn star(ui: &mut Ui, favorites: &Favorites, at: Pos2, world: &str) -> Option<Starred> {
     use crate::controller::world_favorites::Star;
     let ctx = ui.ctx().clone();
     let r = Rect::from_center_size(at, vec2(STAR, STAR));

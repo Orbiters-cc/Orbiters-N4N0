@@ -3636,7 +3636,8 @@ impl Fence<'_> {
                         if let Some(listing) = &listing {
                             turn.found.extend(crate::cited::of_result(listing, &content));
                         }
-                        result(&content.to_string(), false)
+                        // What is for the window alone (a picture's address) does not go to the model.
+                        result(&crate::cited::for_model(&content).to_string(), false)
                     }
                     Err(e) => result(&e, true),
                 }

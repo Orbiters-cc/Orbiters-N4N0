@@ -237,6 +237,18 @@ impl App {
                     self.sessions.gallery_mut().open_share_to(ctx, entry);
                 }
             }
+            Handoff::Picture { path, ask } => {
+                self.set_page(Page::Sessions, now);
+                self.sessions.gallery_mut().ask_picture(&path, ask, now);
+            }
+            Handoff::Project { path, unity } => {
+                self.set_page(Page::Projects, now);
+                self.projects.open_from_n4n0(ctx, path, unity);
+            }
+            Handoff::WorldPage { id } => {
+                self.set_page(Page::Worlds, now);
+                self.worlds.ask_world(&id);
+            }
             Handoff::Told(text) => self.toasts.push(ctx, toast::Kind::Info, text),
         }
     }

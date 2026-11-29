@@ -1903,6 +1903,9 @@ struct Heard {
     /// What the explorer was asked (shares), in order; the service's snapshot as it says it, when a test sets one.
     explorer: std::sync::Mutex<Vec<crate::controller::explorer::Command>>,
     shown: std::sync::Mutex<Option<Arc<Snapshot>>>,
+    /// Home's actions and the avatars asked for (the cards of N4N0's answers).
+    launched: std::sync::Mutex<Vec<orbiters_core::launcher::Action>>,
+    worn: std::sync::Mutex<Vec<(String, String)>>,
     /// The window's pages asked for, and the world favorites' reads and presses (batch 1129 D), in order.
     pages: std::sync::Mutex<Vec<String>>,
     favorites: std::sync::Mutex<Vec<String>>,
@@ -1917,6 +1920,13 @@ impl Heard {
 impl crate::backend::Backend for Heard {
     fn n4n0(&self, command: crate::ipc::N4n0Command) {
         self.n4n0.lock().unwrap().push(command);
+    }
+    fn launcher(&self, action: orbiters_core::launcher::Action) -> bool {
+        self.launched.lock().unwrap().push(action);
+        true
+    }
+    fn wear_avatar(&self, account: String, avatar: String) {
+        self.worn.lock().unwrap().push((account, avatar));
     }
     fn sign_in(&self) {
         self.sign_ins.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3249,4 +3259,42 @@ fn ask_n4n0_s_switch_turns_the_assistant_off_and_its_page_on_again() {
     assert!(said.iter().any(|c| c.contains("Assistant") && c.contains("true")), "turned on again: {said:?}");
     assert!(!said.iter().any(|c| c.contains("AskTalk")), "nothing listened to by that press");
     assert!(!person.panels.facts.assistant_off);
+}
+
+/// Batch 1129 I, round 2: the cards under an answer on Ask N4N0's page do, with a press, what that thing's own place does:
+/// a friend's profile over Home for the VRChat account on show, an avatar worn for it; nothing without a press.
+#[test]
+fn the_ask_page_s_cards_open_a_profile_and_wear_an_avatar_for_the_account_on_show() {
+    use orbiters_n4n0::cited::Cited;
+    use orbiters_n4n0::status::{N4n0Line, N4n0Who, VoiceReadiness};
+    let (mut person, heard) = Person::heard();
+    let me = "usr_0a1b2c3d-0000-4000-8000-0000000000ff";
+    let mut snap = (*person.snap).clone();
+    snap.settings.n4n0.enabled = true;
+    snap.n4n0.voice.readiness = VoiceReadiness::Ready;
+    snap.launcher.source = orbiters_core::launcher::Source::SignedIn { user_id: me.into(), name: "me".into() };
+    let refs = vec![
+        Cited::User { id: "usr_0a1b2c3d-0000-4000-8000-0000000000a1".into(), name: "Pebble".into() },
+        Cited::Avatar { id: "avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd".into(), name: "Fox Hoodie".into(), picture: None, from: None },
+    ];
+    snap.n4n0.lines = vec![
+        N4n0Line { who: N4n0Who::You, text: "Pebble?".into(), at_ms: 1, streaming: false, refs: Vec::new() },
+        N4n0Line { who: N4n0Who::N4n0, text: "Pebble wears Fox Hoodie.".into(), at_ms: 2, streaming: false, refs },
+    ]
+    .into();
+    person.snap = Arc::new(snap);
+    person.around = Some(Around::QuickMenu);
+    person.turns(5);
+    person.press(Action::Talk);
+    person.turns_until("the cards' buttons", |p| p.find(Action::TalkCard(1, 1)).is_some());
+    assert!(heard.launched.lock().unwrap().is_empty() && heard.worn.lock().unwrap().is_empty(), "nothing without a press");
+    person.press(Action::TalkCard(1, 0));
+    let launched = heard.launched.lock().unwrap().clone();
+    assert!(
+        matches!(launched.as_slice(), [orbiters_core::launcher::Action::As { account, action }] if account == me && matches!(&**action, orbiters_core::launcher::Action::OpenProfile { id } if id.ends_with("a1"))),
+        "{launched:?}"
+    );
+    assert_eq!(heard.pages.lock().unwrap().as_slice(), ["page:Home".to_string()]);
+    person.press(Action::TalkCard(1, 1));
+    assert_eq!(heard.worn.lock().unwrap().as_slice(), [(me.to_string(), "avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd".to_string())]);
 }

@@ -546,6 +546,7 @@ impl Service {
             ToService::KeepWindowOpen { id } => ctl.keep_window_open(id),
             ToService::SharedView { command, epoch } => ctl.shared_view(command, epoch),
             ToService::SwitchDemoAvatar => ctl.switch_demo_avatar(),
+            ToService::WearAvatar { account, avatar } => ctl.wear_avatar(account, avatar),
             ToService::WorldFavoritesRead => ctl.world_favorites_read(),
             ToService::WorldFavorite { world, group, on } => ctl.world_favorite(world, group, on),
             ToService::StopCapture => report(ctl.stop_capture(controller::StopOf::Person)),

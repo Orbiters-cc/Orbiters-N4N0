@@ -17,6 +17,7 @@ fn about(name: &str) -> &'static str {
         "stop_recording" => "stop_recording: stops a recording under way. Waits for the owner's yes. Recordings only start from Record beside VRChat's camera, never by voice.", // i18n: not shown
         "camera_qr" => "camera_qr(on): looks for a QR code through VRChat's camera, or stops.", // i18n: not shown
         "captures" => "captures: the owner's 3D captures, newest first (numbered).", // i18n: not shown
+        "photos" => "photos: the owner's VRChat pictures (2D) on this computer, newest first (numbered).", // i18n: not shown
         "share_capture" => "share_capture(which latest|next|<index>, public, friends [names]): shares a 3D capture publicly on Orbiters or with VRChat friends. which=next: the 3D picture being taken now, once it is ready (for \"take a picture then share it\"). Waits for the owner's yes.", // i18n: not shown
         "youtube_search" => "youtube_search(query): searches YouTube; results numbered, shown on N4N0's menu too.", // i18n: not shown
         "youtube_watch" => "youtube_watch(index): opens a result on the computer.", // i18n: not shown
@@ -50,6 +51,7 @@ fn about(name: &str) -> &'static str {
         "set_status_text" => "set_status_text(text, 32 characters): the owner's VRChat status line. Waits for the owner's yes.", // i18n: not shown
         "set_bio" => "set_bio(text): the owner's VRChat bio. Waits for the owner's yes.", // i18n: not shown
         "my_status" => "my_status: the owner's VRChat status and status line.", // i18n: not shown
+        "my_avatars" => "my_avatars: the owner's avatars (uploaded from this computer, VRChat favourites).", // i18n: not shown
         "call" => "call(friend): calls a friend (Orbiters calls). Waits for the owner's yes.", // i18n: not shown
         "answer_call" => "answer_call: answers the ringing call. Waits for the owner's yes.", // i18n: not shown
         "end_call" => "end_call: hangs up or declines. Waits for the owner's yes.", // i18n: not shown
@@ -65,6 +67,7 @@ fn about(name: &str) -> &'static str {
         "assistant_off" => "assistant_off: switches this assistant off (only the owner can switch it on again).", // i18n: not shown
         "suggest" => "suggest(text): sends Orbiters a feature suggestion in the owner's words. Waits for the owner's yes.", // i18n: not shown
         "open_page" => "open_page(page): opens a page beside VRChat's menus (or in the headset) or in the Orbiters window.", // i18n: not shown
+        "unity_projects" => "unity_projects: the owner's Unity projects (name, Unity version, kind).", // i18n: not shown
         "setting" => "setting(setting, value): menu_theme modern|retro, reduce_motion on|off, app_language en|ja|fr|es|pt-BR. Anything else is on Settings.", // i18n: not shown
         "restricted" => "restricted(what): what is never done by voice (signing out, accounts, VRChat sign-in, passwords and keys, deleting captures or states, privacy, translation's agreement or provider, updates, usage statistics): call it, and Orbiters - N4N0 offers the owner the right page.", // i18n: not shown
         "state" => "state(about [...]): how things are now: fast_walk, translation, light, n4n0, assistant (quota), explorer_points, music, world, friends, recording, pictures, tracking, calls, version, or everything.", // i18n: not shown
@@ -82,7 +85,7 @@ fn summary(group: Group) -> &'static str {
         Group::Worlds => "VRChat worlds: where the owner is, searching worlds, a world's page, likes, labels and comments.", // i18n: not shown
         Group::Instances => "Where to go: the instances the owner was in (invites to them, going back), and Home's Where: the places VRChat can start at, and Play.", // i18n: not shown
         Group::Friends => "The owner's VRChat friends: who is online, boops, invite requests, profiles, invites received.", // i18n: not shown
-        Group::Profile => "The owner's VRChat status, status line and bio.", // i18n: not shown
+        Group::Profile => "The owner's VRChat status, status line and bio, and their avatars.", // i18n: not shown
         Group::Calls => "Orbiters' voice calls with VRChat friends.", // i18n: not shown
         Group::Translation => "Live translation of what people around say.", // i18n: not shown
         Group::Companion => "N4N0 itself: shown or hidden, its menu, the avatar's saved states, tracking smoothing, its screen, suggestions to Orbiters, this assistant.", // i18n: not shown

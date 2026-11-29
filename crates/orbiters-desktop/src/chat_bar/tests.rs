@@ -235,11 +235,14 @@ struct Recorder {
     patches: Mutex<Vec<serde_json::Value>>,
     signed_in: Mutex<u32>,
     launcher: Mutex<Vec<orbiters_core::launcher::Action>>,
+    worn: Mutex<Vec<(String, String)>>,
+    asked: Mutex<Vec<crate::controller::vrchat_data::Request>>,
+    favorites: Mutex<Vec<String>>,
 }
 
 impl Recorder {
     fn new(snap: Snapshot) -> Arc<Self> {
-        Arc::new(Self { snap: Mutex::new(Arc::new(snap)), n4n0: Mutex::default(), patches: Mutex::default(), signed_in: Mutex::new(0), launcher: Mutex::default() })
+        Arc::new(Self { snap: Mutex::new(Arc::new(snap)), n4n0: Mutex::default(), patches: Mutex::default(), signed_in: Mutex::new(0), launcher: Mutex::default(), worn: Mutex::default(), asked: Mutex::default(), favorites: Mutex::default() })
     }
 
     fn set(&self, f: impl FnOnce(&mut Snapshot)) {
@@ -270,6 +273,39 @@ impl Backend for Recorder {
     fn launcher(&self, action: orbiters_core::launcher::Action) -> bool {
         self.launcher.lock().unwrap().push(action);
         true
+    }
+    fn wear_avatar(&self, account: String, avatar: String) {
+        self.worn.lock().unwrap().push((account, avatar));
+    }
+    fn world_favorites_read(&self) {
+        self.favorites.lock().unwrap().push("read".into());
+    }
+    fn world_favorite(&self, world: &str, group: Option<&str>, on: bool) {
+        self.favorites.lock().unwrap().push(format!("{} {world} {group:?}", if on { "add" } else { "remove" }));
+    }
+    /// VRChat as a recording: a world's two public instances, an invite sent; nothing reaches VRChat.
+    fn vrchat_data(&self, _scope: crate::controller::vrchat_data::Scope, request: crate::controller::vrchat_data::Request) -> crate::controller::vrchat_data::Result {
+        use crate::controller::vrchat_data::{Request, Response};
+        use orbiters_core::launcher::InstanceAccess;
+        use orbiters_core::vrchat_api::{WorldInstance, WorldInstances};
+        self.asked.lock().unwrap().push(request.clone());
+        let instance = |id: &str, occupants: u32| WorldInstance {
+            world: WORLD.into(),
+            id: id.into(),
+            access: InstanceAccess::Public,
+            region: "eu".into(),
+            occupants,
+            capacity: Some(32),
+            friends: None,
+            full: false,
+            closed: false,
+            can_join: true,
+        };
+        Ok(match request {
+            Request::WorldInstances { .. } => Response::WorldInstances(WorldInstances { items: vec![instance("111~region(eu)", 3), instance("222~region(eu)", 14)], unavailable: 0, remaining: Vec::new() }),
+            Request::InviteSelf { .. } => Response::Invited,
+            _ => Response::ListError(crate::controller::vrchat_data::ListError::SignInRequired),
+        })
     }
     fn patch_settings(&self, patch: serde_json::Value) {
         self.patches.lock().unwrap().push(patch);
@@ -1500,4 +1536,109 @@ fn a_card_s_menu_opens_over_the_chat_and_the_chat_stays() {
     w.press(more.center() - vec2(300.0, 0.0));
     w.settle();
     assert!(w.chat().is_open() && !orbiters_ui::popup::any_open(&w.ctx));
+}
+
+// --- Round 2: every kind, and a world's instances ---
+
+/// A folder of the test's own under the temporary folder, removed after.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!("orbiters-chat-cards-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// An answer naming an avatar, a picture, a project and an instance, as the tools gave them.
+fn cited_more(dir: &std::path::Path) -> Snapshot {
+    use orbiters_n4n0::cited::Cited;
+    let mut s = cited();
+    let picture = dir.join("VRChat_2026-11-28_21-04-10.png");
+    std::fs::write(&picture, b"not decoded here").unwrap();
+    let project = dir.join("Fox");
+    std::fs::create_dir_all(&project).unwrap();
+    let refs = vec![
+        Cited::Avatar { id: "avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd".into(), name: "Fox Hoodie".into(), picture: None, from: None },
+        Cited::Picture { path: picture.to_string_lossy().into(), world: "Rooftop Bar".into(), taken: 5 },
+        Cited::Project { path: project.to_string_lossy().into(), name: "Fox".into(), unity: "2022.3.22f1".into(), category: "Avatars".into() },
+        Cited::Instance { location: format!("{WORLD}:222~region(eu)"), world: "Sunset Chill House".into() },
+    ];
+    s.n4n0.lines = vec![line(N4n0Who::You, "my stuff", 1), N4n0Line { refs, ..line(N4n0Who::N4n0, "Fox Hoodie, your picture from Rooftop Bar, Fox, and Sunset Chill House.", 2) }].into();
+    s
+}
+
+#[test]
+fn an_avatar_s_card_wears_it_for_the_account_on_show() {
+    let dir = Scratch::new();
+    let mut w = opened(cited_more(&dir.0));
+    let (wear, enabled) = orbiters_ui::widgets::control(&w.ctx, "Wear").expect("the avatar's card");
+    assert!(enabled);
+    w.press(wear.center());
+    w.settle();
+    assert_eq!(w.backend.worn.lock().unwrap().as_slice(), [("usr_0a1b2c3d-0000-4000-8000-0000000000ff".to_string(), "avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd".to_string())]);
+    assert!(w.chat().is_open(), "wearing stays in the chat: a notice says how it went");
+}
+
+#[test]
+fn a_picture_s_and_a_project_s_cards_go_to_their_pages() {
+    let dir = Scratch::new();
+    let mut w = opened(cited_more(&dir.0));
+    // Two "Open": the picture's (drawn first) and the project's; the registry keeps the last drawn, the project's.
+    let (open, enabled) = orbiters_ui::widgets::control(&w.ctx, "Open").expect("an Open");
+    assert!(enabled);
+    w.press(open.center());
+    w.settle();
+    assert_eq!(w.app.shown_page(), Page::Projects, "the project's pane, in the Unity projects tab");
+    assert!(!w.chat().is_open());
+}
+
+#[test]
+fn a_world_s_card_lists_its_instances_and_invite_me_asks_for_that_one() {
+    use crate::controller::vrchat_data::Request;
+    let mut w = opened(cited());
+    // Instances, as its menu's row does it (the rows of a menu are not noted for a test to find).
+    w.app.chat_mut().expand_for_test(2, WORLD);
+    w.settle();
+    let asked = w.backend.asked.lock().unwrap().clone();
+    assert!(asked.iter().any(|r| matches!(r, Request::WorldInstances { world } if world == WORLD)), "{asked:?}");
+    // The busiest first: Invite me on it asks VRChat for that very instance.
+    let (invite, enabled) = orbiters_ui::widgets::control(&w.ctx, "Invite me").expect("the instances' rows");
+    assert!(enabled);
+    w.press(invite.center());
+    w.settle();
+    let asked = w.backend.asked.lock().unwrap().clone();
+    assert!(asked.iter().any(|r| matches!(r, Request::InviteSelf { world, instance } if world == WORLD && instance == "111~region(eu)")), "the last row drawn is the last instance listed: {asked:?}");
+    assert!(w.chat().is_open(), "the list stays in the chat, the row says Invite sent");
+}
+
+/// Stream D's star on a world's card (its control, its path): the favourites are read once for it, a press puts the world in
+/// them for the account signed in, and one already there shows filled with its list's name.
+#[test]
+fn a_world_s_card_has_the_favourites_star() {
+    let me = "usr_0a1b2c3d-0000-4000-8000-0000000000ff";
+    let mut snap = cited();
+    snap.vrchat_login.user = Some(orbiters_core::vrchat_api::User { id: me.into(), ..Default::default() });
+    snap.world_favorites = crate::world_favorites::Status { user: Some(me.into()), read: true, ..Default::default() };
+    let mut w = opened(snap.clone());
+    assert_eq!(w.backend.favorites.lock().unwrap().first().map(String::as_str), Some("read"));
+    let (star, live) = orbiters_ui::widgets::control(&w.ctx, "Add to your VRChat favorites").expect("the world's star");
+    assert!(live);
+    w.press(star.center());
+    w.settle();
+    assert!(w.backend.favorites.lock().unwrap().iter().any(|f| f == &format!("add {WORLD} None")), "{:?}", w.backend.favorites.lock().unwrap());
+    // Already a favourite: filled, its list named.
+    let mut there = snap;
+    there.world_favorites.groups = vec![("worlds1".into(), "Chill".into())];
+    there.world_favorites.worlds = vec![orbiters_core::vrchat_api::WorldFavorite { id: "fvrt_1".into(), world: WORLD.into(), group: "worlds1".into() }];
+    let w = opened(there);
+    assert!(orbiters_ui::widgets::control(&w.ctx, "In your favorites: Chill").is_some());
 }

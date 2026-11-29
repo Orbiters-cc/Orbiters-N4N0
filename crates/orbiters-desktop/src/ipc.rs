@@ -140,6 +140,11 @@ pub enum ToService {
         epoch: u64,
     },
     SwitchDemoAvatar,
+    /// An avatar worn from a card of N4N0's answers, for the VRChat account it was pressed for.
+    WearAvatar {
+        account: String,
+        avatar: String,
+    },
     /// Previous instances shows: the VRChat account's world favourites are read (at most once a minute).
     WorldFavoritesRead,
     /// A world's star pressed: put in the favourite group `group` (none: the first with room), or taken out.

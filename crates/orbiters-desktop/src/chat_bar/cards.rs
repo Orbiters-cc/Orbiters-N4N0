@@ -27,6 +27,10 @@ use orbiters_ui::widgets::{self, Button, Size, Variant};
 use orbiters_ui::{anim, icons, popup};
 use std::path::PathBuf;
 
+/// A world's instances listed under its card, at most, and a row's height.
+const INSTANCE_ROWS: usize = 6;
+const INSTANCE_ROW_H: f32 = 44.0;
+
 /// A card's height, and the space between two (and above the first, under the answer's words).
 pub const CARD_H: f32 = 64.0;
 pub const GAP: f32 = 8.0;
@@ -45,6 +49,12 @@ pub enum Handoff {
     Profile,
     /// A 3D capture: in the app's viewer, or its Share to … (`share`).
     Capture { dir: PathBuf, share: bool },
+    /// A picture of Photos & captures: its window, its Share to …, or Copy, as from its own card.
+    Picture { path: PathBuf, ask: crate::pages::gallery::PictureAsk },
+    /// A project of the Unity projects tab: its pane, and Open in Unity as the pane's own button (`unity`).
+    Project { path: PathBuf, unity: bool },
+    /// A visited world's page (Visited worlds).
+    WorldPage { id: String },
     /// A short confirmation (a link copied).
     Told(String),
 }
@@ -62,6 +72,29 @@ fn place_blocked(snap: &Snapshot) -> Option<&'static str> {
     snap.vrchat.running.then(|| tr("VRChat is running: close it, and Home's Play starts it there."))
 }
 
+/// Whether `world` is in this computer's visit history (Visited worlds has a page for it): the history read once.
+fn visited(world: &str) -> bool {
+    static VISITED: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    let ids = VISITED.get_or_init(|| {
+        if cfg!(test) {
+            return Default::default();
+        }
+        let history = orbiters_core::visited::History::load(&orbiters_core::visited::history_file());
+        history.worlds.keys().cloned().collect()
+    });
+    ids.contains(world)
+}
+
+/// A world's public instances as VRChat lists them (read once a card asks), and what was asked of each.
+#[derive(Default)]
+pub struct Instances {
+    asked: Option<std::sync::mpsc::Receiver<Result<Vec<orbiters_core::vrchat_api::WorldInstance>, String>>>,
+    pub list: Option<Result<Vec<orbiters_core::vrchat_api::WorldInstance>, String>>,
+    /// Join or Invite me pressed on an instance: its answer coming, then what it said (and whether it went).
+    going: Option<std::sync::mpsc::Receiver<(String, Result<String, String>)>>,
+    said: std::collections::HashMap<String, Result<String, String>>,
+}
+
 /// One action of a card: its words and icon, what it does, and why it cannot be done now.
 struct Act {
     label: &'static str,
@@ -77,6 +110,10 @@ enum Does {
     Copy(String),
     Browse(String),
     Reveal(PathBuf),
+    /// Wear this avatar ([`crate::backend::Backend::wear_avatar`]).
+    Wear(String),
+    /// The world's public instances under its card, or put away.
+    Instances(String),
 }
 
 /// What a card offers: its main action first, then its menu's.
@@ -90,6 +127,13 @@ fn acts(cited: &Cited, snap: &Snapshot) -> Vec<Act> {
                 does: Does::Hand(Handoff::Place { world_id: id.clone(), instance: String::new(), name: name.clone(), new: true }),
                 blocked: place_blocked(snap),
             },
+            Act {
+                label: tr("Instances"),
+                glyph: icons::USERS_THREE,
+                does: Does::Instances(id.clone()),
+                blocked: account(snap).is_none().then(|| tr("Sign in to VRChat in Settings to see its instances.")),
+            },
+            Act { label: tr("Open in Visited worlds"), glyph: icons::ARROW_SQUARE_OUT, does: Does::Hand(Handoff::WorldPage { id: id.clone() }), blocked: (!visited(id)).then(|| tr("Only the worlds you visited have a page here.")) },
             copy(tr("Copy link"), format!("https://vrchat.com/home/world/{id}")),
             copy(tr("Copy world ID"), id.clone()),
         ],
@@ -127,6 +171,37 @@ fn acts(cited: &Cited, snap: &Snapshot) -> Vec<Act> {
                 Act { label: tr("Show in folder"), glyph: icons::FOLDER_OPEN, does: Does::Reveal(dir), blocked: gone },
             ]
         }
+        Cited::Avatar { id, .. } => vec![
+            Act {
+                label: tr("Wear"),
+                glyph: icons::PERSON,
+                does: Does::Wear(id.clone()),
+                blocked: account(snap).is_none().then(|| tr("Sign in to VRChat in Settings to change your avatar from here.")),
+            },
+            copy(tr("Copy avatar ID"), id.clone()),
+            copy(tr("Copy link"), format!("https://vrchat.com/home/avatar/{id}")),
+        ],
+        Cited::Picture { path, .. } => {
+            use crate::pages::gallery::PictureAsk;
+            let file = PathBuf::from(path);
+            let gone = (!file.is_file()).then(|| tr("This picture is no longer on this computer."));
+            let hand = |ask| Does::Hand(Handoff::Picture { path: file.clone(), ask });
+            vec![
+                Act { label: tr("Open"), glyph: icons::IMAGE, does: hand(PictureAsk::Open), blocked: gone },
+                Act { label: tr("Share to …"), glyph: icons::USERS, does: hand(PictureAsk::Share), blocked: gone },
+                Act { label: tr("Copy"), glyph: icons::COPY, does: hand(PictureAsk::Copy), blocked: gone },
+                Act { label: tr("Show in folder"), glyph: icons::FOLDER_OPEN, does: Does::Reveal(file.clone()), blocked: gone },
+            ]
+        }
+        Cited::Project { path, .. } => {
+            let dir = PathBuf::from(path);
+            let gone = (!dir.is_dir()).then(|| tr("This project's folder is no longer on this computer."));
+            vec![
+                Act { label: tr("Open"), glyph: icons::CUBE, does: Does::Hand(Handoff::Project { path: dir.clone(), unity: false }), blocked: gone },
+                Act { label: tr("Open in Unity"), glyph: icons::PLAY, does: Does::Hand(Handoff::Project { path: dir.clone(), unity: true }), blocked: gone },
+                Act { label: tr("Show in folder"), glyph: icons::FOLDER_OPEN, does: Does::Reveal(dir), blocked: gone },
+            ]
+        }
         Cited::Video { url, .. } => vec![
             Act {
                 label: tr("Open"),
@@ -149,10 +224,198 @@ impl ChatBar {
     /// The cards of `refs`, one under the other, the column's width, from the cursor of `ui`.
     pub(super) fn cards(&mut self, ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, refs: &[Cited], line: u64) {
         let width = ui.available_width();
+        self.scope = Some(crate::controller::vrchat_data::Scope::of(snap));
+        self.follow_instances(ui.ctx());
+        self.drawing_line = line;
+        // The account's world favourites, read once for the stars of world cards (the service reads at most once a minute);
+        // what a star's press did, said once it is known.
+        if refs.iter().any(|c| matches!(c, Cited::World { .. })) && !self.favorites_read {
+            self.favorites_read = true;
+            ctl.world_favorites_read();
+        }
+        if let (Some(before), Some(said)) = (self.favorite_pressed, snap.world_favorites.said.as_ref()) {
+            if said.id > before {
+                self.favorite_pressed = None;
+                self.handoff = Some(Handoff::Told(said.words.clone()));
+            }
+        }
         for (i, cited) in refs.iter().enumerate() {
             ui.allocate_exact_size(vec2(width, GAP), Sense::hover());
             let (rect, _) = ui.allocate_exact_size(vec2(width, CARD_H), Sense::hover());
             self.card(ui, ctl, snap, cited, rect, (line, i));
+            // A world's instances, under its card while they are open.
+            if let Cited::World { id, .. } = cited {
+                if self.expanded.as_ref().is_some_and(|(l, w)| *l == line && w == id) {
+                    self.instance_rows(ui, ctl, snap, id, width, line);
+                }
+            }
+        }
+    }
+
+    /// Asks VRChat for `world`'s public instances once (the Go there panel's read, [`Request::WorldInstances`]), for the
+    /// account on show.
+    ///
+    /// [`Request::WorldInstances`]: crate::controller::vrchat_data::Request::WorldInstances
+    fn ask_instances(&mut self, ctl: &Ctl, snap: &Snapshot, world: &str) {
+        let entry = self.instances.entry(world.to_string()).or_default();
+        if entry.asked.is_some() || entry.list.as_ref().is_some_and(Result::is_ok) || account(snap).is_none() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        entry.asked = Some(rx);
+        entry.list = None;
+        let (ctl, scope, world) = (ctl.clone(), crate::controller::vrchat_data::Scope::of(snap), world.to_string());
+        let _ = std::thread::Builder::new().name("chat-instances".into()).spawn(move || {
+            use crate::controller::vrchat_data::{Request, Response};
+            let answer = match ctl.vrchat_data(scope, Request::WorldInstances { world }) {
+                Ok(Response::WorldInstances(found)) => {
+                    let mut items = found.items;
+                    items.sort_by(|a, b| b.occupants.cmp(&a.occupants));
+                    Ok(items)
+                }
+                Ok(Response::WorldError(e)) => Err(e.words()),
+                Ok(_) => Err(tr("VRChat answered something unexpected.").to_string()),
+                Err(e) => Err(e),
+            };
+            let _ = tx.send(answer);
+        });
+    }
+
+    /// What came of the instances asked and of a Join or an Invite me.
+    fn follow_instances(&mut self, ctx: &egui::Context) {
+        let mut waiting = false;
+        for view in self.instances.values_mut() {
+            if let Some(rx) = &view.asked {
+                match rx.try_recv() {
+                    Ok(list) => {
+                        view.list = Some(list);
+                        view.asked = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => waiting = true,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        view.list = Some(Err(tr("VRChat did not answer: try again.").to_string()));
+                        view.asked = None;
+                    }
+                }
+            }
+            if let Some(rx) = &view.going {
+                match rx.try_recv() {
+                    Ok((instance, said)) => {
+                        view.said.insert(instance, said);
+                        view.going = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => waiting = true,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => view.going = None,
+                }
+            }
+        }
+        if waiting {
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
+    }
+
+    /// Join (`join`: the overlay's Go there, straight into it) or Invite me (an invite to oneself) to one listed instance: the
+    /// person's press, for the account on show, through the same requests as the Go there panel.
+    fn go(&mut self, ctl: &Ctl, snap: &Snapshot, world: &str, instance: &str, join: bool) {
+        let Some(view) = self.instances.get_mut(world) else { return };
+        if view.going.is_some() || account(snap).is_none() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        view.going = Some(rx);
+        view.said.remove(instance);
+        let (ctl, scope, world, instance) = (ctl.clone(), crate::controller::vrchat_data::Scope::of(snap), world.to_string(), instance.to_string());
+        let _ = std::thread::Builder::new().name("chat-go".into()).spawn(move || {
+            use crate::controller::travel::Went;
+            use crate::controller::vrchat_data::{Request, Response};
+            let request = if join { Request::GoThere { world, instance: instance.clone() } } else { Request::InviteSelf { world, instance: instance.clone() } };
+            let said = match ctl.vrchat_data(scope, request) {
+                Ok(Response::Went(Went::Direct)) => Ok(tr("Taking you there").to_string()),
+                Ok(Response::Went(Went::Started)) => Ok(tr("Starting VRChat").to_string()),
+                Ok(Response::Went(Went::Invited(_))) | Ok(Response::Invited) => Ok(tr("Invite sent").to_string()),
+                Ok(Response::WorldError(e)) => Err(e.words()),
+                Ok(_) => Err(tr("VRChat answered something unexpected.").to_string()),
+                Err(e) => Err(e),
+            };
+            let _ = tx.send((instance, said));
+        });
+    }
+
+    /// Shows `list` as `world`'s instances, open under its card of the answer said at `line` (screenshots: no VRChat).
+    pub fn stage_instances(&mut self, line: u64, world: &str, list: Vec<orbiters_core::vrchat_api::WorldInstance>) {
+        self.instances.insert(world.to_string(), Instances { list: Some(Ok(list)), ..Default::default() });
+        self.expanded = Some((line, world.to_string()));
+    }
+
+    /// Opens `world`'s instances under its card of the answer said at `line` (tests: a menu's rows are not noted).
+    #[cfg(test)]
+    pub(super) fn expand_for_test(&mut self, line: u64, world: &str) {
+        self.expanded = Some((line, world.to_string()));
+    }
+
+    /// `world`'s public instances under its card: kind, region, people, Join and Invite me.
+    fn instance_rows(&mut self, ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, world: &str, width: f32, line: u64) {
+        self.ask_instances(ctl, snap, world);
+        let rows: Result<Vec<orbiters_core::vrchat_api::WorldInstance>, Option<String>> = match self.instances.get(world).and_then(|v| v.list.clone()) {
+            Some(Ok(list)) => Ok(list.into_iter().take(INSTANCE_ROWS).collect()),
+            Some(Err(e)) => Err(Some(e)),
+            None => Err(None),
+        };
+        let p = ui.painter().clone();
+        let list = match rows {
+            Ok(list) if !list.is_empty() => list,
+            other => {
+                let (r, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+                let words = match other {
+                    Err(None) => tr("Asking VRChat…").to_string(),
+                    Err(Some(e)) => e,
+                    Ok(_) => tr("No public instance of it right now.").to_string(),
+                };
+                widgets::text_truncated(&p, pos2(r.left() + 20.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(words, 12.0).color(theme::fg_3()), width - 40.0);
+                return;
+            }
+        };
+        let going = self.instances.get(world).is_some_and(|v| v.going.is_some());
+        for (i, inst) in list.iter().enumerate() {
+            let (r, _) = ui.allocate_exact_size(vec2(width, INSTANCE_ROW_H), Sense::hover());
+            let row = Rect::from_min_max(pos2(r.left() + 16.0, r.top() + 4.0), pos2(r.right(), r.bottom()));
+            p.rect_filled(row, theme::radius(10.0), theme::white(0.03));
+            widgets::icon(&p, pos2(row.left() + 18.0, row.center().y), access_icon(inst.access), 14.0, theme::fg_2());
+            let kind = access_name(inst.access);
+            let place = if inst.region.is_empty() { kind.to_string() } else { format!("{kind} · {}", region_tag(&inst.region)) };
+            widgets::text(&p, pos2(row.left() + 34.0, row.center().y), Align2::LEFT_CENTER, &Txt::new(place, 12.5).weight(weight::MEDIUM));
+            let people = match inst.capacity {
+                Some(c) => format!("{} / {c}", inst.occupants),
+                None => inst.occupants.to_string(),
+            };
+            widgets::icon(&p, pos2(row.left() + 160.0, row.center().y), icons::USERS, 12.0, theme::fg_3());
+            widgets::text(&p, pos2(row.left() + 172.0, row.center().y), Align2::LEFT_CENTER, &Txt::new(people, 12.0).color(theme::fg_3()));
+            let said = self.instances.get(world).and_then(|v| v.said.get(&inst.id).cloned());
+            let mut right = row.right() - 10.0;
+            if let Some(said) = said {
+                let (words, color) = match said {
+                    Ok(w) => (w, theme::OK),
+                    Err(e) => (e, theme::DANGER),
+                };
+                widgets::text_truncated(&p, pos2(right, row.center().y), Align2::RIGHT_CENTER, &Txt::new(words, 12.0).color(color), (row.width() - 230.0).max(60.0));
+                continue;
+            }
+            let id = Id::unique(("chat-instance", line, world, i));
+            let open = inst.can_join && !inst.full && !inst.closed;
+            let why = (!open).then(|| if inst.full { tr("That instance is full now.") } else { tr("You cannot join that instance.") });
+            for (label, glyph, join) in [(tr("Join"), icons::SIGN_IN, true), (tr("Invite me"), icons::PAPER_PLANE_TILT, false)] {
+                let b = Button::new(label).icon(glyph).variant(if join { Variant::Secondary } else { Variant::Ghost }).size(Size::Sm).enabled(open && !going).id_salt(id.with(label));
+                let b = match why {
+                    Some(w) => b.hint(w),
+                    None => b,
+                };
+                let w = b.desired_width(ui);
+                let at = Rect::from_min_size(pos2(right - w, row.center().y - 16.0), vec2(w, 32.0));
+                right = at.left() - 6.0;
+                if widgets::activated_fresh(&b.show_at(ui, at)) {
+                    self.go(ctl, snap, world, &inst.id, join);
+                }
+            }
         }
     }
 
@@ -173,6 +436,17 @@ impl ChatBar {
         let bw = b.desired_width(ui);
         let more = Rect::from_center_size(pos2(rect.right() - 12.0 - 16.0, rect.center().y), vec2(32.0, 32.0));
         let main_rect = Rect::from_min_size(pos2(more.left() - 6.0 - bw, rect.center().y - 16.0), vec2(bw, 32.0));
+        // A world's star (stream D's, as on Previous instances): in the account's favourites or not, and a press to change it.
+        let mut text_right = main_rect.left();
+        if let Cited::World { id: world, .. } = cited {
+            let at = pos2(main_rect.left() - 6.0 - 15.0, rect.center().y);
+            text_right = at.x - 15.0;
+            let favorites = crate::pages::launcher::previous::Favorites::of(snap);
+            if let Some(starred) = crate::pages::launcher::previous::star(ui, &favorites, at, world) {
+                ctl.world_favorite(&starred.world, starred.group.as_deref(), starred.on);
+                self.favorite_pressed = snap.world_favorites.said.as_ref().map_or(Some(0), |s| Some(s.id));
+            }
+        }
         let mut picked = None;
         if widgets::activated_fresh(&b.show_at(ui, main_rect)) {
             picked = Some(0);
@@ -195,10 +469,14 @@ impl ChatBar {
             picked = Some(i + 1);
         }
         self.own_menu |= popup::is_open(ui.ctx(), menu);
+        // An instance's people: from its world's public list, read once for the account on show.
+        if let Some((world, _)) = cited.instance() {
+            self.ask_instances(ctl, snap, world);
+        }
         // What it is: its picture, its name, a line of what is known of it.
         let pic = self.visual(ui, snap, cited, rect);
         let text_left = pic.right() + 12.0;
-        let text_w = (main_rect.left() - 12.0 - text_left).max(40.0);
+        let text_w = (text_right - 12.0 - text_left).max(40.0);
         let name = Txt::new(cited.name(), 13.5).weight(weight::SEMIBOLD).color(theme::fg());
         widgets::text_truncated(&p, pos2(text_left, rect.center().y - 9.0), Align2::LEFT_CENTER, &name, text_w);
         let (glyph, line) = self.line_of(snap, cited);
@@ -239,8 +517,10 @@ impl ChatBar {
                     None => {
                         p.rect_filled(r, theme::radius(10.0), theme::white(0.06));
                         let glyph = match cited {
-                            Cited::Capture { .. } => icons::CUBE,
+                            Cited::Capture { .. } | Cited::Project { .. } => icons::CUBE,
                             Cited::Video { .. } => icons::FILM_STRIP,
+                            Cited::Avatar { .. } => icons::PERSON,
+                            Cited::Picture { .. } => icons::IMAGE,
                             _ => icons::GLOBE_HEMISPHERE_WEST,
                         };
                         widgets::icon(p, r.center(), glyph, 20.0, theme::fg_4());
@@ -264,6 +544,16 @@ impl ChatBar {
             Cited::World { id, .. } => self.world_picture(ctx, id)?,
             Cited::Instance { .. } => self.world_picture(ctx, cited.instance()?.0)?,
             Cited::Capture { key, .. } => Picture::Session(PathBuf::from(key)),
+            Cited::Avatar { id, picture: Some(url), .. } => Picture::Avatar { scope: self.scope.clone()?, avatar_id: id.clone(), url: url.clone() },
+            Cited::Picture { path, .. } => {
+                let path = PathBuf::from(path);
+                // Its size names its thumbnail kept on this computer; read once.
+                let size = *self.sizes.entry(path.clone()).or_insert_with(|| std::fs::metadata(&path).map_or(0, |m| m.len()));
+                if size == 0 {
+                    return None;
+                }
+                Picture::Shot { path, size, width: 240 }
+            }
             _ => return None,
         };
         self.pictures(ctx).get(ctx, &picture)
@@ -318,12 +608,21 @@ impl ChatBar {
                 let instance = location.split_once(':').map_or("", |(_, i)| i);
                 let (access, region) = orbiters_core::launcher_feed::access(instance);
                 let kind = access_name(access);
-                let line = match (kind.is_empty(), region.is_empty()) {
+                let mut line = match (kind.is_empty(), region.is_empty()) {
                     (false, false) => format!("{kind} · {}", region_tag(&region)),
                     (false, true) => kind.to_string(),
                     (true, false) => region_tag(&region),
                     (true, true) => tr("Instance").to_string(),
                 };
+                // How many are in it, when VRChat lists it among its world's public instances.
+                let listed = cited.instance().and_then(|(w, i)| self.instances.get(w)?.list.as_ref()?.as_ref().ok()?.iter().find(|x| x.id == i).cloned());
+                if let Some(x) = listed {
+                    line.push_str(" · ");
+                    line.push_str(&match x.capacity {
+                        Some(c) => orbiters_i18n::tr!("{count} / {capacity} people", count = x.occupants, capacity = c),
+                        None => orbiters_i18n::tr_n("{count} person", "{count} people", x.occupants as u64),
+                    });
+                }
                 (Some(access_icon(access)), line)
             }
             Cited::User { id, .. } => match snap.launcher.friends.iter().find(|f| f.id == *id) {
@@ -339,6 +638,22 @@ impl ChatBar {
                 (Some(icons::CUBE), format!("{} · {}", tr("3D picture"), orbiters_ui::format::relative_time(*taken, now)))
             }
             Cited::Video { channel, .. } => (Some(icons::FILM_STRIP), channel.clone().unwrap_or_else(|| tr("Video").to_string())),
+            Cited::Avatar { .. } => (Some(icons::PERSON), tr("Avatar").to_string()),
+            Cited::Picture { taken, .. } => {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                (Some(icons::IMAGE), format!("{} · {}", tr("Picture"), orbiters_ui::format::relative_time(*taken, now)))
+            }
+            Cited::Project { unity, category, .. } => {
+                // The kind the tool gave in English, as the Unity projects tab names it here.
+                let kind = match category.as_str() {
+                    "Avatars" => tr("Avatars"), // i18n: not shown (the tool's English key)
+                    "Worlds" => tr("Worlds"), // i18n: not shown (the tool's English key)
+                    "VRChat" => "VRChat",
+                    _ => "Unity",
+                };
+                let line = if unity.is_empty() { kind.to_string() } else { format!("Unity {unity} · {kind}") }; // i18n: not shown (a product's name and version)
+                (Some(icons::CUBE), line)
+            }
         }
     }
 
@@ -372,6 +687,19 @@ impl ChatBar {
                 if let Err(e) = crate::controller::open_url(url) {
                     self.handoff = Some(Handoff::Told(e.to_string()));
                 }
+            }
+            Does::Instances(world) => {
+                let open = self.expanded.as_ref().is_some_and(|(_, w)| w == world);
+                self.expanded = if open { None } else { Some((self.drawing_line, world.clone())) };
+                if !open {
+                    self.ask_instances(ctl, snap, world);
+                }
+            }
+            Does::Wear(id) => {
+                // Bound to the VRChat account on show, as Home's presses are.
+                let Some(me) = account(snap) else { return };
+                ctl.wear_avatar(me, id.clone());
+                self.handoff = Some(Handoff::Told(tr("Changing your avatar…").to_string()));
             }
             Does::Reveal(dir) => {
                 if let Err(e) = crate::pages::editor::files::reveal(dir) {

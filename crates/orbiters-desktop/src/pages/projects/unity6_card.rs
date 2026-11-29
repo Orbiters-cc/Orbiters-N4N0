@@ -377,12 +377,15 @@ pub(super) fn card(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Projec
         return;
     }
     let mut guide = false;
-    art::card(
+    // Folded each time a project opens (its options and cards under it stay near the top); open while it has an error to say.
+    let open = state.u6.unfolded.as_deref() == Some(project.path.as_path()) || state.u6.error.is_some();
+    let toggled = art::card_folding(
         ui,
         "unity6",
         icons::CUBE,
         tr("Unity 6"),
-        None,
+        pill(&s),
+        open,
         |ui, slot| {
             let b = Button::new(tr("VRChat's guide")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Ghost).size(Size::Sm).id_salt("u6-guide");
             let bw = b.desired_width(ui).min(slot.width());
@@ -403,6 +406,9 @@ pub(super) fn card(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Projec
             }
         },
     );
+    if toggled {
+        state.u6.unfolded = (!open).then(|| project.path.clone());
+    }
     if guide {
         open_url(&ctx, cx, GUIDE);
     }
@@ -944,5 +950,84 @@ pub(super) fn copy_rows(ui: &mut Ui, state: &mut State) {
             }),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton, RawInput};
+    use orbiters_projects::unity6;
+    use std::sync::Arc;
+
+    /// Batch 1129 G3: the Unity 6 card is folded each time a project opens, so the cards under it (avatars, packages)
+    /// stay near the top; a press on its heading shows it, another hides it; opening another project, or the same one
+    /// again, folds it. Drawn by the panel's own card with a stand-in look (nothing of this computer is read).
+    #[test]
+    fn the_unity6_card_is_folded_when_a_project_opens_and_its_heading_unfolds_it() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        let backend: crate::backend::Ctl = Arc::new(crate::backend::Local::new(ctl));
+        let snap = backend.view();
+        let (a, b) = (PathBuf::from("H:/Unity projects/Avatars"), PathBuf::from("H:/Unity projects/Worlds"));
+        let mut state = State::default();
+        state.fixture = true;
+        state.u6.stand_in_for_tests();
+        let standings: Vec<(PathBuf, standing::Standing)> =
+            [&a, &b].iter().map(|p| ((*p).clone(), standing::Standing { state: standing::State::On2022, ..Default::default() })).collect();
+        let index = standings.iter().enumerate().map(|(i, (p, _))| (orbiters_projects::discovery::key(p), i)).collect();
+        state.u6.look = Some(unity6::Look {
+            matrix: matrix::Matrix::built_in(),
+            projects: vec![a.clone(), b.clone()],
+            standings,
+            index,
+            trials: vec![],
+            pairs: vec![],
+            health: trial::Health::Fine,
+            copies: vec![],
+            present: Default::default(),
+        });
+        let project = |path: &PathBuf| Project { path: path.clone(), registered: true, ..Default::default() };
+        let mut time = 0.0;
+        // One frame of the card for `shown` at the top of a 900-point page: its height.
+        let mut frame = |state: &mut State, shown: &PathBuf, events: Vec<Event>| -> f32 {
+            time += 1.0 / 60.0;
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 1400.0))), time: Some(time), events, ..Default::default() };
+            let mut toasts = orbiters_ui::toast::Toasts::default();
+            let mut h = 0.0;
+            let mut out = ctx.run_ui(input, |ui| {
+                let mut cx = Cx { ctl: &backend, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+                let top = ui.cursor().top();
+                card(ui, &mut cx, state, &project(shown));
+                h = ui.cursor().top() - top;
+            });
+            out.textures_delta.clear();
+            h
+        };
+        let press = |frame: &mut dyn FnMut(Vec<Event>) -> f32| {
+            // On the title, left of the guide's button.
+            let at = pos2(90.0, 32.0);
+            frame(vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+            frame(vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+            frame(vec![])
+        };
+
+        state.open(&ctx, a.clone());
+        let folded = frame(&mut state, &a, vec![]);
+        assert!(folded < 90.0, "folded when the project opens: only its heading ({folded})");
+        let open = press(&mut |e| frame(&mut state, &a, e));
+        assert!(open > folded + 150.0, "its heading's press shows what it holds ({folded} -> {open})");
+        assert_eq!(state.u6.unfolded.as_deref(), Some(a.as_path()));
+        let again = press(&mut |e| frame(&mut state, &a, e));
+        assert!((again - folded).abs() < 1.0, "a second press folds it ({again})");
+
+        press(&mut |e| frame(&mut state, &a, e));
+        state.open(&ctx, b.clone());
+        assert!(frame(&mut state, &b, vec![]) < 90.0, "another project opens with it folded");
+        press(&mut |e| frame(&mut state, &b, e));
+        state.panel_closing = true;
+        state.open(&ctx, b.clone());
+        assert!(frame(&mut state, &b, vec![]) < 90.0, "the same project opened again: folded again");
     }
 }

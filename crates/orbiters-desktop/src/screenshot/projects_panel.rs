@@ -67,6 +67,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "projects-u6-jobs",
         "projects-u6-damaged",
         "projects-u6-panel-avatar",
+        "projects-u6-folded",
         "projects-u6-packages",
         "projects-u6-panel-world",
         "projects-u6-editor-unverified",

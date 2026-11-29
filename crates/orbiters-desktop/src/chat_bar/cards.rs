@@ -261,7 +261,7 @@ impl ChatBar {
                     items.sort_by(|a, b| b.occupants.cmp(&a.occupants));
                     Ok(items)
                 }
-                Ok(Response::WorldError(e)) => Err(crate::overlay::worlds::go_words(&e)),
+                Ok(Response::WorldError(e)) => Err(e.words()),
                 Ok(_) => Err(tr("VRChat answered something unexpected.").to_string()),
                 Err(e) => Err(e),
             };
@@ -321,7 +321,7 @@ impl ChatBar {
                 Ok(Response::Went(Went::Direct)) => Ok(tr("Taking you there").to_string()),
                 Ok(Response::Went(Went::Started)) => Ok(tr("Starting VRChat").to_string()),
                 Ok(Response::Went(Went::Invited(_))) | Ok(Response::Invited) => Ok(tr("Invite sent").to_string()),
-                Ok(Response::WorldError(e)) => Err(crate::overlay::worlds::go_words(&e)),
+                Ok(Response::WorldError(e)) => Err(e.words()),
                 Ok(_) => Err(tr("VRChat answered something unexpected.").to_string()),
                 Err(e) => Err(e),
             };

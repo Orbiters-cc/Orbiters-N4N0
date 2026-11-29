@@ -299,22 +299,9 @@ enum GoTarget {
     Invite(orbiters_core::vrchat_api::WorldInstance),
 }
 
-/// Why Go there could not, in words.
-pub(crate) fn go_words(e: &crate::controller::vrchat_data::WorldError) -> String {
-    use crate::controller::vrchat_data::WorldError;
-    match e {
-        WorldError::AccountChanged => tr("Your VRChat account changed: try again."),
-        WorldError::SignInRequired => tr("Sign in to VRChat in Orbiters to go there."),
-        WorldError::InvalidWorld => tr("VRChat does not know this world."),
-        WorldError::NotListed => tr("That instance is no longer on the list: here it is again."),
-        WorldError::Full => tr("That instance is full now."),
-        WorldError::Closed => tr("That instance has closed."),
-        WorldError::NotJoinable => tr("You cannot join that instance."),
-        WorldError::BridgeBusy => tr("Orbiters' AI bridge is using VRChat with your account on this computer: go there once it is done."),
-        WorldError::NotStarted(e) => return tr!("VRChat could not be started there: {error}", error = e),
-        WorldError::Api(e) => return e.to_string(),
-    }
-    .to_string()
+/// Why Go there could not, in words ([`crate::controller::vrchat_data::WorldError::words`]).
+fn go_words(e: &crate::controller::vrchat_data::WorldError) -> String {
+    e.words()
 }
 
 /// Whether VRChat's log's instance (`46657~hidden(usr_…)~region(eu)~nonce(…)`) is the one the API named (it may leave

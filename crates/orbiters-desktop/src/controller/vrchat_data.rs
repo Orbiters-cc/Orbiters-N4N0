@@ -202,6 +202,26 @@ pub enum WorldError {
     Api(orbiters_core::vrchat_api::Error),
 }
 
+impl WorldError {
+    /// Why Go there, a join or an invite to oneself could not be done, in words (the overlay's Go there panel, the cards
+    /// of N4N0's answers).
+    pub fn words(&self) -> String {
+        match self {
+            WorldError::AccountChanged => tr("Your VRChat account changed: try again."),
+            WorldError::SignInRequired => tr("Sign in to VRChat in Orbiters to go there."),
+            WorldError::InvalidWorld => tr("VRChat does not know this world."),
+            WorldError::NotListed => tr("That instance is no longer on the list: here it is again."),
+            WorldError::Full => tr("That instance is full now."),
+            WorldError::Closed => tr("That instance has closed."),
+            WorldError::NotJoinable => tr("You cannot join that instance."),
+            WorldError::BridgeBusy => tr("Orbiters' AI bridge is using VRChat with your account on this computer: go there once it is done."),
+            WorldError::NotStarted(e) => return orbiters_i18n::tr!("VRChat could not be started there: {error}", error = e),
+            WorldError::Api(e) => return e.to_string(),
+        }
+        .to_string()
+    }
+}
+
 /// The instances a person may be sent to: those the last listing of a world showed joinable, and those made for their
 /// press. One per controller (it was one for the process: tests ran into each other's, BUILD-7).
 #[derive(Default)]

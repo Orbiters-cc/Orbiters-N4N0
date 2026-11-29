@@ -837,9 +837,9 @@ pub struct Snapshot {
     /// picker asked for, and the hit player's card.
     #[serde(default)]
     pub avatar_gun: crate::controller::avatar_gun::Status,
-    /// The signed-in VRChat account's world favourites, for Previous instances' star (controller/world_favorites.rs).
+    /// The signed-in VRChat account's world favourites, for Previous instances' star (`crate::world_favorites`, read by controller/world_favorites.rs).
     #[serde(default)]
-    pub world_favorites: crate::controller::world_favorites::Status,
+    pub world_favorites: crate::world_favorites::Status,
 }
 
 /// The shared 3D view as the service holds it: looking at the same capture together, each copy in front of its own viewer.

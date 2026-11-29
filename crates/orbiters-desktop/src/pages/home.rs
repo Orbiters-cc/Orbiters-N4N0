@@ -10,7 +10,7 @@ use super::{block, row_columns, section, section_up_to, Cx};
 use crate::ipc::N4n0Command;
 use crate::menu_host::MenuHost;
 use crate::overlay::menu_ui;
-use crate::overlay::orbit::panels::DropWhy;
+use crate::drop_link::DropWhy;
 use crate::state::StateAction;
 use egui::epaint::RectShape;
 use egui::{pos2, vec2, Align, Align2, Color32, CursorIcon, Id, Key, Layout, Painter, Pos2, Rect, Sense, Stroke, TextureId, Ui, UiBuilder, Vec2};

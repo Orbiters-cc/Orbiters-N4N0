@@ -349,8 +349,8 @@ impl Ears for VoiceProcess {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            // CREATE_NO_WINDOW, BELOW_NORMAL_PRIORITY_CLASS.
-            cmd.creation_flags(0x0800_0000 | 0x0000_4000);
+            // No console (`children::CONSOLE_WORKER`), BELOW_NORMAL_PRIORITY_CLASS.
+            cmd.creation_flags(crate::children::CONSOLE_WORKER | 0x0000_4000);
         }
         Ok(Box::new(VoiceChild::spawn(cmd, events, ended)?))
     }
@@ -360,8 +360,7 @@ impl VoiceChild {
     /// Starts `cmd` as N4N0's ears (the program itself, or a test's stand-in for it).
     fn spawn(mut cmd: Command, events: VoiceEvents, ended: VoiceEnded) -> anyhow::Result<Self> {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn()?;
-        crate::worker::keep_with_service(&child);
+        let mut child = crate::children::start(&mut cmd, "voice worker", crate::children::Tie::Job)?; // i18n: not shown (a process's role, in the log)
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");

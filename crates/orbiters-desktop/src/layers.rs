@@ -10,7 +10,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     // Data and what is on this computer: no service, no window.
     ("state", &[
         "audio_devices", "booster", "device", "gpu", "ipc", "keys", "language", "linux", "mac_display", "mailbox", "media", "member", "perf", "single", "startup", "state", "steamvr_start", "streams", "tracking", "views",
-        "words", "worker",
+        "words", "worker", "children",
     ]),
     ("bridge", &["bridge"]),
     // What the service does, with no interface.

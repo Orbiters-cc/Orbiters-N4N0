@@ -107,7 +107,7 @@ pub fn shot_in_child(exe: &std::path::Path, handle: isize, max_width: u32) -> Re
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = command.spawn().map_err(|e| failed(e.to_string()))?;
+    let mut child = crate::children::start(&mut command, "picture of VRChat's window", crate::children::Tie::Job).map_err(|e| failed(e.to_string()))?; // i18n: not shown (a process's role, in the log)
     let mut stdout = child.stdout.take().ok_or_else(|| failed("no output".into()))?; // i18n: not shown
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();

@@ -25,7 +25,7 @@ impl Guard {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        let mut child = command.spawn()?;
+        let mut child = crate::children::start(&mut command, "input guard", crate::children::Tie::Own)?; // i18n: not shown (a process's role, in the log)
         let stdin = child.stdin.take();
         Ok(Self { child, stdin })
     }
@@ -37,10 +37,23 @@ impl Guard {
     }
 }
 
+/// How long the guard has to leave once its standard input closed: it only brings up what is still down.
+const LEAVES_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl Drop for Guard {
-    /// The ordinary end: nothing is down by then, and its standard input closing sends it home.
+    /// The ordinary end: nothing is down by then, and its standard input closing sends it home. One that does not go within
+    /// [`LEAVES_WITHIN`] is ended: the bridge stops at Quit, and Quit never waits on a process of its own for ever.
     fn drop(&mut self) {
         self.stdin = None;
+        let until = std::time::Instant::now() + LEAVES_WITHIN;
+        while std::time::Instant::now() < until {
+            match self.child.try_wait() {
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                _ => return,
+            }
+        }
+        log_warn!("the input guard did not leave within {} s: ended", LEAVES_WITHIN.as_secs()); // i18n: not shown (a log's line)
+        let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
@@ -131,6 +144,43 @@ fn release_all(reading: &Reading) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1129 A: the bridge stops at Quit by dropping its guard, which waited for the guard's process without a limit;
+    /// a guard that did not leave held Quit, and the app, for ever. It is ended after its moment now.
+    #[test]
+    fn a_guard_that_does_not_leave_does_not_hold_quit() {
+        // A program that ignores its input closing and stays a minute.
+        #[cfg(windows)]
+        let mut command = {
+            use std::os::windows::process::CommandExt;
+            let mut command = Command::new("ping");
+            command.args(["-n", "60", "127.0.0.1"]).creation_flags(0x0800_0000);
+            command
+        };
+        #[cfg(unix)]
+        let mut command = {
+            let mut command = Command::new("sleep");
+            command.arg("60");
+            command
+        };
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let pid = child.id();
+        let stdin = child.stdin.take();
+        let guard = Guard { child, stdin };
+        let (done, dropped) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(guard);
+            let _ = done.send(());
+        });
+        assert!(dropped.recv_timeout(LEAVES_WITHIN + std::time::Duration::from_secs(5)).is_ok(), "dropping the guard returns");
+        #[cfg(windows)]
+        {
+            let listed = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().unwrap();
+            assert!(!String::from_utf8_lossy(&listed.stdout).contains(&pid.to_string()), "and its process is gone");
+        }
+        #[cfg(unix)]
+        let _ = pid;
+    }
 
     #[test]
     fn it_knows_what_is_still_down_when_its_input_ends() {

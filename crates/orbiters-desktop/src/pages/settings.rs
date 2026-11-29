@@ -2163,7 +2163,7 @@ fn orbit_camera(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core::s
 /// nothing yet; and the two things the tools beside the camera do too, from here: line up in VR (asked of the overlay through the fits' file, it
 /// begins where the camera's tools show next) and Reset (forgets the person's lining up of that avatar).
 fn camera_line_up(ui: &mut egui::Ui, snap: &Snapshot) {
-    use crate::overlay::orbit::camera_reckon::FitFrom;
+    use crate::camera_fits::FitFrom;
     let avatar = snap.n4n0.avatar_id.clone();
     let name = snap.n4n0.states.avatar_name.clone().filter(|_| snap.n4n0.states.avatar_id == avatar).or_else(|| avatar.clone());
     let fits = camera_fits();
@@ -2203,8 +2203,8 @@ fn camera_line_up(ui: &mut egui::Ui, snap: &Snapshot) {
 
 /// What the camera's lining up row says: for which avatar, who lined it up, whether Orbiters' own measure disagrees with the person's (only said:
 /// theirs is kept until they reset it), and whether a lining up waits for the headset.
-pub(super) fn camera_line_up_words(name: Option<&str>, from: Option<crate::overlay::orbit::camera_reckon::FitFrom>, disagreed: Option<crate::overlay::orbit::camera_reckon::Disagreement>, asked: bool) -> String {
-    use crate::overlay::orbit::camera_reckon::{FitFrom, DISAGREEMENTS_SAID};
+pub(super) fn camera_line_up_words(name: Option<&str>, from: Option<crate::camera_fits::FitFrom>, disagreed: Option<crate::camera_fits::Disagreement>, asked: bool) -> String {
+    use crate::camera_fits::{FitFrom, DISAGREEMENTS_SAID};
     let mut said = match (name, from) {
         (None, _) => tr("VRChat has not said which avatar you wear yet. Lining up is kept for the avatar worn.").to_string(),
         (Some(name), Some(FitFrom::Person)) => tr!("Lined up by you for {avatar}. Orbiters keeps it until you reset it.", avatar = name),
@@ -2223,11 +2223,11 @@ pub(super) fn camera_line_up_words(name: Option<&str>, from: Option<crate::overl
 }
 
 /// What Settings last read of the camera's fits, and when.
-static CAMERA_FITS: std::sync::Mutex<Option<(std::time::Instant, crate::overlay::orbit::camera_reckon::Fits)>> = std::sync::Mutex::new(None);
+static CAMERA_FITS: std::sync::Mutex<Option<(std::time::Instant, crate::camera_fits::Fits)>> = std::sync::Mutex::new(None);
 
 /// The camera's fits as the overlay keeps them, read again at most once a second while Settings shows them (the overlay writes the file).
-fn camera_fits() -> crate::overlay::orbit::camera_reckon::Fits {
-    use crate::overlay::orbit::camera_reckon::Fits;
+fn camera_fits() -> crate::camera_fits::Fits {
+    use crate::camera_fits::Fits;
     use orbiters_core::locks::Locked as _;
     let mut kept = CAMERA_FITS.locked();
     match kept.as_ref() {
@@ -2248,8 +2248,8 @@ pub(super) fn forget_camera_fits() {
 }
 
 /// Changes the fits' file (read fresh, written whole), and what Settings shows of it at once.
-fn change_camera_fits(change: impl FnOnce(&mut crate::overlay::orbit::camera_reckon::Fits)) {
-    let mut fits = crate::overlay::orbit::camera_reckon::Fits::load();
+fn change_camera_fits(change: impl FnOnce(&mut crate::camera_fits::Fits)) {
+    let mut fits = crate::camera_fits::Fits::load();
     change(&mut fits);
     fits.save();
     use orbiters_core::locks::Locked as _;

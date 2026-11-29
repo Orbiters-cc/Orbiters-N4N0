@@ -1144,7 +1144,7 @@ fn appearance_fits_in_every_language_and_font() {
 #[test]
 fn the_camera_s_lining_up_says_for_which_avatar_and_by_whom() {
     use super::camera_line_up_words as words;
-    use crate::overlay::orbit::camera_reckon::{Disagreement, FitFrom, DISAGREEMENTS_SAID};
+    use crate::camera_fits::{Disagreement, FitFrom, DISAGREEMENTS_SAID};
     assert!(words(Some("Velvet Fox"), Some(FitFrom::Person), None, false).contains("Velvet Fox"));
     assert!(words(Some("Velvet Fox"), Some(FitFrom::Person), None, false).starts_with("Lined up by you"));
     assert!(words(Some("Velvet Fox"), Some(FitFrom::Picture), None, false).starts_with("Measured by Orbiters"));
@@ -1164,7 +1164,7 @@ fn the_camera_s_lining_up_says_for_which_avatar_and_by_whom() {
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn the_camera_s_line_up_and_reset_work_from_settings() {
-    use crate::overlay::orbit::camera_reckon::{Fit, FitFrom, Fits};
+    use crate::camera_fits::{Fit, FitFrom, Fits};
     orbiters_ui::widgets::watch_controls();
     let id = "avtr_settings_line_up_test";
     let mut fits = Fits::default();

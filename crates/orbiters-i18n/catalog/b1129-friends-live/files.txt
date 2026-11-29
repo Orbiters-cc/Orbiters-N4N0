@@ -1,0 +1,4 @@
+# Batch 1129 stream B (2026-11-29): the friends list says when it does not follow VRChat, why, and Try again
+# (pages/launcher/behind.rs); the session VRChat ended said as that in the sign-in's note (pages/launcher/row.rs, area
+# launcher-ui, whose file this area does not cover: its new title is here).
+crates/orbiters-desktop/src/pages/launcher/behind.rs

@@ -36,6 +36,53 @@ pub enum LogEvent {
     /// the line's time (Unix seconds): `message` is the whole message, marker included. Any world can write one; what is
     /// done with it depends on the world the log joined.
     WorldLine { message: String, at: Option<u64> },
+    /// One of VRChat's menu pages appearing or going (`VP MainMenuWorlds OnPageShown()`, `VP MainMenuWorlds OnPageHidden()`),
+    /// with the line's time (Unix seconds). Only the page's name is kept: what may follow it (`?id=usr_…`) is not.
+    MenuPage { page: String, shown: bool, at: Option<u64> },
+}
+
+/// VRChat's Main Menu (the large one, opened from its Quick Menu, by a double press of the menu button or by a binding of its
+/// own) as its log says: VRChat says nothing over OSC of its menus, but its log names each page of the Main Menu as it shows
+/// and as it goes (`VP MainMenuSocial OnPageShown()`, measured on Enzo's logs of 2026-11-22 to 11-29). The Quick Menu's own
+/// pages are not named there, so this says when the Quick Menu is NOT what shows, never that it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MainMenu {
+    /// Its pages showing now: more than one while one slides in over another.
+    pub pages: std::collections::BTreeSet<String>,
+    /// When it last came up or went, as its line says (Unix seconds).
+    pub at: Option<u64>,
+    /// How many times it came up or went in this log: what follows it sees a change by this.
+    pub changes: u64,
+}
+
+impl MainMenu {
+    /// Whether VRChat's Main Menu is up, as its log last said.
+    pub fn up(&self) -> bool {
+        !self.pages.is_empty()
+    }
+
+    /// A page of it appeared or went.
+    fn page(&mut self, page: &str, shown: bool, at: Option<u64>) {
+        let was = self.up();
+        if shown {
+            self.pages.insert(page.to_string());
+        } else {
+            self.pages.remove(page);
+        }
+        if self.up() != was {
+            self.at = at;
+            self.changes += 1;
+        }
+    }
+
+    /// The world was left: whatever showed went with it.
+    fn gone(&mut self, at: Option<u64>) {
+        if self.up() {
+            self.pages.clear();
+            self.at = at;
+            self.changes += 1;
+        }
+    }
 }
 
 /// What a line of VRChat's log says of a sign-in.
@@ -138,6 +185,9 @@ pub struct WorldState {
     /// instance is only being joined (loading, spawning).
     #[serde(default)]
     pub arrived: bool,
+    /// VRChat's Main Menu, as the log last said ([`MainMenu`]).
+    #[serde(default)]
+    pub main_menu: MainMenu,
 }
 
 impl WorldState {
@@ -165,6 +215,8 @@ impl WorldState {
                 self.arrived = false;
                 self.players.clear();
                 self.avatars.clear();
+                // VRChat closes its menus for the load (its pages' "hidden" come just before, not always all of them).
+                self.main_menu.gone(None);
             }
             LogEvent::LocalPlayer { name } => {
                 self.local_player = Some(name.clone());
@@ -187,6 +239,11 @@ impl WorldState {
             }
             LogEvent::Video { url, at } => self.last_video = Some(VideoSeen { url: url.clone(), at: *at }),
             LogEvent::WorldLine { .. } => {}
+            LogEvent::MenuPage { page, shown, at } => {
+                if page.starts_with("MainMenu") {
+                    self.main_menu.page(page, *shown, *at);
+                }
+            }
         }
     }
 
@@ -297,6 +354,24 @@ const BEHAVIOUR: &[u8] = b"[Behaviour] ";
 const VIDEO: &[u8] = b"[Video Playback] Attempting to resolve URL '";
 const WORLD_LINE: &[u8] = orbiters_contracts::world_feedback::MARKER.as_bytes();
 
+const MENU_PAGE: &[u8] = b"VP ";
+
+/// `VP <page> OnPageShown()` and its kin ([`LogEvent::MenuPage`]): a page shows from `OnPageAboutToShow()` (it slides in from then) and
+/// is gone at `OnPageHidden()`. VRChat writes them at its level `Warning`, which a log at its default level keeps.
+fn menu_page(message: &[u8], line: &[u8]) -> Option<LogEvent> {
+    let rest = message.strip_prefix(MENU_PAGE)?;
+    let space = rest.iter().position(|&c| c == b' ')?;
+    let (page, step) = (&rest[..space], rest[space + 1..].trim_ascii_end());
+    let shown = match step {
+        b"OnPageAboutToShow()" | b"OnPageShown()" => true,
+        b"OnPageHidden()" => false,
+        _ => return None,
+    };
+    let named = !page.is_empty() && page.len() <= 64 && page.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_');
+    let stamp = std::str::from_utf8(line.get(..19)?).ok()?;
+    named.then(|| LogEvent::MenuPage { page: String::from_utf8_lossy(page).into_owned(), shown, at: crate::visited::log_time(stamp) })
+}
+
 /// The message of a line in VRChat's own shape ([`message_start`]).
 pub(crate) fn message(line: &[u8]) -> Option<&[u8]> {
     message_start(line).map(|start| &line[start..])
@@ -312,6 +387,9 @@ pub fn parse_line(line: &str) -> Option<LogEvent> {
 pub(crate) fn parse_bytes(line: &[u8]) -> Option<LogEvent> {
     let start = message_start(line)?;
     let message = &line[start..];
+    if message.starts_with(MENU_PAGE) {
+        return menu_page(message, line);
+    }
     if !message.starts_with(BEHAVIOUR) && !message.starts_with(VIDEO) && !message.starts_with(WORLD_LINE) {
         return None;
     }
@@ -739,6 +817,66 @@ mod tests {
         assert_eq!(parse_line(&format!("   {message}")), None, "a further line of a script's message");
         let long = format!("[N4N0-Feedback] {}", "x".repeat(orbiters_contracts::world_feedback::MAX_LINE));
         assert_eq!(parse_line(&line(&long)), None);
+    }
+
+    /// VRChat's Main Menu as its log tells it, in the order of Enzo's log of 2026-11-29 (01:38 and 02:03 to 02:05): opened from
+    /// the Quick Menu on Social, a tab to Worlds, a user's page over it, closed; opened again and gone with a world change.
+    #[test]
+    fn the_main_menu_is_up_from_its_first_page_shown_to_its_last_hidden() {
+        let recorded = [
+            "2026.11.29 01:38:13 Debug      -  [VRCTrackingManager] [IK Debug Log] Setting controller (ignoreTrackers: False) visibility: True",
+            "2026.11.29 01:38:13 Warning    -  VP MainMenuSocial OnPageAddedToStack()",
+            "2026.11.29 01:38:13 Warning    -  VP MainMenuSocial AboutToNavigate() MainMenuSocial",
+            "2026.11.29 01:38:13 Warning    -  VP MainMenuSocial Start()",
+            "2026.11.29 01:38:13 Warning    -  VP MainMenuSocial OnPageAboutToShow()",
+            "2026.11.29 01:38:13 Warning    -  VP MainMenuSocial OnPageShown()",
+            "2026.11.29 02:03:35 Warning    -  VP MainMenuSocial OnPageAboutToHide()",
+            "2026.11.29 02:03:35 Warning    -  VP MainMenuWorlds AboutToNavigate() MainMenuWorlds",
+            "2026.11.29 02:03:35 Warning    -  VP MainMenuWorlds OnPageAboutToShow()",
+            "2026.11.29 02:03:35 Warning    -  VP MainMenuSocial OnPageHidden()",
+            "2026.11.29 02:03:35 Warning    -  VP MainMenuWorlds OnPageShown()",
+            "2026.11.29 02:03:48 Warning    -  VP MainMenuUserDetails AboutToNavigate() MainMenuUserDetails?id=usr_8784f94a-27ed-4a3b-9c1d-112233445566",
+            "2026.11.29 02:03:48 Warning    -  VP MainMenuUserDetails OnPageAboutToShow()",
+            "2026.11.29 02:03:48 Warning    -  VP MainMenuWorlds OnPageHidden()",
+            "2026.11.29 02:03:58 Warning    -  VP MainMenuWorlds OnPageAboutToShow()",
+            "2026.11.29 02:03:58 Warning    -  VP MainMenuUserDetails OnPageHidden()",
+            "2026.11.29 02:03:58 Warning    -  VP MainMenuWorlds OnPageShown()",
+            "2026.11.29 02:04:10 Warning    -  VP QuickMenuSelectedUserVN OnPageShown()",
+            "2026.11.29 02:04:41 Warning    -  VP MainMenuWorlds OnWillCloseAllChildPages()",
+            "2026.11.29 02:04:41 Warning    -  VP MainMenuWorlds OnPageAboutToHide()",
+            "2026.11.29 02:04:41 Warning    -  VP MainMenuWorlds OnPageHidden()",
+            "2026.11.29 02:04:41 Warning    -  VP MainMenuWorlds OnPageHidden()",
+            "2026.11.29 02:04:41 Warning    -  VP MainMenuWorlds Finish()",
+        ];
+        let mut world = WorldState::default();
+        let mut seen = Vec::new();
+        for l in recorded {
+            if let Some(e) = parse_line(l) {
+                if let LogEvent::MenuPage { page, .. } = &e {
+                    assert!(!page.contains("usr_") && !page.contains('?'), "only the page's name: {page}");
+                }
+                world.apply(&e);
+            }
+            seen.push(world.main_menu.up());
+        }
+        // Up from its first page about to show, through the tabs and the page over them, to its last page hidden.
+        assert_eq!(seen.iter().position(|up| *up), Some(4));
+        assert!(seen[4..seen.len() - 3].iter().all(|up| *up), "{seen:?}");
+        assert!(!world.main_menu.up());
+        assert_eq!(world.main_menu.changes, 2, "up once, down once: a tab or a page over it is no change");
+        assert_eq!(world.main_menu.at, crate::visited::log_time("2026.11.29 02:04:41"));
+        // A Quick Menu page is no Main Menu.
+        assert!(matches!(parse_line(recorded[17]), Some(LogEvent::MenuPage { shown: true, .. })));
+        // Up again, and a world change takes it away whatever its pages said.
+        world.apply(&parse_line("2026.11.29 02:05:00 Warning    -  VP MainMenuLiveNowV2 OnPageShown()").unwrap());
+        assert!(world.main_menu.up());
+        world.apply(&LogEvent::LeftRoom);
+        assert!(!world.main_menu.up());
+        assert_eq!(world.main_menu.changes, 4);
+        // Not VRChat's shape, or another step: nothing.
+        assert_eq!(parse_line("VP MainMenuWorlds OnPageShown()"), None);
+        assert_eq!(parse_line(&line("VP MainMenuWorlds Start()")), None);
+        assert_eq!(parse_line(&line("VP Main Menu OnPageShown()")), None);
     }
 
     #[test]

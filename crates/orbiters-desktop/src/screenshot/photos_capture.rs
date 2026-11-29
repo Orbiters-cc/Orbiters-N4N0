@@ -50,6 +50,21 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         home: None,
         library: None,
     });
+    // Batch 2026-11-29 C: Settings › VR at the hold time for the wheel menu, as it comes.
+    scenarios.push(Scenario {
+        name: "settings-wheel-hold",
+        page: Page::Settings,
+        snapshot: idle.clone(),
+        frames: 120,
+        splash: false,
+        open_detail: false,
+        toasts: vec![],
+        pointer: None,
+        scroll: 0.0,
+        world: None,
+        home: None,
+        library: None,
+    });
     for name in NAMES {
         let mut snapshot = match name {
             "photos-capture-recording" | "photos-capture-recording-hidden" => snapshot_of(scenarios, "capture-recording"),

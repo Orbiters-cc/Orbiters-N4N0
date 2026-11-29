@@ -56,8 +56,45 @@ pub(super) const NAMES: [&str; 35] = [
     "launcher-sections-copy",
 ];
 
+/// Batch 1129 B: a signed-in account's list that does not follow VRChat, said at its head: waiting for Orbiters out of reach
+/// (the list kept from two days before), VRChat not answering, the live updates cut, a moment of connecting (quiet), the
+/// pointer on Try again; and a session VRChat ended (the list put away, said as that).
+pub(super) const BEHIND: [&str; 6] = ["launcher-behind-orbiters", "launcher-behind-vrchat", "launcher-behind-live", "launcher-behind-connecting", "launcher-behind-hover", "launcher-session-ended"];
+
+/// The sign-in as each of [`BEHIND`] has it.
+fn behind_login(s: &mut crate::state::Snapshot, name: &str) {
+    use crate::controller::vrchat_login::Status;
+    let me = orbiters_core::vrchat_api::User { id: "usr_00000000-0000-4000-8000-000000000000".into(), display_name: "Sample Me".into(), ..Default::default() };
+    // Verified for a made-up member, whom the scenario's service stands in as signed in to Orbiters (`vrchat_kept::member`).
+    let verified_for = Some(VerifiedFor { epoch: 1, member: "00000000000000000000000000000b29".into(), user: Some(me.id.clone()) });
+    s.vrchat_login = match name {
+        "launcher-behind-orbiters" | "launcher-behind-hover" => Status { waiting: true, restoring: true, known: Some(me), verified_for, ..Status::default() },
+        "launcher-behind-connecting" => Status { restoring: true, known: Some(me), verified_for, ..Status::default() },
+        "launcher-session-ended" => Status { known: Some(me.clone()), error: Some(orbiters_i18n::tr!("VRChat ended the session of {name}. Sign in again to use it here.", name = me.display_name)), verified_for, ..Status::default() },
+        _ => Status { allowed: true, user: Some(me), verified_for, ..Status::default() },
+    };
+}
+
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let base = scenarios[0].snapshot.clone();
+    for name in BEHIND {
+        let mut snapshot = base.clone();
+        behind_login(&mut snapshot, name);
+        scenarios.push(Scenario {
+            name,
+            page: Page::Home,
+            snapshot,
+            frames: 100,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: (name == "launcher-behind-hover").then_some(pos2(1025.0, 311.0)),
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
     // Settings' Play VRChat card (its launch options), scrolled to.
     // REQUEST15 4: the FPS booster's slider in Settings (scrolled down to its card).
     for (name, scroll) in [("launcher-settings", 1500.0), ("launcher-settings-2", 2000.0), ("launcher-settings-booster", 820.0)] {
@@ -589,6 +626,25 @@ pub(super) fn data(name: &str) -> LauncherState {
         }
         let groups: Vec<(String, String)> = s.groups.iter().filter(|g| g.kind == GroupKind::Favourite).map(|g| (g.id.clone(), g.name.clone())).collect();
         orbiters_core::launcher_feed::regroup(&mut s, &groups);
+    }
+    // Batch 1129 B: what the service says of a list that does not follow VRChat.
+    let behind = |since: i64, why: BehindWhy| Some(Behind { since: Some(since), why });
+    match name {
+        "launcher-behind-orbiters" | "launcher-behind-hover" => {
+            s.kept = Some(NOW - 2 * 86_400 - 3_000);
+            s.behind = behind(NOW - 2 * 86_400 - 3_000, BehindWhy::Orbiters);
+        }
+        "launcher-behind-vrchat" => s.behind = behind(NOW - 3 * 3_600, BehindWhy::Vrchat(orbiters_core::vrchat_api::Error::Unavailable.to_string())),
+        "launcher-behind-live" => s.behind = behind(NOW - 14 * 60, BehindWhy::Live),
+        "launcher-behind-connecting" => {
+            s.kept = Some(NOW - 40 * 60);
+            s.behind = behind(NOW - 40 * 60, BehindWhy::Connecting);
+        }
+        // VRChat ended the session: its list was put away (nobody's), Play alone.
+        "launcher-session-ended" => {
+            s = LauncherState { possible: Possible { play: true, ..Default::default() }, ..LauncherState::default() };
+        }
+        _ => {}
     }
     if name == "launcher-database" || name == "launcher-sections-copy" {
         // A VRCX copy: who and what was last known, nothing live.

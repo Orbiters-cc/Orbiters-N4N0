@@ -4,7 +4,9 @@
 //!
 //! **What cannot be known in VR, said plainly.** VRChat tells nothing about its menus (see [`super::detect`]), and no eye picture is read here. What is known is the button: VRChat's own
 //! bindings (`VRChat_Data/StreamingAssets/SteamVR`) put its `Menu` action on B (Index), Y and B (Touch and most others) and the application menu button (Vive, WMR), a short press being the
-//! Quick Menu and a held one the wheel. [`MenuButtons`] follows that and nothing more, so:
+//! Quick Menu and a held one the wheel (timed on SteamVR's own times of the press, [`ButtonRead`], against Settings' hold time). What else is known: VRChat's log
+//! names its Main Menu's pages as they show ([`MenuButtons::main_menu_said`]), its setting "Hold Quick Menu for Action Menu" ([`vrchat_hold_opens_wheel`]),
+//! and SteamVR says when the headset comes off. [`MenuButtons`] follows that and nothing more, so:
 //! - only one menu is open at a time, and each thing known to close one closes it here too (Enzo, 2026-11-07: "walking, opening another menu"): the Quick Menu goes with the left stick,
 //!   the other menu opening takes the first's place. Anything else that closes one leaves these out of step, as nothing says so: **the parts' close button says nothing is open** and puts that
 //!   right at once, and so does a world change, or a long time with no press and no laser on them.
@@ -29,12 +31,37 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// A press this long is the wheel's, shorter the Quick Menu's. VRChat does not publish it: to be confirmed in the headset.
-pub const HOLD: Duration = Duration::from_millis(500);
-/// When a press with the Quick Menu open closes it, in case it becomes a long one: as late as can be, so that hardly any short press lasts this long.
-pub const CLOSE_AHEAD: Duration = Duration::from_millis(380);
-/// With no press and no laser on them for this long the panels go, and nothing is taken to be open.
-pub const IDLE_OPEN: Duration = Duration::from_secs(300);
+/// A press this long is the wheel's, shorter the Quick Menu's, unless Settings says otherwise ([`orbiters_core::settings::OrbitSettings::wheel_hold`]).
+/// VRChat does not publish its own: to be confirmed in the headset.
+pub const HOLD: Duration = Duration::from_millis(orbiters_core::settings::OrbitSettings::DEFAULT_WHEEL_HOLD_MS as u64);
+/// When a press with the Quick Menu open closes it, in case it becomes a long one ([`close_ahead`]): as late as can be, so that hardly any short press lasts
+/// this long, and soon enough for VRChat to find its Quick Menu closed when the press becomes long (380 ms of 500 when it was found to work).
+pub fn close_ahead(hold: Duration) -> Duration {
+    Duration::from_millis((hold.as_millis() as u64 * 76).div_ceil(100))
+}
+/// With no press, no laser on them and nothing seen of VRChat's menu for this long, the panels go and nothing is taken to be open: VRChat says nothing of
+/// its menus, so a menu taken as open and never confirmed is let go rather than kept over what VRChat shows now (2026-11-29: from 300 s).
+pub const IDLE_OPEN: Duration = Duration::from_secs(60);
+
+/// One hand's menu button as SteamVR read it: held or not, and when that last changed (SteamVR's own time of the change, `fUpdateTime`, not the turn's:
+/// at 72 Hz a turn is 14 ms, and a busy one far more).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ButtonRead {
+    pub down: bool,
+    pub since: Instant,
+}
+
+impl ButtonRead {
+    /// What SteamVR said at `read`: `update_time` is the change's time relative to the read, in seconds (negative: before it). A time SteamVR did
+    /// not give (0, not a number, after the read) is the read's own; one far back is held to [`ButtonRead::FURTHEST`].
+    pub fn from_steamvr(down: bool, update_time: f32, read: Instant) -> Self {
+        let ago = if update_time.is_finite() && update_time < 0.0 { Duration::from_secs_f32(-update_time).min(Self::FURTHEST) } else { Duration::ZERO };
+        Self { down, since: read.checked_sub(ago).unwrap_or(read) }
+    }
+
+    /// The furthest back a change is believed: a turn is never late by more.
+    pub const FURTHEST: Duration = Duration::from_secs(2);
+}
 
 /// How far the left stick goes before the avatar walks, and for how long, as a thumb resting on it does not.
 const WALKS_AT: f32 = 0.5;
@@ -63,6 +90,13 @@ pub struct MenuButtons {
     main_menu: bool,
     /// The hand of the last press.
     last: Option<usize>,
+    /// When the last press began, as SteamVR timed it.
+    began: Option<Instant>,
+    /// How long a press is held to be the wheel's ([`HOLD`] unless Settings says otherwise).
+    hold: Duration,
+    /// VRChat opens its wheel on a held menu button (its setting "Hold Quick Menu for Action Menu", on unless turned off): off, a press of any length is the
+    /// Quick Menu's.
+    hold_opens_wheel: bool,
     /// Why `open` is what it is: the rule that last changed it (for the menu mismatch reports, [`crate::mismatch`]).
     why: &'static str,
 }
@@ -70,7 +104,7 @@ pub struct MenuButtons {
 impl Default for MenuButtons {
     fn default() -> Self {
         // Buttons taken as held: one already down when this starts presses nothing.
-        Self { open: Open::Closed, down: [true; 2], press: None, closed_ahead: None, toggle: None, main_menu: false, last: None, why: "start" }
+        Self { open: Open::Closed, down: [true; 2], press: None, closed_ahead: None, toggle: None, main_menu: false, last: None, began: None, hold: HOLD, hold_opens_wheel: true, why: "start" }
     }
 }
 
@@ -139,46 +173,97 @@ impl MenuButtons {
         self.toggle.take()
     }
 
+    /// How long a press is held to be the wheel's, and whether a held press opens VRChat's wheel at all (its own setting).
+    pub fn set_rule(&mut self, hold: Duration, hold_opens_wheel: bool) {
+        (self.hold, self.hold_opens_wheel) = (hold, hold_opens_wheel);
+    }
+
+    /// The hold now in force.
+    pub fn hold(&self) -> Duration {
+        self.hold
+    }
+
+    /// VRChat's log said its Main Menu came up (`up`) or went, in the second ending at `until` (its lines carry whole seconds). Up, the Quick Menu is not
+    /// what shows: what was taken as open goes, unless a press began after that second (that press is newer than what the log says, and its own rules
+    /// stand). Gone, nothing of it is left to close: the next short press opens the Quick Menu.
+    pub fn main_menu_said(&mut self, up: bool, until: Instant) {
+        if !up {
+            if std::mem::take(&mut self.main_menu) {
+                self.why = "VRChat's log said its Main Menu closed"; // i18n: not shown (a menu mismatch report's line)
+            }
+            return;
+        }
+        if self.began.is_some_and(|began| began > until) || self.press.is_some() {
+            return;
+        }
+        self.main_menu = true;
+        if matches!(self.open, Open::QuickMenu(_)) {
+            self.open = Open::Closed;
+            self.why = "VRChat's log said its Main Menu came up: the Quick Menu is not what shows"; // i18n: not shown (a menu mismatch report's line)
+        }
+    }
+
+    /// The headset came off: VRChat's menus are no longer looked at, and whatever comes on again is taken anew from the next press.
+    pub fn headset_off(&mut self) {
+        if self.open != Open::Closed {
+            self.reset();
+            self.why = "the headset was taken off"; // i18n: not shown (a menu mismatch report's line)
+        }
+    }
+
+    /// [`MenuButtons::step_read`] with each button's change taken at this turn: what a turn without SteamVR's times has.
     pub fn step(&mut self, down: [bool; 2], now: Instant) -> Open {
+        self.step_read(down.map(|down| ButtonRead { down, since: now }), now)
+    }
+
+    /// One turn: each hand's menu button as read, with SteamVR's time of its last change. A press is timed from its own press to its own release, never from
+    /// the turns that saw them: a turn late by a frame or a stall moves neither (VRChat times them on its own frames, independent of these).
+    pub fn step_read(&mut self, read: [ButtonRead; 2], now: Instant) -> Open {
+        let hold = self.hold;
+        // Off in VRChat, a held button never opens its wheel: every press is the Quick Menu's.
+        let wheel_at = if self.hold_opens_wheel { hold } else { Duration::MAX };
         for hand in 0..2 {
-            if down[hand] && !self.down[hand] && self.press.is_none() {
-                self.press = Some((hand, now, self.open == Open::Wheel(hand)));
+            if read[hand].down && !self.down[hand] && self.press.is_none() {
+                let began = read[hand].since.min(now);
+                self.press = Some((hand, began, self.open == Open::Wheel(hand)));
                 self.closed_ahead = None;
                 self.last = Some(hand);
+                self.began = Some(began);
             }
         }
         if let Some((hand, since, on_wheel)) = self.press {
-            let held = now.duration_since(since);
-            if down[hand] {
+            if read[hand].down {
+                let held = now.saturating_duration_since(since);
                 // Enzo: a long press with the Quick Menu open only closed it. VRChat opens its wheel for a press that finds its Quick Menu closed, and nothing here can open its wheel, so
                 // the Quick Menu is closed just before the press becomes a long one.
                 if let Open::QuickMenu(on) = self.open {
-                    if held >= CLOSE_AHEAD && !on_wheel && self.closed_ahead.is_none() {
+                    if self.hold_opens_wheel && held >= close_ahead(hold) && !on_wheel && self.closed_ahead.is_none() {
                         self.closed_ahead = Some(on);
                         self.toggle = Some(on);
                     }
                 }
                 // The wheel takes the place of what was open.
-                if held >= HOLD && !on_wheel {
-                    if self.open != Open::Wheel(hand) {
-                        self.why = "menu button held past HOLD (500 ms) with no wheel open on that hand: the wheel"; // i18n: not shown (a menu mismatch report's line)
-                    }
-                    self.open = Open::Wheel(hand);
-                    self.main_menu = false;
+                if held >= wheel_at && !on_wheel {
+                    self.wheel(hand);
                 }
             } else {
+                // Let go when SteamVR says it was, not when this turn saw it.
+                let held = read[hand].since.clamp(since, now.max(since)).saturating_duration_since(since);
                 // A slow short press after all: VRChat toggles its Quick Menu at the release, back open. It was to close.
-                if let Some(on) = self.closed_ahead.take().filter(|_| held < HOLD) {
+                if let Some(on) = self.closed_ahead.take().filter(|_| held < wheel_at) {
                     self.toggle = Some(on);
                 }
                 if on_wheel {
                     self.open = Open::Closed;
                     self.why = "menu button pressed and let go on that hand's open wheel: closed"; // i18n: not shown (a menu mismatch report's line)
-                } else if held < HOLD && std::mem::take(&mut self.main_menu) {
+                } else if held >= wheel_at {
+                    // Held long enough, and let go before a turn saw it so (a late turn): the wheel, as VRChat opened it while it was held.
+                    self.wheel(hand);
+                } else if std::mem::take(&mut self.main_menu) {
                     // VRChat's Main Menu was up: this press closed it, and nothing opened.
                     self.open = Open::Closed;
                     self.why = "short press with VRChat's Main Menu taken as up: it closed, nothing opened"; // i18n: not shown (a menu mismatch report's line)
-                } else if held < HOLD {
+                } else {
                     self.why = match self.open {
                         Open::Wheel(_) => "short press with a wheel open: the wheel closed", // i18n: not shown (a menu mismatch report's line)
                         open if open == Open::QuickMenu(hand) => "short press on the Quick Menu's own hand: closed", // i18n: not shown (a menu mismatch report's line)
@@ -195,9 +280,61 @@ impl MenuButtons {
                 self.press = None;
             }
         }
-        self.down = down;
+        self.down = read.map(|r| r.down);
         self.open
     }
+
+    /// The press on `hand` is the wheel's: it takes the place of what was open.
+    fn wheel(&mut self, hand: usize) {
+        if self.open != Open::Wheel(hand) {
+            self.why = "menu button held past the hold time with no wheel open on that hand: the wheel"; // i18n: not shown (a menu mismatch report's line)
+        }
+        self.open = Open::Wheel(hand);
+        self.main_menu = false;
+    }
+}
+
+/// VRChat's setting "Hold Quick Menu for Action Menu" for a SteamVR controller type (`VRC_BINDING_STEAMVR_<TOUCH|INDEX>_HOLD_QM`, Enzo's: 1 on both,
+/// read 2026-11-29): off, a held menu button does not open VRChat's wheel. `None` where it has no such setting or it cannot be read: VRChat's default, on.
+fn vrchat_hold_opens_wheel(controller: &str) -> Option<bool> {
+    let name = hold_qm_value(controller)?;
+    vrchat_dword(name).map(|v| v != 0)
+}
+
+/// The registry value that holds it, by SteamVR's controller type.
+fn hold_qm_value(controller: &str) -> Option<&'static str> {
+    match controller {
+        "oculus_touch" => Some("VRC_BINDING_STEAMVR_TOUCH_HOLD_QM_h2199240096"), // i18n: not shown (a registry value name)
+        "knuckles" => Some("VRC_BINDING_STEAMVR_INDEX_HOLD_QM_h3878045915"), // i18n: not shown (a registry value name)
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn vrchat_dword(name: &str) -> Option<u32> {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    if cfg!(test) {
+        // Tests never read the person's registry.
+        return None;
+    }
+    let (mut value, mut size) = (0u32, 4u32);
+    // SAFETY: the buffer and its size are valid for the call, and the type asked for is that size.
+    let status = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from("Software\\VRChat\\VRChat"), &HSTRING::from(name), RRF_RT_REG_DWORD, None, Some(&mut value as *mut u32 as *mut _), Some(&mut size)) };
+    status.is_ok().then_some(value)
+}
+
+#[cfg(target_os = "linux")]
+fn vrchat_dword(name: &str) -> Option<u32> {
+    if cfg!(test) {
+        return None;
+    }
+    orbiters_core::proton::vrchat()?.prefix.vrchat_registry().u32(name)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn vrchat_dword(_name: &str) -> Option<u32> {
+    None
 }
 
 /// What the VR menus last noted for the menu mismatch reports.
@@ -1644,6 +1781,12 @@ pub struct OrbitVr {
     tune: Tune,
     tune_seen: Option<std::time::SystemTime>,
     tune_read: Instant,
+    /// VRChat opens its wheel on a held menu button, as its setting for the controllers in hand says (read with the tune, once a second).
+    hold_opens_wheel: bool,
+    /// The rule of the menu button last written to the log.
+    rule_noted: Option<(Duration, bool)>,
+    /// The count of VRChat's Main Menu's changes its log said last ([`orbiters_core::vrchat_log::MainMenu::changes`]).
+    main_menu_changes: Option<u64>,
     aligning: Option<Aligning>,
     /// Each part on its spring.
     jelly: HashMap<Zone, Jelly>,
@@ -1755,6 +1898,9 @@ impl OrbitVr {
             tune: Tune::read().unwrap_or_default(),
             tune_seen: None,
             tune_read: now,
+            hold_opens_wheel: true,
+            rule_noted: None,
+            main_menu_changes: None,
             aligning: None,
             jelly: HashMap::new(),
             smooth: None,
@@ -1864,6 +2010,12 @@ impl OrbitVr {
             cx.backend.orbit_status(status.clone());
             self.told = Some(status);
         }
+    }
+
+    /// The headset came off (SteamVR's proximity sensor): nothing is taken as open any more.
+    pub fn headset_off(&mut self) {
+        crate::mismatch::note("vr: the headset came off", String::new); // i18n: not shown (a menu mismatch report's line)
+        self.buttons.headset_off();
     }
 
     /// With [`Tune::align`]: the free hand's grip holds the plane; letting go saves where it lies on the hand that holds the menu.
@@ -1979,12 +2131,37 @@ impl OrbitVr {
                 self.tune_seen = seen;
                 self.tune = Tune::read().unwrap_or_default();
             }
+            // VRChat's own switch for its wheel on a held menu button, for the controllers in hand (read as its turning setting is).
+            let controller = [ControllerRole::RightHand, ControllerRole::LeftHand].into_iter().find_map(|role| cx.steamvr.controller_index(role).and_then(|d| cx.steamvr.string_property(d, vr::prop::CONTROLLER_TYPE)));
+            self.hold_opens_wheel = controller.as_deref().and_then(vrchat_hold_opens_wheel).unwrap_or(true);
         }
-        let down = if cx.input_read { cx.actions.orbit_menu_buttons(cx.steamvr) } else { [false; 2] };
+        let rule = (settings.wheel_hold(), self.hold_opens_wheel);
+        if self.rule_noted != Some(rule) {
+            self.rule_noted = Some(rule);
+            super::super::vr_log::line(&format!("buttons: the wheel after {} ms held, VRChat opens it on a hold: {}", rule.0.as_millis(), rule.1)); // i18n: not shown (a log's line)
+        }
+        self.buttons.set_rule(rule.0, rule.1);
+        // VRChat's Main Menu, as its log says (a Quick Menu button, a double press, a binding of its own opened it): the Quick Menu is not what shows.
+        let said = &cx.snap.vrchat.world.main_menu;
+        if self.main_menu_changes != Some(said.changes) {
+            let first = self.main_menu_changes.is_none();
+            self.main_menu_changes = Some(said.changes);
+            // Its line's second, as an instant of this clock: the end of that second, as the line says no better.
+            let until = said.at.and_then(|at| std::time::UNIX_EPOCH.checked_add(Duration::from_secs(at + 1))).map_or(now, |end| match end.duration_since(std::time::SystemTime::now()) {
+                Ok(ahead) => now + ahead,
+                Err(behind) => now.checked_sub(behind.duration()).unwrap_or(now),
+            });
+            crate::mismatch::note("vrchat: Main Menu up (its log)", || format!("{} {}", said.up(), if first { "(as found)" } else { "" })); // i18n: not shown (a menu mismatch report's line)
+            super::super::vr_log::line(&format!("buttons: VRChat's log says its Main Menu is {}, taken as {:?}", if said.up() { "up" } else { "closed" }, self.buttons.open())); // i18n: not shown (a log's line)
+            self.buttons.main_menu_said(said.up(), until);
+        }
+        let read = if cx.input_read { cx.actions.orbit_menu_buttons(cx.steamvr) } else { [(false, 0.0); 2] };
+        let reads = read.map(|(down, update)| ButtonRead::from_steamvr(down, update, now));
+        let down = read.map(|(down, _)| down);
         if cx.input_read {
             crate::mismatch::note_change("input: menu buttons [left, right]", &mut self.noted.down, down); // i18n: not shown (a menu mismatch report's line)
             crate::mismatch::note_change("input: triggers [left, right]", &mut self.noted.triggers, cx.actions.triggers()); // i18n: not shown (a menu mismatch report's line)
-            self.buttons.step(down, now);
+            self.buttons.step_read(reads, now);
             if let Some(hand) = self.buttons.quick_menu_to_toggle() {
                 super::super::vr_log::line(&format!("buttons: toggling VRChat's Quick Menu on hand {hand}, open {:?}", self.buttons.open())); // i18n: not shown (a log's line)
                 self.osc_toggle.toggle(hand, now, cx.snap.settings.osc.vrchat_port);
@@ -2322,7 +2499,7 @@ impl OrbitVr {
             self.pointing_since = now;
         }
         if now.duration_since(self.pointing_since) >= IDLE_OPEN {
-            self.buttons.reset_because("no press and no laser on our parts for IDLE_OPEN (300 s)"); // i18n: not shown (a menu mismatch report's line)
+            self.buttons.reset_because("no press, no laser on our parts and nothing seen of VRChat's menu for IDLE_OPEN (60 s)"); // i18n: not shown (a menu mismatch report's line)
         }
         // The pointer: the hand that pressed stays; else the right, else the left. A hand that lets go off every part is
         // the pointer until its up is delivered, where it last was (OVERLAY-25: a slider stayed held).
@@ -2459,10 +2636,16 @@ impl OrbitVr {
                 if self.qm_clicks.step(self.block.blocked(), triggers, pointing) {
                     super::super::vr_log::line("quick menu: VRChat got a click: looking whether its Quick Menu is still there"); // i18n: not shown (a log's line)
                     self.qm_check.clicked(now);
+                    // Someone is at VRChat's menu: not a menu forgotten (IDLE_OPEN).
+                    self.pointing_since = now;
                 }
             }
         }
         if let Some(found) = self.qm_sight.as_mut().and_then(|s| s.take()) {
+            if matches!(open, Open::QuickMenu(_)) && found.is_some_and(|n| n >= super::qm_buttons::SEEN_AT_LEAST) {
+                // Seen there: what is taken as open is so (IDLE_OPEN).
+                self.pointing_since = now;
+            }
             let verdict = self.qm_check.found(found, matches!(open, Open::QuickMenu(_)));
             super::super::vr_log::line(&format!("quick menu: tabs found {found:?} in the eye's picture, taken as {open:?}, looked after {:?}, verdict {verdict:?}", self.qm_check.why())); // i18n: not shown (a log's line)
             match (verdict, open) {
@@ -3254,6 +3437,132 @@ mod tests {
         }
     }
 
+    /// A press read with SteamVR's times: `(hand, down at, up at)` in ms, the turns at `turns` (ms) and SteamVR telling each change at its own time.
+    fn run_read(buttons: &mut MenuButtons, t0: Instant, press: (usize, u64, u64), turns: &[u64]) -> Open {
+        let (hand, from, to) = press;
+        let mut open = buttons.open();
+        for &ms in turns {
+            let read: [ButtonRead; 2] = std::array::from_fn(|h| {
+                let down = h == hand && (from..to).contains(&ms);
+                // The last change at or before this turn: SteamVR's `fUpdateTime`, as the age the read gives.
+                let changed = if h != hand || ms < from { 0 } else if ms < to { from } else { to };
+                let update = -((ms - changed) as f32) / 1000.0;
+                ButtonRead::from_steamvr(down, update, at(t0, ms))
+            });
+            open = buttons.step_read(read, at(t0, ms));
+        }
+        open
+    }
+
+    /// Enzo (2026-11-29): "I often get the Quick Menu's overlay when I wanted the wheel". The press is timed on SteamVR's own times of its press and its release,
+    /// not on the turns that saw them: a turn late by a frame or a stall changes nothing, either side of the hold.
+    #[test]
+    fn a_press_is_timed_on_steamvrs_times_not_on_late_turns() {
+        let t0 = Instant::now();
+        let hold = HOLD.as_millis() as u64;
+        // At 72 Hz, turns every 14 ms; a press either side of the hold by 15 ms.
+        let frames: Vec<u64> = (0..200).map(|k| k * 14).collect();
+        assert_eq!(run_read(&mut fresh(t0), t0, (1, 100, 100 + hold - 15), &frames), Open::QuickMenu(1));
+        assert_eq!(run_read(&mut fresh(t0), t0, (1, 100, 100 + hold + 15), &frames), Open::Wheel(1));
+        // A busy turn: the release (20 ms before the hold) is seen 300 ms late. By the turns it was long; by SteamVR it was short, the Quick Menu.
+        let late = [0, 14, 100, 114, 100 + hold + 280, 100 + hold + 300];
+        assert_eq!(run_read(&mut fresh(t0), t0, (0, 100, 100 + hold - 20), &late), Open::QuickMenu(0));
+        let mut by_turns = fresh(t0);
+        assert_eq!(run(&mut by_turns, t0, &[], 0), Open::Closed);
+        for ms in late {
+            by_turns.step([(100..100 + hold - 20).contains(&ms), false], at(t0, ms));
+        }
+        assert_eq!(by_turns.open(), Open::Wheel(0), "what timing by the turns made of it");
+        // The press itself seen late (a stall when it began): the hold counts from SteamVR's time of it, and the wheel comes when VRChat's did.
+        let stalled = [0, 14, 100 + 250, 100 + hold + 5];
+        let mut b = fresh(t0);
+        assert_eq!(run_read(&mut b, t0, (1, 100, 5000), &stalled), Open::Wheel(1), "held past the hold from its own press");
+        // A press both begun and let go between two turns that saw it: still the Quick Menu, at once.
+        assert_eq!(run_read(&mut fresh(t0), t0, (1, 100, 220), &[0, 99, 150, 400]), Open::QuickMenu(1));
+    }
+
+    #[test]
+    fn steamvrs_time_of_a_change_is_believed_within_reason() {
+        let read = Instant::now() + Duration::from_secs(10);
+        let ago = read - ButtonRead::from_steamvr(true, -0.05, read).since;
+        assert!(ago.abs_diff(Duration::from_millis(50)) < Duration::from_micros(1), "{ago:?}");
+        for nonsense in [0.0, 0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(ButtonRead::from_steamvr(true, nonsense, read).since, read, "{nonsense}");
+        }
+        assert_eq!(ButtonRead::from_steamvr(false, -40.0, read).since, read - ButtonRead::FURTHEST);
+    }
+
+    /// Settings' hold time, and VRChat's own switch: with "Hold Quick Menu for Action Menu" off, a held button is the Quick Menu's, and nothing is closed
+    /// ahead of a wheel that will not come.
+    #[test]
+    fn the_hold_is_the_settings_and_vrchats_switch_is_followed() {
+        let t0 = Instant::now();
+        let mut b = fresh(t0);
+        b.set_rule(Duration::from_millis(600), true);
+        assert_eq!(run(&mut b, t0, &[(1, 100, 650)], 800), Open::QuickMenu(1), "550 ms is short at 600");
+        assert_eq!(run(&mut b, t0, &[(1, 900, 950)], 1000), Open::Closed);
+        assert_eq!(run(&mut b, t0, &[(1, 1100, 1720)], 1800), Open::Wheel(1));
+        let mut b = fresh(t0);
+        b.set_rule(HOLD, false);
+        assert_eq!(run(&mut b, t0, &[(0, 100, 200)], 300), Open::QuickMenu(0));
+        assert_eq!(run(&mut b, t0, &[(1, 400, 1400)], 1500), Open::QuickMenu(1), "a second held: still the Quick Menu, on that hand");
+        assert_eq!(b.quick_menu_to_toggle(), None, "nothing closed ahead of a wheel that will not come");
+        // Settings' value is held within its range.
+        let mut settings = orbiters_core::settings::OrbitSettings::default();
+        assert_eq!(settings.wheel_hold(), HOLD);
+        settings.vr_wheel_hold_ms = 5;
+        assert_eq!(settings.wheel_hold(), Duration::from_millis(250));
+        assert_eq!(hold_qm_value("oculus_touch"), Some("VRC_BINDING_STEAMVR_TOUCH_HOLD_QM_h2199240096"));
+        assert_eq!(hold_qm_value("vive_controller"), None, "no such switch: VRChat's default");
+        assert_eq!(vrchat_hold_opens_wheel("oculus_touch"), None, "tests read no registry");
+    }
+
+    /// Enzo's report of 2026-11-28 02:04 (menu should be off, ours taken as the Quick Menu): the Quick Menu opened by a 136 ms press, a click in it, and
+    /// VRChat's log 3 s later: `VP MainMenuWorlds OnPageShown()`. Nothing took the Quick Menu's parts away; its Main Menu stood there with them over it.
+    #[test]
+    fn the_main_menu_in_vrchats_log_takes_the_quick_menus_parts_away() {
+        let t0 = Instant::now();
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(0, 100, 236)], 300), Open::QuickMenu(0));
+        // The log's line, read a second after its own second.
+        b.main_menu_said(true, at(t0, 3300));
+        assert_eq!(b.open(), Open::Closed, "the Quick Menu is not what shows");
+        // The menu button now closes VRChat's Main Menu and opens nothing; the press after opens the Quick Menu.
+        assert_eq!(run(&mut b, t0, &[(0, 5000, 5100)], 5200), Open::Closed);
+        assert_eq!(run(&mut b, t0, &[(0, 5300, 5400)], 5500), Open::QuickMenu(0));
+        // Closed by its own X instead: the log says so, and the next press opens the Quick Menu (not taken as closing a Main Menu long gone).
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(1, 100, 200)], 300), Open::QuickMenu(1));
+        b.main_menu_said(true, at(t0, 1000));
+        b.main_menu_said(false, at(t0, 4000));
+        assert_eq!(run(&mut b, t0, &[(1, 5000, 5100)], 5200), Open::QuickMenu(1));
+        // Opened straight by a double press: the second press closed ours, and the log only says it is so.
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(0, 100, 180), (0, 260, 340)], 400), Open::Closed);
+        b.main_menu_said(true, at(t0, 1000));
+        assert_eq!(run(&mut b, t0, &[(0, 2000, 2100)], 2200), Open::Closed, "closes the Main Menu");
+        // A line older than the last press says nothing of what that press did.
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(1, 2500, 2600)], 2700), Open::QuickMenu(1));
+        b.main_menu_said(true, at(t0, 2000));
+        assert_eq!(b.open(), Open::QuickMenu(1), "a Main Menu of before that press");
+        // While a press is under way, its own release decides.
+        let mut b = fresh(t0);
+        b.step([false, true], at(t0, 3000));
+        b.main_menu_said(true, at(t0, 3500));
+        assert_eq!(b.step([false, false], at(t0, 3100)), Open::QuickMenu(1));
+    }
+
+    #[test]
+    fn the_headset_coming_off_closes_what_was_taken_as_open() {
+        let t0 = Instant::now();
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(0, 100, 200)], 300), Open::QuickMenu(0));
+        b.headset_off();
+        assert_eq!(b.open(), Open::Closed);
+        assert_eq!(run(&mut b, t0, &[(0, 400, 500)], 600), Open::QuickMenu(0), "the next press opens it, not inside out");
+    }
+
     /// Enzo: "When long clicking on the hand wheel menu button while the quick menu is open, it doesn't open the wheel menu but just closes the quick menu".
     #[test]
     fn a_long_press_closes_the_quick_menu_ahead_of_the_wheel() {
@@ -3266,25 +3575,27 @@ mod tests {
             assert_eq!(b.open(), Open::QuickMenu(1));
             assert_eq!(b.quick_menu_to_toggle(), None);
         };
+        let (ahead, hold) = (close_ahead(HOLD).as_millis() as u64, HOLD.as_millis() as u64);
+        assert!(200 < ahead && ahead < hold);
         // Long: closed just before it becomes long, once, and then it is the wheel.
         let mut b = MenuButtons::default();
         open_quick(&mut b);
         b.step([false, true], at(1000));
         b.step([false, true], at(1200));
         assert_eq!(b.quick_menu_to_toggle(), None, "a short press is no business of this");
-        b.step([false, true], at(1000 + CLOSE_AHEAD.as_millis() as u64));
+        b.step([false, true], at(1000 + ahead));
         assert_eq!(b.quick_menu_to_toggle(), Some(1));
-        b.step([false, true], at(1450));
+        b.step([false, true], at(1000 + hold - 5));
         assert_eq!(b.quick_menu_to_toggle(), None, "once");
-        assert_eq!(b.step([false, true], at(1500)), Open::Wheel(1));
-        assert_eq!(b.step([false, false], at(1600)), Open::Wheel(1));
+        assert_eq!(b.step([false, true], at(1000 + hold)), Open::Wheel(1));
+        assert_eq!(b.step([false, false], at(1000 + hold + 100)), Open::Wheel(1));
         // A slow short one: VRChat opens it again at the release, so it is told again; what is open is nothing.
         let mut b = MenuButtons::default();
         open_quick(&mut b);
         b.step([false, true], at(1000));
-        b.step([false, true], at(1400));
+        b.step([false, true], at(1000 + hold - 10));
         assert_eq!(b.quick_menu_to_toggle(), Some(1));
-        assert_eq!(b.step([false, false], at(1450)), Open::Closed);
+        assert_eq!(b.step([false, false], at(1000 + hold - 5)), Open::Closed);
         assert_eq!(b.quick_menu_to_toggle(), Some(1));
         // A quick one: VRChat closes it itself, as ever.
         let mut b = MenuButtons::default();

@@ -1191,6 +1191,11 @@ impl super::Controller {
             self.calls_access_denied(token);
             return;
         }
+        // Something shared with the member (a 3D picture, a picture): read at once (controller/shared_inbox.rs).
+        if event == "capture_shared" {
+            self.shared_inbox_told();
+            return;
+        }
         // The shared 3D view's events come on the same stream.
         if event.starts_with("share_") {
             self.shared_view_event(event, &v);
@@ -1702,6 +1707,19 @@ mod tests {
         let features = std::collections::BTreeMap::from([(orbiters_core::features::N4N0_CALLS.to_string(), allowed)]);
         ctl.calls_access_checked(orbiters_core::account::Server::current(), Some("42"), "orbit-test", Some(&features));
         ctl
+    }
+
+    /// Batch 1129 H: Orbiters says on the stream that something was shared with the member: what is shared is read at once
+    /// (controller/shared_inbox.rs), whatever calls are; an event of another credential reaches nobody.
+    #[test]
+    fn a_share_said_on_the_stream_is_read_at_once_for_the_account_signed_in() {
+        let ctl = signed_in_controller(false);
+        let rest = ctl.rest("shared-inbox", |s| crate::controller::rest::Part::of(&s.account));
+        ctl.on_call_event("capture_shared", json!({ "v": 1, "type": "capture", "id": 12, "grant": 41 }), "orbit-someone-else");
+        assert!(!rest.wait(Some(Duration::ZERO)), "another credential's event");
+        ctl.on_call_event("capture_shared", json!({ "v": 1, "type": "capture", "id": 12, "grant": 41 }), "orbit-test");
+        assert!(rest.wait(Some(Duration::ZERO)), "read at once, with calls off for this account");
+        assert!(ctl.view().n4n0.calls.call.is_none(), "it is no call");
     }
 
     /// A friend's call rings, as the server's stream brings it (with a relay, so an answer goes to the worker at once).

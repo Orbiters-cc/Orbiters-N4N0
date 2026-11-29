@@ -24,6 +24,68 @@ use orbiters_core::visited::Present;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Where a share to one person stands for whoever made it (contracts `Docs/capture-sharing.md`, Delivery).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    /// Still being sent (its upload, or the grant asked for): it does not exist for them yet.
+    Sending,
+    Is(shares::Delivery),
+}
+
+const STAND_SENDING: &str = mark("Sending: {names}. They will see it once it is uploaded.");
+const STAND_SENT: &str = mark("Sent, not delivered yet: {names}");
+const STAND_DELIVERED: &str = mark("Delivered, not opened yet: {names}");
+const STAND_OPENED: &str = mark("Opened: {names}");
+/// Under "Sent", the same for everyone: whether a VRChat account belongs to an Orbiters member is never said.
+const STAND_SENT_HINT: &str = mark("They will see it in Photos & captures once their VRChat account is linked to their Orbiters account.");
+
+fn standing_text(standing: Standing) -> Option<&'static str> {
+    Some(match standing {
+        Standing::Sending => STAND_SENDING,
+        Standing::Is(shares::Delivery::Sent) => STAND_SENT,
+        Standing::Is(shares::Delivery::Delivered) => STAND_DELIVERED,
+        Standing::Is(shares::Delivery::Seen) => STAND_OPENED,
+        // An Orbiters from before says nothing of it: nothing is made up.
+        Standing::Is(shares::Delivery::Unknown) => return None,
+    })
+}
+
+/// One person's line (their chip's hover text); "Sent" with its hint.
+fn standing_line(standing: Standing, name: &str) -> Option<String> {
+    let line = standing_text(standing).map(|t| orbiters_i18n::fill(tr(t), &[("names", &name)]))?;
+    Some(match standing {
+        Standing::Is(shares::Delivery::Sent) => format!("{line}. {}", tr(STAND_SENT_HINT)),
+        _ => line,
+    })
+}
+
+/// The lines under the chips: one per standing, in the order a share goes, naming who stands there. Names are other
+/// people's words: only shown.
+fn standing_lines(shown: &[(Standing, &str)]) -> Vec<(Standing, String)> {
+    let order = [
+        Standing::Sending,
+        Standing::Is(shares::Delivery::Sent),
+        Standing::Is(shares::Delivery::Delivered),
+        Standing::Is(shares::Delivery::Seen),
+    ];
+    order
+        .into_iter()
+        .filter_map(|standing| {
+            let names: Vec<&str> = shown.iter().filter(|(s, _)| *s == standing).map(|(_, n)| *n).collect();
+            let text = standing_text(standing)?;
+            (!names.is_empty()).then(|| (standing, orbiters_i18n::fill(tr(text), &[("names", &names.join(", "))])))
+        })
+        .collect()
+}
+
+fn standing_color(standing: Standing) -> Color32 {
+    match standing {
+        Standing::Sending | Standing::Is(shares::Delivery::Sent) | Standing::Is(shares::Delivery::Unknown) => theme::fg_4(),
+        Standing::Is(shares::Delivery::Delivered) => theme::OK,
+        Standing::Is(shares::Delivery::Seen) => theme::OK,
+    }
+}
+
 /// Use the shared press activation, with the keyboard's and the accessibility tools' clicks, never a held key's repeats
 /// (what this window presses makes public, shares and unshares).
 pub fn pressed(response: egui::Response) -> bool {
@@ -765,7 +827,7 @@ impl Dialog {
                 if let Some(entry) = self.rollback.take() {
                     self.entry = entry;
                 }
-                let from = self.entry.remote.as_ref().and_then(|i| i.from.as_ref()).map(|p| p.name.clone());
+                let from = self.entry.remote.as_ref().and_then(|i| i.from.as_ref()).map(|p| p.name.clone()).filter(|n| !n.trim().is_empty());
                 self.notice = Some(match from {
                     Some(from) => tr!("Request sent: {from} decides", from = from),
                     None => tr("Request sent: the person who shared it decides").to_string(),
@@ -1429,7 +1491,7 @@ impl Dialog {
                 },
                 Some(Action::Unshare(_)) => tr("Updating who sees it…").to_string(),
                 Some(Action::Share(_)) if !mine => match item.as_ref().and_then(|i| i.from.as_ref()) {
-                    Some(from) => tr!("Asking {name}…", name = from.name),
+                    Some(from) => tr!("Asking {name}…", name = from.shown_name()),
                     None => tr("Asking them…").to_string(),
                 },
                 Some(Action::Share(s)) => match self.stage {
@@ -1540,8 +1602,8 @@ impl Dialog {
                     let tex = from.avatar_url.as_ref().filter(|_| !self.fixture_active).and_then(|url| {
                         self.pictures.get(ui.ctx(), &crate::worlds::Picture::Remote { world_id: format!("person-{}", from.id), url: url.clone(), large: false })
                     });
-                    widgets::avatar(&p, ar, tex.as_ref(), &from.name);
-                    let t = Txt::new(tr!("from {name}", name = from.name), 12.5).weight(weight::MEDIUM).color(theme::fg_2());
+                    widgets::avatar(&p, ar, tex.as_ref(), from.shown_name());
+                    let t = Txt::new(tr!("from {name}", name = from.shown_name()), 12.5).weight(weight::MEDIUM).color(theme::fg_2());
                     widgets::text_truncated(&p, pos2(ar.right() + 6.0, at.y), Align2::LEFT_CENTER, &t, (at.x + max_w - ar.right() - 6.0).max(10.0));
                     return;
                 }
@@ -1601,6 +1663,8 @@ impl Dialog {
             chips.push((C::Grant(id.clone()), Chip::new(name).person(tex.as_ref()).removable(!on_way).enabled(!busy).id_salt(("grant", id))));
             coming.push(on_way);
         }
+        // Where each share stands, said on its chip and in the lines under them.
+        let standing: Vec<Standing> = item.grants.iter().map(|g| if self.on_its_way.contains(&g.vrchat_user_id) { Standing::Sending } else { Standing::Is(g.delivery()) }).collect();
         let all = Button::new(tr("Unshare everything")).icon(icons::EYE_SLASH).variant(Variant::Danger).size(Size::Sm).enabled(!busy).id_salt("unshare-all");
         const SPIN: f32 = 22.0;
         let mut widths: Vec<f32> = chips.iter().zip(&coming).map(|((_, c), on_way)| c.width(ui) + if *on_way { SPIN } else { 0.0 }).collect();
@@ -1618,6 +1682,13 @@ impl Dialog {
                 feedback::spinner(ui.painter(), pos2(r.right() + SPIN * 0.5 + 2.0, r.center().y), 5.5, 1.8, theme::accent());
             }
             let resp = chip.show_at(ui, r);
+            if let C::Grant(id) = &what {
+                if let Some(i) = item.grants.iter().position(|g| &g.vrchat_user_id == id) {
+                    if let Some(line) = standing_line(standing[i], &names[i].1) {
+                        resp.response.clone().on_hover_text(line);
+                    }
+                }
+            }
             if resp.removed {
                 *act = Some(match what {
                     C::Public => Act::Unshare(Unshare { public: true, ..Default::default() }),
@@ -1630,6 +1701,26 @@ impl Dialog {
             let r = Rect::from_min_size(area.min + at[n], vec2(widths[n].min(w), widgets::CHIP_H));
             if pressed(all.show_at(ui, r)) {
                 *act = Some(Act::Unshare(Unshare { all: true, ..Default::default() }));
+            }
+        }
+        let shown: Vec<(Standing, &str)> = standing.iter().zip(&names).map(|(s, (_, name))| (*s, name.as_str())).collect();
+        for (standing, line) in standing_lines(&shown) {
+            ui.add_space(8.0);
+            let galley = ui.painter().layout_job(Txt::new(&line, 12.0).color(theme::fg_3()).line_height(17.0).job(w - 16.0));
+            let (r, _) = ui.allocate_exact_size(vec2(w, galley.size().y), Sense::hover());
+            // Delivered is a ring of the green that Opened fills.
+            let dot = pos2(r.left() + 3.5, r.top() + 8.5);
+            if standing == Standing::Is(shares::Delivery::Delivered) {
+                ui.painter().circle_stroke(dot, 3.0, egui::Stroke::new(1.4, standing_color(standing)));
+            } else {
+                ui.painter().circle_filled(dot, 3.5, standing_color(standing));
+            }
+            ui.painter().galley(pos2(r.left() + 16.0, r.top()), galley, theme::fg_3());
+            if standing == Standing::Is(shares::Delivery::Sent) {
+                ui.add_space(2.0);
+                let hint = ui.painter().layout_job(Txt::new(tr(STAND_SENT_HINT), 11.5).color(theme::fg_4()).line_height(16.0).job(w - 16.0));
+                let (h, _) = ui.allocate_exact_size(vec2(w, hint.size().y), Sense::hover());
+                ui.painter().galley(pos2(h.left() + 16.0, h.top()), hint, theme::fg_4());
             }
         }
     }
@@ -1682,7 +1773,7 @@ impl Dialog {
     fn picker_panel(&mut self, ui: &mut Ui, cx: &Cx, busy: bool, act: &mut Option<Act>) {
         let w = ui.available_width();
         let mine = self.entry.mine();
-        let from = self.entry.remote.as_ref().and_then(|i| i.from.as_ref()).map(|p| p.name.clone());
+        let from = self.entry.remote.as_ref().and_then(|i| i.from.as_ref()).map(|p| p.name.clone()).filter(|n| !n.trim().is_empty());
         let (title, sub) = match (mine, from) {
             (true, _) => (tr("Share with friends").to_string(), tr("They find it in Photos & captures, under Shared with me.").to_string()),
             (false, Some(from)) => (tr!("Ask {from} to share it", from = from), tr!("{from} decides who else may see it.", from = from)),
@@ -2253,6 +2344,42 @@ pub fn morph(ui: &mut Ui, id: Id, right: egui::Pos2, expanded_width: f32, enable
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1129 H: the sender sees where each share stands, grouped and in the order a share goes; a server that says
+    /// nothing gets no line, and one person's hover says only them.
+    #[test]
+    fn where_each_share_stands_is_said_to_its_sender() {
+        use shares::Delivery::*;
+        let shown = [
+            (Standing::Is(Seen), "Robin"),
+            (Standing::Is(Sent), "Sam"),
+            (Standing::Is(Delivered), "Kim"),
+            (Standing::Is(Sent), "Lee"),
+            (Standing::Sending, "Ash"),
+            (Standing::Is(Unknown), "Old"),
+        ];
+        let lines: Vec<String> = standing_lines(&shown).into_iter().map(|(_, l)| l).collect();
+        assert_eq!(
+            lines,
+            ["Sending: Ash. They will see it once it is uploaded.", "Sent, not delivered yet: Sam, Lee", "Delivered, not opened yet: Kim", "Opened: Robin"]
+        );
+        // Verification of round 1, B: nothing says whether a VRChat account belongs to an Orbiters member; "Sent" carries
+        // the same hint for everyone.
+        assert_eq!(
+            standing_line(Standing::Is(Sent), "Robin").as_deref(),
+            Some("Sent, not delivered yet: Robin. They will see it in Photos & captures once their VRChat account is linked to their Orbiters account.")
+        );
+        assert_eq!(standing_line(Standing::Is(Unknown), "Robin"), None);
+        for language in orbiters_i18n::Language::TRANSLATED {
+            orbiters_i18n::in_language(language, || {
+                for s in [Standing::Sending, Standing::Is(Sent), Standing::Is(Delivered), Standing::Is(Seen)] {
+                    let line = standing_line(s, "Robin").unwrap();
+                    assert!(line.contains("Robin") && line != standing_text(s).unwrap().replace("{names}", "Robin"), "{language:?}: {line}");
+                }
+                assert_ne!(tr(STAND_SENT_HINT), STAND_SENT_HINT, "{language:?}");
+            });
+        }
+    }
 
     /// Verifier (night3, point 4): Escape on a session's open Share chooser folds it and is taken, so the world's page
     /// under it, which asks after it on the same frame, does not close too.

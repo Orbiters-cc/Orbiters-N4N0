@@ -174,6 +174,8 @@ impl Controller {
                 Identity::Anonymous => paused.forget_account(epoch),
             },
         }
+        // Nothing of the identity before stays shown or queued (what friends shared with it: controller/shared_inbox.rs).
+        self.shared_inbox_prune();
         // What each of the service's loops may do follows the account.
         self.rests.wake_all();
         out
@@ -322,6 +324,7 @@ mod tests {
             ("maps.rs", "account_api()", 2, "reading My maps, kept by whose they are"),
             ("n4n0.rs", "c.account_api()", 1, "Host::account: whether somebody is signed in (tests_identity holds its uses)"),
             ("shared_view.rs", "account_api()", 3, "its own identity, stamped on every request and checked as it goes"),
+            ("shared_inbox.rs", "account_api()", 2, "its own identity with its epoch, stamped on the status read and checked again under that epoch's fence as it lands (batch 1129 H)"),
             ("shares.rs", "account_api()", 1, "this computer's own presence"),
             ("shares.rs", "account::read(", 2, "Whose::saved: one read of who it is and their records, for what has no surface (the bridge, a developer's command), and a listing"),
             ("translate.rs", "account_api()", 1, "a line of the player's own, translated as it is asked"),

@@ -68,7 +68,7 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("pages/translate_card.rs", "overlay", 6),
     ("pages/worlds.rs", "app", 1),
     ("state.rs", "bridge", 1),
-    ("state.rs", "controller", 7),
+    ("state.rs", "controller", 8),
     ("usage/mod.rs", "backend", 3),
     ("window_rest.rs", "overlay", 3),
     ("worlds.rs", "overlay", 2),

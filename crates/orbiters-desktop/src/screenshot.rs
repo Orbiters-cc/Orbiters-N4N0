@@ -2509,6 +2509,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         "gallery-update-failed",
         "gallery-reconstructed",
         "gallery-again-shared",
+        // Batch 1129 H: where each share stands for its sender; Shared with me with no VRChat account linked, and its count.
+        "gallery-delivery",
+        "gallery-delivery-unlinked",
         "world-share-window",
         "world-share-public",
         "world-share-sending",
@@ -2520,7 +2523,14 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         scenarios.push(Scenario {
             name,
             page: if name.starts_with("world-") { Page::Worlds } else { Page::Sessions },
-            snapshot: scenarios[0].snapshot.clone(),
+            snapshot: {
+                let mut snapshot = scenarios[0].snapshot.clone();
+                if name == "gallery-delivery-unlinked" {
+                    // No VRChat account linked: Orbiters says nothing is shared with this account (review H).
+                    snapshot.shared_inbox = crate::controller::shared_inbox::Status { linked: Some(false), ..Default::default() };
+                }
+                snapshot
+            },
             frames: 140,
             splash: false,
             open_detail: name == "world-share-detail",

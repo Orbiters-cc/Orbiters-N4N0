@@ -1,0 +1,16 @@
+{
+  "{name} shared a 3D picture of {world} with you. It's in Photos & captures, under Shared with me.": "{name} compartió contigo una foto 3D de {world}. Está en Fotos y capturas, en Recibidas.",
+  "{name} shared a picture of {world} with you. It's in Photos & captures, under Shared with me.": "{name} compartió contigo una foto de {world}. Está en Fotos y capturas, en Recibidas.",
+  "{name} shared a 3D picture with you. It's in Photos & captures, under Shared with me.": "{name} compartió una foto 3D contigo. Está en Fotos y capturas, en Recibidas.",
+  "{name} shared a picture with you. It's in Photos & captures, under Shared with me.": "{name} compartió una foto contigo. Está en Fotos y capturas, en Recibidas.",
+  "{count} thing friends shared with you is waiting in Photos & captures, under Shared with me.": "{count} cosa que tus amigos compartieron contigo te espera en Fotos y capturas, en Recibidas.",
+  "{count} things friends shared with you are waiting in Photos & captures, under Shared with me.": "{count} cosas que tus amigos compartieron contigo te esperan en Fotos y capturas, en Recibidas.",
+  "Shared with you and not opened yet": "Compartido contigo y aún sin abrir",
+  "Friends share with your VRChat account, and what they share reaches only the Orbiters account it is linked to. No VRChat account is linked to this one yet: link it on Orbiters to see here what friends shared with you.": "Tus amigos comparten con tu cuenta de VRChat, y lo que comparten solo llega a la cuenta de Orbiters vinculada a ella. Esta cuenta todavía no tiene ninguna cuenta de VRChat vinculada: vincúlala en Orbiters para ver aquí lo que tus amigos compartieron contigo.",
+  "Sending: {names}. They will see it once it is uploaded.": "Enviando: {names}. Lo verán cuando termine de subirse.",
+  "Delivered, not opened yet: {names}": "Entregado, aún sin abrir: {names}",
+  "Opened: {names}": "Abierto: {names}",
+  "This Orbiters account is linked to another VRChat account than {name}, the one signed in here. What friends share with {name} goes to the Orbiters account {name} is linked to.": "Esta cuenta de Orbiters está vinculada a otra cuenta de VRChat distinta de {name}, la que tiene la sesión iniciada aquí. Lo que tus amigos comparten con {name} va a la cuenta de Orbiters a la que {name} está vinculada.",
+  "Sent, not delivered yet: {names}": "Enviado, aún no entregado: {names}",
+  "They will see it in Photos & captures once their VRChat account is linked to their Orbiters account.": "Lo verán en Fotos y capturas cuando su cuenta de VRChat esté vinculada a su cuenta de Orbiters."
+}

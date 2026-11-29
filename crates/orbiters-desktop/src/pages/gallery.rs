@@ -17,6 +17,7 @@ use super::{
     sharing::{self, Dialog},
     Cx, Job,
 };
+use crate::controller::shared_inbox as controller_inbox;
 use crate::controller::shares::{self as controller, Entry};
 use egui::emath::GuiRounding as _;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Order, Rect, Sense, TextureHandle, Ui, UiBuilder};
@@ -105,8 +106,20 @@ pub struct State {
     #[cfg(test)]
     sources: Option<(std::path::PathBuf, Option<std::path::PathBuf>)>,
     feed: Feed,
-    feed_job: Job<super::ForAccount<Result<Feed, anyhow::Error>>>,
+    /// A page of the feed, and the item announced as shared with the member when it was asked with it ([`Feed::refresh`]).
+    feed_job: Job<super::ForAccount<Result<(Feed, Announced), anyhow::Error>>>,
     asked: Option<(Filter, String)>,
+    /// The newest grant the member held when the feed was last asked (controller/shared_inbox.rs): a newer one reads its
+    /// first page again.
+    inbox_latest: Option<u64>,
+    /// The page on its way is that first page read again for this newest grant: it joins what shows ([`Feed::refresh`]),
+    /// and only once it did is that grant taken as shown (`inbox_latest`).
+    refreshing: Option<u64>,
+    /// The first page asked for afresh (a visit, another filter) with this newest grant: it is shown once it landed with its
+    /// announced item.
+    fresh: Option<u64>,
+    /// After a read again that failed, the next waits until then (`anim::time`).
+    refresh_retry_at: f64,
     query: String,
     filter: Filter,
     query_changed: f64,
@@ -417,8 +430,12 @@ impl State {
         if name == "gallery-mine" {
             self.filter = Filter::Mine;
         }
-        if name == "gallery-shared" {
+        if name == "gallery-shared" || name == "gallery-delivery-unlinked" {
             self.filter = Filter::Shared;
+        }
+        if name == "gallery-delivery-unlinked" {
+            // Nothing can be shared with an account no VRChat account is linked to.
+            self.feed.items.retain(|i| i.mine);
         }
         if name == "gallery-search" {
             self.query = "Midnight".into();
@@ -446,10 +463,25 @@ impl State {
             "gallery-update-failed",
             "gallery-reconstructed",
             "gallery-again-shared",
+            "gallery-delivery",
         ]
         .contains(&name)
         {
-            let item = self.feed.items[usize::from(matches!(name, "gallery-grantee" | "gallery-picture" | "gallery-request"))].clone();
+            let mut item = self.feed.items[usize::from(matches!(name, "gallery-grantee" | "gallery-picture" | "gallery-request"))].clone();
+            if name == "gallery-delivery" {
+                // One friend at each step of a share (invented names).
+                let grant = |id: u64, name: &str, delivered: bool, seen: bool| orbiters_core::shares::Grant {
+                    id,
+                    vrchat_user_id: format!("usr_00000000-0000-4000-8000-00000000000{id}"),
+                    display_name: Some(name.into()),
+                    granted_by: 7,
+                    created_at: "2026-11-28T21:05:00Z".into(),
+                    delivered_at: Some(delivered.then(|| "2026-11-28T21:05:40Z".into())),
+                    seen_at: Some(seen.then(|| "2026-11-28T21:09:00Z".into())),
+                    ..Default::default()
+                };
+                item.grants = vec![grant(1, "Robin", true, true), grant(2, "Kim", true, false), grant(3, "Sam", false, false), grant(4, "Lee", false, false)]; // i18n: not shown (invented names of a screenshot fixture)
+            }
             let mut entry = controller::remote_entry(item);
             if let Some(p) = self.locals.iter().find(|e| e.picture.is_some()).and_then(|e| e.picture.clone()) {
                 entry.picture = Some(p);
@@ -457,7 +489,7 @@ impl State {
             let mut d = Dialog::new(ctx, entry, false);
             d.fixture(match name {
                 "gallery-request" => "friends",
-                "gallery-copy-link-offer" => "owner",
+                "gallery-copy-link-offer" | "gallery-delivery" => "owner",
                 _ => name.trim_start_matches("gallery-"),
             });
             self.dialog = Some(d);
@@ -588,6 +620,10 @@ impl State {
         self.hash_job = Job::default();
         self.feed = Feed::default();
         self.asked = None;
+        self.inbox_latest = None;
+        self.refreshing = None;
+        self.refresh_retry_at = 0.0;
+        self.fresh = None;
         self.shown_key = None;
         for entry in &mut self.locals {
             entry.remote = None;
@@ -612,7 +648,14 @@ impl State {
         self.key = Some(key);
     }
 
-    fn fetch(&mut self, ctx: &egui::Context, server: Server, more: bool) {
+    /// The feed's next page (`more`) or its first, with the item `announced` as shared with the member read on its own (the
+    /// first page may not hold it: Orbiters lists by when a picture was taken, not by when it was shared).
+    fn fetch(&mut self, ctx: &egui::Context, server: Server, more: bool, announced: Option<(orbiters_core::shares::Kind, u64)>) {
+        if more {
+            self.refreshing = None;
+            self.fresh = None;
+        }
+        let announced = announced.filter(|_| !more && self.filter != Filter::Mine);
         let q = Query {
             filter: self.filter.value().into(),
             q: self.query.trim().into(),
@@ -625,7 +668,17 @@ impl State {
         let member = crate::member::reading(server);
         self.feed_job = super::job_for(ctx, &owner, move || {
             let (api, token) = member.ok_or_else(|| anyhow::anyhow!("{}", tr("Sign in to Orbiters in Settings first.")))?.api();
-            api.captures(&token, &q)
+            let page = api.captures(&token, &q)?;
+            let item = match announced {
+                None => Announced::None,
+                Some((kind, id)) => match api.capture_item(&token, kind, id) {
+                    Ok(item) if !item.mine => Announced::Found(item),
+                    Ok(_) => Announced::Gone,
+                    Err(e) if gone(&e) => Announced::Gone,
+                    Err(_) => Announced::Failed,
+                },
+            };
+            Ok((page, item))
         });
     }
 }
@@ -739,11 +792,25 @@ fn follow_lists(state: &mut State, ctx: &egui::Context, cx: &Cx, server: Server)
         return;
     }
     let query = state.query.trim();
+    let (latest, announced) = (cx.snap.shared_inbox.latest, cx.snap.shared_inbox.latest_item);
     if state.asked.as_ref().is_none_or(|(filter, asked)| *filter != state.filter || asked != query) {
         state.asked = Some((state.filter, query.to_owned()));
         state.feed = Feed::default();
         state.shown_key = None;
-        state.fetch(ctx, server, false);
+        state.refreshing = None;
+        state.inbox_latest = None;
+        state.fresh = Some(latest);
+        state.fetch(ctx, server, false, announced);
+    } else if state.filter != Filter::Mine
+        && state.inbox_latest != Some(latest)
+        && !state.feed_job.running()
+        && anim::time(ctx) >= state.refresh_retry_at
+    {
+        // Something was shared with the member, or taken back, since (controller/shared_inbox.rs): the first page and the
+        // announced item are read again and join what shows ([`Feed::refresh`]); nothing is put away meanwhile, and where
+        // the list is scrolled stays (its anchor). The grant counts as shown once that read landed.
+        state.refreshing = Some(latest);
+        state.fetch(ctx, server, false, announced);
     }
 }
 
@@ -766,14 +833,97 @@ fn row_stacks(head_w: f32, filters_w: f32, requests_w: f32) -> bool {
 }
 
 /// The filters over the gallery.
-fn filter_options() -> [SegOption<'static, Filter>; 5] {
+/// `unseen`: what was shared with the member and not opened yet, counted on Shared with me.
+fn filter_options(unseen: Option<&str>) -> [SegOption<'_, Filter>; 5] {
+    let shared = SegOption::new(Filter::Shared, tr("Shared with me"));
+    let shared = match unseen {
+        Some(count) => shared.badge(count).hint(tr("Shared with you and not opened yet")),
+        None => shared,
+    };
     [
         SegOption::new(Filter::All, tr("All")),
         SegOption::new(Filter::Mine, tr("Mine")),
-        SegOption::new(Filter::Shared, tr("Shared with me")),
+        shared,
         SegOption::new(Filter::Communities, tr("Communities")).hint(tr("Pictures of your communities' galleries and their events")),
         SegOption::new(Filter::Assets, tr("My assets")).hint(tr("Pictures of the avatars and other assets you made or own on Orbiters")),
     ]
+}
+
+/// The item announced as shared with the member, as its own read went (the first page may not hold it: Orbiters lists by
+/// when a picture was taken, not by when it was shared).
+#[derive(Debug)]
+pub(super) enum Announced {
+    /// None announced.
+    None,
+    Found(orbiters_core::shares::Item),
+    /// Taken back, or not this member's to see, for good (403, 404, 410): nothing to wait for.
+    Gone,
+    /// Not read this time (a timeout, a server error): the grant stays to be shown, and is read again.
+    Failed,
+}
+
+/// Whether `e` is Orbiters saying the item is not there for this member, for good.
+fn gone(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<orbiters_core::account::ApiError>().is_some_and(|a| matches!(a.status, 403 | 404 | 410))
+}
+
+/// A page of the feed landed (`now`: `anim::time`): the first page read again joins what shows, a first page asked afresh
+/// is the list, any other page is appended. The newest grant they were read for counts as shown only once its announced
+/// item is in the list (or gone for good); else, and when the read failed, it is read again after [`REFRESH_RETRY`].
+fn land_feed(state: &mut State, r: Result<(Feed, Announced), anyhow::Error>, now: f64) {
+    match r {
+        Ok((page, announced)) => {
+            let failed = matches!(announced, Announced::Failed);
+            let item = match announced {
+                Announced::Found(item) => Some(item),
+                _ => None,
+            };
+            let read_for = match state.refreshing.take() {
+                Some(latest) => {
+                    state.feed.refresh(page, item);
+                    Some(latest)
+                }
+                None => {
+                    state.feed.append(page);
+                    if let Some(item) = item {
+                        state.feed.include(item);
+                    }
+                    state.fresh.take()
+                }
+            };
+            if let Some(latest) = read_for {
+                if failed {
+                    state.refresh_retry_at = now + REFRESH_RETRY;
+                } else {
+                    state.inbox_latest = Some(latest);
+                }
+            }
+            state.shown_key = None;
+        }
+        // A page read again in the background that fails changes nothing that shows; it is tried again in a while.
+        Err(e) if state.refreshing.take().is_some() => {
+            state.refresh_retry_at = now + REFRESH_RETRY;
+            log_warn!("the shared items could not be read again: {e:#}", e = e); // i18n: not shown (a log's line)
+        }
+        Err(e) => {
+            // (Shown, with Try again; the background read again waits its pause meanwhile.)
+            state.fresh = None;
+            state.refresh_retry_at = now + REFRESH_RETRY;
+            state.error = Some(e.to_string());
+        }
+    }
+}
+
+/// How long a failed read again of the feed waits before the next (seconds).
+const REFRESH_RETRY: f64 = 30.0;
+
+/// What Shared with me counts: nothing at 0.
+fn unseen_badge(unseen: u32) -> Option<String> {
+    match unseen {
+        0 => None,
+        1..=99 => Some(unseen.to_string()),
+        _ => Some("99+".into()),
+    }
 }
 
 /// The Requests button beside the search.
@@ -841,13 +991,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     follow_lists(state, &ctx, cx, server);
     asked_picture(state, &ctx, now);
     if let Some(r) = state.feed_job.take().and_then(|r| r.take_for(state.account.owner())) {
-        match r {
-            Ok(page) => {
-                state.feed.append(page);
-                state.shown_key = None;
-            }
-            Err(e) => state.error = Some(e.to_string()),
-        }
+        land_feed(state, r, anim::time(&ctx));
     }
 
     if let Some(hashes) = state.hash_job.take() {
@@ -878,7 +1022,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     // The filters on one line, the layout, Requests and the search on the right; narrower, the layout and the search
     // go under them.
     // (Also when the row does not fit in this language: the filters ran under the layout picker in Portuguese.)
-    let stacked = row_stacks(head.width(), widgets::segmented_width(ui, &filter_options(), false), requests_button().desired_width(ui));
+    let unseen = unseen_badge(cx.snap.shared_inbox.unseen);
+    let stacked = row_stacks(head.width(), widgets::segmented_width(ui, &filter_options(unseen.as_deref()), false), requests_button().desired_width(ui));
     // Communities: the galleries as chips under the filters.
     let chips_h = if state.filter == Filter::Communities { 46.0 } else { 0.0 };
     let controls = Rect::from_min_size(pos2(head.left(), head.bottom() + 14.0), vec2(head.width(), if stacked { 88.0 } else { 40.0 } + chips_h));
@@ -1015,6 +1160,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                 }
                 let width = ui.available_width();
                 state.layout_width = width;
+                // What friends share goes to a VRChat account, and reaches only the Orbiters account linked to it.
+                if state.filter == Filter::Shared {
+                    if let Some(text) = link_said(cx) {
+                        not_linked(ui, cx, width, &text);
+                    }
+                }
                 if entries.is_empty() {
                     if loading {
                         let (cells, h) = shimmer_cells(layout, width, 2);
@@ -1185,7 +1336,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                     let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
                     if r.top() < ui.clip_rect().bottom() + ui.clip_rect().height() {
                         if more_feed && !state.feed_job.running() {
-                            state.fetch(&ctx, server, true);
+                            state.fetch(&ctx, server, true, None);
                         }
                         if more_community && !state.community.loading() {
                             state.community.more(&ctx, cx);
@@ -1233,7 +1384,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                     let bw = b.desired_width(ui);
                     let (r, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
                     if sharing::pressed(b.show_at(ui, Rect::from_min_size(r.min, vec2(bw, 32.0)))) {
-                        state.fetch(&ctx, server, false);
+                        state.fetch(&ctx, server, false, cx.snap.shared_inbox.latest_item);
                     }
                 }
                 // The selection's bar floats over the bottom: the last row can scroll above it.
@@ -1310,7 +1461,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     state.folders.show(ui, cx, Rect::from_min_size(pos2(b.left() - 10.0 - fw, b.top()), vec2(fw, 40.0)));
     let mut cu = ui.new_child(UiBuilder::new().max_rect(controls).id_salt("gallery-controls"));
     let before_filter = state.filter;
-    widgets::segmented(&mut cu, "gallery-filter", &mut state.filter, &filter_options(), false);
+    widgets::segmented(&mut cu, "gallery-filter", &mut state.filter, &filter_options(unseen.as_deref()), false);
     if state.filter == Filter::Communities {
         let chips = Rect::from_min_size(pos2(controls.left(), controls.bottom() - widgets::CHIP_H), vec2(controls.width(), widgets::CHIP_H));
         let before = state.community.chosen;
@@ -2150,7 +2301,7 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
     };
     let time = super::local_clock(e.taken);
     if tile {
-        tile_caption(&p, ui, thumb, title, &time, from.map(|f| (f.name.as_str(), look.from)), hover);
+        tile_caption(&p, ui, thumb, title, &time, from.map(|f| (f.shown_name(), look.from)), hover);
         return (thumb, resp.filter(|_| look.interactive));
     }
     let tt = Txt::new(&time, 12.0).color(theme::fg_3());
@@ -2160,12 +2311,12 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
     let line_y = thumb.bottom() + 46.0;
     if let Some(from) = from {
         let ar = Rect::from_center_size(pos2(bx + 9.0, line_y), vec2(18.0, 18.0));
-        widgets::avatar(&p, ar, look.from, &from.name);
+        widgets::avatar(&p, ar, look.from, from.shown_name());
         widgets::text_truncated(
             &p,
             pos2(ar.right() + 7.0, line_y),
             Align2::LEFT_CENTER,
-            &Txt::new(tr!("from {name}", name = from.name), 12.0).weight(weight::MEDIUM).color(theme::fg_2()),
+            &Txt::new(tr!("from {name}", name = from.shown_name()), 12.0).weight(weight::MEDIUM).color(theme::fg_2()),
             r.right() - ar.right() - 23.0,
         );
     } else {
@@ -2222,6 +2373,49 @@ fn tile_caption(p: &egui::Painter, ui: &Ui, thumb: Rect, title: &str, time: &str
     if room > 40.0 {
         widgets::text_truncated(&hp, pos2(left, y + dy), Align2::LEFT_CENTER, &Txt::new(title, 12.5).weight(weight::SEMIBOLD), room);
     }
+}
+
+/// No VRChat account is linked to this Orbiters account (controller/shared_inbox.rs): nothing shared with the person can
+/// reach them here, said with the way to change it.
+const NOT_LINKED: &str = mark(
+    "Friends share with your VRChat account, and what they share reaches only the Orbiters account it is linked to. No VRChat account is linked to this one yet: link it on Orbiters to see here what friends shared with you.",
+);
+
+/// What Shared with me says of the VRChat link, if anything: none linked, or linked to another VRChat account than the one
+/// signed in to VRChat in this app (shares to that one go elsewhere).
+fn link_said(cx: &Cx) -> Option<String> {
+    let login = &cx.snap.vrchat_login;
+    let here = login.user.as_ref().or(login.known.as_ref()).map(|u| (u.id.as_str(), u.display_name.as_str()));
+    link_text(&cx.snap.shared_inbox, here)
+}
+
+/// [`link_said`] of what Orbiters says (`inbox`) and the VRChat account signed in here, id and name.
+fn link_text(inbox: &controller_inbox::Status, here: Option<(&str, &str)>) -> Option<String> {
+    match inbox.linked? {
+        false => Some(tr(NOT_LINKED).to_string()),
+        true => {
+            let (id, name) = here?;
+            (!inbox.vrchat_user_ids.is_empty() && !inbox.vrchat_user_ids.contains(&id.to_ascii_lowercase())).then(|| {
+                tr!(
+                    "This Orbiters account is linked to another VRChat account than {name}, the one signed in here. What friends share with {name} goes to the Orbiters account {name} is linked to.",
+                    name = name
+                )
+            })
+        }
+    }
+}
+
+fn not_linked(ui: &mut Ui, cx: &Cx, width: f32, text: &str) {
+    feedback::banner(ui, Id::unique("gallery-shares-not-linked"), Tone::Info, text, false);
+    ui.add_space(8.0);
+    let b = Button::new(tr("Link on Orbiters")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).size(Size::Sm).id_salt("gallery-link-vrchat");
+    let bw = b.desired_width(ui);
+    let (r, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
+    if sharing::pressed(b.show_at(ui, Rect::from_min_size(r.min, vec2(bw, 32.0)))) {
+        let site = if cx.snap.account.development { Server::Development } else { Server::Production };
+        let _ = crate::controller::open_url(&format!("{}account?tab=overview", site.website()));
+    }
+    ui.add_space(20.0);
 }
 
 fn empty_state(ui: &mut Ui, cx: &Cx, filter: Filter, searching: bool, height: f32) {
@@ -2521,6 +2715,144 @@ mod tests {
     }
 
     use super::*;
+
+    /// Batch 1129 H: Shared with me says plainly when nothing shared can reach this account: no VRChat account linked to
+    /// it, or one other than the VRChat account signed in here; nothing while it is not known.
+    #[test]
+    fn shared_with_me_says_when_shares_cannot_reach_this_account() {
+        let inbox = |linked: Option<bool>, ids: &[&str]| controller_inbox::Status { linked, vrchat_user_ids: ids.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        assert_eq!(link_text(&inbox(None, &[]), Some(("usr_a", "Robin"))), None, "not read yet");
+        assert!(link_text(&inbox(Some(false), &[]), None).unwrap().contains("No VRChat account is linked"));
+        assert_eq!(link_text(&inbox(Some(true), &["usr_a"]), Some(("USR_A", "Robin"))), None, "the one signed in here");
+        assert_eq!(link_text(&inbox(Some(true), &["usr_a"]), None), None, "nothing known here: nothing said");
+        let other = link_text(&inbox(Some(true), &["usr_b"]), Some(("usr_a", "Robin"))).unwrap();
+        assert!(other.contains("another VRChat account than Robin"), "{other}");
+    }
+
+    /// Batch 1129 H (review B3): something shared with the member while Shared with me shows (the tray's status names a newer
+    /// grant and its item) reads the first page and that item again; once landed, the item is in the list however old it
+    /// is, with every page already loaded and no next cursor; what shows stays meanwhile; a failed read is not taken as
+    /// shown and is tried again after a pause; Mine asks nothing.
+    #[test]
+    fn a_new_share_is_in_the_open_list_once_its_read_lands() {
+        use orbiters_core::shares::{Item, Kind};
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let ctl: crate::backend::Ctl =
+            std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+        let mut snap = (*ctl.view()).clone();
+        let item = |id: u64, taken: &str| Item { kind: Kind::Picture, id, taken_at: Some(taken.into()), created_at: taken.into(), ..Default::default() };
+        // Thirty listed, every page loaded.
+        let listed: Vec<Item> = (0..30).map(|n| item(100 + n, &format!("2026-11-{:02}T10:00:00Z", 28 - n % 27))).collect();
+        let mut state = State { filter: Filter::Shared, asked: Some((Filter::Shared, String::new())), inbox_latest: Some(3), query_changed: -10.0, ..Default::default() };
+        state.feed = Feed { items: listed.clone(), next: None };
+        let step = |snap: &crate::state::Snapshot, state: &mut State| {
+            let mut toasts = orbiters_ui::toast::Toasts::default();
+            let cx = Cx { ctl: &ctl, snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+            follow_lists(state, &ctx, &cx, Server::Development);
+        };
+        snap.shared_inbox.latest = 3;
+        step(&snap, &mut state);
+        assert!(!state.feed_job.running() && state.refreshing.is_none(), "nothing new: nothing asked");
+        // A friend shares a picture taken a year before all thirty.
+        snap.shared_inbox.latest = 5;
+        snap.shared_inbox.latest_item = Some((Kind::Picture, 7));
+        step(&snap, &mut state);
+        assert!(state.feed_job.running() && state.refreshing == Some(5), "the first page and the item are read again");
+        assert_eq!(state.feed.items.len(), 30, "what shows stays while it is read");
+        assert_eq!(state.inbox_latest, Some(3), "not shown yet");
+        state.feed_job = Job::default();
+        // It fails: not taken as shown, and not asked again at once.
+        land_feed(&mut state, Err(anyhow::anyhow!("Orbiters could not be reached")), 100.0);
+        assert_eq!((state.inbox_latest, state.refreshing, state.error.as_deref()), (Some(3), None, None), "nothing changes on screen");
+        assert_eq!(state.refresh_retry_at, 100.0 + REFRESH_RETRY);
+        // (The context's clock is at 0: before the retry.)
+        step(&snap, &mut state);
+        assert!(!state.feed_job.running(), "not before its pause");
+        state.refresh_retry_at = 0.0;
+        step(&snap, &mut state);
+        assert!(state.feed_job.running() && state.refreshing == Some(5), "after it, asked again");
+        state.feed_job = Job::default();
+        // It lands: the first 24 as Orbiters lists them, and the announced picture read on its own.
+        let mut first = listed.clone();
+        first.sort_by(|a, b| b.date().cmp(a.date()).then_with(|| b.id.cmp(&a.id)));
+        let page = Feed { items: first[..24].to_vec(), next: Some("after-24".into()) };
+        land_feed(&mut state, Ok((page, Announced::Found(item(7, "2025-11-01T10:00:00Z")))), 200.0);
+        assert!(state.feed.items.iter().any(|i| i.id == 7), "the picture the notice speaks of is in the list");
+        assert_eq!(state.feed.items.len(), 31);
+        assert_eq!(state.feed.next, None, "every page still loaded");
+        assert_eq!((state.inbox_latest, state.refreshing), (Some(5), None), "shown");
+        step(&snap, &mut state);
+        assert!(!state.feed_job.running(), "and not asked again");
+        // Mine lists no shares: a change there asks nothing.
+        let mut mine = State { filter: Filter::Mine, asked: Some((Filter::Mine, String::new())), inbox_latest: Some(5), query_changed: -10.0, ..Default::default() };
+        snap.shared_inbox.latest = 6;
+        step(&snap, &mut mine);
+        assert!(!mine.feed_job.running());
+    }
+
+    /// Verification of round 1, C (the verifier's case): the first page reads again but the announced item's own read fails.
+    /// The grant is not taken as shown: what landed shows, and the item is read again after the pause until it is in the
+    /// list. Gone for good (404), it is not waited for.
+    #[test]
+    fn an_announced_item_that_could_not_be_read_is_read_again_until_it_is_in_the_list() {
+        use orbiters_core::shares::{Item, Kind};
+        let item = |id: u64, taken: &str| Item { kind: Kind::Picture, id, taken_at: Some(taken.into()), created_at: taken.into(), ..Default::default() };
+        let listed: Vec<Item> = (0..30).map(|n| item(100 + n, &format!("2026-11-{:02}T10:00:00Z", 28 - n % 27))).collect();
+        let mut state = State { filter: Filter::Shared, inbox_latest: Some(3), refreshing: Some(5), ..Default::default() };
+        state.feed = Feed { items: listed.clone(), next: None };
+        let mut first = listed.clone();
+        first.sort_by(|a, b| b.date().cmp(a.date()).then_with(|| b.id.cmp(&a.id)));
+        let page = Feed { items: first[..24].to_vec(), next: Some("after-24".into()) };
+        land_feed(&mut state, Ok((page.clone(), Announced::Failed)), 100.0);
+        assert_eq!(state.inbox_latest, Some(3), "the grant is not taken as shown");
+        assert_eq!(state.refresh_retry_at, 100.0 + REFRESH_RETRY, "read again after the pause");
+        assert_eq!(state.feed.items.len(), 30, "what landed shows");
+        assert!(state.error.is_none());
+        state.refreshing = Some(5);
+        land_feed(&mut state, Ok((page.clone(), Announced::Found(item(7, "2025-11-01T10:00:00Z")))), 200.0);
+        assert!(state.feed.items.iter().any(|i| i.id == 7));
+        assert_eq!(state.inbox_latest, Some(5));
+        // Taken back meanwhile: nothing to wait for.
+        state.refreshing = Some(6);
+        land_feed(&mut state, Ok((page, Announced::Gone)), 300.0);
+        assert_eq!(state.inbox_latest, Some(6));
+    }
+
+    /// The same on a visit: the list asked afresh with an announced item that could not be read shows its first page, and the
+    /// grant stays to be shown (read again after the pause).
+    #[test]
+    fn a_visit_whose_announced_item_could_not_be_read_reads_it_again() {
+        use orbiters_core::shares::{Item, Kind};
+        let mut state = State { filter: Filter::Shared, fresh: Some(5), ..Default::default() };
+        let page = Feed { items: vec![Item { kind: Kind::Capture, id: 4, ..Default::default() }], next: None };
+        land_feed(&mut state, Ok((page.clone(), Announced::Failed)), 10.0);
+        assert_eq!((state.inbox_latest, state.fresh, state.feed.items.len()), (None, None, 1));
+        assert_eq!(state.refresh_retry_at, 10.0 + REFRESH_RETRY);
+        let mut state = State { filter: Filter::Shared, fresh: Some(5), ..Default::default() };
+        land_feed(&mut state, Ok((page, Announced::Found(Item { kind: Kind::Picture, id: 9, ..Default::default() }))), 10.0);
+        assert_eq!((state.inbox_latest, state.feed.items.len()), (Some(5), 2));
+    }
+
+    /// Review H: everything taken back (or the VRChat account unlinked): the status names no grant; the list read again
+    /// keeps nothing of what was shared.
+    #[test]
+    fn what_was_taken_back_leaves_the_open_list() {
+        use orbiters_core::shares::{Item, Kind};
+        let mut state = State { filter: Filter::Shared, inbox_latest: Some(5), refreshing: Some(0), ..Default::default() };
+        state.feed = Feed { items: vec![Item { kind: Kind::Capture, id: 4, ..Default::default() }], next: None };
+        land_feed(&mut state, Ok((Feed::default(), Announced::None)), 0.0);
+        assert!(state.feed.items.is_empty());
+        assert_eq!(state.inbox_latest, Some(0));
+    }
+
+    /// The count on Shared with me.
+    #[test]
+    fn what_is_not_opened_is_counted_on_shared_with_me() {
+        assert_eq!(unseen_badge(0), None);
+        assert_eq!(unseen_badge(3).as_deref(), Some("3"));
+        assert_eq!(unseen_badge(150).as_deref(), Some("99+"));
+    }
     /// The list is made again when the watch saw, after the list was made, another revision than the one it was made
     /// from; a look begun before the list says nothing of it. (The first look used to be taken as the list's own
     /// state: a capture deleted between the list and that look stayed on the page.)

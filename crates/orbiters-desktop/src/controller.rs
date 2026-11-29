@@ -240,6 +240,8 @@ pub struct Controller {
     menu_shares: Mutex<menu_shares::MenuShares>,
     /// Explorer points: the notice in worlds with no public 3D picture, the camera's share buttons (controller/explorer.rs).
     explorer: Mutex<explorer::ExplorerState>,
+    /// What friends share with the member, as it arrives (controller/shared_inbox.rs).
+    shared_inbox: Mutex<shared_inbox::Inbox>,
     /// VRChat's frame rate per world, gathered for Orbiters (controller/performance.rs).
     performance: Mutex<performance::PerformanceRuntime>,
     /// A 3D picture under way (controller/burst.rs).
@@ -592,6 +594,7 @@ pub mod camera_tools;
 pub mod vr_audio;
 pub mod explorer;
 mod shared_view;
+pub mod shared_inbox;
 mod window_rest;
 mod world_captures;
 mod world_feedback;
@@ -685,6 +688,7 @@ impl Controller {
             },
             menu_shares: Mutex::new(menu_shares::MenuShares::default()),
             explorer: Mutex::new(explorer::ExplorerState::default()),
+            shared_inbox: Mutex::new(shared_inbox::Inbox::default()),
             performance: Mutex::new(performance::PerformanceRuntime::default()),
             burst: Mutex::new(burst::BurstRuntime::default()),
             world_captures: Mutex::new(world_captures::WorldCapturesRuntime::default()),
@@ -786,6 +790,7 @@ impl Controller {
         spawn_watchers(self.clone());
         shares::spawn_presence(self.clone());
         explorer::spawn(self.clone());
+        shared_inbox::spawn(self.clone());
         world_captures::spawn(self.clone());
         world_feedback::spawn(self.clone());
         self.load_identity(&orbiters_core::paths::config_dir().join("identity.json"));
@@ -812,6 +817,8 @@ impl Controller {
     /// while nothing showed them go first to one that does. Registered in the same turn as a publish, so no change
     /// falls between the first state and the next.
     pub fn subscribe(&self, mailbox: Arc<Mailbox>) {
+        // A window shows nothing queued for an identity before this one (controller/shared_inbox.rs).
+        self.shared_inbox_prune();
         let _turn = self.publishing.locked();
         mailbox.post_snapshot(self.view());
         mailbox.post(ToClient::Library { version: self.library_version() });

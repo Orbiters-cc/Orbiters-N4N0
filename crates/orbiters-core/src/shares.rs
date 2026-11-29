@@ -59,22 +59,26 @@ pub struct Grant {
     pub granted_by: u64,
     pub parent_grant_id: Option<u64>,
     pub created_at: String,
-    /// Whether that VRChat account is linked to an Orbiters account (contracts `Docs/capture-sharing.md`, Delivery): until
-    /// it is, nobody sees the grant. `None` from a server that does not say.
-    pub account: Option<bool>,
-    /// When the recipient's app or the website first listed it to them.
-    pub delivered_at: Option<String>,
-    /// When they first opened it.
-    pub seen_at: Option<String>,
+    /// When the recipient's own app or the website first listed it to them (contracts `Docs/capture-sharing.md`,
+    /// Delivery): `Some(None)` not yet, `None` from a server that does not say (the field absent).
+    #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub delivered_at: Option<Option<String>>,
+    /// When they first opened it, the same way.
+    #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub seen_at: Option<Option<String>>,
 }
 
-/// Where a share to one person stands, as its granter sees it.
+/// A field that may be absent (`None`, with `default`) or `null` (`Some(None)`).
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+    Ok(Some(Option::deserialize(d)?))
+}
+
+/// Where a share to one person stands, as its granter sees it. Whether a VRChat account belongs to an Orbiters member is
+/// never said: "sent" is the same for everyone until their own app or the website listed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
-    /// Nobody has linked that VRChat account to Orbiters yet: they find it once they do.
-    NoAccount,
-    /// Their account has it; their app or the website has not listed it yet.
-    Waiting,
+    /// Shared: not listed to them yet.
+    Sent,
     /// Listed to them.
     Delivered,
     /// Opened.
@@ -85,12 +89,11 @@ pub enum Delivery {
 
 impl Grant {
     pub fn delivery(&self) -> Delivery {
-        match (self.account, &self.delivered_at, &self.seen_at) {
-            (_, _, Some(_)) => Delivery::Seen,
-            (_, Some(_), None) => Delivery::Delivered,
-            (Some(false), None, None) => Delivery::NoAccount,
-            (Some(true), None, None) => Delivery::Waiting,
-            (None, None, None) => Delivery::Unknown,
+        match (&self.delivered_at, &self.seen_at) {
+            (_, Some(Some(_))) => Delivery::Seen,
+            (Some(Some(_)), _) => Delivery::Delivered,
+            (Some(None), _) => Delivery::Sent,
+            (None, _) => Delivery::Unknown,
         }
     }
 }
@@ -1050,11 +1053,15 @@ mod tests {
             v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             grant(v)
         };
-        assert_eq!(grant(base.clone()).delivery(), Delivery::Unknown);
-        assert_eq!(with(serde_json::json!({"account":false,"deliveredAt":null,"seenAt":null})).delivery(), Delivery::NoAccount);
-        assert_eq!(with(serde_json::json!({"account":true})).delivery(), Delivery::Waiting);
-        assert_eq!(with(serde_json::json!({"account":true,"deliveredAt":"t"})).delivery(), Delivery::Delivered);
-        assert_eq!(with(serde_json::json!({"account":true,"deliveredAt":"t","seenAt":"u"})).delivery(), Delivery::Seen);
+        assert_eq!(grant(base.clone()).delivery(), Delivery::Unknown, "a server from before says nothing");
+        assert_eq!(with(serde_json::json!({"deliveredAt":null,"seenAt":null})).delivery(), Delivery::Sent);
+        assert_eq!(with(serde_json::json!({"deliveredAt":"t","seenAt":null})).delivery(), Delivery::Delivered);
+        assert_eq!(with(serde_json::json!({"deliveredAt":"t","seenAt":"u"})).delivery(), Delivery::Seen);
+        // Through the app's own state (IPC) and back, unchanged.
+        for g in [grant(base.clone()), with(serde_json::json!({"deliveredAt":null,"seenAt":null}))] {
+            let again: Grant = serde_json::from_str(&serde_json::to_string(&g).unwrap()).unwrap();
+            assert_eq!(again.delivery(), g.delivery());
+        }
     }
     #[test]
     fn query_cursor_and_world_search_are_encoded_as_values() {

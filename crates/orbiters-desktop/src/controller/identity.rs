@@ -174,6 +174,8 @@ impl Controller {
                 Identity::Anonymous => paused.forget_account(epoch),
             },
         }
+        // Nothing of the identity before stays shown or queued (what friends shared with it: controller/shared_inbox.rs).
+        self.shared_inbox_prune();
         // What each of the service's loops may do follows the account.
         self.rests.wake_all();
         out

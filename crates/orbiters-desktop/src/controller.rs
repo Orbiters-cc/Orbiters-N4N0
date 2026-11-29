@@ -817,6 +817,8 @@ impl Controller {
     /// while nothing showed them go first to one that does. Registered in the same turn as a publish, so no change
     /// falls between the first state and the next.
     pub fn subscribe(&self, mailbox: Arc<Mailbox>) {
+        // A window shows nothing queued for an identity before this one (controller/shared_inbox.rs).
+        self.shared_inbox_prune();
         let _turn = self.publishing.locked();
         mailbox.post_snapshot(self.view());
         mailbox.post(ToClient::Library { version: self.library_version() });

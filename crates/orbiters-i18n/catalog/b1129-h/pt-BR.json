@@ -8,9 +8,9 @@
   "Shared with you and not opened yet": "Compartilhado com você e ainda não aberto",
   "Friends share with your VRChat account, and what they share reaches only the Orbiters account it is linked to. No VRChat account is linked to this one yet: link it on Orbiters to see here what friends shared with you.": "Seus amigos compartilham com a sua conta do VRChat, e o que eles compartilham só chega à conta do Orbiters vinculada a ela. Nenhuma conta do VRChat está vinculada a esta ainda: vincule no Orbiters para ver aqui o que seus amigos compartilharam com você.",
   "Sending: {names}. They will see it once it is uploaded.": "Enviando: {names}. Eles vão ver quando o envio terminar.",
-  "Waiting for their app or the website: {names}": "Aguardando o app ou o site deles: {names}",
   "Delivered, not opened yet: {names}": "Entregue, ainda não aberto: {names}",
   "Opened: {names}": "Aberto: {names}",
   "This Orbiters account is linked to another VRChat account than {name}, the one signed in here. What friends share with {name} goes to the Orbiters account {name} is linked to.": "Esta conta do Orbiters está vinculada a outra conta do VRChat, não a {name}, que está conectada aqui. O que seus amigos compartilham com {name} vai para a conta do Orbiters à qual {name} está vinculada.",
-  "No Orbiters account linked yet: {names}. They will find it once they link their VRChat account on Orbiters.": "Nenhuma conta do Orbiters vinculada ainda: {names}. Eles vão encontrar quando vincularem a conta do VRChat no Orbiters."
+  "Sent, not delivered yet: {names}": "Enviado, ainda não entregue: {names}",
+  "They will see it in Photos & captures once their VRChat account is linked to their Orbiters account.": "Eles vão ver em Fotos e capturas quando a conta do VRChat deles estiver vinculada à conta do Orbiters."
 }

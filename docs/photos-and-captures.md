@@ -165,33 +165,38 @@ their VRChat account there, or linked it to another Orbiters account, sees nothi
 does. So both sides are now told:
 
 - **The sender**, under the chips of Shared with (and on each chip's hover): *Sending* (its upload or grant is still on
-  its way: until the upload is done the share does not exist for them), *No Orbiters account linked yet* (no member claimed
-  that VRChat account: they find it once they link it), *Waiting for their app or the website*, *Delivered, not opened yet*
-  (their app or the website listed it to them), *Opened* (the file was sent to them). The server's grants carry
-  `deliveredAt` and `seenAt`, and `account` only on the grants the owner made on their own capture (a claimed link of a
-  member who can sign in: one imported from a VRChat group is "not linked yet"). So that sharing is no way to ask whether
-  many VRChat ids have Orbiters accounts, new recipients are capped per member (30 an hour, 200 a day, across captures;
-  people shared with before never count again; past it the share is refused with a plain message) and share requests to
-  120 an hour. An Orbiters from before sends none of these: no line is shown.
+  its way: until the upload is done the share does not exist for them), *Sent, not delivered yet*, *Delivered, not
+  opened yet* (their own app or the website listed it to them), *Opened* (the file was sent to them). Under *Sent* one
+  hint, the same for everyone: "They will see it in Photos & captures once their VRChat account is linked to their
+  Orbiters account." Whether a VRChat account belongs to an Orbiters member is never told to the sender: no field, no
+  value, no error and no timing differs (the recipients are told after the answer). New recipients are capped per member
+  (30 an hour, 200 a day, across captures and approved requests; people shared with before never count again; past it
+  the share is refused with a plain message), share requests to 120 an hour. An Orbiters from before sends no receipts:
+  no line is shown.
 - **Receipts are the recipient's own**: delivered and opened are written only by the recipient's own session, never under
   a support administrator's impersonation, and opened only once the file was sent whole (a card thumbnail, the capture's
   picture, a missing file are not). A public picture opened through its public address leaves no receipt.
 - **The recipient**: the tray service (`controller/shared_inbox.rs`) reads `GET /captures/shared/status` (linked or not,
-  the newest readable grant and its item, how many are not opened, counted after what cannot be read is left out) at once
-  when Orbiters says `capture_shared` on the member's event stream (the stream of N4N0 calls and the shared 3D view, when it
-  is open), and every 60 s while signed in otherwise (doubling after failures, at most 15 min). What it read is shown and
-  said only for the member it was read for, while they are signed in (under their identity fence: an account switch waits
-  for it). A newer grant is a notice ("Robin shared a 3D picture of Rooftop with you…"); the first read after signing in
-  says how many wait unopened; Shared with me shows that count. Photos & captures then reads its first page and the
-  announced item again (`Feed::refresh`): the item is in the list wherever it falls by date, the range the page covers is
-  what the page says (what was taken back leaves), the rest and its cursor stay, nothing is blanked and the scroll anchor
-  keeps the view; a failed read is tried again after 30 s. Shared with me says plainly, with **Link on Orbiters**, when no
-  VRChat account is linked to the signed-in Orbiters account, or another one than the VRChat account signed in here.
+  the newest readable grant and its item, how many are not opened) at once when Orbiters says `capture_shared` on the
+  member's event stream (the stream of N4N0 calls and the shared 3D view, when it is open), and every 60 s while signed in
+  otherwise (doubling after failures, at most 15 min). Each read is for one identity: the environment, the Orbiters
+  credential and the VRChat account signed in here. What it read is shown and said only while that identity is the one of
+  now (under its fence: an account switch waits for it); when any of the three changes, what was shown goes and what was
+  said is taken back from the queue and every window, before a window shows anything. A newer grant is a notice ("Robin
+  shared a 3D picture of Rooftop with you…") only once its item can be read (else looked at again after 30 s, the grant not
+  taken as said; gone for good, never said); the first read after signing in says how many wait unopened; Shared with me
+  shows that count. Photos & captures reads its first page and the announced item again (`Feed::refresh`): the item is in
+  the list wherever it falls by date, the range the page covers is what the page says, the rest and its cursor stay,
+  nothing is blanked and the scroll anchor keeps the view; the grant counts as shown only once its item landed (an item
+  that could not be read is read again after 30 s). Shared with me says plainly, with **Link on Orbiters**, when no VRChat
+  account is linked to the signed-in Orbiters account, or another one than the VRChat account signed in here.
 - An item whose owner or sharer has no Orbiters name (`username` unset, sent as `null`) was dropped from the recipient's
   list whole by every desktop build before this one; it now reads, shown as "Someone".
-- The server adds the two grant columns in its start-up (`models/migrations/captureGrantDelivery.js`), before the capture
-  models sync and before it listens, waiting at most 5 s for the table's lock (else the start-up fails and is tried again);
-  the code from before works on the new table, and `remove` takes the columns away.
+- The server adds the two grant columns in its start-up (`models/migrations/captureGrantDelivery.js`): when they are there
+  (every start after the first) it only reads the catalogue and takes no lock. Missing, it tries to add them with a 2 s
+  lock wait each time, for a minute in all; still not added, the server starts and serves anyway with delivery off (no
+  receipt, no state, the feed as before) and adds them in the background every 30 s, then delivery is on. `remove` takes
+  them away again.
 
 Not changed: a share is still made only after its upload is complete. Closing the app or a sleep during the upload ends
 that job (a failed upload says so in the window and as a notice; a quit says nothing) and nothing is shared; Share to …

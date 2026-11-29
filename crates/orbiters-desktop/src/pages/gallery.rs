@@ -107,7 +107,7 @@ pub struct State {
     sources: Option<(std::path::PathBuf, Option<std::path::PathBuf>)>,
     feed: Feed,
     /// A page of the feed, and the item announced as shared with the member when it was asked with it ([`Feed::refresh`]).
-    feed_job: Job<super::ForAccount<Result<(Feed, Option<orbiters_core::shares::Item>), anyhow::Error>>>,
+    feed_job: Job<super::ForAccount<Result<(Feed, Announced), anyhow::Error>>>,
     asked: Option<(Filter, String)>,
     /// The newest grant the member held when the feed was last asked (controller/shared_inbox.rs): a newer one reads its
     /// first page again.
@@ -115,6 +115,9 @@ pub struct State {
     /// The page on its way is that first page read again for this newest grant: it joins what shows ([`Feed::refresh`]),
     /// and only once it did is that grant taken as shown (`inbox_latest`).
     refreshing: Option<u64>,
+    /// The first page asked for afresh (a visit, another filter) with this newest grant: it is shown once it landed with its
+    /// announced item.
+    fresh: Option<u64>,
     /// After a read again that failed, the next waits until then (`anim::time`).
     refresh_retry_at: f64,
     query: String,
@@ -464,18 +467,17 @@ impl State {
             let mut item = self.feed.items[usize::from(matches!(name, "gallery-grantee" | "gallery-picture" | "gallery-request"))].clone();
             if name == "gallery-delivery" {
                 // One friend at each step of a share (invented names).
-                let grant = |id: u64, name: &str, account: bool, delivered: bool, seen: bool| orbiters_core::shares::Grant {
+                let grant = |id: u64, name: &str, delivered: bool, seen: bool| orbiters_core::shares::Grant {
                     id,
                     vrchat_user_id: format!("usr_00000000-0000-4000-8000-00000000000{id}"),
                     display_name: Some(name.into()),
                     granted_by: 7,
                     created_at: "2026-11-28T21:05:00Z".into(),
-                    account: Some(account),
-                    delivered_at: delivered.then(|| "2026-11-28T21:05:40Z".into()),
-                    seen_at: seen.then(|| "2026-11-28T21:09:00Z".into()),
+                    delivered_at: Some(delivered.then(|| "2026-11-28T21:05:40Z".into())),
+                    seen_at: Some(seen.then(|| "2026-11-28T21:09:00Z".into())),
                     ..Default::default()
                 };
-                item.grants = vec![grant(1, "Robin", true, true, true), grant(2, "Kim", true, true, false), grant(3, "Sam", true, false, false), grant(4, "Lee", false, false, false)]; // i18n: not shown (invented names of a screenshot fixture)
+                item.grants = vec![grant(1, "Robin", true, true), grant(2, "Kim", true, false), grant(3, "Sam", false, false), grant(4, "Lee", false, false)]; // i18n: not shown (invented names of a screenshot fixture)
             }
             let mut entry = controller::remote_entry(item);
             if let Some(p) = self.locals.iter().find(|e| e.picture.is_some()).and_then(|e| e.picture.clone()) {
@@ -612,6 +614,7 @@ impl State {
         self.inbox_latest = None;
         self.refreshing = None;
         self.refresh_retry_at = 0.0;
+        self.fresh = None;
         self.shown_key = None;
         for entry in &mut self.locals {
             entry.remote = None;
@@ -641,6 +644,7 @@ impl State {
     fn fetch(&mut self, ctx: &egui::Context, server: Server, more: bool, announced: Option<(orbiters_core::shares::Kind, u64)>) {
         if more {
             self.refreshing = None;
+            self.fresh = None;
         }
         let announced = announced.filter(|_| !more && self.filter != Filter::Mine);
         let q = Query {
@@ -656,8 +660,15 @@ impl State {
         self.feed_job = super::job_for(ctx, &owner, move || {
             let (api, token) = member.ok_or_else(|| anyhow::anyhow!("{}", tr("Sign in to Orbiters in Settings first.")))?.api();
             let page = api.captures(&token, &q)?;
-            // Taken back meanwhile, or not readable: the page alone.
-            let item = announced.and_then(|(kind, id)| api.capture_item(&token, kind, id).ok()).filter(|i| !i.mine);
+            let item = match announced {
+                None => Announced::None,
+                Some((kind, id)) => match api.capture_item(&token, kind, id) {
+                    Ok(item) if !item.mine => Announced::Found(item),
+                    Ok(_) => Announced::Gone,
+                    Err(e) if gone(&e) => Announced::Gone,
+                    Err(_) => Announced::Failed,
+                },
+            };
             Ok((page, item))
         });
     }
@@ -778,7 +789,8 @@ fn follow_lists(state: &mut State, ctx: &egui::Context, cx: &Cx, server: Server)
         state.feed = Feed::default();
         state.shown_key = None;
         state.refreshing = None;
-        state.inbox_latest = Some(latest);
+        state.inbox_latest = None;
+        state.fresh = Some(latest);
         state.fetch(ctx, server, false, announced);
     } else if state.filter != Filter::Mine
         && state.inbox_latest != Some(latest)
@@ -828,21 +840,53 @@ fn filter_options(unseen: Option<&str>) -> [SegOption<'_, Filter>; 5] {
     ]
 }
 
-/// A page of the feed landed (`now`: `anim::time`): the first page read again joins what shows and retires the grant it
-/// was read for; a failed one is tried again after [`REFRESH_RETRY`]; any other page is appended.
-fn land_feed(state: &mut State, r: Result<(Feed, Option<orbiters_core::shares::Item>), anyhow::Error>, now: f64) {
+/// The item announced as shared with the member, as its own read went (the first page may not hold it: Orbiters lists by
+/// when a picture was taken, not by when it was shared).
+#[derive(Debug)]
+pub(super) enum Announced {
+    /// None announced.
+    None,
+    Found(orbiters_core::shares::Item),
+    /// Taken back, or not this member's to see, for good (403, 404, 410): nothing to wait for.
+    Gone,
+    /// Not read this time (a timeout, a server error): the grant stays to be shown, and is read again.
+    Failed,
+}
+
+/// Whether `e` is Orbiters saying the item is not there for this member, for good.
+fn gone(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<orbiters_core::account::ApiError>().is_some_and(|a| matches!(a.status, 403 | 404 | 410))
+}
+
+/// A page of the feed landed (`now`: `anim::time`): the first page read again joins what shows, a first page asked afresh
+/// is the list, any other page is appended. The newest grant they were read for counts as shown only once its announced
+/// item is in the list (or gone for good); else, and when the read failed, it is read again after [`REFRESH_RETRY`].
+fn land_feed(state: &mut State, r: Result<(Feed, Announced), anyhow::Error>, now: f64) {
     match r {
         Ok((page, announced)) => {
-            match state.refreshing.take() {
+            let failed = matches!(announced, Announced::Failed);
+            let item = match announced {
+                Announced::Found(item) => Some(item),
+                _ => None,
+            };
+            let read_for = match state.refreshing.take() {
                 Some(latest) => {
-                    state.feed.refresh(page, announced);
-                    state.inbox_latest = Some(latest);
+                    state.feed.refresh(page, item);
+                    Some(latest)
                 }
                 None => {
                     state.feed.append(page);
-                    if let Some(item) = announced {
+                    if let Some(item) = item {
                         state.feed.include(item);
                     }
+                    state.fresh.take()
+                }
+            };
+            if let Some(latest) = read_for {
+                if failed {
+                    state.refresh_retry_at = now + REFRESH_RETRY;
+                } else {
+                    state.inbox_latest = Some(latest);
                 }
             }
             state.shown_key = None;
@@ -852,7 +896,12 @@ fn land_feed(state: &mut State, r: Result<(Feed, Option<orbiters_core::shares::I
             state.refresh_retry_at = now + REFRESH_RETRY;
             log_warn!("the shared items could not be read again: {e:#}", e = e); // i18n: not shown (a log's line)
         }
-        Err(e) => state.error = Some(e.to_string()),
+        Err(e) => {
+            // (Shown, with Try again; the background read again waits its pause meanwhile.)
+            state.fresh = None;
+            state.refresh_retry_at = now + REFRESH_RETRY;
+            state.error = Some(e.to_string());
+        }
     }
 }
 
@@ -2683,7 +2732,7 @@ mod tests {
         let mut first = listed.clone();
         first.sort_by(|a, b| b.date().cmp(a.date()).then_with(|| b.id.cmp(&a.id)));
         let page = Feed { items: first[..24].to_vec(), next: Some("after-24".into()) };
-        land_feed(&mut state, Ok((page, Some(item(7, "2025-11-01T10:00:00Z")))), 200.0);
+        land_feed(&mut state, Ok((page, Announced::Found(item(7, "2025-11-01T10:00:00Z")))), 200.0);
         assert!(state.feed.items.iter().any(|i| i.id == 7), "the picture the notice speaks of is in the list");
         assert_eq!(state.feed.items.len(), 31);
         assert_eq!(state.feed.next, None, "every page still loaded");
@@ -2697,6 +2746,49 @@ mod tests {
         assert!(!mine.feed_job.running());
     }
 
+    /// Verification of round 1, C (the verifier's case): the first page reads again but the announced item's own read fails.
+    /// The grant is not taken as shown: what landed shows, and the item is read again after the pause until it is in the
+    /// list. Gone for good (404), it is not waited for.
+    #[test]
+    fn an_announced_item_that_could_not_be_read_is_read_again_until_it_is_in_the_list() {
+        use orbiters_core::shares::{Item, Kind};
+        let item = |id: u64, taken: &str| Item { kind: Kind::Picture, id, taken_at: Some(taken.into()), created_at: taken.into(), ..Default::default() };
+        let listed: Vec<Item> = (0..30).map(|n| item(100 + n, &format!("2026-11-{:02}T10:00:00Z", 28 - n % 27))).collect();
+        let mut state = State { filter: Filter::Shared, inbox_latest: Some(3), refreshing: Some(5), ..Default::default() };
+        state.feed = Feed { items: listed.clone(), next: None };
+        let mut first = listed.clone();
+        first.sort_by(|a, b| b.date().cmp(a.date()).then_with(|| b.id.cmp(&a.id)));
+        let page = Feed { items: first[..24].to_vec(), next: Some("after-24".into()) };
+        land_feed(&mut state, Ok((page.clone(), Announced::Failed)), 100.0);
+        assert_eq!(state.inbox_latest, Some(3), "the grant is not taken as shown");
+        assert_eq!(state.refresh_retry_at, 100.0 + REFRESH_RETRY, "read again after the pause");
+        assert_eq!(state.feed.items.len(), 30, "what landed shows");
+        assert!(state.error.is_none());
+        state.refreshing = Some(5);
+        land_feed(&mut state, Ok((page.clone(), Announced::Found(item(7, "2025-11-01T10:00:00Z")))), 200.0);
+        assert!(state.feed.items.iter().any(|i| i.id == 7));
+        assert_eq!(state.inbox_latest, Some(5));
+        // Taken back meanwhile: nothing to wait for.
+        state.refreshing = Some(6);
+        land_feed(&mut state, Ok((page, Announced::Gone)), 300.0);
+        assert_eq!(state.inbox_latest, Some(6));
+    }
+
+    /// The same on a visit: the list asked afresh with an announced item that could not be read shows its first page, and the
+    /// grant stays to be shown (read again after the pause).
+    #[test]
+    fn a_visit_whose_announced_item_could_not_be_read_reads_it_again() {
+        use orbiters_core::shares::{Item, Kind};
+        let mut state = State { filter: Filter::Shared, fresh: Some(5), ..Default::default() };
+        let page = Feed { items: vec![Item { kind: Kind::Capture, id: 4, ..Default::default() }], next: None };
+        land_feed(&mut state, Ok((page.clone(), Announced::Failed)), 10.0);
+        assert_eq!((state.inbox_latest, state.fresh, state.feed.items.len()), (None, None, 1));
+        assert_eq!(state.refresh_retry_at, 10.0 + REFRESH_RETRY);
+        let mut state = State { filter: Filter::Shared, fresh: Some(5), ..Default::default() };
+        land_feed(&mut state, Ok((page, Announced::Found(Item { kind: Kind::Picture, id: 9, ..Default::default() }))), 10.0);
+        assert_eq!((state.inbox_latest, state.feed.items.len()), (Some(5), 2));
+    }
+
     /// Review H: everything taken back (or the VRChat account unlinked): the status names no grant; the list read again
     /// keeps nothing of what was shared.
     #[test]
@@ -2704,7 +2796,7 @@ mod tests {
         use orbiters_core::shares::{Item, Kind};
         let mut state = State { filter: Filter::Shared, inbox_latest: Some(5), refreshing: Some(0), ..Default::default() };
         state.feed = Feed { items: vec![Item { kind: Kind::Capture, id: 4, ..Default::default() }], next: None };
-        land_feed(&mut state, Ok((Feed::default(), None)), 0.0);
+        land_feed(&mut state, Ok((Feed::default(), Announced::None)), 0.0);
         assert!(state.feed.items.is_empty());
         assert_eq!(state.inbox_latest, Some(0));
     }

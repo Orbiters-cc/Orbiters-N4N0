@@ -8,9 +8,9 @@
   "Shared with you and not opened yet": "共有されてまだ開いていないもの",
   "Friends share with your VRChat account, and what they share reaches only the Orbiters account it is linked to. No VRChat account is linked to this one yet: link it on Orbiters to see here what friends shared with you.": "フレンドはあなたのVRChatアカウントに共有します。共有されたものは、そのアカウントがリンクされたOrbitersアカウントにだけ届きます。このアカウントにはまだVRChatアカウントがリンクされていません。Orbitersでリンクすると、フレンドから共有されたものがここに表示されます。",
   "Sending: {names}. They will see it once it is uploaded.": "送信中：{names}。アップロードが終わると見られるようになります。",
-  "Waiting for their app or the website: {names}": "相手のアプリまたはサイトを待っています：{names}",
   "Delivered, not opened yet: {names}": "届きました（未開封）：{names}",
   "Opened: {names}": "開きました：{names}",
   "This Orbiters account is linked to another VRChat account than {name}, the one signed in here. What friends share with {name} goes to the Orbiters account {name} is linked to.": "このOrbitersアカウントは、ここでサインインしている{name}とは別のVRChatアカウントにリンクされています。フレンドが{name}に共有したものは、{name}がリンクされているOrbitersアカウントに届きます。",
-  "No Orbiters account linked yet: {names}. They will find it once they link their VRChat account on Orbiters.": "まだOrbitersアカウントがリンクされていません：{names}。OrbitersでVRChatアカウントをリンクすると見られるようになります。"
+  "Sent, not delivered yet: {names}": "送信済み（未着）：{names}",
+  "They will see it in Photos & captures once their VRChat account is linked to their Orbiters account.": "VRChatアカウントがOrbitersアカウントにリンクされると、「写真とキャプチャ」で見られるようになります。"
 }

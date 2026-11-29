@@ -1,0 +1,16 @@
+{
+  "{name} shared a 3D picture of {world} with you. It's in Photos & captures, under Shared with me.": "{name}さんが{world}の3D写真を共有しました。「写真とキャプチャ」の「共有されたもの」にあります。",
+  "{name} shared a picture of {world} with you. It's in Photos & captures, under Shared with me.": "{name}さんが{world}の写真を共有しました。「写真とキャプチャ」の「共有されたもの」にあります。",
+  "{name} shared a 3D picture with you. It's in Photos & captures, under Shared with me.": "{name}さんが3D写真を共有しました。「写真とキャプチャ」の「共有されたもの」にあります。",
+  "{name} shared a picture with you. It's in Photos & captures, under Shared with me.": "{name}さんが写真を共有しました。「写真とキャプチャ」の「共有されたもの」にあります。",
+  "{count} thing friends shared with you is waiting in Photos & captures, under Shared with me.": "フレンドから共有された{count}件が「写真とキャプチャ」の「共有されたもの」にあります。",
+  "{count} things friends shared with you are waiting in Photos & captures, under Shared with me.": "フレンドから共有された{count}件が「写真とキャプチャ」の「共有されたもの」にあります。",
+  "Shared with you and not opened yet": "共有されてまだ開いていないもの",
+  "Friends share with your VRChat account, and what they share reaches only the Orbiters account it is linked to. No VRChat account is linked to this one yet: link it on Orbiters to see here what friends shared with you.": "フレンドはあなたのVRChatアカウントに共有します。共有されたものは、そのアカウントがリンクされたOrbitersアカウントにだけ届きます。このアカウントにはまだVRChatアカウントがリンクされていません。Orbitersでリンクすると、フレンドから共有されたものがここに表示されます。",
+  "Sending: {names}. They will see it once it is uploaded.": "送信中：{names}。アップロードが終わると見られるようになります。",
+  "Waiting for their app or the website: {names}": "相手のアプリまたはサイトを待っています：{names}",
+  "Delivered, not opened yet: {names}": "届きました（未開封）：{names}",
+  "Opened: {names}": "開きました：{names}",
+  "Not on Orbiters yet: {names}. They will find it once they link their VRChat account on Orbiters.": "まだOrbitersにいません：{names}。OrbitersでVRChatアカウントをリンクすると見られるようになります。",
+  "This Orbiters account is linked to another VRChat account than {name}, the one signed in here. What friends share with {name} goes to the Orbiters account {name} is linked to.": "このOrbitersアカウントは、ここでサインインしている{name}とは別のVRChatアカウントにリンクされています。フレンドが{name}に共有したものは、{name}がリンクされているOrbitersアカウントに届きます。"
+}

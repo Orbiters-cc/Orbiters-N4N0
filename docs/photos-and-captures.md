@@ -157,6 +157,33 @@ sends the same web preview and full-quality PC, Quest and coarse files.
   `explicit-acknowledgement` displays the server message and Share anyway / Cancel; the retry sets
   `acknowledgeExplicit: true`. A locally flagged item shows this warning before its public request.
 
+### Delivery: where a share stands, and its arrival (batch 1129, H)
+
+A share is made to a VRChat account (`usr_…`) and reaches only the Orbiters account that account is linked to (the
+website's VRChat link, the same one N4N0 calls need). A friend who runs the app signed in to Orbiters but never linked
+their VRChat account there, or linked it to another Orbiters account, sees nothing under Shared with me, whatever the app
+does. So both sides are now told:
+
+- **The sender**, under the chips of Shared with (and on each chip's hover): *Sending* (its upload or grant is still on
+  its way: until the upload is done the share does not exist for them), *Not on Orbiters yet* (nobody linked that VRChat
+  account: they find it once they link it), *Waiting for their app or the website*, *Delivered, not opened yet* (their app
+  or the website listed it to them), *Opened*. The server's grants carry `account`, `deliveredAt` and `seenAt`; an Orbiters
+  from before sends none of them and no line is shown.
+- **The recipient**: the tray service (`controller/shared_inbox.rs`) reads `GET /captures/shared/status` (linked or not,
+  the newest grant, how many are not opened) at once when Orbiters says `capture_shared` on the member's event stream (the
+  stream of N4N0 calls and the shared 3D view, when it is open), and every 60 s while signed in otherwise (doubling after
+  failures, at most 15 min). A newer grant is a notice ("Robin shared a 3D picture of Rooftop with you…"), the first read
+  after signing in says how many wait unopened, Shared with me shows that count, the feed's first page is read again and
+  joins the list without blanking it or moving it, and Shared with me says plainly, with **Link on Orbiters**, when no
+  VRChat account is linked to the signed-in Orbiters account. Reading the status is what marks a grant delivered; opening
+  the item (its file, not a card thumbnail) marks it seen.
+- An item whose owner or sharer has no Orbiters name (`username` unset, sent as `null`) was dropped from the recipient's
+  list whole by every desktop build before this one; it now reads, shown as "Someone".
+
+Not changed: a share is still made only after its upload is complete. Closing the app or a sleep during the upload ends
+that job (a failed upload says so in the window and as a notice; a quit says nothing) and nothing is shared; Share to …
+must be asked again.
+
 Visited worlds cards and capture rows share the same dialog. Share expands into Share publicly and Share to …
 with animated width, label fades and separating halves. Its spring matches the website sign-in button's
 340 stiffness / 25 damping / 0.8 mass. Pointer down acts immediately; outside press and Escape collapse it. A

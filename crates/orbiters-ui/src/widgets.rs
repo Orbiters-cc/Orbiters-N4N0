@@ -707,6 +707,12 @@ impl<'a, T> SegOption<'a, T> {
         self.badge = Some(badge);
         self
     }
+
+    /// A small pill after the label (a count), the option staying choosable.
+    pub fn badge(mut self, badge: &'a str) -> Self {
+        self.badge = Some(badge);
+        self
+    }
 }
 
 /// The width of each option of a [`segmented`] control, as it lays them out.

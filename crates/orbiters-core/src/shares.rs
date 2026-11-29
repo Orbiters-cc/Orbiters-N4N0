@@ -26,9 +26,22 @@ impl Kind {
 #[serde(rename_all = "camelCase", default)]
 pub struct Person {
     pub id: u64,
+    /// Empty when the member has no Orbiters name: Orbiters sends `null` (`User.username` may be unset), and an item
+    /// whose owner or sharer reads as no person at all was left out of the list whole (batch 1129, H).
+    #[serde(deserialize_with = "null_as_default")]
     pub name: String,
     pub avatar_url: Option<String>,
     pub vrchat_user_id: Option<String>,
+}
+impl Person {
+    /// Their Orbiters name as shown: "Someone" when they have none.
+    pub fn shown_name(&self) -> &str {
+        if self.name.trim().is_empty() {
+            orbiters_i18n::tr("Someone")
+        } else {
+            &self.name
+        }
+    }
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -46,6 +59,78 @@ pub struct Grant {
     pub granted_by: u64,
     pub parent_grant_id: Option<u64>,
     pub created_at: String,
+    /// Whether that VRChat account is linked to an Orbiters account (contracts `Docs/capture-sharing.md`, Delivery): until
+    /// it is, nobody sees the grant. `None` from a server that does not say.
+    pub account: Option<bool>,
+    /// When the recipient's app or the website first listed it to them.
+    pub delivered_at: Option<String>,
+    /// When they first opened it.
+    pub seen_at: Option<String>,
+}
+
+/// Where a share to one person stands, as its granter sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// Nobody has linked that VRChat account to Orbiters yet: they find it once they do.
+    NoAccount,
+    /// Their account has it; their app or the website has not listed it yet.
+    Waiting,
+    /// Listed to them.
+    Delivered,
+    /// Opened.
+    Seen,
+    /// A server that does not say.
+    Unknown,
+}
+
+impl Grant {
+    pub fn delivery(&self) -> Delivery {
+        match (self.account, &self.delivered_at, &self.seen_at) {
+            (_, _, Some(_)) => Delivery::Seen,
+            (_, Some(_), None) => Delivery::Delivered,
+            (Some(false), None, None) => Delivery::NoAccount,
+            (Some(true), None, None) => Delivery::Waiting,
+            (None, None, None) => Delivery::Unknown,
+        }
+    }
+}
+
+/// What is shared with the member (`GET /captures/shared/status`): whether a VRChat account is linked to them at all, the
+/// newest grant they hold, and how many they have not opened.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SharedStatus {
+    pub linked: bool,
+    pub vrchat_user_ids: Vec<String>,
+    pub latest: Option<SharedLatest>,
+    pub unseen: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SharedLatest {
+    pub grant_id: u64,
+    #[serde(rename = "type")]
+    pub kind: Kind,
+    pub id: u64,
+    pub at: String,
+    pub from: Option<Sender>,
+    pub world: Option<WorldRef>,
+}
+
+/// Who shared it (their Orbiters name may be unset).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Sender {
+    pub id: u64,
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorldRef {
+    pub id: String,
+    pub name: String,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -157,6 +242,11 @@ fn list_that_reads<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOw
     Ok(out)
 }
 
+/// `null` reads as the type's default (serde's `default` covers only a missing field).
+fn null_as_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
 fn known_item(v: &serde_json::Value) -> bool {
     matches!(v.get("type").and_then(serde_json::Value::as_str), Some("capture" | "picture")) && v.get("id").is_some_and(serde_json::Value::is_u64)
 }
@@ -176,6 +266,18 @@ fn requests_that_read<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Shar
 }
 impl Feed {
     /// Cursor is opaque. Deduplicate overlapping pages, and stop a repeated cursor rather than looping.
+    /// The first page read again (something was shared with the member): what it holds replaces or joins what is listed, in
+    /// the server's order (newest first by `takenAt`, then `createdAt`, then id); what was listed beyond it stays, and so
+    /// does where the next page starts.
+    pub fn refresh(&mut self, page: Feed) {
+        let fresh: std::collections::HashSet<(Kind, u64)> = page.items.iter().map(Item::key).collect();
+        self.items.retain(|i| !fresh.contains(&i.key()));
+        self.items.extend(page.items);
+        self.items.sort_by(|a, b| b.date().cmp(a.date()).then_with(|| b.created_at.cmp(&a.created_at)).then_with(|| b.id.cmp(&a.id)));
+        if self.items.len() <= fresh.len() {
+            self.next = page.next;
+        }
+    }
     pub fn append(&mut self, page: Feed) {
         for item in page.items {
             if let Some(old) = self.items.iter_mut().find(|i| i.key() == item.key()) {
@@ -592,6 +694,10 @@ impl Api {
                 .send_json(serde_json::json!({"reason":reason}))?,
         )
     }
+    /// What is shared with the member ([`SharedStatus`]). Asking it tells Orbiters that their app knows of it (delivered).
+    pub fn shared_status(&self, token: &str) -> anyhow::Result<SharedStatus> {
+        json(self.agent().get(&self.url("captures/shared/status")).header("Authorization", &format!("Bearer {token}")).call()?)
+    }
     pub fn capture_presence(&self, token: &str, world_id: &str, instance_id: &str, display_name: &str) -> anyhow::Result<serde_json::Value> {
         json(
             self.agent()
@@ -840,6 +946,73 @@ mod tests {
         let result = api.share_capture("fixture", Kind::Capture, 123, &asked).unwrap();
         assert!(matches!(result, Shared::Request { .. }));
         request.join().unwrap();
+    }
+    /// Batch 1129 H: an Orbiters account may have no name (`User.username` unset, sent as `null`): what it shares was left out
+    /// of its recipient's list whole ("1 of 1 left out"). It reads, and is shown as "Someone".
+    #[test]
+    fn an_item_from_a_member_with_no_name_is_listed() {
+        let feed: Feed = serde_json::from_str(include_str!("../tests/fixtures/captures.json")).unwrap();
+        let mut value = serde_json::to_value(&feed).unwrap();
+        for item in value["items"].as_array_mut().unwrap() {
+            item["owner"]["name"] = serde_json::Value::Null;
+            if item["from"].is_object() {
+                item["from"]["name"] = serde_json::Value::Null;
+            }
+        }
+        let read: Feed = serde_json::from_value(value).unwrap();
+        assert_eq!(read.items.len(), feed.items.len(), "every item still reads");
+        let owner = &read.items[0].owner;
+        assert_eq!(owner.name, "");
+        assert_eq!(owner.shown_name(), "Someone");
+        assert_eq!(feed.items[0].owner.shown_name(), feed.items[0].owner.name);
+    }
+
+    /// Batch 1129 H: something shared with the member reads the first page again; it joins what is listed in the server's
+    /// order, what was listed beyond it stays, and the next page still starts where it did.
+    #[test]
+    fn a_first_page_read_again_joins_what_is_listed() {
+        let item = |id: u64, taken: &str| Item { kind: Kind::Capture, id, taken_at: Some(taken.into()), created_at: taken.into(), ..Default::default() };
+        let mut feed = Feed { items: vec![item(9, "2026-11-28T10:00:00Z"), item(8, "2026-11-27T10:00:00Z"), item(5, "2026-11-20T10:00:00Z")], next: Some("after-5".into()) };
+        let mut shown_again = item(8, "2026-11-27T10:00:00Z");
+        shown_again.public = true;
+        feed.refresh(Feed { items: vec![item(9, "2026-11-28T10:00:00Z"), item(12, "2026-11-27T12:00:00Z"), shown_again], next: Some("after-8".into()) });
+        assert_eq!(feed.items.iter().map(|i| i.id).collect::<Vec<_>>(), [9, 12, 8, 5]);
+        assert!(feed.items[2].public, "what the page says now");
+        assert_eq!(feed.next.as_deref(), Some("after-5"), "where the next page starts stays");
+        let mut first = Feed { items: vec![item(9, "2026-11-28T10:00:00Z")], next: None };
+        first.refresh(Feed { items: vec![item(12, "2026-11-29T10:00:00Z"), item(9, "2026-11-28T10:00:00Z")], next: Some("more".into()) });
+        assert_eq!((first.items.len(), first.next.as_deref()), (2, Some("more")), "only the first page was listed: its next is the page's");
+    }
+
+    /// Delivery (contracts `Docs/capture-sharing.md`): what is shared with the member is read with the account, and each
+    /// grant says where it stands for its granter; a server from before says nothing and nothing is made up.
+    #[test]
+    fn what_is_shared_with_the_member_and_where_each_grant_stands_are_read() {
+        let body = r#"{"linked":true,"vrchatUserIds":["usr_a"],"unseen":2,"latest":{"grantId":41,"type":"capture","id":12,"at":"2026-11-29T10:00:00Z","from":{"id":1,"name":null},"world":{"id":"wrld_a","name":"Rooftop"}}}"#;
+        let (api, request) = server(200, body.into());
+        let status = api.shared_status("fixture").unwrap();
+        let line = request.join().unwrap();
+        assert!(line.starts_with("GET /captures/shared/status") && line.to_ascii_lowercase().contains("authorization: bearer fixture"), "{line}");
+        assert!(status.linked);
+        assert_eq!(status.unseen, 2);
+        let latest = status.latest.unwrap();
+        assert_eq!((latest.grant_id, latest.kind, latest.id), (41, Kind::Capture, 12));
+        assert_eq!(latest.from.unwrap().name, None, "an Orbiters name may be unset");
+        let (api, request) = server(200, r#"{"linked":false,"vrchatUserIds":[],"latest":null,"unseen":0}"#.into());
+        assert!(!api.shared_status("fixture").unwrap().linked);
+        request.join().unwrap();
+        let grant = |v: serde_json::Value| -> Grant { serde_json::from_value(v).unwrap() };
+        let base = serde_json::json!({"id":1,"vrchatUserId":"usr_a","displayName":"A","grantedBy":1,"parentGrantId":null,"createdAt":"x"});
+        let with = |extra: serde_json::Value| {
+            let mut v = base.clone();
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            grant(v)
+        };
+        assert_eq!(grant(base.clone()).delivery(), Delivery::Unknown);
+        assert_eq!(with(serde_json::json!({"account":false,"deliveredAt":null,"seenAt":null})).delivery(), Delivery::NoAccount);
+        assert_eq!(with(serde_json::json!({"account":true})).delivery(), Delivery::Waiting);
+        assert_eq!(with(serde_json::json!({"account":true,"deliveredAt":"t"})).delivery(), Delivery::Delivered);
+        assert_eq!(with(serde_json::json!({"account":true,"deliveredAt":"t","seenAt":"u"})).delivery(), Delivery::Seen);
     }
     #[test]
     fn query_cursor_and_world_search_are_encoded_as_values() {

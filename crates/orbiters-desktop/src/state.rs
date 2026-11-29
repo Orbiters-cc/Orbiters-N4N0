@@ -815,6 +815,9 @@ pub struct Snapshot {
     /// picture, the member's points (controller/explorer.rs).
     #[serde(default)]
     pub explorer: crate::controller::explorer::Status,
+    /// What friends share with the member (controller/shared_inbox.rs): Photos & captures follows it.
+    #[serde(default)]
+    pub shared_inbox: crate::controller::shared_inbox::Status,
     /// Bumped each time the VRChat bridge's Unity projects tools change something the Unity projects tab shows: the tab
     /// looks again.
     #[serde(default)]
@@ -964,7 +967,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, camera_tools, explorer, projects_changed, window_rest, avatar_gun],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, camera_tools, explorer, shared_inbox, projects_changed, window_rest, avatar_gun],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1009,6 +1012,7 @@ impl Snapshot {
             vrchat_wrists_ns: [0; 2],
             camera_tools: Default::default(),
             explorer: Default::default(),
+            shared_inbox: Default::default(),
             projects_changed: 0,
             perf: Default::default(),
             launcher: Default::default(),

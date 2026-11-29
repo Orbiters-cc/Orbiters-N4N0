@@ -120,6 +120,17 @@ impl Grant {
         self.refused
     }
 
+    /// Asked, and no yes that still holds came of it, and no no either: the server is out of reach (or its last yes is too
+    /// old while it is).
+    pub fn unanswered(&self, now: Instant) -> bool {
+        self.asked.is_some() && !self.refused && !self.allowed(now)
+    }
+
+    /// Asked again at the next look, whatever its clock says (the person's "Try again"). Its last answer stands meanwhile.
+    pub fn ask_again(&mut self) {
+        self.asked = None;
+    }
+
     /// Back to knowing nothing (another account, another server).
     pub fn forget(&mut self) {
         self.proof = None;

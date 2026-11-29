@@ -80,8 +80,14 @@ pub(super) fn sign_in_note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: R
         widgets::text_truncated(&p, pos2(row.left() + 34.0, row.center().y), Align2::LEFT_CENTER, &Txt::new(&text, 12.5).color(theme::fg_2()), row.width() - 44.0);
         return y + row.height() + 10.0;
     }
+    // VRChat ended the session (it expired, or was signed out elsewhere): said as that, with whose it was (batch 1129 B).
+    let login = &cx.snap.vrchat_login;
+    let ended = (vrchat == crate::controller::vrchat_login::Presence::SignedOut && login.known.is_some() && login.recovery == crate::controller::vrchat_login::Recovery::None)
+        .then(|| login.error.clone())
+        .flatten();
     let text = match (states::live(&state.data), &state.data.source) {
         (states::Live::SignedIn, _) => return y,
+        (_, _) if ended.is_some() => (tr("Your VRChat session ended").to_string(), ended.unwrap_or_default()),
         (states::Live::Copy, orbiters_core::launcher::Source::Database { app, read_at }) => {
             let app = match app {
                 orbiters_core::launcher::DatabaseApp::Vrcx => "VRCX",

@@ -232,6 +232,34 @@ pub fn tidy(painter: &Painter, rect: Rect) {
     }
 }
 
+/// The scenes the GPU refused (their pipelines or a picture of them) and not said yet, by the website's ids: the window says
+/// each in its log ([`take_refused`]). A refused scene is never drawn again by that renderer, so that no frame of the window is
+/// ever thrown away for it (black).
+static NEWS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// The scenes refused since the last call.
+pub fn take_refused() -> Vec<&'static str> {
+    NEWS.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default()
+}
+
+/// The scenes a renderer refused: their pipelines, or a picture of them.
+pub fn refused(resources: &egui_wgpu::CallbackResources) -> Vec<Scene> {
+    let Some(res) = resources.get::<BackgroundResources>() else { return Vec::new() };
+    Scene::ALL.into_iter().filter(|s| res.refused.contains(s) || res.pipelines.refused(*s)).collect()
+}
+
+/// `scene` refused by the GPU for `error`: left out from now on; what the GPU said goes to the standard error, the scene's
+/// id to the window's log ([`take_refused`]).
+fn note_refusal(scene: Scene, error: &wgpu::Error) {
+    use std::io::Write as _;
+    if let Ok(mut n) = NEWS.lock() {
+        if !n.contains(&scene.id()) {
+            n.push(scene.id());
+        }
+    }
+    let _ = writeln!(std::io::stderr(), "background {}: left out, the GPU refused it: {error}", scene.id()); // i18n: not shown (a developer's console)
+}
+
 /// Where a context notes the last pass a background was painted in.
 const PAINTED: &str = "orbiters-background-painted";
 
@@ -265,6 +293,8 @@ struct Over {
 /// textures while it does.
 pub struct BackgroundResources {
     pipelines: Pipelines,
+    /// Scenes a picture of which the GPU refused: never drawn again here.
+    refused: std::collections::HashSet<Scene>,
     sampler: wgpu::Sampler,
     linear_target: bool,
     shown: HashMap<Id, Shown>,
@@ -297,7 +327,7 @@ fn sampler(device: &wgpu::Device) -> wgpu::Sampler {
 /// Room for the backgrounds of render targets of `format` (call once per renderer): nothing is compiled until one shows.
 pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources) {
     let pipelines = Pipelines::new(Onto { format, samples: msaa_samples }, false);
-    resources.insert(BackgroundResources { pipelines, sampler: sampler(device), linear_target: format.is_srgb(), shown: HashMap::new(), drawn: 0 });
+    resources.insert(BackgroundResources { pipelines, refused: Default::default(), sampler: sampler(device), linear_target: format.is_srgb(), shown: HashMap::new(), drawn: 0 });
 }
 
 /// A renderer whose every frame is kept (screenshots): scenes are there in the first frame that asks for them.
@@ -381,11 +411,15 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         _screen: &egui_wgpu::ScreenDescriptor,
-        encoder: &mut wgpu::CommandEncoder,
+        _encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let Some(res) = resources.get_mut::<BackgroundResources>() else { return Vec::new() };
         res.shown.retain(|_, s| s.pass + FORGET_AFTER > self.pass);
+        if res.refused.contains(&self.backdrop.scene) {
+            res.shown.remove(&self.id);
+            return Vec::new();
+        }
         let kept = res.shown.remove(&self.id).filter(|s| s.scene.fits(self.backdrop.scene, self.css, self.ppp));
         let mut shown = match kept {
             Some(s) => s,
@@ -395,8 +429,24 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
             },
         };
         shown.pass = self.pass;
+        let mut drawn = Vec::new();
         if shown.drawn != Some((self.backdrop, self.frame)) {
-            shown.scene.draw(queue, encoder, &self.backdrop, self.time);
+            // In a command buffer of its own, watched: one the GPU refuses is never submitted, and the window's frame, which
+            // egui records in another, stays whole (a refused pass in egui's own encoder throws the whole frame away: black).
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("orbiters background") }); // i18n: not shown (names a graphics debugger shows)
+            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+            shown.scene.draw(queue, &mut encoder, &self.backdrop, self.time);
+            let commands = encoder.finish();
+            let failed = [crate::offscreen::block_on(internal.pop()), crate::offscreen::block_on(validation.pop())].into_iter().flatten().next();
+            #[cfg(test)]
+            let failed = failed.or_else(|| test_failure(device, &shown.uniforms));
+            if let Some(error) = failed {
+                note_refusal(self.backdrop.scene, &error);
+                res.refused.insert(self.backdrop.scene);
+                return Vec::new();
+            }
+            drawn.push(commands);
             shown.drawn = Some((self.backdrop, self.frame));
             res.drawn += 1;
         }
@@ -404,7 +454,7 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
         over.extra[0] = if res.linear_target { 1.0 } else { 0.0 };
         queue.write_buffer(&shown.uniforms, 0, bytemuck::bytes_of(&over));
         res.shown.insert(self.id, shown);
-        Vec::new()
+        drawn
     }
 
     fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
@@ -415,6 +465,25 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
         pass.set_bind_group(0, &shown.bind, &[]);
         pass.draw(0..3, 0..1);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The next picture recorded on this thread is made to be refused (the guard's test).
+    static FAIL_NEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A command the GPU refuses (a copy from a buffer that is not one to copy from), when [`FAIL_NEXT`] asks for one.
+#[cfg(test)]
+fn test_failure(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Option<wgpu::Error> {
+    if !FAIL_NEXT.with(|f| f.replace(false)) {
+        return None;
+    }
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.copy_buffer_to_buffer(buffer, 0, buffer, 0, Some(16));
+    drop(encoder.finish());
+    crate::offscreen::block_on(scope.pop())
 }
 
 #[cfg(test)]
@@ -508,5 +577,89 @@ mod tests {
         let input = egui::RawInput { screen_rect: Some(rect), time: Some(99.0), ..Default::default() };
         gpu.frame(&ctx, input, |ui| tidy(ui.painter(), rect), true).expect("a frame");
         assert_eq!(counts(&textures.read().callback_resources).1, 0);
+    }
+
+    /// Public 0.3.11 (batch 1129 E round 3): DX12's compiler, optimizing as in a release build, refused Aero Shards' glass shader
+    /// (FXC X4576), which a debug build's unoptimized compile and Vulkan both took: every picture of it threw the window's frame
+    /// away (black frames). Here as the person's window draws: on the window's backend, on each GPU it may draw on (the
+    /// integrated one and the graphics card), without debug flags. Every scene's pipelines are made without a refusal; then a
+    /// window frame with each scene behind its page holds the page in every frame, the scene drawn and nothing refused, from
+    /// its first picture (its pipelines made, its arrival) through its motion, its rest, its still frame and its waking. One
+    /// device per GPU for both: D3D12 has one per adapter in a process, and one made again after another was dropped is lost.
+    #[test]
+    fn every_scene_compiles_and_every_frame_holds_the_page_on_every_window_gpu() {
+        let gpus = crate::offscreen::Offscreen::every_window_gpu();
+        if gpus.is_empty() {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        }
+        for adapter in gpus {
+            let name = adapter.get_info().name;
+            let mut gpu = crate::offscreen::Offscreen::on(adapter).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            for format in [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm] {
+                for scene in Scene::ALL.into_iter().skip(1) {
+                    let made = scenes::Made::make(gpu.device(), scene, scenes::Onto { format, samples: 1 });
+                    assert!(!made.refused(), "{scene:?} on {name} ({format:?}): its pipelines were refused (see the standard error)");
+                }
+            }
+            let textures = gpu.textures().clone();
+            for scene in Scene::ALL.into_iter().skip(1) {
+                let ctx = egui::Context::default();
+                crate::install(&ctx);
+                let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 200.0));
+                let page = Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(80.0, 40.0));
+                let mark = Color32::from_rgb(0, 200, 90);
+                let before = counts(&textures.read().callback_resources).0;
+                for (k, time) in [Time::moved(0.0), Time::moved(0.05), Time::moved(1.0), Time::moved(3.0), Time::STILL, Time::STILL, Time::moved(3.2), Time::moved(3.3)].into_iter().enumerate() {
+                    let input = egui::RawInput { screen_rect: Some(rect), time: Some(k as f64 * 0.05), ..Default::default() };
+                    let image = gpu
+                        .frame(&ctx, input, |ui| {
+                            paint(ui.painter(), Id::unique("window-bg"), rect, &Backdrop::of(scene), time, Laid::PAGE);
+                            ui.painter().rect_filled(page, 0.0, mark);
+                        }, true)
+                        .expect("a frame")
+                        .expect("its picture");
+                    let px = image.pixels[60 * image.size[0] + 80];
+                    assert!(px.g() > 150 && px.r() < 40, "{scene:?} on {name}, frame {k}: the page is not in it ({px:?})");
+                }
+                let resources = &textures.read().callback_resources;
+                assert!(refused(resources).is_empty(), "{scene:?} on {name}: refused {:?}", refused(resources));
+                assert!(counts(resources).0 >= before + 4, "{scene:?} on {name}: drawn {} times", counts(resources).0 - before);
+            }
+        }
+    }
+
+    /// The guard: a picture of a scene the GPU refuses never reaches the window's frame (it is a command buffer of its own,
+    /// not submitted), the page is drawn, and the scene is left out from then on.
+    #[test]
+    fn a_refused_picture_leaves_the_frame_whole_and_the_scene_out() {
+        let Ok(mut gpu) = crate::offscreen::Offscreen::new() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        let textures = gpu.textures().clone();
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 120.0));
+        let mark = Color32::from_rgb(0, 200, 90);
+        let mut frame = |gpu: &mut crate::offscreen::Offscreen, t: f64| {
+            let input = egui::RawInput { screen_rect: Some(rect), time: Some(t), ..Default::default() };
+            gpu.frame(&ctx, input, |ui| {
+                paint(ui.painter(), Id::unique("guarded"), rect, &Backdrop::of(Scene::Grainient), Time::moved(t), Laid::PAGE);
+                ui.painter().rect_filled(Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(40.0, 40.0)), 0.0, mark);
+            }, true)
+            .expect("a frame")
+            .expect("its picture")
+        };
+        frame(&mut gpu, 1.0);
+        FAIL_NEXT.with(|f| f.set(true));
+        let image = frame(&mut gpu, 2.0);
+        let px = image.pixels[30 * image.size[0] + 30];
+        assert!(px.g() > 150 && px.r() < 40, "the page is in the frame: {px:?}");
+        assert_eq!(refused(&textures.read().callback_resources), [Scene::Grainient]);
+        assert_eq!(take_refused(), ["grainient"]);
+        let drawn = counts(&textures.read().callback_resources).0;
+        frame(&mut gpu, 3.0);
+        assert_eq!(counts(&textures.read().callback_resources).0, drawn, "never drawn again");
     }
 }

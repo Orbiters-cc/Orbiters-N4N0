@@ -121,19 +121,36 @@ fn cross2(a: vec2f, b: vec2f) -> f32 {
   return a.x * b.y - a.y * b.x;
 }
 
+// Orbiters: corner `j` of a shard's outline, picked with constant indices. DX12's shader compiler, optimizing (a release
+// build), refuses an array made of the fragment's inputs indexed by a variable (FXC X4576): the window then drew no
+// picture of Aero Shards at all and showed black frames. The same values as react-bits' `points[j]`.
+fn outlinePoint(points: array<vec2f, 5>, j: i32) -> vec2f {
+  var picked = points[0];
+  if (j == 1) {
+    picked = points[1];
+  } else if (j == 2) {
+    picked = points[2];
+  } else if (j == 3) {
+    picked = points[3];
+  } else if (j == 4) {
+    picked = points[4];
+  }
+  return picked;
+}
+
 fn outlineCoverage(p: vec2f, points: array<vec2f, 5>, count: i32) -> f32 {
   var area = 0.0;
   for (var i = 0; i < 5; i += 1) {
     if (i < count) {
-      area += cross2(points[i], points[(i + 1) % count]);
+      area += cross2(outlinePoint(points, i), outlinePoint(points, (i + 1) % count));
     }
   }
   let orient = select(-1.0, 1.0, area > 0.0);
   var distance = -1e9;
   for (var i = 0; i < 5; i += 1) {
     if (i < count) {
-      let a = points[i];
-      let edge = points[(i + 1) % count] - a;
+      let a = outlinePoint(points, i);
+      let edge = outlinePoint(points, (i + 1) % count) - a;
       let span = length(edge);
       if (span > 1e-4) {
         let n = vec2f(edge.y, -edge.x) * (orient / span);
@@ -159,8 +176,8 @@ struct Hit {
 fn plane(prism: Prism, k: i32) -> vec4f {
   if (k == 0) { return vec4f(0.0, 0.0, 1.0, prism.half); }
   if (k == 1) { return vec4f(0.0, 0.0, -1.0, prism.half); }
-  let a = prism.points[k - 2];
-  let b = prism.points[(k - 1) % prism.count];
+  let a = outlinePoint(prism.points, k - 2);
+  let b = outlinePoint(prism.points, (k - 1) % prism.count);
   let edge = b - a;
   let n = normalize(vec2f(edge.y, -edge.x));
   return vec4f(n, 0.0, dot(n, a));

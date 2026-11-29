@@ -42,6 +42,11 @@ The contract on cost (`crate::appearance::Motion`, `Wallpaper`; tests beside the
   front, never with reduced motion.
   Soft scenes are drawn within 0.4 Mpx and scaled up, Neon Glyphs within 0.5 Mpx and Aero Shards within 0.75 Mpx (both
   trace each pixel), the others within 2.1 Mpx.
+- A scene the GPU refuses (a pipeline its shader compiler will not take, or a picture of it) is left out and never drawn
+  again by that renderer: each picture is recorded in a command buffer of its own and submitted only when nothing in it
+  was refused, so the window's frame is always whole. The log says `background left out, the GPU refused it: <id>`.
+  `every_scene_compiles_and_every_frame_holds_the_page_on_every_window_gpu` compiles every scene as a release build does,
+  on every GPU of the window's backend (public 0.3.11's black flicker: DX12's optimizing compiler refused Aero Shards).
 - It moves only while the window is in front and was used in the last half minute, and while neither VRChat nor SteamVR runs
   (unless *Move while playing* is on). Reduce motion, the app's or Windows', shows its still frame. At rest it asks for no frame.
 - Under a background the glow is not drawn and its drift asks for no frames.

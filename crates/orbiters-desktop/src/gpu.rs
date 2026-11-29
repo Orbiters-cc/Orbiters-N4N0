@@ -24,7 +24,13 @@ pub fn report_errors(device: &wgpu::Device) {
     device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
         let n = count.fetch_add(1, Ordering::Relaxed);
         if n < 5 || n.is_multiple_of(100) {
-            log_warn!("window GPU error ({}): {e}", n + 1, e = e);
+            // Its kind, in the source's own words: the error's text may name what the person has (it stays on the console).
+            let kind = orbiters_core::app_log::Word(match &e {
+                wgpu::Error::OutOfMemory { .. } => "out of memory", // i18n: not shown (the app log's words)
+                wgpu::Error::Validation { .. } => "validation", // i18n: not shown (the app log's words)
+                wgpu::Error::Internal { .. } => "internal", // i18n: not shown (the app log's words)
+            });
+            log_warn!("window GPU error ({}): {kind}: {e}", n + 1, kind = kind, e = e);
         }
     }));
 }

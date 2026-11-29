@@ -92,6 +92,9 @@ pub(super) struct Onto {
 /// A scene's pipelines, and the one that lays it onto the window.
 pub(super) struct Made {
     made: std::collections::HashMap<&'static str, wgpu::RenderPipeline>,
+    /// The GPU refused one of them (a shader its compiler would not take): the scene is never drawn, and the page shows
+    /// without it rather than in a frame the GPU throws away whole (black).
+    refused: bool,
 }
 
 /// The pipelines of each scene, made the first time it shows: on a thread of their own, where they may take tens of
@@ -127,12 +130,38 @@ impl Pipelines {
             }
             slot
         });
-        made.get().is_some().then(|| made.clone())
+        let refused = made.get().is_some_and(|m| m.refused);
+        (made.get().is_some() && !refused).then(|| made.clone())
+    }
+
+    /// Whether the GPU refused `scene`'s pipelines.
+    pub(super) fn refused(&self, scene: Scene) -> bool {
+        self.scenes.get(&scene).is_some_and(|m| m.get().is_some_and(|m| m.refused))
     }
 }
 
 impl Made {
-    fn make(device: &wgpu::Device, scene: Scene, onto: Onto) -> Self {
+    /// [`Made::build`] watched by the GPU's error scopes: whatever it refuses (as an optimizing shader compiler can refuse
+    /// what an unoptimized one took) leaves the scene out.
+    pub(super) fn make(device: &wgpu::Device, scene: Scene, onto: Onto) -> Self {
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let mut made = Self::build(device, scene, onto);
+        let refused = [crate::offscreen::block_on(internal.pop()), crate::offscreen::block_on(validation.pop())].into_iter().flatten().next();
+        if let Some(error) = refused {
+            super::note_refusal(scene, &error);
+            made.refused = true;
+        }
+        made
+    }
+
+    /// Whether the GPU refused one of them.
+    #[cfg(test)]
+    pub(super) fn refused(&self) -> bool {
+        self.refused
+    }
+
+    fn build(device: &wgpu::Device, scene: Scene, onto: Onto) -> Self {
         // What the scene reads is drawn here too, not on the window's thread.
         match scene {
             Scene::WindowLight => drop(leaves()),
@@ -171,7 +200,7 @@ impl Made {
                 add("neon-finish", "vs_full", &[plain(OUT)]);
             }
         }
-        Self { made }
+        Self { made, refused: false }
     }
 
     pub(super) fn get(&self, name: &str) -> &wgpu::RenderPipeline {

@@ -299,6 +299,10 @@ impl Wallpaper {
 
     /// [`Wallpaper::paint_as`] for the settings, then the person's own picture over it when that is the one chosen.
     pub fn paint(&mut self, painter: &Painter, rect: Rect, a: &AppearanceSettings, motion: Motion) -> bool {
+        // A background the GPU refused is left out (the page shows without it, never a black frame): said once, by its id.
+        for scene in background::take_refused() {
+            log_warn!("background left out, the GPU refused it: {scene}", scene = orbiters_core::app_log::Word(scene));
+        }
         let (wanted, veil, _) = self.wanted(a);
         let running = self.paint_as(painter, rect, wanted, veil, motion);
         self.paint_picture(painter, rect, a, motion);

@@ -27,18 +27,33 @@ pub const REAL_DATA: &str = "--real-data";
 #[cfg(test)]
 const RUNTIME: &[&str] = &[
     "--window", "--overlay", "--orbit-desktop", "--prepare-upload", "--apply-update",
-    "--bridge-shot", "--bridge-guard", "--quit", "--hidden",
+    "--bridge-shot", "--bridge-guard", "--quit", "--show", "--hidden",
     // Repairs the pictures of the person's own captures (controller::picture_repair), on purpose in place.
     "--repair-capture-pictures",
 ];
+
+/// The folder a whole service runs in (`--hidden --sandbox <folder>`, and `--show`/`--quit --sandbox <folder>` for it): a test's
+/// or a measurement's own app, with its own single instance, beside the person's (`service::run` says what it leaves out).
+static SANDBOXED_SERVICE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// [`SANDBOXED_SERVICE`], in a service started so (and in `--quit` for it).
+pub fn sandboxed_service() -> Option<&'static Path> {
+    SANDBOXED_SERVICE.get().map(std::path::PathBuf::as_path)
+}
 
 /// Runs once in main. Holding the returned guard through dispatch also cleans up early errors and panics.
 pub fn prepare(args: &[String]) -> anyhow::Result<Option<Scratch>> {
     let mode = args.first().map_or("", String::as_str);
     if let Some(at) = args.iter().position(|a| a == "--sandbox") {
-        anyhow::ensure!(["--window", "--overlay", "--orbit-desktop"].contains(&mode), "--sandbox is only for harness client processes");
+        anyhow::ensure!(
+            ["--window", "--overlay", "--orbit-desktop", "--hidden", "--quit", "--show"].contains(&mode),
+            "--sandbox is only for harness client processes and a sandboxed service"
+        );
         let root = args.get(at + 1).ok_or_else(|| anyhow::anyhow!("--sandbox needs a directory"))?;
         crate::link_smoke::sandbox(Path::new(root))?;
+        if ["--hidden", "--quit", "--show"].contains(&mode) {
+            SANDBOXED_SERVICE.set(Path::new(root).to_path_buf()).map_err(|_| anyhow::anyhow!("the sandbox was given already"))?;
+        }
         return Ok(None);
     }
     if !PRIVATE.contains(&mode) { return Ok(None); }
@@ -296,6 +311,8 @@ mod tests {
         for mode in RUNTIME.iter().copied().chain(["", orbiters_booster::system::RESTORE_ARGUMENT]) {
             assert!(prepare(&[mode.into()]).unwrap().is_none());
         }
-        assert!(prepare(&["--hidden".into(), "--sandbox".into(), "unused".into()]).is_err());
+        // A whole service takes a sandbox only as `--hidden --sandbox` (quit.rs's test); no other runtime process does.
+        assert!(prepare(&["--bridge-guard".into(), "--sandbox".into(), "unused".into()]).is_err());
+        assert!(prepare(&["".into(), "--sandbox".into(), "unused".into()]).is_err());
     }
 }

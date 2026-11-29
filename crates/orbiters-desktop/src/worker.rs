@@ -112,11 +112,11 @@ impl WorkerHandle {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            cmd.creation_flags(crate::children::CONSOLE_WORKER);
         }
         // Not in the service's job: if the service goes, its end of stdin closes and the worker finishes the session
         // it records (manifest, audio, tracking) before it leaves.
-        let mut child = cmd.spawn()?;
+        let mut child = crate::children::start(&mut cmd, "capture worker", crate::children::Tie::Own)?; // i18n: not shown (a process's role, in the log)
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");

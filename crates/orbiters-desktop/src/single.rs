@@ -9,6 +9,16 @@ pub enum Request {
     Quit,
 }
 
+/// What tells this app's instance apart from another's: nothing for the app, a mark of its folder for a sandboxed service
+/// (`harness::sandboxed_service`), which never sees the person's app nor is seen by it.
+fn suffix() -> String {
+    crate::harness::sandboxed_service().map_or_else(String::new, |root| {
+        // FNV-1a of the folder: the same folder, the same instance.
+        let hash = root.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+        format!(".sandbox-{hash:016x}") // i18n: not shown (a name of the app's own, never read by a person)
+    })
+}
+
 /// Whether this process is the one that runs.
 pub enum Instance {
     /// First instance; keep the guard alive. Requests from other launches arrive on a background thread.
@@ -23,12 +33,14 @@ pub use win::{acquire, signal, Guard};
 #[cfg(windows)]
 mod win {
     use super::{Instance, Request};
-    use windows::core::{w, PCWSTR};
+    use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
     use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForMultipleObjects, EVENT_MODIFY_STATE, INFINITE};
 
-    const SHOW: PCWSTR = w!("Local\\OrbitersDesktop.Show");
-    const QUIT: PCWSTR = w!("Local\\OrbitersDesktop.Quit");
+    /// `Local\OrbitersDesktop.<what>`, with a sandboxed service's mark.
+    fn name(what: &str) -> HSTRING {
+        HSTRING::from(format!("Local\\OrbitersDesktop.{what}{}", super::suffix()))
+    }
 
     /// Keeps the instance mutex and the request events open for the life of the process.
     pub struct Guard {
@@ -37,22 +49,23 @@ mod win {
 
     /// Sends `request` to the running instance; false when none runs.
     pub fn signal(request: Request) -> bool {
-        let name = if request == Request::Show { SHOW } else { QUIT };
-        unsafe { OpenEventW(EVENT_MODIFY_STATE, false, name).map(|event| SetEvent(event).is_ok()).unwrap_or(false) }
+        let name = name(if request == Request::Show { "Show" } else { "Quit" }); // i18n: not shown (a name of the app's own, never read by a person)
+        unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())).map(|event| SetEvent(event).is_ok()).unwrap_or(false) }
     }
 
     /// This process runs, or another does (asked to show its window when `show`).
     pub fn acquire(show: bool, on_request: impl Fn(Request) + Send + 'static) -> anyhow::Result<Instance> {
+        let (instance, show_name, quit_name) = (name("Instance"), name("Show"), name("Quit")); // i18n: not shown (a name of the app's own, never read by a person)
         unsafe {
-            let mutex = CreateMutexW(None, false, w!("Local\\OrbitersDesktop.Instance"))?;
+            let mutex = CreateMutexW(None, false, PCWSTR(instance.as_ptr()))?;
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 if show {
                     signal(Request::Show);
                 }
                 return Ok(Instance::Other);
             }
-            let show = CreateEventW(None, false, false, SHOW)?;
-            let quit = CreateEventW(None, false, false, QUIT)?;
+            let show = CreateEventW(None, false, false, PCWSTR(show_name.as_ptr()))?;
+            let quit = CreateEventW(None, false, false, PCWSTR(quit_name.as_ptr()))?;
             let raw = [show.0 as isize, quit.0 as isize];
             std::thread::Builder::new().name("single-instance".into()).spawn(move || {
                 let handles = raw.map(|h| HANDLE(h as *mut _));
@@ -92,7 +105,7 @@ mod unix {
 
     fn socket_path() -> PathBuf {
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        dir.join("orbiters-desktop.sock")
+        dir.join(format!("orbiters-desktop{}.sock", super::suffix())) // i18n: not shown (a name of the app's own, never read by a person)
     }
 
     /// Sends `request` to the running instance; false when none runs.

@@ -79,7 +79,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     require_idle_host()
 }
 
-fn require_idle_host() -> anyhow::Result<()> {
+pub(crate) fn require_idle_host() -> anyhow::Result<()> {
     #[cfg(windows)]
     let processes = orbiters_booster::programs::scan().into_iter().map(|p| p.name);
     #[cfg(target_os = "linux")]

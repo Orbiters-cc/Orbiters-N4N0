@@ -751,7 +751,10 @@ impl Controller {
         }
         // The computer's keyboard for N4N0's menu keyboard: its keys go to N4N0, off the hook's thread.
         let (tx, rx) = mpsc::channel();
-        crate::keys::start(tx);
+        // Not in a sandboxed service (service::run): the computer's keyboard is the person's app's.
+        if crate::harness::sandboxed_service().is_none() {
+            crate::keys::start(tx);
+        }
         let ctl = Arc::downgrade(self);
         std::thread::Builder::new().name("keys".into()).spawn(move || {
             while let Ok(key) = rx.recv() {
@@ -2658,6 +2661,10 @@ impl Controller {
     /// still tell VRChat; OSC then stops before the worker leaves, so VRChat's echo of the record toggle starts or
     /// stops nothing, and nothing queued starts once the capture or the running reconstruction ends.
     pub fn shutdown(self: &Shared) {
+        // A test of Quit: a service whose teardown hangs (Service::quit's limit ends it).
+        if crate::children::test_hang("service") {
+            crate::children::hang_here();
+        }
         self.osc_generation.fetch_add(1,Ordering::AcqRel);
         self.stop_bridge();
         self.pending_start.locked().take();

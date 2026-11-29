@@ -235,10 +235,9 @@ fn read_start_frame(session: &std::path::Path) -> Option<StartFrame> {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            // CREATE_NO_WINDOW.
-            command.creation_flags(0x0800_0000);
+            command.creation_flags(crate::children::CONSOLE_WORKER);
         }
-        let mut child = command.spawn().ok()?;
+        let mut child = crate::children::start(&mut command, "face finder", crate::children::Tie::Job).ok()?; // i18n: not shown (a process's role, in the log)
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => {

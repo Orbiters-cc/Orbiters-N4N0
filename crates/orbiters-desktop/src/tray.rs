@@ -64,7 +64,12 @@ mod win {
                         }
                     });
                 }
-                "quit" => svc.quit(),
+                // Off the tray's thread: its loop takes the icon away at once while the app saves what it records and its
+                // programs leave (`Service::quit`).
+                "quit" => {
+                    let svc = svc.clone();
+                    std::thread::spawn(move || svc.quit());
+                }
                 _ => {}
             }));
             TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {

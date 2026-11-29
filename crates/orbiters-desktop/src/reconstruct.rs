@@ -34,10 +34,10 @@ impl ReconstructHandle {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            // CREATE_NO_WINDOW, normal priority class: the worker picks its own class right away (above normal while
+            // No console (`children::CONSOLE_WORKER`), normal priority class: the worker picks its own class right away (above normal while
             // VRChat is closed, normal while it runs: orbiters_reconstruct::priority). Started below normal, it could
             // not even reach that while another program keeps every core busy.
-            cmd.creation_flags(0x0800_0000);
+            cmd.creation_flags(crate::children::CONSOLE_WORKER);
         }
         Self::spawn_command(cmd, on_event, on_log, on_exit)
     }
@@ -50,8 +50,7 @@ impl ReconstructHandle {
         on_exit: impl FnOnce() + Send + 'static,
     ) -> anyhow::Result<Self> {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn()?;
-        crate::worker::keep_with_service(&child);
+        let mut child = crate::children::start(&mut cmd, "reconstruction", crate::children::Tie::Job)?;
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");

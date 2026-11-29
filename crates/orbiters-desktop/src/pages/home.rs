@@ -466,7 +466,12 @@ fn idle_line(settings: &Settings) -> String {
 
 #[allow(clippy::too_many_arguments)]
 fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, idle: &str, copied: Option<&str>, network: &mut super::network::State, launcher: &mut super::launcher::State, acts: &mut Vec<Act>) {
+    let mut customize = false;
     block(ui, cx, 0, 72.0, |ui, rect| {
+        // Where the page's look is chosen, in sight (batch 1129 E2): Settings' Appearance.
+        let b = Button::new(tr("Customize")).icon(icons::PALETTE).variant(Variant::Ghost).size(Size::Sm).id_salt("home-customize").hint(tr("The colors, the font and the background of Home and every page"));
+        let bw = b.desired_width(ui);
+        customize = b.show_at(ui, Rect::from_min_size(pos2(rect.right() - bw, rect.top() + 18.0), vec2(bw, 32.0))).clicked();
         let p = ui.painter();
         widgets::text(p, pos2(rect.left(), rect.top() + 7.0), Align2::LEFT_CENTER, &Txt::caps(tr("N4N0 menu")));
         widgets::text(p, pos2(rect.left(), rect.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(tr("Home"), 30.0).weight(weight::SEMIBOLD).tracking(-0.015));
@@ -480,12 +485,16 @@ fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, idle: &str, copied: Option<&str>,
             widgets::text_truncated(p, pos2(rect.left(), y), Align2::LEFT_CENTER, &Txt::new(idle, 13.0).color(theme::fg_3()), rect.width() * 0.6);
         }
     });
+    if customize {
+        cx.go = Some(super::Go::Settings("appearance"));
+    }
 
     // Play in VR, Play in Desktop (always, with the VRChat profile they start on), an invite received with both in it;
     // then the account's own profile, changed where it shows (REQUEST15 7).
     // Where VRChat starts into (REQUEST20 2), above the Play buttons it goes with.
     super::launcher::destinations::row(ui, cx, launcher, 1);
     super::launcher::hero(ui, cx, launcher, 1);
+    super::launcher::options_dialog(ui, cx, launcher);
     super::launcher::mine_card(ui, cx, launcher, 3);
 
     // Until a VRChat on the network is connected, the first thing to do: most of what follows goes through it.

@@ -46,6 +46,7 @@
   "Server checks of worlds": "サーバーによるワールドの確認",
   "Set by Orbiters": "Orbiters が設定",
   "Shown with a picture of your own as the background": "自分の画像を背景にしているときに表示",
+  "Shown with an animated background": "アニメーション背景のときに表示",
   "That file is not a picture Orbiters can read (PNG, JPEG or WebP).": "そのファイルは Orbiters が読める画像ではありません（PNG、JPEG、WebP）。",
   "The MIDI device whose name contains this, in any case. One word, without spaces.": "名前にこれを含む MIDI デバイス（大文字小文字は区別しません）。スペースなしの 1 語で。",
   "The MIDI device's name is one word of letters, digits, dots, dashes or underscores.": "MIDI デバイスの名前は、英字・数字・ドット・ハイフン・アンダースコアからなる 1 語です。",

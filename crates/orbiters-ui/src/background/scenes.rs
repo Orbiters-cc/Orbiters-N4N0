@@ -835,7 +835,7 @@ impl Neon {
             [bn[0], bn[1], bn[2], (moved * neon::SCRAMBLE) as f32],
             [neon::DENSITY, neon::FLICKER * 0.07, 1.0, 0.0],
             [columns, (count / columns).ceil(), count, intro as f32],
-            [colors.len() as f32, 0.0, 0.0, 0.0],
+            [colors.len() as f32, 1.5 * css[1].max(1.0) / size[1].max(1.0), 0.0, 0.0],
         ];
         floats.extend((0..8).map(|i| four(colors[i % colors.len()])));
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&floats));

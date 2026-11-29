@@ -16,7 +16,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     // What the service does, with no interface.
     ("service", &["capture_picture", "controller", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage"]),
     // What the window and the overlay share.
-    ("surface", &["appearance", "avatar_gun_picker", "avatar_gun_ui", "backend", "drag_out", "mac_cover", "mismatch", "shared_view_ui", "wake_offer", "window_rest", "world_notice", "worlds"]),
+    ("surface", &["appearance", "avatar_gun_picker", "avatar_gun_ui", "backend", "drag_out", "mac_cover", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds"]),
     ("overlay", &["coverage_window", "menu_host", "overlay", "qr"]),
     ("pages", &["chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.

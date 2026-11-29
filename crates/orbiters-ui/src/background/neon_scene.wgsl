@@ -14,7 +14,7 @@ struct Neon {
   look: vec4f,
   // The atlas's columns and rows, how many glyphs, how far the intro is (seconds).
   atlas: vec4f,
-  // How many colours.
+  // How many colours; how many of the website's pixels (1.5 a point) one of this picture's is.
   count: vec4f,
   colors: array<vec4f, 8>,
 }
@@ -130,7 +130,8 @@ fn fs_main(in: Full) -> @location(0) vec4f {
         let world = U * offset.x + V * offset.y + N * offset.z;
         let local = vec2f(dot(world, right), dot(world, up)) + 0.5;
         if (local.x > 0.0 && local.x < 1.0 && local.y > 0.0 && local.y < 1.0) {
-          let pixels = depth_scale / tt * 0.8;
+          // A glyph's size in the website's pixels: its detail and its fade as there, whatever this picture's size.
+          let pixels = depth_scale / tt * 0.8 * u.count.y;
           let lod = clamp(log2(64.0 / max(pixels, 1.0)), 2.0, 6.0);
           let seed_hash = h31(id + seed + 11.0);
           let char_id = h31(id * 1.31 + floor(glyph_time * rate + seed_hash * 9.0) * 17.17 + seed);

@@ -880,5 +880,10 @@ pub fn needs_picture(s: &crate::state::Snapshot) -> Option<&'static str> {
 
 /// What the settings' search says of those that need something else.
 pub fn needs_background(s: &crate::state::Snapshot) -> Option<&'static str> {
-    (s.settings.appearance.background == Background::None).then_some(mark("Shown with a background"))
+    match s.settings.appearance.background {
+        Background::None => Some(mark("Shown with a background")),
+        // A picture stands still and keeps its own colours.
+        Background::Picture => Some(mark("Shown with an animated background")),
+        _ => None,
+    }
 }

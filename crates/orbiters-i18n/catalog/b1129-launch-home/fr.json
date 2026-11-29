@@ -46,6 +46,7 @@
   "Server checks of worlds": "Vérification des mondes par les serveurs",
   "Set by Orbiters": "Réglé par Orbiters",
   "Shown with a picture of your own as the background": "Affiché quand une image à toi est le fond",
+  "Shown with an animated background": "Affiché avec un fond animé",
   "That file is not a picture Orbiters can read (PNG, JPEG or WebP).": "Ce fichier n’est pas une image qu’Orbiters sait lire (PNG, JPEG ou WebP).",
   "The MIDI device whose name contains this, in any case. One word, without spaces.": "L’appareil MIDI dont le nom contient ceci, majuscules ou non. Un seul mot, sans espace.",
   "The MIDI device's name is one word of letters, digits, dots, dashes or underscores.": "Le nom de l’appareil MIDI est un seul mot de lettres, chiffres, points, tirets ou tirets bas.",

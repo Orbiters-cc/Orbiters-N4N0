@@ -99,6 +99,8 @@ pub enum Reason {
     Previous { at: u64 },
     /// A friend's instance chosen with Select (REQUEST23): who is there.
     Friend { name: String },
+    /// A world or an instance named by one of N4N0's answers and chosen on its card in the chat (batch 1129 I).
+    N4n0,
 }
 
 /// Where Play goes with a card.
@@ -139,7 +141,7 @@ impl Suggestion {
     /// Whether its place comes from this computer alone (Home, the history), not from an account's list: such a card is
     /// started whatever account is on show.
     pub fn local(&self) -> bool {
-        matches!(self.reason, Reason::Home | Reason::Frequent { .. } | Reason::Recent { rejoin: false }) || matches!(self.reason, Reason::Previous { .. } | Reason::Friend { .. }) && self.go == Go::New
+        matches!(self.reason, Reason::Home | Reason::Frequent { .. } | Reason::Recent { rejoin: false }) || matches!(self.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0) && self.go == Go::New
     }
 
     /// Whether Play makes a new instance for it.
@@ -311,7 +313,7 @@ pub fn suggestions(i: &Inputs) -> Vec<Suggestion> {
     let taken = |out: &[Suggestion], world: &str| !world.is_empty() && out.iter().any(|s| s.world_id == world && matches!(s.go, Go::Instance(_) | Go::Held(_) | Go::Invite { .. } | Go::New));
     // The instance chosen among the previous ones, or a friend's: gone to only while VRChat says it is open for this
     // account; being asked, closed or not known, its card says where it is and Play holds.
-    let chosen = i.selection.filter(|(s, _)| matches!(s.origin(), Origin::Previous | Origin::Friend { .. }));
+    let chosen = i.selection.filter(|(s, _)| matches!(s.origin(), Origin::Previous | Origin::Friend { .. } | Origin::N4n0));
     let shown = match chosen {
         Some((s, asker)) => s.destination().visit().map(|v| (v, s.origin(), s.instance().is_some().then(|| s.proven(asker)))),
         // Chosen before: chosen again, it is asked about again; signed out, a new one of its world.
@@ -329,6 +331,7 @@ pub fn suggestions(i: &Inputs) -> Vec<Suggestion> {
         };
         let (reason, picture) = match origin {
             Origin::Friend { name, picture, .. } => (Reason::Friend { name: name.clone() }, picture.clone()),
+            Origin::N4n0 => (Reason::N4n0, None),
             _ => (Reason::Previous { at: v.at }, None),
         };
         out.push(Suggestion { key: v.key(), world_id: v.world_id.clone(), name: world_name(&v.name), picture, reason, go, region });
@@ -636,6 +639,9 @@ pub struct Places {
     pub(super) showing: bool,
     /// A place was just chosen from outside the row (a friend's Select, REQUEST23): Home shows the row (its top).
     pub(super) reveal: bool,
+    /// A world (`true`: a new instance of it) or an instance chosen on a card of N4N0's chat (batch 1129 I), taken as Where's
+    /// destination at Home's next frame, by the same path as a previous instance.
+    pub(super) from_n4n0: Option<(super::previous::Visit, bool)>,
     /// What the Map explorer says of the worlds (their pictures), once asked.
     infos: Option<crate::worlds::Infos>,
     /// Pictures of the page: what is handed in instead of being read.
@@ -1225,6 +1231,7 @@ fn reason_line(card: &Suggestion, now: i64) -> (String, &'static str, Color32) {
         Reason::Recent { .. } => (tr("Last visited").into(), icons::CLOCK_COUNTER_CLOCKWISE, theme::fg_3()),
         Reason::Frequent { .. } => (tr("Often visited").into(), icons::STAR, theme::fg_3()),
         Reason::Friend { name } => (orbiters_i18n::tr!("With {name}", name = name), icons::USERS, theme::accent()),
+        Reason::N4n0 => (tr("Named by N4N0").into(), icons::SPARKLE, theme::accent()),
         Reason::Previous { at } => (
             orbiters_i18n::tr!("Previous instance · {when}", when = orbiters_ui::format::relative_time(*at, now.max(0) as u64)),
             icons::CLOCK_COUNTER_CLOCKWISE,
@@ -1407,7 +1414,7 @@ fn picture(state: &mut State, card: &Suggestion) -> Shown {
 /// What a card's own source gives, asked as it always was; nothing for a previous instance or a friend's.
 fn sourced(state: &mut State, card: &Suggestion) -> Option<egui::TextureHandle> {
     match (&card.reason, &card.picture) {
-        (Reason::Home | Reason::Previous { .. } | Reason::Friend { .. }, _) => None,
+        (Reason::Home | Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0, _) => None,
         (Reason::Invite { .. }, Some(url)) if url.starts_with("https://") => {
             let url = url.clone();
             state.picture(&url)
@@ -1441,7 +1448,7 @@ fn held_url(state: &State, card: &Suggestion) -> Option<String> {
 /// The card's picture when it is here already: read before, or kept on this computer. Nothing is asked.
 fn here(state: &mut State, card: &Suggestion) -> Option<egui::TextureHandle> {
     use crate::worlds::{Look, Picture};
-    if !matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. }) {
+    if !matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0) {
         return None;
     }
     if let (Some(url), Some(scope), false) = (held_url(state, card), state.scope.clone(), state.places.desk.is_quiet()) {
@@ -1490,12 +1497,12 @@ fn chosen_picture(state: &mut State, card: &Suggestion) -> Shown {
     }
     let (Some(ctx), Some(scope)) = (state.ctx.clone(), state.scope.clone()) else { return Shown::None };
     // A place of this computer's history, or an event, has its own on its way: not asked for twice.
-    if !matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::Invite { .. }) && page_loading(state, card) {
+    if !matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0 | Reason::Invite { .. }) && page_loading(state, card) {
         return Shown::Loading;
     }
     let Some(url) = held_url(state, card) else {
         // No address: the world's page on the Map explorer, then its picture (a previous instance's; the others asked).
-        if matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. }) {
+        if matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0) {
             if let Some(t) = here(state, card).or_else(|| world_picture(state, &card.world_id)) {
                 return Shown::Ready(t);
             }
@@ -1605,7 +1612,7 @@ fn choose(state: &mut State, cx: &Cx, card: &Suggestion) {
     match (&card.go, &card.reason) {
         (Go::Home, _) => state.places.desk.go_home(),
         // Signed out, or an instance only an invite lets in: a new one of its world, as from its sheet.
-        (_, Reason::Previous { .. } | Reason::Friend { .. }) => super::previous::choose_offered(state, cx, card.go == Go::New),
+        (_, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0) => super::previous::choose_offered(state, cx, card.go == Go::New),
         (Go::Instance(place), Reason::Recent { .. }) => choose_last(state, card, place),
         _ => state.places.desk.choose(Destination::Card { key: card.key.clone(), name: card.name.clone(), instance: matches!(card.go, Go::Instance(_) | Go::Invite { .. }) }, Origin::Card),
     }
@@ -1990,6 +1997,38 @@ mod tests {
         // What Steam is given for it: the profile, then the link last.
         let args = orbiters_core::vrchat_launch::arguments_on(mode, &orbiters_core::vrchat_launch::LaunchSettings { performance: false, ..Default::default() }, Vec::new(), 3, Some((&place.world_id, &place.instance_id)));
         assert_eq!(args, ["--no-vr".to_string(), "--profile=3".into(), format!("vrchat://launch?ref=orbiters.cc&id={}:{}", place.world_id, place.instance_id)]);
+    }
+
+    /// Batch 1129 I: a world one of N4N0's answers named, chosen on its card in the chat, is Where's card right after Home,
+    /// a new instance of it ("Named by N4N0", its kind chosen there); an instance named so is asked about like a previous
+    /// one, and goes only while VRChat says it is open. Nothing starts by itself: Play does, as for any card.
+    #[test]
+    fn a_place_named_by_n4n0_is_where_s_choice_and_only_play_starts_it() {
+        use super::super::previous::Visit;
+        let history = view(Some((3, "9~region(use)")), &[3, 4]);
+        let cards_of = |d: &Desk| suggestions(&Inputs { selection: Some((d.selection(), d.asker())), offer: d.offer(), ..inputs(&[], &[], Some(&history), Some(true), Some(ME)) });
+        // A world: no instance of its own, a new one of it.
+        let world_only = Visit { world_id: world(7), instance: String::new(), name: "Sunset Chill House".into(), at: 0 };
+        let mut d = Desk::default();
+        d.set_asker(Asker { account: Some(ME.into()), profile: Some(0) });
+        d.choose(Destination::NewOf { key: world_only.key(), visit: world_only.clone() }, Origin::N4n0);
+        let cards = cards_of(&d);
+        assert_eq!(keys(&cards)[..2], ["home".to_string(), world_only.key()]);
+        assert_eq!((&cards[1].reason, &cards[1].go, cards[1].name.as_str()), (&Reason::N4n0, &Go::New, "Sunset Chill House"));
+        assert_eq!(reason_line(&cards[1], NOW).0, "Named by N4N0");
+        assert!(cards[1].new_instance() && cards[1].local(), "a new instance of its world, as a previous instance's is");
+        assert_eq!(d.offer().map(|o| o.origin.clone()), Some(Origin::N4n0), "offered again once another card is chosen");
+        // An instance: held until VRChat says it is open.
+        let instance = "48213~friends(usr_00000000-0000-4000-8000-000000000004)~region(eu)";
+        let v = Visit { world_id: world(3), instance: instance.into(), name: "Rooftop Bar".into(), at: 0 };
+        let mut d = Desk::default();
+        d.set_asker(Asker { account: Some(ME.into()), profile: Some(0) });
+        d.stand_in(Destination::Instance { key: v.key(), visit: v.clone() }, Origin::N4n0, Verified::Unverified);
+        let cards = cards_of(&d);
+        assert!(matches!(&cards[1].go, Go::Held(p) if p.instance_id == instance), "{:?}", cards[1].go);
+        assert_eq!(cards[1].reason, Reason::N4n0);
+        d.stand_in(Destination::Instance { key: v.key(), visit: v.clone() }, Origin::N4n0, Verified::Open { at: Instant::now(), by: Asker { account: Some(ME.into()), profile: Some(0) } });
+        assert!(matches!(&cards_of(&d)[1].go, Go::Instance(p) if p.instance_id == instance), "open: that very instance");
     }
 
     /// REQUEST21 7: a previous instance chosen is Where's card right after Home ("Previous instance · …"): open (VRChat

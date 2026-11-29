@@ -420,6 +420,12 @@ impl State {
         })
     }
 
+    /// A place chosen on a card of N4N0's chat (batch 1129 I): Where takes it at its next frame, as a row of the previous
+    /// instances (a new instance of the world when `new`).
+    pub fn choose_from_n4n0(&mut self, visit: previous::Visit, new: bool) {
+        self.places.from_n4n0 = Some((visit, new));
+    }
+
     /// Whether there is anything to show: what the controller read, or VRChat to start. Until then (a Mac, the
     /// service not yet started) Home is as it was.
     pub fn shown(&self) -> bool {

@@ -1553,7 +1553,7 @@ pub(crate) mod tests {
     }
 
     fn said(text: &str) -> N4n0Line {
-        N4n0Line { who: N4n0Who::N4n0, text: text.into(), at_ms: 1, streaming: false }
+        N4n0Line { who: N4n0Who::N4n0, text: text.into(), at_ms: 1, streaming: false, refs: Vec::new() }
     }
 
     fn whole(snapshot: &crate::state::Snapshot) -> serde_json::Value {
@@ -1643,7 +1643,7 @@ pub(crate) mod tests {
                 s.account.state = crate::state::AccountState::SignedIn { username: format!("member-{round}") };
                 s.n4n0.calls.picked = round as usize;
                 if round % 50 == 0 {
-                    s.n4n0.lines.push(crate::state::N4n0Line { who: crate::state::N4n0Who::You, text: format!("line {round}"), at_ms: round as u64, streaming: false });
+                    s.n4n0.lines.push(crate::state::N4n0Line { who: crate::state::N4n0Who::You, text: format!("line {round}"), at_ms: round as u64, streaming: false, refs: Vec::new() });
                 }
             });
             // Whatever state a client holds meanwhile is one the service published: the two parts agree.

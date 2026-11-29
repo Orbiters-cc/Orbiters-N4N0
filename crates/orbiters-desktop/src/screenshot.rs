@@ -252,6 +252,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("chat-bar") {
         return chat_bar::shots(&mut Offscreen::new()?, &out, &settings, scale);
     }
+    if only.as_deref() == Some("chat-cards") {
+        return chat_bar::cards_shots(&mut Offscreen::new()?, &out, &settings, scale);
+    }
     if only.as_deref() == Some("language-live") {
         return language_live::walk(&mut Offscreen::new()?, &out, &settings, scale);
     }
@@ -3672,7 +3675,7 @@ fn n4n0_snapshot(base: &Snapshot) -> Snapshot {
     s.settings.n4n0.afk_message_enabled = true;
     s.settings.n4n0.afk_message = "Getting food, back in 10!".into();
     s.settings.n4n0.pins = vec![orbiters_core::settings::Pin { parameter: "Hoodie".into(), value: orbiters_core::osc::OscValue::Bool(true) }];
-    let line = |who, text: &str| N4n0Line { who, text: text.into(), at_ms: 0, streaming: false };
+    let line = |who, text: &str| N4n0Line { who, text: text.into(), at_ms: 0, streaming: false, refs: Vec::new() };
     let o = &mut s.n4n0;
     o.avatar_id = Some("avtr_7f3c2b1e-0d4a-4a7b-9c55-1f0e9a2b6c11".into());
     o.prop_sync = Some(8);

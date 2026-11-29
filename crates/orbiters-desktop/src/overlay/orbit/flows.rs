@@ -1765,7 +1765,7 @@ fn ask_streamed_snapshot_marks_the_page_for_repaint() {
     person.panels.facts.sheet = Some(Sheet::Talk);
     for words in ["It is", "It is sunny", "It is sunny and warm."] {
         let snap = Arc::make_mut(&mut person.snap);
-        snap.n4n0.lines = vec![N4n0Line { who: N4n0Who::N4n0, text: words.into(), at_ms: 0, streaming: true }].into();
+        snap.n4n0.lines = vec![N4n0Line { who: N4n0Who::N4n0, text: words.into(), at_ms: 0, streaming: true, refs: Vec::new() }].into();
         for panel in &mut person.panels.list { panel.dirty = false; }
         person.panels.follow(&person.snap, 0);
         assert!(person.panels.list.iter().any(|p| p.dirty), "each intermediate snapshot repaints");
@@ -2072,7 +2072,7 @@ fn the_ask_page_says_a_question_is_presented_when_its_picture_shows() {
         snap.settings.n4n0.enabled = true;
         snap.n4n0.voice.readiness = VoiceReadiness::Ready;
         (snap.n4n0.account_epoch, snap.n4n0.conversation) = (3, 12);
-        snap.n4n0.lines = vec![orbiters_n4n0::status::N4n0Line { who: orbiters_n4n0::status::N4n0Who::You, text: "Boop Sam".into(), at_ms: 1, streaming: false }].into();
+        snap.n4n0.lines = vec![orbiters_n4n0::status::N4n0Line { who: orbiters_n4n0::status::N4n0Who::You, text: "Boop Sam".into(), at_ms: 1, streaming: false, refs: Vec::new() }].into();
         snap.n4n0.confirmations = vec![question(7)];
         person.snap = Arc::new(snap.clone());
         person.around = Some(Around::QuickMenu);
@@ -2571,7 +2571,7 @@ fn review_streamed_ask_words_and_answers_reach_the_published_picture() {
         person.turns_until("live words on the picture", |p| p.panels.stage.presented.as_ref().is_some_and(|(_,f,_)| f.talk_heard.as_deref() == Some(words)));
     }
     for words in ["Here", "Here is", "Here is the answer."] {
-        Arc::make_mut(&mut person.snap).n4n0.lines = vec![N4n0Line { who: N4n0Who::N4n0, text: words.into(), at_ms: 0, streaming: true }].into();
+        Arc::make_mut(&mut person.snap).n4n0.lines = vec![N4n0Line { who: N4n0Who::N4n0, text: words.into(), at_ms: 0, streaming: true, refs: Vec::new() }].into();
         person.turn();
         person.turns_until("streamed answer on the picture", |p| p.panels.stage.presented.as_ref().is_some_and(|(_,f,_)| f.talk_lines.last().is_some_and(|(_,s)| s == words)));
     }

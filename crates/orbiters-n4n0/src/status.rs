@@ -55,6 +55,10 @@ pub struct N4n0Line {
     /// N4N0's answer as far as it has arrived: replaced as more comes, and by the whole answer at the end.
     #[serde(default)]
     pub streaming: bool,
+    /// What an answer of N4N0's names that the app's tools gave it with an id ([`crate::cited`]): the window shows each
+    /// as a card under the answer. Empty for everything else, and in conversations kept before there were any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<crate::cited::Cited>,
 }
 
 /// An action of N4N0's (publishing an event…) waiting for the member's approval on Orbiters.

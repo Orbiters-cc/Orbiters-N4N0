@@ -140,6 +140,10 @@ pub enum ToService {
         epoch: u64,
     },
     SwitchDemoAvatar,
+    /// Previous instances shows: the VRChat account's world favourites are read (at most once a minute).
+    WorldFavoritesRead,
+    /// A world's star pressed: put in the favourite group `group` (none: the first with room), or taken out.
+    WorldFavorite { world: String, group: Option<String>, on: bool },
     StopCapture,
     /// The Orbiters window to the front.
     ShowWindow,

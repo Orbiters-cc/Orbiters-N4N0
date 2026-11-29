@@ -73,22 +73,22 @@ impl Shown for WorldNotice {
         WorldNotice::up(self, now_ms)
     }
     fn size(&self) -> Vec2 {
-        CARD
+        world_notice::size(self)
     }
     fn part_at(&self, p: Pos2) -> Option<Part> {
-        world_notice::part_at(p)
+        world_notice::part_at_in(p, self.switch.is_some())
     }
     fn look(&self, _now_ms: u64) -> u64 {
-        u64::from(self.earns == Some(1.0))
+        // Its point, and its switch's words (batch 1129 D).
+        super::super::floating::prompt::look_of((self.earns == Some(1.0), self.switch.as_ref().map(|s| s.label())))
     }
     fn paint(&self, p: &egui::Painter, zoom: f32, hover: Option<Part>, _now_ms: u64) {
-        world_notice::paint_card(p, Pos2::ZERO, zoom, world_notice::GROUND, self.earns == Some(1.0), hover);
+        world_notice::paint_card_with(p, Pos2::ZERO, zoom, world_notice::GROUND, self.earns == Some(1.0), self.switch.as_ref(), hover);
     }
     fn press(&self, backend: &Ctl, part: Part) {
-        backend.explorer(match part {
-            Part::Take => Command::NoticeTake { id: self.id },
-            Part::Close => Command::NoticeDismiss { id: self.id },
-        });
+        if let Some(command) = world_notice::command(self, Some(part)) {
+            backend.explorer(command);
+        }
     }
     fn held(&self, backend: &Ctl) {
         backend.explorer(Command::NoticeHeld { id: self.id });

@@ -256,6 +256,7 @@ pub struct Controller {
     calls: Mutex<calls::CallsRuntime>,
     /// The avatar gun: its parameters, the event stream, shots, hits and the change (controller/avatar_gun.rs).
     avatar_gun: Mutex<avatar_gun::Runtime>,
+    world_favorites: Mutex<world_favorites::Runtime>,
     shared_view: Mutex<shared_view::SharedRuntime>,
     /// Updates of an installed app (controller/update.rs).
     updates: Mutex<update::UpdateRuntime>,
@@ -594,6 +595,8 @@ mod shared_view;
 mod window_rest;
 mod world_captures;
 mod world_feedback;
+pub mod world_favorites;
+pub mod notice_switch;
 pub use account::open_url;
 pub(crate) use maps::{prepare as prepare_upload, Prepared};
 
@@ -691,6 +694,7 @@ impl Controller {
             // (Counted on from the moment it starts: a press that waited in a window since before is for no call of now.)
             calls: Mutex::new(calls::CallsRuntime::from(if cfg!(test) { 0 } else { orbiters_n4n0::unix_ms() })),
             avatar_gun: Mutex::new(avatar_gun::Runtime::default()),
+            world_favorites: Mutex::new(world_favorites::Runtime::default()),
             shared_view: Mutex::new(shared_view::SharedRuntime::default()),
             updates: Mutex::new(update::UpdateRuntime::default()),
             cleanup: Mutex::new(cleanup::CleanupRuntime::default()),
@@ -1865,6 +1869,8 @@ impl Controller {
             s.worn_kit=kit;
             changed
         });
+        // Worn with the kit: remembered, the world notice's switch offers the last one worn (batch 1129 D).
+        if let (Some(true), Some(avatar)) = (kit, epoch.1.as_deref()) { notice_switch::remember_worn(avatar); }
         true
     }
 

@@ -290,6 +290,8 @@ pub enum Action {
     Invite(usize, usize),
     /// A world of the Instances sheet (its row): its page, as the 3D worlds sheet shows a world (Enzo, VR feedback F10). Never an invite.
     WorldInfo(usize),
+    /// A world of the Instances sheet's star: put in the person's VRChat favorites, or taken out (batch 1129 D).
+    Favorite(usize),
     /// The computer's volume up or down, and muted or not.
     Volume(bool),
     /// The volume's level, grabbed and dragged along as the timeline is (Enzo, 2026-11-16): where the pointer is.
@@ -451,7 +453,8 @@ pub enum DropWhy {
 }
 
 impl DropWhy {
-    /// What N4N0's state says of the avatar worn, `can_drop` being what the menu was told.
+    /// What N4N0's state says of the avatar worn, `can_drop` being what the menu was told, `avatar_known` whether the avatar
+    /// worn was looked at since it loaded (batch 1129 D: before, nothing says it has no N4N0).
     pub fn of(can_drop: bool, avatar_known: bool, n4n0_on_avatar: bool) -> Self {
         match (can_drop, avatar_known, n4n0_on_avatar) {
             (true, ..) => DropWhy::Can,
@@ -461,16 +464,30 @@ impl DropWhy {
         }
     }
 
-    /// Why not, in a sentence that says what to do about it.
+    /// From what the service says of the avatar worn ([`orbiters_n4n0::status::N4n0Status`]).
+    pub fn of_status(can_drop: bool, n4n0: &orbiters_n4n0::status::N4n0Status) -> Self {
+        Self::of(can_drop, n4n0.avatar_id.is_some() && n4n0.avatar_read, n4n0.prop_sync.is_some())
+    }
+
+    /// Drop is greyed: the avatar worn is known not to drop cards. While it is not known yet, it stays as it is (batch 1129 D).
+    pub fn greyed(self) -> bool {
+        matches!(self, DropWhy::NoN4n0 | DropWhy::NoCard)
+    }
+
+    /// Why not, in a sentence that says what to do about it (greyed, a press opens Unity projects in Orbiters' window, where
+    /// Add N4N0 puts it on the avatar).
     pub fn says(self) -> &'static str {
         match self {
             DropWhy::Can => tr("A card of it in the world, for anyone to take."),
             DropWhy::NoAvatarYet => tr("Waiting for VRChat to say which avatar you wear."),
-            DropWhy::NoN4n0 => tr("Your avatar has no N4N0: add N4N0 to it to drop links."),
-            DropWhy::NoCard => tr("Your avatar's N4N0 has no link card: update it."),
+            DropWhy::NoN4n0 => tr(NEEDS_N4N0),
+            DropWhy::NoCard => tr("Your N4N0 has no link card: press to update it in Unity projects."),
         }
     }
 }
+
+/// Why Drop is greyed on an avatar without N4N0, and how to add it: the overlay's caption and the window's hint.
+pub const NEEDS_N4N0: &str = orbiters_i18n::mark("Needs N4N0 on your avatar: press to add it from Unity projects.");
 
 /// A world the person was in, with its instances: how the Instances sheet shows them.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -486,6 +503,23 @@ pub struct WorldVisit {
     /// The times before: location, and how long ago.
     pub earlier: Vec<(String, String)>,
     pub picture: Option<TextureId>,
+    /// Its world's star: in the person's VRChat favorites or not (none without a VRChat account here).
+    pub star: VisitStar,
+}
+
+/// A world's star on the Instances sheet (batch 1129 D), as the VRChat account signed in here has it.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum VisitStar {
+    /// No VRChat account here: no star.
+    #[default]
+    None,
+    /// Being read, or not read (and why).
+    Unknown(Option<String>),
+    Off,
+    /// In the list of this name.
+    On(String),
+    /// A press under way.
+    Busy,
 }
 
 /// What the panels show of a recent capture.
@@ -1050,6 +1084,8 @@ pub enum Look {
     HereNow,
     /// A button to a world's instance: 0 the last time and the main one, else one of the times before.
     Chip { group: usize, visit: usize },
+    /// A world's star on the Instances sheet.
+    VisitStar(usize),
     /// A tile as VRChat's: its icon over its label, edged.
     Tile { icon: &'static str, label: &'static str, badge: bool },
     /// One of the main features on All tools: large, in its colour, with what it does.
@@ -1781,6 +1817,10 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 for n in (0..shown).filter(|_| top >= VISIT_HEAD) {
                     out.push(Item { action: Action::Invite(i, n + 1), rect: r(left + n as f32 * (EARLIER_WIDTH + 6.0), top + 2.0, EARLIER_WIDTH, 46.0), look: Look::Chip { group: i, visit: n + 1 } });
                 }
+                // Its world's star, before its times (a laser's size), with a VRChat account here.
+                if visit.star != VisitStar::None && top >= VISIT_HEAD {
+                    out.push(Item { action: Action::Favorite(i), rect: r(left - 8.0 - VISIT_STAR, top + 2.0, VISIT_STAR, 46.0), look: Look::VisitStar(i) });
+                }
             }
             out
         }
@@ -2181,6 +2221,8 @@ fn talk_line_height(text: &str) -> f32 {
 /// The Instances sheet's rows.
 /// What stays over the rows as they scroll: one line on what they offer, and over their columns what those are.
 const VISIT_HEAD: f32 = 40.0;
+/// A world's star on the Instances sheet: as wide as it is tall, a laser's size.
+const VISIT_STAR: f32 = 50.0;
 /// Connect VRChat at the end of Previous instances' head.
 const CONNECT_VRCHAT: Rect = Rect { min: Pos2 { x: 1024.0 - 24.0 - 236.0, y: 2.0 }, max: Pos2 { x: 1024.0 - 24.0, y: 38.0 } };
 const VISIT_TOP: f32 = 44.0;
@@ -2257,7 +2299,7 @@ pub fn scroll_from_bar(sheet: Sheet, facts: &Facts, y: f32) -> f32 {
 /// Whether a press on this is the start of a drag as much as a press: what lies in a list that scrolls. It only acts if let go without moving.
 pub fn scrolls_with_a_drag(sheet: Sheet, look: &Look) -> bool {
     matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun)
-        && matches!(look, Look::Capture(_) | Look::Visit(_) | Look::Chip { .. } | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::AvatarGunTile(_))
+        && matches!(look, Look::Capture(_) | Look::Visit(_) | Look::Chip { .. } | Look::VisitStar(_) | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::AvatarGunTile(_))
 }
 
 /// Where what plays's timeline lies on its panel, tall enough for a laser to find.
@@ -2750,6 +2792,13 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             let when = place.and_then(|v| if visit == 0 { None } else { v.earlier.get(visit - 1).map(|e| e.1.clone()) });
             (tr("Invite me").into(), when.map_or_else(|| tr("An invite to the instance you were last in here.").to_string(), |w| tr!("To the instance you were in {when}.", when = w)))
         }
+        Action::Favorite(group) => match facts.worlds_visited.get(group).map(|v| &v.star) {
+            Some(VisitStar::On(list)) => (tr!("In your favorites: {list}", list = list), tr("Press to take it out of your VRChat favorites.").into()),
+            Some(VisitStar::Off) => (tr("Add to your VRChat favorites").into(), tr("Puts this world in your first VRChat favorite list with room.").into()),
+            Some(VisitStar::Unknown(Some(why))) => (tr("Favorites").into(), tr!("Your favorites could not be read: {why}", why = why)),
+            Some(VisitStar::Busy) => (tr("Favorites").into(), tr("Asking VRChat…").into()),
+            _ => (tr("Favorites").into(), tr("Reading your favorites…").into()),
+        },
         Action::WorldInfo(group) => (
             facts.worlds_visited.get(group).map_or_else(|| tr("A world").to_string(), |v| v.name.clone()),
             tr("Its page: comments, labels, pictures, who made it.").into(),
@@ -2837,6 +2886,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Timeline => (tr("Move in what plays").into(), tr("Press or drag along it.").into()),
         Action::ScrollBar => (tr("Scroll").into(), tr("Hold and move it.").into()),
         Action::Video(i) => (facts.videos.get(i).map_or(String::new(), |v| v.title.clone()), tr("Press to copy its link, for the world's video player.").into()),
+        Action::VideoDrop(_) if facts.drop_why != DropWhy::Can => (tr("Drop in world").into(), facts.drop_why.says().into()),
         Action::VideoDrop(_) => (tr("Drop in world").into(), tr("Puts a card with the link in front of you, for anyone to grab.").into()),
         Action::ResultsBack => (tr("Search again").into(), tr("Back to the search, to change what you looked for.").into()),
         Action::VideoHistory | Action::HistoryCopy(_) | Action::HistoryDrop(_) => return history_sheet::caption(action, facts),
@@ -2852,6 +2902,8 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Back => (tr("Back").into(), tr("To the last screen.").into()),
         Action::MicDefault(_) => (tr("Your microphones").into(), tr("Press one to make it Windows' default.").into()),
         Action::PlayingLink(Target::DropPlaying) if facts.can_drop_playing => (tr("Drop link").into(), DropWhy::Can.says().into()),
+        // Not known yet: as it is, saying what it waits for (batch 1129 D).
+        Action::PlayingLink(Target::DropPlaying) if facts.drop_why == DropWhy::NoAvatarYet => (tr("Drop link").into(), DropWhy::NoAvatarYet.says().into()),
         // Greyed: why, and what to do about it (F3).
         Action::PlayingLink(Target::DropPlaying) => {
             let why = if facts.drop_why == DropWhy::Can { DropWhy::NoCard } else { facts.drop_why };
@@ -3764,7 +3816,8 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             // link says why when pointed or pressed, rather than looking dead.
             // Enzo (F3): where the avatar cannot drop a card, Drop link is greyed: no fill, a faint edge, its words dim, and nothing gives under a press; pointed at, the
             // caption says why and what to do.
-            if !copy && !facts.can_drop_playing {
+            // While the avatar is not known yet it is drawn as it is (batch 1129 D).
+            if !copy && !facts.can_drop_playing && facts.drop_why != DropWhy::NoAvatarYet {
                 let radius = look::radius(rect.height() / 2.0);
                 p.rect_stroke(rect, radius, Stroke::new(1.5, Color32::from_white_alpha(if hovered { 60 } else { 34 })), egui::StrokeKind::Inside);
                 let ink = theme::fg_3();
@@ -4239,10 +4292,12 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::VideoDrop => {
             let clip = p.with_clip_rect(Rect::from_min_max(pos2(0.0, RESULTS_TOP), pos2(1024.0, 576.0)));
             let radius = look::radius(rect.height() / 2.0);
-            clip.rect_filled(rect, radius, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
-            clip.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(46)), egui::StrokeKind::Middle);
+            // Greyed where the avatar is known not to drop a card, as History's (batch 1129 D): pointed at, the caption says why.
+            let can = !facts.drop_why.greyed();
+            clip.rect_filled(rect, radius, if !can { look::TILE } else if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            clip.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if can { 46 } else { 20 })), egui::StrokeKind::Middle);
             let (words, font) = fitted(p, tr("Drop in world"), 16.0, weight::SEMIBOLD, rect.width() - 24.0, 13.5);
-            clip.text(rect.center(), Align2::CENTER_CENTER, words, font, look::label());
+            clip.text(rect.center(), Align2::CENTER_CENTER, words, font, if can { look::label() } else { theme::alpha(look::label(), 0.4) });
         }
         Look::HistoryButton => history_sheet::draw_round_button(p, rect, hovered, pressed),
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
@@ -4444,6 +4499,22 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             p.text(pos2(26.0, 20.0), Align2::LEFT_CENTER, fit(p, tr("A world: its page. Invite me: your last visit, or an earlier time."), &font, room), font, look::label());
 
         }
+        Look::VisitStar(i) => {
+            let p = &p.with_clip_rect(Rect::from_min_max(pos2(0.0, VISIT_HEAD), pos2(1024.0, 576.0)));
+            let Some(visit) = facts.worlds_visited.get(i) else { return };
+            // As the invites beside it: a round edge on the sheet's ground; filled amber when the world is a favorite.
+            let live = matches!(visit.star, VisitStar::On(_) | VisitStar::Off);
+            let radius = look::radius(rect.height() / 2.0);
+            let fill = if live && pressed { theme::mix(look::OPAQUE, look::accent(), 0.35) } else if live && hovered { look::TILE_HOVER } else { look::OPAQUE };
+            p.rect_filled(rect, radius, fill);
+            p.rect_stroke(rect, radius, Stroke::new(1.5, if live && hovered { look::accent() } else { theme::ink_600() }), egui::StrokeKind::Inside);
+            match &visit.star {
+                VisitStar::On(_) => widgets::icon_fill(p, rect.center(), icons::STAR, 24.0, theme::WARN),
+                VisitStar::Off => widgets::icon(p, rect.center(), icons::STAR, 24.0, look::label()),
+                VisitStar::Busy => orbiters_ui::feedback::spinner(p, rect.center(), 9.0, 2.4, look::muted()),
+                _ => widgets::icon(p, rect.center(), icons::STAR, 24.0, look::muted()),
+            }
+        }
         Look::HereNow => {
             let clip = p.with_clip_rect(Rect::from_min_max(pos2(0.0, VISIT_HEAD), pos2(1024.0, 576.0)));
             clip.circle_filled(pos2(rect.left() + 18.0, rect.center().y), 5.0, look::accent());
@@ -4477,7 +4548,8 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             // The buttons lie on its right: the words stop short of them.
             let shown = visit.earlier.len().min(EARLIER_SHOWN);
             let earlier_from = rect.right() - 12.0 - INVITE_WIDTH - 8.0 - shown as f32 * (EARLIER_WIDTH + 6.0);
-            let room = earlier_from - x - 10.0;
+            let star = if visit.star == VisitStar::None { 0.0 } else { VISIT_STAR + 8.0 };
+            let room = earlier_from - star - x - 10.0;
             let font = look::font(20.0, weight::BOLD);
             // Its name, then what pressing it does: the world's page (F10). The mark stays with the name, however long it is.
             let name = fit(p, &visit.name, &font, room - 30.0);
@@ -6356,7 +6428,7 @@ mod tests {
 
     #[test]
     fn previous_instances_scroll_through_every_world_and_lay_only_what_shows() {
-        let visit = |i: usize| WorldVisit { here: false, world_id: format!("wrld_{i}"), name: format!("W{i}"), line: String::new(), location: format!("wrld_{i}:1"), earlier: Vec::new(), picture: None };
+        let visit = |i: usize| WorldVisit { here: false, world_id: format!("wrld_{i}"), name: format!("W{i}"), line: String::new(), location: format!("wrld_{i}:1"), earlier: Vec::new(), picture: None, star: Default::default() };
         let facts = Facts { worlds_visited: (0..100).map(visit).collect(), desktop: true, ..facts() };
         let rows = |f: &Facts| sheet_items(Sheet::Instances, f).iter().filter_map(|i| if let Look::Visit(n) = i.look { Some(n) } else { None }).collect::<Vec<_>>();
         assert!(rows(&facts).len() <= 8);

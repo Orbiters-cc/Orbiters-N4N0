@@ -1,0 +1,23 @@
+{
+  "Added to {group}": "Añadido a {group}",
+  "Removed from {group}": "Quitado de {group}",
+  "Not in your favorites any more": "Ya no está en tus favoritos",
+  "Your world favorite lists are full: make room in one in VRChat first.": "Tus listas de mundos favoritos están llenas: haz sitio en una en VRChat primero.",
+  "VRChat shows no world favorite list for your account.": "VRChat no muestra ninguna lista de mundos favoritos para tu cuenta.",
+  "Sign in to VRChat in Settings to keep worlds in your favorites.": "Inicia sesión en VRChat en Ajustes para guardar mundos en tus favoritos.",
+  "Not added to your favorites: {error}": "No se añadió a tus favoritos: {error}",
+  "Not removed from your favorites: {error}": "No se quitó de tus favoritos: {error}",
+  "In your favorites: {list}": "En tus favoritos: {list}",
+  "Add to your VRChat favorites": "Añadir a tus favoritos de VRChat",
+  "Reading your favorites…": "Leyendo tus favoritos…",
+  "Remove from {list}": "Quitar de {list}",
+  "favorite list\u0004Full": "Llena",
+  "Press to take it out of your VRChat favorites.": "Pulsa para quitarlo de tus favoritos de VRChat.",
+  "Puts this world in your first VRChat favorite list with room.": "Pone este mundo en tu primera lista de favoritos de VRChat con sitio.",
+  "Switch to {avatar}": "Cambiar a {avatar}",
+  "Wear the N4N0 demo avatar": "Ponerte el avatar de demostración de N4N0",
+  "Could not switch": "No se pudo cambiar",
+  "Your avatar has no capture kit: 3D pictures need an avatar with N4N0.": "Tu avatar no tiene kit de captura: las fotos 3D necesitan un avatar con N4N0.",
+  "Needs N4N0 on your avatar: press to add it from Unity projects.": "Necesita N4N0 en tu avatar: pulsa para añadirlo desde Proyectos de Unity.",
+  "Your N4N0 has no link card: press to update it in Unity projects.": "Tu N4N0 no tiene tarjeta de enlace: pulsa para actualizarlo en Proyectos de Unity."
+}

@@ -84,6 +84,10 @@ pub trait Backend: Send + Sync {
     fn start_camera_recording(&self) {}
     fn camera_qr(&self, _active: bool) {}
     fn switch_demo_avatar(&self) {}
+    /// Previous instances shows: the VRChat account's world favourites are read (`controller/world_favorites.rs`).
+    fn world_favorites_read(&self) {}
+    /// A world's star pressed: put in `group` (none: the first with room) when `on`, else taken out.
+    fn world_favorite(&self, _world: &str, _group: Option<&str>, _on: bool) {}
     fn stop_capture(&self);
     /// The Orbiters window to the front.
     fn show_window(&self) {}
@@ -260,6 +264,10 @@ impl Backend for Remote {
     fn keep_window_open(&self, id: u64) { self.0.send(&ToService::KeepWindowOpen { id }); }
     fn shared_view(&self, command: crate::ipc::SharedViewCommand) { self.0.send(&ToService::SharedView { command, epoch: self.shown_epoch() }); }
     fn switch_demo_avatar(&self) { self.0.send(&ToService::SwitchDemoAvatar); }
+    fn world_favorites_read(&self) { self.0.send(&ToService::WorldFavoritesRead); }
+    fn world_favorite(&self, world: &str, group: Option<&str>, on: bool) {
+        self.0.send(&ToService::WorldFavorite { world: world.into(), group: group.map(str::to_owned), on });
+    }
     fn show_window(&self) {
         self.0.send(&ToService::ShowWindow);
     }
@@ -570,6 +578,8 @@ impl Backend for Local {
     fn translate_status(&self, status: crate::state::TranslateStatus) { self.ctl.set_translate_status(status); }
     fn translate(&self, batch: orbiters_translate::provider::Batch) -> controller::translate::Answer { self.ctl.translate_remote(&batch, false) }
     fn switch_demo_avatar(&self) { self.ctl.switch_demo_avatar(); }
+    fn world_favorites_read(&self) { self.ctl.world_favorites_read(); }
+    fn world_favorite(&self, world: &str, group: Option<&str>, on: bool) { self.ctl.world_favorite(world.into(), group.map(str::to_owned), on); }
     fn vrchat_data(&self, scope: controller::vrchat_data::Scope, request: controller::vrchat_data::Request) -> controller::vrchat_data::Result {
         self.ctl.vrchat_data(scope, request)
     }

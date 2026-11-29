@@ -149,6 +149,9 @@ pub struct WorldNotice {
     pub earns: Option<f64>,
     pub until_ms: u64,
     pub for_ms: u64,
+    /// The avatar worn cannot take a 3D picture (no capture kit): one to switch to (batch 1129 D, [`super::notice_switch`]).
+    #[serde(default)]
+    pub switch: Option<super::notice_switch::Switch>,
 }
 
 impl WorldNotice {
@@ -236,6 +239,8 @@ pub enum Command {
     NoticeTake { id: u64 },
     /// Its close.
     NoticeDismiss { id: u64 },
+    /// Its avatar switch (batch 1129 D): the avatar it names put on.
+    NoticeSwitch { id: u64 },
     /// It could not show: a menu is up. It waits (a little).
     NoticeHeld { id: u64 },
     /// "Share publicly" on the picture `offer`; `confirmed` the first time's question was answered yes (the settings
@@ -440,7 +445,7 @@ pub(super) fn spawn(ctl: Shared) {
     let started = std::thread::Builder::new().name("explorer".into()).spawn(move || {
         let rest = ctl.rest("explorer", |s| {
             let e = &s.explorer;
-            (s.vrchat.running, Part::of(&s.vrchat.world), Part::of(&s.account), s.settings.development, e.notice.is_some(), e.offer.is_some(), e.share_here.is_some())
+            (s.vrchat.running, Part::of(&s.vrchat.world), Part::of(&s.account), s.settings.development, e.notice.is_some(), e.offer.is_some(), e.share_here.is_some(), s.worn_kit)
         });
         while !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
             rest.wait(ctl.explorer_tick());
@@ -501,6 +506,7 @@ impl super::Controller {
                             earns,
                             until_ms: now_ms() + NOTICE_MS,
                             for_ms: NOTICE_MS,
+                            switch: None,
                         };
                         s.candidate = None;
                         s.held = None;
@@ -520,6 +526,11 @@ impl super::Controller {
         if let Some(n) = status.notice.as_ref() {
             if !n.up(now_ms()) || s.here.as_ref().is_none_or(|h| h.0 != n.world_id) {
                 self.update(|st| st.explorer.notice = None);
+            } else {
+                // Its avatar switch, as VRChat says the avatar worn is (batch 1129 D).
+                let (kit, wearing) = (snap.worn_kit, snap.n4n0.avatar_id.clone());
+                let avatars = orbiters_core::paths::avatars_dir();
+                self.update_if(|st| st.explorer.notice.as_mut().is_some_and(|n| super::notice_switch::follow(n, kit, wearing.as_deref(), &avatars)));
             }
         }
         // The offer: its shares, then its time.
@@ -640,6 +651,7 @@ impl super::Controller {
                     self.n4n0_command(crate::ipc::N4n0Command::Photo3DWhenCamera { seconds: 3 });
                 }
             }
+            Command::NoticeSwitch { id } => self.notice_switch(id),
             Command::NoticeHeld { id } => {
                 // Held behind a menu: its time starts again, up to HOLD_MAX after it came.
                 let mut s = self.explorer.locked();
@@ -1085,7 +1097,7 @@ mod tests {
     fn closing_the_notice_keeps_that_world_quiet_and_only_that_world() {
         let dir = std::env::temp_dir().join(format!("orbiters-explorer-{}", uuid::Uuid::new_v4().simple()));
         let path = dir.join("explorer-worlds.json");
-        let notice = WorldNotice { id: 4, world_id: "wrld_a".into(), world_name: "A".into(), earns: None, until_ms: u64::MAX, for_ms: NOTICE_MS };
+        let notice = WorldNotice { id: 4, world_id: "wrld_a".into(), world_name: "A".into(), earns: None, until_ms: u64::MAX, for_ms: NOTICE_MS, switch: None };
         let mut told = Told::read(&path);
         assert_eq!(notice_pressed(&Command::NoticeDismiss { id: 3 }, Some(&notice), &mut told, "ada"), Pressed::Nothing, "another notice's cross");
         assert_eq!(notice_pressed(&Command::NoticeDismiss { id: 4 }, None, &mut told, "ada"), Pressed::Nothing, "it went already");
@@ -1105,7 +1117,7 @@ mod tests {
     /// waits for VRChat's camera); a press for a notice no longer up does not.
     #[test]
     fn the_press_on_the_notice_takes_a_3d_picture() {
-        let notice = WorldNotice { id: 9, world_id: "wrld_a".into(), world_name: "A".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: NOTICE_MS };
+        let notice = WorldNotice { id: 9, world_id: "wrld_a".into(), world_name: "A".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: NOTICE_MS, switch: None };
         let mut told = Told::default();
         assert_eq!(notice_pressed(&Command::NoticeTake { id: 9 }, Some(&notice), &mut told, "ada"), Pressed::Take);
         assert_eq!(notice_pressed(&Command::NoticeTake { id: 8 }, Some(&notice), &mut told, "ada"), Pressed::Nothing);

@@ -447,8 +447,8 @@ impl App {
         let lift = if talk_up { crate::wake_offer::HEIGHT + 12.0 } else { 0.0 } + if shared_up { crate::shared_view_ui::HEIGHT + 12.0 } else { 0.0 };
         crate::world_notice::window(&ctx, &self.ctl, snap.explorer.notice.as_ref(), lift);
         // The avatar gun's question or notice (`crate::avatar_gun_ui`), over all of them.
-        let notice_up = snap.explorer.notice.as_ref().is_some_and(|n| n.up(crate::controller::explorer::now_ms()));
-        let lift = lift + if notice_up { crate::world_notice::CARD.y * 1.1 + 12.0 } else { 0.0 };
+        let notice_up = snap.explorer.notice.as_ref().filter(|n| n.up(crate::controller::explorer::now_ms()));
+        let lift = lift + notice_up.map_or(0.0, |n| crate::world_notice::size(n).y * 1.1 + 12.0);
         let gun_card = snap.avatar_gun.card.as_ref().filter(|c| c.up(crate::controller::unix_ms()));
         let picture = gun_card.filter(|c| !c.thumbnail.is_empty()).and_then(|c| {
             let scope = crate::controller::vrchat_data::Scope::of(&snap);

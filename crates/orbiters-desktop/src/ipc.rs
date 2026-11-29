@@ -145,6 +145,10 @@ pub enum ToService {
         account: String,
         avatar: String,
     },
+    /// Previous instances shows: the VRChat account's world favourites are read (at most once a minute).
+    WorldFavoritesRead,
+    /// A world's star pressed: put in the favourite group `group` (none: the first with room), or taken out.
+    WorldFavorite { world: String, group: Option<String>, on: bool },
     StopCapture,
     /// The Orbiters window to the front.
     ShowWindow,
@@ -1436,6 +1440,8 @@ pub(crate) mod tests {
         s.bridge.allowed = true;
         s.orbit.note = Some("in the way".into());
         s.worn_kit = Some(true);
+        s.n4n0.avatar_read = true;
+        s.world_favorites.read = true;
         s.camera_open_said = Some(false);
         s.vrchat_wrists = [Some([0.1, 1.2, -0.3, 10.0, 20.0, 30.0]), None];
         s.vrchat_wrists_ns = [7, 0];

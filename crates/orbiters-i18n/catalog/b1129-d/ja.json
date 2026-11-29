@@ -1,0 +1,23 @@
+{
+  "Added to {group}": "{group}に追加しました",
+  "Removed from {group}": "{group}から外しました",
+  "Not in your favorites any more": "もうお気に入りにありません",
+  "Your world favorite lists are full: make room in one in VRChat first.": "ワールドのお気に入りリストがすべていっぱいです。先にVRChatでどれかに空きを作ってください。",
+  "VRChat shows no world favorite list for your account.": "VRChatにあなたのアカウントのワールドお気に入りリストがありません。",
+  "Sign in to VRChat in Settings to keep worlds in your favorites.": "ワールドをお気に入りに入れるには、設定でVRChatにサインインしてください。",
+  "Not added to your favorites: {error}": "お気に入りに追加できませんでした：{error}",
+  "Not removed from your favorites: {error}": "お気に入りから外せませんでした：{error}",
+  "In your favorites: {list}": "お気に入り：{list}",
+  "Add to your VRChat favorites": "VRChatのお気に入りに追加",
+  "Reading your favorites…": "お気に入りを読み込み中…",
+  "Remove from {list}": "{list}から外す",
+  "favorite list\u0004Full": "いっぱい",
+  "Press to take it out of your VRChat favorites.": "押すとVRChatのお気に入りから外します。",
+  "Puts this world in your first VRChat favorite list with room.": "空きのある最初のVRChatお気に入りリストにこのワールドを入れます。",
+  "Switch to {avatar}": "{avatar}に切り替える",
+  "Wear the N4N0 demo avatar": "N4N0デモアバターを着る",
+  "Could not switch": "切り替えられませんでした",
+  "Your avatar has no capture kit: 3D pictures need an avatar with N4N0.": "アバターにキャプチャーキットがありません。3D写真にはN4N0付きのアバターが必要です。",
+  "Needs N4N0 on your avatar: press to add it from Unity projects.": "アバターにN4N0が必要です。押すとUnityプロジェクトから追加できます。",
+  "Your N4N0 has no link card: press to update it in Unity projects.": "N4N0にリンクカードがありません。押すとUnityプロジェクトで更新できます。"
+}

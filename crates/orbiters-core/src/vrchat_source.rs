@@ -157,6 +157,27 @@ impl Source {
             None => Err(Error::Unauthorized.into()),
         }
     }
+    /// The signed-in VRChat account's world favourites (which world in which group), every page. Needs the personal session.
+    pub fn world_favorites(&self) -> anyhow::Result<Vec<crate::vrchat_api::WorldFavorite>> {
+        match self.in_turns(|c| Client::world_favorites(c)) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// Puts `world` in the signed-in account's world favourite group `group` (the person's own press). Needs the personal session.
+    pub fn add_world_favorite(&self, world: &str, group: &str) -> anyhow::Result<crate::vrchat_api::WorldFavorite> {
+        match self.direct(|c| c.add_world_favorite(world, group)) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// Takes the favourite `id` (`fvrt_…`) out of its group (the person's own press). Needs the personal session.
+    pub fn remove_favorite(&self, id: &str) -> anyhow::Result<()> {
+        match self.direct(|c| c.remove_favorite(id)) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
     /// The signed-in VRChat account's avatar favourite groups: tag and name, in VRChat's order. Needs the personal session.
     pub fn favorite_avatar_groups(&self) -> anyhow::Result<Vec<(String, String)>> {
         match self.direct(|c| c.favorite_avatar_groups()) {

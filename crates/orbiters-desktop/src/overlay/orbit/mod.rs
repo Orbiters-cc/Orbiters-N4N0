@@ -1053,6 +1053,8 @@ pub struct Panels {
     mic_asked: Option<String>,
     /// The Instances sheet's worlds' pictures so far.
     visit_pictures: HashMap<String, egui::TextureId>,
+    /// The last outcome of a world's star already said (batch 1129 D): a newer one is said on the Instances sheet.
+    favorite_said: Option<u64>,
     /// The worlds' own pictures, for the gallery's recordings that kept none (round 10's judges: half a screen of empty cards).
     gallery_world_pictures: HashMap<String, egui::TextureId>,
     /// The parts of menus that closed, one for a zone at most ([`Panels::rest`]).
@@ -1223,6 +1225,7 @@ impl Panels {
             mic_meters: None,
             mic_asked: None,
             visit_pictures: HashMap::new(),
+            favorite_said: None,
             gallery_world_pictures: HashMap::new(),
             open: None,
             recents: Recents::default(),
@@ -1644,6 +1647,23 @@ impl Panels {
     }
 
     /// Opens `sheet` on the sheet, with `title`.
+    /// Drop pressed where no card can be dropped (batch 1129 D): while the avatar worn is not known yet, it says so; on one
+    /// known without N4N0 (or with one from before the link card), the way to add it opens: Unity projects in Orbiters' window,
+    /// where Add N4N0 puts it on the avatar. Nothing is marked copied (F3).
+    fn drop_refused(&mut self, snap: &Snapshot) {
+        let why = panels::DropWhy::of_status(false, &snap.n4n0);
+        let host = &mut self.stage.host;
+        if why.greyed() {
+            self.backend.show_page("projects");
+            host.menu.notice = Some(mark("Opened on the computer").into());
+        } else {
+            host.menu.notice = Some(why.says().to_string());
+        }
+        if let Some(panel) = self.takeover.as_mut() {
+            panel.dirty = true;
+        }
+    }
+
     fn open_sheet(&mut self, sheet: Sheet, title: &str, snap: &Snapshot) {
         let Some(place) = self.takeover_place else { return };
         let ask_enter = sheet == Sheet::Talk && self.facts.sheet != Some(Sheet::Talk);
@@ -1693,6 +1713,9 @@ impl Panels {
         if sheet == Sheet::Instances {
             let host = &mut self.stage.host;
             host.effects(vec![Effect::Instances], snap, &self.backend);
+            // The worlds' stars: the VRChat account's favorites (read at most once a minute), and only what is pressed from now on is said.
+            self.favorite_said = snap.world_favorites.said.as_ref().map(|s| s.id);
+            self.backend.world_favorites_read();
         }
         if let Some(panel) = self.takeover.as_mut() {
             panel.dirty = true;
@@ -2561,6 +2584,14 @@ impl Panels {
         if self.facts.sheet == Some(Sheet::Instances) && self.stage.host.menu.page != Page::Instances {
             self.open_sheet(Sheet::Menu, mark("Add Orbiters as a friend"), snap);
         }
+        // What a world's star did, said where invites are said (the sheet's head).
+        if let Some(said) = snap.world_favorites.said.as_ref().filter(|s| self.facts.sheet == Some(Sheet::Instances) && self.favorite_said.is_none_or(|seen| s.id > seen)) {
+            self.favorite_said = Some(said.id);
+            self.stage.host.menu.notice = Some(said.words.clone());
+            if let Some(panel) = self.takeover.as_mut() {
+                panel.dirty = true;
+            }
+        }
         if let Some(worlds) = self.stage.worlds.as_mut() {
             // A recording with no picture of its own: its world's, once it has come.
             if self.facts.sheet == Some(Sheet::Pictures) {
@@ -2606,7 +2637,8 @@ impl Panels {
         let visited = if matches!(self.facts.sheet, Some(Sheet::Instances | Sheet::All)) {
             let world = &snap.vrchat.world;
             let here = world.in_world.then(|| world.world_id.as_deref().zip(world.instance.as_deref()).map(|(w, i)| format!("{w}:{i}"))).flatten();
-            visited_worlds(&menu.instances, now, &self.visit_pictures, here.as_deref())
+            let star = |world: &str| visit_star(snap, world);
+            visited_worlds(&menu.instances, now, &self.visit_pictures, here.as_deref(), &star)
         } else { Vec::new() };
         let live = !snap.capture.photo_3d;
         // What N4N0 asks, where it shows whole; elsewhere it is answered (verify4-r21 P6).
@@ -2698,7 +2730,7 @@ impl Panels {
             can_copy_playing: !layout::target_state(menu, Target::CopyPlaying).hidden,
             // Where a card can be dropped at all: Drop link then does it in one press, copied or not.
             can_drop_playing: menu.can_drop,
-            drop_why: panels::DropWhy::of(menu.can_drop, snap.n4n0.avatar_id.is_some(), snap.n4n0.prop_sync.is_some()),
+            drop_why: panels::DropWhy::of_status(menu.can_drop, &snap.n4n0),
             playing_link_copied: menu.media.as_ref().and_then(|m| m.video.as_deref()).is_some_and(|v| menu.copied.as_deref() == Some(v)),
             can_light: menu.light.is_some(),
             vr_close: self.sharp > 1.0,
@@ -3364,7 +3396,7 @@ impl Panels {
             // By the menu's own press, so it does here what it does on N4N0's page: that says so, and offers Drop once it was copied.
             // Greyed where the avatar cannot drop a card (F3): pointed at, it says why; pressed, it does nothing, and above all does not mark the link copied
             // when the clipboard never had it.
-            Action::PlayingLink(Target::DropPlaying) if !self.stage.host.menu.can_drop => {}
+            Action::PlayingLink(Target::DropPlaying) if !self.stage.host.menu.can_drop => self.drop_refused(snap),
             Action::PlayingLink(target) => {
                 let host = &mut self.stage.host;
                 // Drop link is beside Copy link on All tools: it drops in one press, as the menu's own Drop does once copied (without touching the clipboard).
@@ -3546,6 +3578,15 @@ impl Panels {
                 // The way back from further on is the sheet as it is, whatever world it shows then.
                 self.here = Some(Action::Worlds);
             }
+            // A world's star (batch 1129 D): put in the first VRChat favorite list with room, or taken out; what it did is said on the sheet.
+            Action::Favorite(group) => {
+                let Some(visit) = self.action_facts().worlds_visited.get(group).cloned() else { return };
+                match visit.star {
+                    panels::VisitStar::Off => self.backend.world_favorite(&visit.world_id, None, true),
+                    panels::VisitStar::On(_) => self.backend.world_favorite(&visit.world_id, None, false),
+                    _ => {}
+                }
+            }
             Action::Invite(group, visit) => {
                 let asked = self.action_facts().worlds_visited.get(group).and_then(|w| {
                     let location = if visit == 0 { Some(w.location.clone()) } else { w.earlier.get(visit - 1).map(|e| e.0.clone()) };
@@ -3710,6 +3751,7 @@ impl Panels {
                 }
             }
             Action::ScrollBar => {}
+            Action::VideoDrop(_) if !self.stage.host.menu.can_drop => self.drop_refused(snap),
             Action::Video(i) | Action::VideoDrop(i) => {
                 let Some(id) = self.action_facts().videos.get(i).map(|v| v.id.clone()) else { return };
                 let Some(i) = self.stage.host.menu.results.iter().position(|v| v.id == id) else { return };
@@ -3751,7 +3793,7 @@ impl Panels {
                 }
             }
             // Greyed where the avatar cannot drop a card: its caption says why, and nothing is sent.
-            Action::HistoryDrop(_) if !self.stage.host.menu.can_drop => {}
+            Action::HistoryDrop(_) if !self.stage.host.menu.can_drop => self.drop_refused(snap),
             Action::HistoryDrop(i) => {
                 let shown = self.action_facts().history.rows.iter().find(|r| r.index == i).map(|r| r.url.clone());
                 let Some((link, title, video)) = self.history.video(i, shown.as_deref()) else { return };
@@ -5141,7 +5183,20 @@ fn day_and_time(at: u64, now: u64) -> String {
 }
 
 /// Where the person was, as the Instances sheet shows it: a row for each world, its last time first. `rows` come the newest first.
-fn visited_worlds(rows: &[orbiters_n4n0_core::menu::InstanceRow], now: u64, pictures: &HashMap<String, egui::TextureId>, here: Option<&str>) -> Vec<panels::WorldVisit> {
+/// A world's star on the Instances sheet, as the VRChat account signed in here has its favorites (none without one).
+fn visit_star(snap: &Snapshot, world: &str) -> panels::VisitStar {
+    use crate::controller::world_favorites::Star;
+    let Some(user) = snap.vrchat_login.user.as_ref().map(|u| u.id.as_str()) else { return panels::VisitStar::None };
+    let favorites = &snap.world_favorites;
+    match favorites.star(Some(user), world) {
+        Star::On { name, .. } => panels::VisitStar::On(name),
+        Star::Off => panels::VisitStar::Off,
+        Star::Busy => panels::VisitStar::Busy,
+        Star::Unknown => panels::VisitStar::Unknown(favorites.failed.clone().filter(|_| favorites.user.as_deref() == Some(user))),
+    }
+}
+
+fn visited_worlds(rows: &[orbiters_n4n0_core::menu::InstanceRow], now: u64, pictures: &HashMap<String, egui::TextureId>, here: Option<&str>, star: &dyn Fn(&str) -> panels::VisitStar) -> Vec<panels::WorldVisit> {
     let mut worlds: Vec<panels::WorldVisit> = Vec::new();
     for row in rows {
         let id = row.location.split(':').next().unwrap_or_default();
@@ -5158,6 +5213,7 @@ fn visited_worlds(rows: &[orbiters_n4n0_core::menu::InstanceRow], now: u64, pict
                     here: here == Some(row.location.as_str()),
                     earlier: Vec::new(),
                     picture: pictures.get(id).copied(),
+                    star: star(id),
                 });
             }
         }
@@ -5648,7 +5704,7 @@ mod tests {
         let row = |world: &str, id: &str, instance: &str, at: u64| InstanceRow { location: format!("wrld_{id}:{instance}~region(eu)"), world: world.into(), at };
         let now = 100_000;
         let rows = [row("Rain", "a", "1", now - 300), row("Sky", "b", "2", now - 600), row("Rain", "a", "3", now - 1320), row("", "c", "4", now - 7200)];
-        let worlds = visited_worlds(&rows, now, &HashMap::new(), None);
+        let worlds = visited_worlds(&rows, now, &HashMap::new(), None, &|_| panels::VisitStar::None);
         assert_eq!(worlds.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["Rain", "Sky", "A world"]);
         assert!(worlds[0].location.contains(":1~"), "the invite goes to the last time");
         assert_eq!(worlds[0].earlier.len(), 1, "the time before is a choice of its own");
@@ -5656,7 +5712,7 @@ mod tests {
         assert!(worlds[0].line.contains("EU") || worlds[0].line.contains("eu"), "{}", worlds[0].line);
         // All of them: the sheet scrolls.
         let many: Vec<InstanceRow> = (0..120).map(|i| row("W", &i.to_string(), "1", now - i)).collect();
-        assert_eq!(visited_worlds(&many, now, &HashMap::new(), None).len(), 120);
+        assert_eq!(visited_worlds(&many, now, &HashMap::new(), None, &|_| panels::VisitStar::None).len(), 120);
     }
 
     #[test]

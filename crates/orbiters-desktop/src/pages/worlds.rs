@@ -55,6 +55,8 @@ struct Open {
 pub struct State {
     /// The text searched for at the last frame ([`super::new_search`]).
     searched: Option<String>,
+    /// A world a card of N4N0's answers asked to open (batch 1129 I): its page opens once the list has it.
+    asked: Option<String>,
     sharing: Option<super::sharing::Dialog>,
     share_prepare: Job<Vec<crate::controller::shares::Entry>>,
     share_public: bool,
@@ -152,6 +154,11 @@ impl State {
 
     fn busy_now(&self) -> bool {
         self.list.running() || self.pictures.as_ref().is_some_and(|p| p.loading()) || self.share_prepare.running()
+    }
+
+    /// Opens the world `id`'s page once the list of visited worlds is read and has it (a card of N4N0's answers).
+    pub fn ask_world(&mut self, id: &str) {
+        self.asked = Some(id.to_string());
     }
 
     /// Opens a world as if its card was clicked (screenshots): out of its card's picture when it was drawn.
@@ -301,6 +308,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     state.infos.get_or_insert_with(|| Infos::new(&ctx));
     state.pictures.get_or_insert_with(|| Pictures::new(&ctx));
+    // A world a card of N4N0's answers asked for, as its card here opens it (from the middle of the page).
+    if let Some(list) = state.worlds.as_ref() {
+        if let Some(id) = state.asked.take().filter(|id| list.iter().any(|w| w.id == *id)) {
+            state.open_world(&ctx, &id, Rect::from_center_size(page.center(), vec2(320.0, 180.0)));
+        }
+    }
     // A world shared to gets its page fetched again.
     for u in &cx.snap.uploads {
         if !u.running() && state.finished.insert(u.id) && matches!(u.state, UploadState::Done { .. }) {

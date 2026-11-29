@@ -46,6 +46,20 @@ pub enum Cited {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         channel: Option<String>,
     },
+    /// An avatar (`avtr_…`): its picture's address when VRChat gave one, and where the app knows it from (an upload of a
+    /// project here, a favourites group).
+    Avatar {
+        id: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
+    /// A VRChat picture (2D) of this computer's library: its file, the world it was taken in, when.
+    Picture { path: String, world: String, taken: u64 },
+    /// A Unity project of the Unity projects tab: its folder, name, Unity version and kind (avatars, worlds…).
+    Project { path: String, name: String, unity: String, category: String },
 }
 
 impl Cited {
@@ -55,6 +69,8 @@ impl Cited {
             Cited::World { name, .. } | Cited::User { name, .. } => name,
             Cited::Instance { world, .. } | Cited::Capture { world, .. } => world,
             Cited::Video { title, .. } => title,
+            Cited::Avatar { name, .. } | Cited::Project { name, .. } => name,
+            Cited::Picture { world, .. } => world,
         }
     }
 
@@ -66,6 +82,9 @@ impl Cited {
             Cited::User { id, .. } => ("user", id),
             Cited::Capture { key, .. } => ("capture", key),
             Cited::Video { url, .. } => ("video", url),
+            Cited::Avatar { id, .. } => ("avatar", id),
+            Cited::Picture { path, .. } => ("picture", path),
+            Cited::Project { path, .. } => ("project", path),
         }
     }
 
@@ -88,7 +107,29 @@ impl Cited {
                 Cited::User { id, .. } => orbiters_core::vrchat_accounts::is_user_id(id),
                 Cited::Capture { key, .. } => !key.is_empty() && key.len() <= 1024,
                 Cited::Video { url, .. } => (url.starts_with("https://") || url.starts_with("http://")) && url.len() <= 2048 && !url.contains(char::is_whitespace),
+                Cited::Avatar { id, picture, .. } => {
+                    orbiters_core::vrchat_log::is_vrchat_id(id, "avtr_") && picture.as_deref().is_none_or(|u| u.starts_with("https://") && u.len() <= 2048 && !u.contains(char::is_whitespace))
+                }
+                Cited::Picture { path, .. } => {
+                    let p = std::path::Path::new(path);
+                    path.len() <= 1024
+                        && p.is_absolute()
+                        && p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "webp"].contains(&e.to_ascii_lowercase().as_str()))
+                }
+                Cited::Project { path, .. } => path.len() <= 1024 && std::path::Path::new(path).is_absolute(),
             }
+    }
+}
+
+/// An item's field for the window alone (a picture's address): never sent to the model ([`for_model`]).
+pub const PICTURE: &str = "_picture";
+
+/// `value` as the model gets it: without the fields for the window alone (those whose name starts with `_`).
+pub(crate) fn for_model(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(map.iter().filter(|(k, _)| !k.starts_with('_')).map(|(k, v)| (k.clone(), for_model(v))).collect()),
+        Value::Array(items) => Value::Array(items.iter().map(for_model).collect()),
+        other => other.clone(),
     }
 }
 
@@ -113,6 +154,9 @@ pub(crate) fn kind_of(intent: &Intent) -> Option<&'static str> {
         Intent::Captures => "captures",
         Intent::VideoHistory => "video_history",
         Intent::YoutubeSearch { .. } => "youtube",
+        Intent::MyAvatars => "avatars",
+        Intent::Photos => "photos",
+        Intent::UnityProjects => "projects",
         _ => return None,
     })
 }
@@ -121,7 +165,7 @@ pub(crate) fn kind_of(intent: &Intent) -> Option<&'static str> {
 pub(crate) fn of_result(intent: &Intent, value: &Value) -> Vec<Cited> {
     let Some(kind) = kind_of(intent) else { return Vec::new() };
     let value = unwrapped(value);
-    let items = ["items", "friends", "captures", "results"].into_iter().find_map(|k| value.get(k).and_then(Value::as_array));
+    let items = ["items", "friends", "captures", "results", "avatars", "photos", "projects"].into_iter().find_map(|k| value.get(k).and_then(Value::as_array));
     items.map_or_else(Vec::new, |items| of_list(kind, items))
 }
 
@@ -149,6 +193,19 @@ fn one(kind: &str, item: &Value) -> Option<Cited> {
         "friends" => Cited::User { id: reference, name: text(item, "name")?.to_string() },
         "captures" => Cited::Capture { key: reference, world: text(item, "world")?.to_string(), taken: item.get("taken_unix").and_then(Value::as_u64).unwrap_or_default() },
         "video_history" | "youtube" => Cited::Video { url: reference, title: text(item, "title")?.to_string(), channel: text(item, "channel").map(str::to_string) },
+        "avatars" => Cited::Avatar {
+            id: reference,
+            name: text(item, "name")?.to_string(),
+            picture: text(item, PICTURE).map(str::to_string),
+            from: text(item, "from").map(str::to_string),
+        },
+        "photos" => Cited::Picture { path: reference, world: text(item, "world")?.to_string(), taken: item.get("taken_unix").and_then(Value::as_u64).unwrap_or_default() },
+        "projects" => Cited::Project {
+            path: reference,
+            name: text(item, "name")?.to_string(),
+            unity: text(item, "unity").unwrap_or_default().to_string(),
+            category: text(item, "kind").unwrap_or_default().to_string(),
+        },
         _ => return None,
     })
 }
@@ -281,6 +338,7 @@ pub fn cite(answer: &str, turn: &[Cited], earlier: &[Cited]) -> Vec<Cited> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orbiters_n4n0_core::intents::untrusted;
     use serde_json::json;
 
     const W1: &str = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";
@@ -383,6 +441,33 @@ mod tests {
             vec![Cited::World { id: W1.into(), name: "Sunset Chill House".into(), author: Some("Mira".into()), people: None }, Cited::User { id: U1.into(), name: "Pebble".into() }],
             "the model's own words are no tool's result"
         );
+    }
+
+    #[test]
+    fn avatars_pictures_and_projects_are_read_by_their_ids_and_pictures_stay_here() {
+        let avatar = "avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd";
+        let found = json!({ "avatars": [
+            { "ref": avatar, "name": "Fox Hoodie", "from": "favourites", "_picture": "https://api.vrchat.cloud/api/1/image/file_1/1/256" },
+            { "ref": "avtr_bad", "name": "Broken" },
+            { "ref": "avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fde", "name": "Bad picture", "_picture": "javascript:alert(1)" },
+        ]});
+        let cited = of_result(&Intent::MyAvatars, &untrusted(found.clone()));
+        assert_eq!(
+            cited,
+            vec![Cited::Avatar { id: avatar.into(), name: "Fox Hoodie".into(), picture: Some("https://api.vrchat.cloud/api/1/image/file_1/1/256".into()), from: Some("favourites".into()) }]
+        );
+        // The model never gets the picture's address (tokens, and nothing for it to read), only the rest.
+        let sent = for_model(&untrusted(found));
+        assert!(sent["untrusted_text_from_others"]["avatars"][0].get(PICTURE).is_none());
+        assert_eq!(sent["untrusted_text_from_others"]["avatars"][0]["name"], "Fox Hoodie");
+        let shot = if cfg!(windows) { r"C:\Pictures\VRChat\VRChat_2026-11-28_21-04-10.png" } else { "/pictures/VRChat_2026-11-28_21-04-10.png" };
+        let photos = json!({ "photos": [{ "ref": shot, "world": "Rooftop Bar", "taken_unix": 5 }, { "ref": "relative.png", "world": "Nowhere" }, { "ref": format!("{shot}.exe"), "world": "Not a picture" }] });
+        assert_eq!(of_result(&Intent::Photos, &photos), vec![Cited::Picture { path: shot.into(), world: "Rooftop Bar".into(), taken: 5 }]);
+        let dir = if cfg!(windows) { r"D:\Unity\My Avatar" } else { "/unity/My Avatar" };
+        let projects = json!({ "projects": [{ "ref": dir, "name": "My Avatar", "unity": "2022.3.22f1", "kind": "Avatars" }] });
+        assert_eq!(of_result(&Intent::UnityProjects, &projects), vec![Cited::Project { path: dir.into(), name: "My Avatar".into(), unity: "2022.3.22f1".into(), category: "Avatars".into() }]);
+        // A picture's card is named by its world: "your picture from Rooftop Bar" cites it.
+        assert_eq!(cite("Your last picture is from Rooftop Bar.", &of_result(&Intent::Photos, &photos), &[]).len(), 1);
     }
 
     #[test]

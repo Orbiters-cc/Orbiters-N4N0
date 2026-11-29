@@ -574,6 +574,8 @@ pub enum Intent {
     CameraQr { on: bool },
     Captures,
     ShareCapture { which: Which, public: bool, friends: Vec<String> },
+    /// The owner's VRChat pictures (2D) on this computer, as Photos & captures lists them.
+    Photos,
     // Videos.
     YoutubeSearch { query: String },
     YoutubeWatch { index: usize },
@@ -620,6 +622,8 @@ pub enum Intent {
     SetStatusText { text: String },
     SetBio { text: String },
     MyStatus,
+    /// The owner's avatars as the app knows them: uploaded from this computer's Unity projects, and VRChat's favourites.
+    MyAvatars,
     // Calls.
     Call { friend: String },
     AnswerCall,
@@ -640,6 +644,8 @@ pub enum Intent {
     Suggest { text: String },
     // Pages and settings.
     OpenPage { page: Page },
+    /// The Unity projects the Unity projects tab lists.
+    UnityProjects,
     Setting { key: SettingKey, value: String },
     Restricted { what: Restricted },
     // What is.
@@ -679,6 +685,7 @@ pub const CATALOGUE: &[Spec] = &[
     spec("camera_qr", G::Pictures, R::Act, &[N::Computer, N::Vrchat], false, true),
     spec("captures", G::Pictures, R::Act, &[N::Computer], true, false),
     spec("share_capture", G::Pictures, R::Confirm, &[N::Computer, N::SignedIn], false, true),
+    spec("photos", G::Pictures, R::Act, &[N::Computer], true, false),
     spec("youtube_search", G::Videos, R::Act, &[], true, false),
     spec("youtube_watch", G::Videos, R::Act, &[], false, true),
     spec("youtube_copy", G::Videos, R::Act, &[], false, true),
@@ -711,6 +718,7 @@ pub const CATALOGUE: &[Spec] = &[
     spec("set_status_text", G::Profile, R::Confirm, &[N::Computer, N::VrchatAccount], false, true),
     spec("set_bio", G::Profile, R::Confirm, &[N::Computer, N::VrchatAccount], false, true),
     spec("my_status", G::Profile, R::Act, &[N::Computer], true, false),
+    spec("my_avatars", G::Profile, R::Act, &[N::Computer], true, false),
     spec("call", G::Calls, R::Confirm, &[N::Computer, N::Calls], false, true),
     spec("answer_call", G::Calls, R::Confirm, &[N::Computer, N::Calls], false, true),
     spec("end_call", G::Calls, R::Confirm, &[N::Computer, N::Calls], false, true),
@@ -726,6 +734,7 @@ pub const CATALOGUE: &[Spec] = &[
     spec("assistant_off", G::Companion, R::Act, &[], false, true),
     spec("suggest", G::Companion, R::Confirm, &[N::SignedIn], false, true),
     spec("open_page", G::Pages, R::Act, &[N::Computer], false, false),
+    spec("unity_projects", G::Pages, R::Act, &[N::Computer], true, false),
     spec("setting", G::Pages, R::Act, &[N::Computer], false, true),
     spec("restricted", G::Pages, R::PageOnly, &[], false, false),
     spec("state", G::State, R::Act, &[], true, false),
@@ -758,6 +767,7 @@ impl Intent {
             Intent::CameraQr { .. } => "camera_qr",
             Intent::Captures => "captures",
             Intent::ShareCapture { .. } => "share_capture",
+            Intent::Photos => "photos",
             Intent::YoutubeSearch { .. } => "youtube_search",
             Intent::YoutubeWatch { .. } => "youtube_watch",
             Intent::YoutubeCopy { .. } => "youtube_copy",
@@ -790,6 +800,7 @@ impl Intent {
             Intent::SetStatusText { .. } => "set_status_text",
             Intent::SetBio { .. } => "set_bio",
             Intent::MyStatus => "my_status",
+            Intent::MyAvatars => "my_avatars",
             Intent::Call { .. } => "call",
             Intent::AnswerCall => "answer_call",
             Intent::EndCall => "end_call",
@@ -805,6 +816,7 @@ impl Intent {
             Intent::AssistantOff => "assistant_off",
             Intent::Suggest { .. } => "suggest",
             Intent::OpenPage { .. } => "open_page",
+            Intent::UnityProjects => "unity_projects",
             Intent::Setting { .. } => "setting",
             Intent::Restricted { .. } => "restricted",
             Intent::State { .. } => "state",
@@ -867,6 +879,7 @@ impl Intent {
                     (false, true) => tr!("Share the next 3D capture with {names}", names = names(friends)),
                 }
             }
+            Intent::Photos => tr("Read your pictures").into(),
             Intent::YoutubeSearch { query } => tr!("Search YouTube for {query}", query = q(query)),
             Intent::YoutubeWatch { index } => tr!("Open video {n} on the computer", n = n(index)),
             Intent::YoutubeCopy { index } => tr!("Copy the link of video {n}", n = n(index)),
@@ -907,6 +920,7 @@ impl Intent {
             Intent::SetStatusText { text } => tr!("Set your VRChat status text to {text}", text = q(text)),
             Intent::SetBio { text } => tr!("Set your VRChat bio to {text}", text = q(text)),
             Intent::MyStatus => tr("Read your VRChat status").into(),
+            Intent::MyAvatars => tr("Read your avatars").into(),
             Intent::Call { friend } => tr!("Call {name}", name = q(friend)),
             Intent::AnswerCall => tr("Answer the call").into(),
             Intent::EndCall => tr("Hang up").into(),
@@ -929,6 +943,7 @@ impl Intent {
             Intent::AssistantOff => tr("Assistant off").into(),
             Intent::Suggest { text } => tr!("Send Orbiters this suggestion: {text}", text = q(text)),
             Intent::OpenPage { page } => tr!("Open {page}", page = page.title()),
+            Intent::UnityProjects => tr("Read your Unity projects").into(),
             Intent::Setting { key, value } => tr!("{setting}: {value}", setting = key.says(), value = setting_value(*key, value)),
             Intent::Restricted { what } => tr!("{what} is not done by voice: it is on {page}", what = what.says(), page = what.page().title()),
             Intent::State { .. } => tr("Tell how things are").into(),
@@ -1076,6 +1091,7 @@ fn parse_in(group: Group, input: &Value) -> Result<Intent, String> {
         "stop_recording" => Intent::StopRecording,
         "camera_qr" => Intent::CameraQr { on: on(Some(true))? },
         "captures" => Intent::Captures,
+        "photos" => Intent::Photos,
         "share_capture" => {
             let which = match text(input, "which").as_deref() {
                 None | Some("latest") => Which::Latest,
@@ -1140,6 +1156,7 @@ fn parse_in(group: Group, input: &Value) -> Result<Intent, String> {
         "set_status_text" => Intent::SetStatusText { text: said(input, "text", 32)? },
         "set_bio" => Intent::SetBio { text: said(input, "text", 512)? },
         "my_status" => Intent::MyStatus,
+        "my_avatars" => Intent::MyAvatars,
         "call" => Intent::Call { friend: said(input, "friend", 64)? },
         "answer_call" => Intent::AnswerCall,
         "end_call" => Intent::EndCall,
@@ -1169,6 +1186,7 @@ fn parse_in(group: Group, input: &Value) -> Result<Intent, String> {
             let key = text(input, "page").ok_or_else(|| needs("page"))?;
             Intent::OpenPage { page: Page::of_key(&key).ok_or_else(|| format!("open_page has no page \"{key}\"."))? } // i18n: not shown
         }
+        "unity_projects" => Intent::UnityProjects,
         "setting" => {
             let key = match text(input, "setting").as_deref() {
                 Some("menu_theme") => SettingKey::MenuTheme,

@@ -126,6 +126,9 @@ pub struct State {
     /// The open window came out of a card of the grid (it rides on the window's way and lands back there; a window
     /// opened elsewhere, from a request, keeps to its own origin).
     from_card: bool,
+    /// A picture a card of N4N0's answers asked for (batch 1129 I): its key, what to do with it, and since when it waits for
+    /// this computer's list to have it.
+    n4n0_asked: Option<(String, PictureAsk, f64)>,
     /// Each group's Instance button as last drawn (by its first entry's key).
     instance_buttons: HashMap<String, Rect>,
     serial: u64,
@@ -481,6 +484,12 @@ impl State {
         self.review_elsewhere.take()
     }
 
+    /// What a card of N4N0's answers asked of the picture at `path`: done once this computer's list has it (the same window,
+    /// Share to … and Copy as its card's own), or said to be gone.
+    pub fn ask_picture(&mut self, path: &std::path::Path, ask: PictureAsk, now: f64) {
+        self.n4n0_asked = Some((path.to_string_lossy().into_owned(), ask, now));
+    }
+
     /// Opens `entry`'s window on its friends to choose ("Share to …" beside VRChat's camera, REQUEST13).
     pub fn open_share_to(&mut self, ctx: &egui::Context, entry: Entry) {
         self.dialog = Some(Dialog::new(ctx, entry, true));
@@ -775,6 +784,41 @@ fn requests_button() -> Button<'static> {
 /// `true` opens the existing capture-management surface (reconstruction, storage, import).
 /// The gallery, the capture element at the top of its list (`capture`, `projects`: REQUEST21 5). Whether Manage captures
 /// was pressed.
+/// What a card of N4N0's answers asks of a picture ([`State::ask_picture`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureAsk {
+    Open,
+    Share,
+    Copy,
+}
+
+/// How long an asked picture waits for this computer's list (it is read as the page opens).
+const ASKED_FOR: f64 = 8.0;
+
+/// The picture a card of N4N0's answers asked for, once the list has it: its window, its Share to …, or Copy, as from its
+/// own card; gone from the library, the bar says so.
+fn asked_picture(state: &mut State, ctx: &egui::Context, now: f64) {
+    let Some((key, ask, since)) = state.n4n0_asked.clone() else { return };
+    match state.locals.iter().find(|e| e.key == key).cloned() {
+        Some(entry) => {
+            state.n4n0_asked = None;
+            match ask {
+                PictureAsk::Open => {
+                    state.dialog = Some(Dialog::new(ctx, entry, false));
+                    state.from_card = false;
+                }
+                PictureAsk::Share => state.open_share_to(ctx, entry),
+                PictureAsk::Copy => state.select.copy_from_window(ctx, &entry, &state.shown),
+            }
+        }
+        None if now - since > ASKED_FOR => {
+            state.n4n0_asked = None;
+            state.select.say(ctx, tr("This picture is no longer in Photos & captures."));
+        }
+        None => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+    }
+}
+
 pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::capture::State, projects: &mut super::projects::State) -> bool {
     let ctx = ui.ctx().clone();
     state.requests.poll(&ctx, cx);
@@ -795,6 +839,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         state.pictures = Some(crate::worlds::Pictures::new(&ctx));
     }
     follow_lists(state, &ctx, cx, server);
+    asked_picture(state, &ctx, now);
     if let Some(r) = state.feed_job.take().and_then(|r| r.take_for(state.account.owner())) {
         match r {
             Ok(page) => {

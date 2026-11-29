@@ -60,6 +60,30 @@ fn pick<'a>(said: &str, friends: impl Iterator<Item = (&'a str, &'a str)>) -> Re
 }
 
 impl Controller {
+    /// Wears `avatar` (a card of N4N0's answers: the person's own press) for the VRChat account `account` it was pressed for,
+    /// while it is still the one on show: VRChat's API select with the person's sign-in, the way the demo avatar's switch
+    /// (`camera_tools`) and the avatar gun change one. What came of it is said as a notice.
+    pub fn wear_avatar(self: &Shared, account: String, avatar: String) {
+        if !orbiters_core::vrchat_log::is_vrchat_id(&avatar, "avtr_") {
+            return;
+        }
+        if self.vrchat_shown().as_deref() != Some(account.as_str()) {
+            self.notify(super::NoticeKind::Warning, tr("Your VRChat account changed meanwhile: nothing was sent."));
+            return;
+        }
+        let ctl = self.clone();
+        let started = std::thread::Builder::new().name("wear-avatar".into()).spawn(move || {
+            let same = || ctl.vrchat_shown().as_deref() == Some(account.as_str());
+            match ctl.vrchat_source().select_avatar_while(&avatar, same) {
+                Ok(()) => ctl.notify(super::NoticeKind::Success, tr("Avatar changed")),
+                Err(e) => ctl.notify(super::NoticeKind::Error, orbiters_i18n::tr!("The avatar could not be changed: {error}", error = e)),
+            }
+        });
+        if started.is_err() {
+            self.notify(super::NoticeKind::Error, tr("The avatar could not be changed now: try again."));
+        }
+    }
+
     /// What the app can do now, for the intents' needs (N4N0 adds the prop's).
     pub(super) fn assistant_facts(&self) -> Facts {
         let s = self.view();
@@ -395,6 +419,34 @@ impl Controller {
                     "bio": s.launcher.mine.as_ref().map(|m| data(&m.bio, 300)),
                 }))
             }
+            // The avatars the app knows (REQUEST batch 1129 I): uploaded from this computer's Unity projects (the tab's
+            // last scan, read from its file), then the VRChat account's favourites, as the avatar gun's picker reads them.
+            Intent::MyAvatars => {
+                let scan = orbiters_projects::discovery::cached();
+                let s = self.view();
+                let mut favourites = Vec::new();
+                use super::vrchat_data::{Request, Response, Scope};
+                if self.vrchat_shown().is_some() {
+                    if let Ok(Response::AvatarGroups(groups)) = self.vrchat_data(Scope::of(&s), Request::AvatarFavoriteGroups) {
+                        for (tag, name) in groups.into_iter().take(4) {
+                            if favourites.iter().map(|(_, l): &(String, Vec<_>)| l.len()).sum::<usize>() >= AVATARS_LISTED {
+                                break;
+                            }
+                            if let Ok(Response::AvatarList(list)) = self.vrchat_data(Scope::of(&s), Request::AvatarFavorites { group: tag }) {
+                                favourites.push((name, list));
+                            }
+                        }
+                    }
+                }
+                Ok(json!({ "avatars": avatar_items(&scan.projects, &favourites), "favourites_read": self.vrchat_shown().is_some() }))
+            }
+            // Photos & captures' pictures (2D): the library's index as the window last read it (`screenshots.json`).
+            Intent::Photos => {
+                let index = orbiters_core::visited::ShotIndex::load(&orbiters_core::visited::shot_index_file());
+                Ok(json!({ "photos": photo_items(index.shots()) }))
+            }
+            // The Unity projects tab's list (its last scan).
+            Intent::UnityProjects => Ok(json!({ "projects": project_items(&orbiters_projects::discovery::cached().projects) })),
             // Translation's sheet: On, and Into (`ToService::PatchSettings`, the same fields it patches).
             Intent::Translation { on } => {
                 let s = self.view();
@@ -433,6 +485,60 @@ impl Controller {
     }
 }
 
+/// Avatars, pictures and projects listed for the model, at most.
+const AVATARS_LISTED: usize = 12;
+const LISTED: usize = 12;
+
+/// The avatars the app knows, for the model: those uploaded from this computer's projects first, then `favourites` (each
+/// group's name and avatars), each once; the picture's address for the window alone ([`orbiters_n4n0::cited::PICTURE`]).
+fn avatar_items(projects: &[orbiters_projects::discovery::Project], favourites: &[(String, Vec<orbiters_core::vrchat_api::Avatar>)]) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for p in projects.iter().filter(|p| !p.missing) {
+        for a in p.avatars.iter().filter(|a| !a.is_world() && !a.id.is_empty()) {
+            if out.len() < AVATARS_LISTED && seen.insert(a.id.clone()) {
+                out.push(json!({ "ref": a.id, "name": data(&a.name, NAME_CHARS), "from": format!("uploaded from the project {}", data(&p.name, NAME_CHARS)) })); // i18n: not shown
+            }
+        }
+    }
+    for (group, avatars) in favourites {
+        for a in avatars {
+            if out.len() < AVATARS_LISTED && seen.insert(a.id.clone()) {
+                let picture = if a.thumbnail_image_url.is_empty() { &a.image_url } else { &a.thumbnail_image_url };
+                let mut item = json!({ "ref": a.id, "name": data(&a.name, NAME_CHARS), "from": format!("favourites: {}", data(group, NAME_CHARS)) }); // i18n: not shown
+                if picture.starts_with("https://") {
+                    item[orbiters_n4n0::cited::PICTURE] = json!(picture);
+                }
+                out.push(item);
+            }
+        }
+    }
+    out
+}
+
+/// The library's pictures (2D) for the model, newest first.
+fn photo_items(shots: Vec<orbiters_core::visited::Shot>) -> Vec<Value> {
+    shots
+        .into_iter()
+        .take(LISTED)
+        .map(|s| json!({ "ref": s.path.to_string_lossy(), "world": s.info.world_name.as_deref().map(|n| data(n, NAME_CHARS)).unwrap_or_default(), "taken_unix": s.info.taken }))
+        .collect()
+}
+
+/// The Unity projects tab's projects for the model, the ones worked on last first.
+fn project_items(projects: &[orbiters_projects::discovery::Project]) -> Vec<Value> {
+    let mut listed: Vec<&orbiters_projects::discovery::Project> = projects.iter().filter(|p| !p.missing).collect();
+    listed.sort_by(|a, b| b.modified.cmp(&a.modified));
+    listed
+        .into_iter()
+        .take(LISTED)
+        .map(|p| {
+            let kind = orbiters_i18n::in_language(orbiters_i18n::Language::En, || p.kind.label().to_string());
+            json!({ "ref": p.path.to_string_lossy(), "name": data(&p.name, NAME_CHARS), "unity": p.unity, "kind": kind })
+        })
+        .collect()
+}
+
 /// Whether `page` is one the window opens (for the service's hook).
 pub fn window_page(page: &str) -> Option<&'static str> {
     page.strip_prefix("page:").and_then(|name| Page::ALL.into_iter().filter_map(Page::window_name).find(|n| *n == name))
@@ -468,6 +574,41 @@ mod tests {
                 assert!(refused.contains("changed"), "{intent:?}: {refused}");
             }
         }
+    }
+
+    /// Batch 1129 I, round 2: what the avatars', pictures' and projects' tools give the model, from the app's own lists
+    /// (made up here: nothing of this computer is read), each with its id; a picture's address for the window alone.
+    #[test]
+    fn avatars_pictures_and_projects_are_listed_by_their_ids() {
+        use orbiters_projects::avatars::Avatar as Uploaded;
+        use orbiters_projects::discovery::{Kind, Project};
+        let up = |id: &str, name: &str| Uploaded { id: id.into(), name: name.into(), ..Default::default() };
+        let projects = vec![
+            Project { path: "D:/Unity/Fox".into(), name: "Fox".into(), unity: "2022.3.22f1".into(), kind: Kind::Avatars, modified: 5, avatars: vec![up("avtr_1", "Fox Hoodie"), up("wrld_1", "A world, not an avatar")], ..Default::default() },
+            Project { path: "D:/Unity/Gone".into(), name: "Gone".into(), missing: true, avatars: vec![up("avtr_9", "From a project that is gone")], ..Default::default() },
+            Project { path: "D:/Unity/Bar".into(), name: "Rooftop Bar".into(), unity: "2022.3.22f1".into(), kind: Kind::Worlds, modified: 9, ..Default::default() },
+        ];
+        let fav = |id: &str, name: &str, url: &str| orbiters_core::vrchat_api::Avatar { id: id.into(), name: name.into(), thumbnail_image_url: url.into(), ..Default::default() };
+        let favourites = vec![("Cute".to_string(), vec![fav("avtr_1", "Fox Hoodie", "https://x/1"), fav("avtr_2", "Moth", "https://x/2"), fav("avtr_3", "No picture", "")])];
+        let avatars = avatar_items(&projects, &favourites);
+        let ids: Vec<&str> = avatars.iter().map(|a| a["ref"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["avtr_1", "avtr_2", "avtr_3"], "uploads first, each once; worlds and missing projects left out");
+        assert!(avatars[0]["from"].as_str().unwrap().contains("Fox"));
+        assert_eq!(avatars[1][orbiters_n4n0::cited::PICTURE], "https://x/2");
+        assert!(avatars[2].get(orbiters_n4n0::cited::PICTURE).is_none());
+        let listed = project_items(&projects);
+        assert_eq!(listed.iter().map(|p| p["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Rooftop Bar", "Fox"], "the last worked on first, missing ones left out");
+        assert_eq!((listed[1]["unity"].as_str(), listed[1]["kind"].as_str()), (Some("2022.3.22f1"), Some("Avatars")));
+        let shot = |path: &str, world: &str, taken: u64| orbiters_core::visited::Shot {
+            path: path.into(),
+            size: 1,
+            info: orbiters_core::visited::ShotInfo { world_id: Some("wrld_1".into()), world_name: Some(world.into()), taken, ..Default::default() },
+            sha256: None,
+            clean_sha256: None,
+        };
+        let photos = photo_items((0..20).map(|i| shot(&format!("C:/Pictures/VRChat_{i}.png"), "Rooftop Bar", i)).collect());
+        assert_eq!(photos.len(), LISTED);
+        assert_eq!((photos[0]["world"].as_str(), photos[0]["taken_unix"].as_u64()), (Some("Rooftop Bar"), Some(0)));
     }
 
     #[test]

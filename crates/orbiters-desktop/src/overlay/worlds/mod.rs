@@ -300,7 +300,7 @@ enum GoTarget {
 }
 
 /// Why Go there could not, in words.
-fn go_words(e: &crate::controller::vrchat_data::WorldError) -> String {
+pub(crate) fn go_words(e: &crate::controller::vrchat_data::WorldError) -> String {
     use crate::controller::vrchat_data::WorldError;
     match e {
         WorldError::AccountChanged => tr("Your VRChat account changed: try again."),

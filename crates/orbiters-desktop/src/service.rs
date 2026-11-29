@@ -517,6 +517,7 @@ impl Service {
             ToService::KeepWindowOpen { id } => ctl.keep_window_open(id),
             ToService::SharedView { command, epoch } => ctl.shared_view(command, epoch),
             ToService::SwitchDemoAvatar => ctl.switch_demo_avatar(),
+            ToService::WearAvatar { account, avatar } => ctl.wear_avatar(account, avatar),
             ToService::StopCapture => report(ctl.stop_capture(controller::StopOf::Person)),
             ToService::Pause { paused } => report(ctl.pause_capture(paused)),
             ToService::ChooseVrchat { pid } => report(ctl.choose_vrchat(pid)),

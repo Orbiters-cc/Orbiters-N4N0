@@ -654,6 +654,16 @@ impl State {
             Ok((view, templates::list(&root), repo))
         });
     }
+    /// A project a card of N4N0's answers asked for (batch 1129 I): its pane, and (`unity`) Open in Unity as the pane's own
+    /// button does, with its refusals. One the tab does not list is not opened.
+    pub fn open_from_n4n0(&mut self, ctx: &egui::Context, path: PathBuf, unity: bool) {
+        let Some(project) = self.scan.projects.iter().find(|p| orbiters_projects::discovery::same(&p.path, &path)).cloned() else { return };
+        self.open(ctx, project.path.clone());
+        if unity {
+            self.open_unity(ctx, &project, false);
+        }
+    }
+
     pub(super) fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
         if self.selected.as_ref() == Some(&path) && !self.panel_closing {
             return;

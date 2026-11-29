@@ -275,6 +275,8 @@ pub enum Action {
     RetryTurn,
     /// Ask N4N0's page shows what N4N0 did (its action log), or the conversation again.
     TalkActions,
+    /// The button of a card under an answer (batch 1129 I): the `j`-th thing the `i`-th line names ([`talk_card_act`]).
+    TalkCard(usize, usize),
     /// A YouTube result, the `n`-th: its link, for the world's player.
     Video(usize),
     /// A YouTube result as a card dropped in the world.
@@ -749,6 +751,11 @@ pub struct Facts {
     /// The browser was opened to sign in, from this page.
     pub talk_signing_in: bool,
     pub talk_lines: Vec<(bool, String)>,
+    /// What each line of `talk_lines` names that N4N0's tools gave with an id (batch 1129 I): cards under the answer.
+    pub talk_refs: Vec<Vec<orbiters_n4n0::cited::Cited>>,
+    /// The VRChat account on show (its cards' Profile and Wear go for it), and whether the 3D worlds sheet is here (Go there).
+    pub talk_account: Option<String>,
+    pub talk_worlds: bool,
     /// What N4N0 asks to do and waits for the person's yes for, in their language (REQUEST20 6).
     pub talk_question: Option<String>,
     /// Its number (what its Yes and No answer).
@@ -1023,6 +1030,8 @@ pub enum Look {
     /// Yes, or No, to what N4N0 asks (REQUEST20 6).
     AskAnswer(bool),
     RetryTurn,
+    /// A card's button under an answer.
+    TalkCard(usize, usize),
     /// Actions, or Conversation: what Ask N4N0's page shows.
     TalkActions,
     /// A world the person was in: its picture, name and last time.
@@ -1747,6 +1756,20 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 let action = if *can { Action::RetryTurn } else { Action::Idle };
                 out.push(Item { action, rect: talk_retry_rect(facts), look: Look::RetryTurn });
             }
+            // The buttons of the cards under the answers, where they show (the conversation scrolls; the log has none).
+            if !facts.talk_actions {
+                let mut y = TALK_TOP - facts.gallery_scroll;
+                for i in 0..facts.talk_lines.len() {
+                    for (j, cited) in talk_cards(facts, i).iter().enumerate() {
+                        let card = talk_card_rect(facts, i, j, y);
+                        let button = Rect::from_center_size(pos2(card.right() - 12.0 - TALK_CARD_BUTTON.x / 2.0, card.center().y), TALK_CARD_BUTTON);
+                        if talk_card_act(cited, facts).is_some() && button.top() >= TALK_TOP && button.bottom() <= talk_bottom(facts) {
+                            out.push(Item { action: Action::TalkCard(i, j), rect: button, look: Look::TalkCard(i, j) });
+                        }
+                    }
+                    y += talk_entry_height(facts, i);
+                }
+            }
             out
         }
         Sheet::Instances => {
@@ -2171,6 +2194,41 @@ fn talk_bottom(facts: &Facts) -> f32 {
     }
 }
 
+/// A card under an answer on Ask N4N0's page (batch 1129 I): its height, the space above it, its button's size.
+const TALK_CARD_H: f32 = 76.0;
+const TALK_CARD_GAP: f32 = 8.0;
+const TALK_CARD_BUTTON: Vec2 = Vec2 { x: 176.0, y: 52.0 };
+
+/// What a card's button does in VR (where it makes sense here: Go there, Invite me, Profile, Wear), its icon, and whether it
+/// can be pressed now; none for what is the window's alone (a folder, a picture's file, a project).
+pub fn talk_card_act(cited: &orbiters_n4n0::cited::Cited, facts: &Facts) -> Option<(&'static str, &'static str, bool)> {
+    use orbiters_n4n0::cited::Cited;
+    Some(match cited {
+        Cited::World { .. } => (tr("Go there"), icons::PLAY, facts.talk_worlds),
+        Cited::Instance { .. } => (tr("Invite me"), icons::PAPER_PLANE_TILT, true),
+        Cited::User { .. } => (tr("Profile"), icons::USER, facts.talk_account.is_some()),
+        Cited::Avatar { .. } => (tr("Wear"), icons::PERSON, facts.talk_account.is_some()),
+        _ => return None,
+    })
+}
+
+/// The cards under line `i`, and its whole height with them.
+fn talk_cards(facts: &Facts, i: usize) -> &[orbiters_n4n0::cited::Cited] {
+    facts.talk_refs.get(i).map_or(&[], Vec::as_slice)
+}
+
+fn talk_entry_height(facts: &Facts, i: usize) -> f32 {
+    let text = facts.talk_lines.get(i).map_or("", |(_, t)| t.as_str());
+    talk_line_height(text) + talk_cards(facts, i).len() as f32 * (TALK_CARD_H + TALK_CARD_GAP)
+}
+
+/// The card `j` under line `i` that starts at `y` (its bubble's top).
+fn talk_card_rect(facts: &Facts, i: usize, j: usize, y: f32) -> Rect {
+    let text = facts.talk_lines.get(i).map_or("", |(_, t)| t.as_str());
+    let top = y + talk_line_height(text) - 6.0 + j as f32 * (TALK_CARD_H + TALK_CARD_GAP);
+    Rect::from_min_size(pos2(TALK_LEFT, top), vec2(TALK_WIDTH * 0.86, TALK_CARD_H))
+}
+
 /// A line's height: as good as can be told with no painter to measure it with, and a little over.
 fn talk_line_height(text: &str) -> f32 {
     let per_line = ((TALK_WIDTH * 0.86 - 28.0) / 9.0).max(10.0);
@@ -2227,7 +2285,7 @@ pub fn max_scroll(sheet: Sheet, facts: &Facts) -> f32 {
         Sheet::VideoHistory => history_sheet::max_scroll(facts),
         Sheet::AvatarGun => avatar_gun_sheet::max_scroll(&facts.avatar_gun),
         Sheet::Talk if facts.talk_actions => (TALK_TOP + facts.talk_log.len() as f32 * (TALK_LOG_ROW + 8.0) + 8.0 - talk_bottom(facts)).max(0.0),
-        Sheet::Talk => (TALK_TOP + facts.talk_lines.iter().map(|(_, t)| talk_line_height(t)).sum::<f32>() + facts.talk_heard.as_deref().map_or(0.0, talk_line_height) + 8.0 - talk_bottom(facts)).max(0.0),
+        Sheet::Talk => (TALK_TOP + (0..facts.talk_lines.len()).map(|i| talk_entry_height(facts, i)).sum::<f32>() + facts.talk_heard.as_deref().map_or(0.0, talk_line_height) + 8.0 - talk_bottom(facts)).max(0.0),
         _ => 0.0,
     }
 }
@@ -2815,6 +2873,11 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::RetryTurn => (facts.talk_retry.as_ref().map(|(_, l, _)| l.clone()).unwrap_or_default(), tr("Sends your last message again, once.").into()),
         Action::AskAnswer(true) => (tr("Yes, do it").into(), tr("N4N0 does what it asked, this once.").into()),
         Action::AskAnswer(false) => (tr("No, leave it").into(), tr("Nothing is done.").into()),
+        Action::TalkCard(i, j) => match facts.talk_refs.get(i).and_then(|r| r.get(j)).and_then(|c| talk_card_act(c, facts)) {
+            Some((label, _, true)) => (label.into(), tr("Done for the account on show, as its own page does it.").into()),
+            Some((label, _, false)) => (label.into(), tr("Not from here now: sign in to VRChat in Orbiters, or open Worlds in 3D.").into()),
+            None => (String::new(), String::new()),
+        },
         Action::TalkActions if facts.talk_actions => (tr("Conversation").into(), tr("Back to what was said.").into()),
         Action::TalkActions => (tr("What N4N0 did").into(), tr("Every action N4N0 took or asked about, and how it went.").into()),
         Action::HideView => (tr("Hide 3D").into(), tr("The capture around you goes.").into()),
@@ -3342,8 +3405,8 @@ fn draw_conversation(p: &Painter, facts: &Facts) {
     }
     let clip = p.with_clip_rect(area);
     let mut y = TALK_TOP - facts.gallery_scroll;
-    for (person, line) in &facts.talk_lines {
-        let height = talk_line_height(line);
+    for (i, (person, line)) in facts.talk_lines.iter().enumerate() {
+        let height = talk_entry_height(facts, i);
         if y + height >= TALK_TOP && y <= 576.0 {
             let wide = TALK_WIDTH * 0.86;
             let galley = clip.layout(line.clone(), look::font(17.0, weight::MEDIUM), look::label(), wide - 28.0);
@@ -3352,6 +3415,9 @@ fn draw_conversation(p: &Painter, facts: &Facts) {
             let bubble = Rect::from_min_size(pos2(x, y), size);
             clip.rect_filled(bubble, look::radius(14.0), if *person { theme::mix(look::TILE, look::accent(), 0.22) } else { look::TILE });
             clip.galley(bubble.min + vec2(14.0, 10.0), galley, look::label());
+            for (j, cited) in talk_cards(facts, i).iter().enumerate() {
+                draw_talk_card(&clip, facts, cited, talk_card_rect(facts, i, j, y));
+            }
         }
         y += height;
     }
@@ -3365,6 +3431,30 @@ fn draw_conversation(p: &Painter, facts: &Facts) {
         clip.rect_stroke(bubble, look::radius(14.0), Stroke::new(1.5, theme::alpha(look::accent(), 0.7)), egui::StrokeKind::Inside);
         clip.galley(bubble.min + vec2(14.0, 10.0), galley, look::muted());
     }
+}
+
+/// A card under an answer (batch 1129 I): what it is and a line of it, read only; its button is an item ([`Look::TalkCard`]).
+fn draw_talk_card(p: &Painter, facts: &Facts, cited: &orbiters_n4n0::cited::Cited, card: Rect) {
+    use orbiters_n4n0::cited::Cited;
+    p.rect_filled(card, look::radius(14.0), theme::mix(look::TILE, Color32::BLACK, 0.25));
+    let (glyph, kind) = match cited {
+        Cited::World { .. } => (icons::GLOBE_HEMISPHERE_WEST, tr("World")),
+        Cited::Instance { .. } => (icons::USERS, tr("Instance")),
+        Cited::User { .. } => (icons::USER, tr("VRChat friend")),
+        Cited::Capture { .. } => (icons::CUBE, tr("3D picture")),
+        Cited::Video { .. } => (icons::FILM_STRIP, tr("Video")),
+        Cited::Avatar { .. } => (icons::PERSON, tr("Avatar")),
+        Cited::Picture { .. } => (icons::IMAGE, tr("Picture")),
+        Cited::Project { .. } => (icons::CUBE, "Unity"),
+    };
+    let disc = pos2(card.left() + 34.0, card.center().y);
+    p.circle_filled(disc, 22.0, Color32::from_white_alpha(14));
+    widgets::icon(p, disc, glyph, 22.0, look::muted());
+    let room = card.width() - 64.0 - if talk_card_act(cited, facts).is_some() { TALK_CARD_BUTTON.x + 24.0 } else { 12.0 };
+    let name = look::font(18.0, weight::SEMIBOLD);
+    p.text(pos2(card.left() + 66.0, card.center().y - 11.0), Align2::LEFT_CENTER, fit(p, cited.name(), &name, room), name, look::label());
+    let small = look::font(14.5, weight::MEDIUM);
+    p.text(pos2(card.left() + 66.0, card.center().y + 13.0), Align2::LEFT_CENTER, fit(p, kind, &small, room), small, look::muted());
 }
 
 /// A tile: filled, no edge, lighter under the pointer. Under the pointer or chosen it has the accent's edge, as a cell of the ring has: solid accent is for one thing only, the
@@ -4264,6 +4354,17 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let room = 1000.0 - x;
             p.text(pos2(x, rect.center().y - 10.0), Align2::LEFT_CENTER, fit(p, tr("Copy link: for the world's player"), &font, room), font.clone(), theme::mix(look::accent(), Color32::WHITE, 0.3));
             p.text(pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, fit(p, tr("Drop in world: a card anyone can grab"), &font, room), font, look::label());
+        }
+        Look::TalkCard(i, j) => {
+            let Some((label, glyph, can)) = facts.talk_refs.get(i).and_then(|r| r.get(j)).and_then(|c| talk_card_act(c, facts)) else { return };
+            let fill = if !can { look::TILE } else if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else if hovered { look::TILE_HOVER } else { theme::mix(look::TILE, look::accent(), 0.35) };
+            p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
+            let ink = if can { look::label() } else { look::muted() };
+            let (words, font) = fitted(p, label, 17.0, weight::SEMIBOLD, rect.width() - 56.0, 13.0);
+            let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
+            let left = rect.center().x - (wide + 28.0) / 2.0;
+            widgets::icon(p, pos2(left + 9.0, rect.center().y), glyph, 18.0, ink);
+            p.text(pos2(left + 28.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
         }
         Look::NewTalk => {
             p.rect_filled(rect, look::radius(rect.height() / 2.0), if hovered { look::TILE_HOVER } else { look::TILE });
@@ -6391,6 +6492,45 @@ mod tests {
     }
 
     /// Enzo: "there should be an easy button to speak to it where it's clear as day when it listens or not".
+    /// Batch 1129 I, round 2: the answers' cards on Ask N4N0's page, laser-sized buttons for what makes sense in VR (Go there,
+    /// Invite me, Profile, Wear), none for what is the window's alone (a picture, a project); in the one scroll of the
+    /// conversation, laid only where they show.
+    #[test]
+    fn the_talking_page_shows_the_answers_cards_with_their_vr_buttons() {
+        use orbiters_n4n0::cited::Cited;
+        let world = "wrld_0a1b2c3d-0000-4000-8000-000000000001";
+        let refs = vec![
+            Cited::World { id: world.into(), name: "Sunset Chill House".into(), author: None, people: None },
+            Cited::Instance { location: format!("{world}:222~region(eu)"), world: "Sunset Chill House".into() },
+            Cited::User { id: "usr_0a1b2c3d-0000-4000-8000-0000000000a1".into(), name: "Pebble".into() },
+            Cited::Picture { path: "C:/Pictures/VRChat_1.png".into(), world: "Rooftop Bar".into(), taken: 1 },
+        ];
+        let base = Facts {
+            sheet: Some(Sheet::Talk),
+            talk_lines: vec![(true, "good map".into()), (false, "Try Sunset Chill House.".into())],
+            talk_refs: vec![Vec::new(), refs],
+            talk_worlds: true,
+            ..facts()
+        };
+        let cards = |f: &Facts| sheet_items(Sheet::Talk, f).into_iter().filter(|i| matches!(i.action, Action::TalkCard(..))).collect::<Vec<_>>();
+        let shown = cards(&base);
+        assert_eq!(shown.iter().map(|i| i.action).collect::<Vec<_>>(), [Action::TalkCard(1, 0), Action::TalkCard(1, 1), Action::TalkCard(1, 2)], "no button for the picture");
+        for i in &shown {
+            assert!(i.rect.height() >= 48.0 && i.rect.width() >= 150.0, "laser-sized: {:?}", i.rect);
+        }
+        // Profile waits for a VRChat account on show; Go there for the 3D worlds sheet.
+        let card = |f: &Facts, j: usize| talk_card_act(&f.talk_refs[1][j], f).unwrap().2;
+        assert!(card(&base, 0) && card(&base, 1) && !card(&base, 2));
+        let signed = Facts { talk_account: Some("usr_me".into()), talk_worlds: false, ..base.clone() };
+        assert!(!card(&signed, 0) && card(&signed, 2));
+        // The cards make the conversation longer: it scrolls, and what scrolled away has no button.
+        let long = Facts { talk_lines: [base.talk_lines.clone(), (0..10).map(|i| (i % 2 == 0, "A sentence of a fair length said here. ".repeat(3))).collect()].concat(), ..base.clone() };
+        assert!(max_scroll(Sheet::Talk, &long) > max_scroll(Sheet::Talk, &Facts { talk_refs: Vec::new(), ..long.clone() }));
+        assert!(cards(&Facts { gallery_scroll: 2000.0, ..long }).is_empty());
+        // The log shows no cards.
+        assert!(cards(&Facts { talk_actions: true, ..base }).is_empty());
+    }
+
     #[test]
     fn the_talking_page_has_one_button_says_where_it_stands_and_scrolls_its_conversation() {
         let items = sheet_items(Sheet::Talk, &facts());

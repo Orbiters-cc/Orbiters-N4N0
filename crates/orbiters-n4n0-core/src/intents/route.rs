@@ -80,11 +80,11 @@ impl ToolGroup {
             ToolGroup::Worlds => "worlds: where the owner is, search, pages, likes, labels, comments, going there", // i18n: not shown
             ToolGroup::Instances => "previous instances, invites to them, Home's places and Play", // i18n: not shown
             ToolGroup::Friends => "VRChat friends: who is online, boops, invite requests, invites", // i18n: not shown
-            ToolGroup::Profile => "the owner's VRChat status, status line and bio", // i18n: not shown
+            ToolGroup::Profile => "the owner's VRChat status, status line and bio, their avatars", // i18n: not shown
             ToolGroup::Calls => "voice calls with friends", // i18n: not shown
             ToolGroup::Translation => "live translation", // i18n: not shown
             ToolGroup::Companion => "N4N0 itself: shown or hidden, its light, menu, states, smoothing, AFK message, suggestions", // i18n: not shown
-            ToolGroup::Pages => "opening the app's pages, a few settings, what is not done by voice", // i18n: not shown
+            ToolGroup::Pages => "opening the app's pages, a few settings, what is not done by voice, the Unity projects", // i18n: not shown
             ToolGroup::State => "questions about how things are now, and undo", // i18n: not shown
         }
     }
@@ -145,7 +145,8 @@ fn topics(group: ToolGroup) -> &'static [&'static str] {
         ],
         ToolGroup::Profile => &[
             "status", "orange", "red", "green", "blue", "busy", "ask me", "join me", "bio", "statut", "rouge", "vert", "bleu", "occupe", "ocupado", "estado", "naranja",
-            "rojo", "verde", "azul", "laranja", "vermelho", "ステータス", "オレンジ", "取り込み中", "自己紹介",
+            "rojo", "verde", "azul", "laranja", "vermelho", "ステータス", "オレンジ", "取り込み中", "自己紹介", "avatars", "my avatar", "mes avatars",
+            "avatares", "mis avatares", "meus avatares", "favorite avatar", "favourite avatar", "アバター一覧",
         ],
         ToolGroup::Calls => &["call", "hang up", "answer", "appel", "appelle", "raccroche", "llama", "llamada", "cuelga", "liga", "ligacao", "chamada", "desliga", "電話", "通話"],
         ToolGroup::Translation => &["translation", "translate", "subtitles", "traduction", "traduis", "traduccion", "traduce", "traducao", "traduz", "legendas", "翻訳", "字幕"],
@@ -156,6 +157,7 @@ fn topics(group: ToolGroup) -> &'static [&'static str] {
         ToolGroup::Pages => &[
             "open", "show me", "page", "settings", "menu", "theme", "language", "sign out", "delete", "ouvre", "affiche", "parametres", "langue", "abre", "muestra",
             "configuracion", "idioma", "mostra", "configuracoes", "開いて", "設定", "言語", "ページ",
+            "unity", "project", "projet", "proyecto", "projeto", "プロジェクト", "ユニティ",
         ],
         ToolGroup::State => &[
             "undo", "is it", "how many", "how much", "what", "points", "annule", "combien", "quel", "quelle", "deshaz", "cuantos", "cuanto", "desfaz", "quantos",

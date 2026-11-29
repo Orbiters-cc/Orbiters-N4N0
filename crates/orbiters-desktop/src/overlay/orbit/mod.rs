@@ -2764,6 +2764,13 @@ impl Panels {
             } else {
                 Vec::new()
             },
+            // What the answers name, under them as cards (batch 1129 I), with what their buttons go by.
+            talk_refs: if self.facts.sheet == Some(Sheet::Talk) { snap.n4n0.lines.iter().map(|l| if l.streaming { Vec::new() } else { l.refs.clone() }).collect() } else { Vec::new() },
+            talk_account: match &snap.launcher.source {
+                orbiters_core::launcher::Source::SignedIn { user_id, .. } if !user_id.is_empty() => Some(user_id.clone()),
+                _ => None,
+            },
+            talk_worlds: self.worlds_here,
             // What N4N0 asks, does and did (REQUEST20 6), on its page.
             talk_question,
             // Its number goes with the Yes or No pressed on it: a late press answers nothing newer (verify-r21 1).
@@ -3621,6 +3628,56 @@ impl Panels {
                 if let Some((id, _, true)) = self.action_facts().talk_retry {
                     let stamp = self.ask_stamp();
                     self.backend.n4n0(N4n0Command::RetryTurn { id, stamp });
+                }
+            }
+            // A card's button under an answer (batch 1129 I): the press goes by the path the overlay (or Home) has for that thing.
+            Action::TalkCard(i, j) => {
+                use orbiters_n4n0::cited::Cited;
+                let facts = self.action_facts();
+                let Some(cited) = facts.talk_refs.get(i).and_then(|r| r.get(j)).cloned() else { return };
+                if !panels::talk_card_act(&cited, &facts).is_some_and(|(_, _, can)| can) {
+                    return;
+                }
+                match cited {
+                    // Its page on the 3D worlds sheet, where Go there lists its instances (as a previous instance's world opens).
+                    Cited::World { id, name, .. } => {
+                        self.open_sheet(Sheet::Worlds, mark("Worlds in 3D"), snap);
+                        let first = !self.worlds_opened;
+                        self.worlds_opened = true;
+                        let layout = self.stage.host.menu.layout;
+                        if let Some(worlds) = self.stage.worlds.as_mut() {
+                            worlds.set_moves(!snap.settings.reduce_motion);
+                            if first {
+                                worlds.open_panel(layout);
+                            } else {
+                                worlds.come_back(layout);
+                            }
+                            worlds.open_world(&id, &name);
+                        }
+                        self.here = Some(Action::Worlds);
+                    }
+                    // An invite to it, as a previous instance's chip sends one.
+                    Cited::Instance { location, world } => {
+                        self.invited = Some((location.clone(), Instant::now()));
+                        let host = &mut self.stage.host;
+                        let effects = host.menu.invite_to(location, &world);
+                        host.effects(effects, snap, &self.backend);
+                    }
+                    // Their profile over Home in the window, for the account on show (as the assistant opens it).
+                    Cited::User { id, .. } => {
+                        if let Some(me) = facts.talk_account.clone() {
+                            let action = orbiters_core::launcher::Action::As { account: me, action: Box::new(orbiters_core::launcher::Action::OpenProfile { id }) };
+                            if self.backend.launcher(action) {
+                                self.backend.show_page("page:Home");
+                            }
+                        }
+                    }
+                    Cited::Avatar { id, .. } => {
+                        if let Some(me) = facts.talk_account.clone() {
+                            self.backend.wear_avatar(me, id);
+                        }
+                    }
+                    _ => {}
                 }
             }
             Action::TalkActions => {

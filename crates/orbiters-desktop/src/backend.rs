@@ -84,6 +84,9 @@ pub trait Backend: Send + Sync {
     fn start_camera_recording(&self) {}
     fn camera_qr(&self, _active: bool) {}
     fn switch_demo_avatar(&self) {}
+    /// Wears `avatar` for the VRChat account `account` (a card of N4N0's answers, the person's press): VRChat's own select,
+    /// as the demo avatar's switch makes it ([`controller::Controller::wear_avatar`]).
+    fn wear_avatar(&self, _account: String, _avatar: String) {}
     fn stop_capture(&self);
     /// The Orbiters window to the front.
     fn show_window(&self) {}
@@ -260,6 +263,7 @@ impl Backend for Remote {
     fn keep_window_open(&self, id: u64) { self.0.send(&ToService::KeepWindowOpen { id }); }
     fn shared_view(&self, command: crate::ipc::SharedViewCommand) { self.0.send(&ToService::SharedView { command, epoch: self.shown_epoch() }); }
     fn switch_demo_avatar(&self) { self.0.send(&ToService::SwitchDemoAvatar); }
+    fn wear_avatar(&self, account: String, avatar: String) { self.0.send(&ToService::WearAvatar { account, avatar }); }
     fn show_window(&self) {
         self.0.send(&ToService::ShowWindow);
     }
@@ -570,6 +574,7 @@ impl Backend for Local {
     fn translate_status(&self, status: crate::state::TranslateStatus) { self.ctl.set_translate_status(status); }
     fn translate(&self, batch: orbiters_translate::provider::Batch) -> controller::translate::Answer { self.ctl.translate_remote(&batch, false) }
     fn switch_demo_avatar(&self) { self.ctl.switch_demo_avatar(); }
+    fn wear_avatar(&self, account: String, avatar: String) { self.ctl.wear_avatar(account, avatar); }
     fn vrchat_data(&self, scope: controller::vrchat_data::Scope, request: controller::vrchat_data::Request) -> controller::vrchat_data::Result {
         self.ctl.vrchat_data(scope, request)
     }

@@ -140,6 +140,11 @@ pub enum ToService {
         epoch: u64,
     },
     SwitchDemoAvatar,
+    /// An avatar worn from a card of N4N0's answers, for the VRChat account it was pressed for.
+    WearAvatar {
+        account: String,
+        avatar: String,
+    },
     StopCapture,
     /// The Orbiters window to the front.
     ShowWindow,

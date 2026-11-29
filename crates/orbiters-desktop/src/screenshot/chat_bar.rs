@@ -575,5 +575,61 @@ pub(super) fn cards_shots(gpu: &mut Offscreen, out: &Path, settings: &Settings, 
     ]
     .into();
     open(gpu, things, "chat-cards-things", &|_| Ok(()))?;
+    // Round 2: an avatar, a picture and a Unity project; a world's instances open under its card.
+    let mut mine = base.clone();
+    let shot = settings.sessions_dir.join("VRChat_2026-11-28_21-04-10.png");
+    let project = settings.sessions_dir.join("Fox Avatar");
+    if settings.sessions_dir.starts_with(std::env::temp_dir()) {
+        std::fs::create_dir_all(&project)?;
+        orbiters_ui::offscreen::save_png(&shot, &gradient([250, 190, 110], [40, 70, 120]))?;
+    }
+    let avatar = "avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd";
+    mine.n4n0.lines = vec![
+        line(N4n0Who::You, "my fox avatar, my last picture and the fox project?", 1),
+        answer(
+            "Fox Hoodie is in your favourites, your last picture is from Sunset Retreat, and Fox Avatar is on Unity 2022.3.",
+            vec![
+                Cited::Avatar { id: avatar.into(), name: "Fox Hoodie".into(), picture: None, from: Some("favourites: Cute".into()) },
+                Cited::Picture { path: shot.to_string_lossy().into_owned(), world: "Sunset Retreat".into(), taken: (orbiters_n4n0::unix_ms() / 1000).saturating_sub(3 * 3600) },
+                Cited::Project { path: project.to_string_lossy().into_owned(), name: "Fox Avatar".into(), unity: "2022.3.22f1".into(), category: "Avatars".into() },
+            ],
+        ),
+    ]
+    .into();
+    let shot_key = shot.to_string_lossy().into_owned();
+    open(gpu, mine, "chat-cards-mine", &|s| {
+        let t = s.ctx.load_texture("staged-avatar", gradient([255, 160, 80], [120, 60, 40]), egui::TextureOptions::LINEAR);
+        s.app.chat_mut().stage_picture(avatar, t);
+        let t = s.ctx.load_texture("staged-shot", gradient([250, 190, 110], [40, 70, 120]), egui::TextureOptions::LINEAR);
+        s.app.chat_mut().stage_picture(&shot_key, t);
+        s.wait(0.3)
+    })?;
+    // A world's public instances under its card: kind, region, people, Join and Invite me.
+    open(gpu, snap.clone(), "chat-cards-instances", &|s| {
+        use orbiters_core::launcher::InstanceAccess;
+        let at = s.ctl.view().n4n0.lines.iter().find(|l| l.who == N4n0Who::N4n0).map_or(0, |l| l.at_ms);
+        let instance = |id: &str, access: InstanceAccess, region: &str, occupants: u32, full: bool| orbiters_core::vrchat_api::WorldInstance {
+            world: w1.into(),
+            id: id.into(),
+            access,
+            region: region.into(),
+            occupants,
+            capacity: Some(32),
+            friends: None,
+            full,
+            closed: false,
+            can_join: !full,
+        };
+        s.app.chat_mut().stage_instances(
+            at,
+            w1,
+            vec![
+                instance("48213~region(eu)", InstanceAccess::Public, "eu", 32, true),
+                instance("10442~region(us)", InstanceAccess::Public, "us", 14, false),
+                instance("77105~group(grp_0a1b2c3d-0000-4000-8000-000000000009)~groupAccessType(public)~region(jp)", InstanceAccess::GroupPublic, "jp", 6, false),
+            ],
+        );
+        s.wait(0.5)
+    })?;
     Ok(())
 }

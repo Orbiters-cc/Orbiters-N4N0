@@ -11,6 +11,7 @@ extern crate orbiters_core;
 
 mod app;
 mod appearance;
+mod wallpaper_picture;
 mod chat_bar;
 mod audio_devices;
 mod backend;

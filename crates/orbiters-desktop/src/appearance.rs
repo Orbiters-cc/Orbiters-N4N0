@@ -91,16 +91,28 @@ pub fn scene(b: Background) -> Scene {
     match b {
         Background::None => Scene::None,
         Background::AeroShards => Scene::AeroShards,
+        Background::NeonGlyphs => Scene::NeonGlyphs,
         Background::Grainient => Scene::Grainient,
         Background::GradientWaves => Scene::GradientWaves,
         Background::PatternWaves => Scene::PatternWaves,
         Background::GradientAscii => Scene::GradientAscii,
         Background::LeafShadow => Scene::WindowLight,
+        // Drawn by the window itself ([`Wallpaper`]), not as a scene.
+        Background::Picture => Scene::None,
     }
 }
 
-pub const BACKGROUNDS: [Background; 7] =
-    [Background::None, Background::AeroShards, Background::Grainient, Background::GradientWaves, Background::PatternWaves, Background::GradientAscii, Background::LeafShadow];
+/// The scenes, in the website's order (a picture of one's own is offered after them).
+pub const BACKGROUNDS: [Background; 8] = [
+    Background::None,
+    Background::AeroShards,
+    Background::NeonGlyphs,
+    Background::Grainient,
+    Background::GradientWaves,
+    Background::PatternWaves,
+    Background::GradientAscii,
+    Background::LeafShadow,
+];
 
 /// A background in the colours `colors` gives it under the app's accent.
 pub fn backdrop_in(scene: Scene, colors: BackgroundColors, accent: [u8; 3]) -> Backdrop {
@@ -137,7 +149,8 @@ pub fn follow(settings: &Settings, woken: impl FnOnce() + Send + 'static) {
 /// [`follow`] for the window, whose words may lie on a background. Cheap to ask each frame: what it works out is kept in `wallpaper`.
 pub fn follow_in_window(settings: &Settings, wallpaper: &mut Wallpaper, woken: impl FnOnce() + Send + 'static) {
     let (b, _, ground) = wallpaper.wanted(&settings.appearance);
-    theme::set_look_over(&look(&settings.appearance), (b.scene != Scene::None).then_some(ground));
+    let over = if b.scene != Scene::None { Some(ground) } else { wallpaper.picture_under(&settings.appearance).map(|(_, ground)| ground) };
+    theme::set_look_over(&look(&settings.appearance), over);
     faces::choose(&settings.appearance.font, woken);
 }
 
@@ -234,6 +247,18 @@ pub struct Wallpaper {
     speed: f64,
     /// What the settings say it is, worked out when they change: the background, its veil, the brightest words lie on.
     worked_out: Option<(AppearanceSettings, (Backdrop, f32, Color32))>,
+    /// The person's own picture, while it is chosen or fading out.
+    picture: Option<Picture>,
+}
+
+/// A picture of the person's own, read on a thread of its own, then on the screen ([`crate::wallpaper_picture`]).
+struct Picture {
+    name: String,
+    coming: Option<std::sync::mpsc::Receiver<Option<crate::wallpaper_picture::Shown>>>,
+    texture: Option<egui::TextureHandle>,
+    peak: Color32,
+    /// How much of it shows (it comes over what was there, and goes the same way).
+    shown: f32,
 }
 
 struct Layer {
@@ -260,13 +285,68 @@ impl Wallpaper {
 
     /// It hides what is under it: nothing else need be drawn behind the pages.
     pub fn covers(&self, a: &AppearanceSettings) -> bool {
+        if a.background == Background::Picture {
+            return self.leaving.is_none() && self.picture.as_ref().is_some_and(|p| p.texture.is_some() && p.shown >= 1.0 && a.shown_picture() == Some(p.name.as_str()));
+        }
         a.background != Background::None && self.leaving.is_none() && self.shown.as_ref().is_some_and(|s| s.backdrop.scene == scene(a.background))
     }
 
-    /// [`Wallpaper::paint_as`] for the settings.
+    /// The veil and the brightest words lie on over the person's own picture, once it is there.
+    fn picture_under(&self, a: &AppearanceSettings) -> Option<(f32, Color32)> {
+        let p = self.picture.as_ref().filter(|p| p.texture.is_some() && a.shown_picture() == Some(p.name.as_str()))?;
+        Some(background::under_peak(p.peak, background::PICTURE_OPACITY, &look::Tokens::of(&look(a))))
+    }
+
+    /// [`Wallpaper::paint_as`] for the settings, then the person's own picture over it when that is the one chosen.
     pub fn paint(&mut self, painter: &Painter, rect: Rect, a: &AppearanceSettings, motion: Motion) -> bool {
         let (wanted, veil, _) = self.wanted(a);
-        self.paint_as(painter, rect, wanted, veil, motion)
+        let running = self.paint_as(painter, rect, wanted, veil, motion);
+        self.paint_picture(painter, rect, a, motion);
+        running
+    }
+
+    /// The person's own picture: read when it is chosen, over the page "cover" under the website's wash and the veil that keeps
+    /// words readable, coming and going as the scenes do; given back once it is gone.
+    fn paint_picture(&mut self, painter: &Painter, rect: Rect, a: &AppearanceSettings, motion: Motion) {
+        let ctx = painter.ctx().clone();
+        let wanted = a.shown_picture();
+        if let Some(name) = wanted.filter(|n| self.picture.as_ref().is_none_or(|p| p.name != *n)) {
+            let (to, from) = std::sync::mpsc::channel();
+            let (read, woken) = (name.to_string(), ctx.clone());
+            let work = move || {
+                let _ = to.send(crate::wallpaper_picture::load(&read));
+                woken.request_repaint();
+            };
+            // No thread to be had: no picture, the page as it is.
+            let _ = std::thread::Builder::new().name("background picture".into()).spawn(work); // i18n: not shown (a thread's name)
+            self.picture = Some(Picture { name: name.to_string(), coming: Some(from), texture: None, peak: Color32::BLACK, shown: 0.0 });
+        }
+        let Some(p) = self.picture.as_mut() else { return };
+        if let Some(Ok(read)) = p.coming.as_ref().map(|c| c.try_recv()) {
+            p.coming = None;
+            if let Some(read) = read {
+                p.peak = read.peak;
+                p.texture = Some(ctx.load_texture("orbiters-wallpaper-picture", read.image, egui::TextureOptions::LINEAR)); // i18n: not shown (a texture's name)
+            }
+        }
+        let goal = if wanted == Some(p.name.as_str()) && p.texture.is_some() { 1.0 } else { 0.0 };
+        let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
+        p.shown = if motion.reduced { goal } else if goal > p.shown { (p.shown + dt / CROSSFADE as f32).min(1.0) } else { (p.shown - dt / CROSSFADE as f32).max(0.0) };
+        if p.shown <= 0.0 && goal == 0.0 {
+            // Gone (another chosen, or none): what it held is given back. One that could not be read stays unread.
+            if wanted != Some(p.name.as_str()) {
+                self.picture = None;
+            }
+            return;
+        }
+        let Some(texture) = p.texture.as_ref() else { return };
+        theme::set_over_background(true);
+        let k = anim::ease::out_cubic(p.shown);
+        let veil = background::under_peak(p.peak, background::PICTURE_OPACITY, &look::Tokens::of(&look(a))).0;
+        paint_cover(painter, rect, texture, background::PICTURE_OPACITY * k, veil * k);
+        if p.shown < 1.0 && motion.focused {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / 60.0));
+        }
     }
 
     /// Paints it over `rect` (the whole window, over its glow). Says whether it moves now.
@@ -326,6 +406,33 @@ impl Wallpaper {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / wanted.scene.fps()));
         }
         running
+    }
+}
+
+/// `texture` over `rect` "cover" (its middle, as much as fills it), at `presence`, under the website's wash toward the page (a
+/// quarter at the top, three quarters at the bottom), then `veil` of black.
+fn paint_cover(painter: &Painter, rect: Rect, texture: &egui::TextureHandle, presence: f32, veil: f32) {
+    let size = texture.size_vec2();
+    let k = (rect.width() / size.x.max(1.0)).max(rect.height() / size.y.max(1.0));
+    let seen = egui::vec2(rect.width() / (size.x * k), rect.height() / (size.y * k));
+    let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), seen);
+    // What shows of it at each edge (the page under it shows the rest): premultiplied, as egui's meshes are.
+    let at = |share: f32| {
+        let v = (255.0 * presence * (1.0 - share)).round().clamp(0.0, 255.0) as u8;
+        Color32::from_rgba_premultiplied(v, v, v, v)
+    };
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    let (top, bottom) = (at(0.25), at(0.75));
+    mesh.vertices = vec![
+        egui::epaint::Vertex { pos: rect.left_top(), uv: uv.left_top(), color: top },
+        egui::epaint::Vertex { pos: rect.right_top(), uv: uv.right_top(), color: top },
+        egui::epaint::Vertex { pos: rect.right_bottom(), uv: uv.right_bottom(), color: bottom },
+        egui::epaint::Vertex { pos: rect.left_bottom(), uv: uv.left_bottom(), color: bottom },
+    ];
+    mesh.indices = vec![0, 1, 2, 0, 2, 3];
+    painter.add(mesh);
+    if veil > 0.002 {
+        painter.rect_filled(rect, 0.0, theme::black(veil));
     }
 }
 

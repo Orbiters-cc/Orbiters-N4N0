@@ -12,3 +12,4 @@ Nunito
 Montserrat
 Roboto Slab
 JetBrains Mono
+Neon Glyphs

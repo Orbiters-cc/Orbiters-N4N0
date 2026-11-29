@@ -229,26 +229,43 @@ impl OutlinePen for Pen {
 
 /// The glyphs' coverage in one row, with every smaller level (each half the one before): width, height, bytes.
 pub fn glyphs() -> Vec<(usize, usize, Vec<u8>)> {
-    let count = CHARACTERS.chars().count();
-    let (w, h) = (CELL[0] * count, CELL[1]);
+    atlas(CHARACTERS, CELL, 78.0, CHARACTERS.chars().count(), 3.0)
+}
+
+/// Neon Glyphs' characters (react-bits' own), drawn in cells of 64 pixels, 16 to a row, at 0.74 of the cell (`buildAtlas`).
+pub const NEON_CHARACTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#$%&*+=<>?!";
+pub const NEON_CELL: usize = 64;
+pub const NEON_COLUMNS: usize = 16;
+
+/// Neon Glyphs' atlas, with every smaller level.
+pub fn neon_glyphs() -> Vec<(usize, usize, Vec<u8>)> {
+    atlas(NEON_CHARACTERS, [NEON_CELL; 2], NEON_CELL as f32 * 0.74, NEON_COLUMNS, 2.0)
+}
+
+/// `characters` in this computer's fixed-width font, each centred in a cell of `cell` pixels as a canvas's middle baseline
+/// sets it (`down` pixels lower), `columns` to a row; with every smaller level.
+fn atlas(characters: &str, cell: [usize; 2], px: f32, columns: usize, down_by: f32) -> Vec<(usize, usize, Vec<u8>)> {
+    let count = characters.chars().count().max(1);
+    let columns = columns.clamp(1, count);
+    let (w, h) = (cell[0] * columns, cell[1] * count.div_ceil(columns));
     let mut mask = Mask::new(w as u32, h as u32).expect("the atlas's size");
     if let Some(bytes) = crate::fonts::glyph_font() {
         if let Ok(font) = FontRef::from_index(bytes.as_ref().as_ref(), 0) {
-            const PX: f32 = 78.0;
             // A canvas's "middle": halfway between the typographic ascent and descent, as shares of the em.
             let (up, down) = font.os2().map_or((0.75, 0.25), |t| {
                 let (a, d) = (f32::from(t.s_typo_ascender()), -f32::from(t.s_typo_descender()));
                 if a + d > 0.0 { (a / (a + d), d / (a + d)) } else { (0.75, 0.25) }
             });
-            let widths = font.glyph_metrics(Size::new(PX), LocationRef::default());
+            let widths = font.glyph_metrics(Size::new(px), LocationRef::default());
             let outlines = font.outline_glyphs();
-            for (i, c) in CHARACTERS.chars().enumerate() {
+            for (i, c) in characters.chars().enumerate() {
                 let Some(id) = font.charmap().map(c) else { continue };
                 let Some(outline) = outlines.get(id) else { continue };
-                let x = (i * CELL[0]) as f32 + CELL[0] as f32 / 2.0 - widths.advance_width(id).unwrap_or(0.0) / 2.0;
-                let y = CELL[1] as f32 / 2.0 + 3.0 + (up - down) / 2.0 * PX;
+                let (column, row) = (i % columns, i / columns);
+                let x = (column * cell[0]) as f32 + cell[0] as f32 / 2.0 - widths.advance_width(id).unwrap_or(0.0) / 2.0;
+                let y = (row * cell[1]) as f32 + cell[1] as f32 / 2.0 + down_by + (up - down) / 2.0 * px;
                 let mut pen = Pen { path: PathBuilder::new(), x, y };
-                if outline.draw(DrawSettings::unhinted(Size::new(PX), LocationRef::default()), &mut pen).is_ok() {
+                if outline.draw(DrawSettings::unhinted(Size::new(px), LocationRef::default()), &mut pen).is_ok() {
                     if let Some(path) = pen.path.finish() {
                         mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
                     }
@@ -307,6 +324,16 @@ mod tests {
         assert_eq!(ink(0), 0);
         if crate::fonts::glyph_font().is_some() {
             assert!((1..10).all(|i| ink(i) > 10_000));
+        }
+        // Neon Glyphs' atlas: 47 characters in rows of 16, each with ink.
+        let n = neon_glyphs();
+        assert_eq!((n[0].0, n[0].1), (1024, 192));
+        if crate::fonts::glyph_font().is_some() {
+            for i in 0..NEON_CHARACTERS.len() {
+                let (cx, cy) = ((i % 16) * 64, (i / 16) * 64);
+                let ink: u32 = (0..64).flat_map(|y| (0..64).map(move |x| (cy + y) * 1024 + cx + x)).map(|k| u32::from(n[0].2[k])).sum();
+                assert!(ink > 20_000, "{i}: {ink}");
+            }
         }
     }
 }

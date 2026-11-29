@@ -318,13 +318,16 @@ pub static ENTRIES: &[Entry] = &[
     e("appearance.font", Appearance, appearance::FONT, appearance::FONT, mark("The letters of the whole app: Orbiters' own, or one of those it brings."), mark("typeface text letters Inter Nunito Montserrat readable dyslexia")).controls(&["appearance-font"]).whole(),
     e("appearance.own-font", Appearance, appearance::FONT, appearance::OWN_FONT, mark("Any font installed here, drawn at Orbiters' size so pages keep their layout."), mark("system font installed Windows typeface")).controls(&[mark("Choose a font"), mark("Hide"), "appearance-font-search", "appearance-installed"]),
     e("appearance.size", Appearance, appearance::FONT, mark("Size"), mark("Of the text and everything in the window."), mark("zoom scale bigger smaller large text")).controls(&["appearance-size"]),
-    e("appearance.background", Appearance, appearance::BACKGROUND, appearance::BACKGROUND, mark("Behind the window's pages: the backgrounds of profiles on orbiters.cc"), mark("wallpaper animated shards waves ASCII window light profile")).controls(&["appearance-background"]).whole(),
+    e("appearance.background", Appearance, appearance::BACKGROUND, appearance::BACKGROUND, mark("Behind the window's pages: the backgrounds of profiles on orbiters.cc, or a picture of your own"), mark("wallpaper animated shards waves ASCII window light profile neon glyphs picture photo")).controls(&["appearance-background"]).whole(),
     e("appearance.background-colors", Appearance, appearance::BACKGROUND, mark("Background's colors"), mark("The colors the background is drawn in."), mark("wallpaper palette color"))
         .needs("appearance.background", appearance::needs_background)
         .controls(&["appearance-background-colors"]),
     e("appearance.motion", Appearance, appearance::BACKGROUND, mark("Motion"), appearance::MOTION_WHY, mark("animate animation motion still wallpaper performance game frame rate"))
         .needs("appearance.background", appearance::needs_background)
         .controls(&["appearance-motion"]),
+    e("appearance.picture", Appearance, appearance::BACKGROUND, mark("Your picture"), mark("Kept in Orbiters' own folder at a large screen's size, and darkened as much as the words over it need."), mark("photo image wallpaper own custom file"))
+        .needs("appearance.background", appearance::needs_picture)
+        .controls(&[mark("Change picture"), mark("Remove")]),
     // N4N0 companion.
     e("n4n0.enabled", N4n0, "N4N0", "N4N0", mark("The panel, the AFK message, carried and held parameters, saved videos."), mark("on off enable disable companion bot")).controls(&["n4n0-enabled"]),
     e("n4n0.show-bot", N4n0, "N4N0", mark("Show N4N0"), mark("The bot beside your head, its beams and its panel, for everyone around. Off, N4N0's menu still opens, before your eyes as ever. Show N4N0 in your Action Menu does the same."), mark("bot hide visible beams")).controls(&["n4n0-bot"]),

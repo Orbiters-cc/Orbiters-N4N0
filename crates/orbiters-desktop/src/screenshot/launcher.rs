@@ -218,6 +218,31 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             library: None,
         });
     }
+    // Batch 1129 E1/E2: Home's launch options (the dialog; options of the profile's own, with the button's dot; what cannot be
+    // given) and Customize under the pointer.
+    let mut chosen = base.clone();
+    chosen.settings.launch.choose(
+        0,
+        orbiters_core::vrchat_launch::LaunchOptions {
+            fps: Some(144),
+            monitor: Some(2),
+            fullscreen: Some(true),
+            watch_worlds: true,
+            debug_gui: true,
+            video_decoding: Some(orbiters_core::vrchat_launch::VideoDecoding::Hardware),
+            extra: "--sample-flag".into(),
+            ..Default::default()
+        },
+    );
+    for (name, snapshot, pointer) in [
+        ("launcher-options", base.clone(), None),
+        ("launcher-options-changed", chosen.clone(), None),
+        ("launcher-options-problem", base.clone(), None),
+        ("launcher-options-dot", chosen, None),
+        ("launcher-customize", base.clone(), Some(OPTIONS_CUSTOMIZE)),
+    ] {
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll: 0.0, world: None, home: None, library: None });
+    }
     for name in NAMES {
         scenarios.push(Scenario {
             name,
@@ -235,6 +260,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         });
     }
 }
+
+/// Where the pointer is for Home's Customize (its hint), in a 1440 × 900 window.
+const OPTIONS_CUSTOMIZE: egui::Pos2 = egui::Pos2 { x: 960.0, y: 92.0 };
 
 /// REQUEST20 2's pictures: Where with an invite, an event, the last instance and the places visited most
 /// ("launcher-where"; its second page; a card chosen; a new instance's kind changed and its list open; one being
@@ -910,6 +938,8 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
             state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
         }
         "launcher-small-drawer" if f == 30 => state.open_drawer(ctx),
+        "launcher-options" | "launcher-options-changed" if f == 30 => state.stand_in_options(None),
+        "launcher-options-problem" if f == 30 => state.stand_in_options(Some("--sample-flag --profile=2")),
         "launcher-profiles" | "launcher-small-profiles" | "launcher-profile-starting" | "launcher-where-unknown-profile" if f == 1 => state.stand_in_profile(1),
         "launcher-stale" | "launcher-small-stale" if f == 10 => state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0))),
         "launcher-stale" | "launcher-small-stale" if f == 40 => state.stand_in_login(None),

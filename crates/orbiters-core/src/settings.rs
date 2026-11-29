@@ -1595,6 +1595,28 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// Home's Options are saved by the window as a patch of what it changed: a profile's Options added, changed and taken
+    /// back to the defaults each arrive whole (batch 1129 E1).
+    #[test]
+    fn launch_options_per_profile_go_through_a_patch() {
+        use crate::vrchat_launch::LaunchOptions;
+        let base = Settings::default();
+        let mut window = base.clone();
+        window.launch.choose(2, LaunchOptions { watch_worlds: true, ..Default::default() });
+        let (now, left_out) = base.patched(&base.diff(&window));
+        assert!(left_out.is_empty(), "{left_out:?}");
+        assert!(now.launch.chosen(2).watch_worlds);
+        let mut more = now.clone();
+        more.launch.choose(0, LaunchOptions { fps: Some(120), ..Default::default() });
+        more.launch.choose(2, LaunchOptions { debug_gui: true, ..Default::default() });
+        let (now, _) = now.patched(&now.diff(&more));
+        assert_eq!((now.launch.chosen(0).fps, now.launch.chosen(2).debug_gui, now.launch.chosen(2).watch_worlds), (Some(120), true, false));
+        let mut back = now.clone();
+        back.launch.choose(2, LaunchOptions::default());
+        let (now, _) = now.patched(&now.diff(&back));
+        assert!(!now.launch.chosen(2).changed() && now.launch.chosen(0).fps == Some(120));
+    }
+
     #[test]
     fn a_patch_changes_its_fields_only() {
         let mut now = Settings::default();

@@ -48,6 +48,12 @@ pub struct State {
     shown: usize,
     /// Specimens: a font's key to its picture, or that it has none.
     specimens: HashMap<String, Specimen>,
+    /// A picture of the person's own being kept (`wallpaper_picture::keep`): its name, or why not.
+    keeping: Option<Job<Result<String, String>>>,
+    /// Why the last one was not kept.
+    refused: Option<String>,
+    /// The kept picture's tile: its name and its small picture, once read.
+    tile: Option<(String, Job<Option<ColorImage>>, Option<egui::TextureHandle>)>,
 }
 
 enum Specimen {
@@ -86,7 +92,7 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
     let a = &mut draft.appearance;
     card(ui, 2, COLOURS, icons::PALETTE, tr("Text stays readable whatever you pick, and green, amber and red keep their meaning"), &mut |ui| changed |= colours(ui, state, a, orbit));
     card(ui, 3, FONT, icons::TEXT_T, tr("Letters a font does not have, Japanese for one, come from the default"), &mut |ui| changed |= font(ui, state, a));
-    card(ui, 4, BACKGROUND, icons::IMAGE, tr("Behind the window's pages: the backgrounds of profiles on orbiters.cc"), &mut |ui| changed |= backgrounds(ui, a, reduced));
+    card(ui, 4, BACKGROUND, icons::IMAGE, tr("Behind the window's pages: the backgrounds of profiles on orbiters.cc, or a picture of your own"), &mut |ui| changed |= backgrounds(ui, state, a, reduced));
     changed
 }
 
@@ -640,14 +646,103 @@ fn scene_words(b: Background) -> (&'static str, &'static str) {
         Background::PatternWaves => ("Pattern Waves", tr("Dots rolling like silk")),
         Background::GradientAscii => ("Gradient ASCII", tr("A horizon drawn in characters")),
         Background::LeafShadow => ("Window Light", tr("Leaves swaying in the light")),
+        Background::NeonGlyphs => ("Neon Glyphs", tr("Letters drifting in neon light")),
+        Background::Picture => (tr("Your picture"), tr("A picture of your own")),
     }
 }
 
-fn backgrounds(ui: &mut Ui, a: &mut AppearanceSettings, reduced: bool) -> bool {
+/// A picture of the person's own (batch 1129 E3): the file picker, then the copy kept on a thread of its own.
+fn choose_picture(ui: &Ui, state: &mut State) {
+    let Some(path) = rfd::FileDialog::new().set_title(tr("Choose a picture for the background")).add_filter(tr("Pictures"), &crate::wallpaper_picture::KINDS).pick_file() else { return };
+    state.refused = None;
+    state.keeping = Some(Job::spawn(ui.ctx(), move || crate::wallpaper_picture::keep(&path).map_err(|e| e.to_string())));
+}
+
+/// The kept picture's tile, small: read once per name.
+fn picture_tile(ui: &Ui, state: &mut State, name: &str) -> Option<egui::TextureHandle> {
+    if state.tile.as_ref().is_none_or(|t| t.0 != name) {
+        let read = name.to_string();
+        let job = Job::spawn(ui.ctx(), move || {
+            let shown = crate::wallpaper_picture::load(&read)?;
+            let [w, h] = shown.image.size;
+            let k = (320.0 / w as f32).max(180.0 / h as f32).min(1.0);
+            let small = image::imageops::resize(
+                &image::RgbaImage::from_raw(w as u32, h as u32, shown.image.as_raw().to_vec())?,
+                ((w as f32 * k) as u32).max(1),
+                ((h as f32 * k) as u32).max(1),
+                image::imageops::FilterType::Triangle,
+            );
+            Some(ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], small.as_raw()))
+        });
+        state.tile = Some((name.to_string(), job, None));
+    }
+    let (_, job, texture) = state.tile.as_mut()?;
+    if texture.is_none() {
+        if let Some(Some(image)) = job.take() {
+            *texture = Some(ui.ctx().load_texture("orbiters-appearance-picture", image, egui::TextureOptions::LINEAR)); // i18n: not shown (a texture's name)
+        }
+    }
+    texture.clone()
+}
+
+fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduced: bool) -> bool {
     let mut changed = false;
+    // A picture just kept: it is the background now; the one before it is given back.
+    if let Some(done) = state.keeping.as_mut().and_then(|j| j.take()) {
+        state.keeping = None;
+        match done {
+            Ok(name) => {
+                let before = std::mem::replace(&mut a.picture, name);
+                crate::wallpaper_picture::forget(&before, &a.picture);
+                a.background = Background::Picture;
+                changed = true;
+            }
+            Err(why) => state.refused = Some(why),
+        }
+    }
+    if state.keeping.as_mut().is_some_and(|j| j.died()) {
+        state.keeping = None;
+        state.refused = Some(tr("The picture could not be read.").into());
+    }
     ui.add_space(8.0);
     let mut picked = None;
-    grid(ui, "appearance-background", BACKGROUNDS.len(), 150.0, 146.0, 14.0, |ui, i, r| {
+    let mut choose = false;
+    let kept = orbiters_core::appearance::is_picture_name(&a.picture).then(|| a.picture.clone());
+    let thumb = kept.as_deref().and_then(|name| picture_tile(ui, state, name));
+    let keeping = state.keeping.as_ref().is_some_and(Job::running);
+    grid(ui, "appearance-background", BACKGROUNDS.len() + 1, 150.0, 146.0, 14.0, |ui, i, r| {
+        if i == BACKGROUNDS.len() {
+            // A picture of one's own: the one kept, or the way to choose one.
+            let art = Rect::from_min_size(r.min, vec2(r.width(), 100.0));
+            let (name, caption) = scene_words(Background::Picture);
+            let chosen = a.background == Background::Picture && kept.is_some();
+            let (_, pressed) = choice(ui, "appearance-background", i, art, 14.0, chosen, name);
+            let p = ui.painter();
+            p.rect_filled(art, theme::radius(14.0), theme::ink_850());
+            match &thumb {
+                Some(t) => paint::squircle_texture(p, art, [14.0; 4], t.id(), super::launcher::cover_uv(t.size_vec2(), art.size()), Color32::WHITE),
+                None if keeping => orbiters_ui::feedback::spinner(p, art.center(), 10.0, 2.2, theme::fg_3()),
+                None => {
+                    p.rect_stroke(art.shrink(1.0), theme::radius(13.0), Stroke::new(1.5, theme::white(0.14)), StrokeKind::Inside);
+                    widgets::icon(p, art.center() - vec2(0.0, 8.0), icons::IMAGE, 24.0, theme::fg_3());
+                    widgets::text(p, art.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, &Txt::new(tr("Choose a picture"), 11.5).weight(weight::MEDIUM).color(theme::fg_2()));
+                }
+            }
+            if chosen {
+                let c = art.right_top() + vec2(-18.0, 18.0);
+                p.circle_filled(c, 11.0, theme::accent());
+                widgets::icon(p, c, icons::CHECK, 13.0, theme::on_accent());
+            }
+            named(p, r, art, name, chosen);
+            widgets::text_truncated(p, pos2(r.left() + 4.0, art.bottom() + 35.0), Align2::LEFT_CENTER, &Txt::new(caption, 11.5).color(theme::fg_3()), r.width() - 8.0);
+            if pressed && !keeping {
+                match &kept {
+                    Some(_) => picked = Some(Background::Picture),
+                    None => choose = true,
+                }
+            }
+            return;
+        }
         let b = BACKGROUNDS[i];
         let art = Rect::from_min_size(r.min, vec2(r.width(), 100.0));
         let (name, caption) = scene_words(b);
@@ -678,6 +773,33 @@ fn backgrounds(ui: &mut Ui, a: &mut AppearanceSettings, reduced: bool) -> bool {
     if let Some(b) = picked {
         a.background = b;
         changed = true;
+    }
+    if choose {
+        choose_picture(ui, state);
+    }
+    if let Some(why) = state.refused.clone() {
+        ui.add_space(6.0);
+        orbiters_ui::feedback::banner(ui, Id::unique(("appearance-picture-refused", &why)), widgets::Tone::Danger, &why, false);
+    }
+    if a.background == Background::Picture && kept.is_some() {
+        ui.add_space(10.0);
+        widgets::separator(ui);
+        let (change, remove) = (Button::new(tr("Change picture")).icon(icons::IMAGE).variant(Variant::Secondary).size(Size::Sm), Button::new(tr("Remove")).icon(icons::TRASH).variant(Variant::Ghost).size(Size::Sm));
+        let wide = change.desired_width(ui) + remove.desired_width(ui) + 8.0;
+        widgets::field(ui, tr("Your picture"), Some(tr("Kept in Orbiters' own folder at a large screen's size, and darkened as much as the words over it need.")), wide, |ui| {
+            if remove.id_salt("appearance-picture-remove").show(ui).clicked() {
+                crate::wallpaper_picture::forget(&a.picture, "");
+                a.picture.clear();
+                a.background = Background::None;
+                state.tile = None;
+                changed = true;
+            }
+            ui.add_space(8.0);
+            if change.enabled(!keeping).id_salt("appearance-picture-change").show(ui).clicked() {
+                choose_picture(ui, state);
+            }
+        });
+        return changed;
     }
     if a.background != Background::None {
         ui.add_space(10.0);
@@ -751,7 +873,17 @@ fn swatches(p: &Painter, r: Rect, b: &Backdrop) {
     p.circle_filled(r.center() + vec2(8.0, 0.0), 8.0, b.colors[2]);
 }
 
+/// What the settings' search says of the picture's row while no picture of one's own is the background.
+pub fn needs_picture(s: &crate::state::Snapshot) -> Option<&'static str> {
+    s.settings.appearance.shown_picture().is_none().then_some(mark("Shown with a picture of your own as the background"))
+}
+
 /// What the settings' search says of those that need something else.
 pub fn needs_background(s: &crate::state::Snapshot) -> Option<&'static str> {
-    (s.settings.appearance.background == Background::None).then_some(mark("Shown with a background"))
+    match s.settings.appearance.background {
+        Background::None => Some(mark("Shown with a background")),
+        // A picture stands still and keeps its own colours.
+        Background::Picture => Some(mark("Shown with an animated background")),
+        _ => None,
+    }
 }

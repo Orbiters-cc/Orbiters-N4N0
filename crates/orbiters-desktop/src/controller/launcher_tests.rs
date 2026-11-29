@@ -929,6 +929,48 @@ fn two_joins_with_only_a_side_session_running_start_one_vrchat() {
     assert_eq!(fake.started.lock().unwrap().len(), 1, "one VRChat started");
 }
 
+/// Home's Options (batch 1129 E1) go with every start the app makes: Play, Play on a profile (that profile's own), and the
+/// start beside the bridge's sessions; a window they choose replaces the tiny VR window. (A second profile beside the first
+/// reads this computer's VRChats as Windows does.)
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn every_start_carries_the_options_of_its_profile() {
+    use orbiters_core::vrchat_launch::LaunchOptions;
+    let machine = Arc::new(Pretend { installed: true, ..Default::default() });
+    let c = controller(machine.clone());
+    c.update_settings(|s| {
+        s.launch.choose(0, LaunchOptions { watch_worlds: true, screen_width: Some(1600), screen_height: Some(900), ..Default::default() });
+        s.launch.choose(2, LaunchOptions { debug_gui: true, extra: "--sample-flag".into(), ..Default::default() });
+    });
+    assert_eq!(c.launcher_do(Action::Play { mode: LaunchMode::Vr, destination: None }), Some(Notice::Sent { to: String::new(), action: SentKind::Launch }));
+    let args = machine.started.lock().unwrap()[0].clone();
+    assert!(args.contains(&"--watch-worlds".to_string()) && args.contains(&"1600".to_string()), "{args:?}");
+    assert!(!args.contains(&"100".to_string()), "no tiny window under the one chosen: {args:?}");
+    assert!(!args.contains(&"--enable-debug-gui".to_string()), "another profile's are not this one's");
+    // Profile 2, beside a VRChat that runs: its own Options, nothing of profile 0's.
+    let options = c.view().settings.launch.clone();
+    let machine = Arc::new(Pretend { installed: true, ..Default::default() });
+    machine.running.lock().unwrap().push((10, false));
+    let c = controller(machine.clone());
+    c.update_settings(|s| s.launch = options);
+    assert_eq!(c.launcher_do(Action::PlayOn { mode: LaunchMode::Desktop, profile: 2 }), Some(Notice::Sent { to: String::new(), action: SentKind::Launch }));
+    let beside = machine.beside.lock().unwrap()[0].clone();
+    assert!(beside.contains(&"--enable-debug-gui".to_string()) && beside.contains(&"--sample-flag".to_string()) && beside.contains(&"--profile=2".to_string()), "{beside:?}");
+    assert!(!beside.contains(&"--watch-worlds".to_string()));
+    // VRChat started beside the bridge's side session, into a place: the mode and the default profile's Options too.
+    let machine = Arc::new(Pretend { installed: true, ..Default::default() });
+    machine.running.lock().unwrap().push((20, false));
+    let c = controller(machine.clone());
+    chips(&c, &[1]);
+    c.update_settings(|s| s.launch.choose(0, LaunchOptions { watch_avatars: true, ..Default::default() }));
+    let fake = Arc::new(super::super::travel::tests::Fake { running: vec![20], side_args: vec![20], ..Default::default() });
+    *c.travel.lock().unwrap() = Some(fake.clone() as Arc<dyn super::super::travel::Travel>);
+    let place = launcher_feed::place(&format!("{W}:1~region(eu)"), "").unwrap();
+    assert_eq!(c.launcher_do(Action::Play { mode: LaunchMode::Desktop, destination: Some(place) }), Some(Notice::Sent { to: W.into(), action: SentKind::Join }));
+    let options = fake.options.lock().unwrap()[0].clone();
+    assert!(options.contains(&"--no-vr".to_string()) && options.contains(&"--watch-avatars".to_string()), "{options:?}");
+}
+
 #[test]
 fn an_unchanged_scheduled_full_read_publishes_nothing() {
     let (c, _) = loaded_and_idle();
@@ -1086,7 +1128,7 @@ impl super::super::travel::Travel for Flicker {
     fn connect(&self) -> std::io::Result<(Box<dyn super::super::travel::LinkPipe>, Option<u32>)> {
         Err(std::io::ErrorKind::NotFound.into())
     }
-    fn start(&self, _link: &str) -> Result<(), String> {
+    fn start(&self, _link: &str, _options: &[String]) -> Result<(), String> {
         *self.started.lock().unwrap() += 1;
         Ok(())
     }
@@ -3698,7 +3740,7 @@ fn nothing_holds_the_start_while_the_network_answers() {
             self.1.lock().unwrap().push(held);
             Err(std::io::ErrorKind::NotFound.into())
         }
-        fn start(&self, _: &str) -> Result<(), String> {
+        fn start(&self, _: &str, _: &[String]) -> Result<(), String> {
             Ok(())
         }
     }

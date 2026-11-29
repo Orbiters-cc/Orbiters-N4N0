@@ -117,6 +117,8 @@ pub(crate) struct U6 {
     pub scan_seen: Option<u64>,
     /// Screenshots: the panel scrolls to the Unity 6 card on its next frame.
     pub scroll_to: bool,
+    /// The project whose Unity 6 card is unfolded: none is when a project opens ([`super::state::State::open`]).
+    pub unfolded: Option<PathBuf>,
     pub fixture: Option<Fixture>,
 }
 

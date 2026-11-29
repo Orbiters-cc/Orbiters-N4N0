@@ -580,6 +580,68 @@ fn last_join(file: &mut File, len: u64) -> Option<u64> {
     None
 }
 
+/// Logs [`present_at`] looks in, newest first among those begun before the moment: a VRChat the bridge ran beside the
+/// person's has a log of its own, begun later, in another world.
+const PRESENT_LOGS: usize = 3;
+/// Bytes of one log [`present_at`] reads at most (logs of days of play with debug lines are hundreds of megabytes).
+const PRESENT_READ: u64 = 512 << 20;
+
+/// Who VRChat's own logs in `dir` say was in the instance at `at` (Unix seconds), when the local player was in world
+/// `world_id` then (and in `instance`, when it is known): each one's user id (none where the log gave a name alone) and
+/// display name, the local player too. None when no log of this computer covers that moment in that world. What a picture
+/// does not record itself (VRChat's XMP names only who took it), its moment in the log does: who had joined and not left.
+pub fn present_at(dir: &Path, world_id: &str, instance: Option<&str>, at: u64) -> Option<Vec<(Option<String>, String)>> {
+    let mut logs: Vec<(u64, PathBuf)> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let started = crate::visited::log_started(&e.file_name().into_string().ok()?)?;
+            (started <= at).then(|| (started, e.path()))
+        })
+        .collect();
+    logs.sort_by(|a, b| b.0.cmp(&a.0));
+    let bare = |i: &str| i.strip_prefix(world_id).and_then(|i| i.strip_prefix(':')).unwrap_or(i).to_string();
+    let instance = instance.map(bare);
+    logs.into_iter().take(PRESENT_LOGS).find_map(|(_, path)| {
+        let state = state_at(&path, at)?;
+        let here = state.in_world
+            && state.world_id.as_deref() == Some(world_id)
+            && instance.as_ref().is_none_or(|i| state.instance.as_deref().map(bare).as_ref() == Some(i));
+        here.then(|| state.players.iter().map(|(key, name)| (is_vrchat_id(key, "usr_").then(|| key.clone()), name.clone())).collect())
+    })
+}
+
+/// What the log at `path` says of where the player was at `at`: its lines read in order up to the first one after it.
+fn state_at(path: &Path, at: u64) -> Option<WorldState> {
+    let file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len().min(PRESENT_READ);
+    let mut state = WorldState::default();
+    let mut lines = Lines::default();
+    let mut past = false;
+    while !past {
+        let before = lines.position();
+        let done = lines
+            .read(&file, len, BLOCK as u64 * 8, |line| {
+                if past || !message(line).is_some_and(|m| m.starts_with(BEHAVIOUR)) {
+                    return;
+                }
+                // VRChat's own shape begins with its time (`2026.10.18 20:23:20`).
+                if std::str::from_utf8(&line[..19]).ok().and_then(crate::visited::log_time).is_some_and(|t| t > at) {
+                    past = true;
+                    return;
+                }
+                if let Some(e) = parse_bytes(line) {
+                    state.apply(&e);
+                }
+            })
+            .ok()?;
+        if done || lines.position() == before {
+            break;
+        }
+    }
+    Some(state)
+}
+
 /// The log of the VRChat run that began last: `output_log_<date>_<time>.txt` names sort by when the run began. Not the
 /// log written to last: a second VRChat, or an old log something touched, would be followed then.
 pub fn newest_log(dir: &Path) -> Option<PathBuf> {

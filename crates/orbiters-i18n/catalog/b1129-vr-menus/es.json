@@ -1,0 +1,6 @@
+{
+  "Hold time for the wheel menu": "Tiempo de pulsación para la rueda",
+  "How long VRChat's menu button is held for its Action Menu (the wheel) rather than its Quick Menu. VRChat publishes no figure: if the wheel's tiles show when VRChat opened its Quick Menu, raise it; the other way round, lower it.": "Cuánto tiempo se mantiene el botón de menú de VRChat para su menú de acción (la rueda) en lugar de su menú rápido. VRChat no publica ninguna cifra: si las fichas de la rueda aparecen cuando VRChat abrió su menú rápido, súbelo; al revés, bájalo.",
+  "long press hold action menu wheel quick menu button delay": "pulsación larga mantener menú de acción rueda menú rápido botón retraso",
+  "{about} By default {seconds}.": "{about} Por defecto {seconds}."
+}

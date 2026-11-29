@@ -140,6 +140,10 @@ pub enum ToService {
         epoch: u64,
     },
     SwitchDemoAvatar,
+    /// Previous instances shows: the VRChat account's world favourites are read (at most once a minute).
+    WorldFavoritesRead,
+    /// A world's star pressed: put in the favourite group `group` (none: the first with room), or taken out.
+    WorldFavorite { world: String, group: Option<String>, on: bool },
     StopCapture,
     /// The Orbiters window to the front.
     ShowWindow,
@@ -876,6 +880,10 @@ impl Client {
                         c.show.store(true, Ordering::Relaxed);
                     }
                     ToClient::Close => {
+                        // A test of Quit: a window that hangs (it never closes, and its link is never seen to end).
+                        if role == Role::Window && crate::children::test_hang("window") {
+                            crate::children::hang_here();
+                        }
                         c.because("the service asked it to close".into()); // i18n: not shown (a log's line)
                         c.close.store(true, Ordering::Relaxed);
                         leave_soon();
@@ -1321,7 +1329,7 @@ pub(crate) mod tests {
         match round % 9 {
             0 => s.vrchat.motion = Some(crate::state::AvatarMotion { in_station: false, seated: false, speed: round as f32 * 0.25, speed_at_ms: None }),
             1 => s.n4n0.panel = Some(format!("N4N0's panel, round {round}")),
-            2 => s.n4n0.lines.push(crate::state::N4n0Line { who: crate::state::N4n0Who::N4n0, text: format!("line {round}"), at_ms: round as u64, streaming: false }),
+            2 => s.n4n0.lines.push(crate::state::N4n0Line { who: crate::state::N4n0Who::N4n0, text: format!("line {round}"), at_ms: round as u64, streaming: false, refs: Vec::new() }),
             3 => {
                 s.vrchat.world.players.insert(format!("usr_{round}"), format!("Someone {round}"));
             }
@@ -1427,6 +1435,8 @@ pub(crate) mod tests {
         s.bridge.allowed = true;
         s.orbit.note = Some("in the way".into());
         s.worn_kit = Some(true);
+        s.n4n0.avatar_read = true;
+        s.world_favorites.read = true;
         s.camera_open_said = Some(false);
         s.vrchat_wrists = [Some([0.1, 1.2, -0.3, 10.0, 20.0, 30.0]), None];
         s.vrchat_wrists_ns = [7, 0];

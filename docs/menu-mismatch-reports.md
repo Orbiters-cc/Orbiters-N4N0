@@ -47,7 +47,7 @@ pixel the average of a block of the original: what menus show is visible, names 
 | `picture` | `picture.png` or null |
 
 `state`, VR: `taken as open` (the buttons' `Open`: `Closed`, `QuickMenu(hand)`, `Wheel(hand)`, 0 left 1 right), `why` (the rule that
-last changed it, in words, e.g. "menu button held past HOLD (500 ms) with no wheel open on that hand: the wheel"), `press under way`,
+last changed it, in words, e.g. "menu button held past the hold time with no wheel open on that hand: the wheel"), `press under way`,
 `Main Menu taken as up`, `last hand`, `ours` (what of ours is up), `Quick Menu check` (why a look at the headset's picture is under way),
 `a part of ours is up around VRChat's menus`, `N4N0's own menu open`, `SteamVR's dashboard up`, `VRChat shows a scene`,
 `VRChat's camera open (OSC)`.
@@ -73,6 +73,7 @@ candidate, hits, misses, closing, R first, opened on the rim alone, looking afte
 | `vr-test.log` | VR | every line of `vr-test.log` (the Quick Menu's look at the headset picture and its verdict, toggles sent to VRChat, lasers, sticks) |
 | `vr: VRChat shows a scene, SteamVR's dashboard is up` | VR | |
 | `vrchat: camera open (OSC)`, `vrchat: OSC receiving, in a station or seated`, `vrchat: instance changed` | both | what VRChat says |
+| `vrchat: Main Menu up (its log)`, `vr: the headset came off` | VR | VRChat's log naming its Main Menu's pages; SteamVR's proximity sensor |
 | `window: VRChat in front, its size` | desktop | |
 | `press` | both | the press itself (t = 0) |
 

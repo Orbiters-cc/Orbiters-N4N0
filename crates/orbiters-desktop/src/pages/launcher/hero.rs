@@ -245,7 +245,7 @@ fn making(state: &State, play: PlayState) -> PlayState {
 }
 
 /// A profile's chip: its number and the account last seen on it, how it runs now.
-fn chip_label(p: &GameProfile) -> String {
+pub(super) fn chip_label(p: &GameProfile) -> String {
     match &p.account {
         Some(name) if !name.is_empty() => format!("{} · {name}", p.profile),
         _ => orbiters_i18n::tr!("Profile {n}", n = p.profile),

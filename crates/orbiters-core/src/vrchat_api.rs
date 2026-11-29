@@ -13,8 +13,10 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 mod avatars;
+mod favorites;
 mod groups;
 mod social;
+pub use favorites::{WorldFavorite, WORLD_GROUP_MOST};
 pub use groups::{art_body, EVENTS_PAGE as GROUP_EVENTS_PAGE, file_md5 as group_file_md5, post_create_body, role_create_body, role_update_body, Failure as GroupFailure, Refusal as GroupRefusal, FileDetail as GroupFile, Inventory as GroupInventory, Members, Posts, PAGE as GROUP_PAGE, UPLOAD_MAX as GROUP_UPLOAD_MAX};
 pub use social::{boop_body, own_profile_body, own_status_body};
 
@@ -3542,6 +3544,14 @@ pub fn test_client(gate: Arc<Gate>, replies: Vec<(u16, serde_json::Value)>) -> (
     c.cookies.auth = "fake".into();
     c.set_user(Some(User { id: "usr_test".into(), ..Default::default() }));
     c.transport = Arc::new(Fake { replies: Mutex::new(replies.into()), calls: calls.clone() });
+    (c, calls)
+}
+
+/// [`test_client`] signed in as `user` (a well-formed `usr_…` id, so that what it reads is that account's).
+#[cfg(feature = "test-support")]
+pub fn test_client_as(gate: Arc<Gate>, user: &str, replies: Vec<(u16, serde_json::Value)>) -> (Client, Arc<Mutex<Vec<(String, String)>>>) {
+    let (mut c, calls) = test_client(gate, replies);
+    c.set_user(Some(User { id: user.into(), ..Default::default() }));
     (c, calls)
 }
 

@@ -17,6 +17,7 @@
 
 use crate::backend::Ctl;
 use crate::controller::explorer::{Command, WorldNotice, EARNED_ONE, NOTICE_EARNS, NOTICE_TITLE, NOTICE_WHY, NOT_NOW, TAKE};
+use crate::controller::notice_switch::{Switch, SwitchState};
 use egui::{pos2, vec2, Align2, Context, Id, Order, Painter, Pos2, Rect, Sense, Vec2};
 use orbiters_i18n::tr;
 use orbiters_ui::theme::{self, weight, Txt};
@@ -38,6 +39,19 @@ fn why_of(earns_one: bool) -> &'static str {
 
 /// The card's size in its units (points on the window, scaled for a headset and VRChat's window).
 pub const CARD: Vec2 = vec2(288.0, 66.0);
+/// With its avatar switch (batch 1129 D): a third row under the action, the switch alone on it.
+pub const CARD_TALL: Vec2 = vec2(288.0, 96.0);
+/// Where that row starts.
+const SWITCH_TOP: f32 = 62.0;
+
+/// The card's size for `notice`.
+pub fn size(notice: &WorldNotice) -> Vec2 {
+    if notice.switch.is_some() {
+        CARD_TALL
+    } else {
+        CARD
+    }
+}
 const RADIUS: f32 = 16.0;
 const PAD: f32 = 14.0;
 /// The cross's part: the card's right end, its whole height (in a headset 4 x 5 cm, a laser's easy target).
@@ -60,19 +74,39 @@ pub enum Part {
     Take,
     /// Its cross: closed, that world never told again.
     Close,
+    /// Its avatar switch: the avatar it names put on.
+    Switch,
 }
 
 /// The part at `p`, in the card's units from its top left.
 pub fn part_at(p: Pos2) -> Option<Part> {
-    if !Rect::from_min_size(Pos2::ZERO, CARD).contains(p) {
+    part_at_in(p, false)
+}
+
+/// [`part_at`] on the card with its switch (`tall`): its third row, left of the cross, is the switch.
+pub fn part_at_in(p: Pos2, tall: bool) -> Option<Part> {
+    let card = if tall { CARD_TALL } else { CARD };
+    if !Rect::from_min_size(Pos2::ZERO, card).contains(p) {
         return None;
     }
-    Some(if p.x >= CARD.x - CLOSE_W { Part::Close } else { Part::Take })
+    Some(if p.x >= card.x - CLOSE_W {
+        Part::Close
+    } else if tall && p.y >= SWITCH_TOP {
+        Part::Switch
+    } else {
+        Part::Take
+    })
 }
 
 /// The part at `uv` (0 to 1 from the top left, as a laser hits a picture of the card alone).
 pub fn part_at_uv(uv: [f32; 2]) -> Option<Part> {
-    part_at(pos2(uv[0] * CARD.x, uv[1] * CARD.y))
+    part_at_uv_in(uv, false)
+}
+
+/// [`part_at_uv`] on the card with its switch (`tall`).
+pub fn part_at_uv_in(uv: [f32; 2], tall: bool) -> Option<Part> {
+    let card = if tall { CARD_TALL } else { CARD };
+    part_at_in(pos2(uv[0] * card.x, uv[1] * card.y), tall)
 }
 
 /// How much of it shows at `now_ms`: it fades in after it came (or came back from behind a menu), and out over the end
@@ -98,8 +132,15 @@ pub fn still_for_ms(notice: &WorldNotice, now_ms: u64) -> u64 {
 /// its right end. `ground`: how dark its ground is ([`GROUND`] over a game, [`WINDOW_GROUND`] on N4N0's window); `hover`:
 /// the part under a laser or the pointer.
 pub fn paint_card(p: &Painter, at: Pos2, s: f32, ground: f32, earns_one: bool, hover: Option<Part>) {
+    paint_card_with(p, at, s, ground, earns_one, None, hover);
+}
+
+/// [`paint_card`] with its avatar switch, when it has one (batch 1129 D): the taller card, the switch alone on its third row
+/// as a quiet outlined pill (the action stays the accent's), its words saying which avatar.
+pub fn paint_card_with(p: &Painter, at: Pos2, s: f32, ground: f32, earns_one: bool, switch: Option<&Switch>, hover: Option<Part>) {
     let u = |x: f32, y: f32| at + vec2(x, y) * s;
-    let card = Rect::from_min_size(at, CARD * s);
+    let card_size = if switch.is_some() { CARD_TALL } else { CARD };
+    let card = Rect::from_min_size(at, card_size * s);
     let ground = if hover.is_some() { (ground + DARKER).min(0.96) } else { ground };
     p.rect_filled(card, RADIUS * s, theme::alpha(theme::ink_950(), ground));
     let close_left = CARD.x - CLOSE_W;
@@ -128,14 +169,40 @@ pub fn paint_card(p: &Painter, at: Pos2, s: f32, ground: f32, earns_one: bool, h
             widgets::text(p, pos2(from, pill.center().y), Align2::LEFT_CENTER, &Txt::new(t, z).weight(weight::SEMIBOLD).color(theme::fg()));
         }
     }
+    if let Some(sw) = switch {
+        paint_switch(p, u(PAD - 3.0, SWITCH_TOP + 3.0), s, room, sw, hover == Some(Part::Switch));
+    }
     // The cross, at the card's right end, its part the whole height.
     let zone = Rect::from_min_max(u(close_left, 0.0), card.max);
-    p.line_segment([u(close_left, 17.0), u(close_left, CARD.y - 17.0)], egui::Stroke::new(1.0 * s, theme::white(0.12)));
+    p.line_segment([u(close_left, 17.0), u(close_left, card_size.y - 17.0)], egui::Stroke::new(1.0 * s, theme::white(0.12)));
     let on_close = hover == Some(Part::Close);
     if on_close {
         p.circle_filled(zone.center(), 15.0 * s, theme::white(0.16));
     }
     widgets::icon(p, zone.center(), icons::X, 15.0 * s, if on_close { theme::fg() } else { theme::fg_2() });
+}
+
+/// The switch's pill from `at` (its top left), at most `room` wide: a person's icon and its words on a faint ground with a thin
+/// edge, lit under the pointer; while VRChat is asked, a turning ring; failed, its words in the warning's colour.
+fn paint_switch(p: &Painter, at: Pos2, s: f32, room: f32, sw: &Switch, lit: bool) {
+    let words = sw.label();
+    let lead = 11.0 * s + 13.0 * s + 5.0 * s;
+    let words_room = room - lead - 11.0 * s;
+    let size = crate::mismatch::fitting(p, &words, &[11.5 * s, 11.0 * s, 10.5 * s, 10.0 * s], words_room);
+    let words_w = p.layout_no_wrap(words.clone(), egui::FontId::proportional(size), theme::fg()).size().x.min(words_room);
+    let pill = Rect::from_min_size(at, vec2(lead + words_w + 11.0 * s, 22.0 * s));
+    let failed = matches!(sw.state, SwitchState::Failed { .. });
+    let live = sw.pressable();
+    p.rect_filled(pill, pill.height() / 2.0, theme::white(if live && lit { 0.16 } else { 0.08 }));
+    p.rect_stroke(pill, pill.height() / 2.0, egui::Stroke::new(1.0 * s, theme::white(if live && lit { 0.34 } else { 0.18 })), egui::StrokeKind::Inside);
+    let icon_at = pos2(pill.left() + 11.0 * s + 6.5 * s, pill.center().y);
+    let ink = if failed { theme::WARN } else { theme::fg() };
+    match sw.state {
+        SwitchState::Switching => orbiters_ui::feedback::spinner(p, icon_at, 5.0 * s, 1.4 * s, theme::fg_2()),
+        SwitchState::Failed { .. } => widgets::icon(p, icon_at, icons::WARNING_CIRCLE, 13.0 * s, ink),
+        SwitchState::Offered => widgets::icon(p, icon_at, icons::PERSON, 13.0 * s, ink),
+    }
+    widgets::text_truncated(p, pos2(pill.left() + lead, pill.center().y), Align2::LEFT_CENTER, &Txt::new(&words, size).weight(weight::SEMIBOLD).color(ink), words_room + 2.0 * s);
 }
 
 /// On the window: its size in points, and how far from the window's edges.
@@ -149,7 +216,8 @@ pub fn window(ctx: &Context, ctl: &Ctl, notice: Option<&WorldNotice>, lift: f32)
     let now = crate::controller::explorer::now_ms();
     let Some(notice) = notice.filter(|n| n.up(now)) else { return };
     let screen = ctx.content_rect();
-    let size = CARD * WINDOW_S;
+    let tall = notice.switch.is_some();
+    let size = self::size(notice) * WINDOW_S;
     let rect = Rect::from_min_size(pos2(screen.right() - MARGIN - size.x, screen.bottom() - MARGIN - size.y - lift), size);
     let id = Id::unique(("orbiters-world-notice", notice.id));
     let shown = opacity(notice, now);
@@ -157,17 +225,17 @@ pub fn window(ctx: &Context, ctl: &Ctl, notice: Option<&WorldNotice>, lift: f32)
         let mut p = ui.painter().clone();
         p.multiply_opacity(shown);
         let card = ui.interact(rect, id.with("card"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let part = |at: Option<Pos2>| at.and_then(|h| part_at(((h - rect.min) / WINDOW_S).to_pos2()));
+        let part = |at: Option<Pos2>| at.and_then(|h| part_at_in(((h - rect.min) / WINDOW_S).to_pos2(), tall));
         let hover = part(card.hover_pos());
-        let card = match hover {
-            Some(Part::Close) => card.on_hover_text(tr(NOT_NOW)),
+        let card = match (hover, notice.switch.as_ref()) {
+            (Some(Part::Close), _) => card.on_hover_text(tr(NOT_NOW)),
+            (Some(Part::Switch), Some(sw)) => card.on_hover_text(sw.hint()),
             _ => card.on_hover_text(why(notice)),
         };
-        paint_card(&p, rect.min, WINDOW_S, WINDOW_GROUND, notice.earns == Some(1.0), hover);
+        paint_card_with(&p, rect.min, WINDOW_S, WINDOW_GROUND, notice.earns == Some(1.0), notice.switch.as_ref(), hover);
         if card.clicked() {
-            match part(card.interact_pointer_pos()) {
-                Some(Part::Close) => ctl.explorer(Command::NoticeDismiss { id: notice.id }),
-                _ => ctl.explorer(Command::NoticeTake { id: notice.id }),
+            if let Some(command) = command(notice, part(card.interact_pointer_pos())) {
+                ctl.explorer(command);
             }
         }
     });
@@ -178,12 +246,24 @@ pub fn window(ctx: &Context, ctl: &Ctl, notice: Option<&WorldNotice>, lift: f32)
     }
 }
 
+/// What a press on `part` of `notice` asks (the switch only while it takes one).
+pub fn command(notice: &WorldNotice, part: Option<Part>) -> Option<Command> {
+    Some(match part {
+        Some(Part::Close) => Command::NoticeDismiss { id: notice.id },
+        Some(Part::Switch) if notice.switch.as_ref().is_some_and(Switch::pressable) => Command::NoticeSwitch { id: notice.id },
+        Some(Part::Switch) => return None,
+        _ => Command::NoticeTake { id: notice.id },
+    })
+}
+
 /// In a headset: pixels a unit of its picture, the picture's size (the card alone, so a laser's place on it is a place on
 /// the card), its width in the play space, and where it is put: `distance` ahead of the eyes, `below` their line and
 /// `right` of it, in metres (about 17° right and 19° down: in view, out of the way of what is looked at). Its words are
 /// about 1° high there, as VRChat's own small labels.
 pub const VR_S: f32 = 2.2;
 pub const VR_PX: [u32; 2] = [634, 146];
+/// With its switch.
+pub const VR_TALL_PX: [u32; 2] = [634, 211];
 pub const VR_WIDTH_M: f32 = 0.22;
 pub struct Spot {
     pub distance: f32,
@@ -197,12 +277,17 @@ pub fn paint_vr(p: &Painter, earns_one: bool, hover: Option<Part>) {
     paint_card(p, Pos2::ZERO, VR_S, GROUND, earns_one, hover);
 }
 
+/// [`paint_vr`] with its switch (the taller picture, [`VR_TALL_PX`]).
+pub fn paint_vr_with(p: &Painter, earns_one: bool, switch: Option<&Switch>, hover: Option<Part>) {
+    paint_card_with(p, Pos2::ZERO, VR_S, GROUND, earns_one, switch, hover);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn notice(until_ms: u64, for_ms: u64) -> WorldNotice {
-        WorldNotice { id: 1, world_id: "wrld_x".into(), world_name: String::new(), earns: Some(1.0), until_ms, for_ms }
+        WorldNotice { id: 1, world_id: "wrld_x".into(), world_name: String::new(), earns: Some(1.0), until_ms, for_ms, switch: None }
     }
 
     #[test]

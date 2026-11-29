@@ -36,8 +36,12 @@ as little black as brings the second text step to AA over the brightest the scen
 The contract on cost (`crate::appearance::Motion`, `Wallpaper`; tests beside them):
 
 - Nothing is compiled until a background is chosen, and then on a thread of its own.
-- A scene is drawn into its own texture, only when its time moves on: Aero Shards 30 times a second at most, the others 20.
-  Soft scenes are drawn within 0.4 Mpx and scaled up, the others within 2.1 Mpx.
+- A scene is drawn into its own texture, only when its time moves on: Neon Glyphs 15 times a second at most, the others 20
+  (react-bits draws 60; their motion is slow). Aero Shards (react-bits' current one, its look fixed as Enzo chose it:
+  parallax 0.44, spread 2, count 450, speed 0.69, glow 1.5, vignette 0) leans toward the pointer while the window is in
+  front, never with reduced motion.
+  Soft scenes are drawn within 0.4 Mpx and scaled up, Neon Glyphs within 0.5 Mpx and Aero Shards within 0.75 Mpx (both
+  trace each pixel), the others within 2.1 Mpx.
 - It moves only while the window is in front and was used in the last half minute, and while neither VRChat nor SteamVR runs
   (unless *Move while playing* is on). Reduce motion, the app's or Windows', shows its still frame. At rest it asks for no frame.
 - Under a background the glow is not drawn and its drift asks for no frames.

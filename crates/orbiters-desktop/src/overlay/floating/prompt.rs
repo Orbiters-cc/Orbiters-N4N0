@@ -64,7 +64,8 @@ pub enum Face {
     KeepOpen { seconds: u64 },
     /// "No 3D picture of this world yet" with "Take a 3D picture" and its cross (`crate::world_notice`, REQUEST13, made
     /// discreet by Request20); whether it says the point a picture there earns, the part a laser is on.
-    World { earns_one: bool, on: Option<crate::world_notice::Part> },
+    /// `tall`: with its avatar switch (batch 1129 D), a third row (painted with its notice, [`Prompt::paint_with`]).
+    World { earns_one: bool, on: Option<crate::world_notice::Part>, tall: bool },
     /// The avatar gun's card (`crate::avatar_gun_ui`): its question (`ask`) straight ahead, its notices low and to the right;
     /// the first change's notice (`tall`) with its hint under it.
     Gun { ask: bool, tall: bool },
@@ -74,7 +75,8 @@ impl Face {
     /// Its picture's size and width: the world notice has a row for its words and one for its action.
     pub fn size(self) -> ([u32; 2], f32) {
         match self {
-            Face::World { .. } => (crate::world_notice::VR_PX, crate::world_notice::VR_WIDTH_M),
+            Face::World { tall: false, .. } => (crate::world_notice::VR_PX, crate::world_notice::VR_WIDTH_M),
+            Face::World { tall: true, .. } => (crate::world_notice::VR_TALL_PX, crate::world_notice::VR_WIDTH_M),
             Face::Gun { tall: false, .. } => (crate::avatar_gun_ui::VR_PX, crate::avatar_gun_ui::VR_WIDTH_M),
             Face::Gun { tall: true, .. } => (crate::avatar_gun_ui::VR_TALL_PX, crate::avatar_gun_ui::VR_WIDTH_M),
             _ => (VR_PX, VR_WIDTH_M),
@@ -209,7 +211,7 @@ impl Prompt {
             self.canvas.paint(0.0, |p| match face {
                 Face::Talk => paint_vr(p, hover, left),
                 Face::KeepOpen { seconds } => crate::window_rest::paint_band(p, hover, left, seconds),
-                Face::World { earns_one, on } => crate::world_notice::paint_vr(p, earns_one, on),
+                Face::World { earns_one, on, .. } => crate::world_notice::paint_vr(p, earns_one, on),
                 // Painted with its card ([`Prompt::paint_with`]).
                 Face::Gun { .. } => {}
             });
@@ -289,7 +291,7 @@ mod tests {
     /// face still comes straight ahead.
     #[test]
     fn the_world_notice_comes_low_and_right_of_the_gaze() {
-        let face = Face::World { earns_one: false, on: None };
+        let face = Face::World { earns_one: false, on: None, tall: false };
         let (distance, below, right) = face.spot();
         let (px, width) = face.size();
         let height = width * px[1] as f32 / px[0] as f32;
@@ -324,7 +326,7 @@ mod tests {
                 }
             });
             assert!(canvas.pixels().iter().any(|&b| b != 0), "{language:?}: something was painted");
-            let (px, _) = Face::World { earns_one: true, on: None }.size();
+            let (px, _) = Face::World { earns_one: true, on: None, tall: false }.size();
             let mut world = Canvas::new(px[0], px[1]);
             orbiters_i18n::in_language(language, || {
                 for _ in 0..2 {

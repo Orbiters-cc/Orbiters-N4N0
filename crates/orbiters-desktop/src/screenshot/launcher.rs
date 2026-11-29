@@ -56,8 +56,45 @@ pub(super) const NAMES: [&str; 35] = [
     "launcher-sections-copy",
 ];
 
+/// Batch 1129 B: a signed-in account's list that does not follow VRChat, said at its head: waiting for Orbiters out of reach
+/// (the list kept from two days before), VRChat not answering, the live updates cut, a moment of connecting (quiet), the
+/// pointer on Try again; and a session VRChat ended (the list put away, said as that).
+pub(super) const BEHIND: [&str; 6] = ["launcher-behind-orbiters", "launcher-behind-vrchat", "launcher-behind-live", "launcher-behind-connecting", "launcher-behind-hover", "launcher-session-ended"];
+
+/// The sign-in as each of [`BEHIND`] has it.
+fn behind_login(s: &mut crate::state::Snapshot, name: &str) {
+    use crate::controller::vrchat_login::Status;
+    let me = orbiters_core::vrchat_api::User { id: "usr_00000000-0000-4000-8000-000000000000".into(), display_name: "Sample Me".into(), ..Default::default() };
+    // Verified for a made-up member, whom the scenario's service stands in as signed in to Orbiters (`vrchat_kept::member`).
+    let verified_for = Some(VerifiedFor { epoch: 1, member: "00000000000000000000000000000b29".into(), user: Some(me.id.clone()) });
+    s.vrchat_login = match name {
+        "launcher-behind-orbiters" | "launcher-behind-hover" => Status { waiting: true, restoring: true, known: Some(me), verified_for, ..Status::default() },
+        "launcher-behind-connecting" => Status { restoring: true, known: Some(me), verified_for, ..Status::default() },
+        "launcher-session-ended" => Status { known: Some(me.clone()), error: Some(orbiters_i18n::tr!("VRChat ended the session of {name}. Sign in again to use it here.", name = me.display_name)), verified_for, ..Status::default() },
+        _ => Status { allowed: true, user: Some(me), verified_for, ..Status::default() },
+    };
+}
+
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let base = scenarios[0].snapshot.clone();
+    for name in BEHIND {
+        let mut snapshot = base.clone();
+        behind_login(&mut snapshot, name);
+        scenarios.push(Scenario {
+            name,
+            page: Page::Home,
+            snapshot,
+            frames: 100,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: (name == "launcher-behind-hover").then_some(pos2(1025.0, 311.0)),
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
     // Settings' Play VRChat card (its launch options), scrolled to.
     // REQUEST15 4: the FPS booster's slider in Settings (scrolled down to its card).
     for (name, scroll) in [("launcher-settings", 1500.0), ("launcher-settings-2", 2000.0), ("launcher-settings-booster", 820.0)] {
@@ -181,6 +218,53 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             library: None,
         });
     }
+    // Batch 1129 D: Previous instances' stars, signed in to VRChat: worlds in a favorite list filled, the others outlined; a star's
+    // list of favorite lists open (a full one dim, saying so); a filled star's one way out; its hover (the list it is in).
+    for name in STARS {
+        let mut snapshot = with_favorites(&base);
+        if name == "launcher-where-previous-star-hover" {
+            snapshot.world_favorites.busy = None;
+        }
+        scenarios.push(Scenario {
+            name,
+            page: Page::Home,
+            snapshot,
+            frames: 100,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: (name == "launcher-where-previous-star-hover").then_some(pos2(948.0, 362.0)),
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
+    // Batch 1129 E1/E2: Home's launch options (the dialog; options of the profile's own, with the button's dot; what cannot be
+    // given) and Customize under the pointer.
+    let mut chosen = base.clone();
+    chosen.settings.launch.choose(
+        0,
+        orbiters_core::vrchat_launch::LaunchOptions {
+            fps: Some(144),
+            monitor: Some(2),
+            fullscreen: Some(true),
+            watch_worlds: true,
+            debug_gui: true,
+            video_decoding: Some(orbiters_core::vrchat_launch::VideoDecoding::Hardware),
+            extra: "--sample-flag".into(),
+            ..Default::default()
+        },
+    );
+    for (name, snapshot, pointer) in [
+        ("launcher-options", base.clone(), None),
+        ("launcher-options-changed", chosen.clone(), None),
+        ("launcher-options-problem", base.clone(), None),
+        ("launcher-options-dot", chosen, None),
+        ("launcher-customize", base.clone(), Some(OPTIONS_CUSTOMIZE)),
+    ] {
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll: 0.0, world: None, home: None, library: None });
+    }
     for name in NAMES {
         scenarios.push(Scenario {
             name,
@@ -198,6 +282,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         });
     }
 }
+
+/// Where the pointer is for Home's Customize (its hint), in a 1440 × 900 window.
+const OPTIONS_CUSTOMIZE: egui::Pos2 = egui::Pos2 { x: 960.0, y: 92.0 };
 
 /// REQUEST20 2's pictures: Where with an invite, an event, the last instance and the places visited most
 /// ("launcher-where"; its second page; a card chosen; a new instance's kind changed and its list open; one being
@@ -240,6 +327,29 @@ pub(super) const PREVIOUS: [&str; 10] = [
     "launcher-where-previous-new",
     "launcher-where-previous-signed-out",
 ];
+
+/// Batch 1129 D: Previous instances' stars ([`with_favorites`]).
+pub(super) const STARS: [&str; 4] = ["launcher-where-previous-stars", "launcher-where-previous-star-list", "launcher-where-previous-star-remove", "launcher-where-previous-star-hover"];
+
+/// Made-up world favorites of the sample's VRChat account: two of the history's worlds in "Cozy spots", a list that is full, two more.
+fn with_favorites(base: &crate::state::Snapshot) -> crate::state::Snapshot {
+    use orbiters_core::vrchat_api::WorldFavorite;
+    let mut s = base.clone();
+    let world = |n: u64| format!("wrld_00000000-0000-4000-8000-{:012}", n);
+    let mut worlds: Vec<WorldFavorite> = [401u64, 404].iter().map(|&n| WorldFavorite { id: format!("fvrt_{n}"), world: world(n), group: "worlds1".into() }).collect();
+    worlds.extend((0..orbiters_core::vrchat_api::WORLD_GROUP_MOST as u64).map(|n| WorldFavorite { id: format!("fvrt_full{n}"), world: world(900 + n), group: "worlds3".into() }));
+    s.world_favorites = crate::controller::world_favorites::Status {
+        // The account the sheet's stars are staged for ([`stage_previous`]).
+        user: Some("usr_00000000-0000-4000-8000-000000000000".into()),
+        groups: vec![("worlds1".into(), "Cozy spots".into()), ("worlds2".into(), "Games night".into()), ("worlds3".into(), "Archive".into()), ("worlds4".into(), "worlds4".into())],
+        worlds,
+        read: true,
+        // A press under way on one more.
+        busy: Some(world(402)),
+        ..Default::default()
+    };
+    s
+}
 
 /// REQUEST23: Select in Request's place on a friend whose instance takes the account without asking: their row under
 /// the pointer, beside one that keeps Request; their profile, and one that keeps Request invite; Home while VRChat is
@@ -289,6 +399,9 @@ fn stage_previous(ctx: &egui::Context, state: &mut crate::pages::launcher::State
         "launcher-where-previous-new" => stand(0, Verified::Unverified, true),
         "launcher-where-previous-signed-out" => stand(2, Verified::Unverified, true),
         _ => {}
+    }
+    if STARS.contains(&name) {
+        state.places.previous.stand_in_account("usr_00000000-0000-4000-8000-000000000000");
     }
     let _ = ctx;
 }
@@ -474,7 +587,7 @@ pub(super) fn data(name: &str) -> LauncherState {
     let mut s = sample();
     more_people(&mut s);
     // REQUEST20 2: the invite's world is the sketch's "Chill House"; signed out of VRChat, Play alone and no list's places.
-    if WHERE.contains(&name) || PREVIOUS.contains(&name) {
+    if WHERE.contains(&name) || PREVIOUS.contains(&name) || STARS.contains(&name) {
         if let Some(place) = s.invites.iter_mut().find(|i| i.kind == InviteKind::Invite).and_then(|i| i.place.as_mut()) {
             place.world_name = "Chill House".into();
         }
@@ -589,6 +702,25 @@ pub(super) fn data(name: &str) -> LauncherState {
         }
         let groups: Vec<(String, String)> = s.groups.iter().filter(|g| g.kind == GroupKind::Favourite).map(|g| (g.id.clone(), g.name.clone())).collect();
         orbiters_core::launcher_feed::regroup(&mut s, &groups);
+    }
+    // Batch 1129 B: what the service says of a list that does not follow VRChat.
+    let behind = |since: i64, why: BehindWhy| Some(Behind { since: Some(since), why });
+    match name {
+        "launcher-behind-orbiters" | "launcher-behind-hover" => {
+            s.kept = Some(NOW - 2 * 86_400 - 3_000);
+            s.behind = behind(NOW - 2 * 86_400 - 3_000, BehindWhy::Orbiters);
+        }
+        "launcher-behind-vrchat" => s.behind = behind(NOW - 3 * 3_600, BehindWhy::Vrchat(orbiters_core::vrchat_api::Error::Unavailable.to_string())),
+        "launcher-behind-live" => s.behind = behind(NOW - 14 * 60, BehindWhy::Live),
+        "launcher-behind-connecting" => {
+            s.kept = Some(NOW - 40 * 60);
+            s.behind = behind(NOW - 40 * 60, BehindWhy::Connecting);
+        }
+        // VRChat ended the session: its list was put away (nobody's), Play alone.
+        "launcher-session-ended" => {
+            s = LauncherState { possible: Possible { play: true, ..Default::default() }, ..LauncherState::default() };
+        }
+        _ => {}
     }
     if name == "launcher-database" || name == "launcher-sections-copy" {
         // A VRCX copy: who and what was last known, nothing live.
@@ -800,7 +932,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
             _ => {}
         }
         // Where (REQUEST20 2) reads nothing in pictures: its own places, or none.
-        if WHERE.contains(&name) || PREVIOUS.contains(&name) || SELECT.contains(&name) {
+        if WHERE.contains(&name) || PREVIOUS.contains(&name) || SELECT.contains(&name) || STARS.contains(&name) {
             stage_where(ctx, state, name, t);
             if name.starts_with("launcher-where-previous") {
                 stage_previous(ctx, state, name);
@@ -854,6 +986,8 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
             state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
         }
         "launcher-small-drawer" if f == 30 => state.open_drawer(ctx),
+        "launcher-options" | "launcher-options-changed" if f == 30 => state.stand_in_options(None),
+        "launcher-options-problem" if f == 30 => state.stand_in_options(Some("--sample-flag --profile=2")),
         "launcher-profiles" | "launcher-small-profiles" | "launcher-profile-starting" | "launcher-where-unknown-profile" if f == 1 => state.stand_in_profile(1),
         "launcher-stale" | "launcher-small-stale" if f == 10 => state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0))),
         "launcher-stale" | "launcher-small-stale" if f == 40 => state.stand_in_login(None),
@@ -865,6 +999,13 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
         "launcher-mine-status" if f == 30 => state.mine.stand_in_status_list(ctx),
         "launcher-mine-icons" if f == 30 => state.mine.stand_in_picker(false, false, Rect::NOTHING, t),
         "launcher-where-kind-list" if f == 30 => state.places.stand_in_kind_list(ctx, &format!("often:wrld_00000000-0000-4000-8000-{:012}", 301)),
+        // The star of the first row (a world in no list), and of the second (in "Cozy spots"), opened.
+        "launcher-where-previous-star-list" if f == 40 => {
+            orbiters_ui::popup::open(ctx, egui::Id::unique(("where-previous-star", previous_rows()[0].world_id.as_str())).with("list"));
+        }
+        "launcher-where-previous-star-remove" if f == 40 => {
+            orbiters_ui::popup::open(ctx, egui::Id::unique(("where-previous-star", previous_rows()[1].world_id.as_str())).with("list"));
+        }
         "launcher-where-previous-kind-list" if f == 40 => {
             let first = &previous_rows()[0];
             orbiters_ui::popup::open(ctx, egui::Id::unique(("where-previous-kind", first.location())).with("list"));

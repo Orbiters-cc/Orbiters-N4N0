@@ -68,6 +68,9 @@ pub struct Service {
     /// Which link opened the Ask N4N0 page and has not closed it.
     ask: Mutex<TalkHolder>,
     quitting: AtomicBool,
+    /// This service is the app's own process ([`run`]): its Quit ends every program of the app (`crate::children`) and the
+    /// process itself, however long what it waits for takes. A test's, `--link-smoke`'s or `--idle-service`'s is not.
+    the_app: AtomicBool,
     /// File work being done now on the links' work threads; Quit waits for it, bounded, and none starts after
     /// (verify2-controller).
     file_work: Mutex<usize>,
@@ -107,6 +110,7 @@ impl Service {
             talk: Mutex::new(TalkHolder::default()),
             ask: Mutex::new(TalkHolder::default()),
             quitting: AtomicBool::new(false),
+            the_app: AtomicBool::new(false),
             file_work: Mutex::new(0),
             file_work_done: std::sync::Condvar::new(),
             usage: Arc::default(),
@@ -143,6 +147,10 @@ impl Service {
     /// The service's own looks, each on a thread: the overlay and the panels' processes, tracking smoothing, Windows' sound
     /// devices while SteamVR runs, a recording's coverage on the desktop.
     pub(crate) fn keep(self: &Arc<Self>) -> std::io::Result<()> {
+        // A sandboxed service starts nothing that reaches a game or the computer's sound (`run`).
+        if crate::children::sandboxed_service().is_some() {
+            return Ok(());
+        }
         let svc = self.clone();
         let rest = self.ctl.rest("overlay-keeper", |s| {
             (s.vrchat.running, s.vrchat.remote, s.steamvr.running, s.steamvr.pid, s.launcher.desktop_game, controller::rest::Part::of(&s.settings), s.n4n0.desktop_mode)
@@ -226,14 +234,17 @@ impl Service {
         if splash {
             cmd.arg("--splash");
         }
+        // A sandboxed service's window works over its folder, and does not take the foreground from the person.
+        if let Some(root) = crate::children::sandboxed_service() {
+            cmd.arg("--sandbox").arg(root).arg("--no-focus");
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console for debug builds
         }
-        match cmd.spawn() {
+        match crate::children::start(&mut cmd, "window", crate::children::Tie::Job) {
             Ok(child) => {
-                crate::worker::keep_with_service(&child);
                 allow_foreground(child.id());
                 crate::perf::keeper().locked().role(child.id(), "window");
                 *window = Some((child, Instant::now()));
@@ -373,9 +384,8 @@ impl Service {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        match cmd.spawn() {
+        match crate::children::start(&mut cmd, "overlay", crate::children::Tie::Job) {
             Ok(child) => {
-                crate::worker::keep_with_service(&child);
                 crate::perf::keeper().locked().role(child.id(), "overlay");
                 self.overlay_after_quit.locked().started(Some(session));
                 *overlay = Some((child, Instant::now(), Some(session), failures, errors));
@@ -411,9 +421,8 @@ impl Service {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        match cmd.spawn() {
+        match crate::children::start(&mut cmd, "orbit-desktop", crate::children::Tie::Job) {
             Ok(child) => {
-                crate::worker::keep_with_service(&child);
                 crate::perf::keeper().locked().role(child.id(), "orbit-desktop");
                 *orbit = Some((child, Instant::now()));
             }
@@ -421,10 +430,21 @@ impl Service {
         }
     }
 
-    /// Closes every window, stops the worker (it finishes a running session) and leaves.
+    /// Closes every window, stops the worker (it finishes a running session) and leaves. In the app's own process
+    /// ([`Service::the_app`]) every program of the app goes with it, for good (batch 1129 A): nothing of the app starts from
+    /// the first moment, the tray's icon goes at once, what has not left once the service is done is ended, and a Quit
+    /// that cannot finish within [`QUIT_LIMIT`] (something hangs) ends the app's programs and the process all the same.
     pub fn quit(&self) {
         if self.quitting.swap(true, Ordering::Relaxed) {
             return;
+        }
+        let the_app = self.the_app.load(Ordering::Relaxed);
+        if the_app {
+            // No keeper, sibling, worker's end or timer starts a program of the app from now on.
+            crate::children::begin_quit();
+            #[cfg(windows)]
+            post_to_tray(self.main_thread, TRAY_GOES);
+            leave_anyway_after(quit_limit());
         }
         for link in self.links.locked().iter() {
             link.mailbox.post(ToClient::Close);
@@ -442,8 +462,17 @@ impl Service {
             running = self.file_work_done.wait_timeout_locked(running, left).0;
         }
         drop(running);
-        self.ctl.booster_quit();
+        if crate::children::sandboxed_service().is_none() {
+            self.ctl.booster_quit();
+        }
         self.ctl.shutdown();
+        if the_app {
+            // The windows and the overlay were told to close first, the workers were asked to leave: what is still there
+            // now (one that hangs) is ended, by its own handle.
+            for (pid, what) in crate::children::end_all(LEAVE_WITHIN) {
+                log_warn!("quitting: {what} (process {pid}) had not left; ended", what = what, pid = pid); // i18n: not shown (a log's line)
+            }
+        }
         #[cfg(windows)]
         unsafe {
             use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -517,6 +546,8 @@ impl Service {
             ToService::KeepWindowOpen { id } => ctl.keep_window_open(id),
             ToService::SharedView { command, epoch } => ctl.shared_view(command, epoch),
             ToService::SwitchDemoAvatar => ctl.switch_demo_avatar(),
+            ToService::WorldFavoritesRead => ctl.world_favorites_read(),
+            ToService::WorldFavorite { world, group, on } => ctl.world_favorite(world, group, on),
             ToService::StopCapture => report(ctl.stop_capture(controller::StopOf::Person)),
             ToService::Pause { paused } => report(ctl.pause_capture(paused)),
             ToService::ChooseVrchat { pid } => report(ctl.choose_vrchat(pid)),
@@ -919,6 +950,57 @@ fn is_atomic_temporary(name: &str) -> bool {
     !file.is_empty() && digits(pid) && digits(serial)
 }
 
+/// How long Quit may take in all before the app's programs and its process are ended anyway: past every wait it makes on
+/// purpose (a file operation, 20 s; the capture worker saving a recording, 30 s; a reconstruction pausing, 10 s).
+const QUIT_LIMIT: Duration = Duration::from_secs(75);
+/// How long a program of the app has to leave once the service is done, before it is ended.
+const LEAVE_WITHIN: Duration = Duration::from_secs(5);
+
+/// [`QUIT_LIMIT`]; a development build's test may shorten it (`ORBITERS_TEST_QUIT_LIMIT_S`, quit.rs).
+fn quit_limit() -> Duration {
+    let asked = cfg!(debug_assertions).then(|| std::env::var("ORBITERS_TEST_QUIT_LIMIT_S").ok()?.parse::<u64>().ok()).flatten();
+    asked.map_or(QUIT_LIMIT, Duration::from_secs)
+}
+
+/// A Quit that has not ended the process by `limit` (something it waits for hangs) ends every program of the app and the
+/// process itself: no destructor, no exit handler (a thread that hangs may hold what they would need).
+fn leave_anyway_after(limit: Duration) {
+    std::thread::Builder::new()
+        .name("quit-limit".into())
+        .spawn(move || {
+            std::thread::sleep(limit);
+            log_warn!("quitting took more than {} s: what of the app still runs is ended, and the app with it", limit.as_secs()); // i18n: not shown (a log's line)
+            for (pid, what) in crate::children::end_all(Duration::ZERO) {
+                log_warn!("quitting: {what} (process {pid}) ended", what = what, pid = pid); // i18n: not shown (a log's line)
+            }
+            orbiters_core::app_log::flush(Duration::from_secs(1));
+            #[cfg(windows)]
+            // SAFETY: ends this very process.
+            unsafe {
+                let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
+            }
+            #[cfg(unix)]
+            // SAFETY: ends this very process at once.
+            unsafe {
+                libc::_exit(0)
+            }
+        })
+        .or_log("a thread could not be started");
+}
+
+/// The tray's loop: its icon goes (Quit began).
+#[cfg(windows)]
+const TRAY_GOES: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
+
+#[cfg(windows)]
+fn post_to_tray(main_thread: u32, message: u32) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    // SAFETY: a plain message to this process's main thread.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(main_thread, message, WPARAM(0), LPARAM(0));
+    }
+}
+
 /// How long Quit waits for a file operation under way.
 const FILE_WORK_AT_QUIT: Duration = Duration::from_secs(20);
 
@@ -1140,7 +1222,17 @@ fn allow_foreground(pid: u32) {
 }
 
 /// Runs the service until Quit. `hidden` starts in the tray without opening the window.
+///
+/// With `--hidden --sandbox <folder>` (`children::sandboxed_service`) it is a whole app of its own over that folder, for the
+/// test of Quit (quit.rs) and the measurement of what the app holds with its window closed: its own single instance, its
+/// programs started over the same folder, and nothing of what reaches beyond it: no tray icon, keyboard hook, network
+/// listening, FPS booster, SteamVR overlay or panels around VRChat's menus, sound devices or SteamVR start. It refuses to
+/// start beside VRChat or SteamVR.
 pub fn run(hidden: bool) -> anyhow::Result<()> {
+    if crate::children::sandboxed_service().is_some() {
+        crate::children::require_idle_host()?;
+        std::env::set_var("ORBITERS_NO_NETWORK_LISTENING", "1");
+    }
     // A second launch shows the window instead (or quits the app with `--quit`); a hidden one (Windows or SteamVR
     // starting the app while it runs) changes nothing.
     let slot: Arc<Mutex<Option<Arc<Service>>>> = Arc::default();
@@ -1173,7 +1265,9 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
     std::fs::create_dir_all(&settings.raw_captures_dir).or_log("a folder could not be made");
     let ctl = Controller::new(settings);
     // What an earlier run of the FPS booster left comes back before anything else starts.
-    ctl.start_booster();
+    if crate::children::sandboxed_service().is_none() {
+        ctl.start_booster();
+    }
     // What writes killed between their temporary file and its rename left beside the settings (REL-14 c).
     if let Some(dir) = orbiters_core::paths::settings_file().parent().map(std::path::Path::to_path_buf) {
         std::thread::Builder::new().name("tmp-sweep".into()).spawn(move || {
@@ -1188,6 +1282,7 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
     #[cfg(not(windows))]
     let (quit_tx, quit_rx) = mpsc::channel();
     let service = Service::around(ctl, endpoint, std::env::current_exe()?);
+    service.the_app.store(true, Ordering::Relaxed);
     #[cfg(not(windows))]
     {
         *service.quit_tx.locked() = Some(quit_tx);
@@ -1250,8 +1345,9 @@ fn tray_loop(service: &Arc<Service>) -> anyhow::Result<()> {
     use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, PostThreadMessageW, TranslateMessage, MSG, WM_APP};
     const CAPTURE_CHANGED: u32 = WM_APP + 1;
 
-    let mut tray = match crate::tray::Tray::new(service.clone()) {
-        Ok(t) => Some(t),
+    // A sandboxed service (`run`) shows no icon beside the person's app.
+    let mut tray = match crate::children::sandboxed_service().map_or_else(|| crate::tray::Tray::new(service.clone()).map(Some), |_| Ok(None)) {
+        Ok(t) => t,
         Err(e) => {
             log_warn!("tray icon: {e}", e = e);
             None
@@ -1287,6 +1383,11 @@ fn tray_loop(service: &Arc<Service>) -> anyhow::Result<()> {
             if let Some(t) = tray.as_mut() {
                 t.update(msg.wParam.0 != 0);
             }
+            continue;
+        }
+        // Quit began: the icon goes at once, while the service saves what it records and its programs leave.
+        if msg.message == TRAY_GOES {
+            tray = None;
             continue;
         }
         unsafe {
@@ -1553,7 +1654,7 @@ pub(crate) mod tests {
     }
 
     fn said(text: &str) -> N4n0Line {
-        N4n0Line { who: N4n0Who::N4n0, text: text.into(), at_ms: 1, streaming: false }
+        N4n0Line { who: N4n0Who::N4n0, text: text.into(), at_ms: 1, streaming: false, refs: Vec::new() }
     }
 
     fn whole(snapshot: &crate::state::Snapshot) -> serde_json::Value {
@@ -1643,7 +1744,7 @@ pub(crate) mod tests {
                 s.account.state = crate::state::AccountState::SignedIn { username: format!("member-{round}") };
                 s.n4n0.calls.picked = round as usize;
                 if round % 50 == 0 {
-                    s.n4n0.lines.push(crate::state::N4n0Line { who: crate::state::N4n0Who::You, text: format!("line {round}"), at_ms: round as u64, streaming: false });
+                    s.n4n0.lines.push(crate::state::N4n0Line { who: crate::state::N4n0Who::You, text: format!("line {round}"), at_ms: round as u64, streaming: false, refs: Vec::new() });
                 }
             });
             // Whatever state a client holds meanwhile is one the service published: the two parts agree.

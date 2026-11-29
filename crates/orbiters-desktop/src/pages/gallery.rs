@@ -441,6 +441,7 @@ impl State {
             "gallery-friends",
             "gallery-friends-error",
             "gallery-friends-search",
+            "gallery-friends-there",
             "gallery-explicit",
             "gallery-error",
             "gallery-picture",
@@ -557,6 +558,21 @@ impl State {
     /// What the last drag copied, said by the bar (screenshots).
     pub fn stage_copied(&mut self, ctx: &egui::Context, text: &str) {
         self.select.stage_said(ctx, text);
+    }
+
+    /// Screenshots: the open window's Copy just pressed, the bar saying so over it (the clipboard is not written).
+    pub fn stage_window_copied(&mut self, ctx: &egui::Context) {
+        let what = self.dialog.as_ref().map(|d| if d.entry.is_picture() { tr_n("a picture", "{count} pictures", 1) } else { tr_n("a 3D capture", "{count} 3D captures", 1) });
+        if let Some(what) = what {
+            self.select.stage_said_from_window(ctx, &tr!("Copied {what} to the clipboard", what = what));
+        }
+    }
+
+    /// Screenshots: the open window's picture menu, as a right press on its picture opens it.
+    pub fn stage_window_menu(&mut self, ctx: &egui::Context) {
+        if let Some(d) = self.dialog.as_ref() {
+            d.stage_picture_menu(ctx);
+        }
     }
 
     /// Copy public link was just pressed in the open window (screenshots).
@@ -1481,6 +1497,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         if std::mem::take(&mut d.dragged) {
             let payload = super::gallery_select::window_payload(&entries, &d.entry, d.layers.card_key(&d.entry));
             state.select.carry(&ctx, &payload);
+        }
+        // Copy in the window (its button, its picture's menu): what a drag out of it hands out, and the picture itself.
+        if std::mem::take(&mut d.copy_asked) {
+            let payload = super::gallery_select::window_payload(&entries, &d.entry, d.layers.card_key(&d.entry));
+            state.select.copy_from_window(&ctx, &payload, &entries);
         }
         if d.changed {
             state.shown_key = None;

@@ -666,6 +666,7 @@ impl State {
         self.switches += 1;
         self.panel_closing = false;
         self.scroll_to_packages = false;
+        self.u6.unfolded = None;
         if !self.fixture {
             self.view.packages.clear();
             self.git = None;

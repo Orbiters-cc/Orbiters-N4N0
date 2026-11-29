@@ -258,6 +258,7 @@ pub struct Controller {
     calls: Mutex<calls::CallsRuntime>,
     /// The avatar gun: its parameters, the event stream, shots, hits and the change (controller/avatar_gun.rs).
     avatar_gun: Mutex<avatar_gun::Runtime>,
+    world_favorites: Mutex<world_favorites::Runtime>,
     shared_view: Mutex<shared_view::SharedRuntime>,
     /// Updates of an installed app (controller/update.rs).
     updates: Mutex<update::UpdateRuntime>,
@@ -597,6 +598,8 @@ pub mod shared_inbox;
 mod window_rest;
 mod world_captures;
 mod world_feedback;
+pub mod world_favorites;
+pub mod notice_switch;
 pub use account::open_url;
 pub(crate) use maps::{prepare as prepare_upload, Prepared};
 
@@ -695,6 +698,7 @@ impl Controller {
             // (Counted on from the moment it starts: a press that waited in a window since before is for no call of now.)
             calls: Mutex::new(calls::CallsRuntime::from(if cfg!(test) { 0 } else { orbiters_n4n0::unix_ms() })),
             avatar_gun: Mutex::new(avatar_gun::Runtime::default()),
+            world_favorites: Mutex::new(world_favorites::Runtime::default()),
             shared_view: Mutex::new(shared_view::SharedRuntime::default()),
             updates: Mutex::new(update::UpdateRuntime::default()),
             cleanup: Mutex::new(cleanup::CleanupRuntime::default()),
@@ -755,7 +759,10 @@ impl Controller {
         }
         // The computer's keyboard for N4N0's menu keyboard: its keys go to N4N0, off the hook's thread.
         let (tx, rx) = mpsc::channel();
-        crate::keys::start(tx);
+        // Not in a sandboxed service (service::run): the computer's keyboard is the person's app's.
+        if crate::children::sandboxed_service().is_none() {
+            crate::keys::start(tx);
+        }
         let ctl = Arc::downgrade(self);
         std::thread::Builder::new().name("keys".into()).spawn(move || {
             while let Ok(key) = rx.recv() {
@@ -1870,6 +1877,8 @@ impl Controller {
             s.worn_kit=kit;
             changed
         });
+        // Worn with the kit: remembered, the world notice's switch offers the last one worn (batch 1129 D).
+        if let (Some(true), Some(avatar)) = (kit, epoch.1.as_deref()) { notice_switch::remember_worn(avatar); }
         true
     }
 
@@ -2663,6 +2672,10 @@ impl Controller {
     /// still tell VRChat; OSC then stops before the worker leaves, so VRChat's echo of the record toggle starts or
     /// stops nothing, and nothing queued starts once the capture or the running reconstruction ends.
     pub fn shutdown(self: &Shared) {
+        // A test of Quit: a service whose teardown hangs (Service::quit's limit ends it).
+        if crate::children::test_hang("service") {
+            crate::children::hang_here();
+        }
         self.osc_generation.fetch_add(1,Ordering::AcqRel);
         self.stop_bridge();
         self.pending_start.locked().take();

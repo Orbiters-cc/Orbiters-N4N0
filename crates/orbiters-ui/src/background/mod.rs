@@ -23,6 +23,7 @@ pub enum Scene {
     #[default]
     None,
     AeroShards,
+    NeonGlyphs,
     Grainient,
     GradientWaves,
     PatternWaves,
@@ -31,13 +32,14 @@ pub enum Scene {
 }
 
 impl Scene {
-    pub const ALL: [Scene; 7] = [Scene::None, Scene::AeroShards, Scene::Grainient, Scene::GradientWaves, Scene::PatternWaves, Scene::GradientAscii, Scene::WindowLight];
+    pub const ALL: [Scene; 8] = [Scene::None, Scene::AeroShards, Scene::NeonGlyphs, Scene::Grainient, Scene::GradientWaves, Scene::PatternWaves, Scene::GradientAscii, Scene::WindowLight];
 
     /// The website's id.
     pub fn id(self) -> &'static str {
         match self {
             Scene::None => "none",
             Scene::AeroShards => "aero-shards",
+            Scene::NeonGlyphs => "neon-glyphs",
             Scene::Grainient => "grainient",
             Scene::GradientWaves => "gradient-waves",
             Scene::PatternWaves => "pattern-waves",
@@ -55,6 +57,8 @@ impl Scene {
         match self {
             Scene::WindowLight => 0.58,
             Scene::GradientAscii => 0.5,
+            // Few small lights at a time vanish under less (the website's, `personalization.css`).
+            Scene::NeonGlyphs => 0.72,
             _ => 0.38,
         }
     }
@@ -63,6 +67,8 @@ impl Scene {
     pub fn colors(self) -> [Color32; 3] {
         match self {
             Scene::WindowLight => [Color32::from_rgb(0x07, 0x06, 0x0b), Color32::from_rgb(0x8f, 0x7f, 0xf0), Color32::from_rgb(0x24, 0x1a, 0x45)],
+            // The website's (`backgroundCatalog.js`): its ground, react-bits' cyan and pink.
+            Scene::NeonGlyphs => [Color32::from_rgb(0x07, 0x06, 0x0d), Color32::from_rgb(0x6f, 0xd6, 0xf7), Color32::from_rgb(0xea, 0x6f, 0xe0)],
             _ => [Color32::from_rgb(0x12, 0x0f, 0x17), Color32::from_rgb(0x89, 0x6a, 0xbd), Color32::from_rgb(0xa8, 0x55, 0xf7)],
         }
     }
@@ -96,6 +102,9 @@ impl Backdrop {
             Scene::GradientAscii => brightest(&[lit(c, 0.85), a, b]),
             // Lit facets and their bloom.
             Scene::AeroShards => brightest(&[lit(c, 0.4), a, b]),
+            // Small glyphs, few at a time: a word lies over one or two of them and the dark between, so what it lies on is
+            // the glyphs' colours halfway to the ground.
+            Scene::NeonGlyphs => brightest(&[crate::theme::mix(b, a, 0.45), crate::theme::mix(c, a, 0.45)]),
             // Its contrast pushes the brighter colours up.
             Scene::Grainient => brightest(&[lit(a, 0.15), lit(b, 0.15), lit(c, 0.15)]),
             Scene::WindowLight => lit(b, 0.2),
@@ -111,13 +120,22 @@ impl Backdrop {
         if self.scene == Scene::None {
             return (0.0, tokens.ink_950);
         }
-        let page = tokens.ink_950;
-        // The wash is a quarter at the top of the window: least where the page's headings are.
-        let washed = crate::theme::mix(self.peak(), page, 0.25);
-        let seen = crate::theme::mix(page, washed, self.scene.opacity());
-        let veil = look::veil_for(tokens.fg_2, seen, look::AA);
-        (veil, look::over(crate::theme::black(veil), seen))
+        under_peak(self.peak(), self.scene.opacity(), tokens)
     }
+}
+
+/// How present a picture of the person's own is behind a page, before the wash and the veil every background has.
+pub const PICTURE_OPACITY: f32 = 0.7;
+
+/// [`Backdrop::under`] for anything laid at `opacity` whose brightest, over the width of a word, is `peak` (a picture of the
+/// person's own): the same rule.
+pub fn under_peak(peak: Color32, opacity: f32, tokens: &look::Tokens) -> (f32, Color32) {
+    let page = tokens.ink_950;
+    // The wash is a quarter at the top of the window: least where the page's headings are.
+    let washed = crate::theme::mix(peak, page, 0.25);
+    let seen = crate::theme::mix(page, washed, opacity);
+    let veil = look::veil_for(tokens.fg_2, seen, look::AA);
+    (veil, look::over(crate::theme::black(veil), seen))
 }
 
 /// Where a scene's motion is.
@@ -127,10 +145,18 @@ pub struct Time {
     pub moved: f64,
     /// Its still frame: what it shows with reduced motion (the website's, where it has one).
     pub still: bool,
+    /// Where the pointer is over the window, from its middle (-0.5 to 0.5 across and down), while it is there and the window
+    /// in front; nothing otherwise. Aero Shards leans its camera toward it (react-bits' parallax).
+    pub lean: [f32; 2],
 }
 
 impl Time {
-    pub const STILL: Time = Time { moved: 0.0, still: true };
+    pub const STILL: Time = Time { moved: 0.0, still: true, lean: [0.0; 2] };
+
+    /// Moved for `moved` seconds, with no pointer to lean toward.
+    pub const fn moved(moved: f64) -> Time {
+        Time { moved, still: false, lean: [0.0; 2] }
+    }
 }
 
 /// How it is laid.
@@ -156,7 +182,10 @@ impl Scene {
     /// How often it is drawn a second while it moves, at most: the slow ones look the same at a third fewer frames.
     pub fn fps(self) -> f64 {
         match self {
-            Scene::AeroShards => 30.0,
+            // Its ribbons flow slowly: twenty pictures a second keep them smooth (react-bits draws sixty, each a glass prism per pixel).
+            Scene::AeroShards => 20.0,
+            // Its glyphs drift slowly and change a few times a second; each picture is the costliest.
+            Scene::NeonGlyphs => 15.0,
             _ => 20.0,
         }
     }
@@ -460,11 +489,11 @@ mod tests {
         for scene in Scene::ALL.into_iter().skip(1) {
             let b = Backdrop::of(scene);
             let before = run(&mut gpu, 200.0, None).0 .0;
-            let ((n, held), first) = run(&mut gpu, 200.0, Some((b, Time { moved: 3.0, still: false })));
+            let ((n, held), first) = run(&mut gpu, 200.0, Some((b, Time::moved(3.0))));
             assert_eq!((n - before, held), (1, 1), "{scene:?}");
             assert!(first.pixels.iter().any(|p| p.r() as u32 + p.g() as u32 + p.b() as u32 > 24), "{scene:?} draws something");
-            assert_eq!(run(&mut gpu, 200.0, Some((b, Time { moved: 3.001, still: false }))).0 .0, n, "{scene:?}: the page alone drew again");
-            assert_eq!(run(&mut gpu, 200.0, Some((b, Time { moved: 3.2, still: false }))).0 .0, n + 1, "{scene:?}: it moved");
+            assert_eq!(run(&mut gpu, 200.0, Some((b, Time::moved(3.001)))).0 .0, n, "{scene:?}: the page alone drew again");
+            assert_eq!(run(&mut gpu, 200.0, Some((b, Time::moved(3.2)))).0 .0, n + 1, "{scene:?}: it moved");
             assert_eq!(run(&mut gpu, 200.0, Some((b, Time::STILL))).0 .0, n + 2);
             assert_eq!(run(&mut gpu, 200.0, Some((b, Time::STILL))).0 .0, n + 2, "{scene:?}: its still frame stands");
             assert_eq!(run(&mut gpu, 220.0, Some((b, Time::STILL))).0 .0, n + 3, "{scene:?}: another size");

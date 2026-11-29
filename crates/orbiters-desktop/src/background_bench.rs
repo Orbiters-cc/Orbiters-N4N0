@@ -50,7 +50,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             let mut alone = Alone::new(&device);
             let mut times = Vec::new();
             for n in 0..frames + 20 {
-                let time = Time { moved: 6.0 + f64::from(n) / scene.fps(), still: false };
+                let time = Time::moved(6.0 + f64::from(n) / scene.fps());
                 let mut encoder = device.create_command_encoder(&Default::default());
                 encoder.write_timestamp(&queries, 0);
                 alone.draw(&device, &queue, &mut encoder, &backdrop, time, size, 1.0).context("the scene was not drawn")?;
@@ -84,7 +84,7 @@ fn save(folder: &std::path::Path, size: [f32; 2], at: f64) -> anyhow::Result<()>
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1]));
     for scene in Scene::ALL.into_iter().skip(1) {
         let b = Backdrop::of(scene);
-        let moving = Time { moved: at, still: false };
+        let moving = Time::moved(at);
         let veil = b.under(&orbiters_ui::look::Tokens::ORBITERS).0;
         let veiled = Laid { veil, ..Laid::PAGE };
         for (name, time, laid) in [("scene", moving, Laid { picture: true, ..Laid::PAGE }), ("still", Time::STILL, Laid { picture: true, ..Laid::PAGE }), ("behind-a-page", moving, Laid::PAGE), ("behind-a-page-with-the-veil", moving, veiled)] {

@@ -1,0 +1,1 @@
+# Batch 2026-11-29, stream C: the hold time of VRChat's menu button (its strings live in settings.rs and settings_registry.rs, covered by their areas).

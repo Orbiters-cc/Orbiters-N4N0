@@ -11,7 +11,9 @@ extern crate orbiters_core;
 
 mod app;
 mod appearance;
+mod wallpaper_picture;
 mod chat_bar;
+mod children;
 mod audio_devices;
 mod backend;
 mod background_bench;
@@ -23,6 +25,7 @@ mod controller;
 mod coverage_window;
 mod device;
 mod drag_out;
+mod drop_link;
 mod gpu;
 mod harness;
 mod idle_frames;
@@ -71,6 +74,7 @@ mod avatar_gun_picker;
 mod avatar_gun_ui;
 mod wake_offer;
 mod world_notice;
+mod world_favorites;
 mod window_rest;
 mod worlds;
 mod window;
@@ -78,6 +82,8 @@ mod words;
 mod worker;
 #[cfg(test)]
 mod layers;
+#[cfg(test)]
+mod quit_tests;
 #[cfg(test)]
 mod unseen;
 #[cfg(test)]
@@ -187,6 +193,11 @@ fn main() -> anyhow::Result<()> {
         Some("--bridge-lab") => bridge::lab::run(&args[1..]),
         Some("--quit") => {
             single::signal(single::Request::Quit);
+            Ok(())
+        }
+        // As a second launch does: the running app's window (a sandboxed service's, with `--sandbox`).
+        Some("--show") => {
+            single::signal(single::Request::Show);
             Ok(())
         }
         _ => service::run(args.iter().any(|a| a == "--hidden")),

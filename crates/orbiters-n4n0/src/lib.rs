@@ -11,6 +11,7 @@
 
 mod assistant;
 mod captures;
+pub mod cited;
 mod conversation;
 mod command;
 mod feedback;

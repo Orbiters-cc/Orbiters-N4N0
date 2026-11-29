@@ -1,0 +1,3 @@
+# The texts of batch 1129, stream I (N4N0's answers show real things), in files of other areas; and the files it adds.
+crates/orbiters-desktop/src/chat_bar/cards.rs
+crates/orbiters-n4n0/src/cited.rs

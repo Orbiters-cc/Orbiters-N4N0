@@ -80,6 +80,9 @@ pub enum Origin {
     Recent,
     /// Select on a friend (REQUEST23): who, and the world's picture as their row shows it.
     Friend { id: String, name: String, picture: Option<String> },
+    /// A world or an instance one of N4N0's answers named, chosen on its card in the chat (batch 1129 I): what a previous
+    /// instance is, with no visit of its own to tell.
+    N4n0,
 }
 
 /// What is known of a [`Destination::Instance`] (of nothing else: the rest needs no check).
@@ -316,7 +319,7 @@ impl Desk {
         *self.fence.locked() = generation;
         self.pending = None;
         self.creating = None;
-        if let (Some(visit), Origin::Previous | Origin::Friend { .. }) = (destination.visit(), &origin) {
+        if let (Some(visit), Origin::Previous | Origin::Friend { .. } | Origin::N4n0) = (destination.visit(), &origin) {
             self.offer = Some(Offer { visit: visit.clone(), origin: origin.clone() });
         }
         self.selection = Selection { destination, origin, verified, generation };

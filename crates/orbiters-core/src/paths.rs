@@ -212,6 +212,12 @@ pub fn avatars_dir() -> PathBuf {
     shared_with_unity_root().join("Avatars")
 }
 
+/// The pictures a person chose as the window's background (Settings, Appearance), copied here at a sensible size: theirs,
+/// not something to make again.
+pub fn backgrounds_dir() -> PathBuf {
+    local_data_root().join("Desktop").join("Backgrounds")
+}
+
 /// Speech models N4N0 downloads when the person asks for them.
 pub fn models_dir() -> PathBuf {
     local_data_root().join("Models")

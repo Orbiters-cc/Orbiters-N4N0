@@ -179,8 +179,26 @@ pub fn look(v: &Value) -> Look {
     }
 }
 
+/// The account's own word on each friend's state, as `/auth/user` gives it (`onlineFriends`: in the game, `activeFriends`: on
+/// the website or the app, `offlineFriends`), friend id → `online` / `active` / `offline`. VRCX sorts its friends by these
+/// lists, not by their locations (batch 1129 B): someone in the game whose location says nothing (hidden, empty) is in the
+/// game all the same. An id in two lists keeps the first (VRChat's lists are of one moment; that order is VRCX's).
+pub fn friend_states(me: &Value) -> BTreeMap<String, &'static str> {
+    let mut out = BTreeMap::new();
+    for (key, state) in [("onlineFriends", "online"), ("activeFriends", "active"), ("offlineFriends", "offline")] {
+        for id in me.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            if crate::vrchat_accounts::is_user_id(id) {
+                out.entry(id.to_string()).or_insert(state);
+            }
+        }
+    }
+    out
+}
+
 /// A friend from a `LimitedUserFriend` / `User`. `online_list`: it came from the friends list asked with
 /// `offline=false`, where someone only on the website has the location `offline` (VRChat has no other sign of it there).
+/// A `state` (VRChat's own, or the account's lists' [`friend_states`]) decides the section; without one, the location and
+/// the list it came from do.
 pub fn friend(v: &Value, online_list: bool) -> Option<Friend> {
     let id = text(v, "id");
     if !crate::vrchat_accounts::is_user_id(&id) {
@@ -191,16 +209,18 @@ pub fn friend(v: &Value, online_list: bool) -> Option<Friend> {
     let platform_text = text(v, "platform");
     let in_game = matches!(whereabouts, Whereabouts::World(_) | Whereabouts::Private | Whereabouts::Traveling);
     let state = text(v, "state");
-    let presence = if in_game || state == "online" {
-        Presence::InGame
-    } else if state == "active" || (online_list && state != "offline") || platform_text == "web" && online_list {
-        Presence::Website
-    } else {
-        Presence::Offline
+    let presence = match state.as_str() {
+        "online" => Presence::InGame,
+        "active" => Presence::Website,
+        "offline" => Presence::Offline,
+        _ if in_game => Presence::InGame,
+        _ if online_list || platform_text == "web" && online_list => Presence::Website,
+        _ => Presence::Offline,
     };
     let whereabouts = match presence {
         Presence::Website => Whereabouts::Website,
         Presence::InGame if !in_game => Whereabouts::Private,
+        Presence::Offline => Whereabouts::Offline,
         _ => whereabouts,
     };
     let platform = match platform(&platform_text) {
@@ -480,6 +500,13 @@ pub fn apply(state: &mut LauncherState, favourite_groups: &[(String, String)], m
             v["id"] = Value::String(user_id.clone());
             let old = index.map(|i| state.friends[i].clone());
             match kind.as_str() {
+                // A move to "offline" says no place in the game (VRCX takes a location as it is, and changes no state for
+                // it): someone on the website stays there, anyone else is on the website now (a `friend-offline` says
+                // when they leave altogether).
+                "friend-location" if text(&content, "location") == "offline" => {
+                    v["location"] = Value::String("offline".into());
+                    v["state"] = Value::String("active".into());
+                }
                 "friend-online" | "friend-location" => {
                     let location = text(&content, "location");
                     let location = if location == "traveling" { "traveling".to_string() } else { location };

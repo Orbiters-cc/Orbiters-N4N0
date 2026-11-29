@@ -10,6 +10,7 @@ use super::{block, row_columns, section, section_up_to, Cx};
 use crate::ipc::N4n0Command;
 use crate::menu_host::MenuHost;
 use crate::overlay::menu_ui;
+use crate::drop_link::DropWhy;
 use crate::state::StateAction;
 use egui::epaint::RectShape;
 use egui::{pos2, vec2, Align, Align2, Color32, CursorIcon, Id, Key, Layout, Painter, Pos2, Rect, Sense, Stroke, TextureId, Ui, UiBuilder, Vec2};
@@ -110,6 +111,10 @@ enum Act {
     VrchatAccount,
     /// All tools opened, or closed back to Home (REQUEST21 6).
     Tools(bool),
+    /// Drop pressed where the avatar worn is known not to drop cards: Unity projects, where Add N4N0 puts it on (batch 1129 D).
+    AddN4n0,
+    /// Drop pressed while VRChat has not said which avatar is worn: said so.
+    DropWaits,
 }
 
 #[derive(Default)]
@@ -169,6 +174,13 @@ impl State {
         if let Some(host) = self.host.as_mut() {
             self.pending.extend(go_home(host));
         }
+    }
+
+    /// Where's destination, chosen on a card of N4N0's chat (batch 1129 I): a new instance of the world (`new`), or this
+    /// instance; taken at Home's next frame by the previous instances' path, Home itself in view. Nothing starts.
+    pub fn choose_place(&mut self, world_id: String, instance: String, name: String, new: bool) {
+        self.back_home();
+        self.launcher.choose_from_n4n0(super::launcher::previous::Visit { world_id, instance, name, at: 0 }, new);
     }
 
     /// Home itself, its Groups section in view (N4N0's assistant: "open my groups"; REQUEST22 1).
@@ -427,6 +439,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             Act::Home => effects.extend(go_home(host)),
             Act::Tools(open) => *all_tools = open,
             Act::VrchatAccount => cx.go = Some(super::Go::VrchatAccount),
+            Act::AddN4n0 => cx.go = Some(super::Go::Projects),
+            Act::DropWaits => cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, DropWhy::NoAvatarYet.says()),
         }
     }
     // It stays open here (nothing closes it): a close goes back to Home. A dropped card is on the avatar's screen: the
@@ -466,7 +480,12 @@ fn idle_line(settings: &Settings) -> String {
 
 #[allow(clippy::too_many_arguments)]
 fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, idle: &str, copied: Option<&str>, network: &mut super::network::State, launcher: &mut super::launcher::State, acts: &mut Vec<Act>) {
+    let mut customize = false;
     block(ui, cx, 0, 72.0, |ui, rect| {
+        // Where the page's look is chosen, in sight (batch 1129 E2): Settings' Appearance.
+        let b = Button::new(tr("Customize")).icon(icons::PALETTE).variant(Variant::Ghost).size(Size::Sm).id_salt("home-customize").hint(tr("The colors, the font and the background of Home and every page"));
+        let bw = b.desired_width(ui);
+        customize = b.show_at(ui, Rect::from_min_size(pos2(rect.right() - bw, rect.top() + 18.0), vec2(bw, 32.0))).clicked();
         let p = ui.painter();
         widgets::text(p, pos2(rect.left(), rect.top() + 7.0), Align2::LEFT_CENTER, &Txt::caps(tr("N4N0 menu")));
         widgets::text(p, pos2(rect.left(), rect.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(tr("Home"), 30.0).weight(weight::SEMIBOLD).tracking(-0.015));
@@ -480,12 +499,16 @@ fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, idle: &str, copied: Option<&str>,
             widgets::text_truncated(p, pos2(rect.left(), y), Align2::LEFT_CENTER, &Txt::new(idle, 13.0).color(theme::fg_3()), rect.width() * 0.6);
         }
     });
+    if customize {
+        cx.go = Some(super::Go::Settings("appearance"));
+    }
 
     // Play in VR, Play in Desktop (always, with the VRChat profile they start on), an invite received with both in it;
     // then the account's own profile, changed where it shows (REQUEST15 7).
     // Where VRChat starts into (REQUEST20 2), above the Play buttons it goes with.
     super::launcher::destinations::row(ui, cx, launcher, 1);
     super::launcher::hero(ui, cx, launcher, 1);
+    super::launcher::options_dialog(ui, cx, launcher);
     super::launcher::mine_card(ui, cx, launcher, 3);
 
     // Until a VRChat on the network is connected, the first thing to do: most of what follows goes through it.
@@ -1086,9 +1109,9 @@ fn results(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<T
             let video = &results[i];
             // After its Copy link, the row offers Drop (the avatar's screen shows the card in the world), and says it was
             // copied as long as it does.
-            let drop = !layout::target_state(menu, Target::Drop(i as u8)).hidden;
-            if let Some(target) = result_row(ui, i, video, picture(&video.id), drop || copied == Some(video.id.as_str()), drop) {
-                acts.push(Act::Press(target));
+            let drop = drop_offer(cx.snap, menu, menu.copied.as_deref() == Some(video.id.as_str()));
+            if let Some(act) = result_row(ui, i, video, picture(&video.id), drop.is_some() || copied == Some(video.id.as_str()), drop) {
+                acts.push(act);
             }
         });
         if menu.has_previous() || menu.has_next() {
@@ -1102,7 +1125,9 @@ fn results(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<T
 
 /// A result: its thumbnail and length, its title and channel, its Copy link button and, once copied where a card can be
 /// dropped, its Drop; the one clicked.
-fn result_row(ui: &mut Ui, i: usize, video: &Video, texture: Option<TextureId>, copied: bool, drop: bool) -> Option<Target> {
+fn result_row(ui: &mut Ui, i: usize, video: &Video, texture: Option<TextureId>, copied: bool, drop: Option<DropWhy>) -> Option<Act> {
+    let drop_why = drop;
+    let drop = drop.is_some();
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), THUMB.y + 28.0), Sense::hover());
     let thumb = Rect::from_min_size(pos2(row.left(), row.center().y - THUMB.y / 2.0), THUMB);
     let button_w = 124.0;
@@ -1130,17 +1155,47 @@ fn result_row(ui: &mut Ui, i: usize, video: &Video, texture: Option<TextureId>, 
     let copy = Button::new(label).icon(glyph).size(Size::Sm).width(button_w).id_salt(("orbiters-home-copy", i));
     let mut clicked = None;
     if copy.show_at(ui, Rect::from_min_size(pos2(row.right() - button_w, row.center().y - 16.0), vec2(button_w, 32.0))).clicked() {
-        clicked = Some(Target::Copy(i as u8));
+        clicked = Some(Act::Press(Target::Copy(i as u8)));
     }
-    if drop {
-        let hint = tr("Drop it in the world as a card: whoever grabs it copies the link");
-        let button = Button::new(tr("Drop")).icon(icons::HAND_DEPOSIT).size(Size::Sm).variant(Variant::Primary).width(96.0).hint(hint);
+    if let Some(why) = drop_why {
         let at = Rect::from_min_size(pos2(row.right() - button_w - 8.0 - 96.0, row.center().y - 16.0), vec2(96.0, 32.0));
-        if button.id_salt(("orbiters-home-drop", i)).show_at(ui, at).clicked() {
-            clicked = Some(Target::Drop(i as u8));
+        if drop_button(why).id_salt(("orbiters-home-drop", i)).show_at(ui, at).clicked() {
+            clicked = Some(drop_act(why, Target::Drop(i as u8)));
         }
     }
     clicked
+}
+
+/// Drop beside a link just copied (batch 1129 D): `Can` where a card can be dropped; while VRChat has not said which avatar is worn,
+/// as it is (`NoAvatarYet`); greyed with why where the avatar is known not to drop cards; none without VRChat, or before the copy.
+fn drop_offer(snap: &crate::state::Snapshot, menu: &Menu, copied: bool) -> Option<DropWhy> {
+    if !copied {
+        return None;
+    }
+    match DropWhy::of_status(menu.can_drop, &snap.n4n0) {
+        DropWhy::Can => Some(DropWhy::Can),
+        _ if !snap.vrchat.running => None,
+        why => Some(why),
+    }
+}
+
+/// Its button: the accent's where a card drops (or may, not known yet); subdued with a no-entry sign where the avatar is known
+/// without N4N0's link card, its hint saying why and what a click does (the way to add it).
+fn drop_button(why: DropWhy) -> Button<'static> {
+    if why.greyed() {
+        return Button::new(tr("Drop")).icon(icons::PROHIBIT).size(Size::Sm).variant(Variant::Ghost).width(96.0).hint(why.says());
+    }
+    let hint = if why == DropWhy::NoAvatarYet { why.says() } else { tr("Drop it in the world as a card: whoever grabs it copies the link") };
+    Button::new(tr("Drop")).icon(icons::HAND_DEPOSIT).size(Size::Sm).variant(Variant::Primary).width(96.0).hint(hint)
+}
+
+/// What its click does: the drop, the way to add N4N0, or a word on what it waits for.
+fn drop_act(why: DropWhy, target: Target) -> Act {
+    match why {
+        DropWhy::Can => Act::Press(target),
+        DropWhy::NoAvatarYet => Act::DropWaits,
+        DropWhy::NoN4n0 | DropWhy::NoCard => Act::AddN4n0,
+    }
 }
 
 /// A result's place while the search runs.
@@ -1380,7 +1435,8 @@ fn music(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<Tex
             // as a search result's.
             if let Some((video, link)) = media.and_then(|m| Some((m.video.as_deref()?, m.link()?))) {
                 widgets::separator(ui);
-                let drop = !layout::target_state(menu, Target::DropPlaying).hidden;
+                let drop_why = drop_offer(cx.snap, menu, !layout::target_state(menu, Target::DropPlaying).hidden || menu.copied.as_deref() == Some(video));
+                let drop = drop_why.is_some();
                 let was_copied = drop || copied == Some(video);
                 let width = 124.0 + if drop { 8.0 + 96.0 } else { 0.0 };
                 let shown = link.strip_prefix("https://www.").unwrap_or(&link);
@@ -1391,11 +1447,9 @@ fn music(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<Tex
                     if copy.hint(tr("Paste it in a world's video player")).show(ui).clicked() {
                         acts.push(Act::Press(Target::CopyPlaying));
                     }
-                    if drop {
-                        let hint = tr("Drop it in the world as a card: whoever grabs it copies the link");
-                        let button = Button::new(tr("Drop")).icon(icons::HAND_DEPOSIT).size(Size::Sm).variant(Variant::Primary).width(96.0).hint(hint);
-                        if button.id_salt("orbiters-home-drop-playing").confirm(ui) {
-                            acts.push(Act::Press(Target::DropPlaying));
+                    if let Some(why) = drop_why {
+                        if drop_button(why).id_salt("orbiters-home-drop-playing").confirm(ui) {
+                            acts.push(drop_act(why, Target::DropPlaying));
                         }
                     }
                 });
@@ -2810,6 +2864,39 @@ mod tests {
         h.snap.vrchat_login.user = Some(vrchat_user(&me, &name));
         h.settle();
         h
+    }
+
+    /// Batch 1129 D: Drop beside a copied link: offered where a card drops; while VRChat has not said (or not looked at) the avatar
+    /// worn, as it is, its click saying what it waits for; greyed where the avatar is known without N4N0 (or without its link
+    /// card), its click opening Unity projects (Add N4N0); none before the copy, nor without VRChat.
+    #[test]
+    fn drop_is_greyed_only_on_an_avatar_known_without_n4n0() {
+        let mut snap = Snapshot::new(Settings::default());
+        snap.vrchat.running = true;
+        let mut menu = Menu::default();
+        assert_eq!(drop_offer(&snap, &menu, false), None, "before the copy");
+        assert_eq!(drop_offer(&snap, &menu, true), Some(DropWhy::NoAvatarYet), "VRChat has not said which avatar");
+        snap.n4n0.avatar_id = Some("avtr_x".into());
+        snap.n4n0.prop_sync = Some(8);
+        assert_eq!(drop_offer(&snap, &menu, true), Some(DropWhy::NoAvatarYet), "loaded, not looked at: the last avatar's N4N0 is not this one's");
+        snap.n4n0.avatar_read = true;
+        snap.n4n0.prop_sync = None;
+        assert_eq!(drop_offer(&snap, &menu, true), Some(DropWhy::NoN4n0));
+        snap.n4n0.prop_sync = Some(8);
+        assert_eq!(drop_offer(&snap, &menu, true), Some(DropWhy::NoCard));
+        menu.can_drop = true;
+        assert_eq!(drop_offer(&snap, &menu, true), Some(DropWhy::Can));
+        menu.can_drop = false;
+        snap.vrchat.running = false;
+        assert_eq!(drop_offer(&snap, &menu, true), None, "without VRChat");
+        assert!(matches!(drop_act(DropWhy::Can, Target::DropPlaying), Act::Press(Target::DropPlaying)));
+        assert!(matches!(drop_act(DropWhy::NoN4n0, Target::DropPlaying), Act::AddN4n0));
+        assert!(matches!(drop_act(DropWhy::NoCard, Target::Drop(1)), Act::AddN4n0));
+        assert!(matches!(drop_act(DropWhy::NoAvatarYet, Target::Drop(1)), Act::DropWaits));
+        for why in [DropWhy::NoN4n0, DropWhy::NoCard] {
+            assert!(why.greyed() && why.says().contains("Unity projects"), "{why:?}: says how to add it");
+        }
+        assert!(!DropWhy::NoAvatarYet.greyed() && !DropWhy::Can.greyed());
     }
 
     fn click(h: &mut Harness, label: &str) {

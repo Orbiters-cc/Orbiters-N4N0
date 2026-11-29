@@ -381,6 +381,9 @@ pub struct OrbitSettings {
     /// How smoothly what is rigid follows the hand on the Quick Menu, and on the wheel: the time constants of their filters, in milliseconds. Enzo, in the headset: VRChat's own are about 35 ms and 20 ms. VRChat's menu moves as if smoothed, which no delay matched (Enzo: "even at 1.5 frames ahead").
     pub vr_smoothing_quick_menu_ms: f32,
     pub vr_smoothing_wheel_ms: f32,
+    /// How long VRChat's menu button is held before it is the wheel's (the Action Menu) rather than the Quick Menu's, in milliseconds
+    /// ([`OrbitSettings::wheel_hold`]). VRChat publishes no figure: the default is the best estimate, and this lets it be tuned in the headset.
+    pub vr_wheel_hold_ms: u32,
     /// Where they lie around the Quick Menu.
     pub layout: OrbitLayout,
     /// How they look: Orbiters' own, or as N4N0's retro menu.
@@ -412,6 +415,18 @@ impl OrbitSettings {
     }
 
     pub const VR_SIZES: [f32; 3] = [0.8, 1.0, 1.25];
+
+    /// What [`OrbitSettings::vr_wheel_hold_ms`] may be: shorter than the slowest tap, longer than the quickest hold.
+    pub const VR_WHEEL_HOLD_MS: std::ops::RangeInclusive<u32> = 250..=900;
+    /// Its default. VRChat publishes no figure (its docs say "hold"; the community wiki "about 0.5 s?", unverified). Enzo's
+    /// menu mismatch reports (Quest Pro, 2026-11-22 to 11-29): his taps 112 to 213 ms, his holds 437 and 607 ms, and VRChat
+    /// opening its wheel on holds the 500 ms of before still took for the Quick Menu.
+    pub const DEFAULT_WHEEL_HOLD_MS: u32 = 400;
+
+    /// How long a press of VRChat's menu button must be held to be the wheel's.
+    pub fn wheel_hold(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(u64::from(self.vr_wheel_hold_ms.clamp(*Self::VR_WHEEL_HOLD_MS.start(), *Self::VR_WHEEL_HOLD_MS.end())))
+    }
 
     /// The wheel's panels are wanted.
     pub fn around_wheel(&self) -> bool {
@@ -458,7 +473,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, display: MenuDisplay::AvatarScreen, wheel: true, quick_menu: true, vr_size: 1.0, vr_motion: VrMotion::Springy, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0 }
+        Self { camera_tiles: true, camera_pattern: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, display: MenuDisplay::AvatarScreen, wheel: true, quick_menu: true, vr_size: 1.0, vr_motion: VrMotion::Springy, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS }
     }
 }
 
@@ -1578,6 +1593,28 @@ mod tests {
         assert_eq!(partial.view_gpu, ViewGpu::WhilePlaying, "its 3D view on the integrated GPU while VRChat runs unless chosen otherwise");
         assert!(!partial.translate.enabled && partial.translate.provider == TranslateProvider::ThisComputer && !partial.translate.orbiters_agreed, "live translation off, local, nothing agreed");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Home's Options are saved by the window as a patch of what it changed: a profile's Options added, changed and taken
+    /// back to the defaults each arrive whole (batch 1129 E1).
+    #[test]
+    fn launch_options_per_profile_go_through_a_patch() {
+        use crate::vrchat_launch::LaunchOptions;
+        let base = Settings::default();
+        let mut window = base.clone();
+        window.launch.choose(2, LaunchOptions { watch_worlds: true, ..Default::default() });
+        let (now, left_out) = base.patched(&base.diff(&window));
+        assert!(left_out.is_empty(), "{left_out:?}");
+        assert!(now.launch.chosen(2).watch_worlds);
+        let mut more = now.clone();
+        more.launch.choose(0, LaunchOptions { fps: Some(120), ..Default::default() });
+        more.launch.choose(2, LaunchOptions { debug_gui: true, ..Default::default() });
+        let (now, _) = now.patched(&now.diff(&more));
+        assert_eq!((now.launch.chosen(0).fps, now.launch.chosen(2).debug_gui, now.launch.chosen(2).watch_worlds), (Some(120), true, false));
+        let mut back = now.clone();
+        back.launch.choose(2, LaunchOptions::default());
+        let (now, _) = now.patched(&now.diff(&back));
+        assert!(!now.launch.chosen(2).changed() && now.launch.chosen(0).fps == Some(120));
     }
 
     #[test]

@@ -1672,22 +1672,31 @@ fn a_previous_instance_opens_its_world_s_page_and_back_comes_to_where_it_was() {
     assert!(person.panels.invited.is_some(), "an invite asked for");
 }
 
-/// Enzo (VR feedback F3): with no N4N0 link card on the avatar, Drop link is greyed, says why when pointed at, and a press does nothing; above all it no longer
-/// marks the link copied when the clipboard never had it.
+/// Enzo (VR feedback F3): with no N4N0 link card on the avatar, Drop link is greyed, says why when pointed at, and a press never marks the link copied when
+/// the clipboard never had it. Batch 1129 D: greyed only once the avatar worn is known (looked at since it loaded): before, it is as it is and says what it
+/// waits for (the last avatar's N4N0 never stands for this one); greyed, its press opens the way to add N4N0 (Unity projects in the window).
 #[test]
 fn drop_link_without_the_avatar_s_card_says_why_and_does_nothing() {
     use crate::overlay::menu_pages::sample_media;
-    let mut person = Person::new();
+    let (mut person, heard) = Person::heard();
     let media = Arc::new(crate::media::Watcher::new(|| Box::new(orbiters_n4n0::media::NoMedia)));
     let mut playing = sample_media();
     playing.video = Some("dQw4w9WgXcQ".into());
     media.stand_in(crate::media::Reading { media: Some(playing), volume: None, art: None });
     person.panels.stage = super::Stage::new([1, 1], false, &media);
     person.panels.media = media;
-    for (avatar, prop, says) in [(None, None, "Waiting for VRChat"), (Some("avtr_x"), None, "no N4N0"), (Some("avtr_x"), Some(8), "no link card")] {
+    let cases = [
+        (None, None, false, "Waiting for VRChat", false),
+        // Just loaded, not looked at yet: the last avatar's prop is not this one's.
+        (Some("avtr_x"), Some(8), false, "Waiting for VRChat", false),
+        (Some("avtr_x"), None, true, "Needs N4N0", true),
+        (Some("avtr_x"), Some(8), true, "no link card", true),
+    ];
+    for (avatar, prop, read, says, greyed) in cases {
         let mut snap = (*person.snap).clone();
         snap.n4n0.avatar_id = avatar.map(String::from);
         snap.n4n0.prop_sync = prop;
+        snap.n4n0.avatar_read = read;
         snap.n4n0.can_drop = false;
         person.snap = Arc::new(snap);
         person.around = Some(Around::QuickMenu);
@@ -1703,10 +1712,69 @@ fn drop_link_without_the_avatar_s_card_says_why_and_does_nothing() {
         assert_eq!(person.panels.facts.pointed, Some(drop));
         let (_, why) = super::panels::caption(drop, &person.panels.facts).unwrap();
         assert!(why.contains(says), "{why}");
+        assert_eq!(person.panels.facts.drop_why.greyed(), greyed, "{says}");
+        let pages = heard.pages.lock().unwrap().len();
         person.press(drop);
         person.turns(2);
         assert_eq!(person.panels.stage.host.menu.copied, None, "{says}: nothing marked copied");
         assert!(person.find(Action::PlayingLink(Target::CopyPlaying)).is_some(), "Copy link stays");
+        let opened = heard.pages.lock().unwrap()[pages..].to_vec();
+        assert_eq!(opened, if greyed { vec!["projects".to_string()] } else { vec![] }, "{says}: greyed, the way to add N4N0 opens");
+    }
+}
+
+/// Batch 1129 D: the Instances sheet's worlds have a star with a VRChat account here (none without): opening the sheet reads the account's favorites,
+/// a world not in them is put in (the first list with room: no list to choose from in VR), one in them taken out; pointed at, each says which; what a
+/// press did is said in the sheet's head.
+#[test]
+fn a_previous_instance_s_world_is_put_in_the_favorites_and_taken_out() {
+    use crate::controller::world_favorites::{Said, Status};
+    use orbiters_core::vrchat_api::WorldFavorite;
+    const A: &str = "wrld_00000000-0000-4000-8000-00000000000a";
+    const B: &str = "wrld_00000000-0000-4000-8000-00000000000b";
+    let rows = [(A, "Lantern Garden"), (B, "Paper Harbor")].map(|(w, name)| orbiters_n4n0_core::menu::InstanceRow { location: format!("{w}:1~region(eu)"), world: name.into(), at: 1_700_000_000 });
+    let favorites = |snap: &mut Snapshot, signed_in: bool| {
+        snap.vrchat_login.allowed = signed_in;
+        snap.vrchat_login.user = signed_in.then(|| orbiters_core::vrchat_api::User { id: "usr_me".into(), ..Default::default() });
+        snap.world_favorites = Status {
+            user: Some("usr_me".into()),
+            groups: vec![("worlds1".into(), "Cozy".into())],
+            worlds: vec![WorldFavorite { id: "fvrt_1".into(), world: B.into(), group: "worlds1".into() }],
+            read: true,
+            ..Default::default()
+        };
+    };
+    for signed_in in [false, true] {
+        let (mut person, heard) = Person::heard();
+        let snap = Arc::make_mut(&mut person.snap);
+        favorites(snap, signed_in);
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        person.press(Action::Page(Target::Instances));
+        person.turns(2);
+        assert_eq!(person.panels.facts.sheet, Some(Sheet::Instances));
+        // These instances, whatever this computer's history has (opening Instances reads it).
+        person.panels.stage.host.menu.set_instances(rows.to_vec(), true, "");
+        person.turns(3);
+        assert!(heard.favorites.lock().unwrap().iter().any(|f| f == "read"), "opening it reads the favorites");
+        let stars: Vec<_> = person.panels.facts.worlds_visited.iter().map(|v| v.star.clone()).collect();
+        if !signed_in {
+            assert!(stars.iter().all(|s| *s == super::panels::VisitStar::None), "no VRChat account: no star");
+            assert!(person.find(Action::Favorite(0)).is_none());
+            continue;
+        }
+        assert_eq!(stars, [super::panels::VisitStar::Off, super::panels::VisitStar::On("Cozy".into())]);
+        let a = person.panels.facts.worlds_visited.iter().position(|v| v.world_id == A).unwrap();
+        let b = person.panels.facts.worlds_visited.iter().position(|v| v.world_id == B).unwrap();
+        let (title, _) = super::panels::caption(Action::Favorite(b), &person.panels.facts).unwrap();
+        assert!(title.contains("Cozy"), "{title}");
+        person.press(Action::Favorite(a));
+        person.press(Action::Favorite(b));
+        assert_eq!(heard.favorites.lock().unwrap().iter().filter(|f| *f != "read").cloned().collect::<Vec<_>>(), [format!("add {A} None"), format!("remove {B} None")]);
+        // What the press did comes back from the service: said on the sheet.
+        Arc::make_mut(&mut person.snap).world_favorites.said = Some(Said { id: 7, world: A.into(), words: "Added to Cozy".into(), failed: false });
+        person.turns(3);
+        assert_eq!(person.panels.stage.host.menu.notice.as_deref(), Some("Added to Cozy"));
     }
 }
 
@@ -1765,7 +1833,7 @@ fn ask_streamed_snapshot_marks_the_page_for_repaint() {
     person.panels.facts.sheet = Some(Sheet::Talk);
     for words in ["It is", "It is sunny", "It is sunny and warm."] {
         let snap = Arc::make_mut(&mut person.snap);
-        snap.n4n0.lines = vec![N4n0Line { who: N4n0Who::N4n0, text: words.into(), at_ms: 0, streaming: true }].into();
+        snap.n4n0.lines = vec![N4n0Line { who: N4n0Who::N4n0, text: words.into(), at_ms: 0, streaming: true, refs: Vec::new() }].into();
         for panel in &mut person.panels.list { panel.dirty = false; }
         person.panels.follow(&person.snap, 0);
         assert!(person.panels.list.iter().any(|p| p.dirty), "each intermediate snapshot repaints");
@@ -1835,6 +1903,9 @@ struct Heard {
     /// What the explorer was asked (shares), in order; the service's snapshot as it says it, when a test sets one.
     explorer: std::sync::Mutex<Vec<crate::controller::explorer::Command>>,
     shown: std::sync::Mutex<Option<Arc<Snapshot>>>,
+    /// The window's pages asked for, and the world favorites' reads and presses (batch 1129 D), in order.
+    pages: std::sync::Mutex<Vec<String>>,
+    favorites: std::sync::Mutex<Vec<String>>,
 }
 
 impl Heard {
@@ -1855,6 +1926,15 @@ impl crate::backend::Backend for Heard {
     }
     fn explorer(&self, command: crate::controller::explorer::Command) {
         self.explorer.lock().unwrap().push(command);
+    }
+    fn show_page(&self, page: &str) {
+        self.pages.lock().unwrap().push(page.into());
+    }
+    fn world_favorites_read(&self) {
+        self.favorites.lock().unwrap().push("read".into());
+    }
+    fn world_favorite(&self, world: &str, group: Option<&str>, on: bool) {
+        self.favorites.lock().unwrap().push(format!("{} {world} {group:?}", if on { "add" } else { "remove" }));
     }
     fn view(&self) -> Arc<Snapshot> {
         self.shown.lock().unwrap().clone().unwrap_or_else(|| Arc::new(crate::state::Snapshot::new(Settings::default())))
@@ -2072,7 +2152,7 @@ fn the_ask_page_says_a_question_is_presented_when_its_picture_shows() {
         snap.settings.n4n0.enabled = true;
         snap.n4n0.voice.readiness = VoiceReadiness::Ready;
         (snap.n4n0.account_epoch, snap.n4n0.conversation) = (3, 12);
-        snap.n4n0.lines = vec![orbiters_n4n0::status::N4n0Line { who: orbiters_n4n0::status::N4n0Who::You, text: "Boop Sam".into(), at_ms: 1, streaming: false }].into();
+        snap.n4n0.lines = vec![orbiters_n4n0::status::N4n0Line { who: orbiters_n4n0::status::N4n0Who::You, text: "Boop Sam".into(), at_ms: 1, streaming: false, refs: Vec::new() }].into();
         snap.n4n0.confirmations = vec![question(7)];
         person.snap = Arc::new(snap.clone());
         person.around = Some(Around::QuickMenu);
@@ -2571,7 +2651,7 @@ fn review_streamed_ask_words_and_answers_reach_the_published_picture() {
         person.turns_until("live words on the picture", |p| p.panels.stage.presented.as_ref().is_some_and(|(_,f,_)| f.talk_heard.as_deref() == Some(words)));
     }
     for words in ["Here", "Here is", "Here is the answer."] {
-        Arc::make_mut(&mut person.snap).n4n0.lines = vec![N4n0Line { who: N4n0Who::N4n0, text: words.into(), at_ms: 0, streaming: true }].into();
+        Arc::make_mut(&mut person.snap).n4n0.lines = vec![N4n0Line { who: N4n0Who::N4n0, text: words.into(), at_ms: 0, streaming: true, refs: Vec::new() }].into();
         person.turn();
         person.turns_until("streamed answer on the picture", |p| p.panels.stage.presented.as_ref().is_some_and(|(_,f,_)| f.talk_lines.last().is_some_and(|(_,s)| s == words)));
     }

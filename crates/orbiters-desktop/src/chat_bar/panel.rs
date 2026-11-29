@@ -252,7 +252,7 @@ fn conversation(bar: &mut ChatBar, ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, thre
             let left = ui.max_rect().center().x - column_w / 2.0;
             let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(left, top), vec2(column_w, 4000.0))));
             cu.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            item_ui(bar, &mut cu, ctl, item, i, i == last, now, now_ms);
+            item_ui(bar, &mut cu, ctl, snap, item, i, i == last, now, now_ms);
             let used = cu.min_rect().height();
             // Steps of one turn sit closer than turns.
             let gap = match (item, all.get(i + 1)) {
@@ -297,7 +297,7 @@ fn empty(ui: &mut Ui, thread: Rect) {
 
 /// One step of the thread in the column `ui`.
 #[allow(clippy::too_many_arguments)]
-fn item_ui(bar: &mut ChatBar, ui: &mut Ui, ctl: &Ctl, item: &Item<'_>, index: usize, last: bool, now: f64, now_ms: u64) {
+fn item_ui(bar: &mut ChatBar, ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, item: &Item<'_>, index: usize, last: bool, now: f64, now_ms: u64) {
     let width = ui.available_width();
     match item {
         Item::You(line) => {
@@ -330,6 +330,10 @@ fn item_ui(bar: &mut ChatBar, ui: &mut Ui, ctl: &Ctl, item: &Item<'_>, index: us
                 ui.painter().circle_filled(end + vec2(8.0, 0.0), 3.0 + 0.8 * k, theme::alpha(theme::accent(), 0.55 + 0.45 * k));
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
             } else {
+                // What it names that N4N0's tools gave with an id: cards under its words (batch 1129 I).
+                if !line.refs.is_empty() {
+                    bar.cards(ui, ctl, snap, &line.refs, line.at_ms);
+                }
                 let (row, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
                 let at = Rect::from_center_size(pos2(row.left() + 13.0, row.center().y + 2.0), vec2(26.0, 26.0));
                 let near = last || resp.hovered() || ui.rect_contains_pointer(row);

@@ -342,6 +342,17 @@ pub fn log_time(line: &str) -> Option<u64> {
     local_unix(n(0..4)? as i32, n(5..7)? as u8, n(8..10)? as u8, n(11..13)? as u8, n(14..16)? as u8, n(17..19)? as u8)
 }
 
+/// When the VRChat run of the log named `name` began (`output_log_2026-10-18_20-23-20.txt`, local time), as Unix seconds.
+pub(crate) fn log_started(name: &str) -> Option<u64> {
+    let d = name.strip_prefix("output_log_")?.strip_suffix(".txt")?;
+    let b = d.as_bytes();
+    if b.len() != 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b'_' || b[13] != b'-' || b[16] != b'-' {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| d.get(r)?.parse::<u32>().ok();
+    local_unix(n(0..4)? as i32, n(5..7)? as u8, n(8..10)? as u8, n(11..13)? as u8, n(14..16)? as u8, n(17..19)? as u8)
+}
+
 /// A local date and time as Unix seconds, with the offset this computer's time zone had then: a log or a picture
 /// from before a change to or from summer time is not an hour off (and a log read again counts no visit twice).
 fn local_unix(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> Option<u64> {
@@ -368,17 +379,23 @@ pub struct ShotInfo {
     pub height: u32,
 }
 
-/// Reads a PNG's size and VRChat XMP, seeking past the image data (a 4K screenshot costs a few small reads).
-pub fn read_shot(path: &Path) -> Option<ShotInfo> {
+/// What a PNG says of itself in the chunks VRChat and VRCX write: its size, VRChat's XMP and VRCX's description (JSON).
+struct PngTexts {
+    width: u32,
+    height: u32,
+    xmp: Option<String>,
+    vrcx: Option<serde_json::Value>,
+}
+
+/// Reads a PNG's size and text chunks, seeking past the image data (a 4K screenshot costs a few small reads).
+fn png_texts(path: &Path) -> Option<PngTexts> {
     let mut f = File::open(path).ok()?;
     let mut sig = [0u8; 8];
     f.read_exact(&mut sig).ok()?;
     if &sig != b"\x89PNG\r\n\x1a\n" {
         return None;
     }
-    let mut info = ShotInfo::default();
-    let mut xmp = None;
-    let mut vrcx = None;
+    let mut texts = PngTexts { width: 0, height: 0, xmp: None, vrcx: None };
     loop {
         let mut head = [0u8; 8];
         if f.read_exact(&mut head).is_err() {
@@ -389,18 +406,18 @@ pub fn read_shot(path: &Path) -> Option<ShotInfo> {
         if kind == b"IHDR" && len >= 8 {
             let mut d = [0u8; 8];
             f.read_exact(&mut d).ok()?;
-            info.width = u32::from_be_bytes([d[0], d[1], d[2], d[3]]);
-            info.height = u32::from_be_bytes([d[4], d[5], d[6], d[7]]);
+            texts.width = u32::from_be_bytes([d[0], d[1], d[2], d[3]]);
+            texts.height = u32::from_be_bytes([d[4], d[5], d[6], d[7]]);
             f.seek(SeekFrom::Current(len as i64 - 8 + 4)).ok()?;
         } else if kind == b"iTXt" && len < (4 << 20) {
             let mut data = vec![0u8; len as usize];
             f.read_exact(&mut data).ok()?;
             f.seek(SeekFrom::Current(4)).ok()?;
             if let Some(text) = itxt(&data, "XML:com.adobe.xmp") {
-                xmp = Some(text);
+                texts.xmp = Some(text);
             }
             if let Some(text) = itxt(&data, "Description") { // i18n: not shown (the name of a PNG text chunk)
-                vrcx = serde_json::from_str::<serde_json::Value>(&text).ok();
+                texts.vrcx = serde_json::from_str::<serde_json::Value>(&text).ok();
             }
         } else if kind == b"IEND" {
             break;
@@ -408,6 +425,13 @@ pub fn read_shot(path: &Path) -> Option<ShotInfo> {
             f.seek(SeekFrom::Current(len as i64 + 4)).ok()?;
         }
     }
+    Some(texts)
+}
+
+/// Reads a PNG's size and VRChat XMP, seeking past the image data (a 4K screenshot costs a few small reads).
+pub fn read_shot(path: &Path) -> Option<ShotInfo> {
+    let PngTexts { width, height, xmp, vrcx } = png_texts(path)?;
+    let mut info = ShotInfo { width, height, ..Default::default() };
     if let Some(x) = &xmp {
         info.world_id = xml_value(x, "vrc:WorldID").filter(|id| id.starts_with("wrld_"));
         info.world_name = xml_value(x, "vrc:WorldDisplayName").filter(|n| !n.is_empty());
@@ -424,6 +448,62 @@ pub fn read_shot(path: &Path) -> Option<ShotInfo> {
         info.taken = path.file_name().and_then(|n| name_time(&n.to_string_lossy())).unwrap_or_else(|| modified(path));
     }
     Some(info)
+}
+
+/// Who VRCX wrote was in the instance when the picture at `path` was taken (its description's `players`, VRCX's
+/// screenshot helper): each one's VRChat user id and display name, the id empty where it gave none. None from any other
+/// picture (VRChat's own XMP names only who took it).
+pub fn shot_players(path: &Path) -> Vec<(String, String)> {
+    let Some(vrcx) = png_texts(path).and_then(|t| t.vrcx).filter(|v| v["application"] == "VRCX") else { return Vec::new() };
+    let Some(players) = vrcx["players"].as_array() else { return Vec::new() };
+    players
+        .iter()
+        .filter_map(|p| {
+            let name = p["displayName"].as_str()?.trim();
+            let id = p["id"].as_str().filter(|id| crate::vrchat_log::is_vrchat_id(id, "usr_")).unwrap_or_default();
+            (!name.is_empty()).then(|| (id.to_string(), name.to_string()))
+        })
+        .collect()
+}
+
+/// Someone who was in the instance when a picture was taken: their VRChat user id when it was recorded, and the display
+/// name they had then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Present {
+    pub id: Option<String>,
+    pub name: String,
+}
+
+/// Who was in the instance when a picture was taken (the person who took it too): what VRCX wrote in the picture
+/// (`picture`, a PNG: [`shot_players`]), and who VRChat's logs in `logs` say had joined `world_id`'s instance (`instance`
+/// when known) and not left at `taken` ([`crate::vrchat_log::present_at`]): a VRChat picture of this computer or a 3D
+/// capture of it, as long as VRChat keeps its log. Each person once, by id, else by name.
+pub fn who_was_there(picture: Option<&Path>, world_id: &str, instance: Option<&str>, taken: u64, logs: Option<&Path>) -> Vec<Present> {
+    let mut found: Vec<Present> = picture
+        .map(shot_players)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(id, name)| Present { id: (!id.is_empty()).then_some(id), name })
+        .collect();
+    if crate::vrchat_log::is_world_id(world_id) {
+        if let Some(logged) = logs.and_then(|dir| crate::vrchat_log::present_at(dir, world_id, instance, taken)) {
+            found.extend(logged.into_iter().map(|(id, name)| Present { id, name }));
+        }
+    }
+    let mut out: Vec<Present> = Vec::new();
+    for p in found {
+        let same = |o: &Present| match (&o.id, &p.id) {
+            (Some(a), Some(b)) => a == b,
+            _ => o.name == p.name,
+        };
+        match out.iter_mut().find(|o| same(o)) {
+            // A name alone, then the id of the same name: the id is kept.
+            Some(o) if o.id.is_none() => o.id = p.id,
+            Some(_) => {}
+            None => out.push(p),
+        }
+    }
+    out
 }
 
 /// The text of an `iTXt` chunk with `keyword` (keyword, flag, method, language, translated keyword, text).
@@ -855,6 +935,60 @@ mod tests {
         assert_ne!(visited, empty, "a world joined");
         assert!(history.follow("output_log_a.txt", 200, 300, &[LogEvent::EnteringRoom { name: "A".into() }, LogEvent::JoinedRoom { name: "A".into() }]));
         assert_ne!(history.revision(), visited, "its name");
+    }
+
+    /// Batch 1129 G1: who was there when a picture was taken, for Share to ...: VRCX's list in the picture, and who VRChat's
+    /// own log says had joined that world's instance and not left at the picture's moment (the one who left before and
+    /// the one who came after are not), each once; a log of a VRChat begun later in another world (the bridge's) is passed
+    /// over for the person's own. A picture of another world, or of a moment no log covers, has nobody from the logs.
+    #[test]
+    fn who_was_there_is_what_the_picture_and_the_log_at_its_moment_say() {
+        const ME: &str = "usr_00000000-0000-4000-8000-000000000001";
+        const MIKA: &str = "usr_00000000-0000-4000-8000-000000000002";
+        const KITE: &str = "usr_00000000-0000-4000-8000-000000000003";
+        const NOVA: &str = "usr_00000000-0000-4000-8000-000000000004";
+        const ROBIN: &str = "usr_00000000-0000-4000-8000-000000000005";
+        const WORLD: &str = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";
+        const OTHER: &str = "wrld_00000000-0000-4000-8000-0000000000ff";
+        let dir = std::env::temp_dir().join(format!("orbiters-who-was-there-{}", uuid::Uuid::new_v4()));
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let line = |time: &str, message: &str| format!("2026.10.18 {time} Debug      -  {message}\n");
+        let own = [
+            line("20:00:05", &format!("[Behaviour] Joining {WORLD}:77505~private({ME})~region(eu)")),
+            line("20:00:09", &format!("[Behaviour] OnPlayerJoined Me ({ME})")),
+            line("20:00:09", "[Behaviour] Initialized PlayerAPI \"Me\" is local"),
+            line("20:01:00", &format!("[Behaviour] OnPlayerJoined Mika ({MIKA})")),
+            line("20:02:00", &format!("[Behaviour] OnPlayerJoined Kite ({KITE})")),
+            line("20:03:00", "[Behaviour] OnPlayerJoined Sora"),
+            line("20:10:00", &format!("[Behaviour] OnPlayerLeft Kite ({KITE})")),
+            line("20:30:01", &format!("[Behaviour] OnPlayerJoined Nova ({NOVA})")),
+        ]
+        .concat();
+        std::fs::write(logs.join("output_log_2026-10-18_20-00-00.txt"), own).unwrap();
+        // The bridge's VRChat, begun later, elsewhere.
+        let side = [line("20:20:00", &format!("[Behaviour] Joining {OTHER}:1~region(us)")), line("20:20:05", &format!("[Behaviour] OnPlayerJoined Robin ({ROBIN})"))].concat();
+        std::fs::write(logs.join("output_log_2026-10-18_20-15-00.txt"), side).unwrap();
+        let picture = dir.join("VRChat_2026-10-18_20-30-00.000_3840x2160.png");
+        let vrcx = format!(r#"{{"application":"VRCX","world":{{"id":"{WORLD}","instanceId":"{WORLD}:77505~private({ME})~region(eu)"}},"players":[{{"id":"{MIKA}","displayName":"Mika"}},{{"displayName":"Juniper"}}]}}"#);
+        std::fs::write(&picture, png_with_text("Description", &vrcx)).unwrap();
+        let at = log_time("2026.10.18 20:30:00").unwrap();
+
+        let there = who_was_there(Some(&picture), WORLD, Some("77505~private(usr_00000000-0000-4000-8000-000000000001)~region(eu)"), at, Some(&logs));
+        let mut names: Vec<(Option<&str>, &str)> = there.iter().map(|p| (p.id.as_deref(), p.name.as_str())).collect();
+        names.sort();
+        assert_eq!(names, vec![(None, "Juniper"), (None, "Sora"), (Some(ME), "Me"), (Some(MIKA), "Mika")]);
+
+        // From the log alone (a 3D capture has no VRCX list), the instance given with its world in front.
+        let from_log = who_was_there(None, WORLD, Some(&format!("{WORLD}:77505~private({ME})~region(eu)")), at, Some(&logs));
+        assert_eq!(from_log.len(), 3, "{from_log:?}");
+        // Another instance of the world, another world, or before any log began: nobody from the logs.
+        assert!(who_was_there(None, WORLD, Some("1~region(us)"), at, Some(&logs)).is_empty());
+        assert!(who_was_there(None, OTHER, None, log_time("2026.10.18 20:30:00").unwrap(), Some(&logs)).iter().all(|p| p.name == "Robin"));
+        assert!(who_was_there(None, WORLD, None, log_time("2026.10.18 19:59:00").unwrap(), Some(&logs)).is_empty());
+        // The picture alone, without logs.
+        assert_eq!(who_was_there(Some(&picture), WORLD, None, at, None).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn png_with_xmp(xmp: &str) -> Vec<u8> { png_with_text("XML:com.adobe.xmp", xmp) }

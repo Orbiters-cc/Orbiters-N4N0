@@ -507,7 +507,10 @@ impl Controller {
                             _ => {
                                 // A private instance is the account's own game's only: else the invite to oneself goes.
                                 let may = |pid: Option<u32>| self.launcher_may_hand(machine.as_ref(), pid, &instance, bound, Some(user));
-                                super::travel::go_on(travel.as_ref(), chosen, &processes, &bridge, &world, &instance, &may)
+                                // A start is Home's Play in the mode last played, with the default profile's Options.
+                                let launch = self.view().settings.launch.clone();
+                                let options = orbiters_core::vrchat_launch::arguments(launch.last_mode, &launch, None);
+                                super::travel::go_on(travel.as_ref(), chosen, &processes, &bridge, &world, &instance, &options, &may)
                             }
                         };
                         match held {

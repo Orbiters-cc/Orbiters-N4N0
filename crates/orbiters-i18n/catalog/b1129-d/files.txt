@@ -1,0 +1,5 @@
+# Batch 1129 stream D: Drop link without N4N0, the world notice's avatar switch, Previous instances' stars; the files it adds.
+crates/orbiters-desktop/src/controller/world_favorites.rs
+crates/orbiters-desktop/src/controller/notice_switch.rs
+crates/orbiters-desktop/src/drop_link.rs
+crates/orbiters-desktop/src/world_favorites.rs

@@ -388,7 +388,13 @@ impl Wallpaper {
         let running = self.speed > 0.0;
 
         let fade = if fading <= 0.0 { 1.0 } else { ((now - shown.since) / fading).clamp(0.0, 1.0) as f32 };
-        let time = |l: &Layer| if motion.still() { Time::STILL } else { Time { moved: l.moved, still: false } };
+        // Where the pointer is over the window, for a scene that leans toward it (Aero Shards' parallax): only while the
+        // window is in front and the person has not asked for less motion.
+        let lean = ctx
+            .input(|i| i.pointer.hover_pos())
+            .filter(|p| motion.focused && !motion.reduced && rect.contains(*p))
+            .map_or([0.0; 2], |p| [(p.x - rect.left()) / rect.width().max(1.0) - 0.5, (p.y - rect.top()) / rect.height().max(1.0) - 0.5]);
+        let time = |l: &Layer| if motion.still() { Time::STILL } else { Time { moved: l.moved, still: false, lean } };
         if let Some(l) = &self.leaving {
             background::paint(painter, l.id, rect, &l.backdrop, time(l), Laid { fade: 1.0 - anim::ease::out_cubic(fade), veil: l.veil, ..Laid::PAGE });
         }
@@ -509,7 +515,7 @@ mod tests {
 
     /// The whole contract of the frames it asks for: at most thirty a second while it moves, none once it may not.
     #[test]
-    fn it_asks_for_thirty_frames_a_second_while_it_moves_and_for_none_at_rest() {
+    fn it_asks_for_frames_at_its_rate_while_it_moves_and_for_none_at_rest() {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
@@ -525,7 +531,9 @@ mod tests {
             last
         };
         let (running, delay) = go(&mut w, MOVING, 2.0);
-        assert!(running && delay <= Duration::from_millis(34) && delay >= Duration::from_millis(20), "{delay:?}");
+        // Its own rate (Aero Shards: 20 a second), never more than 30 for any scene.
+        let period = Duration::from_secs_f64(1.0 / b.scene.fps());
+        assert!(running && delay <= period + Duration::from_millis(2) && delay >= period.mul_f64(0.6), "{delay:?}");
         assert!(Scene::ALL.iter().all(|s| s.fps() <= 30.0));
         let moved = w.shown.as_ref().unwrap().moved;
         assert!((1.0..2.05).contains(&moved), "{moved}");

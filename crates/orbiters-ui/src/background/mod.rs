@@ -145,10 +145,18 @@ pub struct Time {
     pub moved: f64,
     /// Its still frame: what it shows with reduced motion (the website's, where it has one).
     pub still: bool,
+    /// Where the pointer is over the window, from its middle (-0.5 to 0.5 across and down), while it is there and the window
+    /// in front; nothing otherwise. Aero Shards leans its camera toward it (react-bits' parallax).
+    pub lean: [f32; 2],
 }
 
 impl Time {
-    pub const STILL: Time = Time { moved: 0.0, still: true };
+    pub const STILL: Time = Time { moved: 0.0, still: true, lean: [0.0; 2] };
+
+    /// Moved for `moved` seconds, with no pointer to lean toward.
+    pub const fn moved(moved: f64) -> Time {
+        Time { moved, still: false, lean: [0.0; 2] }
+    }
 }
 
 /// How it is laid.
@@ -174,7 +182,8 @@ impl Scene {
     /// How often it is drawn a second while it moves, at most: the slow ones look the same at a third fewer frames.
     pub fn fps(self) -> f64 {
         match self {
-            Scene::AeroShards => 30.0,
+            // Its ribbons flow slowly: twenty pictures a second keep them smooth (react-bits draws sixty, each a glass prism per pixel).
+            Scene::AeroShards => 20.0,
             // Its glyphs drift slowly and change a few times a second; each picture is the costliest.
             Scene::NeonGlyphs => 15.0,
             _ => 20.0,
@@ -480,11 +489,11 @@ mod tests {
         for scene in Scene::ALL.into_iter().skip(1) {
             let b = Backdrop::of(scene);
             let before = run(&mut gpu, 200.0, None).0 .0;
-            let ((n, held), first) = run(&mut gpu, 200.0, Some((b, Time { moved: 3.0, still: false })));
+            let ((n, held), first) = run(&mut gpu, 200.0, Some((b, Time::moved(3.0))));
             assert_eq!((n - before, held), (1, 1), "{scene:?}");
             assert!(first.pixels.iter().any(|p| p.r() as u32 + p.g() as u32 + p.b() as u32 > 24), "{scene:?} draws something");
-            assert_eq!(run(&mut gpu, 200.0, Some((b, Time { moved: 3.001, still: false }))).0 .0, n, "{scene:?}: the page alone drew again");
-            assert_eq!(run(&mut gpu, 200.0, Some((b, Time { moved: 3.2, still: false }))).0 .0, n + 1, "{scene:?}: it moved");
+            assert_eq!(run(&mut gpu, 200.0, Some((b, Time::moved(3.001)))).0 .0, n, "{scene:?}: the page alone drew again");
+            assert_eq!(run(&mut gpu, 200.0, Some((b, Time::moved(3.2)))).0 .0, n + 1, "{scene:?}: it moved");
             assert_eq!(run(&mut gpu, 200.0, Some((b, Time::STILL))).0 .0, n + 2);
             assert_eq!(run(&mut gpu, 200.0, Some((b, Time::STILL))).0 .0, n + 2, "{scene:?}: its still frame stands");
             assert_eq!(run(&mut gpu, 220.0, Some((b, Time::STILL))).0 .0, n + 3, "{scene:?}: another size");

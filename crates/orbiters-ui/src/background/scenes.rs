@@ -10,14 +10,14 @@ use egui_wgpu::wgpu;
 use std::sync::{Arc, OnceLock};
 use wgpu::util::DeviceExt;
 
+#[path = "aero.rs"]
+mod aero;
+
 const FULL: &str = include_str!("full.wgsl");
 const OUT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const HALO: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-const AERO_SHARDS: &str = include_str!("aero_shards.wgsl");
-const AERO_BLOOM: &str = include_str!("aero_bloom.wgsl");
 const AERO_BLUR: &str = include_str!("aero_blur.wgsl");
-const AERO_FINISH: &str = include_str!("aero_finish.wgsl");
 const NEON_POST: &str = include_str!("neon_post.wgsl");
 
 fn full(parts: &[&str]) -> String {
@@ -38,9 +38,6 @@ fn source(name: &str) -> String {
         "ascii-halo" => full(&[common, glyphs, include_str!("ascii_halo.wgsl")]),
         "ascii-composite" => full(&[common, glyphs, include_str!("ascii_composite.wgsl")]),
         "ascii-blur" | "aero-blur" => AERO_BLUR.into(),
-        "aero-shards" => AERO_SHARDS.into(),
-        "aero-bloom" => AERO_BLOOM.into(),
-        "aero-finish" => AERO_FINISH.into(),
         "neon-scene" => full(&[include_str!("neon_scene.wgsl")]),
         "neon-down" => [NEON_POST, include_str!("neon_down.wgsl")].concat(),
         "neon-up" => [NEON_POST, include_str!("neon_up.wgsl")].concat(),
@@ -54,11 +51,12 @@ fn source(name: &str) -> String {
 #[cfg(test)]
 pub(super) fn sources() -> Vec<(&'static str, String)> {
     [
-        "composite", "grainient", "waves", "leaf", "pattern-field", "pattern-mark", "ascii-field", "ascii-halo", "ascii-composite", "aero-shards", "aero-bloom", "aero-blur", "aero-finish",
+        "composite", "grainient", "waves", "leaf", "pattern-field", "pattern-mark", "ascii-field", "ascii-halo", "ascii-composite", "aero-blur",
         "neon-scene", "neon-down", "neon-up", "neon-accum", "neon-finish",
     ]
         .into_iter()
         .map(|n| (n, source(n)))
+        .chain(aero::sources())
         .collect()
 }
 
@@ -163,13 +161,7 @@ impl Made {
                 add("ascii-blur", "vs_full", &[plain(OUT)]);
                 add("ascii-composite", "vs_full", &[plain(OUT)]);
             }
-            Scene::AeroShards => {
-                let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-                add("aero-shards", "vs_main", &[Some(wgpu::ColorTargetState { format: OUT, blend, write_mask: wgpu::ColorWrites::ALL })]);
-                add("aero-bloom", "vs_full", &[plain(HALO)]);
-                add("aero-blur", "vs_full", &[plain(HALO)]);
-                add("aero-finish", "vs_full", &[plain(OUT)]);
-            }
+            Scene::AeroShards => aero::make(device, &mut made),
             Scene::NeonGlyphs => {
                 add("neon-scene", "vs_full", &[plain(HALO)]);
                 add("neon-down", "vs_full", &[plain(HALO)]);
@@ -310,7 +302,7 @@ enum Kind {
     One(One),
     Pattern(Pattern),
     Ascii(Box<Ascii>),
-    Aero(Box<Aero>),
+    Aero(Box<aero::Aero>),
     Neon(Box<Neon>),
 }
 
@@ -347,27 +339,6 @@ struct Ascii {
     composite_group: wgpu::BindGroup,
 }
 
-struct Aero {
-    view: wgpu::Buffer,
-    post: wgpu::Buffer,
-    scene: wgpu::TextureView,
-    bloom: wgpu::TextureView,
-    scratch: wgpu::TextureView,
-    bloom_size: [u32; 2],
-    /// How far along its path the stream is, and when that was.
-    travel: f64,
-    at: f64,
-    shards_group: wgpu::BindGroup,
-    bloom_group: wgpu::BindGroup,
-    blur_x_group: wgpu::BindGroup,
-    blur_y_group: wgpu::BindGroup,
-    finish_group: wgpu::BindGroup,
-}
-
-/// Aero Shards: the website's medium quality (a page is wider than its small canvases' high one), balanced detail, at a
-/// density of 1.5.
-const SHARDS: u32 = 4800;
-
 /// Pixels per point of a scene. The website's rules are the most; under them a budget of pixels: a game may share the GPU. The
 /// scenes that are soft all over are drawn small and scaled up, as the website already does Window Light; those with an
 /// edge to lose (dots, characters, shards) keep the screen's pixels up to a full HD's worth.
@@ -377,7 +348,9 @@ fn density(scene: Scene, css: [f32; 2], ppp: f32) -> f32 {
     match scene {
         Scene::PatternWaves => budget(2.0, 2.1e6),
         Scene::GradientAscii => budget(1.5, 2.1e6).max(0.5),
-        Scene::AeroShards => budget(2.0, 2.1e6),
+        // Each shard's pixels trace a glass prism (batch 1129: 11.9 ms a picture on a UHD 770 within 1.05 Mpx): fewer of them,
+        // its edges kept by its own anti-aliasing.
+        Scene::AeroShards => budget(1.25, 0.75e6),
         // Each pixel marches up to 56 cells: the smallest picture that keeps a near glyph's strokes (UHD 770: 20 ms a
         // picture at 1.2 Mpx, batch 1129).
         Scene::NeonGlyphs => budget(1.0, 0.5e6),
@@ -461,36 +434,6 @@ impl Ascii {
     }
 }
 
-impl Aero {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue, pipelines: &Made, sampler: &wgpu::Sampler, css: [f32; 2], size: [u32; 2]) -> Self {
-        let bloom_size = css.map(|v| ((v * 0.25).round() as u32).max(1));
-        let scene = target(device, size, OUT);
-        let (bloom, scratch) = (target(device, bloom_size, HALO), target(device, bloom_size, HALO));
-        let (params, post) = (uniforms(device, 72), uniforms(device, 24));
-        let (blur_x, blur_y) = blur_steps(device, queue, bloom_size);
-        let blur = pipelines.get("aero-blur");
-        Aero {
-            travel: 0.0,
-            at: 0.0,
-            bloom_size,
-            shards_group: bind(device, pipelines.get("aero-shards"), &[(0, Bound::Uniforms(&params))]),
-            bloom_group: bind(device, pipelines.get("aero-bloom"), &[(0, Bound::Texture(&scene)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&post))]),
-            blur_x_group: bind(device, blur, &[(0, Bound::Texture(&bloom)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&blur_x))]),
-            blur_y_group: bind(device, blur, &[(0, Bound::Texture(&scratch)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&blur_y))]),
-            finish_group: bind(
-                device,
-                pipelines.get("aero-finish"),
-                &[(0, Bound::Texture(&scene)), (1, Bound::Texture(&bloom)), (2, Bound::Sampler(sampler)), (3, Bound::Uniforms(&post))],
-            ),
-            scene: view(&scene),
-            bloom: view(&bloom),
-            scratch: view(&scratch),
-            view: params,
-            post,
-        }
-    }
-}
-
 fn blur_steps(device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2]) -> (wgpu::Buffer, wgpu::Buffer) {
     let (x, y) = (uniforms(device, 4), uniforms(device, 4));
     queue.write_buffer(&x, 0, bytemuck::cast_slice(&[1.0 / size[0] as f32, 0.0, 0.0, 0.0]));
@@ -519,7 +462,7 @@ impl Scenic {
             Scene::WindowLight => Kind::One(One::leaf(device, queue, pipelines, sampler)),
             Scene::PatternWaves => Kind::Pattern(Pattern::new(device, pipelines, css, size)),
             Scene::GradientAscii => Kind::Ascii(Box::new(Ascii::new(device, queue, pipelines, sampler, css, size))),
-            Scene::AeroShards => Kind::Aero(Box::new(Aero::new(device, queue, pipelines, sampler, css, size))),
+            Scene::AeroShards => Kind::Aero(Box::new(aero::Aero::new(device, pipelines, sampler, css, size))),
             Scene::NeonGlyphs => Kind::Neon(Box::new(Neon::new(device, queue, pipelines, sampler, size))),
         };
         let output = target(device, size, OUT);
@@ -546,7 +489,7 @@ impl Scenic {
             }
             Kind::Pattern(s) => s.draw(queue, encoder, pipelines, out, self.css, size, backdrop, time),
             Kind::Ascii(s) => s.draw(queue, encoder, pipelines, out, size, backdrop, time),
-            Kind::Aero(s) => s.draw(queue, encoder, pipelines, out, size, backdrop, moved),
+            Kind::Aero(s) => s.draw(queue, encoder, pipelines, out, backdrop, time),
             Kind::Neon(s) => s.draw(queue, encoder, pipelines, out, self.css, backdrop, time),
         }
     }
@@ -631,58 +574,6 @@ impl Ascii {
         pass(encoder, &[&self.halo_b], clear, pipelines.get("ascii-blur"), &self.blur_x_group, ONCE);
         pass(encoder, &[&self.halo_a], clear, pipelines.get("ascii-blur"), &self.blur_y_group, ONCE);
         pass(encoder, &[out], clear, pipelines.get("ascii-composite"), &self.composite_group, ONCE);
-    }
-}
-
-impl Aero {
-    #[allow(clippy::too_many_arguments)]
-    fn draw(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, pipelines: &Made, out: &wgpu::TextureView, [w, h]: [f32; 2], backdrop: &Backdrop, moved: f64) {
-        const SPEED: f64 = 0.2 * 0.34;
-        let aspect = w / h.max(1.0);
-        let length = f64::from((2.44 * aspect).hypot(5.0f32.sqrt()));
-        // The stream goes on from where it is when the window's shape, and so its path, changes.
-        self.travel = (self.travel + (moved - self.at).max(0.0) * SPEED / length) % 1.0;
-        self.at = moved;
-        let [a, b, c] = backdrop.colors.map(rgb);
-        let k = ((luma(a) - 0.58) / 0.24).clamp(0.0, 1.0);
-        let surface = k * k * (3.0 - 2.0 * k);
-        let light = (0.38f32 * 0.38 + 0.58 * 0.58 + 1.0).sqrt();
-        let floats: [[f32; 4]; 18] = [
-            [aspect, 0.0125 * 0.96 * 1.1, 1.0, (moved * SPEED) as f32],
-            [1.0, 1.0, 0.36, 0.0],
-            [1.0, 2.0, 1.0 + (0.2f32 * 0.34).min(1.2) * 0.1, 1.12 + (0.96 - 1.12) * surface],
-            [0.0, 0.0, 0.0, 1.0],
-            [self.travel as f32, 0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0; 4],
-            [0.0, 0.0, 0.54, 0.0],
-            [0.0; 4],
-            [0.0; 4],
-            [0.0; 4],
-            [0.0; 4],
-            [0.46, 0.0, 0.92, 0.54],
-            [-0.38 / light, 0.58 / light, 1.0 / light, 0.0],
-            [surface, 0.0, 0.0, 0.0],
-            four(b),
-            four(mixed(c, [1.0; 3], 0.78)),
-            four(c),
-        ];
-        queue.write_buffer(&self.view, 0, bytemuck::cast_slice(&floats));
-        let post: [[f32; 4]; 6] = [
-            [w, h, 1.0 / w, 1.0 / h],
-            [1.0 / self.bloom_size[0] as f32, 1.0 / self.bloom_size[1] as f32, 0.2, 0.12],
-            [0.5, 0.05, 0.0075, surface],
-            four(a),
-            [moved as f32, 0.0, 0.0, 0.0],
-            four(mixed(b, c, 0.4)),
-        ];
-        queue.write_buffer(&self.post, 0, bytemuck::cast_slice(&post));
-        let ground = wgpu::Color { r: a[0] as f64, g: a[1] as f64, b: a[2] as f64, a: 1.0 };
-        pass(encoder, &[&self.scene], ground, pipelines.get("aero-shards"), &self.shards_group, (6, SHARDS));
-        pass(encoder, &[&self.bloom], wgpu::Color::BLACK, pipelines.get("aero-bloom"), &self.bloom_group, ONCE);
-        pass(encoder, &[&self.scratch], wgpu::Color::BLACK, pipelines.get("aero-blur"), &self.blur_x_group, ONCE);
-        pass(encoder, &[&self.bloom], wgpu::Color::BLACK, pipelines.get("aero-blur"), &self.blur_y_group, ONCE);
-        pass(encoder, &[out], ground, pipelines.get("aero-finish"), &self.finish_group, ONCE);
     }
 }
 

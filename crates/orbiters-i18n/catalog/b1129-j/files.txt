@@ -1,0 +1,2 @@
+# Batch 1129 stream J: the tools beside VRChat's camera lined up with it (measured, and by hand in VR); the file it adds text to besides panels.rs.
+crates/orbiters-desktop/src/overlay/orbit/camera_reckon.rs

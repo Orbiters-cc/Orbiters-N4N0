@@ -1075,6 +1075,19 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
     for (name, facts, right) in &states {
         camera_state(name, out, facts, *right)?;
     }
+    // Lining the tools up by hand (batch 1129 J), ours off VRChat's panel as on Enzo's picture of 2026-11-29 (17 units right, 62 down): offered,
+    // its button pointed at, under way half-way there with a corner pointed at, and lined up with Done pointed at.
+    let line_up = |state: panels::LineUp, pointed: Option<Action>| Facts { pointed, camera: CameraNow { line_up: state, ..idle.camera.clone() }, ..idle.clone() };
+    let lining: Vec<(&str, Facts, bool, egui::Vec2)> = vec![
+        ("orbit-camera-line-up-offered", line_up(panels::LineUp::Offered, None), false, vec2(17.0, 62.0)),
+        ("orbit-camera-line-up-offered-pointed", line_up(panels::LineUp::Offered, Some(Action::CameraLineUp)), false, vec2(17.0, 62.0)),
+        ("orbit-camera-line-up-offered-right", Facts { camera: CameraNow { on_the_right: true, ..line_up(panels::LineUp::Offered, None).camera }, ..line_up(panels::LineUp::Offered, None) }, true, vec2(17.0, 62.0)),
+        ("orbit-camera-line-up-dragging", line_up(panels::LineUp::On, None), false, vec2(8.0, 30.0)),
+        ("orbit-camera-line-up-done-pointed", line_up(panels::LineUp::On, Some(Action::CameraLineUp)), false, vec2(0.0, 0.0)),
+    ];
+    for (name, facts, right, off) in &lining {
+        camera_state_at(name, out, facts, *right, *off)?;
+    }
     desk_camera_shots(out)?;
     let hd = vec2(1280.0, 720.0);
     let desk = Facts { desktop: true, vr_close: false, ..recording.clone() };
@@ -1148,6 +1161,11 @@ fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {
 
 /// One state of the camera's parts round the stand-in panel.
 fn camera_state(name: &str, out: &Path, facts: &Facts, right: bool) -> anyhow::Result<()> {
+    camera_state_at(name, out, facts, right, vec2(0.0, 0.0))
+}
+
+/// The same with our parts `off` the stand-in panel by so many of its units (y down): where they stand before they are lined up.
+fn camera_state_at(name: &str, out: &Path, facts: &Facts, right: bool, off: egui::Vec2) -> anyhow::Result<()> {
     const PX: f32 = 2.0;
     let (x0, y0, x1, y1) = (-340.0f32, -660.0f32, 340.0f32, 350.0f32);
     let (w, h) = (((x1 - x0) * PX) as u32, ((y1 - y0) * PX) as u32);
@@ -1176,14 +1194,14 @@ fn camera_state(name: &str, out: &Path, facts: &Facts, right: bool) -> anyhow::R
         if zone.only_while_needed() && !panels::needed(zone, facts) {
             continue;
         }
-        let mut units = if right { zones::in_units(zone).mirrored().rect } else { zone.units() };
+        let mut units = if right { zones::in_units(zone).mirrored().rect } else { zone.units() }.translate(off);
         // As a headset lays them: the caption under the share row while it is up.
         if zone == Zone::CameraCaption && panels::needed(Zone::CameraShare, facts) {
             let row = facts.camera.share.as_ref().map_or(0.0, panels::share_sheet::row_height);
             units = units.translate(vec2(0.0, zones::caption_under_share_by(row)));
         }
         let rect = egui::Rect::from_min_max(at(units.min.x, units.min.y), at(units.max.x, units.max.y));
-        let placed = Placed { zone, rect, center: at(0.0, 0.0), unit: PX };
+        let placed = Placed { zone, rect, center: at(off.x, off.y), unit: PX };
         let hovered = facts.pointed.and_then(|a| panels::items(zone, units.size(), facts).iter().position(|i| i.action == a));
         let (pixels, px) = picture(&placed, facts, hovered, None);
         blit(&mut image, w, &pixels, px, rect.min);

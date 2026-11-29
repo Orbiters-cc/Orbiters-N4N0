@@ -170,6 +170,8 @@ pub enum Zone {
     CameraCaption,
     CameraAct,
     CameraScan,
+    /// While the person lines our tools up with VRChat's camera (batch 1129 J): the corners round where we have its picture, which a laser drags.
+    CameraLineUp,
     CameraWebBar,
     CameraWeb,
     /// Right after a 3D picture, under what the tiles say (REQUEST13): "Share to …" and "Share publicly", then how each share
@@ -254,8 +256,9 @@ impl Zone {
         [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingPlaying, Zone::QmCaption, Zone::QmStop, Zone::QmShare];
 
     /// The zones around a menu.
-    pub const CAMERA: [Zone; 12] = [
+    pub const CAMERA: [Zone; 13] = [
         Zone::CameraScan,
+        Zone::CameraLineUp,
         Zone::CameraPeople,
         Zone::CameraWorld,
         Zone::CameraRecord,
@@ -337,7 +340,7 @@ impl Zone {
     /// A part that shows only while it has something to do (a recording to stop, a code being looked for, a page opened, a button to offer): it joins the menu's
     /// parts and leaves them as that changes ([`super::Panels::set_open`]).
     pub fn only_while_needed(self) -> bool {
-        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::CameraAct | Zone::CameraScan | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
+        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::CameraAct | Zone::CameraScan | Zone::CameraLineUp | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
     }
 
     /// Its place in the menu's units from the menu's centre, y down: around the wheel in hundredths of its radius (a 1280 x 720 window's pixels, nearly), around the Quick
@@ -395,6 +398,8 @@ impl Zone {
             Zone::CameraAct => r(72.0, CAMERA_UNDER[0], 296.0, CAMERA_UNDER[0] + 34.0),
             // Corners just off the picture's own while a code is looked for: outside it, clear of the column and of VRChat's buttons.
             Zone::CameraScan => r(-CAMERA_HALF[0] - CAMERA_SCAN_OUT, -CAMERA_HALF[1] - CAMERA_SCAN_OUT, CAMERA_HALF[0] + CAMERA_SCAN_OUT, CAMERA_HALF[1] + CAMERA_SCAN_OUT),
+            // The same corners, while they are lined up by hand: the person matches them to VRChat's picture.
+            Zone::CameraLineUp => r(-CAMERA_HALF[0] - CAMERA_SCAN_OUT, -CAMERA_HALF[1] - CAMERA_SCAN_OUT, CAMERA_HALF[0] + CAMERA_SCAN_OUT, CAMERA_HALF[1] + CAMERA_SCAN_OUT),
             // Over the camera's top edge, never in front of it: its bar nearest the camera, the page above. Stood up on that edge in a headset ([`super::vr`]).
             Zone::CameraWebBar => r(-CAMERA_HALF[0], CAMERA_WEB_BAR[0], CAMERA_HALF[0], CAMERA_WEB_BAR[1]),
             Zone::CameraWeb => r(-CAMERA_HALF[0], CAMERA_WEB_BAR[0] - 6.0 - CAMERA_WEB_TALL, CAMERA_HALF[0], CAMERA_WEB_BAR[0] - 6.0),
@@ -463,7 +468,7 @@ pub fn caption_under_share_by(row: f32) -> f32 {
 /// How tall the friends' chooser over the camera is.
 pub const CAMERA_CHOOSER_TALL: f32 = 516.0;
 /// How far the scanning corners stand off the picture.
-const CAMERA_SCAN_OUT: f32 = 8.0;
+pub const CAMERA_SCAN_OUT: f32 = 8.0;
 /// The page's bar over the camera's top edge (from, to), and how tall the page over it is: a phone's page, about 30 cm wide.
 pub const CAMERA_WEB_BAR: [f32; 2] = [-CAMERA_HALF[1] - 16.0 - 40.0, -CAMERA_HALF[1] - 16.0];
 const CAMERA_WEB_TALL: f32 = 470.0;
@@ -916,7 +921,7 @@ mod tests {
             let at = |zone: Zone| if right { in_units(zone).mirrored().rect } else { in_units(zone).rect };
             for zone in Zone::CAMERA {
                 let r = at(zone);
-                if zone == Zone::CameraScan {
+                if matches!(zone, Zone::CameraScan | Zone::CameraLineUp) {
                     // Round the picture, just off it: corners only are drawn.
                     assert!(r.contains_rect(picture) && r.width() - picture.width() <= 20.0, "{r:?}");
                     continue;

@@ -33,6 +33,9 @@ pub struct Status {
     /// The VRChat accounts linked to this Orbiters account (lower case): shares to another one do not come here.
     #[serde(default)]
     pub vrchat_user_ids: Vec<String>,
+    /// The item of the newest grant: Photos & captures makes sure it is in its list once it is said to have arrived.
+    #[serde(default)]
+    pub latest_item: Option<(Kind, u64)>,
 }
 
 /// The loop's own state, for the account it reads for.
@@ -70,7 +73,6 @@ impl Inbox {
     /// unopened).
     fn landed(&mut self, answer: anyhow::Result<SharedStatus>, now: Instant) -> (Option<Status>, Option<String>) {
         self.read_at = Some(now);
-        self.asked = false;
         let read = match answer {
             Ok(read) => read,
             Err(e) => {
@@ -95,8 +97,14 @@ impl Inbox {
         };
         self.baseline = Some(self.baseline.map_or(latest, |b| b.max(latest)));
         let vrchat_user_ids = read.vrchat_user_ids.iter().map(|id| id.to_ascii_lowercase()).collect();
-        (Some(Status { linked: Some(read.linked), unseen: read.unseen, latest, vrchat_user_ids }), said)
+        let latest_item = read.latest.as_ref().map(|l| (l.kind, l.id));
+        (Some(Status { linked: Some(read.linked), unseen: read.unseen, latest, vrchat_user_ids, latest_item }), said)
     }
+}
+
+/// Which credential a read is for: the server's address and the credential (as the shared 3D view stamps its own).
+fn stamp(api: &orbiters_core::account::Api, token: &str) -> String {
+    format!("{}\n{token}", api.url(""))
 }
 
 /// "Alex shared a 3D picture of Rooftop with you." Their names are other people's words: only shown.
@@ -124,8 +132,11 @@ pub(super) fn spawn(ctl: Shared) {
 impl super::Controller {
     /// One turn: how long until the next (never while signed out: the account's change wakes it).
     pub(super) fn shared_inbox_tick(self: &Shared) -> Option<Duration> {
+        // The member it reads for: the identity's epoch first, then its credential (an account installed in between has
+        // another epoch, and what was read is dropped below).
+        let epoch = self.identity_epoch();
         let account = self.account_api();
-        let identity = account.as_ref().map(|(api, token)| format!("{}\n{token}", api.url("")));
+        let identity = account.as_ref().map(|(api, token)| stamp(api, token));
         let wait = {
             let mut inbox = self.shared_inbox.locked();
             if inbox.follow(identity.clone()) {
@@ -137,10 +148,22 @@ impl super::Controller {
         if !wait.is_zero() {
             return Some(wait);
         }
+        // What the stream says from here on asks again, even while this read is on its way.
+        self.shared_inbox.locked().asked = false;
         let answer = api.shared_status(&token);
+        self.shared_inbox_landed(epoch, identity, answer)
+    }
+
+    /// A read for the member of `epoch` (credential `identity`) came back. Shown and said only while that member is the one
+    /// signed in: under their fence (`N4n0::acting`), which an account switch waits for, and only for the credential it
+    /// was read with. Otherwise nothing of it is kept: no count, no name of a sender or a world, no notice.
+    pub(super) fn shared_inbox_landed(&self, epoch: u64, identity: Option<String>, answer: anyhow::Result<SharedStatus>) -> Option<Duration> {
+        let Some(_theirs) = self.n4n0.acting(epoch) else { return Some(Duration::ZERO) };
+        if self.account_api().map(|(api, token)| stamp(&api, &token)) != identity {
+            return Some(Duration::ZERO);
+        }
         let (status, said) = {
             let mut inbox = self.shared_inbox.locked();
-            // Signed out or switched while it was read: what it read is not this account's.
             if inbox.identity != identity {
                 return Some(Duration::ZERO);
             }
@@ -195,7 +218,7 @@ mod tests {
         assert_eq!(inbox.due(t), Duration::ZERO, "read at once");
         // Nothing waits: nothing said, the newest is known.
         let (shown, said) = inbox.landed(Ok(status(Some((4, Kind::Capture)), 0)), t);
-        assert_eq!(shown, Some(Status { linked: Some(true), unseen: 0, latest: 4, vrchat_user_ids: vec!["usr_a".into()] }));
+        assert_eq!(shown, Some(Status { linked: Some(true), unseen: 0, latest: 4, vrchat_user_ids: vec!["usr_a".into()], latest_item: Some((Kind::Capture, 12)) }));
         assert_eq!(said, None);
         assert_eq!(inbox.due(t + Duration::from_secs(10)), EVERY - Duration::from_secs(10));
         // Read again with nothing new: nothing said.
@@ -224,6 +247,8 @@ mod tests {
         assert!(inbox.due(t) > Duration::ZERO);
         inbox.asked = true;
         assert_eq!(inbox.due(t), Duration::ZERO, "the stream said something came");
+        // (The tick clears it as its read goes.)
+        inbox.asked = false;
         inbox.landed(Err(anyhow::anyhow!("404")), t);
         assert_eq!(inbox.due(t), EVERY * 2);
         for _ in 0..10 {
@@ -241,7 +266,7 @@ mod tests {
         inbox.follow(Some("me".into()));
         let read = SharedStatus { linked: false, ..Default::default() };
         let (shown, said) = inbox.landed(Ok(read), Instant::now());
-        assert_eq!(shown, Some(Status { linked: Some(false), unseen: 0, latest: 0, vrchat_user_ids: vec![] }));
+        assert_eq!(shown, Some(Status { linked: Some(false), ..Default::default() }));
         assert_eq!(said, None);
     }
 
@@ -249,7 +274,7 @@ mod tests {
     fn a_told_share_wakes_the_loop_and_signing_out_clears_what_shows() {
         let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
         let rest = ctl.rest("shared-inbox", |s| Part::of(&s.account));
-        ctl.update(|s| s.shared_inbox = Status { linked: Some(false), unseen: 2, latest: 9, vrchat_user_ids: vec![] });
+        ctl.update(|s| s.shared_inbox = Status { linked: Some(false), unseen: 2, latest: 9, ..Default::default() });
         ctl.shared_inbox.locked().identity = Some("before".into());
         ctl.shared_inbox_told();
         assert!(rest.wait(Some(Duration::ZERO)), "woken");
@@ -258,6 +283,48 @@ mod tests {
         assert_eq!(ctl.shared_inbox_tick(), None);
         assert_eq!(ctl.view().shared_inbox, Status::default());
         assert!(!ctl.shared_inbox.locked().asked);
+    }
+
+    /// Review H, B4: a read that comes back after another member signed in (or nobody) shows nothing and says nothing: no
+    /// count, no sender or world name of the member before. The same read for the member signed in is shown and said.
+    #[test]
+    fn a_read_that_comes_back_after_the_account_changed_is_dropped() {
+        let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
+        let identity = |ctl: &super::super::Controller| ctl.account_api().map(|(api, token)| stamp(&api, &token));
+        ctl.sign_in_for_test("a");
+        let (epoch, a) = (ctl.identity_epoch(), identity(&ctl));
+        // The tick that sent the read had followed A.
+        ctl.shared_inbox.locked().follow(a.clone());
+        ctl.shared_inbox.locked().baseline = Some(1);
+        // B signs in while A's read is on its way; A's answer lands after.
+        ctl.sign_in_for_test("b");
+        assert_ne!(ctl.identity_epoch(), epoch);
+        ctl.take_notices();
+        ctl.shared_inbox_landed(epoch, a.clone(), Ok(status(Some((7, Kind::Capture)), 3)));
+        assert_eq!(ctl.view().shared_inbox, Status::default(), "nothing of A shown to B");
+        assert!(ctl.take_notices().is_empty(), "nothing of A said to B");
+        // Signed out: the same.
+        ctl.shared_inbox_landed(ctl.identity_epoch(), a, Ok(status(Some((7, Kind::Capture)), 3)));
+        assert!(ctl.take_notices().is_empty());
+        // B's own read, for B: shown and said.
+        let (epoch, b) = (ctl.identity_epoch(), identity(&ctl));
+        ctl.shared_inbox.locked().follow(b.clone());
+        ctl.shared_inbox.locked().baseline = Some(1);
+        ctl.shared_inbox_landed(epoch, b, Ok(status(Some((7, Kind::Capture)), 3)));
+        assert_eq!(ctl.view().shared_inbox.latest, 7);
+        assert_eq!(ctl.view().shared_inbox.latest_item, Some((Kind::Capture, 12)));
+        assert_eq!(ctl.take_notices().len(), 1);
+    }
+
+    /// Review H, an event during a read: what the stream says while a read is on its way asks again after it.
+    #[test]
+    fn what_the_stream_says_during_a_read_asks_again() {
+        let mut inbox = Inbox::default();
+        inbox.follow(Some("me".into()));
+        inbox.asked = true;
+        // (The tick clears `asked` as the read goes; the stream sets it again meanwhile.)
+        inbox.landed(Ok(status(None, 0)), Instant::now());
+        assert_eq!(inbox.due(Instant::now()), Duration::ZERO, "a landing read does not swallow it");
     }
 
     #[test]

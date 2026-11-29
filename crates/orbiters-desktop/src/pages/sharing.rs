@@ -35,7 +35,7 @@ const STAND_SENDING: &str = mark("Sending: {names}. They will see it once it is 
 const STAND_WAITING: &str = mark("Waiting for their app or the website: {names}");
 const STAND_DELIVERED: &str = mark("Delivered, not opened yet: {names}");
 const STAND_OPENED: &str = mark("Opened: {names}");
-const STAND_NO_ACCOUNT: &str = mark("Not on Orbiters yet: {names}. They will find it once they link their VRChat account on Orbiters.");
+const STAND_NO_ACCOUNT: &str = mark("No Orbiters account linked yet: {names}. They will find it once they link their VRChat account on Orbiters.");
 
 fn standing_text(standing: Standing) -> Option<&'static str> {
     Some(match standing {
@@ -2216,7 +2216,7 @@ mod tests {
             lines,
             [
                 "Sending: Ash. They will see it once it is uploaded.",
-                "Not on Orbiters yet: Sam, Lee. They will find it once they link their VRChat account on Orbiters.",
+                "No Orbiters account linked yet: Sam, Lee. They will find it once they link their VRChat account on Orbiters.",
                 "Delivered, not opened yet: Kim",
                 "Opened: Robin",
             ]

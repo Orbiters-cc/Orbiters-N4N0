@@ -266,16 +266,40 @@ fn requests_that_read<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Shar
 }
 impl Feed {
     /// Cursor is opaque. Deduplicate overlapping pages, and stop a repeated cursor rather than looping.
-    /// The first page read again (something was shared with the member): what it holds replaces or joins what is listed, in
-    /// the server's order (newest first by `takenAt`, then `createdAt`, then id); what was listed beyond it stays, and so
-    /// does where the next page starts.
-    pub fn refresh(&mut self, page: Feed) {
+    /// The first page read again (something was shared with, or taken back from, the member), and the item announced
+    /// (`announced`, read on its own: it may be dated before every page loaded, Orbiters lists by when a picture was taken).
+    /// What the page covers is what it says: items of that range it no longer holds go (taken back, unlinked); beyond its
+    /// last item, the list stays as it was, and so does where the next page starts. A page with no next is the whole list.
+    /// The announced item is in the list afterwards, wherever it falls. In the server's order (newest first by `takenAt`,
+    /// then `createdAt`, then id).
+    pub fn refresh(&mut self, page: Feed, announced: Option<Item>) {
+        fn newest_first(a: &Item, b: &Item) -> std::cmp::Ordering {
+            b.date().cmp(a.date()).then_with(|| b.created_at.cmp(&a.created_at)).then_with(|| b.id.cmp(&a.id))
+        }
         let fresh: std::collections::HashSet<(Kind, u64)> = page.items.iter().map(Item::key).collect();
-        self.items.retain(|i| !fresh.contains(&i.key()));
+        match (page.next.is_some(), page.items.last()) {
+            (true, Some(last)) => {
+                self.items.retain(|i| !fresh.contains(&i.key()) && newest_first(i, last) == std::cmp::Ordering::Greater);
+                if self.items.is_empty() {
+                    self.next = page.next.clone();
+                }
+            }
+            _ => {
+                self.items.clear();
+                self.next = page.next.clone();
+            }
+        }
         self.items.extend(page.items);
-        self.items.sort_by(|a, b| b.date().cmp(a.date()).then_with(|| b.created_at.cmp(&a.created_at)).then_with(|| b.id.cmp(&a.id)));
-        if self.items.len() <= fresh.len() {
-            self.next = page.next;
+        if let Some(item) = announced.filter(|a| !self.items.iter().any(|i| i.key() == a.key())) {
+            self.items.push(item);
+        }
+        self.items.sort_by(newest_first);
+    }
+    /// `item` in the list (the one announced as shared with the member, read on its own), wherever it falls.
+    pub fn include(&mut self, item: Item) {
+        if !self.items.iter().any(|i| i.key() == item.key()) {
+            self.items.push(item);
+            self.items.sort_by(|a, b| b.date().cmp(a.date()).then_with(|| b.created_at.cmp(&a.created_at)).then_with(|| b.id.cmp(&a.id)));
         }
     }
     pub fn append(&mut self, page: Feed) {
@@ -967,21 +991,39 @@ mod tests {
         assert_eq!(feed.items[0].owner.shown_name(), feed.items[0].owner.name);
     }
 
-    /// Batch 1129 H: something shared with the member reads the first page again; it joins what is listed in the server's
-    /// order, what was listed beyond it stays, and the next page still starts where it did.
+    /// Batch 1129 H (review B3): something shared with the member reads the first page again; what it covers is what it
+    /// says, what lies beyond it stays with its cursor, and the announced item is in the list afterwards however old.
     #[test]
     fn a_first_page_read_again_joins_what_is_listed() {
         let item = |id: u64, taken: &str| Item { kind: Kind::Capture, id, taken_at: Some(taken.into()), created_at: taken.into(), ..Default::default() };
-        let mut feed = Feed { items: vec![item(9, "2026-11-28T10:00:00Z"), item(8, "2026-11-27T10:00:00Z"), item(5, "2026-11-20T10:00:00Z")], next: Some("after-5".into()) };
-        let mut shown_again = item(8, "2026-11-27T10:00:00Z");
+        let ids = |f: &Feed| f.items.iter().map(|i| i.id).collect::<Vec<_>>();
+        // Thirty listed, every page loaded (no next): a friend shares a picture taken before all of them.
+        let all: Vec<Item> = (0..30).map(|n| item(100 + n, &format!("2026-11-{:02}T10:00:00Z", 29 - n % 28))).collect();
+        let mut feed = Feed { items: all.clone(), next: None };
+        let mut first = all.clone();
+        first.sort_by(|a, b| b.date().cmp(a.date()).then_with(|| b.id.cmp(&a.id)));
+        let page = Feed { items: first[..24].to_vec(), next: Some("after-24".into()) };
+        let old = item(7, "2025-01-01T10:00:00Z");
+        feed.refresh(page.clone(), Some(old.clone()));
+        assert_eq!(feed.items.len(), 31, "the thirty, and the announced one");
+        assert!(feed.items.iter().any(|i| i.id == 7), "the announced picture is reachable");
+        assert_eq!(feed.items.last().unwrap().id, 7, "where it falls: the oldest");
+        assert_eq!(feed.next, None, "every page was loaded: still so");
+        // Read again with nothing new: the same list.
+        let before = ids(&feed);
+        feed.refresh(page, Some(old));
+        assert_eq!(ids(&feed), before);
+        // Taken back: an item of the page's range that the page no longer holds goes; beyond the range, the list stays.
+        let mut feed = Feed { items: vec![item(9, "2026-11-28T10:00:00Z"), item(8, "2026-11-27T10:00:00Z"), item(6, "2026-11-26T10:00:00Z"), item(5, "2026-11-20T10:00:00Z")], next: Some("after-5".into()) };
+        let mut shown_again = item(6, "2026-11-26T10:00:00Z");
         shown_again.public = true;
-        feed.refresh(Feed { items: vec![item(9, "2026-11-28T10:00:00Z"), item(12, "2026-11-27T12:00:00Z"), shown_again], next: Some("after-8".into()) });
-        assert_eq!(feed.items.iter().map(|i| i.id).collect::<Vec<_>>(), [9, 12, 8, 5]);
+        feed.refresh(Feed { items: vec![item(12, "2026-11-28T12:00:00Z"), item(9, "2026-11-28T10:00:00Z"), shown_again], next: Some("after-6".into()) }, None);
+        assert_eq!(ids(&feed), [12, 9, 6, 5], "8 was taken back; 5 lies beyond the page");
         assert!(feed.items[2].public, "what the page says now");
         assert_eq!(feed.next.as_deref(), Some("after-5"), "where the next page starts stays");
-        let mut first = Feed { items: vec![item(9, "2026-11-28T10:00:00Z")], next: None };
-        first.refresh(Feed { items: vec![item(12, "2026-11-29T10:00:00Z"), item(9, "2026-11-28T10:00:00Z")], next: Some("more".into()) });
-        assert_eq!((first.items.len(), first.next.as_deref()), (2, Some("more")), "only the first page was listed: its next is the page's");
+        // Nothing shared any more (all taken back, or the VRChat account unlinked): the whole list is the empty page.
+        feed.refresh(Feed { items: vec![], next: None }, None);
+        assert!(feed.items.is_empty() && feed.next.is_none());
     }
 
     /// Delivery (contracts `Docs/capture-sharing.md`): what is shared with the member is read with the account, and each

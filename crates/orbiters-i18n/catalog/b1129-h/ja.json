@@ -11,6 +11,6 @@
   "Waiting for their app or the website: {names}": "相手のアプリまたはサイトを待っています：{names}",
   "Delivered, not opened yet: {names}": "届きました（未開封）：{names}",
   "Opened: {names}": "開きました：{names}",
-  "Not on Orbiters yet: {names}. They will find it once they link their VRChat account on Orbiters.": "まだOrbitersにいません：{names}。OrbitersでVRChatアカウントをリンクすると見られるようになります。",
-  "This Orbiters account is linked to another VRChat account than {name}, the one signed in here. What friends share with {name} goes to the Orbiters account {name} is linked to.": "このOrbitersアカウントは、ここでサインインしている{name}とは別のVRChatアカウントにリンクされています。フレンドが{name}に共有したものは、{name}がリンクされているOrbitersアカウントに届きます。"
+  "This Orbiters account is linked to another VRChat account than {name}, the one signed in here. What friends share with {name} goes to the Orbiters account {name} is linked to.": "このOrbitersアカウントは、ここでサインインしている{name}とは別のVRChatアカウントにリンクされています。フレンドが{name}に共有したものは、{name}がリンクされているOrbitersアカウントに届きます。",
+  "No Orbiters account linked yet: {names}. They will find it once they link their VRChat account on Orbiters.": "まだOrbitersアカウントがリンクされていません：{names}。OrbitersでVRChatアカウントをリンクすると見られるようになります。"
 }

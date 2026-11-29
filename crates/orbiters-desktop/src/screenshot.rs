@@ -2502,7 +2502,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             snapshot: {
                 let mut snapshot = scenarios[0].snapshot.clone();
                 if name == "gallery-delivery-unlinked" {
-                    snapshot.shared_inbox = crate::controller::shared_inbox::Status { linked: Some(false), unseen: 3, latest: 9, vrchat_user_ids: vec![] };
+                    // No VRChat account linked: Orbiters says nothing is shared with this account (review H).
+                    snapshot.shared_inbox = crate::controller::shared_inbox::Status { linked: Some(false), ..Default::default() };
                 }
                 snapshot
             },

@@ -2149,10 +2149,111 @@ fn orbit_camera(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core::s
             *apply |= widgets::toggle(ui, "orbit-camera-pattern", &mut orbit.camera_pattern);
         });
     }
+    if orbit.camera_tiles {
+        widgets::separator(ui);
+        camera_line_up(ui, snap);
+    }
     if let Some(why) = snap.orbit.camera_note.as_ref().filter(|_| orbit.camera_tiles) {
         widgets::separator(ui);
         widgets::field(ui, tr("The camera's tiles, right now"), Some(tr(why)), 48.0, |_| {});
     }
+}
+
+/// What lines the camera's tools up with VRChat's camera for the avatar worn (batch 1129 J round 2): the person's own lining up, Orbiters' measure, or
+/// nothing yet; and the two things the tools beside the camera do too, from here: line up in VR (asked of the overlay through the fits' file, it
+/// begins where the camera's tools show next) and Reset (forgets the person's lining up of that avatar).
+fn camera_line_up(ui: &mut egui::Ui, snap: &Snapshot) {
+    use crate::overlay::orbit::camera_reckon::FitFrom;
+    let avatar = snap.n4n0.avatar_id.clone();
+    let name = snap.n4n0.states.avatar_name.clone().filter(|_| snap.n4n0.states.avatar_id == avatar).or_else(|| avatar.clone());
+    let fits = camera_fits();
+    let from = fits.for_avatar(avatar.as_deref()).map(|(_, from)| from).filter(|from| *from != FitFrom::Latest);
+    let disagreed = avatar.as_deref().and_then(|id| fits.disagreements.get(id)).copied();
+    let said = camera_line_up_words(name.as_deref(), from, disagreed, fits.line_up_asked);
+    widgets::field(ui, tr("Lined up with VRChat's camera"), Some(&said), 300.0, |ui| {
+        ui.horizontal(|ui| {
+            let asked = fits.line_up_asked;
+            let line_up = Button::new(tr("Line up in VR"))
+                .icon(icons::FRAME_CORNERS)
+                .variant(Variant::Secondary)
+                .size(Size::Sm)
+                .enabled(!asked)
+                .id_salt("orbit-camera-line-up")
+                .hint(if asked { tr("Asked already: it begins where the camera's tools show next in VR") } else { tr("Drag the tools onto VRChat's camera in VR, from where they show next") });
+            if line_up.show(ui).clicked() {
+                change_camera_fits(|fits| fits.line_up_asked = true);
+            }
+            let mine = from == Some(FitFrom::Person);
+            let reset = Button::new(tr("Reset lining up"))
+                .icon(icons::ARROW_COUNTER_CLOCKWISE)
+                .variant(Variant::Secondary)
+                .size(Size::Sm)
+                .enabled(mine)
+                .id_salt("orbit-camera-line-up-reset")
+                .hint(if mine { tr("Forgets your lining up for this avatar: the tools go back to where Orbiters measured VRChat's camera.") } else { tr("Nothing to reset: you have not lined up this avatar") });
+            if reset.show(ui).clicked() {
+                let avatar = avatar.clone();
+                change_camera_fits(move |fits| {
+                    fits.forget_person(avatar.as_deref());
+                });
+            }
+        });
+    });
+}
+
+/// What the camera's lining up row says: for which avatar, who lined it up, whether Orbiters' own measure disagrees with the person's (only said:
+/// theirs is kept until they reset it), and whether a lining up waits for the headset.
+pub(super) fn camera_line_up_words(name: Option<&str>, from: Option<crate::overlay::orbit::camera_reckon::FitFrom>, disagreed: Option<crate::overlay::orbit::camera_reckon::Disagreement>, asked: bool) -> String {
+    use crate::overlay::orbit::camera_reckon::{FitFrom, DISAGREEMENTS_SAID};
+    let mut said = match (name, from) {
+        (None, _) => tr("VRChat has not said which avatar you wear yet. Lining up is kept for the avatar worn.").to_string(),
+        (Some(name), Some(FitFrom::Person)) => tr!("Lined up by you for {avatar}. Orbiters keeps it until you reset it.", avatar = name),
+        (Some(name), Some(_)) => tr!("Measured by Orbiters for {avatar}.", avatar = name),
+        (Some(name), None) => tr!("Not measured yet for {avatar}: the tools open where VRChat usually puts its camera, and settle when Orbiters sees it.", avatar = name),
+    };
+    if let Some(d) = disagreed.filter(|d| d.openings >= DISAGREEMENTS_SAID && from == Some(FitFrom::Person)) {
+        said.push(' ');
+        said.push_str(&tr!("At {count} openings Orbiters saw VRChat's camera about {mm} mm from your lining up. Reset if the tools sit off it.", count = d.openings, mm = d.last_mm.round() as i32));
+    }
+    if asked {
+        said.push(' ');
+        said.push_str(tr("Lining up begins the next time the camera's tools show in VR."));
+    }
+    said
+}
+
+/// What Settings last read of the camera's fits, and when.
+static CAMERA_FITS: std::sync::Mutex<Option<(std::time::Instant, crate::overlay::orbit::camera_reckon::Fits)>> = std::sync::Mutex::new(None);
+
+/// The camera's fits as the overlay keeps them, read again at most once a second while Settings shows them (the overlay writes the file).
+fn camera_fits() -> crate::overlay::orbit::camera_reckon::Fits {
+    use crate::overlay::orbit::camera_reckon::Fits;
+    use orbiters_core::locks::Locked as _;
+    let mut kept = CAMERA_FITS.locked();
+    match kept.as_ref() {
+        Some((at, fits)) if at.elapsed() < std::time::Duration::from_secs(1) => fits.clone(),
+        _ => {
+            let fits = Fits::load();
+            *kept = Some((std::time::Instant::now(), fits.clone()));
+            fits
+        }
+    }
+}
+
+/// What Settings kept of the fits is forgotten: read again at the next frame (tests write the file under it).
+#[cfg(test)]
+pub(super) fn forget_camera_fits() {
+    use orbiters_core::locks::Locked as _;
+    *CAMERA_FITS.locked() = None;
+}
+
+/// Changes the fits' file (read fresh, written whole), and what Settings shows of it at once.
+fn change_camera_fits(change: impl FnOnce(&mut crate::overlay::orbit::camera_reckon::Fits)) {
+    let mut fits = crate::overlay::orbit::camera_reckon::Fits::load();
+    change(&mut fits);
+    fits.save();
+    use orbiters_core::locks::Locked as _;
+    *CAMERA_FITS.locked() = Some((std::time::Instant::now(), fits));
 }
 
 /// What is the headset's alone.

@@ -1084,6 +1084,11 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
         ("orbit-camera-line-up-offered-right", Facts { camera: CameraNow { on_the_right: true, ..line_up(panels::LineUp::Offered, None).camera }, ..line_up(panels::LineUp::Offered, None) }, true, vec2(17.0, 62.0)),
         ("orbit-camera-line-up-dragging", line_up(panels::LineUp::On, None), false, vec2(8.0, 30.0)),
         ("orbit-camera-line-up-done-pointed", line_up(panels::LineUp::On, Some(Action::CameraLineUp)), false, vec2(0.0, 0.0)),
+        // Round 2: once known, a small round button in reach; Reset beside Done while lining up.
+        ("orbit-camera-line-up-again", line_up(panels::LineUp::Again, None), false, vec2(0.0, 0.0)),
+        ("orbit-camera-line-up-again-pointed", line_up(panels::LineUp::Again, Some(Action::CameraLineUp)), false, vec2(0.0, 0.0)),
+        ("orbit-camera-line-up-again-right", Facts { camera: CameraNow { on_the_right: true, ..line_up(panels::LineUp::Again, None).camera }, ..line_up(panels::LineUp::Again, None) }, true, vec2(0.0, 0.0)),
+        ("orbit-camera-line-up-reset-pointed", line_up(panels::LineUp::On, Some(Action::CameraLineUpReset)), false, vec2(12.0, 40.0)),
     ];
     for (name, facts, right, off) in &lining {
         camera_state_at(name, out, facts, *right, *off)?;

@@ -216,6 +216,8 @@ pub enum Action {
     DemoAvatar,
     /// Lining our tools up with VRChat's camera by hand: begins it, or ends it and keeps where they are for the avatar worn (batch 1129 J).
     CameraLineUp,
+    /// While lining up: back to what was measured for the avatar worn, the person's lining up forgotten (round 2).
+    CameraLineUpReset,
     /// The page a code opened: to the computer's browser, away, or the pointer on it.
     WebOpen,
     WebClose,
@@ -867,13 +869,15 @@ pub struct CameraNow {
     pub line_up: LineUp,
 }
 
-/// Lining the camera's tools up with VRChat's camera by hand: offered while where they are is a guess (nothing measured it at this opening, and
-/// the person has not lined them up for the avatar worn), and under way once asked for.
+/// Lining the camera's tools up with VRChat's camera by hand: offered in full while where they are is a guess (nothing measured it at this
+/// opening, and the person has not lined them up for the avatar worn), a small button once it is known (round 2: always in reach), and under
+/// way once asked for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineUp {
     #[default]
     Hidden,
     Offered,
+    Again,
     On,
 }
 
@@ -955,18 +959,39 @@ fn demo_shown(facts: &Facts) -> bool {
 /// Lining up takes that line when nothing else does: in a headset, with no share row or code's page up (under way, whatever else).
 fn line_up_shown(facts: &Facts) -> bool {
     let camera = &facts.camera;
-    !facts.desktop && !demo_shown(facts) && (camera.line_up == LineUp::On || (camera.line_up == LineUp::Offered && camera.share.is_none() && camera.web.is_none()))
+    !facts.desktop && !demo_shown(facts) && (camera.line_up == LineUp::On || (matches!(camera.line_up, LineUp::Offered | LineUp::Again) && camera.share.is_none() && camera.web.is_none()))
 }
 
 /// The line-up button in a line `w` x `h` units: as wide as its words need in any language, at the line's end nearest the camera's middle (its
 /// left end with the tiles on the left, where the line lies right of the middle; mirrored, its right end).
 fn line_up_pill(w: f32, h: f32, right: bool) -> Rect {
-    let wide = LINE_UP_WIDE.min(w);
-    if right { r(w - wide, 0.0, wide, h) } else { r(0.0, 0.0, wide, h) }
+    line_up_at(LINE_UP_WIDE.min(w), 0.0, w, h, right)
+}
+
+/// A `wide` button `from` the line's near end, in a line `w` x `h` (mirrored on the right).
+fn line_up_at(wide: f32, from: f32, w: f32, h: f32, right: bool) -> Rect {
+    if right { r(w - from - wide, 0.0, wide, h) } else { r(from, 0.0, wide, h) }
+}
+
+/// The line-up buttons in the line under VRChat's buttons: the full one while it is a guess, a round one as tall as the line once it is known
+/// (an icon alone: quiet, never wider than one of VRChat's own buttons), Done and Reset while lining up.
+fn line_up_items(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
+    let right = facts.camera.on_the_right;
+    match facts.camera.line_up {
+        LineUp::Offered => vec![Item { action: Action::CameraLineUp, rect: line_up_pill(w, h, right), look: Look::CameraLineUp }],
+        LineUp::Again => vec![Item { action: Action::CameraLineUp, rect: line_up_at(h, 0.0, w, h, right), look: Look::CameraLineUp }],
+        LineUp::On => vec![
+            Item { action: Action::CameraLineUp, rect: line_up_at(LINE_UP_DONE, 0.0, w, h, right), look: Look::CameraLineUp },
+            Item { action: Action::CameraLineUpReset, rect: line_up_at((w - LINE_UP_DONE - 8.0).min(LINE_UP_WIDE), LINE_UP_DONE + 8.0, w, h, right), look: Look::CameraLineUpReset },
+        ],
+        LineUp::Hidden => Vec::new(),
+    }
 }
 
 /// How wide the line-up button is, in the panel's units: room for "Aligner" or "揃える" and the icon, at the caption's size.
 const LINE_UP_WIDE: f32 = 132.0;
+/// Done, while lining up; Reset takes the rest of the line beside it.
+const LINE_UP_DONE: f32 = 112.0;
 
 /// A recording runs, or is starting or stopping: a Stop is in reach (Enzo, F13). Not a 3D picture's short flight, which has its own way to call it off.
 pub fn stop_shown(facts: &Facts) -> bool {
@@ -1108,6 +1133,8 @@ pub enum Look {
     CameraAct,
     /// The same place's button that lines the tools up with VRChat's camera, or ends that.
     CameraLineUp,
+    /// Beside Done while lining up: Reset.
+    CameraLineUpReset,
     /// Corners round the camera's picture while it looks for a code.
     Scan,
     /// Corners round where we have the camera's picture while they are lined up by hand: they are what is dragged.
@@ -1199,7 +1226,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
             Some(DemoSwitch::Offered | DemoSwitch::Failed(_)) if demo_shown(facts) => vec![Item { action: Action::DemoAvatar, rect: whole, look: Look::CameraAct }],
             Some(DemoSwitch::Busy) if demo_shown(facts) => vec![Item { action: Action::Idle, rect: whole, look: Look::CameraAct }],
             // One small button, not a bar.
-            _ if line_up_shown(facts) => vec![Item { action: Action::CameraLineUp, rect: line_up_pill(w, h, facts.camera.on_the_right), look: Look::CameraLineUp }],
+            _ if line_up_shown(facts) => line_up_items(w, h, facts),
             _ => Vec::new(),
         },
         Zone::CameraScan => vec![Item { action: Action::Idle, rect: whole, look: Look::Scan }],
@@ -2880,6 +2907,8 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::CameraQr => (tr("QR code").into(), tr("Point VRChat's camera at a code: its page opens right above the camera.").into()),
         Action::DemoAvatar => (tr("Wear the demo avatar").into(), tr("A public avatar with the capture kit, to take 3D pictures now. Change back in VRChat's menu.").into()),
         Action::CameraLineUp if facts.camera.line_up == LineUp::On => (tr("Done").into(), tr("Orbiters keeps this place for this avatar, wherever the camera opens next.").into()),
+        Action::CameraLineUp if facts.camera.line_up == LineUp::Again => (tr("Line up again").into(), tr("Move these tools onto VRChat's camera by hand. Kept for this avatar.").into()),
+        Action::CameraLineUpReset => (tr("Reset").into(), tr("Forgets your lining up for this avatar: the tools go back to where Orbiters measured VRChat's camera.").into()),
         Action::CameraLineUp => (tr("Line up with VRChat's camera").into(), tr("If these tools sit off VRChat's camera, put them on it once. Kept for this avatar.").into()),
         Action::WebOpen => (tr("Open in browser").into(), tr("This page in your computer's browser.").into()),
         Action::WebClose => (tr("Close the page").into(), tr("The camera stays as it is.").into()),
@@ -4223,6 +4252,11 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 p.rect_stroke(rect.shrink(0.75), round, Stroke::new(1.5, tint), egui::StrokeKind::Middle);
             }
             let ink = if on { look::on_accent() } else { look::label() };
+            // Known already: the icon alone, round (what it does is said in the caption when pointed at).
+            if facts.camera.line_up == LineUp::Again {
+                widgets::icon(p, rect.center(), icons::FRAME_CORNERS, 17.0, ink);
+                return;
+            }
             let (icon, words) = if on { (icons::CHECK, tr("Done")) } else { (icons::FRAME_CORNERS, tr("Line up")) };
             let font = look::font(13.0, weight::BOLD);
             let words = fit(p, words, &font, rect.width() - 40.0);
@@ -4230,6 +4264,20 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let from = rect.center().x - wide / 2.0;
             widgets::icon(p, pos2(from + 8.0, rect.center().y), icon, 16.0, ink);
             p.text(pos2(from + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+        }
+        Look::CameraLineUpReset => {
+            // Quiet beside Done, as a page's second button is.
+            let round = look::radius(rect.height() / 2.0);
+            p.rect_filled(rect, round, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            if hovered {
+                p.rect_stroke(rect.shrink(0.75), round, Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
+            }
+            let font = look::font(13.0, weight::SEMIBOLD);
+            let words = fit(p, tr("Reset"), &font, rect.width() - 40.0);
+            let wide = p.layout_no_wrap(words.clone(), font.clone(), look::label()).size().x + 22.0;
+            let from = rect.center().x - wide / 2.0;
+            widgets::icon(p, pos2(from + 8.0, rect.center().y), icons::ARROW_COUNTER_CLOCKWISE, 16.0, look::label());
+            p.text(pos2(from + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
         }
         Look::LineUp => {
             // The scanning corners' shape in the accent, a round handle on each: they are what is dragged, and a corner resizes. Nothing over the
@@ -5096,7 +5144,7 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
         return Some(said);
     }
     // Lining up: what to do, whatever is pointed at but its Done.
-    if camera.line_up == LineUp::On && facts.pointed != Some(Action::CameraLineUp) {
+    if camera.line_up == LineUp::On && !matches!(facts.pointed, Some(Action::CameraLineUp | Action::CameraLineUpReset)) {
         return Some((tr("Line up with VRChat's camera").into(), tr("Point inside the corners, hold the trigger and drag them onto its picture. A corner makes them larger or smaller.").into()));
     }
     if let Some(pointed) = facts.pointed {
@@ -6893,6 +6941,42 @@ mod tests {
                 assert!(!stop.intersects(other.rect), "Stop over {:?} (Hide 3D showing: {view_showing})", other.action);
             }
         }
+    }
+
+    /// Batch 1129 J round 2: lining up stays in reach whenever the camera's tools show: the full button while their place is a guess, a small
+    /// round one once it is known (no wider than it is tall, at the line's end nearest the camera), Done and Reset side by side while lining up,
+    /// mirrored with the tools; the demo avatar's button and a code's page still come first, and nothing of it shows on a screen.
+    #[test]
+    fn lining_up_stays_in_reach_and_offers_reset_while_under_way() {
+        use crate::overlay::orbit::zones::Zone;
+        let size = Zone::CameraAct.units().size();
+        let with = |line_up: LineUp, right: bool| Facts { camera: CameraNow { kit: Some(true), line_up, on_the_right: right, ..Default::default() }, ..facts() };
+        for right in [false, true] {
+            let again = items(Zone::CameraAct, size, &with(LineUp::Again, right));
+            assert_eq!(again.iter().map(|i| i.action).collect::<Vec<_>>(), vec![Action::CameraLineUp]);
+            let r = again[0].rect;
+            assert!((r.width() - r.height()).abs() < 0.01, "round: {r:?}");
+            assert!(if right { r.right() >= size.x - 0.01 } else { r.left() <= 0.01 }, "at the end nearest the camera ({right})");
+            assert!(needed(Zone::CameraAct, &with(LineUp::Again, right)));
+            let on = items(Zone::CameraAct, size, &with(LineUp::On, right));
+            assert_eq!(on.iter().map(|i| i.action).collect::<Vec<_>>(), vec![Action::CameraLineUp, Action::CameraLineUpReset]);
+            assert!(!on[0].rect.intersects(on[1].rect) && on.iter().all(|i| Rect::from_min_size(Pos2::ZERO, size).contains_rect(i.rect)), "{on:?}");
+        }
+        assert!(!needed(Zone::CameraAct, &with(LineUp::Hidden, false)));
+        let page = WebPage { url: "https://orbiters.cc/w/silent-dawn".into(), title: String::new(), state: WebState::Loading, picture: None, busy: false };
+        let paged = Facts { camera: CameraNow { web: Some(page), ..with(LineUp::Again, false).camera }, ..with(LineUp::Again, false) };
+        assert!(!needed(Zone::CameraAct, &paged), "a code's page over the camera: the line is left alone");
+        let no_kit = Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(DemoSwitch::Offered), ..with(LineUp::Again, false).camera }, ..with(LineUp::Again, false) };
+        assert_eq!(items(Zone::CameraAct, size, &no_kit).first().map(|i| i.action), Some(Action::DemoAvatar), "the demo avatar's button first");
+        let desk = Facts { desktop: true, ..with(LineUp::Again, false) };
+        assert!(!needed(Zone::CameraAct, &desk), "nothing of it on a screen");
+        // What each says where it is pointed at, and the steps while lining up whatever else is pointed at.
+        let pointed = |line_up, action| caption(action, &Facts { pointed: Some(action), ..with(line_up, false) }).map(|w| w.0);
+        assert_eq!(pointed(LineUp::Again, Action::CameraLineUp), Some(tr("Line up again").to_string()));
+        assert_eq!(pointed(LineUp::On, Action::CameraLineUpReset), Some(tr("Reset").to_string()));
+        let pointed_reset = Facts { pointed: Some(Action::CameraLineUpReset), ..with(LineUp::On, false) };
+        assert_eq!(camera_words(&pointed_reset).map(|w| w.0), Some(tr("Reset").to_string()));
+        assert_eq!(camera_words(&with(LineUp::On, false)).map(|w| w.0), Some(tr("Line up with VRChat's camera").to_string()));
     }
 
     /// Enzo (F16): the camera's two 3D pictures are greyed and say why where the avatar has no capture kit; not known yet says nothing; the demo avatar is offered

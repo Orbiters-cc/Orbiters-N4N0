@@ -3,5 +3,22 @@
   "Line up with VRChat's camera": "Alinear con la cámara de VRChat",
   "If these tools sit off VRChat's camera, put them on it once. Kept for this avatar.": "Si estas herramientas no quedan sobre la cámara de VRChat, colócalas encima una vez. Se guarda para este avatar.",
   "Orbiters keeps this place for this avatar, wherever the camera opens next.": "Orbiters guarda este lugar para este avatar, dondequiera que se abra la cámara después.",
-  "Point inside the corners, hold the trigger and drag them onto its picture. A corner makes them larger or smaller.": "Apunta dentro de las esquinas, mantén el gatillo y arrástralas sobre su imagen. Una esquina las agranda o las reduce."
+  "Point inside the corners, hold the trigger and drag them onto its picture. A corner makes them larger or smaller.": "Apunta dentro de las esquinas, mantén el gatillo y arrástralas sobre su imagen. Una esquina las agranda o las reduce.",
+  "Line up again": "Volver a alinear",
+  "Move these tools onto VRChat's camera by hand. Kept for this avatar.": "Coloca estas herramientas sobre la cámara de VRChat a mano. Se guarda para este avatar.",
+  "Forgets your lining up for this avatar: the tools go back to where Orbiters measured VRChat's camera.": "Olvida tu alineación para este avatar: las herramientas vuelven a donde Orbiters midió la cámara de VRChat.",
+  "Lined up with VRChat's camera": "Alineación con la cámara de VRChat",
+  "Line up in VR": "Alinear en VR",
+  "VRChat has not said which avatar you wear yet. Lining up is kept for the avatar worn.": "VRChat aún no ha dicho qué avatar llevas. La alineación se guarda para el avatar que lleves.",
+  "Lined up by you for {avatar}. Orbiters keeps it until you reset it.": "Alineado por ti para {avatar}. Orbiters lo mantiene hasta que lo restablezcas.",
+  "Measured by Orbiters for {avatar}.": "Medido por Orbiters para {avatar}.",
+  "Not measured yet for {avatar}: the tools open where VRChat usually puts its camera, and settle when Orbiters sees it.": "Aún sin medir para {avatar}: las herramientas se abren donde VRChat suele poner su cámara y se ajustan cuando Orbiters la ve.",
+  "At {count} openings Orbiters saw VRChat's camera about {mm} mm from your lining up. Reset if the tools sit off it.": "En {count} aperturas Orbiters vio la cámara de VRChat a unos {mm} mm de tu alineación. Restablece si las herramientas quedan desplazadas.",
+  "Lining up begins the next time the camera's tools show in VR.": "La alineación empieza la próxima vez que las herramientas de la cámara aparezcan en VR.",
+  "Asked already: it begins where the camera's tools show next in VR": "Ya pedido: empieza cuando las herramientas de la cámara aparezcan en VR",
+  "Drag the tools onto VRChat's camera in VR, from where they show next": "Arrastra las herramientas sobre la cámara de VRChat en VR, en cuanto aparezcan",
+  "Nothing to reset: you have not lined up this avatar": "Nada que restablecer: no has alineado este avatar",
+  "Line the camera's tools up with VRChat's camera in VR, or go back to what Orbiters measured, for the avatar you wear.": "Alinea las herramientas de la cámara con la cámara de VRChat en VR, o vuelve a lo que midió Orbiters, para el avatar que llevas.",
+  "align calibrate offset camera tools corners reset avatar": "alinear calibrar desplazamiento cámara herramientas esquinas restablecer avatar",
+  "Reset lining up": "Restablecer"
 }

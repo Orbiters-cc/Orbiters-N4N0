@@ -23,6 +23,8 @@ fn older(name: &str) -> Option<&'static str> {
         "settings-smoothing-reset" => "vr.smoothing-reset",
         // Batch 2026-11-29 C: the hold time of VRChat's menu button, at its default (photos_capture.rs makes the scene).
         "settings-wheel-hold" => "vr.wheel-hold",
+        // Batch 2026-11-29 J round 2: the camera's lining up (photos_capture.rs makes the scene).
+        "settings-camera-line-up" => "vr.camera-line-up",
         "network-settings" => "vrchat.network",
         "vrchat-bridge" => "vrchat.bridge",
         n if n.starts_with("vrchat-login") || n.starts_with("launcher-") => "account.vrchat",

@@ -307,19 +307,60 @@ pub fn moved_by(by: [f32; 3]) -> Matrix34 {
 /// What was measured of VRChat's panel, per avatar (its id, as VRChat's OSC says it): where it opens from the wrist and how wide it is depend on
 /// the avatar worn against its person (Request 18), so a measure is kept for the avatar it was made with; the latest serves an avatar with none
 /// yet, as a better guess than the sandbox's. In `camera-panel-fit.json`; a file from before (one fit) is read as that latest.
+///
+/// Batch 1129 J round 2: what the person lined up by hand is kept apart from what the picture measured ([`Fits::people`]): it wins over the
+/// picture until the person resets it ([`Fits::forget_person`]), which goes back to the picture's measure (or the guess). The window's Settings
+/// asks the overlay for a lining-up through the same file ([`Fits::line_up_asked`]): both processes read and write it, the overlay looks at it
+/// once a second while the camera's tools show ([`Fits::changed_since`]).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Fits {
+    /// Measured by the picture, per avatar.
     #[serde(default)]
     pub avatars: std::collections::BTreeMap<String, Fit>,
+    /// Lined up by the person, per avatar.
+    #[serde(default)]
+    pub people: std::collections::BTreeMap<String, Fit>,
+    /// The latest the picture measured, of any avatar.
     #[serde(default)]
     pub latest: Option<Fit>,
+    /// Openings at which the picture saw VRChat's panel away from what the person lined up, per avatar: said in Settings, never acted on.
+    #[serde(default)]
+    pub disagreements: std::collections::BTreeMap<String, Disagreement>,
+    /// The window's Settings asked for a lining-up: the overlay begins one where the camera's tools show next, and clears this.
+    #[serde(default)]
+    pub line_up_asked: bool,
+}
+
+/// The picture against the person's lining up, for one avatar: at how many openings it measured VRChat's panel more than [`DISAGREE_M`] away
+/// from it, and how far the last time (millimetres).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Disagreement {
+    pub openings: u32,
+    pub last_mm: f32,
+}
+
+/// Further than this from what the person lined up, a measure of the picture is a disagreement (metres): over the picture's own noise
+/// ([`CORRECTION_DEADBAND_M`]) and what a hand lines up by eye.
+pub const DISAGREE_M: f32 = 0.006;
+/// From this many openings in disagreement, Settings says so (and still changes nothing: the person's lining up wins until reset).
+pub const DISAGREEMENTS_SAID: u32 = 3;
+
+/// Where a fit comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FitFrom {
+    /// The person lined up the avatar worn.
+    Person,
+    /// The picture measured the avatar worn.
+    Picture,
+    /// The picture measured another avatar last.
+    Latest,
 }
 
 /// How many avatars' measures are kept: the latest ones.
 const FITS_KEPT: usize = 64;
 
 impl Fits {
-    fn file() -> std::path::PathBuf {
+    pub fn file() -> std::path::PathBuf {
         orbiters_core::paths::local_data_root().join("camera-panel-fit.json")
     }
 
@@ -328,39 +369,96 @@ impl Fits {
         std::fs::read_to_string(Self::file()).ok().map(|text| Self::parse(&text)).unwrap_or_default()
     }
 
-    /// The text of the file, as either shape; what is not sound is left out.
+    /// When the file was last written, to read it again only when it changed.
+    pub fn changed_since() -> Option<std::time::SystemTime> {
+        std::fs::metadata(Self::file()).and_then(|m| m.modified()).ok()
+    }
+
+    /// The text of the file, as any of its shapes; what is not sound is left out. A fit of round 1 the person made (in `avatars`, `by_person`)
+    /// goes to `people`.
     pub fn parse(text: &str) -> Fits {
         let mut fits = serde_json::from_str::<Fits>(text).unwrap_or_default();
-        if fits.avatars.is_empty() && fits.latest.is_none() {
-            fits.latest = serde_json::from_str::<Fit>(text).ok();
+        if fits.avatars.is_empty() && fits.people.is_empty() && fits.latest.is_none() {
+            fits.latest = serde_json::from_str::<Fit>(text).ok().filter(|fit| !fit.by_person);
+        }
+        let made: Vec<(String, Fit)> = fits.avatars.iter().filter(|(_, fit)| fit.by_person).map(|(id, fit)| (id.clone(), *fit)).collect();
+        for (id, fit) in made {
+            fits.avatars.remove(&id);
+            fits.people.entry(id).or_insert(fit);
         }
         fits.avatars.retain(|_, fit| fit.sound());
-        fits.latest = fits.latest.filter(Fit::sound);
+        fits.people.retain(|_, fit| fit.sound());
+        for fit in fits.people.values_mut() {
+            fit.by_person = true;
+        }
+        fits.latest = fits.latest.filter(|fit| fit.sound() && !fit.by_person);
         fits
     }
 
-    /// The fit for `avatar`, and whether it is that avatar's own (not the latest of another).
-    pub fn for_avatar(&self, avatar: Option<&str>) -> Option<(Fit, bool)> {
-        avatar.and_then(|id| self.avatars.get(id)).map(|fit| (*fit, true)).or_else(|| self.latest.map(|fit| (fit, false)))
+    /// The fit for `avatar`, and where it comes from: the person's lining up, else the picture's measure, else the latest of another avatar.
+    pub fn for_avatar(&self, avatar: Option<&str>) -> Option<(Fit, FitFrom)> {
+        let own = |map: &std::collections::BTreeMap<String, Fit>| avatar.and_then(|id| map.get(id)).copied();
+        own(&self.people)
+            .map(|fit| (fit, FitFrom::Person))
+            .or_else(|| own(&self.avatars).map(|fit| (fit, FitFrom::Picture)))
+            .or_else(|| self.latest.map(|fit| (fit, FitFrom::Latest)))
     }
 
-    /// `fit` measured for `avatar`: its own, and the latest.
+    /// What `avatar` goes back to when the person resets: the picture's measure, or the latest, or none (the guess).
+    pub fn measured_for(&self, avatar: Option<&str>) -> Option<(Fit, FitFrom)> {
+        Fits { people: Default::default(), ..self.clone() }.for_avatar(avatar)
+    }
+
+    /// `fit` for `avatar`: the person's lining up (`by_person`), or the picture's measure (also the latest then).
     pub fn keep(&mut self, avatar: Option<&str>, fit: Fit) {
+        if fit.by_person {
+            if let Some(id) = avatar {
+                self.people.insert(id.to_string(), fit);
+                self.disagreements.remove(id);
+                trim(&mut self.people, id);
+            }
+            return;
+        }
         if let Some(id) = avatar {
             self.avatars.insert(id.to_string(), fit);
-            while self.avatars.len() > FITS_KEPT {
-                let Some(first) = self.avatars.keys().find(|k| k.as_str() != id).cloned() else { break };
-                self.avatars.remove(&first);
-            }
+            trim(&mut self.avatars, id);
         }
         self.latest = Some(fit);
     }
 
-    /// Written for the next openings.
+    /// The person's lining up of `avatar` forgotten: it goes back to what was measured. Whether there was one.
+    pub fn forget_person(&mut self, avatar: Option<&str>) -> bool {
+        let Some(id) = avatar else { return false };
+        self.disagreements.remove(id);
+        self.people.remove(id).is_some()
+    }
+
+    /// One more opening at which the picture measured VRChat's panel `by` metres from the person's lining up of `avatar`.
+    pub fn disagreed(&mut self, avatar: Option<&str>, by: f32) {
+        let Some(id) = avatar.filter(|id| self.people.contains_key(*id)) else { return };
+        let d = self.disagreements.entry(id.to_string()).or_default();
+        d.openings += 1;
+        d.last_mm = by * 1000.0;
+    }
+
+    /// Written for the next openings, and for the other process: whole, then put in place, so a reader never sees half of it.
     pub fn save(&self) {
-        if let Err(e) = serde_json::to_string_pretty(self).map_err(|e| e.to_string()).and_then(|text| std::fs::write(Self::file(), text).map_err(|e| e.to_string())) {
-            log_warn!("{}: {e}", Self::file().display(), e = e);
+        let file = Self::file();
+        let written = serde_json::to_string_pretty(self).map_err(|e| e.to_string()).and_then(|text| {
+            let part = file.with_extension("json.part");
+            std::fs::write(&part, text).and_then(|_| std::fs::rename(&part, &file)).map_err(|e| e.to_string())
+        });
+        if let Err(e) = written {
+            log_warn!("{}: {e}", file.display(), e = e);
         }
+    }
+}
+
+/// The latest `FITS_KEPT` of a map, `keep` among them.
+fn trim(map: &mut std::collections::BTreeMap<String, Fit>, keep: &str) {
+    while map.len() > FITS_KEPT {
+        let Some(first) = map.keys().find(|k| k.as_str() != keep).cloned() else { break };
+        map.remove(&first);
     }
 }
 
@@ -406,6 +504,15 @@ pub struct Correcting {
 impl Correcting {
     /// A sighting: the correction it completes, if it does; or why it says nothing.
     pub fn sighting(&mut self, reckon: &mut Reckon, seen: &Sighting) -> Result<Option<Offset>, &'static str> {
+        self.look(reckon, seen, true)
+    }
+
+    /// A sighting over what the person lined up: what two agreeing ones measure, with nothing moved (the person's lining up wins until reset).
+    pub fn observe(&mut self, reckon: &mut Reckon, seen: &Sighting) -> Result<Option<Offset>, &'static str> {
+        self.look(reckon, seen, false)
+    }
+
+    fn look(&mut self, reckon: &mut Reckon, seen: &Sighting, apply: bool) -> Result<Option<Offset>, &'static str> {
         let offset = reckon.offset_seen(seen)?;
         if dot(offset.by, offset.by).sqrt() > FIT_MOST_OFF_M || !(FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(&offset.width_m) {
             return Err("too far from the panel, or not its size: a misreading"); // i18n: not shown (a log's reason)
@@ -420,7 +527,7 @@ impl Correcting {
         // Each offset was measured against the reckoning before this: they are all stale once it moves.
         self.pending.clear();
         let small = dot(agreed.by, agreed.by).sqrt() < CORRECTION_DEADBAND_M && (agreed.width_m / (reckon.unit() * PANEL_SIZE[0]) - 1.0).abs() < FIT_AGREE_WIDTH;
-        if !small {
+        if !small && apply {
             reckon.shift(agreed.by, Some(agreed.width_m));
         }
         self.made += 1;
@@ -518,7 +625,6 @@ impl Reckon {
     }
 
     /// Where it really opened, as the corrections since say: what a fit is measured from ([`Fit::from_sighting`]).
-    #[cfg(test)]
     pub fn opening_known(&self) -> Option<Matrix34> {
         self.laid.map(|laid| then(&laid, &moved_by(self.shifted)))
     }
@@ -528,6 +634,18 @@ impl Reckon {
     /// None when the controller laid it (VRChat said nothing of its wrist).
     pub fn fit_now(&self) -> Option<Fit> {
         self.laid_by.map(|fit| Fit { nudge_m: add(fit.nudge_m, self.shifted), width_m: self.width_m(), by_person: false, ..fit }).filter(Fit::sound)
+    }
+
+    /// Laid again as if it had opened at `opening` by `fit` (the person reset their lining up): moved, held or lying, by what separates that
+    /// opening from the one it has now, in its own frame; its turn kept.
+    pub fn relay(&mut self, opening: Matrix34, fit: Fit) {
+        let Some(known) = self.opening_known() else { return };
+        let back = undone(&known);
+        let by = add(turn(&back, column(&opening, 3)), column(&back, 3));
+        self.shift(by, Some(fit.width_m));
+        self.laid = Some(then(&known, &moved_by(by)));
+        self.shifted = [0.0; 3];
+        self.laid_by = Some(fit);
     }
 
     /// The panel's width in the room now (metres).
@@ -1093,16 +1211,17 @@ mod tests {
     fn fits_are_kept_per_avatar() {
         let older = r#"{ "from_wrist": [0.05, -0.15, -0.09], "width_m": 0.29 }"#;
         let fits = Fits::parse(older);
-        assert_eq!(fits.for_avatar(Some("avtr_a")).map(|(f, own)| (f.width_m, own)), Some((0.29, false)));
+        assert_eq!(fits.for_avatar(Some("avtr_a")).map(|(f, from)| (f.width_m, from)), Some((0.29, FitFrom::Latest)));
         let mut fits = Fits::default();
         assert_eq!(fits.for_avatar(Some("avtr_a")), None);
         let a = Fit { width_m: 0.27, by_person: true, ..Fit::SANDBOX };
         let b = Fit { width_m: 0.31, ..Fit::SANDBOX };
         fits.keep(Some("avtr_a"), a);
         fits.keep(Some("avtr_b"), b);
-        assert_eq!(fits.for_avatar(Some("avtr_a")), Some((a, true)));
-        assert_eq!(fits.for_avatar(Some("avtr_c")), Some((b, false)), "the latest, for an avatar not measured");
-        assert_eq!(fits.for_avatar(None), Some((b, false)));
+        assert_eq!(fits.for_avatar(Some("avtr_a")), Some((a, FitFrom::Person)));
+        assert_eq!(fits.for_avatar(Some("avtr_b")), Some((b, FitFrom::Picture)));
+        assert_eq!(fits.for_avatar(Some("avtr_c")), Some((b, FitFrom::Latest)), "the latest measure, for an avatar not measured");
+        assert_eq!(fits.for_avatar(None), Some((b, FitFrom::Latest)));
         let again = Fits::parse(&serde_json::to_string(&fits).unwrap());
         assert_eq!(again, fits);
         assert_eq!(Fits::parse(r#"{ "from_wrist": [9.0, 0.0, 0.0], "width_m": 0.29 }"#), Fits::default(), "9 m from the wrist is no fit");
@@ -1111,6 +1230,73 @@ mod tests {
             fits.keep(Some(&format!("avtr_{i:03}")), b);
         }
         assert!(fits.avatars.len() <= FITS_KEPT && fits.avatars.contains_key("avtr_099"));
+    }
+
+    /// Round 2: what the person lined up wins over the picture's measure of that avatar until they reset it, which goes back to the picture's
+    /// measure (or the latest, or the guess); a file of round 1 (the person's fit among the picture's) is read so.
+    #[test]
+    fn the_person_s_lining_up_wins_until_reset() {
+        let mut fits = Fits::default();
+        let picture = Fit { width_m: 0.29, ..Fit::SANDBOX };
+        let person = Fit { width_m: 0.28, nudge_m: [0.0, 0.04, 0.0], by_person: true, ..Fit::SANDBOX };
+        fits.keep(Some("avtr_a"), picture);
+        fits.keep(Some("avtr_a"), person);
+        // A later measure of the picture is kept as the picture's, and changes nothing of what lays it.
+        let later = Fit { width_m: 0.30, ..Fit::SANDBOX };
+        fits.keep(Some("avtr_a"), later);
+        assert_eq!(fits.for_avatar(Some("avtr_a")), Some((person, FitFrom::Person)));
+        assert_eq!(fits.measured_for(Some("avtr_a")), Some((later, FitFrom::Picture)));
+        // Disagreements are counted against the person's, and only there.
+        fits.disagreed(Some("avtr_a"), 0.009);
+        fits.disagreed(Some("avtr_b"), 0.009);
+        assert_eq!(fits.disagreements.get("avtr_a").map(|d| d.openings), Some(1));
+        assert!(!fits.disagreements.contains_key("avtr_b"));
+        assert!(fits.forget_person(Some("avtr_a")) && !fits.forget_person(Some("avtr_a")));
+        assert_eq!(fits.for_avatar(Some("avtr_a")), Some((later, FitFrom::Picture)), "back to the picture's measure");
+        assert!(fits.disagreements.is_empty());
+        // Round 1 kept the person's fit among the picture's, marked.
+        let round1 = r#"{ "avatars": { "avtr_a": { "from_wrist": [0.0424, -0.1735, -0.0884], "width_m": 0.28, "nudge_m": [0.0, 0.04, 0.0], "by_person": true } }, "latest": null }"#;
+        let read = Fits::parse(round1);
+        assert_eq!(read.for_avatar(Some("avtr_a")).map(|(_, from)| from), Some(FitFrom::Person));
+        assert!(read.avatars.is_empty());
+        // The window's ask for a lining up goes through the file.
+        let asked = Fits { line_up_asked: true, ..read };
+        assert!(Fits::parse(&serde_json::to_string(&asked).unwrap()).line_up_asked);
+    }
+
+    /// Round 2: over the person's lining up the picture is only observed: however far and however often it disagrees, nothing moves.
+    #[test]
+    fn the_picture_never_moves_what_the_person_lined_up() {
+        let panel = facing([0.0, 1.34, -0.35], [0.0, 1.65, 0.0]);
+        let mut reckon = Reckon::lying_at(panel);
+        let now = std::time::Instant::now();
+        let off = then(&panel, &moved_by([0.0, 0.02, 0.0]));
+        for opening in 0..5 {
+            let mut correcting = Correcting::default();
+            correcting.observe(&mut reckon, &sighting(now, off, PANEL_WIDTH_M, [None; 2], true)).unwrap();
+            let seen = correcting.observe(&mut reckon, &sighting(now, off, PANEL_WIDTH_M, [None; 2], true)).unwrap().expect("two agree");
+            assert!((seen.by[1] - 0.02).abs() < 1e-5, "{opening}: measured, {seen:?}");
+            assert!(apart(&reckon.lying().unwrap(), &panel) < 1e-6, "{opening}: and not moved");
+        }
+    }
+
+    /// Round 2: reset while held lays it where the measured fit opens it, carried by the hand as the opening was.
+    #[test]
+    fn a_reset_lays_it_again_by_the_measured_fit() {
+        let head = posed(0.0, -20.0, 0.0, [0.0, 1.65, 0.0]);
+        let wrist = posed(-10.0, 35.0, 80.0, [-0.22, 1.25, -0.30]);
+        let person = Fit { nudge_m: [0.0, 0.05, 0.0], by_person: true, ..Fit::SANDBOX };
+        let mut reckon = Reckon::default();
+        let laid = reckon.open_fitted(&head, &wrist, Some(&wrist), &person);
+        let grip = then(&laid, &posed(0.0, 0.0, 0.0, [0.0, -0.02, 0.06]));
+        reckon.step([None, Some(grip)], [false; 2], [false; 2]);
+        reckon.step([None, Some(grip)], [false, true], [false; 2]);
+        let hand = then(&grip, &posed(20.0, 10.0, 30.0, [0.05, 0.0, 0.0]));
+        reckon.relay(Fit::SANDBOX.opening(&head, &wrist), Fit::SANDBOX);
+        let (now, _) = reckon.step([None, Some(hand)], [false, true], [false; 2]);
+        let expected = then(&hand, &then(&undone(&grip), &Fit::SANDBOX.opening(&head, &wrist)));
+        assert!(apart(&now.unwrap(), &expected) < 1e-4, "{:.2} mm", apart(&now.unwrap(), &expected) * 1000.0);
+        assert_eq!(reckon.fit_now().map(|f| (f.nudge_m, f.by_person)), Some(([0.0; 3], false)), "what it keeps next is the measured fit's");
     }
 
     /// Lining up by hand: a drag moves the panel under the laser, a corner's drag makes it larger or smaller about the opposite corner; its turn

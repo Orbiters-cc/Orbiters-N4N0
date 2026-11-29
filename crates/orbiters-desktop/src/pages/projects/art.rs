@@ -310,18 +310,19 @@ fn frame(
     let t = Rect::from_min_size(pos2(head.left(), head.center().y - 16.0), vec2(32.0, 32.0));
     tile(child.painter(), t);
     let tr = widgets::text(child.painter(), pos2(t.right() + 12.0, head.center().y), Align2::LEFT_CENTER, &Txt::new(title, 14.5).weight(weight::SEMIBOLD));
-    let mut after = tr.right();
     if let Some(c) = count {
-        after = tr.right() + 8.0 + widgets::pill_at(child.painter(), &child, pos2(tr.right() + 8.0, head.center().y), None, &c);
+        widgets::pill_at(child.painter(), &child, pos2(tr.right() + 8.0, head.center().y), None, &c);
     }
+    // The caret at the heading's end, the slot's buttons before it.
+    let mut end = head.right();
     if let (Some(open), Some(resp)) = (fold, &fold_resp) {
         let hover = anim::toggle(child.ctx(), fold_id.with("hover"), resp.hovered(), Spring::SNAPPY);
         let glyph = if open { icons::CARET_DOWN } else { icons::CARET_RIGHT };
-        widgets::icon(child.painter(), pos2(after + 16.0, head.center().y), glyph, 13.0, theme::mix(theme::fg_4(), theme::fg_2(), hover));
-        after += 24.0;
+        widgets::icon(child.painter(), pos2(head.right() - 8.0, head.center().y), glyph, 13.0, theme::mix(theme::fg_4(), theme::fg_2(), hover));
+        end -= 26.0;
     }
     // Room for two buttons (Update all and Restore) when the title leaves it.
-    let slot = Rect::from_min_max(pos2((head.right() - 320.0).max(after + 48.0).min(head.right() - 200.0), head.top()), head.max);
+    let slot = Rect::from_min_max(pos2((end - 320.0).max(tr.right() + 48.0).min(end - 200.0), head.top()), pos2(end, head.bottom()));
     let mut su = child.new_child(UiBuilder::new().max_rect(slot).id_salt(("panel-card-right", salt)));
     right(&mut su, slot);
     let pressed = fold_resp.is_some_and(|r| r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked());

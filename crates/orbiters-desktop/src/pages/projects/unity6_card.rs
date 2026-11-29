@@ -384,9 +384,13 @@ pub(super) fn card(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Projec
         "unity6",
         icons::CUBE,
         tr("Unity 6"),
-        pill(&s),
+        // Folded, where the project stands; open, VRChat's guide in its place (the pane is narrow for both).
+        pill(&s).filter(|_| !open),
         open,
         |ui, slot| {
+            if !open {
+                return;
+            }
             let b = Button::new(tr("VRChat's guide")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Ghost).size(Size::Sm).id_salt("u6-guide");
             let bw = b.desired_width(ui).min(slot.width());
             guide = widgets::activated(&b.show_at(ui, Rect::from_min_size(pos2(slot.right() - bw, slot.center().y - 16.0), vec2(bw, 32.0))).on_hover_text(GUIDE));

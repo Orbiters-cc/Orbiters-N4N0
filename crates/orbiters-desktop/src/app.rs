@@ -525,6 +525,9 @@ impl App {
             let p = ui.painter();
             p.rect_filled(br, theme::radius(8.0), bg);
             widgets::icon(p, br.center(), glyph, size, fg);
+            if i == 2 {
+                self.close_menu(ui, &resp);
+            }
             if resp.clicked() && self.windowed {
                 match i {
                     0 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
@@ -538,6 +541,31 @@ impl App {
             }
         }
         strip
+    }
+
+    /// The close button's right-click menu (batch 1129 A): hide the window, as its click does (the app goes on in the tray, or
+    /// the menu bar), or end every process of the app, as the tray's Quit does. Where closing already quits (Linux, no tray
+    /// yet) the click is all there is.
+    fn close_menu(&mut self, ui: &Ui, close: &egui::Response) {
+        #[derive(Clone, Copy)]
+        enum Act {
+            Hide,
+            Exit,
+        }
+        if cfg!(target_os = "linux") {
+            return;
+        }
+        let rows = || vec![(tr("Hide window"), icons::EYE_SLASH, Act::Hide), (tr("Exit all N4N0 processes"), icons::POWER, Act::Exit)];
+        let picked = orbiters_ui::popup::context_menu(ui, close, "close", rows, |(label, glyph, act)| {
+            let item = orbiters_ui::popup::Item::new(label).icon(glyph);
+            if matches!(act, Act::Exit) { item.danger() } else { item }
+        });
+        match picked.map(|(_, _, act)| act) {
+            Some(Act::Hide) if self.windowed => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+            // The service closes this window first, then ends everything else (`Service::quit`).
+            Some(Act::Exit) => self.ctl.quit(),
+            _ => {}
+        }
     }
 
     /// A Mac's window buttons, where and as every Mac window has them: close, minimize and full screen as red, yellow
@@ -560,6 +588,9 @@ impl App {
             p.circle_stroke(c, 6.0, egui::Stroke::new(0.5, theme::black(0.2)));
             if over {
                 widgets::icon(p, c, glyph, 8.5, theme::black(0.6));
+            }
+            if i == 0 {
+                self.close_menu(ui, &resp);
             }
             if resp.clicked() && self.windowed {
                 match i {

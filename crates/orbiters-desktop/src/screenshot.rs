@@ -2591,6 +2591,21 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             library: None,
         });
     }
+    // The window's close button, its right-click menu open (batch 1129 A).
+    scenarios.push(Scenario {
+        name: "close-menu",
+        page: Page::Home,
+        snapshot: scenarios[0].snapshot.clone(),
+        frames: 110,
+        splash: false,
+        open_detail: false,
+        toasts: vec![],
+        pointer: None,
+        scroll: 0.0,
+        world: None,
+        home: None,
+        library: None,
+    });
     // Last: they read a picture folder on another drive, and what comes after them can wait on a slow or failing one.
     gallery_folders::append(&mut scenarios);
 
@@ -2841,6 +2856,14 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 }
                 None => {}
             }
+        }
+        // The close button's right-click menu: a right press on the button, top right of the window.
+        if sc.name == "close-menu" && f == 70 {
+            let p = pos2(size.x - 4.0 - 22.0, 4.0 + 16.0);
+            input.events.push(Event::PointerMoved(p));
+            input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE });
+            release = Some(p);
+            release_button = egui::PointerButton::Secondary;
         }
         // A Visited worlds card's right-click menu.
         if sc.name == "world-card-menu" && f == 70 {

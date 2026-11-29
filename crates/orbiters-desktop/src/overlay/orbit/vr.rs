@@ -836,13 +836,17 @@ pub const LOOK_FOR: Duration = Duration::from_secs(8);
 /// One opening's measuring of the panel by the picture (Request 18, batch 1129 J).
 #[derive(Clone, Debug, Default)]
 pub struct Measuring {
-    /// When it opened, and VRChat's left wrist then (without it the controller laid it, and nothing is kept for the next openings).
+    /// When it opened, and VRChat's left wrist and the head then (without the wrist the controller laid it, and nothing is kept for the next
+    /// openings).
     pub opened: Option<Instant>,
     pub wrist: Option<Matrix34>,
+    pub head: Option<Matrix34>,
     /// Laid by a fit an earlier opening measured for the avatar worn: shown at once.
     pub kept: bool,
-    /// That fit was the person's own lining up: the picture does not overrule it, and lining up is not offered again.
+    /// That fit was the person's own lining up: the picture does not overrule it (round 2: it is only compared, [`Fits::disagreed`]).
     pub by_person: bool,
+    /// The picture's disagreement with it was counted at this opening.
+    pub disagreement_counted: bool,
     /// The avatar worn at the opening, whose fit a measure is kept as.
     pub avatar: Option<String>,
     /// Sightings turned into corrections.
@@ -1116,19 +1120,20 @@ impl OrbitVr {
             }
             self.camera_grab_clicks = Some(clicks);
             if let (Some(head), Some(left)) = (head, hands[0]) {
-                use super::camera_reckon::{Fit, Fits};
+                use super::camera_reckon::{Fit, FitFrom, Fits};
                 let wrist = super::camera_reckon::left_wrist(Duration::from_millis(500));
                 // Read at each opening: what was measured for the avatar worn, else the latest measure, else the guess (the sandbox's in the
                 // sandbox, a headset's measured on Enzo's pictures elsewhere).
                 let found = Fits::load().for_avatar(avatar);
-                let fit = found.map_or(if sandbox { Fit::SANDBOX } else { Fit::HEADSET }, |(fit, _)| fit);
-                let own = found.is_some_and(|(_, own)| own) && wrist.is_some();
+                let fit = found.map_or(guess_fit(sandbox), |(fit, _)| fit);
+                let own = found.is_some_and(|(_, from)| from != FitFrom::Latest) && wrist.is_some();
                 let panel = self.camera_reckon.open_fitted(&head, &left, wrist.as_ref(), &fit);
-                self.camera_measuring = Measuring { opened: Some(Instant::now()), wrist, kept: own, by_person: own && fit.by_person, avatar: avatar.map(str::to_string), ..Default::default() };
-                let how = match found {
-                    Some((fit, true)) if fit.by_person => "by the person's lining up for this avatar", // i18n: not shown (diagnostics)
-                    Some((_, true)) => "by the picture's measure for this avatar", // i18n: not shown (diagnostics)
-                    Some((_, false)) => "by the latest measure (another avatar), to be measured by the picture", // i18n: not shown (diagnostics)
+                let by_person = own && found.is_some_and(|(_, from)| from == FitFrom::Person);
+                self.camera_measuring = Measuring { opened: Some(Instant::now()), wrist, head: Some(head), kept: own, by_person, avatar: avatar.map(str::to_string), ..Default::default() };
+                let how = match found.map(|(_, from)| from) {
+                    Some(FitFrom::Person) => "by the person's lining up for this avatar", // i18n: not shown (diagnostics)
+                    Some(FitFrom::Picture) => "by the picture's measure for this avatar", // i18n: not shown (diagnostics)
+                    Some(FitFrom::Latest) => "by the latest measure (another avatar), to be measured by the picture", // i18n: not shown (diagnostics)
                     None => "by the guess, to be measured by the picture", // i18n: not shown (diagnostics)
                 };
                 super::super::vr_log::line(&format!("camera reckon: opened by the left hand ({}), {how} {fit:?}, panel {panel:?}", if wrist.is_some() { "VRChat's wrist" } else { "controller" })); // i18n: not shown (diagnostics)
@@ -1185,12 +1190,27 @@ impl OrbitVr {
     }
 
     /// Each new sighting with both eyes measures how far VRChat's panel is from where the reckoning has it, lying or held (batch 1129 J); two that
-    /// agree correct it, and the opening they imply is kept for the next openings of the avatar worn. Not while the person lines it up, nor over
-    /// what the person lined up.
+    /// agree correct it, and the opening they imply is kept for the next openings of the avatar worn. Not while the person lines it up; over what
+    /// the person lined up only compared (round 2: theirs wins until they reset it), and an opening where it is off is counted for Settings.
     fn camera_measure(&mut self) {
         let Some(seen) = self.camera_stereo_sighting.take() else { return };
         let m = &self.camera_measuring;
-        if m.opened.is_none_or(|opened| seen.at <= opened) || m.by_person || self.camera_lining {
+        if m.opened.is_none_or(|opened| seen.at <= opened) || self.camera_lining {
+            return;
+        }
+        if m.by_person {
+            let counted = m.disagreement_counted;
+            if let Ok(Some(offset)) = self.camera_measuring.correcting.observe(&mut self.camera_reckon, &seen) {
+                let by = offset.by.iter().map(|v| v * v).sum::<f32>().sqrt();
+                if by > super::camera_reckon::DISAGREE_M && !counted {
+                    use super::camera_reckon::Fits;
+                    self.camera_measuring.disagreement_counted = true;
+                    let mut fits = Fits::load();
+                    fits.disagreed(self.camera_measuring.avatar.as_deref(), by);
+                    fits.save();
+                    super::super::vr_log::line(&format!("camera reckon: the picture sees VRChat's panel {:.0} mm from the person's lining up; theirs is kept", by * 1000.0)); // i18n: not shown (diagnostics)
+                }
+            }
             return;
         }
         let laid = self.camera_reckon.lying();
@@ -1206,6 +1226,48 @@ impl OrbitVr {
                 self.camera_measuring.measured = true;
                 self.keep_camera_fit(false);
             }
+        }
+    }
+
+    /// The person reset their lining up (`forget`: from the tools; the window's Settings forgot it already): laid again by what was measured for
+    /// the avatar worn (or the guess), at once, held or not.
+    fn reset_camera_line_up(&mut self, forget: bool, sandbox: bool) {
+        use super::camera_reckon::Fits;
+        let mut fits = Fits::load();
+        if forget && fits.forget_person(self.camera_measuring.avatar.as_deref()) {
+            fits.save();
+        }
+        let m = &self.camera_measuring;
+        let fit = fits.measured_for(m.avatar.as_deref()).map_or(guess_fit(sandbox), |(fit, _)| fit);
+        if let (Some(head), Some(wrist)) = (m.head, m.wrist) {
+            self.camera_reckon.relay(fit.opening(&head, &wrist), fit);
+        }
+        self.camera_measuring.by_person = false;
+        self.camera_measuring.disagreement_counted = false;
+        self.camera_measuring.correcting = Default::default();
+        super::super::vr_log::line(&format!("camera reckon: the person's lining up reset; laid by {fit:?}")); // i18n: not shown (diagnostics)
+    }
+
+    /// What the window's Settings asked through the fits' file, read again only when it changed: a lining up to begin here, or the person's
+    /// lining up forgotten there.
+    fn camera_window_asked(&mut self, sandbox: bool) {
+        use super::camera_reckon::Fits;
+        let changed = Fits::changed_since();
+        if changed == self.camera_fits_seen {
+            return;
+        }
+        self.camera_fits_seen = changed;
+        let mut fits = Fits::load();
+        if fits.line_up_asked {
+            fits.line_up_asked = false;
+            fits.save();
+            self.camera_fits_seen = Fits::changed_since();
+            self.panels.start_line_up();
+            super::super::vr_log::line("camera reckon: lining up asked from the window"); // i18n: not shown (diagnostics)
+        }
+        let avatar = self.camera_measuring.avatar.clone();
+        if self.camera_measuring.by_person && avatar.as_deref().is_some_and(|id| !fits.people.contains_key(id)) {
+            self.reset_camera_line_up(false, sandbox);
         }
     }
 
@@ -1407,6 +1469,11 @@ impl OrbitVr {
             Plane { frame, unit }
         })
     }
+}
+
+/// What lays VRChat's panel before anything was measured: the sandbox's fit in the sandbox, a headset's ([`super::camera_reckon::HEADSET_NUDGE_M`]) elsewhere.
+fn guess_fit(sandbox: bool) -> super::camera_reckon::Fit {
+    if sandbox { super::camera_reckon::Fit::SANDBOX } else { super::camera_reckon::Fit::HEADSET }
 }
 
 /// Where a press on the corners while lining up resizes: near a corner (in the panel's units from its middle, y down), the opposite corner, which
@@ -1882,6 +1949,9 @@ pub struct OrbitVr {
     /// from the middle, y down), and the corner that stays when it took a corner (batch 1129 J).
     camera_drag: Option<(usize, [f32; 2], Option<[f32; 2]>)>,
     camera_lining: bool,
+    /// When the fits' file was last read for what the window asked, and how often it is looked at (round 2).
+    camera_fits_seen: Option<std::time::SystemTime>,
+    camera_fits_looked: super::super::vr_log::Every,
     camera_epoch: Instant,
     camera_side: camera_track::Side,
     hole_logged: super::super::vr_log::Every,
@@ -1983,6 +2053,8 @@ impl OrbitVr {
             camera_measuring: Measuring::default(),
             camera_drag: None,
             camera_lining: false,
+            camera_fits_seen: None,
+            camera_fits_looked: Default::default(),
             camera_epoch: now,
             camera_side: Default::default(),
             hole_logged: Default::default(),
@@ -2386,10 +2458,20 @@ impl OrbitVr {
             self.camera_drag = None;
             self.keep_camera_fit(true);
             self.camera_measuring.by_person = true;
+            self.camera_fits_seen = super::camera_reckon::Fits::changed_since();
             super::super::vr_log::line("camera reckon: lined up by the person"); // i18n: not shown (diagnostics)
         }
-        let line_up_offered = menu == Some(Around::Camera) && !settings.camera_pattern && !self.camera_measuring.by_person && !self.camera_measuring.measured;
-        self.panels.camera_line_up_offered(line_up_offered);
+        if self.panels.take_line_up_reset() {
+            self.camera_drag = None;
+            self.reset_camera_line_up(true, camera_sandbox);
+        }
+        let tools_shown = menu == Some(Around::Camera) && !settings.camera_pattern;
+        if tools_shown && self.camera_fits_looked.due(Duration::from_secs(1)) {
+            self.camera_window_asked(camera_sandbox);
+        }
+        // Round 2: always in reach while the tools show; offered in full while where they are is a guess.
+        let guess = !self.camera_measuring.by_person && !self.camera_measuring.measured;
+        self.panels.camera_line_up_state(guess, tools_shown);
         self.camera_lining = self.panels.lining_up() && menu == Some(Around::Camera);
         if !self.camera_lining {
             self.camera_drag = None;

@@ -758,7 +758,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 20] = [
+const DEPENDENT: [&str; 21] = [
     "appearance.background-colors",
     "appearance.motion",
     "appearance.picture",
@@ -766,6 +766,7 @@ const DEPENDENT: [&str; 20] = [
     "n4n0.afk-message",
     "n4n0.direct-calls",
     "vr.camera-find",
+    "vr.camera-line-up",
     "vr.watch-hand",
     "vr.walk-strength",
     "vr.walk-driver",
@@ -835,6 +836,7 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
             ],
         ),
         ("vr.camera-find", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
+        ("vr.camera-line-up", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.watch-hand", vec![("watch on", |h| h.snap.settings.floating.watch = true, None), ("watch off", |h| h.snap.settings.floating.watch = false, Some("Shown when Orbiters watch is on"))]),
         ("vr.walk-strength", vec![("walk on", |h| h.snap.settings.walk_boost.enabled = true, None), ("walk off", |h| h.snap.settings.walk_boost.enabled = false, Some("Shown when Walk boost is on"))]),
         ("vr.walk-driver", vec![("walk on", |h| h.snap.settings.walk_boost.enabled = true, None), ("walk off", |h| h.snap.settings.walk_boost.enabled = false, Some("Shown when Walk boost is on"))]),
@@ -1135,4 +1137,59 @@ fn appearance_fits_in_every_language_and_font() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Batch 1129 J round 2: Settings says for which avatar the camera's tools are lined up and by whom, says (and only says) when Orbiters' own measure
+/// keeps disagreeing with the person's lining up, and says when a lining up waits for the headset.
+#[test]
+fn the_camera_s_lining_up_says_for_which_avatar_and_by_whom() {
+    use super::camera_line_up_words as words;
+    use crate::camera_fits::{Disagreement, FitFrom, DISAGREEMENTS_SAID};
+    assert!(words(Some("Velvet Fox"), Some(FitFrom::Person), None, false).contains("Velvet Fox"));
+    assert!(words(Some("Velvet Fox"), Some(FitFrom::Person), None, false).starts_with("Lined up by you"));
+    assert!(words(Some("Velvet Fox"), Some(FitFrom::Picture), None, false).starts_with("Measured by Orbiters"));
+    assert!(words(Some("Velvet Fox"), None, None, false).starts_with("Not measured yet"));
+    assert!(words(None, None, None, false).starts_with("VRChat has not said"));
+    let often = Some(Disagreement { openings: DISAGREEMENTS_SAID, last_mm: 9.4 });
+    assert!(words(Some("Velvet Fox"), Some(FitFrom::Person), often, false).contains("about 9 mm"), "said from the third opening");
+    let once = Some(Disagreement { openings: 1, last_mm: 9.4 });
+    assert!(!words(Some("Velvet Fox"), Some(FitFrom::Person), once, false).contains("mm"), "not for one opening");
+    assert!(!words(Some("Velvet Fox"), Some(FitFrom::Picture), often, false).contains("mm"), "nothing to disagree with but the person's");
+    assert!(words(Some("Velvet Fox"), Some(FitFrom::Picture), None, true).ends_with("show in VR."));
+}
+
+/// Round 2: in Settings › Overlay & VR, next to the other camera settings, "Line up in VR" asks the overlay for a lining up (through the fits' file,
+/// which the overlay reads while the camera's tools show) and is greyed while it waits; Reset forgets the person's lining up of the avatar worn, and
+/// is greyed where there is none.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_camera_s_line_up_and_reset_work_from_settings() {
+    use crate::camera_fits::{Fit, FitFrom, Fits};
+    orbiters_ui::widgets::watch_controls();
+    let id = "avtr_settings_line_up_test";
+    let mut fits = Fits::default();
+    fits.keep(Some(id), Fit { by_person: true, ..Fit::HEADSET });
+    fits.save();
+    super::forget_camera_fits();
+    let mut h = Harness::new();
+    assert!(h.snap.settings.orbit.camera_tiles, "Around the camera is on by default");
+    h.snap.n4n0.avatar_id = Some(id.into());
+    h.snap.n4n0.states.avatar_id = Some(id.into());
+    h.snap.n4n0.states.avatar_name = Some("Velvet Fox".into());
+    h.open("vr.camera-line-up");
+    h.row("Lined up with VRChat's camera");
+    let (line_up, on) = orbiters_ui::widgets::control(&h.ctx, "Line up in VR").expect("Line up in VR is drawn");
+    assert!(on);
+    h.press(line_up.center());
+    h.settle();
+    assert!(Fits::load().line_up_asked, "asked of the overlay");
+    assert!(!orbiters_ui::widgets::control(&h.ctx, "Line up in VR").unwrap().1, "greyed while it waits");
+    let (reset, on) = orbiters_ui::widgets::control(&h.ctx, "Reset lining up").expect("Reset lining up is drawn");
+    assert!(on, "the person lined this avatar up: it takes a press");
+    h.press(reset.center());
+    h.settle();
+    assert_eq!(Fits::load().for_avatar(Some(id)).map(|(_, from)| from), None, "the person's lining up forgotten");
+    assert!(Fits::load().line_up_asked, "and the ask kept");
+    assert_ne!(Fits::load().for_avatar(Some(id)).map(|(_, from)| from), Some(FitFrom::Person));
+    assert!(!orbiters_ui::widgets::control(&h.ctx, "Reset lining up").unwrap().1, "nothing left to reset: greyed");
 }

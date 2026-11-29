@@ -20,6 +20,7 @@ mod background_bench;
 mod booster;
 mod bench;
 mod bridge;
+mod camera_fits;
 mod capture_picture;
 mod controller;
 mod coverage_window;

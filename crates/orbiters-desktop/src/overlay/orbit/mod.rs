@@ -1114,6 +1114,7 @@ pub struct Panels {
     /// Lining the camera's tools up with VRChat's camera by hand, and whether Done was pressed since [`Panels::take_line_up_done`] (batch 1129 J).
     camera_line_up: panels::LineUp,
     line_up_done: bool,
+    line_up_reset: bool,
     /// The page a code found beside the camera opened over it, and which of the camera's scans found it.
     web: Option<camera_web::CameraWeb>,
     /// The share buttons after a 3D picture: the first time's question, the friends' chooser (REQUEST13).
@@ -1258,6 +1259,7 @@ impl Panels {
             camera_finding: false,
             camera_line_up: panels::LineUp::Hidden,
             line_up_done: false,
+            line_up_reset: false,
             web: None,
             share: Default::default(),
             share_held: None,
@@ -2265,12 +2267,14 @@ impl Panels {
         }
     }
 
-    /// Whether lining the camera's tools up by hand is offered ([`super::vr`]: where they are is a guess). Under way, it stays until Done.
-    pub(super) fn camera_line_up_offered(&mut self, offered: bool) {
+    /// Lining the camera's tools up by hand while they show ([`super::vr`]): offered in full while where they are is a guess, a small button
+    /// once it is known (round 2: always in reach). Under way, it stays until Done or Reset.
+    pub(super) fn camera_line_up_state(&mut self, guess: bool, shown: bool) {
         let next = match self.camera_line_up {
             panels::LineUp::On => panels::LineUp::On,
-            _ if offered => panels::LineUp::Offered,
-            _ => panels::LineUp::Hidden,
+            _ if !shown => panels::LineUp::Hidden,
+            _ if guess => panels::LineUp::Offered,
+            _ => panels::LineUp::Again,
         };
         if next != self.camera_line_up {
             self.camera_line_up = next;
@@ -2288,10 +2292,24 @@ impl Panels {
         std::mem::take(&mut self.line_up_done)
     }
 
+    /// Reset was pressed since this was last asked.
+    pub(super) fn take_line_up_reset(&mut self) -> bool {
+        std::mem::take(&mut self.line_up_reset)
+    }
+
+    /// The window's Settings asked for a lining up: it begins where the camera's tools show.
+    pub(super) fn start_line_up(&mut self) {
+        if self.camera_line_up != panels::LineUp::On {
+            self.camera_line_up = panels::LineUp::On;
+            self.camera_dirty();
+        }
+    }
+
     /// VRChat's camera closed: lining up ends, and nothing of it is kept.
     pub(super) fn end_line_up(&mut self) {
         self.line_up_done = false;
-        self.camera_line_up_offered(false);
+        self.line_up_reset = false;
+        self.camera_line_up_state(false, false);
         if self.camera_line_up == panels::LineUp::On {
             self.camera_line_up = panels::LineUp::Hidden;
             self.camera_dirty();
@@ -3579,6 +3597,12 @@ impl Panels {
                 } else {
                     out.clicked = false;
                 }
+            }
+            // Back to what was measured for the avatar worn (`vr.rs`), the person's lining up forgotten; lining up ends.
+            Action::CameraLineUpReset => {
+                self.camera_line_up = panels::LineUp::Hidden;
+                self.line_up_reset = true;
+                self.camera_dirty();
             }
             // Lining the tools up with VRChat's camera by hand: begun, or Done (kept by `vr.rs` for the avatar worn).
             Action::CameraLineUp => {

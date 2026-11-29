@@ -10,7 +10,9 @@
 //! from the press on its card, as it is selected (the first [`PREFETCH`]), or once the drag starts; the lifted cards
 //! wait for what is still coming (the bar counts it) and Windows gets the drag once everything is there, if the button
 //! is still down. A copy (Ctrl+C, a card's menu) puts the same files on the clipboard, after the same wait. The cards
-//! lift (smaller, faded) as the drag starts and settle back once it ended; the bar says what was copied.
+//! lift (smaller, faded) as the drag starts and settle back once it ended; the bar says what was copied. A copy of one
+//! picture puts the picture itself on the clipboard beside its file (decoded on a worker first, [`drag_out::still_of`],
+//! and handed only while the file is still what was decoded): an image editor pastes the picture, a folder the file.
 //!
 //! A picture open in its window (the item window, a community's or an asset's picture window) is dragged out the same
 //! way ([`Selection::carry`]): the window's picture is lifted alone, whatever is selected, and hands out the file its
@@ -18,8 +20,8 @@
 //! The gesture ([`WindowDrag`]): a press on the picture that moves [`DRAG_SLOP`] points with the button held is a drag
 //! out; a press released before it moved that far is the picture's click (See it whole), so a click never starts a drag
 //! and a drag never toggles the view. Presses on the controls over the picture (arrows, layers, Edit, close) stay
-//! theirs: they sit above the picture's own response. While a window is open the bar shows only what a drag out of it
-//! says.
+//! theirs: they sit above the picture's own response. While a window is open the bar shows only what a drag out of it,
+//! or a copy from it ([`Selection::copy_from_window`]), says.
 use orbiters_core::locks::*;
 use crate::controller::shares::{Entry, Local};
 use crate::drag_out::{self, Outcome};
@@ -73,6 +75,8 @@ pub struct Selection {
     preparing: Option<Preparing>,
     /// A copy asked for, waiting for what is on this computer to be made and its pictures from Orbiters.
     copying: Option<Preparing>,
+    /// A picture copied from its window that the page shows no card of (a layer, an item opened from Requests).
+    copy_loose: Option<Entry>,
     /// What the last drag copied, and when.
     said: Option<(String, f64)>,
     /// Pictures from Orbiters fetched to hand out, and those already asked for as they were selected.
@@ -134,6 +138,7 @@ impl Selection {
         self.waiting = None;
         self.preparing = None;
         self.copying = None;
+        self.copy_loose = None;
         self.fetches = Fetches::default();
         self.prefetched.clear();
         self.prefetching = 0;
@@ -257,6 +262,12 @@ impl Selection {
         self.say(ctx, text);
     }
 
+    /// Screenshots: what a copy from the open window says over it (nothing is put on the clipboard).
+    pub fn stage_said_from_window(&mut self, ctx: &egui::Context, text: &str) {
+        self.from_window = true;
+        self.stage_said(ctx, text);
+    }
+
     /// The bar says this for a moment (what a card's menu did).
     pub fn say(&mut self, ctx: &egui::Context, text: &str) {
         self.said = Some((text.into(), anim::time(ctx)));
@@ -328,6 +339,20 @@ impl Selection {
             self.want(ctx, e, true);
         }
         self.copying = Some(Preparing::start(ctx, &keys, &by_keys(order, &keys)));
+    }
+
+    /// Copies the picture a window shows (its Copy button, its picture's menu): what its card would hand out
+    /// ([`window_payload`]), with the picture itself, the bar saying so over the window.
+    pub fn copy_from_window(&mut self, ctx: &egui::Context, e: &Entry, order: &[Entry]) {
+        self.from_window = true;
+        let loose = !order.iter().any(|o| o.key == e.key);
+        self.copy_loose = loose.then(|| e.clone());
+        if loose {
+            let with: Vec<Entry> = order.iter().cloned().chain(std::iter::once(e.clone())).collect();
+            self.copy(ctx, vec![e.key.clone()], &with);
+        } else {
+            self.copy(ctx, vec![e.key.clone()], order);
+        }
     }
 
     /// Copies these files to the clipboard now (a multi-layer picture with its layers), saying so on the bar.
@@ -422,14 +447,14 @@ impl Selection {
             }
         }
 
-        // A picture carried out of its window without a card on the page is looked for with the cards.
+        // A picture carried or copied out of its window without a card on the page is looked for with the cards.
         let with_loose;
-        let order = match self.loose.as_ref().filter(|l| !order.iter().any(|o| o.key == l.key)) {
-            Some(l) => {
-                with_loose = order.iter().cloned().chain(std::iter::once(l.clone())).collect::<Vec<_>>();
-                &with_loose[..]
-            }
-            None => order,
+        let extra: Vec<&Entry> = [self.loose.as_ref(), self.copy_loose.as_ref()].into_iter().flatten().filter(|l| !order.iter().any(|o| o.key == l.key)).collect();
+        let order = if extra.is_empty() {
+            order
+        } else {
+            with_loose = order.iter().cloned().chain(extra.into_iter().cloned()).collect::<Vec<_>>();
+            &with_loose[..]
         };
         // The lifted cards go to Windows once they have lifted on screen and what comes from Orbiters is there, if the
         // button is still down.
@@ -485,23 +510,30 @@ impl Selection {
             self.preparing = None;
         }
 
-        // A copy, once what it waits for came.
+        // A copy, once what it waits for came (one picture: its pixels too, decoded on a worker).
         if let Some(mut copying) = self.copying.take() {
             let entries = by_keys(order, &copying.keys);
             let gathered = self.gather(&entries, copying.made()).checked(&entries);
             copying.waiting = gathered.waiting;
-            if gathered.preparing || gathered.waiting > 0 {
+            // One card copied (not a selection of which one is left): the picture itself goes beside its file.
+            let one = match gathered.files.as_slice() {
+                [file] if copying.keys.len() == 1 => Some(file.clone()),
+                _ => None,
+            };
+            if gathered.preparing || gathered.waiting > 0 || one.as_ref().is_some_and(|f| copying.still_coming(&ctx, f)) {
                 self.copying = Some(copying);
             } else {
                 let said = if gathered.files.is_empty() {
-                    nothing_came(&gathered)
+                    nothing_came_to_copy(&gathered)
                 } else {
-                    match drag_out::copy_files(&gathered.files) {
+                    let still = one.as_ref().and_then(|f| copying.still_for(f));
+                    match drag_out::copy(&gathered.files, still) {
                         Ok(()) => tr!("Copied {what} to the clipboard", what = copied_what(order, &gathered.keys)),
                         Err(e) => e,
                     }
                 };
                 self.said = Some((said, now));
+                self.copy_loose = None;
             }
         }
     }
@@ -785,6 +817,14 @@ fn nothing_came(g: &Gathered) -> String {
     }
 }
 
+/// [`nothing_came`], said of a copy.
+fn nothing_came_to_copy(g: &Gathered) -> String {
+    match &g.failed {
+        Some(why) => tr!("These could not be fetched from Orbiters: {why}", why = why),
+        None => tr("Nothing here can be copied").into(),
+    }
+}
+
 /// The entries of `keys`, in their order, each the first card of `order` with that key (one look-up per key in a map
 /// made once, where a search through every card per key cost selected x shown).
 fn by_keys<'a>(order: &'a [Entry], keys: &[String]) -> Vec<&'a Entry> {
@@ -870,6 +910,17 @@ struct Preparing {
     job: super::Job<OnDisk>,
     made: Option<OnDisk>,
     waiting: usize,
+    /// A copy of one picture: its pixels, decoded on a worker from the file handed out, with what that file was then.
+    still: super::Job<(PathBuf, Option<Stamp>, Option<drag_out::Still>)>,
+    still_asked: Option<PathBuf>,
+    still_made: Option<(PathBuf, Option<Stamp>, Option<drag_out::Still>)>,
+}
+
+/// A file's size and modification time: whether it is still the one that was read.
+type Stamp = (u64, std::time::SystemTime);
+
+fn stamp(file: &Path) -> Option<Stamp> {
+    std::fs::metadata(file).ok().and_then(|m| Some((m.len(), m.modified().ok()?)))
 }
 
 impl Preparing {
@@ -886,7 +937,41 @@ impl Preparing {
             }
             made
         });
-        Self { keys: keys.to_vec(), job, made: None, waiting: 0 }
+        Self { keys: keys.to_vec(), job, made: None, waiting: 0, still: super::Job::default(), still_asked: None, still_made: None }
+    }
+
+    /// Whether the picture of `file` is still being decoded for the copy: asked on a worker the first time, and again
+    /// when the file changed after it was read (the hand-off gives only pixels of the file handed out); one that changed
+    /// while it was read is not asked again.
+    fn still_coming(&mut self, ctx: &egui::Context, file: &Path) -> bool {
+        if let Some(made) = self.still.take() {
+            self.still_made = Some(made);
+        }
+        if self.still.running() {
+            return true;
+        }
+        let fresh = self.still_made.as_ref().is_some_and(|(f, at, _)| f == file && at.is_some() && *at == stamp(file));
+        if fresh || self.still_asked.as_deref() == Some(file) && self.still_made.as_ref().is_some_and(|(f, at, _)| f == file && at.is_none()) {
+            return false;
+        }
+        self.still_asked = Some(file.to_path_buf());
+        self.still_made = None;
+        let file = file.to_path_buf();
+        self.still = super::Job::spawn(ctx, move || {
+            let before = stamp(&file);
+            let still = drag_out::still_of(&file);
+            // Changed while it was read: nothing of it is kept, and the copy goes with the file alone.
+            let at = before.filter(|b| stamp(&file).as_ref() == Some(b));
+            (file, at, still.filter(|_| at.is_some()))
+        });
+        true
+    }
+
+    /// The picture decoded for `file`, while the file is still the one that was read.
+    fn still_for(&self, file: &Path) -> Option<&drag_out::Still> {
+        let (f, at, still) = self.still_made.as_ref()?;
+        (f == file && at.is_some() && *at == stamp(file)).then_some(())?;
+        still.as_ref()
     }
 
     /// What was made, once it was (nothing to hand out of it if the worker failed).
@@ -1652,6 +1737,93 @@ mod tests {
             let _ = std::fs::remove_dir_all(first);
             let _ = std::fs::remove_dir_all(second);
         }
+    }
+
+    /// A picture file of `w` x `h` (a gradient), written as a PNG.
+    fn picture_file(path: &Path, w: u32, h: u32) {
+        image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x * 40) as u8, (y * 40) as u8, 90, 255])).save(path).unwrap();
+    }
+
+    fn copy_frames(ctx: &egui::Context, sel: &mut Selection, order: &[Entry]) -> (Vec<PathBuf>, Option<(u32, u32)>) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        // The context's clock never goes back: on from its last frame.
+        let mut t = ctx.input(|i| i.time) + 1.0;
+        while sel.copying.is_some() {
+            assert!(std::time::Instant::now() < until, "the copy never went");
+            update_frame(ctx, sel, order, t, false);
+            t += 0.02;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        drag_out::take_copied_with_still()
+    }
+
+    /// Batch 1129 G2: Copy on one picture (its card's menu, its window's Copy) puts the picture itself on the clipboard
+    /// beside its file, decoded on a worker; a selection of several goes as files, as before. A picture changed after it
+    /// was decoded and before the hand-off is decoded again: the clipboard never gets the pixels of a file that is gone.
+    #[test]
+    fn copying_one_picture_puts_the_picture_beside_its_file() {
+        let dir = std::env::temp_dir().join(format!("orbiters-copy-still-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("VRChat_a.png"), dir.join("VRChat_b.png"));
+        picture_file(&a, 4, 3);
+        picture_file(&b, 2, 2);
+        let mut ea = entry("a", true);
+        ea.local = Some(Local::Picture(a.clone()));
+        let mut eb = entry("b", true);
+        eb.local = Some(Local::Picture(b.clone()));
+        let order = vec![ea.clone(), eb.clone()];
+        let ctx = egui::Context::default();
+        let mut sel = Selection::default();
+        let _ = drag_out::take_copied_with_still();
+
+        sel.copy(&ctx, vec!["a".into()], &order);
+        assert_eq!(copy_frames(&ctx, &mut sel, &order), (vec![a.clone()], Some((4, 3))));
+
+        sel.copy(&ctx, vec!["a".into(), "b".into()], &order);
+        assert_eq!(copy_frames(&ctx, &mut sel, &order), (vec![a.clone(), b.clone()], None), "several: their files");
+
+        // Decoded, then the file replaced before the hand-off: what goes is the new file's picture.
+        sel.copy(&ctx, vec!["a".into()], &order);
+        let copying = sel.copying.as_mut().unwrap();
+        until_made(copying);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while copying.still_coming(&ctx, &a) {
+            assert!(std::time::Instant::now() < until, "never decoded");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(copying.still_for(&a).is_some_and(|s| (s.width, s.height) == (4, 3)));
+        picture_file(&a, 6, 5);
+        assert_eq!(copy_frames(&ctx, &mut sel, &order), (vec![a.clone()], Some((6, 5))));
+
+        // From a window showing a layer the page has no card of: its file and picture, said over the window.
+        let layer = dir.join("VRChat_a_Player.png");
+        picture_file(&layer, 3, 2);
+        let mut el = entry("a#Player", true);
+        el.local = Some(Local::Picture(layer.clone()));
+        sel.copy_from_window(&ctx, &el, &order);
+        assert_eq!(copy_frames(&ctx, &mut sel, &order), (vec![layer], Some((3, 2))));
+        assert!(sel.from_window && sel.said.as_ref().is_some_and(|(s, _)| s.contains("clipboard")), "{:?}", sel.said);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What goes beside a copied file: a PNG's own bytes; another picture made into a PNG; nothing for what is no picture.
+    #[test]
+    fn a_still_is_the_picture_s_png() {
+        let dir = std::env::temp_dir().join(format!("orbiters-still-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("a.png");
+        picture_file(&png, 5, 4);
+        let still = drag_out::still_of(&png).unwrap();
+        assert_eq!((still.width, still.height, still.rgba.len()), (5, 4, 5 * 4 * 4));
+        assert_eq!(still.png, std::fs::read(&png).unwrap());
+        let jpeg = dir.join("b.jpg");
+        image::RgbImage::from_pixel(3, 2, image::Rgb([10, 200, 30])).save(&jpeg).unwrap();
+        let still = drag_out::still_of(&jpeg).unwrap();
+        assert!(still.png.starts_with(b"\x89PNG") && (still.width, still.height) == (3, 2));
+        let video = dir.join("c.mp4");
+        std::fs::write(&video, b"\0\0\0\x18ftypmp42 not a picture").unwrap();
+        assert!(drag_out::still_of(&video).is_none(), "a video goes as its file");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -4197,3 +4197,201 @@ fn a_profile_whose_start_was_just_decided_stays_on_the_choice() {
     on.apple.still_starting.store(false, Ordering::Relaxed);
     assert_eq!(on.c.launcher_do(Action::ForgetProfile { profile: 1 }), None);
 }
+
+// Batch 1129 B: the list follows VRChat, and says plainly when it cannot (recorded replies, made-up people, no socket: the
+// pipeline's ups and downs are told through the very method its thread calls).
+
+/// A well-formed account id, so that what its session reads is shown as its list.
+const ME: &str = "usr_00000000-0000-4000-8000-0000000000ee";
+
+/// One full read as VRChat answers it: Nova on the website (the online list's `offline` location, the account's
+/// `activeFriends`), Kite in the game with "ask me" (the location hidden as `private`), and `moved` (the account's own lists):
+/// who is in the game now, whatever their entry says.
+fn full_read(in_game: &[&str], website: &[&str]) -> Vec<(u16, serde_json::Value)> {
+    vec![
+        (200, json!([
+            {"id": A, "displayName": "Nova", "status": "active", "location": "offline", "platform": "web", "tags": []},
+            {"id": B, "displayName": "Kite", "status": "ask me", "location": "private", "platform": "standalonewindows", "tags": []},
+        ])),
+        (200, json!([])),
+        (200, json!({"id": ME, "displayName": "Me", "status": "active", "tags": [], "onlineFriends": in_game, "activeFriends": website, "offlineFriends": []})),
+        (200, json!([])),
+        (200, json!([])),
+        (200, json!([])),
+        (200, json!([])),
+    ]
+}
+
+fn presence_of(c: &Shared, id: &str) -> Option<Presence> {
+    c.view().launcher.friend(id).map(|f| f.presence)
+}
+
+/// The pipeline the launcher holds now (its stop flag), as its thread knows it.
+fn the_pipeline(c: &Shared) -> Arc<AtomicBool> {
+    c.launcher.lock().unwrap().pipeline.clone().expect("a pipeline")
+}
+
+/// The owner's case (2026-11-28): the list kept from two days before on show, the VRChat session waiting for Orbiters, which
+/// cannot be reached. The look returned early and nothing said why: the list showed as live with a grey date. Now it says why
+/// and since when, and once Orbiters answers, the list is read and follows VRChat again.
+#[test]
+fn a_list_waiting_for_orbiters_says_so_and_follows_vrchat_once_it_answers() {
+    let c = controller(Arc::new(Pretend::default()));
+    let (_, calls) = c.test_vrchat_as(ME, vec![]);
+    let two_days = now() - 2 * 86_400;
+    c.update(|s| {
+        s.launcher.source = Source::SignedIn { user_id: ME.into(), name: "Me".into() };
+        s.launcher.kept = Some(two_days);
+        s.launcher.friends = vec![launcher_feed::friend(&json!({"id": B, "displayName": "Kite", "location": "offline", "state": "active"}), true).unwrap()];
+    });
+    c.vrchat_login.lock().unwrap().suspend();
+    c.update(|s| {
+        s.vrchat_login.user = None;
+        s.vrchat_login.waiting = true;
+        s.vrchat_login.restoring = true;
+        s.account.state = crate::state::AccountState::Offline { username: Some("tester".into()) };
+    });
+    for _ in 0..3 {
+        c.launcher_tick();
+    }
+    assert_eq!(c.view().launcher.behind, Some(Behind { since: Some(two_days), why: BehindWhy::Orbiters }), "said, with the day it is from");
+    assert!(calls.lock().unwrap().is_empty(), "nothing asked of VRChat meanwhile");
+    assert_eq!(presence_of(&c, B), Some(Presence::Website), "the kept list stays on show");
+    // Orbiters answers: the session is granted again, the list read, and nothing is said any more.
+    let (_, calls) = c.test_vrchat_as(ME, full_read(&[B], &[A]));
+    c.update(|s| {
+        s.vrchat_login.waiting = false;
+        s.vrchat_login.restoring = false;
+        s.account.state = crate::state::AccountState::SignedIn { username: "tester".into() };
+    });
+    c.launcher_tick();
+    assert_eq!(calls.lock().unwrap().len(), 7, "one full read");
+    let view = c.view();
+    assert_eq!((view.launcher.kept, view.launcher.behind.clone()), (None, None), "{:?}", view.launcher.behind);
+    assert_eq!((presence_of(&c, A), presence_of(&c, B)), (Some(Presence::Website), Some(Presence::InGame)), "as VRChat says now");
+}
+
+/// The connection drops, VRChat stops answering, then the network comes back: said at each step, and the list read at once
+/// when the pipeline is up again (not ten minutes later), with what changed meanwhile.
+#[test]
+fn a_dropped_connection_and_failed_reads_are_said_and_the_list_is_read_when_the_network_returns() {
+    let c = controller(Arc::new(Pretend::default()));
+    let mut replies = full_read(&[B], &[A]);
+    replies.push((503, json!({})));
+    replies.extend(full_read(&[A], &[]));
+    let (_, calls) = c.test_vrchat_as(ME, replies);
+    c.update(|s| s.launcher.source = Source::SignedIn { user_id: ME.into(), name: String::new() });
+    c.launcher.lock().unwrap().loaded_for = Some(Some(ME.into()));
+    c.launcher_tick();
+    assert_eq!(calls.lock().unwrap().len(), 7);
+    let pipeline = the_pipeline(&c);
+    c.launcher_pipeline_says(&pipeline, true);
+    c.launcher_tick();
+    assert_eq!(c.view().launcher.behind, None, "read, and live");
+    // The pipeline drops and stays down past the grace: said, and read in full at the shorter pace.
+    c.launcher_pipeline_says(&pipeline, false);
+    c.launcher_tick();
+    assert_eq!(c.view().launcher.behind, None, "a moment down is not said");
+    {
+        let mut rt = c.launcher.lock().unwrap();
+        rt.following.pipeline_down = Instant::now().checked_sub(LIVE_GRACE + Duration::from_secs(1));
+    }
+    c.launcher_tick();
+    let behind = c.view().launcher.behind.clone().expect("said");
+    assert_eq!(behind.why, BehindWhy::Live);
+    assert!(behind.since.is_some_and(|t| now() - t < 60), "since the last moment it was live: {behind:?}");
+    // The full read due meanwhile fails (VRChat down): its words are said.
+    c.launcher.lock().unwrap().loaded_at = Instant::now().checked_sub(FULL_WHILE_DOWN + Duration::from_secs(1));
+    c.launcher_tick();
+    assert_eq!(calls.lock().unwrap().len(), 8);
+    assert!(matches!(c.view().launcher.behind.clone().map(|b| b.why), Some(BehindWhy::Vrchat(_))));
+    let wait = c.launcher.lock().unwrap().retry_at.unwrap().saturating_duration_since(Instant::now());
+    assert!(wait > Duration::from_secs(20), "the next try waits: {wait:?}");
+    // The network is back: the pipeline is up again, and the list is read at once.
+    c.launcher_pipeline_says(&pipeline, true);
+    c.launcher_tick();
+    assert_eq!(calls.lock().unwrap().len(), 15, "read again at once");
+    assert_eq!(c.view().launcher.behind, None);
+    assert_eq!(presence_of(&c, A), Some(Presence::InGame), "what changed while it was down");
+}
+
+/// A computer that slept: the next look comes long after the last by the wall clock (a Mac's steady clock stands still while
+/// it sleeps). The pipeline, which may be dead without knowing it, is opened again at once and the list read.
+#[test]
+fn a_look_after_a_sleep_opens_the_pipeline_again_and_reads_the_list() {
+    let c = controller(Arc::new(Pretend::default()));
+    let mut replies = full_read(&[B], &[A]);
+    replies.extend(full_read(&[], &[A, B]));
+    let (_, calls) = c.test_vrchat_as(ME, replies);
+    c.update(|s| s.launcher.source = Source::SignedIn { user_id: ME.into(), name: String::new() });
+    c.launcher.lock().unwrap().loaded_for = Some(Some(ME.into()));
+    c.launcher_tick();
+    let before = the_pipeline(&c);
+    c.launcher_pipeline_says(&before, true);
+    // Two minutes by both clocks is the looks' own pace: no sleep.
+    c.launcher.lock().unwrap().following.looked = Some((Instant::now(), now() - 120));
+    c.launcher_tick();
+    assert_eq!(calls.lock().unwrap().len(), 7);
+    assert!(Arc::ptr_eq(&before, &the_pipeline(&c)));
+    // An hour by the wall clock.
+    c.launcher.lock().unwrap().following.looked = Some((Instant::now(), now() - 3600));
+    c.launcher_tick();
+    assert!(before.load(Ordering::Acquire), "the old connection is told to stop");
+    assert!(!Arc::ptr_eq(&before, &the_pipeline(&c)), "a new one is opened");
+    assert_eq!(calls.lock().unwrap().len(), 14, "and the list read");
+    assert_eq!(presence_of(&c, B), Some(Presence::Website), "as it is after the sleep");
+    let now_pipeline = the_pipeline(&c);
+    c.launcher_pipeline_says(&now_pipeline, true);
+    c.launcher_tick();
+    assert_eq!(c.view().launcher.behind, None);
+}
+
+#[test]
+fn a_sleep_is_a_gap_far_past_the_looks_pace_by_either_clock() {
+    assert!(!slept(Duration::from_secs(120), 120));
+    assert!(!slept(Duration::from_secs(30), -3600), "the wall clock set back is no sleep");
+    assert!(slept(Duration::from_secs(3600), 3600), "Windows: both clocks went on");
+    assert!(slept(Duration::from_secs(2), 3600), "a Mac: only the wall clock went on");
+}
+
+/// VRChat ends the session (it expired): the list read with it goes, and the sign-in says whose session ended, for the page
+/// to say "Your VRChat session ended" with the way to sign in again, not an old list.
+#[test]
+fn an_expired_session_takes_its_list_away_and_says_it_ended() {
+    let c = controller(Arc::new(Pretend::default()));
+    let mut replies = full_read(&[B], &[A]);
+    replies.extend([(401, json!({"error": {"message": "Missing Credentials", "status_code": 401}})), (401, json!({}))]);
+    let (_, calls) = c.test_vrchat_as(ME, replies);
+    c.update(|s| s.launcher.source = Source::SignedIn { user_id: ME.into(), name: String::new() });
+    c.launcher.lock().unwrap().loaded_for = Some(Some(ME.into()));
+    c.launcher_tick();
+    assert_eq!(presence_of(&c, B), Some(Presence::InGame));
+    c.launcher_do(Action::Refresh);
+    c.launcher_tick();
+    assert_eq!(calls.lock().unwrap().len(), 9, "the read, and VRChat asked whether the session lives");
+    c.vrchat_feature_tick();
+    c.launcher_tick();
+    let view = c.view();
+    assert!(!matches!(view.launcher.source, Source::SignedIn { .. }), "no list of an ended session shows as live: {:?}", view.launcher.source);
+    assert!(view.launcher.friends.is_empty() && view.launcher.behind.is_none());
+    let login = &view.vrchat_login;
+    assert_eq!(login.presence(), crate::controller::vrchat_login::Presence::SignedOut);
+    assert!(login.known.as_ref().is_some_and(|u| u.id == ME) && login.error.is_some(), "{login:?}");
+}
+
+/// What decides the note: Orbiters first, a session VRChat did not answer, connecting, failed reads unless the pipeline keeps
+/// the list live, a list not read yet, the pipeline down past its grace.
+#[test]
+fn what_keeps_a_list_from_following_vrchat() {
+    let read = Grounds { read: true, pipeline_up: true, ..Default::default() };
+    assert_eq!(behind_why(&read), None);
+    assert_eq!(behind_why(&Grounds { waiting: true, orbiters: true, ..read.clone() }), Some(BehindWhy::Orbiters));
+    assert_eq!(behind_why(&Grounds { waiting: true, ..read.clone() }), Some(BehindWhy::Connecting));
+    assert!(matches!(behind_why(&Grounds { waiting: true, vrchat_unanswered: true, ..Default::default() }), Some(BehindWhy::Vrchat(_))));
+    assert_eq!(behind_why(&Grounds { failed: Some("down".into()), ..read.clone() }), None, "the pipeline keeps it live");
+    assert_eq!(behind_why(&Grounds { failed: Some("down".into()), pipeline_up: false, ..read.clone() }), Some(BehindWhy::Vrchat("down".into())));
+    assert_eq!(behind_why(&Grounds { failed: Some("down".into()), read: false, ..read.clone() }), Some(BehindWhy::Vrchat("down".into())), "a list never read is not live");
+    assert_eq!(behind_why(&Grounds { read: false, ..read.clone() }), Some(BehindWhy::Connecting));
+    assert_eq!(behind_why(&Grounds { pipeline_up: false, down_for: Some(Duration::from_secs(30)), ..read.clone() }), None);
+    assert_eq!(behind_why(&Grounds { pipeline_up: false, down_for: Some(LIVE_GRACE * 2), ..read }), Some(BehindWhy::Live));
+}

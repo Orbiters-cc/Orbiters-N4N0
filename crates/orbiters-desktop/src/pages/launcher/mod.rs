@@ -7,6 +7,7 @@
 //! are textures handed in by URL ([`State::provide_picture`]); the page lists the ones it would draw
 //! ([`State::wanted_pictures`]).
 
+mod behind;
 pub mod destinations;
 pub(crate) mod hero;
 pub mod list;
@@ -481,7 +482,9 @@ impl State {
         // A list whose account is gone takes no press of its own; the Play buttons and the profile chips, which are
         // this computer's and not the list's, still start VRChat (sent bound to no account: nothing of the old list goes).
         if self.stale() || self.held {
-            if local_play(&action) {
+            // A held list's "Try again" asks Orbiters and VRChat for the session again: it reaches nobody (batch 1129 B: the
+            // list waiting for Orbiters had no way out).
+            if local_play(&action) || (self.held && !self.stale() && action == Action::Refresh) {
                 send(action);
             }
             return;
@@ -779,7 +782,8 @@ fn as_of(at: i64, now: i64) -> String {
 }
 
 /// Whether `data` is the list last on show, kept on this computer, of the very account (and Orbiters member) whose saved
-/// session is being restored: both as the service verified them.
+/// session is being restored: both as the service verified them. Also that account's list read in this run while its session
+/// waits for Orbiters, which the service says is behind (batch 1129 B: it was put away as "Signed out of VRChat").
 fn held(data: &LauncherState, login: &crate::controller::vrchat_login::Status) -> bool {
     let orbiters_core::launcher::Source::SignedIn { user_id, .. } = &data.source else { return false };
     let connecting = login.user.is_none() && login.presence() == crate::controller::vrchat_login::Presence::Connecting;
@@ -787,7 +791,7 @@ fn held(data: &LauncherState, login: &crate::controller::vrchat_login::Status) -
         (Some(a), Some(b)) => a.member == b.member && a.user == b.user && a.user.as_deref() == Some(user_id.as_str()),
         _ => false,
     };
-    connecting && data.kept.is_some() && same && login.known.as_ref().is_some_and(|u| u.id == *user_id)
+    connecting && (data.kept.is_some() || data.behind.is_some()) && same && login.known.as_ref().is_some_and(|u| u.id == *user_id)
 }
 
 /// A press that needs nothing of the account's list: Play with no destination, Play on a profile, a Mac's Obelisk, and
@@ -888,15 +892,19 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer: bool)
             part(p, Some((theme::accent(), false)), orbiters_i18n::tr!("{n} on the website", n = web));
         }
         // The list last on show, not read again yet: as of when, quietly, where the count is (no spinner over what is there).
-        let total = match state.data.kept {
+        // One that does not follow VRChat for longer says so plainly below, with its date (batch 1129 B).
+        let total = match state.data.kept.filter(|_| !state.data.behind.as_ref().is_some_and(|b| b.loud())) {
             Some(at) => orbiters_i18n::tr!("as of {when}", when = as_of(at, state.now())),
             _ => orbiters_i18n::tr!("{n} friends", n = all),
         };
         widgets::text(p, pos2(inner.right() - 8.0, cy), Align2::RIGHT_CENTER, &Txt::new(total, 12.0).color(theme::fg_4()));
         y += 16.0 + 10.0;
     }
-    // The one line about what needs the sign-in.
-    y = row::sign_in_note(&mut ui, cx, state, inner, y);
+    // How a signed-in account's list follows VRChat when it does not; else the one line about what needs the sign-in.
+    y = match behind::note(&mut ui, cx, state, inner, y, clock) {
+        Some(y) => y,
+        None => row::sign_in_note(&mut ui, cx, state, inner, y),
+    };
     // Boops and requests received are the list's first rows: one list, one scroll (REQUEST18 1).
 
     let list_rect = Rect::from_min_max(pos2(rect.left() + 4.0, y), pos2(rect.right() - 4.0, rect.bottom() - 6.0));
@@ -1077,14 +1085,16 @@ mod tests {
                 true
             });
         }
-        assert!(sent.is_empty() && state.booped.is_empty() && state.requested.is_empty() && state.dismissed.is_empty());
+        // Its Try again alone goes, bound to no account: it asks Orbiters and VRChat for the session again (batch 1129 B).
+        assert_eq!(sent, [Action::Refresh]);
+        assert!(state.booped.is_empty() && state.requested.is_empty() && state.dismissed.is_empty());
         // What this computer does alone still goes.
         let play = Action::PlayOn { mode: orbiters_core::launcher::LaunchMode::Vr, profile: 0 };
         state.press(1.0, play.clone(), |a| {
             sent.push(a);
             true
         });
-        assert_eq!(sent.len(), 1);
+        assert_eq!(sent, [Action::Refresh, play]);
     }
 
     #[test]

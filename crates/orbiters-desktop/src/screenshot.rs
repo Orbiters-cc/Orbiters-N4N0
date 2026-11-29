@@ -2446,6 +2446,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         "gallery-friends",
         "gallery-friends-error",
         "gallery-friends-search",
+        "gallery-friends-there",
+        "gallery-window-menu",
+        "gallery-window-copied",
         "gallery-explicit",
         "gallery-error",
         "gallery-picture",
@@ -2881,6 +2884,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 "gallery-copied" if f == 70 => gallery.stage_select(2),
                 "gallery-copied" if f == 100 => gallery.stage_copied(&ctx, "Copied 2 pictures"),
                 "gallery-copy-link" if f + 8 == sc.frames => gallery.stage_copied_link(&ctx),
+                // The window's Copy (batch 1129 G2): its picture's menu open; what Copy said over the window.
+                "gallery-window-menu" | "gallery-window-copied" if f == 70 => gallery.open_card(&ctx, 0),
+                "gallery-window-menu" if f == 110 => gallery.stage_window_menu(&ctx),
+                "gallery-window-copied" if f == 110 => gallery.stage_window_copied(&ctx),
                 _ => {}
             }
             // The layouts and a multi-layer picture, on made-up pictures.

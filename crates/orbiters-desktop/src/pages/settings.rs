@@ -2199,6 +2199,18 @@ fn orbit_headset(ui: &mut egui::Ui, orbit: &mut orbiters_core::settings::OrbitSe
             *reset = true;
         }
     });
+    // Where a press of VRChat's menu button stops being the Quick Menu's and becomes the wheel's: VRChat publishes no figure.
+    widgets::separator(ui);
+    use orbiters_core::settings::OrbitSettings;
+    let (least, most) = (*OrbitSettings::VR_WHEEL_HOLD_MS.start() as f32, *OrbitSettings::VR_WHEEL_HOLD_MS.end() as f32);
+    let mut hold = orbit.vr_wheel_hold_ms.clamp(least as u32, most as u32) as f32;
+    let about = tr!("{about} By default {seconds}.", about = tr(registry::WHEEL_HOLD), seconds = format!("{:.2} s", OrbitSettings::DEFAULT_WHEEL_HOLD_MS as f32 / 1000.0));
+    widgets::field(ui, tr("Hold time for the wheel menu"), Some(&about), 300.0, |ui| {
+        if widgets::slider(ui, "orbit-vr-wheel-hold", &mut hold, least..=most, 10.0, |v| format!("{:.2} s", v / 1000.0)) {
+            orbit.vr_wheel_hold_ms = hold.round() as u32;
+            *apply = true;
+        }
+    });
 }
 
 /// How many notices Settings shows (the file keeps more).

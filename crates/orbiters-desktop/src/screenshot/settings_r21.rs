@@ -21,6 +21,8 @@ fn older(name: &str) -> Option<&'static str> {
         "settings-vr-audio" => "vr.audio-output",
         // REQUEST21: the smoothing's Reset, the values moved off the measured ones (photos_capture.rs makes the scene).
         "settings-smoothing-reset" => "vr.smoothing-reset",
+        // Batch 2026-11-29 C: the hold time of VRChat's menu button, at its default (photos_capture.rs makes the scene).
+        "settings-wheel-hold" => "vr.wheel-hold",
         "network-settings" => "vrchat.network",
         "vrchat-bridge" => "vrchat.bridge",
         n if n.starts_with("vrchat-login") || n.starts_with("launcher-") => "account.vrchat",

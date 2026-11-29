@@ -550,6 +550,15 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         s.n4n0.can_drop = true;
         s
     };
+    // Batch 1129 D: VRChat looked at the avatar worn: no N4N0 on it.
+    let home_no_n4n0 = {
+        let mut s = home.clone();
+        s.n4n0.can_drop = false;
+        s.n4n0.avatar_id = Some("avtr_00000000-0000-4000-8000-000000000007".into());
+        s.n4n0.avatar_read = true;
+        s.n4n0.prop_sync = None;
+        s
+    };
     // The same with a link card out in the world (Take back).
     let home_card = {
         let mut s = home_drop.clone();
@@ -977,6 +986,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             home: Some(HomeShot { page: MenuPage::Suggest, samples: true }),
             library: None,
         },
+        // Batch 1129 D: the avatar worn is known to have no N4N0: Drop greyed beside the copied link; pointed at, why and the way to add it.
+        Scenario { name: "home-results-drop-no-n4n0", page: Page::Home, snapshot: home_no_n4n0.clone(), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
+        Scenario { name: "home-results-drop-no-n4n0-hover", page: Page::Home, snapshot: home_no_n4n0.clone(), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: Some(pos2(1044.0, 491.0)), scroll: 0.0, world: None, home: Some(HomeShot { page: MenuPage::Results, samples: true }), library: None },
         Scenario {
             name: "home-results-drop",
             page: Page::Home,
@@ -1805,6 +1817,12 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             home: None,
             library: None,
         },
+        // Batch 1129 D: the avatar worn has no capture kit: the card offers the person's own N4N0 avatar worn last; the demo avatar
+        // (pointed at: why it is offered); while VRChat switches; when it did not.
+        Scenario { name: "world-notice-switch", page: Page::Home, snapshot: with_world_notice_switch(&idle, Some("Moss Golem"), controller::notice_switch::SwitchState::Offered), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None },
+        Scenario { name: "world-notice-switch-demo-hover", page: Page::Home, snapshot: with_world_notice_switch(&idle, None, controller::notice_switch::SwitchState::Offered), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: Some(pos2(1000.0, 779.0)), scroll: 0.0, world: None, home: None, library: None },
+        Scenario { name: "world-notice-switching", page: Page::Home, snapshot: with_world_notice_switch(&idle, Some("Moss Golem"), controller::notice_switch::SwitchState::Switching), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None },
+        Scenario { name: "world-notice-switch-failed-hover", page: Page::Home, snapshot: with_world_notice_switch(&idle, None, controller::notice_switch::SwitchState::Failed { signed_in: false }), frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: Some(pos2(990.0, 779.0)), scroll: 0.0, world: None, home: None, library: None },
         // REQUEST13: arriving in a world with no public 3D picture yet: the window's card.
         Scenario {
             name: "world-notice",
@@ -2965,6 +2983,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         if let (Some(shot), 2) = (sc.home, f) {
             if let Some(host) = app.home_mut().menu_host() {
                 stage_home(host, shot);
+                // Batch 1129 D: the avatar known without N4N0, the second result's link copied: its Drop greyed.
+                if sc.name.starts_with("home-results-drop-no-n4n0") {
+                    let _ = host.press(orbiters_n4n0_core::menu::Target::Copy(1));
+                }
                 if let Some(answer) = invite_answer(sc.name) {
                     let _ = host.press(orbiters_n4n0_core::menu::Target::InviteMe(0));
                     host.menu.invite_answered(answer);
@@ -4204,7 +4226,18 @@ fn with_explorer_points(snap: &Snapshot, points: f64) -> Snapshot {
 fn with_world_notice(snap: &Snapshot) -> Snapshot {
     let mut s = snap.clone();
     let now = crate::controller::explorer::now_ms();
-    s.explorer.notice = Some(crate::controller::explorer::WorldNotice { id: 1, world_id: "wrld_sample".into(), world_name: "Sample world".into(), earns: Some(1.0), until_ms: now + 600_000, for_ms: 1_000_000 });
+    s.explorer.notice = Some(crate::controller::explorer::WorldNotice { id: 1, world_id: "wrld_sample".into(), world_name: "Sample world".into(), earns: Some(1.0), until_ms: now + 600_000, for_ms: 1_000_000, switch: None });
+    s
+}
+
+/// [`with_world_notice`] on an avatar without the capture kit: its switch to `name` (none: the demo avatar), in `state`.
+fn with_world_notice_switch(snap: &Snapshot, name: Option<&str>, state: crate::controller::notice_switch::SwitchState) -> Snapshot {
+    let mut s = with_world_notice(snap);
+    s.worn_kit = Some(false);
+    if let Some(n) = s.explorer.notice.as_mut() {
+        let avatar_id = if name.is_some() { "avtr_00000000-0000-4000-8000-000000000001" } else { crate::controller::notice_switch::DEMO_AVATAR_ID };
+        n.switch = Some(crate::controller::notice_switch::Switch { avatar_id: avatar_id.into(), name: name.map(str::to_owned), state });
+    }
     s
 }
 

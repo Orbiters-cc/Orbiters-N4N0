@@ -280,6 +280,9 @@ pub(crate) struct N4n0Runtime {
     pub(crate) params: HashSet<String>,
     pub(crate) controls: Controls,
     pub(crate) manifest: bool,
+    /// The avatar worn was looked at since it loaded (its parameters, or its manifest, read): whether it has N4N0 is known
+    /// (batch 1129 D: until then nothing says it has none).
+    pub(crate) avatar_read: bool,
     /// Bumped at every change of avatar (and when VRChat closes): an approval or a tool call reviewed on one avatar
     /// never acts on the next.
     pub(crate) avatar_epoch: u64,
@@ -553,6 +556,7 @@ impl N4n0Runtime {
     /// to be sent to it.
     fn forget_avatar(&mut self) {
         self.avatar_id = None;
+        self.avatar_read = false;
         self.avatar_name = None;
         self.avatar_epoch += 1;
         self.drop_avatar_pending();
@@ -656,6 +660,7 @@ impl N4n0Runtime {
 
     /// The avatar's screen is not known (an avatar loads): the menu goes to the overlay until it is looked at.
     fn forget_screen(&mut self) {
+        self.avatar_read = false;
         self.screen_present = false;
         self.screen_sync = None;
         self.screen_replace = None;
@@ -795,6 +800,7 @@ impl N4n0Runtime {
             avatar_id: self.avatar_id.clone(),
             prop_sync: self.sender.as_ref().map(|s| s.sync() as u8),
             manifest: self.manifest,
+            avatar_read: self.avatar_read,
             controls: self.controls.controls.len(),
             face: self.face(),
             panel: self.sender.as_ref().and_then(TextSender::current_text),
@@ -1916,9 +1922,10 @@ impl N4n0 {
             // goes (a mute press's release, a picture's camera put back).
             rt.outbox.retain(|(_, (address, _))| !address.starts_with(PARAMETERS_PREFIX) && address != orbiters_n4n0_core::states::EYE_HEIGHT);
         }
-        if dropped {
-            self.publish();
-        }
+        // Said at once, what waited dropped or not: until it is looked at, nothing says whether this avatar has N4N0 (the
+        // last one's prop never stands for it, batch 1129 D).
+        let _ = dropped;
+        self.publish();
         // The new avatar says how it moves again: until then the walk boost follows the stick alone.
         self.host.motion(None);
         let n = self.clone();
@@ -2050,6 +2057,7 @@ impl N4n0 {
                 }
             }
             if known || manifest.is_some() {
+                rt.avatar_read = true;
                 // The projected screen: its local pointer is listed, or the manifest says so. Whether it shows the menu
                 // is VRChat's mode and N4N0/Screen/Replace.
                 rt.screen_present = rt.params.contains(orbiters_n4n0_core::menu::screen::local::POINTER) || manifest_screen;

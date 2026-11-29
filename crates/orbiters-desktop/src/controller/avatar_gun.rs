@@ -977,7 +977,8 @@ impl Controller {
     /// Puts `id` on: VRChat's API with the sign-in, held as done once VRChat names it; else, or when VRChat did not follow,
     /// OSC's `/avatar/change`, waited for the same way; each only if `permitted` says so as it is about to leave. Each step a line
     /// of the log.
-    fn avatar_gun_wear(&self, id: &str, permitted: impl Fn() -> bool) -> bool {
+    /// (Also the world notice's avatar switch, `notice_switch`: the one way the app changes the avatar worn.)
+    pub(super) fn avatar_gun_wear(&self, id: &str, permitted: impl Fn() -> bool) -> bool {
         let source = self.vrchat_source();
         if source.direct_available() {
             let asked = orbiters_core::clock::now_ns();

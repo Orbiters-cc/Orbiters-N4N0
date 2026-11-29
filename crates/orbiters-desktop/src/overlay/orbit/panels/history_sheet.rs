@@ -220,8 +220,8 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             }
         }
         Look::HistoryDrop(_) => {
-            // Greyed where the avatar cannot drop a card: pointed at, the caption says why.
-            let can = facts.drop_why == DropWhy::Can;
+            // Greyed where the avatar is known not to drop a card: pointed at, the caption says why (not known yet, as it is).
+            let can = !facts.drop_why.greyed();
             let radius = look::radius(rect.height() / 2.0);
             list.rect_filled(rect, radius, if !can { look::TILE } else if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
             list.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if can { 46 } else { 20 })), egui::StrokeKind::Middle);

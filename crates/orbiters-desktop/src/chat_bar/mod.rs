@@ -16,6 +16,7 @@
 //! is being typed is kept here, across pages. While the bar or the chat has the keyboard, the page under it gets no keys
 //! ([`ChatBar::before_page`]), and while the chat is open no presses or wheel either: one scroll region, the chat's.
 
+mod cards;
 pub mod layout;
 pub mod morph;
 mod panel;
@@ -23,6 +24,7 @@ mod panel;
 mod tests;
 
 use crate::backend::Ctl;
+pub use cards::Handoff;
 use crate::ipc::N4n0Command;
 use crate::state::{AccountState, N4n0Who, Snapshot};
 use egui::{pos2, vec2, Align2, CursorIcon, Event, Id, Key, KeyboardShortcut, LayerId, Modifiers, Order, Rect, Sense, Ui};
@@ -181,6 +183,17 @@ pub struct ChatBar {
     /// The page behind is blurred with the window's GPU objects (`orbiters_ui::backdrop`): they are given back when the
     /// chat has closed.
     blurred: Option<orbiters_ui::blur::Textures>,
+    /// What a card under an answer asked of the window ([`cards`]): taken by it after the frame ([`ChatBar::take_handoff`]).
+    handoff: Option<Handoff>,
+    /// The worlds' pages the cards' pictures come from, and the pictures, made at the first card shown.
+    infos: Option<crate::worlds::Infos>,
+    pictures: Option<crate::worlds::Pictures>,
+    /// The service, for the pictures read through it (a friend's, with the VRChat session).
+    backend: Option<Ctl>,
+    /// Pictures handed in instead of being read (screenshots: no network), by the id of what they show.
+    staged: std::collections::HashMap<String, egui::TextureHandle>,
+    /// A card's "…" menu was open in the last frame: the list in front is the chat's own, not a page's.
+    own_menu: bool,
 }
 
 /// Keyboard events: what the page does not get while the chat has the keyboard.
@@ -189,6 +202,11 @@ fn is_key_event(e: &Event) -> bool {
 }
 
 impl ChatBar {
+    /// What a card under an answer asked of the window this frame (where to go, what to say).
+    pub fn take_handoff(&mut self) -> Option<Handoff> {
+        self.handoff.take()
+    }
+
     /// Whether the chat is open or opening.
     pub fn is_open(&self) -> bool {
         self.morph.is_open()
@@ -287,6 +305,8 @@ impl ChatBar {
     /// chat stands aside: closed, its shortcut and Esc left to the modal (verify-r21 major 7).
     pub fn before_page(&mut self, ctx: &egui::Context, snap: &Snapshot, modal: bool) {
         self.follow_account(ctx, snap);
+        // The list in front is a card's menu of the chat itself: nothing of the page's.
+        let modal = modal && !(self.own_menu && self.morph.is_open());
         self.modal = modal;
         if modal {
             self.after_enter.clear();
@@ -323,6 +343,10 @@ impl ChatBar {
     pub fn show(&mut self, ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, strip: Strip, gpu: Option<&crate::gpu::Handles>) {
         let ctx = ui.ctx().clone();
         self.strip = Some(strip);
+        self.own_menu = false;
+        if self.backend.is_none() {
+            self.backend = Some(ctl.clone());
+        }
         if !self.held.is_empty() {
             let held = std::mem::take(&mut self.held);
             // Typing into the open chat after a press elsewhere in it (a copy, a Yes): the composer takes it.

@@ -315,7 +315,7 @@ impl Floating {
         let band = band.or(notice.as_ref().map(|n| BandOffer::Notice(n.id).id()));
         // The band at the size of what it shows: the world notice is taller; every other face is "Talk with N4N0?"'s size.
         if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {
-            p.fit(cx.overlay, prompt::Face::World { earns_one: n.earns == Some(1.0), on: None });
+            p.fit(cx.overlay, prompt::Face::World { earns_one: n.earns == Some(1.0), on: None, tall: n.switch.is_some() });
         } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), gun.as_ref()) {
             p.fit(cx.overlay, prompt::Face::Gun { ask: c.kind == crate::controller::avatar_gun::CardKind::Ask, tall: c.hinted() });
         } else if let Some(p) = self.prompt.as_mut().filter(|_| band.is_some()) {
@@ -492,7 +492,9 @@ impl Floating {
         let shown = notice.as_ref().map(|n| n.id);
         if let Some(id) = notice_release(&mut self.notice_down, shown, outcome.prompt_press, held, outcome.prompt_hover, cx.input_read) {
             clicked = true;
-            cx.backend.explorer(notice_command(id, outcome.prompt_at));
+            if let Some(command) = notice.as_ref().filter(|n| n.id == id).and_then(|n| notice_command(n, outcome.prompt_at)) {
+                cx.backend.explorer(command);
+            }
             if let Some(p) = self.prompt.as_mut() {
                 p.pressed(cx.overlay, BandOffer::Notice(id).id());
             }
@@ -562,8 +564,16 @@ impl Floating {
             p.paint(cx.overlay, cx.presenter, prompt::Face::KeepOpen { seconds: o.seconds(now_ms) }, outcome.prompt_hover, o.left(now_ms));
         } else if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {
             // No line of time on it: its picture changes only with the laser; it fades out at SteamVR's alpha.
-            let on = outcome.prompt_at.and_then(crate::world_notice::part_at_uv);
-            p.paint(cx.overlay, cx.presenter, prompt::Face::World { earns_one: n.earns == Some(1.0), on }, outcome.prompt_hover, 0.0);
+            let tall = n.switch.is_some();
+            let on = outcome.prompt_at.and_then(|uv| crate::world_notice::part_at_uv_in(uv, tall));
+            match n.switch.as_ref() {
+                // With its avatar switch (batch 1129 D): painted with its words.
+                Some(sw) => {
+                    let look = prompt::look_of((n.id, sw.label(), on, n.earns == Some(1.0), orbiters_i18n::language()));
+                    p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::world_notice::paint_vr_with(painter, n.earns == Some(1.0), Some(sw), on));
+                }
+                None => p.paint(cx.overlay, cx.presenter, prompt::Face::World { earns_one: n.earns == Some(1.0), on, tall }, outcome.prompt_hover, 0.0),
+            }
             p.fade(cx.overlay, crate::world_notice::opacity(n, crate::controller::explorer::now_ms()));
         }
         turn.clicked = clicked;
@@ -632,14 +642,12 @@ pub fn notice_release(down: &mut Option<u64>, shown: Option<u64>, pulled: bool, 
     on.then_some(id)
 }
 
-/// What a let-go on the world notice (`id`) asks, by where the laser was on it (`at`, from its top left): its cross closes
-/// it (that world is not told again), anywhere else takes a 3D picture (Request20).
-fn notice_command(id: u64, at: Option<[f32; 2]>) -> crate::controller::explorer::Command {
-    use crate::controller::explorer::Command;
-    match at.and_then(crate::world_notice::part_at_uv) {
-        Some(crate::world_notice::Part::Close) => Command::NoticeDismiss { id },
-        _ => Command::NoticeTake { id },
-    }
+/// What a let-go on the world notice asks, by where the laser was on it (`at`, from its top left): its cross closes it (that
+/// world is not told again), its avatar switch's row puts that avatar on (batch 1129 D), anywhere else takes a 3D picture
+/// (Request20).
+fn notice_command(notice: &crate::controller::explorer::WorldNotice, at: Option<[f32; 2]>) -> Option<crate::controller::explorer::Command> {
+    let tall = notice.switch.is_some();
+    crate::world_notice::command(notice, at.and_then(|uv| crate::world_notice::part_at_uv_in(uv, tall)))
 }
 
 /// Which of the floating pieces show a picture of their current layout ([`crate::overlay::presented::Presented::current`]).
@@ -775,12 +783,22 @@ mod tests {
     /// Request20: let go on the notice's cross, it closes; anywhere else on it, it takes a 3D picture.
     #[test]
     fn the_notice_s_cross_closes_it_and_the_rest_takes_a_picture() {
-        use crate::controller::explorer::Command;
-        assert_eq!(notice_command(3, Some([0.97, 0.5])), Command::NoticeDismiss { id: 3 });
-        assert_eq!(notice_command(3, Some([0.86, 0.05])), Command::NoticeDismiss { id: 3 }, "the cross's part is the card's whole height");
-        assert_eq!(notice_command(3, Some([0.4, 0.7])), Command::NoticeTake { id: 3 });
-        assert_eq!(notice_command(3, Some([0.05, 0.1])), Command::NoticeTake { id: 3 });
-        assert_eq!(notice_command(3, None), Command::NoticeTake { id: 3 }, "on it with no place (its edge): the card's own action");
+        use crate::controller::explorer::{Command, WorldNotice};
+        use crate::controller::notice_switch::{Switch, SwitchState};
+        let mut n = WorldNotice { id: 3, world_id: "wrld_x".into(), world_name: String::new(), earns: None, until_ms: u64::MAX, for_ms: 1, switch: None };
+        let pressed = |n: &WorldNotice, at| notice_command(n, at).unwrap();
+        assert_eq!(pressed(&n, Some([0.97, 0.5])), Command::NoticeDismiss { id: 3 });
+        assert_eq!(pressed(&n, Some([0.86, 0.05])), Command::NoticeDismiss { id: 3 }, "the cross's part is the card's whole height");
+        assert_eq!(pressed(&n, Some([0.4, 0.7])), Command::NoticeTake { id: 3 });
+        assert_eq!(pressed(&n, Some([0.05, 0.1])), Command::NoticeTake { id: 3 });
+        assert_eq!(pressed(&n, None), Command::NoticeTake { id: 3 }, "on it with no place (its edge): the card's own action");
+        // Batch 1129 D: with its avatar switch, the third row (left of the cross) switches; the rest as before.
+        n.switch = Some(Switch { avatar_id: "avtr_x".into(), name: None, state: SwitchState::Offered });
+        assert_eq!(pressed(&n, Some([0.3, 0.85])), Command::NoticeSwitch { id: 3 });
+        assert_eq!(pressed(&n, Some([0.3, 0.4])), Command::NoticeTake { id: 3 });
+        assert_eq!(pressed(&n, Some([0.97, 0.85])), Command::NoticeDismiss { id: 3 });
+        n.switch.as_mut().unwrap().state = SwitchState::Switching;
+        assert_eq!(notice_command(&n, Some([0.3, 0.85])), None, "under way: nothing");
     }
 
     /// Night3, SWEEP-7 and -8: what the band says of the window's offer follows what it shows, both ways, every time:

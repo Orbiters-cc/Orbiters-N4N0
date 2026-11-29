@@ -76,10 +76,9 @@ impl Worker {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            cmd.creation_flags(crate::children::CONSOLE_WORKER);
         }
-        let mut child = cmd.spawn()?;
-        crate::worker::keep_with_service(&child);
+        let mut child = crate::children::start(&mut cmd, "call worker", crate::children::Tie::Job)?; // i18n: not shown (a process's role, in the log)
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");

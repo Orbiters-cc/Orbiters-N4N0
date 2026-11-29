@@ -120,6 +120,7 @@ fn busy_n4n0() -> N4n0Status {
             text: format!("Line {i} of the evening's conversation: drafted “Movie night” for Saturday 21:00 in Cozy Cinema, approve it on Orbiters and I'll announce it."),
             at_ms: 1_762_800_000_000 + i as u64 * 20_000,
             streaming: false,
+            refs: Vec::new(),
         })
         .collect();
     o.videos = (0..40)

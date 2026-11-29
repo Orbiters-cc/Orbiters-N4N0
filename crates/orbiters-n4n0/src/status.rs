@@ -55,6 +55,10 @@ pub struct N4n0Line {
     /// N4N0's answer as far as it has arrived: replaced as more comes, and by the whole answer at the end.
     #[serde(default)]
     pub streaming: bool,
+    /// What an answer of N4N0's names that the app's tools gave it with an id ([`crate::cited`]): the window shows each
+    /// as a card under the answer. Empty for everything else, and in conversations kept before there were any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<crate::cited::Cited>,
 }
 
 /// An action of N4N0's (publishing an event…) waiting for the member's approval on Orbiters.
@@ -184,6 +188,9 @@ pub struct N4n0Status {
     pub prop_sync: Option<u8>,
     /// The avatar's manifest was found: its menu is known by label.
     pub manifest: bool,
+    /// The avatar worn was looked at since it loaded: `prop_sync` says whether it has N4N0 (before, nothing does).
+    #[serde(default)]
+    pub avatar_read: bool,
     /// Controls N4N0 can reach on the avatar.
     pub controls: usize,
     pub face: N4n0Face,
@@ -332,7 +339,7 @@ pub enum SignedAs {
 // `overlay/orbit` and `overlay/worlds`, which another change is rewriting, assign and keep them by their own type.
 orbiters_core::parts!(N4n0Status {
     plain: [
-        avatar_id, prop_sync, manifest, controls, face, panel, listening, thinking, afk, confirmations, quota, voice, test_face, test_cycle, test_afk,
+        avatar_id, prop_sync, manifest, avatar_read, controls, face, panel, listening, thinking, afk, confirmations, quota, voice, test_face, test_cycle, test_afk,
         bot, bot_keeps_menu, test_pictures, screen, screen_open, desktop_mode, menu_request, menu_toggle, dictation, photo_countdown, photo_wait, light, states,
         can_drop, card, tracking, tracking_note, suggestion, versions, keys, world_video, photo_note, invite, qr, feedback, input_params, mirror,
         account_epoch, signed_as, conversation,

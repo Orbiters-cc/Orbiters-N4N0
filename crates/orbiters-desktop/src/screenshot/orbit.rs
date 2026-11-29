@@ -731,6 +731,8 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     let no_card = Facts { desktop: false, can_states: true, can_copy_playing: true, can_drop_playing: false, drop_why: panels::DropWhy::NoN4n0, sheet: Some(Sheet::All), sheet_title: "All tools".into(), ..idle.clone() };
     qm_scene("orbit-sheet-all-link-no-n4n0", out, hd, &Facts { pointed: Some(Action::PlayingLink(Target::DropPlaying)), ..no_card.clone() }, None, Some(Sheet::All))?;
     qm_scene("orbit-sheet-all-link-old-n4n0", out, hd, &Facts { drop_why: panels::DropWhy::NoCard, pointed: Some(Action::PlayingLink(Target::DropPlaying)), ..no_card.clone() }, None, Some(Sheet::All))?;
+    // Batch 1129 D: the avatar just loaded, not looked at yet: Drop link as it is (nothing says it has no N4N0); pointed at, what it waits for.
+    qm_scene("orbit-sheet-all-link-avatar-unknown", out, hd, &Facts { drop_why: panels::DropWhy::NoAvatarYet, pointed: Some(Action::PlayingLink(Target::DropPlaying)), ..no_card.clone() }, None, Some(Sheet::All))?;
     // VR feedback F10: a previous instance's row opens its world's page; its mark says so beside its name.
     let names = ["The Black Cat", "Midnight Rooftop ~ a very long world name that goes on", "Japan Shrine", "Cozy Cabin", "Just B Club", "Murder 4"];
     let visits = names
@@ -744,10 +746,17 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
             here: i == 0,
             earlier: if i == 1 { vec![("wrld_1:2".into(), "Mon 21:04".into()), ("wrld_1:3".into(), "Sun 18:40".into())] } else { Vec::new() },
             picture: None,
+            star: panels::VisitStar::None,
         })
-        .collect();
-    let instances = Facts { desktop: false, worlds_visited: visits, sheet: Some(Sheet::Instances), sheet_title: "Instances".into(), ..idle.clone() };
+        .collect::<Vec<_>>();
+    let instances = Facts { desktop: false, worlds_visited: visits.clone(), sheet: Some(Sheet::Instances), sheet_title: "Instances".into(), ..idle.clone() };
     qm_scene("orbit-sheet-instances", out, hd, &instances, None, Some(Sheet::Instances))?;
+    // Batch 1129 D: with a VRChat account here, each world's star (in a favorite list, filled; not; a press under way); pointed at, it says which list.
+    let kinds = [panels::VisitStar::On("Cozy spots".into()), panels::VisitStar::Off, panels::VisitStar::Busy];
+    let starred: Vec<_> = visits.iter().enumerate().map(|(i, v)| panels::WorldVisit { star: kinds[i % 3].clone(), ..v.clone() }).collect();
+    let stars = Facts { worlds_visited: starred, ..instances.clone() };
+    qm_scene("orbit-sheet-instances-stars", out, hd, &stars, None, Some(Sheet::Instances))?;
+    qm_scene("orbit-sheet-instances-star-pointed", out, hd, &Facts { pointed: Some(Action::Favorite(0)), ..stars.clone() }, None, Some(Sheet::Instances))?;
     // REQUEST20 4: Invite me answered, in the page's head and on the button pressed: sent from the person's own VRChat
     // account; refused (the instance full); only the person's own account can (Connect VRChat), its session expired.
     let pressed = |chip| Some(("wrld_2:1~region(eu)".to_string(), chip));
@@ -1840,7 +1849,7 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
         }
     }
     // The band before the eyes.
-    let notice = WorldNotice { id: 1, world_id: "wrld_sample".into(), world_name: "Sample world".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: 1 };
+    let notice = WorldNotice { id: 1, world_id: "wrld_sample".into(), world_name: "Sample world".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: 1, switch: None };
     let [bw, bh] = crate::world_notice::VR_PX;
     for (state, hover) in [("rest", false), ("laser", true)] {
         let mut canvas = Canvas::new(bw, bh);
@@ -1850,6 +1859,28 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
         let path = out.join(format!("explorer-band-{lang}-{state}.png"));
         save_png(&path, &over_ground(canvas.pixels(), bw, bh))?;
         println!("{}", path.display());
+    }
+    // Batch 1129 D: the band with its avatar switch (the taller picture): offered, pointed at by a laser, under way, failed.
+    {
+        use crate::controller::notice_switch::{Switch, SwitchState, DEMO_AVATAR_ID};
+        let [tw, th] = crate::world_notice::VR_TALL_PX;
+        let own = Switch { avatar_id: "avtr_00000000-0000-4000-8000-000000000001".into(), name: Some("Moss Golem".into()), state: SwitchState::Offered };
+        let demo = Switch { avatar_id: DEMO_AVATAR_ID.into(), name: None, state: SwitchState::Offered };
+        let cases = [
+            ("switch", own.clone(), None),
+            ("switch-demo-laser", demo.clone(), Some(crate::world_notice::Part::Switch)),
+            ("switching", Switch { state: SwitchState::Switching, ..own.clone() }, None),
+            ("switch-failed", Switch { state: SwitchState::Failed { signed_in: true }, ..demo }, None),
+        ];
+        for (state, switch, hover) in cases {
+            let mut canvas = Canvas::new(tw, th);
+            for _ in 0..2 {
+                canvas.paint(0.0, |p| crate::world_notice::paint_vr_with(p, notice.earns == Some(1.0), Some(&switch), hover));
+            }
+            let path = out.join(format!("explorer-band-{lang}-{state}.png"));
+            save_png(&path, &over_ground(canvas.pixels(), tw, th))?;
+            println!("{}", path.display());
+        }
     }
     Ok(())
 }

@@ -218,6 +218,28 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             library: None,
         });
     }
+    // Batch 1129 D: Previous instances' stars, signed in to VRChat: worlds in a favorite list filled, the others outlined; a star's
+    // list of favorite lists open (a full one dim, saying so); a filled star's one way out; its hover (the list it is in).
+    for name in STARS {
+        let mut snapshot = with_favorites(&base);
+        if name == "launcher-where-previous-star-hover" {
+            snapshot.world_favorites.busy = None;
+        }
+        scenarios.push(Scenario {
+            name,
+            page: Page::Home,
+            snapshot,
+            frames: 100,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: (name == "launcher-where-previous-star-hover").then_some(pos2(948.0, 362.0)),
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
     // Batch 1129 E1/E2: Home's launch options (the dialog; options of the profile's own, with the button's dot; what cannot be
     // given) and Customize under the pointer.
     let mut chosen = base.clone();
@@ -306,6 +328,29 @@ pub(super) const PREVIOUS: [&str; 10] = [
     "launcher-where-previous-signed-out",
 ];
 
+/// Batch 1129 D: Previous instances' stars ([`with_favorites`]).
+pub(super) const STARS: [&str; 4] = ["launcher-where-previous-stars", "launcher-where-previous-star-list", "launcher-where-previous-star-remove", "launcher-where-previous-star-hover"];
+
+/// Made-up world favorites of the sample's VRChat account: two of the history's worlds in "Cozy spots", a list that is full, two more.
+fn with_favorites(base: &crate::state::Snapshot) -> crate::state::Snapshot {
+    use orbiters_core::vrchat_api::WorldFavorite;
+    let mut s = base.clone();
+    let world = |n: u64| format!("wrld_00000000-0000-4000-8000-{:012}", n);
+    let mut worlds: Vec<WorldFavorite> = [401u64, 404].iter().map(|&n| WorldFavorite { id: format!("fvrt_{n}"), world: world(n), group: "worlds1".into() }).collect();
+    worlds.extend((0..orbiters_core::vrchat_api::WORLD_GROUP_MOST as u64).map(|n| WorldFavorite { id: format!("fvrt_full{n}"), world: world(900 + n), group: "worlds3".into() }));
+    s.world_favorites = crate::controller::world_favorites::Status {
+        // The account the sheet's stars are staged for ([`stage_previous`]).
+        user: Some("usr_00000000-0000-4000-8000-000000000000".into()),
+        groups: vec![("worlds1".into(), "Cozy spots".into()), ("worlds2".into(), "Games night".into()), ("worlds3".into(), "Archive".into()), ("worlds4".into(), "worlds4".into())],
+        worlds,
+        read: true,
+        // A press under way on one more.
+        busy: Some(world(402)),
+        ..Default::default()
+    };
+    s
+}
+
 /// REQUEST23: Select in Request's place on a friend whose instance takes the account without asking: their row under
 /// the pointer, beside one that keeps Request; their profile, and one that keeps Request invite; Home while VRChat is
 /// asked whether it is open, once VRChat said it is closed, and once chosen.
@@ -354,6 +399,9 @@ fn stage_previous(ctx: &egui::Context, state: &mut crate::pages::launcher::State
         "launcher-where-previous-new" => stand(0, Verified::Unverified, true),
         "launcher-where-previous-signed-out" => stand(2, Verified::Unverified, true),
         _ => {}
+    }
+    if STARS.contains(&name) {
+        state.places.previous.stand_in_account("usr_00000000-0000-4000-8000-000000000000");
     }
     let _ = ctx;
 }
@@ -539,7 +587,7 @@ pub(super) fn data(name: &str) -> LauncherState {
     let mut s = sample();
     more_people(&mut s);
     // REQUEST20 2: the invite's world is the sketch's "Chill House"; signed out of VRChat, Play alone and no list's places.
-    if WHERE.contains(&name) || PREVIOUS.contains(&name) {
+    if WHERE.contains(&name) || PREVIOUS.contains(&name) || STARS.contains(&name) {
         if let Some(place) = s.invites.iter_mut().find(|i| i.kind == InviteKind::Invite).and_then(|i| i.place.as_mut()) {
             place.world_name = "Chill House".into();
         }
@@ -884,7 +932,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
             _ => {}
         }
         // Where (REQUEST20 2) reads nothing in pictures: its own places, or none.
-        if WHERE.contains(&name) || PREVIOUS.contains(&name) || SELECT.contains(&name) {
+        if WHERE.contains(&name) || PREVIOUS.contains(&name) || SELECT.contains(&name) || STARS.contains(&name) {
             stage_where(ctx, state, name, t);
             if name.starts_with("launcher-where-previous") {
                 stage_previous(ctx, state, name);
@@ -951,6 +999,13 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
         "launcher-mine-status" if f == 30 => state.mine.stand_in_status_list(ctx),
         "launcher-mine-icons" if f == 30 => state.mine.stand_in_picker(false, false, Rect::NOTHING, t),
         "launcher-where-kind-list" if f == 30 => state.places.stand_in_kind_list(ctx, &format!("often:wrld_00000000-0000-4000-8000-{:012}", 301)),
+        // The star of the first row (a world in no list), and of the second (in "Cozy spots"), opened.
+        "launcher-where-previous-star-list" if f == 40 => {
+            orbiters_ui::popup::open(ctx, egui::Id::unique(("where-previous-star", previous_rows()[0].world_id.as_str())).with("list"));
+        }
+        "launcher-where-previous-star-remove" if f == 40 => {
+            orbiters_ui::popup::open(ctx, egui::Id::unique(("where-previous-star", previous_rows()[1].world_id.as_str())).with("list"));
+        }
         "launcher-where-previous-kind-list" if f == 40 => {
             let first = &previous_rows()[0];
             orbiters_ui::popup::open(ctx, egui::Id::unique(("where-previous-kind", first.location())).with("list"));

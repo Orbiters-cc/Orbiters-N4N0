@@ -452,22 +452,18 @@ mod tests {
         use orbiters_core::account::Server;
         let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
         ctl.sign_in_for_test("test-a");
-        let old = Server::current();
-        let old_dev = old == Server::Development;
         let (epoch, a) = (ctl.identity_epoch(), identity(&ctl));
         ctl.shared_inbox.locked().follow(a.clone());
         ctl.shared_inbox.locked().baseline = Some(1);
         ctl.take_notices();
-        // As `apply_settings` does: the environment chosen is published before `settings_changed` resets the account.
-        ctl.update(|s| {
-            s.settings.development = !old_dev;
-            crate::controller::use_environment(!old_dev);
-        });
+        // The window `apply_settings` leaves: the environment selected is no longer the one the installed account was read
+        // for, its account not reset yet. (Modelled on the account, not by switching this process's environment, which
+        // every test's `Controller::new` sets too.)
+        let other = if Server::current() == Server::Development { Server::Production } else { Server::Development };
+        ctl.account_runtime.locked().read = Some((other, None));
         ctl.shared_inbox_landed(epoch, a, Ok(status(Some((7, Kind::Capture)), 3)), Reach::Found);
-        let (stale, said) = (ctl.view().shared_inbox.latest, ctl.take_notices());
-        crate::controller::use_environment(old_dev);
-        assert_eq!(stale, 0, "the other environment's grant is not shown");
-        assert!(!robin(&said), "nor said");
+        assert_eq!(ctl.view().shared_inbox.latest, 0, "the other environment's grant is not shown");
+        assert!(!robin(&ctl.take_notices()), "nor said");
     }
 
     /// Verification of round 1, D (the verifier's case): A's notice, queued while no window showed it, never reaches B's

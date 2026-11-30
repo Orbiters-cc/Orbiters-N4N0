@@ -18,6 +18,11 @@
 //! on the graphics card (`settings::ViewGpu`; `never`, the default here, keeps them on the window's GPU). `--watches`
 //! adds, each second, how many of the pages' watches look (`pages::watch`): with `still` (Settings, whose watch keeps
 //! the microphones open) and the window minimized then restored by hand, it shows that they end and start again.
+//!
+//! `tour [--rounds n] [--rest s] [--budget-mb m]` (batch 1130 O): Home at rest, then every page, Home's features and the 3D
+//! view of `--session` in turn, back to Home and `--rest` seconds there, `--rounds` times; this process's memory
+//! ([`crate::perf::own`]) and the GPU allocations of the window's device are printed at every step. With `--budget-mb`,
+//! the run fails when the commit after the last rest on Home is over it: memory a page took that did not come back.
 
 use orbiters_core::locks::*;
 use crate::app::App;
@@ -43,7 +48,11 @@ enum Scenario {
     Pages,
     Splats,
     SplatsStill,
+    Tour,
 }
+
+/// `--budget-mb`: the tour's last look on Home was over it.
+static OVER_BUDGET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     if args.first().map(String::as_str) == Some("backgrounds") {
@@ -57,7 +66,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         Some("pages") => Scenario::Pages,
         Some("splats") => Scenario::Splats,
         Some("splats-still") => Scenario::SplatsStill,
-        _ => anyhow::bail!("usage: --gpu-bench idle|still|live|scroll|pages|splats|splats-still [--gpu integrated|graphics-card] [--seconds s] [--warmup s] [--session name] [--publish hz [--background]] [--size WxH] [--position x,y] [--alternate s] [--view-gpu always|never]"),
+        Some("tour") => Scenario::Tour,
+        _ => anyhow::bail!("usage: --gpu-bench idle|still|live|scroll|pages|splats|splats-still|tour [--rounds n] [--rest s] [--budget-mb m] [--gpu integrated|graphics-card] [--seconds s] [--warmup s] [--session name] [--publish hz [--background]] [--size WxH] [--position x,y] [--alternate s] [--view-gpu always|never]"),
     };
     let mut gpu = WindowGpu::IntegratedGpu;
     let mut view_gpu = ViewGpu::Never;
@@ -66,6 +76,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut background = false;
     let mut position: Option<[f32; 2]> = None;
     let mut session = "New Generation".to_string();
+    let (mut rounds, mut rest, mut budget) = (2usize, 20.0f64, None::<f32>);
     let mut appearance = orbiters_core::appearance::AppearanceSettings::default();
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
@@ -95,6 +106,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             }
             "--alternate" => alternate = it.next().context("--alternate <s>")?.parse()?,
             "--session" => session = it.next().context("--session <name>")?.clone(),
+            "--rounds" => rounds = it.next().context("--rounds <n>")?.parse()?,
+            "--rest" => rest = it.next().context("--rest <s>")?.parse()?,
+            "--budget-mb" => budget = Some(it.next().context("--budget-mb <MB>")?.parse()?),
             "--size" => {
                 let (w, h) = it.next().and_then(|s| s.split_once('x')).context("--size <w>x<h>")?;
                 size = [w.parse()?, h.parse()?];
@@ -140,14 +154,19 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         "Orbiters - N4N0 GPU bench",
         options,
         Box::new(move |cc| {
-            let bench = Bench::new(cc, backend, scenario, chosen, seconds, warmup, alternate, view_gpu == ViewGpu::Always && gpu == WindowGpu::GraphicsCard);
+            let mut bench = Bench::new(cc, backend, scenario, chosen, seconds, warmup, alternate, view_gpu == ViewGpu::Always && gpu == WindowGpu::GraphicsCard);
+            if scenario == Scenario::Tour {
+                bench.tour = Some(Tour::new(bench.session.is_some(), rounds, rest, budget));
+            }
             if let Some(news) = news {
                 news.start(&cc.egui_ctx);
             }
             Ok(Box::new(bench))
         }),
     )
-    .map_err(|e| anyhow::anyhow!("{e}"))
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    anyhow::ensure!(!OVER_BUDGET.load(std::sync::atomic::Ordering::Relaxed), "over the memory budget"); // i18n: not shown (a developer's bench)
+    Ok(())
 }
 
 /// The tray service's news, republished `hz` times a second.
@@ -207,6 +226,55 @@ struct Bench {
     alternate: f64,
     /// The 3D view's splats on the integrated GPU.
     view_integrated: bool,
+    /// `tour`: where it is.
+    tour: Option<Tour>,
+}
+
+/// A step of the tour (`--gpu-bench tour`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Page(Page),
+    /// A feature of Home's (N4N0's menu), pressed on Home.
+    Feature(orbiters_n4n0_core::menu::Target),
+    /// The session's detail, then its 3D view, waited for, then closed.
+    OpenSession,
+    OpenViewer,
+    CloseViewer,
+    /// Back on Home, at rest for the tour's `rest`.
+    Rest,
+}
+
+struct Tour {
+    steps: Vec<Step>,
+    at: usize,
+    /// When the step at `at` is done.
+    until: f64,
+    /// Seconds on Home at rest, before the tour and after each round.
+    rest: f64,
+    budget: Option<f32>,
+}
+
+impl Tour {
+    /// How long each page shows: its pictures and lists are read meanwhile.
+    const DWELL: f64 = 2.5;
+
+    fn new(session: bool, rounds: usize, rest: f64, budget: Option<f32>) -> Self {
+        use orbiters_n4n0_core::menu::Target;
+        let mut round = vec![Step::Page(Page::Projects), Step::Page(Page::N4n0), Step::Page(Page::Sessions)];
+        if session {
+            round.extend([Step::OpenSession, Step::OpenViewer, Step::CloseViewer]);
+        }
+        round.extend([Step::Page(Page::Worlds), Step::Page(Page::Events), Step::Page(Page::Videos), Step::Page(Page::Settings), Step::Page(Page::Home)]);
+        for feature in [Target::YouTube, Target::Call, Target::Photo, Target::Music, Target::Light] {
+            round.extend([Step::Feature(feature), Step::Feature(Target::Back)]);
+        }
+        round.push(Step::Rest);
+        let mut steps = vec![Step::Rest];
+        for _ in 0..rounds.max(1) {
+            steps.extend(round.iter().copied());
+        }
+        Self { steps, at: 0, until: f64::INFINITY, rest, budget }
+    }
 }
 
 #[derive(Default)]
@@ -227,7 +295,7 @@ impl Bench {
         }
         let gpu = cc.wgpu_render_state.as_ref().map(crate::gpu::Handles::of_window);
         let page = match scenario {
-            Scenario::Idle | Scenario::Live | Scenario::Pages => Page::Home,
+            Scenario::Idle | Scenario::Live | Scenario::Pages | Scenario::Tour => Page::Home,
             Scenario::Scroll | Scenario::Still => Page::Settings,
             Scenario::Splats | Scenario::SplatsStill => Page::Sessions,
         };
@@ -246,7 +314,83 @@ impl Bench {
             pressed: false,
             alternate,
             view_integrated,
+            tour: None,
         }
+    }
+
+    /// The tour's step at `now`: done when its time is up (the 3D view once it shows).
+    fn tour(&mut self, ctx: &egui::Context, now: f64) {
+        let Some(tour) = self.tour.as_mut() else { return };
+        let step = tour.steps[tour.at];
+        let loading = step == Step::OpenViewer && !self.app.sessions_mut().viewer_loaded() && now < tour.until + 20.0;
+        if now < tour.until || loading {
+            ctx.request_repaint_after(Duration::from_millis(50));
+            return;
+        }
+        // The step is over: what the process holds now, then the next one.
+        let label = match step {
+            Step::Page(p) => format!("{p:?}"),
+            Step::Feature(t) => format!("Home {t:?}"),
+            other => format!("{other:?}"),
+        };
+        let own = crate::perf::own::now();
+        let gpu = self.gpu.as_ref().and_then(|g| g.device.generate_allocator_report());
+        let textures = ctx.tex_manager().read().allocated().map(|(_, meta)| meta.bytes_used() as u64).sum::<u64>();
+        let n = ctx.tex_manager().read().num_allocated();
+        println!(
+            "memory after {label}: {own}; GPU allocations {:.1} MB in blocks of {:.1} MB; {n} textures of {:.1} MB", // i18n: not shown (a developer's bench)
+            gpu.as_ref().map_or(0.0, |r| crate::perf::megabytes(r.total_allocated_bytes)),
+            gpu.as_ref().map_or(0.0, |r| crate::perf::megabytes(r.total_reserved_bytes)),
+            crate::perf::megabytes(textures)
+        );
+        if step == Step::Rest {
+            if let Some(r) = gpu.as_ref() {
+                let mut by: std::collections::BTreeMap<String, u64> = Default::default();
+                for a in &r.allocations {
+                    // A texture's label without its number: one line a kind.
+                    let kind: String = a.name.chars().take_while(|c| !c.is_ascii_digit()).collect();
+                    *by.entry(kind).or_default() += a.size;
+                }
+                let mut by: Vec<_> = by.into_iter().collect();
+                by.sort_by_key(|(_, b)| std::cmp::Reverse(*b));
+                for (kind, bytes) in by.iter().take(8) {
+                    println!("  GPU {:.1} MB {kind}", crate::perf::megabytes(*bytes));
+                }
+            }
+        }
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        tour.at += 1;
+        if tour.at == tour.steps.len() {
+            if tour.budget.is_some_and(|b| own.commit > b) {
+                println!("over budget: commit {:.1} MB > {:.1} MB", own.commit, tour.budget.unwrap_or_default()); // i18n: not shown (a developer's bench)
+                OVER_BUDGET.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        let next = tour.steps[tour.at];
+        tour.until = now + if next == Step::Rest { tour.rest } else { Tour::DWELL };
+        match next {
+            Step::Page(p) => self.app.set_page(p, orbiters_ui::anim::time(ctx)),
+            Step::Rest => self.app.set_page(Page::Home, orbiters_ui::anim::time(ctx)),
+            Step::Feature(t) => {
+                if let Some(host) = self.app.home_mut().menu_host() {
+                    let _ = host.press(t);
+                }
+            }
+            Step::OpenSession => {
+                if let Some(dir) = self.session.clone() {
+                    self.app.sessions_mut().open_session(ctx, dir, Rect::from_min_size(pos2(264.0, 160.0), vec2(300.0, 265.0)));
+                }
+            }
+            Step::OpenViewer => {
+                if let Some(gpu) = self.gpu.clone() {
+                    self.app.sessions_mut().open_viewer(ctx, &gpu, self.view_integrated);
+                }
+            }
+            Step::CloseViewer => self.app.sessions_mut().to_gallery(),
+        }
+        ctx.request_repaint();
     }
 
     fn measuring(&self) -> Option<f64> {
@@ -365,7 +509,7 @@ impl eframe::App for Bench {
                 raw.events.push(Event::PointerMoved(p));
                 ctx.request_repaint();
             }
-            Scenario::Idle | Scenario::Still | Scenario::Pages | Scenario::SplatsStill => {}
+            Scenario::Idle | Scenario::Still | Scenario::Pages | Scenario::SplatsStill | Scenario::Tour => {}
         }
     }
 
@@ -412,12 +556,17 @@ impl eframe::App for Bench {
                     self.stage = Stage::Measure(now);
                     *self.frames.locked() = Frames::default();
                     self.next_page = now;
-                    self.watch(ctx);
+                    if let Some(tour) = self.tour.as_mut() {
+                        tour.until = now + tour.rest;
+                    } else {
+                        self.watch(ctx);
+                    }
                     ctx.request_repaint();
                 } else {
                     ctx.request_repaint_after(Duration::from_secs_f64(until - now));
                 }
             }
+            Stage::Measure(_) if self.tour.is_some() => self.tour(ctx, now),
             Stage::Measure(since) => {
                 // Wakes up when the next turn of moving starts.
                 if self.alternate > 0.0 {

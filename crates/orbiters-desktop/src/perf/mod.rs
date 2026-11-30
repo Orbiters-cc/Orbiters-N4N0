@@ -15,6 +15,7 @@
 
 mod facts;
 pub mod gpu;
+pub mod own;
 pub mod report;
 #[cfg(test)]
 mod tests;
@@ -257,6 +258,8 @@ pub struct Raw {
     /// User and kernel time, 100 ns units.
     pub cpu: u64,
     pub working: u64,
+    /// The working set's pages of its own (Task Manager's "Memory"): what the process takes from the computer's RAM.
+    pub private_working: u64,
     pub private: u64,
     pub read: u64,
     pub write: u64,
@@ -273,7 +276,7 @@ pub fn scan() -> Vec<Raw> {
     struct Info {
         next: u32,
         threads: u32,
-        _private_working: i64,
+        private_working: i64,
         _hard_faults: u32,
         _threads_peak: u32,
         _cycles: u64,
@@ -328,6 +331,7 @@ pub fn scan() -> Vec<Raw> {
                     created: info.created,
                     cpu: (info.user + info.kernel).max(0) as u64,
                     working: info.working as u64,
+                    private_working: info.private_working.max(0) as u64,
                     private: info.private as u64,
                     read: info.read.max(0) as u64,
                     write: info.write.max(0) as u64,

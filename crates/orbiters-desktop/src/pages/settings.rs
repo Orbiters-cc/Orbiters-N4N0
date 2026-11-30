@@ -1874,6 +1874,22 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
             state.picture = None;
             ui.add_enabled_ui(!busy, |ui| {
                 if status.methods.is_empty() {
+                    // Stream V: VRCX keeps a copy here: its sign-in, taken only at this press, said in one sentence what it does.
+                    let vrcx = matches!(cx.snap.launcher.source, orbiters_core::launcher::Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, .. });
+                    if vrcx {
+                        widgets::field(
+                            ui,
+                            tr("Your VRCX sign-in"),
+                            Some(tr("N4N0 reads the VRChat sign-in VRCX saved on this computer and keeps its own protected copy. Signing out here leaves VRCX signed in.")),
+                            300.0,
+                            |ui| {
+                                if Button::new(tr("Use my VRCX sign-in")).icon(icons::SIGN_IN).size(Size::Sm).show(ui).clicked() {
+                                    command = Some(Command::UseVrcx);
+                                }
+                            },
+                        );
+                        widgets::separator(ui);
+                    }
                     widgets::field(ui, tr("Username"), Some(tr("Your VRChat login name or email, not your display name.")), 300.0, |ui| {
                         widgets::text_field(ui, "vrchat-username", &mut state.username, tr("VRChat username or email"), 300.0, false);
                     });

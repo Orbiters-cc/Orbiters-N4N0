@@ -1,0 +1,16 @@
+{
+  "Through {app}": "Pelo {app}",
+  "Through {app} · as of {when}": "Pelo {app} · atualizado {when}",
+  "sign in to VRChat, short\u0004Sign in": "Entrar",
+  "Your VRChat session in N4N0 ended: sign in again to send invites, requests and boops from here.": "Sua sessão do VRChat no N4N0 terminou: entre de novo para enviar convites, pedidos e boops daqui.",
+  "Signing in to VRChat in N4N0 adds invites, requests and boops from here.": "Entrar no VRChat no N4N0 adiciona convites, pedidos e boops daqui.",
+  "Needs your VRChat sign-in in N4N0 (Settings, VRChat account).": "Precisa do seu login no VRChat no N4N0 (Configurações, conta do VRChat).",
+  "Boops need your VRChat sign-in in N4N0 (Settings, VRChat account).": "Boops precisam do seu login no VRChat no N4N0 (Configurações, conta do VRChat).",
+  "Boops and invite requests need your VRChat sign-in in N4N0.": "Boops e pedidos de convite precisam do seu login no VRChat no N4N0.",
+  "VRChat through {app}": "VRChat pelo {app}",
+  "Your VRCX sign-in": "Seu login do VRCX",
+  "N4N0 reads the VRChat sign-in VRCX saved on this computer and keeps its own protected copy. Signing out here leaves VRCX signed in.": "O N4N0 lê o login do VRChat que o VRCX salvou neste computador e guarda a própria cópia protegida. Sair aqui deixa o VRCX conectado.",
+  "Use my VRCX sign-in": "Usar meu login do VRCX",
+  "VRCX has no VRChat sign-in saved on this computer: sign in here, or in VRCX first.": "O VRCX não tem login do VRChat salvo neste computador: entre aqui, ou primeiro no VRCX.",
+  "VRChat did not accept VRCX's saved sign-in (it may have ended): sign in here, or in VRCX again.": "O VRChat não aceitou o login salvo pelo VRCX (ele pode ter terminado): entre aqui, ou de novo no VRCX."
+}

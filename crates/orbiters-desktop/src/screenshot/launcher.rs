@@ -61,6 +61,12 @@ pub(super) const NAMES: [&str; 35] = [
 /// pointer on Try again; and a session VRChat ended (the list put away, said as that).
 pub(super) const BEHIND: [&str; 6] = ["launcher-behind-orbiters", "launcher-behind-vrchat", "launcher-behind-live", "launcher-behind-connecting", "launcher-behind-hover", "launcher-session-ended"];
 
+/// Stream V (sync 1130): no VRChat sign-in in N4N0, VRCX running and writing: connected through it (the friends live as its
+/// files, one quiet line instead of the sign-in prompts); the same when N4N0's own session ended; VRCX closed 4 minutes
+/// ago (its copy, said with its age); a row hovered (Request and Boop greyed, why on hover); Settings' VRChat account with
+/// "Use my VRCX sign-in".
+pub(super) const CONNECTED: [&str; 5] = ["launcher-vrcx-connected", "launcher-vrcx-session-ended", "launcher-vrcx-stale", "launcher-vrcx-hover", "launcher-vrcx-settings"];
+
 /// The sign-in as each of [`BEHIND`] has it.
 fn behind_login(s: &mut crate::state::Snapshot, name: &str) {
     use crate::controller::vrchat_login::Status;
@@ -77,6 +83,34 @@ fn behind_login(s: &mut crate::state::Snapshot, name: &str) {
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let base = scenarios[0].snapshot.clone();
+    for name in CONNECTED {
+        let mut snapshot = base.clone();
+        // Signed out of VRChat for certain (Settings: the sign-in allowed, its card shown), for the made-up member the
+        // scenario's service stands in as signed in to Orbiters (`vrchat_kept::member`).
+        let verified_for = Some(VerifiedFor { epoch: 1, member: "00000000000000000000000000000b29".into(), user: None });
+        snapshot.vrchat_login = crate::controller::vrchat_login::Status { allowed: name == "launcher-vrcx-settings", verified_for, ..Default::default() };
+        if name == "launcher-vrcx-session-ended" {
+            behind_login(&mut snapshot, "launcher-session-ended");
+        }
+        // The status area reads the service's list.
+        *snapshot.launcher = data(name);
+        let settings = name == "launcher-vrcx-settings";
+        scenarios.push(Scenario {
+            name,
+            page: if settings { Page::Settings } else { Page::Home },
+            snapshot,
+            frames: 100,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            // On the greyed Request pill of the first row: its reason on hover.
+            pointer: (name == "launcher-vrcx-hover").then_some(pos2(1205.0, 366.0)),
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
     for name in BEHIND {
         let mut snapshot = base.clone();
         behind_login(&mut snapshot, name);
@@ -722,9 +756,20 @@ pub(super) fn data(name: &str) -> LauncherState {
         }
         _ => {}
     }
+    if CONNECTED.contains(&name) {
+        // VRCX's copy with who is in game where, as its own log last wrote it (stream V): live while VRCX writes.
+        let stale = name == "launcher-vrcx-stale";
+        s.source = Source::Database { app: DatabaseApp::Vrcx, read_at: if stale { NOW - 4 * 60 } else { NOW - 20 }, following: !stale, account: "usr_00000000-0000-4000-8000-000000000000".into() };
+        s.possible = Possible { play: true, ..Default::default() };
+        s.invites.clear();
+        s.boops.clear();
+        s.profile = None;
+        s.me = None;
+        s.mine = None;
+    }
     if name == "launcher-database" || name == "launcher-sections-copy" {
         // A VRCX copy: who and what was last known, nothing live.
-        s.source = Source::Database { app: DatabaseApp::Vrcx, read_at: NOW - 420 };
+        s.source = Source::Database { app: DatabaseApp::Vrcx, read_at: NOW - 420, following: false, account: String::new() };
         s.possible = Possible { play: true, ..Default::default() };
         s.invites.clear();
         s.boops.clear();

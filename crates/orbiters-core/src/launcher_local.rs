@@ -8,8 +8,10 @@
 //!   avatar picture (`feed_avatar`), last seen (`feed_online_offline`), and VRCX's own local favourite groups
 //!   (`favorite_friend`).
 //!
-//! Either way the status is a last-known copy: live status, invites, boops and invite requests need the sign-in
-//! ([`Possible`] says so).
+//! Who is in game, where and with which status comes from each app's own event log ([`crate::launcher_seen`]), as fresh
+//! as its files: VRCNext's `friends_cache.json` can say all are offline while its log has them in game. When both apps
+//! keep a copy, the one that follows VRChat now (runs and writes) is shown, else the newer. Invites, boops and invite
+//! requests still need N4N0's own sign-in ([`Possible`] says so).
 use crate::launcher::*;
 use crate::launcher_feed;
 use serde_json::Value;
@@ -44,9 +46,13 @@ pub fn vrcnext_now(dir: &Path) -> Result<Option<LauncherState>, Busy> {
     // A friends list VRCNext wrote, even empty, is its account's list: a new account with no friends shows none, not
     // VRCX's older list. A file without that list says nothing.
     let listed = friends.get("friends").and_then(Value::as_array).is_some();
-    let mut state = from_vrcnext(&friends, &favourites, modified(&file));
+    let db_file = dir.join("VRCNData.db");
+    let as_of = modified(&file).max(crate::launcher_seen::db_written(&db_file));
+    let mut state = from_vrcnext(&friends, &favourites, as_of);
+    let now = crate::launcher_seen::now();
+    let following = crate::launcher_seen::following(crate::launcher_seen::app_runs("VRCNext.exe"), as_of, now);
     // The friends VRCNext looked at closely keep VRChat's own addresses of their picture and banner, and the note.
-    if let Some(db) = crate::vrchat_accounts::open(&dir.join("VRCNData.db")) {
+    if let Some(db) = crate::vrchat_accounts::open(&db_file) {
         if let Ok(mut q) = db.prepare("SELECT user_id, image, profile_banner_url, profile_note FROM user_tracking WHERE profile_is_friend = 1") { // i18n: not shown (SQL)
             // A NULL column (no banner) leaves that field empty, not the whole row out.
             let text = |r: &rusqlite::Row, i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
@@ -56,7 +62,12 @@ pub fn vrcnext_now(dir: &Path) -> Result<Option<LauncherState>, Busy> {
                 .unwrap_or_default();
             fill_from_tracking(&mut state, &rows);
         }
+        if let Some(rows) = crate::launcher_seen::vrcnext_rows(&db, now) {
+            crate::launcher_seen::apply(&mut state, &crate::launcher_seen::fold(rows), as_of, following, now);
+        }
     }
+    let account = crate::vrchat_accounts::vrcnext_account(dir).unwrap_or_default();
+    state.source = Source::Database { app: DatabaseApp::VrcNext, read_at: as_of, following, account };
     Ok((listed || !state.friends.is_empty()).then_some(state))
 }
 
@@ -89,7 +100,7 @@ pub fn from_vrcnext(friends: &Value, favourites: &Value, read_at: i64) -> Launch
         }
     }
     let mut state = LauncherState {
-        source: Source::Database { app: DatabaseApp::VrcNext, read_at },
+        source: Source::Database { app: DatabaseApp::VrcNext, read_at, following: false, account: String::new() },
         possible: Possible { play: true, ..Possible::default() },
         ..LauncherState::default()
     };
@@ -146,7 +157,14 @@ pub fn vrcx_now(db: &Path) -> Result<Option<LauncherState>, Busy> {
     let pictures = crate::vrchat_accounts::vrcx_last_pictures_now(db, &connection, &account).ok_or(Busy)?;
     let seen = rows(format!("SELECT user_id, MAX(created_at) FROM \"{prefix}_feed_online_offline\" GROUP BY user_id"))?; // i18n: not shown (SQL)
     let favourites = rows("SELECT user_id, group_name FROM favorite_friend".into()).unwrap_or_default(); // i18n: not shown (SQL)
-    let state = from_vrcx(&friends, &notes, &pictures, &seen, &favourites, modified(db));
+    let as_of = crate::launcher_seen::db_written(db);
+    let mut state = from_vrcx(&friends, &notes, &pictures, &seen, &favourites, as_of);
+    let now = crate::launcher_seen::now();
+    let following = crate::launcher_seen::following(crate::launcher_seen::app_runs("VRCX.exe"), as_of, now);
+    // Its feed (who came online, went where, with which status): a failing read is that round's, as for the rest.
+    let log = crate::launcher_seen::vrcx_rows(&connection, &prefix).ok_or(Busy)?;
+    crate::launcher_seen::apply(&mut state, &crate::launcher_seen::fold(log), as_of, following, now);
+    state.source = Source::Database { app: DatabaseApp::Vrcx, read_at: as_of, following, account: account.clone() };
     Ok((!state.friends.is_empty()).then_some(state))
 }
 
@@ -182,7 +200,7 @@ pub fn from_vrcx(
     group_names.dedup();
     let groups: Vec<(String, String)> = group_names.into_iter().map(|g| (g.clone(), g)).collect();
     let mut state = LauncherState {
-        source: Source::Database { app: DatabaseApp::Vrcx, read_at },
+        source: Source::Database { app: DatabaseApp::Vrcx, read_at, following: false, account: String::new() },
         possible: Possible { play: true, ..Possible::default() },
         ..LauncherState::default()
     };
@@ -230,11 +248,48 @@ pub fn read_now() -> Result<LauncherState, Busy> {
     choose(crate::vrchat_accounts::vrcnext_dir().map_or(Ok(None), |d| vrcnext_now(&d)), || crate::vrchat_accounts::vrcx_db().map_or(Ok(None), |d| vrcx_now(&d)))
 }
 
-/// VRCNext first; VRCX only when VRCNext has no copy (not when it was caught busy).
+/// What VRCX and VRCNext last wrote, as one number (their files' lengths and times, nothing opened): a change says a
+/// read would find something new. Watching by this look on the list's own clock, no thread or handle on their folders.
+pub fn stamp() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut files = Vec::new();
+    if let Some(db) = crate::vrchat_accounts::vrcx_db() {
+        let mut wal = db.as_os_str().to_owned();
+        wal.push("-wal");
+        files.push(std::path::PathBuf::from(wal));
+        files.push(db);
+    }
+    if let Some(dir) = crate::vrchat_accounts::vrcnext_dir() {
+        files.push(dir.join("Caches").join("friends_cache.json"));
+        files.push(dir.join("VRCNData.db-wal"));
+        files.push(dir.join("VRCNData.db"));
+    }
+    for f in files {
+        std::fs::metadata(&f).ok().map(|m| (m.len(), m.modified().ok())).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Of the two copies, the one that follows VRChat now (its app runs and writes), else the newer; VRCNext on a tie (it
+/// keeps more of each friend). A copy caught busy is not swapped for the other app's list (another list, other groups)
+/// unless that one follows VRChat now: the list on show stays and is read again soon.
 pub fn choose(vrcnext: Result<Option<LauncherState>, Busy>, vrcx: impl FnOnce() -> Result<Option<LauncherState>, Busy>) -> Result<LauncherState, Busy> {
-    match vrcnext? {
-        Some(state) => Ok(state),
-        None => Ok(vrcx()?.unwrap_or_else(nothing)),
+    fn rank(s: &LauncherState) -> (bool, i64) {
+        match s.source {
+            Source::Database { read_at, following, .. } => (following, read_at),
+            _ => (false, i64::MIN),
+        }
+    }
+    let following = |s: &Option<LauncherState>| s.as_ref().is_some_and(|s| rank(s).0);
+    match (vrcnext, vrcx()) {
+        (Ok(a), Ok(b)) => Ok(match (a, b) {
+            (Some(a), Some(b)) => if rank(&b) > rank(&a) { b } else { a },
+            (a, b) => a.or(b).unwrap_or_else(nothing),
+        }),
+        (Err(Busy), Ok(b)) if following(&b) => Ok(b.unwrap_or_else(nothing)),
+        (Ok(a), Err(Busy)) if following(&a) => Ok(a.unwrap_or_else(nothing)),
+        _ => Err(Busy),
     }
 }
 
@@ -255,7 +310,7 @@ mod tests {
         let favourites = json!({"friends": [{"favoriteId": A, "fvrtId": "fvrt_1", "groupName": "group_0"}],
             "groups": [{"name": "group_0", "displayName": "best", "type": "friend", "visibility": "private", "capacity": 150, "local": false}]});
         let s = from_vrcnext(&friends, &favourites, 5);
-        assert_eq!(s.source, Source::Database { app: DatabaseApp::VrcNext, read_at: 5 });
+        assert_eq!(s.source, Source::Database { app: DatabaseApp::VrcNext, read_at: 5, following: false, account: String::new() });
         assert!(!s.possible.live_status && !s.possible.boop && !s.possible.invites && s.possible.play);
         let ids: Vec<(&str, &str, usize)> = s.groups.iter().map(|g| (g.id.as_str(), g.name.as_str(), g.members.len())).collect();
         assert_eq!(ids, [("group_0", "best", 1), ("in-game", "", 1), ("website", "", 0), ("offline", "", 1)]);
@@ -294,14 +349,18 @@ mod tests {
         assert_eq!(vrcnext_now(&dir), Ok(None), "no copy: none");
         std::fs::write(caches.join("friends_cache.json"), b"{\"friends\": [{\"id\": \"usr_").unwrap();
         assert_eq!(vrcnext_now(&dir), Err(Busy), "half written: busy, not empty");
-        let other = || Ok(Some(LauncherState { source: Source::Database { app: DatabaseApp::Vrcx, read_at: 1 }, ..LauncherState::default() }));
+        let other = || Ok(Some(LauncherState { source: Source::Database { app: DatabaseApp::Vrcx, read_at: 1, following: false, account: String::new() }, ..LauncherState::default() }));
         assert_eq!(choose(Err(Busy), other), Err(Busy), "VRCNext busy: not VRCX's list instead");
         assert!(matches!(choose(Ok(None), other).unwrap().source, Source::Database { app: DatabaseApp::Vrcx, .. }));
         assert_eq!(choose(Ok(None), || Err(Busy)), Err(Busy));
         std::fs::write(caches.join("friends_cache.json"), b"{\"friends\": []}").unwrap();
         let empty = vrcnext_now(&dir).unwrap().expect("a valid empty list is VRCNext's list");
         assert!(empty.friends.is_empty());
-        assert!(matches!(choose(Ok(Some(empty)), other).unwrap().source, Source::Database { app: DatabaseApp::VrcNext, .. }), "not VRCX's older list");
+        assert!(matches!(choose(Ok(Some(empty.clone())), other).unwrap().source, Source::Database { app: DatabaseApp::VrcNext, .. }), "not VRCX's older list");
+        // VRCX runs and writes while VRCNext's copy is older or caught busy: VRCX's is the one that says who is in game now.
+        let live = || Ok(Some(LauncherState { source: Source::Database { app: DatabaseApp::Vrcx, read_at: 1, following: true, account: String::new() }, ..LauncherState::default() }));
+        assert!(matches!(choose(Ok(Some(empty)), live).unwrap().source, Source::Database { app: DatabaseApp::Vrcx, .. }));
+        assert!(matches!(choose(Err(Busy), live).unwrap().source, Source::Database { app: DatabaseApp::Vrcx, .. }));
         assert_eq!(vrcx_now(&dir.join("none.sqlite3")), Ok(None));
         let _ = std::fs::remove_dir_all(&dir);
     }

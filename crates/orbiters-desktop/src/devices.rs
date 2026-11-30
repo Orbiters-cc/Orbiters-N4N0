@@ -1,0 +1,223 @@
+//! My devices' state as the window and the service share it (stream F of 2026-11-30, protocol v2): where this app stands among
+//! the member's devices as its own verified log says, the other devices, a pairing in progress on either side, a start over
+//! waiting, and the presses of Settings, My devices. The service's side is `controller/devices.rs`.
+
+use orbiters_i18n::tr;
+use serde::{Deserialize, Serialize};
+
+/// What the window shows of this app among the member's devices.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    pub state: State,
+    /// The account's actor that made this view: a press carries it, and one made on an older view is refused.
+    pub generation: u64,
+    /// This device's id and name.
+    pub this_id: String,
+    pub this_name: String,
+    /// The member's other devices, from this device's verified log (names as they publish them).
+    pub devices: Vec<Shown>,
+    /// This device asking to join: its pairing.
+    #[serde(default)]
+    pub joining: Option<Joining>,
+    /// Devices asking to join (this one a member): those not compared yet and those being compared here.
+    #[serde(default)]
+    pub requests: Vec<Request>,
+    /// A start over waiting its 24 hours.
+    #[serde(default)]
+    pub reset: Option<ResetView>,
+    /// A code was emailed for this operation: the field to type it shows.
+    #[serde(default)]
+    pub code_for: Option<CodeOp>,
+    /// Changes made here and not sent yet.
+    #[serde(default)]
+    pub not_synced: usize,
+    /// Too many pairings failed or were cancelled this hour: a pause.
+    #[serde(default)]
+    pub paused: bool,
+    /// A press is being carried out.
+    pub busy: bool,
+    /// The direct link (experimental): this device can only call out. `None` while the link does not run.
+    #[serde(default)]
+    pub this_link: Option<crate::device_link_view::LinkLine>,
+    /// Whether Orbiters offers My devices to the account signed in (asked whatever the switch says; `None`: not known). The
+    /// card shows when it does, or while the switch is on (so it can always be turned off: F14).
+    #[serde(default)]
+    pub offered: Option<bool>,
+    /// This computer could not keep the devices' file: changes are not kept until it can.
+    #[serde(default)]
+    pub unsaved: bool,
+    /// Changes Orbiters refused, each with what it is and why: listed, never blocking the others (B8).
+    #[serde(default)]
+    pub parked: Vec<Parked>,
+    /// Changes from the other devices that wait to be applied here (no room for more hides at VRChat, or the local list could
+    /// not be saved: B3).
+    #[serde(default)]
+    pub held_back: usize,
+}
+
+/// A change not sent: its kind (`dismissed`, `invite`, `alert`, `device`, `link`, `dial`) and the server's reason.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Parked {
+    pub kind: String,
+    pub why: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum State {
+    /// Off in Settings.
+    #[default]
+    Off,
+    /// Not offered here (this computer cannot keep the key safely, or Orbiters does not offer it to this member): nothing of My
+    /// devices shows.
+    Absent,
+    /// Nobody signed in to Orbiters here.
+    SignedOut,
+    Connecting,
+    /// The member has no devices yet: this one can be the first (with the emailed code).
+    NoLog,
+    /// The member has devices and this one is not among them: it asks to join from here, or starts over.
+    Outside,
+    Member,
+    /// Removed by another device, or left: it keeps what it could read, and gets nothing newer.
+    Removed,
+    /// The history Orbiters shows does not match this device's: stopped, nothing lost here.
+    Mismatch,
+    /// The member's devices were reset by another device: stopped, nothing lost here.
+    Replaced,
+    /// Orbiters could not be reached, or refused: why, in plain words.
+    Unavailable(String),
+}
+
+/// Another device of the member.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shown {
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    /// How the direct link (experimental) reaches it, once known; `None` while the link does not run.
+    #[serde(default)]
+    pub link: Option<crate::device_link_view::LinkLine>,
+}
+
+/// This device's own pairing, as the new device.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Joining {
+    pub sid: String,
+    /// The device that compares with this one, once one does.
+    pub approver: Option<String>,
+    /// The code, once both values are known: the other device shows the same.
+    pub code: Option<String>,
+    /// Same code was pressed here.
+    pub confirmed: bool,
+    /// The pairing stopped (a value changed, cancelled, expired): start again.
+    pub broken: bool,
+}
+
+/// A device asking to join, as a member sees it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub sid: String,
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    /// The code, once compared: the new device shows the same.
+    pub code: Option<String>,
+    /// Comparing started here, its answer not in yet.
+    pub comparing: bool,
+    /// Add was pressed here: written as soon as the new device confirmed too.
+    pub added: bool,
+}
+
+/// A start over waiting: which device asked (its claimed name, its id's start), when it takes effect, and whether it is this one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetView {
+    pub name: String,
+    pub short_id: String,
+    /// Unix ms.
+    pub effective_at: u64,
+    pub own: bool,
+    /// The request's genesis (base64url): the answer names the request it was shown (F11).
+    #[serde(default)]
+    pub genesis: String,
+}
+
+/// What an emailed code confirms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CodeOp {
+    /// This device as the member's first.
+    Genesis,
+    /// Start over from this device.
+    Reset,
+}
+
+/// A press in Settings, My devices, made on the view of `generation`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Command {
+    pub generation: u64,
+    pub action: Action,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Action {
+    /// Email the code for this operation.
+    RequestCode(CodeOp),
+    /// The code typed: the first device, or a start over.
+    EnterCode(CodeOp, String),
+    /// Ask to join from this device (a new pairing; an earlier one stops).
+    Join,
+    /// A member starts comparing with a device asking to join (its pairing's id).
+    Compare(String),
+    /// The new device's person: the code shown for this pairing is the same (F11: the pairing and the code shown).
+    SameCode { sid: String, code: String },
+    /// The member's person: add the device of this pairing, whose code was shown (once it confirmed too).
+    Add { sid: String, code: String },
+    /// Stop a pairing (either side).
+    Cancel(String),
+    /// Remove another device (a new key for the others).
+    Remove(String),
+    /// Leave the member's devices from this one.
+    Leave,
+    /// The waiting start over shown (its genesis): "It was me" (true) or "This was not me" (false).
+    AnswerReset { accept: bool, genesis: String },
+    /// Out of a stopped or removed state: this device starts again here with a new key; what it kept for this account goes.
+    Forget,
+    Rename(String),
+    Retry,
+}
+
+/// This computer's kind, as the API names it.
+pub fn platform() -> &'static str {
+    if cfg!(windows) {
+        "windows" // i18n: not shown (an API value)
+    } else if cfg!(target_os = "macos") {
+        "macos" // i18n: not shown (an API value)
+    } else {
+        "linux" // i18n: not shown (an API value)
+    }
+}
+
+/// The name this device goes by: the one chosen, else the computer's.
+pub fn name_of(chosen: &str) -> String {
+    let chosen = chosen.trim();
+    if !chosen.is_empty() {
+        return chosen.chars().take(64).collect();
+    }
+    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).ok().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| tr("This computer").to_string()).chars().take(64).collect() // i18n: not shown (variable names)
+}
+
+/// A platform as people say it.
+pub fn platform_name(platform: &str) -> String {
+    match platform {
+        "windows" => "Windows".into(), // i18n: not shown (a product's name)
+        "macos" => "macOS".into(), // i18n: not shown (a product's name)
+        "linux" => "Linux".into(), // i18n: not shown (a product's name)
+        "ios" => "iPhone".into(), // i18n: not shown (a product's name)
+        "android" => "Android".into(), // i18n: not shown (a product's name)
+        _ => tr("Browser").to_string(),
+    }
+}
+
+/// "482913" as "482 913".
+pub fn spaced(code: &str) -> String {
+    format!("{} {}", code.get(..3).unwrap_or(""), code.get(3..).unwrap_or(""))
+}

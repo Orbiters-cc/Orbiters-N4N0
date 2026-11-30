@@ -1,0 +1,302 @@
+//! `orbiters/rpc/1`: a request is a bidirectional stream (one request frame, one reply frame); an event is a
+//! unidirectional stream (one frame, no reply). Frames and kinds: [`crate::wire`]. Each stream is bounded by its kind's
+//! limits and by the connection's stream limit ([`crate::Limits::streams_per_connection`]).
+
+use crate::admission::NOT_APPROVED;
+use crate::wire::{self, Kind, Status, RPC_HEAD, VERSION};
+use crate::{blobs, DeviceId, Inner, LinkError, Refusal, Reply};
+use bytes::Bytes;
+use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
+
+type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+pub type RequestHandler = Arc<dyn Fn(DeviceId, Bytes) -> BoxFuture<Result<Bytes, String>> + Send + Sync>;
+pub type EventHandler = Arc<dyn Fn(DeviceId, Bytes) -> BoxFuture<()> + Send + Sync>;
+
+/// What this device answers. [`wire::PING`] and [`wire::HELLO`] are answered by the link itself.
+#[derive(Clone, Default)]
+pub struct Handlers {
+    requests: HashMap<u16, RequestHandler>,
+    events: HashMap<u16, EventHandler>,
+}
+
+impl Handlers {
+    pub fn new() -> Handlers {
+        Handlers::default()
+    }
+
+    /// Answers requests of `kind` (a kind of [`wire::KINDS`]).
+    pub fn on_request<F, Fut>(mut self, kind: Kind, f: F) -> Handlers
+    where
+        F: Fn(DeviceId, Bytes) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Bytes, String>> + Send + 'static,
+    {
+        self.requests.insert(kind.id, Arc::new(move |from, body| Box::pin(f(from, body))));
+        self
+    }
+
+    /// Receives events of `kind`.
+    pub fn on_event<F, Fut>(mut self, kind: Kind, f: F) -> Handlers
+    where
+        F: Fn(DeviceId, Bytes) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.events.insert(kind.id, Arc::new(move |from, body| Box::pin(f(from, body))));
+        self
+    }
+
+    fn handled(&self) -> Vec<u16> {
+        let mut k: Vec<u16> = [wire::PING.id, wire::HELLO.id, wire::DIAL.id].into_iter().chain(self.requests.keys().copied()).chain(self.events.keys().copied()).collect();
+        k.sort();
+        k.dedup();
+        k
+    }
+}
+
+/// Serves what the peer opens on `conn` until it closes.
+pub(crate) async fn serve(inner: Weak<Inner>, conn: Connection, alpn: &'static [u8]) {
+    let rpc = alpn == wire::ALPN_RPC;
+    loop {
+        tokio::select! {
+            bi = conn.accept_bi() => {
+                let Ok((send, recv)) = bi else { break };
+                let Some(i) = inner.upgrade() else { break };
+                if rpc {
+                    tokio::spawn(answer(i, conn.clone(), send, recv));
+                } else {
+                    tokio::spawn(blobs::serve(i, conn.clone(), send, recv));
+                }
+            }
+            uni = conn.accept_uni(), if rpc => {
+                let Ok(recv) = uni else { break };
+                let Some(i) = inner.upgrade() else { break };
+                tokio::spawn(event(i, conn.clone(), recv));
+            }
+        }
+    }
+}
+
+/// Writes a reply, within the stall deadline: a device that stops reading does not hold the stream.
+async fn reply(inner: &Inner, mut send: SendStream, status: Status, body: &[u8]) {
+    let head = wire::rpc_reply_head(status, body.len() as u32);
+    let write = async {
+        send.write_all(&head).await.ok()?;
+        send.write_all(body).await.ok()?;
+        send.finish().ok()
+    };
+    if tokio::time::timeout(inner.limits.stall_timeout, write).await.is_err() {
+        let _ = send.reset(VarInt::from_u32(3));
+    }
+}
+
+fn refuse_removed(inner: &Inner, conn: &Connection) {
+    inner.counters.requests_refused.fetch_add(1, Ordering::Relaxed);
+    conn.close(NOT_APPROVED, b"not approved");
+}
+
+async fn answer(inner: Arc<Inner>, conn: Connection, send: SendStream, mut recv: RecvStream) {
+    let peer = conn.remote_id();
+    let mut head = [0u8; RPC_HEAD];
+    let read_head = tokio::time::timeout(inner.limits.call_timeout, recv.read_exact(&mut head)).await;
+    if !matches!(read_head, Ok(Ok(()))) {
+        return;
+    }
+    let (version, kind, len) = wire::parse_head(&head);
+    if version != VERSION {
+        let _ = recv.stop(VarInt::from_u32(0));
+        return reply(&inner, send, Status::Version, &[]).await;
+    }
+    let _admitted = match inner.admit(peer) {
+        Ok(a) => a,
+        Err(Refusal::NotApproved) => {
+            let _ = recv.stop(VarInt::from_u32(0));
+            reply(&inner, send, Status::NotApproved, &[]).await;
+            conn.close(NOT_APPROVED, b"not approved");
+            return;
+        }
+        Err(Refusal::Busy) => {
+            let _ = recv.stop(VarInt::from_u32(0));
+            return reply(&inner, send, Status::Busy, &[]).await;
+        }
+    };
+    let handler = inner.handlers.requests.get(&kind).cloned();
+    let Some(spec) = wire::kind(kind).filter(|_| handler.is_some() || kind == wire::PING.id || kind == wire::HELLO.id || kind == wire::DIAL.id) else {
+        // A kind unknown here, or known and not handled: ignored, the body unread.
+        let _ = recv.stop(VarInt::from_u32(0));
+        return reply(&inner, send, Status::Unknown, &[]).await;
+    };
+    if len > spec.max_request {
+        let _ = recv.stop(VarInt::from_u32(0));
+        return reply(&inner, send, Status::TooLarge, &[]).await;
+    }
+    let mut body = vec![0u8; len as usize];
+    if !matches!(tokio::time::timeout(inner.limits.call_timeout, recv.read_exact(&mut body)).await, Ok(Ok(()))) {
+        return;
+    }
+    // Removed while its body arrived: not dispatched (review 1130, B13).
+    if !inner.approved(&peer) {
+        return refuse_removed(&inner, &conn);
+    }
+    inner.counters.requests_served.fetch_add(1, Ordering::Relaxed);
+    let answer = if kind == wire::PING.id {
+        Ok(Bytes::new())
+    } else if kind == wire::DIAL.id {
+        // The other device needs a connection on another protocol and cannot dial this one (it only calls out... or this
+        // one does): this one dials it. Only an approved device can ask, within its request budget.
+        match body.first().copied().and_then(wire::alpn_of) {
+            Some(alpn) => {
+                let me = inner.clone();
+                tokio::spawn(async move {
+                    let _ = me.connection(peer, alpn).await;
+                });
+                Ok(Bytes::new())
+            }
+            None => Err("unknown protocol".into()),
+        }
+    } else if kind == wire::HELLO.id {
+        let hello = wire::Hello { kinds: inner.handlers.handled(), app: inner.app_version.clone(), serves_blobs: true };
+        Ok(Bytes::from(postcard::to_stdvec(&hello).unwrap_or_default()))
+    } else if let Some(h) = handler {
+        h(peer, Bytes::from(body)).await
+    } else {
+        Err(String::new())
+    };
+    // Removed while it was handled: the answer (a session, an index) is not given.
+    if !inner.approved(&peer) {
+        return refuse_removed(&inner, &conn);
+    }
+    match answer {
+        Ok(b) if b.len() as u64 <= spec.max_reply as u64 => reply(&inner, send, Status::Ok, &b).await,
+        Ok(_) => reply(&inner, send, Status::Failed, b"reply too large").await,
+        Err(why) => {
+            let why = &why.as_bytes()[..why.len().min(200)];
+            reply(&inner, send, Status::Failed, why).await
+        }
+    }
+}
+
+async fn event(inner: Arc<Inner>, conn: Connection, mut recv: RecvStream) {
+    let peer = conn.remote_id();
+    let mut head = [0u8; RPC_HEAD];
+    if !matches!(tokio::time::timeout(inner.limits.call_timeout, recv.read_exact(&mut head)).await, Ok(Ok(()))) {
+        return;
+    }
+    let (version, kind, len) = wire::parse_head(&head);
+    let handler = inner.handlers.events.get(&kind).cloned();
+    let fits = wire::kind(kind).is_some_and(|k| len <= k.max_request);
+    let (Some(handler), true, VERSION) = (handler, fits, version) else {
+        let _ = recv.stop(VarInt::from_u32(0));
+        return; // ignored: an unknown kind, too large, another version
+    };
+    let _admitted = match inner.admit(peer) {
+        Ok(a) => a,
+        Err(Refusal::NotApproved) => return refuse_removed(&inner, &conn),
+        Err(Refusal::Busy) => {
+            let _ = recv.stop(VarInt::from_u32(0));
+            return; // dropped: over its budget
+        }
+    };
+    let mut body = vec![0u8; len as usize];
+    if matches!(tokio::time::timeout(inner.limits.call_timeout, recv.read_exact(&mut body)).await, Ok(Ok(()))) {
+        if !inner.approved(&peer) {
+            return refuse_removed(&inner, &conn);
+        }
+        inner.counters.requests_served.fetch_add(1, Ordering::Relaxed);
+        handler(peer, Bytes::from(body)).await;
+    }
+}
+
+fn closed(e: impl std::fmt::Display) -> LinkError {
+    LinkError::Closed(e.to_string())
+}
+
+pub(crate) async fn call(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u8]) -> Result<Reply, LinkError> {
+    if body.len() as u64 > kind.max_request as u64 {
+        return Err(LinkError::TooLarge);
+    }
+    let mut retried = false;
+    loop {
+        let conn = inner.connection(to, wire::ALPN_RPC).await?;
+        let opened = conn.open_bi().await;
+        let (mut send, mut recv) = match opened {
+            Ok(s) => s,
+            // A connection that died since it was last used: one new dial.
+            Err(_) if !retried => {
+                retried = true;
+                conn.close(VarInt::from_u32(0), b"");
+                continue;
+            }
+            Err(e) => return Err(closed(e)),
+        };
+        let exchange = async {
+            send.write_all(&wire::rpc_request_head(kind.id, body.len() as u32)).await.map_err(closed)?;
+            send.write_all(body).await.map_err(closed)?;
+            send.finish().map_err(closed)?;
+            let mut head = [0u8; RPC_HEAD];
+            recv.read_exact(&mut head).await.map_err(closed)?;
+            let (version, word, len) = wire::parse_head(&head);
+            if version != VERSION {
+                return Ok(Reply::Version(version));
+            }
+            let status = Status::from_u8((word >> 8) as u8).ok_or_else(|| LinkError::Protocol("unknown status".into()))?;
+            if len > kind.max_reply.max(256) {
+                return Err(LinkError::Protocol("reply larger than its kind allows".into()));
+            }
+            let mut reply = vec![0u8; len as usize];
+            recv.read_exact(&mut reply).await.map_err(closed)?;
+            Ok(match status {
+                Status::Ok => Reply::Ok(Bytes::from(reply)),
+                Status::Unknown => Reply::Ignored,
+                Status::Busy => Reply::Busy,
+                Status::Failed => Reply::Failed(String::from_utf8_lossy(&reply).into_owned()),
+                Status::Version => Reply::Version(version),
+                Status::NotApproved => Reply::NotApproved,
+                Status::TooLarge => return Err(LinkError::TooLarge),
+            })
+        };
+        let result = tokio::time::timeout(inner.limits.call_timeout, exchange).await.map_err(|_| LinkError::Timeout)?;
+        // The connection lost to another one to the same device (both dialled at once): once more, on the one kept.
+        // Only a request that does the same asked twice (a read): another could be done twice when only its reply was lost.
+        if kind.idempotent && result.is_err() && !retried && conn.close_reason().is_some() && inner.open_connection(&(to, wire::ALPN_RPC)).is_some() {
+            retried = true;
+            continue;
+        }
+        return result;
+    }
+}
+
+/// One request on a given connection (the link's own: `dial`), its reply's status only.
+pub(crate) async fn ask_on(inner: &Arc<Inner>, conn: &Connection, kind: Kind, body: &[u8]) -> Result<(), LinkError> {
+    let exchange = async {
+        let (mut send, mut recv) = conn.open_bi().await.map_err(closed)?;
+        send.write_all(&wire::rpc_request_head(kind.id, body.len() as u32)).await.map_err(closed)?;
+        send.write_all(body).await.map_err(closed)?;
+        send.finish().map_err(closed)?;
+        let mut head = [0u8; RPC_HEAD];
+        recv.read_exact(&mut head).await.map_err(closed)?;
+        let (_, word, _) = wire::parse_head(&head);
+        match Status::from_u8((word >> 8) as u8) {
+            Some(Status::Ok) => Ok(()),
+            _ => Err(LinkError::Protocol("refused".into())),
+        }
+    };
+    tokio::time::timeout(inner.limits.call_timeout, exchange).await.map_err(|_| LinkError::Timeout)?
+}
+
+pub(crate) async fn notify(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u8]) -> Result<(), LinkError> {
+    if body.len() as u64 > kind.max_request as u64 {
+        return Err(LinkError::TooLarge);
+    }
+    let conn = inner.connection(to, wire::ALPN_RPC).await?;
+    let send = async {
+        let mut send = conn.open_uni().await.map_err(closed)?;
+        send.write_all(&wire::rpc_request_head(kind.id, body.len() as u32)).await.map_err(closed)?;
+        send.write_all(body).await.map_err(closed)?;
+        send.finish().map_err(closed)
+    };
+    tokio::time::timeout(inner.limits.call_timeout, send).await.map_err(|_| LinkError::Timeout)?
+}

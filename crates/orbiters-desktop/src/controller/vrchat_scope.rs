@@ -413,6 +413,25 @@ impl Controller {
         })
     }
 
+    /// Invites another of the member's devices received for `account` (My devices, controller/devices.rs): added to Home's list
+    /// only while the list on show is that very account's, signed in here; one already there is left as it is.
+    pub(super) fn publish_invites_from_devices(&self, account: &str, invites: &[orbiters_core::launcher::Invite]) -> bool {
+        self.update_if(|s| {
+            if !matches!(&s.launcher.source, Source::SignedIn { user_id, .. } if user_id == account) {
+                return false;
+            }
+            let fresh: Vec<_> = invites.iter().filter(|i| !s.launcher.invites.iter().any(|j| j.id == i.id)).cloned().collect();
+            if fresh.is_empty() {
+                return false;
+            }
+            let mut state = (*s.launcher).clone();
+            state.invites.extend(fresh);
+            state.invites.sort_by(|a, b| b.received_at.cmp(&a.received_at));
+            *s.launcher = state;
+            true
+        })
+    }
+
     /// Home's list with something taken away (a profile closed, an invite put away), or whether it is being read.
     pub(super) fn forget_launcher(&self, f: impl FnOnce(&mut LauncherState)) {
         self.update_if(|s| {

@@ -1,0 +1,65 @@
+//! `--only devices-off,devices-not-offered,devices-first,devices-first-code,devices-join,devices-member,devices-links,devices-reset,devices-mismatch,devices-unavailable`:
+//! Settings, Account, My devices (stream F of 2026-11-30, protocol v2), on made-up devices: off; the first
+//! device (the code to send, then to type); this device asking to join (the code both show, Same code); a member with a device
+//! asking to join and another compared; a start over waiting with "This was not me"; the history-mismatch stop; and Orbiters
+//! unreachable.
+
+use super::{Page, Scenario};
+use crate::app::App;
+use crate::device_link_view::LinkLine;
+use crate::devices::{CodeOp, Joining, Request, ResetView, Shown, State, Status};
+
+/// Opens the card for a `devices-` scene.
+pub(super) fn stage(app: &mut App, name: &str, now: f64) -> bool {
+    if !name.starts_with("devices-") {
+        return false;
+    }
+    app.open_settings("account.devices", now);
+    app.settings_mut().quietly();
+    true
+}
+
+fn laptop() -> Shown {
+    Shown { id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into(), link: None }
+}
+
+pub(super) fn append(scenarios: &mut Vec<Scenario>) {
+    let mut base = scenarios[0].snapshot.clone();
+    base.account.state = crate::state::AccountState::SignedIn { username: "SampleMember".into() };
+    let scene = |name: &'static str, sync: bool, devices: Status| {
+        let mut snapshot = base.clone();
+        snapshot.settings.devices.sync = sync;
+        snapshot.devices = devices;
+        Scenario { name, page: Page::Settings, snapshot, frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
+    };
+    let status = |state: State| Status { state, generation: 1, this_id: "this".into(), this_name: "Desk PC".into(), offered: Some(true), ..Default::default() };
+    scenarios.push(scene("devices-off", false, Status { offered: Some(true), ..Default::default() }));
+    // Switched on where Orbiters does not offer it: the switch stays, to be turned off (F14).
+    scenarios.push(scene("devices-not-offered", true, Status { state: State::Absent, offered: Some(false), ..Default::default() }));
+    scenarios.push(scene("devices-first", true, status(State::NoLog)));
+    scenarios.push(scene("devices-first-code", true, Status { code_for: Some(CodeOp::Genesis), ..status(State::NoLog) }));
+    let joining = Joining { sid: "s1".into(), approver: Some("Travel laptop".into()), code: Some("105274".into()), confirmed: false, broken: false };
+    scenarios.push(scene("devices-join", true, Status { joining: Some(joining), ..status(State::Outside) }));
+    let requests = vec![
+        Request { sid: "s2".into(), id: "new".into(), name: "Living room PC".into(), platform: "windows".into(), code: Some("482913".into()), comparing: false, added: false },
+        Request { sid: "s3".into(), id: "other".into(), name: "Studio PC".into(), platform: "windows".into(), code: None, comparing: false, added: false },
+    ];
+    scenarios.push(scene("devices-member", true, Status { devices: vec![laptop()], requests, not_synced: 3, ..status(State::Member) }));
+    // What Orbiters refused, said with what it is (B8), and changes from the other devices waiting here (B3).
+    let parked = |kind: &str, why: &str| crate::devices::Parked { kind: kind.into(), why: why.into() };
+    let parked = vec![parked("alert", "mailbox_full"), parked("invite", "mailbox_full"), parked("device", "item_too_large"), parked("dismissed", "mailbox_full"), parked("alert", "mailbox_full"), parked("link", "bad_request")];
+    scenarios.push(scene("devices-parked", true, Status { devices: vec![laptop()], not_synced: 7, parked, held_back: 2, ..status(State::Member) }));
+    let reset = ResetView { name: "Unknown PC".into(), short_id: "Xq3v9A".into(), effective_at: 1_796_126_400_000, own: false, genesis: "g".into() };
+    scenarios.push(scene("devices-reset", true, Status { devices: vec![laptop()], reset: Some(reset), ..status(State::Member) }));
+    // The direct link (experimental) on: one quiet line a device, this one only calling out.
+    let linked = |id: &str, name: &str, platform: &str, link: LinkLine| Shown { id: id.into(), name: name.into(), platform: platform.into(), link: Some(link) };
+    let devices = vec![
+        linked("laptop", "Travel laptop", "macos", LinkLine::Lan),
+        linked("studio", "Studio PC", "windows", LinkLine::Internet),
+        linked("cabin", "Cabin PC", "windows", LinkLine::NotPossible),
+        linked("office", "Office PC", "windows", LinkLine::CallsOutOnly),
+    ];
+    scenarios.push(scene("devices-links", true, Status { devices, this_link: Some(LinkLine::CallsOutOnly), ..status(State::Member) }));
+    scenarios.push(scene("devices-mismatch", true, status(State::Mismatch)));
+    scenarios.push(scene("devices-unavailable", true, Status { state: State::Unavailable(orbiters_i18n::tr("Orbiters can't be reached for your devices right now.").into()), ..Default::default() }));
+}

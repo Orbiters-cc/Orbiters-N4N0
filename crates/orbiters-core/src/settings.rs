@@ -114,6 +114,19 @@ pub struct Settings {
     /// The avatar gun (contracts `Docs/avatar-gun.md`): who may change this player's avatar with one, and the avatar this
     /// player's own gun is loaded with.
     pub avatar_gun: AvatarGunSettings,
+    /// One Orbiters account, several apps that work as one (contracts `Docs/n4n0-devices.md`, Settings, My devices).
+    pub devices: DevicesSettings,
+}
+
+/// This app among the member's devices.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DevicesSettings {
+    /// This app joins the member's devices: what is put away or received on one shows on the others. Off until switched on
+    /// (stream F of 2026-11-30: it stays off by default until its security review).
+    pub sync: bool,
+    /// This device's name as the member chose it (empty: the computer's name).
+    pub name: String,
 }
 
 /// Who may change this player's avatar with an avatar gun (contracts `Docs/avatar-gun.md`, `avatar_gun.allow`).
@@ -245,6 +258,9 @@ pub struct ExperimentalSettings {
     /// The developer VR sandbox's folder (`tools/vr-sandbox` of a checkout of this repository, with Python and psutil), for the
     /// bridge's VR sessions (`open_session` with `vr`, docs/vrchat-bridge.md): empty, none. Not shown in Settings.
     pub vrchat_bridge_vr_sandbox: String,
+    /// The direct link between this member's own devices (crate `orbiters-link`, its `LINK.md`): off, and not shown in
+    /// Settings, until the device list and its approval (sync stream F) are wired to it. Until then it admits nobody.
+    pub device_link: bool,
 }
 
 /// The sound devices Windows uses by default while SteamVR runs: set for all three of Windows' roles (console,
@@ -1003,6 +1019,7 @@ impl Default for Settings {
             mismatch: MismatchSettings::default(),
             launch: crate::vrchat_launch::LaunchSettings::default(),
             avatar_gun: AvatarGunSettings::default(),
+            devices: DevicesSettings::default(),
         }
     }
 }

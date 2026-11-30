@@ -1,0 +1,6 @@
+{
+  "Direct connection: on your network": "直接接続：同じネットワーク内",
+  "Direct connection: over the internet": "直接接続：インターネット経由",
+  "Direct connection: not possible right now": "直接接続：現在は利用できません",
+  "Direct connection: this device can only call out": "直接接続：このデバイスは外向きの接続のみ可能です"
+}

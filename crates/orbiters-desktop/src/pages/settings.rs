@@ -42,6 +42,8 @@ pub struct State {
     mic_grid: super::mic_grid::State,
     /// "Sign out" was pressed once: it asks before signing every tool out.
     confirm_sign_out: bool,
+    /// My devices: the name as typed, what asks before it is done.
+    devices: super::settings_devices::DevicesUi,
     /// Whether Windows starts the app: read when the page opens (on the visit it was read), set at once by its switch
     /// while the registry is written.
     windows_start: Option<bool>,
@@ -421,6 +423,8 @@ fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
         gpu_choice: gpu_integrated.is_some(),
         gpu_split: gpu_integrated == Some(false),
         avatar_gun: snap.settings.avatar_gun.changed_once,
+        // Offered by Orbiters, or switched on (so it can always be turned off: F14).
+        devices: super::settings_devices::offered_or_on(&snap.devices, snap.settings.devices.sync),
     }
 }
 
@@ -830,6 +834,13 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
                 vrchat_account(ui, cx, &mut state.vrchat);
                 false
             });
+            // Absent where this computer cannot keep its keys safely or Orbiters does not offer it: nothing of it shows.
+            if open_here(cx).lets(registry::Gate::Devices) {
+                place(&mut m, c, 3, mark("My devices"), |ui| {
+                    super::settings_devices::card(ui, cx, 3, &mut state.devices);
+                    false
+                });
+            }
         }
         Group::N4n0 => {
             apply |= place(&mut m, c, 1, "N4N0", |ui| super::settings_n4n0::n4n0_card(ui, cx, 1, base, draft, &mut state.texts));

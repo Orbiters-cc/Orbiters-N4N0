@@ -847,6 +847,9 @@ pub struct Snapshot {
     /// headset's band).
     #[serde(default)]
     pub friend_watch: crate::controller::friend_watch::Status,
+    /// My devices: this app among the member's other Orbiters apps (Settings, My devices).
+    #[serde(default)]
+    pub devices: crate::devices::Status,
 }
 
 /// The shared 3D view as the service holds it: looking at the same capture together, each copy in front of its own viewer.
@@ -974,7 +977,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, camera_tools, explorer, shared_inbox, projects_changed, window_rest, avatar_gun, world_favorites, friend_watch],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, camera_tools, explorer, shared_inbox, projects_changed, window_rest, avatar_gun, world_favorites, friend_watch, devices],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1028,6 +1031,7 @@ impl Snapshot {
             avatar_gun: Default::default(),
             world_favorites: Default::default(),
             friend_watch: Default::default(),
+            devices: Default::default(),
             version: orbiters_core::app_version().into(),
             vrchat: VrchatStatus {
                 running: false,

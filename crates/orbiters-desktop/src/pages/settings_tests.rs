@@ -167,7 +167,7 @@ impl Harness {
 }
 
 /// The gates the harness opens: no window GPU to choose here.
-const HERE: Open = Open { bridge: true, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true };
+const HERE: Open = Open { bridge: true, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true };
 
 impl Harness {
     /// Every switch and choice that hides another off, signed out of nothing else: the other conditional state.
@@ -1002,6 +1002,7 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
     let sources = [
         include_str!("settings.rs"),
         include_str!("settings_n4n0.rs"),
+        include_str!("settings_devices.rs"),
         include_str!("vr_audio.rs"),
         include_str!("mic.rs"),
         include_str!("mic_grid.rs"),

@@ -3758,16 +3758,42 @@ impl Controller {
             dismissed.retain(|_, t| at - *t < DISMISSED_FOR);
             dismissed.insert(id.to_string(), at);
             save_dismissed(dismissed);
+            drop(rt);
+            // Put away on the member's other devices too (My devices).
+            self.devices_dismissed(id);
         }
         self.forget_launcher(|l| {
             l.invites.retain(|i| i.id != id);
             l.boops.retain(|b| b.id != id);
         });
         if was_invite {
-            if let (Ok(session), Some(account)) = (self.launcher_sender(account), account) {
-                let _ = send_as(&session.client, account, |c| c.hide_notification(id));
-            }
+            let at_vrchat = self.launcher_hide_at_vrchat(id, account);
+            // Hidden on the other devices too, and at VRChat by one that has a session when this one had none.
+            self.devices_invite_hidden(id, at_vrchat, account.map(str::to_string));
         }
+    }
+
+    /// Hides the invite or request `id` at VRChat (nobody is told), when this computer has a session for `account`. Whether it went.
+    pub(super) fn launcher_hide_at_vrchat(&self, id: &str, account: Option<&str>) -> bool {
+        match (self.launcher_sender(account), account) {
+            (Ok(session), Some(account)) => send_as(&session.client, account, |c| c.hide_notification(id)).is_ok(),
+            _ => false,
+        }
+    }
+
+    /// Boops put away on another of the member's devices (My devices): kept put away here as if done here.
+    pub(super) fn launcher_dismissed_elsewhere(&self, ids: &[String]) {
+        {
+            let mut rt = self.launcher.locked();
+            let at = now();
+            let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
+            dismissed.retain(|_, t| at - *t < DISMISSED_FOR);
+            for id in ids {
+                dismissed.entry(id.clone()).or_insert(at);
+            }
+            save_dismissed(dismissed);
+        }
+        self.forget_launcher(|l| l.boops.retain(|b| !ids.contains(&b.id)));
     }
 
     /// Whether `account` is the one signed in right now (the session, not the list on show). Never waits for what VRChat is being

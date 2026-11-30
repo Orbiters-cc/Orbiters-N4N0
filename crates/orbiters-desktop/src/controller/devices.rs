@@ -1,0 +1,1740 @@
+//! My devices (stream F of 2026-11-30, protocol v2, contracts `Docs/n4n0-devices.md`): this app among the member's other
+//! Orbiters apps. Shown only where this computer can keep the key safely ([`HERE`]`.devices`) and Orbiters offers it to the
+//! member (its capability, asked whatever the switch says) — or where the switch is on, so it can always be turned off (F14).
+//! While Orbiters does not offer it, nothing is kept on this computer.
+//!
+//! One ACTOR per Orbiters account and environment (DESIGN-V2 §7): a single thread owns that account's [`Engine`] (its verified
+//! device log, key ring, mailbox and durable outbox), its connection and its sealed file; everything else only sends it
+//! messages. When the identity signed in changes, the supervisor first RETIRES the actor — fences its connection (every call
+//! after fails at once), tells it to stop and waits for its thread to end — before it asks anything about the next account;
+//! an actor whose identity epoch, generation or fence is not current any more does nothing outside itself: no change to what
+//! is shown, no notice, no hide at VRChat, no write to a local list (F04, B1). Every press carries the generation of the view
+//! it was made on and the very values shown (F11). An actor that ended (its file unreadable, its channel gone, the gate
+//! withdrawn) is deregistered at once, so "Try again" always starts a fresh one (B7).
+//!
+//! The engine keeps its state through a JOURNAL (the sealed file) at every point a crash must not lose; what other devices
+//! changed waits in it as effects, applied here and acknowledged only once the local list they change was saved (F06, B3).
+//! A change made here is kept in the account's NOTES file before the hook that made it returns (or the person is told it
+//! was not), with its operation id given there; the actor writes it into the engine's journal and only then drops it from
+//! the notes (B3). What this computer holds when an actor starts is offered as start-up values, written only where the
+//! mailbox never had the item (B2). Orbiters withdrawing the offer (its gate answers 404) stops the actor and its direct link
+//! at once; nothing kept here is removed (B5).
+
+use super::{Controller, NoticeKind, Shared};
+use crate::state::Snapshot;
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::here::HERE;
+use orbiters_core::launcher::{Invite, Source};
+use orbiters_core::locks::*;
+use orbiters_i18n::{fill, tr};
+use orbiters_n4n0_core::watches::Watch;
+use orbiters_sync::engine::{Change, Engine, Role, State as Kept, Status as Standing};
+use orbiters_sync::keys::DeviceKey;
+use orbiters_sync::log::Ctx;
+use orbiters_sync::pairing::Session;
+use orbiters_sync::remote::{Remote, Transport};
+use orbiters_sync::server::{Fail, GrantOp, Server};
+use orbiters_sync::DeviceId;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const DAY_MS: u64 = 24 * 3600 * 1000;
+/// How long an invite stays in the mailbox (VRChat's own expire sooner); the rest is refreshed by its writer.
+const INVITE_TTL: u64 = 3 * DAY_MS;
+/// Under the server's 30 days with a margin (the engine caps lives at 29 days too).
+const LONG_TTL: u64 = 29 * DAY_MS;
+/// A catch-up at least this often, whatever the stream says.
+const TICK: Duration = Duration::from_secs(60);
+const RETRY_MOST: Duration = Duration::from_secs(300);
+const CAPABILITY_EVERY_MS: u64 = 3600 * 1000;
+const STREAM_IDLE: Duration = Duration::from_secs(70);
+const EVENT_MOST: usize = 64 * 1024;
+/// The most an answer of Orbiters may hold (a mailbox page of 50 items of 16 KB is under it).
+const ANSWER_MOST: u64 = 4 << 20;
+/// Hides still to be done at VRChat (each waits for a session of its account), at most; past it, what other devices changed
+/// waits unapplied (and is shown so) until there is room (B3).
+const INTENTS_MOST: usize = 200;
+/// Changes made here and not yet in the engine's journal, at most (past it a change is refused and the person told).
+const NOTES_MOST: usize = 2000;
+
+pub use crate::devices::{name_of, platform, platform_name, Action, CodeOp, Command, Joining, Request, ResetView, Shown, State, Status};
+
+/// Something done here that the other devices should know.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) enum Note {
+    Dismissed { source: String },
+    // (The start-up inventory is not a note: `Msg::Inventory`, written as start-up values only.)
+    InviteReceived { invite: Invite, account: String },
+    /// Hidden here; `account`: the VRChat account it was shown under, taken where the hide happened (F12).
+    InviteHidden { id: String, at_vrchat: bool, account: Option<String> },
+    /// A friend alert added or changed here (one operation per alert, never the whole list).
+    WatchSet { source: String, body: Value },
+    WatchGone { source: String },
+}
+
+/// A transport of any kind (the service's HTTPS client, a test's).
+pub struct AnyTransport(pub Box<dyn Transport>);
+
+impl Transport for AnyTransport {
+    fn call(&self, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> anyhow::Result<(u16, Vec<u8>)> {
+        self.0.call(method, path, headers, body)
+    }
+}
+
+/// What an actor talks to: Orbiters over HTTPS, or a test's in-memory server.
+pub(super) trait Link: Server + Send {
+    /// Whether Orbiters offers devices to this member (its gate).
+    fn capable(&mut self) -> Result<bool, Fail>;
+    /// The device session, for the event stream (none before the first call).
+    fn session(&self) -> Option<String>;
+}
+
+impl Link for Remote<AnyTransport> {
+    fn capable(&mut self) -> Result<bool, Fail> {
+        Remote::capable(self)
+    }
+    fn session(&self) -> Option<String> {
+        Remote::session(self).map(str::to_string)
+    }
+}
+
+#[cfg(test)]
+impl Link for orbiters_sync::mem::Conn {
+    fn capable(&mut self) -> Result<bool, Fail> {
+        Ok(true)
+    }
+    fn session(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Makes the connection of a device key (a Forget makes a new key, and so a new connection).
+pub(super) type MakeLink = Box<dyn Fn(&DeviceKey) -> Box<dyn Link> + Send>;
+
+/// Tests: what the supervisor talks to instead of Orbiters.
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct TestServer {
+    pub(super) srv: orbiters_sync::mem::MemServer,
+    pub(super) offered: Arc<AtomicBool>,
+    pub(super) delay_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// Every call, in order: (member, what).
+    pub(super) calls: Arc<Mutex<Vec<(u64, &'static str)>>>,
+    /// The account's file cannot be read.
+    pub(super) fail_read: Arc<AtomicBool>,
+}
+
+/// An actor's connection behind its fence: once the actor is retired, every call fails at once (B1).
+struct Fenced {
+    inner: Box<dyn Link>,
+    fence: Arc<AtomicBool>,
+}
+
+macro_rules! fenced {
+    ($self:ident, $call:expr) => {{
+        if $self.fence.load(Ordering::SeqCst) {
+            return Err(Fail::Stopped);
+        }
+        $call
+    }};
+}
+
+impl Server for Fenced {
+    fn log(&mut self, after: Option<u64>) -> Result<orbiters_sync::server::LogView, Fail> {
+        fenced!(self, self.inner.log(after))
+    }
+    fn append(&mut self, e: &[orbiters_sync::log::Entry], v: &[orbiters_sync::wire::Envelope], p: Option<&[u8; 16]>) -> Result<(), Fail> {
+        fenced!(self, self.inner.append(e, v, p))
+    }
+    fn genesis(&mut self, e: &orbiters_sync::log::Entry, v: &orbiters_sync::wire::Envelope, op: GrantOp, code: &str) -> Result<(), Fail> {
+        fenced!(self, self.inner.genesis(e, v, op, code))
+    }
+    fn request_code(&mut self, op: GrantOp) -> Result<(), Fail> {
+        fenced!(self, self.inner.request_code(op))
+    }
+    fn answer_reset(&mut self, accept: bool, g: &[u8; 32], sig: &[u8; 64]) -> Result<(), Fail> {
+        fenced!(self, self.inner.answer_reset(accept, g, sig))
+    }
+    fn envelopes(&mut self) -> Result<Vec<orbiters_sync::wire::Envelope>, Fail> {
+        fenced!(self, self.inner.envelopes())
+    }
+    fn items(&mut self, after: u64) -> Result<orbiters_sync::server::Page, Fail> {
+        fenced!(self, self.inner.items(after))
+    }
+    fn put(&mut self, expected: u64, item: &orbiters_sync::wire::Item, op: &str, seq: u64) -> Result<orbiters_sync::server::Put, Fail> {
+        fenced!(self, self.inner.put(expected, item, op, seq))
+    }
+    fn pairing_open(&mut self, name: &str, platform: &str) -> Result<Session, Fail> {
+        fenced!(self, self.inner.pairing_open(name, platform))
+    }
+    fn pairings(&mut self) -> Result<Vec<Session>, Fail> {
+        fenced!(self, self.inner.pairings())
+    }
+    fn pairing_step(&mut self, sid: &[u8; 16], step: orbiters_sync::server::Step) -> Result<(), Fail> {
+        fenced!(self, self.inner.pairing_step(sid, step))
+    }
+}
+
+impl Link for Fenced {
+    fn capable(&mut self) -> Result<bool, Fail> {
+        fenced!(self, self.inner.capable())
+    }
+    fn session(&self) -> Option<String> {
+        self.inner.session()
+    }
+}
+
+pub(super) enum Msg {
+    /// A hint that something changed (the stream's events): catch up.
+    Sync,
+    /// The stream opened again: read everything.
+    Resync,
+    /// Changes were kept in the account's notes file: write them into the engine.
+    Notes,
+    /// What this computer holds when the actor starts (B2): offered as start-up values only.
+    Inventory(Inventory),
+    Act(Action),
+    /// From the direct link (`device_link.rs`), when it runs.
+    Link(crate::device_link::ToActor),
+    Stop,
+}
+
+struct Handle {
+    tx: mpsc::Sender<Msg>,
+    generation: u64,
+    account: String,
+    /// Set when the actor is retired: its connection refuses every call from then on.
+    fence: Arc<AtomicBool>,
+}
+
+/// What this computer holds when an actor starts: the friend alerts (source → body) and the invites on show (with their
+/// VRChat account).
+#[derive(Clone, Debug, Default)]
+pub(super) struct Inventory {
+    watches: BTreeMap<String, Value>,
+    invites: Vec<(Invite, String)>,
+}
+
+#[derive(Default)]
+pub(super) struct Runtime {
+    actor: Option<Handle>,
+    /// The thread of the actor started last: retiring it waits for it to end (F04, B1).
+    retiring: Option<std::thread::JoinHandle<()>>,
+    /// Notes that could not be kept (the disk refused): tried again with the next note and at each supervision.
+    unkept: Vec<(String, String, Note)>,
+    /// Tests: the notes files, in memory (by account).
+    #[cfg(test)]
+    notes_mem: BTreeMap<String, Vec<(String, Note)>>,
+    /// Tests: the supervisor's Orbiters (the reference server, whether the gate offers devices, a delay on every call).
+    #[cfg(test)]
+    pub(super) test_server: Option<TestServer>,
+    generation: u64,
+    stop: bool,
+    /// Whether Orbiters offers devices to the account signed in, and when that was asked: (account, offered, at).
+    offered: Option<(String, bool, u64)>,
+    /// The friend alerts as last sent or applied here (source → body): what a local change is compared with.
+    known_watches: Option<BTreeMap<String, Value>>,
+    /// What was already told (requests by session, resets by genesis, states): once each.
+    told: Vec<String>,
+}
+
+/// The service's HTTPS way to `/n4n0/devices`, with the member's credential.
+struct Https {
+    base: String,
+    token: String,
+    agent: ureq::Agent,
+}
+
+impl Transport for Https {
+    fn call(&self, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> anyhow::Result<(u16, Vec<u8>)> {
+        let mut request = ureq::http::Request::builder().method(method).uri(format!("{}{path}", self.base)).header("Authorization", format!("Bearer {}", self.token)); // i18n: not shown (a header)
+        for (k, v) in headers {
+            request = request.header(*k, *v);
+        }
+        let mut response = self.agent.run(request.body(body.map(<[u8]>::to_vec).unwrap_or_default())?)?;
+        let status = response.status().as_u16();
+        let bytes = response.body_mut().with_config().limit(ANSWER_MOST).read_to_vec()?;
+        Ok((status, bytes))
+    }
+}
+
+fn https(api: &orbiters_core::account::Api, token: &str) -> Https {
+    let config = ureq::Agent::config_builder().http_status_as_error(false).middleware(orbiters_core::origin::guard).tls_config(orbiters_core::http_tls()).timeout_global(Some(Duration::from_secs(20))).build();
+    Https { base: api.url("n4n0/devices"), token: token.to_string(), agent: config.into() }
+}
+
+// ---- The sealed file of one account ---------------------------------------------------------------------------------------
+
+const STATE_ENTROPY: &[u8] = b"orbiters-devices-v2"; // i18n: not shown (a seal's label)
+
+/// One account's file: its device key (a key per account and environment: a removed or forgotten one is never used again),
+/// the engine's state (verified log, key ring, mailbox, outbox, effects) and the hides still to be done at VRChat.
+#[derive(Default, Serialize, Deserialize)]
+struct File {
+    account: String,
+    key: String,
+    state: Kept,
+    #[serde(default)]
+    intents: Vec<Intent>,
+}
+
+/// A hide made on another device where VRChat had no session: done here when this device has one of that VRChat account.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Intent {
+    invite: String,
+    vrchat: String,
+    at: u64,
+}
+
+/// Where an account's file is (sealed for this user): none in tests.
+fn file_of(account: &str) -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let name: String = account.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    Some(orbiters_core::paths::config_dir().join(format!("devices-v2-{name}.bin"))) // i18n: not shown (a file name)
+}
+
+/// An account's file: none (never made), or what it holds. Unreadable is an error, never "none" (S08): a new key over an
+/// existing identity would lose it.
+fn read_file(account: &str) -> Result<Option<File>, String> {
+    let Some(path) = file_of(account) else { return Ok(None) };
+    match orbiters_core::sealed::read::<File>(&path, STATE_ENTROPY) {
+        Ok(f) => Ok(f.filter(|f| f.account == account)),
+        Err(e) => Err(format!("{e:#}")),
+    }
+}
+
+fn write_file(account: &str, key: &DeviceKey, state: &Kept, intents: &[Intent]) -> Result<(), String> {
+    let Some(path) = file_of(account) else { return Ok(()) };
+    let mut key_text = b64(key.to_bytes().as_ref());
+    let file = File { account: account.to_string(), key: key_text.clone(), state: state.clone(), intents: intents.to_vec() };
+    let written = orbiters_core::sealed::write(&path, &file, STATE_ENTROPY).map_err(|e| format!("{e:#}"));
+    zeroize::Zeroize::zeroize(&mut key_text);
+    drop(file);
+    written
+}
+
+/// The changes made here for an account's other devices, not yet in its engine's journal (B3): each with the operation id
+/// given where it was made.
+#[derive(Default, Serialize, Deserialize)]
+struct NotesFile {
+    account: String,
+    notes: Vec<(String, Note)>,
+}
+
+const NOTES_ENTROPY: &[u8] = b"orbiters-devices-notes"; // i18n: not shown (a seal's label)
+/// One writer of the notes files at a time (the hooks append, the actor drains).
+static NOTES_LOCK: Mutex<()> = Mutex::new(());
+
+fn notes_file_of(account: &str) -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let name: String = account.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    Some(orbiters_core::paths::config_dir().join(format!("devices-v2-notes-{name}.bin"))) // i18n: not shown (a file name)
+}
+
+fn key_of(text: &str) -> Option<DeviceKey> {
+    let bytes = zeroize::Zeroizing::new(orbiters_sync::ids::from_b64u(text).ok()?);
+    let secret = zeroize::Zeroizing::new(<[u8; 32]>::try_from(bytes.as_slice()).ok()?);
+    Some(DeviceKey::from_bytes(&secret))
+}
+
+/// The account a snapshot is signed in to ("production/42"), and its environment's name in the signatures.
+fn account_of(s: &Snapshot) -> Option<(String, Ctx)> {
+    account_key(s.account.member.as_deref()?)
+}
+
+fn account_key(account: &str) -> Option<(String, Ctx)> {
+    let (env, member) = account.split_once('/')?;
+    Some((account.to_string(), Ctx { env: env.to_string(), member: member.parse().ok()? }))
+}
+
+/// The watch's key on every device (its local number differs from device to device).
+fn watch_source(w: &Watch) -> String {
+    format!("{}|{}|{}", w.account, w.friend, w.made_at) // i18n: not shown (a key)
+}
+
+fn watch_body(w: &Watch) -> Value {
+    let mut v = serde_json::to_value(w).unwrap_or(Value::Null);
+    if let Some(o) = v.as_object_mut() {
+        o.remove("id");
+    }
+    v
+}
+
+fn watch_map(watches: &[Watch]) -> BTreeMap<String, Value> {
+    watches.iter().map(|w| (watch_source(w), watch_body(w))).collect()
+}
+
+/// The VRChat account whose list is on show here, if one is signed in.
+fn shown_account(s: &Snapshot) -> Option<String> {
+    match &s.launcher.source {
+        Source::SignedIn { user_id, .. } => Some(user_id.clone()),
+        _ => None,
+    }
+}
+
+fn b64(bytes: &[u8]) -> String {
+    orbiters_sync::ids::b64u(bytes)
+}
+
+fn sid_of(text: &str) -> Option<[u8; 16]> {
+    orbiters_sync::ids::from_b64u(text).ok()?.try_into().ok()
+}
+
+fn hash_of(text: &str) -> Option<[u8; 32]> {
+    orbiters_sync::ids::from_b64u(text).ok()?.try_into().ok()
+}
+
+/// A press's name for the log: never its values (a typed code stays out of every log: S06).
+fn label(a: &Action) -> &'static str {
+    match a {
+        Action::RequestCode(_) => "request code", // i18n: not shown (the log)
+        Action::EnterCode(..) => "enter code", // i18n: not shown (the log)
+        Action::Join => "join", // i18n: not shown (the log)
+        Action::Compare(_) => "compare", // i18n: not shown (the log)
+        Action::SameCode { .. } => "same code", // i18n: not shown (the log)
+        Action::Add { .. } => "add", // i18n: not shown (the log)
+        Action::Cancel(_) => "cancel", // i18n: not shown (the log)
+        Action::Remove(_) => "remove", // i18n: not shown (the log)
+        Action::Leave => "leave", // i18n: not shown (the log)
+        Action::AnswerReset { .. } => "answer reset", // i18n: not shown (the log)
+        Action::Forget => "forget", // i18n: not shown (the log)
+        Action::Rename(_) => "rename", // i18n: not shown (the log)
+        Action::Retry => "retry", // i18n: not shown (the log)
+    }
+}
+
+/// A failure, as the person reads it.
+fn fail_text(f: &Fail) -> String {
+    match f {
+        Fail::Unreachable => tr("Orbiters can't be reached for your devices right now.").to_string(),
+        Fail::Stopped => tr("This computer could not keep the change: its disk refused the file. Free some space and try again.").to_string(),
+        Fail::Conflict(_) => tr("Your devices changed meanwhile. Try again.").to_string(),
+        Fail::Refused(code) => match code.as_str() {
+            "grant" => tr("This code is wrong or expired. Ask for a new one."),
+            "no_email" => tr("Add an email address to your Orbiters account first: the confirmation code is sent there."),
+            "email_unavailable" => tr("The confirmation email can't be sent right now. Try again later."),
+            "rate_limited" => tr("Too many tries at once. Wait a moment and try again."),
+            "log_exists" => tr("You already have devices. Add this one from one of them."),
+            "no_log" => tr("You have no devices yet. Add this one as your first device."),
+            "not_joinable" => tr("This device can't be added with its current key. Press Start again on this device first."),
+            "pairing_paused" => tr("Too many pairings stopped this hour. Wait a while before trying again."),
+            "pairing_order" | "pairing_failed" | "pairing_required" => tr("This pairing changed while you compared codes, so it was stopped. Start again."),
+            "reset_changed" => tr("Another start over was asked meanwhile. Look at it again before you answer."),
+            "outbox_full" => tr("Too many changes wait to reach your other devices. They are kept until Orbiters can be reached."),
+            "devices_full" => tr("Your devices can't take one more. Remove one first, or start over if many devices came and went."),
+            _ => tr("Your devices could not be changed. Try again in a moment."),
+        }
+        .to_string(),
+    }
+}
+
+// ---- The actor --------------------------------------------------------------------------------------------------------------
+
+pub(super) struct Actor {
+    ctl: Shared,
+    account: String,
+    generation: u64,
+    pub(super) engine: Engine,
+    link: Box<dyn Link>,
+    make_link: MakeLink,
+    /// Shared with the journal, which keeps them with the engine's state.
+    intents: Arc<Mutex<Vec<Intent>>>,
+    code_for: Option<CodeOp>,
+    offers: Vec<Session>,
+    /// Whether Orbiters offers devices here, and when it was last asked.
+    capable: Option<bool>,
+    capable_at: u64,
+    failures: u32,
+    unreachable: bool,
+    busy: bool,
+    /// The journal's last write failed: changes are not kept until it works again.
+    unsaved: Arc<AtomicBool>,
+    /// The device session, shared with the stream's thread.
+    session: Arc<Mutex<Option<String>>>,
+    /// The direct link between the member's devices (experimental, off by default), while this device is a member.
+    direct: Option<crate::device_link::AccountLink>,
+    /// Set when this actor is retired: its connection refuses every call (shared with its handle and its connection).
+    fence: Arc<AtomicBool>,
+    /// The identity epoch it was started under: once the service signs in someone else, it is not current any more (B1).
+    epoch: u64,
+    /// What this computer held when it started, waiting to be offered as start-up values (B2).
+    inventory: Option<Inventory>,
+    /// What other devices changed that waits unapplied here (no room for more hides, or the local list not saved: B3).
+    held_back: usize,
+    /// Tests: how far this device's clock is off.
+    #[cfg(test)]
+    pub(super) skew: i64,
+}
+
+impl Actor {
+    /// This computer's clock (in tests, shifted by the actor's skew: a device whose clock is hours off).
+    fn now(&self) -> u64 {
+        let now = super::unix_ms();
+        #[cfg(test)]
+        let now = now.saturating_add_signed(self.skew);
+        now
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new(ctl: Shared, account: String, ctx: Ctx, generation: u64, fence: Arc<AtomicBool>, make_link: MakeLink, file: Option<File>, session: Arc<Mutex<Option<String>>>) -> Self {
+        let file = file.unwrap_or_default();
+        let key = key_of(&file.key).unwrap_or_else(DeviceKey::generate);
+        let make_link: MakeLink = {
+            let fence = fence.clone();
+            Box::new(move |key: &DeviceKey| Box::new(Fenced { inner: make_link(key), fence: fence.clone() }) as Box<dyn Link>)
+        };
+        let link = make_link(&DeviceKey::from_bytes(&key.to_bytes()));
+        let epoch = ctl.identity_epoch();
+        let intents = Arc::new(Mutex::new(file.intents));
+        let unsaved = Arc::new(AtomicBool::new(false));
+        let mut engine = Engine::new(ctx, DeviceKey::from_bytes(&key.to_bytes()), file.state);
+        engine.set_journal(journal(account.clone(), key, intents.clone(), unsaved.clone()));
+        Self { ctl, account, generation, engine, link, make_link, intents, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, fence, epoch, inventory: None, held_back: 0, #[cfg(test)] skew: 0 }
+    }
+
+    /// Whether this actor is the account's current one: not retired, the identity it started under still signed in, its
+    /// generation the registered one. Else it does nothing outside itself (F04, B1) — asked again before every such effect.
+    fn current(&self) -> bool {
+        if self.fence.load(Ordering::SeqCst) || self.ctl.identity_epoch() != self.epoch {
+            return false;
+        }
+        let rt = self.ctl.devices.locked();
+        !rt.stop && rt.actor.as_ref().is_some_and(|h| h.generation == self.generation)
+    }
+
+    /// The file, now (the hides at VRChat changed): through the engine's own journal.
+    fn save(&mut self) {
+        let intents = self.intents.locked().clone();
+        if let Err(e) = write_file(&self.account, self.engine.key(), &self.engine.st, &intents) {
+            orbiters_core::log_warn!("devices: the devices' file could not be kept ({e})", e = e); // i18n: not shown (the log)
+            self.unsaved.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// One message; false: stop.
+    pub(super) fn handle(&mut self, msg: Msg) -> bool {
+        match msg {
+            Msg::Stop => return false,
+            Msg::Sync => {}
+            // The stream opened again: everything is read again, and whether Orbiters still offers devices is asked (B5).
+            Msg::Resync => {
+                self.engine.resync();
+                self.capable = None;
+            }
+            // Its own account's notes file only (each note was stamped with its account where it was made).
+            Msg::Notes => self.drain_notes(),
+            Msg::Inventory(inventory) => self.inventory = Some(inventory),
+            Msg::Act(action) => {
+                if self.current() {
+                    self.act(action);
+                }
+            }
+            Msg::Link(message) => {
+                let now = self.now();
+                if let Some(direct) = &mut self.direct {
+                    direct.message(message, &mut self.engine, now);
+                }
+            }
+        }
+        true
+    }
+
+    /// The direct link, after a turn: running while the setting is on and this device is a member, with this account's key
+    /// (a new key, a new link); fed with the verified roster and the others' addresses.
+    fn link_turn(&mut self, now: u64) {
+        let on = self.ctl.view().settings.experimental.device_link && self.capable != Some(false) && self.engine.ready() && self.current();
+        if !on || self.direct.as_ref().is_some_and(|l| l.id() != self.engine.id()) {
+            self.direct = None;
+        }
+        if !on {
+            return;
+        }
+        if self.direct.is_none() {
+            let tx = self.ctl.devices.locked().actor.as_ref().filter(|h| h.generation == self.generation).map(|h| h.tx.clone());
+            let Some(tx) = tx else { return };
+            let tx = Mutex::new(tx);
+            let wake: crate::device_link::Wake = Arc::new(move |m| {
+                let _ = tx.locked().send(Msg::Link(m));
+            });
+            self.direct = crate::device_link::AccountLink::start(&self.engine, wake);
+        }
+        if let Some(direct) = &mut self.direct {
+            direct.turn(&self.engine, now);
+        }
+    }
+
+    /// A change made here (`op`: its id, given where it was made), into the outbox, judged against what the item WILL hold
+    /// (what is held with what waits applied: F12). In the engine's journal when this answers Ok (F07).
+    fn note(&mut self, op: &str, note: Note) -> Result<(), Fail> {
+        let now = self.now();
+        let e = &mut self.engine;
+        match &note {
+            Note::Dismissed { source } => e.write(op, "dismissed", source, json!({ "at": now }), false, LONG_TTL, now),
+            Note::InviteReceived { invite, account } => {
+                if e.effective("invite", &invite.id).is_some() {
+                    Ok(())
+                } else {
+                    e.write(op, "invite", &invite.id, json!({ "account": account, "invite": invite }), false, INVITE_TTL, now)
+                }
+            }
+            Note::InviteHidden { id, at_vrchat, account } => {
+                let account = account.clone().or_else(|| e.effective("invite", id).and_then(|r| r.body["account"].as_str().map(str::to_string)));
+                e.write(op, "invite", id, json!({ "at_vrchat": at_vrchat, "account": account }), true, INVITE_TTL, now)
+            }
+            Note::WatchSet { source, body } => {
+                if e.effective("alert", source).is_some_and(|r| !r.deleted && r.body == *body) {
+                    Ok(())
+                } else {
+                    e.write(op, "alert", source, body.clone(), false, LONG_TTL, now)
+                }
+            }
+            // Always written (merged with a create still waiting: F12); a deletion of what never reached Orbiters is harmless.
+            Note::WatchGone { source } => {
+                if e.effective("alert", source).is_some_and(|r| r.deleted) {
+                    Ok(())
+                } else {
+                    e.write(op, "alert", source, Value::Null, true, LONG_TTL, now)
+                }
+            }
+        }
+    }
+
+    /// The changes kept in this account's notes file, into the engine's journal, in order; each dropped from the notes once it
+    /// is there (B3). The disk refusing, or no room in the outbox: the rest waits in the notes (said, and tried again at the
+    /// next turn). A change refused for good (too large) is said and dropped.
+    fn drain_notes(&mut self) {
+        if !self.current() || self.capable == Some(false) {
+            return;
+        }
+        let notes = self.ctl.devices_notes_of(&self.account);
+        if notes.is_empty() {
+            return;
+        }
+        let mut done = Vec::new();
+        let mut said = None;
+        for (op, note) in notes {
+            match self.note(&op, note) {
+                Ok(()) => done.push(op),
+                Err(f) => {
+                    orbiters_core::log_warn!("devices: a change could not be queued ({f})", f = f); // i18n: not shown (the log)
+                    let waits = matches!(&f, Fail::Stopped) || matches!(&f, Fail::Refused(c) if c == "outbox_full");
+                    said = Some(f);
+                    if waits {
+                        break;
+                    }
+                    done.push(op);
+                }
+            }
+        }
+        self.ctl.devices_drop_notes(&self.account, &done);
+        if let Some(f) = said {
+            if self.current() {
+                self.ctl.notify(NoticeKind::Error, fail_text(&f));
+            }
+        }
+    }
+
+    /// What this computer held when the actor started, offered as start-up values once this device is a member: written only
+    /// where the mailbox never had the item, so a deletion or edit made elsewhere is never undone by it (B2).
+    fn seed_inventory(&mut self, now: u64) {
+        if !self.engine.ready() {
+            return;
+        }
+        let Some(inventory) = self.inventory.take() else { return };
+        let mut values: Vec<(&str, String, Value, u64)> = inventory.watches.into_iter().map(|(source, body)| ("alert", source, body, LONG_TTL)).collect();
+        values.extend(inventory.invites.into_iter().map(|(invite, account)| ("invite", invite.id.clone(), json!({ "account": account, "invite": invite }), INVITE_TTL)));
+        for (kind, source, body, ttl) in values {
+            if let Err(f) = self.engine.seed(&Engine::op_id(), kind, &source, body, ttl, now) {
+                orbiters_core::log_warn!("devices: a start-up value could not be queued ({f})", f = f); // i18n: not shown (the log)
+            }
+        }
+    }
+
+    /// Whether a refusal says Orbiters stopped offering devices here (its gate answers as a route that does not exist): asked
+    /// again at once, and if so, this actor stops (B5).
+    fn withdrawn_by(&mut self, f: &Fail) -> bool {
+        if !matches!(f, Fail::Refused(c) if c == "not_found" || c == "gate") {
+            return false;
+        }
+        if matches!(self.link.capable(), Ok(false)) {
+            self.withdraw();
+            return true;
+        }
+        false
+    }
+
+    /// Orbiters withdrew the offer: this actor stops now, with its direct link, and applies nothing more; nothing kept on this
+    /// computer is removed (the supervisor shows My devices as not offered and asks again later) (B5).
+    fn withdraw(&mut self) {
+        orbiters_core::log_info!("devices: Orbiters no longer offers devices to this account; stopped"); // i18n: not shown (the log)
+        self.capable = Some(false);
+        self.direct = None;
+        self.inventory = None;
+        self.show();
+        {
+            let mut rt = self.ctl.devices.locked();
+            rt.offered = Some((self.account.clone(), false, self.now()));
+            if rt.actor.as_ref().is_some_and(|h| h.generation == self.generation) {
+                rt.actor = None;
+            }
+        }
+        self.fence.store(true, Ordering::SeqCst);
+        self.ctl.rests.wake_all();
+    }
+
+    /// One turn: the capability, the log and keys, the mailbox, pairings, what waits, the effects, the hides at VRChat; then the
+    /// view.
+    pub(super) fn turn(&mut self) {
+        if !self.current() {
+            return;
+        }
+        let now = self.now();
+        if self.capable.is_none() || now.saturating_sub(self.capable_at) > CAPABILITY_EVERY_MS {
+            match self.link.capable() {
+                Ok(c) => {
+                    self.capable = Some(c);
+                    self.capable_at = now;
+                }
+                Err(_) if self.capable.is_some() => {}
+                Err(_) => {
+                    self.unreachable = true;
+                    self.failures += 1;
+                    self.show();
+                    return;
+                }
+            }
+        }
+        if self.capable == Some(false) {
+            self.withdraw();
+            return;
+        }
+        let was = self.engine.st.status;
+        let result = (|| -> Result<(), Fail> {
+            self.engine.sync(&mut *self.link, now)?;
+            self.engine.pair_advance(&mut *self.link, now)?;
+            self.engine.flush(&mut *self.link, now)
+        })();
+        match result {
+            Ok(()) => {
+                self.failures = 0;
+                self.unreachable = false;
+            }
+            Err(Fail::Unreachable) => {
+                self.failures += 1;
+                self.unreachable = true;
+            }
+            Err(Fail::Stopped) if self.fence.load(Ordering::SeqCst) => return,
+            Err(Fail::Stopped) => self.unsaved.store(true, Ordering::SeqCst),
+            Err(f) => {
+                if self.withdrawn_by(&f) {
+                    return;
+                }
+                orbiters_core::log_warn!("devices: {f}", f = f); // i18n: not shown (the log)
+            }
+        }
+        self.drain_notes();
+        self.seed_inventory(now);
+        if self.engine.ready() {
+            self.publish_self(now);
+            self.offers = match self.engine.offers(&mut *self.link) {
+                Ok(offers) => offers,
+                Err(f) => {
+                    if self.withdrawn_by(&f) {
+                        return;
+                    }
+                    Vec::new()
+                }
+            };
+            if let Err(f) = self.engine.flush(&mut *self.link, now) {
+                if self.withdrawn_by(&f) {
+                    return;
+                }
+            }
+        } else {
+            self.offers.clear();
+        }
+        self.deliver();
+        self.do_intents(now);
+        self.link_turn(now);
+        *self.session.locked() = self.link.session();
+        self.tell(was);
+        self.show();
+    }
+
+    /// The effects waiting (what other devices changed, and what this device's own writes ended as): applied here, then
+    /// acknowledged — by the current actor only; another leaves them in the file for the next one (F04, F06).
+    fn deliver(&mut self) {
+        if !self.current() {
+            return;
+        }
+        let effects = self.engine.effects().to_vec();
+        if effects.is_empty() {
+            self.held_back = 0;
+            return;
+        }
+        // Acknowledged only once applied for good: the local list saved, the hides kept (with the acknowledgement: the journal
+        // writes both). What is not stays, shown as waiting, and is applied again at the next turn (B3).
+        let applied = match self.apply(&effects) {
+            Ok(n) => n,
+            Err(e) => {
+                orbiters_core::log_warn!("devices: changes from the other devices could not be kept here ({e})", e = e); // i18n: not shown (the log)
+                0
+            }
+        };
+        self.held_back = effects.len() - applied;
+        if let Err(f) = self.engine.ack_effects(applied) {
+            orbiters_core::log_warn!("devices: the applied changes could not be kept ({f})", f = f); // i18n: not shown (the log)
+        }
+    }
+
+    /// This device's name and platform, as the others show it (an item `device` about itself).
+    fn publish_self(&mut self, now: u64) {
+        let name = name_of(&self.ctl.view().settings.devices.name);
+        let me = self.engine.id().to_string();
+        let body = json!({ "name": name, "platform": platform() });
+        if self.engine.effective("device", &me).is_some_and(|r| r.body == body) {
+            return;
+        }
+        if let Err(f) = self.engine.write(&Engine::op_id(), "device", &me, body, false, LONG_TTL, now) {
+            orbiters_core::log_warn!("devices: the device's name could not be queued ({f})", f = f); // i18n: not shown (the log)
+        }
+    }
+
+    /// What other devices wrote, applied here in order: how many were. A hide to do at VRChat with no room left stops there
+    /// (back-pressure: the rest waits, B3); the local list of friend alerts not saved is an error (nothing acknowledged).
+    /// Each effect outside this actor is done only while it is current (B1).
+    fn apply(&mut self, changes: &[Change]) -> Result<usize, String> {
+        let ctl = self.ctl.clone();
+        let mut boops = Vec::new();
+        let mut n = 0;
+        for change in changes {
+            if let Some(record) = &change.record {
+                match change.kind.as_str() {
+                    "dismissed" => {
+                        if let Some(id) = record.source.strip_prefix("boop:") {
+                            boops.push(id.to_string());
+                        }
+                    }
+                    "invite" if record.deleted && !record.body["at_vrchat"].as_bool().unwrap_or(false) => {
+                        if let Some(vrchat) = record.body["account"].as_str() {
+                            let mut intents = self.intents.locked();
+                            if !intents.iter().any(|i| i.invite == record.source) {
+                                if intents.len() >= INTENTS_MOST {
+                                    orbiters_core::log_warn!("devices: too many hides wait for VRChat; the next changes wait"); // i18n: not shown (the log)
+                                    break;
+                                }
+                                intents.push(Intent { invite: record.source.clone(), vrchat: vrchat.to_string(), at: self.now() });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            n += 1;
+        }
+        let applied = &changes[..n];
+        if !self.current() {
+            return Ok(0);
+        }
+        if !boops.is_empty() {
+            ctl.launcher_dismissed_elsewhere(&boops);
+        }
+        if !self.current() {
+            return Ok(0);
+        }
+        self.merge_invites();
+        self.merge_watches(applied)?;
+        Ok(n)
+    }
+
+    /// The invites other devices received for the VRChat account on show here, in its list; the hidden ones out of it.
+    fn merge_invites(&self) {
+        if !self.current() {
+            return;
+        }
+        let records = self.engine.records("invite");
+        let hidden: Vec<String> = records.iter().filter(|r| r.deleted).map(|r| r.source.clone()).collect();
+        let live: Vec<(String, Invite)> = records.iter().filter(|r| !r.deleted).filter_map(|r| Some((r.body["account"].as_str()?.to_string(), serde_json::from_value(r.body["invite"].clone()).ok()?))).collect();
+        if self.ctl.view().launcher.invites.iter().any(|i| hidden.contains(&i.id)) {
+            self.ctl.forget_launcher(|l| l.invites.retain(|i| !hidden.contains(&i.id)));
+        }
+        if let Some(account) = shown_account(&self.ctl.view()) {
+            let theirs: Vec<Invite> = live.into_iter().filter(|(whose, _)| *whose == account).map(|(_, i)| i).collect();
+            if !theirs.is_empty() && self.current() {
+                self.ctl.publish_invites_from_devices(&account, &theirs);
+            }
+        }
+    }
+
+    /// The friend alerts other devices changed: one list everywhere. An alert that only expired from the mailbox stays here.
+    /// The list is saved whether or not the one in memory changed (a retry after a failed save finds it changed already: B3);
+    /// an error when it could not be.
+    fn merge_watches(&self, changes: &[Change]) -> Result<(), String> {
+        let changed: Vec<_> = changes.iter().filter(|c| c.kind == "alert").filter_map(|c| c.record.clone()).collect();
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let ctl = &self.ctl;
+        ctl.friend_watch_load();
+        if !self.current() {
+            return Err("not the current actor".into()); // i18n: not shown (the log)
+        }
+        let mut kept = None;
+        ctl.update_if(|s| {
+            let mut watches = s.friend_watch.watches.clone();
+            for record in &changed {
+                let at = watches.iter().position(|w| watch_source(w) == record.source);
+                if record.deleted {
+                    if let Some(at) = at {
+                        watches.remove(at);
+                    }
+                    continue;
+                }
+                let mut body = record.body.clone();
+                body["id"] = json!(0);
+                let Ok(mut theirs) = serde_json::from_value::<Watch>(body) else { continue };
+                match at {
+                    Some(at) => {
+                        theirs.id = watches[at].id;
+                        watches[at] = theirs;
+                    }
+                    None => {
+                        theirs.id = watches.iter().map(|w| w.id).max().unwrap_or(0) + 1;
+                        watches.push(theirs);
+                    }
+                }
+            }
+            kept = Some(watches.clone());
+            if watches == s.friend_watch.watches {
+                return false;
+            }
+            s.friend_watch.watches = watches;
+            true
+        });
+        // What was applied is known: never written back as a change of this device's.
+        let now = ctl.view().friend_watch.watches.clone();
+        if let Some(known) = ctl.devices.locked().known_watches.as_mut() {
+            for record in changed.iter().filter(|r| r.deleted) {
+                known.remove(&record.source);
+            }
+            for (source, body) in watch_map(&now) {
+                known.insert(source, body);
+            }
+        }
+        match kept {
+            Some(watches) => ctl.friend_watch_keep(&watches),
+            None => Ok(()),
+        }
+    }
+
+    /// Hides made elsewhere where VRChat had no session: done here when this device has one for that VRChat account, said once
+    /// done; given up after the invite's life. By the current actor only (F04).
+    fn do_intents(&mut self, now: u64) {
+        if self.intents.locked().is_empty() || !self.current() {
+            return;
+        }
+        let waiting = self.intents.locked().clone();
+        let mut done = Vec::new();
+        for intent in &waiting {
+            if !self.current() {
+                return;
+            }
+            if self.ctl.launcher_hide_at_vrchat(&intent.invite, Some(&intent.vrchat)) {
+                done.push(intent.invite.clone());
+            }
+        }
+        for id in &done {
+            let account = waiting.iter().find(|i| &i.invite == id).map(|i| i.vrchat.clone());
+            if let Err(f) = self.note(&Engine::op_id(), Note::InviteHidden { id: id.clone(), at_vrchat: true, account }) {
+                orbiters_core::log_warn!("devices: a hide done at VRChat could not be queued ({f})", f = f); // i18n: not shown (the log)
+            }
+        }
+        let before = self.intents.locked().len();
+        self.intents.locked().retain(|i| !done.contains(&i.invite) && now.saturating_sub(i.at) < INVITE_TTL);
+        if self.intents.locked().len() != before {
+            self.save();
+        }
+    }
+
+    /// A press.
+    fn act(&mut self, action: Action) {
+        if !self.current() {
+            return;
+        }
+        let now = self.now();
+        self.busy = true;
+        self.show();
+        let name = name_of(&self.ctl.view().settings.devices.name);
+        let id = |text: &str| text.parse::<DeviceId>().map_err(|_| Fail::Refused("bad_request".into()));
+        let sid = |text: &str| sid_of(text).ok_or(Fail::Refused("bad_request".into()));
+        let mut code_for = self.code_for;
+        let result = {
+            let link = &mut *self.link;
+            let e = &mut self.engine;
+            match &action {
+                Action::RequestCode(op) => e.request_code(link, grant(*op)).map(|_| code_for = Some(*op)),
+                Action::EnterCode(op, code) => e.genesis(link, grant(*op), code.trim(), now).map(|_| code_for = None),
+                Action::Join => e.pair_open(link, &name, platform(), now),
+                Action::Compare(s) => sid(s).and_then(|s| e.pair_compare(link, &s, now)),
+                Action::SameCode { sid: s, code } => sid(s).and_then(|s| e.pair_same_code(link, &s, code)),
+                Action::Add { sid: s, code } => sid(s).and_then(|s| e.pair_add(link, &s, code, now)),
+                Action::Cancel(s) => sid(s).and_then(|s| e.pair_cancel(link, &s, now)),
+                Action::Remove(d) => id(d).and_then(|d| e.remove(link, &d, now)),
+                Action::Leave => e.leave(link, now),
+                Action::AnswerReset { accept, genesis } => hash_of(genesis).ok_or(Fail::Refused("bad_request".into())).and_then(|g| e.answer_reset(link, *accept, &g)),
+                Action::Forget | Action::Rename(_) | Action::Retry => Ok(()),
+            }
+        };
+        self.code_for = code_for;
+        match &action {
+            Action::Forget => self.forget(),
+            Action::Rename(_) | Action::Retry => {
+                self.engine.resync();
+                self.capable = None;
+                self.failures = 0;
+            }
+            _ => {}
+        }
+        self.busy = false;
+        if let Err(f) = result {
+            if self.withdrawn_by(&f) {
+                return;
+            }
+            orbiters_core::log_warn!("devices: {action}: {f}", action = label(&action), f = f); // i18n: not shown (the log)
+            if self.current() {
+                self.ctl.notify(NoticeKind::Error, fail_text(&f));
+            }
+        }
+        self.turn();
+    }
+
+    /// Out of a stopped or removed state, by the person's choice: a new key, nothing kept of this account here.
+    fn forget(&mut self) {
+        if let Some(path) = file_of(&self.account) {
+            orbiters_core::sealed::remove(&path).or_log("the devices' file could not be removed");
+        }
+        let key = DeviceKey::generate();
+        self.link = (self.make_link)(&DeviceKey::from_bytes(&key.to_bytes()));
+        self.intents.locked().clear();
+        let mut engine = Engine::new(self.engine.ctx.clone(), DeviceKey::from_bytes(&key.to_bytes()), Kept::default());
+        engine.set_journal(journal(self.account.clone(), key, self.intents.clone(), self.unsaved.clone()));
+        self.engine = engine;
+        self.code_for = None;
+        self.ctl.devices.locked().told.clear();
+    }
+
+    /// Said once each, by the current actor only: a device asking to join, a start over waiting, this device removed, stopped
+    /// or replaced.
+    fn tell(&mut self, was: Standing) {
+        if !self.current() {
+            return;
+        }
+        let mut said: Vec<(String, NoticeKind, String, String)> = Vec::new();
+        for s in &self.offers {
+            let text = fill(&tr("{name} ({platform}) asks to join your devices. Compare its code in Settings, My devices, before adding it."), &[("name", &s.name), ("platform", &platform_name(&s.platform))]);
+            said.push((format!("ask:{}", b64(&s.id)), NoticeKind::Info, tr("A new device asks to join").to_string(), text));
+        }
+        if let Some(p) = &self.engine.st.pending_reset {
+            let own = self.engine.st.own_genesis.as_ref().is_some_and(|(g, _)| g.hash(&self.engine.ctx) == p.genesis);
+            if !own {
+                let text = fill(&tr("{name} asked to reset your devices. If that was not you, press This was not me in Settings, My devices, and change your Orbiters password."), &[("name", &if p.name.is_empty() { p.by.to_string()[..6].to_string() } else { p.name.clone() })]);
+                said.push((format!("reset:{}", b64(&p.genesis)), NoticeKind::Warning, tr("Someone asked to reset your devices").to_string(), text));
+            }
+        }
+        let now = self.engine.st.status;
+        if now != was {
+            let text = match now {
+                Standing::Removed => Some(tr("This device is no longer among your devices: it keeps what it already had and gets nothing newer.")),
+                Standing::Mismatch => Some(tr("Your devices' history on Orbiters does not match this device's, so it stopped syncing. Nothing was lost here.")),
+                Standing::Replaced => Some(tr("Your devices were reset from another device, so this one stopped syncing. Nothing was lost here. If that was not you, change your Orbiters password.")),
+                _ => None,
+            };
+            if let Some(text) = text {
+                said.push((format!("state:{now:?}:{}", self.now()), NoticeKind::Warning, tr("My devices").to_string(), text.to_string()));
+            }
+        }
+        for (key, kind, title, text) in said {
+            {
+                let mut rt = self.ctl.devices.locked();
+                if rt.told.contains(&key) {
+                    continue;
+                }
+                rt.told.push(key);
+            }
+            let shown = crate::system_notice::here() && crate::system_notice::show(&title, &text).map_err(|e| orbiters_core::log_warn!("devices: the notification was not shown ({e})", e = e)).is_ok(); // i18n: not shown (the log)
+            if !shown || kind == NoticeKind::Warning {
+                self.ctl.notify(kind, text);
+            }
+        }
+    }
+
+    /// The view of this account's devices, published while this actor is the current one.
+    pub(super) fn show(&mut self) {
+        if !self.current() {
+            return;
+        }
+        let status = self.status();
+        self.ctl.update_if(|s| {
+            let changed = s.devices != status;
+            s.devices = status;
+            changed
+        });
+    }
+
+    fn status(&mut self) -> Status {
+        let now = self.now();
+        let e = &mut self.engine;
+        let me = e.id();
+        // A device's name and platform as it published them itself (S03: a record about another device is not believed).
+        let names: BTreeMap<String, (String, String)> = e
+            .st
+            .slots
+            .iter()
+            .filter(|(k, _)| k.starts_with("device/"))
+            .filter_map(|(_, s)| {
+                let r = s.record.as_ref()?;
+                (s.writer.map(|w| w.to_string()).as_deref() == Some(r.source.as_str())).then(|| (r.source.clone(), (r.body["name"].as_str().unwrap_or("").to_string(), r.body["platform"].as_str().unwrap_or("").to_string())))
+            })
+            .collect();
+        let name_of_id = |id: &DeviceId| names.get(&id.to_string()).map(|(n, _)| n.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| id.to_string()[..6].to_string());
+        let state = if self.capable == Some(false) {
+            State::Absent
+        } else if self.unreachable && e.st.chain.is_none() {
+            State::Unavailable(tr("Orbiters can't be reached for your devices right now.").to_string())
+        } else {
+            match e.st.status {
+                Standing::Member => State::Member,
+                Standing::Removed => State::Removed,
+                Standing::Mismatch => State::Mismatch,
+                Standing::Replaced => State::Replaced,
+                Standing::Outside if self.capable.is_none() => State::Connecting,
+                Standing::Outside if e.st.log_exists => State::Outside,
+                Standing::Outside => State::NoLog,
+            }
+        };
+        let devices = e
+            .roster()
+            .into_iter()
+            .filter(|d| *d != me)
+            .map(|d| Shown {
+                id: d.to_string(),
+                name: name_of_id(&d),
+                platform: names.get(&d.to_string()).map(|(_, p)| p.clone()).unwrap_or_default(),
+                link: self.direct.as_ref().and_then(|l| l.line(&d)),
+            })
+            .collect();
+        let joining = e.st.pairings.iter().rev().find(|p| p.role == Role::New && !p.done).map(|p| Joining { sid: b64(&p.sid), approver: p.approver.map(|a| name_of_id(&a)), code: p.code(), confirmed: p.pressed, broken: p.broken });
+        let mut requests: Vec<Request> = e
+            .st
+            .pairings
+            .iter()
+            .filter(|p| p.role == Role::Approver && !p.done && !p.broken)
+            .map(|p| Request { sid: b64(&p.sid), id: p.new_device.to_string(), name: p.name.clone(), platform: p.platform.clone(), code: p.code(), comparing: p.transcript.is_none(), added: p.pressed })
+            .collect();
+        requests.extend(self.offers.iter().map(|s| Request { sid: b64(&s.id), id: s.new_device.to_string(), name: s.name.clone(), platform: s.platform.clone(), code: None, comparing: false, added: false }));
+        let reset = e.st.pending_reset.as_ref().map(|p| ResetView {
+            name: p.name.clone(),
+            short_id: p.by.to_string()[..6].to_string(),
+            effective_at: p.effective_at,
+            own: e.st.own_genesis.as_ref().is_some_and(|(g, _)| g.hash(&e.ctx) == p.genesis),
+            genesis: b64(&p.genesis),
+        });
+        Status {
+            state,
+            generation: self.generation,
+            this_id: me.to_string(),
+            this_name: name_of(&self.ctl.view().settings.devices.name),
+            devices,
+            joining,
+            requests,
+            reset,
+            code_for: self.code_for,
+            not_synced: e.st.outbox.len() + e.st.parked.len(),
+            paused: !e.may_pair(now),
+            busy: self.busy,
+            this_link: self.direct.as_ref().and_then(|l| l.this_line()),
+            offered: Some(self.capable != Some(false)),
+            unsaved: self.unsaved.load(Ordering::SeqCst),
+            parked: e.parked().iter().map(|(p, why)| crate::devices::Parked { kind: p.kind.clone(), why: why.clone() }).collect(),
+            held_back: self.held_back,
+        }
+    }
+}
+
+/// The journal of an account's engine: its sealed file, written whole (atomically) at every point the engine asks. A failed
+/// write is said (the engine sends nothing it could not keep).
+fn journal(account: String, key: DeviceKey, intents: Arc<Mutex<Vec<Intent>>>, unsaved: Arc<AtomicBool>) -> impl FnMut(&Kept) -> Result<(), Fail> + Send + 'static {
+    move |st: &Kept| {
+        let i = intents.locked().clone();
+        match write_file(&account, &key, st, &i) {
+            Ok(()) => {
+                unsaved.store(false, Ordering::SeqCst);
+                Ok(())
+            }
+            Err(e) => {
+                orbiters_core::log_warn!("devices: the devices' file could not be kept ({e})", e = e); // i18n: not shown (the log)
+                unsaved.store(true, Ordering::SeqCst);
+                Err(Fail::Stopped)
+            }
+        }
+    }
+}
+
+fn grant(op: CodeOp) -> GrantOp {
+    match op {
+        CodeOp::Genesis => GrantOp::Genesis,
+        CodeOp::Reset => GrantOp::Reset,
+    }
+}
+
+/// The actor's thread: messages in order, a turn after each batch and at least every [`TICK`] (longer after failures).
+fn run(mut actor: Actor, rx: mpsc::Receiver<Msg>) {
+    actor.turn();
+    loop {
+        let wait = if actor.failures > 0 { TICK.saturating_mul(1 << actor.failures.min(3)).min(RETRY_MOST) } else { TICK };
+        // A change of the link's status asks for the view only, not a turn (no request to Orbiters).
+        let mut view_only = true;
+        match rx.recv_timeout(wait) {
+            Ok(msg) => {
+                view_only &= matches!(msg, Msg::Link(crate::device_link::ToActor::Show));
+                if !actor.handle(msg) {
+                    return;
+                }
+                while let Ok(msg) = rx.try_recv() {
+                    view_only &= matches!(msg, Msg::Link(crate::device_link::ToActor::Show));
+                    if !actor.handle(msg) {
+                        return;
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => view_only = false,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        if !actor.current() {
+            return;
+        }
+        if view_only {
+            actor.show();
+        } else {
+            actor.turn();
+        }
+    }
+}
+
+impl Controller {
+    /// Starts the devices' supervisor: it asks whether Orbiters offers devices to the account signed in (whatever the switch
+    /// says), and starts the account's actor while the switch is on and it is offered; stops it otherwise.
+    pub(super) fn start_devices(self: &Shared) {
+        let ctl = self.clone();
+        let rest = self.rest("devices", |s| (s.settings.devices.sync, s.account.member.clone())); // i18n: not shown (a loop's name)
+        std::thread::Builder::new()
+            .name("devices".into()) // i18n: not shown (a thread's name)
+            .spawn(move || loop {
+                if ctl.devices.locked().stop {
+                    ctl.devices_stop_actor();
+                    return;
+                }
+                let again = ctl.devices_supervise();
+                rest.wait(again);
+            })
+            .or_log("a thread could not be started");
+    }
+
+    /// The capability of the account signed in, asked at most hourly (none: not known yet, or Orbiters unreachable).
+    fn devices_offered(&self, account: &str, api: &orbiters_core::account::Api, token: &str) -> Option<bool> {
+        let now = super::unix_ms();
+        if let Some((a, offered, at)) = self.devices.locked().offered.clone() {
+            if a == account && now.saturating_sub(at) < CAPABILITY_EVERY_MS {
+                return Some(offered);
+            }
+        }
+        #[cfg(test)]
+        let offered = match self.devices.locked().test_server.clone() {
+            Some(t) => {
+                let member = account.split_once('/').and_then(|(_, m)| m.parse().ok()).unwrap_or(0);
+                t.calls.locked().push((member, "capability")); // i18n: not shown (a test's log)
+                std::thread::sleep(Duration::from_millis(t.delay_ms.load(Ordering::SeqCst)));
+                t.offered.load(Ordering::SeqCst)
+            }
+            None => return None,
+        };
+        #[cfg(not(test))]
+        let offered = {
+            let remote = Remote::new(AnyTransport(Box::new(https(api, token))), DeviceKey::generate());
+            remote.capable().ok()?
+        };
+        let _ = (api, token);
+        self.devices.locked().offered = Some((account.to_string(), offered, now));
+        Some(offered)
+    }
+
+    /// Who is signed in to Orbiters, read in one step with the identity's epoch (B1): the account ("production/42"), its
+    /// environment and member, the API and the credential. None for nobody and while who it is is not known.
+    fn devices_identity(&self) -> Option<(u64, String, Ctx, orbiters_core::account::Api, String)> {
+        let epoch = self.identity_epoch();
+        let (server, account) = self.member_of(epoch)?;
+        let user = account.user.as_deref().map(str::trim).filter(|u| !u.is_empty())?.to_string();
+        let (key, ctx) = account_key(&format!("{}{user}", crate::member::prefix(server)))?;
+        Some((epoch, key, ctx, orbiters_core::account::Api::new(server), account.token))
+    }
+
+    /// The actor wanted now: none (off, signed out, not here, not offered), or the account's; started or kept. When to look
+    /// again on its own (the capability is asked again hourly). An actor of another identity is retired — its thread ended —
+    /// BEFORE anything about the next account is asked (B1).
+    fn devices_supervise(self: &Shared) -> Option<Duration> {
+        let snap = self.view();
+        let publish = |state: State, offered: Option<bool>| {
+            self.update_if(|s| {
+                let next = Status { state: state.clone(), offered, ..Default::default() };
+                let changed = s.devices != next;
+                s.devices = next;
+                changed
+            });
+        };
+        self.devices_keep_unkept();
+        if !HERE.devices {
+            self.devices_retire();
+            publish(State::Absent, Some(false));
+            return None;
+        }
+        let who = self.devices_identity();
+        let wanted = who.as_ref().filter(|_| snap.settings.devices.sync).map(|w| w.1.clone());
+        if self.devices.locked().actor.as_ref().is_some_and(|h| Some(&h.account) != wanted.as_ref()) {
+            self.devices_retire();
+        }
+        let Some((epoch, account, ctx, api, token)) = who else {
+            self.devices_retire();
+            publish(if snap.settings.devices.sync { State::SignedOut } else { State::Off }, None);
+            return None;
+        };
+        let offered = self.devices_offered(&account, &api, &token);
+        // Someone else signed in while Orbiters was asked: looked at again, now.
+        if self.identity_epoch() != epoch {
+            return Some(Duration::from_millis(50));
+        }
+        let hourly = Some(Duration::from_millis(CAPABILITY_EVERY_MS));
+        if !snap.settings.devices.sync || offered != Some(true) {
+            self.devices_retire();
+            let state = match offered {
+                Some(false) => State::Absent,
+                None if snap.settings.devices.sync => State::Unavailable(tr("Orbiters can't be reached for your devices right now.").to_string()),
+                _ => State::Off,
+            };
+            publish(state, offered);
+            return if offered.is_none() { Some(RETRY_MOST) } else { hourly };
+        }
+        if self.devices.locked().actor.as_ref().is_some_and(|h| h.account == account) {
+            return hourly;
+        }
+        self.devices_retire();
+        let name = name_of(&snap.settings.devices.name);
+        #[cfg(test)]
+        let make: MakeLink = match self.devices.locked().test_server.clone() {
+            Some(t) => {
+                let c = ctx.clone();
+                Box::new(move |key: &DeviceKey| Box::new(tests::Slow { conn: t.srv.conn(&c, key.id()), delay_ms: t.delay_ms.clone(), calls: t.calls.clone(), member: c.member }) as Box<dyn Link>)
+            }
+            None => return hourly,
+        };
+        #[cfg(not(test))]
+        let make: MakeLink = {
+            let (api, token) = (api.clone(), token.clone());
+            Box::new(move |key: &DeviceKey| Box::new(Remote::new(AnyTransport(Box::new(https(&api, &token))), DeviceKey::from_bytes(&key.to_bytes())).named(&name)) as Box<dyn Link>)
+        };
+        #[cfg(test)]
+        let _ = &name;
+        let events = (!cfg!(test)).then(|| (format!("{}/events", api.url("n4n0/devices")), token)); // i18n: not shown (a path)
+        self.devices_spawn(account, ctx, make, events);
+        hourly
+    }
+
+    /// Retires the actor: its connection fenced (every call fails at once), told to stop, and its thread waited for — so nothing
+    /// of it can run once this returns (B1). Not from the actor's own thread.
+    fn devices_retire(&self) {
+        let (handle, thread) = {
+            let mut rt = self.devices.locked();
+            (rt.actor.take(), rt.retiring.take())
+        };
+        if let Some(h) = handle {
+            h.fence.store(true, Ordering::SeqCst);
+            let _ = h.tx.send(Msg::Stop);
+        }
+        if let Some(t) = thread {
+            if t.thread().id() != std::thread::current().id() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    /// An actor that ended is no longer registered (if it still is): the next supervision, or "Try again", starts a fresh one (B7).
+    fn devices_deregister(&self, generation: u64) {
+        let mut rt = self.devices.locked();
+        if rt.actor.as_ref().is_some_and(|h| h.generation == generation) {
+            rt.actor = None;
+        }
+    }
+
+    /// Starts an actor for `account` on its own thread (the previous one was retired: its thread ended), which reads the file —
+    /// an unreadable one stops it there, never replaced (S08), and deregistered (B7).
+    fn devices_spawn(self: &Shared, account: String, ctx: Ctx, make: MakeLink, events: Option<(String, String)>) {
+        let (tx, rx) = mpsc::channel();
+        let fence = Arc::new(AtomicBool::new(false));
+        let (generation, previous) = {
+            let mut rt = self.devices.locked();
+            rt.generation += 1;
+            rt.actor = Some(Handle { tx: tx.clone(), generation: rt.generation, account: account.clone(), fence: fence.clone() });
+            rt.known_watches = None;
+            (rt.generation, rt.retiring.take())
+        };
+        self.update_if(|s| {
+            let next = Status { state: State::Connecting, generation, offered: Some(true), ..Default::default() };
+            let changed = s.devices != next;
+            s.devices = next;
+            changed
+        });
+        let session = Arc::new(Mutex::new(None));
+        let ctl = self.clone();
+        let thread_session = session.clone();
+        let thread = std::thread::Builder::new()
+            .name("devices-actor".into()) // i18n: not shown (a thread's name)
+            .spawn(move || {
+                if let Some(previous) = previous {
+                    let _ = previous.join();
+                }
+                #[cfg(test)]
+                let unreadable = ctl.devices.locked().test_server.as_ref().is_some_and(|t| t.fail_read.load(Ordering::SeqCst));
+                #[cfg(not(test))]
+                let unreadable = false;
+                let read = if unreadable { Err("locked by another program (test)".to_string()) } else { read_file(&account) }; // i18n: not shown (the log)
+                let file = match read {
+                    Ok(file) => file,
+                    Err(e) => {
+                        orbiters_core::log_warn!("devices: this account's devices file could not be read ({e})", e = e); // i18n: not shown (the log)
+                        ctl.devices_deregister(generation);
+                        ctl.update_if(|s| {
+                            let next = Status { state: State::Unavailable(tr("This computer's copy of your devices could not be read. Nothing was replaced; try again later.").to_string()), generation, offered: Some(true), ..Default::default() };
+                            let changed = s.devices != next;
+                            s.devices = next;
+                            changed
+                        });
+                        return;
+                    }
+                };
+                run(Actor::new(ctl.clone(), account, ctx, generation, fence, make, file, thread_session), rx);
+                ctl.devices_deregister(generation);
+            });
+        match thread {
+            Ok(t) => self.devices.locked().retiring = Some(t),
+            Err(e) => {
+                orbiters_core::log_warn!("devices: a thread could not be started ({e})", e = e); // i18n: not shown (the log)
+                self.devices_deregister(generation);
+            }
+        }
+        if let Some((url, token)) = events {
+            self.devices_follow(generation, tx, session, url, token);
+        }
+        // What is here now, offered once as start-up values (never over what the mailbox has: B2).
+        self.devices_publish_all();
+    }
+
+    /// The device's event stream: each event is a hint to catch up; a stream opened again means read everything.
+    fn devices_follow(self: &Shared, generation: u64, tx: mpsc::Sender<Msg>, session: Arc<Mutex<Option<String>>>, url: String, token: String) {
+        let ctl = self.clone();
+        std::thread::Builder::new()
+            .name("devices-stream".into()) // i18n: not shown (a thread's name)
+            .spawn(move || {
+                let current = || ctl.devices.locked().actor.as_ref().is_some_and(|h| h.generation == generation);
+                let mut failures = 0u32;
+                while current() {
+                    let Some(s) = session.locked().clone() else {
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    };
+                    let headers = [("X-Orbiters-Device-Session", s.as_str())]; // i18n: not shown (a header)
+                    let opened = tx.send(Msg::Resync).is_ok();
+                    let followed = super::event_stream::follow_with(&url, &token, &headers, STREAM_IDLE, EVENT_MOST, current, |_, _| tx.send(Msg::Sync).is_ok());
+                    if !opened || !current() {
+                        return;
+                    }
+                    failures = if followed.is_ok() { 0 } else { failures + 1 };
+                    std::thread::sleep(Duration::from_secs(5).saturating_mul(1 << failures.min(5)).min(RETRY_MOST));
+                }
+            })
+            .or_log("a thread could not be started");
+    }
+
+    /// The current actor is asked to stop (the service quits): fenced and told, not waited for.
+    fn devices_stop_actor(&self) {
+        let mut rt = self.devices.locked();
+        if let Some(h) = rt.actor.take() {
+            h.fence.store(true, Ordering::SeqCst);
+            let _ = h.tx.send(Msg::Stop);
+        }
+    }
+
+    // ---- Notes: what is done here, kept before the hook returns (B3) ------------------------------------------------------
+
+    /// Keeps a change made here for `account`'s other devices, with a new operation id, then wakes the account's actor. Kept
+    /// only while devices are offered to that account and switched on; the disk refusing is said, and the change tried again
+    /// with the next one and at each supervision.
+    fn devices_note(&self, account: Option<String>, note: Note) {
+        if !self.view().settings.devices.sync {
+            return;
+        }
+        let Some(account) = account else { return };
+        let offered = {
+            let rt = self.devices.locked();
+            rt.actor.as_ref().is_some_and(|h| h.account == account) || rt.offered.as_ref().is_some_and(|(a, o, _)| *a == account && *o)
+        };
+        if !offered {
+            orbiters_core::log_info!("devices: a change made while devices are not offered to this account was not kept"); // i18n: not shown (the log)
+            return;
+        }
+        self.devices_keep_unkept();
+        let op = Engine::op_id();
+        match self.devices_keep_note(&account, &op, &note) {
+            Ok(()) => self.devices_wake(&account),
+            Err(f) => {
+                orbiters_core::log_warn!("devices: a change could not be kept ({f})", f = f); // i18n: not shown (the log)
+                self.devices.locked().unkept.push((account, op, note));
+                self.notify(NoticeKind::Error, fail_text(&f));
+            }
+        }
+    }
+
+    /// The notes the disk refused before, kept again (in order) when it takes them.
+    fn devices_keep_unkept(&self) {
+        let unkept = std::mem::take(&mut self.devices.locked().unkept);
+        let mut woken = Vec::new();
+        let mut rest = Vec::new();
+        for (account, op, note) in unkept {
+            if !rest.is_empty() || self.devices_keep_note(&account, &op, &note).is_err() {
+                rest.push((account, op, note));
+            } else if !woken.contains(&account) {
+                woken.push(account);
+            }
+        }
+        if !rest.is_empty() {
+            let mut rt = self.devices.locked();
+            rest.append(&mut rt.unkept);
+            rt.unkept = rest;
+        }
+        for account in woken {
+            self.devices_wake(&account);
+        }
+    }
+
+    fn devices_wake(&self, account: &str) {
+        let rt = self.devices.locked();
+        if let Some(h) = rt.actor.as_ref().filter(|h| h.account == account) {
+            let _ = h.tx.send(Msg::Notes);
+        }
+    }
+
+    /// One note appended to the account's notes file (sealed, written whole and atomically).
+    fn devices_keep_note(&self, account: &str, op: &str, note: &Note) -> Result<(), Fail> {
+        let _one = NOTES_LOCK.locked();
+        let mut notes = self.devices_notes_of(account);
+        if notes.iter().any(|(o, _)| o == op) {
+            return Ok(());
+        }
+        if notes.len() >= NOTES_MOST {
+            return Err(Fail::Refused("outbox_full".into()));
+        }
+        notes.push((op.to_string(), note.clone()));
+        self.devices_write_notes(account, notes)
+    }
+
+    /// The notes kept for `account` (none when unreadable: said in the log; the file is left as it is).
+    fn devices_notes_of(&self, account: &str) -> Vec<(String, Note)> {
+        match notes_file_of(account) {
+            None => {
+                #[cfg(test)]
+                {
+                    if tests::FAIL_NOTES.with(|f| f.get()) {
+                        return Vec::new();
+                    }
+                    return self.devices.locked().notes_mem.get(account).cloned().unwrap_or_default();
+                }
+                #[cfg(not(test))]
+                Vec::new()
+            }
+            Some(path) => match orbiters_core::sealed::read::<NotesFile>(&path, NOTES_ENTROPY) {
+                Ok(f) => f.filter(|f| f.account == account).map(|f| f.notes).unwrap_or_default(),
+                Err(e) => {
+                    orbiters_core::log_warn!("devices: the notes file could not be read ({e:#})", e = e); // i18n: not shown (the log)
+                    Vec::new()
+                }
+            },
+        }
+    }
+
+    fn devices_write_notes(&self, account: &str, notes: Vec<(String, Note)>) -> Result<(), Fail> {
+        match notes_file_of(account) {
+            None => {
+                #[cfg(test)]
+                {
+                    if tests::FAIL_NOTES.with(|f| f.get()) {
+                        return Err(Fail::Stopped);
+                    }
+                    self.devices.locked().notes_mem.insert(account.to_string(), notes);
+                }
+                let _ = notes;
+                Ok(())
+            }
+            Some(path) => {
+                let file = NotesFile { account: account.to_string(), notes };
+                orbiters_core::sealed::write(&path, &file, NOTES_ENTROPY).map_err(|e| {
+                    orbiters_core::log_warn!("devices: the notes file could not be written ({e:#})", e = e); // i18n: not shown (the log)
+                    Fail::Stopped
+                })
+            }
+        }
+    }
+
+    /// The notes now in the engine's journal, out of the notes file (others appended meanwhile stay).
+    fn devices_drop_notes(&self, account: &str, done: &[String]) {
+        if done.is_empty() {
+            return;
+        }
+        let _one = NOTES_LOCK.locked();
+        let notes: Vec<_> = self.devices_notes_of(account).into_iter().filter(|(o, _)| !done.contains(o)).collect();
+        if let Err(f) = self.devices_write_notes(account, notes) {
+            // Kept twice is harmless: each note's operation id makes it a no-op the second time.
+            orbiters_core::log_warn!("devices: the notes file could not be trimmed ({f})", f = f); // i18n: not shown (the log)
+        }
+    }
+
+    /// At an actor's start: the invites on show and the friend alerts here, offered to it as start-up values (B2).
+    fn devices_publish_all(&self) {
+        let s = self.view();
+        let mut inventory = Inventory::default();
+        if let Some(vrchat) = shown_account(&s) {
+            inventory.invites = s.launcher.invites.iter().map(|i| (i.clone(), vrchat.clone())).collect();
+        }
+        inventory.watches = watch_map(&s.friend_watch.watches);
+        let mut rt = self.devices.locked();
+        rt.known_watches = Some(inventory.watches.clone());
+        if let Some(h) = rt.actor.as_ref() {
+            let _ = h.tx.send(Msg::Inventory(inventory));
+        }
+    }
+
+    /// The published state changed: invites that arrived here go to the other devices, under the Orbiters account that
+    /// snapshot was published for (never relabelled with whoever is signed in by the time this runs: B1).
+    pub(super) fn devices_observe(&self, previous: &Snapshot, published: &Snapshot) {
+        if !published.settings.devices.sync || orbiters_core::slice::Slice::same(&previous.launcher, &published.launcher) {
+            return;
+        }
+        let Some(vrchat) = shown_account(published) else { return };
+        let orbiters = published.account.member.clone();
+        for invite in &published.launcher.invites {
+            if !previous.launcher.invites.iter().any(|i| i.id == invite.id) {
+                self.devices_note(orbiters.clone(), Note::InviteReceived { invite: invite.clone(), account: vrchat.clone() });
+            }
+        }
+    }
+
+    /// A boop put away here.
+    pub(super) fn devices_dismissed(&self, boop: &str) {
+        self.devices_note(self.devices_identity().map(|w| w.1), Note::Dismissed { source: format!("boop:{boop}") }); // i18n: not shown (a key)
+    }
+
+    /// An invite or a request hidden here (and at VRChat when this device had a session for it), with the VRChat account it
+    /// was hidden under, taken where it happened (F12, B1).
+    pub(super) fn devices_invite_hidden(&self, id: &str, at_vrchat: bool, vrchat: Option<String>) {
+        let vrchat = vrchat.or_else(|| shown_account(&self.view()));
+        self.devices_note(self.devices_identity().map(|w| w.1), Note::InviteHidden { id: id.to_string(), at_vrchat, account: vrchat });
+    }
+
+    /// The friend alerts as kept here now: what changed since they were last sent or applied, alert by alert.
+    pub(super) fn devices_watches(&self, watches: &[Watch]) {
+        let current = watch_map(watches);
+        let known = std::mem::replace(&mut self.devices.locked().known_watches, Some(current.clone()));
+        // Nothing known yet to compare with: not a change of the person's, but what is here, offered as start-up values (B2).
+        let Some(known) = known else {
+            let rt = self.devices.locked();
+            if let Some(h) = rt.actor.as_ref() {
+                let _ = h.tx.send(Msg::Inventory(Inventory { watches: current, invites: Vec::new() }));
+            }
+            return;
+        };
+        let account = self.devices_identity().map(|w| w.1);
+        for (source, body) in &current {
+            if known.get(source) != Some(body) {
+                self.devices_note(account.clone(), Note::WatchSet { source: source.clone(), body: body.clone() });
+            }
+        }
+        for source in known.keys().filter(|s| !current.contains_key(*s)) {
+            self.devices_note(account.clone(), Note::WatchGone { source: source.clone() });
+        }
+    }
+
+    /// A press in Settings, My devices: to the current actor, if it is the one whose view the press was made on.
+    pub fn devices_command(self: &Shared, command: Command) {
+        let rt = self.devices.locked();
+        match rt.actor.as_ref() {
+            Some(h) if h.generation == command.generation => {
+                let retry = command.action == Action::Retry;
+                if h.tx.send(Msg::Act(command.action)).is_err() {
+                    // Its thread is gone: deregistered, and a fresh one started (B7).
+                    let generation = h.generation;
+                    drop(rt);
+                    self.devices_deregister(generation);
+                    if retry {
+                        self.devices.locked().offered = None;
+                    }
+                    self.rests.wake_all();
+                }
+            }
+            Some(_) => {
+                drop(rt);
+                self.notify(NoticeKind::Info, tr("Your devices' view changed meanwhile. Look again, then press once more."));
+            }
+            // No actor (it ended, or is not offered): asked again from the start — the capability too (B5, B7).
+            None if command.action == Action::Retry => {
+                drop(rt);
+                self.devices.locked().offered = None;
+                self.rests.wake_all();
+            }
+            None => {}
+        }
+    }
+
+    /// Ends the devices' threads (the service quits).
+    pub(super) fn stop_devices(&self) {
+        self.devices.locked().stop = true;
+        self.devices_stop_actor();
+    }
+
+    /// Tests: an actor of this controller for the account signed in now, on `link`, not started on a thread: the test pumps it.
+    #[cfg(test)]
+    pub(super) fn devices_actor_for_tests(self: &Shared, make: MakeLink) -> (Actor, mpsc::Receiver<Msg>) {
+        let (account, ctx) = account_of(&self.view()).expect("signed in");
+        let (tx, rx) = mpsc::channel();
+        let fence = Arc::new(AtomicBool::new(false));
+        let generation = {
+            let mut rt = self.devices.locked();
+            rt.generation += 1;
+            rt.actor = Some(Handle { tx, generation: rt.generation, account: account.clone(), fence: fence.clone() });
+            rt.offered = Some((account.clone(), true, super::unix_ms()));
+            rt.known_watches = Some(watch_map(&self.view().friend_watch.watches));
+            rt.generation
+        };
+        (Actor::new(self.clone(), account, ctx, generation, fence, make, None, Arc::new(Mutex::new(None))), rx)
+    }
+}
+
+#[cfg(test)]
+#[path = "devices_tests.rs"]
+mod tests;

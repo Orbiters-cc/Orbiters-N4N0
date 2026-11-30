@@ -6,6 +6,12 @@
 //! end ([`spring`]): past it in proportion to its speed, then home in about half a second, never beyond its end the other way. A trackpad's
 //! scroll ([`Trackpad`]) goes with the fingers and macOS's momentum one to one within the ends; the spring takes over from the momentum as
 //! it reaches an end, and what is left of that momentum is ignored.
+//!
+//! What a real trackpad says, and when (Enzo, on 0.3.13-dev.10, with his own hands: "it stays stuck at the top of the stretch"): the fingers laid (MayBegin,
+//! nothing in it), moving (Began, Changed), lifted (Ended, nothing in it; Cancelled if they never moved), then macOS's momentum only if they left with speed
+//! (Began a few milliseconds after their Ended, Changed, Ended), cut short with no end of it said when fingers are laid again. Lifted held still, **nothing more
+//! comes at all**: the spring then runs on the loop's own frames. An event may also never reach the list (it went to whatever window was under the pointer, or
+//! came while the mouse was not ours): a list that hears nothing more of what holds it for [`FINGERS_LOST`] is let go, past its end too.
 
 use std::time::{Duration, Instant};
 
@@ -83,10 +89,11 @@ pub enum Moved {
 }
 
 /// A trackpad's scroll under way: where the fingers and the momentum have taken the list (past its ends too, what the band shows less of),
-/// how fast what shows goes, since when the fingers are off with no momentum yet, and when it was last heard of.
+/// where that showed it, how fast what shows goes, since when the fingers are off with no momentum yet, and when it was last heard of.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glide {
     pub raw: f32,
+    shown: f32,
     speed: f32,
     moved: Option<(Instant, f32)>,
     lifted: Option<Instant>,
@@ -102,10 +109,12 @@ pub struct Trackpad {
 }
 
 /// How long after the fingers lift macOS's momentum may take to begin; how long momentum, or fingers at rest on the trackpad, may say nothing
-/// before the scroll is taken to be over (an end that never came).
+/// before the scroll is taken to be over (an end that never came: it went to another window, or was read while the mouse was not ours). Fingers held
+/// still past an end for longer than this find it springing home under them, and their next movement takes it on from where it shows: a list never rests
+/// stretched for longer once nothing is heard of what holds it (Enzo, on 0.3.13-dev.10: "it stays stuck at the top of the stretch"; 1.5 s there).
 const MOMENTUM_COMES: Duration = Duration::from_millis(60);
 const MOMENTUM_LOST: Duration = Duration::from_millis(400);
-const FINGERS_LOST: Duration = Duration::from_millis(1500);
+pub const FINGERS_LOST: Duration = Duration::from_millis(400);
 /// How long a speed is measured over: the last moments of it, as what counts is how it left the fingers.
 const SPEED_OVER: f32 = 0.03;
 
@@ -137,9 +146,18 @@ impl Trackpad {
             Scrolled::Fingers => self.bounced = false,
             _ => {}
         }
+        // Moved by another hand since (the button, the wheel, the spring): on from where it shows, never back to where the fingers had it before.
+        if self.glide.is_some_and(|g| (g.shown - shown).abs() > 0.01) {
+            self.glide = None;
+        }
+        // Fingers lifting from no scroll of ours (it is over already: let go past an end, nothing more was heard of it, or another hand took the list; or a thumb
+        // that rested on a MacBook's trackpad through a drag of its button): nothing, above all no throw stopped and nothing taken back to where they were laid.
+        if how == Scrolled::Lifted && by == 0.0 && self.glide.is_none() {
+            return Moved::Nothing;
+        }
         // (laid on a list that moves, it stops where it shows: past its end too)
         let from = if elastic { unband(shown, max, length) } else { shown.clamp(0.0, max) };
-        let glide = self.glide.get_or_insert(Glide { raw: from, speed: 0.0, moved: None, lifted: None, momentum: false, last: now });
+        let glide = self.glide.get_or_insert(Glide { raw: from, shown, speed: 0.0, moved: None, lifted: None, momentum: false, last: now });
         glide.last = now;
         glide.momentum = how == Scrolled::Momentum;
         glide.lifted = (how == Scrolled::Lifted).then_some(glide.lifted.unwrap_or(now));
@@ -150,6 +168,7 @@ impl Trackpad {
         // (the momentum's speed up to its end, where it went one to one; the fingers' as what shows went)
         let inside = glide.speed;
         glide.measure(to, now);
+        glide.shown = to;
         let past = glide.raw < 0.0 || glide.raw > max;
         // Carried into its end by the momentum, or let go past it: the spring has it, at the speed it had, and the rest of the momentum is
         // nothing.
@@ -161,8 +180,8 @@ impl Trackpad {
         Moved::To(to)
     }
 
-    /// Ends the scroll under way when it is over by what was heard: the fingers left with no momentum after them, or nothing more came of it.
-    /// Whether one ended.
+    /// Ends the scroll under way when it is over by what was heard: the fingers left with no momentum after them, or nothing more came of it
+    /// ([`FINGERS_LOST`]). Whether one ended.
     pub fn expire(&mut self, now: Instant) -> bool {
         let over = self.glide.is_some_and(|g| {
             let quiet = now.saturating_duration_since(g.last);
@@ -177,6 +196,133 @@ impl Trackpad {
     /// The fingers or the momentum have the list now.
     pub fn holds(&self) -> bool {
         self.glide.is_some()
+    }
+
+    /// Another hand took the list (the button pressed on it): the scroll under way is nothing now, and so is what is left of macOS's momentum, until the fingers
+    /// come back.
+    pub fn taken(&mut self) {
+        *self = Trackpad { glide: None, bounced: true };
+    }
+}
+
+/// What moved a list in one scroll of it ([`Trace`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    Trackpad,
+    Drag,
+}
+
+/// What keeps a list from coming home by itself, for [`Trace::frame`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder {
+    Nothing,
+    Button,
+    Trackpad,
+    Picture,
+}
+
+/// How long a list may be away from its rest after the last thing heard of its scroll before its line says so (it should never be: a list comes home in well under a
+/// second).
+const NOT_HOME: Duration = Duration::from_secs(3);
+
+/// A numbers-only account of one scroll of a list, for `vr-test.log`, so that what a real hand did can be read afterwards (nothing of what the list shows, nor whose it
+/// is): which of a trackpad's phases were heard, how many events moved nothing, how many ends were read while the mouse was not ours, how far it was asked to go, how far
+/// past its end it showed, when and where the spring took it (or the throw: the drag let go), when nothing more was heard of a scroll whose end never came, and when
+/// it was home and at rest; or, still away 3 s after the last of it, what held it. Times in seconds from its first event.
+#[derive(Clone, Debug, Default)]
+pub struct Trace {
+    by: Option<By>,
+    began: Option<Instant>,
+    heard: Option<Instant>,
+    /// Fingers, lifted, momentum, over.
+    phases: [u32; 4],
+    last: Option<Scrolled>,
+    nothing: u32,
+    unheard: u32,
+    asked: f32,
+    furthest: f32,
+    let_go: Option<(f32, f32, f32)>,
+    lost: Option<f32>,
+}
+
+impl Trace {
+    fn since(&self, now: Instant) -> f32 {
+        self.began.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32())
+    }
+
+    fn begin(&mut self, by: By, now: Instant) {
+        if self.by.is_some_and(|was| was != by) {
+            *self = Trace::default();
+        }
+        self.by = Some(by);
+        self.began.get_or_insert(now);
+        self.heard = Some(now);
+    }
+
+    /// A trackpad's event, `by` its units towards the list's end, as `how` says.
+    pub fn heard(&mut self, how: Scrolled, by: f32, now: Instant) {
+        self.begin(By::Trackpad, now);
+        self.phases[how as usize] += 1;
+        self.last = Some(how);
+        self.asked += by;
+    }
+
+    /// The trackpad's event moved nothing (the momentum after the spring took the list, fingers lifting from no scroll of ours).
+    pub fn nothing(&mut self) {
+        self.nothing += 1;
+    }
+
+    /// A trackpad's end read in a turn the mouse was not ours (handed on all the same, with nothing in it).
+    pub fn unheard(&mut self) {
+        self.unheard += 1;
+    }
+
+    /// The button pressed on the list, and the list where the pointer has it since.
+    pub fn dragged(&mut self, by: f32, now: Instant) {
+        self.begin(By::Drag, now);
+        self.asked += by;
+    }
+
+    /// The spring (or the throw) has the list from now: `past` its end by so much, at `speed`.
+    pub fn let_go(&mut self, past: f32, speed: f32, now: Instant) {
+        if self.by.is_some() {
+            self.let_go = Some((self.since(now), past, speed));
+            self.heard = Some(now);
+        }
+    }
+
+    /// The scroll under way was ended by nothing more heard of it (its end never came), past its end by `past`.
+    pub fn expired(&mut self, past: f32, now: Instant) {
+        if self.by == Some(By::Trackpad) && !matches!(self.last, Some(Scrolled::Lifted | Scrolled::Over)) {
+            self.lost = Some(self.since(now));
+            if past != 0.0 && self.let_go.is_none() {
+                self.let_go = Some((self.since(now), past, 0.0));
+            }
+        }
+    }
+
+    /// The list shows `past` its end now; `rests`: nothing has it and it is at rest within its ends; `holder`: what keeps it from coming home by itself. At rest after
+    /// a scroll, its line; still away long after the last of it, its line too, with what held it.
+    pub fn frame(&mut self, past: f32, rests: bool, holder: Holder, now: Instant) -> Option<String> {
+        let heard = self.heard?;
+        if past.abs() > self.furthest.abs() {
+            self.furthest = past;
+        }
+        let stuck = !rests && now.saturating_duration_since(heard) >= NOT_HOME;
+        if !rests && !stuck {
+            return None;
+        }
+        let [fingers, lifted, momentum, over] = self.phases;
+        let let_go = self.let_go.map_or_else(|| "-".to_string(), |(at, past, speed)| format!("{at:.2} s {past:.1} past at {speed:.0}/s"));
+        let lost = self.lost.map_or_else(|| "-".to_string(), |at| format!("{at:.2} s"));
+        let by = if self.by == Some(By::Drag) { "drag" } else { "trackpad" };
+        let home = if stuck { format!("NOT home {:.2} s after the last of it, {past:.1} past, held by {holder:?}", now.saturating_duration_since(heard).as_secs_f32()) } else { format!("home {:.2} s", self.since(now)) };
+        let line = format!(
+            "scroll: {by}, fingers {fingers} lifted {lifted} momentum {momentum} over {over}, moved nothing {}, ends read while the mouse was not ours {}, asked {:.1} units, furthest past {:.1}, let go {let_go}, end never heard {lost}, {home}",
+            self.nothing, self.unheard, self.asked, self.furthest
+        ); // i18n: not shown (a log's line)
+        *self = Trace::default();
+        Some(line)
     }
 }
 
@@ -228,6 +374,48 @@ mod tests {
         assert_eq!(b, (-5.0, 0.0), "at its end at rest, it stays");
     }
 
+    /// The list moved by another hand (a drag, the wheel, a spring) while a trackpad's scroll was under way: its next event goes on from where the list shows, not from where
+    /// the fingers had it before (a thumb resting on a MacBook's trackpad through a drag of its button, then lifted, took the list back to before the drag).
+    #[test]
+    fn a_trackpad_goes_on_from_where_the_list_shows() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut pad = Trackpad::default();
+        assert_eq!(pad.event(500.0, 10.0, Scrolled::Fingers, 1000.0, 500.0, true, at(0)), Moved::To(510.0));
+        assert_eq!(pad.event(200.0, 10.0, Scrolled::Fingers, 1000.0, 500.0, true, at(8)), Moved::To(210.0));
+        // Lifted, nothing in it, after the list was taken past its start by another hand: nothing of the fingers holds it, nothing takes it back, and the spring has it.
+        assert_eq!(pad.event(-30.0, 0.0, Scrolled::Lifted, 1000.0, 500.0, true, at(16)), Moved::Nothing);
+        assert!(!pad.holds());
+        // A thumb that rested through a drag of the button, lifted: nothing, the throw goes on.
+        let mut pad = Trackpad::default();
+        assert_eq!(pad.event(300.0, 0.0, Scrolled::Fingers, 1000.0, 500.0, true, at(0)), Moved::To(300.0));
+        pad.taken();
+        assert_eq!(pad.event(420.0, 0.0, Scrolled::Lifted, 1000.0, 500.0, true, at(300)), Moved::Nothing);
+    }
+
+    /// What `vr-test.log` is told of a scroll: numbers only, at rest; and of a list still away long after the last of it, what held it.
+    #[test]
+    fn each_scroll_is_told_in_numbers() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut trace = Trace::default();
+        assert_eq!(trace.frame(0.0, true, Holder::Nothing, at(0)), None, "nothing to tell");
+        trace.heard(Scrolled::Fingers, -12.0, at(0));
+        trace.heard(Scrolled::Fingers, -30.0, at(8));
+        trace.heard(Scrolled::Lifted, 0.0, at(16));
+        trace.let_go(-40.0, -300.0, at(16));
+        trace.nothing();
+        assert_eq!(trace.frame(-40.0, false, Holder::Nothing, at(100)), None, "still coming home");
+        let line = trace.frame(0.0, true, Holder::Nothing, at(470)).expect("at rest");
+        assert!(line.contains("fingers 2 lifted 1 momentum 0 over 0") && line.contains("asked -42.0") && line.contains("furthest past -40.0") && line.contains("let go 0.02 s -40.0 past at -300/s") && line.contains("home 0.47 s"), "{line}");
+        assert_eq!(trace.frame(0.0, true, Holder::Nothing, at(500)), None, "told once");
+        // Held stretched by the button long after the last of it: said, with what held it.
+        trace.dragged(-25.0, at(1000));
+        assert_eq!(trace.frame(-25.0, false, Holder::Button, at(2000)), None);
+        let line = trace.frame(-25.0, false, Holder::Button, at(4100)).expect("not home");
+        assert!(line.starts_with("scroll: drag") && line.contains("NOT home 3.10 s after the last of it, -25.0 past, held by Button"), "{line}");
+    }
+
     /// The trackpad: one to one within the ends; past them the band; let go there, or carried into an end by the momentum, the spring with
     /// the speed it had, and the momentum after that is nothing until the fingers come back.
     #[test]
@@ -274,7 +462,12 @@ mod tests {
         // Over, or nothing heard for long enough: over.
         let mut pad = Trackpad::default();
         pad.event(10.0, 1.0, Scrolled::Fingers, 1000.0, 500.0, true, at(0));
-        assert!(!pad.expire(at(1000)) && pad.expire(at(1600)));
+        // (Enzo, on 0.3.13-dev.10: "it stays stuck at the top of the stretch": an end never heard held a list 1.5 s)
+        assert!(!pad.expire(at(300)) && pad.expire(at(400)));
+        // Past an end too.
+        let mut pad = Trackpad::default();
+        assert!(matches!(pad.event(0.0, -80.0, Scrolled::Fingers, 1000.0, 500.0, true, at(0)), Moved::To(to) if to < -10.0));
+        assert!(!pad.expire(at(300)) && pad.expire(at(400)) && !pad.holds());
         pad.event(10.0, 1.0, Scrolled::Lifted, 1000.0, 500.0, true, at(0));
         assert!(pad.expire(at(70)), "lifted, no momentum came");
     }

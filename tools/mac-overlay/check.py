@@ -85,6 +85,10 @@ class Mouse:
         self.at = time.time()
         at = self.cg.CGEventGetLocation(self.cg.CGEventCreate(None))
         self.cg.CGEventPost(0, self.cg.CGEventCreateMouseEvent(None, kind, at, 0))
+    def button_at(self, kind, x, y):
+        """The left button at a place, as the hardware gives it: 1 pressed, 6 dragged there (held), 2 let go. A dragged event moves the pointer there."""
+        self.at = time.time()
+        self.cg.CGEventPost(0, self.cg.CGEventCreateMouseEvent(None, kind, self.Point(x, y), 0))
 
 class Lines:
     """A program whose lines are kept as they come."""
@@ -324,6 +328,12 @@ class Check:
         if not self.start_game():
             return
         self.start_desk()
+        if self.a.only == "hands":
+            self.doing(lambda d: not d["looking"] and not d["shown"], 6)
+            time.sleep(1.8)
+            self.hands()
+            self.tell("quit")
+            return
         rests, _ = self.doing(lambda d: not d["looking"] and not d["shown"], 6)
         self.ok("it looks once as the game comes in front, finds no menu, and rests", rests is not None)
         time.sleep(1.8)
@@ -367,6 +377,7 @@ class Check:
         self.trackpad()
         rests, seen = self.close_menu()
         self.ok("VRChat's menu gone: the parts go, and no picture runs", rests is not None, str(seen))
+        self.hands()
         self.quick_menu()
         self.camera(base)
         self.desk.end()
@@ -741,6 +752,227 @@ class Check:
             self.note(f"bounce, {sheet}: past its start by, units; home after its furthest, s", (round(past or 0, 2), round(back, 3) if back else None))
             self.ok(f"{sheet}: the list gives past its start and comes home with no swing", past and past > 3 and back and back < 0.75 and not swung, f"{past} {back} {swung}")
 
+    def hands(self):
+        """What a person's hands give, in the order and with the silences a MacBook's trackpad and button give them, over the Instances page opened from VRChat's Quick
+        Menu (with the engine that lets the pointer go, the mouse the person's, as Enzo has it). Enzo, on 0.3.13-dev.10: "if I drag it by keeping the mouse pressed, it
+        abruptly stops and when I scroll with the trackpad, it stays stuck at the top of the stretch". A trackpad lifted held still says Ended (nothing in it) and then
+        nothing at all; Cancelled for fingers that rested and lifted without moving; macOS's momentum only after fingers that left with speed, cut short with no end of it
+        said when fingers are laid again; its events go to whatever window is under the pointer. A list must never rest stretched once nothing moves it."""
+        t = 1 / 120
+        if self.free:
+            self.game.say("show qm")
+            self.game.say("free")
+            time.sleep(0.15)
+            since = len(self.desk.lines)
+            self.tap("esc")
+            if not self.ok("hands: VRChat's Quick Menu brings the wing", self.doing(lambda d: d["open"] == "QuickMenu" and len(d["shown"]) >= 6, 4, since)[0] is not None):
+                return
+            time.sleep(0.6)
+            self.over("WingInstances"); time.sleep(0.15); self.click()
+        else:
+            if not self.ok("hands: the wheel, for the Instances page", self.open_wheel()[0] is not None):
+                return
+            self.tap("5")
+        if not self.ok("hands: the Instances page opens", self.doing(lambda d: d["sheet"], 4)[0] is not None):
+            self.close_menu()
+            return
+        self.tell("fill instances 80")
+        time.sleep(0.8)
+        before = time.time(); clock = self.answer("clock", "clock"); after = time.time()
+        offset = clock - (before + after) / 2
+        now = lambda: time.time() + offset
+        page_at = lambda fx, fy: self.answer(f"place Takeover {fx} {fy}", "place")
+        def to(p):
+            x, y = self.mouse.where()
+            for i in range(1, 9):
+                self.mouse.move(x + (p[0] - x) * i / 8, y + (p[1] - y) * i / 8, (p[0] - x) / 8, (p[1] - y) / 8)
+                time.sleep(0.01)
+            time.sleep(0.15)
+        def begin(units, where=(0.5, 0.6)):
+            self.tell(f"list at {units}")
+            to(page_at(*where))
+            time.sleep(0.5)
+            self.answer("trace", "trace")
+            return now()
+        def rows_since(t0):
+            got = self.answer("trace", "trace") or {}
+            return [r for r in (got.get("rows") or []) if r[0] >= t0], (got.get("scale") or 1) / (got.get("unit") or 1)
+        def value_at(rows, at):
+            seen = [r[1] for r in rows if r[0] <= at]
+            return seen[-1] if seen else (rows[0][1] if rows else None)
+        def home_after(rows, at):
+            """How long after `at` the list was at its start for good, at rest; None if it never was."""
+            last_off = max((i for i, r in enumerate(rows) if r[1] != 0.0 or r[3]), default=-1)
+            if last_off + 1 >= len(rows):
+                return None
+            return max(0.0, rows[last_off + 1][0] - at)
+        swings = lambda rows: any(b[1] < a[1] - 1e-3 for a, b in zip(rows, rows[1:]))
+        def tp(dy, phase=0, momentum=0):
+            self.mouse.scroll(dy, phase=phase, momentum=momentum); time.sleep(t)
+        if not self.mouse.allowed or (to(page_at(0.5, 0.6)) or self.answer("top", "top")) != "ours":
+            self.note("hands", "not measured: the pointer is not over a window of ours, or this shell may not post events")
+            self.close_menu()
+            return
+        # The page's own units in a point of the screen, by where its corners lie (1024 across it): what one to one is, whatever the lab says of itself.
+        left, right = page_at(0.0, 0.5), page_at(1.0, 0.5)
+        k_page = 1024.0 / (right[0] - left[0])
+        # 0. Two fingers, 100 points up the trackpad, lifted held still inside the list: it went one to one, and stays.
+        t0 = begin(300)
+        tp(0, phase=128)
+        for i in range(10):
+            tp(-10.0, phase=1 if i == 0 else 2)
+        tp(0, phase=4)
+        time.sleep(0.4)
+        rows, _ = rows_since(t0)
+        went = rows[-1][1] - 300 if rows else None
+        self.note("hands 0: 100 points of two fingers: the list went, units, for", (went is not None and round(went, 1), round(100 * k_page, 1)))
+        self.ok("hands 0: two fingers move the list one to one", went is not None and abs(went - 100 * k_page) < 1.0, f"{went} {100 * k_page}")
+        # 1. Pulled past its start, held still a moment, lifted (Ended, nothing in it), and then nothing at all.
+        t0 = begin(0)
+        tp(0, phase=128)
+        for i in range(30):
+            tp(10.0, phase=1 if i == 0 else 2)
+        time.sleep(0.25)
+        lifted = now(); tp(0, phase=4)
+        time.sleep(1.3)
+        rows, k = rows_since(t0)
+        out, back = value_at(rows, lifted), home_after(rows, lifted)
+        self.note("hands 1: lifted held still past its start: past it by, units; home after the lift, s", (round(-(out or 0), 1), back and round(back, 3)))
+        self.ok("hands 1: lifted held still past its start, with nothing after, it springs home at once", out is not None and out < -10 and back is not None and back < 0.75, f"{out} {back}")
+        # 2. Pulled fast past its start and lifted moving: Ended with nothing in it, macOS's momentum 4 ms later, its end. One return home, no fight.
+        t0 = begin(0)
+        tp(0, phase=128)
+        for i in range(12):
+            tp(14.0, phase=1 if i == 0 else 2)
+        lifted = now(); self.mouse.scroll(0, phase=4); time.sleep(0.004)
+        for i in range(40):
+            tp(float(max(1, round(20 * 0.92 ** i))), momentum=1 if i == 0 else 2)
+        tp(0, momentum=3)
+        time.sleep(1.0)
+        rows, _ = rows_since(t0)
+        after = [r for r in rows if r[0] >= lifted]
+        furthest = min(range(len(after)), key=lambda i: after[i][1]) if after else 0
+        back = home_after(rows, lifted)
+        self.note("hands 2: lifted moving past its start, the momentum after: furthest, units; home after the lift, s", (after and round(after[furthest][1], 1), back and round(back, 3)))
+        self.ok("hands 2: lifted moving past its start, macOS's momentum after it: home once, with no fight", bool(after) and back is not None and back < 1.0 and not swings(after[furthest:]), f"{back} {[round(r[1], 1) for r in after[:40]]}")
+        # 3. Thrown into its start by the momentum, cut short by fingers laid again while it comes back (no end of the momentum said), lifted without moving (Cancelled).
+        t0 = begin(150)
+        tp(0, phase=128)
+        for i in range(6):
+            tp(8.0, phase=1 if i == 0 else 2)
+        tp(0, phase=4)
+        for i in range(25):
+            tp(float(max(1, round(30 * 0.94 ** i))), momentum=1 if i == 0 else 2)
+        tp(0, phase=128)
+        time.sleep(0.15)
+        lifted = now(); tp(0, phase=8)
+        time.sleep(1.2)
+        rows, _ = rows_since(t0)
+        back = home_after(rows, lifted)
+        self.note("hands 3: the momentum cut short at its start: furthest past it, units; home after the fingers lifted, s", (round(min([r[1] for r in rows] or [0]), 1), back and round(back, 3)))
+        self.ok("hands 3: the momentum cut short by fingers laid and lifted without moving: home, at rest", bool(rows) and back is not None and back < 0.8, f"{back} {rows[-1] if rows else None}")
+        # 4. Fingers resting on the trackpad, lifted without moving (MayBegin, Cancelled): nothing moves.
+        t0 = begin(300)
+        tp(0, phase=128)
+        time.sleep(0.2)
+        tp(0, phase=8)
+        time.sleep(0.4)
+        rows, _ = rows_since(t0)
+        self.ok("hands 4: fingers resting and lifted without moving move nothing", bool(rows) and all(abs(r[1] - 300) < 0.01 for r in rows) and not rows[-1][3], str(sorted({round(r[1], 1) for r in rows})[:6]))
+        # 5. The pointer leaves the page mid-gesture: the rest of the gesture, its end included, goes to the window under it (the game's).
+        t0 = begin(0, (0.5, 0.5))
+        tp(0, phase=128)
+        for i in range(20):
+            tp(10.0, phase=1 if i == 0 else 2)
+        w, h = self.answer("client", "client")
+        x, y = self.mouse.where()
+        self.mouse.move(20, y, 20 - x, 0); time.sleep(0.05)
+        for i in range(5):
+            tp(10.0, phase=2)
+        last = now(); tp(0, phase=4)
+        time.sleep(1.6)
+        rows, _ = rows_since(t0)
+        back = home_after(rows, last)
+        self.note("hands 5: the pointer left the page mid-gesture: past its start by, units; home after the gesture's last event, s", (round(-min([r[1] for r in rows] or [0]), 1), back and round(back, 3)))
+        self.ok("hands 5: the pointer left the page mid-gesture: the list does not rest stretched", bool(rows) and min(r[1] for r in rows) < -10 and back is not None and back < 1.0, f"{back}")
+        # 6. The button held on the list and dragged up the page, one to one; let go moving: thrown on.
+        t0 = begin(300, (0.5, 0.8))
+        x, y = self.mouse.where()
+        self.tell("button down"); self.mouse.button_at(1, x, y); time.sleep(0.05)
+        for i in range(1, 15):
+            self.mouse.button_at(6, x, y - 14 * i); time.sleep(t)
+        # (held still a moment, where the list is measured: the turn that reads the pointer comes up to 8 ms after its last move)
+        time.sleep(0.1)
+        still = now()
+        for i in range(15, 19):
+            self.mouse.button_at(6, x, y - 14 * i); time.sleep(t)
+        let_go = now(); self.tell("button up"); self.mouse.button_at(2, x, y - 14 * 18)
+        time.sleep(0.7)
+        rows, k = rows_since(t0)
+        held = value_at(rows, still)
+        thrown = value_at(rows, let_go + 0.15)
+        self.note("hands 6: a held drag of 196 points up the page: the list went, units, for; 0.15 s after let go it was on by", (held is not None and round(held - 300, 1), round(196 * k_page, 1), thrown is not None and value_at(rows, let_go) is not None and round(thrown - value_at(rows, let_go), 1)))
+        self.ok("hands 6: a held drag follows the pointer one to one", held is not None and abs(held - 300 - 196 * k_page) < 1.5, f"{held} {196 * k_page}")
+        went = value_at(rows, let_go)
+        self.ok("hands 6: let go moving, the list is thrown on", went is not None and thrown is not None and thrown - went > 20, f"{went} {thrown}")
+        # 7. The button held past the list's start, down off the page's foot, let go out there: the list goes on with the pointer on the band, and springs home.
+        t0 = begin(0, (0.5, 0.8))
+        foot = page_at(0.5, 1.0)[1]
+        x, y = self.mouse.where()
+        self.tell("button down"); self.mouse.button_at(1, x, y); time.sleep(0.05)
+        crossed = None
+        for i in range(1, 31):
+            yi = y + 12 * i
+            self.mouse.button_at(6, x, yi); time.sleep(t)
+            if crossed is None and yi > foot + 24:
+                crossed = now()
+        time.sleep(0.05)
+        let_go = now(); self.tell("button up"); self.mouse.button_at(2, x, y + 12 * 30)
+        time.sleep(1.2)
+        rows, k = rows_since(t0)
+        at_foot, at_end = value_at(rows, crossed or let_go), value_at(rows, let_go)
+        back = home_after(rows, let_go)
+        self.note("hands 7: dragged 360 points down past its start: past it by, units, as the pointer left the page and at the end; home after let go, s", (at_foot is not None and round(-at_foot, 1), at_end is not None and round(-at_end, 1), back and round(back, 3)))
+        self.ok("hands 7: held past the page's foot, the list goes on stretching with the pointer", at_foot is not None and at_end is not None and at_end < at_foot - 10, f"{at_foot} {at_end}")
+        self.ok("hands 7: let go off the page, it springs home", back is not None and back < 0.8 and not rows[-1][3], f"{back}")
+        # 8. A thumb resting on the trackpad through a held drag (macOS says MayBegin as it is laid, Cancelled as it lifts, after the button): thrown all the same, and
+        # the thumb lifting takes nothing back.
+        t0 = begin(300, (0.5, 0.8))
+        tp(0, phase=128)
+        x, y = self.mouse.where()
+        self.tell("button down"); self.mouse.button_at(1, x, y); time.sleep(0.05)
+        for i in range(1, 15):
+            self.mouse.button_at(6, x, y - 14 * i); time.sleep(t)
+        time.sleep(t)
+        let_go = now(); self.tell("button up"); self.mouse.button_at(2, x, y - 14 * 14)
+        time.sleep(0.3)
+        lifts = now(); tp(0, phase=8)
+        time.sleep(0.6)
+        rows, k = rows_since(t0)
+        held, thrown, before_lift = value_at(rows, let_go), value_at(rows, let_go + 0.15), value_at(rows, lifts)
+        after_lift = [r[1] for r in rows if r[0] > lifts]
+        self.note("hands 8: a thumb resting through the drag: on by 0.15 s after let go, units; least after the thumb lifted, of", (held is not None and thrown is not None and round(thrown - held, 1), after_lift and round(min(after_lift), 1), before_lift))
+        self.ok("hands 8: a thumb resting on the trackpad through a held drag: thrown on let go all the same", held is not None and thrown is not None and thrown - held > 20, f"{held} {thrown}")
+        self.ok("hands 8: and the thumb lifting takes nothing back", bool(after_lift) and before_lift is not None and min(after_lift) >= before_lift - 1, f"{before_lift} {min(after_lift) if after_lift else None}")
+        # 9. The same thumb resting, the list held past its start and let go there: it springs home at once, not when the thumb lifts.
+        t0 = begin(0, (0.5, 0.6))
+        tp(0, phase=128)
+        x, y = self.mouse.where()
+        self.tell("button down"); self.mouse.button_at(1, x, y); time.sleep(0.05)
+        for i in range(1, 13):
+            self.mouse.button_at(6, x, y + 12 * i); time.sleep(t)
+        time.sleep(0.1)
+        let_go = now(); self.tell("button up"); self.mouse.button_at(2, x, y + 12 * 12)
+        time.sleep(1.0)
+        tp(0, phase=8)
+        time.sleep(0.4)
+        rows, _ = rows_since(t0)
+        out, back = value_at(rows, let_go), home_after(rows, let_go)
+        self.note("hands 9: a thumb resting, the list let go past its start: past it by, units; home after let go, s", (out is not None and round(-out, 1), back and round(back, 3)))
+        self.ok("hands 9: a thumb resting on the trackpad, the list let go past its start springs home at once", out is not None and out < -10 and back is not None and back < 0.8, f"{out} {back}")
+        self.close_menu()
+        time.sleep(0.5)
+
     def quick_menu(self):
         self.game.say("show qm")
         self.game.say("free")
@@ -917,6 +1149,7 @@ def main():
     p.add_argument("--wsd")
     p.add_argument("--headers", default=os.path.expanduser("~/.orbiters-forks/src/voile-lkd/wsd"))
     p.add_argument("--app", default=str(REPO / "target/debug/orbiters-desktop"))
+    p.add_argument("--only", choices=["hands"], help="hands: only what a person's trackpad and held button do to a page's list (about 40 s)")
     a = p.parse_args()
     if not a.force and idle() < a.idle:
         sys.exit(f"somebody used this Mac {idle():.0f} s ago: not started (--force)")

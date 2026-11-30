@@ -922,14 +922,12 @@ impl Desk {
                 // In the page's units: what is under the fingers stays under them.
                 Heard::Precise(by, how) if active && pushed.is_none() => {
                     self.precise_heard += by.y;
-                    let unit = self.panels.takeover_place.map_or(1.0, |p| p.unit);
+                    let unit = self.panels.page_unit().unwrap_or(1.0);
                     self.panels.scroll_precise(by * (game.scale as f32 / unit), how, now);
                 }
-                Heard::Precise(_, how) => {
-                    if how == Scrolled::Over {
-                        self.panels.scroll_precise(Vec2::ZERO, how, now);
-                    }
-                }
+                // Read in a turn the mouse was not ours (it went to the game a moment, or around the wheel): the fingers lifting, or the momentum's end, all the same,
+                // with nothing in it. Dropped, a list past its end stayed there, the fingers gone (Enzo, on 0.3.13-dev.10: "it stays stuck at the top of the stretch").
+                Heard::Precise(_, how) => self.panels.scroll_ended_away(how, now),
                 Heard::Key { code, down, command, control, modifiers } => self.key(code, down, command, control, modifiers),
             }
         }
@@ -938,8 +936,8 @@ impl Desk {
                 self.clicks.play();
             }
         }
-        // A button let go off a part never reaches its window: what is held ends with it.
-        if !self.source.button() && self.panels.all().any(|p| p.pressed.is_some()) {
+        // A button let go off a part never reaches its window: what is held ends with it, a list dragged by its empty space too (held, it would never move again).
+        if !self.source.button() && (self.panels.all().any(|p| p.pressed.is_some()) || self.panels.holds_list()) {
             self.panels.release();
         }
         let layer = if front { Layer::Above(panel::level(&game, true)) } else { Layer::With(game.window.id) };

@@ -105,9 +105,17 @@ impl Hints {
     }
 }
 
-/// Which panel the point (window pixels) is on: its index in [`Panels::all`] and where in it in its units. The takeover in front first.
+/// Which panel the point (window pixels) is on: its index in [`Panels::all`] and where in it in its units. The takeover in front first. While the button holds a list
+/// of the page ([`Panels::holds_list`]), the page wherever the pointer is, off it and over the other parts too, in its units beyond its edges: the list goes on with the
+/// pointer as on an iPhone, and is let go only by the button (Enzo, with his own hands: "if I drag it by keeping the mouse pressed, it abruptly stops").
 pub(super) fn hit(panels: &Panels, p: Pos2) -> Option<(usize, Pos2)> {
     let all: Vec<&Panel> = panels.all().collect();
+    if panels.holds_list() {
+        if let Some((i, page)) = all.iter().enumerate().next_back().filter(|(_, page)| page.zone == Zone::Takeover && page.shown) {
+            let uv = (p - page.placed.rect.min) / page.placed.rect.size();
+            return Some((i, page.to_logical([uv.x, uv.y])));
+        }
+    }
     (0..all.len()).rev().find_map(|i| {
         let panel = all[i];
         (panel.shown && panel.placed.contains(p)).then(|| {

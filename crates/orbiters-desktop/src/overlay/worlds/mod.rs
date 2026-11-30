@@ -776,7 +776,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     pub fn scroll_points(&mut self, by: f32, how: crate::overlay::elastic::Scrolled, now: Instant) {
         if let (Some((_, view)), Some(panel::Target::Hero)) = (&self.live, self.panel.hover) {
             if how != crate::overlay::elastic::Scrolled::Over {
-                view.zoom(by / 40.0);
+                view.zoom(by / (40.0 * 1024.0 / 704.0));
             }
         } else {
             let time = self.time();

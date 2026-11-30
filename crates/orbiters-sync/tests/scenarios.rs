@@ -74,7 +74,7 @@ fn pair(srv: &MemServer, a: &mut Dev, n: &mut Dev, now: u64, add_first: bool) {
 
 fn write(d: &mut Dev, srv: &MemServer, source: &str, n: u64, now: u64) {
     let mut c = d.conn(srv);
-    d.e.write(&format!("op-{source}-{n}"), "dismissed", source, json!({ "n": n }), false, 3_600_000, now).unwrap();
+    d.e.write(&format!("op-test-{source}-{n}"), "dismissed", source, json!({ "n": n }), false, 3_600_000, now).unwrap();
     d.e.flush(&mut c, now).unwrap();
 }
 
@@ -308,13 +308,13 @@ fn a_late_retry_whose_receipt_is_gone_never_overwrites_a_later_edit() {
         }
         Ok(())
     });
-    a.e.write("op-a-1", "alert", "s1", json!({ "n": 1 }), false, 3_600_000, now).unwrap();
+    a.e.write("op-test-a-1", "alert", "s1", json!({ "n": 1 }), false, 3_600_000, now).unwrap();
     a.e.flush(&mut a.conn(&srv), now).unwrap();
     let before = disk.lock().unwrap().clone();
     assert_eq!(before.outbox.len(), 1, "the file had the operation with its sequence");
     // The answer was lost (a's process stopped). Meanwhile b changes the item, and other writes push the receipt out.
     b.sync(&srv, now + 1);
-    b.e.write("op-b-1", "alert", "s1", json!({ "n": 2 }), false, 3_600_000, now + 1).unwrap();
+    b.e.write("op-test-b-1", "alert", "s1", json!({ "n": 2 }), false, 3_600_000, now + 1).unwrap();
     b.e.flush(&mut b.conn(&srv), now + 1).unwrap();
     for i in 0..4 {
         write(&mut b, &srv, &format!("other{i}"), i, now + 2);
@@ -339,11 +339,11 @@ fn a_full_mailbox_parks_a_new_item_and_the_others_go_on() {
     let mut a = first(&srv, now);
     let mut c = a.conn(&srv);
     for (i, src) in ["s1", "s2"].iter().enumerate() {
-        a.e.write(&format!("op-{src}"), "alert", src, json!({ "n": i }), false, 3_600_000, now).unwrap();
+        a.e.write(&format!("op-test-{src}"), "alert", src, json!({ "n": i }), false, 3_600_000, now).unwrap();
     }
     a.e.flush(&mut c, now).unwrap();
-    a.e.write("op-new", "alert", "s3", json!({ "n": 3 }), false, 3_600_000, now).unwrap();
-    a.e.write("op-upd", "alert", "s1", json!({ "n": 4 }), false, 3_600_000, now).unwrap();
+    a.e.write("op-test-new", "alert", "s3", json!({ "n": 3 }), false, 3_600_000, now).unwrap();
+    a.e.write("op-test-upd", "alert", "s1", json!({ "n": 4 }), false, 3_600_000, now).unwrap();
     a.e.flush(&mut c, now).unwrap();
     assert!(a.e.st.outbox.is_empty(), "nothing waits behind the refused one");
     assert_eq!(a.e.parked().iter().map(|(p, why)| (p.source.as_str(), why.as_str())).collect::<Vec<_>>(), [("s3", "mailbox_full")]);
@@ -356,7 +356,7 @@ fn a_full_mailbox_parks_a_new_item_and_the_others_go_on() {
     a.sync(&srv, now + 3);
     assert_eq!(a.e.record("alert", "s3").unwrap().body["n"], 3);
     let huge = "x".repeat(20 * 1024);
-    let r = a.e.write("op-huge", "alert", "s4", json!({ "text": huge }), false, 3_600_000, now);
+    let r = a.e.write("op-test-huge", "alert", "s4", json!({ "text": huge }), false, 3_600_000, now);
     assert!(matches!(r, Err(orbiters_sync::server::Fail::Refused(ref c)) if c == "item_too_large"));
     assert!(a.e.st.outbox.is_empty());
 }
@@ -371,14 +371,14 @@ fn a_start_up_value_never_overwrites_a_deletion() {
     let mut b = Dev::new();
     pair(&srv, &mut a, &mut b, now, false);
     let mut ca = a.conn(&srv);
-    a.e.write("op-1", "alert", "s1", json!({ "n": 1 }), false, 3_600_000, now).unwrap();
+    a.e.write("op-test-1", "alert", "s1", json!({ "n": 1 }), false, 3_600_000, now).unwrap();
     a.e.flush(&mut ca, now).unwrap();
-    a.e.write("op-2", "alert", "s1", json!({}), true, 3_600_000, now).unwrap();
+    a.e.write("op-test-2", "alert", "s1", json!({}), true, 3_600_000, now).unwrap();
     a.e.flush(&mut ca, now).unwrap();
     // b starts with an old local copy of s1 (it never read the mailbox since), and one of s2 nobody has.
     let mut cb = b.conn(&srv);
-    assert!(b.e.seed("seed-1", "alert", "s1", json!({ "n": 1 }), 3_600_000, now).unwrap());
-    assert!(b.e.seed("seed-2", "alert", "s2", json!({ "n": 9 }), 3_600_000, now).unwrap());
+    assert!(b.e.seed("seed-test-1", "alert", "s1", json!({ "n": 1 }), 3_600_000, now).unwrap());
+    assert!(b.e.seed("seed-test-2", "alert", "s2", json!({ "n": 9 }), 3_600_000, now).unwrap());
     b.e.flush(&mut cb, now).unwrap();
     b.sync(&srv, now + 1);
     a.sync(&srv, now + 1);
@@ -386,5 +386,5 @@ fn a_start_up_value_never_overwrites_a_deletion() {
     assert!(b.e.record("alert", "s1").unwrap().deleted, "b takes the deletion");
     assert_eq!(a.e.record("alert", "s2").unwrap().body["n"], 9, "what nobody had is filled");
     // Known now: a second start-up seeds nothing.
-    assert!(!b.e.seed("seed-3", "alert", "s1", json!({ "n": 1 }), 3_600_000, now + 2).unwrap());
+    assert!(!b.e.seed("seed-test-3", "alert", "s1", json!({ "n": 1 }), 3_600_000, now + 2).unwrap());
 }

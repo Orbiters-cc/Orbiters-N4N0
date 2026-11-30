@@ -95,7 +95,7 @@ pub struct AccountLink {
     roster: Arc<Roster>,
     records: Arc<Mutex<Vec<(orbiters_link::DeviceId, Vec<u8>, u64)>>>,
     epoch: Option<u32>,
-    /// `dial` items acted on (source → when it was asked).
+    /// `dial` items acted on (source → the server's change counter of the version acted on: a new request is a new version).
     dials_done: HashMap<String, u64>,
     reached_at: Option<Instant>,
 }
@@ -159,6 +159,12 @@ impl AccountLink {
         &self.running
     }
 
+    /// Tests: how many calls back this device acted on.
+    #[cfg(test)]
+    pub(crate) fn dialed(&self) -> usize {
+        self.dials_done.len()
+    }
+
     /// After each of the actor's turns: the roster and the LAN key, the others' addresses, the calls back asked of this
     /// device, and a connection to every reachable device.
     pub fn turn(&mut self, engine: &Engine, now: u64) {
@@ -188,22 +194,24 @@ impl AccountLink {
         }
     }
 
-    /// The `dial` items addressed to this device by a member (its writer, verified by the log) and still fresh.
+    /// The `dial` items addressed to this device by a member (its writer, verified by the log) and still alive. Freshness is the
+    /// item's life by the server's clock (its writer gave it from the server's time, A16) against this device's estimate of that
+    /// clock, never the writer's clock against this one's (B6); a request is acted on once per version (the server's counter).
     fn calls_back(&mut self, engine: &Engine, now: u64) {
         let me = engine.id().to_string();
         let roster = engine.roster();
+        let t = engine.time(now);
         for (key, slot) in &engine.st.slots {
             let Some(record) = slot.record.as_ref().filter(|r| key.starts_with("dial/") && !r.deleted) else { continue };
             let Some((from, to)) = record.source.split_once('>') else { continue };
             let Ok(from) = from.parse::<DeviceId>() else { continue };
-            let at = record.body["at"].as_u64().unwrap_or(0);
-            let fresh = now.saturating_sub(at) < DIAL_TTL_MS;
+            let alive = slot.expires_at > t;
             let alpn = record.body["alpn"].as_u64().and_then(|c| orbiters_link::wire::alpn_of(c as u8));
-            if to != me || slot.writer != Some(from) || !roster.contains(&from) || !fresh || self.dials_done.get(&record.source) == Some(&at) {
+            if to != me || slot.writer != Some(from) || !roster.contains(&from) || !alive || self.dials_done.get(&record.source) == Some(&slot.counter) {
                 continue;
             }
             if let (Some(alpn), Some(peer)) = (alpn, link_id(&from)) {
-                self.dials_done.insert(record.source.clone(), at);
+                self.dials_done.insert(record.source.clone(), slot.counter);
                 self.running.dial_back(peer, alpn);
             }
         }
@@ -219,9 +227,9 @@ impl AccountLink {
             }
             ToActor::AskDial(to, code) => {
                 let me = engine.id();
+                // Who asks whom is inside the encrypted item (its id is a keyed hash); the operation id is random (B6).
                 let source = format!("{me}>{}", DeviceId::from_bytes(to));
-                let op = format!("dial:{source}:{now}");
-                if let Err(f) = engine.write(&op, "dial", &source, json!({ "alpn": code, "at": now }), false, DIAL_TTL_MS, now) {
+                if let Err(f) = engine.write(&Engine::op_id(), "dial", &source, json!({ "alpn": code, "n": Engine::op_id() }), false, DIAL_TTL_MS, now) {
                     orbiters_core::log_warn!("devices: a call back could not be asked ({f})", f = f); // i18n: not shown (the log)
                 }
             }

@@ -67,6 +67,12 @@ pub(super) struct Runtime {
     held: Option<(u64, u64)>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: the friend alerts' file refuses to be written (a full disk), on this thread.
+    pub(super) static FAIL_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The file the watches are kept in.
 pub fn file() -> PathBuf {
     orbiters_core::paths::config_dir().join("friend-alerts.json")
@@ -157,12 +163,19 @@ impl Controller {
 
     /// Keeps the watches changed here, and tells the member's other devices (My devices).
     fn friend_watch_save(&self, watches: &[Watch]) {
-        self.friend_watch_keep(watches);
+        if self.friend_watch_keep(watches).is_err() {
+            self.notify(super::NoticeKind::Error, tr("Your friend alerts could not be saved on this computer. Free some space: they are saved again with the next change.").to_string());
+        }
         self.devices_watches(watches);
     }
 
-    /// Keeps the watches (as another device changed them: nothing is told back).
-    pub(super) fn friend_watch_keep(&self, watches: &[Watch]) {
+    /// Keeps the watches (as another device changed them: nothing is told back). An error when they could not be written: a
+    /// change from another device is then not acknowledged, and applied (and saved) again later (My devices, B3).
+    pub(super) fn friend_watch_keep(&self, watches: &[Watch]) -> Result<(), String> {
+        #[cfg(test)]
+        if FAIL_SAVE.with(|f| f.get()) {
+            return Err("refused (test)".into()); // i18n: not shown (the log)
+        }
         let kept = Kept { watches: watches.to_vec() };
         let written = serde_json::to_vec_pretty(&kept).map_err(std::io::Error::other).and_then(|bytes| {
             if let Some(dir) = file().parent() {
@@ -170,9 +183,10 @@ impl Controller {
             }
             orbiters_core::write_atomic(&file(), &bytes)
         });
-        if let Err(e) = written {
+        written.map_err(|e| {
             orbiters_core::log_warn!("friend alerts: not saved ({e})", e = e); // i18n: not shown (the log)
-        }
+            e.to_string()
+        })
     }
 
     /// The friends list or the owner's place was published changed: the watches of the account on show are looked at, and

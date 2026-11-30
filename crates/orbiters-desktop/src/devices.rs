@@ -46,6 +46,20 @@ pub struct Status {
     /// This computer could not keep the devices' file: changes are not kept until it can.
     #[serde(default)]
     pub unsaved: bool,
+    /// Changes Orbiters refused, each with what it is and why: listed, never blocking the others (B8).
+    #[serde(default)]
+    pub parked: Vec<Parked>,
+    /// Changes from the other devices that wait to be applied here (no room for more hides at VRChat, or the local list could
+    /// not be saved: B3).
+    #[serde(default)]
+    pub held_back: usize,
+}
+
+/// A change not sent: its kind (`dismissed`, `invite`, `alert`, `device`, `link`, `dial`) and the server's reason.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Parked {
+    pub kind: String,
+    pub why: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

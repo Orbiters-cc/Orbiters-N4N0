@@ -3,6 +3,11 @@
 //! whose code both show (with Add pressed before Same code too), a boop put away on one put away on the other, invites shown and
 //! hidden on both, the friend alerts one list with nothing written back, a start over shown and refused, a change kept while
 //! Orbiters cannot be reached and sent after a restart, nothing sent under another account, and a press on an older view refused.
+//!
+//! Round 5 (VERIFY3-F): an account switch with two real actor threads, a file that could not be read then "Try again", the
+//! gate withdrawn, a change kept across a crash before the actor saw it, a local list that could not be saved, hides at
+//! VRChat with no room left, a start-up inventory that must not undo a deletion, a full mailbox, and a call back asked by a
+//! device whose clock is hours off.
 
 use super::*;
 use orbiters_core::launcher::{Boop, InviteKind};
@@ -26,15 +31,24 @@ fn controller() -> Shared {
         s.launcher.source = Source::SignedIn { user_id: ACCOUNT.into(), name: "Pebble".into() };
         s.account.member = Some(format!("production/{MEMBER}"));
     });
+    // Who is signed in, as the account thread installs them (the notes are stamped with it).
+    ctl.sign_in_for_test(&MEMBER.to_string());
     // (The controllers of this process share one settings folder: the kept lists count as read, never read from it.)
     ctl.friend_watch_loaded_for_tests();
     ctl
 }
 
-/// A connection to the reference server that can be cut (Orbiters unreachable).
+thread_local! {
+    /// The notes file refuses to be written (a full disk), on this thread.
+    pub(super) static FAIL_NOTES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A connection to the reference server that can be cut (Orbiters unreachable), and whose gate can be withdrawn (every
+/// route answers 404 `not_found`, as the production gate does).
 struct Flaky {
     conn: orbiters_sync::mem::Conn,
     down: Arc<AtomicBool>,
+    gate_off: Arc<AtomicBool>,
 }
 
 macro_rules! up {
@@ -42,8 +56,72 @@ macro_rules! up {
         if $self.down.load(Ordering::SeqCst) {
             return Err(Fail::Unreachable);
         }
+        if $self.gate_off.load(Ordering::SeqCst) {
+            return Err(Fail::Refused("not_found".into()));
+        }
         $call
     }};
+}
+
+/// The supervisor's connection in tests: the reference server, each call logged (member, what) and slowed down.
+pub(super) struct Slow {
+    pub(super) conn: orbiters_sync::mem::Conn,
+    pub(super) delay_ms: Arc<std::sync::atomic::AtomicU64>,
+    pub(super) calls: Arc<Mutex<Vec<(u64, &'static str)>>>,
+    pub(super) member: u64,
+}
+
+macro_rules! slow {
+    ($self:ident, $what:literal, $call:expr) => {{
+        $self.calls.locked().push(($self.member, $what));
+        std::thread::sleep(Duration::from_millis($self.delay_ms.load(Ordering::SeqCst)));
+        $call
+    }};
+}
+
+impl Server for Slow {
+    fn log(&mut self, after: Option<u64>) -> Result<orbiters_sync::server::LogView, Fail> {
+        slow!(self, "log", self.conn.log(after))
+    }
+    fn append(&mut self, e: &[orbiters_sync::log::Entry], v: &[orbiters_sync::wire::Envelope], p: Option<&[u8; 16]>) -> Result<(), Fail> {
+        slow!(self, "append", self.conn.append(e, v, p))
+    }
+    fn genesis(&mut self, e: &orbiters_sync::log::Entry, v: &orbiters_sync::wire::Envelope, op: GrantOp, code: &str) -> Result<(), Fail> {
+        slow!(self, "genesis", self.conn.genesis(e, v, op, code))
+    }
+    fn request_code(&mut self, op: GrantOp) -> Result<(), Fail> {
+        slow!(self, "code", self.conn.request_code(op))
+    }
+    fn answer_reset(&mut self, a: bool, g: &[u8; 32], sig: &[u8; 64]) -> Result<(), Fail> {
+        slow!(self, "reset", self.conn.answer_reset(a, g, sig))
+    }
+    fn envelopes(&mut self) -> Result<Vec<orbiters_sync::wire::Envelope>, Fail> {
+        slow!(self, "envelopes", self.conn.envelopes())
+    }
+    fn items(&mut self, after: u64) -> Result<orbiters_sync::server::Page, Fail> {
+        slow!(self, "items", self.conn.items(after))
+    }
+    fn put(&mut self, expected: u64, item: &orbiters_sync::wire::Item, op: &str, seq: u64) -> Result<orbiters_sync::server::Put, Fail> {
+        slow!(self, "put", self.conn.put(expected, item, op, seq))
+    }
+    fn pairing_open(&mut self, name: &str, platform: &str) -> Result<Session, Fail> {
+        slow!(self, "pairing", self.conn.pairing_open(name, platform))
+    }
+    fn pairings(&mut self) -> Result<Vec<Session>, Fail> {
+        slow!(self, "pairings", self.conn.pairings())
+    }
+    fn pairing_step(&mut self, sid: &[u8; 16], step: orbiters_sync::server::Step) -> Result<(), Fail> {
+        slow!(self, "step", self.conn.pairing_step(sid, step))
+    }
+}
+
+impl Link for Slow {
+    fn capable(&mut self) -> Result<bool, Fail> {
+        slow!(self, "capability", Ok(true))
+    }
+    fn session(&self) -> Option<String> {
+        None
+    }
 }
 
 impl Server for Flaky {
@@ -84,7 +162,10 @@ impl Server for Flaky {
 
 impl Link for Flaky {
     fn capable(&mut self) -> Result<bool, Fail> {
-        up!(self, Ok(true))
+        if self.down.load(Ordering::SeqCst) {
+            return Err(Fail::Unreachable);
+        }
+        Ok(!self.gate_off.load(Ordering::SeqCst))
     }
     fn session(&self) -> Option<String> {
         None
@@ -97,6 +178,7 @@ struct Dev {
     actor: Actor,
     rx: mpsc::Receiver<Msg>,
     down: Arc<AtomicBool>,
+    gate_off: Arc<AtomicBool>,
 }
 
 impl Dev {
@@ -106,11 +188,21 @@ impl Dev {
             srv.set_now(super::super::unix_ms());
         }
         let ctl = controller();
-        let down = Arc::new(AtomicBool::new(false));
-        let (srv2, down2) = (srv.clone(), down.clone());
-        let make: MakeLink = Box::new(move |key: &DeviceKey| Box::new(Flaky { conn: srv2.conn(&ctx(), key.id()), down: down2.clone() }) as Box<dyn Link>);
+        let (down, gate_off) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let make = make_flaky(srv, &down, &gate_off);
         let (actor, rx) = ctl.devices_actor_for_tests(make);
-        Dev { ctl, actor, rx, down }
+        Dev { ctl, actor, rx, down, gate_off }
+    }
+
+    /// The process ends (nothing in memory survives but the controller's kept notes) and a new actor starts from the file as
+    /// it was written.
+    fn restart(&mut self, srv: &MemServer) {
+        let file = File { account: self.actor.account.clone(), key: b64(self.actor.engine.key().to_bytes().as_ref()), state: self.actor.engine.st.clone(), intents: self.actor.intents.locked().clone() };
+        let file: File = serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
+        let make = make_flaky(srv, &self.down, &self.gate_off);
+        let generation = self.actor.generation;
+        let fence = self.ctl.devices.locked().actor.as_ref().unwrap().fence.clone();
+        self.actor = Actor::new(self.ctl.clone(), self.actor.account.clone(), ctx(), generation, fence, make, Some(file), Arc::new(Mutex::new(None)));
     }
 
     /// What was sent to the actor, then one turn.
@@ -130,6 +222,11 @@ impl Dev {
     fn status(&self) -> Status {
         self.ctl.view().devices.clone()
     }
+}
+
+fn make_flaky(srv: &MemServer, down: &Arc<AtomicBool>, gate_off: &Arc<AtomicBool>) -> MakeLink {
+    let (srv, down, gate_off) = (srv.clone(), down.clone(), gate_off.clone());
+    Box::new(move |key: &DeviceKey| Box::new(Flaky { conn: srv.conn(&ctx(), key.id()), down: down.clone(), gate_off: gate_off.clone() }) as Box<dyn Link>)
 }
 
 /// `a` becomes the member's first device with the code "emailed" to it.
@@ -239,7 +336,7 @@ fn an_invite_received_on_one_shows_on_the_other_and_a_hide_on_either_hides_it_on
     assert_eq!(srv.stored(&ctx()).len(), stored);
     // Hidden on the laptop, where VRChat had no session: gone from the PC's list, and kept there as a hide to do at VRChat.
     b.ctl.update(|s| s.launcher.invites.clear());
-    b.ctl.devices_invite_hidden("not_1", false);
+    b.ctl.devices_invite_hidden("not_1", false, Some(ACCOUNT.into()));
     b.pump();
     a.pump();
     assert!(a.ctl.view().launcher.invites.is_empty());
@@ -323,13 +420,7 @@ fn a_change_made_while_orbiters_is_unreachable_is_kept_and_sent_after_a_restart(
     a.pump();
     assert_eq!(a.status().not_synced, 1, "kept, and said not synced yet");
     // The process ends: only the kept file survives (its contents, as written).
-    let file = File { account: a.actor.account.clone(), key: b64(a.actor.engine.key().to_bytes().as_ref()), state: a.actor.engine.st.clone(), intents: a.actor.intents.locked().clone() };
-    let file: File = serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
-    let down = a.down.clone();
-    let srv2 = srv.clone();
-    let make: MakeLink = Box::new(move |key: &DeviceKey| Box::new(Flaky { conn: srv2.conn(&ctx(), key.id()), down: down.clone() }) as Box<dyn Link>);
-    let generation = a.actor.generation;
-    a.actor = Actor::new(a.ctl.clone(), a.actor.account.clone(), ctx(), generation, make, Some(file), Arc::new(Mutex::new(None)));
+    a.restart(&srv);
     a.down.store(false, Ordering::SeqCst);
     a.pump();
     assert_eq!(a.status().not_synced, 0);
@@ -341,11 +432,13 @@ fn a_change_made_while_orbiters_is_unreachable_is_kept_and_sent_after_a_restart(
 fn nothing_noted_under_another_account_reaches_this_accounts_actor() {
     let srv = MemServer::default();
     let (mut a, _b) = two(&srv);
-    a.ctl.update(|s| s.account.member = Some(format!("production/{}", MEMBER + 1)));
+    a.ctl.sign_in_for_test(&(MEMBER + 1).to_string());
     a.ctl.devices_dismissed("bp_2");
     assert!(a.rx.try_recv().is_err(), "not sent to the actor of account {MEMBER}");
+    assert!(a.ctl.devices_notes_of(&format!("production/{MEMBER}")).is_empty());
+    // And the actor of the account signed in before does nothing any more.
     a.pump();
-    assert_eq!(a.status().not_synced, 0);
+    assert_eq!(a.actor.engine.st.outbox.len(), 0);
 }
 
 #[test]
@@ -381,18 +474,255 @@ fn an_actor_that_is_not_the_current_one_any_more_changes_nothing_outside_itself(
     b.ctl.update(|s| s.launcher.boops = vec![boop]);
     a.ctl.devices_dismissed("bp_7");
     a.pump();
-    // b's account was switched meanwhile (another actor is current): b's old actor reads the change but applies nothing; the
-    // effect waits in its state for the actor that comes next (F04, F06).
+    // b's account was switched meanwhile (another actor is current): b's old actor does nothing at all — no call, nothing
+    // applied (F04, B1); the change waits on Orbiters for the actor that comes next.
     let generation = b.actor.generation;
     b.ctl.devices.locked().actor.as_mut().unwrap().generation = generation + 1;
+    let counter = b.actor.engine.st.slots.values().map(|s| s.counter).max();
     b.pump();
     assert_eq!(b.ctl.view().launcher.boops.len(), 1, "nothing applied by a stale actor");
-    assert!(!b.actor.engine.effects().is_empty(), "kept for the next one");
+    assert_eq!(b.actor.engine.st.slots.values().map(|s| s.counter).max(), counter, "nothing read by a stale actor");
     // Its successor (same account, same file) delivers it.
     b.ctl.devices.locked().actor.as_mut().unwrap().generation = generation;
     b.pump();
     assert!(b.ctl.view().launcher.boops.is_empty());
     assert!(b.actor.engine.effects().is_empty());
+}
+
+fn watch(friend: &str, made_at: u64) -> Watch {
+    Watch { id: 7, account: ACCOUNT.into(), friend: friend.into(), name: "Moss".into(), when: When::JoinMe, every: false, made_at, armed: true, fired: 0 }
+}
+
+/// Waits (at most 10 s) until `done` holds.
+fn eventually(what: &str, done: impl Fn() -> bool) {
+    let start = std::time::Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(10), "waited too long for: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn test_server(srv: &MemServer, delay_ms: u64) -> TestServer {
+    TestServer { srv: srv.clone(), offered: Arc::new(AtomicBool::new(true)), delay_ms: Arc::new(std::sync::atomic::AtomicU64::new(delay_ms)), calls: Default::default(), fail_read: Default::default() }
+}
+
+/// B1: the supervisor's account switch with two REAL actor threads and Orbiters answering slowly. Account 5's actor is in the
+/// middle of its calls when someone else signs in: it is retired — fenced, stopped and its thread ended — before anything of
+/// the new account is asked, no call of it happens after, and the view is the new actor's.
+#[test]
+fn an_account_switch_retires_the_old_actor_before_anything_of_the_new_account_is_asked() {
+    let srv = MemServer::default();
+    srv.set_now(super::super::unix_ms());
+    let ctl = controller();
+    let t = test_server(&srv, 120);
+    ctl.devices.locked().test_server = Some(t.clone());
+    ctl.devices_supervise();
+    let first = ctl.devices.locked().actor.as_ref().map(|h| h.account.clone()).expect("account 5's actor");
+    assert_eq!(first, format!("production/{MEMBER}"));
+    eventually("account 5's actor calling Orbiters", || t.calls.locked().iter().any(|(m, _)| *m == MEMBER));
+    let other = MEMBER + 1;
+    ctl.sign_in_for_test(&other.to_string());
+    ctl.devices_supervise();
+    let calls = t.calls.locked().clone();
+    let asked = calls.iter().position(|(m, _)| *m == other).expect("the new account was asked");
+    assert!(calls[asked..].iter().all(|(m, _)| *m != MEMBER), "a call of account 5 after the new account was asked: {calls:?}");
+    let second = ctl.devices.locked().actor.as_ref().map(|h| (h.generation, h.account.clone())).expect("the new account's actor");
+    assert_eq!(second.1, format!("production/{other}"));
+    std::thread::sleep(Duration::from_millis(800));
+    let calls = t.calls.locked().clone();
+    assert!(calls[asked..].iter().all(|(m, _)| *m != MEMBER), "a call of account 5 later: {calls:?}");
+    assert_eq!(ctl.view().devices.generation, second.0, "only the current actor shows");
+    ctl.stop_devices();
+    ctl.devices_retire();
+}
+
+/// B7: a file that could not be read (another program had it) leaves no actor registered; "Try again" starts a fresh one,
+/// which reads it.
+#[test]
+fn a_file_that_could_not_be_read_leaves_no_actor_behind_and_try_again_starts_a_fresh_one() {
+    let srv = MemServer::default();
+    srv.set_now(super::super::unix_ms());
+    let ctl = controller();
+    let t = test_server(&srv, 0);
+    t.fail_read.store(true, Ordering::SeqCst);
+    ctl.devices.locked().test_server = Some(t.clone());
+    ctl.devices_supervise();
+    eventually("shown as unavailable", || matches!(ctl.view().devices.state, State::Unavailable(_)));
+    eventually("deregistered", || ctl.devices.locked().actor.is_none());
+    t.fail_read.store(false, Ordering::SeqCst);
+    let generation = ctl.view().devices.generation;
+    ctl.devices_command(Command { generation, action: Action::Retry });
+    ctl.devices_supervise();
+    eventually("a fresh actor running", || ctl.view().devices.state == State::NoLog);
+    assert!(ctl.devices.locked().actor.is_some());
+    ctl.stop_devices();
+    ctl.devices_retire();
+}
+
+/// B5: Orbiters withdraws the offer (the gate answers 404 on every route): the actor stops at once with its direct link, and
+/// applies nothing more; what this computer holds stays.
+#[test]
+fn a_withdrawn_gate_stops_the_actor_and_its_link_and_nothing_more_is_applied() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    b.ctl.update(|s| s.settings.experimental.device_link = true);
+    b.pump();
+    assert!(b.actor.direct.is_some(), "b's direct link runs");
+    let boop = Boop { id: "bp_5".into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 };
+    b.ctl.update(|s| s.launcher.boops = vec![boop]);
+    b.gate_off.store(true, Ordering::SeqCst);
+    a.ctl.devices_dismissed("bp_5");
+    a.pump();
+    b.pump();
+    assert!(b.actor.direct.is_none(), "its link stopped");
+    assert!(b.ctl.devices.locked().actor.is_none(), "deregistered");
+    assert_eq!(b.status().state, State::Absent);
+    assert_eq!(b.status().offered, Some(false));
+    assert_eq!(b.ctl.view().launcher.boops.len(), 1, "nothing applied once withdrawn");
+    // A stream reconnecting, a turn: still nothing.
+    b.actor.handle(Msg::Resync);
+    b.actor.turn();
+    assert_eq!(b.ctl.view().launcher.boops.len(), 1);
+    assert!(!b.actor.engine.st.slots.is_empty(), "what it held is kept");
+}
+
+/// B3, the producer's side: a change is kept in the notes file before the hook returns, so a crash before the actor saw it
+/// loses nothing; once in the engine's journal it leaves the notes.
+#[test]
+fn a_change_kept_before_its_actor_saw_it_survives_a_crash() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let boop = Boop { id: "bp_6".into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 };
+    b.ctl.update(|s| s.launcher.boops = vec![boop]);
+    a.ctl.devices_dismissed("bp_6");
+    // The process stops before the actor read its messages: what was only in memory is gone.
+    while a.rx.try_recv().is_ok() {}
+    a.restart(&srv);
+    a.pump();
+    b.pump();
+    assert!(b.ctl.view().launcher.boops.is_empty(), "put away on the other device");
+    assert!(a.ctl.devices_notes_of(&format!("production/{MEMBER}")).is_empty(), "out of the notes once in the journal");
+    // The disk refusing the notes: said, and kept with the next change.
+    FAIL_NOTES.with(|f| f.set(true));
+    a.ctl.devices_dismissed("bp_7");
+    FAIL_NOTES.with(|f| f.set(false));
+    assert_eq!(a.ctl.devices.locked().unkept.len(), 1);
+    a.ctl.devices_dismissed("bp_8");
+    assert_eq!(a.ctl.devices_notes_of(&format!("production/{MEMBER}")).len(), 2);
+    assert!(a.ctl.devices.locked().unkept.is_empty());
+}
+
+/// B3, the destination's side: a change from another device is acknowledged only once the local list it changes was saved.
+/// A failed save leaves it waiting (shown), and the next turn saves the list — although the one in memory changed already.
+#[test]
+fn a_change_from_another_device_is_acknowledged_only_once_the_local_list_is_saved() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let w = watch("usr_friend", 1_700_000_000);
+    a.ctl.update(|s| s.friend_watch.watches = vec![w.clone()]);
+    a.ctl.devices_watches(std::slice::from_ref(&w));
+    a.pump();
+    b.pump();
+    assert_eq!(b.ctl.view().friend_watch.watches.len(), 1);
+    a.ctl.update(|s| s.friend_watch.watches.clear());
+    a.ctl.devices_watches(&[]);
+    a.pump();
+    super::super::friend_watch::FAIL_SAVE.with(|f| f.set(true));
+    b.pump();
+    super::super::friend_watch::FAIL_SAVE.with(|f| f.set(false));
+    assert!(b.ctl.view().friend_watch.watches.is_empty(), "shown");
+    assert!(b.status().held_back > 0, "said to wait");
+    assert!(!b.actor.engine.effects().is_empty(), "not acknowledged");
+    b.pump();
+    assert_eq!(b.status().held_back, 0);
+    assert!(b.actor.engine.effects().is_empty(), "acknowledged once saved");
+}
+
+/// B3: with no room left for hides waiting for VRChat, what other devices changed waits unapplied (and is said so) instead of
+/// being acknowledged and dropped; applied once there is room.
+#[test]
+fn hides_with_no_room_left_wait_unapplied_and_are_applied_once_there_is_room() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let now = super::super::unix_ms();
+    b.actor.intents.locked().extend((0..INTENTS_MOST).map(|i| Intent { invite: format!("old_{i}"), vrchat: ACCOUNT.into(), at: now }));
+    a.ctl.update(|s| s.launcher.invites = vec![invite("not_8")]);
+    a.pump();
+    b.pump();
+    a.ctl.update(|s| s.launcher.invites.clear());
+    a.ctl.devices_invite_hidden("not_8", false, Some(ACCOUNT.into()));
+    a.pump();
+    b.pump();
+    assert!(b.status().held_back > 0, "said to wait");
+    assert!(!b.actor.intents.locked().iter().any(|i| i.invite == "not_8"));
+    b.actor.intents.locked().truncate(10);
+    b.pump();
+    assert_eq!(b.status().held_back, 0);
+    assert!(b.actor.intents.locked().iter().any(|i| i.invite == "not_8"), "kept, to be done at VRChat");
+}
+
+/// B2: an actor starting again offers what this computer holds as start-up values only: an alert deleted on another device
+/// meanwhile is not brought back; an alert nobody had is taken.
+#[test]
+fn a_restart_s_inventory_never_brings_back_an_alert_deleted_elsewhere() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let w = watch("usr_friend", 1_700_000_000);
+    a.ctl.update(|s| s.friend_watch.watches = vec![w.clone()]);
+    a.ctl.devices_watches(std::slice::from_ref(&w));
+    a.pump();
+    b.pump();
+    assert_eq!(b.ctl.view().friend_watch.watches.len(), 1);
+    // Stopped on b while a is not running; a starts again with its list still holding the alert.
+    b.ctl.update(|s| s.friend_watch.watches.clear());
+    b.ctl.devices_watches(&[]);
+    b.pump();
+    a.restart(&srv);
+    a.ctl.devices_publish_all();
+    a.pump();
+    assert!(a.ctl.view().friend_watch.watches.is_empty(), "the deletion applied here");
+    b.pump();
+    assert!(b.ctl.view().friend_watch.watches.is_empty(), "and never brought back");
+    assert!(a.actor.engine.record("alert", &watch_source(&w)).is_some_and(|r| r.deleted));
+    // One only this computer has: offered at the next start, and taken.
+    let mine = watch("usr_other", 1_700_000_500);
+    a.ctl.update(|s| s.friend_watch.watches = vec![mine.clone()]);
+    a.restart(&srv);
+    a.ctl.devices_publish_all();
+    a.pump();
+    b.pump();
+    assert_eq!(b.ctl.view().friend_watch.watches.iter().map(|w| w.friend.as_str()).collect::<Vec<_>>(), ["usr_other"]);
+}
+
+/// B8: a full mailbox refuses a new alert: it is parked and listed with what it is, a change of an alert already there still
+/// goes, and the parked one is sent once there is room.
+#[test]
+fn a_full_mailbox_parks_a_new_alert_lists_it_and_lets_other_changes_through() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let w1 = watch("usr_friend", 1_700_000_000);
+    a.ctl.update(|s| s.friend_watch.watches = vec![w1.clone()]);
+    a.ctl.devices_watches(std::slice::from_ref(&w1));
+    a.pump();
+    b.pump();
+    srv.set_limits(0, srv.stored(&ctx()).len());
+    let w2 = watch("usr_other", 1_700_000_500);
+    a.ctl.update(|s| s.friend_watch.watches = vec![w1.clone(), w2.clone()]);
+    a.ctl.devices_watches(&[w1.clone(), w2.clone()]);
+    a.pump();
+    assert_eq!(a.status().parked, vec![crate::devices::Parked { kind: "alert".into(), why: "mailbox_full".into() }]);
+    let mut w1b = w1.clone();
+    w1b.armed = false;
+    a.ctl.update(|s| s.friend_watch.watches = vec![w1b.clone(), w2.clone()]);
+    a.ctl.devices_watches(&[w1b.clone(), w2.clone()]);
+    a.pump();
+    b.pump();
+    assert_eq!(b.ctl.view().friend_watch.watches.iter().map(|w| (w.friend.as_str(), w.armed)).collect::<Vec<_>>(), [("usr_friend", false)]);
+    srv.set_limits(0, 0);
+    a.pump();
+    b.pump();
+    assert!(a.status().parked.is_empty());
+    assert_eq!(b.ctl.view().friend_watch.watches.len(), 2);
 }
 
 /// The direct link (stream L) on these devices: `devices_link_tests.rs`.

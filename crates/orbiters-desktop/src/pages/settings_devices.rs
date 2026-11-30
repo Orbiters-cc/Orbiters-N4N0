@@ -33,6 +33,32 @@ const MISMATCH: &str = mark("Your devices' history on Orbiters does not match th
 const REPLACED: &str = mark("Your devices were reset from another device, so this one stopped syncing. Nothing was lost here. If that was not you, change your Orbiters password; then start again on this device to join the new set.");
 const REMOVED: &str = mark("This device is no longer among your devices: it keeps what it already had and gets nothing newer. Start again on this device to ask to join once more.");
 
+/// The refused changes said one by one, at most.
+const PARKED_SHOWN: usize = 4;
+
+/// What a change not sent is, as the person reads it.
+fn parked_what(kind: &str) -> String {
+    match kind {
+        "dismissed" => tr("a put-away boop"),
+        "invite" => tr("an invite"),
+        "alert" => tr("a friend alert"),
+        "device" => tr("this device's name"),
+        "link" | "dial" => tr("the direct link's address"),
+        _ => tr("a change"),
+    }
+    .to_string()
+}
+
+/// Why Orbiters refused it.
+fn parked_why(why: &str) -> String {
+    match why {
+        "mailbox_full" => tr("Your devices' mailbox on Orbiters is full: it is sent as soon as there is room."),
+        "item_too_large" => tr("It is too large to send."),
+        _ => tr("Orbiters refused it."),
+    }
+    .to_string()
+}
+
 fn note(ui: &mut Ui, text: &str, color: egui::Color32) {
     let g = ui.painter().layout_job(Txt::new(text, 12.0).color(color).line_height(18.0).job(ui.available_width()));
     let (r, _) = ui.allocate_exact_size(g.size(), egui::Sense::hover());
@@ -136,6 +162,17 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
         if status.not_synced > 0 {
             ui.add_space(4.0);
             note(ui, &fill(&tr("Not synced yet: {count} changes wait to reach your other devices."), &[("count", &status.not_synced.to_string())]), theme::fg_3());
+        }
+        // What Orbiters refused, each said with what it is (B8): a few lines, then how many more (no list of its own to scroll).
+        for p in status.parked.iter().take(PARKED_SHOWN) {
+            note(ui, &fill(&tr("Not sent: {what}. {why}"), &[("what", &parked_what(&p.kind)), ("why", &parked_why(&p.why))]), theme::fg_3());
+        }
+        if status.parked.len() > PARKED_SHOWN {
+            note(ui, &fill(&tr("And {count} more not sent."), &[("count", &(status.parked.len() - PARKED_SHOWN).to_string())]), theme::fg_3());
+        }
+        if status.held_back > 0 {
+            ui.add_space(4.0);
+            note(ui, &fill(&tr("{count} changes from your other devices wait to be applied here."), &[("count", &status.held_back.to_string())]), theme::fg_3());
         }
         ui.add_space(8.0);
     });

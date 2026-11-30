@@ -112,3 +112,27 @@ fn the_link_stops_with_its_account_s_actor() {
     assert!(a.actor.direct.is_some());
     drop(a);
 }
+
+/// B6: a call back asked by a device whose clock is six hours behind: its operation id is one the production route takes
+/// (random, nothing about who asks whom in clear), and the device asked acts on it — its life is judged by the server's clock.
+#[test]
+fn a_call_back_asked_by_a_device_whose_clock_is_hours_off_is_delivered_and_acted_on() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    a.actor.skew = -6 * 3600 * 1000;
+    a.pump();
+    link_on(&a);
+    link_on(&b);
+    until(&mut a, &mut b, "both links running", |a, b| a.actor.direct.is_some() && b.actor.direct.is_some());
+    let to = *b.actor.engine.id().as_bytes();
+    let now = a.actor.now();
+    let ask = crate::device_link::ToActor::AskDial(to, wire::alpn_code(wire::ALPN_RPC));
+    a.actor.direct.as_mut().unwrap().message(ask, &mut a.actor.engine, now);
+    a.pump();
+    assert!(a.actor.engine.parked().is_empty(), "taken by the server");
+    let b_id = b.actor.engine.id().to_string();
+    for (_, _, op, _, _) in srv.0.lock().unwrap().accepted.iter() {
+        assert!(op.len() <= 64 && !op.contains(&b_id) && !op.contains('>'), "an operation id in clear: {op}");
+    }
+    until(&mut a, &mut b, "b acted on the call back", |_, b| b.actor.direct.as_ref().is_some_and(|l| l.dialed() > 0));
+}

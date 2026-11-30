@@ -308,6 +308,10 @@ impl Server for Conn {
         let now = s.now;
         let receipts_most = if s.receipts_most == 0 { RECEIPTS } else { s.receipts_most };
         let items_most = if s.items_most == 0 { MAX_ITEMS } else { s.items_most };
+        // The production route's rule (codec.js `opId`): an id it would refuse is refused here too (B6).
+        if !(8..=64).contains(&op.len()) || !op.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b':' | b'.' | b'-')) {
+            return Err(refused("bad_request"));
+        }
         let m = s.member(&ctx);
         // The same operation again: its first receipt, nothing written.
         if let Some((_, c)) = m.receipts.iter().find(|(o, _)| o == op) {

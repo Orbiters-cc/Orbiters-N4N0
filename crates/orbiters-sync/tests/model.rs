@@ -480,7 +480,7 @@ impl World {
                 ins.f.lock().unwrap().down = true;
                 let source = format!("m{member}-s{}", rng.below(4));
                 self.next_op += 2;
-                let (o1, o2) = (format!("op{}", self.next_op - 1), format!("op{}", self.next_op));
+                let (o1, o2) = (format!("op-model-{}", self.next_op - 1), format!("op-model-{}", self.next_op));
                 let g = self.engine(d).st.chain.as_ref().map(|c| c.genesis);
                 for (op, del) in [(o1, false), (o2, true)] {
                     let body = json!({ "member": member, "n": self.next_op });
@@ -519,7 +519,7 @@ impl World {
                 // A removed device keeps writing through the API: the server refuses it.
                 if self.engine(d).st.status == Status::Removed {
                     self.next_op += 1;
-                    let op = format!("op{}", self.next_op);
+                    let op = format!("op-model-{}", self.next_op);
                     let _ = self.with(d, |e, _, now| e.write(&op, "alert", &format!("m{member}-evil"), json!({ "member": member }), false, 3_600_000, now));
                     let _ = self.with(d, |e, s, now| e.flush(s, now));
                 }
@@ -541,7 +541,7 @@ impl World {
                 let kind = ["dismissed", "invite", "alert"][rng.below(3) as usize];
                 let source = format!("m{member}-s{}", rng.below(4));
                 self.next_op += 1;
-                let op = format!("op{}", self.next_op);
+                let op = format!("op-model-{}", self.next_op);
                 let body = json!({ "member": member, "n": self.next_op, "seed": true });
                 if matches!(self.with(d, |e, _, now| e.seed(&op, kind, &source, body, 3_600_000 * 24, now)), Ok(true)) {
                     self.seeds.insert(op);
@@ -576,7 +576,7 @@ impl World {
         let kind = ["dismissed", "invite", "alert"][rng.below(3) as usize];
         let source = format!("m{member}-s{}", rng.below(4));
         self.next_op += 1;
-        let op = format!("op{}", self.next_op);
+        let op = format!("op-model-{}", self.next_op);
         let body = json!({ "member": member, "n": self.next_op });
         let ttl = 3_600_000 * (1 + rng.below(24 * 40));
         let g = self.engine(d).st.chain.as_ref().map(|c| c.genesis);

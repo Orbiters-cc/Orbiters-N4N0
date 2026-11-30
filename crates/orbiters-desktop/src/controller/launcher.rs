@@ -3737,7 +3737,7 @@ impl Controller {
         if was_invite {
             let at_vrchat = self.launcher_hide_at_vrchat(id, account);
             // Hidden on the other devices too, and at VRChat by one that has a session when this one had none.
-            self.devices_invite_hidden(id, at_vrchat);
+            self.devices_invite_hidden(id, at_vrchat, account.map(str::to_string));
         }
     }
 

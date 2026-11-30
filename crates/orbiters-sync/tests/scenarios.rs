@@ -30,7 +30,11 @@ impl Dev {
 }
 
 fn first(srv: &MemServer, now: u64) -> Dev {
-    let mut a = Dev::new();
+    first_with(srv, now, DeviceKey::generate())
+}
+
+fn first_with(srv: &MemServer, now: u64, key: DeviceKey) -> Dev {
+    let mut a = Dev { e: Engine::new(ctx(), key, State::default()) };
     let mut c = a.conn(srv);
     a.e.request_code(&mut c, GrantOp::Genesis).unwrap();
     let code = srv.code(&ctx(), GrantOp::Genesis, &a.e.id()).unwrap();
@@ -175,8 +179,8 @@ fn a_rolled_back_or_forked_log_stops_a_device_and_keeps_its_data() {
         fn items(&mut self, after: u64) -> Result<orbiters_sync::server::Page, orbiters_sync::server::Fail> {
             self.0.items(after)
         }
-        fn put(&mut self, e: u64, i: &orbiters_sync::wire::Item, op: &str) -> Result<orbiters_sync::server::Put, orbiters_sync::server::Fail> {
-            self.0.put(e, i, op)
+        fn put(&mut self, e: u64, i: &orbiters_sync::wire::Item, op: &str, seq: u64) -> Result<orbiters_sync::server::Put, orbiters_sync::server::Fail> {
+            self.0.put(e, i, op, seq)
         }
         fn pairing_open(&mut self, n: &str, p: &str) -> Result<orbiters_sync::pairing::Session, orbiters_sync::server::Fail> {
             self.0.pairing_open(n, p)
@@ -280,4 +284,107 @@ fn a_removed_key_never_joins_again_and_codes_are_single_use() {
     assert!(x.e.genesis(&mut cx, GrantOp::Genesis, &code, now).is_err());
     let mut y = Dev::new();
     assert!(y.e.genesis(&mut y.conn(&srv), GrantOp::Reset, &code, now).is_err());
+}
+
+/// B4 (VERIFY3-F): a retry whose answer was lost, sent again after the server forgot its receipt (thousands of later writes),
+/// must not overwrite the edit another device made since. Round 4 re-merged it over the stored value (compare-and-set conflict)
+/// and wrote the old value back; the write sequence (A20) answers it as a replay.
+#[test]
+fn a_late_retry_whose_receipt_is_gone_never_overwrites_a_later_edit() {
+    let srv = MemServer::default();
+    srv.set_limits(2, 0);
+    let now = 1_000_000;
+    let key = *DeviceKey::generate().to_bytes();
+    let mut a = first_with(&srv, now, DeviceKey::from_bytes(&key));
+    let mut b = Dev::new();
+    pair(&srv, &mut a, &mut b, now, false);
+    a.sync(&srv, now);
+    // What a's file holds just before its request leaves (the sequence given and kept).
+    let disk = std::sync::Arc::new(std::sync::Mutex::new(State::default()));
+    let keep = disk.clone();
+    a.e.set_journal(move |st: &State| {
+        if st.outbox.first().is_some_and(|p| p.seq.is_some()) {
+            *keep.lock().unwrap() = st.clone();
+        }
+        Ok(())
+    });
+    a.e.write("op-a-1", "alert", "s1", json!({ "n": 1 }), false, 3_600_000, now).unwrap();
+    a.e.flush(&mut a.conn(&srv), now).unwrap();
+    let before = disk.lock().unwrap().clone();
+    assert_eq!(before.outbox.len(), 1, "the file had the operation with its sequence");
+    // The answer was lost (a's process stopped). Meanwhile b changes the item, and other writes push the receipt out.
+    b.sync(&srv, now + 1);
+    b.e.write("op-b-1", "alert", "s1", json!({ "n": 2 }), false, 3_600_000, now + 1).unwrap();
+    b.e.flush(&mut b.conn(&srv), now + 1).unwrap();
+    for i in 0..4 {
+        write(&mut b, &srv, &format!("other{i}"), i, now + 2);
+    }
+    // a starts again from its file and sends the very same operation again.
+    let mut again = Dev { e: Engine::new(ctx(), DeviceKey::from_bytes(&key), before) };
+    again.e.flush(&mut again.conn(&srv), now + 3).unwrap();
+    assert!(again.e.st.outbox.is_empty());
+    again.sync(&srv, now + 4);
+    b.sync(&srv, now + 4);
+    assert_eq!(b.e.record("alert", "s1").unwrap().body["n"], 2, "b's later edit stays");
+    assert_eq!(again.e.record("alert", "s1").unwrap().body["n"], 2, "a re-merged what is stored");
+}
+
+/// B7: a full mailbox refuses a NEW item; that operation is parked (listed) and the others — changes of items already there —
+/// still go; once there is room it is sent. An item too large is refused when written, never queued.
+#[test]
+fn a_full_mailbox_parks_a_new_item_and_the_others_go_on() {
+    let srv = MemServer::default();
+    srv.set_limits(0, 2);
+    let now = 1_000_000;
+    let mut a = first(&srv, now);
+    let mut c = a.conn(&srv);
+    for (i, src) in ["s1", "s2"].iter().enumerate() {
+        a.e.write(&format!("op-{src}"), "alert", src, json!({ "n": i }), false, 3_600_000, now).unwrap();
+    }
+    a.e.flush(&mut c, now).unwrap();
+    a.e.write("op-new", "alert", "s3", json!({ "n": 3 }), false, 3_600_000, now).unwrap();
+    a.e.write("op-upd", "alert", "s1", json!({ "n": 4 }), false, 3_600_000, now).unwrap();
+    a.e.flush(&mut c, now).unwrap();
+    assert!(a.e.st.outbox.is_empty(), "nothing waits behind the refused one");
+    assert_eq!(a.e.parked().iter().map(|(p, why)| (p.source.as_str(), why.as_str())).collect::<Vec<_>>(), [("s3", "mailbox_full")]);
+    a.sync(&srv, now + 1);
+    assert_eq!(a.e.record("alert", "s1").unwrap().body["n"], 4);
+    assert_eq!(a.e.effective("alert", "s3").unwrap().body["n"], 3, "what waits is still what it will be");
+    srv.set_limits(0, 0);
+    a.e.flush(&mut c, now + 2).unwrap();
+    assert!(a.e.parked().is_empty());
+    a.sync(&srv, now + 3);
+    assert_eq!(a.e.record("alert", "s3").unwrap().body["n"], 3);
+    let huge = "x".repeat(20 * 1024);
+    let r = a.e.write("op-huge", "alert", "s4", json!({ "text": huge }), false, 3_600_000, now);
+    assert!(matches!(r, Err(orbiters_sync::server::Fail::Refused(ref c)) if c == "item_too_large"));
+    assert!(a.e.st.outbox.is_empty());
+}
+
+/// B2: a start-up inventory (what a device's local files held when it started) never overwrites what the mailbox has —
+/// a deletion made by another device included — and fills only what the mailbox never had.
+#[test]
+fn a_start_up_value_never_overwrites_a_deletion() {
+    let srv = MemServer::default();
+    let now = 1_000_000;
+    let mut a = first(&srv, now);
+    let mut b = Dev::new();
+    pair(&srv, &mut a, &mut b, now, false);
+    let mut ca = a.conn(&srv);
+    a.e.write("op-1", "alert", "s1", json!({ "n": 1 }), false, 3_600_000, now).unwrap();
+    a.e.flush(&mut ca, now).unwrap();
+    a.e.write("op-2", "alert", "s1", json!({}), true, 3_600_000, now).unwrap();
+    a.e.flush(&mut ca, now).unwrap();
+    // b starts with an old local copy of s1 (it never read the mailbox since), and one of s2 nobody has.
+    let mut cb = b.conn(&srv);
+    assert!(b.e.seed("seed-1", "alert", "s1", json!({ "n": 1 }), 3_600_000, now).unwrap());
+    assert!(b.e.seed("seed-2", "alert", "s2", json!({ "n": 9 }), 3_600_000, now).unwrap());
+    b.e.flush(&mut cb, now).unwrap();
+    b.sync(&srv, now + 1);
+    a.sync(&srv, now + 1);
+    assert!(a.e.record("alert", "s1").unwrap().deleted, "the deletion stays");
+    assert!(b.e.record("alert", "s1").unwrap().deleted, "b takes the deletion");
+    assert_eq!(a.e.record("alert", "s2").unwrap().body["n"], 9, "what nobody had is filled");
+    // Known now: a second start-up seeds nothing.
+    assert!(!b.e.seed("seed-3", "alert", "s1", json!({ "n": 1 }), 3_600_000, now + 2).unwrap());
 }

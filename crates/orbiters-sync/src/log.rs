@@ -14,6 +14,14 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The most devices a roster holds, and the most entries a log holds (DESIGN-V2 §2: cap and refuse).
 pub const MAX_ROSTER: usize = 64;
 pub const MAX_ENTRIES: u64 = 2000;
+/// The most epochs a log can have: the whole ring (every epoch's key) is sealed to each device in one envelope, which the server
+/// takes up to 8 KiB (176 keys: 46 bytes each in the exported ring, 64 around them and the sealed box's).
+pub const EPOCHS_MOST: u32 = 176;
+/// Headroom kept for departures (B10): an add is taken only while every device that could then be in the roster can still
+/// leave or be removed, with its rekey — one epoch and at most two entries each. Leaves, removes and rekeys are never refused
+/// for room; once the headroom is reached the member's devices can only shrink (or start over).
+pub const EPOCHS_KEPT: u32 = MAX_ROSTER as u32;
+pub const ENTRIES_KEPT: u64 = 2 * MAX_ROSTER as u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -197,6 +205,11 @@ impl Chain {
         self.hashes.get(seq as usize).copied()
     }
 
+    /// Whether one more device may be added (the roster's size and the headroom kept for departures, B10).
+    pub fn may_add(&self) -> bool {
+        self.roster().len() < MAX_ROSTER && self.head_seq + 1 + ENTRIES_KEPT < MAX_ENTRIES && self.epoch() + EPOCHS_KEPT < EPOCHS_MOST
+    }
+
     /// Takes the next entry, or says why not. Nothing changes on a refusal.
     pub fn extend(&mut self, e: &Entry) -> Result<(), Refused> {
         if e.seq <= self.head_seq {
@@ -218,7 +231,7 @@ impl Chain {
         let epoch = self.epoch();
         let ok = match e.op {
             Op::Genesis => false,
-            Op::Add => !self.spans.contains_key(&e.subject) && e.transcript.is_some() && e.key_epoch == epoch && self.roster().len() < MAX_ROSTER && e.key_commit.is_none(),
+            Op::Add => !self.spans.contains_key(&e.subject) && e.transcript.is_some() && e.key_epoch == epoch && self.may_add() && e.key_commit.is_none(),
             Op::Remove => e.subject != e.by && self.is_member(&e.subject) && e.transcript.is_none() && e.key_epoch == epoch + 1 && e.key_commit.is_some(),
             Op::Leave => e.subject == e.by && e.transcript.is_none() && e.key_epoch == epoch && e.key_commit.is_none(),
             Op::Rekey => e.subject == e.by && e.transcript.is_none() && e.key_epoch == epoch + 1 && !self.awaiting_rekey.is_empty() && e.key_commit.is_some(),
@@ -322,6 +335,65 @@ mod tests {
         assert!(Chain::start(&other, &g).is_err());
         let g2 = Entry::make(&ctx(), &c, 0, [0; 32], Op::Genesis, c.id(), None, 0, 1, Some([5; 32]));
         assert_eq!(chain.clone().extend_all(Some(&g2.hash(&ctx())), &[]), Err(Refused::Replaced));
+    }
+
+    /// B10: near the limits an add is refused, never a departure: from the last add the log can take, every device can still
+    /// leave with its rekey, and the whole ring then still fits the server's 8 KiB envelope.
+    #[test]
+    fn at_the_limit_every_device_can_still_leave_with_its_rekey() {
+        let a = DeviceKey::generate();
+        let g = Entry::make(&ctx(), &a, 0, [0; 32], Op::Genesis, a.id(), None, 0, 1, Some([5; 32]));
+        let mut chain = Chain::start(&ctx(), &g).unwrap();
+        let mut ring = crate::keys::Ring::first();
+        let next = |chain: &Chain, key: &DeviceKey, op: Op, subject: DeviceId, t: Option<Hash>, ep: u32, commit: Option<Hash>| {
+            Entry::make(&ctx(), key, chain.head_seq + 1, chain.head_hash, op, subject, t, ep, 1, commit)
+        };
+        // Devices come and go until an add is refused: exactly when fewer than 64 epochs would be left.
+        loop {
+            let b = DeviceKey::generate();
+            let add = next(&chain, &a, Op::Add, b.id(), Some([9; 32]), chain.epoch(), None);
+            if chain.extend(&add).is_err() {
+                break;
+            }
+            let rm = next(&chain, &a, Op::Remove, b.id(), None, chain.epoch() + 1, Some([5; 32]));
+            chain.extend(&rm).unwrap();
+            ring = ring.next();
+        }
+        assert_eq!(chain.epoch(), EPOCHS_MOST - EPOCHS_KEPT);
+        assert!(!chain.may_add());
+        // One step back from the limit: the last add the log takes fills the roster, then every device but one leaves.
+        let mut chain = Chain::start(&ctx(), &g).unwrap();
+        let mut ring = crate::keys::Ring::first();
+        while chain.epoch() + 1 + EPOCHS_KEPT < EPOCHS_MOST {
+            let b = DeviceKey::generate();
+            chain.extend(&next(&chain, &a, Op::Add, b.id(), Some([9; 32]), chain.epoch(), None)).unwrap();
+            chain.extend(&next(&chain, &a, Op::Remove, b.id(), None, chain.epoch() + 1, Some([5; 32]))).unwrap();
+            ring = ring.next();
+        }
+        let mut others = Vec::new();
+        while chain.may_add() {
+            let b = DeviceKey::generate();
+            chain.extend(&next(&chain, &a, Op::Add, b.id(), Some([9; 32]), chain.epoch(), None)).unwrap();
+            others.push(b);
+        }
+        assert_eq!(chain.roster().len(), MAX_ROSTER);
+        for b in &others {
+            chain.extend(&next(&chain, b, Op::Leave, b.id(), None, chain.epoch(), None)).unwrap();
+            chain.extend(&next(&chain, &a, Op::Rekey, a.id(), None, chain.epoch() + 1, Some([5; 32]))).unwrap();
+            ring = ring.next();
+        }
+        assert_eq!(chain.roster().len(), 1);
+        assert!(chain.epoch() < EPOCHS_MOST && chain.head_seq < MAX_ENTRIES);
+        // The ring of every epoch, sealed to the device left, fits the server's 8 KiB.
+        assert_eq!(ring.len() as u32, chain.epoch() + 1);
+        let sealed = ring.seal_to(&a.id()).unwrap();
+        assert!(sealed.len() <= 8 * 1024, "sealed ring {} bytes", sealed.len());
+        // And the largest ring a log can ever have fits too.
+        let mut most = crate::keys::Ring::first();
+        while (most.len() as u32) < EPOCHS_MOST {
+            most = most.next();
+        }
+        assert!(most.seal_to(&a.id()).unwrap().len() <= 8 * 1024);
     }
 
     #[test]

@@ -73,6 +73,14 @@ pub struct Pending {
     /// The ids of earlier operations on the same item merged into this one: delivered with it.
     #[serde(default)]
     pub merged: Vec<String>,
+    /// This device's write sequence, given (and kept) before the first attempt: the server applies a sequence at most once,
+    /// however long ago, so a retry whose answer was lost never overwrites a later edit (A20). A merged operation gets a new one.
+    #[serde(default)]
+    pub seq: Option<u64>,
+    /// A start-up inventory value (B2): written only where the mailbox holds nothing for the item; if anything is there, it
+    /// wins and this is dropped. A later change of the same item replaces it.
+    #[serde(default)]
+    pub seed: bool,
 }
 
 impl Pending {
@@ -139,9 +147,13 @@ pub struct State {
     pub slots: BTreeMap<String, Slot>,
     pub cursor: u64,
     pub outbox: Vec<Pending>,
-    /// Operations the server refused for good (too large, malformed): kept, said, never retried (they do not block others).
+    /// Operations the server refused (too large, malformed: for good; the mailbox full: tried again after the others at each
+    /// flush): kept, listed, never blocking the others.
     #[serde(default)]
     pub parked: Vec<(Pending, String)>,
+    /// The last write sequence this device gave.
+    #[serde(default)]
+    pub next_seq: u64,
     /// Ops sent and accepted, by id: the last ones only.
     #[serde(default)]
     pub sent: Vec<String>,
@@ -412,6 +424,8 @@ impl Engine {
             outbox: keep.outbox,
             parked: keep.parked,
             sent: keep.sent,
+            // The sequence never goes back for this key: the server remembers the highest it applied (A20).
+            next_seq: keep.next_seq,
             server_now: keep.server_now,
             heard_local: keep.heard_local,
             log_exists: true,
@@ -514,31 +528,71 @@ impl Engine {
 
     /// What `kind`/`source` will hold once what waits is sent: the record held, with the queued operation applied (F12).
     pub fn effective(&self, kind: &str, source: &str) -> Option<Record> {
-        let held = self.record(kind, source).cloned();
-        match self.st.outbox.iter().find(|p| p.kind == kind && p.source == source) {
-            Some(p) => Some(merge::apply(merge::rule(kind), held.as_ref(), &p.record())),
-            None => held,
+        let mut v = self.record(kind, source).cloned();
+        let known = self.known(kind, source);
+        // What the full mailbox refused waits too (B8), under what was queued after it.
+        let parked = self.st.parked.iter().filter(|(p, why)| why == "mailbox_full" && p.kind == kind && p.source == source).map(|(p, _)| p);
+        for p in parked.chain(self.st.outbox.iter().filter(|p| p.kind == kind && p.source == source)) {
+            if p.seed {
+                if !known && v.is_none() {
+                    v = Some(p.record());
+                }
+            } else {
+                v = Some(merge::apply(merge::rule(kind), v.as_ref(), &p.record()));
+            }
         }
+        v
+    }
+
+    /// Start-up inventory (B2): what this device holds locally is written only for an item the mailbox never had (no slot, not
+    /// even a deletion or an expired one) and nothing waits for. A local copy older than what was merged is never written back
+    /// over it. Whether it was queued.
+    pub fn seed(&mut self, op_id: &str, kind: &str, source: &str, body: Value, ttl_ms: u64, _now: u64) -> Result<bool, Fail> {
+        if self.known(kind, source) || self.st.outbox.iter().any(|p| p.kind == kind && p.source == source) {
+            return Ok(false);
+        }
+        self.queue(op_id, kind, source, body, false, ttl_ms, true).map(|_| true)
+    }
+
+    /// Whether the mailbox has (or had: expired, deleted) a version of this item, as far as this device read.
+    fn known(&self, kind: &str, source: &str) -> bool {
+        item_id(&self.ring, kind, source).and_then(|id| self.st.slots.get(&slot_key(kind, &id))).is_some_and(|s| s.version > 0 || s.counter > 0 || s.record.is_some())
+    }
+
+    /// Operations refused by the server (or too large), with why: listed as not synced.
+    pub fn parked(&self) -> &[(Pending, String)] {
+        &self.st.parked
     }
 
     /// Queues a change, kept through the journal before this returns (DESIGN-V2 §7; F07: an error means it was NOT queued).
     /// Operations on one item merge into one. `op_id` makes a repeat of the same call do nothing.
     pub fn write(&mut self, op_id: &str, kind: &str, source: &str, body: Value, deleted: bool, ttl_ms: u64, _now: u64) -> Result<(), Fail> {
+        self.queue(op_id, kind, source, body, deleted, ttl_ms, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn queue(&mut self, op_id: &str, kind: &str, source: &str, body: Value, deleted: bool, ttl_ms: u64, seed: bool) -> Result<(), Fail> {
         if self.st.outbox.iter().any(|p| p.op_id == op_id || p.merged.iter().any(|m| m == op_id)) || self.st.sent.iter().any(|s| s == op_id) {
             return Ok(());
         }
         let before = self.st.outbox.clone();
         let ttl_ms = ttl_ms.min(TTL_MOST);
-        let op = Pending { op_id: op_id.into(), kind: kind.into(), source: source.into(), body, deleted, ttl_ms, merged: Vec::new() };
+        let op = Pending { op_id: op_id.into(), kind: kind.into(), source: source.into(), body, deleted, ttl_ms, merged: Vec::new(), seq: None, seed };
+        // Too large to ever be sent: refused now, to the caller (never a stuck head of the queue: B8).
+        if serde_json::to_vec(&op.record()).map_or(true, |b| b.len() + 64 > crate::wire::MAX_ITEM) {
+            return Err(Fail::Refused("item_too_large".into()));
+        }
         match self.st.outbox.iter().position(|p| p.kind == kind && p.source == source) {
             Some(i) => {
                 // One operation per item: what both do, under the new id (the earlier one may have reached the server
                 // already; applying the merged one after it gives the same value).
-                let merged = merge::apply(merge::rule(kind), Some(&self.st.outbox[i].record()), &op.record());
-                let ttl_ms = self.st.outbox[i].ttl_ms.max(ttl_ms);
+                // A start-up value is never merged into a real change: the change replaces it (B2).
+                let under = (!self.st.outbox[i].seed).then(|| self.st.outbox[i].record());
+                let merged = merge::apply(merge::rule(kind), under.as_ref(), &op.record());
+                let ttl_ms = if self.st.outbox[i].seed { ttl_ms } else { self.st.outbox[i].ttl_ms.max(ttl_ms) };
                 let mut ids = std::mem::take(&mut self.st.outbox[i].merged);
                 ids.push(self.st.outbox[i].op_id.clone());
-                self.st.outbox[i] = Pending { op_id: op.op_id, kind: op.kind, source: op.source, body: merged.body, deleted: merged.deleted, ttl_ms, merged: ids };
+                self.st.outbox[i] = Pending { op_id: op.op_id, kind: op.kind, source: op.source, body: merged.body, deleted: merged.deleted, ttl_ms, merged: ids, seq: None, seed: false };
             }
             None => {
                 if self.st.outbox.len() >= OUTBOX_MOST {
@@ -560,8 +614,57 @@ impl Engine {
         if !self.ready() {
             return Ok(());
         }
+        // What the full mailbox refused is tried again, after the others (B8); a later change of the same item that waits takes
+        // it in (applied over it), so the older one never lands after the newer.
+        let mut again = BTreeSet::new();
+        let mut i = 0;
+        while i < self.st.parked.len() {
+            if self.st.parked[i].1 != "mailbox_full" {
+                i += 1;
+                continue;
+            }
+            let (mut old, _) = self.st.parked.remove(i);
+            old.seq = None;
+            match self.st.outbox.iter().position(|p| p.kind == old.kind && p.source == old.source) {
+                Some(j) => {
+                    let newer = &mut self.st.outbox[j];
+                    let under = (!newer.seed).then(|| old.record());
+                    if newer.seed {
+                        // The later one is a start-up value: the refused real change stays, the start-up value goes.
+                        old.merged.push(newer.op_id.clone());
+                        old.merged.extend(newer.merged.drain(..));
+                        *newer = old;
+                    } else {
+                        let merged = merge::apply(merge::rule(&newer.kind), under.as_ref(), &newer.record());
+                        newer.body = merged.body;
+                        newer.deleted = merged.deleted;
+                        newer.ttl_ms = newer.ttl_ms.max(old.ttl_ms);
+                        newer.seq = None;
+                        newer.merged.push(old.op_id);
+                        newer.merged.extend(old.merged);
+                    }
+                }
+                None => {
+                    again.insert(old.op_id.clone());
+                    self.st.outbox.push(old);
+                }
+            }
+        }
+        let mut full = false;
         let mut retried = false;
-        while let Some(op) = self.st.outbox.first().cloned() {
+        while let Some(mut op) = self.st.outbox.first().cloned() {
+            // The mailbox is full now: what it refused before waits again without a request each (back-pressure, listed).
+            if full && again.contains(&op.op_id) {
+                self.st.outbox.remove(0);
+                self.st.parked.push((op, "mailbox_full".into()));
+                continue;
+            }
+            if op.seq.is_none() {
+                self.st.next_seq += 1;
+                op.seq = Some(self.st.next_seq);
+                self.st.outbox[0].seq = op.seq;
+                self.persist()?;
+            }
             match self.send(srv, &op, now) {
                 Ok(()) => {
                     self.st.outbox.remove(0);
@@ -578,7 +681,9 @@ impl Engine {
                     self.sync(srv, now)?;
                     continue;
                 }
-                Err(Fail::Refused(code)) if matches!(code.as_str(), "bad_request" | "item_too_large") => {
+                // Refused: parked (listed), and the others go on (B8). Never applied, so a later try takes a new sequence.
+                Err(Fail::Refused(code)) if matches!(code.as_str(), "bad_request" | "item_too_large" | "mailbox_full") => {
+                    full |= code == "mailbox_full";
                     self.st.outbox.remove(0);
                     self.st.parked.push((op, code));
                 }
@@ -596,13 +701,22 @@ impl Engine {
         let mine = op.record();
         for _ in 0..CAS_TRIES {
             let slot = self.st.slots.get(&k).cloned().unwrap_or_default();
+            // A start-up value where the mailbox has (or had) something: what is there wins (B2).
+            if op.seed && (slot.version > 0 || slot.counter > 0 || slot.record.is_some()) {
+                return Ok(());
+            }
             let record = merge::apply(merge::rule(&op.kind), slot.record.as_ref(), &mine);
             if slot.record.as_ref() == Some(&record) {
                 return Ok(());
             }
             let expires_at = self.time(now).saturating_add(op.ttl_ms);
-            let item = Item::seal(&self.ctx, &self.key, &chain, &self.ring, &op.kind, &id, slot.version + 1, expires_at, Some(&serde_json::to_vec(&record).unwrap_or_default())).map_err(|_| Fail::Refused("seal".into()))?;
-            match srv.put(slot.version, &item, &op.op_id) {
+            let plain = serde_json::to_vec(&record).unwrap_or_default();
+            // 24 bytes of nonce and 16 of tag around it: what the server would refuse for good is parked before it is tried (B8).
+            if plain.len() + 40 > crate::wire::MAX_ITEM {
+                return Err(Fail::Refused("item_too_large".into()));
+            }
+            let item = Item::seal(&self.ctx, &self.key, &chain, &self.ring, &op.kind, &id, slot.version + 1, expires_at, Some(&plain)).map_err(|_| Fail::Refused("no_key".into()))?;
+            match srv.put(slot.version, &item, &op.op_id, op.seq.unwrap_or(0)) {
                 Ok(put) => {
                     // A replay: the first attempt was taken (its answer lost); the next read brings what is stored.
                     if !put.replay {
@@ -781,6 +895,10 @@ impl Engine {
         if s.state != PairState::Offered || self.st.chain.as_ref().is_some_and(|c| c.spans.contains_key(&s.new_device)) {
             return Err(Fail::Refused("pairing_order".into()));
         }
+        // No room for one more device (the roster, or the headroom kept for departures: B10).
+        if self.st.chain.as_ref().is_some_and(|c| !c.may_add()) {
+            return Err(Fail::Refused("devices_full".into()));
+        }
         let opening = *crate::keys::random32();
         let commit = pairing::commitment(&self.ctx, sid, &self.id(), &s.new_device, &opening);
         self.st.pairings.retain(|p| !(p.role == Role::Approver && p.new_device == s.new_device && !p.done));
@@ -847,6 +965,13 @@ impl Engine {
             }
             if matches!(s.state, PairState::Cancelled | PairState::Expired) {
                 self.break_pairing(srv, i, now);
+                continue;
+            }
+            if p.role == Role::Approver && s.state == PairState::Offered && s.approver.is_none() {
+                if let Some(c) = p.commit {
+                    // The commitment was kept but never taken (a crash or a lost request): the same one again.
+                    srv.pairing_step(&p.sid, Step::Commit(c))?;
+                }
                 continue;
             }
             // Whatever was frozen must be what the server shows now; else it is broken.

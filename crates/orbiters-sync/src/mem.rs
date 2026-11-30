@@ -41,6 +41,8 @@ struct Member {
     codes: BTreeMap<(GrantOp, DeviceId), String>,
     /// Operation id → the counter its write got, in order of arrival (bounded).
     receipts: Vec<(String, u64)>,
+    /// Per device, the highest write sequence applied (A20): a sequence at or below it is a replay, however old.
+    applied: BTreeMap<DeviceId, u64>,
 }
 
 #[derive(Default)]
@@ -51,6 +53,12 @@ pub struct State {
     /// Every item version ever accepted, by member, with its counter, operation id and the log's genesis then: the model
     /// test's ground truth.
     pub accepted: Vec<(Ctx, u64, String, Item, Hash)>,
+    /// Test knobs (0: the protocol's numbers): how many receipts a member keeps, how many live items its mailbox takes.
+    pub receipts_most: usize,
+    pub items_most: usize,
+    /// Counts for tests: retries answered by their write sequence (no receipt left), writes refused by a full mailbox.
+    pub seq_replays: usize,
+    pub full_refusals: usize,
 }
 
 #[derive(Clone, Default)]
@@ -63,6 +71,13 @@ impl MemServer {
 
     pub fn set_now(&self, now: u64) {
         self.0.lock().unwrap().now = now;
+    }
+
+    /// Smaller limits than the protocol's, for tests: receipts kept per member, live items per mailbox (0: the protocol's).
+    pub fn set_limits(&self, receipts: usize, items: usize) {
+        let mut s = self.0.lock().unwrap();
+        s.receipts_most = receipts;
+        s.items_most = items;
     }
 
     /// The one-time code sent "by email" for `op` to `device` (tests read it as the person would).
@@ -129,7 +144,7 @@ impl State {
 /// A new log replaces whatever was there: its entries, envelopes, items and sessions go.
 fn install(m: &mut Member, ctx: &Ctx, entry: Entry, envelope: Envelope) {
     let chain = Chain::start(ctx, &entry).expect("checked before");
-    *m = Member { codes: std::mem::take(&mut m.codes), counter: m.counter, receipts: std::mem::take(&mut m.receipts), ..Member::default() };
+    *m = Member { codes: std::mem::take(&mut m.codes), counter: m.counter, receipts: std::mem::take(&mut m.receipts), applied: std::mem::take(&mut m.applied), ..Member::default() };
     m.entries = vec![entry];
     m.chain = Some(chain);
     m.envelopes = vec![envelope];
@@ -202,7 +217,7 @@ impl Server for Conn {
         }
         if next.roster().is_empty() {
             // The last device left: nothing can read what is kept any more, so all of it goes (no log again).
-            *m = Member { codes: std::mem::take(&mut m.codes), counter: m.counter, ..Member::default() };
+            *m = Member { codes: std::mem::take(&mut m.codes), counter: m.counter, applied: std::mem::take(&mut m.applied), ..Member::default() };
             return Ok(());
         }
         m.entries.extend(entries.iter().cloned());
@@ -285,16 +300,27 @@ impl Server for Conn {
         Ok(Page { items: all, cursor, more, now: s.now })
     }
 
-    fn put(&mut self, expected: u64, item: &Item, op: &str) -> Result<Put, Fail> {
+    fn put(&mut self, expected: u64, item: &Item, op: &str, seq: u64) -> Result<Put, Fail> {
         let mut s = self.srv.0.lock().unwrap();
         s.settle(&self.ctx);
         let ctx = self.ctx.clone();
         let me = self.device;
         let now = s.now;
+        let receipts_most = if s.receipts_most == 0 { RECEIPTS } else { s.receipts_most };
+        let items_most = if s.items_most == 0 { MAX_ITEMS } else { s.items_most };
         let m = s.member(&ctx);
         // The same operation again: its first receipt, nothing written.
         if let Some((_, c)) = m.receipts.iter().find(|(o, _)| o == op) {
             return Ok(Put { counter: *c, replay: true });
+        }
+        if seq == 0 {
+            return Err(refused("bad_request"));
+        }
+        // An older write of this device, its receipt long gone: applied once already (or overtaken by a later one of the same
+        // device, which was sent after it): never applied again over what came since (A20, B4).
+        if m.applied.get(&me).is_some_and(|a| seq <= *a) {
+            s.seq_replays += 1;
+            return Ok(Put { counter: 0, replay: true });
         }
         let Some(chain) = m.chain.as_ref() else { return Err(refused("not_member")) };
         let h = &item.header;
@@ -321,7 +347,8 @@ impl Server for Conn {
             return Err(Fail::Conflict(m.items.get(&key).map(|(_, i)| Box::new(i.clone()))));
         }
         let live = m.items.values().filter(|(_, i)| i.header.expires_at > now).count();
-        if !m.items.get(&key).is_some_and(|(_, i)| i.header.expires_at > now) && live >= MAX_ITEMS {
+        if !m.items.get(&key).is_some_and(|(_, i)| i.header.expires_at > now) && live >= items_most {
+            s.full_refusals += 1;
             return Err(refused("mailbox_full"));
         }
         let genesis = chain.genesis;
@@ -329,7 +356,8 @@ impl Server for Conn {
         let c = m.counter;
         m.items.insert(key, (c, item.clone()));
         m.receipts.push((op.to_string(), c));
-        if m.receipts.len() > RECEIPTS {
+        m.applied.insert(me, seq);
+        if m.receipts.len() > receipts_most {
             m.receipts.remove(0);
         }
         s.accepted.push((ctx, c, op.to_string(), item.clone(), genesis));

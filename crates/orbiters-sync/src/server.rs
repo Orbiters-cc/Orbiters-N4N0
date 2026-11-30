@@ -76,7 +76,6 @@ pub struct Page {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Put {
     pub counter: u64,
-    #[serde(default)]
     pub replay: bool,
 }
 
@@ -115,7 +114,9 @@ pub trait Server {
     fn items(&mut self, after: u64) -> Result<Page, Fail>;
     /// Writes `item` (version `expected + 1`) if what is stored for its id has version `expected` (0: none), once per `op`: the
     /// same operation id again answers its first receipt without writing.
-    fn put(&mut self, expected: u64, item: &Item, op: &str) -> Result<Put, Fail>;
+    /// `seq`: this device's write sequence; one at or below the highest the server applied for this device is answered as a
+    /// replay, never applied (A20).
+    fn put(&mut self, expected: u64, item: &Item, op: &str, seq: u64) -> Result<Put, Fail>;
     /// Opens this (not yet member) device's pairing session; any earlier one of it is cancelled.
     fn pairing_open(&mut self, name: &str, platform: &str) -> Result<Session, Fail>;
     /// The sessions this device takes part in or may approve.

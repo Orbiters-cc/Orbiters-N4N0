@@ -165,8 +165,8 @@ impl<T: Transport> Server for Remote<T> {
     }
 
     /// A typed receipt or nothing (S09): an answer that is not one keeps the operation queued.
-    fn put(&mut self, expected: u64, item: &Item, op: &str) -> Result<Put, Fail> {
-        self.call::<Put>("PUT", "/items", Some(json!({ "expected": expected, "item": item, "op": op })))
+    fn put(&mut self, expected: u64, item: &Item, op: &str, seq: u64) -> Result<Put, Fail> {
+        self.call::<Put>("PUT", "/items", Some(json!({ "expected": expected, "item": item, "op": op, "seq": seq })))
     }
 
     fn pairing_open(&mut self, name: &str, platform: &str) -> Result<Session, Fail> {

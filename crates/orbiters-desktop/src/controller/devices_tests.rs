@@ -68,8 +68,8 @@ impl Server for Flaky {
     fn items(&mut self, after: u64) -> Result<orbiters_sync::server::Page, Fail> {
         up!(self, self.conn.items(after))
     }
-    fn put(&mut self, expected: u64, item: &orbiters_sync::wire::Item, op: &str) -> Result<orbiters_sync::server::Put, Fail> {
-        up!(self, self.conn.put(expected, item, op))
+    fn put(&mut self, expected: u64, item: &orbiters_sync::wire::Item, op: &str, seq: u64) -> Result<orbiters_sync::server::Put, Fail> {
+        up!(self, self.conn.put(expected, item, op, seq))
     }
     fn pairing_open(&mut self, name: &str, platform: &str) -> Result<Session, Fail> {
         up!(self, self.conn.pairing_open(name, platform))

@@ -18,7 +18,15 @@
 //!     empty outbox, nothing parked, every write it acknowledged under that log delivered (its id received by the server),
 //!     the same live items as the others, and an applied view (the consumer's) equal to what it holds;
 //! (e) every schedule ends; (f) nothing held under one member is another's; (g) after every schedule, a device whose key is in a
-//! log's roster is a member of it (nobody stranded by a lost answer or a crash); (h) no operation is applied twice.
+//! log's roster is a member of it (nobody stranded by a lost answer or a crash); (h) no operation is applied twice;
+//! (i) a start-up value (`Engine::seed`) is accepted only where the mailbox held nothing for its item (never over a later
+//!     deletion or edit); (j) with no fault in the way, a flush leaves nothing waiting behind a refused operation.
+//!
+//! Round 5 adds the faults that let the ordinary-use blockers through (VERIFY3-F): receipts evicted (a member keeps 1 in a
+//! third of the runs: a late retry must still be refused), a full mailbox (4 live items in a fifth of the runs, the protocol's
+//! number again before convergence), start-up inventories, the gate withdrawn for a few steps (every route answers
+//! `not_found`), a sealed file that cannot be read until the next start, and account switches between a call and its
+//! consumer.
 //!
 //! `MODEL_RUNS` (default 2000), `MODEL_STEPS` (default 30) and `MODEL_SEED` select the runs. A failure prints its seed and the
 //! shortest failing prefix.
@@ -80,6 +88,8 @@ impl Faults {
 struct Faulty {
     inner: Conn,
     f: F,
+    /// The gate is withdrawn: every route answers as if it did not exist.
+    gate_off: bool,
 }
 
 impl Faulty {
@@ -87,6 +97,9 @@ impl Faulty {
         let mut f = self.f.lock().unwrap();
         if f.crashed {
             return Err(Fail::Stopped);
+        }
+        if self.gate_off {
+            return Err(Fail::Refused("not_found".into()));
         }
         if f.down {
             return Err(Fail::Unreachable);
@@ -145,8 +158,8 @@ impl Server for Faulty {
     fn items(&mut self, after: u64) -> Result<Page, Fail> {
         through!(self, self.inner.items(after))
     }
-    fn put(&mut self, expected: u64, item: &Item, op: &str) -> Result<Put, Fail> {
-        through!(self, self.inner.put(expected, item, op))
+    fn put(&mut self, expected: u64, item: &Item, op: &str, seq: u64) -> Result<Put, Fail> {
+        through!(self, self.inner.put(expected, item, op, seq))
     }
     fn pairing_open(&mut self, name: &str, platform: &str) -> Result<Session, Fail> {
         through!(self, self.inner.pairing_open(name, platform))
@@ -177,9 +190,13 @@ enum Action {
     Forget,
     RemovedWrites,
     Thief,
+    Seed,
+    GateOff,
+    ReadError,
+    SwitchMidFlight,
 }
 
-const ACTIONS: [(Action, u64); 16] = [
+const ACTIONS: [(Action, u64); 20] = [
     (Action::Genesis, 1),
     (Action::Pair, 6),
     (Action::Remove, 3),
@@ -196,6 +213,10 @@ const ACTIONS: [(Action, u64); 16] = [
     (Action::Forget, 2),
     (Action::RemovedWrites, 1),
     (Action::Thief, 1),
+    (Action::Seed, 3),
+    (Action::GateOff, 2),
+    (Action::ReadError, 1),
+    (Action::SwitchMidFlight, 2),
 ];
 
 /// One account's engine on one device, its journal's file and its faults.
@@ -212,6 +233,8 @@ struct Install {
     acked: BTreeMap<(String, String), (String, Option<[u8; 32]>)>,
     /// What it verified last (invariant c): genesis, head seq, head hash, ring length, counters.
     last: Option<([u8; 32], u64, [u8; 32], usize, BTreeMap<String, u64>)>,
+    /// Its sealed file could not be read: nothing runs until the next start (the desktop's "Try again").
+    unreadable: bool,
 }
 
 fn ctx(member: u64) -> Ctx {
@@ -245,7 +268,7 @@ impl Install {
         let f = Arc::new(Mutex::new(Faults { on: false, down: false, crashed: false, rng: Rng(seed), crashes: 0 }));
         let mut engine = Engine::new(ctx(member), DeviceKey::from_bytes(&key), State::default());
         engine.set_journal(journal(disk.clone(), f.clone()));
-        Install { engine, key, disk, f, applied: BTreeMap::new(), applied_log: None, acked: BTreeMap::new(), last: None }
+        Install { engine, key, disk, f, applied: BTreeMap::new(), applied_log: None, acked: BTreeMap::new(), last: None, unreadable: false }
     }
 
     /// The process starts again: only what the journal kept.
@@ -254,6 +277,7 @@ impl Install {
         self.engine = Engine::new(ctx(member), DeviceKey::from_bytes(&self.key), st);
         self.engine.set_journal(journal(self.disk.clone(), self.f.clone()));
         self.f.lock().unwrap().crashed = false;
+        self.unreadable = false;
     }
 }
 
@@ -275,6 +299,12 @@ struct World {
     steps: usize,
     next_op: u64,
     seed: u64,
+    /// The gate is withdrawn until this step.
+    gate_until: usize,
+    /// Operation ids of start-up values (invariant i).
+    seeds: HashSet<String>,
+    /// An invariant broken inside a step (reported by the next check).
+    violation: Option<String>,
 }
 
 impl World {
@@ -292,7 +322,9 @@ impl World {
                 Device { installs, current: 1, skew }
             })
             .collect();
-        World { srv, devices, now: 1_000_000_000, faults, made: HashSet::new(), removals: Vec::new(), steps: 0, next_op: 0, seed }
+        // Receipts evicted almost at once in a third of the runs, a small mailbox in a fifth.
+        srv.set_limits(if seed % 3 == 0 { 1 } else { 0 }, if seed % 5 == 0 { 4 } else { 0 });
+        World { srv, devices, now: 1_000_000_000, faults, made: HashSet::new(), removals: Vec::new(), steps: 0, next_op: 0, seed, gate_until: 0, seeds: HashSet::new(), violation: None }
     }
 
     fn local(&self, d: usize) -> u64 {
@@ -304,9 +336,13 @@ impl World {
     fn with<R>(&mut self, d: usize, f: impl FnOnce(&mut Engine, &mut dyn Server, u64) -> Result<R, Fail>) -> Result<R, Fail> {
         let member = self.devices[d].current;
         let now = self.local(d);
+        let gate_off = self.steps < self.gate_until;
         let ins = self.devices[d].installs.get_mut(&member).unwrap();
+        if ins.unreadable {
+            return Err(Fail::Stopped);
+        }
         ins.f.lock().unwrap().on = self.faults;
-        let mut conn = Faulty { inner: self.srv.conn(&ctx(member), ins.engine.id()), f: ins.f.clone() };
+        let mut conn = Faulty { inner: self.srv.conn(&ctx(member), ins.engine.id()), f: ins.f.clone(), gate_off };
         let r = f(&mut ins.engine, &mut conn, now);
         for (_, k) in ins.engine.made.drain(..) {
             self.made.insert(k);
@@ -497,6 +533,38 @@ impl World {
                 let _ = e.genesis(&mut conn, GrantOp::Reset, "000000", self.now);
                 let _ = e.pair_open(&mut conn, "Thief", "windows", self.now);
             }
+            Action::Seed => {
+                // A start-up inventory: a local copy (perhaps long out of date) offered for an item.
+                if !self.engine(d).member() {
+                    return;
+                }
+                let kind = ["dismissed", "invite", "alert"][rng.below(3) as usize];
+                let source = format!("m{member}-s{}", rng.below(4));
+                self.next_op += 1;
+                let op = format!("op{}", self.next_op);
+                let body = json!({ "member": member, "n": self.next_op, "seed": true });
+                if matches!(self.with(d, |e, _, now| e.seed(&op, kind, &source, body, 3_600_000 * 24, now)), Ok(true)) {
+                    self.seeds.insert(op);
+                }
+                let _ = self.with(d, |e, s, now| e.flush(s, now));
+            }
+            Action::GateOff => self.gate_until = self.steps + 1 + rng.below(3) as usize,
+            Action::ReadError => self.devices[d].installs.get_mut(&member).unwrap().unreadable = true,
+            Action::SwitchMidFlight => {
+                // A call made under one account; the person switches before its consumer ran; the other account works; then
+                // the first account's consumer runs (as the desktop's actor of the old account must not: it applies into
+                // that account's own view only).
+                let other = if member == 1 { 2 } else { 1 };
+                let _ = self.with(d, |e, s, now| {
+                    e.sync(s, now)?;
+                    e.flush(s, now)
+                });
+                self.devices[d].current = other;
+                self.write(d, rng, false);
+                self.devices[d].current = member;
+                let _ = self.with(d, |e, s, now| e.sync(s, now).map(|_| ()));
+                self.devices[d].current = other;
+            }
         }
     }
 
@@ -515,7 +583,13 @@ impl World {
         if self.with(d, |e, _, now| e.write(&op, kind, &source, body, deleted, ttl, now)).is_ok() {
             self.devices[d].installs.get_mut(&member).unwrap().acked.insert((kind.into(), source), (op, g));
         }
-        let _ = self.with(d, |e, s, now| e.flush(s, now));
+        let quiet = !self.faults && self.steps >= self.gate_until;
+        let ready = self.engine(d).ready();
+        let flushed = self.with(d, |e, s, now| e.flush(s, now));
+        // (j) no fault in the way: everything was sent or parked, nothing waits behind a refusal (B8).
+        if quiet && ready && flushed.is_ok() && !self.engine(d).st.outbox.is_empty() {
+            self.violation = Some(format!("(j) device {d} member {member}: {} operations wait behind a refused one", self.engine(d).st.outbox.len()));
+        }
     }
 
     fn note_removal(&mut self, member: u64, id: &orbiters_sync::DeviceId, key: [u8; 32], held: usize) {
@@ -528,6 +602,9 @@ impl World {
 
     /// (a), (b), (c), (f) on every device.
     fn check(&mut self) -> Result<(), String> {
+        if let Some(v) = self.violation.take() {
+            return Err(v);
+        }
         let accepted: BTreeMap<(u64, u64), [u8; 32]> = self.srv.0.lock().unwrap().accepted.iter().map(|(c, n, _, i, _)| ((c.member, *n), sha256(&serde_json::to_vec(i).unwrap()))).collect();
         let accepted_items: Vec<(u64, u64, u32, [u8; 32])> = self.srv.0.lock().unwrap().accepted.iter().map(|(c, n, _, i, g)| (c.member, *n, i.header.epoch, *g)).collect();
         // (h) an operation is applied at most once (a retry after a lost answer never applies it again over a later edit: F07).
@@ -539,15 +616,31 @@ impl World {
                 }
             }
         }
+        // (i) a start-up value is taken only where nothing was stored for its item (B2).
+        for (c, n, op, item, _) in self.srv.0.lock().unwrap().accepted.iter() {
+            if self.seeds.contains(op) && item.header.version != 1 {
+                return Err(format!("(i) member {}: a start-up value ({op}) written over version {} (counter {n})", c.member, item.header.version - 1));
+            }
+        }
         // (b) nothing new under an epoch a removed device holds (in that log).
         for (member, _, held, at, genesis) in &self.removals {
             if let Some((_, n, ep, _)) = accepted_items.iter().find(|(m, n, ep, g)| m == member && g == genesis && n > at && (*ep as usize) < *held) {
                 return Err(format!("(b) member {member}: item {n} accepted after a removal under epoch {ep}, which the removed device holds"));
             }
         }
+        let trace = std::env::var("MODEL_TRACE").is_ok();
         for (di, dev) in self.devices.iter_mut().enumerate() {
             for (member, ins) in dev.installs.iter_mut() {
                 let e = &ins.engine;
+                if trace {
+                    let disk = ins.disk.lock().unwrap();
+                    for (k, s) in &e.st.slots {
+                        let on = disk.slots.get(k).map(|d| d.counter);
+                        if on != Some(s.counter) {
+                            eprintln!("trace step {}: device {di} member {member}: {k} counter {} in memory, {on:?} on disk; outbox {} parked {}", self.steps, s.counter, e.st.outbox.len(), e.st.parked.len());
+                        }
+                    }
+                }
                 for ep in 0..e.ring().len() as u32 {
                     if !self.made.contains(e.ring().get(ep).unwrap().bytes()) {
                         return Err(format!("(a) device {di} member {member} holds a key nobody made (epoch {ep})"));
@@ -585,7 +678,9 @@ impl World {
                                 return Err(format!("(c) device {di} member {member}: keys went back"));
                             }
                             for (k, v) in old {
-                                if counters.get(k).is_none_or(|nv| nv < v) {
+                                // A counter of 0 is nothing taken (a compare-and-set that found nothing stored): its absence
+                                // after a restart is not going back (seed 2267).
+                                if counters.get(k).copied().unwrap_or(0) < *v {
                                     return Err(format!("(c) device {di} member {member}: {k} went back"));
                                 }
                             }
@@ -602,6 +697,16 @@ impl World {
     /// consumers applied what they hold.
     fn converge(&mut self) -> Result<(), String> {
         self.faults = false;
+        self.gate_until = 0;
+        let receipts = self.srv.0.lock().unwrap().receipts_most;
+        self.srv.set_limits(receipts, 0);
+        for dev in self.devices.iter_mut() {
+            for (member, ins) in dev.installs.iter_mut() {
+                if ins.unreadable {
+                    ins.restart(*member);
+                }
+            }
+        }
         for _ in 0..6 {
             for d in 0..self.devices.len() {
                 for member in [1u64, 2] {
@@ -712,6 +817,10 @@ struct Stats {
     stopped: usize,
     removed: usize,
     items: usize,
+    seeds_taken: usize,
+    seeds_offered: usize,
+    seq_replays: usize,
+    full_refusals: usize,
 }
 
 fn run(seed: u64, actions: &[Action], stats: &mut Stats) -> Result<(), String> {
@@ -721,6 +830,9 @@ fn run(seed: u64, actions: &[Action], stats: &mut Stats) -> Result<(), String> {
     let faults = seed % 2 == 1;
     let mut w = World::new(n, faults, seed);
     for (i, a) in actions.iter().enumerate() {
+        if std::env::var("MODEL_TRACE").is_ok() {
+            eprintln!("trace: step {} {a:?}", i + 1);
+        }
         w.step(&mut rng, *a);
         w.check().map_err(|e| format!("step {i} ({a:?}): {e}"))?;
     }
@@ -732,7 +844,11 @@ fn run(seed: u64, actions: &[Action], stats: &mut Stats) -> Result<(), String> {
     {
         let s = w.srv.0.lock().unwrap();
         stats.accepted += s.accepted.len();
+        stats.seeds_taken += s.accepted.iter().filter(|a| w.seeds.contains(&a.2)).count();
+        stats.seq_replays += s.seq_replays;
+        stats.full_refusals += s.full_refusals;
     }
+    stats.seeds_offered += w.seeds.len();
     for member in [1u64, 2] {
         for e in w.srv.log_entries(&ctx(member)) {
             stats.ops[e.op as usize] += 1;
@@ -772,8 +888,8 @@ fn the_model_holds_under_thousands_of_schedules() {
     }
     let s = &stats;
     println!(
-        "model: {} runs ({} with faults), {} steps; crashes {}; items accepted {}; log entries genesis {} add {} remove {} leave {} rekey {}; devices stopped {}, removed {}; live items at the end {}",
-        s.runs, s.faulty, s.steps, s.crashes, s.accepted, s.ops[0], s.ops[1], s.ops[2], s.ops[3], s.ops[4], s.stopped, s.removed, s.items
+        "model: {} runs ({} with faults), {} steps; crashes {}; items accepted {}; log entries genesis {} add {} remove {} leave {} rekey {}; devices stopped {}, removed {}; live items at the end {}; start-up values offered {} taken {}; late retries refused by sequence {}; full-mailbox refusals {}",
+        s.runs, s.faulty, s.steps, s.crashes, s.accepted, s.ops[0], s.ops[1], s.ops[2], s.ops[3], s.ops[4], s.stopped, s.removed, s.items, s.seeds_offered, s.seeds_taken, s.seq_replays, s.full_refusals
     );
     assert!(s.ops[1] * 2 > s.runs && s.ops[2] > 0 && s.ops[3] > 0 && s.ops[4] > 0 && (s.crashes > 0 || s.faulty == 0), "the schedules do not exercise the protocol");
 }

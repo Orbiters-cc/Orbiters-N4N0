@@ -40,6 +40,8 @@ use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use super::menu_ui::{self, Skin, View};
 use super::menu_retro;
+use super::elastic::{self, Moved, Trackpad};
+pub use super::elastic::Scrolled;
 use super::worlds::Worlds;
 use super::Canvas;
 use crate::backend::Ctl;
@@ -1010,8 +1012,9 @@ pub struct Panels {
     elastic: bool,
     /// How fast the list was thrown, in its units a second.
     throw: f32,
-    /// A trackpad's scroll under way ([`Panels::scroll_precise`]).
-    glide: Option<Glide>,
+    /// A trackpad's scroll under way ([`Panels::scroll_precise`]), and the sheet it is on.
+    trackpad: Trackpad,
+    trackpad_sheet: Option<Sheet>,
     /// The invite asked for last, and when; the result whose link was copied, and when.
     invited: Option<(String, Instant)>,
     copied: Option<(usize, Instant)>,
@@ -1211,7 +1214,8 @@ impl Panels {
             local_asked: Vec::new(),
             elastic: true,
             throw: 0.0,
-            glide: None,
+            trackpad: Trackpad::default(),
+            trackpad_sheet: None,
             invited: None,
             copied: None,
             drag: None,
@@ -2006,48 +2010,52 @@ impl Panels {
 
     /// A trackpad's scroll, by `by` of the page's units (the fingers' own way: down shows what is above): the list goes with the fingers one to one, then with macOS's own
     /// momentum, and nothing of ours on top (no steps, no easing, no rows to come to rest on), as a page in Safari. Fingers laid on it again stop it where it is. Past its ends it
-    /// gives, and comes back once it is let go. A mouse's wheel keeps [`Panels::wheel`]'s steps; this is what a Mac's trackpad gives (Windows gives notches).
+    /// gives as Apple's rubber band does, and let go there, or carried into an end by the momentum, it goes past in proportion to its speed and springs back, the rest of the
+    /// momentum ignored ([`elastic`]). A mouse's wheel keeps [`Panels::wheel`]'s steps; this is what a Mac's trackpad gives (Windows gives notches). No part of a page scrolls
+    /// sideways: what the fingers do across is nothing.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn scroll_precise(&mut self, by: Vec2, how: Scrolled, now: Instant) {
-        if how == Scrolled::Over || self.glide.is_some_and(|g| g.sheet != self.facts.sheet) {
-            self.glide = None;
-            if how == Scrolled::Over {
-                return;
-            }
+        if self.trackpad_sheet != self.facts.sheet {
+            self.trackpad = Trackpad::default();
+            self.trackpad_sheet = self.facts.sheet;
         }
-        // (laid on a list that moves, it stops there: where it shows, past its end too)
-        let max = self.facts.sheet.map_or(0.0, |sheet| panels::max_scroll(sheet, &self.facts));
-        let shown = if self.elastic { unband(self.facts.gallery_scroll, max) } else { self.facts.gallery_scroll };
-        let glide = self.glide.get_or_insert(Glide { sheet: self.facts.sheet, raw: shown, lifted: None, last: now });
-        glide.last = now;
-        glide.lifted = (how == Scrolled::Lifted).then_some(glide.lifted.unwrap_or(now));
         if self.facts.sheet == Some(Sheet::Worlds) {
             if let Some(worlds) = self.stage.worlds.as_mut() {
-                worlds.scroll_points(by.y);
+                worlds.scroll_points(by.y, how, now);
             }
         }
-        if let (Some(view), Some(_)) = (&self.sheet_view, self.facts.opened) {
+        if let (Some(view), Some(_), false) = (&self.sheet_view, self.facts.opened, how == Scrolled::Over) {
             view.zoom(by.y / PRECISE_PER_NOTCH);
         }
-        if self.facts.sheet.is_some() && self.facts.opened.is_none() {
-            // (macOS's momentum knows nothing of the list's end: past it, no further than the band shows)
-            glide.raw = if self.elastic { (glide.raw - by.y).clamp(-GLIDE_PAST, max + GLIDE_PAST) } else { (glide.raw - by.y).clamp(0.0, max) };
-            let to = if self.elastic { rubber_band(glide.raw, max) } else { glide.raw };
-            self.throw = 0.0;
-            self.gallery_to = to.clamp(0.0, max);
-            if to != self.facts.gallery_scroll {
-                self.facts.gallery_scroll = to;
-                if let Some(panel) = self.takeover.as_mut() {
-                    panel.dirty = true;
-                }
+        let Some(sheet) = self.facts.sheet.filter(|s| panels::scrolls(*s) && self.facts.opened.is_none()) else {
+            self.trackpad = Trackpad::default();
+            return;
+        };
+        let (max, length) = (panels::max_scroll(sheet, &self.facts), panels::list_length(sheet, &self.facts));
+        let (to, throw) = match self.trackpad.event(self.facts.gallery_scroll, -by.y, how, max, length, self.elastic, now) {
+            Moved::Nothing => return,
+            Moved::To(to) => (to, 0.0),
+            Moved::Bounce(to, speed) => (to, speed),
+        };
+        self.throw = throw;
+        self.gallery_to = to.clamp(0.0, max);
+        if to != self.facts.gallery_scroll {
+            self.facts.gallery_scroll = to;
+            if let Some(panel) = self.takeover.as_mut() {
+                panel.dirty = true;
             }
         }
     }
 
-    /// A trackpad's scroll or its momentum is under way: its page is drawn at each of the display's frames.
+    /// A list moves by itself or under a trackpad's fingers (a trackpad's scroll and its momentum, a throw, a bounce at its end): its page is drawn at each of the display's
+    /// frames.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn gliding(&self) -> bool {
-        self.glide.is_some()
+        let past = self.facts.sheet.is_some_and(|sheet| {
+            let x = self.facts.gallery_scroll;
+            x < 0.0 || x > panels::max_scroll(sheet, &self.facts)
+        });
+        self.trackpad.holds() || self.throw != 0.0 || past || (self.facts.sheet == Some(Sheet::Worlds) && self.stage.worlds.as_ref().is_some_and(|w| w.gliding()))
     }
 
     /// A 3D picture waits for VRChat's camera.
@@ -3070,7 +3078,7 @@ impl Panels {
                 drag.measure(to, now);
                 Some(to)
             } else {
-                drag.follow(p.y, panels::max_scroll(sheet, &self.facts), self.elastic, now)
+                drag.follow(p.y, panels::max_scroll(sheet, &self.facts), panels::list_length(sheet, &self.facts), self.elastic, now)
             };
             if let Some(to) = to {
                 self.gallery_to = to;
@@ -4981,13 +4989,10 @@ impl Panels {
             panel.appear.step(dt);
         }
         // A trackpad's scroll ends when its momentum does, when the fingers left with none to follow, or when nothing more came of it.
-        let now = Instant::now();
-        if self.glide.is_some_and(|g| g.lifted.is_some_and(|t| now.duration_since(t) >= MOMENTUM_COMES) || now.duration_since(g.last) >= GLIDE_LOST) {
-            self.glide = None;
-        }
+        self.trackpad.expire(Instant::now());
         // A list thrown goes on, slowing, past its end and back; or it glides to where its wheel sent it. Only its page paints.
         // A picture shown large leaves the list where it was. Under the fingers, it is where they have it.
-        if self.drag.is_none() && self.facts.opened.is_none() && self.glide.is_none() {
+        if self.drag.is_none() && self.facts.opened.is_none() && !self.trackpad.holds() {
             let max = self.facts.sheet.map_or(0.0, |sheet| panels::max_scroll(sheet, &self.facts));
             let was = self.facts.gallery_scroll;
             let moving = self.throw != 0.0;
@@ -5355,38 +5360,9 @@ const STICK_PAGES_EVERY: Duration = Duration::from_millis(420);
 
 /// How fast a list thrown slows down: by e every this fraction of a second's inverse.
 const THROW_SLOWS: f32 = 2.2;
-/// How a list past its end is pulled back, and how much that is held back: a little under critical, so it settles softly.
-const BOUNCE_PULL: f32 = 150.0;
-const BOUNCE_DAMP: f32 = 21.0;
-/// The speed a list runs past its end at, at most; and what a notch of the wheel at its end gives it.
-const BOUNCE_SPEED: f32 = 1500.0;
-const WHEEL_KICK: f32 = 420.0;
+/// What a notch of the wheel at its end gives a list, its units a second: past it by 14 units, as before the spring became Apple's ([`elastic::spring`]).
+const WHEEL_KICK: f32 = 680.0;
 
-/// What a trackpad's scroll event is part of ([`Panels::scroll_precise`]), as macOS says it: the fingers on it (laid, moving or still), lifting, macOS's momentum after them,
-/// or the end of it all.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scrolled {
-    Fingers,
-    Lifted,
-    Momentum,
-    Over,
-}
-
-/// A trackpad's scroll under way: on which sheet, where the fingers and the momentum have taken the list (past its ends too), since when the fingers are off with no momentum
-/// yet, and when it last moved.
-#[derive(Clone, Copy, Debug)]
-struct Glide {
-    sheet: Option<Sheet>,
-    raw: f32,
-    lifted: Option<Instant>,
-    last: Instant,
-}
-
-/// How long after the fingers lift macOS's momentum may take to begin, and how long a scroll may say nothing before it is over (an end that never came).
-const MOMENTUM_COMES: Duration = Duration::from_millis(60);
-const GLIDE_LOST: Duration = Duration::from_millis(400);
-/// How far past its end a trackpad may take a list, in its units: the band shows less than 50 of it.
-const GLIDE_PAST: f32 = 400.0;
 /// What a trackpad's points count for a picture's zoom, as a notch of a wheel.
 const PRECISE_PER_NOTCH: f32 = 40.0;
 
@@ -5416,11 +5392,12 @@ impl Drag {
     }
 
     /// The pointer at `y`: where the list goes, when it goes. Past its ends it follows less and less.
-    fn follow(&mut self, y: f32, max: f32, elastic: bool, now: Instant) -> Option<f32> {
+    fn follow(&mut self, y: f32, max: f32, length: f32, elastic: bool, now: Instant) -> Option<f32> {
         let from = *self.from.get_or_insert(y);
         self.moved |= (y - from).abs() > Self::SLOP;
-        let wanted = self.scroll + from - y;
-        let to = self.moved.then(|| if elastic { rubber_band(wanted, max) } else { wanted.clamp(0.0, max) })?;
+        // (laid on a list past its end, from where it shows)
+        let wanted = if elastic { elastic::unband(self.scroll, max, length) } else { self.scroll } + from - y;
+        let to = self.moved.then(|| if elastic { elastic::band(wanted, max, length) } else { wanted.clamp(0.0, max) })?;
         self.measure(to, now);
         Some(to)
     }
@@ -5446,40 +5423,6 @@ impl Drag {
         } else {
             self.speed.clamp(-MAX_THROW, MAX_THROW)
         }
-    }
-}
-
-/// How far a list is shown for a place `wanted` past its ends: all of it within them, and beyond less and less, as on an
-/// iPhone or VRChat's own menus (Enzo: "a bouncing / elastic effect when reaching the limit").
-// Enough to see that it gives, and never so much that the list seems to have gone.
-const BAND_FOLLOWS: f32 = 0.55;
-const BAND_AT_MOST: f32 = 60.0;
-
-fn rubber_band(wanted: f32, max: f32) -> f32 {
-    const FOLLOWS: f32 = BAND_FOLLOWS;
-    const AT_MOST: f32 = BAND_AT_MOST;
-    let band = |past: f32| (1.0 - 1.0 / (past * FOLLOWS / AT_MOST + 1.0)) * AT_MOST;
-    if wanted < 0.0 {
-        -band(-wanted)
-    } else if wanted > max {
-        max + band(wanted - max)
-    } else {
-        wanted
-    }
-}
-
-/// Where a list shown at `shown` was wanted, for [`rubber_band`]: the same within its ends, further out beyond them.
-fn unband(shown: f32, max: f32) -> f32 {
-    let unpast = |b: f32| {
-        let b = b.min(BAND_AT_MOST * 0.999);
-        b / ((BAND_AT_MOST - b) * BAND_FOLLOWS / BAND_AT_MOST)
-    };
-    if shown < 0.0 {
-        -unpast(-shown)
-    } else if shown > max {
-        max + unpast(shown - max)
-    } else {
-        shown
     }
 }
 
@@ -5517,7 +5460,7 @@ fn scroll_step(mut x: f32, mut v: f32, mut to: f32, max: f32, dt: f32, elastic: 
             let next = x + v * h;
             // What runs past its end goes on no faster than comes back in a moment.
             if !within(next) {
-                v = v.clamp(-BOUNCE_SPEED, BOUNCE_SPEED);
+                v = v.clamp(-elastic::PAST_SPEED, elastic::PAST_SPEED);
             }
             x = next;
             if within(x) && v.abs() < 30.0 {
@@ -5527,8 +5470,8 @@ fn scroll_step(mut x: f32, mut v: f32, mut to: f32, max: f32, dt: f32, elastic: 
         } else {
             let end = end_then(x);
             let outside = x < 0.0;
-            v += (-BOUNCE_PULL * (x - end) - BOUNCE_DAMP * v) * h;
-            x += v * h;
+            // Apple's: a critically damped spring, past it in proportion to its speed and home in about half a second.
+            (x, v) = elastic::spring(x, v, end, h);
             // Back at its end: it rests there.
             if (x >= end) == outside {
                 x = end;
@@ -5538,7 +5481,7 @@ fn scroll_step(mut x: f32, mut v: f32, mut to: f32, max: f32, dt: f32, elastic: 
         }
     }
     // Barely past and barely moving: there.
-    if !within(x) && (x - end_then(x)).abs() < 0.3 && v.abs() < 8.0 {
+    if !within(x) && (x - end_then(x)).abs() < elastic::REST_WITHIN && v.abs() < elastic::REST_BELOW {
         x = end_then(x);
         v = 0.0;
     }
@@ -5665,14 +5608,14 @@ mod tests {
     fn a_press_that_moves_scrolls_and_one_that_stays_presses() {
         let t = Instant::now();
         let mut drag = Drag::new(100.0, Some(Action::Pictures), false);
-        assert_eq!(drag.follow(300.0, 1000.0, true, t), None, "where it starts");
-        assert_eq!(drag.follow(305.0, 1000.0, true, t), None, "a hand's shake is still a press");
+        assert_eq!(drag.follow(300.0, 1000.0, 532.0, true, t), None, "where it starts");
+        assert_eq!(drag.follow(305.0, 1000.0, 532.0, true, t), None, "a hand's shake is still a press");
         assert!(!drag.moved);
-        assert_eq!(drag.follow(250.0, 1000.0, true, t), Some(150.0), "up the page, on down the list");
+        assert_eq!(drag.follow(250.0, 1000.0, 532.0, true, t), Some(150.0), "up the page, on down the list");
         assert!(drag.moved);
-        assert_eq!(drag.follow(305.0, 1000.0, true, t), Some(95.0), "moved once, a drag for good");
-        assert_eq!(drag.follow(900.0, 1000.0, false, t), Some(0.0), "with no give, not past the top");
-        assert!(drag.follow(900.0, 1000.0, true, t).unwrap() < 0.0, "with it, a little past the top");
+        assert_eq!(drag.follow(305.0, 1000.0, 532.0, true, t), Some(95.0), "moved once, a drag for good");
+        assert_eq!(drag.follow(900.0, 1000.0, 532.0, false, t), Some(0.0), "with no give, not past the top");
+        assert!(drag.follow(900.0, 1000.0, 532.0, true, t).unwrap() < 0.0, "with it, a little past the top");
     }
 
     /// Round 6, seen in the game: the newest capture was asked for twice, as a capture and as the newest of all, and the list
@@ -5802,10 +5745,12 @@ mod tests {
     #[test]
     fn a_list_gives_at_its_ends_and_comes_back() {
         // Under the hand: all of it within its ends, less and less past them, and never far.
+        // (Apple's rubber band, in a view as long as the Instances sheet's list: Enzo, "the apple like scroll stretch / bounce")
+        let rubber_band = |wanted: f32, max: f32| elastic::band(wanted, max, 532.0);
         assert_eq!(rubber_band(500.0, 1000.0), 500.0);
         assert!(rubber_band(-40.0, 1000.0) < 0.0 && rubber_band(-40.0, 1000.0) > -40.0);
         assert!(rubber_band(1040.0, 1000.0) > 1000.0 && rubber_band(1040.0, 1000.0) < 1040.0);
-        assert!(rubber_band(-4000.0, 1000.0) > -60.0);
+        assert!(rubber_band(-4000.0, 1000.0) > -532.0, "never as far as the list's view is long");
         assert!(rubber_band(-400.0, 1000.0) < rubber_band(-200.0, 1000.0), "the further, the further");
         // A list that does not scroll gives too.
         assert!(rubber_band(-40.0, 0.0) < 0.0 && rubber_band(40.0, 0.0) > 0.0);
@@ -5854,9 +5799,9 @@ mod tests {
         let t = Instant::now();
         let at = |ms: u64| t + Duration::from_millis(ms);
         let mut drag = Drag::new(0.0, None, false);
-        drag.follow(500.0, 9000.0, true, at(0));
+        drag.follow(500.0, 9000.0, 532.0, true, at(0));
         for (i, ms) in (10..=100).step_by(10).enumerate() {
-            drag.follow(500.0 - 20.0 * (i as f32 + 1.0), 9000.0, true, at(ms));
+            drag.follow(500.0 - 20.0 * (i as f32 + 1.0), 9000.0, 532.0, true, at(ms));
         }
         let thrown = drag.throw(at(105));
         assert!(thrown > 1000.0, "down the list, about 2000 a second: {thrown}");

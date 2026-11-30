@@ -24,6 +24,7 @@ mod menu;
 pub mod menu_pages;
 pub mod menu_retro;
 pub mod menu_ui;
+pub mod elastic;
 pub mod orbit;
 pub mod tab;
 pub mod translate;

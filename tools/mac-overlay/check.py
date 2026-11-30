@@ -655,7 +655,91 @@ class Check:
         median = lambda g: round(1000 * g[len(g) // 2], 2) if g else None
         self.note("trackpad: the median gap between turns before it and after it, ms", (median(before), median(after)))
         self.ok("after it, the loop turns as before it", bool(after) and bool(before) and median(after) >= 0.8 * median(before), f"{median(before)} {median(after)}")
+        self.bounce()
         self.close_menu()
+
+    def stroke(self, fingers, lift=True, momentum=0.0, fades=0.94, frames=60):
+        """Real trackpad events: the fingers' frames (points each, up positive: what is above shows), lifted, then macOS's momentum from `momentum` points a frame,
+        slowing by `fades` each, and its end; 120 a second."""
+        t = 1 / 120
+        self.mouse.scroll(0, phase=128); time.sleep(t)
+        for i, dy in enumerate(fingers):
+            self.mouse.scroll(dy, phase=1 if i == 0 else 2); time.sleep(t)
+        if lift:
+            self.mouse.scroll(0, phase=4); time.sleep(t)
+        if momentum:
+            for i in range(frames):
+                self.mouse.scroll(float(max(1, round(momentum * fades ** i))), momentum=1 if i == 0 else 2); time.sleep(t)
+            self.mouse.scroll(0, momentum=3)
+
+    def bounce_of(self, rows, began):
+        """Of a list's trace after `began`: how far past its start it went (units), how long after its furthest it was home (s), and whether it swung (went back
+        into the list past its start after it had come out, or out again on its way home)."""
+        rows = [r for r in rows if r[0] >= began]
+        if not rows:
+            return None, None, None
+        out = [i for i, r in enumerate(rows) if r[1] < 0]
+        if not out:
+            return 0.0, None, False
+        furthest = min(out, key=lambda i: rows[i][1])
+        home = next((i for i in range(furthest, len(rows)) if rows[i][1] == 0.0), None)
+        back = rows[furthest:home + 1 if home is not None else len(rows)]
+        swung = any(b[1] < a[1] - 1e-4 for a, b in zip(back, back[1:])) or any(r[1] > 1e-4 for r in rows[out[0]:])
+        return -rows[furthest][1], (rows[home][0] - rows[furthest][0]) if home is not None else None, swung
+
+    def bounce(self):
+        """Apple's stretch and bounce, with real trackpad events: thrown into its start by macOS's momentum, the list goes past it in proportion to its speed and comes
+        back with no swing, the rest of the momentum ignored; pulled past its start and let go, it comes back in about half a second; every page of ours that scrolls does it."""
+        self.answer("trace", "trace")
+        time.sleep(0.2)
+        began = time.time()
+        # From a few hundred units down, flung up: more momentum than there is list above.
+        self.stroke([8.0] * 6, momentum=30.0)
+        time.sleep(1.2)
+        got = self.answer("trace", "trace") or {}
+        rows = got.get("rows") or []
+        k = (got.get("scale") or 1) / (got.get("unit") or 1)
+        if not self.ok("the fling was traced", bool(rows)):
+            return
+        start = rows[0][0]
+        past, back, swung = self.bounce_of(rows, start)
+        self.note("bounce: the momentum into its start: past it by, units; home after its furthest, s", (round(past or 0, 2), round(back, 3) if back else None))
+        self.ok("carried into its start by the momentum it goes past it, and comes home with no swing in about half a second", past and past > 3 and back and 0.2 < back < 0.75 and not swung, f"{past} {back} {swung}")
+        moving = [r for r in rows if r[3]]
+        if len(moving) > 1:
+            span = moving[-1][0] - moving[0][0]
+            self.note("bounce: turns and pictures of the page a second while it moved", (round(len(moving) / max(span, 1e-6), 1), round((moving[-1][2] - moving[0][2]) / max(span, 1e-6), 1)))
+        self.ok("and at rest after", not rows[-1][3] and rows[-1][1] == 0.0, str(rows[-1]))
+        # Pulled past its start, 300 points, and let go.
+        time.sleep(0.3)
+        self.answer("trace", "trace")
+        self.stroke([10.0] * 30)
+        time.sleep(1.2)
+        got = self.answer("trace", "trace") or {}
+        rows = got.get("rows") or []
+        past, back, swung = self.bounce_of(rows, rows[0][0] if rows else 0)
+        self.note("bounce: pulled 300 points past its start: shown past it by, units, of a pull of; home after its furthest, s", (round(past or 0, 2), round(300 * k, 1), round(back, 3) if back else None))
+        self.ok("pulled past its start it gives as Apple's band does, and let go comes home with no swing in about half a second", past and 0.15 * 300 * k < past < 300 * k and back and 0.25 < back < 0.75 and not swung, f"{past} {back} {swung}")
+        # Every page of ours that scrolls, its list short or long.
+        for sheet in ("Pictures", "Results", "VideoHistory", "AvatarGun", "Talk", "Worlds"):
+            if self.answer(f"sheet {sheet}", "sheet") != sheet:
+                self.ok(f"{sheet}: opened", False)
+                continue
+            time.sleep(0.8)
+            # (the worlds' list, under the 3D view's place)
+            self.over("Takeover", "0.25 0.85" if sheet == "Worlds" else None)
+            top = self.answer("top", "top")
+            if top != "ours":
+                self.ok(f"{sheet}: the pointer is over it", False, f"{top} {self.answer('place Takeover', 'place')}")
+                continue
+            self.answer("trace", "trace")
+            self.stroke([10.0] * 15)
+            time.sleep(1.2)
+            got = self.answer("trace", "trace") or {}
+            rows = got.get("rows") or []
+            past, back, swung = self.bounce_of(rows, rows[0][0] if rows else 0)
+            self.note(f"bounce, {sheet}: past its start by, units; home after its furthest, s", (round(past or 0, 2), round(back, 3) if back else None))
+            self.ok(f"{sheet}: the list gives past its start and comes home with no swing", past and past > 3 and back and back < 0.75 and not swung, f"{past} {back} {swung}")
 
     def quick_menu(self):
         self.game.say("show qm")

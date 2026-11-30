@@ -774,11 +774,16 @@ fn hiding_at_vrchat_for_another_device_is_off_by_default_once_when_on_and_never_
     b.pump();
     assert!(!b.ctl.view().launcher.invites.iter().any(|i| i.id == "not_a"), "hidden in Orbiters");
     assert!(spied().is_empty(), "nothing sent to VRChat with the switch off");
-    // On, but whether Orbiters still offers it becomes unknown: nothing sent.
+    // On: the hide waits here (no VRChat session for it yet).
     b.ctl.update(|s| s.settings.devices.hide_at_vrchat = true);
+    super::super::launcher::HIDE_SPY.with(|s| *s.borrow_mut() = None);
     a.ctl.update(|s| s.launcher.invites.clear());
     a.ctl.devices_invite_hidden("not_b", false, Some(ACCOUNT.into()), a.ctl.devices_who());
     a.pump();
+    b.pump();
+    assert_eq!(b.actor.intents.locked().iter().map(|i| i.invite.as_str()).collect::<Vec<_>>(), ["not_b"]);
+    // A session appears just as the gate answers 404 and the check fails: nothing sent while unknown.
+    super::super::launcher::HIDE_SPY.with(|s| *s.borrow_mut() = Some(Vec::new()));
     b.gate_off.store(true, Ordering::SeqCst);
     b.cap_down.store(true, Ordering::SeqCst);
     b.pump();
@@ -898,6 +903,7 @@ fn an_unreadable_notes_file_is_never_written_over() {
     assert!(a.ctl.devices_dismissed("bp_r3", a.ctl.devices_who()));
     a.actor.act(Action::Forget);
     assert!(a.ctl.devices_notes_of(&format!("production/{MEMBER}")).unwrap().is_empty());
+    assert!(a.actor.engine.st.outbox.iter().all(|p| p.kind != "dismissed"), "nothing of the earlier key enters the new one");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

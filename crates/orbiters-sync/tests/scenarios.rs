@@ -499,3 +499,71 @@ fn a_capability_answer_that_says_neither_yes_nor_no_is_not_known() {
     assert_eq!(orbiters_sync::remote::Remote::new(Answer(br#"{"enabled":false}"#), key()).capable().ok(), Some(false));
     assert_eq!(orbiters_sync::remote::Remote::new(Answer(br#"{"enabled":true}"#), key()).capable().ok(), Some(true));
 }
+
+/// A late retry across a start over made by the same device (model test, seed 9321): its answer was lost, its receipt
+/// evicted, then the device started over (a new log) and sent it again. The server keeps the installing device's sequence at
+/// a new log, so it is a replay, never applied a second time.
+#[test]
+fn a_late_retry_across_a_start_over_is_never_applied_twice() {
+    struct LoseOnce(orbiters_sync::mem::Conn, bool);
+    impl Server for LoseOnce {
+        fn log(&mut self, a: Option<u64>) -> Result<LogView, orbiters_sync::server::Fail> {
+            self.0.log(a)
+        }
+        fn append(&mut self, e: &[orbiters_sync::log::Entry], v: &[orbiters_sync::wire::Envelope], p: Option<&[u8; 16]>) -> Result<(), orbiters_sync::server::Fail> {
+            self.0.append(e, v, p)
+        }
+        fn genesis(&mut self, e: &orbiters_sync::log::Entry, v: &orbiters_sync::wire::Envelope, op: GrantOp, c: &str) -> Result<(), orbiters_sync::server::Fail> {
+            self.0.genesis(e, v, op, c)
+        }
+        fn request_code(&mut self, op: GrantOp) -> Result<(), orbiters_sync::server::Fail> {
+            self.0.request_code(op)
+        }
+        fn answer_reset(&mut self, a: bool, g: &[u8; 32], s: &[u8; 64]) -> Result<(), orbiters_sync::server::Fail> {
+            self.0.answer_reset(a, g, s)
+        }
+        fn envelopes(&mut self) -> Result<Vec<orbiters_sync::wire::Envelope>, orbiters_sync::server::Fail> {
+            self.0.envelopes()
+        }
+        fn items(&mut self, after: u64) -> Result<orbiters_sync::server::Page, orbiters_sync::server::Fail> {
+            self.0.items(after)
+        }
+        fn put(&mut self, e: u64, i: &orbiters_sync::wire::Item, op: &str, seq: u64) -> Result<orbiters_sync::server::Put, orbiters_sync::server::Fail> {
+            let r = self.0.put(e, i, op, seq);
+            if std::mem::take(&mut self.1) {
+                return Err(orbiters_sync::server::Fail::Unreachable); // done, its answer lost
+            }
+            r
+        }
+        fn pairing_open(&mut self, n: &str, p: &str) -> Result<orbiters_sync::pairing::Session, orbiters_sync::server::Fail> {
+            self.0.pairing_open(n, p)
+        }
+        fn pairings(&mut self) -> Result<Vec<orbiters_sync::pairing::Session>, orbiters_sync::server::Fail> {
+            self.0.pairings()
+        }
+        fn pairing_step(&mut self, sid: &[u8; 16], st: orbiters_sync::server::Step) -> Result<(), orbiters_sync::server::Fail> {
+            self.0.pairing_step(sid, st)
+        }
+    }
+    let srv = MemServer::default();
+    srv.set_limits(1, 0);
+    let now = 1_000_000;
+    let mut a = first(&srv, now);
+    let mut b = Dev::new();
+    pair(&srv, &mut a, &mut b, now, false);
+    a.e.write("op-test-x1", "alert", "s1", json!({ "n": 1 }), false, 3_600_000, now).unwrap();
+    assert!(a.e.flush(&mut LoseOnce(a.conn(&srv), true), now).is_err(), "applied, the answer lost");
+    alert(&mut b, &srv, "op-test-x2", "other", json!({ "n": 2 }), now);
+    // a starts over (b says it was a), and sends again what waits.
+    let mut c = a.conn(&srv);
+    a.e.request_code(&mut c, GrantOp::Reset).unwrap();
+    let code = srv.code(&ctx(), GrantOp::Reset, &a.e.id()).unwrap();
+    a.e.genesis(&mut c, GrantOp::Reset, &code, now).unwrap();
+    b.sync(&srv, now);
+    let shown = b.e.st.pending_reset.clone().unwrap();
+    b.e.answer_reset(&mut b.conn(&srv), true, &shown.genesis).unwrap();
+    a.sync(&srv, now + 1);
+    a.e.flush(&mut a.conn(&srv), now + 1).unwrap();
+    let times = srv.0.lock().unwrap().accepted.iter().filter(|x| x.2 == "op-test-x1").count();
+    assert_eq!(times, 1, "applied once");
+}

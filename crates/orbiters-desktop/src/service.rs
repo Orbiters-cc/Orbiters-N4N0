@@ -1258,8 +1258,11 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
         }
     }
 
+    // (a sandbox's service never touches the person's own launch agent: it would name the test's program)
     #[cfg(target_os = "macos")]
-    crate::startup::mac::follow_this_program();
+    if crate::children::sandboxed_service().is_none() {
+        crate::startup::mac::follow_this_program();
+    }
 
     let settings = Settings::load();
     std::fs::create_dir_all(&settings.sessions_dir).or_log("a folder could not be made");

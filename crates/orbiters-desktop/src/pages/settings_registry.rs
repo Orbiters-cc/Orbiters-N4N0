@@ -118,6 +118,8 @@ pub enum Gate {
     Headset,
     /// The tiles around VRChat's camera, which need its stream.
     CameraTiles,
+    /// The camera's tiles as a headset has them (lining them up, finding the panel in what the eye sees): not on a Mac, which has no headset overlay.
+    CameraTilesInVr,
     /// The beta's menu mismatch buttons.
     Mismatch,
     /// N4N0 in the headset, and what SteamVR gives.
@@ -172,6 +174,7 @@ impl Open {
             Gate::MacLooks => cfg!(target_os = "macos"),
             Gate::Headset => HERE.vr_overlay,
             Gate::CameraTiles => HERE.around() && orbiters_core::here::camera_frames(),
+            Gate::CameraTilesInVr => HERE.vr_overlay && HERE.around() && orbiters_core::here::camera_frames(),
             Gate::Mismatch => HERE.mismatch_buttons,
             Gate::SteamVr => HERE.steam_vr,
             Gate::Reading => HERE.reads(),
@@ -371,10 +374,10 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.wheel", Vr, CARD_AROUND, mark("Around the Action Menu's wheel"), AROUND_WHEEL, mark("Action Menu wheel ring radial overlay")).gate(Gate::Around).controls(&["orbit-wheel"]),
     e("vr.camera", Vr, CARD_AROUND, mark("Around the camera"), mark("3D pictures, Record and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel."), mark("camera tiles 3D picture QR record")).gate(Gate::CameraTiles).controls(&["orbit-camera"]),
     e("vr.camera-line-up", Vr, CARD_AROUND, mark("Lined up with VRChat's camera"), mark("Line the camera's tools up with VRChat's camera in VR, or go back to what Orbiters measured, for the avatar you wear."), mark("align calibrate offset camera tools corners reset avatar"))
-        .gate(Gate::CameraTiles)
+        .gate(Gate::CameraTilesInVr)
         .needs("vr.camera", |s| (!s.settings.orbit.camera_tiles).then_some(mark("Shown when Around the camera is on"))).controls(&[mark("Line up in VR"), mark("Reset lining up")]),
     e("vr.camera-find", Vr, CARD_AROUND, mark("Find the camera on screen"), mark("Also looks for the camera's panel in what VRChat shows and moves the tiles onto it. Off by default: it can put them in the wrong place. It keeps nothing it sees."), mark("detect pattern camera panel"))
-        .gate(Gate::CameraTiles)
+        .gate(Gate::CameraTilesInVr)
         .needs("vr.camera", |s| (!s.settings.orbit.camera_tiles).then_some(mark("Shown when Around the camera is on"))).controls(&["orbit-camera-pattern"]),
     e("vr.turn", Vr, CARD_AROUND, mark("Turn around in a 3D capture"), mark("In a headset, with a capture around you: VRChat's turning stick turns what you see, smoothly or in steps as VRChat is set to."), mark("turning stick snap smooth rotate")).gate(Gate::Headset).controls(&["orbit-immersive-turn"]),
     e("vr.quick-menu", Vr, CARD_AROUND, mark("Around the Quick Menu"), AROUND_QUICK_MENU, mark("Quick Menu side tiles Esc")).gate(Gate::Around).controls(&["orbit-quick-menu"]),

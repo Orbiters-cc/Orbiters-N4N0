@@ -36,11 +36,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let adapter = orbiters_ui::offscreen::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference, compatible_surface: None, force_fallback_adapter: false, apply_limit_buckets: false })).context("no GPU")?;
     let info = adapter.get_info();
     let timed = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-    anyhow::ensure!(adapter.features().contains(timed), "{} cannot time its passes", info.name);
-    let (device, queue) = orbiters_ui::offscreen::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features: timed, required_limits: wgpu::Limits { max_texture_dimension_2d: 8192, ..Default::default() }, ..Default::default() }))?;
-    println!("adapter {} ({:?}, {:?})", info.name, info.device_type, info.backend);
+    // An Apple GPU times only between passes, not inside an encoder: there each frame is timed from its submission to its end on
+    // this computer's clock, which counts the submission too (a little more than the GPU's own time).
+    let stamps = adapter.features().contains(timed);
+    let required_features = if stamps { timed } else { wgpu::Features::empty() };
+    let (device, queue) = orbiters_ui::offscreen::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features, required_limits: wgpu::Limits { max_texture_dimension_2d: 8192, ..Default::default() }, ..Default::default() }))?;
+    println!("adapter {} ({:?}, {:?}){}", info.name, info.device_type, info.backend, if stamps { "" } else { ": no timestamps inside a pass, times are from submission to its end" });
     let period = f64::from(queue.get_timestamp_period());
-    let queries = device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: 2 });
+    let queries = stamps.then(|| device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: 2 }));
     let resolved = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
     let read = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
     for size in sizes {
@@ -52,10 +55,20 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             for n in 0..frames + 20 {
                 let time = Time::moved(6.0 + f64::from(n) / scene.fps());
                 let mut encoder = device.create_command_encoder(&Default::default());
-                encoder.write_timestamp(&queries, 0);
+                let Some(queries) = &queries else {
+                    let began = std::time::Instant::now();
+                    alone.draw(&device, &queue, &mut encoder, &backdrop, time, size, 1.0).context("the scene was not drawn")?;
+                    queue.submit([encoder.finish()]);
+                    device.poll(wgpu::PollType::wait_indefinitely())?;
+                    if n >= 20 {
+                        times.push(began.elapsed().as_secs_f64() * 1e3);
+                    }
+                    continue;
+                };
+                encoder.write_timestamp(queries, 0);
                 alone.draw(&device, &queue, &mut encoder, &backdrop, time, size, 1.0).context("the scene was not drawn")?;
-                encoder.write_timestamp(&queries, 1);
-                encoder.resolve_query_set(&queries, 0..2, &resolved, 0);
+                encoder.write_timestamp(queries, 1);
+                encoder.resolve_query_set(queries, 0..2, &resolved, 0);
                 encoder.copy_buffer_to_buffer(&resolved, 0, &read, 0, 16);
                 queue.submit([encoder.finish()]);
                 read.slice(..).map_async(wgpu::MapMode::Read, |_| {});

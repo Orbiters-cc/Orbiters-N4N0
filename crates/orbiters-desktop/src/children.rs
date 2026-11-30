@@ -124,10 +124,20 @@ impl Family {
         }
         // What was ended is waited for a moment, so that it is gone when this returns.
         let until = Instant::now() + Duration::from_secs(2);
-        while known.iter().any(Known::alive) && Instant::now() < until {
+        while known.iter().any(Known::still_there) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
         ended
+    }
+}
+
+impl Known {
+    /// Not yet gone, after it was ended.
+    fn still_there(&self) -> bool {
+        #[cfg(unix)]
+        return self.alive() || !self.exited();
+        #[cfg(not(unix))]
+        return self.alive();
     }
 }
 
@@ -176,6 +186,21 @@ impl Known {
         self.ours().is_some()
     }
 
+    /// Ended for good: it is a child of this process and has exited (not reaped here, so that its owner's `wait` still has it).
+    /// sysinfo stops listing a killed process before the kernel is done with it; this asks the kernel itself.
+    fn exited(&self) -> bool {
+        // SAFETY: a zeroed siginfo is a valid out-value; WNOWAIT leaves the child to be waited for by its owner.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let said = unsafe { libc::waitid(libc::P_PID, self.pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+        // (not a child any more, or already waited for: nothing of it is left)
+        #[cfg(target_os = "linux")]
+        // SAFETY: filled by the call above when it said something.
+        let pid = unsafe { info.si_pid() };
+        #[cfg(not(target_os = "linux"))]
+        let pid = info.si_pid;
+        said != 0 || pid != 0
+    }
+
     fn end(&self) -> std::io::Result<()> {
         let Some(system) = self.ours() else { return Ok(()) };
         let ended = system.process(sysinfo::Pid::from_u32(self.pid)).is_some_and(|p| p.kill());
@@ -204,7 +229,14 @@ pub fn require_idle_host() -> anyhow::Result<()> {
     let processes = orbiters_booster::programs::scan().into_iter().map(|p| p.name);
     #[cfg(target_os = "linux")]
     let processes = orbiters_core::processes::all().into_iter().map(|p| p.name);
-    #[cfg(not(any(windows, target_os = "linux")))]
+    // A Mac: every process's name (VRChat under the engine is `VRChat.exe` there too).
+    #[cfg(target_os = "macos")]
+    let processes = {
+        let mut system = sysinfo::System::new();
+        system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
+        system.processes().values().map(|p| p.name().to_string_lossy().into_owned()).collect::<Vec<_>>()
+    };
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let processes = std::iter::empty::<String>();
     let names = ["vrchat.exe", "vrchat", "vrserver.exe", "vrserver"];
     anyhow::ensure!(

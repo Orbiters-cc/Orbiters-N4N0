@@ -122,7 +122,7 @@ pub fn expected(client: Vec2, size: f32) -> Pos2 {
 pub fn near(part: &Part, client: Vec2) -> Option<Fit> {
     let (center, radius) = zones::wheel(client);
     let mut best: Option<Fit> = None;
-    let mut consider = |best: &mut Option<Fit>, size: f32, at: Pos2| {
+    let consider = |best: &mut Option<Fit>, size: f32, at: Pos2| {
         let r = radius * size;
         if rim(part, at, r, 24) < 0.85 {
             return;

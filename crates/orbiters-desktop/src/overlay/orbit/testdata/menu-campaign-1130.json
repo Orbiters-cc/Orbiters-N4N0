@@ -1,5 +1,5 @@
 {
-  "about": "Batch 1130 L: VRChat's menus in the SteamVR sandbox (Touch controllers, 'Hold Quick Menu for Action Menu' and the double tap on), as recorded: the menu buttons' edges as sent (ms, hand 0 left 1 right, down), the left stick walking (from, to), and what VRChat showed at moments read from timed eye frames (qm0, qm1, wheel0, wheel1, main, none). Frames: .orbiters-build/night-1119/batch-1130/shots/L/campaign/sheet-<source>.jpg. Nothing of ours sent VRChat anything in these.",
+  "about": "Batch 1130 L: VRChat's menus in the SteamVR sandbox (Touch controllers, 'Hold Quick Menu for Action Menu' and the double tap on), as recorded: the menu buttons' edges as sent (ms, hand 0 left 1 right, down), the left stick walking (from, to), and what VRChat showed at moments read from timed eye frames (qm0, qm1, wheel0, wheel1, main, none). Frames: .orbiters-build/night-1119/batch-1130/shots/L/campaign/sheet-<source>.jpg. Nothing of ours sent VRChat anything in these. Round 2 (sheets under shots/L/r2): 'wheels' is a wheel on each hand.",
   "cases": [
     {
       "name": "quick menu, then a hold of its own hand",
@@ -63,6 +63,25 @@
       "double_tap": true,
       "edges": [[0, 1, true], [113, 1, false], [203, 1, true], [316, 1, false], [407, 1, true], [486, 1, false], [566, 1, true], [679, 1, false], [793, 1, true], [894, 1, false], [995, 1, true], [1029, 1, false], [1107, 1, true], [1208, 1, false]],
       "vrchat": [[1800, "qm1"], [2800, "qm1"]]
+    },
+    {
+      "name": "round 2: the other hand's tap during a hold (the wheel, then the Quick Menu's hand), and a tap that closes the Quick Menu while the other hand holds",
+      "source": "r2/sheet-h12",
+      "edges": [[0, 1, true], [604, 0, true], [712, 0, false], [1503, 1, false], [3010, 1, true], [3103, 0, true], [3211, 0, false], [4511, 1, false]],
+      "vrchat": [[560, "wheel1"], [1300, "qm0"], [2900, "qm0"], [3900, "wheel1"], [5800, "wheel1"]]
+    },
+    {
+      "name": "round 2: a hold with the other hand's wheel open is a second wheel; a tap closes its own hand's only",
+      "source": "r2/sheet-h3, sheet-h3b",
+      "edges": [[-3000, 1, true], [-2400, 1, false], [0, 0, true], [1500, 0, false], [3000, 1, true], [3108, 1, false], [4413, 0, true], [4505, 0, false]],
+      "vrchat": [[-1500, "wheel1"], [700, "wheels"], [2300, "wheels"], [4000, "wheel0"], [5500, "none"]]
+    },
+    {
+      "name": "round 2: the Main Menu, a hold, the other hand's tap closes it: the held press opens nothing",
+      "source": "r2/sheet-h4",
+      "double_tap": true,
+      "edges": [[-1700, 1, true], [-1620, 1, false], [-1500, 1, true], [-1420, 1, false], [0, 1, true], [805, 0, true], [914, 0, false], [2215, 1, false]],
+      "vrchat": [[-500, "main"], [1200, "none"], [2900, "none"]]
     }
   ]
 }

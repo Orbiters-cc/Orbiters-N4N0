@@ -1,8 +1,8 @@
-//! The menu mismatch strip (Settings › Beta feedback, [`crate::mismatch`]): a band of three buttons on the watch's wrist, just over the
-//! watch as the eyes see it, facing them and its words right way up whatever way the wrist is turned ([`space::over_watch`]), "Menu should be off", "Wheel should be on", "Quick menu should be on". It is there whenever the switch is on, whatever
+//! The menu mismatch strip (Settings › Beta feedback, [`crate::mismatch`]): a band of four buttons on the watch's wrist, just over the
+//! watch as the eyes see it, facing them and its words right way up whatever way the wrist is turned ([`space::over_watch`]), "Menu should be off", "Wheel should be on", "Quick menu should be on", "Wrong menu showing". It is there whenever the switch is on, whatever
 //! N4N0's menus or VRChat's do, since the moments it is for are the ones where those are wrong; it rides its controller as the watch does,
 //! is pressed as the watch is (the other hand's laser on it, or its fingertip, and a pull of its trigger), and says "Noted" on the row
-//! pressed for a moment. A press reports; it changes nothing of the menus.
+//! pressed for a moment. A press reports; "Menu should be off" and "Wrong menu showing" then also put it right ([`crate::mismatch::Kind::helps`]).
 //!
 //! Why the wrist and not "a corner of the screen" as on the desktop: a headset has no corner that stays out of the way, a band fixed in
 //! the view would be over the world all the time and in the way of VRChat's own menus, which open in front; the wrist is always one glance
@@ -16,9 +16,10 @@ use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
 use orbiters_ui::theme::{self, weight, Txt};
 use std::time::{Duration, Instant};
 
-/// Its size in the play space, and its picture's: rows 3 cm tall, as large as the watch, for a laser or a fingertip at arm's length.
+/// Its size in the play space, and its picture's: rows 3 cm tall, as large as the watch, for a laser or a fingertip at arm's length (a row of
+/// 93 pixels each, as many rows as kinds).
 pub const WIDTH_M: f32 = 0.18;
-pub const PX: [u32; 2] = [560, 300];
+pub const PX: [u32; 2] = [560, 20 + 95 * Kind::ALL.len() as u32];
 /// How far it stands from the watch's disc, and before the wrist towards the eyes, in metres.
 pub const GAP_M: f32 = 0.015;
 pub const LIFT_M: f32 = 0.03;
@@ -162,6 +163,8 @@ pub fn paint(p: &egui::Painter, hover: Option<Kind>, noted: Option<Kind>) {
         } else if kind == Kind::MenuShouldBeOff {
             p.circle_stroke(dot, 13.0, egui::Stroke::new(4.0, theme::fg_3()));
             p.line_segment([dot + vec2(-9.0, 9.0), dot + vec2(9.0, -9.0)], egui::Stroke::new(4.0, theme::fg_3()));
+        } else if kind == Kind::WrongMenu {
+            swap_mark(p, dot, 13.0, egui::Stroke::new(4.0, theme::accent()));
         } else {
             p.circle_filled(dot, 13.0, theme::accent());
         }
@@ -173,14 +176,25 @@ pub fn paint(p: &egui::Painter, hover: Option<Kind>, noted: Option<Kind>) {
     }
 }
 
+/// "Wrong menu showing"'s mark, in a round `r` across about `at`: two arrows going each the other way, one menu for the other.
+pub(crate) fn swap_mark(p: &egui::Painter, at: egui::Pos2, r: f32, stroke: egui::Stroke) {
+    let (w, h, head) = (r * 0.85, r * 0.42, r * 0.38);
+    let top = [at + vec2(-w, -h), at + vec2(w, -h)];
+    let bottom = [at + vec2(w, h), at + vec2(-w, h)];
+    p.line_segment(top, stroke);
+    p.line_segment([top[1], top[1] + vec2(-head, -head)], stroke);
+    p.line_segment(bottom, stroke);
+    p.line_segment([bottom[1], bottom[1] + vec2(head, head)], stroke);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn its_rows_are_found_where_they_are_painted() {
-        let rows: Vec<Option<Kind>> = [0.01, 0.1, 0.3, 0.5, 0.7, 0.9, 0.99].into_iter().map(row_at).collect();
-        assert_eq!(rows, [None, Some(Kind::MenuShouldBeOff), Some(Kind::MenuShouldBeOff), Some(Kind::WheelShouldBeOn), Some(Kind::QuickMenuShouldBeOn), Some(Kind::QuickMenuShouldBeOn), None]);
+        let rows: Vec<Option<Kind>> = [0.01, 0.1, 0.35, 0.6, 0.85, 0.99].into_iter().map(row_at).collect();
+        assert_eq!(rows, [None, Some(Kind::MenuShouldBeOff), Some(Kind::WheelShouldBeOn), Some(Kind::QuickMenuShouldBeOn), Some(Kind::WrongMenu), None]);
         let mut canvas = Canvas::new(PX[0], PX[1]);
         for _ in 0..2 {
             canvas.paint(0.0, |p| paint(p, None, None));
@@ -188,7 +202,7 @@ mod tests {
         let px = canvas.pixels().to_vec();
         let alpha = |x: u32, y: u32| px[((y * PX[0] + x) * 4 + 3) as usize];
         for (i, _) in Kind::ALL.iter().enumerate() {
-            let v = (PAD + (i as f32 + 0.5) * (PX[1] as f32 - 2.0 * PAD) / 3.0) / PX[1] as f32;
+            let v = (PAD + (i as f32 + 0.5) * (PX[1] as f32 - 2.0 * PAD) / Kind::ALL.len() as f32) / PX[1] as f32;
             assert_eq!(row_at(v), Some(Kind::ALL[i]));
             assert!(alpha(PX[0] / 2, (v * PX[1] as f32) as u32) > 200, "row {i} painted at its middle");
         }
@@ -303,7 +317,7 @@ mod tests {
                         assert!(quad.hit(EYE, d, 0.005).is_none(), "{what}: the watch's rim {k} is seen clear of the band");
                     }
                     // Each row at least 2.5 cm tall and the band within reach of the other hand: 12 cm from the watch at most.
-                    assert!((height_m() - 2.0 * PAD / PX[1] as f32 * height_m()) / 3.0 > 0.025);
+                    assert!((height_m() - 2.0 * PAD / PX[1] as f32 * height_m()) / Kind::ALL.len() as f32 > 0.025);
                     assert!(space::length(sub(position(&band), position(&watch))) < 0.12);
                     cases += 1;
                 }

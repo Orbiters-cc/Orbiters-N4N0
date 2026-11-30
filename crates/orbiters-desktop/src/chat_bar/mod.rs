@@ -208,6 +208,8 @@ pub struct ChatBar {
     /// of this number (said once a newer one comes).
     favorites_read: bool,
     favorite_pressed: Option<u64>,
+    /// Friends a card's Request invite was pressed for, this run (batch 1130 K): its button says so.
+    requested: std::collections::HashSet<String>,
 }
 
 /// Keyboard events: what the page does not get while the chat has the keyboard.

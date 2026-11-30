@@ -61,6 +61,26 @@ class Mouse:
             done = [d + s for d, s in zip(done, step)]
             self.move(x, y, *step)
             time.sleep(0.008)
+    def scroll(self, dy, phase=0, momentum=0, dx=0):
+        """A trackpad's scroll where the pointer is, as macOS makes it: in points (continuous), with its phase (1 began, 2 changed, 4 ended, 128 may begin) or its
+        momentum's (1 begins, 2 goes on, 3 ends)."""
+        self.at = time.time()
+        cg = self.cg
+        if not hasattr(self, "_scroll"):
+            cg.CGEventCreateScrollWheelEvent2.restype = ctypes.c_void_p
+            cg.CGEventCreateScrollWheelEvent2.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32]
+            cg.CGEventSetDoubleValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_double]
+            cg.CFRelease.argtypes = [ctypes.c_void_p]
+            self._scroll = True
+        e = cg.CGEventCreateScrollWheelEvent2(None, 0, 2, int(round(dy)), int(round(dx)), 0)
+        # (points to the hundredth, as a trackpad's are: kCGScrollWheelEventPointDeltaAxis1 and 2, FixedPtDelta likewise)
+        for field, value in ((96, dy), (97, dx), (93, dy), (94, dx)):
+            cg.CGEventSetDoubleValueField(e, field, float(value))
+        cg.CGEventSetIntegerValueField(e, 88, 1)
+        cg.CGEventSetIntegerValueField(e, 99, phase)
+        cg.CGEventSetIntegerValueField(e, 123, momentum)
+        cg.CGEventPost(0, e)
+        cg.CFRelease(e)
     def post(self, kind):
         self.at = time.time()
         at = self.cg.CGEventGetLocation(self.cg.CGEventCreate(None))
@@ -344,6 +364,7 @@ class Check:
 
         # A page, opened by its number: the keyboard with no key held.
         self.page_from_the_wheel(base)
+        self.trackpad()
         rests, seen = self.close_menu()
         self.ok("VRChat's menu gone: the parts go, and no picture runs", rests is not None, str(seen))
         self.quick_menu()
@@ -541,10 +562,101 @@ class Check:
         beside = self.ring_place("beside")
         self.ok("a wheel beside its place is found", beside is not None, str(beside))
         if place and beside:
-            radius = 0.139 * self.client_high()
-            moved = ((beside[0] - place[0]) / radius, (beside[1] - place[1]) / radius)
-            self.note("that wheel's ring moved, in radii (it lies -0.06, +0.04 off)", (round(moved[0], 3), round(moved[1], 3)))
-            self.ok("and the ring lies round it", abs(moved[0] + 0.06) < 0.035 and abs(moved[1] - 0.04) < 0.035, str(moved))
+            w, high = self.answer("client", "client")
+            radius = 0.139 * high
+            # It lies -0.06, +0.04 radii off, 0.93 times as large: its first cell's corner as far from its centre as in place, 0.93 times.
+            centre = (w / 2 + 0.1556 * high, high / 2 + 0.1583 * high)
+            want = tuple(centre[i] + (-0.06, 0.04)[i] * radius + 0.93 * (place[i] - centre[i]) for i in range(2))
+            off = ((beside[0] - want[0]) / radius, (beside[1] - want[1]) / radius)
+            self.note("that wheel's first cell from where it should be, in radii", (round(off[0], 3), round(off[1], 3)))
+            self.ok("and the ring lies round it, as large", abs(off[0]) < 0.035 and abs(off[1]) < 0.035, f"{beside} against {want}")
+        # VRChat's wheel as large and where it was in the owner's session on a Mac (1.25 times, 0.030 of the height right and down): the ring round it, as large.
+        self.close_menu()
+        time.sleep(0.5)
+        larger = self.ring_place("larger")
+        self.ok("a wheel 1.25 times as large is found", larger is not None, str(larger))
+        if place and larger:
+            w, high = self.answer("client", "client")
+            radius = 0.139 * high
+            # Its first cell's corner lies as far from the wheel's centre as in place, 1.25 times, round a centre 0.030 of the height right and down.
+            centre = (w / 2 + 0.1556 * high, high / 2 + 0.1583 * high)
+            want = tuple(centre[i] + (0.0299, 0.0303)[i] * high + 1.25 * (place[i] - centre[i]) for i in range(2))
+            off = ((larger[0] - want[0]) / radius, (larger[1] - want[1]) / radius)
+            self.note("that wheel's first cell from where it should be, in radii", (round(off[0], 3), round(off[1], 3)))
+            self.ok("and the ring lies round it, as large", abs(off[0]) < 0.035 and abs(off[1]) < 0.035, f"{larger} against {want}")
+
+    def trackpad(self):
+        """Two fingers on a trackpad over a page's list, then macOS's momentum: real events of macOS's, posted where the pointer is (over the page, ours). The list must be
+        where the sum of what was posted puts it, at every turn, with nothing of ours added, drawn at the display's pace while it moves, and at rest after."""
+        if not self.ok("the wheel, for the Instances page", self.open_wheel()[0] is not None):
+            return
+        self.tap("5")
+        page, _ = self.doing(lambda d: d["sheet"] and d["pointing"], 4)
+        if not self.ok("its number opens the Instances page", page is not None):
+            self.close_menu()
+            return
+        # (the page reads its rows as it opens: eighty visits after that)
+        self.tell("fill instances 80")
+        time.sleep(0.8)
+        self.over("Takeover")
+        if not self.mouse.allowed or self.answer("top", "top") != "ours":
+            self.note("trackpad", "not measured: the pointer is not over a window of ours, or this shell may not post events")
+            self.close_menu()
+            return
+        self.answer("trace", "trace")
+        time.sleep(0.3)
+        # 25 frames of fingers at 120 a second, uneven, then lifted, then 60 of momentum slowing, then its end.
+        posted, t = [], 1 / 120
+        self.mouse.scroll(0, phase=128); time.sleep(t)
+        for i in range(25):
+            # (whole points: a posted event's point delta is a whole number, where a trackpad's own has fractions)
+            dy = -float(round(3.0 + (i % 5) * 1.7))
+            self.mouse.scroll(dy, phase=1 if i == 0 else 2); posted.append(dy); time.sleep(t)
+        self.mouse.scroll(0, phase=4); time.sleep(t)
+        for i in range(60):
+            dy = -float(max(1, round(14.0 * 0.94 ** i)))
+            self.mouse.scroll(dy, momentum=1 if i == 0 else 2); posted.append(dy); time.sleep(t)
+        self.mouse.scroll(0, momentum=3)
+        time.sleep(0.6)
+        got = self.answer("trace", "trace") or {}
+        trace, unit, scale = got.get("rows") or [], got.get("unit"), got.get("scale")
+        if not self.ok("its turns were traced", bool(trace) and unit and scale, str(got)[:300]):
+            self.close_menu()
+            return
+        k = scale / unit
+        sums = [0.0]
+        for dy in posted:
+            sums.append(sums[-1] - dy * k)
+        start = trace[0][1]
+        offsets = [row[1] - start for row in trace]
+        # Every turn's place is a sum of the first so many events posted (to a hundredth of a unit), in order; and the last is the sum of them all.
+        at, off_by = 0, 0.0
+        for o in offsets:
+            while at < len(sums) - 1 and abs(sums[at] - o) > 0.01 and sums[at] < o:
+                at += 1
+            off_by = max(off_by, abs(sums[at] - o))
+        heard = trace[-1][4] - trace[0][4]
+        self.note("trackpad: points posted, and heard by the page", (round(-sum(posted), 2), round(-heard, 2)))
+        self.note("trackpad: posted, in the page's units", round(sums[-1], 2))
+        self.note("trackpad: where the list ended, in the page's units", round(offsets[-1], 2))
+        self.ok("the list went with each event, one to one, momentum included, and stopped where they put it", off_by < 0.02 and abs(offsets[-1] - sums[-1]) < 0.02, f"off by {off_by}")
+        gliding = [row for row in trace if row[3]]
+        if gliding:
+            span = gliding[-1][0] - gliding[0][0]
+            gaps = sorted(b[0] - a[0] for a, b in zip(gliding, gliding[1:]))
+            pictures = gliding[-1][2] - gliding[0][2]
+            self.note("trackpad: turns a second while it moved, and the median gap, ms", (round(len(gliding) / max(span, 1e-6), 1), round(1000 * gaps[len(gaps) // 2], 2) if gaps else None))
+            self.note("trackpad: pictures of the page given to macOS a second while it moved", round(pictures / max(span, 1e-6), 1))
+        # Before it and after it, the loop turns as it did (a page from the wheel holds the keyboard: a turn each 8 ms either way).
+        first = next((i for i, row in enumerate(trace) if row[3]), len(trace))
+        last = max((i for i, row in enumerate(trace) if row[3]), default=0)
+        gap = lambda rows: sorted(b[0] - a[0] for a, b in zip(rows, rows[1:]))
+        before, after = gap(trace[:first]), gap(trace[last + 1:])
+        median = lambda g: round(1000 * g[len(g) // 2], 2) if g else None
+        self.note("trackpad: the median gap between turns before it and after it, ms", (median(before), median(after)))
+        self.ok("after it, the loop turns as before it", bool(after) and bool(before) and median(after) >= 0.8 * median(before), f"{median(before)} {median(after)}")
+        self.close_menu()
+
     def quick_menu(self):
         self.game.say("show qm")
         self.game.say("free")

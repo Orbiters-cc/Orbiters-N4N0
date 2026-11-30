@@ -115,6 +115,10 @@
   Duplicate disabled until the check succeeds. Explain insufficient space and recheck immediately before copying.
 - Progressive galleries must preserve the visible item and its scroll position as content arrives. Do not animate
   layout dimensions with springs or let background insertion move the user's viewport unexpectedly.
+- **Memory is measured as Task Manager does, and held to a budget** (batch 1130 O, `docs/measurements/footprint.md`): the
+  N4N0 page's Footprint shows private working sets of the service and its children; a change to the window's pages, GPU
+  set-up or caches is checked with `--gpu-bench tour --budget-mb 300` on a release build (memory a page took must come back).
+  `vendor/egui-wgpu` is egui-wgpu with one change of ours (its `ORBITERS.md`): keep it when egui is updated.
 - **The SteamVR test sandbox is one shared, long-lived session** (`tools/vr-sandbox`, `docs/vr-sandbox.md`): take a
   turn with `python tools/vr-sandbox/sandbox.py acquire --owner <your stream> --app <your exe>`, use the VRChat that
   is already running (never close and relaunch it for an experiment: it costs minutes, and a launch within ~80 s of an
@@ -172,3 +176,10 @@ in one piece when no other session is landing bridge changes. Until Enzo says it
   the six tools, icon and name, at the same places and size on every page in a language, the open one lit (a page
   reached from All tools lights All tools); while a capture shows, a recording runs or a status is up they are icons,
   again the same on every page. No page gets its own tab variant. Test: `panels::tests::one_tab_row_on_every_page`.
+- **In VR, our menus follow VRChat's own rules for its menu button, and nothing of ours makes VRChat's menus do anything** (Enzo, batch 1130,
+  2026-11-30: with VRChat's Quick Menu or big menu open, a long press must not show our wheel; "in no case does the wheel overlay appear over an open
+  menu"). Measured in the SteamVR sandbox: a held press over VRChat's open Quick Menu (either hand) or Main Menu opens no wheel, so ours opens no ring;
+  the OSC "close ahead" toggle of 0.3.12 (which made VRChat close its Quick Menu so that it would open its wheel) is removed and must not come back.
+  The rules: `docs/orbit-overlays.md`, "What VRChat does with its menu button"; `vr::MenuButtons`; tests
+  `vr::tests::a_held_press_over_an_open_menu_opens_no_wheel_as_vrchat_does`, `the_default_hold_is_vrchats_measured_one`. The menu mismatch buttons
+  "Menu should be off" and "Wrong menu showing" also put it right at once, after their report (`docs/menu-mismatch-reports.md`).

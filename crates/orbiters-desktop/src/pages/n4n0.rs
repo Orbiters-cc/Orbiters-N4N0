@@ -29,6 +29,47 @@ impl State {
     pub fn leave(&mut self, _cx: &crate::backend::Ctl) {}
 }
 
+/// Friend alerts (controller/friend_watch.rs, batch 1130 K): each with the friend's name as Home shows it, what it waits for,
+/// once or every time, and its Stop; how they are told; how to make one.
+fn friend_alerts(ui: &mut Ui, cx: &Cx) {
+    let snap = cx.snap;
+    let watches = &snap.friend_watch.watches;
+    let sub = if watches.is_empty() { tr("Ask N4N0 to tell you when a friend goes blue, comes online…").to_string() } else { tr_n("{count} alert", "{count} alerts", watches.len() as u64) };
+    let shown = match &snap.launcher.source {
+        orbiters_core::launcher::Source::SignedIn { user_id, .. } => Some(user_id.as_str()),
+        _ => None,
+    };
+    section(ui, cx, 7, icons::BELL, tr("Friend alerts"), Some(&sub), |ui| {
+        for (i, w) in watches.iter().enumerate() {
+            if i > 0 {
+                widgets::separator(ui);
+            }
+            let name = snap.launcher.friends.iter().find(|f| f.id == w.friend).map_or(w.name.as_str(), |f| f.name.as_str());
+            let mut desc = format!("{} · {}", w.when.waits(), if w.every { tr("Every time") } else { tr("Once") });
+            if shown.is_some_and(|me| me != w.account) {
+                desc = format!("{desc} · {}", tr("Another VRChat account"));
+            }
+            widgets::field(ui, name, Some(&desc), 40.0, |ui| {
+                if Button::new("").icon(icons::TRASH).variant(Variant::Ghost).size(Size::Sm).hint(tr("Stop this alert")).id_salt(("friend-alert-stop", w.id)).confirm(ui) {
+                    cx.ctl.friend_watch(crate::controller::friend_watch::Command::Remove { id: w.id });
+                }
+            });
+        }
+        if !watches.is_empty() {
+            ui.add_space(4.0);
+        }
+        let how = if shown.is_none() {
+            tr("Friend alerts watch your VRChat friends list: sign in to VRChat in Settings.")
+        } else if crate::system_notice::here() {
+            tr("N4N0 tells you with a Windows notification, and in the headset while the VR overlay runs.")
+        } else {
+            tr("N4N0 tells you in this window: this system shows no notifications from Orbiters yet.")
+        };
+        note(ui, how, theme::fg_3());
+        ui.add_space(8.0);
+    })
+}
+
 pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let snap = cx.snap;
     // A setting of N4N0's asked for (the heading's Settings, the Calls card's): Settings opens on it.
@@ -206,20 +247,31 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             }));
 
+            // Friend alerts N4N0 keeps (batch 1130 K): the one place they are listed and stopped.
+            m.add(7, |ui| friend_alerts(ui, cx));
+
             m.add(8, |ui| section(ui, cx, 8, icons::CPU, tr("Footprint"), Some(tr("What Orbiters and VRChat use on this computer")), |ui| {
                 if n4n0.resources.is_empty() {
                     note(ui, tr("Measured every few seconds while Orbiters runs."), theme::fg_3());
                     ui.add_space(8.0);
                 }
                 for (i, p) in n4n0.resources.iter().enumerate() {
-                    if i > 0 {
+                    // A process of Orbiters (its window, its service…) under the whole: no line between them, set in.
+                    if i > 0 && !p.part {
                         widgets::separator(ui);
                     }
-                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), if p.part { 30.0 } else { 40.0 }), Sense::hover());
                     let painter = ui.painter();
-                    widgets::text(painter, row.left_center(), Align2::LEFT_CENTER, &Txt::new(&p.name, 13.5).weight(weight::MEDIUM));
+                    let name = if p.part { Txt::new(&p.name, 12.5).color(theme::fg_2()) } else { Txt::new(&p.name, 13.5).weight(weight::MEDIUM) };
+                    widgets::text(painter, row.left_center() + vec2(if p.part { 16.0 } else { 0.0 }, 0.0), Align2::LEFT_CENTER, &name);
                     let usage = format!("{:.0} % CPU · {:.0} MB", p.cpu_percent, p.memory_mb);
-                    widgets::text(painter, row.right_center(), Align2::RIGHT_CENTER, &Txt::new(usage, 12.5).color(theme::fg_2()).mono());
+                    let usage = Txt::new(usage, if p.part { 12.0 } else { 12.5 }).color(if p.part { theme::fg_3() } else { theme::fg_2() }).mono();
+                    widgets::text(painter, row.right_center(), Align2::RIGHT_CENTER, &usage);
+                }
+                if !n4n0.resources.is_empty() {
+                    ui.add_space(4.0);
+                    note(ui, tr("Memory as Task Manager counts it: what each process takes for itself."), theme::fg_3());
+                    ui.add_space(8.0);
                 }
             }));
 

@@ -127,7 +127,9 @@ impl Action {
             Action::App(intent) => {
                 use crate::intents::Risk;
                 let (spec, risk) = (intent.spec(), intent.risk());
-                Effect { changes: spec.changes || intent.listens(), reads_others: spec.reads_others, from_account: risk == Risk::Confirm, asks: matches!(risk, Risk::Ask | Risk::Confirm) }
+                // A friend alert kept or stopped only makes the app tell the owner something later (batch 1130 K): no change the taint
+                // rule guards against.
+                Effect { changes: (spec.changes && !intent.tells_later()) || intent.listens(), reads_others: spec.reads_others, from_account: risk == Risk::Confirm, asks: matches!(risk, Risk::Ask | Risk::Confirm) }
             }
         }
     }

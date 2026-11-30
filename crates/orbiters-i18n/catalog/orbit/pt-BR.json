@@ -377,5 +377,6 @@
   "Menu should be off": "O menu deveria estar fechado",
   "Wheel should be on": "A roda deveria estar aberta",
   "Quick menu should be on": "O menu rápido deveria estar aberto",
-  "Noted": "Anotado"
+  "Noted": "Anotado",
+  "Wrong menu showing": "Menu errado na tela"
 }

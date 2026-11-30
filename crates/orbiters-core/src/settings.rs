@@ -385,6 +385,9 @@ pub struct OrbitSettings {
     /// How long VRChat's menu button is held before it is the wheel's (the Action Menu) rather than the Quick Menu's, in milliseconds
     /// ([`OrbitSettings::wheel_hold`]). VRChat publishes no figure: the default is the best estimate, and this lets it be tuned in the headset.
     pub vr_wheel_hold_ms: u32,
+    /// The default of [`OrbitSettings::vr_wheel_hold_ms`] when these were saved: a file from before the measured default ([`OrbitSettings::EARLIER_WHEEL_HOLD_MS`]
+    /// saved, chosen or not) is taken to the new one once (`migrate_fields`).
+    pub vr_wheel_hold_default: u32,
     /// Where they lie around the Quick Menu.
     pub layout: OrbitLayout,
     /// How they look: Orbiters' own, or as N4N0's retro menu.
@@ -418,11 +421,13 @@ impl OrbitSettings {
     pub const VR_SIZES: [f32; 3] = [0.8, 1.0, 1.25];
 
     /// What [`OrbitSettings::vr_wheel_hold_ms`] may be: shorter than the slowest tap, longer than the quickest hold.
-    pub const VR_WHEEL_HOLD_MS: std::ops::RangeInclusive<u32> = 250..=900;
-    /// Its default. VRChat publishes no figure (its docs say "hold"; the community wiki "about 0.5 s?", unverified). Enzo's
-    /// menu mismatch reports (Quest Pro, 2026-11-22 to 11-29): his taps 112 to 213 ms, his holds 437 and 607 ms, and VRChat
-    /// opening its wheel on holds the 500 ms of before still took for the Quick Menu.
-    pub const DEFAULT_WHEEL_HOLD_MS: u32 = 400;
+    pub const VR_WHEEL_HOLD_MS: std::ops::RangeInclusive<u32> = 150..=900;
+    /// Its default: VRChat's own, measured in the SteamVR sandbox on 2026-11-30 (batch 1130 L; Touch controllers, "Hold Quick Menu for
+    /// Action Menu" on): presses held 225 and 230 ms always opened its Quick Menu (eight of eight), 235 ms once in four its wheel, 240 ms
+    /// and longer always its wheel. VRChat publishes no figure. Enzo's taps in his reports were 112 to 213 ms.
+    pub const DEFAULT_WHEEL_HOLD_MS: u32 = 240;
+    /// The default until 0.3.13: a guess, which took 240 to 400 ms holds for the Quick Menu while VRChat opened its wheel.
+    pub const EARLIER_WHEEL_HOLD_MS: u32 = 400;
 
     /// How long a press of VRChat's menu button must be held to be the wheel's.
     pub fn wheel_hold(&self) -> std::time::Duration {
@@ -474,7 +479,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, display: MenuDisplay::AvatarScreen, wheel: true, quick_menu: true, vr_size: 1.0, vr_motion: VrMotion::Springy, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS }
+        Self { camera_tiles: true, camera_pattern: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, display: MenuDisplay::AvatarScreen, wheel: true, quick_menu: true, vr_size: 1.0, vr_motion: VrMotion::Springy, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS }
     }
 }
 
@@ -1276,7 +1281,20 @@ fn migrate_fields(value: &mut serde_json::Value) -> bool {
         fields.entry("n4n0").or_insert(legacy);
     }
     let rendered = cfg!(target_os = "macos") && saved_on_a_mac(fields) && fields.get_mut("launch").is_some_and(earlier_render_default);
-    moved || rendered
+    let held = fields.get_mut("orbit").is_some_and(earlier_wheel_hold);
+    moved || rendered || held
+}
+
+/// VR's hold for VRChat's wheel saved while its default was a guess (0.40 s, batch 1129 C): every file said it, chosen or not, and it is
+/// taken for that default once and becomes VRChat's measured one (any other value was chosen and stays; 0.40 s chosen from now on stays).
+fn earlier_wheel_hold(orbit: &mut serde_json::Value) -> bool {
+    let Some(orbit) = orbit.as_object_mut() else { return false };
+    let earlier = !orbit.contains_key("vr_wheel_hold_default") && orbit.get("vr_wheel_hold_ms").and_then(serde_json::Value::as_u64) == Some(u64::from(OrbitSettings::EARLIER_WHEEL_HOLD_MS));
+    if earlier {
+        orbit.insert("vr_wheel_hold_ms".into(), OrbitSettings::DEFAULT_WHEEL_HOLD_MS.into());
+        orbit.insert("vr_wheel_hold_default".into(), OrbitSettings::DEFAULT_WHEEL_HOLD_MS.into());
+    }
+    earlier
 }
 
 /// Whether settings were last written on a Mac, as far as they can tell: by where recordings go, a folder of the computer that
@@ -1300,6 +1318,23 @@ fn earlier_render_default(launch: &mut serde_json::Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1130 L: the VR hold for VRChat's wheel saved at its earlier default (0.40 s, a guess) becomes VRChat's measured 0.24 s once; a hold
+    /// chosen otherwise, or 0.40 s chosen after that, stays.
+    #[test]
+    fn the_earlier_default_hold_for_the_wheel_becomes_vrchats_measured_one() {
+        let dir = std::env::temp_dir().join(format!("orbiters-settings-hold-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        for (saved, wanted) in [(r#"{"orbit": {"vr_wheel_hold_ms": 400}}"#, 240), (r#"{"orbit": {"vr_wheel_hold_ms": 520}}"#, 520), (r#"{"orbit": {"vr_wheel_hold_ms": 400, "vr_wheel_hold_default": 240}}"#, 400), ("{}", 240)] {
+            std::fs::write(&path, saved).unwrap();
+            let loaded = Settings::load_from(&path);
+            assert_eq!(loaded.orbit.vr_wheel_hold_ms, wanted, "{saved}");
+            assert_eq!(loaded.orbit.vr_wheel_hold_default, OrbitSettings::DEFAULT_WHEEL_HOLD_MS, "{saved}");
+        }
+        assert_eq!(OrbitSettings::default().wheel_hold(), std::time::Duration::from_millis(240));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     /// COR-28: a load parses its file once, whatever it holds: today's settings, an earlier key, a field that does not fit.
     #[test]

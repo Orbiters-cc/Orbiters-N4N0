@@ -915,6 +915,13 @@ fn every_dependency_in_each_of_its_states() {
             h.open(e.group.id());
             let drawn = h.state.seen.iter().any(|(c, label, _)| *c == e.card && e.has_row(label))
                 || h.state.seen_controls.iter().any(|(c, k, _)| *c == e.card && e.controls.contains(&k.as_str()));
+            // What this computer cannot have (a Mac: the headset's, translation, VRChat's launch options) is never drawn, whatever its parent says.
+            if !super::open_of(&h.snap, None).lets(e.gate) {
+                if drawn {
+                    wrong.push(format!("{id} ({name}): drawn, where its gate is closed on this computer"));
+                }
+                continue;
+            }
             let hint = hint_of(e, &h.snap);
             if hint != said {
                 wrong.push(format!("{id} ({name}): the search says {hint:?}, expected {said:?}"));

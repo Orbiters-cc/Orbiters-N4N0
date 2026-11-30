@@ -37,8 +37,13 @@ define_class!(
         /// A status item needs the application running.
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _: &NSNotification) {
+            // A sandbox's service shows no icon (`service::run`).
+            if crate::children::sandboxed_service().is_some() {
+                return;
+            }
             match tray() {
                 Ok(icon) => {
+                    SHOWN.with(|shown| *shown.borrow_mut() = Some(icon.clone()));
                     let _ = self.ivars().tray.set(icon);
                 }
                 Err(e) => log_warn!("menu bar item: {e:#}", e = e),
@@ -87,6 +92,11 @@ fn template_icon() -> anyhow::Result<tray_icon::Icon> {
     Ok(tray_icon::Icon::from_rgba(buf, info.width, info.height)?)
 }
 
+thread_local! {
+    /// The status item, for its menu's Quit (on the main thread, where both live).
+    static SHOWN: std::cell::RefCell<Option<TrayIcon>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The status item and its menu, as the system's others: a click opens the menu.
 fn tray() -> anyhow::Result<TrayIcon> {
     let show = MenuItem::with_id("show", tr("Show Orbiters - N4N0"), true, None);
@@ -96,8 +106,13 @@ fn tray() -> anyhow::Result<TrayIcon> {
         let Some(service) = SERVICE.get() else { return };
         match e.id.0.as_str() {
             "show" => service.show_window(false),
-            // Quitting saves what records: off the thread that keeps the menu bar alive.
+            // Quitting saves what records: off the thread that keeps the menu bar alive. The icon goes at once, as Windows' does: its Show would do nothing now.
             "quit" => {
+                SHOWN.with(|shown| {
+                    if let Some(icon) = shown.borrow().as_ref() {
+                        let _ = icon.set_visible(false);
+                    }
+                });
                 let service = service.clone();
                 std::thread::spawn(move || service.quit());
             }

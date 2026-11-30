@@ -3623,7 +3623,7 @@ impl Fence<'_> {
                 let (what, changes) = (intent.what(), intent.spec().changes);
                 // The gate said so above; the fence says it again, for every tool alike.
                 let Some(permit) = self.permit(&action, turn.taint.any()) else { return result("Not without the owner's yes.", true) }; // i18n: not shown
-                let listing = crate::cited::kind_of(&intent).map(|_| intent.clone());
+                let listing = (crate::cited::kind_of(&intent).is_some() || matches!(intent, Intent::WhereAmI)).then(|| intent.clone());
                 let outcome = self.intent_run(&permit, intent, Via::Model);
                 // An error's words may name what others wrote (the names a list has).
                 turn.taint |= Taint::others(reads || outcome.is_err());

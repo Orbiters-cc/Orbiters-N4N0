@@ -59,6 +59,9 @@ pub struct Here {
     pub updates: bool,
     /// The VRChat bridge (`orbiters-desktop/src/bridge`).
     pub bridge: bool,
+    /// The system's own notifications (Windows' toasts) are shown: a friend alert of N4N0's reaches the person with the
+    /// window closed. Without them it shows in the window alone (batch 1130 K).
+    pub system_notifications: bool,
 }
 
 impl Here {
@@ -87,6 +90,7 @@ impl Here {
         performance: true,
         updates: true,
         bridge: true,
+        system_notifications: true,
     };
 
     pub const MAC: Self = Self {
@@ -114,6 +118,8 @@ impl Here {
         performance: false,
         updates: true,
         bridge: true,
+        // Not yet: macOS asks the person first (UserNotifications), and the app has no such request yet.
+        system_notifications: false,
     };
 
     /// VRChat runs here, under Proton ([`crate::proton`]); what talks with it over OSC and reads its log and files works.
@@ -143,6 +149,7 @@ impl Here {
         performance: false,      // L11
         updates: false,          // L12
         bridge: false,           // after its move
+        system_notifications: false, // L2
     };
 
     /// Whether panels can show around VRChat's menus: in the headset, or over its window.

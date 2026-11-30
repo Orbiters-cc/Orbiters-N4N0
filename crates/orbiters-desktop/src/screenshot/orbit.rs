@@ -860,12 +860,14 @@ pub(super) fn mismatch_shots(out: &Path) -> anyhow::Result<()> {
     use crate::overlay::orbit::desktop::{paint_corner, Corner};
     let facts = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, music: Some(("The Weeknd - Moth to a Flame".into(), true)), ..Default::default() };
     let strip_facts = Facts { orbit: orbiters_core::settings::OrbitSettings { layout: orbiters_core::settings::OrbitLayout::Strip, ..facts.orbit }, ..facts.clone() };
-    let shots: [(&str, Vec2, Around, &Facts, Option<panels::Sheet>, Option<Kind>); 5] = [
+    let shots: [(&str, Vec2, Around, &Facts, Option<panels::Sheet>, Option<Kind>); 6] = [
         ("mismatch-desk-qm", vec2(1280.0, 720.0), Around::QuickMenu, &facts, None, None),
         ("mismatch-desk-qm-page", vec2(1280.0, 720.0), Around::QuickMenu, &facts, Some(panels::Sheet::Menu), Some(Kind::QuickMenuShouldBeOn)),
         ("mismatch-desk-qm-strip-square", vec2(1000.0, 900.0), Around::QuickMenu, &strip_facts, None, None),
         ("mismatch-desk-wheel", vec2(1280.0, 720.0), Around::Wheel, &facts, None, Some(Kind::WheelShouldBeOn)),
         ("mismatch-desk-wheel-1080", vec2(1920.0, 1080.0), Around::Wheel, &facts, None, None),
+        // Batch 1130 L: "Wrong menu showing" pressed over the Quick Menu's parts: its row says Noted, and ours are the wheel's now.
+        ("mismatch-desk-wrong-noted", vec2(1280.0, 720.0), Around::Wheel, &facts, None, Some(Kind::WrongMenu)),
     ];
     for (name, client, around, facts, sheet, noted) in shots {
         let (w, h) = (client.x as u32, client.y as u32);
@@ -895,7 +897,13 @@ pub(super) fn mismatch_shots(out: &Path) -> anyhow::Result<()> {
         save_png(&path, &over_ground(&image, w, h))?;
         println!("{}", path.display());
     }
-    for (name, hover, noted) in [("mismatch-vr-strip", None, None), ("mismatch-vr-strip-laser", Some(Kind::WheelShouldBeOn), None), ("mismatch-vr-strip-noted", None, Some(Kind::MenuShouldBeOff))] {
+    for (name, hover, noted) in [
+        ("mismatch-vr-strip", None, None),
+        ("mismatch-vr-strip-laser", Some(Kind::WheelShouldBeOn), None),
+        ("mismatch-vr-strip-noted", None, Some(Kind::MenuShouldBeOff)),
+        ("mismatch-vr-strip-wrong-laser", Some(Kind::WrongMenu), None),
+        ("mismatch-vr-strip-wrong-noted", None, Some(Kind::WrongMenu)),
+    ] {
         let mut canvas = Canvas::new(strip::PX[0], strip::PX[1]);
         for _ in 0..2 {
             canvas.paint(0.0, |p| strip::paint(p, hover, noted));

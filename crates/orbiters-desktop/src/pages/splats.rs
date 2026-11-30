@@ -311,6 +311,27 @@ impl Viewer {
         self.loaded.is_some()
     }
 
+    /// A picture of the view being saved, for as long as the test likes (it never ends).
+    #[cfg(test)]
+    pub fn hold_for_test(&mut self) {
+        self.still = Some(Job::spawn(&egui::Context::default(), || {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+            Err(String::new())
+        }));
+    }
+
+    /// Nothing of the view would be lost if it closed now (batch 1130 O, [`super::sessions::State::let_go_of_unseen_view`]):
+    /// no picture of it being saved, neither the photo editor, Export, Edit in 3D nor Select splats open, and no splat edit
+    /// that could not be saved (edits are saved as they are made).
+    pub fn closes_unseen(&self) -> bool {
+        self.still.is_none()
+            && self.editor.is_none()
+            && self.export.is_none()
+            && !self.editing()
+            && !self.select.on()
+            && self.loaded.as_ref().is_none_or(|l| l.edits.as_ref().is_none_or(|e| !e.unsaved()))
+    }
+
     /// Moves the splats to the integrated GPU or the window's, as `integrated` asks, once loaded there (the view stays
     /// where it is until then).
     fn place(&mut self, ctx: &egui::Context, integrated: bool) {

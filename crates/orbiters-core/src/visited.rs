@@ -1263,8 +1263,13 @@ mod tests {
         // separately, so none of those probes reconstructs the whole history.
         assert_eq!((before_probes, after_probes), (8, 5));
         assert_eq!(serde_json::to_value(after).unwrap(), serde_json::to_value(before).unwrap());
-        assert_eq!(after_dropped, before_dropped);
-        assert_eq!(after_dropped, ["logs.bad.txt", "worlds.b"]);
+        // (in whichever order the JSON map keeps its keys: serde_json's preserve_order differs between the programs built together)
+        let sorted = |mut v: Vec<String>| {
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(after_dropped.clone()), sorted(before_dropped.clone()));
+        assert_eq!(sorted(after_dropped.clone()), ["logs.bad.txt", "worlds.b"]);
 
         let history = History::load(&path);
         assert_eq!(history.worlds.keys().map(String::as_str).collect::<Vec<_>>(), ["a", "c"]);

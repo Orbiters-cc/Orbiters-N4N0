@@ -76,7 +76,7 @@ block2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSString", "NSURL", "NSGeometry", "NSNotification", "NSObject", "NSProcessInfo", "NSRunLoop", "NSDate", "NSError"] }
 objc2-app-kit = { version = "0.3", features = [
     "NSApplication", "NSRunningApplication", "NSResponder", "NSEvent", "NSWindow", "NSView", "NSGraphics", "NSImage", "NSImageRep", "NSBitmapImageRep",
-    "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSPanel", "NSColor", "objc2-core-foundation",
+    "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSPanel", "NSColor", "NSScreen", "objc2-core-foundation",
 ] }
 objc2-core-foundation = { version = "0.3", features = ["CFCGTypes", "CFString"] }
 

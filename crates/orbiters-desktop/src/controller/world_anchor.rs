@@ -3,16 +3,17 @@
 //! over OSC, to the avatar's own local parameter); its eight readings come back over OSC and go to the overlay with VRChat's
 //! speeds ([`crate::ipc::ToClient::Locomotion`]), where `orbiters_translate::motion::Locomotion` measures the world's motion from
 //! them. A reading near its receiver's edge (the player walked away from it, or was teleported) drops it anew where the head is:
-//! off, then on a moment later; every drop is counted to the overlay (`N4N0/World/Drop`), whose last readings then belong to
-//! the drop before. An avatar without the anchor ignores the parameter: nothing else is sent, and nothing to the account.
+//! off, then on a moment later; the overlay is told each (`N4N0/World/Hold` 0 and 1 in its values): readings are not used while
+//! the anchor follows the head, and what was read before a hold belongs to the drop before. An avatar without the anchor ignores the parameter: nothing else is sent, and nothing to the account.
 
 use orbiters_core::locks::*;
-use orbiters_translate::motion::{ANCHOR_DROP, ANCHOR_EDGE, ANCHOR_HOLD};
+use orbiters_translate::motion::{ANCHOR_EDGE, ANCHOR_HOLD};
 use std::time::{Duration, Instant};
 
-/// How long the anchor follows the head before it is held again: VRChat's animator has to see the parameter off (a frame or
-/// two at 45-90 Hz) for the constraint to follow the head, then on to freeze there.
-const RELEASE_FOR: Duration = Duration::from_millis(150);
+/// How long the anchor follows the head before it is held again: VRChat's animator has to see the parameter off (two to five
+/// frames at 45-90 Hz) for the constraint to follow the head, then on to freeze there. Short: meanwhile only the sticks say how
+/// the world moves.
+const RELEASE_FOR: Duration = Duration::from_millis(60);
 
 #[derive(Default)]
 pub struct AnchorRuntime {
@@ -35,22 +36,17 @@ fn hold_message(on: bool) -> (String, Vec<rosc::OscType>) {
 impl super::Controller {
     /// The overlay wants the anchor held (a capture follows the world) or not.
     pub(super) fn world_anchor_wanted(self: &super::Shared, on: bool) {
-        let drop = {
+        {
             let mut a = self.world_anchor.locked();
             if a.held == on {
                 return;
             }
             a.held = on;
             a.dropping_since = None;
-            if on {
-                a.drops += 1;
-            }
-            on.then_some(a.drops)
-        };
-        let _ = self.with_osc(|o| o.send_bundle(vec![hold_message(on)]));
-        if let Some(drops) = drop {
-            self.post_locomotion(vec![(ANCHOR_DROP.to_string(), drops as f32)]);
+            a.drops += on as u32;
         }
+        let _ = self.with_osc(|o| o.send_bundle(vec![hold_message(on)]));
+        self.post_locomotion(vec![(ANCHOR_HOLD.to_string(), on as u8 as f32)]);
     }
 
     /// A reading of the anchor came (on the OSC receiving thread): near the edge, the anchor is dropped anew where the head is.
@@ -64,34 +60,33 @@ impl super::Controller {
         }
         self.osc_action(|ctl| {
             let _ = ctl.with_osc(|o| o.send_bundle(vec![hold_message(false)]));
+            ctl.post_locomotion(vec![(ANCHOR_HOLD.to_string(), 0.0)]);
             std::thread::sleep(RELEASE_FOR);
-            let drops = {
+            {
                 let mut a = ctl.world_anchor.locked();
                 a.dropping_since = None;
                 if !a.held {
                     return;
                 }
                 a.drops += 1;
-                a.drops
-            };
+            }
             let _ = ctl.with_osc(|o| o.send_bundle(vec![hold_message(true)]));
-            ctl.post_locomotion(vec![(ANCHOR_DROP.to_string(), drops as f32)]);
+            ctl.post_locomotion(vec![(ANCHOR_HOLD.to_string(), 1.0)]);
         });
     }
 
     /// Another avatar: it starts with its anchor following the head; dropped again if one is wanted.
     pub(super) fn world_anchor_avatar_changed(self: &super::Shared) {
-        let drops = {
+        {
             let mut a = self.world_anchor.locked();
             if !a.held {
                 return;
             }
             a.dropping_since = None;
             a.drops += 1;
-            a.drops
-        };
+        }
         let _ = self.with_osc(|o| o.send_bundle(vec![hold_message(true)]));
-        self.post_locomotion(vec![(ANCHOR_DROP.to_string(), drops as f32)]);
+        self.post_locomotion(vec![(ANCHOR_HOLD.to_string(), 1.0)]);
     }
 
     /// Values for the overlay's estimate of how VRChat's world moves ([`crate::ipc::ToClient::Locomotion`]).

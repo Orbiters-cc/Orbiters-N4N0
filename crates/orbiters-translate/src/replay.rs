@@ -170,6 +170,60 @@ pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
 /// How many of a walk's first camera samples fix the yaw (about 0.2 s, half a metre to a metre).
 const YAW_FROM_SAMPLES: usize = 8;
 
+/// The recording with N4N0's world anchor readings added as the avatar would have sent them (SIMULATED: a measure of the fusion's
+/// mechanics on real motion, not of VRChat): the two points dropped at the head at the first camera sample, carried with the world
+/// by the camera's truth, read from the head `late` seconds before each reading comes (VRChat's frame and OSC). Room metres an
+/// N4N0 unit `unit`.
+pub fn with_simulated_anchor(records: &[Record], truth: &Truth, late: f64, unit: f32) -> Vec<Record> {
+    use crate::motion::{ANCHOR_PREFIX, ANCHOR_REACH, ANCHOR_SENDER, ANCHOR_SPACING, ANCHOR_BASELINE};
+    let heads: Vec<(f64, M34)> = records.iter().filter_map(|r| if let Record::Turn { t, head, .. } = r { Some((*t, *head)) } else { None }).collect();
+    let head_at = |t: f64| heads[heads.partition_point(|(at, _)| *at <= t).saturating_sub(1)].1;
+    if truth.samples.is_empty() {
+        return records.to_vec();
+    }
+    // The drop: where the points were at its sample, as the service drops it anew near the receivers' edge.
+    let drop_at = |i: usize, head: &M34| (i, origin(head), add(origin(head), scale(axis(head, 0), ANCHOR_BASELINE * unit)));
+    let mut drop: Option<(usize, V3, V3)> = None;
+    let mut pending: Option<f64> = None;
+    let mut out = Vec::with_capacity(records.len() * 2);
+    for r in records {
+        out.push(r.clone());
+        let Record::Turn { t, .. } = r else { continue };
+        let Some(i) = sample_before(&truth.samples, *t) else { continue };
+        let head = head_at(*t - late);
+        if pending.is_some_and(|at| *t >= at) {
+            pending = None;
+            drop = Some(drop_at(i, &head_at(*t)));
+            out.push(Record::Osc { t: *t, n: crate::motion::ANCHOR_HOLD.into(), v: 1.0 });
+        }
+        if pending.is_some() {
+            continue;
+        }
+        if drop.is_none() {
+            out.push(Record::Osc { t: *t, n: crate::motion::ANCHOR_HOLD.into(), v: 1.0 });
+        }
+        let (i0, a0, b0) = *drop.get_or_insert_with(|| drop_at(i, &head));
+        let (a, b) = (truth.carry(i0, i, a0), truth.carry(i0, i, b0));
+        let mut values = [0.0f32; 8];
+        for (k, point) in [a, b].iter().enumerate() {
+            for j in 0..4 {
+                let o = [[0.0, 0.0, 0.0], [ANCHOR_SPACING, 0.0, 0.0], [0.0, ANCHOR_SPACING, 0.0], [0.0, 0.0, -ANCHOR_SPACING]][j];
+                let at = apply(&head, scale(o, unit));
+                values[4 * k + j] = (1.0 - (norm(sub(*point, at)) / unit - ANCHOR_SENDER) / ANCHOR_REACH).clamp(0.0, 1.0);
+            }
+        }
+        for (n, v) in values.iter().enumerate() {
+            out.push(Record::Osc { t: *t, n: format!("{ANCHOR_PREFIX}{}{}", if n < 4 { "A" } else { "B" }, n % 4), v: *v });
+        }
+        if values.iter().any(|v| *v < crate::motion::ANCHOR_EDGE) {
+            // As the service does: let go, held 60 ms later where the head is then (marked when it comes: see below).
+            out.push(Record::Osc { t: *t, n: crate::motion::ANCHOR_HOLD.into(), v: 0.0 });
+            pending = Some(*t + 0.06);
+        }
+    }
+    out
+}
+
 /// A part of a run between two marks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
@@ -561,6 +615,15 @@ mod tests {
         // More to try, without building again: `ORBITERS_MOTION_TUNINGS=[["name", {"turns_per_s": 1.9}, false], ...]` (what a tuning leaves out is the default's).
         if let Ok(more) = std::env::var("ORBITERS_MOTION_TUNINGS") {
             estimates.extend(serde_json::from_str::<Vec<(String, Tuning, bool)>>(&more).expect("ORBITERS_MOTION_TUNINGS"));
+        }
+        // The avatar's anchor, SIMULATED from the camera's truth (its mechanics on real motion, not VRChat's contacts): read as
+        // they come, and a VRChat frame and an OSC hop late. Its scale learnt from the room walk.
+        for (late, label) in [(0.0, "with N4N0 on the avatar, camera closed (SIMULATED readings, on time)"), (0.025, "with N4N0 on the avatar, camera closed (SIMULATED readings, 25 ms late)")] {
+            let simulated = with_simulated_anchor(&records, &truth, late, 1.0);
+            let report = evaluate(&simulated, &truth, &run(&simulated, Tuning::default(), false));
+            out.push_str(&serde_json::to_string(&serde_json::json!({ "estimate": label, "report": report })).unwrap());
+            out.push('\n');
+            println!("{label}: end {:?} worst {:?} over {:.1} m and {:.0} degrees", report.end, report.worst, report.moved_m, report.turned_deg);
         }
         for (name, tuning, camera) in estimates {
             let report = evaluate(&records, &truth, &run(&records, tuning, camera));

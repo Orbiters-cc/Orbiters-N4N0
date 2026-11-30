@@ -176,12 +176,17 @@ pub struct Osc {
 /// service's count of drops (`controller/world_anchor.rs`).
 pub const ANCHOR_PREFIX: &str = "N4N0/World/";
 pub const ANCHOR_HOLD: &str = "N4N0/World/Hold";
-pub const ANCHOR_DROP: &str = "N4N0/World/Drop";
-/// The Toolkit's figures, in N4N0's own units: how far a receiver reads, the receivers' spacing (at the eyes, then along
+/// How long after a hold its readings are not used yet (seconds).
+pub const ANCHOR_SETTLE_S: f64 = 0.05;
+/// The Toolkit's figures, in N4N0's own units: how far a receiver reads (VRChat's contacts read no further than 3 m: a radius of
+/// 10 in the prefab still stopped at 3, the SDK's contact simulation, 2026-11-30), the receivers' spacing (at the eyes, then along
 /// the head's right, up and forward), point B from A.
 pub const ANCHOR_REACH: f32 = 3.0;
 pub const ANCHOR_SPACING: f32 = 0.15;
 pub const ANCHOR_BASELINE: f32 = 0.6;
+/// Its senders' radius: a proximity reads from the sender's surface (the VRChat SDK's contact simulation, 2026-11-30:
+/// `1 - (distance - radius) / reach`, to 0.03 mm).
+pub const ANCHOR_SENDER: f32 = 0.001;
 /// A reading under this is near the receiver's edge: the service drops the anchor anew there.
 pub const ANCHOR_EDGE: f32 = 0.25;
 /// Between two readings the head moving at least this (room metres) teaches the scale.
@@ -206,7 +211,7 @@ pub fn trilaterate(readings: [f32; 4]) -> Option<V3> {
     if readings.iter().any(|r| !r.is_finite() || *r <= 0.0) {
         return None;
     }
-    let d: [f32; 4] = readings.map(|r| ANCHOR_REACH * (1.0 - r.min(1.0)));
+    let d: [f32; 4] = readings.map(|r| ANCHOR_REACH * (1.0 - r.min(1.0)) + ANCHOR_SENDER);
     let s = ANCHOR_SPACING;
     let along = |k: usize| (d[0] * d[0] - d[k] * d[k] + s * s) / (2.0 * s);
     Some([along(1), along(2), along(3)])
@@ -219,8 +224,10 @@ pub struct AnchorFix {
     pub values: [Option<f32>; 8],
     fresh: bool,
     pub heard: bool,
-    /// The drop the readings belong to.
+    /// The drop the readings belong to; whether it is held (else it follows the head), since when.
     pub drop: u32,
+    pub held: bool,
+    held_since: Option<f64>,
     /// The last solve's two points in the room and the head then, and what the sticks moved the world by since.
     last: Option<(V3, V3, V3, [V3; 2])>,
     since: M34,
@@ -233,7 +240,7 @@ pub struct AnchorFix {
 
 impl Default for AnchorFix {
     fn default() -> Self {
-        Self { values: [None; 8], fresh: false, heard: false, drop: 0, last: None, since: IDENTITY, scale: None, scale_sums: (0.0, 0.0), used: 0 }
+        Self { values: [None; 8], fresh: false, heard: false, drop: 0, held: false, held_since: None, last: None, since: IDENTITY, scale: None, scale_sums: (0.0, 0.0), used: 0 }
     }
 }
 
@@ -487,7 +494,9 @@ impl Locomotion {
         self.to_tracking = compose(&motion, &self.to_tracking);
         self.cam.since = compose(&motion, &self.cam.since);
         self.anchor.since = compose(&motion, &self.anchor.since);
-        if self.tuning.anchor && std::mem::take(&mut self.anchor.fresh) {
+        // Readings count once the drop has frozen in VRChat (its animator sees the parameter a frame or two later).
+        let settled = self.anchor.held_since.is_some_and(|t| input.now - t >= ANCHOR_SETTLE_S);
+        if self.tuning.anchor && settled && std::mem::take(&mut self.anchor.fresh) {
             self.solve_anchor(&input.head, pushed || input.turn.abs() > TURN_REST);
         }
         self.cam.head = Some(head);
@@ -561,10 +570,16 @@ impl Locomotion {
             "Grounded" => self.osc.grounded = Some(value > 0.5),
             EYE_HEIGHT => self.osc.eye_height = Some(value),
             "/usercamera/Mode" | "/usercamera/Flying" => self.camera_state(name, value),
-            ANCHOR_DROP => {
-                // Dropped anew (the service's count): what was measured before belongs to the last drop.
-                self.anchor.last = None;
-                self.anchor.drop = value as u32;
+            ANCHOR_HOLD => {
+                // Held (dropped anew) or let go to follow the head (the service says, as it tells the avatar): what was read before
+                // belongs to the drop before, and while it follows the head nothing is read.
+                let fix = &mut self.anchor;
+                fix.held = value > 0.5;
+                fix.held_since = fix.held.then_some(now);
+                fix.last = None;
+                fix.values = [None; 8];
+                fix.fresh = false;
+                fix.drop += fix.held as u32;
             }
             _ => {
                 if let Some(i) = anchor_index(name) {
@@ -981,12 +996,13 @@ mod tests {
                     // Unity's head axes (z forward) to SteamVR's (z back), N4N0's units to room metres.
                     let o = [[0.0, 0.0, 0.0], [ANCHOR_SPACING, 0.0, 0.0], [0.0, ANCHOR_SPACING, 0.0], [0.0, 0.0, -ANCHOR_SPACING]][i];
                     let at = apply(head, scale(o, unit));
-                    out[4 * k + i] = 1.0 - norm(sub(*point, at)) / unit / ANCHOR_REACH;
+                    out[4 * k + i] = 1.0 - (norm(sub(*point, at)) / unit - ANCHOR_SENDER) / ANCHOR_REACH;
                 }
             }
             out
         };
         let mut l = Locomotion::default();
+        l.osc_value(0.0, ANCHOR_HOLD, 1.0);
         let mut world = IDENTITY;
         let mut t = 0.0f64;
         let mut tick = |l: &mut Locomotion, world: &M34, head: M34, t: &mut f64| {
@@ -1017,10 +1033,15 @@ mod tests {
             assert!(norm(sub(apply(&moved, p), apply(&world, p))) < 0.01, "{:?} against {:?}", apply(&moved, p), apply(&world, p));
         }
         assert!(l.anchor.used > 100);
-        // A drop anew: nothing is compared across it.
-        l.osc_value(t, ANCHOR_DROP, 2.0);
+        // Let go and held anew: nothing is compared across it, nor read while it follows the head or settles.
+        l.osc_value(t, ANCHOR_HOLD, 0.0);
+        l.osc_value(t, ANCHOR_HOLD, 1.0);
         let before = l.to_tracking;
         tick(&mut l, &compose(&moved_by([5.0, 0.0, 0.0]), &world), head, &mut t);
+        assert_eq!(l.to_tracking, before, "settling");
+        for _ in 0..12 {
+            tick(&mut l, &compose(&moved_by([5.0, 0.0, 0.0]), &world), head, &mut t);
+        }
         assert_eq!(l.to_tracking, before, "the first reading of a new drop only starts it");
     }
 

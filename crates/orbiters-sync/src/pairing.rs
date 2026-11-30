@@ -1,52 +1,91 @@
-//! The comparison before an approval: a commit-reveal between the approving device A and the pending device N, relayed by the
-//! server, whose 6-digit code the person compares on both screens.
+//! Adding a device (DESIGN-V2 §4): one pairing session, one use, a commit-reveal whose transcript both devices freeze, and both
+//! confirmations before the new device exists in the log.
 //!
-//! 1. A picks a random `rA` (32 bytes) and sends `commit = SHA-256("orbiters-device-commit/2\0" ‖ A ‖ N ‖ rA)`.
-//! 2. N, once it sees the commitment, picks a random `rN` and sends it.
-//! 3. A, once it sees `rN`, sends `rA`; N checks that it opens the commitment.
+//! 1. The new device N opens a session (its key, its claimed name and platform): `offered`.
+//! 2. An approver A commits: `commit = H(env, member, session, A, N, rA)`: `committed`.
+//! 3. N answers with `rN`: `answered`. 4. A reveals `rA`: `revealed` (it must open the commitment).
+//! 5. N signs the transcript after the person pressed **Same code**: `confirmed_new`.
+//! 6. A writes the `add` entry carrying the transcript hash (after the person pressed **Add**), with N's envelope: `done`.
 //!
-//! `code = SHA-256("orbiters-device-code/2\0" ‖ A ‖ N ‖ rA ‖ rN)[0..4]` (big-endian u32) mod 1 000 000.
-//!
-//! Why nobody can force a match: A is bound to `rA` before it sees `rN`; N chooses `rN` before it learns `rA` (the commitment
-//! hides it). A server in the middle runs two comparisons, one with A (as a fake N) and one with N (as a fake A); in the one with
-//! A it must send its `rN'` before A reveals `rA`, so the code A shows is uniform to it, whatever it does in the other: one chance
-//! in a million per attempt, and a failed attempt is a mismatch the person sees. Both public keys are inside the code, so a key
-//! substituted for either device changes it.
+//! The code both show: 6 digits of `H(env, member, session, A, N, name, platform, commit, rN, rA)` (the transcript hash).
 
+use crate::enc::{Enc, Hash};
 use crate::ids::DeviceId;
-use sha2::{Digest, Sha256};
+use crate::keys::{verify, DeviceKey, Sig};
+use crate::log::Ctx;
+use serde::{Deserialize, Serialize};
 
-/// A's commitment to `reveal` for the pending device.
-pub fn commitment(approver: &DeviceId, pending: &DeviceId, reveal: &[u8; 32]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(b"orbiters-device-commit/2\0");
-    h.update(approver.as_bytes());
-    h.update(pending.as_bytes());
-    h.update(reveal);
-    h.finalize().into()
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairState {
+    Offered,
+    Committed,
+    Answered,
+    Revealed,
+    ConfirmedNew,
+    Done,
+    Cancelled,
+    Expired,
 }
 
-/// The six digits both devices show.
-pub fn code(approver: &DeviceId, pending: &DeviceId, reveal: &[u8; 32], nonce: &[u8; 32]) -> String {
-    let mut h = Sha256::new();
-    h.update(b"orbiters-device-code/2\0");
-    h.update(approver.as_bytes());
-    h.update(pending.as_bytes());
-    h.update(reveal);
-    h.update(nonce);
-    let d = h.finalize();
-    format!("{:06}", u32::from_be_bytes([d[0], d[1], d[2], d[3]]) % 1_000_000)
+/// A pairing session as the server holds it (nothing in it is believed but what the frozen local copy agrees with).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    #[serde(with = "crate::ids::b64_16")]
+    pub id: [u8; 16],
+    pub new_device: DeviceId,
+    pub name: String,
+    pub platform: String,
+    #[serde(default)]
+    pub approver: Option<DeviceId>,
+    #[serde(default, with = "crate::ids::b64_32_opt")]
+    pub commit: Option<Hash>,
+    #[serde(default, with = "crate::ids::b64_32_opt")]
+    pub nonce: Option<[u8; 32]>,
+    #[serde(default, with = "crate::ids::b64_32_opt")]
+    pub opening: Option<[u8; 32]>,
+    #[serde(default, with = "crate::ids::b64_64_opt")]
+    pub confirm: Option<Sig>,
+    pub state: PairState,
 }
 
-/// Where a comparison stands, as one of its two devices sees it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct View {
-    pub pending: DeviceId,
-    pub approver: DeviceId,
-    /// The code to compare, once both values are known (and, on the pending side, the reveal opened the commitment).
-    pub code: Option<String>,
-    /// The approver's reveal did not open its commitment: do not approve.
-    pub broken: bool,
+pub fn commitment(ctx: &Ctx, sid: &[u8; 16], approver: &DeviceId, new: &DeviceId, opening: &[u8; 32]) -> Hash {
+    Enc::new("orbiters-pair-commit/2").str(&ctx.env).u64(ctx.member).bytes(sid).bytes(approver.as_bytes()).bytes(new.as_bytes()).bytes(opening).hash()
+}
+
+/// The transcript hash: everything both devices saw. The `add` entry and the new device's envelope carry it.
+#[allow(clippy::too_many_arguments)]
+pub fn transcript(ctx: &Ctx, sid: &[u8; 16], approver: &DeviceId, new: &DeviceId, name: &str, platform: &str, commit: &Hash, nonce: &[u8; 32], opening: &[u8; 32]) -> Hash {
+    Enc::new("orbiters-pair-transcript/2")
+        .str(&ctx.env)
+        .u64(ctx.member)
+        .bytes(sid)
+        .bytes(approver.as_bytes())
+        .bytes(new.as_bytes())
+        .str(name)
+        .str(platform)
+        .bytes(commit)
+        .bytes(nonce)
+        .bytes(opening)
+        .hash()
+}
+
+/// The six digits of a transcript.
+pub fn code(t: &Hash) -> String {
+    format!("{:06}", u32::from_be_bytes([t[0], t[1], t[2], t[3]]) % 1_000_000)
+}
+
+fn confirm_bytes(ctx: &Ctx, t: &Hash) -> Vec<u8> {
+    Enc::new("orbiters-pair-confirm/2").str(&ctx.env).u64(ctx.member).bytes(t).done()
+}
+
+/// The new device's "Same code": its signature over the transcript.
+pub fn confirm(ctx: &Ctx, key: &DeviceKey, t: &Hash) -> Sig {
+    key.sign(&confirm_bytes(ctx, t))
+}
+
+pub fn confirmed(ctx: &Ctx, new: &DeviceId, t: &Hash, sig: &Sig) -> bool {
+    verify(new, &confirm_bytes(ctx, t), sig)
 }
 
 #[cfg(test)]
@@ -54,16 +93,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_code_depends_on_both_keys_and_both_values() {
-        let (a, n, x) = (DeviceId::from_bytes([1; 32]), DeviceId::from_bytes([2; 32]), DeviceId::from_bytes([3; 32]));
-        let (ra, rn) = ([5u8; 32], [6u8; 32]);
-        let c = code(&a, &n, &ra, &rn);
-        assert_eq!(c.len(), 6);
-        assert_eq!(c, code(&a, &n, &ra, &rn));
-        for other in [code(&x, &n, &ra, &rn), code(&a, &x, &ra, &rn), code(&a, &n, &[7; 32], &rn), code(&a, &n, &ra, &[7; 32])] {
-            assert_ne!(other, c);
+    fn the_transcript_binds_every_value_and_its_place() {
+        let ctx = Ctx { env: "production".into(), member: 1 };
+        let (a, n) = (DeviceId::from_bytes([1; 32]), DeviceId::from_bytes([2; 32]));
+        let sid = [7; 16];
+        let c = commitment(&ctx, &sid, &a, &n, &[3; 32]);
+        let t = transcript(&ctx, &sid, &a, &n, "PC", "windows", &c, &[4; 32], &[3; 32]);
+        assert_eq!(code(&t).len(), 6);
+        for other in [
+            transcript(&ctx, &[8; 16], &a, &n, "PC", "windows", &c, &[4; 32], &[3; 32]),
+            transcript(&ctx, &sid, &n, &a, "PC", "windows", &c, &[4; 32], &[3; 32]),
+            transcript(&ctx, &sid, &a, &n, "PC2", "windows", &c, &[4; 32], &[3; 32]),
+            transcript(&ctx, &sid, &a, &n, "PC", "windows", &c, &[5; 32], &[3; 32]),
+            transcript(&Ctx { env: "development".into(), member: 1 }, &sid, &a, &n, "PC", "windows", &c, &[4; 32], &[3; 32]),
+        ] {
+            assert_ne!(other, t);
         }
-        assert_ne!(commitment(&a, &n, &ra), commitment(&a, &n, &rn));
-        assert_ne!(commitment(&a, &n, &ra), commitment(&a, &x, &ra));
+        let k = DeviceKey::generate();
+        let s = confirm(&ctx, &k, &t);
+        assert!(confirmed(&ctx, &k.id(), &t, &s));
+        assert!(!confirmed(&ctx, &k.id(), &[0; 32], &s));
     }
 }

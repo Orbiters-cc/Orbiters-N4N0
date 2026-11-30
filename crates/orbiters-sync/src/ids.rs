@@ -86,3 +86,85 @@ mod tests {
         assert!(text[..42].parse::<DeviceId>().is_err());
     }
 }
+
+/// Serde for fixed-size byte arrays as base64url text.
+macro_rules! b64_fixed {
+    ($name:ident, $n:expr) => {
+        pub mod $name {
+            use serde::{Deserialize, Deserializer, Serializer};
+            pub fn serialize<S: Serializer>(v: &[u8; $n], s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_str(&super::b64u(v))
+            }
+            pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; $n], D::Error> {
+                let t = String::deserialize(d)?;
+                super::from_b64u(&t).ok().and_then(|b| b.try_into().ok()).ok_or_else(|| serde::de::Error::custom("bad length"))
+            }
+        }
+    };
+}
+b64_fixed!(b64_32, 32);
+b64_fixed!(b64_64, 64);
+b64_fixed!(b64_16, 16);
+
+pub mod b64_64_opt {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(v: &Option<[u8; 64]>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(v) => s.serialize_some(&super::b64u(v)),
+            None => s.serialize_none(),
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<[u8; 64]>, D::Error> {
+        let t: Option<String> = Option::deserialize(d)?;
+        t.map(|t| super::from_b64u(&t).ok().and_then(|b| b.try_into().ok()).ok_or_else(|| serde::de::Error::custom("bad length"))).transpose()
+    }
+}
+
+pub mod b64_32_opt {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(v: &Option<[u8; 32]>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(v) => s.serialize_some(&super::b64u(v)),
+            None => s.serialize_none(),
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<[u8; 32]>, D::Error> {
+        let t: Option<String> = Option::deserialize(d)?;
+        t.map(|t| super::from_b64u(&t).ok().and_then(|b| b.try_into().ok()).ok_or_else(|| serde::de::Error::custom("bad length"))).transpose()
+    }
+}
+
+pub mod b64_vec {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(v: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&super::b64u(v))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        super::from_b64u(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+pub mod b64_32_vec {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(v: &[[u8; 32]], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(v.iter().map(|h| super::b64u(h)))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<[u8; 32]>, D::Error> {
+        Vec::<String>::deserialize(d)?.iter().map(|t| super::from_b64u(t).ok().and_then(|b| b.try_into().ok()).ok_or_else(|| serde::de::Error::custom("bad length"))).collect()
+    }
+}
+
+pub mod b64_32_map {
+    use super::DeviceId;
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::collections::BTreeMap;
+    pub fn serialize<S: Serializer>(v: &BTreeMap<DeviceId, [u8; 32]>, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_map(v.iter().map(|(k, h)| (k.to_string(), super::b64u(h))))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<DeviceId, [u8; 32]>, D::Error> {
+        BTreeMap::<String, String>::deserialize(d)?
+            .into_iter()
+            .map(|(k, t)| Ok((k.parse().map_err(serde::de::Error::custom)?, super::from_b64u(&t).ok().and_then(|b| b.try_into().ok()).ok_or_else(|| serde::de::Error::custom("bad length"))?)))
+            .collect()
+    }
+}

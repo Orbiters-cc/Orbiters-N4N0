@@ -1,15 +1,22 @@
-//! My devices with two (and three) of this app's real controllers against the in-memory server of `orbiters_sync::fake`: a boop
-//! put away on one is put away on the other, an invite received on one shows on the other and a hide on either hides it on both,
-//! the friend alerts are one list, nothing another device wrote is written back, and the codes both sides show agree.
+//! My devices v2 with two (and three) of this app's real controllers, each with its account's actor on the in-memory reference
+//! server (`orbiters_sync::mem`), driven through the presses the card sends: the first device with its emailed code, a pairing
+//! whose code both show (with Add pressed before Same code too), a boop put away on one put away on the other, invites shown and
+//! hidden on both, the friend alerts one list with nothing written back, a start over shown and refused, a change kept while
+//! Orbiters cannot be reached and sent after a restart, nothing sent under another account, and a press on an older view refused.
 
 use super::*;
 use orbiters_core::launcher::{Boop, InviteKind};
 use orbiters_core::settings::Settings;
 use orbiters_n4n0_core::watches::When;
-use orbiters_sync::fake::Server;
+use orbiters_sync::mem::MemServer;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MEMBER: u64 = 5;
 const ACCOUNT: &str = "usr_00000000-0000-4000-8000-000000000001";
+
+fn ctx() -> Ctx {
+    Ctx { env: "production".into(), member: MEMBER }
+}
 
 fn controller() -> Shared {
     let mut settings = Settings::default();
@@ -19,38 +26,159 @@ fn controller() -> Shared {
         s.launcher.source = Source::SignedIn { user_id: ACCOUNT.into(), name: "Pebble".into() };
         s.account.member = Some(format!("production/{MEMBER}"));
     });
+    // (The controllers of this process share one settings folder: the kept lists count as read, never read from it.)
+    ctl.friend_watch_loaded_for_tests();
     ctl
 }
 
-fn replica(server: &Server, name: &str) -> Replica<AnyTransport> {
-    let identity = Identity { name: name.into(), platform: "windows".into(), app_version: "0.3.13".into() };
-    Replica::new(Client::new(AnyTransport(Box::new(server.transport(MEMBER))), DeviceKey::generate(), identity), "production", None, Saved::default())
+/// A connection to the reference server that can be cut (Orbiters unreachable).
+struct Flaky {
+    conn: orbiters_sync::mem::Conn,
+    down: Arc<AtomicBool>,
 }
 
-/// Two controllers whose devices are approved, each with its replica attached.
-fn two(server: &Server) -> ((Shared, Shared2), (Shared, Shared2)) {
-    let (a, b) = (controller(), controller());
-    let mut ra = replica(server, "Desk PC");
-    let mut rb = replica(server, "Laptop");
-    assert_eq!(ra.connect().unwrap(), Standing::Ready);
-    assert_eq!(rb.connect().unwrap(), Standing::Pending);
-    ra.compare_with(&rb.id()).unwrap();
-    rb.comparisons().unwrap();
-    ra.comparisons().unwrap();
-    rb.comparisons().unwrap();
-    rb.confirm(&ra.id()).unwrap();
-    ra.approve(&rb.id()).unwrap();
-    assert_eq!(rb.refresh_key().unwrap(), Standing::Ready);
-    let (sa, sb) = (a.devices_attach(ra), b.devices_attach(rb));
-    ((a, sa), (b, sb))
+macro_rules! up {
+    ($self:ident, $call:expr) => {{
+        if $self.down.load(Ordering::SeqCst) {
+            return Err(Fail::Unreachable);
+        }
+        $call
+    }};
 }
 
-/// What the server's stream would have told `ctl`'s device: followed as the service does.
-fn follow(server: &Server, ctl: &Shared, shared: &Shared2) {
-    let id = shared.locked().id();
-    for (name, data) in server.events(MEMBER, &id) {
-        ctl.devices_event(shared, Event::parse(&name, &data.to_string()));
+impl Server for Flaky {
+    fn log(&mut self, after: Option<u64>) -> Result<orbiters_sync::server::LogView, Fail> {
+        up!(self, self.conn.log(after))
     }
+    fn append(&mut self, e: &[orbiters_sync::log::Entry], v: &[orbiters_sync::wire::Envelope], p: Option<&[u8; 16]>) -> Result<(), Fail> {
+        up!(self, self.conn.append(e, v, p))
+    }
+    fn genesis(&mut self, e: &orbiters_sync::log::Entry, v: &orbiters_sync::wire::Envelope, op: GrantOp, code: &str) -> Result<(), Fail> {
+        up!(self, self.conn.genesis(e, v, op, code))
+    }
+    fn request_code(&mut self, op: GrantOp) -> Result<(), Fail> {
+        up!(self, self.conn.request_code(op))
+    }
+    fn answer_reset(&mut self, accept: bool, g: &[u8; 32], sig: &[u8; 64]) -> Result<(), Fail> {
+        up!(self, self.conn.answer_reset(accept, g, sig))
+    }
+    fn envelopes(&mut self) -> Result<Vec<orbiters_sync::wire::Envelope>, Fail> {
+        up!(self, self.conn.envelopes())
+    }
+    fn items(&mut self, after: u64) -> Result<orbiters_sync::server::Page, Fail> {
+        up!(self, self.conn.items(after))
+    }
+    fn put(&mut self, expected: u64, item: &orbiters_sync::wire::Item) -> Result<(), Fail> {
+        up!(self, self.conn.put(expected, item))
+    }
+    fn pairing_open(&mut self, name: &str, platform: &str) -> Result<Session, Fail> {
+        up!(self, self.conn.pairing_open(name, platform))
+    }
+    fn pairings(&mut self) -> Result<Vec<Session>, Fail> {
+        up!(self, self.conn.pairings())
+    }
+    fn pairing_step(&mut self, sid: &[u8; 16], step: orbiters_sync::server::Step) -> Result<(), Fail> {
+        up!(self, self.conn.pairing_step(sid, step))
+    }
+}
+
+impl Link for Flaky {
+    fn capable(&mut self) -> Result<bool, Fail> {
+        up!(self, Ok(true))
+    }
+    fn session(&self) -> Option<String> {
+        None
+    }
+}
+
+/// One controller with its actor (not on a thread: the test pumps it) and its messages.
+struct Dev {
+    ctl: Shared,
+    actor: Actor,
+    rx: mpsc::Receiver<Msg>,
+    down: Arc<AtomicBool>,
+}
+
+impl Dev {
+    fn new(srv: &MemServer) -> Self {
+        let ctl = controller();
+        let down = Arc::new(AtomicBool::new(false));
+        let (srv2, down2) = (srv.clone(), down.clone());
+        let make: MakeLink = Box::new(move |key: &DeviceKey| Box::new(Flaky { conn: srv2.conn(&ctx(), key.id()), down: down2.clone() }) as Box<dyn Link>);
+        let (actor, rx) = ctl.devices_actor_for_tests(make);
+        Dev { ctl, actor, rx, down }
+    }
+
+    /// What was sent to the actor, then one turn.
+    fn pump(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            assert!(self.actor.handle(msg));
+        }
+        self.actor.turn();
+    }
+
+    fn press(&mut self, action: Action) {
+        self.pump();
+        self.actor.act(action);
+        self.pump();
+    }
+
+    fn status(&self) -> Status {
+        self.ctl.view().devices.clone()
+    }
+}
+
+/// `a` becomes the member's first device with the code "emailed" to it.
+fn first(srv: &MemServer) -> Dev {
+    let mut a = Dev::new(srv);
+    a.pump();
+    assert_eq!(a.status().state, State::NoLog);
+    a.press(Action::RequestCode(CodeOp::Genesis));
+    assert_eq!(a.status().code_for, Some(CodeOp::Genesis));
+    let code = srv.code(&ctx(), GrantOp::Genesis, &a.actor.engine.id()).expect("a code was sent");
+    a.press(Action::EnterCode(CodeOp::Genesis, code));
+    assert_eq!(a.status().state, State::Member);
+    assert_eq!(a.status().code_for, None);
+    a
+}
+
+/// `n` joins through `a`: Ask to join, Compare codes, the same code on both, Same code and Add (in either order).
+fn join(a: &mut Dev, n: &mut Dev, add_first: bool) {
+    n.pump();
+    assert_eq!(n.status().state, State::Outside);
+    n.press(Action::Join);
+    a.pump();
+    let request = a.status().requests.into_iter().find(|r| r.id == n.actor.engine.id().to_string()).expect("the request shows on the member");
+    assert_eq!(request.code, None);
+    a.press(Action::Compare(request.sid.clone()));
+    for _ in 0..2 {
+        n.pump();
+        a.pump();
+    }
+    let theirs = a.status().requests.into_iter().find(|r| r.sid == request.sid).unwrap().code.expect("compared");
+    let mine = n.status().joining.unwrap().code.expect("compared");
+    assert_eq!(mine, theirs, "both devices show the same code");
+    let id = n.actor.engine.id().to_string();
+    if add_first {
+        a.press(Action::Add(id));
+        assert_ne!(n.status().state, State::Member, "nothing exists before the new device confirmed");
+        n.press(Action::SameCode);
+    } else {
+        n.press(Action::SameCode);
+        a.press(Action::Add(id));
+    }
+    a.pump();
+    n.pump();
+    assert_eq!(n.status().state, State::Member);
+    a.pump();
+    assert!(a.status().devices.iter().any(|d| d.id == n.actor.engine.id().to_string()));
+}
+
+fn two(srv: &MemServer) -> (Dev, Dev) {
+    let mut a = first(srv);
+    let mut b = Dev::new(srv);
+    join(&mut a, &mut b, false);
+    (a, b)
 }
 
 fn invite(id: &str) -> Invite {
@@ -58,181 +186,176 @@ fn invite(id: &str) -> Invite {
 }
 
 #[test]
-fn a_boop_put_away_on_one_device_is_put_away_on_the_other() {
-    let server = Server::default();
-    let ((a, _sa), (b, sb)) = two(&server);
+fn a_new_device_joins_after_both_confirm_the_same_code_in_either_order() {
+    let srv = MemServer::default();
+    let (mut a, b) = two(&srv);
+    let mut c = Dev::new(&srv);
+    join(&mut a, &mut c, true);
+    // Each shows the other devices by the names they publish.
+    let mut b = b;
+    b.pump();
+    a.pump();
+    let names: Vec<String> = b.status().devices.iter().map(|d| d.name.clone()).collect();
+    assert_eq!(names.len(), 2);
+    assert!(names.iter().all(|n| n.len() > 6), "names, not ids: {names:?}");
+}
+
+#[test]
+fn a_boop_put_away_on_one_device_is_put_away_on_the_other_and_the_server_sees_neither_id_nor_content() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
     let boop = Boop { id: "bp_1".into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 };
-    b.update(|s| s.launcher.boops = vec![boop.clone()]);
-    a.devices_dismissed("bp_1");
-    follow(&server, &b, &sb);
-    assert!(b.view().launcher.boops.is_empty());
-    // The server holds it encrypted, under an id that is not the boop's.
-    for (_, id, ciphertext) in server.stored(MEMBER) {
-        assert!(!id.contains("bp_1") && !ciphertext.unwrap_or_default().contains("bp_1"));
+    b.ctl.update(|s| s.launcher.boops = vec![boop.clone()]);
+    a.ctl.devices_dismissed("bp_1");
+    a.pump();
+    b.pump();
+    assert!(b.ctl.view().launcher.boops.is_empty());
+    for item in srv.stored(&ctx()) {
+        let raw = serde_json::to_string(&item).unwrap();
+        assert!(!raw.contains("bp_1") && !raw.contains("boop"), "{raw}");
     }
 }
 
 #[test]
 fn an_invite_received_on_one_shows_on_the_other_and_a_hide_on_either_hides_it_on_both() {
-    let server = Server::default();
-    let ((a, sa), (b, sb)) = two(&server);
-    a.update(|s| s.launcher.invites = vec![invite("not_1")]);
-    follow(&server, &b, &sb);
-    assert_eq!(b.view().launcher.invites.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["not_1"]);
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    a.ctl.update(|s| s.launcher.invites = vec![invite("not_1")]);
+    a.pump();
+    b.pump();
+    assert_eq!(b.ctl.view().launcher.invites.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["not_1"]);
     // Received on the other device too (VRChat listed it there): nothing new is written.
-    let stored = server.stored(MEMBER);
-    let mut before = (*b.view()).clone();
+    let stored = srv.stored(&ctx()).len();
+    let mut before = (*b.ctl.view()).clone();
     before.launcher.invites.clear();
-    b.devices_observe(&before, &b.view());
-    assert_eq!(server.stored(MEMBER), stored);
-    // Hidden on the laptop: gone from the PC's list, and the PC (no VRChat session here) cannot hide it at VRChat.
-    b.update(|s| s.launcher.invites.clear());
-    b.devices_invite_hidden("not_1", false);
-    follow(&server, &a, &sa);
-    assert!(a.view().launcher.invites.is_empty());
-    // VRChat lists it again on the PC: it stays hidden.
-    a.update(|s| s.launcher.invites = vec![invite("not_1")]);
-    follow(&server, &b, &sb);
-    a.devices_merge_invites(&sa.locked());
-    assert!(a.view().launcher.invites.is_empty());
-    // Another VRChat account's invite is not shown on a device signed in to this one.
-    let mut other = invite("not_2");
-    other.from_name = "Fern".into();
-    {
-        let mut ra = sa.locked();
-        ra.write("invite", "not_2", json!({ "account": "usr_someone_else", "invite": other }), false, 1000).unwrap();
-    }
-    follow(&server, &b, &sb);
-    assert!(b.view().launcher.invites.iter().all(|i| i.id != "not_2"));
+    b.ctl.devices_observe(&before, &b.ctl.view());
+    b.pump();
+    assert_eq!(srv.stored(&ctx()).len(), stored);
+    // Hidden on the laptop, where VRChat had no session: gone from the PC's list, and kept there as a hide to do at VRChat.
+    b.ctl.update(|s| s.launcher.invites.clear());
+    b.ctl.devices_invite_hidden("not_1", false);
+    b.pump();
+    a.pump();
+    assert!(a.ctl.view().launcher.invites.is_empty());
+    assert_eq!(a.actor.intents.iter().map(|i| i.invite.as_str()).collect::<Vec<_>>(), ["not_1"]);
 }
 
 #[test]
 fn the_friend_alerts_are_one_list_and_nothing_is_written_back() {
-    let server = Server::default();
-    let ((a, sa), (b, sb)) = two(&server);
-    // (The controllers of this process share one settings folder: the kept lists count as read, never read from it.)
-    a.friend_watch_loaded_for_tests();
-    b.friend_watch_loaded_for_tests();
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
     let watch = Watch { id: 7, account: ACCOUNT.into(), friend: "usr_friend".into(), name: "Moss".into(), when: When::JoinMe, every: false, made_at: 1_700_000_000, armed: true, fired: 0 };
-    a.update(|s| s.friend_watch.watches = vec![watch.clone()]);
-    a.devices_watches(&[watch.clone()]);
-    follow(&server, &b, &sb);
-    let theirs = b.view().friend_watch.watches.clone();
+    a.ctl.update(|s| s.friend_watch.watches = vec![watch.clone()]);
+    a.ctl.devices_watches(&[watch.clone()]);
+    a.pump();
+    b.pump();
+    let theirs = b.ctl.view().friend_watch.watches.clone();
     assert_eq!(theirs.len(), 1);
     assert_eq!((theirs[0].friend.as_str(), theirs[0].when, theirs[0].armed), ("usr_friend", When::JoinMe, true));
-    // Applying it wrote nothing: the PC is told of no change.
-    let stored = server.stored(MEMBER);
-    follow(&server, &a, &sa);
-    assert_eq!(server.stored(MEMBER), stored);
+    // Applying it wrote nothing back.
+    let accepted = srv.0.lock().unwrap().accepted.len();
+    b.pump();
+    a.pump();
+    assert_eq!(srv.0.lock().unwrap().accepted.len(), accepted);
     // It fired once on the laptop (disarmed there): disarmed on the PC too, under the PC's own number.
     let mut fired = theirs[0].clone();
     fired.armed = false;
     fired.fired = 1;
-    b.update(|s| s.friend_watch.watches = vec![fired.clone()]);
-    b.devices_watches(&[fired]);
-    follow(&server, &a, &sa);
-    let mine = a.view().friend_watch.watches.clone();
+    b.ctl.update(|s| s.friend_watch.watches = vec![fired.clone()]);
+    b.ctl.devices_watches(&[fired]);
+    b.pump();
+    a.pump();
+    let mine = a.ctl.view().friend_watch.watches.clone();
     assert_eq!((mine[0].id, mine[0].armed, mine[0].fired), (7, false, 1));
     // Stopped on the PC: gone on the laptop.
-    a.update(|s| s.friend_watch.watches.clear());
-    a.devices_watches(&[]);
-    follow(&server, &b, &sb);
-    assert!(b.view().friend_watch.watches.is_empty());
+    a.ctl.update(|s| s.friend_watch.watches.clear());
+    a.ctl.devices_watches(&[]);
+    a.pump();
+    b.pump();
+    assert!(b.ctl.view().friend_watch.watches.is_empty());
 }
 
 #[test]
-fn a_new_device_is_added_after_both_show_the_same_code_of_one_comparison() {
-    let server = Server::default();
-    let ((a, sa), _) = two(&server);
-    let c = controller();
-    let mut rc = replica(&server, "Travel Mac");
-    assert_eq!(rc.connect().unwrap(), Standing::Pending);
-    let c_id = rc.id();
-    let sc = c.devices_attach(rc);
-    a.devices_show(&mut sa.locked(), Standing::Ready).unwrap();
-    let row = a.view().devices.devices.iter().find(|d| d.id == c_id.to_string()).cloned().unwrap();
-    assert!(row.pending && row.code.is_none() && !row.comparing);
-    // Adding before comparing is refused (the server's rule), and nothing reaches the new device.
-    a.devices_run(Command::Approve(c_id.to_string()));
-    assert_eq!(sc.locked().refresh_key().unwrap(), Standing::Pending);
-    // One press of Compare codes on the PC; the two devices then move it on as their streams tell them.
-    a.devices_run(Command::Compare(c_id.to_string()));
-    assert!(a.view().devices.devices.iter().any(|d| d.id == c_id.to_string() && d.comparing));
-    c.devices_show(&mut sc.locked(), Standing::Pending).unwrap();
-    assert_eq!(c.view().devices.comparing_with, vec!["Desk PC".to_string()]);
-    a.devices_show(&mut sa.locked(), Standing::Ready).unwrap();
-    c.devices_show(&mut sc.locked(), Standing::Pending).unwrap();
-    let on_a = a.view().devices.devices.iter().find(|d| d.id == c_id.to_string()).and_then(|d| d.code.clone()).unwrap();
-    let on_c = c.view().devices.codes.clone();
-    let a_id = sa.locked().id().to_string();
-    assert_eq!(on_c, vec![Compared { id: a_id.clone(), name: "Desk PC".into(), code: on_a.clone(), confirmed: false }]);
-    assert_eq!(on_a.len(), 6);
-    a.devices_run(Command::Approve(c_id.to_string()));
-    // Approved there, but the person has not said here that the code is the same: no key is taken yet.
-    assert_eq!(sc.locked().refresh_key().unwrap(), Standing::Pending);
-    c.devices_run(Command::Confirm(a_id));
-    assert!(sc.locked().ready());
-    assert_eq!(c.view().devices.state, State::Ready);
+fn a_start_over_from_another_device_is_shown_with_its_answer_and_this_was_not_me_cancels_it() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let mut x = Dev::new(&srv);
+    x.pump();
+    assert_eq!(x.status().state, State::Outside);
+    x.press(Action::RequestCode(CodeOp::Reset));
+    let code = srv.code(&ctx(), GrantOp::Reset, &x.actor.engine.id()).unwrap();
+    x.press(Action::EnterCode(CodeOp::Reset, code));
+    a.pump();
+    b.pump();
+    let reset = a.status().reset.expect("shown on every member");
+    assert!(!reset.own);
+    assert!(b.status().reset.is_some());
+    let shown = x.status().reset.map(|r| r.own);
+    assert_ne!(shown, Some(false), "not shown to the asking device as someone else's");
+    a.press(Action::AnswerReset(false));
+    b.pump();
+    assert_eq!(b.status().reset, None);
+    x.pump();
+    assert_ne!(x.status().state, State::Member);
 }
 
 #[test]
-fn a_start_over_is_told_loudly_on_the_other_devices_naming_the_device() {
-    let server = Server::default();
-    let ((a, sa), (b, _sb)) = two(&server);
-    a.devices_show(&mut sa.locked(), Standing::Ready).unwrap();
-    b.devices_run(Command::StartOver);
-    follow(&server, &a, &sa);
-    let shown = a.view().devices.clone();
-    assert_eq!(shown.state, State::Pending);
-    assert_eq!(shown.reset.as_ref().map(|r| r.name.as_str()), Some("Laptop"));
-    assert!(sa.locked().ring().is_none());
-    // Told once, not at every refresh.
-    let told = a.devices.locked().told_reset.clone();
-    assert!(told.is_some());
-    a.devices_show(&mut sa.locked(), Standing::Pending).unwrap();
-    assert_eq!(a.devices.locked().told_reset, told);
+fn a_change_made_while_orbiters_is_unreachable_is_kept_and_sent_after_a_restart() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let boop = Boop { id: "bp_9".into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 };
+    b.ctl.update(|s| s.launcher.boops = vec![boop]);
+    a.down.store(true, Ordering::SeqCst);
+    a.ctl.devices_dismissed("bp_9");
+    a.pump();
+    assert_eq!(a.status().not_synced, 1, "kept, and said not synced yet");
+    // The process ends: only the kept file survives (its contents, as written).
+    let file = File { account: a.actor.account.clone(), key: b64(a.actor.engine.key().to_bytes().as_ref()), state: a.actor.engine.st.clone(), intents: a.actor.intents.clone() };
+    let file: File = serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
+    let down = a.down.clone();
+    let srv2 = srv.clone();
+    let make: MakeLink = Box::new(move |key: &DeviceKey| Box::new(Flaky { conn: srv2.conn(&ctx(), key.id()), down: down.clone() }) as Box<dyn Link>);
+    let generation = a.actor.generation;
+    a.actor = Actor::new(a.ctl.clone(), a.actor.account.clone(), ctx(), generation, make, Some(file));
+    a.down.store(false, Ordering::SeqCst);
+    a.pump();
+    assert_eq!(a.status().not_synced, 0);
+    b.pump();
+    assert!(b.ctl.view().launcher.boops.is_empty());
 }
 
 #[test]
-fn a_change_made_under_one_orbiters_account_is_never_sent_under_another() {
-    let server = Server::default();
-    let ((a, _sa), _) = two(&server);
-    // Another member signs in here while the replica of the first is still up.
-    a.update(|s| s.account.member = Some("production/6".into()));
-    a.devices_dismissed("bp_other");
-    assert!(server.stored(MEMBER).iter().all(|(kind, ..)| kind != "dismissed"));
-    // Its note waits for its own account (and an event of the first account is not applied any more).
-    assert!(a.devices.locked().notes.iter().all(|(account, _)| account == "production/6"));
+fn nothing_noted_under_another_account_reaches_this_accounts_actor() {
+    let srv = MemServer::default();
+    let (mut a, _b) = two(&srv);
+    a.ctl.update(|s| s.account.member = Some(format!("production/{}", MEMBER + 1)));
+    a.ctl.devices_dismissed("bp_2");
+    assert!(a.rx.try_recv().is_err(), "not sent to the actor of account {MEMBER}");
+    a.pump();
+    assert_eq!(a.status().not_synced, 0);
 }
 
 #[test]
-fn alerts_made_apart_on_two_devices_both_survive() {
-    let server = Server::default();
-    let ((a, sa), (b, sb)) = two(&server);
-    a.friend_watch_loaded_for_tests();
-    b.friend_watch_loaded_for_tests();
-    a.devices_publish_all(&mut sa.locked());
-    b.devices_publish_all(&mut sb.locked());
-    let w = |id: u64, friend: &str| Watch { id, account: ACCOUNT.into(), friend: friend.into(), name: friend.into(), when: When::Online, every: true, made_at: 1_700_000_000 + id, armed: true, fired: 0 };
-    let (wa, wb) = (w(1, "usr_a"), w(2, "usr_b"));
-    a.update(|s| s.friend_watch.watches = vec![wa.clone()]);
-    a.devices_watches(&[wa.clone()]);
-    b.update(|s| s.friend_watch.watches = vec![wb.clone()]);
-    b.devices_watches(&[wb.clone()]);
-    follow(&server, &a, &sa);
-    follow(&server, &b, &sb);
-    follow(&server, &a, &sa);
-    for ctl in [&a, &b] {
-        let mut friends: Vec<String> = ctl.view().friend_watch.watches.iter().map(|w| w.friend.clone()).collect();
-        friends.sort();
-        assert_eq!(friends, ["usr_a", "usr_b"]);
-    }
+fn a_press_made_on_an_older_view_is_refused() {
+    let srv = MemServer::default();
+    let a = first(&srv);
+    let generation = a.status().generation;
+    a.ctl.devices_command(Command { generation: generation + 7, action: Action::Leave });
+    assert!(a.rx.try_recv().is_err());
+    a.ctl.devices_command(Command { generation, action: Action::Retry });
+    assert!(matches!(a.rx.try_recv(), Ok(Msg::Act(Action::Retry))));
 }
 
 #[test]
-fn nothing_is_noted_while_my_devices_is_off() {
-    let ctl = Controller::new(Settings::default());
-    ctl.devices_dismissed("bp_9");
-    assert!(ctl.devices.locked().notes.is_empty());
-    assert_eq!(ctl.view().devices.state, State::Off);
+fn a_removed_device_says_so_and_starts_again_with_a_new_key() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let old = b.actor.engine.id();
+    a.press(Action::Remove(old.to_string()));
+    b.pump();
+    assert_eq!(b.status().state, State::Removed);
+    b.press(Action::Forget);
+    assert_ne!(b.actor.engine.id(), old, "a removed key is never used again");
+    assert_eq!(b.status().state, State::Outside);
+    join(&mut a, &mut b, false);
 }

@@ -1,31 +1,32 @@
-//! One Orbiters account, several apps that work as one (`contracts/Docs/n4n0-devices.md`).
+//! One Orbiters account, several apps that work as one — protocol v2 (`contracts/Docs/n4n0-devices.md`, DESIGN-V2).
 //!
-//! Each install is a **device** known by its Ed25519 key ([`keys::DeviceKey`]; the same 32 bytes are its iroh endpoint id). The
-//! member's devices share a **sync key** made by the first one and sealed to every approved device ([`keys::KeyRing`]); the
-//! server keeps only those sealed copies and items encrypted under keys derived from it ([`crypt`]), so it reads none of it.
-//! [`api::Client`] speaks the server's `/n4n0/devices` routes over any [`api::Transport`]; [`replica::Replica`] is a device's
-//! copy of the mailbox, caught up from a cursor; [`merge`] holds the rules (sets grow, tombstones win, registers are
-//! last-writer-wins by the [`hlc::Hlc`]); [`link`] is where stream L's addressing info is published and read.
+//! Membership is a signed hash chain ([`log`]) each device verifies from its own head; keys are one per epoch, kept forever, sealed
+//! to members at a verified position ([`keys`], [`wire::Envelope`]); mailbox items are authenticated and signed by their writer
+//! ([`wire::Item`]); adding a device is a one-use, transcript-bound pairing ([`pairing`]); one [`engine::Engine`] per
+//! (environment, member) holds all of a device's verified state and its durable outbox. [`server::Server`] is what a device asks
+//! of the server: [`remote::Remote`] over HTTPS, [`mem::MemServer`] the honest reference (tests).
 //!
-//! Nothing here knows a window, a platform or a file: the desktop keeps the key and the replica in its own sealed files, a phone
-//! will in its own.
+//! Nothing here knows a window, a platform or a file.
 
-pub mod api;
-pub mod crypt;
-#[cfg(any(test, feature = "fake"))]
-pub mod fake;
+pub mod enc;
+pub mod engine;
 pub mod hlc;
 pub mod ids;
 pub mod keys;
 pub mod link;
+pub mod log;
+#[cfg(any(test, feature = "fake"))]
+pub mod mem;
 pub mod merge;
 pub mod pairing;
-pub mod replica;
+pub mod remote;
+pub mod server;
+pub mod wire;
 
 pub use ids::DeviceId;
-pub use keys::{DeviceKey, KeyRing};
+pub use keys::{DeviceKey, Ring};
 
-/// The member's approved devices: whom a link may admit (`orbiters-link`'s peer admission).
+/// The member's devices this device admits (`orbiters-link`): the roster from its verified head, nothing else.
 pub trait Peers: Send + Sync {
     fn approved(&self) -> Vec<DeviceId>;
 }

@@ -1,9 +1,12 @@
-//! `--only devices`: Settings, Account, My devices (stream F of 2026-11-30), on made-up devices: off, working with a laptop and a
-//! new device asking to join (its code), this device waiting to be added (the codes the others show), and Orbiters unreachable.
+//! `--only devices-off,devices-first,devices-first-code,devices-join,devices-member,devices-reset,devices-mismatch,devices-unavailable`:
+//! Settings, Account, My devices (stream F of 2026-11-30, protocol v2), on made-up devices: off; the first
+//! device (the code to send, then to type); this device asking to join (the code both show, Same code); a member with a device
+//! asking to join and another compared; a start over waiting with "This was not me"; the history-mismatch stop; and Orbiters
+//! unreachable.
 
 use super::{Page, Scenario};
 use crate::app::App;
-use crate::devices::{Compared, Reset, Shown, State, Status};
+use crate::devices::{CodeOp, Joining, Request, ResetView, Shown, State, Status};
 
 /// Opens the card for a `devices-` scene.
 pub(super) fn stage(app: &mut App, name: &str, now: f64) -> bool {
@@ -16,7 +19,7 @@ pub(super) fn stage(app: &mut App, name: &str, now: f64) -> bool {
 }
 
 fn laptop() -> Shown {
-    Shown { id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into(), last_seen: Some("2026-11-30T13:42:10.000Z".into()), pending: false, code: None, comparing: false }
+    Shown { id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into() }
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
@@ -28,16 +31,19 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         snapshot.devices = devices;
         Scenario { name, page: Page::Settings, snapshot, frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
     };
+    let status = |state: State| Status { state, generation: 1, this_id: "this".into(), this_name: "Desk PC".into(), ..Default::default() };
     scenarios.push(scene("devices-off", false, Status::default()));
-    let asking = |code: Option<&str>, comparing: bool| Shown { id: "new".into(), name: "Living room PC".into(), platform: "windows".into(), last_seen: None, pending: true, code: code.map(Into::into), comparing };
-    let ready = |asking: Shown| Status { state: State::Ready, this_id: "this".into(), this_name: "Desk PC".into(), devices: vec![laptop(), asking], ..Default::default() };
-    // A new device asking to join: Compare codes first; then, compared, its code and Add.
-    scenarios.push(scene("devices-compare", true, ready(asking(None, false))));
-    scenarios.push(scene("devices-ready", true, ready(asking(Some("482913"), false))));
-    let pending = Status { state: State::Pending, this_id: "this".into(), this_name: "Desk PC".into(), devices: vec![laptop()], codes: vec![Compared { id: "laptop".into(), name: "Travel laptop".into(), code: "105274".into(), confirmed: false }], ..Default::default() };
-    scenarios.push(scene("devices-pending", true, pending.clone()));
-    // Reset by another device's Start over: said first.
-    let reset = Reset { name: "Travel laptop".into(), platform: "macos".into(), at: "2026-11-30T14:02:00.000Z".into() };
-    scenarios.push(scene("devices-reset", true, Status { codes: vec![], reset: Some(reset), ..pending }));
+    scenarios.push(scene("devices-first", true, status(State::NoLog)));
+    scenarios.push(scene("devices-first-code", true, Status { code_for: Some(CodeOp::Genesis), ..status(State::NoLog) }));
+    let joining = Joining { sid: "s1".into(), approver: Some("Travel laptop".into()), code: Some("105274".into()), confirmed: false, broken: false };
+    scenarios.push(scene("devices-join", true, Status { joining: Some(joining), ..status(State::Outside) }));
+    let requests = vec![
+        Request { sid: "s2".into(), id: "new".into(), name: "Living room PC".into(), platform: "windows".into(), code: Some("482913".into()), comparing: false, added: false },
+        Request { sid: "s3".into(), id: "other".into(), name: "Studio PC".into(), platform: "windows".into(), code: None, comparing: false, added: false },
+    ];
+    scenarios.push(scene("devices-member", true, Status { devices: vec![laptop()], requests, not_synced: 3, ..status(State::Member) }));
+    let reset = ResetView { name: "Unknown PC".into(), short_id: "Xq3v9A".into(), effective_at: 1_764_590_400_000, own: false };
+    scenarios.push(scene("devices-reset", true, Status { devices: vec![laptop()], reset: Some(reset), ..status(State::Member) }));
+    scenarios.push(scene("devices-mismatch", true, status(State::Mismatch)));
     scenarios.push(scene("devices-unavailable", true, Status { state: State::Unavailable(orbiters_i18n::tr("Orbiters can't be reached for your devices right now.").into()), ..Default::default() }));
 }

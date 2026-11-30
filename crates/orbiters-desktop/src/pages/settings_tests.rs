@@ -167,7 +167,7 @@ impl Harness {
 }
 
 /// The gates the harness opens: no window GPU to choose here.
-const HERE: Open = Open { bridge: true, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true };
+const HERE: Open = Open { bridge: true, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true };
 
 impl Harness {
     /// Every switch and choice that hides another off, signed out of nothing else: the other conditional state.

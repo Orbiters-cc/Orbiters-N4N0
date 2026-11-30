@@ -423,6 +423,7 @@ fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
         gpu_choice: gpu_integrated.is_some(),
         gpu_split: gpu_integrated == Some(false),
         avatar_gun: snap.settings.avatar_gun.changed_once,
+        devices: snap.devices.state != crate::devices::State::Absent,
     }
 }
 
@@ -832,10 +833,13 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
                 vrchat_account(ui, cx, &mut state.vrchat);
                 false
             });
-            place(&mut m, c, 3, mark("My devices"), |ui| {
-                super::settings_devices::card(ui, cx, 3, &mut state.devices);
-                false
-            });
+            // Absent where this computer cannot keep its keys safely or Orbiters does not offer it: nothing of it shows.
+            if open_here(cx).lets(registry::Gate::Devices) {
+                place(&mut m, c, 3, mark("My devices"), |ui| {
+                    super::settings_devices::card(ui, cx, 3, &mut state.devices);
+                    false
+                });
+            }
         }
         Group::N4n0 => {
             apply |= place(&mut m, c, 1, "N4N0", |ui| super::settings_n4n0::n4n0_card(ui, cx, 1, base, draft, &mut state.texts));

@@ -62,6 +62,10 @@ pub struct Here {
     /// The system's own notifications (Windows' toasts) are shown: a friend alert of N4N0's reaches the person with the
     /// window closed. Without them it shows in the window alone (batch 1130 K).
     pub system_notifications: bool,
+    /// My devices: the device key and the account's sync keys are kept in the system's protected store for this user (Windows'
+    /// DPAPI). A Mac gets it with a Keychain-backed store in signed builds, Linux with its secret service; until then the
+    /// feature is absent there, not offered with a key in a plain file (DESIGN-V2 §7).
+    pub devices: bool,
 }
 
 impl Here {
@@ -91,6 +95,7 @@ impl Here {
         updates: true,
         bridge: true,
         system_notifications: true,
+        devices: true,
     };
 
     pub const MAC: Self = Self {
@@ -120,6 +125,8 @@ impl Here {
         bridge: true,
         // Not yet: macOS asks the person first (UserNotifications), and the app has no such request yet.
         system_notifications: false,
+        // Not yet: the Keychain-backed store of signed builds.
+        devices: false,
     };
 
     /// VRChat runs here, under Proton ([`crate::proton`]); what talks with it over OSC and reads its log and files works.
@@ -150,6 +157,7 @@ impl Here {
         updates: false,          // L12
         bridge: false,           // after its move
         system_notifications: false, // L2
+        devices: false,              // L2, the secret service
     };
 
     /// Whether panels can show around VRChat's menus: in the headset, or over its window.

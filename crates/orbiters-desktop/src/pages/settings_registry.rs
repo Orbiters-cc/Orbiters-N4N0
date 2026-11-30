@@ -152,6 +152,8 @@ pub enum Gate {
     /// VRChat runs here and a gun changed this player's avatar once (`avatar_gun.changed_once`): who may do it shows from
     /// then on (Enzo, 2026-11-24).
     AvatarGunChanged,
+    /// My devices: this computer can keep its keys safely, and Orbiters offers it to the member (stream F of 2026-11-30).
+    Devices,
 }
 
 /// What the page knows when it searches: which gates are open.
@@ -163,6 +165,8 @@ pub struct Open {
     pub gpu_split: bool,
     /// A gun changed this player's avatar once.
     pub avatar_gun: bool,
+    /// My devices is offered here (this computer and Orbiters).
+    pub devices: bool,
 }
 
 impl Open {
@@ -191,11 +195,12 @@ impl Open {
             Gate::GpuChoice => self.gpu_choice,
             Gate::GpuSplit => self.gpu_split,
             Gate::AvatarGunChanged => HERE.vrchat_runs && self.avatar_gun,
+            Gate::Devices => HERE.devices && self.devices,
         }
     }
 
     /// Everything open (the tests, which draw every card).
-    pub const ALL: Open = Open { bridge: true, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true };
+    pub const ALL: Open = Open { bridge: true, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true };
 }
 
 /// One setting.
@@ -312,8 +317,9 @@ pub static ENTRIES: &[Entry] = &[
         .gate(Gate::VrchatLogin)
         .whole().controls(&["vrchat-username", "vrchat-factor-code", mark("Show the password"), mark("Hide the password")]),
     e("account.devices", Account, mark("My devices"), mark("Use my devices together"), super::settings_devices::WHAT_SERVER_READS, mark("devices computers laptop phone sync together approve add code remove start over key"))
-        .rows(&[mark("Use my devices together"), mark("Your devices were reset"), mark("This device's name"), mark("Waiting to be added"), mark("Start over"), mark("Try again")])
-        .controls(&["devices-sync", "devices-name"]),
+        .rows(&[mark("Use my devices together"), mark("Make this the first device"), mark("Ask to join"), mark("Someone asked to reset your devices"), mark("This device's name"), mark("Leave"), mark("Start over"), mark("Try again")])
+        .gate(Gate::Devices)
+        .controls(&["devices-sync", "devices-name", "devices-code"]),
     // Appearance.
     e("appearance.reset", Appearance, appearance::PREVIEW, appearance::RESET, mark("The colors, the font, the size and the background, as they were."), mark("default theme restore original undo")).controls(&[mark("Reset")]),
     e("appearance.palette", Appearance, appearance::COLOURS, mark("Palette"), mark("The surfaces, the accent and the background's colors together."), mark("theme color scheme dark Aurora Ember Lagoon Daydream")).controls(&["appearance-palette"]),
@@ -558,18 +564,27 @@ pub static ACTIONS: &[(&str, &str)] = &[
     // Signing in to VRChat: the form's steps and what follows a failure.
     (mark("VRChat account"), mark("Sign in to VRChat")),
     (mark("VRChat account"), mark("Signing in…")),
-    // My devices: renaming, adding, refusing, removing and starting over are presses, not choices kept.
+    // My devices: the code, joining, adding, refusing, removing, leaving, answering a start over and starting again are presses,
+    // not choices kept.
     (mark("My devices"), mark("Save")),
     (mark("My devices"), mark("Try again")),
     (mark("My devices"), mark("Cancel")),
+    (mark("My devices"), mark("Send the code")),
+    (mark("My devices"), mark("Confirm")),
+    (mark("My devices"), mark("Ask to join")),
     (mark("My devices"), mark("Add")),
     (mark("My devices"), mark("Compare codes")),
     (mark("My devices"), mark("Same code")),
     (mark("My devices"), mark("Refuse")),
     (mark("My devices"), mark("Remove")),
     (mark("My devices"), mark("Remove it")),
+    (mark("My devices"), mark("Leave")),
+    (mark("My devices"), mark("Leave now")),
+    (mark("My devices"), mark("It was me")),
+    (mark("My devices"), mark("This was not me")),
     (mark("My devices"), mark("Start over")),
-    (mark("My devices"), mark("Start over here")),
+    (mark("My devices"), mark("Start again on this device")),
+    (mark("My devices"), mark("Start again here")),
     (mark("VRChat account"), mark("Sign out")),
     (mark("VRChat account"), mark("Signing out…")),
     (mark("VRChat account"), "vrchat-factor-method"),

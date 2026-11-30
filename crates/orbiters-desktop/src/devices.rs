@@ -1,5 +1,6 @@
-//! My devices' state as the window and the service share it (stream F of 2026-11-30): where this app stands among the member's
-//! devices, the other devices, and the presses of Settings, My devices. The service's side is `controller/devices.rs`.
+//! My devices' state as the window and the service share it (stream F of 2026-11-30, protocol v2): where this app stands among
+//! the member's devices as its own verified log says, the other devices, a pairing in progress on either side, a start over
+//! waiting, and the presses of Settings, My devices. The service's side is `controller/devices.rs`.
 
 use orbiters_i18n::tr;
 use serde::{Deserialize, Serialize};
@@ -8,23 +9,31 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub state: State,
+    /// The account's actor that made this view: a press carries it, and one made on an older view is refused.
+    pub generation: u64,
     /// This device's id and name.
     pub this_id: String,
     pub this_name: String,
-    /// The member's other devices.
+    /// The member's other devices, from this device's verified log (names as they publish them).
     pub devices: Vec<Shown>,
-    /// While this device waits for approval: each approved device that compared codes with it, the code (both show it), and
-    /// whether the person said here that it is the same.
-    pub codes: Vec<Compared>,
-    /// While this device waits: the devices whose comparison has begun but not finished, and those whose comparison failed (a
-    /// reveal that did not open its commitment: do not let them add this one).
+    /// This device asking to join: its pairing.
     #[serde(default)]
-    pub comparing_with: Vec<String>,
+    pub joining: Option<Joining>,
+    /// Devices asking to join (this one a member): those not compared yet and those being compared here.
     #[serde(default)]
-    pub broken_with: Vec<String>,
-    /// Another device started over and made this one pending: which, and when.
+    pub requests: Vec<Request>,
+    /// A start over waiting its 24 hours.
     #[serde(default)]
-    pub reset: Option<Reset>,
+    pub reset: Option<ResetView>,
+    /// A code was emailed for this operation: the field to type it shows.
+    #[serde(default)]
+    pub code_for: Option<CodeOp>,
+    /// Changes made here and not sent yet.
+    #[serde(default)]
+    pub not_synced: usize,
+    /// Too many pairings failed or were cancelled this hour: a pause.
+    #[serde(default)]
+    pub paused: bool,
     /// A press is being carried out.
     pub busy: bool,
 }
@@ -34,12 +43,23 @@ pub enum State {
     /// Off in Settings.
     #[default]
     Off,
+    /// Not offered here (this computer cannot keep the key safely, or Orbiters does not offer it to this member): nothing of My
+    /// devices shows.
+    Absent,
     /// Nobody signed in to Orbiters here.
     SignedOut,
     Connecting,
-    /// Waiting for one of the member's devices to approve this one.
-    Pending,
-    Ready,
+    /// The member has no devices yet: this one can be the first (with the emailed code).
+    NoLog,
+    /// The member has devices and this one is not among them: it asks to join from here, or starts over.
+    Outside,
+    Member,
+    /// Removed by another device, or left: it keeps what it could read, and gets nothing newer.
+    Removed,
+    /// The history Orbiters shows does not match this device's: stopped, nothing lost here.
+    Mismatch,
+    /// The member's devices were reset by another device: stopped, nothing lost here.
+    Replaced,
     /// Orbiters could not be reached, or refused: why, in plain words.
     Unavailable(String),
 }
@@ -50,48 +70,88 @@ pub struct Shown {
     pub id: String,
     pub name: String,
     pub platform: String,
-    /// ISO time it was last seen by Orbiters.
-    pub last_seen: Option<String>,
-    pub pending: bool,
-    /// For a pending device: the code of the comparison this device started with it, once both values are known (the new device
-    /// shows the same).
-    pub code: Option<String>,
-    /// For a pending device: a comparison started here is waiting for the new device's answer.
-    #[serde(default)]
-    pub comparing: bool,
 }
 
-/// A finished comparison of codes, as the new device shows it.
+/// This device's own pairing, as the new device.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Compared {
-    /// The approving device.
+pub struct Joining {
+    pub sid: String,
+    /// The device that compares with this one, once one does.
+    pub approver: Option<String>,
+    /// The code, once both values are known: the other device shows the same.
+    pub code: Option<String>,
+    /// Same code was pressed here.
+    pub confirmed: bool,
+    /// The pairing stopped (a value changed, cancelled, expired): start again.
+    pub broken: bool,
+}
+
+/// A device asking to join, as a member sees it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub sid: String,
     pub id: String,
     pub name: String,
-    pub code: String,
-    /// The person pressed Same code here: a key is taken from that device, and from no other.
-    pub confirmed: bool,
-}
-
-/// Who started over, and when (ISO).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Reset {
-    pub name: String,
     pub platform: String,
-    pub at: String,
+    /// The code, once compared: the new device shows the same.
+    pub code: Option<String>,
+    /// Comparing started here, its answer not in yet.
+    pub comparing: bool,
+    /// Add was pressed here: written as soon as the new device confirmed too.
+    pub added: bool,
 }
 
-/// A press in Settings, My devices.
+/// A start over waiting: which device asked (its claimed name, its id's start), when it takes effect, and whether it is this one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetView {
+    pub name: String,
+    pub short_id: String,
+    /// Unix ms.
+    pub effective_at: u64,
+    pub own: bool,
+}
+
+/// What an emailed code confirms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CodeOp {
+    /// This device as the member's first.
+    Genesis,
+    /// Start over from this device.
+    Reset,
+}
+
+/// A press in Settings, My devices, made on the view of `generation`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Command {
-    Rename(String),
-    /// Start comparing codes with a pending device (commit-reveal, `orbiters_sync::pairing`).
+pub struct Command {
+    pub generation: u64,
+    pub action: Action,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Action {
+    /// Email the code for this operation.
+    RequestCode(CodeOp),
+    /// The code typed: the first device, or a start over.
+    EnterCode(CodeOp, String),
+    /// Ask to join from this device (a new pairing; an earlier one stops).
+    Join,
+    /// A member starts comparing with a device asking to join (its pairing's id).
     Compare(String),
-    /// On the new device: the code the approving device shows is the same (`orbiters_sync::replica::Replica::confirm`).
-    Confirm(String),
-    Approve(String),
-    /// A pending device refused, or an approved one removed (the key changes for the others).
+    /// The new device's person: the code is the same.
+    SameCode,
+    /// The member's person: add this device (once it confirmed too).
+    Add(String),
+    /// Stop a pairing (either side).
+    Cancel(String),
+    /// Remove another device (a new key for the others).
     Remove(String),
-    StartOver,
+    /// Leave the member's devices from this one.
+    Leave,
+    /// A waiting start over: "It was me" (true) or "This was not me" (false).
+    AnswerReset(bool),
+    /// Out of a stopped or removed state: this device starts again here with a new key; what it kept for this account goes.
+    Forget,
+    Rename(String),
     Retry,
 }
 
@@ -125,4 +185,9 @@ pub fn platform_name(platform: &str) -> String {
         "android" => "Android".into(), // i18n: not shown (a product's name)
         _ => tr("Browser").to_string(),
     }
+}
+
+/// "482913" as "482 913".
+pub fn spaced(code: &str) -> String {
+    format!("{} {}", code.get(..3).unwrap_or(""), code.get(3..).unwrap_or(""))
 }

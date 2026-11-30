@@ -1509,6 +1509,7 @@ pub(crate) mod tests {
         });
         // The avatar gun: worn, loaded, its picker asked for once.
         s.avatar_gun = crate::controller::avatar_gun::Status { gun: true, loaded: true, choose: 1, ..Default::default() };
+        s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text: "Pebble is in blue".into(), until_ms: 2, for_ms: 1 });
         s
     }
 

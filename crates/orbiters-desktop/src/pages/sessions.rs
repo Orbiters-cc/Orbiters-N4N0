@@ -495,6 +495,29 @@ fn show_library(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 }
 
 impl State {
+    /// A 3D view of `session` opened as its 3D view button opens one (tests of what a page leaves behind).
+    #[cfg(test)]
+    pub fn open_view_of(&mut self, ctx: &egui::Context, gpu: &crate::gpu::Handles, session: &std::path::Path) {
+        self.viewer = Some(super::splats::Viewer::open(ctx, gpu, session, "test".into(), false));
+    }
+
+    /// The 3D view is open (on this page or left behind on it).
+    pub fn has_view(&self) -> bool {
+        self.viewer.is_some()
+    }
+
+    /// The 3D view, left unseen on this page while the window shows another, closes when nothing of it would be lost
+    /// ([`super::splats::Viewer::closes_unseen`]); its capture's detail stays, where 3D view opens it again. What it held
+    /// comes back: about 440 MB of commit and 250 MB of graphics memory for a capture of 1.2 million splats (batch 1130 O,
+    /// `--gpu-bench tour`). Whether it closed.
+    pub fn let_go_of_unseen_view(&mut self) -> bool {
+        if self.viewer.as_ref().is_some_and(|v| v.closes_unseen()) {
+            self.viewer = None;
+            return true;
+        }
+        false
+    }
+
     /// Whether the 3D view shows its splats (screenshots).
     pub fn viewer_loaded(&self) -> bool {
         self.viewer.as_ref().is_some_and(|v| v.loaded())

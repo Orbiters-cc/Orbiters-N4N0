@@ -321,7 +321,8 @@ impl Bench {
     /// The tour's step at `now`: done when its time is up (the 3D view once it shows).
     fn tour(&mut self, ctx: &egui::Context, now: f64) {
         let Some(tour) = self.tour.as_mut() else { return };
-        let step = tour.steps[tour.at];
+        // Over: the window closes.
+        let Some(&step) = tour.steps.get(tour.at) else { return };
         let loading = step == Step::OpenViewer && !self.app.sessions_mut().viewer_loaded() && now < tour.until + 20.0;
         if now < tour.until || loading {
             ctx.request_repaint_after(Duration::from_millis(50));

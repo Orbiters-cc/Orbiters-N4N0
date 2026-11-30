@@ -65,6 +65,10 @@ pub struct App {
     rest_card: crate::window_rest::card::Card,
 }
 
+/// How long a heavy part of a page (the 3D view) stays while the window shows other pages ([`App::let_go_of_unseen`]): a
+/// look at another page and back finds it as it was.
+pub const UNSEEN_FOR: f64 = 60.0;
+
 /// A Mac window's three buttons, in macOS's own colours, and the room they take at the title bar's left.
 const MAC_CLOSE: egui::Color32 = egui::Color32::from_rgb(0xff, 0x5f, 0x57);
 const MAC_MINIMIZE: egui::Color32 = egui::Color32::from_rgb(0xfe, 0xbc, 0x2e);
@@ -160,6 +164,21 @@ impl App {
             self.page = page;
             self.page_since = now;
             self.visit += 1;
+        }
+    }
+
+    /// What a page left behind and nobody sees is let go once the window has shown other pages for [`UNSEEN_FOR`]: the 3D
+    /// view of Photos & captures (batch 1130 O: "memory comes back after leaving a heavy page"). Asks for a frame at that
+    /// time, so that a window nobody touches lets go too; minimized, the window still runs this.
+    fn let_go_of_unseen(&mut self, ctx: &egui::Context) {
+        if self.page == Page::Sessions || !self.sessions.has_view() {
+            return;
+        }
+        let away = anim::time(ctx) - self.page_since;
+        if away >= UNSEEN_FOR {
+            self.sessions.let_go_of_unseen_view();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(UNSEEN_FOR - away + 0.05));
         }
     }
 
@@ -1088,6 +1107,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
+        self.let_go_of_unseen(ctx);
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         // A Mac's window that macOS called covered is not drawn (eframe skips it), and macOS does not always say when
         // it shows again (mac_cover.rs).
@@ -1479,5 +1499,42 @@ mod tests {
         assert!(groups.reveal, "the section comes into view");
         assert!(groups.open.is_none() && groups.studio.is_none() && groups.flow.is_none(), "no group, no write");
     }
-}
 
+    /// Batch 1130 O: a 3D view left open on Photos & captures closes once the window has shown other pages for a minute
+    /// (what it held comes back), not before (a look at Home and back finds it), not while its page shows, and not when
+    /// closing would lose something (here: a picture of the view being saved). On the offscreen GPU (skipped without one).
+    #[test]
+    fn a_3d_view_left_unseen_for_a_minute_closes_and_gives_its_memory_back() {
+        let Ok(gpu) = orbiters_ui::offscreen::Offscreen::new() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let handles = crate::gpu::Handles::of_offscreen(&gpu);
+        let ctl: Ctl = Arc::new(pages::capture::tests::Recorder::default());
+        let ctx = egui::Context::default();
+        let at = |app: &mut App, t: f64| {
+            let input = egui::RawInput { time: Some(t), ..Default::default() };
+            let _ = ctx.run_logic(&input, |ctx| app.let_go_of_unseen(ctx));
+        };
+        let none = std::env::temp_dir().join("orbiters-no-such-capture-b1130o");
+        let mut app = App::offline(ctl);
+        app.set_page(Page::Sessions, 1.0);
+        app.sessions.open_view_of(&ctx, &handles, &none);
+        at(&mut app, 200.0);
+        assert!(app.sessions.has_view(), "its page shows: it stays");
+        app.set_page(Page::Home, 200.0);
+        at(&mut app, 200.0 + UNSEEN_FOR - 1.0);
+        assert!(app.sessions.has_view(), "a look at another page: it stays");
+        app.set_page(Page::Sessions, 200.0 + UNSEEN_FOR - 0.5);
+        app.set_page(Page::Worlds, 300.0);
+        at(&mut app, 300.0 + UNSEEN_FOR);
+        assert!(!app.sessions.has_view(), "a minute on other pages: closed");
+        // A picture of the view being saved: kept, whatever the time.
+        app.set_page(Page::Sessions, 400.0);
+        app.sessions.open_view_of(&ctx, &handles, &none);
+        app.sessions.viewer_mut().expect("open").hold_for_test();
+        app.set_page(Page::Home, 400.0);
+        at(&mut app, 400.0 + 10.0 * UNSEEN_FOR);
+        assert!(app.sessions.has_view(), "something would be lost: it stays");
+    }
+}

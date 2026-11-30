@@ -12,12 +12,17 @@ use wgpu::util::DeviceExt;
 
 #[path = "aero.rs"]
 mod aero;
+#[path = "aero1.rs"]
+mod aero1;
 
 const FULL: &str = include_str!("full.wgsl");
 const OUT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const HALO: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
+const AERO_SHARDS: &str = include_str!("aero1_shards.wgsl");
+const AERO_BLOOM: &str = include_str!("aero1_bloom.wgsl");
 const AERO_BLUR: &str = include_str!("aero_blur.wgsl");
+const AERO_FINISH: &str = include_str!("aero1_finish.wgsl");
 const NEON_POST: &str = include_str!("neon_post.wgsl");
 
 fn full(parts: &[&str]) -> String {
@@ -38,6 +43,9 @@ fn source(name: &str) -> String {
         "ascii-halo" => full(&[common, glyphs, include_str!("ascii_halo.wgsl")]),
         "ascii-composite" => full(&[common, glyphs, include_str!("ascii_composite.wgsl")]),
         "ascii-blur" | "aero-blur" => AERO_BLUR.into(),
+        "aero1-shards" => AERO_SHARDS.into(),
+        "aero1-bloom" => AERO_BLOOM.into(),
+        "aero1-finish" => AERO_FINISH.into(),
         "neon-scene" => full(&[include_str!("neon_scene.wgsl")]),
         "neon-down" => [NEON_POST, include_str!("neon_down.wgsl")].concat(),
         "neon-up" => [NEON_POST, include_str!("neon_up.wgsl")].concat(),
@@ -51,8 +59,8 @@ fn source(name: &str) -> String {
 #[cfg(test)]
 pub(super) fn sources() -> Vec<(&'static str, String)> {
     [
-        "composite", "grainient", "waves", "leaf", "pattern-field", "pattern-mark", "ascii-field", "ascii-halo", "ascii-composite", "aero-blur",
-        "neon-scene", "neon-down", "neon-up", "neon-accum", "neon-finish",
+        "composite", "grainient", "waves", "leaf", "pattern-field", "pattern-mark", "ascii-field", "ascii-halo", "ascii-composite", "aero1-shards", "aero1-bloom", "aero-blur",
+        "aero1-finish", "neon-scene", "neon-down", "neon-up", "neon-accum", "neon-finish",
     ]
         .into_iter()
         .map(|n| (n, source(n)))
@@ -190,7 +198,14 @@ impl Made {
                 add("ascii-blur", "vs_full", &[plain(OUT)]);
                 add("ascii-composite", "vs_full", &[plain(OUT)]);
             }
-            Scene::AeroShards => aero::make(device, &mut made),
+            Scene::AeroShards => {
+                let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+                add("aero1-shards", "vs_main", &[Some(wgpu::ColorTargetState { format: OUT, blend, write_mask: wgpu::ColorWrites::ALL })]);
+                add("aero1-bloom", "vs_full", &[plain(HALO)]);
+                add("aero-blur", "vs_full", &[plain(HALO)]);
+                add("aero1-finish", "vs_full", &[plain(OUT)]);
+            }
+            Scene::AeroShards2 => aero::make(device, &mut made),
             Scene::NeonGlyphs => {
                 add("neon-scene", "vs_full", &[plain(HALO)]);
                 add("neon-down", "vs_full", &[plain(HALO)]);
@@ -331,7 +346,8 @@ enum Kind {
     One(One),
     Pattern(Pattern),
     Ascii(Box<Ascii>),
-    Aero(Box<aero::Aero>),
+    Aero1(Box<aero1::Aero>),
+    Aero2(Box<aero::Aero>),
     Neon(Box<Neon>),
 }
 
@@ -377,9 +393,10 @@ fn density(scene: Scene, css: [f32; 2], ppp: f32) -> f32 {
     match scene {
         Scene::PatternWaves => budget(2.0, 2.1e6),
         Scene::GradientAscii => budget(1.5, 2.1e6).max(0.5),
+        Scene::AeroShards => budget(2.0, 2.1e6),
         // Each shard's pixels trace a glass prism (batch 1129: 11.9 ms a picture on a UHD 770 within 1.05 Mpx): fewer of them,
         // its edges kept by its own anti-aliasing.
-        Scene::AeroShards => budget(1.25, 0.75e6),
+        Scene::AeroShards2 => budget(1.25, 0.75e6),
         // Each pixel marches up to 56 cells: the smallest picture that keeps a near glyph's strokes (UHD 770: 20 ms a
         // picture at 1.2 Mpx, batch 1129).
         Scene::NeonGlyphs => budget(1.0, 0.5e6),
@@ -491,7 +508,8 @@ impl Scenic {
             Scene::WindowLight => Kind::One(One::leaf(device, queue, pipelines, sampler)),
             Scene::PatternWaves => Kind::Pattern(Pattern::new(device, pipelines, css, size)),
             Scene::GradientAscii => Kind::Ascii(Box::new(Ascii::new(device, queue, pipelines, sampler, css, size))),
-            Scene::AeroShards => Kind::Aero(Box::new(aero::Aero::new(device, pipelines, sampler, css, size))),
+            Scene::AeroShards => Kind::Aero1(Box::new(aero1::Aero::new(device, queue, pipelines, sampler, css, size))),
+            Scene::AeroShards2 => Kind::Aero2(Box::new(aero::Aero::new(device, pipelines, sampler, css, size))),
             Scene::NeonGlyphs => Kind::Neon(Box::new(Neon::new(device, queue, pipelines, sampler, size))),
         };
         let output = target(device, size, OUT);
@@ -518,7 +536,8 @@ impl Scenic {
             }
             Kind::Pattern(s) => s.draw(queue, encoder, pipelines, out, self.css, size, backdrop, time),
             Kind::Ascii(s) => s.draw(queue, encoder, pipelines, out, size, backdrop, time),
-            Kind::Aero(s) => s.draw(queue, encoder, pipelines, out, backdrop, time),
+            Kind::Aero1(s) => s.draw(queue, encoder, pipelines, out, size, backdrop, moved),
+            Kind::Aero2(s) => s.draw(queue, encoder, pipelines, out, backdrop, time),
             Kind::Neon(s) => s.draw(queue, encoder, pipelines, out, self.css, backdrop, time),
         }
     }

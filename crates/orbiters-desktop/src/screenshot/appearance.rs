@@ -110,6 +110,8 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "appearance-font-roboto-slab",
         "appearance-fonts",
         "appearance-bg-aero-shards",
+        // Round 3: both Aero Shards.
+        "appearance-bg-aero-shards-2",
         "appearance-bg-grainient",
         "appearance-bg-gradient-waves",
         "appearance-bg-pattern-waves",
@@ -125,6 +127,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "appearance-home-aurora",
         "appearance-home-ember",
         "appearance-home-bg-aero-shards",
+        "appearance-home-bg-aero-shards-2",
         "appearance-home-bg-grainient",
         "appearance-home-bg-gradient-waves",
         "appearance-home-bg-pattern-waves",

@@ -53,7 +53,11 @@ impl InterfaceSize {
 pub enum Background {
     #[default]
     None,
+    /// Aero Shards 1, the first one.
     AeroShards,
+    /// Aero Shards 2, react-bits' current one (batch 1129 E round 3: both are offered).
+    #[serde(rename = "aero-shards-2")]
+    AeroShards2,
     NeonGlyphs,
     Grainient,
     GradientWaves,
@@ -167,6 +171,12 @@ mod tests {
         assert_eq!(read.appearance.shown_picture(), Some("0123456789abcdef.jpg"));
         let (neon, _) = crate::json_lenient::<crate::settings::Settings>(r#"{ "appearance": { "background": "neon-glyphs" } }"#);
         assert_eq!(neon.appearance.background, Background::NeonGlyphs);
+        // Both Aero Shards, by the website's ids (round 3).
+        for (id, b) in [("aero-shards", Background::AeroShards), ("aero-shards-2", Background::AeroShards2)] {
+            let (read, dropped) = crate::json_lenient::<crate::settings::Settings>(&format!(r#"{{ "appearance": {{ "background": "{id}" }} }}"#));
+            assert!(dropped.is_empty() && read.appearance.background == b, "{id}: {dropped:?}");
+            assert_eq!(serde_json::to_value(b).unwrap(), serde_json::json!(id));
+        }
         for bad in ["", r"..\0123456789abcdef.jpg","../0123456789abcdef.jpg", "C:/x/0123456789abcdef.jpg", "0123456789ABCDEF.jpg", "0123456789abcdef.png", "abc.jpg", "0123456789abcdef.jpg.exe"] {
             assert!(!is_picture_name(bad), "{bad}");
             let a = AppearanceSettings { background: Background::Picture, picture: bad.into(), ..Default::default() };

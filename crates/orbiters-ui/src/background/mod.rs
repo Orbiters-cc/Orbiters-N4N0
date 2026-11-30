@@ -22,7 +22,10 @@ pub enum Scene {
     /// Orbiters' own glow, as before there were others.
     #[default]
     None,
+    /// Aero Shards 1: the first one, as the website drew it before react-bits' current one (`aero-shards`).
     AeroShards,
+    /// Aero Shards 2: react-bits' current one, with the look Enzo chose (`aero-shards-2`).
+    AeroShards2,
     NeonGlyphs,
     Grainient,
     GradientWaves,
@@ -32,13 +35,14 @@ pub enum Scene {
 }
 
 impl Scene {
-    pub const ALL: [Scene; 8] = [Scene::None, Scene::AeroShards, Scene::NeonGlyphs, Scene::Grainient, Scene::GradientWaves, Scene::PatternWaves, Scene::GradientAscii, Scene::WindowLight];
+    pub const ALL: [Scene; 9] = [Scene::None, Scene::AeroShards, Scene::AeroShards2, Scene::NeonGlyphs, Scene::Grainient, Scene::GradientWaves, Scene::PatternWaves, Scene::GradientAscii, Scene::WindowLight];
 
     /// The website's id.
     pub fn id(self) -> &'static str {
         match self {
             Scene::None => "none",
             Scene::AeroShards => "aero-shards",
+            Scene::AeroShards2 => "aero-shards-2",
             Scene::NeonGlyphs => "neon-glyphs",
             Scene::Grainient => "grainient",
             Scene::GradientWaves => "gradient-waves",
@@ -101,7 +105,7 @@ impl Backdrop {
             // Its core: the light colour most of the way to white, under the glyphs' own light.
             Scene::GradientAscii => brightest(&[lit(c, 0.85), a, b]),
             // Lit facets and their bloom.
-            Scene::AeroShards => brightest(&[lit(c, 0.4), a, b]),
+            Scene::AeroShards | Scene::AeroShards2 => brightest(&[lit(c, 0.4), a, b]),
             // Small glyphs, few at a time: a word lies over one or two of them and the dark between, so what it lies on is
             // the glyphs' colours halfway to the ground.
             Scene::NeonGlyphs => brightest(&[crate::theme::mix(b, a, 0.45), crate::theme::mix(c, a, 0.45)]),
@@ -146,7 +150,7 @@ pub struct Time {
     /// Its still frame: what it shows with reduced motion (the website's, where it has one).
     pub still: bool,
     /// Where the pointer is over the window, from its middle (-0.5 to 0.5 across and down), while it is there and the window
-    /// in front; nothing otherwise. Aero Shards leans its camera toward it (react-bits' parallax).
+    /// in front; nothing otherwise. Aero Shards 2 leans its camera toward it (react-bits' parallax).
     pub lean: [f32; 2],
 }
 
@@ -182,8 +186,9 @@ impl Scene {
     /// How often it is drawn a second while it moves, at most: the slow ones look the same at a third fewer frames.
     pub fn fps(self) -> f64 {
         match self {
+            Scene::AeroShards => 30.0,
             // Its ribbons flow slowly: twenty pictures a second keep them smooth (react-bits draws sixty, each a glass prism per pixel).
-            Scene::AeroShards => 20.0,
+            Scene::AeroShards2 => 20.0,
             // Its glyphs drift slowly and change a few times a second; each picture is the costliest.
             Scene::NeonGlyphs => 15.0,
             _ => 20.0,

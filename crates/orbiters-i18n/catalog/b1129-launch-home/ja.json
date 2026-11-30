@@ -21,6 +21,7 @@
   "Display": "表示",
   "Extra arguments": "追加の引数",
   "Frames per second at most. On the desktop VRChat's own is 90; in VR, the headset's refresh.": "1 秒あたりの最大フレーム数。デスクトップでは VRChat の既定は 90、VR ではヘッドセットのリフレッシュレートです。",
+  "Glass prisms in flowing light": "流れる光の中のガラスのプリズム",
   "Home's VRChat profile, chosen above and under the Play buttons.": "ホームの VRChat プロファイル。上と「プレイ」ボタンの下で選びます。",
   "How Play starts VRChat on the profile chosen. Applies at its next start.": "「プレイ」が選んだプロファイルで VRChat をどう起動するか。次の起動から適用されます。",
   "How Windows shares the processor with VRChat. High can take time from SteamVR and make the headset stutter.": "Windows がプロセッサを VRChat にどう割り当てるか。「高」は SteamVR の時間を奪い、ヘッドセットがカクつくことがあります。",

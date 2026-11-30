@@ -91,6 +91,7 @@ pub fn scene(b: Background) -> Scene {
     match b {
         Background::None => Scene::None,
         Background::AeroShards => Scene::AeroShards,
+        Background::AeroShards2 => Scene::AeroShards2,
         Background::NeonGlyphs => Scene::NeonGlyphs,
         Background::Grainient => Scene::Grainient,
         Background::GradientWaves => Scene::GradientWaves,
@@ -103,9 +104,10 @@ pub fn scene(b: Background) -> Scene {
 }
 
 /// The scenes, in the website's order (a picture of one's own is offered after them).
-pub const BACKGROUNDS: [Background; 8] = [
+pub const BACKGROUNDS: [Background; 9] = [
     Background::None,
     Background::AeroShards,
+    Background::AeroShards2,
     Background::NeonGlyphs,
     Background::Grainient,
     Background::GradientWaves,
@@ -392,7 +394,7 @@ impl Wallpaper {
         let running = self.speed > 0.0;
 
         let fade = if fading <= 0.0 { 1.0 } else { ((now - shown.since) / fading).clamp(0.0, 1.0) as f32 };
-        // Where the pointer is over the window, for a scene that leans toward it (Aero Shards' parallax): only while the
+        // Where the pointer is over the window, for a scene that leans toward it (Aero Shards 2's parallax): only while the
         // window is in front and the person has not asked for less motion.
         let lean = ctx
             .input(|i| i.pointer.hover_pos())
@@ -471,6 +473,21 @@ mod tests {
         assert!(Motion { playing: true, while_playing: true, ..MOVING }.moves());
     }
 
+    /// Every background offered is saved by the id its scene has (the website's), each scene once: both Aero Shards among
+    /// them, the first under its first id (batch 1129 E round 3).
+    #[test]
+    fn every_background_is_saved_by_its_scene_s_id_and_both_aero_shards_are_offered() {
+        let ids: Vec<&str> = BACKGROUNDS.iter().map(|b| scene(*b).id()).collect();
+        assert_eq!(ids, Scene::ALL.map(Scene::id), "the website's order, every scene");
+        for b in BACKGROUNDS {
+            assert_eq!(serde_json::to_value(b).unwrap(), serde_json::json!(scene(b).id()), "{b:?}");
+            assert_eq!(Scene::of_id(scene(b).id()), Some(scene(b)));
+        }
+        assert_eq!(scene(Background::AeroShards).id(), "aero-shards");
+        assert_eq!(scene(Background::AeroShards2).id(), "aero-shards-2");
+        assert_ne!(Scene::AeroShards.fps(), Scene::AeroShards2.fps(), "each its own");
+    }
+
     #[test]
     fn every_palette_is_readable_as_it_is_and_orbiters_is_the_look_there_was() {
         assert_eq!(look(&AppearanceSettings::default()), Look::ORBITERS);
@@ -524,7 +541,7 @@ mod tests {
         orbiters_ui::install(&ctx);
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
         let mut w = Wallpaper::default();
-        let b = Backdrop::of(Scene::AeroShards);
+        let b = Backdrop::of(Scene::AeroShards2);
         let mut t = 0.0;
         let mut go = |w: &mut Wallpaper, motion: Motion, seconds: f64| {
             let mut last = (false, Duration::MAX);
@@ -535,7 +552,7 @@ mod tests {
             last
         };
         let (running, delay) = go(&mut w, MOVING, 2.0);
-        // Its own rate (Aero Shards: 20 a second), never more than 30 for any scene.
+        // Its own rate (Aero Shards 2: 20 a second), never more than 30 for any scene.
         let period = Duration::from_secs_f64(1.0 / b.scene.fps());
         assert!(running && delay <= period + Duration::from_millis(2) && delay >= period.mul_f64(0.6), "{delay:?}");
         assert!(Scene::ALL.iter().all(|s| s.fps() <= 30.0));

@@ -640,7 +640,8 @@ fn specimen_tile(ui: &mut Ui, state: &mut State, control: &'static str, n: usize
 fn scene_words(b: Background) -> (&'static str, &'static str) {
     match b {
         Background::None => ("Orbiters", tr("Keep it understated")),
-        Background::AeroShards => ("Aero Shards", tr("Sculpted light")),
+        Background::AeroShards => ("Aero Shards 1", tr("Sculpted light")),
+        Background::AeroShards2 => ("Aero Shards 2", tr("Glass prisms in flowing light")),
         Background::Grainient => ("Grainient", tr("Soft, flowing color")),
         Background::GradientWaves => ("Gradient Waves", tr("A luminous horizon")),
         Background::PatternWaves => ("Pattern Waves", tr("Dots rolling like silk")),

@@ -771,17 +771,50 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     }
 
     /// A trackpad's scroll over the side panel, in its units: the list goes with the fingers and macOS's momentum, one to one, gives past its ends and springs back
-    /// ([`panel::Panel::scroll_precise`]); over a capture shown large, it zooms as the wheel does.
+    /// ([`panel::Panel::scroll_precise`]); over a capture shown large, it zooms as the wheel does. What took it: the list, or the capture's zoom.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn scroll_points(&mut self, by: f32, how: crate::overlay::elastic::Scrolled, now: Instant) {
+    pub fn scroll_points(&mut self, by: f32, how: crate::overlay::elastic::Scrolled, now: Instant) -> crate::overlay::elastic::Surface {
         if let (Some((_, view)), Some(panel::Target::Hero)) = (&self.live, self.panel.hover) {
             if how != crate::overlay::elastic::Scrolled::Over {
                 view.zoom(by / (40.0 * 1024.0 / 704.0));
+                return crate::overlay::elastic::Surface::WorldView;
             }
-        } else {
-            let time = self.time();
-            self.panel.scroll_precise(-by, how, now, time);
         }
+        // (a gesture's end goes to the list whatever is under the pointer: it may hold the list past its end)
+        let time = self.time();
+        self.panel.scroll_precise(-by, how, now, time);
+        crate::overlay::elastic::Surface::Worlds
+    }
+
+    /// The trackpad event that follows is a gesture's end read in a turn the mouse was not ours.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn scroll_ended_away(&mut self) {
+        self.panel.scroll_ended_away();
+    }
+
+    /// The list's turn at each of the overlay's, whatever is painted ([`panel::Panel::step_list`]): its line for `vr-test.log` when it has one.
+    pub fn step_list(&mut self, now: Instant) -> Option<String> {
+        let time = self.time();
+        self.panel.step_list(time, now);
+        self.panel.take_scroll_line()
+    }
+
+    /// The button holds the list.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn holds_list(&self) -> bool {
+        self.panel.holds_list()
+    }
+
+    /// The list put at `to` of its units, at rest (the lab's `list at`).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn list_at(&mut self, to: f32) {
+        self.panel.list_at(to);
+    }
+
+    /// Stretched `past` its start by fingers that hold it still and are heard of no more, nothing of the page to paint.
+    #[cfg(test)]
+    pub fn held_stretched_for_test(&mut self, past: f32, now: Instant) {
+        self.panel.held_stretched_for_test(past, now);
     }
 
     /// How far down its list is, past its ends too (the Mac's lab traces it).

@@ -1440,6 +1440,209 @@ fn a_trackpad_s_real_order_of_events_leaves_no_list_stretched() {
     assert_eq!(at(&person), 40.0, "the next scroll from where it is");
 }
 
+/// Every list a trackpad scrolls on a Mac's overlay, each as its tile opens it: the sheets' lists, and Worlds' own (the first tile of the wing, and the one Enzo opens most).
+const SCROLLED_BY_A_TRACKPAD: [Sheet; 7] = [Sheet::Worlds, Sheet::Instances, Sheet::Pictures, Sheet::Results, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::Talk];
+
+/// `sheet` up beside VRChat's Quick Menu, its list long where it can be, at rest at its start, and nothing of its opening still moving (a page that fades in is drawn at each
+/// frame meanwhile, which once hid a list that nothing else drew).
+fn scrolled_page(sheet: Sheet) -> Person {
+    let mut person = instances_page();
+    match sheet {
+        Sheet::Instances => {}
+        Sheet::Worlds => {
+            person.press(Action::Worlds);
+            person.turns(2);
+            let listing = (1..=40).map(|i| format!(r#"{{"slot":{i},"key":{i},"id":{i},"worldId":"wrld_00000000-0000-4000-8000-{i:012}","name":"W{i}","author":"a","uploader":"b","view":{{"position":[0,1,0],"target":[0,1,1]}}}}"#)).collect::<Vec<_>>().join(",");
+            let entries = crate::overlay::worlds::catalog::parse(&format!(r#"{{"previews":[{listing}],"feedback":{{}}}}"#)).unwrap();
+            person.panels.stage.worlds.as_ref().expect("Worlds' page").listing_for_test(entries);
+        }
+        _ => {
+            person.panels.open_sheet(sheet, "", &person.snap);
+            if sheet == Sheet::Results {
+                person.panels.stage.host.open(&person.snap);
+                person.panels.stage.host.menu.page = orbiters_n4n0_core::menu::Page::Results;
+            }
+        }
+    }
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(700) {
+        person.turn();
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    assert_eq!(person.panels.facts.sheet, Some(sheet));
+    assert_eq!(list_of(&person), 0.0, "{sheet:?}");
+    person
+}
+
+/// Where the list on the page is, past its ends too.
+fn list_of(person: &Person) -> f32 {
+    match (person.panels.facts.sheet, person.panels.stage.worlds.as_ref()) {
+        (Some(Sheet::Worlds), Some(worlds)) => worlds.list_scroll(),
+        _ => person.panels.facts.gallery_scroll,
+    }
+}
+
+thread_local! {
+    /// Where the list was after each turn of [`turns_for`] and [`pad`], since [`seen_since`] last took them.
+    static SEEN: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The loop's turns, one every 8 ms as a Mac's display has them while a list moves, for `ms`.
+fn turns_for(person: &mut Person, ms: u64) {
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(ms) {
+        person.turn();
+        SEEN.with(|s| s.borrow_mut().push(list_of(person)));
+        std::thread::sleep(Duration::from_millis(8));
+    }
+}
+
+/// Where the list was at each turn since this was last asked.
+fn seen_since() -> Vec<f32> {
+    SEEN.with(|s| std::mem::take(&mut *s.borrow_mut()))
+}
+
+/// A trackpad's event as macOS orders and times them (120 a second), and a turn of the loop after it.
+fn pad(person: &mut Person, dy: f32, how: super::Scrolled) {
+    person.panels.scroll_precise(egui::vec2(0.0, dy), how, Instant::now());
+    turns_for(person, 1);
+}
+
+/// What is wrong with a list's way home, from where it was at each turn of the hands and after them (`hands` turns of the first): it went past its start, it is home at
+/// rest within `within_ms` of the hands' end, and once on its way it went on at every frame as Apple's spring does (a list drawn only when something else of its page
+/// is, sat stretched and then jumped home, or never came).
+/// `held_in_hands`: fingers laid at rest during the hands held it where it was (as they should), so its way home is judged from the hands' end.
+fn way_home(seen: &[f32], hands: usize, within_ms: u64, held_in_hands: bool) -> Option<String> {
+    let out = seen.iter().copied().fold(0.0f32, f32::min);
+    if out > -5.0 {
+        return Some(format!("never past its start ({out:.1})"));
+    }
+    let last_off = seen.iter().rposition(|x| *x != 0.0)?;
+    if seen[last_off] != 0.0 && last_off + 1 == seen.len() {
+        return Some(format!("still {:.1} past its start {} ms after the hands", -seen[last_off], (seen.len() - hands) * 8));
+    }
+    if (last_off + 1).saturating_sub(hands) as u64 * 8 > within_ms {
+        return Some(format!("home only {} ms after the hands", (last_off + 1 - hands) * 8));
+    }
+    // Once on its way home from its furthest (held there by fingers at rest a moment, as it should be), never three frames at the same place.
+    let furthest = if held_in_hands { hands.saturating_sub(1).min(last_off) } else { (0..=last_off).min_by(|a, b| seen[*a].total_cmp(&seen[*b])).unwrap() };
+    let furthest = (furthest..=last_off).find(|i| seen[*i] != seen[furthest]).map_or(last_off, |i| i - 1);
+    let way = &seen[furthest..=last_off + 1];
+    let steps = way.windows(2).filter(|w| w[0] != w[1]).count();
+    if way[0] < -20.0 && steps < 8 {
+        return Some(format!("jumped home from {:.1} past its start in {steps} steps: {way:?}", -way[0]));
+    }
+    let mut still = 0;
+    for w in way.windows(2) {
+        still = if w[0] == w[1] { still + 1 } else { 0 };
+        if still >= 3 {
+            return Some(format!("stood {:.1} past its start on its way home: {:?}", -w[0], &seen[furthest..=last_off + 1]));
+        }
+    }
+    None
+}
+
+/// Enzo, on 0.3.13-dev.13 in VRChat: "there's still the same issue of the scroll getting stuck at the stretch position", and his session's log had no line of any scroll:
+/// what he scrolled was not the list that dev.13's cases ran over. The hands of `check.py --only hands`, in the order and with the silences a MacBook's trackpad gives them,
+/// over every list a trackpad scrolls: fingers lifted held still (Ended, nothing in it, then nothing at all); lifted moving, macOS's momentum after them, its end never said;
+/// the momentum cut short by fingers laid and lifted without moving (MayBegin, Cancelled); no end at all (it went to the game's window under the pointer); the pointer gone
+/// off the page, its end handed on from a turn the mouse was not ours. Past its start, each list comes home soon after the last of it, at each frame, and rests.
+#[test]
+fn every_list_a_trackpad_scrolls_comes_home_whatever_the_hands_do() {
+    use super::Scrolled::{Fingers, Lifted, Momentum};
+    type Hands = fn(&mut Person);
+    let cases: [(&str, u64, Hands); 5] = [
+        ("lifted held still", 750, |p| {
+            pad(p, 0.0, Fingers);
+            for _ in 0..30 {
+                pad(p, 10.0, Fingers);
+            }
+            turns_for(p, 250);
+            pad(p, 0.0, Lifted);
+        }),
+        ("lifted moving, the momentum's end never said", 1000, |p| {
+            pad(p, 0.0, Fingers);
+            for _ in 0..12 {
+                pad(p, 14.0, Fingers);
+            }
+            pad(p, 0.0, Lifted);
+            for i in 0..40 {
+                pad(p, (20.0 * 0.92f32.powi(i)).max(1.0), Momentum);
+            }
+        }),
+        ("the momentum cut short by fingers laid and lifted without moving", 800, |p| {
+            pad(p, 0.0, Fingers);
+            for _ in 0..6 {
+                pad(p, 14.0, Fingers);
+            }
+            pad(p, 0.0, Lifted);
+            for i in 0..25 {
+                pad(p, (30.0 * 0.94f32.powi(i)).max(1.0), Momentum);
+            }
+            pad(p, 0.0, Fingers);
+            turns_for(p, 150);
+            pad(p, 0.0, Lifted);
+        }),
+        ("no end at all", 1000, |p| {
+            pad(p, 0.0, Fingers);
+            for _ in 0..20 {
+                pad(p, 10.0, Fingers);
+            }
+        }),
+        ("the pointer gone off the page, its end handed on", 1000, |p| {
+            pad(p, 0.0, Fingers);
+            for _ in 0..20 {
+                pad(p, 10.0, Fingers);
+            }
+            turns_for(p, 60);
+            p.panels.scroll_ended_away(Lifted, Instant::now());
+        }),
+    ];
+    let mut failed = Vec::new();
+    for sheet in SCROLLED_BY_A_TRACKPAD {
+        let mut person = scrolled_page(sheet);
+        for (name, within_ms, hands) in cases {
+            let held_in_hands = name.starts_with("the momentum cut short");
+            seen_since();
+            hands(&mut person);
+            let mut seen = seen_since();
+            let during = seen.len();
+            turns_for(&mut person, within_ms + 300);
+            seen.extend(seen_since());
+            if let Some(wrong) = way_home(&seen, during, within_ms, held_in_hands).or_else(|| person.panels.gliding().then(|| "not at rest".to_string())) {
+                failed.push(format!("{sheet:?}, {name}: {wrong}"));
+            }
+            turns_for(&mut person, 100);
+        }
+    }
+    assert!(failed.is_empty(), "lists left stretched:\n{}", failed.join("\n"));
+}
+
+/// The last guard, on every list a trackpad scrolls: one shown past its start, with no button on it and no scroll event for 0.4 s, goes home by its spring whatever else
+/// says it is held: forced so (the trackpad still holding it as if it had just heard of it, nothing thrown, nothing of its page to paint), each comes home within a second,
+/// at each frame, and rests.
+#[test]
+fn a_list_stretched_with_nothing_on_it_goes_home_whatever_its_state_says() {
+    let mut failed = Vec::new();
+    for sheet in SCROLLED_BY_A_TRACKPAD {
+        let mut person = scrolled_page(sheet);
+        seen_since();
+        person.panels.held_stretched_for_test(80.0, Instant::now());
+        let held = list_of(&person);
+        turns_for(&mut person, 1300);
+        let seen = seen_since();
+        let wrong = (held > -70.0).then(|| format!("not stretched ({held})")).or_else(|| way_home(&seen, 1, 1000, false)).or_else(|| person.panels.gliding().then(|| "not at rest".into()));
+        // (nothing heard of it for less than the guard's time: it stays where the fingers have it)
+        if seen.iter().take(30).any(|x| *x != held) && seen.len() > 60 {
+            failed.push(format!("{sheet:?}: let go before 0.4 s of silence: {:?}", &seen[..30]));
+        }
+        if let Some(wrong) = wrong {
+            failed.push(format!("{sheet:?}: {wrong}"));
+        }
+    }
+    assert!(failed.is_empty(), "lists left stretched:\n{}", failed.join("\n"));
+}
+
 /// Enzo: "the hole is glitchy and I don't see the 3D view behind it". What is submitted for the sheet's page and its back, by the same painting as in a headset, read back at the hole. This says
 /// the pictures are clear there: what becomes of them in the compositor only `vr-test.log` can say.
 ///

@@ -441,11 +441,35 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                 }
                 // The lab's clock, which `trace` times its turns by.
                 ["clock"] => println!("{}", serde_json::json!({ "clock": began.elapsed().as_secs_f64() })),
+                // Where this lab's own logs are (its private folder): what `vr-test.log` said of each scroll.
+                ["logs"] => println!("{}", serde_json::json!({ "logs": orbiters_core::paths::logs_dir() })),
+                // The page's list `units` past its start, held there by fingers laid on the trackpad (an event of the lab's own, with nothing in it) of which nothing
+                // more is heard: what the last guard and the end of a scroll never heard let go.
+                ["stretch", units] => {
+                    let units: f32 = units.parse()?;
+                    desk.panels.throw = 0.0;
+                    (desk.panels.facts.gallery_scroll, desk.panels.gallery_to) = (-units, 0.0);
+                    if desk.panels.facts.sheet == Some(Sheet::Worlds) {
+                        if let Some(worlds) = desk.panels.stage.worlds.as_mut() {
+                            worlds.list_at(-units);
+                        }
+                    }
+                    let _ = desk.panels.scroll_precise(Vec2::ZERO, super::super::Scrolled::Fingers, Instant::now());
+                    if let Some(page) = desk.panels.takeover.as_mut() {
+                        page.dirty = true;
+                    }
+                }
                 // The page's list put at so many of its units, at rest there (each of check.py's hands begins from a place it knows).
                 ["list", "at", units] => {
                     let units: f32 = units.parse()?;
                     desk.panels.throw = 0.0;
                     (desk.panels.facts.gallery_scroll, desk.panels.gallery_to) = (units, units);
+                    // (Worlds' list is its page's own)
+                    if desk.panels.facts.sheet == Some(Sheet::Worlds) {
+                        if let Some(worlds) = desk.panels.stage.worlds.as_mut() {
+                            worlds.list_at(units);
+                        }
+                    }
                     if let Some(page) = desk.panels.takeover.as_mut() {
                         page.dirty = true;
                     }

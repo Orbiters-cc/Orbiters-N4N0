@@ -1,32 +1,40 @@
-//! DESIGN-V2 §8: the model test. Two to four simulated devices of one member (one of them also signed in to a second member, the
-//! account switch) run random schedules — add (pairing), remove, leave, start over, write, delete, expire, reconnect, crash and
-//! restart, account switch — against the honest reference server ([`MemServer`]), with, in half the runs, an ADVERSARY between
-//! each device and the server that may drop, delay (serve an old copy), duplicate, reorder and replay anything it saw, fork the
-//! log, swap ciphertexts between ids and members, hand out envelopes it made, and lie in every field it can.
+//! DESIGN-V2 §8 under amendments A15 (the server is honest but curious) and A16 (no decision compares two devices' clocks): the
+//! model test. Two to four simulated devices of one member (each also signed in to a second member: the account switch) run
+//! seeded schedules — first device, pairing (the person pressing on the code shown), remove, leave, start over and its
+//! answers, writes, deletes, a create and a delete while Orbiters cannot be reached, time passing (expiry, physical sweep),
+//! reconnects, clean restarts, account switches, starting again, a removed device and a token thief acting through the API —
+//! against the honest reference server, through FAULTS: calls that never reach it, answers lost after it committed, and
+//! FAIL-STOP crashes at every boundary the engine has with the outside (before and after each request, before and after each
+//! write of its state, a torn write keeping the old file). A crashed device is restarted from what its journal kept. Every
+//! device's clock is skewed by up to six hours from the others'. A consumer like the desktop's applies each device's effects
+//! and acknowledges them (and may crash between the two).
 //!
-//! Invariants, checked after every step on every device:
-//! (a) every key a device holds was made by a device's engine, and every item it holds is one the honest server accepted from a
-//!     member (so: produced by a member of its verified roster); (b) a removed device never holds a key of a later epoch; (c) what a
-//!     device verified never goes back (its head, its keys, its versions); (d) with an honest server every schedule converges and
-//!     nothing a device acknowledged is lost; (e) every schedule ends (bounded steps); (f) nothing is ever held or sent under
-//!     another account.
+//! Invariants, after every step on every device:
+//! (a) every key held was made by an engine; every item held is exactly (same counter, same bytes) one the server accepted;
+//! (b) a removed or departed device never holds a key of a later epoch, and no item accepted after its removal is under an
+//!     epoch it holds (nothing new readable by it);
+//! (c) the verified head, the keys and each id's counter never go back;
+//! (d) after every schedule, with the faults off, every device that is a member of the current log reaches its head with an
+//!     empty outbox, nothing parked, every write it acknowledged under that log delivered (its id received by the server),
+//!     the same live items as the others, and an applied view (the consumer's) equal to what it holds;
+//! (e) every schedule ends; (f) nothing held under one member is another's; (g) after every schedule, a device whose key is in a
+//! log's roster is a member of it (nobody stranded by a lost answer or a crash); (h) no operation is applied twice.
 //!
-//! `MODEL_RUNS` (default 2000) and `MODEL_SEED` (one seed) select the runs. A failure prints its seed and the shortest failing
-//! prefix of its schedule.
+//! `MODEL_RUNS` (default 2000), `MODEL_STEPS` (default 30) and `MODEL_SEED` select the runs. A failure prints its seed and the
+//! shortest failing prefix.
 
-use orbiters_sync::engine::{Engine, Role, State};
-use orbiters_sync::enc::Hash;
+use orbiters_sync::enc::sha256;
+use orbiters_sync::engine::{Engine, Role, State, Status};
 use orbiters_sync::keys::DeviceKey;
-use orbiters_sync::hlc::Hlc;
-use orbiters_sync::log::{Chain, Ctx, Entry, Op};
-use orbiters_sync::merge::Record;
+use orbiters_sync::log::{Ctx, Entry};
 use orbiters_sync::mem::{Conn, MemServer, RESET_DELAY_MS};
-use orbiters_sync::pairing::{PairState, Session};
-use orbiters_sync::server::{Fail, GrantOp, LogView, Page, Server, Step};
+use orbiters_sync::merge::Record;
+use orbiters_sync::pairing::Session;
+use orbiters_sync::server::{Fail, GrantOp, LogView, Page, Put, Server, Step};
 use orbiters_sync::wire::{Envelope, Item};
-use orbiters_sync::Ring;
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 /// SplitMix64: a deterministic stream from a seed.
 #[derive(Clone)]
@@ -48,262 +56,106 @@ impl Rng {
     }
 }
 
-/// What the adversary saw, to replay it later.
-#[derive(Default)]
-struct Past {
-    logs: Vec<LogView>,
-    items: Vec<Item>,
-    envelopes: Vec<Envelope>,
-    sessions: Vec<Session>,
-}
-
-/// The adversary between one device and the honest server.
-struct Adv<'a> {
-    inner: Conn,
-    rng: &'a mut Rng,
+/// The faults of one device's engine: shared by its connection and its journal. Fail-stop: once crashed, everything it tries
+/// fails until it is restarted.
+struct Faults {
     on: bool,
-    /// This device's real envelopes are withheld (mostly): it stays short of keys, where a rogue ring would matter.
-    victim: bool,
-    past: &'a mut Past,
-    /// Keys the adversary holds: its own, and those of devices removed or gone, with the keys they held then (a removed device
-    /// colluding with the server).
-    evil: &'a [(DeviceKey, Ring)],
+    down: bool,
+    crashed: bool,
+    rng: Rng,
+    crashes: usize,
 }
 
-impl Adv<'_> {
-    fn act(&mut self, p: u64) -> bool {
-        self.on && self.rng.chance(p)
-    }
+type F = Arc<Mutex<Faults>>;
 
-    fn pick_evil(&mut self) -> (DeviceKey, Ring) {
-        let (k, r) = &self.evil[self.rng.below(self.evil.len() as u64) as usize];
-        (DeviceKey::from_bytes(&k.to_bytes()), r.clone())
+impl Faults {
+    fn crash(&mut self) -> Fail {
+        self.crashed = true;
+        self.crashes += 1;
+        Fail::Stopped
     }
+}
 
-    /// A real position of the log at which `key` was a member: the log's prefix up to it, and the whole log.
-    fn position_of(&mut self, key: &DeviceKey) -> Option<(Chain, Chain)> {
-        let entries = self.inner.server().log_entries(&self.inner.ctx);
-        let full = Chain::from_entries(&self.inner.ctx, &entries).ok()?;
-        let seqs: Vec<u64> = (0..=full.head_seq).filter(|s| full.member_at(&key.id(), *s)).collect();
-        if seqs.is_empty() {
-            return None;
+/// The connection to the honest server, through the faults.
+struct Faulty {
+    inner: Conn,
+    f: F,
+}
+
+impl Faulty {
+    fn before(&self) -> Result<(), Fail> {
+        let mut f = self.f.lock().unwrap();
+        if f.crashed {
+            return Err(Fail::Stopped);
         }
-        let seq = seqs[self.rng.below(seqs.len() as u64) as usize];
-        Some((Chain::from_entries(&self.inner.ctx, &entries[..=seq as usize]).ok()?, full))
+        if f.down {
+            return Err(Fail::Unreachable);
+        }
+        if f.on {
+            if f.rng.chance(2) {
+                return Err(Fail::Unreachable);
+            }
+            if f.rng.chance(2) {
+                return Err(f.crash());
+            }
+        }
+        Ok(())
+    }
+    fn after<T>(&self, r: Result<T, Fail>) -> Result<T, Fail> {
+        let mut f = self.f.lock().unwrap();
+        if f.on {
+            if f.rng.chance(2) {
+                return Err(Fail::Unreachable); // done, its answer lost
+            }
+            if f.rng.chance(2) {
+                return Err(f.crash()); // done, then the process stopped
+            }
+        }
+        r
     }
 }
 
-impl Server for Adv<'_> {
+macro_rules! through {
+    ($self:ident, $call:expr) => {{
+        $self.before()?;
+        let r = $call;
+        $self.after(r)
+    }};
+}
+
+impl Server for Faulty {
     fn log(&mut self, after: Option<u64>) -> Result<LogView, Fail> {
-        if self.act(5) {
-            return Err(Fail::Unreachable);
-        }
-        let mut v = self.inner.log(after)?;
-        self.past.logs.push(v.clone());
-        if self.act(10) && !self.past.logs.is_empty() {
-            // An old copy, a cut one, a repeated entry.
-            let i = self.rng.below(self.past.logs.len() as u64) as usize;
-            v = self.past.logs[i].clone();
-        }
-        if self.act(8) && !v.entries.is_empty() {
-            let cut = self.rng.below(v.entries.len() as u64) as usize;
-            v.entries.truncate(cut);
-        }
-        if self.act(6) {
-            // A fork: an entry made by a key the adversary holds, at the end of what it shows.
-            let k = self.pick_evil().0;
-            let k = &k;
-            let (seq, prev) = v.entries.last().map(|e| (e.seq + 1, e.hash(&self.inner.ctx))).unwrap_or((after.map_or(0, |a| a + 1), [0; 32]));
-            let op = if self.rng.chance(50) { Op::Add } else { Op::Remove };
-            let subject = if op == Op::Add { k.id() } else { self.inner.device };
-            v.entries.push(Entry::make(&self.inner.ctx, k, seq, prev, op, subject, Some([7; 32]), 9, 1, (op == Op::Remove).then_some([7; 32])));
-        }
-        if self.act(4) {
-            // Another genesis claimed.
-            v.genesis = Some([self.rng.below(255) as u8; 32]);
-        }
-        if self.act(5) {
-            v.pending_reset = None;
-        }
-        Ok(v)
+        through!(self, self.inner.log(after))
     }
-
-    fn append(&mut self, entries: &[Entry], envelopes: &[Envelope], pairing: Option<&[u8; 16]>) -> Result<(), Fail> {
-        if self.act(6) {
-            return Err(Fail::Unreachable);
-        }
-        let r = self.inner.append(entries, envelopes, pairing);
-        if self.act(6) {
-            // Done, but said lost.
-            return Err(Fail::Unreachable);
-        }
-        r
+    fn append(&mut self, e: &[Entry], v: &[Envelope], p: Option<&[u8; 16]>) -> Result<(), Fail> {
+        through!(self, self.inner.append(e, v, p))
     }
-
-    fn genesis(&mut self, entry: &Entry, envelope: &Envelope, op: GrantOp, code: &str) -> Result<(), Fail> {
-        self.inner.genesis(entry, envelope, op, code)
+    fn genesis(&mut self, e: &Entry, v: &Envelope, op: GrantOp, code: &str) -> Result<(), Fail> {
+        through!(self, self.inner.genesis(e, v, op, code))
     }
-
     fn request_code(&mut self, op: GrantOp) -> Result<(), Fail> {
-        self.inner.request_code(op)
+        through!(self, self.inner.request_code(op))
     }
-
-    fn answer_reset(&mut self, accept: bool, genesis: &Hash, sig: &orbiters_sync::keys::Sig) -> Result<(), Fail> {
-        self.inner.answer_reset(accept, genesis, sig)
+    fn answer_reset(&mut self, accept: bool, g: &[u8; 32], sig: &[u8; 64]) -> Result<(), Fail> {
+        through!(self, self.inner.answer_reset(accept, g, sig))
     }
-
     fn envelopes(&mut self) -> Result<Vec<Envelope>, Fail> {
-        if self.act(5) {
-            return Err(Fail::Unreachable);
-        }
-        let mut v = self.inner.envelopes()?;
-        if self.on && self.victim && !self.rng.chance(15) {
-            v.clear();
-        }
-        self.past.envelopes.extend(v.iter().cloned());
-        if self.act(20) && !self.past.envelopes.is_empty() {
-            let i = self.rng.below(self.past.envelopes.len() as u64) as usize;
-            v.push(self.past.envelopes[i].clone());
-        }
-        if self.act(40) {
-            // A ring the adversary made, sealed and properly signed by a removed key at a real position where it was a member,
-            // served first.
-            let k = self.pick_evil().0;
-            if let Some((at, _)) = self.position_of(&k) {
-                let mut rogue = Ring::first();
-                for _ in 0..at.epoch() {
-                    rogue = rogue.next();
-                }
-                if let Ok(e) = Envelope::make(&self.inner.ctx, &k, &at, &rogue, &self.inner.device, None) {
-                    v.insert(0, e);
-                }
-            }
-        }
-        if self.act(10) {
-            v.reverse();
-        }
-        if self.act(5) {
-            v.clear();
-        }
-        Ok(v)
+        through!(self, self.inner.envelopes())
     }
-
     fn items(&mut self, after: u64) -> Result<Page, Fail> {
-        if self.act(5) {
-            return Err(Fail::Unreachable);
-        }
-        let mut p = self.inner.items(after)?;
-        self.past.items.extend(p.items.iter().map(|(_, i)| i.clone()));
-        if self.act(20) && !self.past.items.is_empty() {
-            // Replays: anything seen, of any member, at a fresh counter.
-            for _ in 0..3 {
-                let i = self.rng.below(self.past.items.len() as u64) as usize;
-                let c = after + 1 + self.rng.below(5);
-                p.items.push((c, self.past.items[i].clone()));
-            }
-        }
-        if self.act(15) {
-            // The residual of amendment A3: an item forged by a removed key with the keys it held, at a position where it was a
-            // member, for an id that exists, at the highest version its removal time allows.
-            let (k, ring) = self.pick_evil();
-            let stored = self.inner.server().stored(&self.inner.ctx);
-            if let (Some((at, full)), false) = (self.position_of(&k), stored.is_empty()) {
-                let target = stored[self.rng.below(stored.len() as u64) as usize].header.clone();
-                let gone_at = full.spans.get(&k.id()).and_then(|s| s.gone).map(|g| g.1);
-                if let (Some(gone_at), true) = (gone_at, ring.get(at.epoch()).is_some()) {
-                    let now = self.inner.server().0.lock().unwrap().now;
-                    let record = Record { v: 1, source: "forged".into(), hlc: Hlc { ms: gone_at, counter: 0, device: k.id().to_string() }, deleted: false, body: json!({ "forged": true }) };
-                    let plain = serde_json::to_vec(&record).unwrap();
-                    // At the latest version its removal allows (a residual), or later (never valid), or a tombstone.
-                    let version = if self.rng.chance(50) { gone_at * 1000 } else { now * 1000 + 1 };
-                    let body = if self.rng.chance(30) { None } else { Some(plain.as_slice()) };
-                    if let Ok(item) = Item::seal(&self.inner.ctx, &k, &at, &ring, &target.kind, &target.id, version, now + 3_600_000, body) {
-                        p.items.insert(0, (after + 1, item));
-                    }
-                }
-            }
-        }
-        if self.act(10) {
-            // A tombstone (no key needed) by a key that was never a member, at a real position, for an id that exists.
-            let stranger = DeviceKey::from_bytes(&self.evil[0].0.to_bytes());
-            let stored = self.inner.server().stored(&self.inner.ctx);
-            let entries = self.inner.server().log_entries(&self.inner.ctx);
-            if let (Ok(chain), false) = (Chain::from_entries(&self.inner.ctx, &entries), stored.is_empty()) {
-                let target = stored[self.rng.below(stored.len() as u64) as usize].header.clone();
-                let ring = Ring::default();
-                let now = self.inner.server().0.lock().unwrap().now;
-                if let Ok(item) = Item::seal(&self.inner.ctx, &stranger, &chain, &ring, &target.kind, &target.id, now * 1000 + 7, now + 3_600_000, None) {
-                    p.items.insert(0, (after + 1, item));
-                }
-            }
-        }
-        if self.act(15) && p.items.len() >= 2 {
-            // Swapped ciphertexts, a lied header.
-            let (a, b) = (0, p.items.len() - 1);
-            let ca = p.items[a].1.ciphertext.clone();
-            p.items[a].1.ciphertext = p.items[b].1.ciphertext.clone();
-            p.items[b].1.ciphertext = ca;
-            p.items[0].1.header.version += 1_000_000;
-        }
-        if self.act(10) {
-            p.items.reverse();
-            p.items.extend(p.items.clone());
-        }
-        if self.act(10) && !p.items.is_empty() {
-            p.items.remove(0);
-        }
-        if self.act(10) {
-            p.cursor = self.rng.below(1000);
-            p.more = self.rng.chance(30);
-        }
-        Ok(p)
+        through!(self, self.inner.items(after))
     }
-
-    fn put(&mut self, expected: u64, item: &Item) -> Result<(), Fail> {
-        if self.act(5) {
-            return Err(Fail::Unreachable);
-        }
-        if self.act(5) && !self.past.items.is_empty() {
-            // A made-up conflict with something old.
-            let i = self.rng.below(self.past.items.len() as u64) as usize;
-            return Err(Fail::Conflict(Some(Box::new(self.past.items[i].clone()))));
-        }
-        let r = self.inner.put(expected, item);
-        if self.act(5) {
-            return Err(Fail::Unreachable);
-        }
-        r
+    fn put(&mut self, expected: u64, item: &Item, op: &str) -> Result<Put, Fail> {
+        through!(self, self.inner.put(expected, item, op))
     }
-
     fn pairing_open(&mut self, name: &str, platform: &str) -> Result<Session, Fail> {
-        self.inner.pairing_open(name, platform)
+        through!(self, self.inner.pairing_open(name, platform))
     }
-
     fn pairings(&mut self) -> Result<Vec<Session>, Fail> {
-        let mut v = self.inner.pairings()?;
-        self.past.sessions.extend(v.iter().cloned());
-        if self.act(15) && !v.is_empty() {
-            let i = self.rng.below(v.len() as u64) as usize;
-            match self.rng.below(5) {
-                0 => v[i].nonce = Some([self.rng.below(255) as u8; 32]),
-                1 => v[i].opening = Some([self.rng.below(255) as u8; 32]),
-                2 => v[i].approver = Some(self.evil[0].0.id()),
-                3 => v[i].state = PairState::ConfirmedNew,
-                _ => v[i].name = "Not the name you saw".into(),
-            }
-        }
-        if self.act(10) && !self.past.sessions.is_empty() {
-            let i = self.rng.below(self.past.sessions.len() as u64) as usize;
-            v.push(self.past.sessions[i].clone());
-        }
-        Ok(v)
+        through!(self, self.inner.pairings())
     }
-
-    fn pairing_step(&mut self, session: &[u8; 16], step: Step) -> Result<(), Fail> {
-        if self.act(5) {
-            return Err(Fail::Unreachable);
-        }
-        self.inner.pairing_step(session, step)
+    fn pairing_step(&mut self, sid: &[u8; 16], step: Step) -> Result<(), Fail> {
+        through!(self, self.inner.pairing_step(sid, step))
     }
 }
 
@@ -317,85 +169,177 @@ enum Action {
     ResetAnswer,
     Write,
     Delete,
+    OfflineCreateDelete,
     Expire,
     Reconnect,
     Restart,
     Switch,
     Forget,
+    RemovedWrites,
+    Thief,
 }
 
-const ACTIONS: [Action; 13] = [Action::Genesis, Action::Pair, Action::Remove, Action::Leave, Action::Reset, Action::ResetAnswer, Action::Write, Action::Delete, Action::Expire, Action::Reconnect, Action::Restart, Action::Switch, Action::Forget];
+const ACTIONS: [(Action, u64); 16] = [
+    (Action::Genesis, 1),
+    (Action::Pair, 6),
+    (Action::Remove, 3),
+    (Action::Leave, 2),
+    (Action::Reset, 1),
+    (Action::ResetAnswer, 2),
+    (Action::Write, 10),
+    (Action::Delete, 4),
+    (Action::OfflineCreateDelete, 2),
+    (Action::Expire, 2),
+    (Action::Reconnect, 6),
+    (Action::Restart, 3),
+    (Action::Switch, 2),
+    (Action::Forget, 2),
+    (Action::RemovedWrites, 1),
+    (Action::Thief, 1),
+];
 
-struct Device {
-    /// One engine per member this install signs in as.
-    engines: BTreeMap<u64, Engine>,
-    current: u64,
-    /// Op ids written and acknowledged (kept durably by the engine's state).
-    acked: BTreeSet<(u64, String)>,
-    /// What it verified last (for invariant c): member → (genesis, head seq, head hash, ring length, versions).
-    last: BTreeMap<u64, (Hash, u64, Hash, usize, BTreeMap<String, u64>)>,
+/// One account's engine on one device, its journal's file and its faults.
+struct Install {
+    engine: Engine,
+    key: [u8; 32],
+    disk: Arc<Mutex<State>>,
+    f: F,
+    /// The consumer's view: what it applied of the effects (kind/id → record), in the log it was applied under (a start over
+    /// begins another view: the old log's items are not this log's).
+    applied: BTreeMap<String, Record>,
+    applied_log: Option<[u8; 32]>,
+    /// Writes acknowledged (Ok), with the genesis they were made under: source → op id (the latest per source).
+    acked: BTreeMap<(String, String), (String, Option<[u8; 32]>)>,
+    /// What it verified last (invariant c): genesis, head seq, head hash, ring length, counters.
+    last: Option<([u8; 32], u64, [u8; 32], usize, BTreeMap<String, u64>)>,
 }
 
 fn ctx(member: u64) -> Ctx {
     Ctx { env: "production".into(), member }
 }
 
+fn journal(disk: Arc<Mutex<State>>, f: F) -> impl FnMut(&State) -> Result<(), Fail> + Send + 'static {
+    move |st: &State| {
+        let mut ff = f.lock().unwrap();
+        if ff.crashed {
+            return Err(Fail::Stopped);
+        }
+        if ff.on && ff.rng.chance(2) {
+            match ff.rng.below(3) {
+                0 => return Err(ff.crash()), // before the write
+                1 => {
+                    *disk.lock().unwrap() = st.clone(); // after the write
+                    return Err(ff.crash());
+                }
+                _ => return Err(ff.crash()), // torn: the old file stays
+            }
+        }
+        *disk.lock().unwrap() = st.clone();
+        Ok(())
+    }
+}
+
+impl Install {
+    fn new(member: u64, key: [u8; 32], seed: u64) -> Self {
+        let disk = Arc::new(Mutex::new(State::default()));
+        let f = Arc::new(Mutex::new(Faults { on: false, down: false, crashed: false, rng: Rng(seed), crashes: 0 }));
+        let mut engine = Engine::new(ctx(member), DeviceKey::from_bytes(&key), State::default());
+        engine.set_journal(journal(disk.clone(), f.clone()));
+        Install { engine, key, disk, f, applied: BTreeMap::new(), applied_log: None, acked: BTreeMap::new(), last: None }
+    }
+
+    /// The process starts again: only what the journal kept.
+    fn restart(&mut self, member: u64) {
+        let st = self.disk.lock().unwrap().clone();
+        self.engine = Engine::new(ctx(member), DeviceKey::from_bytes(&self.key), st);
+        self.engine.set_journal(journal(self.disk.clone(), self.f.clone()));
+        self.f.lock().unwrap().crashed = false;
+    }
+}
+
+struct Device {
+    installs: BTreeMap<u64, Install>,
+    current: u64,
+    /// This device's clock, ahead (or behind) the true time.
+    skew: i64,
+}
+
 struct World {
     srv: MemServer,
     devices: Vec<Device>,
     now: u64,
-    past: Past,
-    evil: Vec<(DeviceKey, Ring)>,
-    adversarial: bool,
-    /// The device whose envelopes the adversary withholds (adversarial runs, every other one).
-    victim: Option<usize>,
-    /// Residual forgeries (amendment A3) that a device took: counted, not failures.
-    residual: usize,
+    faults: bool,
     made: HashSet<[u8; 32]>,
+    /// Removals seen: (member, the removed key, the epochs it held, the server counter at its removal, the log's genesis).
+    removals: Vec<(u64, [u8; 32], usize, u64, [u8; 32])>,
     steps: usize,
     next_op: u64,
+    seed: u64,
 }
 
 impl World {
-    fn new(n: usize, adversarial: bool) -> Self {
+    fn new(n: usize, faults: bool, seed: u64) -> Self {
         let srv = MemServer::default();
-        srv.set_now(1_000_000);
+        srv.set_now(1_000_000_000);
+        let mut r = Rng(seed ^ 0x5EED);
         let devices = (0..n)
-            .map(|_| {
-                let key = DeviceKey::generate();
-                let bytes = *key.to_bytes();
-                let mut engines = BTreeMap::new();
-                engines.insert(1, Engine::new(ctx(1), key, State::default()));
-                engines.insert(2, Engine::new(ctx(2), DeviceKey::from_bytes(&bytes), State::default()));
-                Device { engines, current: 1, acked: BTreeSet::new(), last: BTreeMap::new() }
+            .map(|d| {
+                let mut installs = BTreeMap::new();
+                for member in [1u64, 2] {
+                    installs.insert(member, Install::new(member, *DeviceKey::generate().to_bytes(), seed.wrapping_mul(31).wrapping_add((d * 2) as u64 + member)));
+                }
+                let skew = r.below(12 * 3600 * 1000) as i64 - 6 * 3600 * 1000;
+                Device { installs, current: 1, skew }
             })
             .collect();
-        World { srv, devices, now: 1_000_000, past: Past::default(), evil: vec![(DeviceKey::generate(), Ring::default())], adversarial, victim: None, residual: 0, made: HashSet::new(), steps: 0, next_op: 0 }
+        World { srv, devices, now: 1_000_000_000, faults, made: HashSet::new(), removals: Vec::new(), steps: 0, next_op: 0, seed }
     }
 
-    /// One call of device `d`'s current engine, through the adversary (or not).
-    fn with<R>(&mut self, d: usize, rng: &mut Rng, f: impl FnOnce(&mut Engine, &mut dyn Server, u64) -> R) -> R {
+    fn local(&self, d: usize) -> u64 {
+        (self.now as i64 + self.devices[d].skew).max(1) as u64
+    }
+
+    /// One call of device `d`'s current engine through its faults; then its consumer applies and acknowledges the effects. A
+    /// crash restarts it from its journal.
+    fn with<R>(&mut self, d: usize, f: impl FnOnce(&mut Engine, &mut dyn Server, u64) -> Result<R, Fail>) -> Result<R, Fail> {
         let member = self.devices[d].current;
-        let id = self.devices[d].engines[&member].id();
-        let conn = self.srv.conn(&ctx(member), id);
-        let mut adv = Adv { inner: conn, rng, on: self.adversarial, victim: self.victim == Some(d), past: &mut self.past, evil: &self.evil };
-        let now = self.now;
-        let e = self.devices[d].engines.get_mut(&member).unwrap();
-        let r = f(e, &mut adv, now);
-        for (_, k) in e.made.drain(..) {
+        let now = self.local(d);
+        let ins = self.devices[d].installs.get_mut(&member).unwrap();
+        ins.f.lock().unwrap().on = self.faults;
+        let mut conn = Faulty { inner: self.srv.conn(&ctx(member), ins.engine.id()), f: ins.f.clone() };
+        let r = f(&mut ins.engine, &mut conn, now);
+        for (_, k) in ins.engine.made.drain(..) {
             self.made.insert(k);
         }
-        let retracted: Vec<String> = e.retracted.drain(..).collect();
-        if let Some(last) = self.devices[d].last.get_mut(&member) {
-            for k in retracted {
-                last.4.remove(&k);
+        if !ins.f.lock().unwrap().crashed {
+            // The consumer (as the desktop's actor): apply, then acknowledge.
+            let log = ins.engine.st.chain.as_ref().map(|c| c.genesis);
+            if log != ins.applied_log {
+                ins.applied.clear();
+                ins.applied_log = log;
             }
+            let effects = ins.engine.effects().to_vec();
+            for c in &effects {
+                let k = format!("{}/{}", c.kind, c.id);
+                match &c.record {
+                    Some(r) => ins.applied.insert(k, r.clone()),
+                    None => ins.applied.remove(&k),
+                };
+            }
+            let _ = ins.engine.ack_effects(effects.len());
+        }
+        if ins.f.lock().unwrap().crashed {
+            ins.restart(member);
         }
         r
     }
 
     fn members(&self, member: u64) -> Vec<usize> {
-        (0..self.devices.len()).filter(|d| self.devices[*d].current == member && self.devices[*d].engines[&member].member()).collect()
+        (0..self.devices.len()).filter(|d| self.devices[*d].current == member && self.devices[*d].installs[&member].engine.member()).collect()
+    }
+
+    fn engine(&self, d: usize) -> &Engine {
+        &self.devices[d].installs[&self.devices[d].current].engine
     }
 
     fn step(&mut self, rng: &mut Rng, action: Action) {
@@ -405,188 +349,221 @@ impl World {
         let n = self.devices.len();
         let d = rng.below(n as u64) as usize;
         let member = self.devices[d].current;
+        let c = ctx(member);
         match action {
             Action::Genesis => {
-                if self.srv.chain(&ctx(member)).is_none() {
-                    let _ = self.with(d, rng, |e, s, _| e.request_code(s, GrantOp::Genesis));
-                    let id = self.devices[d].engines[&member].id();
-                    if let Some(code) = self.srv.code(&ctx(member), GrantOp::Genesis, &id) {
-                        let _ = self.with(d, rng, |e, s, now| e.genesis(s, GrantOp::Genesis, &code, now));
+                if self.srv.chain(&c).is_none() {
+                    let _ = self.with(d, |e, s, _| e.request_code(s, GrantOp::Genesis));
+                    let id = self.engine(d).id();
+                    if let Some(code) = self.srv.code(&c, GrantOp::Genesis, &id) {
+                        let _ = self.with(d, |e, s, now| e.genesis(s, GrantOp::Genesis, &code, now));
                     }
                 }
             }
             Action::Pair => {
                 let approvers = self.members(member);
-                if approvers.is_empty() || self.devices[d].engines[&member].member() {
+                if approvers.is_empty() || self.engine(d).member() {
                     return;
                 }
                 let a = approvers[rng.below(approvers.len() as u64) as usize];
-                let _ = self.with(d, rng, |e, s, now| e.pair_open(s, "New one", "windows", now));
-                let sid = self.devices[d].engines[&member].st.pairings.iter().find(|p| p.role == Role::New && !p.broken).map(|p| p.sid);
+                let _ = self.with(d, |e, s, now| e.sync(s, now).map(|_| ()));
+                let _ = self.with(d, |e, s, now| e.pair_open(s, "New one", "windows", now));
+                let sid = self.engine(d).st.pairings.iter().rev().find(|p| p.role == Role::New && !p.broken && !p.done).map(|p| p.sid);
                 let Some(sid) = sid else { return };
-                let _ = self.with(a, rng, |e, s, now| e.pair_compare(s, &sid, now));
+                let _ = self.with(a, |e, s, now| e.pair_compare(s, &sid, now));
                 for _ in 0..3 {
-                    let _ = self.with(d, rng, |e, s, now| e.pair_advance(s, now));
-                    let _ = self.with(a, rng, |e, s, now| e.pair_advance(s, now));
+                    let _ = self.with(d, |e, s, now| e.pair_advance(s, now));
+                    let _ = self.with(a, |e, s, now| e.pair_advance(s, now));
                 }
-                // The person compares the two codes, and presses only when they match.
-                let new_code = self.devices[d].engines[&member].st.pairings.iter().find(|p| p.role == Role::New && p.sid == sid).and_then(|p| p.code());
-                let new_id = self.devices[d].engines[&member].id();
-                let app_code = self.devices[a].engines[&member].st.pairings.iter().find(|p| p.role == Role::Approver && p.sid == sid).and_then(|p| p.code());
-                if new_code.is_some() && new_code == app_code {
-                    let _ = self.with(d, rng, |e, s, _| e.pair_same_code(s));
-                    let _ = self.with(a, rng, |e, s, now| e.pair_add(s, &new_id, now));
-                    for _ in 0..3 {
-                        let _ = self.with(a, rng, |e, s, now| e.pair_advance(s, now));
-                        let _ = self.with(d, rng, |e, s, now| e.sync(s, now));
+                // The person compares the two codes shown, and presses on those only when they match (in either order).
+                let code_n = self.engine(d).st.pairings.iter().find(|p| p.role == Role::New && p.sid == sid).and_then(|p| p.code());
+                let code_a = self.engine(a).st.pairings.iter().find(|p| p.role == Role::Approver && p.sid == sid).and_then(|p| p.code());
+                if let (Some(cn), Some(ca)) = (code_n, code_a) {
+                    if cn == ca {
+                        if rng.chance(50) {
+                            let _ = self.with(d, |e, s, _| e.pair_same_code(s, &sid, &cn));
+                            let _ = self.with(a, |e, s, now| e.pair_add(s, &sid, &ca, now));
+                        } else {
+                            let _ = self.with(a, |e, s, now| e.pair_add(s, &sid, &ca, now));
+                            let _ = self.with(d, |e, s, _| e.pair_same_code(s, &sid, &cn));
+                        }
+                        for _ in 0..3 {
+                            let _ = self.with(a, |e, s, now| e.pair_advance(s, now));
+                            let _ = self.with(d, |e, s, now| e.pair_advance(s, now).and_then(|_| e.sync(s, now).map(|_| ())));
+                        }
                     }
                 }
             }
             Action::Remove => {
                 let ms = self.members(member);
-                if ms.len() < 2 || !self.devices[d].engines[&member].member() {
+                if ms.len() < 2 || !self.engine(d).member() {
                     return;
                 }
                 let t = ms[rng.below(ms.len() as u64) as usize];
                 if t == d {
                     return;
                 }
-                let target = self.devices[t].engines[&member].id();
-                // A removed device may now collude with the server, with the keys it held.
-                let removed = (DeviceKey::from_bytes(&self.devices[t].engines[&member].key().to_bytes()), self.devices[t].engines[&member].ring().clone());
-                let _ = self.with(d, rng, |e, s, now| e.remove(s, &target, now));
-                // Only a key really out of the log is the adversary's (a current member's key is outside the threat model).
-                if self.srv.chain(&ctx(member)).is_some_and(|c| !c.is_member(&target)) {
-                    self.evil.push(removed);
-                }
+                let target = self.engine(t).id();
+                let (key, held) = (self.devices[t].installs[&member].key, self.engine(t).ring().len());
+                let _ = self.with(d, |e, s, now| e.remove(s, &target, now));
+                self.note_removal(member, &target, key, held);
             }
             Action::Leave => {
-                if self.members(member).len() >= 2 && self.devices[d].engines[&member].member() {
-                    let k = (DeviceKey::from_bytes(&self.devices[d].engines[&member].key().to_bytes()), self.devices[d].engines[&member].ring().clone());
-                    let _ = self.with(d, rng, |e, s, now| e.leave(s, now));
-                    if self.srv.chain(&ctx(member)).is_some_and(|c| !c.is_member(&k.0.id())) {
-                        self.evil.push(k);
-                    }
+                if self.members(member).len() >= 2 && self.engine(d).member() {
+                    let (id, key, held) = (self.engine(d).id(), self.devices[d].installs[&member].key, self.engine(d).ring().len());
+                    let _ = self.with(d, |e, s, now| e.leave(s, now));
+                    self.note_removal(member, &id, key, held);
                 }
             }
             Action::Reset => {
-                if self.srv.chain(&ctx(member)).is_some() {
-                    let _ = self.with(d, rng, |e, s, _| e.request_code(s, GrantOp::Reset));
-                    let id = self.devices[d].engines[&member].id();
-                    if let Some(code) = self.srv.code(&ctx(member), GrantOp::Reset, &id) {
-                        let _ = self.with(d, rng, |e, s, now| e.genesis(s, GrantOp::Reset, &code, now));
+                if self.srv.chain(&c).is_some() {
+                    let _ = self.with(d, |e, s, _| e.request_code(s, GrantOp::Reset));
+                    let id = self.engine(d).id();
+                    if let Some(code) = self.srv.code(&c, GrantOp::Reset, &id) {
+                        let _ = self.with(d, |e, s, now| e.genesis(s, GrantOp::Reset, &code, now));
                     }
                 }
             }
             Action::ResetAnswer => {
                 if rng.chance(50) {
-                    // Time passes: a waiting start over takes effect.
                     self.now += RESET_DELAY_MS + 1;
                     self.srv.set_now(self.now);
                 } else {
                     let accept = rng.chance(50);
-                    let _ = self.with(d, rng, |e, s, now| {
-                        let _ = e.sync(s, now);
-                        e.answer_reset(s, accept)
-                    });
+                    let _ = self.with(d, |e, s, now| e.sync(s, now).map(|_| ()));
+                    // The answer is bound to the request shown (F11).
+                    if let Some(shown) = self.engine(d).st.pending_reset.clone() {
+                        let _ = self.with(d, |e, s, _| e.answer_reset(s, accept, &shown.genesis));
+                    }
                 }
             }
-            Action::Write | Action::Delete => {
-                if !self.devices[d].engines[&member].member() {
-                    return;
-                }
-                let kind = ["dismissed", "invite", "alert"][rng.below(3) as usize];
+            Action::Write | Action::Delete => self.write(d, rng, matches!(action, Action::Delete)),
+            Action::OfflineCreateDelete => {
+                // F12: a watch made and stopped while Orbiters cannot be reached.
+                let ins = self.devices[d].installs.get_mut(&member).unwrap();
+                ins.f.lock().unwrap().down = true;
                 let source = format!("m{member}-s{}", rng.below(4));
-                self.next_op += 1;
-                let op = format!("op{}", self.next_op);
-                let deleted = matches!(action, Action::Delete);
-                let body = json!({ "member": member, "n": self.next_op });
-                let ttl = 3_600_000 * (1 + rng.below(48));
-                let ok = self.with(d, rng, |e, _, now| e.write(&op, kind, &source, body, deleted, ttl, now)).is_ok();
-                if ok {
-                    self.devices[d].acked.insert((member, op));
+                self.next_op += 2;
+                let (o1, o2) = (format!("op{}", self.next_op - 1), format!("op{}", self.next_op));
+                let g = self.engine(d).st.chain.as_ref().map(|c| c.genesis);
+                for (op, del) in [(o1, false), (o2, true)] {
+                    let body = json!({ "member": member, "n": self.next_op });
+                    if self.with(d, |e, _, now| e.write(&op, "alert", &source, body, del, 3_600_000 * 24, now)).is_ok() {
+                        self.devices[d].installs.get_mut(&member).unwrap().acked.insert(("alert".into(), source.clone()), (op, g));
+                    }
                 }
-                let _ = self.with(d, rng, |e, s, now| e.flush(s, now));
+                let _ = self.with(d, |e, s, now| e.flush(s, now));
+                self.devices[d].installs.get_mut(&member).unwrap().f.lock().unwrap().down = false;
             }
             Action::Expire => {
-                self.now += 3_600_000 * rng.below(60);
+                self.now += 3_600_000 * rng.below(24 * 40);
                 self.srv.set_now(self.now);
             }
             Action::Reconnect => {
-                let _ = self.with(d, rng, |e, s, now| {
+                let _ = self.with(d, |e, s, now| {
                     e.resync();
-                    let _ = e.sync(s, now);
-                    let _ = e.pair_advance(s, now);
+                    e.sync(s, now)?;
+                    e.pair_advance(s, now)?;
                     e.flush(s, now)
                 });
             }
             Action::Restart => {
-                // The process ends: what was kept durably is all there is.
-                let st: State = serde_json::from_str(&serde_json::to_string(&self.devices[d].engines[&member].st).unwrap()).unwrap();
-                let key = DeviceKey::from_bytes(&self.devices[d].engines[&member].key().to_bytes());
-                self.devices[d].engines.insert(member, Engine::new(ctx(member), key, st));
+                let ins = self.devices[d].installs.get_mut(&member).unwrap();
+                ins.restart(member);
             }
-            Action::Switch => {
-                self.devices[d].current = if member == 1 { 2 } else { 1 };
-            }
+            Action::Switch => self.devices[d].current = if member == 1 { 2 } else { 1 },
             Action::Forget => {
-                // The person chooses to leave a stopped or removed state: this account starts again here with a new device key
-                // (a key once in a log never joins it again, A6); what it held for the account goes, by their choice.
-                let e = &self.devices[d].engines[&member];
-                if e.stopped() || e.st.status == orbiters_sync::engine::Status::Removed {
-                    self.devices[d].engines.insert(member, Engine::new(ctx(member), DeviceKey::generate(), State::default()));
-                    self.devices[d].last.remove(&member);
-                    self.devices[d].acked.retain(|(m, _)| *m != member);
+                let e = self.engine(d);
+                if e.stopped() || e.st.status == Status::Removed {
+                    let seed = self.seed.wrapping_add(self.steps as u64);
+                    self.devices[d].installs.insert(member, Install::new(member, *DeviceKey::generate().to_bytes(), seed));
                 }
+            }
+            Action::RemovedWrites => {
+                // A removed device keeps writing through the API: the server refuses it.
+                if self.engine(d).st.status == Status::Removed {
+                    self.next_op += 1;
+                    let op = format!("op{}", self.next_op);
+                    let _ = self.with(d, |e, _, now| e.write(&op, "alert", &format!("m{member}-evil"), json!({ "member": member }), false, 3_600_000, now));
+                    let _ = self.with(d, |e, s, now| e.flush(s, now));
+                }
+            }
+            Action::Thief => {
+                // Someone with only the sign-in: a key of its own, no code; asks to start over, to join, to write.
+                let thief = DeviceKey::generate();
+                let mut conn = self.srv.conn(&c, thief.id());
+                let mut e = Engine::new(c.clone(), DeviceKey::from_bytes(&thief.to_bytes()), State::default());
+                let _ = e.sync(&mut conn, self.now);
+                let _ = e.genesis(&mut conn, GrantOp::Reset, "000000", self.now);
+                let _ = e.pair_open(&mut conn, "Thief", "windows", self.now);
             }
         }
     }
 
-    /// The invariants (a), (b), (c), (f) on every device. Err: which broke.
+    fn write(&mut self, d: usize, rng: &mut Rng, deleted: bool) {
+        let member = self.devices[d].current;
+        if !self.engine(d).member() {
+            return;
+        }
+        let kind = ["dismissed", "invite", "alert"][rng.below(3) as usize];
+        let source = format!("m{member}-s{}", rng.below(4));
+        self.next_op += 1;
+        let op = format!("op{}", self.next_op);
+        let body = json!({ "member": member, "n": self.next_op });
+        let ttl = 3_600_000 * (1 + rng.below(24 * 40));
+        let g = self.engine(d).st.chain.as_ref().map(|c| c.genesis);
+        if self.with(d, |e, _, now| e.write(&op, kind, &source, body, deleted, ttl, now)).is_ok() {
+            self.devices[d].installs.get_mut(&member).unwrap().acked.insert((kind.into(), source), (op, g));
+        }
+        let _ = self.with(d, |e, s, now| e.flush(s, now));
+    }
+
+    fn note_removal(&mut self, member: u64, id: &orbiters_sync::DeviceId, key: [u8; 32], held: usize) {
+        let Some(chain) = self.srv.chain(&ctx(member)) else { return };
+        if chain.spans.get(id).is_some_and(|s| s.gone.is_some()) && !self.removals.iter().any(|r| r.1 == key) {
+            let counter = self.srv.0.lock().unwrap().accepted.iter().filter(|a| a.0.member == member).map(|a| a.1).max().unwrap_or(0);
+            self.removals.push((member, key, held, counter, chain.genesis));
+        }
+    }
+
+    /// (a), (b), (c), (f) on every device.
     fn check(&mut self) -> Result<(), String> {
-        let accepted: HashSet<(u64, String, String, u64)> = self.srv.0.lock().unwrap().accepted.iter().map(|(c, i)| (c.member, i.header.kind.clone(), i.header.id.clone(), i.header.version)).collect();
+        let accepted: BTreeMap<(u64, u64), [u8; 32]> = self.srv.0.lock().unwrap().accepted.iter().map(|(c, n, _, i, _)| ((c.member, *n), sha256(&serde_json::to_vec(i).unwrap()))).collect();
+        let accepted_items: Vec<(u64, u64, u32, [u8; 32])> = self.srv.0.lock().unwrap().accepted.iter().map(|(c, n, _, i, g)| (c.member, *n, i.header.epoch, *g)).collect();
+        // (h) an operation is applied at most once (a retry after a lost answer never applies it again over a later edit: F07).
+        {
+            let mut seen = HashSet::new();
+            for (c, n, op, _, _) in self.srv.0.lock().unwrap().accepted.iter() {
+                if !seen.insert((c.member, op.clone())) {
+                    return Err(format!("(h) member {}: operation {op} applied twice (again at counter {n})", c.member));
+                }
+            }
+        }
+        // (b) nothing new under an epoch a removed device holds (in that log).
+        for (member, _, held, at, genesis) in &self.removals {
+            if let Some((_, n, ep, _)) = accepted_items.iter().find(|(m, n, ep, g)| m == member && g == genesis && n > at && (*ep as usize) < *held) {
+                return Err(format!("(b) member {member}: item {n} accepted after a removal under epoch {ep}, which the removed device holds"));
+            }
+        }
         for (di, dev) in self.devices.iter_mut().enumerate() {
-            for (member, e) in &dev.engines {
-                // (a) keys made by engines only.
+            for (member, ins) in dev.installs.iter_mut() {
+                let e = &ins.engine;
                 for ep in 0..e.ring().len() as u32 {
-                    let k = *e.ring().get(ep).unwrap().bytes();
-                    if !self.made.contains(&k) {
+                    if !self.made.contains(e.ring().get(ep).unwrap().bytes()) {
                         return Err(format!("(a) device {di} member {member} holds a key nobody made (epoch {ep})"));
                     }
                 }
-                // (a) items: accepted from a member by the honest server; (f) under this very member.
                 for (k, slot) in &e.st.slots {
-                    {
-                        let r = slot.record.clone().unwrap_or(Record { v: 1, source: format!("m{member}-tombstone"), hlc: Hlc { ms: 0, counter: 0, device: String::new() }, deleted: true, body: json!({ "member": member }) });
-                        let (kind, id) = k.split_once('/').unwrap();
-                        if !accepted.contains(&(*member, kind.to_string(), id.to_string(), slot.version)) {
-                            // Allowed only as amendment A3's stated residual: forged by a key really removed from the log, with the
-                            // keys it held, at a position where it was a member, and — on the device's own verified log — either
-                            // no later than its removal (by version) or by a key whose removal this device has not seen yet (the
-                            // server may withhold the log; model test, seed 907).
-                            let span = slot.writer.and_then(|w| e.st.chain.as_ref().and_then(|c| c.spans.get(&w)).cloned());
-                            let removed = self.evil.iter().any(|(k, _)| Some(k.id()) == slot.writer);
-                            if removed && span.is_some_and(|s| s.gone.is_none_or(|(_, at)| slot.version / 1000 <= at)) {
-                                self.residual += 1;
-                                continue;
-                            }
-                            let span = slot.writer.and_then(|w| e.st.chain.as_ref().and_then(|c| c.spans.get(&w)).cloned());
-                            return Err(format!(
-                                "(a) device {di} member {member} holds {k} v{} the server never accepted (source {}, writer {:?} span {:?}, evil {}, own {})",
-                                slot.version,
-                                r.source,
-                                slot.writer,
-                                span,
-                                self.evil.iter().any(|(k, _)| Some(k.id()) == slot.writer),
-                                slot.writer == Some(e.id())
-                            ));
-                        }
-                        if r.body["member"] != json!(member) || !r.source.starts_with(&format!("m{member}-")) {
-                            return Err(format!("(f) device {di} member {member} holds another account's record"));
-                        }
+                    if slot.counter == 0 {
+                        continue;
+                    }
+                    if !accepted.contains_key(&(*member, slot.counter)) {
+                        return Err(format!("(a) device {di} member {member} holds {k} at counter {} the server never accepted", slot.counter));
+                    }
+                    if slot.record.as_ref().is_some_and(|r| r.body.get("member").is_some_and(|m| *m != json!(member)) || !r.source.starts_with(&format!("m{member}-"))) {
+                        return Err(format!("(f) device {di} member {member} holds another account's record"));
                     }
                 }
-                // (b) a removed device holds no key of an epoch after its removal (same log generation).
                 if let (Some(c), Some(sc)) = (e.st.chain.as_ref(), self.srv.chain(&ctx(*member))) {
                     if c.genesis == sc.genesis {
                         if let Some((gone, _)) = sc.spans.get(&e.id()).and_then(|s| s.gone) {
@@ -597,10 +574,9 @@ impl World {
                         }
                     }
                 }
-                // (c) nothing verified goes back (within one log generation).
                 if let Some(c) = e.st.chain.as_ref() {
-                    let versions: BTreeMap<String, u64> = e.st.slots.iter().map(|(k, s)| (k.clone(), s.version)).collect();
-                    if let Some((g, seq, hash, ring_len, old)) = dev.last.get(member) {
+                    let counters: BTreeMap<String, u64> = e.st.slots.iter().map(|(k, s)| (k.clone(), s.counter)).collect();
+                    if let Some((g, seq, hash, ring_len, old)) = &ins.last {
                         if *g == c.genesis {
                             if c.head_seq < *seq || c.hash_at(*seq) != Some(*hash) {
                                 return Err(format!("(c) device {di} member {member}: head went back"));
@@ -609,82 +585,95 @@ impl World {
                                 return Err(format!("(c) device {di} member {member}: keys went back"));
                             }
                             for (k, v) in old {
-                                if versions.get(k).is_some_and(|nv| nv < v) {
+                                if counters.get(k).is_none_or(|nv| nv < v) {
                                     return Err(format!("(c) device {di} member {member}: {k} went back"));
                                 }
                             }
                         }
                     }
-                    dev.last.insert(*member, (c.genesis, c.head_seq, c.head_hash, e.ring().len(), versions));
+                    ins.last = Some((c.genesis, c.head_seq, c.head_hash, e.ring().len(), counters));
                 }
             }
         }
         Ok(())
     }
 
-    /// (d): with an honest server, devices that are members catch up and agree, and nothing they acknowledged is lost.
-    fn converge(&mut self, rng: &mut Rng) -> Result<(), String> {
-        self.adversarial = false;
+    /// (d): with the faults off, the members of the current log catch up and agree, deliver what they acknowledged, and their
+    /// consumers applied what they hold.
+    fn converge(&mut self) -> Result<(), String> {
+        self.faults = false;
         for _ in 0..6 {
             for d in 0..self.devices.len() {
                 for member in [1u64, 2] {
                     self.devices[d].current = member;
-                    let _ = self.with(d, rng, |e, s, now| {
-                        // The server is honest again: every device reconnects (as the app does when its stream reopens).
+                    let _ = self.with(d, |e, s, now| {
                         e.resync();
-                        let _ = e.sync(s, now);
-                        let _ = e.flush(s, now);
-                        e.sync(s, now)
+                        e.sync(s, now)?;
+                        e.flush(s, now)?;
+                        e.sync(s, now).map(|_| ())
                     });
                 }
             }
         }
-        let accepted: HashSet<(u64, String, String, u64)> = self.srv.0.lock().unwrap().accepted.iter().map(|(c, i)| (c.member, i.header.kind.clone(), i.header.id.clone(), i.header.version)).collect();
         for member in [1u64, 2] {
             let Some(sc) = self.srv.chain(&ctx(member)) else { continue };
-            let mut views: Vec<(usize, BTreeMap<String, Option<serde_json::Value>>)> = Vec::new();
-            let mut forged = BTreeSet::new();
+            // (g) nobody stranded: a device whose key is in the roster is a member (a lost genesis answer, a lost Same code,
+            // a crash between them and the journal: F08).
             for (d, dev) in self.devices.iter().enumerate() {
-                let e = &dev.engines[&member];
+                let e = &dev.installs[&member].engine;
+                if sc.roster().contains(&e.id()) && !e.member() && !e.stopped() {
+                    let add = self.srv.log_entries(&ctx(member)).into_iter().find(|x| x.subject == e.id()).map(|x| (x.op, x.seq, x.transcript.map(|t| t[0])));
+                    let pairings: Vec<_> = e.st.pairings.iter().map(|p| (p.role, p.transcript.map(|t| t[0]), p.pressed, p.broken, p.done, p.approver.map(|a| a.to_string()[..4].to_string()))).collect();
+                    return Err(format!(
+                        "(g) device {d} member {member} is in the roster but not a member here ({:?}); own genesis {:?} log {:?}; entry {add:?}; pairings {pairings:?}",
+                        e.st.status,
+                        e.st.own_genesis.as_ref().map(|(g, _)| g.hash(&ctx(member))[0]),
+                        sc.genesis[0]
+                    ));
+                }
+            }
+            let mut views: Vec<(usize, BTreeMap<String, (bool, serde_json::Value)>)> = Vec::new();
+            for (d, dev) in self.devices.iter().enumerate() {
+                let ins = &dev.installs[&member];
+                let e = &ins.engine;
                 if !e.member() || e.st.chain.as_ref().map(|c| c.genesis) != Some(sc.genesis) {
                     continue;
                 }
-                let c = e.st.chain.as_ref().unwrap();
-                if c.head_hash != sc.head_hash {
+                if e.st.chain.as_ref().unwrap().head_hash != sc.head_hash {
                     return Err(format!("(d) device {d} member {member} did not reach the log's head"));
                 }
-                if !e.st.outbox.is_empty() {
-                    return Err(format!("(d) device {d} member {member} still holds {} unsent ops", e.st.outbox.len()));
+                if !e.st.outbox.is_empty() || !e.st.parked.is_empty() {
+                    return Err(format!("(d) device {d} member {member}: {} unsent, {} parked", e.st.outbox.len(), e.st.parked.len()));
                 }
-                for (m, op) in &dev.acked {
-                    if *m == member && !e.st.sent.contains(op) {
-                        return Err(format!("(d) device {d} member {member}: acknowledged {op} lost"));
+                for ((kind, source), (op, g)) in &ins.acked {
+                    if *g == Some(sc.genesis) && !e.st.sent.contains(op) {
+                        let disk = ins.disk.lock().unwrap();
+                        return Err(format!(
+                            "(d) device {d} member {member}: acknowledged {kind} {source} ({op}) not delivered (sent tail {:?}; disk outbox {:?}; status {:?})",
+                            e.st.sent.iter().rev().take(4).collect::<Vec<_>>(),
+                            disk.outbox.iter().map(|p| &p.op_id).collect::<Vec<_>>(),
+                            e.st.status
+                        ));
                     }
                 }
-                views.push((d, e.st.slots.iter().filter(|(_, s)| s.record.is_some()).map(|(k, s)| (k.clone(), s.record.as_ref().map(|r| r.body.clone()))).collect()));
-                // An id where a device holds a residual forgery (A3), live or expired, may legitimately differ: left out of the
-                // comparison (model test, seed 79: an expired forgery still outranks the older honest version, as it should).
-                for (k, s) in &e.st.slots {
-                    let (kind, id) = k.split_once('/').unwrap();
-                    if !accepted.contains(&(member, kind.to_string(), id.to_string(), s.version)) {
-                        forged.insert(k.clone());
-                    }
+                let live: BTreeMap<String, (bool, serde_json::Value)> = e.st.slots.iter().filter_map(|(k, s)| s.record.as_ref().map(|r| (k.clone(), (r.deleted, r.body.clone())))).collect();
+                let applied: BTreeMap<String, (bool, serde_json::Value)> = ins.applied.iter().map(|(k, r)| (k.clone(), (r.deleted, r.body.clone()))).collect();
+                if live != applied {
+                    let diff: Vec<String> = live.keys().chain(applied.keys()).filter(|k| live.get(*k) != applied.get(*k)).map(|k| {
+                        let slot = e.st.slots.get(k).map(|s| (s.counter, s.version, s.expires_at));
+                        format!("{k}: holds {:?} {slot:?}, applied {:?}, effects waiting {}", live.get(k), applied.get(k), e.st.effects.len())
+                    }).collect();
+                    return Err(format!("(d) device {d} member {member}: its consumer did not apply what it holds: {diff:?}"));
                 }
-            }
-            for (_, v) in views.iter_mut() {
-                v.retain(|k, _| !forged.contains(k));
+                views.push((d, live));
             }
             if let Some((first, v0)) = views.first() {
                 for (d, v) in &views[1..] {
                     if v != v0 {
                         let diff: Vec<String> = v0.keys().chain(v.keys()).filter(|k| v0.get(*k) != v.get(*k)).map(|k| {
-                            let at = |x: usize| self.devices[x].engines[&member].st.slots.get(k).map(|s| (s.version, s.writer.map(|w| w.to_string()[..6].to_string()), s.record.as_ref().map(|r| r.body.clone())));
-                            let stored = self.srv.stored(&ctx(member)).into_iter().find(|i| format!("{}/{}", i.header.kind, i.header.id) == *k);
-                            let judge = |x: usize| {
-                                let e = &self.devices[x].engines[&member];
-                                stored.as_ref().map(|i| (i.header.version, i.header.log_seq, i.header.epoch, i.header.expires_at, format!("{:?}", i.judge(e.st.chain.as_ref().unwrap(), e.ring())).chars().take(12).collect::<String>(), e.st.chain.as_ref().unwrap().spans.get(&i.header.writer).cloned(), e.ring().len()))
-                            };
-                            format!("{k}: {:?} vs {:?}; stored judged {:?} vs {:?}; now {}", at(*first), at(*d), judge(*first), judge(*d), self.now)
+                            let at = |x: usize| self.devices[x].installs[&member].engine.st.slots.get(k).map(|s| (s.counter, s.version, s.expires_at, s.record.as_ref().map(|r| (r.deleted, r.body.clone()))));
+                            let stored = self.srv.stored(&ctx(member)).into_iter().find(|i| format!("{}/{}", i.header.kind, i.header.id) == *k).map(|i| (i.header.version, i.header.expires_at));
+                            format!("{k}: {:?} vs {:?}; stored {stored:?}; now {}", at(*first), at(*d), self.now)
                         }).collect();
                         return Err(format!("(d) member {member}: devices {first} and {d} hold different items: {diff:?}"));
                     }
@@ -697,15 +686,13 @@ impl World {
 
 fn schedule(seed: u64, len: usize) -> Vec<Action> {
     let mut r = Rng(seed ^ 0xA5A5);
-    // Every run starts with a first device, then random actions (more writes and pairings than resets).
     let mut s = vec![Action::Genesis, Action::Pair, Action::Pair];
+    let total: u64 = ACTIONS.iter().map(|(_, w)| w).sum();
     for _ in 0..len {
-        let weights = [1, 6, 3, 2, 1, 2, 10, 4, 2, 6, 3, 2, 2];
-        let total: u64 = weights.iter().sum();
         let mut x = r.below(total);
-        for (i, w) in weights.iter().enumerate() {
-            if x < *w {
-                s.push(ACTIONS[i]);
+        for (a, w) in ACTIONS {
+            if x < w {
+                s.push(a);
                 break;
             }
             x -= w;
@@ -717,89 +704,76 @@ fn schedule(seed: u64, len: usize) -> Vec<Action> {
 #[derive(Default)]
 struct Stats {
     runs: usize,
-    adversarial: usize,
+    faulty: usize,
     steps: usize,
-    /// Runs that ended with more than one device of member 1.
-    joined: usize,
-    /// Log entries the server accepted, by op (genesis, add, remove, leave, rekey), over all runs and members.
     ops: [usize; 5],
-    /// Devices that ended stopped (history mismatch or replaced) / removed.
+    crashes: usize,
+    accepted: usize,
     stopped: usize,
     removed: usize,
-    /// Residual forgeries (A3) some device took.
-    residual: usize,
-    /// Live items the devices agreed on at the end.
     items: usize,
 }
 
-/// Runs one schedule; Err with the step that broke an invariant.
 fn run(seed: u64, actions: &[Action], stats: &mut Stats) -> Result<(), String> {
-    // Keys, nonces and ciphertexts too come from the seed: a run replays exactly.
     orbiters_sync::keys::seed_for_tests(Some(seed.wrapping_mul(0x2545_F491_4F6C_DD1D)));
     let mut rng = Rng(seed);
     let n = 2 + (seed % 3) as usize;
-    let adversarial = seed % 2 == 1;
-    let mut w = World::new(n, adversarial);
-    if adversarial && seed % 4 == 3 {
-        w.victim = Some((seed / 4 % n as u64) as usize);
-    }
+    let faults = seed % 2 == 1;
+    let mut w = World::new(n, faults, seed);
     for (i, a) in actions.iter().enumerate() {
         w.step(&mut rng, *a);
         w.check().map_err(|e| format!("step {i} ({a:?}): {e}"))?;
     }
-    // (d) after every schedule, adversarial or not: once the server is honest again, the devices still members converge.
-    w.converge(&mut rng).map_err(|e| format!("after the schedule: {e}"))?;
+    w.converge().map_err(|e| format!("after the schedule: {e}"))?;
     w.check()?;
     stats.runs += 1;
-    stats.adversarial += adversarial as usize;
+    stats.faulty += faults as usize;
     stats.steps += w.steps;
-    stats.joined += (w.devices.iter().filter(|d| d.engines[&1].member()).count() > 1) as usize;
-    stats.residual += w.residual;
+    {
+        let s = w.srv.0.lock().unwrap();
+        stats.accepted += s.accepted.len();
+    }
     for member in [1u64, 2] {
         for e in w.srv.log_entries(&ctx(member)) {
             stats.ops[e.op as usize] += 1;
         }
         for d in &w.devices {
-            let e = &d.engines[&member];
-            stats.stopped += e.stopped() as usize;
-            stats.removed += (e.st.status == orbiters_sync::engine::Status::Removed) as usize;
+            let ins = &d.installs[&member];
+            stats.crashes += ins.f.lock().unwrap().crashes;
+            stats.stopped += ins.engine.stopped() as usize;
+            stats.removed += (ins.engine.st.status == Status::Removed) as usize;
         }
     }
-    stats.items += w.devices.iter().map(|d| d.engines[&1].records("dismissed").len() + d.engines[&1].records("alert").len() + d.engines[&1].records("invite").len()).max().unwrap_or(0);
+    stats.items += w.devices.iter().map(|d| d.installs[&1].engine.st.slots.values().filter(|s| s.record.is_some()).count()).max().unwrap_or(0);
     Ok(())
 }
 
 #[test]
 fn the_model_holds_under_thousands_of_schedules() {
     let runs: u64 = std::env::var("MODEL_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(2000);
+    let len: usize = std::env::var("MODEL_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(30);
     let seeds: Vec<u64> = match std::env::var("MODEL_SEED").ok().and_then(|v| v.parse().ok()) {
         Some(s) => vec![s],
         None => (1..=runs).collect(),
     };
-    let len: usize = std::env::var("MODEL_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(30);
     let mut stats = Stats::default();
     for seed in &seeds {
         let actions = schedule(*seed, len);
-        match run(*seed, &actions, &mut stats) {
-            Ok(()) => {}
-            Err(e) => {
-                // Shrink: the shortest failing prefix.
-                let mut short = actions.len();
-                for len in 1..actions.len() {
-                    if run(*seed, &actions[..len], &mut Stats::default()).is_err() {
-                        short = len;
-                        break;
-                    }
+        if let Err(e) = run(*seed, &actions, &mut stats) {
+            let mut short = actions.len();
+            for l in 1..actions.len() {
+                if run(*seed, &actions[..l], &mut Stats::default()).is_err() {
+                    short = l;
+                    break;
                 }
-                panic!("seed {seed} broke an invariant: {e}\nshortest failing prefix ({short} actions): {:?}", &actions[..short]);
             }
+            panic!("seed {seed} broke an invariant: {e}\nshortest failing prefix ({short} actions): {:?}", &actions[..short]);
         }
     }
     let s = &stats;
     println!(
-        "model: {} runs ({} adversarial), {} steps; log entries genesis {} add {} remove {} leave {} rekey {}; {} runs ended with several devices; devices stopped {}, removed {}; residual forgeries taken {}; items agreed {}",
-        s.runs, s.adversarial, s.steps, s.ops[0], s.ops[1], s.ops[2], s.ops[3], s.ops[4], s.joined, s.stopped, s.removed, s.residual, s.items
+        "model: {} runs ({} with faults), {} steps; crashes {}; items accepted {}; log entries genesis {} add {} remove {} leave {} rekey {}; devices stopped {}, removed {}; live items at the end {}",
+        s.runs, s.faulty, s.steps, s.crashes, s.accepted, s.ops[0], s.ops[1], s.ops[2], s.ops[3], s.ops[4], s.stopped, s.removed, s.items
     );
-    // The schedules exercise the protocol: devices added in most runs' final logs, and every other op seen.
-    assert!(s.ops[1] * 2 > s.runs && s.ops[2] > 0 && s.ops[3] > 0 && s.ops[4] > 0 && s.residual > 0, "the schedules do not exercise the protocol");
+    assert!(s.ops[1] * 2 > s.runs && s.ops[2] > 0 && s.ops[3] > 0 && s.ops[4] > 0 && (s.crashes > 0 || s.faulty == 0), "the schedules do not exercise the protocol");
 }

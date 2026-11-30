@@ -423,7 +423,8 @@ fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
         gpu_choice: gpu_integrated.is_some(),
         gpu_split: gpu_integrated == Some(false),
         avatar_gun: snap.settings.avatar_gun.changed_once,
-        devices: snap.devices.state != crate::devices::State::Absent,
+        // Offered by Orbiters, or switched on (so it can always be turned off: F14).
+        devices: super::settings_devices::offered_or_on(&snap.devices, snap.settings.devices.sync),
     }
 }
 

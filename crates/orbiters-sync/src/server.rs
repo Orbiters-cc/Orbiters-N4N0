@@ -19,6 +19,9 @@ pub enum Fail {
     Refused(String),
     /// Nothing answered.
     Unreachable,
+    /// This device's state could not be kept before the step that needed it (a disk refusing a write), or — in the model
+    /// test — the process stopped there. Nothing after that point was done.
+    Stopped,
 }
 
 impl std::fmt::Display for Fail {
@@ -27,6 +30,7 @@ impl std::fmt::Display for Fail {
             Fail::Conflict(_) => f.write_str("conflict"),
             Fail::Refused(c) => write!(f, "refused: {c}"),
             Fail::Unreachable => f.write_str("unreachable"),
+            Fail::Stopped => f.write_str("stopped"),
         }
     }
 }
@@ -52,6 +56,9 @@ pub struct LogView {
     pub entries: Vec<Entry>,
     #[serde(default)]
     pub pending_reset: Option<PendingReset>,
+    /// The server's clock (Unix ms) when it answered: devices judge expiry by it, never by their own (DESIGN-V2 A16).
+    #[serde(default)]
+    pub now: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +67,17 @@ pub struct Page {
     pub items: Vec<(u64, Item)>,
     pub cursor: u64,
     pub more: bool,
+    #[serde(default)]
+    pub now: u64,
+}
+
+/// A write the server took: its change counter, and whether this operation id had been taken before (a retry after a lost
+/// answer: nothing was written again).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Put {
+    pub counter: u64,
+    #[serde(default)]
+    pub replay: bool,
 }
 
 /// What a one-time code confirms (amendment A4).
@@ -95,8 +113,9 @@ pub trait Server {
     /// The envelopes sealed to this device.
     fn envelopes(&mut self) -> Result<Vec<Envelope>, Fail>;
     fn items(&mut self, after: u64) -> Result<Page, Fail>;
-    /// Writes `item` if what is stored for its id has version `expected` (0: none).
-    fn put(&mut self, expected: u64, item: &Item) -> Result<(), Fail>;
+    /// Writes `item` (version `expected + 1`) if what is stored for its id has version `expected` (0: none), once per `op`: the
+    /// same operation id again answers its first receipt without writing.
+    fn put(&mut self, expected: u64, item: &Item, op: &str) -> Result<Put, Fail>;
     /// Opens this (not yet member) device's pairing session; any earlier one of it is cancelled.
     fn pairing_open(&mut self, name: &str, platform: &str) -> Result<Session, Fail>;
     /// The sessions this device takes part in or may approve.

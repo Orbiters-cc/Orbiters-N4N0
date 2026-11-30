@@ -55,14 +55,14 @@ fn pair(srv: &MemServer, a: &mut Dev, n: &mut Dev, now: u64, add_first: bool) {
     assert_eq!(code_n, code_a, "both devices show the same code");
     let nid = n.e.id();
     if add_first {
-        a.e.pair_add(&mut ca, &nid, now).unwrap();
+        a.e.pair_add(&mut ca, &sid, &code_a, now).unwrap();
         // Nothing exists yet: no stranded device.
         assert!(!srv.chain(&ctx()).unwrap().spans.contains_key(&nid));
-        n.e.pair_same_code(&mut cn).unwrap();
+        n.e.pair_same_code(&mut cn, &sid, &code_n).unwrap();
         a.e.pair_advance(&mut ca, now).unwrap();
     } else {
-        n.e.pair_same_code(&mut cn).unwrap();
-        a.e.pair_add(&mut ca, &nid, now).unwrap();
+        n.e.pair_same_code(&mut cn, &sid, &code_n).unwrap();
+        a.e.pair_add(&mut ca, &sid, &code_a, now).unwrap();
     }
     n.e.sync(&mut cn, now).unwrap();
     assert!(n.e.ready(), "the new device is a member with the key");
@@ -175,8 +175,8 @@ fn a_rolled_back_or_forked_log_stops_a_device_and_keeps_its_data() {
         fn items(&mut self, after: u64) -> Result<orbiters_sync::server::Page, orbiters_sync::server::Fail> {
             self.0.items(after)
         }
-        fn put(&mut self, e: u64, i: &orbiters_sync::wire::Item) -> Result<(), orbiters_sync::server::Fail> {
-            self.0.put(e, i)
+        fn put(&mut self, e: u64, i: &orbiters_sync::wire::Item, op: &str) -> Result<orbiters_sync::server::Put, orbiters_sync::server::Fail> {
+            self.0.put(e, i, op)
         }
         fn pairing_open(&mut self, n: &str, p: &str) -> Result<orbiters_sync::pairing::Session, orbiters_sync::server::Fail> {
             self.0.pairing_open(n, p)
@@ -197,7 +197,7 @@ fn a_rolled_back_or_forked_log_stops_a_device_and_keeps_its_data() {
     b.sync(&srv, now);
     assert_eq!(b.e.records("dismissed").len(), 1);
     // The server now shows the log as it was before b was added (a rollback): b stops, keeps its data.
-    let old = LogView { genesis: srv.chain(&ctx()).map(|c| c.genesis), entries: srv.log_entries(&ctx())[..1].to_vec(), pending_reset: None };
+    let old = LogView { genesis: srv.chain(&ctx()).map(|c| c.genesis), entries: srv.log_entries(&ctx())[..1].to_vec(), pending_reset: None, now: 0 };
     let mut rolled = Old(b.conn(&srv), LogView { entries: old.entries[1..].to_vec(), ..old.clone() });
     // Asked from b's head (seq 1), an empty answer is no rollback; one showing a different entry at a seq b holds is.
     b.e.sync(&mut rolled, now).unwrap();
@@ -231,7 +231,8 @@ fn a_start_over_waits_a_day_unless_a_member_says_otherwise() {
     assert!(a.e.st.pending_reset.is_some(), "members see it at once");
     assert!(!x.e.member(), "not effective yet");
     // "This was not me": cancelled.
-    a.e.answer_reset(&mut a.conn(&srv), false).unwrap();
+    let shown = a.e.st.pending_reset.clone().unwrap().genesis;
+    a.e.answer_reset(&mut a.conn(&srv), false, &shown).unwrap();
     now += RESET_DELAY_MS + 1;
     srv.set_now(now);
     x.sync(&srv, now);
@@ -252,7 +253,8 @@ fn a_start_over_waits_a_day_unless_a_member_says_otherwise() {
     let mut z = Dev::new();
     reset(&srv, &mut z, now);
     y.sync(&srv, now);
-    y.e.answer_reset(&mut y.conn(&srv), true).unwrap();
+    let shown = y.e.st.pending_reset.clone().unwrap().genesis;
+    y.e.answer_reset(&mut y.conn(&srv), true, &shown).unwrap();
     z.sync(&srv, now);
     assert!(z.e.ready());
 }

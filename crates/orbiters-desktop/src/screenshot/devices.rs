@@ -1,4 +1,4 @@
-//! `--only devices-off,devices-first,devices-first-code,devices-join,devices-member,devices-links,devices-reset,devices-mismatch,devices-unavailable`:
+//! `--only devices-off,devices-not-offered,devices-first,devices-first-code,devices-join,devices-member,devices-links,devices-reset,devices-mismatch,devices-unavailable`:
 //! Settings, Account, My devices (stream F of 2026-11-30, protocol v2), on made-up devices: off; the first
 //! device (the code to send, then to type); this device asking to join (the code both show, Same code); a member with a device
 //! asking to join and another compared; a start over waiting with "This was not me"; the history-mismatch stop; and Orbiters
@@ -32,8 +32,10 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         snapshot.devices = devices;
         Scenario { name, page: Page::Settings, snapshot, frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
     };
-    let status = |state: State| Status { state, generation: 1, this_id: "this".into(), this_name: "Desk PC".into(), ..Default::default() };
-    scenarios.push(scene("devices-off", false, Status::default()));
+    let status = |state: State| Status { state, generation: 1, this_id: "this".into(), this_name: "Desk PC".into(), offered: Some(true), ..Default::default() };
+    scenarios.push(scene("devices-off", false, Status { offered: Some(true), ..Default::default() }));
+    // Switched on where Orbiters does not offer it: the switch stays, to be turned off (F14).
+    scenarios.push(scene("devices-not-offered", true, Status { state: State::Absent, offered: Some(false), ..Default::default() }));
     scenarios.push(scene("devices-first", true, status(State::NoLog)));
     scenarios.push(scene("devices-first-code", true, Status { code_for: Some(CodeOp::Genesis), ..status(State::NoLog) }));
     let joining = Joining { sid: "s1".into(), approver: Some("Travel laptop".into()), code: Some("105274".into()), confirmed: false, broken: false };
@@ -43,7 +45,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         Request { sid: "s3".into(), id: "other".into(), name: "Studio PC".into(), platform: "windows".into(), code: None, comparing: false, added: false },
     ];
     scenarios.push(scene("devices-member", true, Status { devices: vec![laptop()], requests, not_synced: 3, ..status(State::Member) }));
-    let reset = ResetView { name: "Unknown PC".into(), short_id: "Xq3v9A".into(), effective_at: 1_764_590_400_000, own: false };
+    let reset = ResetView { name: "Unknown PC".into(), short_id: "Xq3v9A".into(), effective_at: 1_796_126_400_000, own: false, genesis: "g".into() };
     scenarios.push(scene("devices-reset", true, Status { devices: vec![laptop()], reset: Some(reset), ..status(State::Member) }));
     // The direct link (experimental) on: one quiet line a device, this one only calling out.
     let linked = |id: &str, name: &str, platform: &str, link: LinkLine| Shown { id: id.into(), name: name.into(), platform: platform.into(), link: Some(link) };

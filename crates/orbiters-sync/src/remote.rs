@@ -7,7 +7,7 @@ use crate::ids::{b64u, DeviceId};
 use crate::keys::{DeviceKey, Sig};
 use crate::log::Entry;
 use crate::pairing::Session;
-use crate::server::{Fail, GrantOp, LogView, Page, Server, Step};
+use crate::server::{Fail, GrantOp, LogView, Page, Put, Server, Step};
 use crate::wire::{Envelope, Item};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -109,6 +109,15 @@ impl<T: Transport> Remote<T> {
     }
 }
 
+/// A mutation's answer must say it was done (S09): anything else is as if nothing answered.
+fn ok(v: Value) -> Result<(), Fail> {
+    if v["ok"].as_bool() == Some(true) {
+        Ok(())
+    } else {
+        Err(Fail::Unreachable)
+    }
+}
+
 fn step_name(step: &Step) -> (&'static str, Value) {
     match step {
         Step::Commit(h) => ("commit", json!(b64u(h))),
@@ -126,12 +135,12 @@ impl<T: Transport> Server for Remote<T> {
     }
 
     fn append(&mut self, entries: &[Entry], envelopes: &[Envelope], pairing: Option<&[u8; 16]>) -> Result<(), Fail> {
-        self.call::<Value>("POST", "/log", Some(json!({ "entries": entries, "envelopes": envelopes, "pairing": pairing.map(|p| b64u(p)) }))).map(|_| ())
+        self.call::<Value>("POST", "/log", Some(json!({ "entries": entries, "envelopes": envelopes, "pairing": pairing.map(|p| b64u(p)) }))).and_then(ok)
     }
 
     fn genesis(&mut self, entry: &Entry, envelope: &Envelope, op: GrantOp, code: &str) -> Result<(), Fail> {
         let name = (!self.name.is_empty()).then(|| self.name.clone());
-        self.call::<Value>("POST", "/genesis", Some(json!({ "entry": entry, "envelope": envelope, "op": op, "code": code, "name": name }))).map(|_| ())
+        self.call::<Value>("POST", "/genesis", Some(json!({ "entry": entry, "envelope": envelope, "op": op, "code": code, "name": name }))).and_then(ok)
     }
 
     fn request_code(&mut self, op: GrantOp) -> Result<(), Fail> {
@@ -139,11 +148,11 @@ impl<T: Transport> Server for Remote<T> {
         if !self.name.is_empty() {
             body["name"] = json!(self.name);
         }
-        self.call::<Value>("POST", "/codes", Some(body)).map(|_| ())
+        self.call::<Value>("POST", "/codes", Some(body)).and_then(ok)
     }
 
     fn answer_reset(&mut self, accept: bool, genesis: &Hash, sig: &Sig) -> Result<(), Fail> {
-        self.call::<Value>("POST", "/reset/answer", Some(json!({ "accept": accept, "genesis": b64u(genesis), "sig": b64u(sig) }))).map(|_| ())
+        self.call::<Value>("POST", "/reset/answer", Some(json!({ "accept": accept, "genesis": b64u(genesis), "sig": b64u(sig) }))).and_then(ok)
     }
 
     fn envelopes(&mut self) -> Result<Vec<Envelope>, Fail> {
@@ -155,8 +164,9 @@ impl<T: Transport> Server for Remote<T> {
         self.call("GET", &format!("/items?after={after}"), None)
     }
 
-    fn put(&mut self, expected: u64, item: &Item) -> Result<(), Fail> {
-        self.call::<Value>("PUT", "/items", Some(json!({ "expected": expected, "item": item }))).map(|_| ())
+    /// A typed receipt or nothing (S09): an answer that is not one keeps the operation queued.
+    fn put(&mut self, expected: u64, item: &Item, op: &str) -> Result<Put, Fail> {
+        self.call::<Put>("PUT", "/items", Some(json!({ "expected": expected, "item": item, "op": op })))
     }
 
     fn pairing_open(&mut self, name: &str, platform: &str) -> Result<Session, Fail> {
@@ -170,7 +180,7 @@ impl<T: Transport> Server for Remote<T> {
 
     fn pairing_step(&mut self, session: &[u8; 16], step: Step) -> Result<(), Fail> {
         let (name, value) = step_name(&step);
-        self.call::<Value>("POST", &format!("/pairings/{}/{name}", b64u(session)), Some(json!({ "value": value }))).map(|_| ())
+        self.call::<Value>("POST", &format!("/pairings/{}/{name}", b64u(session)), Some(json!({ "value": value }))).and_then(ok)
     }
 }
 

@@ -10,7 +10,6 @@
 
 pub mod enc;
 pub mod engine;
-pub mod hlc;
 pub mod ids;
 pub mod keys;
 pub mod link;

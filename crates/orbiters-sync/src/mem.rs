@@ -6,7 +6,7 @@ use crate::ids::DeviceId;
 use crate::keys::{verify, Sig};
 use crate::log::{Chain, Ctx, Entry, Op, Refused};
 use crate::pairing::{self, PairState, Session};
-use crate::server::{reset_answer_bytes, Fail, GrantOp, LogView, Page, PendingReset, Server, Step};
+use crate::server::{reset_answer_bytes, Fail, GrantOp, LogView, Page, PendingReset, Put, Server, Step};
 use crate::wire::{Envelope, Item, MAX_ITEM};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -14,6 +14,13 @@ use std::sync::{Arc, Mutex};
 pub const PAIRING_MS: u64 = 10 * 60 * 1000;
 pub const RESET_DELAY_MS: u64 = 24 * 3600 * 1000;
 pub const MAX_ITEMS: usize = 2000;
+/// The longest life an item may ask for (the server's clock).
+pub const TTL_MOST: u64 = 30 * 24 * 3600 * 1000;
+/// Operation ids remembered per member (their receipts).
+pub const RECEIPTS: usize = 4000;
+/// An expired item stays (served, marked expired by its own life) this long after it expired: a device that saw only an
+/// older version learns of the newer one before the older one could outlive it (model test, seed 31).
+pub const RETAIN_MS: u64 = 30 * 24 * 3600 * 1000;
 
 #[derive(Clone)]
 struct Pending {
@@ -32,6 +39,8 @@ struct Member {
     pairings: BTreeMap<[u8; 16], (Session, u64)>,
     reset: Option<Pending>,
     codes: BTreeMap<(GrantOp, DeviceId), String>,
+    /// Operation id → the counter its write got, in order of arrival (bounded).
+    receipts: Vec<(String, u64)>,
 }
 
 #[derive(Default)]
@@ -39,8 +48,9 @@ pub struct State {
     members: BTreeMap<Ctx, Member>,
     pub now: u64,
     next: u64,
-    /// Every item version ever accepted, by member: the model test's ground truth of what members wrote.
-    pub accepted: Vec<(Ctx, Item)>,
+    /// Every item version ever accepted, by member, with its counter, operation id and the log's genesis then: the model
+    /// test's ground truth.
+    pub accepted: Vec<(Ctx, u64, String, Item, Hash)>,
 }
 
 #[derive(Clone, Default)]
@@ -105,6 +115,8 @@ impl State {
             let p = m.reset.take().unwrap();
             install(m, ctx, p.entry, p.envelope);
         }
+        // Items expired for a month go, as the database's sweep does (the counter stays: what comes next is higher).
+        m.items.retain(|_, (_, i)| i.header.expires_at.saturating_add(RETAIN_MS) > now);
         m.pairings.retain(|_, (s, at)| {
             if now.saturating_sub(*at) > PAIRING_MS && !matches!(s.state, PairState::Done | PairState::Cancelled) {
                 s.state = PairState::Expired;
@@ -117,7 +129,7 @@ impl State {
 /// A new log replaces whatever was there: its entries, envelopes, items and sessions go.
 fn install(m: &mut Member, ctx: &Ctx, entry: Entry, envelope: Envelope) {
     let chain = Chain::start(ctx, &entry).expect("checked before");
-    *m = Member { codes: std::mem::take(&mut m.codes), counter: m.counter, ..Member::default() };
+    *m = Member { codes: std::mem::take(&mut m.codes), counter: m.counter, receipts: std::mem::take(&mut m.receipts), ..Member::default() };
     m.entries = vec![entry];
     m.chain = Some(chain);
     m.envelopes = vec![envelope];
@@ -127,9 +139,11 @@ impl Server for Conn {
     fn log(&mut self, after: Option<u64>) -> Result<LogView, Fail> {
         let mut s = self.srv.0.lock().unwrap();
         s.settle(&self.ctx);
+        let now = s.now;
         let m = s.member(&self.ctx);
         let from = after.map_or(0, |a| a + 1) as usize;
         Ok(LogView {
+            now,
             genesis: m.chain.as_ref().map(|c| c.genesis),
             entries: m.entries.iter().skip(from).cloned().collect(),
             pending_reset: m.reset.as_ref().map(|p| PendingReset { by: p.entry.by, name: String::new(), genesis: p.entry.hash(&self.ctx), effective_at: p.effective_at }),
@@ -143,7 +157,11 @@ impl Server for Conn {
         let me = self.device;
         let m = s.member(&ctx);
         let Some(chain) = m.chain.as_ref() else { return Err(refused("no_log")) };
-        let first = entries.first().ok_or_else(|| refused("bad_request"))?;
+        // One entry per append: each entry's own obligations (envelopes, pairing) are checked.
+        if entries.len() != 1 {
+            return Err(refused("bad_request"));
+        }
+        let first = &entries[0];
         if first.seq != chain.head_seq + 1 || first.prev != chain.head_hash {
             return Err(Fail::Conflict(None));
         }
@@ -264,35 +282,58 @@ impl Server for Conn {
         let more = all.len() > 50;
         all.truncate(50);
         let cursor = all.last().map_or(after, |(c, _)| *c);
-        Ok(Page { items: all, cursor, more })
+        Ok(Page { items: all, cursor, more, now: s.now })
     }
 
-    fn put(&mut self, expected: u64, item: &Item) -> Result<(), Fail> {
+    fn put(&mut self, expected: u64, item: &Item, op: &str) -> Result<Put, Fail> {
         let mut s = self.srv.0.lock().unwrap();
         s.settle(&self.ctx);
         let ctx = self.ctx.clone();
         let me = self.device;
+        let now = s.now;
         let m = s.member(&ctx);
+        // The same operation again: its first receipt, nothing written.
+        if let Some((_, c)) = m.receipts.iter().find(|(o, _)| o == op) {
+            return Ok(Put { counter: *c, replay: true });
+        }
         let Some(chain) = m.chain.as_ref() else { return Err(refused("not_member")) };
         let h = &item.header;
-        // The server checks what it can without the keys: the writer is the caller, a member now and at its position, signed.
+        // The writer is the caller, a member now, writing under the CURRENT epoch with no rekey owed (F03), signed.
         let sig_ok = verify(&h.writer, &crate::enc::Enc::new("orbiters-item-sig/2").bytes(&h.bytes(&ctx)).bytes(&crate::enc::sha256(&item.ciphertext)).done(), &item.sig);
-        if h.writer != me || !chain.is_member(&me) || !sig_ok || h.log_seq > chain.head_seq || chain.epoch_at(h.log_seq) != Some(h.epoch) || item.ciphertext.len() > MAX_ITEM {
+        if h.writer != me || !chain.is_member(&me) || !sig_ok || h.log_seq > chain.head_seq || chain.epoch_at(h.log_seq) != Some(h.epoch) {
             return Err(refused("not_member"));
+        }
+        if h.epoch != chain.epoch() {
+            return Err(refused("stale_epoch"));
+        }
+        if !chain.awaiting_rekey.is_empty() {
+            return Err(refused("rekey_pending"));
+        }
+        if item.ciphertext.len() > MAX_ITEM {
+            return Err(refused("item_too_large"));
+        }
+        if h.expires_at > now + TTL_MOST || h.expires_at <= now {
+            return Err(refused("expiry"));
         }
         let key = (h.kind.clone(), h.id.clone());
         let stored = m.items.get(&key).map(|(_, i)| i.header.version).unwrap_or(0);
-        if stored != expected || h.version <= stored {
+        if stored != expected || h.version != expected + 1 {
             return Err(Fail::Conflict(m.items.get(&key).map(|(_, i)| Box::new(i.clone()))));
         }
-        if !m.items.contains_key(&key) && m.items.len() >= MAX_ITEMS {
+        let live = m.items.values().filter(|(_, i)| i.header.expires_at > now).count();
+        if !m.items.get(&key).is_some_and(|(_, i)| i.header.expires_at > now) && live >= MAX_ITEMS {
             return Err(refused("mailbox_full"));
         }
+        let genesis = chain.genesis;
         m.counter += 1;
         let c = m.counter;
         m.items.insert(key, (c, item.clone()));
-        s.accepted.push((ctx, item.clone()));
-        Ok(())
+        m.receipts.push((op.to_string(), c));
+        if m.receipts.len() > RECEIPTS {
+            m.receipts.remove(0);
+        }
+        s.accepted.push((ctx, c, op.to_string(), item.clone(), genesis));
+        Ok(Put { counter: c, replay: false })
     }
 
     fn pairing_open(&mut self, name: &str, platform: &str) -> Result<Session, Fail> {
@@ -337,6 +378,11 @@ impl Server for Conn {
         let member = m.chain.as_ref().is_some_and(|c| c.is_member(&me));
         let Some((sess, _)) = m.pairings.get_mut(sid) else { return Err(refused("not_found")) };
         use PairState::*;
+        // Only a participant moves a session, or cancels it by a wrong step (S10): the new device, its approver, or a member
+        // before anyone committed.
+        if me != sess.new_device && sess.approver != Some(me) && !(member && sess.approver.is_none()) {
+            return Err(refused("not_participant"));
+        }
         // A finished session stays as it ended.
         if matches!(sess.state, Done | Cancelled | Expired) {
             return Err(refused("pairing_order"));

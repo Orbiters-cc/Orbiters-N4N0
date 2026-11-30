@@ -88,7 +88,8 @@ impl Envelope {
 pub struct Header {
     pub kind: String,
     pub id: String,
-    /// Strictly increasing per id, never reused (amendment A5).
+    /// The server's compare-and-set sequence of this id (the stored version + 1); the order of versions is the server's change
+    /// counter (A16).
     pub version: u64,
     pub epoch: u32,
     /// Unix ms.
@@ -178,9 +179,10 @@ impl Item {
         if !verify(&h.writer, &sig_bytes(ctx, h, &self.ciphertext), &self.sig) || !chain.member_at(&h.writer, h.log_seq) || chain.epoch_at(h.log_seq) != Some(h.epoch) {
             return Verdict::Invalid;
         }
-        // A writer removed (or gone) since: only what it wrote before, by its own clock's version (A3, A5).
-        if let Some((gone_seq, gone_at)) = chain.spans.get(&h.writer).and_then(|s| s.gone) {
-            if h.log_seq >= gone_seq || h.version / 1000 > gone_at {
+        // A writer removed (or gone) since: only what it wrote at a position before (A3, by position only: the honest server
+        // refuses a non-member's writes, A15, and no clock is compared, A16).
+        if let Some((gone_seq, _)) = chain.spans.get(&h.writer).and_then(|s| s.gone) {
+            if h.log_seq >= gone_seq {
                 return Verdict::Invalid;
             }
         }
@@ -243,6 +245,6 @@ mod tests {
         chain.extend(&Entry::make(&ctx, &a, 2, chain.head_hash, Op::Remove, b.id(), None, 1, 2, Some([5; 32]))).unwrap();
         assert!(matches!(before.judge(&chain, &ring), Verdict::Valid(_)));
         let late = Item::seal(&ctx, &b, &chain, &ring.next(), "alert", "y", 9_000, 99, Some(b"late")).unwrap();
-        assert_eq!(late.judge(&chain, &ring.next()), Verdict::Invalid);
+        assert_eq!(late.judge(&chain, &ring.next()), Verdict::Invalid, "written at a position after its removal");
     }
 }

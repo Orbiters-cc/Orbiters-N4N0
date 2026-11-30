@@ -68,8 +68,8 @@ impl Server for Flaky {
     fn items(&mut self, after: u64) -> Result<orbiters_sync::server::Page, Fail> {
         up!(self, self.conn.items(after))
     }
-    fn put(&mut self, expected: u64, item: &orbiters_sync::wire::Item) -> Result<(), Fail> {
-        up!(self, self.conn.put(expected, item))
+    fn put(&mut self, expected: u64, item: &orbiters_sync::wire::Item, op: &str) -> Result<orbiters_sync::server::Put, Fail> {
+        up!(self, self.conn.put(expected, item, op))
     }
     fn pairing_open(&mut self, name: &str, platform: &str) -> Result<Session, Fail> {
         up!(self, self.conn.pairing_open(name, platform))
@@ -101,6 +101,10 @@ struct Dev {
 
 impl Dev {
     fn new(srv: &MemServer) -> Self {
+        // The reference server's clock: real time (lifetimes are judged by it).
+        if srv.0.lock().unwrap().now == 0 {
+            srv.set_now(super::super::unix_ms());
+        }
         let ctl = controller();
         let down = Arc::new(AtomicBool::new(false));
         let (srv2, down2) = (srv.clone(), down.clone());
@@ -158,14 +162,16 @@ fn join(a: &mut Dev, n: &mut Dev, add_first: bool) {
     let theirs = a.status().requests.into_iter().find(|r| r.sid == request.sid).unwrap().code.expect("compared");
     let mine = n.status().joining.unwrap().code.expect("compared");
     assert_eq!(mine, theirs, "both devices show the same code");
-    let id = n.actor.engine.id().to_string();
+    // The presses carry the pairing and the code they were shown (F11).
+    let add = Action::Add { sid: request.sid.clone(), code: theirs.clone() };
+    let same = Action::SameCode { sid: n.status().joining.unwrap().sid, code: mine.clone() };
     if add_first {
-        a.press(Action::Add(id));
+        a.press(add);
         assert_ne!(n.status().state, State::Member, "nothing exists before the new device confirmed");
-        n.press(Action::SameCode);
+        n.press(same);
     } else {
-        n.press(Action::SameCode);
-        a.press(Action::Add(id));
+        n.press(same);
+        a.press(add);
     }
     a.pump();
     n.pump();
@@ -237,7 +243,11 @@ fn an_invite_received_on_one_shows_on_the_other_and_a_hide_on_either_hides_it_on
     b.pump();
     a.pump();
     assert!(a.ctl.view().launcher.invites.is_empty());
-    assert_eq!(a.actor.intents.iter().map(|i| i.invite.as_str()).collect::<Vec<_>>(), ["not_1"]);
+    assert_eq!(a.actor.intents.locked().iter().map(|i| i.invite.as_str()).collect::<Vec<_>>(), ["not_1"]);
+    // The hide carried the VRChat account it was made under, taken where it happened (F12).
+    let record = a.actor.engine.record("invite", "not_1").cloned().unwrap();
+    assert!(record.deleted);
+    assert_eq!(record.body["account"], ACCOUNT);
 }
 
 #[test]
@@ -292,7 +302,10 @@ fn a_start_over_from_another_device_is_shown_with_its_answer_and_this_was_not_me
     assert!(b.status().reset.is_some());
     let shown = x.status().reset.map(|r| r.own);
     assert_ne!(shown, Some(false), "not shown to the asking device as someone else's");
-    a.press(Action::AnswerReset(false));
+    // An answer names the request it was shown: another one is refused (F11).
+    a.press(Action::AnswerReset { accept: true, genesis: orbiters_sync::ids::b64u(&[7; 32]) });
+    assert!(a.status().reset.is_some(), "a request not shown is not answered");
+    a.press(Action::AnswerReset { accept: false, genesis: reset.genesis.clone() });
     b.pump();
     assert_eq!(b.status().reset, None);
     x.pump();
@@ -310,13 +323,13 @@ fn a_change_made_while_orbiters_is_unreachable_is_kept_and_sent_after_a_restart(
     a.pump();
     assert_eq!(a.status().not_synced, 1, "kept, and said not synced yet");
     // The process ends: only the kept file survives (its contents, as written).
-    let file = File { account: a.actor.account.clone(), key: b64(a.actor.engine.key().to_bytes().as_ref()), state: a.actor.engine.st.clone(), intents: a.actor.intents.clone() };
+    let file = File { account: a.actor.account.clone(), key: b64(a.actor.engine.key().to_bytes().as_ref()), state: a.actor.engine.st.clone(), intents: a.actor.intents.locked().clone() };
     let file: File = serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
     let down = a.down.clone();
     let srv2 = srv.clone();
     let make: MakeLink = Box::new(move |key: &DeviceKey| Box::new(Flaky { conn: srv2.conn(&ctx(), key.id()), down: down.clone() }) as Box<dyn Link>);
     let generation = a.actor.generation;
-    a.actor = Actor::new(a.ctl.clone(), a.actor.account.clone(), ctx(), generation, make, Some(file));
+    a.actor = Actor::new(a.ctl.clone(), a.actor.account.clone(), ctx(), generation, make, Some(file), Arc::new(Mutex::new(None)));
     a.down.store(false, Ordering::SeqCst);
     a.pump();
     assert_eq!(a.status().not_synced, 0);
@@ -358,6 +371,28 @@ fn a_removed_device_says_so_and_starts_again_with_a_new_key() {
     assert_ne!(b.actor.engine.id(), old, "a removed key is never used again");
     assert_eq!(b.status().state, State::Outside);
     join(&mut a, &mut b, false);
+}
+
+#[test]
+fn an_actor_that_is_not_the_current_one_any_more_changes_nothing_outside_itself() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let boop = Boop { id: "bp_7".into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 };
+    b.ctl.update(|s| s.launcher.boops = vec![boop]);
+    a.ctl.devices_dismissed("bp_7");
+    a.pump();
+    // b's account was switched meanwhile (another actor is current): b's old actor reads the change but applies nothing; the
+    // effect waits in its state for the actor that comes next (F04, F06).
+    let generation = b.actor.generation;
+    b.ctl.devices.locked().actor.as_mut().unwrap().generation = generation + 1;
+    b.pump();
+    assert_eq!(b.ctl.view().launcher.boops.len(), 1, "nothing applied by a stale actor");
+    assert!(!b.actor.engine.effects().is_empty(), "kept for the next one");
+    // Its successor (same account, same file) delivers it.
+    b.ctl.devices.locked().actor.as_mut().unwrap().generation = generation;
+    b.pump();
+    assert!(b.ctl.view().launcher.boops.is_empty());
+    assert!(b.actor.engine.effects().is_empty());
 }
 
 /// The direct link (stream L) on these devices: `devices_link_tests.rs`.

@@ -39,6 +39,13 @@ pub struct Status {
     /// The direct link (experimental): this device can only call out. `None` while the link does not run.
     #[serde(default)]
     pub this_link: Option<crate::device_link_view::LinkLine>,
+    /// Whether Orbiters offers My devices to the account signed in (asked whatever the switch says; `None`: not known). The
+    /// card shows when it does, or while the switch is on (so it can always be turned off: F14).
+    #[serde(default)]
+    pub offered: Option<bool>,
+    /// This computer could not keep the devices' file: changes are not kept until it can.
+    #[serde(default)]
+    pub unsaved: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +122,9 @@ pub struct ResetView {
     /// Unix ms.
     pub effective_at: u64,
     pub own: bool,
+    /// The request's genesis (base64url): the answer names the request it was shown (F11).
+    #[serde(default)]
+    pub genesis: String,
 }
 
 /// What an emailed code confirms.
@@ -143,18 +153,18 @@ pub enum Action {
     Join,
     /// A member starts comparing with a device asking to join (its pairing's id).
     Compare(String),
-    /// The new device's person: the code is the same.
-    SameCode,
-    /// The member's person: add this device (once it confirmed too).
-    Add(String),
+    /// The new device's person: the code shown for this pairing is the same (F11: the pairing and the code shown).
+    SameCode { sid: String, code: String },
+    /// The member's person: add the device of this pairing, whose code was shown (once it confirmed too).
+    Add { sid: String, code: String },
     /// Stop a pairing (either side).
     Cancel(String),
     /// Remove another device (a new key for the others).
     Remove(String),
     /// Leave the member's devices from this one.
     Leave,
-    /// A waiting start over: "It was me" (true) or "This was not me" (false).
-    AnswerReset(bool),
+    /// The waiting start over shown (its genesis): "It was me" (true) or "This was not me" (false).
+    AnswerReset { accept: bool, genesis: String },
     /// Out of a stopped or removed state: this device starts again here with a new key; what it kept for this account goes.
     Forget,
     Rename(String),

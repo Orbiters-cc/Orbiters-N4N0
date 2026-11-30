@@ -64,14 +64,22 @@ fn when(ms: u64) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rest / 3600, rest % 3600 / 60) // i18n: not shown (a date's digits)
 }
 
+/// Whether the card shows (besides `HERE.devices`, which the page's gate asks): Orbiters offers it to the account, or the switch
+/// is on — so a switch turned on can always be turned off, whatever Orbiters says later (F14).
+pub fn offered_or_on(status: &Status, sync: bool) -> bool {
+    status.offered == Some(true) || sync
+}
+
 pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
     let status: &Status = &cx.snap.devices;
-    if status.state == State::Absent {
+    let on = cx.snap.settings.devices.sync;
+    // Not offered and switched off: nothing of it shows. Switched on, it always shows, so it can be turned off (F14).
+    if status.state == State::Absent && !on {
         return;
     }
-    let on = cx.snap.settings.devices.sync;
     let sub = match &status.state {
-        State::Off | State::Absent => tr("Your Orbiters apps on other computers, and later your phone"),
+        State::Off => tr("Your Orbiters apps on other computers, and later your phone"),
+        State::Absent => tr("Not offered for your account right now"),
         State::SignedOut => tr("Sign in to Orbiters to use your devices together"),
         State::Connecting => tr("Connecting…"),
         State::NoLog => tr("No devices yet: this can be the first"),
@@ -116,6 +124,14 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
             State::Mismatch => stopped(ui, status, ui_state, tr("The history does not match"), tr(MISMATCH), &send),
             State::Replaced => stopped(ui, status, ui_state, tr("Your devices were reset"), tr(REPLACED), &send),
             State::Off | State::Absent | State::SignedOut | State::Connecting => {}
+        }
+        if status.state == State::Absent {
+            widgets::separator(ui);
+            note(ui, tr("Orbiters does not offer My devices to your account right now. Nothing of it is kept on this computer; you can turn it off."), theme::fg_3());
+        }
+        if status.unsaved {
+            ui.add_space(4.0);
+            note(ui, tr("This computer could not keep your devices' file: changes are not kept for your other devices until it can. Free some space."), theme::fg_3());
         }
         if status.not_synced > 0 {
             ui.add_space(4.0);
@@ -176,7 +192,7 @@ fn joining(ui: &mut Ui, status: &Status, send: &dyn Fn(Action)) {
             let desc = fill(&tr("Press Same code only if {device} shows exactly this code. Then press Add there: this device joins only after both."), &[("device", approver)]);
             widgets::field(ui, &fill(&tr("{device} must show {code}"), &[("device", approver), ("code", &spaced(code))]), Some(&desc), 220.0, |ui| {
                 if Button::new(tr("Same code")).icon(icons::CHECK).variant(Variant::Primary).size(Size::Sm).id_salt("devices-same").enabled(!status.busy).confirm(ui) {
-                    send(Action::SameCode);
+                    send(Action::SameCode { sid: j.sid.clone(), code: code.clone() });
                 }
                 ui.add_space(8.0);
                 cancel(ui);
@@ -234,11 +250,11 @@ fn member(ui: &mut Ui, cx: &Cx, status: &Status, ui_state: &mut DevicesUi, send:
             let desc = fill(&tr("{device} asked to reset your devices. On {when} your devices stop sharing with this one, unless you answer. If that was not you, press This was not me and change your Orbiters password."), &[("device", &who), ("when", &when(reset.effective_at))]);
             widgets::field(ui, tr("Someone asked to reset your devices"), Some(&desc), 280.0, |ui| {
                 if Button::new(tr("It was me")).variant(Variant::Secondary).size(Size::Sm).id_salt("devices-reset-accept").enabled(!status.busy).confirm(ui) {
-                    send(Action::AnswerReset(true));
+                    send(Action::AnswerReset { accept: true, genesis: reset.genesis.clone() });
                 }
                 ui.add_space(8.0);
                 if Button::new(tr("This was not me")).icon(icons::WARNING).variant(Variant::Danger).size(Size::Sm).id_salt("devices-reset-refuse").enabled(!status.busy).confirm(ui) {
-                    send(Action::AnswerReset(false));
+                    send(Action::AnswerReset { accept: false, genesis: reset.genesis.clone() });
                 }
             });
         }
@@ -302,7 +318,7 @@ fn request_row(ui: &mut Ui, status: &Status, r: &Request, send: &dyn Fn(Action))
     widgets::field(ui, &label, Some(&desc), 250.0, |ui| {
         if r.code.is_some() && !r.added {
             if Button::new(tr("Add")).icon(icons::CHECK).variant(Variant::Primary).size(Size::Sm).id_salt(("devices-add", &r.sid)).enabled(!status.busy).confirm(ui) {
-                send(Action::Add(r.id.clone()));
+                send(Action::Add { sid: r.sid.clone(), code: r.code.clone().unwrap_or_default() });
             }
         } else if r.code.is_none() && !r.comparing {
             let compare = Button::new(tr("Compare codes")).variant(Variant::Primary).size(Size::Sm).id_salt(("devices-compare", &r.sid)).enabled(!status.busy && !status.paused);
@@ -345,6 +361,16 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_card_shows_when_offered_or_switched_on_never_otherwise() {
+        use crate::devices::{State, Status};
+        let not_offered = Status { state: State::Absent, offered: Some(false), ..Default::default() };
+        assert!(!super::offered_or_on(&not_offered, false), "gate off, switch off: nothing shows");
+        assert!(super::offered_or_on(&not_offered, true), "switched on before: it stays, to be turned off");
+        assert!(!super::offered_or_on(&Status::default(), false), "not known yet: nothing offered");
+        assert!(super::offered_or_on(&Status { offered: Some(true), ..Default::default() }, false));
+    }
+
     #[test]
     fn a_time_reads_as_its_utc_date() {
         assert_eq!(super::when(0), "1970-01-01 00:00 UTC");

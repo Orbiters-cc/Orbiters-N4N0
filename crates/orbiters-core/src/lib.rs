@@ -25,6 +25,7 @@ pub mod lan;
 pub mod launcher;
 pub mod launcher_feed;
 pub mod launcher_local;
+pub mod launcher_seen;
 #[cfg(test)]
 mod launcher_live;
 pub mod locks;

@@ -780,7 +780,8 @@ impl Game for MacGame {
                 *self.mine.locked() = Mine { launch: Some(id), at: Some(at), link: Some(link), engine_before, ..Default::default() };
                 Ok(())
             }
-            Err(super::obelisk_cli::Refused::Wait(wait)) => Err(start_wait_failure(wait)),
+            Err(super::obelisk_cli::Refused::Wait(wait)) => Err(start_wait_failure(wait, false)),
+            Err(super::obelisk_cli::Refused::Settling(wait)) => Err(start_wait_failure(wait, true)),
             Err(super::obelisk_cli::Refused::Records(trouble)) => Err(records_failure(&trouble)),
             Err(super::obelisk_cli::Refused::Busy) => Err(Failure::new("vrchat_starting", "A VRChat is starting already on this Mac (from Orbiters' Home, or another start).", "Wait a minute, then call get_state.")), // i18n: not shown
             Err(super::obelisk_cli::Refused::Failed(why)) => Err(Failure::new("start_failed", format!("VRChat did not start: {why}"), "Ask the person to look at Orbiters - N4N0's Home.")), // i18n: not shown
@@ -804,7 +805,8 @@ impl Game for MacGame {
                 Ok(())
             }
             Err(super::obelisk_cli::Refused::Busy) => Err(Failure::new("vrchat_starting", "A VRChat is starting already on this Mac (from Orbiters' Home, or another start), so no instance was made.", "Wait a minute, then call get_state.")), // i18n: not shown (an AI client reads it)
-            Err(super::obelisk_cli::Refused::Wait(wait)) => Err(start_wait_failure(wait)),
+            Err(super::obelisk_cli::Refused::Wait(wait)) => Err(start_wait_failure(wait, false)),
+            Err(super::obelisk_cli::Refused::Settling(wait)) => Err(start_wait_failure(wait, true)),
             Err(super::obelisk_cli::Refused::Records(trouble)) => Err(records_failure(&trouble)),
             Err(other) => Err(Failure::new("start_failed", other.words(), "Call get_state.")), // i18n: not shown (an AI client reads it)
         }
@@ -1027,10 +1029,12 @@ impl crate::bridge::game::Opener for MacOpener {
 }
 
 /// A start held by the wait after an early end, `wait` still to go.
-fn start_wait_failure(wait: Duration) -> Failure {
+fn start_wait_failure(wait: Duration, closed: bool) -> Failure {
+    // (closed: the game showed its picture and was quit, or closed in a way its logs could not tell; no crash is claimed)
+    let what = if closed { "VRChat was closed" } else { "VRChat ended early" }; // i18n: not shown (an AI client reads it)
     Failure::new(
         "start_wait",
-        format!("VRChat ended early {} s ago on this Mac; a start this soon after one makes Easy Anti-Cheat fail, so nothing was made or started.", (obelisk::AFTER_EARLY_END.saturating_sub(wait)).as_secs()), // i18n: not shown (an AI client reads it)
+        format!("{what} {} s ago on this Mac; a start this soon after one makes Easy Anti-Cheat fail, so nothing was made or started.", (obelisk::AFTER_EARLY_END.saturating_sub(wait)).as_secs()), // i18n: not shown (an AI client reads it)
         format!("Wait {} s, then call go_to_world again.", wait.as_secs().max(1)), // i18n: not shown
     )
     .retry_after(wait.as_secs().max(1))
@@ -1143,7 +1147,7 @@ mod tests {
     /// and a log replaced or cut ends what its follower said.
     #[test]
     fn only_the_recorded_launcher_and_its_own_whole_log_are_the_bridge_s() {
-        let record = |phase: &str| obelisk::SessionRecord { id: "s".into(), phase: phase.into(), game: Some(33466), seconds: None, frames: None, game_birth: Some((1795387812, 431)), shown: None, quit_accepted: None, account: None, supervisor: None, log_failed: false };
+        let record = |phase: &str| obelisk::SessionRecord { id: "s".into(), phase: phase.into(), game: Some(33466), seconds: None, frames: None, exit_code: None, game_birth: Some((1795387812, 431)), shown: None, quit_accepted: None, account: None, supervisor: None, log_failed: false };
         assert!(record_names(&record("Running"), 33466, (1795387812, 431)));
         assert!(!record_names(&record("Running"), 33466, (1795387812, 432)), "the same number, another process");
         assert!(!record_names(&record("Running"), 33467, (1795387812, 431)));

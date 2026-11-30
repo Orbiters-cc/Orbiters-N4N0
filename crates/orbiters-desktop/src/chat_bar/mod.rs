@@ -192,6 +192,9 @@ pub struct ChatBar {
     backend: Option<Ctl>,
     /// Pictures handed in instead of being read (screenshots: no network), by the id of what they show.
     staged: std::collections::HashMap<String, egui::TextureHandle>,
+    /// A person's picture kept on this computer, looked for once a person (`None`: none kept): the cards' fallback, as the
+    /// friends list's (owner feedback on 0.3.13-dev.12).
+    kept_faces: std::collections::HashMap<String, Option<egui::TextureHandle>>,
     /// A card's "…" menu was open in the last frame: the list in front is the chat's own, not a page's.
     own_menu: bool,
     /// The VRChat session the cards' pictures are read with (an avatar's), as the frame drawn shows it.

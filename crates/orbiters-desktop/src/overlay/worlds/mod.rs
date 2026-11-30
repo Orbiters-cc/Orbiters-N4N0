@@ -770,14 +770,30 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
     }
 
-    /// A trackpad's scroll over the side panel, in its units: the list goes with the fingers, one to one; over a capture shown large, it zooms as the wheel does.
+    /// A trackpad's scroll over the side panel, in its units: the list goes with the fingers and macOS's momentum, one to one, gives past its ends and springs back
+    /// ([`panel::Panel::scroll_precise`]); over a capture shown large, it zooms as the wheel does.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn scroll_points(&mut self, by: f32) {
+    pub fn scroll_points(&mut self, by: f32, how: crate::overlay::elastic::Scrolled, now: Instant) {
         if let (Some((_, view)), Some(panel::Target::Hero)) = (&self.live, self.panel.hover) {
-            view.zoom(by / 40.0);
+            if how != crate::overlay::elastic::Scrolled::Over {
+                view.zoom(by / (40.0 * 1024.0 / 704.0));
+            }
         } else {
-            self.panel.scroll_by(-by);
+            let time = self.time();
+            self.panel.scroll_precise(-by, how, now, time);
         }
+    }
+
+    /// How far down its list is, past its ends too (the Mac's lab traces it).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn list_scroll(&self) -> f32 {
+        self.panel.list_scroll()
+    }
+
+    /// A trackpad's scroll, or the spring after it, moves the list ([`panel::Panel::gliding`]).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn gliding(&self) -> bool {
+        self.panel.gliding()
     }
 
     /// The same as [`Worlds::act`] with no SteamVR: nothing can be shown around the person, so a capture opens in the Orbiters window, and what only the view has does nothing.
@@ -2720,7 +2736,8 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         // A real-time caret/fade tick must not keep that settled fixture busy.
         if self.paint_fixture.is_some() { return self.hole_changed || self.panel.dirty || self.facts_pending; }
         let since = self.last_paint.map(|t| t.elapsed());
-        let due = since.is_none_or(|t| t >= Duration::from_millis(22));
+        // (while a trackpad's scroll or its spring moves the list, at each of the display's frames)
+        let due = since.is_none_or(|t| t >= Duration::from_millis(if self.panel.gliding() { 4 } else { 22 }));
         let facts = self.facts_pending && since.is_none_or(|t| t >= FACTS_EVERY);
         self.hole_changed || (due && (self.panel.dirty || self.panel.animating(&self.status(), self.time()) || self.pictures.loading() || facts))
     }

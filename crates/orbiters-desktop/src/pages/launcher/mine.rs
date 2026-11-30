@@ -180,6 +180,11 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     if !state.shown() {
         return;
     }
+    // Stream V: connected through VRCX / VRCNext and not signed in here: no card that only offers the sign-in (the friends
+    // column's one quiet line says what it adds).
+    if signed_in(state).is_none() && cx.snap.vrchat_login.presence() == Presence::SignedOut && super::states::connected(&state.data).is_some() {
+        return;
+    }
     // The account's own profile is read once its list shows (a read; nothing is sent from it).
     if let Some(account) = signed_in(state) {
         let clock = anim::time(ui.ctx());

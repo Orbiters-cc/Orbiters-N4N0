@@ -94,10 +94,12 @@ fn mine(s: &Snapshot) -> Option<String> {
     (s.vrchat.running).then(|| w.world_id.clone().zip(w.instance.clone()).map(|(a, b)| format!("{a}:{b}"))).flatten()
 }
 
-/// The VRChat account whose live list is on show (a copy read from VRCX or VRCNext is not live: nothing is watched on it).
+/// The VRChat account whose live list is on show: signed in here, or VRCX's / VRCNext's copy while that app runs and
+/// writes it (stream V: it follows VRChat as closely as their files). A copy nobody writes now is not watched.
 fn live_account(s: &Snapshot) -> Option<&str> {
     match &s.launcher.source {
         Source::SignedIn { user_id, .. } if !user_id.is_empty() => Some(user_id),
+        Source::Database { following: true, account, .. } if !account.is_empty() => Some(account),
         _ => None,
     }
 }
@@ -131,6 +133,47 @@ pub(super) fn friend_json(f: &orbiters_core::launcher::Friend) -> Value {
         "where": place,
         "next": next,
     })
+}
+
+/// [`friend_json`] as the owner can act on it from this computer now (owner feedback on 0.3.13-dev.12: connected through
+/// VRCX / VRCNext the answer said "Join one or request an invite" while requesting was impossible and the cards offered no
+/// Join). With VRChat's session here: as is. Without: joining by VRChat's own link where the instance lets the owner in
+/// (what the friend's card offers), and nothing that asks VRChat (an invite request, a boop).
+pub(super) fn friend_json_for(f: &orbiters_core::launcher::Friend, s: &Snapshot) -> Value {
+    use orbiters_core::launcher::{Presence, Whereabouts};
+    let mut v = friend_json(f);
+    if matches!(s.launcher.source, Source::SignedIn { .. }) {
+        return v;
+    }
+    let me = match &s.launcher.source {
+        Source::Database { following: true, account, .. } => account.as_str(),
+        _ => "",
+    };
+    let has = |id: &str| s.launcher.friends.iter().any(|f| f.id == id);
+    let next = match &f.whereabouts {
+        Whereabouts::World(p) if f.presence == Presence::InGame => {
+            if !me.is_empty() && orbiters_core::launcher_feed::joinable_without_asking(&p.instance_id, me, &has) {
+                "join them (Join on their card: VRChat's own link). Asking for an invite is NOT possible now (no VRChat sign-in in Orbiters - N4N0): do not offer it" // i18n: not shown
+            } else {
+                "their instance takes only invited people or a group's members, and asking for an invite needs the owner's VRChat sign-in in Orbiters - N4N0, which is not on: say they cannot be joined from here; offer neither Join nor a request" // i18n: not shown
+            }
+        }
+        Whereabouts::Private if f.presence == Presence::InGame => {
+            "a private instance: only an invite gets the owner in, and asking for one needs the owner's VRChat sign-in in Orbiters - N4N0, which is not on: say so; do not offer a request" // i18n: not shown
+        }
+        _ => return v,
+    };
+    v["next"] = Value::String(next.into());
+    v
+}
+
+/// What the owner can do with friends from here, said once with a friends list (stream V round 2), or nothing when signed in.
+pub(super) fn connection_note(s: &Snapshot) -> Option<&'static str> {
+    match &s.launcher.source {
+        Source::SignedIn { .. } => None,
+        Source::Database { following: true, .. } => Some("Connected to VRChat through VRCX or VRCNext, without a VRChat sign-in in Orbiters - N4N0: joining friends by VRChat's own link works where their instance allows; invites, invite requests and boops cannot be sent from here. Propose only what each friend's `next` says."), // i18n: not shown
+        _ => Some("This list is a copy that is not live, and there is no VRChat sign-in in Orbiters - N4N0: nothing can be sent to friends from here; where they are may be out of date."), // i18n: not shown
+    }
 }
 
 impl Controller {
@@ -290,7 +333,7 @@ impl Controller {
         let (id, name) = orbiters_n4n0_core::names::pick(said, s.launcher.friends.iter().map(|f| (f.id.as_str(), f.name.as_str())), |n| orbiters_n4n0_core::context::quoted(n, NAME_CHARS))?;
         let friend = s.launcher.friends.iter().find(|f| f.id == id).ok_or("No such friend.")?; // i18n: not shown
         if when.holds(friend, mine(&s).as_deref()) {
-            return Ok(json!({ "kept": false, "already_true": true, "friend": friend_json(friend), "note": "It is already so: say it, nothing was kept." })); // i18n: not shown
+            return Ok(json!({ "kept": false, "already_true": true, "friend": friend_json_for(friend, &s), "note": "It is already so: say it, nothing was kept." })); // i18n: not shown
         }
         let watch = Watch { id: 0, account: account.clone(), friend: id.clone(), name: name.clone(), when, every, made_at: now_s(), armed: true, fired: 0 };
         let mut kept = Vec::new();
@@ -432,6 +475,20 @@ mod tests {
         assert!(ctl.view().friend_watch.watches.is_empty());
         let kept: Kept = serde_json::from_str(&std::fs::read_to_string(file()).unwrap()).unwrap();
         assert!(kept.watches.is_empty(), "the file follows");
+        // Stream V: no sign-in here, VRCX runs and writes its copy of the same account: the alert fires from it; a copy
+        // nobody writes now watches nothing.
+        let copy = |ctl: &Controller, status: Vrc, following: bool| {
+            ctl.update(|s| {
+                s.launcher.source = Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, read_at: 0, following, account: "usr_me".into() };
+                s.launcher.friends = vec![friend(status)].into();
+            });
+        };
+        copy(&ctl, Vrc::AskMe, true);
+        ctl.friend_watch_add("Kira", When::JoinMe, false).unwrap();
+        copy(&ctl, Vrc::JoinMe, false);
+        assert!(crate::system_notice::take_shown().is_empty(), "a copy VRCX no longer writes says nothing of now");
+        copy(&ctl, Vrc::JoinMe, true);
+        assert_eq!(crate::system_notice::take_shown().len(), 1, "VRCX's live copy fires it");
         let _ = std::fs::remove_file(file());
     }
 }

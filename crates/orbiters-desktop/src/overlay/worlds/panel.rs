@@ -536,6 +536,8 @@ pub struct Panel {
     vr_throw: f32,
     vr_throw_at: f64,
     vr_most: std::cell::Cell<f32>,
+    /// A trackpad's scroll on the list, on a Mac: past its ends it gives, and springs back ([`crate::overlay::elastic`]).
+    trackpad: crate::overlay::elastic::Trackpad,
     pub hover: Option<Target>,
     pub pressed: Option<Target>,
     /// The capture whose page shows (its listing id).
@@ -1096,6 +1098,43 @@ impl Panel {
         self.vr_scroll
     }
 
+    /// A trackpad's scroll on the list (a Mac), by `by` of its units at `time` (the panel's clock; `now`, the event's): with the fingers and macOS's momentum one to one;
+    /// past its ends it gives as Apple's rubber band does, and let go there, or carried into an end by the momentum, it springs back from the speed it had.
+    pub fn scroll_precise(&mut self, by: f32, how: crate::overlay::elastic::Scrolled, now: std::time::Instant, time: f64) {
+        use crate::overlay::elastic::Moved;
+        let shape = self.list_shape(self.list_headset.get());
+        let most = self.vr_most.get();
+        match self.trackpad.event(self.vr_scroll, by, how, most, shape.bottom - shape.top, self.moves, now) {
+            Moved::Nothing => {}
+            Moved::To(to) => {
+                self.vr_throw = 0.0;
+                self.vr_show(to);
+            }
+            Moved::Bounce(to, speed) => {
+                self.vr_show(to);
+                (self.vr_throw, self.vr_throw_at) = (speed, time);
+            }
+        }
+    }
+
+    /// A trackpad's scroll or the spring after it moves the list: it is drawn at each of the display's frames.
+    pub fn gliding(&self) -> bool {
+        self.trackpad.holds() || self.vr_scroll < 0.0 || self.vr_scroll > self.vr_most.get() || (self.vr_throw != 0.0 && self.vr_hold.is_none())
+    }
+
+    /// How far down the list is, past its ends too.
+    pub fn list_scroll(&self) -> f32 {
+        self.vr_scroll
+    }
+
+    /// The list shown at `to`, past its ends too.
+    fn vr_show(&mut self, to: f32) {
+        self.vr_scroll = to;
+        let (row, columns) = self.list_step.get();
+        self.results_page = ((to.clamp(0.0, self.vr_most.get()) / row.max(1.0)) as usize * columns.max(1)) / PER_PAGE;
+        self.dirty = true;
+    }
+
     /// The list moved by so much, by a stick or a wheel.
     pub fn scroll_by(&mut self, by: f32) {
         self.vr_throw = 0.0;
@@ -1159,8 +1198,14 @@ impl Panel {
         hold.target
     }
 
-    /// A list thrown goes on, slowing.
+    /// A list thrown goes on, slowing. Past an end (where only a trackpad takes it), the spring brings it back.
     pub fn vr_coast(&mut self, time: f64) {
+        self.trackpad.expire(std::time::Instant::now());
+        let most = self.vr_most.get();
+        if !self.trackpad.holds() && self.vr_hold.is_none() && (self.vr_scroll < 0.0 || self.vr_scroll > most) {
+            self.vr_spring(time, most);
+            return;
+        }
         if self.vr_throw == 0.0 {
             return;
         }
@@ -1173,6 +1218,22 @@ impl Panel {
             self.vr_throw = 0.0;
         }
         self.dirty = true;
+    }
+
+    /// One frame of the spring that brings a list past its end back to it ([`crate::overlay::elastic::spring`]); a throw that came back in goes on as one.
+    fn vr_spring(&mut self, time: f64, most: f32) {
+        use crate::overlay::elastic::{spring, REST_BELOW, REST_WITHIN};
+        // (the spring is exact over any time: a slow paint leaves it where it would be, not behind)
+        let seconds = (time - self.vr_throw_at).clamp(0.0, 0.5) as f32;
+        self.vr_throw_at = time;
+        let end = if self.vr_scroll < 0.0 { 0.0 } else { most };
+        let outside = self.vr_scroll < 0.0;
+        let (mut x, mut v) = spring(self.vr_scroll, self.vr_throw, end, seconds);
+        if (x >= end) == outside || ((x - end).abs() < REST_WITHIN && v.abs() < REST_BELOW) {
+            (x, v) = (end, 0.0);
+        }
+        self.vr_throw = v;
+        self.vr_show(x);
     }
 
     /// How far a list of `n` goes, with a row more when more are coming.
@@ -2186,7 +2247,7 @@ impl Panel {
             if most > 0.0 {
                 let track = VR_LIST_BOTTOM - VR_LIST_TOP;
                 let high = (track * track / (track + most)).max(48.0);
-                let y = VR_LIST_TOP + (track - high) * (self.vr_scroll / most);
+                let y = VR_LIST_TOP + (track - high) * (self.vr_scroll / most).clamp(0.0, 1.0);
                 p.rect_filled(Rect::from_min_size(pos2(VR_LIST_RIGHT + 3.0, y), vec2(4.0, high)), CornerRadius::same(2), theme::white(0.3));
             }
             return;
@@ -2327,7 +2388,7 @@ impl Panel {
             if most > 0.0 {
                 let track = shape.bottom - shape.top;
                 let high = (track * track / (track + most)).max(48.0);
-                let y = shape.top + (track - high) * (self.vr_scroll / most);
+                let y = shape.top + (track - high) * (self.vr_scroll / most).clamp(0.0, 1.0);
                 p.rect_filled(Rect::from_min_size(pos2(shape.right - 5.0, y), vec2(4.0, high)), CornerRadius::same(2), theme::white(0.3));
             }
         }
@@ -3333,6 +3394,64 @@ mod tests {
     }
 
     /// Round 5's judges: beside the panel, the list lost its fifth world.
+    /// Enzo, on a Mac: "the apple like scroll stretch / bounce". The worlds' list under a trackpad: one to one with the fingers, past its start Apple's rubber band, let
+    /// go there home in about half a second with no swing; carried into its end by the momentum, past it in proportion to its speed and back, the rest of the momentum
+    /// ignored; with Reduce motion it stops at its ends. A headset's drag and throw are as they were.
+    #[test]
+    fn a_trackpad_stretches_the_worlds_list_and_it_springs_back() {
+        use crate::overlay::elastic::Scrolled::{Fingers, Lifted, Momentum, Over};
+        let t0 = std::time::Instant::now();
+        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        let mut panel = Panel { page: Page::Browse, moves: true, ..Default::default() };
+        panel.vr_measure(40, false, false);
+        let most = panel.vr_most.get();
+        assert!(most > 1000.0, "{most}");
+        panel.scroll_precise(30.0, Fingers, ms(0), 0.0);
+        assert_eq!(panel.vr_scroll, 30.0);
+        for i in 0..10u64 {
+            panel.scroll_precise(-20.0, Fingers, ms(8 + 8 * i), 0.0);
+        }
+        assert!(panel.vr_scroll < -50.0 && panel.vr_scroll > -170.0 && panel.gliding(), "{}", panel.vr_scroll);
+        panel.scroll_precise(0.0, Lifted, ms(90), 1.0);
+        let mut back = vec![panel.vr_scroll];
+        let mut time = 1.0;
+        while panel.vr_scroll != 0.0 {
+            time += 1.0 / 120.0;
+            panel.vr_coast(time);
+            back.push(panel.vr_scroll);
+            assert!(back.len() < 240, "{back:?}");
+        }
+        let furthest = (0..back.len()).min_by(|a, b| back[*a].total_cmp(&back[*b])).unwrap();
+        let took = (back.len() - 1) as f64 / 120.0;
+        assert!((0.3..0.65).contains(&took) && back[furthest..].windows(2).all(|w| w[1] >= w[0]) && back.iter().all(|x| *x <= 0.0), "{took}: {back:?}");
+        assert!(!panel.gliding());
+        // Into its end with macOS's momentum, at 1500 a second.
+        panel.scroll_precise(most - 100.0, Fingers, ms(1000), time);
+        panel.scroll_precise(0.0, Lifted, ms(1008), time);
+        let mut furthest = 0.0f32;
+        for i in 0..60u64 {
+            panel.scroll_precise(12.0, Momentum, ms(1016 + 8 * i), time);
+            time += 0.008;
+            panel.vr_coast(time);
+            furthest = furthest.max(panel.vr_scroll - most);
+            assert!(panel.vr_scroll >= most - 100.0);
+        }
+        panel.scroll_precise(0.0, Over, ms(1600), time);
+        for _ in 0..120 {
+            time += 1.0 / 120.0;
+            panel.vr_coast(time);
+        }
+        let want = 1500.0 / (crate::overlay::elastic::RETURN * std::f32::consts::E);
+        assert!(furthest > 0.7 * want && furthest < 1.4 * want, "{furthest} for {want}");
+        assert_eq!(panel.vr_scroll, most);
+        // With Reduce motion, no give.
+        panel.moves = false;
+        panel.scroll_precise(-300.0, Fingers, ms(3000), time);
+        assert_eq!(panel.vr_scroll, most - 300.0);
+        panel.scroll_precise(400.0, Fingers, ms(3008), time);
+        assert_eq!(panel.vr_scroll, most);
+    }
+
     /// Enzo: "infinite scroll creates less friction". A press stays a press; a drag moves the list and presses nothing; a throw coasts and stops at the end.
     #[test]
     fn a_headsets_list_of_worlds_is_endless() {

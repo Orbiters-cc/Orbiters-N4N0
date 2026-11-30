@@ -560,7 +560,12 @@ pub(super) fn cards_shots(gpu: &mut Offscreen, out: &Path, settings: &Settings, 
         ),
     ]
     .into();
-    open(gpu, people, "chat-cards-people", &|_| Ok(()))?;
+    open(gpu, people.clone(), "chat-cards-people", &|_| Ok(()))?;
+    // Owner feedback on 0.3.13-dev.12: the same answer connected through VRCX (no VRChat sign-in in N4N0): Join on the
+    // friend in a Friends instance of a friend, Profile from the copy, nothing greyed.
+    let mut copy = people;
+    copy.launcher.source = Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, read_at: 0, following: true, account: "usr_0a1b2c3d-0000-4000-8000-0000000000ff".into() };
+    open(gpu, copy, "chat-cards-people-vrcx", &|_| Ok(()))?;
     // A 3D capture and a video.
     let mut things = base.clone();
     things.n4n0.lines = vec![

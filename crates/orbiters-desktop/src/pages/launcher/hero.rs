@@ -571,7 +571,7 @@ fn invite_card(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, invite: &Inv
     let room = right - x - 36.0;
     // Who, and when.
     let from = Rect::from_min_size(pos2(x, rect.top() + pad), vec2(24.0, 24.0));
-    let icon = state.picture(&invite.from_icon);
+    let icon = state.face(&invite.from_icon, &invite.from_id);
     widgets::avatar(&p, from, icon.as_ref(), &invite.from_name);
     let who = orbiters_i18n::tr!("{name} invited you", name = invite.from_name);
     let w = widgets::text_truncated(&p, pos2(from.right() + 8.0, from.center().y), Align2::LEFT_CENTER, &Txt::new(who, 13.0).weight(weight::MEDIUM).color(theme::fg_2()), room - 70.0);

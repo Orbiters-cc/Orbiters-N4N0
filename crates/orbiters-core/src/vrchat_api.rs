@@ -140,6 +140,32 @@ impl std::fmt::Debug for Secret {
 struct Cookies {
     auth: String,
     two_factor_auth: String,
+    /// Taken from another app's sign-in on this computer at the person's own press ([`Client::adopt`]): a sign-out here
+    /// forgets it here and never tells VRChat, which would end that app's session too.
+    /// Written only when true: an ordinary session's file holds the two cookies and nothing else, as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    borrowed: bool,
+}
+/// A cookie value as RFC 6265 allows it: never another header or cookie.
+fn cookie_octets(value: &str) -> bool {
+    value.bytes().all(|b| b == 0x21 || (0x23..=0x2b).contains(&b) || (0x2d..=0x3a).contains(&b) || (0x3c..=0x5b).contains(&b) || (0x5d..=0x7e).contains(&b))
+}
+/// Another app's saved VRChat sign-in, its two cookies only ([`crate::vrchat_accounts::vrcx_session`]). No Debug of the
+/// values, no copy anywhere but N4N0's own sealed session store.
+pub struct Borrowed {
+    pub(crate) auth: String,
+    pub(crate) two_factor_auth: String,
+}
+impl std::fmt::Debug for Borrowed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Borrowed(hidden)")
+    }
+}
+impl Borrowed {
+    /// For tests: a borrowed session of these values.
+    pub fn of(auth: &str, two_factor_auth: &str) -> Self {
+        Self { auth: auth.into(), two_factor_auth: two_factor_auth.into() }
+    }
 }
 impl Cookies {
     fn header(&self) -> String {
@@ -154,10 +180,7 @@ impl Cookies {
         for header in headers {
             let Some((name, value)) = header.split(';').next().unwrap_or_default().split_once('=') else { continue };
             // Cookie values are opaque RFC 6265 cookie-octets, never additional headers or cookies.
-            if !value
-                .bytes()
-                .all(|b| b == 0x21 || (0x23..=0x2b).contains(&b) || (0x2d..=0x3a).contains(&b) || (0x3c..=0x5b).contains(&b) || (0x5d..=0x7e).contains(&b))
-            {
+            if !cookie_octets(value) {
                 continue;
             }
             let expired = header.split(';').filter_map(|a| a.trim().split_once('=')).any(|(name, value)| {
@@ -1462,10 +1485,38 @@ impl Client {
             _ => Err(Error::Unauthorized),
         }
     }
-    /// Forgotten here whatever VRChat answers; VRChat told whatever could be removed here. Each said for itself.
+    /// The VRChat sign-in another app saved on this computer, taken at the person's own press (stream V, "Use my VRCX
+    /// sign-in"): its two cookies, checked with VRChat at once (`GET /auth/user`; a 401 is looked into once more), kept in this app's own
+    /// sealed session file as a sign-in would be, and marked borrowed ([`Self::sign_out`] never tells VRChat of it). A
+    /// session that VRChat refuses or that still asks for a code is not taken: nothing is saved, no code is asked.
+    pub fn adopt(&mut self, borrowed: Borrowed) -> Result<Login> {
+        self.permitted()?;
+        if borrowed.auth.is_empty() || !cookie_octets(&borrowed.auth) || !cookie_octets(&borrowed.two_factor_auth) {
+            return Err(Error::Unauthorized);
+        }
+        self.clear();
+        self.cookies = Cookies { auth: borrowed.auth, two_factor_auth: borrowed.two_factor_auth, borrowed: true };
+        match self.current_login() {
+            Ok(Login::SignedIn(user)) => Ok(Login::SignedIn(user)),
+            Ok(Login::TwoFactor(_)) => {
+                self.clear();
+                Err(Error::Unauthorized)
+            }
+            Err(e) => {
+                self.clear();
+                Err(e)
+            }
+        }
+    }
+    /// Whether the session is another app's, taken here ([`Self::adopt`]).
+    pub fn borrowed(&self) -> bool {
+        self.cookies.borrowed
+    }
+    /// Forgotten here whatever VRChat answers; VRChat told whatever could be removed here. Each said for itself. A session
+    /// borrowed from another app is only forgotten here: telling VRChat would sign that app out too.
     pub fn sign_out(&mut self) -> Result<SignedOut> {
         self.permitted()?;
-        let cookie = self.cookies.header();
+        let cookie = if self.cookies.borrowed { String::new() } else { self.cookies.header() };
         let removed = self.forget();
         Ok(SignedOut { removed, told: self.tell_signed_out(cookie) })
     }
@@ -2710,6 +2761,38 @@ pub(crate) mod tests {
         assert_eq!(c.verify(TwoFactor::Totp, "123456"), Err(Error::Unauthorized));
         assert!(c.cookies.auth.is_empty() && c.pending_methods.is_empty() && !c.signed_in());
     }
+    /// Stream V: "Use my VRCX sign-in" takes VRCX's two cookies, checks them with one `GET /auth/user`, and signs out here
+    /// without telling VRChat (that would end VRCX's own session).
+    #[test]
+    fn a_borrowed_sign_in_is_checked_once_and_never_signed_out_at_vrchat() {
+        let (mut c, seen) = mock(vec![response(200, r#"{"id":"usr_test","displayName":"Tester"}"#, &[])]);
+        assert!(matches!(c.adopt(Borrowed::of("authcookie_x", "2fa_y")), Ok(Login::SignedIn(_))));
+        assert!(c.signed_in() && c.borrowed());
+        {
+            let sent = seen.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert_eq!((sent[0].method, sent[0].url.trim_start_matches(BASE)), ("GET", "/auth/user"));
+            assert_eq!(sent[0].cookie, "auth=authcookie_x; twoFactorAuth=2fa_y");
+        }
+        let out = c.sign_out().unwrap();
+        assert!(matches!(out.told, Told::Nothing), "VRChat is not told: VRCX stays signed in");
+        assert_eq!(seen.lock().unwrap().len(), 1, "no PUT /logout");
+        assert!(!c.signed_in());
+    }
+    #[test]
+    fn a_borrowed_sign_in_that_vrchat_refuses_or_that_asks_a_code_is_not_taken() {
+        // (A 401 is looked into once, as every one is: two looks at who is signed in.)
+        let refused = || response(401, r#"{"error":{"message":"Missing Credentials"}}"#, &[]);
+        let (mut c, _) = mock(vec![refused(), refused()]);
+        assert_eq!(c.adopt(Borrowed::of("old", "")).map(|_| ()), Err(Error::Unauthorized));
+        assert!(!c.signed_in() && c.cookies.auth.is_empty());
+        let (mut c, _) = mock(vec![response(200, r#"{"requiresTwoFactorAuth":["totp"]}"#, &[])]);
+        assert_eq!(c.adopt(Borrowed::of("half", "")).map(|_| ()), Err(Error::Unauthorized), "no code is asked for another app's session");
+        assert!(c.cookies.auth.is_empty() && c.pending_methods.is_empty());
+        let (mut c, seen) = mock(vec![]);
+        assert_eq!(c.adopt(Borrowed::of("a; b=c", "")).map(|_| ()), Err(Error::Unauthorized), "never another cookie or header");
+        assert!(seen.lock().unwrap().is_empty());
+    }
     #[test]
     fn a_deleted_auth_cookie_invalidates_the_session_and_cached_data() {
         let (mut c, _) = mock(vec![response(200, r#"{"id":"avtr_a","name":"A"}"#, &["auth=deleted; Max-Age=-1"])]);
@@ -2895,6 +2978,25 @@ pub(crate) mod tests {
         assert_eq!(c.instance_alive("wrld_a", "5"), Err(Error::InvalidResponse));
         assert_eq!(c.instance_alive("wrld_a", "6"), Err(Error::Refused(302, String::new())));
         assert!(!c.instances.contains_key(&("wrld_a".into(), "4".into())), "errors are not cached"); // i18n: not shown (inside a test the scan cannot skip)
+    }
+    /// Stream V: a borrowed session stays borrowed across a restart (its sealed file says so), so that its sign-out there
+    /// still never tells VRChat; an ordinary session's file keeps its two cookies only (the test below).
+    #[cfg(windows)]
+    #[test]
+    fn a_borrowed_session_is_still_borrowed_after_a_restart() {
+        let path = std::env::temp_dir().join(format!("orbiters-vrchat-borrowed-{}.bin", uuid::Uuid::new_v4()));
+        let (mut c, _) = mock(vec![response(200, r#"{"id":"usr_test","displayName":"Tester"}"#, &[])]);
+        c.store = Some(path.clone());
+        c.adopt(Borrowed::of("authcookie_x", "")).unwrap();
+        let (mut restored, seen) = mock(vec![]);
+        restored.cookies = Cookies::default();
+        restored.store = Some(path.clone());
+        assert!(restored.restore().unwrap());
+        assert!(restored.borrowed());
+        let out = restored.sign_out().unwrap();
+        assert!(matches!(out.told, Told::Nothing) && seen.lock().unwrap().is_empty(), "no PUT /logout after a restart either");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(backup_of(&path));
     }
     #[cfg(windows)]
     #[test]

@@ -61,6 +61,26 @@ pub(super) const NAMES: [&str; 35] = [
 /// pointer on Try again; and a session VRChat ended (the list put away, said as that).
 pub(super) const BEHIND: [&str; 6] = ["launcher-behind-orbiters", "launcher-behind-vrchat", "launcher-behind-live", "launcher-behind-connecting", "launcher-behind-hover", "launcher-session-ended"];
 
+/// Stream V (sync 1130): no VRChat sign-in in N4N0, VRCX running and writing: connected through it (the friends live as its
+/// files, one quiet line instead of the sign-in prompts); the same when N4N0's own session ended; VRCX closed 4 minutes
+/// ago (its copy, said with its age); a row hovered (Request and Boop greyed, why on hover); Settings' VRChat account with
+/// "Use my VRCX sign-in".
+/// Round 2: the invites, request and boop VRCX recorded (Home's Where and the list), a friend's profile with Join and
+/// Select, the reason on a private friend's greyed Request.
+pub(super) const CONNECTED: [&str; 9] = [
+    // Owner feedback on 0.3.13-dev.12: friends with no picture address at all (as VRCNext's cache gave them), their
+    // pictures only kept here from a session before: each row shows it.
+    "launcher-vrcx-kept-faces",
+    "launcher-vrcx-connected",
+    "launcher-vrcx-session-ended",
+    "launcher-vrcx-stale",
+    "launcher-vrcx-tooltip",
+    "launcher-vrcx-settings",
+    "launcher-vrcx-invites",
+    "launcher-vrcx-modal",
+    "launcher-vrcx-private-tooltip",
+];
+
 /// The sign-in as each of [`BEHIND`] has it.
 fn behind_login(s: &mut crate::state::Snapshot, name: &str) {
     use crate::controller::vrchat_login::Status;
@@ -77,6 +97,39 @@ fn behind_login(s: &mut crate::state::Snapshot, name: &str) {
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let base = scenarios[0].snapshot.clone();
+    for name in CONNECTED {
+        let mut snapshot = base.clone();
+        // Signed out of VRChat for certain (Settings: the sign-in allowed, its card shown), for the made-up member the
+        // scenario's service stands in as signed in to Orbiters (`vrchat_kept::member`).
+        let verified_for = Some(VerifiedFor { epoch: 1, member: "00000000000000000000000000000b29".into(), user: None });
+        snapshot.vrchat_login = crate::controller::vrchat_login::Status { allowed: name == "launcher-vrcx-settings", verified_for, ..Default::default() };
+        if name == "launcher-vrcx-session-ended" {
+            behind_login(&mut snapshot, "launcher-session-ended");
+        }
+        // The status area reads the service's list.
+        *snapshot.launcher = data(name);
+        let settings = name == "launcher-vrcx-settings";
+        scenarios.push(Scenario {
+            name,
+            page: if settings { Page::Settings } else { Page::Home },
+            snapshot,
+            frames: 100,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            // On the greyed Request pill of the first row: its reason on hover.
+            // On the first row's Select or greyed Request; on Pixel Fox's (a private instance) greyed Request: the reason.
+            pointer: match name {
+                "launcher-vrcx-tooltip" => Some(pos2(1205.0, 366.0)),
+                "launcher-vrcx-private-tooltip" => Some(pos2(1205.0, 598.0)),
+                _ => None,
+            },
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
     for name in BEHIND {
         let mut snapshot = base.clone();
         behind_login(&mut snapshot, name);
@@ -722,9 +775,29 @@ pub(super) fn data(name: &str) -> LauncherState {
         }
         _ => {}
     }
+    if CONNECTED.contains(&name) {
+        // VRCX's copy with who is in game where, as its own log last wrote it (stream V): live while VRCX writes.
+        let stale = name == "launcher-vrcx-stale";
+        s.source = Source::Database { app: DatabaseApp::Vrcx, read_at: if stale { NOW - 4 * 60 } else { NOW - 20 }, following: !stale, account: "usr_00000000-0000-4000-8000-000000000000".into() };
+        s.possible = Possible { play: true, ..Default::default() };
+        if name != "launcher-vrcx-invites" {
+            s.invites.clear();
+            s.boops.clear();
+        }
+        // The profile as the copy gives it (stream V round 2): no loading bars, its bio from VRCX's own table.
+        s.profile = (name == "launcher-vrcx-modal").then(|| s.friend("usr_00000000-0000-4000-8000-000000000001").cloned()).flatten().map(|friend| Profile {
+            friend,
+            bio: "Made-up person for drawing the page. Builds cosy rooftops, mostly at night.".into(),
+            links: vec!["https://example.com/sample".into()],
+            loading: false,
+            ..Profile::default()
+        });
+        s.me = None;
+        s.mine = None;
+    }
     if name == "launcher-database" || name == "launcher-sections-copy" {
         // A VRCX copy: who and what was last known, nothing live.
-        s.source = Source::Database { app: DatabaseApp::Vrcx, read_at: NOW - 420 };
+        s.source = Source::Database { app: DatabaseApp::Vrcx, read_at: NOW - 420, following: false, account: String::new() };
         s.possible = Possible { play: true, ..Default::default() };
         s.invites.clear();
         s.boops.clear();
@@ -904,6 +977,12 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
         if name == "launcher-pictures-cached" {
             keep_pictures(&mut data);
         }
+        if name == "launcher-vrcx-kept-faces" {
+            keep_pictures(&mut data);
+            for f in &mut data.friends {
+                f.look.icon.clear();
+            }
+        }
         let mut urls: Vec<String> = Vec::new();
         for fr in data.friends.iter().chain(data.me.iter()) {
             urls.extend([fr.look.icon.clone(), fr.look.banner.clone(), fr.look.nameplate.clone(), fr.look.icon_frame.clone()]);
@@ -940,7 +1019,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
         } else {
             state.places.stand_in(Some(Default::default()), Vec::new(), None, true);
         }
-        let keep_invite = name == "launcher-invite" || (WHERE.contains(&name) && !matches!(name, "launcher-where-frequent" | "launcher-where-nothing" | "launcher-where-signed-out" | "launcher-where-expired"));
+        let keep_invite = name == "launcher-invite" || name == "launcher-vrcx-invites" || (WHERE.contains(&name) && !matches!(name, "launcher-where-frequent" | "launcher-where-nothing" | "launcher-where-signed-out" | "launcher-where-expired"));
         if !keep_invite {
             for id in invites {
                 state.stand_in_dismiss(&id);
@@ -982,7 +1061,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
                 state.stand_in_boop("usr_00000000-0000-4000-8000-000000000003", t, None);
             }
         }
-        "launcher-modal" | "launcher-small-modal" if f == 30 => {
+        "launcher-modal" | "launcher-small-modal" | "launcher-vrcx-modal" if f == 30 => {
             state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
         }
         "launcher-small-drawer" if f == 30 => state.open_drawer(ctx),

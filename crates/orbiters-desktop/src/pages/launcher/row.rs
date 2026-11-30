@@ -37,8 +37,8 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
             p.circle_filled(pic.center(), 21.0, theme::control());
             widgets::icon(&p, pic.center(), icons::USER, 19.0, theme::fg_3());
             widgets::text(&p, pos2(text_x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(tr("Friends"), 15.0).weight(weight::SEMIBOLD));
-            let line = if state.data.loading { tr("Reading your friends…") } else { "VRChat" };
-            widgets::text(&p, pos2(text_x, rect.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_3()));
+            let line = if state.data.loading { tr("Reading your friends…").to_string() } else { through_line(ui.ctx(), state).unwrap_or_else(|| "VRChat".into()) };
+            widgets::text_truncated(&p, pos2(text_x, rect.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_3()), max_w);
         }
     }
     let mut x = rect.right() - 20.0;
@@ -58,6 +58,42 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
             state.mine_listed.clear();
         }
     }
+}
+
+/// The Friends header's line while the list is VRCX's or VRCNext's copy (stream V): "Through VRCX", and how old it is only
+/// when that app stopped writing.
+pub(super) fn through_line(ctx: &egui::Context, state: &State) -> Option<String> {
+    let orbiters_core::launcher::Source::Database { app, read_at, following, .. } = state.data.source else { return None };
+    let app = states::app_name(app);
+    Some(if following {
+        orbiters_i18n::tr!("Through {app}", app = app)
+    } else {
+        orbiters_i18n::tr!("Through {app} · as of {when}", app = app, when = super::super::ago(ctx, read_at.max(0) as u64, state.now().max(0) as u64))
+    })
+}
+
+/// Connected through VRCX or VRCNext: no card, one quiet line of what signing in to VRChat in N4N0 would add, and a small
+/// way to do it. Returns where the next part starts.
+fn connected_line(ui: &mut Ui, cx: &mut Cx, inner: Rect, y: f32, ended: bool) -> f32 {
+    let p = ui.painter().clone();
+    let b = widgets::Button::new(tr_ctx("sign in to VRChat, short", "Sign in")).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).id_salt("launcher-connected-sign-in");
+    let bw = b.desired_width(ui);
+    let text = if ended {
+        tr("Your VRChat session in N4N0 ended: sign in again to send invites, requests and boops from here.")
+    } else {
+        tr("Signing in to VRChat in N4N0 adds invites, requests and boops from here.")
+    };
+    // Whole, on as many lines as the column needs (a narrow column never cuts it).
+    let left = inner.left() + 2.0;
+    let room = inner.width() - 4.0 - 22.0 - bw - 6.0;
+    let galley = p.layout_job(Txt::new(text, 12.0).color(theme::fg_3()).line_height(16.0).job(room));
+    let row = Rect::from_min_size(pos2(left, y), vec2(inner.width() - 4.0, (galley.size().y + 12.0).max(30.0)));
+    widgets::icon(&p, pos2(row.left() + 10.0, row.top() + 6.0 + 8.0), icons::INFO, 13.0, theme::fg_3());
+    p.galley(pos2(row.left() + 22.0, row.center().y - galley.size().y * 0.5), galley, theme::fg_3());
+    if b.show_at(ui, Rect::from_min_size(pos2(row.right() - bw, row.center().y - 14.0), vec2(bw, 28.0))).clicked() {
+        cx.go = Some(super::super::Go::VrchatAccount);
+    }
+    y + row.height() + 6.0
 }
 
 /// What needs the VRChat sign-in, said once at the head of the list, with the way to sign in. Returns where the next
@@ -85,14 +121,18 @@ pub(super) fn sign_in_note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: R
     let ended = (vrchat == crate::controller::vrchat_login::Presence::SignedOut && login.known.is_some() && login.recovery == crate::controller::vrchat_login::Recovery::None)
         .then(|| login.error.clone())
         .flatten();
+    if states::live(&state.data) == states::Live::SignedIn {
+        return y;
+    }
+    // Stream V: VRCX or VRCNext follows VRChat here: the list is live as their files; one quiet line instead of the card.
+    if states::connected(&state.data).is_some() {
+        return connected_line(ui, cx, inner, y, ended.is_some());
+    }
     let text = match (states::live(&state.data), &state.data.source) {
         (states::Live::SignedIn, _) => return y,
         (_, _) if ended.is_some() => (tr("Your VRChat session ended").to_string(), ended.unwrap_or_default()),
-        (states::Live::Copy, orbiters_core::launcher::Source::Database { app, read_at }) => {
-            let app = match app {
-                orbiters_core::launcher::DatabaseApp::Vrcx => "VRCX",
-                orbiters_core::launcher::DatabaseApp::VrcNext => "VRCNext",
-            };
+        (states::Live::Copy, orbiters_core::launcher::Source::Database { app, read_at, .. }) => {
+            let app = states::app_name(*app);
             let when = super::super::ago(ui.ctx(), (*read_at).max(0) as u64, state.now().max(0) as u64);
             (
                 orbiters_i18n::tr!("From {app}'s copy, {when}", app = app, when = when),
@@ -198,9 +238,40 @@ fn got_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, g: &Got, clo
 /// seconds left while it cools down; nothing for what is not possible now. Returns whether it was pressed.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn reach_pill(ui: &mut Ui, rect: Rect, salt: (&str, &str), reach: Reach, glyph: &str, label: &str, sent_at: Option<f64>, clock: f64) -> bool {
+    reach_pill_why(ui, rect, salt, reach, glyph, label, sent_at, clock, None)
+}
+
+/// Why a friend cannot be joined or asked from VRCX's / VRCNext's copy (stream V round 2): their instance takes only
+/// people invited (or a group's members), or the place is not known; asking needs the sign-in.
+pub(super) fn copy_reason(friend: &Friend) -> &'static str {
+    use orbiters_core::launcher::InstanceAccess;
+    match &friend.whereabouts {
+        Whereabouts::World(p) if matches!(p.access, InstanceAccess::Invite | InstanceAccess::InvitePlus) => {
+            tr("Their instance takes only invited people: asking them for an invite needs your VRChat sign-in in N4N0.")
+        }
+        Whereabouts::World(p) if matches!(p.access, InstanceAccess::Group | InstanceAccess::GroupPlus) => {
+            tr("Their group instance takes its members (or their friends) as VRChat checks: asking for an invite needs your VRChat sign-in in N4N0.")
+        }
+        Whereabouts::World(p) if p.access == InstanceAccess::Friends => tr("Their instance takes only the owner's friends: asking for an invite needs your VRChat sign-in in N4N0."),
+        Whereabouts::Private => tr("They are in a private instance: asking them for an invite needs your VRChat sign-in in N4N0."),
+        _ => tr("Needs your VRChat sign-in in N4N0 (Settings, VRChat account)."),
+    }
+}
+
+/// [`reach_pill`], with what a greyed pill says on hover when it needs the sign-in.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn reach_pill_why(ui: &mut Ui, rect: Rect, salt: (&str, &str), reach: Reach, glyph: &str, label: &str, sent_at: Option<f64>, clock: f64, why: Option<&str>) -> bool {
     let id = Id::unique(salt);
     match reach {
-        Reach::NotNow | Reach::SignIn => false,
+        Reach::NotNow => false,
+        // A copy (VRCX / VRCNext): there, greyed, and why on hover (stream V: never a dead button).
+        Reach::SignIn => {
+            let p = ui.painter();
+            p.rect_filled(rect, theme::radius(rect.height() * 0.5), theme::white(0.05));
+            pill_content(p, rect, glyph, label, theme::fg_4());
+            ui.interact(rect, id.with("sign-in"), Sense::hover()).on_hover_text(why.unwrap_or(tr("Needs your VRChat sign-in in N4N0 (Settings, VRChat account).")));
+            false
+        }
         Reach::Waiting => {
             let p = ui.painter();
             p.rect_filled(rect, theme::radius(rect.height() * 0.5), theme::white(0.07));
@@ -282,7 +353,11 @@ pub(super) fn boop_button(ui: &mut Ui, center: egui::Pos2, size: f32, salt: (&st
             (theme::white(0.05), theme::fg_4())
         }
         Reach::Waiting => (theme::white(0.05), theme::fg_4()),
-        Reach::NotNow | Reach::SignIn => return false,
+        Reach::SignIn => {
+            ui.interact(rect, id.with("sign-in"), Sense::hover()).on_hover_text(tr("Boops need your VRChat sign-in in N4N0 (Settings, VRChat account)."));
+            (theme::white(0.04), theme::fg_4())
+        }
+        Reach::NotNow => return false,
     };
     let p = ui.painter().clone();
     let since = booped.as_ref().map(|b| clock - b.0).filter(|t| *t < states::BOOP_FOR);
@@ -451,7 +526,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     super::backdrop(&p, card, 14.0, state, &friend.look, fill, 0.32, 0.9);
     let offline = friend.presence == Presence::Offline;
     let pic = Rect::from_center_size(pos2(card.left() + 26.0, card.center().y), vec2(40.0, 40.0));
-    let picture = state.picture(&friend.look.icon);
+    let picture = state.face(&friend.look.icon, &friend.id);
     let mut faded = p.clone();
     if offline {
         faded.multiply_opacity(0.55);
@@ -466,14 +541,16 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     let boop = states::boop(&state.data, friend, booped.as_ref().map(|b| b.0), clock, now);
     // An instance that takes the account without asking: Select (into Where) in Request's place (REQUEST23); both words
     // get the wider one's room, so a row never jumps between them.
-    let select = (request == Reach::Ready).then(|| super::previous::friend_selectable(state, friend)).flatten();
+    // (A copy's row too, stream V round 2: Select needs no session, VRChat's link goes there.)
+    let select = matches!(request, Reach::Ready | Reach::SignIn).then(|| super::previous::friend_selectable(state, friend)).flatten();
     let request_w = match request {
-        Reach::Ready | Reach::Waiting => pill_width(ui, tr_ctx("request invite, short", "Request")).max(pill_width(ui, tr_ctx("choose an instance", "Select"))),
+        Reach::Ready | Reach::Waiting | Reach::SignIn => pill_width(ui, tr_ctx("request invite, short", "Request")).max(pill_width(ui, tr_ctx("choose an instance", "Select"))),
         Reach::Sent => pill_width(ui, tr_ctx("sent", "Sent")),
         Reach::Cooling(_) => 74.0,
         _ => 0.0,
     };
-    let boop_shows = !matches!(boop, Reach::SignIn);
+    // Without any sign-in and no copy, nothing to say on a row; a copy's rows show the boop greyed with its reason.
+    let boop_shows = !matches!(boop, Reach::SignIn) || states::live(&state.data) == states::Live::Copy;
     let busy = booped.as_ref().is_some_and(|b| clock - b.0 < states::SENT_FOR) || state.requested.get(&friend.id).is_some_and(|at| clock - at < states::SENT_FOR);
     let reveal = hover.max(if busy { 1.0 } else { 0.0 });
     let actions_w = if boop_shows { 36.0 } else { 0.0 } + if request_w > 0.0 { request_w + 6.0 } else { 0.0 };
@@ -505,7 +582,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
             // Short on the row, so the name keeps its room; the whole words in its tooltip and the profile.
             let label = tr_ctx("request invite, short", "Request");
             let hint = orbiters_i18n::tr!("Request an invite from {name}", name = friend.name);
-            let pressed = reach_pill(&mut q, r, ("launcher-request", salt.as_str()), request, icons::PAPER_PLANE_TILT, label, state.requested.get(&friend.id).copied(), clock);
+            let pressed = reach_pill_why(&mut q, r, ("launcher-request", salt.as_str()), request, icons::PAPER_PLANE_TILT, label, state.requested.get(&friend.id).copied(), clock, Some(copy_reason(friend)));
             if request == Reach::Ready {
                 q.interact(r, Id::unique(("launcher-request-hint", salt.as_str())), Sense::hover()).on_hover_text(hint);
             }
@@ -620,7 +697,7 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
         let resp = ui.interact(r, rid, Sense::click());
         let h = anim::toggle(&ctx, rid.with("hover"), resp.hovered(), Spring::SNAPPY);
         let r = Rect::from_center_size(c, vec2(40.0, 40.0) * (1.0 + 0.08 * h));
-        let picture = state.picture(&friend.look.icon);
+        let picture = state.face(&friend.look.icon, &friend.id);
         let frame = state.picture(&friend.look.icon_frame);
         person_picture(&p, r, picture.as_ref(), frame.as_ref(), &friend, column_fill());
         if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&friend.name).clicked() {
@@ -740,7 +817,7 @@ mod tests {
         }
         let painted = |login: crate::controller::vrchat_login::Status| {
             let mut data = orbiters_core::launcher::sample();
-            data.source = orbiters_core::launcher::Source::Database { app: orbiters_core::launcher::DatabaseApp::VrcNext, read_at: 0 };
+            data.source = orbiters_core::launcher::Source::Database { app: orbiters_core::launcher::DatabaseApp::VrcNext, read_at: 0, following: false, account: String::new() };
             let mut state = State { data: Arc::new(data), ..Default::default() };
             let ctx = egui::Context::default();
             orbiters_ui::install(&ctx);

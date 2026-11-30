@@ -271,14 +271,7 @@ pub fn rejoinable(instance: &str, me: &str) -> bool {
 /// `me` made it. A group's members-only or plus instance (membership is not known here), an unknown kind, never. Whether
 /// it is full, age-gated or closed is not known from a location: VRChat is asked whether it is open before Play.
 pub fn joinable_without_asking(instance: &str, me: &str, friend_of: &dyn Fn(&str) -> bool) -> bool {
-    let (access, _) = orbiters_core::launcher_feed::access(instance);
-    let tag = |name: &str| instance.split('~').find_map(|t| t.strip_prefix(name).and_then(|t| t.strip_prefix('(')).and_then(|t| t.strip_suffix(')')));
-    match access {
-        InstanceAccess::Public | InstanceAccess::GroupPublic | InstanceAccess::FriendsPlus => true,
-        InstanceAccess::Friends => tag("friends").is_some_and(|owner| (!me.is_empty() && owner == me) || friend_of(owner)),
-        InstanceAccess::Invite | InstanceAccess::InvitePlus => !me.is_empty() && tag("private") == Some(me),
-        InstanceAccess::GroupPlus | InstanceAccess::Group | InstanceAccess::Unknown => false,
-    }
+    orbiters_core::launcher_feed::joinable_without_asking(instance, me, friend_of)
 }
 
 /// What the cards are made from.
@@ -831,6 +824,9 @@ pub(super) struct Who {
     pub log: Option<orbiters_core::launcher::LogTrouble>,
     /// The friends list is this account's own, read with its session (its invites can be offered).
     pub feed: bool,
+    /// Stream V round 2: no session here, the account is the one VRCX / VRCNext follow: VRChat cannot be asked anything
+    /// (whether an instance is open, a new instance), its own links go as chosen.
+    pub unasked: bool,
 }
 
 pub(super) fn who(state: &State, cx: &Cx, profile_account: Option<&str>) -> Who {
@@ -841,7 +837,14 @@ pub(super) fn who(state: &State, cx: &Cx, profile_account: Option<&str>) -> Who 
     let verified = login.user.as_ref().filter(|_| login.allowed);
     let feed_of = |id: &str| matches!(&state.data.source, Source::SignedIn { user_id, .. } if user_id == id) && !state.stale();
     let staged = state.places.staged.as_ref();
+    // Stream V round 2: no sign-in, VRCX's / VRCNext's followed copy on show: its account, its invites.
+    let copy = match &state.data.source {
+        Source::Database { following: true, account, .. } if !account.is_empty() && !state.stale() => Some(account.clone()),
+        _ => None,
+    };
+    let unasked = verified.is_none() && presence == Presence::SignedOut && copy.is_some();
     let (me, feed) = match (verified, presence, staged) {
+        (None, Presence::SignedOut, _) if copy.is_some() => (copy.clone(), true),
         (Some(u), _, _) if own(&u.display_name) => (Some(u.id.clone()), feed_of(&u.id)),
         (Some(_), _, _) => (None, false),
         // Pictures of the page and tests that hand the friends list in alone (no sign-in in their snapshot): its account.
@@ -858,8 +861,8 @@ pub(super) fn who(state: &State, cx: &Cx, profile_account: Option<&str>) -> Who 
     let can_create = match staged {
         Some(s) => s.signed_in && me.is_some(),
         None => me.is_some() && login.allowed,
-    };
-    Who { me, can_create, connecting: presence == Presence::Connecting && verified.is_none(), elsewhere, log, feed }
+    } && !unasked;
+    Who { me, can_create, connecting: presence == Presence::Connecting && verified.is_none(), elsewhere, log, feed, unasked }
 }
 
 /// What Where's cards are made from, read before they show (`App::prepare`).
@@ -1026,6 +1029,7 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     state.places.previous.unreadable = cx.snap.account.unreadable;
     // The account and the profile chosen now first: an answer for another counts for nothing.
     state.places.desk.set_asker(Asker { account: me.clone(), profile });
+    state.places.desk.set_unasked(who.unasked);
     state.places.desk.drawn(ctx.cumulative_pass_nr());
     super::previous::follow(state, cx, clock);
     let (cards, loading) = cards(ui, cx, state, me.as_deref(), who.feed);
@@ -1051,7 +1055,8 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     let signed_out = cx.snap.vrchat_login.presence() == crate::controller::vrchat_login::Presence::SignedOut;
     let hint = hint(state, &cards, me.is_some(), can_create, clock, profile_account.as_deref(), !signed_out, who.log.as_ref());
     // Signed out of VRChat: the way to sign in, at the line's end.
-    let offer_sign_in = signed_out && !matches!(state.data.source, Source::SignedIn { .. }) && state.places.notice.is_none() && state.places.making().is_none() && state.places.held().is_none();
+    // (Connected through VRCX / VRCNext: the friends column's one quiet line offers it, not this row too.)
+    let offer_sign_in = signed_out && !matches!(state.data.source, Source::SignedIn { .. }) && super::states::connected(&state.data).is_none() && state.places.notice.is_none() && state.places.making().is_none() && state.places.held().is_none();
     let mut sign_in = false;
     // The instance chosen is closed, not known or cannot be asked about: what can be had instead, at the line's end.
     let offer_new = state.places.notice.is_none() && super::previous::alternatives(&state.places);
@@ -1204,6 +1209,8 @@ fn hint(state: &mut State, cards: &[Suggestion], signed_in: bool, can_create: bo
         }
         // r21: a saved session being restored (or its list on the way) is not "signed out".
         (_, false) if connecting => Some((state.places.previous.connecting_text().into(), Tone::Busy)),
+        // Stream V: connected through VRCX / VRCNext, the friends column says once what the sign-in adds.
+        (Source::Database { following: true, .. }, false) => None,
         (_, false) => Some((tr("Sign in to VRChat to see invites here and open Friends+ instances.").into(), Tone::Quiet)),
         _ => None,
     }

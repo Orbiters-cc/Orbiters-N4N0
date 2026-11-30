@@ -257,7 +257,12 @@ of its own account, and travels only from it.
 How it is one verified game (`controller/bridge_mac.rs`):
 
 - **Start.** Through the very start Home's Play uses (`obelisk_cli::Play` in `MacMachine`): one start at a time, and **none within
-  80 s of a start that ended early** (`start_wait` with `retry_after_s`; Home says the same). The wait is the longest of three: the
+  80 s of a start that ended early** (`start_wait` with `retry_after_s`; Home says the same). An early end is told by its evidence,
+  never by its time alone (`obelisk_cli::early_end`, 2026-11-30): a game that showed its picture, exited with 0 and whose own VRChat
+  log says it was asked to quit (`HandleApplicationQuit`), with no crash in its engine's log or VRChat's, was quit: no failure, and
+  the wait (Easy Anti-Cheat's, which an early quit needs as much as a crash, `docs/vr-sandbox.md`) is said as its closing
+  (`Refused::Settling`, the gate file's `calm`); one whose logs could not be read is "closed", no crash claimed, the wait kept; no
+  picture, another exit code, a crash said, or its log read without the quit is a failed start as before. The wait is the longest of three: the
   exit this run saw (a monotonic clock, at once), a deadline kept on the boot clock (`obelisk-start-gate.json` in the settings
   folder, version 2: `kern.bootsessionuuid` and the seconds since that boot, sleep counted; a restart of N4N0 keeps it, a wall clock
   set either way does not move it, a reboot ends it; read once per run and written through; a deadline further than 81 s ahead is

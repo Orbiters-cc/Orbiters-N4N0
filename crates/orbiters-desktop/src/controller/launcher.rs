@@ -29,6 +29,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const LOCAL_EVERY: Duration = Duration::from_secs(120);
+
+/// [`orbiters_core::launcher_local::stamp`]; nothing of the person's in tests.
+fn local_stamp() -> u64 {
+    if cfg!(test) { 0 } else { orbiters_core::launcher_local::stamp() }
+}
 /// A world or decoration lookup that failed (not "not found": a time-out, VRChat unreachable) is asked again after this.
 const LOOKUP_AGAIN: Duration = Duration::from_secs(10 * 60);
 /// A profile's details, kept per person this long (at most this many people).
@@ -38,6 +43,8 @@ const PROFILES_KEPT: usize = 64;
 const DISMISSED_FOR: i64 = 30 * 24 * 3600;
 /// A local copy caught busy is read again after this.
 const LOCAL_RETRY: Duration = Duration::from_secs(10);
+/// VRCX / VRCNext wrote since the last read: read again, at most this often (stream V: as fresh as their files).
+const LOCAL_SOON: Duration = Duration::from_secs(15);
 const FULL_EVERY: Duration = Duration::from_secs(30 * 60);
 const GAME_EVERY: Duration = Duration::from_secs(5);
 /// A start just asked for counts as "starting" this long (Steam, then Easy Anti-Cheat, then VRChat's process).
@@ -487,7 +494,7 @@ impl MacMachine {
             // Said to the program too, which checks it against the session it starts with: no other account between the two.
             match self.start_home(HomeLaunch { args, destination: launch.place(), ..launch.clone() }, steam) {
                 Ok(()) => return Ok(()),
-                Err(super::obelisk_cli::Refused::Wait(wait)) if wait <= Duration::from_secs(100) => std::thread::sleep(wait + Duration::from_secs(1)),
+                Err(super::obelisk_cli::Refused::Wait(wait) | super::obelisk_cli::Refused::Settling(wait)) if wait <= Duration::from_secs(100) => std::thread::sleep(wait + Duration::from_secs(1)),
                 Err(refused) => return Err(refused.words()),
             }
         }
@@ -1213,6 +1220,8 @@ pub(super) struct Runtime {
     /// Reads of VRChat that failed in a row, and when the next try is (none: the usual clock).
     failures: u32,
     retry_at: Option<Instant>,
+    /// What VRCX and VRCNext had written when their copy was last read ([`orbiters_core::launcher_local::stamp`]).
+    local_stamp: u64,
     favourite_groups: Vec<(String, String)>,
     cooldowns: Cooldowns,
     /// Decoration template id → picture (`None` while unknown or failed).
@@ -1377,6 +1386,7 @@ impl Default for Runtime {
             loaded_at: None,
             failures: 0,
             retry_at: None,
+            local_stamp: 0,
             favourite_groups: Vec::new(),
             cooldowns: Cooldowns::default(),
             pictures: HashMap::new(),
@@ -1802,7 +1812,10 @@ impl Controller {
             // The pipeline came back: a full read, but not more often than every few minutes (kept pending meanwhile).
             let resync = rt.resync.load(Ordering::Acquire) && rt.loaded_at.is_none_or(|t| t.elapsed() > RESYNC_AFTER);
             // Woken from a sleep: read now, unless VRChat itself asked to wait.
+            // Stream V: no sign-in, and VRCX or VRCNext wrote since their copy was read (one look at their files' times).
+            let wrote = account.is_none() && rt.retry_at.is_none() && rt.loaded_at.is_some_and(|t| t.elapsed() > LOCAL_SOON) && local_stamp() != rt.local_stamp;
             let due = changed
+                || wrote
                 || (woke && account.is_some() && !rt.following.rate_limited)
                 || match rt.retry_at {
                     // After a failure only its own clock counts.
@@ -2426,6 +2439,8 @@ impl Controller {
     }
 
     fn launcher_read_local(&self) {
+        // What they had written before this read: a write during it is read again next time.
+        self.launcher.locked().local_stamp = local_stamp();
         // (Tests never look at the person's own VRCX or VRCNext.)
         let read = if cfg!(test) { Ok(orbiters_core::launcher_local::nothing()) } else { orbiters_core::launcher_local::read_now() };
         let Ok(mut state) = read else {
@@ -2444,6 +2459,10 @@ impl Controller {
         let groups: Vec<(String, String)> = state.groups.iter().filter(|g| g.kind == orbiters_core::launcher::GroupKind::Favourite).map(|g| (g.id.clone(), g.name.clone())).collect();
         {
             let mut rt = self.launcher.locked();
+            // What was put away here stays away (the copy's files still list it).
+            let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
+            state.invites.retain(|i| !dismissed.contains_key(&i.id));
+            state.boops.retain(|b| !dismissed.contains_key(&b.id));
             rt.loaded_for = Some(None);
             rt.loaded_at = Some(Instant::now());
             rt.retry_at = None;
@@ -3031,6 +3050,17 @@ impl Controller {
     /// invite, reserved before anything starts; the card goes at once and VRChat hides the invite once the account got there
     /// ([`Self::launcher_settle_accepted`]).
     fn launcher_accept(self: &Shared, invite: &str, errand: Errand, account: Option<&str>) -> Notice {
+        // Stream V round 2: an invite VRCX or VRCNext recorded, with no session here: VRChat's own link to its instance (no
+        // session needed), and put away here (VRChat's copy of it is hidden by whoever has a session).
+        if let Some(owner) = account.filter(|a| self.vrchat_signed_in_now().is_none() && self.launcher_copy_of(a)) {
+            let found = self.view().launcher.invites.iter().find(|i| i.id == invite).cloned();
+            let Some(found) = found.filter(|i| i.place.is_some()) else { return Notice::Error(tr("This invite is no longer here.").into()) };
+            let notice = self.launcher_run(Errand { bound: true, ..errand.to(found.place.clone(), Some(owner)) });
+            if !matches!(notice, Notice::Error(_)) {
+                self.launcher_dismiss(invite, Some(owner));
+            }
+            return notice;
+        }
         // An invite is the account's whose list showed it: never accepted for another, nor with no sign-in.
         let owner = match (self.launcher_sender(account), account) {
             (Ok(_), Some(owner)) => owner.to_string(),
@@ -3718,7 +3748,9 @@ impl Controller {
             return;
         }
         let was_invite = self.view().launcher.invites.iter().any(|i| i.id == id);
-        if self.view().launcher.boops.iter().any(|b| b.id == id) {
+        // A copy's invites and requests (VRCX / VRCNext, stream V round 2) are read again from their files: kept put away too.
+        let copy = matches!(self.view().launcher.source, Source::Database { .. });
+        if self.view().launcher.boops.iter().any(|b| b.id == id) || (copy && was_invite) {
             // VRChat lists a boop again at each full read: remembered here, so that it does not come back.
             let mut rt = self.launcher.locked();
             let at = now();
@@ -3767,7 +3799,17 @@ impl Controller {
     /// Whether `account` is the one signed in right now (the session, not the list on show). Never waits for what VRChat is being
     /// asked: it is looked at while a start is held.
     fn launcher_live(&self, account: Option<&str>) -> bool {
-        account.is_some() && self.vrchat_signed_in_now().as_deref() == account
+        let Some(account) = account else { return false };
+        match self.vrchat_signed_in_now() {
+            Some(now) => now == account,
+            // Stream V round 2: no session here, and the list on show is VRCX's / VRCNext's copy of that account, followed now.
+            None => self.launcher_copy_of(account),
+        }
+    }
+
+    /// Whether the list on show is VRCX's or VRCNext's followed copy of `account` (stream V).
+    fn launcher_copy_of(&self, account: &str) -> bool {
+        matches!(&self.view().launcher.source, Source::Database { following: true, account: a, .. } if a == account && !a.is_empty())
     }
 
     fn launcher_send(&self, boop: bool, to: &str, emoji: Option<&str>, account: Option<&str>) -> Notice {
@@ -3837,7 +3879,13 @@ impl Controller {
             let session = session.filter(|_| client_account.as_deref() == account);
             rt.profile_request += 1;
             let request = rt.profile_request;
-            let open = Profile { friend: friend.clone(), loading: session.is_some(), ..Profile::default() };
+            let mut open = Profile { friend: friend.clone(), loading: session.is_some(), ..Profile::default() };
+            // Stream V round 2: VRCX's / VRCNext's copy keeps their bio, links and pronouns (one row read; none in tests).
+            if let (None, Source::Database { app, account, .. }, false) = (&session, &view.launcher.source, cfg!(test)) {
+                if let Some((bio, links, pronouns)) = orbiters_core::launcher_local::profile_of(*app, account, id) {
+                    (open.bio, open.links, open.pronouns) = (bio, links, pronouns);
+                }
+            }
             match &session {
                 Some(session) => self.publish_launcher(&session.by, |l| l.profile = Some(open)),
                 None => self.publish_local_list(|l| l.profile = Some(open)),

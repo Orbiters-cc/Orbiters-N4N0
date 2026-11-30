@@ -1111,7 +1111,9 @@ fn a_trackpad_moves_the_list_with_the_fingers_and_macos_s_momentum_alone() {
         shown.push(at(&person));
     }
     let past = *shown.last().unwrap();
-    assert!(past < 0.0 && past > -60.0, "it gives, and only so far: {past}");
+    // (Apple's rubber band: of a pull twice the list's view, half the view shows; never as far as the view)
+    let length = super::panels::list_length(Sheet::Instances, &person.panels.facts);
+    assert!(past < -0.4 * length && past > -0.6 * length, "it gives, and only so far: {past} of {length}");
     assert!(shown.windows(2).all(|w| w[1] <= w[0]), "and goes the fingers' way: {shown:?}");
     person.panels.scroll_precise(egui::Vec2::ZERO, Over, Instant::now());
     person.turns(80);
@@ -1125,6 +1127,317 @@ fn a_trackpad_moves_the_list_with_the_fingers_and_macos_s_momentum_alone() {
     person.panels.scroll_precise(egui::vec2(0.0, -25.0), Fingers, Instant::now());
     person.turns(1);
     assert_eq!(at(&person), 25.0, "and comes back with the fingers' first move");
+}
+
+/// Enzo, on a Mac: "the scroll is much better but I would like you to add the apple like scroll stretch / bounce, to make it feel more natural to mac users. Also note that
+/// vrchat also have that effect". Carried into its end by macOS's momentum, a list goes past it in proportion to its speed and springs back with no swing, the rest of the
+/// momentum ignored; pulled past an end by the fingers it follows Apple's rubber band, and let go it is home in about half a second; every list that scrolls does it, a short
+/// one too.
+#[test]
+fn a_trackpad_s_list_stretches_and_bounces_as_apple_s_does() {
+    use super::Scrolled::{Fingers, Lifted, Momentum, Over};
+    use crate::overlay::elastic::{PAST_SPEED, RETURN};
+    let mut person = Person::new();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Page(Target::Instances));
+    person.turns(2);
+    person.panels.stage.host.menu.instances = (0..40).map(|i| orbiters_n4n0_core::menu::InstanceRow { location: format!("wrld_{i}:1"), world: format!("World {i}"), at: 1_700_000_000 + i }).collect();
+    person.turns(2);
+    let max = super::panels::max_scroll(Sheet::Instances, &person.panels.facts);
+    let length = super::panels::list_length(Sheet::Instances, &person.panels.facts);
+    let at = |p: &Person| p.panels.facts.gallery_scroll;
+    let t0 = Instant::now();
+    let ms = |n: u64| t0 + Duration::from_millis(n);
+    // (a turn moves the springs 11 ms on)
+    const TURN: f32 = 0.011;
+
+    // 200 short of its end, the fingers lift and macOS's momentum goes on at 1500 units a second (12 every 8 ms), more of it than there is list.
+    person.panels.scroll_precise(egui::vec2(0.0, -(max - 200.0)), Fingers, ms(0));
+    person.panels.scroll_precise(egui::Vec2::ZERO, Lifted, ms(8));
+    let mut trace = Vec::new();
+    for i in 0..60u64 {
+        person.panels.scroll_precise(egui::vec2(0.0, -12.0), Momentum, ms(16 + 8 * i));
+        person.turns(1);
+        trace.push(at(&person));
+        // (home before macOS's momentum has ended: at rest, whatever more of it comes)
+        assert!(person.panels.gliding() || at(&person) == max, "drawn at each of the display's frames while it moves ({i})");
+    }
+    person.panels.scroll_precise(egui::Vec2::ZERO, Over, ms(16 + 8 * 60));
+    for _ in 0..80 {
+        person.turns(1);
+        trace.push(at(&person));
+    }
+    let reached = trace.iter().position(|x| *x > max).expect("it went past its end");
+    let peak_at = (reached..trace.len()).max_by(|a, b| trace[*a].total_cmp(&trace[*b])).unwrap();
+    let peak = trace[peak_at] - max;
+    let want = 1500.0 / (RETURN * std::f32::consts::E);
+    assert!(peak > 0.7 * want && peak < 1.4 * want, "past its end in proportion to its speed: {peak} for {want}");
+    assert!(trace[reached..peak_at].windows(2).all(|w| w[1] >= w[0]) && trace[peak_at..].windows(2).all(|w| w[1] <= w[0]), "out, then back, with no swing: {:?}", &trace[reached..]);
+    assert!(trace[reached..].iter().all(|x| *x >= max - 0.01), "never back into the list beyond its end");
+    let home = trace.iter().skip(peak_at).position(|x| *x == max).expect("it came home");
+    let back = home as f32 * TURN;
+    println!("momentum into the end: {peak:.1} past (wanted {want:.1}), home {back:.2} s after its furthest");
+    assert!((0.3..0.6).contains(&back), "home in about half a second: {back} s");
+    assert!(!person.panels.gliding(), "and at rest: the loop turns as before");
+
+    // Pulled past its start by the fingers: Apple's rubber band; let go, home in about half a second, with no swing.
+    let start = at(&person);
+    person.panels.scroll_precise(egui::vec2(0.0, start), Fingers, ms(2000));
+    let mut pulled = 0.0;
+    for i in 0..10u64 {
+        person.panels.scroll_precise(egui::vec2(0.0, 15.0), Fingers, ms(2008 + 8 * i));
+        pulled += 15.0;
+        person.turns(1);
+        let apple = -(1.0 - 1.0 / (pulled * 0.55 / length + 1.0)) * length;
+        assert!((at(&person) - apple).abs() < 0.01, "{} for Apple's {apple}", at(&person));
+    }
+    let stretched = at(&person);
+    person.panels.scroll_precise(egui::Vec2::ZERO, Lifted, ms(2090));
+    let mut back = vec![at(&person)];
+    while at(&person) != 0.0 {
+        person.turns(1);
+        back.push(at(&person));
+        assert!(back.len() < 200, "it never came home: {back:?}");
+    }
+    let took = (back.len() - 1) as f32 * TURN;
+    println!("let go {stretched:.1} past its start: home in {took:.2} s");
+    // (out a little further at the speed it was let go at, then home)
+    let furthest = (0..back.len()).min_by(|a, b| back[*a].total_cmp(&back[*b])).unwrap();
+    assert!((0.3..0.65).contains(&took) && back[furthest..].windows(2).all(|w| w[1] >= w[0]) && back.iter().all(|x| *x <= 0.0), "{took} s: {back:?}");
+    // What was left of the momentum after the bounce took over is nothing, until the fingers come again.
+    person.panels.scroll_precise(egui::vec2(0.0, -12.0), Momentum, ms(2200));
+    person.turns(1);
+    assert_eq!(at(&person), 0.0);
+    assert!(PAST_SPEED / (RETURN * std::f32::consts::E) < 0.2 * length, "however fast, never far past");
+
+    // Every list that scrolls gives past its ends and comes back, a short one too.
+    for sheet in [Sheet::Pictures, Sheet::Instances, Sheet::Results, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::Talk] {
+        assert!(super::panels::scrolls(sheet));
+        person.panels.open_sheet(sheet, "", &person.snap);
+        if sheet == Sheet::Results {
+            // (YouTube's results are the menu's page of them, as a search leaves it)
+            person.panels.stage.host.open(&person.snap);
+            person.panels.stage.host.menu.page = orbiters_n4n0_core::menu::Page::Results;
+        }
+        person.turns(2);
+        assert_eq!(person.panels.facts.sheet, Some(sheet));
+        let max = super::panels::max_scroll(sheet, &person.panels.facts);
+        let t = Instant::now();
+        person.panels.scroll_precise(egui::vec2(0.0, 60.0), Fingers, t);
+        person.turns(1);
+        assert!(at(&person) < -10.0, "{sheet:?}: it gives past its start ({})", at(&person));
+        person.panels.scroll_precise(egui::Vec2::ZERO, Lifted, t + Duration::from_millis(8));
+        person.turns(80);
+        assert_eq!(at(&person), 0.0, "{sheet:?}: and comes back");
+        person.panels.scroll_precise(egui::vec2(0.0, -(max + 60.0)), Fingers, Instant::now());
+        person.turns(1);
+        assert!(at(&person) > max + 10.0, "{sheet:?}: past its end ({max}: {})", at(&person));
+        person.panels.scroll_precise(egui::Vec2::ZERO, Over, Instant::now());
+        person.turns(80);
+        assert_eq!(at(&person), max, "{sheet:?}: and back");
+    }
+    // A page that does not scroll is left alone.
+    person.panels.open_sheet(Sheet::Settings, "", &person.snap);
+    person.turns(2);
+    person.panels.scroll_precise(egui::vec2(0.0, 60.0), Fingers, Instant::now());
+    assert_eq!(at(&person), 0.0);
+    assert!(!person.panels.gliding());
+}
+
+/// The Instances page up beside VRChat's Quick Menu, forty visits long, for what a hand does to its list.
+fn instances_page() -> Person {
+    let mut person = Person::new();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Page(Target::Instances));
+    person.turns(2);
+    person.panels.stage.host.menu.instances = (0..40).map(|i| orbiters_n4n0_core::menu::InstanceRow { location: format!("wrld_{i}:1"), world: format!("World {i}"), at: 1_700_000_000 + i }).collect();
+    person.turns(2);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Instances));
+    person
+}
+
+/// The pointer where a point of the page is (its units: 1024 by 576), as the Mac and Windows find what is under it ([`super::desk_shared::hit`]).
+#[cfg(any(windows, target_os = "macos"))]
+fn point_at_page(person: &mut Person, x: f32, y: f32) {
+    let page = person.panels.takeover.as_ref().expect("a page").placed.rect;
+    let p = page.min + egui::vec2(x / 1024.0 * page.width(), y / 576.0 * page.height());
+    let on = super::desk_shared::hit(&person.panels, p);
+    person.panels.hover(on);
+}
+
+/// Enzo, on 0.3.13-dev.10 with his own hands: "if I drag it by keeping the mouse pressed, it abruptly stops". Fingers resting on a MacBook's trackpad while its button is
+/// pressed (macOS says so with a scroll's MayBegin, and its Cancelled when they lift, maybe seconds later) are no hold of the list: the drag has it, follows the pointer one
+/// to one, and let go while moving it is thrown on at once; the fingers lifting afterwards do not take it back to where it was before the drag.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_held_drag_throws_whatever_fingers_rest_on_the_trackpad() {
+    use super::Scrolled::{Fingers, Lifted};
+    let mut person = instances_page();
+    let at = |p: &Person| p.panels.facts.gallery_scroll;
+    (person.panels.facts.gallery_scroll, person.panels.gallery_to) = (300.0, 300.0);
+    person.turns(2);
+    // A thumb laid on the trackpad, and the button pressed on the list.
+    person.panels.scroll_precise(egui::Vec2::ZERO, Fingers, Instant::now());
+    point_at_page(&mut person, 512.0, 420.0);
+    person.turns(1);
+    let snap = person.snap.clone();
+    person.panels.press(&snap);
+    assert!(person.panels.drag.is_some(), "a press on the list may be a drag");
+    // (the loop's next turn: where the pointer is when pressed)
+    point_at_page(&mut person, 512.0, 420.0);
+    person.turns(1);
+    // Up the page, 20 units every 8 ms: down the list, one to one.
+    for i in 1..=12 {
+        std::thread::sleep(Duration::from_millis(8));
+        point_at_page(&mut person, 512.0, 420.0 - 20.0 * i as f32);
+        person.turns(1);
+    }
+    let let_go = at(&person);
+    assert!((let_go - 540.0).abs() < 0.5, "the list went with the pointer: {let_go}");
+    person.panels.release();
+    person.turns(10);
+    let thrown = at(&person);
+    assert!(thrown > let_go + 60.0, "let go moving, it is thrown on at once, whatever rests on the trackpad: {let_go} then {thrown}");
+    // The thumb lifts (macOS's Cancelled): nothing of it.
+    person.panels.scroll_precise(egui::Vec2::ZERO, Lifted, Instant::now());
+    person.turns(1);
+    assert!(at(&person) >= thrown, "the fingers lifting do not take the list back to where it was before the drag: {thrown} then {}", at(&person));
+}
+
+/// A trackpad's points and the pointer held on the list move it alike, one to one with what is under them: in the page's own units, 1024 across its place (the menu's,
+/// which a trackpad's points were turned into before, took its list 0.69 of the way the fingers went).
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_trackpad_and_a_held_drag_move_a_list_alike() {
+    use super::Scrolled::{Fingers, Lifted};
+    let mut person = instances_page();
+    let page = person.panels.takeover.as_ref().expect("a page").placed.rect;
+    let unit = person.panels.page_unit().expect("the page's place");
+    assert!((unit - page.width() / 1024.0).abs() < 1e-4 && (unit - page.height() / 576.0).abs() < 0.01, "{unit} {page:?}");
+    let at = |p: &Person| p.panels.facts.gallery_scroll;
+    // 150 pixels of the game's picture, up: down the list.
+    (person.panels.facts.gallery_scroll, person.panels.gallery_to) = (300.0, 300.0);
+    person.turns(2);
+    let t0 = Instant::now();
+    person.panels.scroll_precise(egui::vec2(0.0, -150.0 / unit), Fingers, t0);
+    let fingers = at(&person) - 300.0;
+    person.panels.scroll_precise(egui::Vec2::ZERO, Lifted, t0 + Duration::from_millis(8));
+    person.turns(10);
+    (person.panels.facts.gallery_scroll, person.panels.gallery_to) = (300.0, 300.0);
+    person.turns(2);
+    point_at_page(&mut person, 512.0, 420.0);
+    person.turns(1);
+    let snap = person.snap.clone();
+    person.panels.press(&snap);
+    point_at_page(&mut person, 512.0, 420.0);
+    person.turns(1);
+    point_at_page(&mut person, 512.0, 420.0 - 150.0 / unit);
+    person.turns(1);
+    let held = at(&person) - 300.0;
+    person.panels.release();
+    assert!((fingers - held).abs() < 0.5 && (held - 150.0 / unit).abs() < 0.5, "the fingers took it {fingers}, the pointer {held}, of {}", 150.0 / unit);
+}
+
+/// "It abruptly stops": a drag held past the page's edge, or over another part of ours, goes on with the pointer as on an iPhone, past the list's start on Apple's band;
+/// let go out there, it springs home.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_held_drag_follows_the_pointer_off_the_page_and_springs_home() {
+    let mut person = instances_page();
+    let at = |p: &Person| p.panels.facts.gallery_scroll;
+    let (max, length) = (super::panels::max_scroll(Sheet::Instances, &person.panels.facts), super::panels::list_length(Sheet::Instances, &person.panels.facts));
+    assert_eq!(at(&person), 0.0);
+    point_at_page(&mut person, 512.0, 480.0);
+    person.turns(1);
+    let snap = person.snap.clone();
+    person.panels.press(&snap);
+    assert!(person.panels.drag.is_some());
+    point_at_page(&mut person, 512.0, 480.0);
+    person.turns(1);
+    // Down the page 400 units, off its foot after a hundred.
+    for i in 1..=16 {
+        std::thread::sleep(Duration::from_millis(8));
+        point_at_page(&mut person, 512.0, 480.0 + 25.0 * i as f32);
+        person.turns(1);
+        let want = crate::overlay::elastic::band(-25.0 * i as f32, max, length);
+        assert!((at(&person) - want).abs() < 0.5, "{i}: the list on Apple's band with the pointer, off the page too: {} for {want}", at(&person));
+    }
+    person.panels.release();
+    point_at_page(&mut person, 512.0, 900.0);
+    person.turns(60);
+    assert_eq!(at(&person), 0.0, "let go off the page, it springs home");
+    assert!(!person.panels.gliding());
+}
+
+/// Enzo: "when I scroll with the trackpad, it stays stuck at the top of the stretch". Pulled past its start, the fingers still, the list stays stretched; but a gesture
+/// whose end never reached the page (it went to whatever window was under the pointer, or was read in a turn the mouse was not ours) leaves it so for a moment at
+/// most: no event for half a second, and it springs home.
+#[test]
+fn a_stretch_whose_end_is_never_heard_springs_home_soon() {
+    use super::Scrolled::Fingers;
+    let mut person = instances_page();
+    let at = |p: &Person| p.panels.facts.gallery_scroll;
+    for _ in 0..10 {
+        person.panels.scroll_precise(egui::vec2(0.0, 30.0), Fingers, Instant::now());
+        person.turns(1);
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    let stretched = at(&person);
+    assert!(stretched < -40.0, "{stretched}");
+    // The fingers held still a moment: it stays.
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(250) {
+        person.turns(1);
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    assert_eq!(at(&person), stretched, "held still, it stays where the fingers have it");
+    // Their end never heard: home within a second of the last event.
+    while at(&person) != 0.0 {
+        person.turns(1);
+        std::thread::sleep(Duration::from_millis(8));
+        assert!(began.elapsed() < Duration::from_millis(1100), "stretched {} s after the last event: {}", began.elapsed().as_secs_f32(), at(&person));
+    }
+    assert!(!person.panels.gliding());
+}
+
+/// A real trackpad's own order: the fingers past the start, lifted with no movement (Ended, nothing in it), macOS's momentum beginning a few milliseconds later and going
+/// on, cut short by fingers laid again (MayBegin, then their Cancelled), with no end of the momentum ever said. The list springs home once, without fighting the momentum,
+/// and is at rest; the next scroll goes with the fingers from where it is.
+#[test]
+fn a_trackpad_s_real_order_of_events_leaves_no_list_stretched() {
+    use super::Scrolled::{Fingers, Lifted, Momentum};
+    let mut person = instances_page();
+    let at = |p: &Person| p.panels.facts.gallery_scroll;
+    let t0 = Instant::now();
+    let ms = |n: u64| t0 + Duration::from_millis(n);
+    for i in 0..12u64 {
+        person.panels.scroll_precise(egui::vec2(0.0, 25.0), Fingers, ms(8 * i));
+        person.turns(1);
+    }
+    person.panels.scroll_precise(egui::Vec2::ZERO, Lifted, ms(100));
+    let mut trace = vec![at(&person)];
+    for i in 0..20u64 {
+        person.panels.scroll_precise(egui::vec2(0.0, 20.0 * 0.9f32.powi(i as i32)), Momentum, ms(104 + 8 * i));
+        person.turns(1);
+        trace.push(at(&person));
+    }
+    // Fingers laid while it comes back, lifted without moving: it goes on home from where it is.
+    person.panels.scroll_precise(egui::Vec2::ZERO, Fingers, ms(300));
+    person.turns(2);
+    person.panels.scroll_precise(egui::Vec2::ZERO, Lifted, ms(330));
+    for _ in 0..80 {
+        person.turns(1);
+        trace.push(at(&person));
+    }
+    let furthest = (0..trace.len()).min_by(|a, b| trace[*a].total_cmp(&trace[*b])).unwrap();
+    assert!(trace[furthest..].windows(2).all(|w| w[1] >= w[0] - 1e-3), "home with no fight: {trace:?}");
+    assert_eq!(at(&person), 0.0, "{trace:?}");
+    assert!(!person.panels.gliding(), "and at rest");
+    person.panels.scroll_precise(egui::vec2(0.0, -40.0), Fingers, Instant::now());
+    person.turns(1);
+    assert_eq!(at(&person), 40.0, "the next scroll from where it is");
 }
 
 /// Enzo: "the hole is glitchy and I don't see the 3D view behind it". What is submitted for the sheet's page and its back, by the same painting as in a headset, read back at the hole. This says

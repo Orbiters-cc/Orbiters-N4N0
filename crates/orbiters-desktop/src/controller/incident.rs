@@ -924,6 +924,55 @@ pub(crate) fn player() -> Option<Player> {
     PLAYER.locked().clone()
 }
 
+/// The logs of the session followed last that were proven its own (the engine's, VRChat's), held open after its game ended: what
+/// tells how it ended ([`end_evidence`]). The next session's replace them.
+struct HeldLogs {
+    session: String,
+    engine: Option<std::fs::File>,
+    vrchat: Option<std::fs::File>,
+}
+
+static ENDED: std::sync::Mutex<Option<HeldLogs>> = std::sync::Mutex::new(None);
+
+/// How much of each log is read for how its game ended: all of an early end's (a few hundred kilobytes).
+const EVIDENCE_AT_MOST: u64 = 32 << 20;
+
+/// Keeps the logs `followed` holds as its session's, for when its game has ended.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn hold_for_its_end(followed: &Followed) {
+    let mut held = ENDED.locked();
+    let fresh = held.as_ref().is_none_or(|h| h.session != followed.session || (h.engine.is_none() && followed.engine.is_some()) || (h.vrchat.is_none() && followed.vrchat.is_some()));
+    if fresh && (followed.engine.is_some() || followed.vrchat.is_some()) {
+        let clone = |f: &Option<std::fs::File>| f.as_ref().and_then(|f| f.try_clone().ok());
+        *held = Some(HeldLogs { session: followed.session.clone(), engine: clone(&followed.engine), vrchat: clone(&followed.vrchat) });
+    }
+}
+
+/// What session `session`'s own logs say of how its game ended: VRChat's, that it was asked to quit; either, that it crashed.
+/// `None` when no log of it was proven its own; each part `None` when its log was not, or could not be read now. Nothing of
+/// them is kept or written.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn end_evidence(session: &str) -> Option<super::obelisk_cli::EndEvidence> {
+    let held = ENDED.locked();
+    let held = held.as_ref().filter(|h| h.session == session)?;
+    let text = |file: &Option<std::fs::File>| {
+        let file = file.as_ref()?;
+        let len = file.metadata().ok()?.len();
+        read_at(file, len.saturating_sub(EVIDENCE_AT_MOST), EVIDENCE_AT_MOST).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+    };
+    let (engine, vrchat) = (text(&held.engine), text(&held.vrchat));
+    Some(super::obelisk_cli::EndEvidence {
+        quit: vrchat.as_deref().map(orbiters_core::obelisk::quit_asked),
+        // (a crash said in either is one; neither said it only where both were read)
+        crashed: match (engine.as_deref(), vrchat.as_deref()) {
+            (Some(e), Some(v)) => Some(orbiters_core::obelisk::crash_said(e, v)),
+            (Some(e), None) if orbiters_core::obelisk::crash_said(e, "") => Some(true),
+            (None, Some(v)) if orbiters_core::obelisk::crash_said("", v) => Some(true),
+            _ => None,
+        },
+    })
+}
+
 /// Who VRChat's log says is signed in, read from its start to its end as it grows: whole lines only.
 #[derive(Debug, Default)]
 pub(crate) struct SignedIn {
@@ -1048,6 +1097,8 @@ pub(crate) fn follow(library: PathBuf, home: PathBuf, logs: PathBuf) {
         }
         // Held once found to be this launch's (the engine's log is a new file each start; VRChat's begins a while after).
         followed.associate(&orbiters_core::obelisk::vrchat_log_dir(&library), &|| super::bridge_mac::born(launcher) == Some(birth) && pointer(&library).as_deref() == Some(&*id));
+        // Held past its game's end, for how it ended (a quit or a crash: `obelisk_cli::early_end`).
+        hold_for_its_end(followed);
         // Who plays, from this launch's own log only: an account is never read from a log that is not proven to be its own.
         if let Some(log) = &followed.vrchat {
             signed_in.read(log);

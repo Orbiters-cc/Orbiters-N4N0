@@ -2354,6 +2354,26 @@ pub fn max_scroll(sheet: Sheet, facts: &Facts) -> f32 {
     }
 }
 
+/// Whether a sheet's list scrolls by [`Facts::gallery_scroll`] (whether or not it is long enough to): what a trackpad stretches past its ends.
+pub fn scrolls(sheet: Sheet) -> bool {
+    matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::Talk)
+}
+
+/// How long a sheet's list shows, in its page's units: what its give past an end is measured against (Apple's rubber band: the view's length).
+pub fn list_length(sheet: Sheet, facts: &Facts) -> f32 {
+    let top = match sheet {
+        Sheet::Pictures => GALLERY_TOP,
+        Sheet::Instances => VISIT_TOP,
+        Sheet::Results => RESULTS_TOP,
+        Sheet::VideoHistory => history_sheet::TOP,
+        Sheet::AvatarGun => avatar_gun_sheet::TOP,
+        Sheet::Talk => TALK_TOP,
+        _ => 0.0,
+    };
+    let bottom = if sheet == Sheet::Talk { talk_bottom(facts) } else { 576.0 };
+    (bottom - top).max(100.0)
+}
+
 /// The scroll bar of a sheet's list, when it has one: where its track starts, how long it is, how long its knob is.
 pub fn scroll_bar(sheet: Sheet, facts: &Facts) -> Option<(f32, f32, f32)> {
     let max = max_scroll(sheet, facts);

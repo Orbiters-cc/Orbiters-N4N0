@@ -2,11 +2,12 @@
 //!
 //! - `frames <testdata> <out> <width> <height>` writes `wheel.bgra`, `qm.bgra`, `none.bgra`, `beside.bgra` and `camera.bgra`: pictures of that size with the real frames of VRChat's menus in their places.
 //! - `desk <launcher's process> [<the engine's host folder>]` turns the overlay's loop over the window of that process's window server, with a keyboard read from its standard input: `press esc|r|option|1..9`,
-//!   `let go ...`, `button down|up`, `scroll` (a notch of the wheel), `fill instances <n>`, `trace`, `point <zone>` (the pointer over that part, while the keyboard is ours), `click`, `type <code>`, `say`, `cpu`, `quit`. Each change of what it
+//!   `let go ...`, `button down|up`, `scroll` (a notch of the wheel), `fill instances <n>`, `sheet <name>` (a page of ours that scrolls), `trace`, `point <zone>` (the pointer over that part, while the keyboard is ours), `click`, `type <code>`, `say`, `cpu`, `quit`. Each change of what it
 //!   does, and each `say`, is a line of JSON on its standard output.
 //! - `picture <window> <process> <width> <height> <out.png>`: one look's picture of a window.
 
 use orbiters_core::locks::*;
+use super::super::panels::Sheet;
 use super::super::zones::{self, Zone};
 use super::keyboard::{self, Source};
 use super::{panel, Desk, Next};
@@ -340,6 +341,7 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
     let mut last = String::new();
     let (mut cpu_at, mut cpu_was, mut turns) = (Instant::now(), cpu(), 0u64);
     let mut trace: Vec<(f64, f32, u64, bool, f32)> = Vec::new();
+    let mut results_from = None;
     loop {
         loop {
             let line = match rx.try_recv() {
@@ -381,6 +383,12 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                 // Where a part, or the control of one that does `action`, is on the screen: for the person's own pointer.
                 ["place", zone] => println!("{}", serde_json::json!({ "place": place(&desk, zone, None) })),
                 ["place", zone, action] => println!("{}", serde_json::json!({ "place": place(&desk, zone, Some(action)) })),
+                // A place on a part, by fractions of its width and height from its top left.
+                ["place", zone, fx, fy] => {
+                    let p = desk.panels.all().find(|p| format!("{:?}", p.zone) == *zone && p.shown).map(|p| p.placed.rect);
+                    let at = p.zip(fx.parse::<f32>().ok().zip(fy.parse::<f32>().ok())).and_then(|(r, (fx, fy))| Some(desk.last?.point(r.min + vec2(fx * r.width(), fy * r.height()))));
+                    println!("{}", serde_json::json!({ "place": at }));
+                }
                 ["spot", zone] => println!("{}", serde_json::json!({ "spot": desk.windows.list.iter().find(|(z, w)| format!("{z:?}") == *zone && w.shown()).and_then(|(_, w)| w.spot()) })),
                 // Whose window is in front under the pointer: a real click is for ours and the game's alone, never for a question of macOS's that lies over them.
                 ["top"] => {
@@ -399,11 +407,48 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                     let rows = (0..n).map(|i| orbiters_n4n0_core::menu::InstanceRow { location: format!("wrld_{i}:1"), world: format!("World {i}"), at: 1_700_000_000 + i }).collect(); // i18n: not shown (the lab's stand-in visits)
                     desk.panels.stage.host.menu.set_instances(rows, true, "");
                 }
+                // A page of ours opened as its tile opens it (`Results`: YouTube's, as a search leaves them), for what scrolls on it.
+                ["sheet", name] => {
+                    let sheet = [Sheet::Pictures, Sheet::Instances, Sheet::Results, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::Talk, Sheet::Worlds, Sheet::Settings].into_iter().find(|s| format!("{s:?}") == *name);
+                    if let Some(sheet) = sheet {
+                        let snap = stub.view.locked().clone();
+                        // (the menu's own page as it was, once YouTube's results are left: what comes after finds it so)
+                        if let Some(page) = results_from.take() {
+                            desk.panels.stage.host.menu.page = page;
+                        }
+                        desk.panels.open_sheet(sheet, "", &snap);
+                        // (the worlds' page opens its panel as its tile does)
+                        if sheet == Sheet::Worlds {
+                            let layout = desk.panels.stage.host.menu.layout;
+                            if let Some(worlds) = desk.panels.stage.worlds.as_mut() {
+                                worlds.set_moves(!snap.settings.reduce_motion);
+                                worlds.open_panel(layout);
+                            }
+                        }
+                        if sheet == Sheet::Results {
+                            results_from = Some(desk.panels.stage.host.menu.page);
+                            desk.panels.stage.host.open(&snap);
+                            desk.panels.stage.host.menu.page = orbiters_n4n0_core::menu::Page::Results;
+                        }
+                    }
+                    println!("{}", serde_json::json!({ "sheet": sheet.map(|s| format!("{s:?}")) }));
+                }
                 // Each turn since the last `trace` while a sheet is up: its time, where the sheet's list is, the parts' pictures given to macOS so far, whether a trackpad's
                 // scroll runs, the trackpad's points heard so far; and how many pixels a unit of the page is, and a point.
                 ["trace"] => {
-                    let unit = desk.panels.takeover_place.map(|p| p.unit);
+                    let unit = desk.panels.page_unit();
                     println!("{}", serde_json::json!({ "trace": { "rows": std::mem::take(&mut trace), "unit": unit, "scale": desk.last.map(|g| g.scale) } }));
+                }
+                // The lab's clock, which `trace` times its turns by.
+                ["clock"] => println!("{}", serde_json::json!({ "clock": began.elapsed().as_secs_f64() })),
+                // The page's list put at so many of its units, at rest there (each of check.py's hands begins from a place it knows).
+                ["list", "at", units] => {
+                    let units: f32 = units.parse()?;
+                    desk.panels.throw = 0.0;
+                    (desk.panels.facts.gallery_scroll, desk.panels.gallery_to) = (units, units);
+                    if let Some(page) = desk.panels.takeover.as_mut() {
+                        page.dirty = true;
+                    }
                 }
                 ["client"] => println!("{}", serde_json::json!({ "client": desk.last.map(|g| [g.client().x, g.client().y]) })),
                 // The pointer over the control of a part that does `action`, as macOS' own pointer goes.
@@ -458,7 +503,12 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
         let next = desk.turn();
         turns += 1;
         if desk.panels.sheet_open() && trace.len() < 20_000 {
-            trace.push((began.elapsed().as_secs_f64(), desk.panels.facts.gallery_scroll, desk.windows.painted, desk.panels.gliding(), desk.precise_heard));
+            // (the worlds' list is the Worlds page's own)
+            let list = match (desk.panels.facts.sheet, desk.panels.stage.worlds.as_ref()) {
+                (Some(Sheet::Worlds), Some(worlds)) => worlds.list_scroll(),
+                _ => desk.panels.facts.gallery_scroll,
+            };
+            trace.push((began.elapsed().as_secs_f64(), list, desk.windows.painted, desk.panels.gliding(), desk.precise_heard));
         }
         for what in std::mem::take(&mut *stub.said.locked()) {
             println!("{}", serde_json::json!({ "at": began.elapsed().as_secs_f64(), "said": what }));

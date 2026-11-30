@@ -1,4 +1,4 @@
-//! `orbiters-desktop --overlay-soak [--cycles n] [--parts camera,eye,eye-same,worlds,tab]` (batch 1130 O round 2): what the SteamVR
+//! `orbiters-desktop --overlay-soak [--cycles n] [--parts camera,eye,eye-same,overlay-tex,worlds,tab]` (batch 1130 O round 2): what the SteamVR
 //! overlay's parts that make something of their own at each use cost after many uses, without VRChat: the camera panel's
 //! reader (a thread, a D3D11 device and SteamVR's mirror textures at each opening of VRChat's camera), a reader of the eyes'
 //! pictures, and the 3D captures' render device (a device, its shaders and a capture's splats). Each part is made, used for a
@@ -9,7 +9,7 @@
 //!
 //! `--growth-budget-mb <m>`: the run fails when a part's commit grew by more than `m` MB from its second use to its last
 //! (the first use makes what is kept on purpose: a device, an atlas). The regression guard: with SteamVR (the sandbox),
-//! `--parts eye,camera --cycles 8 --growth-budget-mb 5`; without, `--parts worlds,tab --cycles 10 --growth-budget-mb 25`.
+//! `--parts eye,camera,overlay-tex --cycles 8 --growth-budget-mb 5`; without, `--parts worlds,tab --cycles 10 --growth-budget-mb 25`.
 
 use crate::overlay::orbit::camera_frames::{CameraWatch, From};
 use crate::backend::{Ctl, Local};
@@ -36,7 +36,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let _ = std::io::Write::flush(&mut std::io::stdout());
     };
     say("start", 0);
-    let steamvr = if parts.iter().any(|p| p.starts_with("camera") || p.starts_with("eye")) { crate::overlay::connect_steamvr()? } else { None };
+    let steamvr = if parts.iter().any(|p| p.starts_with("camera") || p.starts_with("eye") || p.starts_with("overlay")) { crate::overlay::connect_steamvr()? } else { None };
     for part in &parts {
         match part.as_str() {
             "camera" => {
@@ -73,6 +73,28 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                     }
                     reader.release_mirrors();
                     say("eye-same", n);
+                }
+            }
+            "overlay-tex" => {
+                // What the 3D view makes at each warm-up: a D3D11 device of its own whose shared textures SteamVR shows.
+                let Some(client) = steamvr.as_ref() else { println!("overlay-tex: SteamVR is not running"); continue }; // i18n: not shown (a developer's harness)
+                let overlay = client.overlay().ok_or_else(|| anyhow::anyhow!("no overlay interface"))?; // i18n: not shown (a developer's harness)
+                let luid = client.dxgi_adapter_index().and_then(crate::overlay::worlds::interop::luid_of_index).ok_or_else(|| anyhow::anyhow!("no headset GPU"))?; // i18n: not shown (a developer's harness)
+                let (_adapter, device, _queue) = crate::overlay::worlds::render::device(Some(luid))?;
+                for n in 1..=cycles {
+                    let (render, handles) = crate::overlay::worlds::interop::RenderSide::new(&device, 2, 256)?;
+                    let mut side = crate::overlay::worlds::interop::OverlaySide::new(luid)?;
+                    side.open(&handles)?;
+                    let handle = overlay.create(&format!("cc.orbiters.soak.{n}"), "soak").map_err(|e| anyhow::anyhow!("overlay {e}"))?; // i18n: not shown (a developer's harness)
+                    if let Some(raw) = side.raw(0) {
+                        let _ = overlay.set_texture_d3d11(handle, raw);
+                    }
+                    let _ = overlay.show(handle);
+                    std::thread::sleep(Duration::from_millis(500));
+                    let _ = overlay.destroy(handle);
+                    drop(side);
+                    drop(render);
+                    say("overlay-tex", n);
                 }
             }
             "worlds" => {

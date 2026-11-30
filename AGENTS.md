@@ -117,7 +117,8 @@
   layout dimensions with springs or let background insertion move the user's viewport unexpectedly.
 - **Memory is measured as Task Manager does, and held to a budget** (batch 1130 O, `docs/measurements/footprint.md`): the
   N4N0 page's Footprint shows private working sets of the service and its children; a change to the window's pages, GPU
-  set-up or caches is checked with `--gpu-bench tour --budget-mb 300` on a release build (memory a page took must come back).
+  set-up or caches is checked with `--gpu-bench tour --budget-mb 300` on a release build (memory a page took must come back),
+  the overlay's with `--overlay-soak ... --growth-budget-mb` (round 2: one D3D11 device for every eye reader, never a device per use).
   `vendor/egui-wgpu` is egui-wgpu with one change of ours (its `ORBITERS.md`): keep it when egui is updated.
 - **The SteamVR test sandbox is one shared, long-lived session** (`tools/vr-sandbox`, `docs/vr-sandbox.md`): take a
   turn with `python tools/vr-sandbox/sandbox.py acquire --owner <your stream> --app <your exe>`, use the VRChat that

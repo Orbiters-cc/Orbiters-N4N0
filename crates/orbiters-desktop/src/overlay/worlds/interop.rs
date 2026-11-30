@@ -156,9 +156,38 @@ pub fn luid_of_index(index: u32) -> Option<u64> {
     }
 }
 
+/// The D3D11 devices of the 3D view's SteamVR side, one a headset GPU (batch 1130 O round 2). SteamVR keeps a device whose
+/// textures it was handed for an overlay (`SetOverlayTexture`): a device made at each warm-up of the view stayed, 17.7 MB of
+/// commit and 15 driver threads each (`--overlay-soak --parts overlay-tex` in the VR sandbox). Made once, shared by every view;
+/// each keeps its own textures and fence.
+static DEVICES: std::sync::Mutex<Vec<(u64, ID3D11Device5, ID3D11DeviceContext4)>> = std::sync::Mutex::new(Vec::new());
+
 impl OverlaySide {
-    /// A device on the adapter with LUID `luid`.
+    /// On the process's device for the adapter with LUID `luid` ([`DEVICES`]), made the first time.
     pub fn new(luid: u64) -> anyhow::Result<Self> {
+        let mut devices = DEVICES.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: a plain query of a live device; one the driver removed is made again.
+        devices.retain(|(_, device, _)| unsafe { device.GetDeviceRemovedReason() }.is_ok());
+        let (device, context) = match devices.iter().find(|(l, _, _)| *l == luid) {
+            Some((_, device, context)) => (device.clone(), context.clone()),
+            None => {
+                let (device, context) = Self::make(luid)?;
+                // Views on the overlay's thread, and the next one made there: protected all the same.
+                if let Ok(protect) = context.cast::<windows::Win32::Graphics::Direct3D11::ID3D11Multithread>() {
+                    // SAFETY: a plain setting of a live context.
+                    unsafe {
+                        let _ = protect.SetMultithreadProtected(true);
+                    }
+                }
+                devices.push((luid, device.clone(), context.clone()));
+                (device, context)
+            }
+        };
+        Ok(Self { device, context, textures: Vec::new(), fence: None, signalled: 0, width: 0 })
+    }
+
+    /// A device on the adapter with LUID `luid`.
+    fn make(luid: u64) -> anyhow::Result<(ID3D11Device5, ID3D11DeviceContext4)> {
         // SAFETY: plain DXGI and D3D11 creation; out parameters are valid.
         unsafe {
             let factory: IDXGIFactory4 = CreateDXGIFactory1().map_err(|e| anyhow!("DXGI: {e}"))?;
@@ -170,7 +199,7 @@ impl OverlaySide {
                 .map_err(|e| anyhow!("D3D11CreateDevice: {e}"))?;
             let device: ID3D11Device5 = device.with_context(|| tr("no device"))?.cast().map_err(|e| anyhow!("{}", tr!("a D3D11.4 device: {error}", error = e)))?;
             let context: ID3D11DeviceContext4 = context.with_context(|| tr("no context"))?.cast().map_err(|e| anyhow!("{}", tr!("a D3D11.3 context: {error}", error = e)))?;
-            Ok(Self { device, context, textures: Vec::new(), fence: None, signalled: 0, width: 0 })
+            Ok((device, context))
         }
     }
 
@@ -252,5 +281,27 @@ impl OverlaySide {
     /// The raw texture pointer of texture `i`, for `SetOverlayTexture`.
     pub fn raw(&self, i: usize) -> Option<*mut std::ffi::c_void> {
         self.textures.get(i).map(|t| t.as_raw())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Batch 1130 O round 2: every 3D view's SteamVR side is on one device of its GPU (SteamVR keeps a device it was handed
+    /// textures of: one made at each warm-up stayed). On this computer's first GPU (skipped without one).
+    #[test]
+    fn every_view_s_steamvr_side_is_on_one_device() {
+        let Some(luid) = super::luid_of_index(0) else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let Ok(a) = super::OverlaySide::new(luid) else {
+            eprintln!("no Direct3D 11.4 device: skipped");
+            return;
+        };
+        let b = super::OverlaySide::new(luid).unwrap();
+        use windows::core::Interface;
+        assert_eq!(a.device.as_raw(), b.device.as_raw(), "one device");
+        drop((a, b));
+        assert_eq!(super::OverlaySide::new(luid).unwrap().device.as_raw(), super::DEVICES.lock().unwrap()[0].1.as_raw(), "kept for the next view");
     }
 }

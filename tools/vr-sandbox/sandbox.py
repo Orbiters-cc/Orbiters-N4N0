@@ -1095,7 +1095,12 @@ class Session:
             if not 30<=laser<=80:raise ValueError('laser_deg 30..80')
             result=subprocess.run([str(ROOT/'probe.exe'),'view'],capture_output=True,text=True,timeout=30,creationflags=subprocess.CREATE_NO_WINDOW)
             if result.returncode:raise RuntimeError(result.stderr)
-            position,rotation=geometry.pointing_pose(json.loads(result.stdout),pixel,size,{'origin':[0,0,0],'rotate_xyz':[-laser,0,0]})
+            # From where the hand is (or `from`), aiming at `depth` metres along the eye's ray (batch 1130 L: from the eye the laser missed).
+            slot=1 if hand=='left' else 2
+            at=args.get('from') or list(self.shared.devices[slot].p)
+            depth=float(args.get('depth',0.6))
+            if not (isinstance(at,list) and len(at)==3 and all(math.isfinite(float(x)) for x in at)) or not 0.1<=depth<=3:raise ValueError('from [x,y,z], depth 0.1..3')
+            position,rotation=geometry.pointing_pose(json.loads(result.stdout),pixel,size,{'origin':[0,0,0],'rotate_xyz':[-laser,0,0]},hand=[float(x) for x in at],depth=depth)
             moved=self.call({'action':'pose','device':hand,'position':position,'rotation':rotation,'duration_s':.15})
             if args.get('click'):
                 self.stop.wait(.25)

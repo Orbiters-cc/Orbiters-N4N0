@@ -68,17 +68,19 @@ pub struct Tuning {
     /// Walking goes at VRChat's speed for the push from the moment it is pushed until it is let go ([`stick_velocity`],
     /// times the world's own speed learnt from VRChat's steady speed); else at the speed VRChat says, which comes late.
     pub stick_speeds: bool,
+    /// N4N0's world anchor on the avatar, when its values come, replaces what the sticks made of each moment.
+    pub anchor: bool,
 }
 
 impl Tuning {
     pub const fn before() -> Self {
-        Self { walk: true, vertical: true, turn: true, turns_per_s: TURNS_PER_S, turn_step: TURN_STEP, turn_full_from: 0.0, coast_s: COAST_S, grounded_still: 0.0, stick_speeds: false }
+        Self { walk: true, vertical: true, turn: true, turns_per_s: TURNS_PER_S, turn_step: TURN_STEP, turn_full_from: 0.0, coast_s: COAST_S, grounded_still: 0.0, stick_speeds: false, anchor: false }
     }
 }
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self { grounded_still: 0.3, turns_per_s: 3.5, turn_full_from: 0.7, stick_speeds: true, ..Self::before() }
+        Self { grounded_still: 0.3, turns_per_s: 3.5, turn_full_from: 0.7, stick_speeds: true, anchor: true, ..Self::before() }
     }
 }
 
@@ -170,6 +172,122 @@ pub struct Osc {
     pub grounded: Option<bool>,
 }
 
+/// N4N0's world anchor (the Toolkit's `N4N0Installer.World`): its parameters, as VRChat sends them over OSC, and the
+/// service's count of drops (`controller/world_anchor.rs`).
+pub const ANCHOR_PREFIX: &str = "N4N0/World/";
+pub const ANCHOR_HOLD: &str = "N4N0/World/Hold";
+/// How long after a hold its readings are not used yet (seconds).
+pub const ANCHOR_SETTLE_S: f64 = 0.025;
+/// The Toolkit's figures. How far a receiver reads, in VRChat's world metres whatever the avatar's size (VRChat's contacts
+/// read no further than 3 m: a radius of 10 in the prefab, or receivers scaled 10 times, still stopped at 3, and an avatar
+/// scaled 2 times read world metres against 3 m: the SDK's contact simulation, 2026-11-30). In N4N0's own units, which scale
+/// with the avatar: the receivers' spacing (at the eyes, then along the head's right, up and forward), point B from A.
+pub const ANCHOR_REACH: f32 = 3.0;
+pub const ANCHOR_SPACING: f32 = 0.15;
+pub const ANCHOR_BASELINE: f32 = 0.6;
+/// Its senders' radius, N4N0's units: a proximity reads from the sender's surface (the VRChat SDK's contact simulation,
+/// 2026-11-30: `1 - (distance - radius) / reach`, to 0.03 mm).
+pub const ANCHOR_SENDER: f32 = 0.001;
+/// A reading under this is near the receiver's edge: the service drops the anchor anew there.
+pub const ANCHOR_EDGE: f32 = 0.25;
+/// Between two readings the head moving at least this (room metres) teaches the scale.
+const ANCHOR_SCALE_FROM_M: f32 = 0.002;
+
+/// Which of the anchor's eight values (A0..A3 then B0..B3) a parameter is.
+pub fn anchor_index(name: &str) -> Option<usize> {
+    let rest = name.strip_prefix(ANCHOR_PREFIX)?;
+    let (point, i) = rest.split_at(1);
+    let i: usize = i.parse().ok().filter(|i| *i < 4)?;
+    match point {
+        "A" => Some(i),
+        "B" => Some(4 + i),
+        _ => None,
+    }
+}
+
+/// What a receiver reads of a sender: 1 at it, 0 at [`ANCHOR_REACH`] world metres or further. `distance` in world metres,
+/// `size` the world metres an N4N0 unit makes (the avatar's scale). For tests and the replay's simulated anchor.
+pub fn anchor_reading(distance: f32, size: f32) -> f32 {
+    (1.0 - (distance - ANCHOR_SENDER * size) / ANCHOR_REACH).clamp(0.0, 1.0)
+}
+
+/// The receivers' spacing in world metres (an N4N0 unit's world metres times [`ANCHOR_SPACING`]) from both points' readings:
+/// the four distances of a point fix it and the spacing (with `u` the spacing squared, `D_i = d0^2 - d_i^2`:
+/// `3u^2 + (2 sum D - 4 d0^2) u + sum D^2 = 0`), both points share it, and B stands `ANCHOR_BASELINE / ANCHOR_SPACING`
+/// spacings from A. The root that agrees best on all three. `None` while a reading is at the edge or past it.
+pub fn anchor_spacing(readings: [f32; 8]) -> Option<f32> {
+    if readings.iter().any(|r| !r.is_finite() || *r <= 0.0) {
+        return None;
+    }
+    let point = |k: usize| -> [f32; 4] { std::array::from_fn(|i| ANCHOR_REACH * (1.0 - readings[4 * k + i].min(1.0))) };
+    let roots = |d: [f32; 4]| -> [f32; 2] {
+        let dd: [f64; 3] = std::array::from_fn(|i| (d[0] as f64).powi(2) - (d[i + 1] as f64).powi(2));
+        let (a, b, c) = (3.0, 2.0 * dd.iter().sum::<f64>() - 4.0 * (d[0] as f64).powi(2), dd.iter().map(|x| x * x).sum::<f64>());
+        let disc = (b * b - 4.0 * a * c).max(0.0).sqrt();
+        [((-b - disc) / (2.0 * a)) as f32, ((-b + disc) / (2.0 * a)) as f32]
+    };
+    let (da, db) = (point(0), point(1));
+    let ratio = ANCHOR_BASELINE / ANCHOR_SPACING;
+    let mut best: Option<(f32, f32)> = None;
+    for u in roots(da).into_iter().chain(roots(db)) {
+        if !(u > 1e-6) {
+            continue;
+        }
+        let s = u.sqrt();
+        let (Some(a), Some(b)) = (trilaterate_at(da, s), trilaterate_at(db, s)) else { continue };
+        // How far each point's own distance and the baseline are from what this spacing makes of them.
+        let miss = (geometry::norm(a) - da[0]).abs() + (geometry::norm(b) - db[0]).abs() + (geometry::norm(geometry::sub(b, a)) - ratio * s).abs();
+        if best.is_none_or(|(_, m)| miss < m) {
+            best = Some((s, miss));
+        }
+    }
+    best.map(|(s, _)| s)
+}
+
+fn trilaterate_at(d: [f32; 4], s: f32) -> Option<V3> {
+    let d = d.map(|d| d + ANCHOR_SENDER * s / ANCHOR_SPACING);
+    let along = |k: usize| (d[0] * d[0] - d[k] * d[k] + s * s) / (2.0 * s);
+    Some([along(1), along(2), along(3)])
+}
+
+/// A point's place in the head's frame, VRChat's world metres and Unity's axes (x right, y up, z forward), from its four
+/// readings and the receivers' spacing in world metres ([`anchor_spacing`]). `None` while a reading is at the edge or past it.
+pub fn trilaterate(readings: [f32; 4], spacing: f32) -> Option<V3> {
+    if readings.iter().any(|r| !r.is_finite() || *r <= 0.0) || !(spacing > 0.0) {
+        return None;
+    }
+    trilaterate_at(readings.map(|r| ANCHOR_REACH * (1.0 - r.min(1.0))), spacing)
+}
+
+/// What [`Locomotion::solve_anchor`] keeps.
+#[derive(Clone, Debug)]
+pub struct AnchorFix {
+    /// The eight readings as VRChat last said them; some new since the last solve; any ever came.
+    pub values: [Option<f32>; 8],
+    fresh: bool,
+    pub heard: bool,
+    /// The drop the readings belong to; whether it is held (else it follows the head), since when.
+    pub drop: u32,
+    pub held: bool,
+    held_since: Option<f64>,
+    /// The last solve's two points in the room and the head then, and what the sticks moved the world by since.
+    last: Option<(V3, V3, V3, [V3; 2])>,
+    since: M34,
+    /// Room metres a world metre makes (the avatar's size against the person's), learnt from the head moving with the sticks
+    /// at rest; its sums.
+    pub scale: Option<f32>,
+    scale_sums: (f32, f32),
+    /// The receivers' spacing in world metres ([`anchor_spacing`]): the avatar's size, as the last full reading said.
+    pub spacing: Option<f32>,
+    pub used: u64,
+}
+
+impl Default for AnchorFix {
+    fn default() -> Self {
+        Self { values: [None; 8], fresh: false, heard: false, drop: 0, held: false, held_since: None, last: None, since: IDENTITY, scale: None, scale_sums: (0.0, 0.0), spacing: None, used: 0 }
+    }
+}
+
 /// VRChat sends the camera's pose when it changes (each frame while the world moves through the room), so a pose not sent
 /// is the last one still: poses this far apart (seconds) are still compared. While none comes, the sticks moving the world
 /// this far (metres, radians) in [`CAMERA_SILENT_S`] mean the camera does not follow the room (held to the world, or its
@@ -250,6 +368,8 @@ pub struct Locomotion {
     pub total: [f32; 2],
     /// VRChat's camera, while it is out (see [`Locomotion::camera`]).
     pub cam: CameraFix,
+    /// N4N0's world anchor on the avatar, when it has one (see [`Locomotion::solve_anchor`]).
+    pub anchor: AnchorFix,
     /// The world's walking speeds against VRChat's defaults, learnt from VRChat's steady speed while a push is held.
     pub world_speed: f32,
     /// The walking stick's last push and when, and since when it is pushed.
@@ -265,7 +385,7 @@ pub struct Locomotion {
 
 impl Default for Locomotion {
     fn default() -> Self {
-        Self { to_tracking: IDENTITY, tuning: Tuning::default(), osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], cam: CameraFix::default(), world_speed: 1.0, walk_last: None, walk_held: None, walk_steady_since: None, said_last: None, said_level_since: None, walk_since: None }
+        Self { to_tracking: IDENTITY, tuning: Tuning::default(), osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], cam: CameraFix::default(), anchor: AnchorFix::default(), world_speed: 1.0, walk_last: None, walk_held: None, walk_steady_since: None, said_last: None, said_level_since: None, walk_since: None }
     }
 }
 
@@ -417,6 +537,12 @@ impl Locomotion {
         }
         self.to_tracking = compose(&motion, &self.to_tracking);
         self.cam.since = compose(&motion, &self.cam.since);
+        self.anchor.since = compose(&motion, &self.anchor.since);
+        // Readings count once the drop has frozen in VRChat (its animator sees the parameter a frame or two later).
+        let settled = self.anchor.held_since.is_some_and(|t| input.now - t >= ANCHOR_SETTLE_S);
+        if self.tuning.anchor && settled && std::mem::take(&mut self.anchor.fresh) {
+            self.solve_anchor(&input.head, pushed || input.turn.abs() > TURN_REST);
+        }
         self.cam.head = Some(head);
         if motion != IDENTITY && self.cam.moving_since.is_none() {
             self.cam.moving_since = Some(input.now);
@@ -488,7 +614,26 @@ impl Locomotion {
             "Grounded" => self.osc.grounded = Some(value > 0.5),
             EYE_HEIGHT => self.osc.eye_height = Some(value),
             "/usercamera/Mode" | "/usercamera/Flying" => self.camera_state(name, value),
-            _ => {}
+            ANCHOR_HOLD => {
+                // Held (dropped anew) or let go to follow the head (the service says, as it tells the avatar): nothing is compared
+                // across it, and while it follows the head nothing is read. The values stay: VRChat sends a parameter only when
+                // it changes, and a drop freezes the points where they followed the head, so the values read while it followed
+                // (VRChat sends them about 20 ms after a release) are the drop's own until the player moves; cleared, the drop was
+                // not read until all eight changed again (in VRChat 2026-11-30: 1.4 s after a drop, its first turn lost).
+                let fix = &mut self.anchor;
+                fix.held = value > 0.5;
+                fix.held_since = fix.held.then_some(now);
+                fix.last = None;
+                fix.fresh = fix.held && fix.values.iter().all(Option::is_some);
+                fix.drop += fix.held as u32;
+            }
+            _ => {
+                if let Some(i) = anchor_index(name) {
+                    self.anchor.values[i] = Some(value);
+                    self.anchor.fresh = true;
+                    self.anchor.heard = true;
+                }
+            }
         }
     }
 
@@ -561,6 +706,71 @@ impl Locomotion {
         self.to_tracking = compose(&correct, &self.to_tracking);
     }
 
+    /// N4N0's world anchor on the avatar (round 2 of batch 2026-11-30): two points dropped in VRChat's world, each read from the
+    /// head by four receivers. Trilaterated in the head's frame and placed in the room with the headset's pose, they say exactly
+    /// how the world moved through the room between two readings: that replaces what the sticks made of the same moment, turns
+    /// (from the line A to B) and moves alike, a world's movers too. The room metres a world metre makes are learnt from the head
+    /// moving with the sticks at rest (the anchor stays put in the world, so the points must stay put in the room); until then,
+    /// one. Across a new drop nothing is compared; past the receivers' reach (a teleport, a respawn) nothing is known: the sticks'
+    /// estimate goes on (the capture keeps its place against the player) until the anchor is dropped again.
+    fn solve_anchor(&mut self, head_pose: &M34, sticks: bool) {
+        let fix = &mut self.anchor;
+        let all: [f32; 8] = std::array::from_fn(|i| fix.values[i].unwrap_or(0.0));
+        // The avatar's size can change at any moment (VRChat's avatar scaling): read with each reading; kept when it cannot be.
+        if let Some(s) = anchor_spacing(all) {
+            fix.spacing = Some(s);
+        }
+        let spacing = fix.spacing.unwrap_or(ANCHOR_SPACING);
+        let read = |b: usize| -> Option<V3> { trilaterate(std::array::from_fn(|i| all[4 * b + i]), spacing) };
+        let (Some(a), Some(b)) = (read(0), read(1)) else {
+            fix.last = None;
+            return;
+        };
+        // Unity's head axes to SteamVR's (Z back), then into the room at the learnt scale.
+        let flip = |p: V3| [p[0], p[1], -p[2]];
+        let (a, b) = (flip(a), flip(b));
+        let head = origin(head_pose);
+        let k = fix.scale.unwrap_or(1.0);
+        let place = |p: V3| geometry::add(head, scale(geometry::rotate(head_pose, p), k));
+        let (va, vb) = (geometry::rotate(head_pose, a), geometry::rotate(head_pose, b));
+        let (pa, pb) = (place(a), place(b));
+        let since = std::mem::replace(&mut fix.since, IDENTITY);
+        if let Some((la, lb, lhead, lv)) = fix.last {
+            // The scale: the points stand still in the world; with the sticks at rest the world stood still in the room, so
+            // head + scale * v must not move: d(head) + scale * d(v) = 0.
+            let dh = geometry::sub(head, lhead);
+            let dv = geometry::sub(va, lv[0]);
+            if !sticks && geometry::norm(dh) > ANCHOR_SCALE_FROM_M && geometry::norm(dv) > 1e-4 {
+                fix.scale_sums.0 -= geometry::dot(dh, dv);
+                fix.scale_sums.1 += geometry::dot(dv, dv);
+                if fix.scale_sums.1 > 1e-3 {
+                    fix.scale = Some((fix.scale_sums.0 / fix.scale_sums.1).clamp(0.05, 20.0));
+                }
+            }
+            // How the world moved through the room from the last reading: the line A to B turned by `turned` about up, A went
+            // from `la` to `pa`.
+            let (l, n) = (geometry::sub(lb, la), geometry::sub(pb, pa));
+            let turned = wrap(n[0].atan2(n[2]) - l[0].atan2(l[2]));
+            let r = turn_about([0.0; 3], turned);
+            // Until the scale is known a point's place in the room is not (the turn is: it is the line's), and the head's own moves
+            // would read as the world's: the sticks' move then, about the head.
+            let moved = if fix.scale.is_some() {
+                geometry::sub(pa, geometry::rotate(&r, la))
+            } else {
+                geometry::add(geometry::sub(head, geometry::rotate(&r, head)), origin(&since))
+            };
+            let mut world = r;
+            for k in 0..3 {
+                world[k][3] = moved[k];
+            }
+            // Replace the sticks' estimate since the last reading by the anchor's.
+            let correct = compose(&world, &geometry::inverse(&since));
+            self.to_tracking = compose(&correct, &self.to_tracking);
+            fix.used += 1;
+        }
+        fix.last = Some((pa, pb, head, [va, vb]));
+    }
+
     /// What VRChat says of its camera besides its pose (`/usercamera/Mode`, `/usercamera/Flying`).
     fn camera_state(&mut self, name: &str, value: f32) {
         match name {
@@ -601,7 +811,7 @@ pub fn median(by: &[V3]) -> Option<V3> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::{apply, norm, sub};
+    use crate::geometry::{apply, inverse, norm, sub};
 
     fn input(now: f64, head: M34, walk: [f32; 2], turn: f32) -> Input {
         Input { now, head, walk, turn, turn_in_steps: false, menu_up: false, grip: false }
@@ -819,12 +1029,123 @@ mod tests {
         assert!((went - 4.0).abs() < 0.2, "{went}");
     }
 
+    /// Round 2 of batch 1130 M: N4N0's world anchor on the avatar. Its eight readings, made from where its two points stand in
+    /// the room against the head's receivers, carry the world as it really moved (the sticks saying nothing of it), and the
+    /// world's scale (1.3 room metres a world metre here) is learnt from the head moving in the room first; N4N0 is 1.7 times
+    /// its size on that avatar, which the readings say by themselves (its receivers' reach is in world metres).
+    #[test]
+    fn the_avatar_s_anchor_carries_the_world_and_learns_its_scale() {
+        let (unit, size) = (1.3f32, 1.7f32);
+        // Where the two points were dropped in the room, and the head.
+        let (a0, b0) = ([0.2f32, 1.5, -0.1], [0.2 + ANCHOR_BASELINE * size * unit, 1.5, -0.1]);
+        let readings = |world: &M34, head: &M34| -> [f32; 8] {
+            let (a, b) = (apply(world, a0), apply(world, b0));
+            let mut out = [0.0; 8];
+            for (k, point) in [a, b].iter().enumerate() {
+                for i in 0..4 {
+                    // Unity's head axes (z forward) to SteamVR's (z back), N4N0's units to room metres.
+                    let o = [[0.0, 0.0, 0.0], [ANCHOR_SPACING, 0.0, 0.0], [0.0, ANCHOR_SPACING, 0.0], [0.0, 0.0, -ANCHOR_SPACING]][i];
+                    let at = apply(head, scale(o, size * unit));
+                    out[4 * k + i] = anchor_reading(norm(sub(*point, at)) / unit, size);
+                }
+            }
+            out
+        };
+        let mut l = Locomotion::default();
+        l.osc_value(0.0, ANCHOR_HOLD, 1.0);
+        let mut world = IDENTITY;
+        let mut t = 0.0f64;
+        let mut tick = |l: &mut Locomotion, world: &M34, head: M34, t: &mut f64| {
+            for (i, v) in readings(world, &head).iter().enumerate() {
+                let name = format!("{ANCHOR_PREFIX}{}{}", if i < 4 { "A" } else { "B" }, i % 4);
+                l.osc_value(*t, &name, *v);
+            }
+            l.step(&input(*t, head, [0.0; 2], 0.0));
+            *t += 0.011;
+        };
+        // The head walks 40 cm in the room and back, the world still: the scale is learnt, the world stays.
+        for k in 0..=80 {
+            let x = 0.4 * (k as f32 / 40.0).min(2.0 - k as f32 / 40.0);
+            tick(&mut l, &world, standing(x, 0.0, 0.0), &mut t);
+        }
+        let learnt = l.anchor.scale.expect("learnt");
+        assert!((learnt - unit).abs() < 0.01, "{learnt}");
+        let spacing = l.anchor.spacing.expect("read");
+        assert!((spacing - ANCHOR_SPACING * size).abs() < 1e-3, "{spacing}");
+        // Now the world turns 90 degrees about the head and moves 3 m, with no stick: the anchor alone says so.
+        let start = l.to_tracking;
+        let head = standing(0.0, 0.0, 0.0);
+        for k in 1..=60 {
+            let f = k as f32 / 60.0;
+            world = compose(&moved_by([0.0, 0.0, 3.0 * f]), &turn_about(origin(&head), std::f32::consts::FRAC_PI_2 * f));
+            tick(&mut l, &world, head, &mut t);
+        }
+        let moved = compose(&l.to_tracking, &inverse(&start));
+        for p in [[1.0, 1.0, -2.0], [-3.0, 0.0, 4.0]] {
+            assert!(norm(sub(apply(&moved, p), apply(&world, p))) < 0.01, "{:?} against {:?}", apply(&moved, p), apply(&world, p));
+        }
+        assert!(l.anchor.used > 100);
+        // Let go and held anew: nothing is compared across it, nor read while it follows the head or settles.
+        l.osc_value(t, ANCHOR_HOLD, 0.0);
+        l.osc_value(t, ANCHOR_HOLD, 1.0);
+        let before = l.to_tracking;
+        tick(&mut l, &compose(&moved_by([5.0, 0.0, 0.0]), &world), head, &mut t);
+        assert_eq!(l.to_tracking, before, "settling");
+        for _ in 0..12 {
+            tick(&mut l, &compose(&moved_by([5.0, 0.0, 0.0]), &world), head, &mut t);
+        }
+        assert_eq!(l.to_tracking, before, "the first reading of a new drop only starts it");
+        // Dropped anew where nothing changes: VRChat sends nothing new (a parameter goes out only when it changes), and the
+        // values kept are the drop's. The first move after it counts whole.
+        l.osc_value(t, ANCHOR_HOLD, 0.0);
+        // While it follows the head VRChat says where the points are: dropped by the head, as the first time.
+        let world = IDENTITY;
+        tick(&mut l, &world, head, &mut t);
+        l.osc_value(t, ANCHOR_HOLD, 1.0);
+        for _ in 0..10 {
+            l.step(&input(t, head, [0.0; 2], 0.0));
+            t += 0.011;
+        }
+        let before = l.to_tracking;
+        tick(&mut l, &compose(&moved_by([0.0, 0.0, 1.0]), &world), head, &mut t);
+        let moved = compose(&l.to_tracking, &inverse(&before));
+        assert!(norm(sub(apply(&moved, [0.0, 0.0, 0.0]), [0.0, 0.0, 1.0])) < 0.01, "{:?}", apply(&moved, [0.0, 0.0, 0.0]));
+    }
+
     #[test]
     fn a_taller_avatar_moves_the_world_faster_per_metre() {
         let mut l = Locomotion::default();
         l.read_player_height(Some(1.73));
         l.osc.eye_height = Some(1.73 * 0.93 * 2.0);
         assert!((l.world_scale() - 2.0).abs() < 1e-4);
+    }
+
+    /// The receivers' spacing comes out of the readings alone, for an avatar of any size and any place of the points, even with
+    /// A dropped at the eyes (its four distances then say the spacing twice over).
+    #[test]
+    fn the_readings_say_the_avatar_s_size() {
+        for size in [0.3f32, 1.0, 2.0, 6.0] {
+            let s = ANCHOR_SPACING * size;
+            for (a, b) in [([0.0f32, 0.0, 0.0], [0.6 * size, 0.0, 0.0]), ([0.4, -0.2, 1.1], [0.9, 0.1, 0.8]), ([-1.5, 0.3, 1.2], [-0.9, 0.3, 1.0])] {
+                // Keep B on the baseline from A.
+                let dir = sub(b, a);
+                let b = add(a, scale(dir, ANCHOR_BASELINE * size / norm(dir)));
+                let mut r = [0.0f32; 8];
+                for (k, p) in [a, b].iter().enumerate() {
+                    for i in 0..4 {
+                        let o = [[0.0, 0.0, 0.0], [s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]][i];
+                        r[4 * k + i] = anchor_reading(norm(sub(*p, o)), size);
+                    }
+                }
+                if r.iter().any(|v| *v <= 0.0) {
+                    continue;
+                }
+                let got = anchor_spacing(r).expect("spacing");
+                assert!((got - s).abs() < 2e-3 * size.max(1.0), "size {size}: {got} for {s}");
+                let at = trilaterate(std::array::from_fn(|i| r[i]), got).unwrap();
+                assert!(norm(sub(at, a)) < 5e-3 * size.max(1.0), "size {size}: {at:?} for {a:?}");
+            }
+        }
     }
 
     #[test]

@@ -84,7 +84,7 @@ impl WorldMotion {
         let mut this = Self { clock: Instant::now(), motion: Locomotion::default(), following: false, steps: false, told: None, recorder };
         if this.recorder.is_some() {
             this.begin();
-            let start = Record::Start { t: 0.0, player_height: this.motion.player_height, steps: this.steps };
+            let start = Record::Start { t: 0.0, player_height: this.motion.player_height, steps: this.steps, desktop: false };
             this.write(&start);
         }
         this

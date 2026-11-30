@@ -152,7 +152,7 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
     let rise = 14.0 * (1.0 - settle);
     let pic = Rect::from_min_size(pos2(f.left() + 28.0, band.bottom() - PICTURE * 0.62 + rise), vec2(PICTURE, PICTURE));
     p.circle_filled(pic.center(), PICTURE * 0.5 + 5.0, theme::surface_strong());
-    let picture = state.picture(&friend.look.icon).or_else(|| state.picture(&profile.picture));
+    let picture = state.picture(&friend.look.icon).or_else(|| state.picture(&profile.picture)).or_else(|| state.kept_face(&friend.id));
     let frame = state.picture(&friend.look.icon_frame);
     person_picture(&p, pic, picture.as_ref(), frame.as_ref(), friend, theme::surface_strong());
 

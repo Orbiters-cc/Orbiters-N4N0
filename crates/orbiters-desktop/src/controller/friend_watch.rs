@@ -129,6 +129,47 @@ pub(super) fn friend_json(f: &orbiters_core::launcher::Friend) -> Value {
     })
 }
 
+/// [`friend_json`] as the owner can act on it from this computer now (owner feedback on 0.3.13-dev.12: connected through
+/// VRCX / VRCNext the answer said "Join one or request an invite" while requesting was impossible and the cards offered no
+/// Join). With VRChat's session here: as is. Without: joining by VRChat's own link where the instance lets the owner in
+/// (what the friend's card offers), and nothing that asks VRChat (an invite request, a boop).
+pub(super) fn friend_json_for(f: &orbiters_core::launcher::Friend, s: &Snapshot) -> Value {
+    use orbiters_core::launcher::{Presence, Whereabouts};
+    let mut v = friend_json(f);
+    if matches!(s.launcher.source, Source::SignedIn { .. }) {
+        return v;
+    }
+    let me = match &s.launcher.source {
+        Source::Database { following: true, account, .. } => account.as_str(),
+        _ => "",
+    };
+    let has = |id: &str| s.launcher.friends.iter().any(|f| f.id == id);
+    let next = match &f.whereabouts {
+        Whereabouts::World(p) if f.presence == Presence::InGame => {
+            if !me.is_empty() && orbiters_core::launcher_feed::joinable_without_asking(&p.instance_id, me, &has) {
+                "join them (Join on their card: VRChat's own link). Asking for an invite is NOT possible now (no VRChat sign-in in Orbiters - N4N0): do not offer it" // i18n: not shown
+            } else {
+                "their instance takes only invited people or a group's members, and asking for an invite needs the owner's VRChat sign-in in Orbiters - N4N0, which is not on: say they cannot be joined from here; offer neither Join nor a request" // i18n: not shown
+            }
+        }
+        Whereabouts::Private if f.presence == Presence::InGame => {
+            "a private instance: only an invite gets the owner in, and asking for one needs the owner's VRChat sign-in in Orbiters - N4N0, which is not on: say so; do not offer a request" // i18n: not shown
+        }
+        _ => return v,
+    };
+    v["next"] = Value::String(next.into());
+    v
+}
+
+/// What the owner can do with friends from here, said once with a friends list (stream V round 2), or nothing when signed in.
+pub(super) fn connection_note(s: &Snapshot) -> Option<&'static str> {
+    match &s.launcher.source {
+        Source::SignedIn { .. } => None,
+        Source::Database { following: true, .. } => Some("Connected to VRChat through VRCX or VRCNext, without a VRChat sign-in in Orbiters - N4N0: joining friends by VRChat's own link works where their instance allows; invites, invite requests and boops cannot be sent from here. Propose only what each friend's `next` says."), // i18n: not shown
+        _ => Some("This list is a copy that is not live, and there is no VRChat sign-in in Orbiters - N4N0: nothing can be sent to friends from here; where they are may be out of date."), // i18n: not shown
+    }
+}
+
 impl Controller {
     /// The watches kept, read once (at the start of the loops, and before any is changed).
     pub(super) fn friend_watch_load(&self) {
@@ -264,7 +305,7 @@ impl Controller {
         let (id, name) = orbiters_n4n0_core::names::pick(said, s.launcher.friends.iter().map(|f| (f.id.as_str(), f.name.as_str())), |n| orbiters_n4n0_core::context::quoted(n, NAME_CHARS))?;
         let friend = s.launcher.friends.iter().find(|f| f.id == id).ok_or("No such friend.")?; // i18n: not shown
         if when.holds(friend, mine(&s).as_deref()) {
-            return Ok(json!({ "kept": false, "already_true": true, "friend": friend_json(friend), "note": "It is already so: say it, nothing was kept." })); // i18n: not shown
+            return Ok(json!({ "kept": false, "already_true": true, "friend": friend_json_for(friend, &s), "note": "It is already so: say it, nothing was kept." })); // i18n: not shown
         }
         let watch = Watch { id: 0, account: account.clone(), friend: id.clone(), name: name.clone(), when, every, made_at: now_s(), armed: true, fired: 0 };
         let mut kept = Vec::new();

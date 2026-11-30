@@ -271,14 +271,7 @@ pub fn rejoinable(instance: &str, me: &str) -> bool {
 /// `me` made it. A group's members-only or plus instance (membership is not known here), an unknown kind, never. Whether
 /// it is full, age-gated or closed is not known from a location: VRChat is asked whether it is open before Play.
 pub fn joinable_without_asking(instance: &str, me: &str, friend_of: &dyn Fn(&str) -> bool) -> bool {
-    let (access, _) = orbiters_core::launcher_feed::access(instance);
-    let tag = |name: &str| instance.split('~').find_map(|t| t.strip_prefix(name).and_then(|t| t.strip_prefix('(')).and_then(|t| t.strip_suffix(')')));
-    match access {
-        InstanceAccess::Public | InstanceAccess::GroupPublic | InstanceAccess::FriendsPlus => true,
-        InstanceAccess::Friends => tag("friends").is_some_and(|owner| (!me.is_empty() && owner == me) || friend_of(owner)),
-        InstanceAccess::Invite | InstanceAccess::InvitePlus => !me.is_empty() && tag("private") == Some(me),
-        InstanceAccess::GroupPlus | InstanceAccess::Group | InstanceAccess::Unknown => false,
-    }
+    orbiters_core::launcher_feed::joinable_without_asking(instance, me, friend_of)
 }
 
 /// What the cards are made from.

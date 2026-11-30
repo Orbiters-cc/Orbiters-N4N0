@@ -67,7 +67,10 @@ pub(super) const BEHIND: [&str; 6] = ["launcher-behind-orbiters", "launcher-behi
 /// "Use my VRCX sign-in".
 /// Round 2: the invites, request and boop VRCX recorded (Home's Where and the list), a friend's profile with Join and
 /// Select, the reason on a private friend's greyed Request.
-pub(super) const CONNECTED: [&str; 8] = [
+pub(super) const CONNECTED: [&str; 9] = [
+    // Owner feedback on 0.3.13-dev.12: friends with no picture address at all (as VRCNext's cache gave them), their
+    // pictures only kept here from a session before: each row shows it.
+    "launcher-vrcx-kept-faces",
     "launcher-vrcx-connected",
     "launcher-vrcx-session-ended",
     "launcher-vrcx-stale",
@@ -973,6 +976,12 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
         let mut data = data(name);
         if name == "launcher-pictures-cached" {
             keep_pictures(&mut data);
+        }
+        if name == "launcher-vrcx-kept-faces" {
+            keep_pictures(&mut data);
+            for f in &mut data.friends {
+                f.look.icon.clear();
+            }
         }
         let mut urls: Vec<String> = Vec::new();
         for fr in data.friends.iter().chain(data.me.iter()) {

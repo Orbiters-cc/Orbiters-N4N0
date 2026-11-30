@@ -1495,19 +1495,25 @@ fn a_friend_s_card_opens_their_profile_for_the_account_on_show() {
 
 #[test]
 fn a_card_s_main_action_says_why_it_cannot_be_done_and_does_nothing() {
-    // VRChat runs: Where on Home takes no place. Signed out of VRChat: no profile.
+    // VRChat runs: Where on Home takes no place. Signed out of VRChat (owner feedback on 0.3.13-dev.12: a greyed Profile was
+    // a dead end): Profile opens the person's page on VRChat's website instead.
     let mut snap = cited();
     snap.vrchat.running = true;
     snap.launcher.source = orbiters_core::launcher::Source::default();
     let mut w = opened(snap);
-    for label in ["Go there", "Profile"] {
-        let (rect, enabled) = orbiters_ui::widgets::control(&w.ctx, label).unwrap_or_else(|| panic!("{label} drawn"));
-        assert!(!enabled, "{label} takes no press");
-        w.press(rect.center());
-    }
+    let (go, enabled) = orbiters_ui::widgets::control(&w.ctx, "Go there").expect("Go there drawn");
+    assert!(!enabled, "Go there takes no press");
+    w.press(go.center());
     w.settle();
     assert!(w.chat().is_open(), "nothing went anywhere");
     assert!(w.backend.launcher.lock().unwrap().is_empty());
+    let (profile, enabled) = orbiters_ui::widgets::control(&w.ctx, "Profile").expect("Profile drawn");
+    assert!(enabled, "Profile is never a dead button");
+    super::cards::BROWSED.with(|b| b.borrow_mut().clear());
+    w.press(profile.center());
+    w.settle();
+    assert_eq!(super::cards::BROWSED.with(|b| b.borrow().clone()), [format!("https://vrchat.com/home/user/{FRIEND}")]);
+    assert!(w.backend.launcher.lock().unwrap().is_empty(), "nothing asked of the service");
 }
 
 #[test]

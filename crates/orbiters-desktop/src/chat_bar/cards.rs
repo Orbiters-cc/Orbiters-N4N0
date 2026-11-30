@@ -136,6 +136,45 @@ fn request_invite(id: &str, snap: &Snapshot, requested: &std::collections::HashS
     Some(Act { label: tr("Request invite"), glyph: icons::PAPER_PLANE_TILT, does: Does::RequestInvite(id.to_string()), blocked })
 }
 
+/// Join on a friend's card, where VRChat's own link takes the account in without asking (public, Friends+, Friends-only of
+/// a friend or its own, a group's public one: the rule Where and Select use), by the path Where takes a place (owner feedback
+/// on 0.3.13-dev.12: connected through VRCX / VRCNext the cards offered no Join while the answer said "Join one").
+fn join_friend(id: &str, snap: &Snapshot) -> Option<Act> {
+    let friend = snap.launcher.friends.iter().find(|f| f.id == id)?;
+    let orbiters_core::launcher::Whereabouts::World(place) = &friend.whereabouts else { return None };
+    if friend.presence != Presence::InGame {
+        return None;
+    }
+    let me = account(snap).or_else(|| match &snap.launcher.source {
+        Source::Database { following: true, account, .. } => Some(account.clone()),
+        _ => None,
+    })?;
+    let has = |who: &str| snap.launcher.friends.iter().any(|f| f.id == who);
+    crate::pages::launcher::destinations::joinable_without_asking(&place.instance_id, &me, &has).then(|| Act {
+        label: tr("Join"),
+        glyph: icons::SIGN_IN,
+        does: Does::Hand(Handoff::Place { world_id: place.world_id.clone(), instance: place.instance_id.clone(), name: place.world_name.clone(), new: false }),
+        blocked: place_blocked(snap),
+    })
+}
+
+/// Profile on a person's card: the profile over Home with a VRChat session, or from VRCX's / VRCNext's copy for one of its
+/// friends; anyone else's page on VRChat's website (owner feedback on 0.3.13-dev.12: a greyed Profile was a dead end).
+fn profile_act(id: &str, snap: &Snapshot) -> Act {
+    let in_copy = matches!(&snap.launcher.source, Source::Database { .. }) && snap.launcher.friends.iter().any(|f| f.id == id);
+    if account(snap).is_some() || in_copy {
+        Act { label: tr("Profile"), glyph: icons::USER, does: Does::Profile(id.to_string()), blocked: None }
+    } else {
+        Act { label: tr("Profile"), glyph: icons::ARROW_SQUARE_OUT, does: Does::Browse(format!("https://vrchat.com/home/user/{id}")), blocked: None }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the web addresses a card's press would have opened in the browser, on this thread.
+    pub static BROWSED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// What a card offers: its main action first, then its menu's.
 fn acts(cited: &Cited, snap: &Snapshot, requested: &std::collections::HashSet<String>) -> Vec<Act> {
     let copy = |label: &'static str, text: String| Act { label, glyph: icons::COPY, does: Does::Copy(text), blocked: None };
@@ -147,11 +186,11 @@ fn acts(cited: &Cited, snap: &Snapshot, requested: &std::collections::HashSet<St
                 does: Does::Hand(Handoff::Place { world_id: id.clone(), instance: String::new(), name: name.clone(), new: true }),
                 blocked: place_blocked(snap),
             },
-            Act {
-                label: tr("Instances"),
-                glyph: icons::USERS_THREE,
-                does: Does::Instances(id.clone()),
-                blocked: account(snap).is_none().then(|| tr("Sign in to VRChat in Settings to see its instances.")),
+            // Without a VRChat session the instances cannot be asked for here: the world's page on VRChat's website instead
+            // (owner feedback on 0.3.13-dev.12: never a dead button).
+            match account(snap) {
+                Some(_) => Act { label: tr("Instances"), glyph: icons::USERS_THREE, does: Does::Instances(id.clone()), blocked: None },
+                None => Act { label: tr("On VRChat's website"), glyph: icons::ARROW_SQUARE_OUT, does: Does::Browse(format!("https://vrchat.com/home/world/{id}")), blocked: None },
             },
             Act { label: tr("Open in Visited worlds"), glyph: icons::ARROW_SQUARE_OUT, does: Does::Hand(Handoff::WorldPage { id: id.clone() }), blocked: (!visited(id)).then(|| tr("Only the worlds you visited have a page here.")) },
             copy(tr("Copy link"), format!("https://vrchat.com/home/world/{id}")),
@@ -170,16 +209,11 @@ fn acts(cited: &Cited, snap: &Snapshot, requested: &std::collections::HashSet<St
                 copy(tr("Copy world ID"), world_id.into()),
             ]
         }
-        Cited::User { id, .. } => request_invite(id, snap, requested)
+        Cited::User { id, .. } => join_friend(id, snap)
             .into_iter()
+            .chain(request_invite(id, snap, requested))
             .chain([
-                Act {
-                    label: tr("Profile"),
-                    glyph: icons::USER,
-                    does: Does::Profile(id.clone()),
-                    // (A profile shows from VRCX's / VRCNext's followed copy too: stream V round 2.)
-                    blocked: (account(snap).is_none() && !matches!(&snap.launcher.source, Source::Database { following: true, .. })).then(|| tr("Sign in to VRChat in Settings to see profiles here.")),
-                },
+                profile_act(id, snap),
                 copy(tr("Copy link"), format!("https://vrchat.com/home/user/{id}")),
                 copy(tr("Copy user ID"), id.clone()),
             ])
@@ -196,11 +230,10 @@ fn acts(cited: &Cited, snap: &Snapshot, requested: &std::collections::HashSet<St
             ]
         }
         Cited::Avatar { id, .. } => vec![
-            Act {
-                label: tr("Wear"),
-                glyph: icons::PERSON,
-                does: Does::Wear(id.clone()),
-                blocked: account(snap).is_none().then(|| tr("Sign in to VRChat in Settings to change your avatar from here.")),
+            // Wearing it needs a VRChat session: without one, its page on VRChat's website.
+            match account(snap) {
+                Some(_) => Act { label: tr("Wear"), glyph: icons::PERSON, does: Does::Wear(id.clone()), blocked: None },
+                None => Act { label: tr("On VRChat's website"), glyph: icons::ARROW_SQUARE_OUT, does: Does::Browse(format!("https://vrchat.com/home/avatar/{id}")), blocked: None },
             },
             copy(tr("Copy avatar ID"), id.clone()),
             copy(tr("Copy link"), format!("https://vrchat.com/home/avatar/{id}")),
@@ -595,12 +628,21 @@ impl ChatBar {
     }
 
     fn picture_of_person(&mut self, ctx: &egui::Context, snap: &Snapshot, url: &str, user: &str) -> Option<egui::TextureHandle> {
-        if !url.starts_with("https://") {
-            return None;
-        }
         let scope = crate::controller::vrchat_data::Scope::of(snap);
-        let picture = Picture::Profile { scope, url: url.to_string(), user: Some(user.to_string()) };
-        self.pictures(ctx).get(ctx, &picture)
+        let live = url.starts_with("https://").then(|| Picture::Profile { scope: scope.clone(), url: url.to_string(), user: Some(user.to_string()) }).and_then(|picture| self.pictures(ctx).get(ctx, &picture));
+        // Meanwhile, or when nothing can be had at that address: the person's picture kept here, as the friends list shows it.
+        live.or_else(|| {
+            if let Some(kept) = self.kept_faces.get(user) {
+                return kept.clone();
+            }
+            let copy = match &snap.launcher.source {
+                Source::Database { account, .. } => Some(account.as_str()),
+                _ => None,
+            };
+            let kept = crate::worlds::profile_pictures::kept_of(scope.account(), copy, user).map(|image| ctx.load_texture(format!("kept-face:{user}"), image, egui::TextureOptions::LINEAR));
+            self.kept_faces.insert(user.to_string(), kept.clone());
+            kept
+        })
     }
 
     fn pictures(&mut self, ctx: &egui::Context) -> &mut crate::worlds::Pictures {
@@ -694,9 +736,13 @@ impl ChatBar {
                 }
             }
             Does::Profile(id) => {
-                // Bound to the VRChat account on show, as Home's rows send it (`launcher::State::act`).
-                let Some(me) = account(snap) else { return };
-                if ctl.launcher(Action::As { account: me, action: Box::new(Action::OpenProfile { id: id.clone() }) }) {
+                // Bound to the VRChat account on show, as Home's rows send it (`launcher::State::act`); VRCX's / VRCNext's
+                // copy's is no account's, as its rows send it.
+                let action = match account(snap) {
+                    Some(me) => Action::As { account: me, action: Box::new(Action::OpenProfile { id: id.clone() }) },
+                    None => Action::OpenProfile { id: id.clone() },
+                };
+                if ctl.launcher(action) {
                     self.handoff = Some(Handoff::Profile);
                     self.close(ui.ctx());
                 }
@@ -708,6 +754,10 @@ impl ChatBar {
                 self.focus = true;
             }
             Does::Browse(url) => {
+                // (Tests note the address instead of opening a browser.)
+                #[cfg(test)]
+                BROWSED.with(|b| b.borrow_mut().push(url.clone()));
+                #[cfg(not(test))]
                 if let Err(e) = crate::controller::open_url(url) {
                     self.handoff = Some(Handoff::Told(e.to_string()));
                 }
@@ -769,5 +819,39 @@ mod request_invite_tests {
         assert!(acts(&cited, &out, &none)[0].blocked.is_some(), "no VRChat sign-in");
         snap.launcher.friends = vec![kira(Whereabouts::Traveling)].into();
         assert!(matches!(&acts(&cited, &snap, &none)[0].does, Does::Profile(_)), "not in a private instance: Profile first");
+    }
+
+    /// Owner feedback on 0.3.13-dev.12: connected through VRCX / VRCNext (no VRChat session), a friend's card was a greyed
+    /// Profile and no Join. Now: Join where VRChat's link takes the account in, Profile from the copy for its friends, the
+    /// website for anyone else, the world's and avatar's pages instead of greyed Instances and Wear; nothing blocked
+    /// but what truly cannot be (an invite request), with its reason.
+    #[test]
+    fn without_a_session_no_card_has_a_dead_button() {
+        let mut snap = Snapshot::new(Default::default());
+        snap.launcher.source = Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, read_at: 0, following: true, account: "usr_me".into() };
+        let place = orbiters_core::launcher_feed::place("wrld_00000000-0000-4000-8000-0000000000aa:5~hidden(usr_x)~region(eu)", "Sky").unwrap();
+        let invite_only = orbiters_core::launcher_feed::place("wrld_00000000-0000-4000-8000-0000000000aa:6~private(usr_x)~region(eu)", "Sky").unwrap();
+        let at = |id: &str, w| Friend { id: id.into(), name: id.into(), presence: Presence::InGame, whereabouts: w, ..Default::default() };
+        snap.launcher.friends = vec![at("usr_kira", Whereabouts::World(place)), at("usr_moth", Whereabouts::World(invite_only)), at("usr_juni", Whereabouts::Private)].into();
+        let none = std::collections::HashSet::new();
+        let user = |id: &str| acts(&Cited::User { id: id.into(), name: id.into() }, &snap, &none);
+        let kira = user("usr_kira");
+        assert_eq!(kira[0].label, tr("Join"));
+        assert!(matches!(&kira[0].does, Does::Hand(Handoff::Place { new: false, .. })) && kira[0].blocked.is_none());
+        assert!(kira.iter().any(|a| matches!(&a.does, Does::Profile(id) if id == "usr_kira") && a.blocked.is_none()), "the copy's own profile");
+        let moth = user("usr_moth");
+        assert!(!moth.iter().any(|a| a.label == tr("Join")), "an invite-only instance: no Join");
+        let juni = user("usr_juni");
+        assert!(matches!(&juni[0].does, Does::RequestInvite(_)) && juni[0].blocked.is_some(), "an invite request is the one thing that cannot be, said why");
+        let stranger = user("usr_stranger");
+        assert!(stranger.iter().any(|a| matches!(&a.does, Does::Browse(u) if u == "https://vrchat.com/home/user/usr_stranger") && a.label == tr("Profile")));
+        let world = acts(&Cited::World { id: "wrld_x".into(), name: "X".into(), author: None, people: None }, &snap, &none);
+        assert!(world.iter().any(|a| matches!(&a.does, Does::Browse(u) if u == "https://vrchat.com/home/world/wrld_x")));
+        let avatar = acts(&Cited::Avatar { id: "avtr_x".into(), name: "X".into(), picture: None, from: None }, &snap, &none);
+        assert!(matches!(&avatar[0].does, Does::Browse(u) if u == "https://vrchat.com/home/avatar/avtr_x"));
+        // (Open in Visited worlds stays greyed for a world never visited here: its own reason, not the session.)
+        for a in kira.iter().chain(&avatar).chain(&stranger).chain(world.iter().filter(|a| a.label != tr("Open in Visited worlds"))) {
+            assert!(a.blocked.is_none(), "{} is not dead", a.label);
+        }
     }
 }

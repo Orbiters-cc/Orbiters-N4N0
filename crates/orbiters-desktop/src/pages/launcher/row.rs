@@ -526,7 +526,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     super::backdrop(&p, card, 14.0, state, &friend.look, fill, 0.32, 0.9);
     let offline = friend.presence == Presence::Offline;
     let pic = Rect::from_center_size(pos2(card.left() + 26.0, card.center().y), vec2(40.0, 40.0));
-    let picture = state.picture(&friend.look.icon);
+    let picture = state.face(&friend.look.icon, &friend.id);
     let mut faded = p.clone();
     if offline {
         faded.multiply_opacity(0.55);
@@ -697,7 +697,7 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
         let resp = ui.interact(r, rid, Sense::click());
         let h = anim::toggle(&ctx, rid.with("hover"), resp.hovered(), Spring::SNAPPY);
         let r = Rect::from_center_size(c, vec2(40.0, 40.0) * (1.0 + 0.08 * h));
-        let picture = state.picture(&friend.look.icon);
+        let picture = state.face(&friend.look.icon, &friend.id);
         let frame = state.picture(&friend.look.icon_frame);
         person_picture(&p, r, picture.as_ref(), frame.as_ref(), &friend, column_fill());
         if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&friend.name).clicked() {

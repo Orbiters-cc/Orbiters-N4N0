@@ -62,6 +62,17 @@ pub fn vrcnext_now(dir: &Path) -> Result<Option<LauncherState>, Busy> {
                 .unwrap_or_default();
             fill_from_tracking(&mut state, &rows);
         }
+        // Owner feedback on 0.3.13-dev.12: VRCNext's cache names each picture by its own local server
+        // (`http://localhost:…/imgcache/Users/<id>.png`), which is no VRChat address: 163 of 195 friends had none and
+        // showed a letter. Its `image_versions` records the VRChat address each cached file came from (`Users/<id>`):
+        // with it, the picture is found in VRCNext's own cache ([`crate::picture_sources`]) or N4N0's kept one.
+        if let Ok(mut q) = db.prepare("SELECT key, url FROM image_versions WHERE key LIKE 'Users/usr_%'") { // i18n: not shown (SQL)
+            let rows: Vec<(String, String)> = q
+                .query_map([], |r| Ok((r.get::<_, Option<String>>(0)?.unwrap_or_default(), r.get::<_, Option<String>>(1)?.unwrap_or_default())))
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default();
+            fill_from_versions(&mut state, &rows);
+        }
         if let Some(rows) = crate::launcher_seen::vrcnext_rows(&db, now) {
             crate::launcher_seen::apply(&mut state, &crate::launcher_seen::fold(rows), as_of, following, now);
         }
@@ -75,6 +86,19 @@ pub fn vrcnext_now(dir: &Path) -> Result<Option<LauncherState>, Busy> {
     let account = crate::vrchat_accounts::vrcnext_account(dir).unwrap_or_default();
     state.source = Source::Database { app: DatabaseApp::VrcNext, read_at: as_of, following, account };
     Ok((listed || !state.friends.is_empty()).then_some(state))
+}
+
+/// VRCNext's `image_versions` rows (`Users/<id>`, the VRChat address its cached picture came from) give the friends whose
+/// picture is still not a VRChat address one.
+pub fn fill_from_versions(state: &mut LauncherState, rows: &[(String, String)]) {
+    let urls: std::collections::HashMap<&str, &str> = rows.iter().filter_map(|(k, u)| Some((k.strip_prefix("Users/")?, u.as_str()))).filter(|(_, u)| u.starts_with("https://")).collect();
+    for f in &mut state.friends {
+        if !f.look.icon.starts_with("https://") {
+            if let Some(url) = urls.get(f.id.as_str()) {
+                f.look.icon = url.to_string();
+            }
+        }
+    }
 }
 
 /// VRCNext's `user_tracking` rows (id, picture, banner, note) fill what its friends cache left empty.
@@ -362,6 +386,13 @@ mod tests {
         fill_from_tracking(&mut s, &[[B.into(), "https://api.vrchat.cloud/b".into(), "http://localhost/x".into(), "note".into()]]);
         let b = s.friend(B).unwrap();
         assert_eq!((b.look.icon.as_str(), b.look.banner.as_str(), b.note.as_str()), ("https://api.vrchat.cloud/b", "", "note"));
+        // Owner feedback on dev.12: a friend whose picture VRCNext only names by its local server gets the VRChat address
+        // its `image_versions` recorded; one with a VRChat address keeps it.
+        let mut s = s;
+        s.friends[0].look.icon = "http://localhost:57353/imgcache/Users/a.png?v=1".into();
+        fill_from_versions(&mut s, &[(format!("Users/{A}"), "https://api.vrchat.cloud/api/1/image/file_a/2/256".into()), (format!("Users/{B}"), "https://api.vrchat.cloud/other".into()), ("Avatars/avtr_x".into(), "https://x".into())]);
+        assert_eq!(s.friend(A).unwrap().look.icon, "https://api.vrchat.cloud/api/1/image/file_a/2/256");
+        assert_eq!(s.friend(B).unwrap().look.icon, "https://api.vrchat.cloud/b");
     }
 
     #[test]

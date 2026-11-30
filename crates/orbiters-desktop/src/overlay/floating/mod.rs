@@ -154,6 +154,8 @@ const STEPS: f32 = 60.0;
 const NOTICE_BIT: u64 = 1 << 60;
 /// And the avatar gun's cards (`crate::avatar_gun_ui`), after the share picker and before Keep open.
 const GUN_BIT: u64 = 1 << 59;
+/// And the friend alerts (`crate::friend_watch_ui`, batch 1130 K), after the world notice.
+const WATCH_BIT: u64 = 1 << 58;
 
 /// What has the band, one at a time, in this order when several are up: "Talk with N4N0?", a friend's offer to look at a
 /// 3D picture together, the share chip's friend picker, Keep open (the window's countdown), then the world notice.
@@ -165,6 +167,7 @@ enum BandOffer {
     Rest(u64),
     Notice(u64),
     Gun(u64),
+    Watch(u64),
 }
 
 impl BandOffer {
@@ -182,6 +185,7 @@ impl BandOffer {
             Self::Rest(id) => id | REST_BIT,
             Self::Notice(id) => id | NOTICE_BIT,
             Self::Gun(id) => id | GUN_BIT,
+            Self::Watch(id) => id | WATCH_BIT,
         }
     }
 }
@@ -208,6 +212,8 @@ pub struct Floating {
     notice_held: Option<Instant>,
     /// The world notice whose "Take a 3D picture" a trigger pulled: it acts when let go on it ([`notice_release`]).
     notice_down: Option<u64>,
+    /// When the friend alert was last said to be held back behind a menu (once a second at most).
+    watch_held: Option<Instant>,
     lasers: laser::Lasers,
     input: Interaction,
     mouse: MouseSurfaces,
@@ -234,6 +240,7 @@ impl Floating {
             rest_said: None,
             notice_held: None,
             notice_down: None,
+            watch_held: None,
             lasers: laser::Lasers::new(overlay, key)?,
             input: Interaction::default(),
             mouse: MouseSurfaces::default(),
@@ -313,11 +320,23 @@ impl Floating {
         }
         let notice = notice.filter(|_| !in_the_way);
         let band = band.or(notice.as_ref().map(|n| BandOffer::Notice(n.id).id()));
+        // Or, the band still free, a friend alert (batch 1130 K), by the world notice's rules: held back behind a menu.
+        let alert = cx.snap.friend_watch.alert.clone().filter(|a| a.up(crate::controller::unix_ms()) && band.is_none() && self.prompt.is_some());
+        if let Some(a) = alert.as_ref().filter(|_| in_the_way) {
+            if self.watch_held.is_none_or(|at| now.duration_since(at).as_secs_f32() >= 1.0) {
+                self.watch_held = Some(now);
+                cx.backend.friend_watch(crate::controller::friend_watch::Command::Held { id: a.id });
+            }
+        }
+        let alert = alert.filter(|_| !in_the_way);
+        let band = band.or(alert.as_ref().map(|a| BandOffer::Watch(a.id).id()));
         // The band at the size of what it shows: the world notice is taller; every other face is "Talk with N4N0?"'s size.
         if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {
             p.fit(cx.overlay, prompt::Face::World { earns_one: n.earns == Some(1.0), on: None, tall: n.switch.is_some() });
         } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), gun.as_ref()) {
             p.fit(cx.overlay, prompt::Face::Gun { ask: c.kind == crate::controller::avatar_gun::CardKind::Ask, tall: c.hinted() });
+        } else if let (Some(p), Some(_)) = (self.prompt.as_mut(), alert.as_ref()) {
+            p.fit(cx.overlay, prompt::Face::Watch);
         } else if let Some(p) = self.prompt.as_mut().filter(|_| band.is_some()) {
             p.fit(cx.overlay, prompt::Face::Talk);
         }
@@ -500,6 +519,16 @@ impl Floating {
             }
         }
         clicked |= outcome.prompt_press && shown.is_some();
+        // A friend alert: its cross, on the release.
+        if let (Some(a), Some(uv)) = (alert.as_ref(), outcome.prompt_release) {
+            if let Some(command) = crate::friend_watch_ui::command(a, uv) {
+                clicked = true;
+                cx.backend.friend_watch(command);
+                if let Some(p) = self.prompt.as_mut() {
+                    p.pressed(cx.overlay, BandOffer::Watch(a.id).id());
+                }
+            }
+        }
         // Keep open: the window stays.
         if let Some(o) = rest.filter(|_| outcome.prompt_press) {
             clicked = true;
@@ -575,6 +604,11 @@ impl Floating {
                 None => p.paint(cx.overlay, cx.presenter, prompt::Face::World { earns_one: n.earns == Some(1.0), on, tall }, outcome.prompt_hover, 0.0),
             }
             p.fade(cx.overlay, crate::world_notice::opacity(n, crate::controller::explorer::now_ms()));
+        } else if let (Some(p), Some(a)) = (self.prompt.as_mut(), alert.as_ref()) {
+            let lit = outcome.prompt_at.is_some_and(crate::friend_watch_ui::on_close);
+            let look = prompt::look_of((a.id, &a.text, lit, orbiters_i18n::language()));
+            p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::friend_watch_ui::paint_vr(painter, a, lit));
+            p.fade(cx.overlay, crate::friend_watch_ui::opacity(a, crate::controller::unix_ms()));
         }
         turn.clicked = clicked;
         turn

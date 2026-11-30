@@ -58,6 +58,33 @@ impl InstanceVisit {
     }
 }
 
+/// VRChat runs kept (the newest), and joins a run keeps.
+const MAX_RUNS: usize = 20;
+const MAX_RUN_JOINS: usize = 300;
+
+/// One VRChat run, from its start to its close (one log of VRChat's): the instances it joined, in order, a world joined
+/// again counted again (batch 1130 K: "in which world was I this session?").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Run {
+    /// Its log's name (`output_log_<start>.txt`).
+    pub log: String,
+    /// When it began (the log's name), Unix seconds.
+    pub started: u64,
+    /// The joins, oldest first.
+    pub joins: Vec<InstanceVisit>,
+}
+
+/// A VRChat run as the person asks about it ("this session", "tonight", "last time"): when it began, and the instances it
+/// joined in order with their world's name when known.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Session {
+    pub started: u64,
+    pub joins: Vec<(InstanceVisit, Option<String>)>,
+    /// From the run's own record ([`Run`]); else the visits read before runs were kept, between its start and the next
+    /// run's (a world joined twice in it then shows once, at its last join).
+    pub exact: bool,
+}
+
 /// `visited-worlds.json`: every world seen in VRChat's logs, with when.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct History {
@@ -75,6 +102,9 @@ pub struct History {
     /// no visit twice).
     #[serde(default)]
     instances_read: bool,
+    /// The VRChat runs, oldest first ([`MAX_RUNS`] of them): what each joined, in order.
+    #[serde(default)]
+    pub runs: Vec<Run>,
     /// The name of the world being joined ("Entering Room" comes right before the join).
     #[serde(skip)]
     entering: Option<String>,
@@ -197,6 +227,72 @@ impl History {
         true
     }
 
+    /// Adds a join to the run of the log named `log` (one entry a moment: a log read again adds nothing).
+    fn record_run(&mut self, log: &str, world_id: &str, instance: &str, at: u64) -> bool {
+        if instance.is_empty() || log.is_empty() {
+            return false;
+        }
+        let i = match self.runs.iter().position(|r| r.log == log) {
+            Some(i) => i,
+            None => {
+                let started = log_started(log).unwrap_or(at).min(at);
+                let i = self.runs.partition_point(|r| r.started <= started);
+                self.runs.insert(i, Run { log: log.to_string(), started, joins: Vec::new() });
+                if self.runs.len() > MAX_RUNS {
+                    self.runs.remove(0);
+                    if i == 0 {
+                        return false;
+                    }
+                    i - 1
+                } else {
+                    i
+                }
+            }
+        };
+        let run = &mut self.runs[i];
+        if run.joins.iter().any(|j| j.at == at && j.world_id == world_id && j.instance == instance) {
+            return false;
+        }
+        let visit = InstanceVisit { world_id: world_id.to_string(), instance: instance.to_string(), at };
+        let j = run.joins.partition_point(|v| v.at <= at);
+        run.joins.insert(j, visit);
+        if run.joins.len() > MAX_RUN_JOINS {
+            run.joins.remove(0);
+        }
+        true
+    }
+
+    /// The VRChat run the person means by "this session" or "last time": the latest one that joined something (`running`:
+    /// VRChat runs now, and its run is the one under way, whatever it joined yet). Runs from before they were kept come
+    /// from the logs' starts and the visits between them.
+    pub fn last_session(&self, running: bool) -> Option<Session> {
+        let mut starts: Vec<u64> = self.runs.iter().map(|r| r.started).chain(self.logs.keys().filter_map(|l| log_started(l))).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        let name = |id: &str| self.worlds.get(id).and_then(|w| w.name.clone());
+        for (k, &start) in starts.iter().enumerate().rev() {
+            let next = starts.get(k + 1).copied().unwrap_or(u64::MAX);
+            let session = match self.runs.iter().rfind(|r| r.started == start) {
+                Some(run) => Session { started: start, joins: run.joins.iter().map(|j| (j.clone(), name(&j.world_id))).collect(), exact: true },
+                None => {
+                    let mut joins: Vec<(InstanceVisit, Option<String>)> = Vec::new();
+                    for (id, w) in &self.worlds {
+                        for &at in w.visits.iter().filter(|&&at| at >= start && at < next) {
+                            let instance = self.instances.iter().find(|v| v.world_id == *id && v.at == at).map(|v| v.instance.clone()).unwrap_or_default();
+                            joins.push((InstanceVisit { world_id: id.clone(), instance, at }, w.name.clone()));
+                        }
+                    }
+                    joins.sort_by_key(|(v, _)| v.at);
+                    Session { started: start, joins, exact: false }
+                }
+            };
+            if !session.joins.is_empty() || (running && k + 1 == starts.len()) {
+                return Some(session);
+            }
+        }
+        None
+    }
+
     /// The instances joined, the newest first, with their world's name when known.
     pub fn recent_instances(&self) -> Vec<(InstanceVisit, Option<String>)> {
         self.instances.iter().rev().map(|v| (v.clone(), self.worlds.get(&v.world_id).and_then(|w| w.name.clone()))).collect()
@@ -263,7 +359,7 @@ impl History {
             let read = lines.taken();
             budget = budget.saturating_sub(lines.position() - from);
             for e in &events {
-                changed |= self.observe(e);
+                changed |= self.observe(e, name);
             }
             if self.logs.get(name) != Some(&read) {
                 self.logs.insert(name.clone(), read);
@@ -299,24 +395,25 @@ impl History {
             return false;
         }
         for e in events {
-            self.observe(e);
+            self.observe(e, name);
         }
         self.logs.insert(name.to_string(), to);
         true
     }
 
     // A join reads "Entering Room: <name>", "Joining wrld_…:<instance>", then "Joining or Creating Room: <name>".
-    fn observe(&mut self, event: &LogEvent) -> bool {
-        let changed = self.observe_event(event);
+    fn observe(&mut self, event: &LogEvent, log: &str) -> bool {
+        let changed = self.observe_event(event, log);
         self.checkpoint.unsaved |= changed;
         changed
     }
 
-    fn observe_event(&mut self, event: &LogEvent) -> bool {
+    fn observe_event(&mut self, event: &LogEvent, log: &str) -> bool {
         match event {
             LogEvent::Joining { world_id, instance, at: Some(at) } => {
                 let mut changed = self.record(world_id, *at);
                 changed |= self.record_instance(world_id, instance, *at);
+                changed |= self.record_run(log, world_id, instance, *at);
                 if let Some(name) = self.entering.take() {
                     changed |= self.name_last(&name);
                 }
@@ -919,6 +1016,58 @@ mod tests {
         let read = ShotIndex::load(&file);
         assert_eq!(read.files.len(), 1);
         assert_eq!(read.files.get(&dir.join("good.png")), Some(&entry));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Batch 1130 K: "in which world was I this session?" with VRChat closed is the latest VRChat run, from its start to its
+    /// close: its joins in order, a world joined again counted again; a run under way is the session while VRChat runs,
+    /// even before it joined anything; a run that joined nothing is passed over once VRChat is closed. A history kept
+    /// before runs were (no `runs`) still answers, from the logs' starts and the visits between them.
+    #[test]
+    fn the_last_session_is_the_latest_vrchat_run_in_order() {
+        const A: &str = "wrld_00000000-0000-4000-8000-00000000000a";
+        const B: &str = "wrld_00000000-0000-4000-8000-00000000000b";
+        const C: &str = "wrld_00000000-0000-4000-8000-00000000000c";
+        let dir = std::env::temp_dir().join(format!("orbiters-sessions-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = |day: &str, time: &str, message: &str| format!("2026.11.{day} {time} Debug      -  {message}
+");
+        let join = |day: &str, time: &str, name: &str, world: &str, instance: &str| {
+            [line(day, time, &format!("[Behaviour] Entering Room: {name}")), line(day, time, &format!("[Behaviour] Joining {world}:{instance}"))].concat()
+        };
+        // Yesterday's run, and tonight's: Rooftop Bar, Moon Garden, Rooftop Bar again.
+        std::fs::write(dir.join("output_log_2026-11-28_19-00-00.txt"), join("28", "19:01:00", "Old Pier", C, "5~region(us)")).unwrap();
+        let tonight = [
+            join("29", "20:00:10", "Rooftop Bar", A, "100~region(eu)"),
+            join("29", "20:40:00", "Moon Garden", B, "7~hidden(usr_x)~region(eu)"),
+            join("29", "21:15:00", "Rooftop Bar", A, "100~region(eu)"),
+        ]
+        .concat();
+        std::fs::write(dir.join("output_log_2026-11-29_20-00-00.txt"), tonight).unwrap();
+        let mut history = History::default();
+        assert!(history.read_logs(&dir));
+        let names = |s: &Session| s.joins.iter().map(|(_, n)| n.clone().unwrap_or_default()).collect::<Vec<_>>();
+        let session = history.last_session(false).unwrap();
+        assert!(session.exact);
+        assert_eq!(names(&session), ["Rooftop Bar", "Moon Garden", "Rooftop Bar"]);
+        assert_eq!(session.started, log_started("output_log_2026-11-29_20-00-00.txt").unwrap());
+        assert_eq!(session.joins[1].0.location(), format!("{B}:7~hidden(usr_x)~region(eu)"));
+        // Read again: nothing twice. Kept and read back: the same.
+        assert!(!history.read_logs(&dir) || history.last_session(false) == Some(session.clone()));
+        let file = dir.join("visited-worlds.json");
+        history.save(&file).unwrap();
+        assert_eq!(History::load(&file).last_session(false), Some(session.clone()));
+        // A new run that joined nothing yet: the session while VRChat runs; once closed, the last one that joined something.
+        std::fs::write(dir.join("output_log_2026-11-30_09-00-00.txt"), line("30", "09:00:01", "[Behaviour] OnPlayerJoined Me")).unwrap();
+        history.read_logs(&dir);
+        assert!(history.last_session(true).unwrap().joins.is_empty());
+        assert_eq!(names(&history.last_session(false).unwrap()), ["Rooftop Bar", "Moon Garden", "Rooftop Bar"]);
+        // A history from before runs were kept: the visits between the logs' starts.
+        let mut old = history.clone();
+        old.runs.clear();
+        let fallback = old.last_session(false).unwrap();
+        assert!(!fallback.exact);
+        assert_eq!(names(&fallback), ["Rooftop Bar", "Moon Garden", "Rooftop Bar"], "every visit of the run, with its world's name");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

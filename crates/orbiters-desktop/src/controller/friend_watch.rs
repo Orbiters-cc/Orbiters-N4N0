@@ -71,6 +71,8 @@ pub(super) struct Runtime {
 thread_local! {
     /// Tests: the friend alerts' file refuses to be written (a full disk), on this thread.
     pub(super) static FAIL_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests: how many times the friend alerts' file was written, on this thread.
+    pub(super) static SAVES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// The file the watches are kept in.
@@ -204,28 +206,40 @@ impl Controller {
         self.friend_watch.locked().loaded = true;
     }
 
-    /// Keeps the watches changed here, and tells the member's other devices (My devices).
+    /// Keeps the watches changed here, and tells the member's other devices (My devices). The change for the other devices is
+    /// kept FIRST, then this computer's file: a crash between them never leaves the list changed here and the change for the
+    /// others lost (My devices, B3). When it cannot be kept (the disk refused, said), the file waits too and is written once it
+    /// is.
     fn friend_watch_save(&self, watches: &[Watch]) {
-        if self.friend_watch_keep(watches).is_err() {
+        if !self.devices_watches(watches) {
+            return;
+        }
+        if self.friend_watch_keep().is_err() {
             self.notify(super::NoticeKind::Error, tr("Your friend alerts could not be saved on this computer. Free some space: they are saved again with the next change.").to_string());
         }
-        self.devices_watches(watches);
     }
 
-    /// Keeps the watches (as another device changed them: nothing is told back). An error when they could not be written: a
-    /// change from another device is then not acknowledged, and applied (and saved) again later (My devices, B3).
-    pub(super) fn friend_watch_keep(&self, watches: &[Watch]) -> Result<(), String> {
+    /// Keeps the watches AS THEY ARE NOW, one save at a time: a save of an older copy never lands after a newer one (My devices,
+    /// B1). An error when they could not be written: a change from another device is then not acknowledged, and applied (and
+    /// saved) again later (B3).
+    pub(super) fn friend_watch_keep(&self) -> Result<(), String> {
+        static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = SAVE.locked();
         #[cfg(test)]
         if FAIL_SAVE.with(|f| f.get()) {
             return Err("refused (test)".into()); // i18n: not shown (the log)
         }
-        let kept = Kept { watches: watches.to_vec() };
+        let kept = Kept { watches: self.view().friend_watch.watches.clone() };
         let written = serde_json::to_vec_pretty(&kept).map_err(std::io::Error::other).and_then(|bytes| {
             if let Some(dir) = file().parent() {
                 std::fs::create_dir_all(dir)?;
             }
             orbiters_core::write_atomic(&file(), &bytes)
         });
+        #[cfg(test)]
+        if written.is_ok() {
+            SAVES.with(|n| n.set(n.get() + 1));
+        }
         written.map_err(|e| {
             orbiters_core::log_warn!("friend alerts: not saved ({e})", e = e); // i18n: not shown (the log)
             e.to_string()

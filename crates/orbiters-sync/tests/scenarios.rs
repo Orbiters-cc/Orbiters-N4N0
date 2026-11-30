@@ -482,3 +482,20 @@ fn parked_writes_of_mixed_sizes_each_get_their_turn() {
     assert_eq!(a.e.record("alert", "small").map(|r| r.body["t"].as_str().unwrap().len()), Some(300), "the small one went");
     assert_eq!(a.e.parked().iter().map(|(p, why)| (p.source.as_str(), why.as_str())).collect::<Vec<_>>(), [("large", "mailbox_full")]);
 }
+
+/// VERIFY4 B5: a success answer of the capability that does not say yes or no was taken for "no" (and cached an hour). It is
+/// now "not known" (asked again), never a no.
+#[test]
+fn a_capability_answer_that_says_neither_yes_nor_no_is_not_known() {
+    struct Answer(&'static [u8]);
+    impl orbiters_sync::remote::Transport for Answer {
+        fn call(&self, _: &str, _: &str, _: &[(&str, &str)], _: Option<&[u8]>) -> anyhow::Result<(u16, Vec<u8>)> {
+            Ok((200, self.0.to_vec()))
+        }
+    }
+    let key = || DeviceKey::generate();
+    assert!(orbiters_sync::remote::Remote::new(Answer(b"{}"), key()).capable().is_err());
+    assert!(orbiters_sync::remote::Remote::new(Answer(b"<html>"), key()).capable().is_err());
+    assert_eq!(orbiters_sync::remote::Remote::new(Answer(br#"{"enabled":false}"#), key()).capable().ok(), Some(false));
+    assert_eq!(orbiters_sync::remote::Remote::new(Answer(br#"{"enabled":true}"#), key()).capable().ok(), Some(true));
+}

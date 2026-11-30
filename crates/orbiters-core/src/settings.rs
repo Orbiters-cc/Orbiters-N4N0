@@ -127,6 +127,10 @@ pub struct DevicesSettings {
     pub sync: bool,
     /// This device's name as the member chose it (empty: the computer's name).
     pub name: String,
+    /// What the person dismissed on another of their devices is hidden AT VRCHAT by this one too (round 6 of stream F: off by
+    /// default; off, it is hidden in Orbiters on every device and nothing is sent to VRChat by a device where nobody acted).
+    #[serde(default)]
+    pub hide_at_vrchat: bool,
 }
 
 /// Who may change this player's avatar with an avatar gun (contracts `Docs/avatar-gun.md`, `avatar_gun.allow`).

@@ -172,3 +172,10 @@ in one piece when no other session is landing bridge changes. Until Enzo says it
   the six tools, icon and name, at the same places and size on every page in a language, the open one lit (a page
   reached from All tools lights All tools); while a capture shows, a recording runs or a status is up they are icons,
   again the same on every page. No page gets its own tab variant. Test: `panels::tests::one_tab_row_on_every_page`.
+- **In VR, our menus follow VRChat's own rules for its menu button, and nothing of ours makes VRChat's menus do anything** (Enzo, batch 1130,
+  2026-11-30: with VRChat's Quick Menu or big menu open, a long press must not show our wheel; "in no case does the wheel overlay appear over an open
+  menu"). Measured in the SteamVR sandbox: a held press over VRChat's open Quick Menu (either hand) or Main Menu opens no wheel, so ours opens no ring;
+  the OSC "close ahead" toggle of 0.3.12 (which made VRChat close its Quick Menu so that it would open its wheel) is removed and must not come back.
+  The rules: `docs/orbit-overlays.md`, "What VRChat does with its menu button"; `vr::MenuButtons`; tests
+  `vr::tests::a_held_press_over_an_open_menu_opens_no_wheel_as_vrchat_does`, `the_default_hold_is_vrchats_measured_one`. The menu mismatch buttons
+  "Menu should be off" and "Wrong menu showing" also put it right at once, after their report (`docs/menu-mismatch-reports.md`).

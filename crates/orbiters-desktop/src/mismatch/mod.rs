@@ -1,8 +1,9 @@
-//! The beta's menu mismatch buttons (Enzo, 2026-11-16): with Settings › Beta feedback › "Menu mismatch buttons" on, three buttons stay in
+//! The beta's menu mismatch buttons (Enzo, 2026-11-16): with Settings › Beta feedback › "Menu mismatch buttons" on, four buttons stay in
 //! view, on the desktop in a corner of VRChat's window and in VR on the watch's wrist: "Menu should be off", "Wheel should be on", "Quick menu
-//! should be on". A tester presses one when N4N0's menus do not match VRChat's; the press is kept as a report of what led to it, so that an
-//! agent can later make the rules that follow VRChat's menus better from real cases (`docs/menu-mismatch-reports.md`, `cargo xtask
-//! menu-reports`). A press only reports: it never changes what the menus do.
+//! should be on", "Wrong menu showing". A tester presses one when N4N0's menus do not match VRChat's; the press is kept as a report of what led to
+//! it, so that an agent can later make the rules that follow VRChat's menus better from real cases (`docs/menu-mismatch-reports.md`, `cargo xtask
+//! menu-reports`). Two of them also put it right at once, once the report has what showed (Enzo, batch 1130): "Menu should be off" puts ours
+//! away, "Wrong menu showing" shows the other menu's parts ([`Kind::helps`]).
 //!
 //! **What is kept**, in each process that draws menus (the VR overlay, the desktop-mode panels), only while the switch is on: a ring of the
 //! last [`KEEP`] of lines ([`note`]): the inputs the menu logic reads (menu buttons, triggers, sticks, keys Esc / R / Left Alt / numbers),
@@ -59,10 +60,12 @@ pub enum Kind {
     WheelShouldBeOn,
     /// VRChat's Quick Menu is up and N4N0's parts beside it are not (none shows, or the ring).
     QuickMenuShouldBeOn,
+    /// N4N0 shows the parts of another menu than VRChat's: ours of its Quick Menu around its wheel, or the other way round (batch 1130 L).
+    WrongMenu,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::MenuShouldBeOff, Kind::WheelShouldBeOn, Kind::QuickMenuShouldBeOn];
+    pub const ALL: [Kind; 4] = [Kind::MenuShouldBeOff, Kind::WheelShouldBeOn, Kind::QuickMenuShouldBeOn, Kind::WrongMenu];
 
     /// Its name in files and on the server.
     pub fn key(self) -> &'static str {
@@ -70,6 +73,7 @@ impl Kind {
             Kind::MenuShouldBeOff => "menu-should-be-off",
             Kind::WheelShouldBeOn => "wheel-should-be-on",
             Kind::QuickMenuShouldBeOn => "quick-menu-should-be-on",
+            Kind::WrongMenu => "wrong-menu",
         }
     }
 
@@ -83,10 +87,17 @@ impl Kind {
             Kind::MenuShouldBeOff => mark("Menu should be off"),
             Kind::WheelShouldBeOn => mark("Wheel should be on"),
             Kind::QuickMenuShouldBeOn => mark("Quick menu should be on"),
+            Kind::WrongMenu => mark("Wrong menu showing"),
         }
     }
 
-    /// Its function key on the desktop with Left Alt held (Alt+F7, Alt+F8, Alt+F9), which works while VRChat's wheel holds the pointer.
+    /// Whether a press also puts it right at once (after its report): "Menu should be off" puts ours away, "Wrong menu showing" shows the other menu's
+    /// parts. The two "should be on" only report: nothing here can open VRChat's menu, and ours alone over nothing would be worse.
+    pub fn helps(self) -> bool {
+        matches!(self, Kind::MenuShouldBeOff | Kind::WrongMenu)
+    }
+
+    /// Its function key on the desktop with Left Alt held (Alt+F7, Alt+F8, Alt+F9, Alt+F10), which works while VRChat's wheel holds the pointer.
     /// Not numbers: those press the ring's cells (and the second ring's, 7 and 8), and AltGr+number types characters on many keyboards.
     pub fn function_key(self) -> u8 {
         7 + Kind::ALL.iter().position(|k| *k == self).unwrap_or(0) as u8

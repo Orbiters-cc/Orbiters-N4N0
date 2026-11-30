@@ -676,6 +676,7 @@ impl Service {
             ToService::Typed { key } if role == Role::Orbit => crate::keys::typed(key),
             ToService::Typed { .. } => {}
             ToService::TranslateStatus { status } => self.ctl.set_translate_status(status),
+            ToService::WorldMotion { on } => self.ctl.set_world_motion(on),
             ToService::Translate { id, batch } => {
                 let mailbox = self.links.locked().iter().find(|l| l.id == link).map(|l| l.mailbox.clone());
                 if let Some(mailbox) = mailbox {

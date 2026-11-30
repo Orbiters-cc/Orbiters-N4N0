@@ -173,6 +173,9 @@ pub struct Cx<'a, 'b> {
     pub walk_hand: usize,
     /// SteamVR's dashboard is up: VRChat gets no input then.
     pub dashboard: bool,
+    /// What VRChat said over OSC of how the player moves since the last turn (`Backend::take_locomotion`, taken once a
+    /// turn for everything that follows the world).
+    pub locomotion: &'a [(Instant, String, f32)],
 }
 
 /// How VRChat's frames went lately: what slows the reading down when the game is short of processor time.
@@ -260,24 +263,9 @@ impl TranslateHost {
         let mut poses = [vr::Pose::default(); vr::MAX_DEVICES];
         cx.steamvr.poses(vr::Universe::Standing, &mut poses);
         // What VRChat said of the player's speed, then how far the sticks moved the world this turn.
-        for (at, name, value) in cx.backend.take_locomotion() {
-            let at = at.saturating_duration_since(self.clock).as_secs_f64();
-            let v = self.motion.osc.velocity.map_or([0.0; 3], |(v, _)| v);
-            let set = |i: usize| {
-                let mut v = v;
-                v[i] = value;
-                Some((v, at))
-            };
-            if name.starts_with("Velocity") {
-                self.motion.osc.speaks = true;
-            }
-            match name.as_str() {
-                "VelocityX" => self.motion.osc.velocity = set(0),
-                "VelocityY" => self.motion.osc.velocity = set(1),
-                "VelocityZ" => self.motion.osc.velocity = set(2),
-                orbiters_n4n0_core::states::EYE_HEIGHT => self.motion.osc.eye_height = Some(value),
-                _ => {}
-            }
+        for (at, name, value) in cx.locomotion.iter() {
+            let (at, value) = (at.saturating_duration_since(self.clock).as_secs_f64(), *value);
+            self.motion.osc_value(at, name, value);
             if self.log_osc && value != 0.0 {
                 note(&format!("osc {name} {value:.3} at {at:.3}")); // i18n: not shown (a log's line)
             }
@@ -292,6 +280,7 @@ impl TranslateHost {
                 turn: sticks[1 - cx.walk_hand.min(1)][0],
                 turn_in_steps: self.turn_in_steps,
                 menu_up: cx.dashboard,
+                grip: false,
             });
         }
         self.log_motion();
@@ -1132,7 +1121,7 @@ fn pct(size: [u32; 2], p: [u32; 4]) -> [u32; 4] {
 /// The person's real height as VRChat has it (Settings, Tracking & IK, Player Height, metres): with the avatar's eye
 /// height, how much larger than the room the world is.
 #[cfg(windows)]
-fn vrchat_player_height() -> Option<f32> {
+pub(crate) fn vrchat_player_height() -> Option<f32> {
     use windows::core::HSTRING;
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_QWORD};
     let (mut value, mut size) = (0u64, 8u32);
@@ -1145,12 +1134,12 @@ fn vrchat_player_height() -> Option<f32> {
 }
 
 #[cfg(target_os = "linux")]
-fn vrchat_player_height() -> Option<f32> {
+pub(crate) fn vrchat_player_height() -> Option<f32> {
     orbiters_core::proton::vrchat()?.prefix.vrchat_registry().f64("PlayerHeight_h2758831273").map(|v| v as f32)
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn vrchat_player_height() -> Option<f32> {
+pub(crate) fn vrchat_player_height() -> Option<f32> {
     None
 }
 

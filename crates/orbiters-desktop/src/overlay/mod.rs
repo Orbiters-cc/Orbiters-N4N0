@@ -28,6 +28,7 @@ pub mod orbit;
 pub mod tab;
 pub mod translate;
 pub mod walk;
+pub mod world_motion;
 pub mod worlds;
 
 use orbiters_core::app_log::OrLog as _;
@@ -793,6 +794,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut input_log = vr_log::Every::default();
     // Whose stick VRChat does not get, while it moves in a 3D capture or flips captures (K-small-stick).
     let mut stick_take = actions::StickTake::default();
+    let mut world_motion = world_motion::WorldMotion::new();
     let mut painter = painter();
     let mut presenter = Presenter::new(&steamvr);
     // What of the dashboard tab's picture SteamVR has taken: its laser's events are taken only while its picture is current.
@@ -1022,6 +1024,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         // avatar's parameters here, for the menus around VRChat's (walking closes the Quick Menu, a stick scrolls a
         // sheet) and for a held capture or the turning stick below, which each read them again.
         let mut pads_now: Option<Option<orbiters_n4n0::input::Pads>> = None;
+        // What VRChat said of how the player moves since the last turn, for all that follows its world (the 3D view, live translation).
+        let locomotion = backend.take_locomotion();
         let paced = match (pads_wanted, input_read) {
             (true, true) => (*pads_now.insert(actions.pads(&steamvr))).and_then(|read| pads.step(Instant::now(), read)),
             (true, false) => None,
@@ -1161,16 +1165,28 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 }
                 t.menu.worlds.small_input(lasers, grabs, sticks, moves, pointed);
                 t.menu.worlds.small_tools(lasers, actions.orbit_triggers(&steamvr, [false; 2]));
-            } else if snap.settings.orbit.immersive_turn && t.menu.worlds.view.active() {
-                // Around the person: VRChat's turning stick is the hand that does not walk, side to side. It turns with a menu up too: a capture shown from these menus goes when they close, so
-                // holding it still then meant it never turned at all. Their lists take the stick's up and down.
-                let hand = if snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left { 1 } else { 0 };
-                let read = *pads_now.get_or_insert_with(|| actions.pads(&steamvr));
-                let stick = read.as_ref().map_or(0.0, |pads| pads.sticks[hand].x);
-                let turned = t.menu.worlds.turn_stick(stick, &steamvr);
-                let every = if turned != 0.0 || stick.abs() > 0.2 { Duration::from_millis(250) } else { Duration::from_secs(2) };
+            }
+        }
+        // VRChat's world moving through the play space (the sticks, VRChat's speeds, jumps): a 3D capture stays where it is in it
+        // (`world_motion`). It moves with a menu up too: a capture shown from these menus goes when they close, so holding it still then
+        // meant it never followed at all. A stick taken from VRChat (on the capture, its carousel) moves nothing of VRChat's.
+        {
+            let following = snap.settings.orbit.immersive_turn && t.menu.worlds.view.active();
+            let read = if following || world_motion.recording() { *pads_now.get_or_insert_with(|| actions.pads(&steamvr)) } else { None };
+            let taken = actions.sticks_taken();
+            let sticks: [[f32; 2]; 2] = std::array::from_fn(|h| read.as_ref().filter(|_| !taken[h]).map_or([0.0; 2], |p| [p.sticks[h].x, p.sticks[h].y]));
+            let mut head = [Pose::default(); MAX_DEVICES];
+            if following || world_motion.recording() {
+                steamvr.poses(vr::Universe::Standing, &mut head);
+            }
+            let walk_hand = if snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left { 0 } else { 1 };
+            let grips = if following || world_motion.recording() { actions.grabs(&steamvr) } else { [false; 2] };
+            let moved = world_motion.turn(&backend, world_motion::Turn { following, head: head[0].pose_is_valid.then_some(head[0].device_to_absolute.m), sticks, walk_hand, dashboard, grips, locomotion: &locomotion });
+            if following {
+                t.menu.worlds.view.world_moved(moved.map(|m| vr::Matrix34 { m }).as_ref());
+                let every = if moved.is_some() { Duration::from_millis(250) } else { Duration::from_secs(2) };
                 if input_log.due(every) {
-                    vr_log::line(&format!("turn: read {} hand {hand} stick x {stick:.2} turned {:.4} rad steps {} menu up {menu_up}", read.is_some(), turned, t.menu.worlds.view.turns_in_steps())); // i18n: not shown (a log's line)
+                    vr_log::line(&format!("world motion: read {} sticks {sticks:?} moved {moved:?} menus up {menus_up}", read.is_some())); // i18n: not shown (a log's line)
                 }
             }
         }
@@ -1204,7 +1220,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             None
         };
         let walk_hand = if snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left { 0 } else { 1 };
-        t.translate.update(translate::Cx { overlay: &overlay, steamvr: &steamvr, presenter: &mut presenter, snap: &snap, backend: &backend, covered, frames: frames.fresh(), sticks, walk_hand, dashboard });
+        t.translate.update(translate::Cx { overlay: &overlay, steamvr: &steamvr, presenter: &mut presenter, snap: &snap, backend: &backend, covered, frames: frames.fresh(), sticks, walk_hand, dashboard, locomotion: &locomotion });
         stall.note(began.elapsed(), || t.translate.doing());
         meter.add(crate::perf::Part::Translate, began);
         part = Instant::now();

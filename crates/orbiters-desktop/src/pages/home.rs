@@ -482,7 +482,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 fn idle_line(settings: &Settings) -> String {
     // Enzo: saying its name should not be the first thing offered: "almost nobody will want to do that".
     let _ = settings;
-    // Talking to N4N0 is the bar at the top of the window, on every page (REQUEST21 3).
+    // Talking to N4N0 is the bar at the top of the window, on every page (REQUEST21 3); SteamVR's dashboard tab has no such
+    // bar (batch 1130 P).
+    if super::in_dashboard() {
+        return tr("Pick a feature").into();
+    }
     tr("Pick a feature, or talk to N4N0 at the top of the window").into()
 }
 

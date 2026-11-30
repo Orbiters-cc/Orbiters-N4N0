@@ -615,14 +615,16 @@ impl Locomotion {
             EYE_HEIGHT => self.osc.eye_height = Some(value),
             "/usercamera/Mode" | "/usercamera/Flying" => self.camera_state(name, value),
             ANCHOR_HOLD => {
-                // Held (dropped anew) or let go to follow the head (the service says, as it tells the avatar): what was read before
-                // belongs to the drop before, and while it follows the head nothing is read.
+                // Held (dropped anew) or let go to follow the head (the service says, as it tells the avatar): nothing is compared
+                // across it, and while it follows the head nothing is read. The values stay: VRChat sends a parameter only when
+                // it changes, and a drop freezes the points where they followed the head, so the values read while it followed
+                // (VRChat sends them about 20 ms after a release) are the drop's own until the player moves; cleared, the drop was
+                // not read until all eight changed again (in VRChat 2026-11-30: 1.4 s after a drop, its first turn lost).
                 let fix = &mut self.anchor;
                 fix.held = value > 0.5;
                 fix.held_since = fix.held.then_some(now);
                 fix.last = None;
-                fix.values = [None; 8];
-                fix.fresh = false;
+                fix.fresh = fix.held && fix.values.iter().all(Option::is_some);
                 fix.drop += fix.held as u32;
             }
             _ => {
@@ -1093,6 +1095,21 @@ mod tests {
             tick(&mut l, &compose(&moved_by([5.0, 0.0, 0.0]), &world), head, &mut t);
         }
         assert_eq!(l.to_tracking, before, "the first reading of a new drop only starts it");
+        // Dropped anew where nothing changes: VRChat sends nothing new (a parameter goes out only when it changes), and the
+        // values kept are the drop's. The first move after it counts whole.
+        l.osc_value(t, ANCHOR_HOLD, 0.0);
+        // While it follows the head VRChat says where the points are: dropped by the head, as the first time.
+        let world = IDENTITY;
+        tick(&mut l, &world, head, &mut t);
+        l.osc_value(t, ANCHOR_HOLD, 1.0);
+        for _ in 0..10 {
+            l.step(&input(t, head, [0.0; 2], 0.0));
+            t += 0.011;
+        }
+        let before = l.to_tracking;
+        tick(&mut l, &compose(&moved_by([0.0, 0.0, 1.0]), &world), head, &mut t);
+        let moved = compose(&l.to_tracking, &inverse(&before));
+        assert!(norm(sub(apply(&moved, [0.0, 0.0, 0.0]), [0.0, 0.0, 1.0])) < 0.01, "{:?}", apply(&moved, [0.0, 0.0, 0.0]));
     }
 
     #[test]

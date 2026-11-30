@@ -30,7 +30,15 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "k", rename_all = "snake_case")]
 pub enum Record {
     /// What was read once when it began: the person's height in VRChat's settings, and whether VRChat turns in steps.
-    Start { t: f64, player_height: Option<f32>, steps: bool },
+    /// `desktop`: a desktop VRChat's run (a harness's, batch 2026-11-30 M round 3): no headset, the head stands still and the
+    /// world is the room, so the anchor's scale is 1 (it is learnt from a headset's moves, which a desktop has none of).
+    Start {
+        t: f64,
+        player_height: Option<f32>,
+        steps: bool,
+        #[serde(default)]
+        desktop: bool,
+    },
     /// One turn of the overlay: the head (standing space), the walking stick, the turning stick's side to side, and
     /// whether the sticks then moved something else than the player (SteamVR's dashboard up).
     Turn {
@@ -137,9 +145,12 @@ pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
     let mut pose: [Option<(f64, f32)>; 6] = [None; 6];
     for r in records {
         match r {
-            Record::Start { player_height, steps: s, .. } => {
+            Record::Start { player_height, steps: s, desktop, .. } => {
                 l.read_player_height(*player_height);
                 steps = *s;
+                if *desktop {
+                    l.anchor.scale = Some(1.0);
+                }
             }
             Record::Osc { t, n, v } => {
                 if let Some(i) = n.strip_prefix(CAMERA_POSE).and_then(|s| s.strip_prefix('.')).and_then(|s| s.parse::<usize>().ok()).filter(|i| *i < 6) {
@@ -539,7 +550,7 @@ mod tests {
         let mut t_w = [3.0f32, 0.5, -2.0];
         let head = geometry::rotation([0.0, 1.0, 0.0], -0.4, [0.1, 1.6, 0.2]);
         // The eye height that makes the scale 1.3 for a person of 1.7 m (`Locomotion::world_scale`).
-        let mut out = vec![Record::Start { t: 0.0, player_height: Some(1.7), steps: false }, Record::Osc { t: 0.0, n: crate::motion::EYE_HEIGHT.into(), v: 1.3 * 0.93 * 1.7 }];
+        let mut out = vec![Record::Start { t: 0.0, player_height: Some(1.7), steps: false, desktop: false }, Record::Osc { t: 0.0, n: crate::motion::EYE_HEIGHT.into(), v: 1.3 * 0.93 * 1.7 }];
         let dt = 1.0 / 90.0;
         let mut t = 0.0f64;
         let push = |out: &mut Vec<Record>, t: f64, psi: f32, t_w: V3, walk: [f32; 2], turn: f32| {

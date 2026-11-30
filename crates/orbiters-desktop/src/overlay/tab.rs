@@ -10,6 +10,7 @@
 //! the desktop ([`Tab::go`]); and a desktop file dialog, which nobody in a headset sees, is not offered
 //! ([`crate::pages::on_dashboard`]).
 
+use orbiters_core::locks::*;
 use crate::backend::Ctl;
 use crate::pages::{self, home, Go};
 use crate::state::{CaptureState, Snapshot};
@@ -394,7 +395,7 @@ impl Repaint {
         let to = repaint.clone();
         ctx.set_request_repaint_callback(move |info| {
             let at = Instant::now() + info.delay;
-            let mut asked = to.at.lock().unwrap_or_else(|e| e.into_inner());
+            let mut asked = to.at.locked();
             *asked = Some(asked.map_or(at, |a| a.min(at)));
         });
         repaint
@@ -402,7 +403,7 @@ impl Repaint {
 
     /// The earliest frame asked for since the last call.
     pub fn take(&self) -> Option<Instant> {
-        self.at.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.at.locked().take()
     }
 }
 

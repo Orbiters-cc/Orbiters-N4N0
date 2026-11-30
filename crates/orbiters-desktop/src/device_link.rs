@@ -105,6 +105,8 @@ pub struct AccountLink {
     pictures: Option<crate::device_pictures::Pictures>,
     wake: Wake,
     data: std::path::PathBuf,
+    /// The "keep a copy of everything" setting as last told to the pictures.
+    mirror_sent: Option<bool>,
 }
 
 impl Drop for AccountLink {
@@ -161,7 +163,7 @@ impl AccountLink {
             }
         });
         orbiters_core::log_info!("the device link runs"); // i18n: not shown (the log)
-        let mut link = AccountLink { running, served, id, roster, records, epoch: None, dials_done: HashMap::new(), reached_at: None, pictures: None, wake, data };
+        let mut link = AccountLink { running, served, id, roster, records, epoch: None, dials_done: HashMap::new(), reached_at: None, pictures: None, wake, data, mirror_sent: None };
         link.turn(engine, 0);
         Some(link)
     }
@@ -173,9 +175,10 @@ impl AccountLink {
 
     /// The other devices' pictures (stream P), after each turn: running while `on` (the setting), fed with the members, their
     /// names and the pointers each published about itself (a pointer about another device is not believed).
-    pub fn pictures_turn(&mut self, engine: &Engine, on: bool) {
+    pub fn pictures_turn(&mut self, engine: &Engine, on: bool, keep_copies: bool) {
         if !on {
             self.pictures = None;
+            self.mirror_sent = None;
             return;
         }
         let me = engine.id();
@@ -206,6 +209,7 @@ impl AccountLink {
             })
             .collect();
         if self.pictures.is_none() {
+            self.mirror_sent = None;
             let keys: Vec<_> = peers.iter().map(|p| p.0).collect();
             let wake = self.wake.clone();
             let pointer: Arc<dyn Fn(orbiters_pictures::Pointer) + Send + Sync> = Arc::new(move |p| wake(ToActor::PicturesPointer(p)));
@@ -230,6 +234,10 @@ impl AccountLink {
         }
         if let Some(p) = &self.pictures {
             p.send(crate::device_pictures::Cmd::Peers(peers));
+            if self.mirror_sent != Some(keep_copies) {
+                self.mirror_sent = Some(keep_copies);
+                p.send(crate::device_pictures::Cmd::Mirror(keep_copies));
+            }
         }
     }
 

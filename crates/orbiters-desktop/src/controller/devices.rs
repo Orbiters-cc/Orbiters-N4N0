@@ -579,7 +579,8 @@ impl Actor {
         }
         if let Some(direct) = &mut self.direct {
             direct.turn(&self.engine, now);
-            direct.pictures_turn(&self.engine, self.ctl.view().settings.experimental.device_pictures);
+            let view = self.ctl.view();
+            direct.pictures_turn(&self.engine, view.settings.experimental.device_pictures, view.settings.devices.keep_copies);
         }
     }
 

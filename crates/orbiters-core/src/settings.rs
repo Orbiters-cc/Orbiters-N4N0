@@ -127,6 +127,10 @@ pub struct DevicesSettings {
     pub sync: bool,
     /// This device's name as the member chose it (empty: the computer's name).
     pub name: String,
+    /// "Keep a copy of everything from my other devices here" (stream P; shown only while `experimental.device_pictures`
+    /// is on): off until chosen, a setting of each device.
+    #[serde(default)]
+    pub keep_copies: bool,
 }
 
 /// Who may change this player's avatar with an avatar gun (contracts `Docs/avatar-gun.md`, `avatar_gun.allow`).

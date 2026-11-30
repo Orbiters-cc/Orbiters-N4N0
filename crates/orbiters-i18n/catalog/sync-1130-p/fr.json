@@ -1,0 +1,22 @@
+{
+  "Copying {done} of {total} · {size_done} of {size_total}": "Copie de {done} sur {total} · {size_done} sur {size_total}",
+  "Couldn't get it from {device}": "Impossible de le récupérer depuis {device}",
+  "Direct connection not possible right now": "Connexion directe impossible pour le moment",
+  "Everything from your other devices is here.": "Tout ce qui est sur tes autres appareils est ici.",
+  "From {device}": "Depuis {device}",
+  "From {device} · not kept yet": "Depuis {device} · pas encore gardé ici",
+  "Getting it from {device}… {percent}%": "Récupération depuis {device}… {percent} %",
+  "It does not fit: {needed} needed, {free} free on this computer. Nothing was copied.": "Ça ne rentre pas : {needed} nécessaires, {free} libres sur cet ordinateur. Rien n’a été copié.",
+  "Keep a copy of everything from my other devices here": "Garder ici une copie de tout ce qui est sur mes autres appareils",
+  "Keep on this device": "Garder sur cet appareil",
+  "Looking at what your other devices hold…": "On regarde ce que tes autres appareils contiennent…",
+  "No device has it any more": "Plus aucun appareil ne l’a",
+  "Not enough space on this computer": "Pas assez de place sur cet ordinateur",
+  "On {device}": "Sur {device}",
+  "On {device} — offline": "Sur {device} — hors ligne",
+  "Stop getting it": "Arrêter la récupération",
+  "The free space on this computer could not be read, so nothing was copied.": "L’espace libre de cet ordinateur n’a pas pu être lu, donc rien n’a été copié.",
+  "Waiting for a network that isn't metered": "En attente d’un réseau non limité",
+  "another device": "un autre appareil",
+  "Pictures and 3D pictures of your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.": "Les photos et photos 3D de tes autres appareils arrivent ici, dans Documents › Orbiters › From my devices, directement depuis eux et jamais par Orbiters. Rien n’est supprimé ici quand c’est supprimé là-bas. Ça ne commence que si tout tient sur cet ordinateur."
+}

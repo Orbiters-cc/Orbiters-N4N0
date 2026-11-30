@@ -10,6 +10,8 @@
 mod folders;
 #[path = "gallery_assets.rs"]
 mod assets;
+#[path = "gallery_devices.rs"]
+mod devices;
 
 use super::reconstruct_again::{self as again, Offer};
 use super::{
@@ -158,6 +160,8 @@ pub struct State {
     community: super::community::State,
     /// The member's Orbiters assets and their pictures.
     assets: assets::State,
+    /// The pictures of the member's other devices (stream P, experimental): [`devices`].
+    devices: devices::State,
     /// A picture from Orbiters saved from a card's menu (Download).
     download_job: Job<anyhow::Result<std::path::PathBuf>>,
     /// How the groups are laid out: chosen here at once, saved in the settings (`photos_layout`), followed when the
@@ -351,6 +355,12 @@ impl State {
             e.taken = controller::unix("2026-10-28T21:30:00Z") - n as u64 * 300;
         }
         self.locals.extend(self.fixture_extra.iter().cloned());
+        self.shown_key = None;
+    }
+
+    /// Screenshots: the pictures of made-up other devices (stream P), their thumbnails in `thumbs`.
+    pub fn stage_devices(&mut self, tiles: Vec<crate::device_pictures::TileOut>, view: crate::devices::PicturesView, thumbs: std::collections::HashSet<String>) {
+        self.devices.stage(tiles, view, thumbs);
         self.shown_key = None;
     }
 
@@ -989,6 +999,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         state.pictures = Some(crate::worlds::Pictures::new(&ctx));
     }
     follow_lists(state, &ctx, cx, server);
+    if state.devices.poll(&ctx, cx) {
+        state.shown_key = None;
+    }
     asked_picture(state, &ctx, now);
     if let Some(r) = state.feed_job.take().and_then(|r| r.take_for(state.account.owner())) {
         land_feed(state, r, anim::time(&ctx));
@@ -1074,6 +1087,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         }
         let find = orbiters_core::search::Query::new(&q);
         entries.retain(|e| find.matches(&e.world_name));
+        // The member's other devices' pictures: theirs as much as this computer's (All and Mine).
+        if state.filter.own() && state.filter != Filter::Shared && !state.fixture_server_only {
+            entries.extend(state.devices.entries(&find));
+        }
         if state.filter.communities() {
             entries.extend(state.community.entries(&find));
         }
@@ -1240,7 +1257,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                                     if let super::gallery_select::CardAct::Open = state.select.card(&resp, e, super::gallery_select::check_rect(thumb), &entries) {
                                         community_clicked = Some((e.key.clone(), thumb));
                                     }
-                                    if let Some(m) = card_menu(ui, &resp, e, &state.select, cx) {
+                                    if let Some(m) = card_menu(ui, &resp, e, &state.select, cx, &state.devices) {
                                         menu_picked = Some((e.key.clone(), thumb, m));
                                     }
                                 }
@@ -1262,6 +1279,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                         });
                         let shown = if open_key.as_ref() == Some(&e.key) { 0.0 } else { state.community.card_shown(&e.key) };
                         let about = if assets::owns(&e.key) { state.assets.labels(e) } else { None };
+                        let elsewhere = if devices::owns(&e.key) { state.devices.caption(cx, &e.key) } else { None };
+                        state.devices.drawn(&e.key);
                         let running = cx.snap.capture_shares.iter().filter(|j| j.key == e.key && j.outcome.is_none());
                         let (sharing, updating) = running.fold((false, false), |(s, u), j| (s || !j.update, u || j.update));
                         let look = CardLook {
@@ -1277,6 +1296,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                             carried: state.select.carried(&e.key),
                             tile: tiles,
                             about: about.clone(),
+                            elsewhere: elsewhere.clone(),
                         };
                         let (thumb, resp) = card(ui, cx, index, e, r, &look);
                         if let Some(resp) = resp.filter(|_| !modal) {
@@ -1287,7 +1307,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                                     clicked = Some((e.clone(), thumb));
                                 }
                             }
-                            if let Some(m) = card_menu(ui, &resp, e, &state.select, cx) {
+                            if let Some(m) = card_menu(ui, &resp, e, &state.select, cx, &state.devices) {
                                 menu_picked = Some((e.key.clone(), thumb, m));
                             }
                         }
@@ -1298,7 +1318,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                         let picture = if tiles { r } else { Rect::from_min_size(r.min, vec2(r.width(), r.width() * 9.0 / 16.0)) };
                         state.cards.insert(e.key.clone(), picture);
                         if window_key.as_ref() == Some(&e.key) {
-                            let (e, tex, from_tex, about) = (e.clone(), tex.clone(), from_tex.clone(), about.clone());
+                            let (e, tex, from_tex, about, elsewhere) = (e.clone(), tex.clone(), from_tex.clone(), about.clone(), elsewhere.clone());
                             window_card = Some(sharing::Source {
                                 home: r,
                                 picture,
@@ -1316,6 +1336,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                                         carried: false,
                                         tile: tiles,
                                         about: about.clone(),
+                                        elsewhere: elsewhere.clone(),
                                     };
                                     let _ = card(ui, cx, 0, &e, r, &look);
                                 }),
@@ -1535,6 +1556,15 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         let mut opened = Opened { clicked: &mut clicked, community: &mut community_clicked, asset: &mut asset_clicked, instance: &mut instance_clicked };
         act_menu(&ctx, cx, state, &entries, e, thumb, m, &mut opened);
     }
+    // The other devices' tiles in view: their thumbnails come, and they count as seen.
+    state.devices.flush(cx, now);
+    // A tile of another device pressed is fetched first (and opens once here, below); its window opens only then.
+    let clicked = clicked.filter(|(e, _)| !state.devices.clicked(cx, e));
+    let arrived = if state.dialog.is_none() && clicked.is_none() { state.devices.take_open(&entries) } else { None };
+    let clicked = clicked.or_else(|| arrived.map(|e| {
+        let thumb = state.cards.get(&e.key).copied().unwrap_or(Rect::from_center_size(page.center(), vec2(80.0, 80.0)));
+        (e, thumb)
+    }));
     if let Some((e, thumb)) = clicked {
         let mut e = e;
         if let Some(item) = e.remote.as_ref() {
@@ -1670,7 +1700,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         state.instance_job = Job::default();
         let location = e.instance.as_ref().map(|i| format!("{}:{i}", e.world_id));
         let taken = e.taken;
-        state.roster_job = Job::spawn(&ctx, move || location.map(|l| orbiters_core::vrchat_accounts::instance_people(&l, taken)).unwrap_or_default());
+        // Another device's picture: who was there as that device recorded it (its index), else as this one did.
+        let recorded = if devices::owns(&e.key) { e.people.clone() } else { Vec::new() };
+        state.roster_job = Job::spawn(&ctx, move || {
+            if !recorded.is_empty() {
+                return recorded;
+            }
+            location.map(|l| orbiters_core::vrchat_accounts::instance_people(&l, taken)).unwrap_or_default()
+        });
     }
     if state.stage_instance && state.instance.is_none() {
         if let Some(first) = entries.first().cloned() {
@@ -1716,6 +1753,10 @@ enum Menu {
     World,
     Select,
     Export,
+    /// A picture of another device: keep the copy here ("Keep on this device"; fetched first when it is not here).
+    KeepHere,
+    /// Stop fetching it from the other device.
+    StopFetch,
 }
 
 /// A capture's reconstruction as a row of its card's menu: the press it takes, what the row says, its glyph, and why it
@@ -1737,12 +1778,12 @@ fn again_row(o: Offer, ready: bool) -> Option<(Menu, String, &'static str, Optio
 /// or the owner's shares, Copy, Download, Open on Orbiters; then the group's Instance… and World on VRChat, and Select
 /// (or Deselect). With the card in a selection of several, Copy copies the selection. The picked action, once. Made only
 /// as it opens and while it shows.
-fn card_menu(ui: &Ui, resp: &egui::Response, e: &Entry, select: &super::gallery_select::Selection, cx: &Cx) -> Option<Menu> {
+fn card_menu(ui: &Ui, resp: &egui::Response, e: &Entry, select: &super::gallery_select::Selection, cx: &Cx, devices: &devices::State) -> Option<Menu> {
     orbiters_ui::popup::context_menu(
         ui,
         resp,
         "card-menu",
-        || menu_rows(ui, resp, e, select, cx),
+        || menu_rows(ui, resp, e, select, cx, devices),
         |(_, label, glyph, why)| {
             let item = orbiters_ui::popup::Item::new(label).icon(glyph);
             match *why {
@@ -1758,8 +1799,23 @@ fn card_menu(ui: &Ui, resp: &egui::Response, e: &Entry, select: &super::gallery_
 type MenuRow = (Menu, String, &'static str, Option<&'static str>);
 
 /// The rows of a card's menu ([`card_menu`]).
-fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &super::gallery_select::Selection, cx: &Cx) -> Vec<MenuRow> {
+fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &super::gallery_select::Selection, cx: &Cx, devices: &devices::State) -> Vec<MenuRow> {
     let mut acts: Vec<(Menu, String, &'static str)> = vec![(Menu::Open, tr("Open").into(), icons::ARROWS_OUT)];
+    // Another device's picture not here: open it (it comes first), keep it here, or stop it coming; nothing that needs its
+    // bytes here before they are (sharing is offered once it is here, with the same steps as any picture of this computer).
+    if devices::owns(&e.key) && e.local.is_none() {
+        acts = devices::menu_rows(devices, cx, &e.key);
+        if e.instance.is_some() {
+            acts.push((Menu::Instance, tr("Instance…").into(), icons::INFO));
+        }
+        if e.world_id.starts_with("wrld_") {
+            acts.push((Menu::World, tr("World on VRChat").into(), icons::GLOBE_HEMISPHERE_WEST));
+        }
+        return acts.into_iter().map(|(menu, label, glyph)| (menu, label, glyph, None)).collect();
+    }
+    if devices.kept(&e.key) == Some(false) {
+        acts.extend(devices::menu_rows(devices, cx, &e.key));
+    }
     // Why the row at this place takes no press.
     let mut off: Option<(usize, &'static str)> = None;
     let item = e.remote.as_ref();
@@ -1883,6 +1939,8 @@ fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entries: &[Entr
         Menu::Open if super::community::owns(&e.key) => *opened.community = Some((e.key.clone(), thumb)),
         Menu::Open if assets::owns(&e.key) => *opened.asset = Some((e.key.clone(), thumb)),
         Menu::Open => *opened.clicked = Some((e, thumb)),
+        Menu::KeepHere => state.devices.keep(cx, &e.key),
+        Menu::StopFetch => state.devices.stop(cx, &e.key),
         // A picture from Orbiters: the editor at once (what was already fetched for a drag or a copy is not fetched again).
         Menu::Edit if e.local.is_none() => {
             if let Some(source) = super::editor::source_of(&e, cx.snap.settings.development) {
@@ -2163,6 +2221,8 @@ struct CardLook<'a> {
     tile: bool,
     /// An asset's picture: what it is ("Avatar picture") and what the asset is to the member ("Made by you").
     about: Option<(String, String)>,
+    /// A picture of another device of the member's: where it lives, or its transfer ([`devices::Caption`]).
+    elsewhere: Option<devices::Caption>,
 }
 
 /// One card, as Visited worlds' and Capture files': the picture with what it is and who sees it, then its kind,
@@ -2257,6 +2317,9 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
     } else if look.sharing {
         super::sessions::badge(&p, ui, pos2(x, thumb.top() + 12.0), tr("Sharing…"), theme::black(0.55), theme::accent(), false);
     }
+    if let Some(c) = look.elsewhere.as_ref() {
+        devices::paint(&p, ui, id, thumb, tile, x - thumb.left(), c);
+    }
     if let Some(item) = e.remote.as_ref().filter(|i| i.mine) {
         if item.public {
             super::sessions::badge(&p, ui, pos2(thumb.right() - 12.0, thumb.top() + 12.0), tr("Public"), theme::alpha(theme::OK, 0.22), theme::OK, true);
@@ -2321,6 +2384,11 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
         );
     } else {
         let (glyph, label, color) = match &e.remote {
+            // Another device's picture: where it lives, or its transfer.
+            _ if look.elsewhere.is_some() => {
+                let c = look.elsewhere.as_ref().expect("a caption");
+                (c.glyph, c.line.clone(), c.color)
+            }
             // Its splats edited since it was uploaded: what Orbiters shows is not what its 3D view shows.
             _ if e.edited_since_upload() && !look.updating => {
                 let shared = e.remote.as_ref().is_some_and(|i| i.public || !i.grants.is_empty());
@@ -3158,6 +3226,7 @@ mod tests {
                         carried: false,
                         tile: false,
                         about: None,
+                        elsewhere: None,
                     };
                     card(ui, &cx, 0, &e, Rect::from_min_size(pos2(24.0, 24.0), vec2(332.0, 262.0)), &look);
                 });

@@ -1,0 +1,22 @@
+{
+  "Copying {done} of {total} · {size_done} of {size_total}": "{total} 件中 {done} 件をコピー中 · {size_total} 中 {size_done}",
+  "Couldn't get it from {device}": "{device} から取得できませんでした",
+  "Direct connection not possible right now": "今は直接接続できません",
+  "Everything from your other devices is here.": "ほかのデバイスのものはすべてここにあります。",
+  "From {device}": "{device} から",
+  "From {device} · not kept yet": "{device} から · まだ保存されていません",
+  "Getting it from {device}… {percent}%": "{device} から取得中… {percent}%",
+  "It does not fit: {needed} needed, {free} free on this computer. Nothing was copied.": "容量が足りません：{needed} 必要で、このコンピューターの空きは {free} です。何もコピーしていません。",
+  "Keep a copy of everything from my other devices here": "ほかのデバイスのものをすべてここにもコピーして保存",
+  "Keep on this device": "このデバイスに保存",
+  "Looking at what your other devices hold…": "ほかのデバイスの内容を確認しています…",
+  "No device has it any more": "もうどのデバイスにもありません",
+  "Not enough space on this computer": "このコンピューターの空き容量が足りません",
+  "On {device}": "{device} にあります",
+  "On {device} — offline": "{device} にあります — オフライン",
+  "Stop getting it": "取得をやめる",
+  "The free space on this computer could not be read, so nothing was copied.": "このコンピューターの空き容量を読み取れなかったため、何もコピーしていません。",
+  "Waiting for a network that isn't metered": "従量制ではないネットワークを待っています",
+  "another device": "別のデバイス",
+  "Pictures and 3D pictures of your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.": "ほかのデバイスの写真と 3D 写真が、Orbiters を通らずにデバイスから直接、ドキュメント › Orbiters › From my devices に届きます。向こうで削除しても、ここでは削除されません。すべてがこのコンピューターに収まる場合にだけ始まります。"
+}

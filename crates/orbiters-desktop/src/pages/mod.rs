@@ -35,6 +35,7 @@ pub mod requests;
 pub mod settings;
 mod settings_n4n0;
 mod settings_devices;
+mod settings_device_pictures;
 pub mod settings_registry;
 pub mod splat_export;
 pub mod splat_worker;

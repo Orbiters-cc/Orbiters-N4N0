@@ -128,3 +128,4 @@ crates/orbiters-projects/src/unity_install/tests.rs
 # the screenshot scenes' made-up devices.
 crates/orbiters-sync
 crates/orbiters-desktop/src/controller/devices_tests.rs
+crates/orbiters-desktop/src/controller/devices_pictures_tests.rs

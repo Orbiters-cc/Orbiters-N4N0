@@ -1,0 +1,22 @@
+{
+  "Copying {done} of {total} · {size_done} of {size_total}": "Copiando {done} de {total} · {size_done} de {size_total}",
+  "Couldn't get it from {device}": "Não foi possível trazer de {device}",
+  "Direct connection not possible right now": "Conexão direta impossível no momento",
+  "Everything from your other devices is here.": "Tudo dos seus outros dispositivos está aqui.",
+  "From {device}": "De {device}",
+  "From {device} · not kept yet": "De {device} · ainda não guardado aqui",
+  "Getting it from {device}… {percent}%": "Trazendo de {device}… {percent}%",
+  "It does not fit: {needed} needed, {free} free on this computer. Nothing was copied.": "Não cabe: são necessários {needed} e há {free} livres neste computador. Nada foi copiado.",
+  "Keep a copy of everything from my other devices here": "Guardar aqui uma cópia de tudo dos meus outros dispositivos",
+  "Keep on this device": "Guardar neste dispositivo",
+  "Looking at what your other devices hold…": "Vendo o que seus outros dispositivos têm…",
+  "No device has it any more": "Nenhum dispositivo tem mais",
+  "Not enough space on this computer": "Não há espaço suficiente neste computador",
+  "On {device}": "Em {device}",
+  "On {device} — offline": "Em {device} — offline",
+  "Stop getting it": "Parar de trazer",
+  "The free space on this computer could not be read, so nothing was copied.": "Não foi possível ler o espaço livre deste computador, então nada foi copiado.",
+  "Waiting for a network that isn't metered": "Aguardando uma rede sem cobrança por uso",
+  "another device": "outro dispositivo",
+  "Pictures and 3D pictures of your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.": "As fotos e fotos 3D dos seus outros dispositivos chegam aqui, em Documentos › Orbiters › From my devices, direto deles e nunca pelo Orbiters. Nada é apagado aqui quando é apagado lá. Só começa se tudo couber neste computador."
+}

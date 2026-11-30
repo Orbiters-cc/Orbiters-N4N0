@@ -324,16 +324,27 @@ pub(crate) struct Seen<'a> {
 /// working set. A whole working set (what the row showed before) also counts the pages of the system's DLLs and the GPU
 /// driver every program shares, and read some 2.5 times the private one for the window (measured: 229 MB against 73).
 fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &[(u32, &str)]) -> Vec<ProcessUsage> {
-    /// Each kind of process of ours as the footprint names it, in its order; what is not here is a helper.
-    const PARTS: [(&str, &[&str]); 8] = [
-        (mark("Window"), &["window"]),
-        (mark("Background service"), &[""]),
-        (mark("SteamVR overlay"), &["overlay"]),
-        (mark("Panels beside VRChat's menus"), &["orbit-desktop"]),
-        (mark("Capture worker"), &["capture worker"]),
-        (mark("N4N0's ears"), &["voice worker"]),
-        (mark("Calls"), &["call worker"]),
-        (mark("Reconstruction"), &["reconstruction"]),
+    /// Each kind of process of ours as the footprint names it, in its order, and the role [`crate::children::start`] gave it
+    /// (none: this process, the service); what is not here is a helper.
+    const PARTS: [&str; 8] = [
+        mark("Window"),
+        mark("Background service"),
+        mark("SteamVR overlay"),
+        mark("Panels beside VRChat's menus"),
+        mark("Capture worker"),
+        mark("N4N0's ears"),
+        mark("Calls"),
+        mark("Reconstruction"),
+    ];
+    const ROLES: [&str; 8] = [
+        "window",
+        "",
+        "overlay",
+        "orbit-desktop",
+        "capture worker", // i18n: not shown (a process's role, as children::start names it)
+        "voice worker", // i18n: not shown (a process's role, as children::start names it)
+        "call worker", // i18n: not shown (a process's role, as children::start names it)
+        "reconstruction",
     ];
     let mut ours: Vec<(usize, f32, f32)> = Vec::new();
     let mut vrchat: Option<(f32, f32)> = None;
@@ -341,7 +352,7 @@ fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &
         let role = if p.pid == own { Some("") } else { started.iter().find(|(pid, _)| *pid == p.pid).map(|(_, r)| *r) };
         match role {
             Some(role) => {
-                let part = PARTS.iter().position(|(_, roles)| roles.contains(&role)).unwrap_or(PARTS.len());
+                let part = ROLES.iter().position(|r| *r == role).unwrap_or(PARTS.len());
                 ours.push((part, p.cpu, p.memory));
             }
             None if p.name.eq_ignore_ascii_case("vrchat.exe") || p.name.eq_ignore_ascii_case("vrchat") => {
@@ -361,7 +372,7 @@ fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &
                 continue;
             }
             let (cpu, memory) = these.iter().fold((0.0f32, 0.0f32), |(c, m), p| (c + p.1, m + p.2));
-            let name = PARTS.get(i).map_or_else(|| tr("Helpers"), |(label, _)| tr(label));
+            let name = PARTS.get(i).map_or_else(|| tr("Helpers"), |label| tr(label));
             usage.push(ProcessUsage { name: name.to_string(), cpu_percent: cpu, memory_mb: memory, part: true });
         }
     }

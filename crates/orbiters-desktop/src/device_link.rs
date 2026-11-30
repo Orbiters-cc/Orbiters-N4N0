@@ -31,6 +31,8 @@ pub enum ToActor {
     AskDial([u8; 32], u8),
     /// The link's status changed: the view only.
     Show,
+    /// Publish this device's picture index pointer (stream P): two numbers, the item `pictures` about itself.
+    PicturesPointer(orbiters_pictures::Pointer),
 }
 
 pub type Wake = Arc<dyn Fn(ToActor) + Send + Sync>;
@@ -77,19 +79,20 @@ impl Signalling for Mailbox {
     }
 }
 
-/// The files this device serves, by hash: none until the picture index (stream P) gives its own.
+/// The files this device serves, by hash: the picture index's (stream P, `pictures`), and one a test sets.
 #[derive(Default)]
-pub struct Served(RwLock<Option<Arc<dyn BlobSource>>>);
+pub struct Served(RwLock<Option<Arc<dyn BlobSource>>>, orbiters_pictures::holder::Slot);
 
 impl BlobSource for Served {
     fn path_of(&self, hash: &[u8; 32]) -> Option<std::path::PathBuf> {
-        self.0.read_locked().as_ref()?.path_of(hash)
+        let set = self.0.read_locked().clone();
+        set.and_then(|s| s.path_of(hash)).or_else(|| self.1.path_of(hash))
     }
 }
 
 /// The link of one account's actor.
 pub struct AccountLink {
-    running: Background,
+    running: Arc<Background>,
     served: Arc<Served>,
     id: DeviceId,
     roster: Arc<Roster>,
@@ -98,7 +101,22 @@ pub struct AccountLink {
     /// `dial` items acted on (source → the server's change counter of the version acted on: a new request is a new version).
     dials_done: HashMap<String, u64>,
     reached_at: Option<Instant>,
+    /// The other devices' pictures (stream P), while `experimental.device_pictures` is on too.
+    pictures: Option<crate::device_pictures::Pictures>,
+    wake: Wake,
+    data: std::path::PathBuf,
 }
+
+impl Drop for AccountLink {
+    /// The pictures first (their threads use the link): stopped and joined before the endpoint closes.
+    fn drop(&mut self) {
+        self.pictures = None;
+    }
+}
+
+/// Tests: what each device's pictures scan finds (by device id), so that two devices in one process have their own.
+#[cfg(test)]
+pub(crate) static TEST_SCANS: std::sync::LazyLock<Mutex<HashMap<String, crate::device_pictures::Scan>>> = std::sync::LazyLock::new(Mutex::default);
 
 impl AccountLink {
     /// Starts the link of `engine`'s device (a member); `wake` reaches the actor. Loopback only in tests and in a process
@@ -120,7 +138,9 @@ impl AccountLink {
         let records = Arc::new(Mutex::new(Vec::new()));
         let mailbox = Arc::new(Mailbox { wake: wake.clone(), records: records.clone() });
         let served = Arc::new(Served::default());
-        let running = match Background::start(config, roster.clone(), mailbox, served.clone(), Arc::new(SystemCost), Handlers::new()) {
+        // Stream P's kinds are answered from the pictures' holder once they run ("not ready" until then).
+        let handlers = served.1.handlers(Handlers::new());
+        let running = match Background::start(config, roster.clone(), mailbox, served.clone(), Arc::new(SystemCost), handlers) {
             Ok(running) => running,
             Err(orbiters_link::LinkError::Start(_)) => {
                 orbiters_core::log_warn!("the device link could not bind its endpoint"); // i18n: not shown (the log)
@@ -131,15 +151,17 @@ impl AccountLink {
                 return None;
             }
         };
+        let running = Arc::new(running);
         // Every change of how the devices are reached: the view again (no turn, no request to Orbiters).
         let mut status = running.status();
+        let shown = wake.clone();
         running.spawn(async move {
             while status.changed().await.is_ok() {
-                wake(ToActor::Show);
+                shown(ToActor::Show);
             }
         });
         orbiters_core::log_info!("the device link runs"); // i18n: not shown (the log)
-        let mut link = AccountLink { running, served, id, roster, records, epoch: None, dials_done: HashMap::new(), reached_at: None };
+        let mut link = AccountLink { running, served, id, roster, records, epoch: None, dials_done: HashMap::new(), reached_at: None, pictures: None, wake, data };
         link.turn(engine, 0);
         Some(link)
     }
@@ -147,6 +169,97 @@ impl AccountLink {
     /// What this device serves to the others (the picture index, stream P).
     pub fn serve(&self, source: Arc<dyn BlobSource>) {
         *self.served.0.write_locked() = Some(source);
+    }
+
+    /// The other devices' pictures (stream P), after each turn: running while `on` (the setting), fed with the members, their
+    /// names and the pointers each published about itself (a pointer about another device is not believed).
+    pub fn pictures_turn(&mut self, engine: &Engine, on: bool) {
+        if !on {
+            self.pictures = None;
+            return;
+        }
+        let me = engine.id();
+        let self_said = |kind: &str| -> HashMap<String, serde_json::Value> {
+            let prefix = format!("{kind}/");
+            engine
+                .st
+                .slots
+                .iter()
+                .filter(|(k, _)| k.starts_with(&prefix))
+                .filter_map(|(_, s)| {
+                    let r = s.record.as_ref().filter(|r| !r.deleted)?;
+                    (s.writer.map(|w| w.to_string()).as_deref() == Some(r.source.as_str())).then(|| (r.source.clone(), r.body.clone()))
+                })
+                .collect()
+        };
+        let names = self_said("device");
+        let pointers = self_said(orbiters_pictures::wire::POINTER_KIND);
+        let peers: Vec<(orbiters_pictures::remote::DeviceKey, String, Option<orbiters_pictures::Pointer>)> = engine
+            .roster()
+            .into_iter()
+            .filter(|d| *d != me)
+            .map(|d| {
+                let id = d.to_string();
+                let name = names.get(&id).and_then(|b| b["name"].as_str()).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| id[..6].to_string());
+                let pointer = pointers.get(&id).and_then(|b| Some(orbiters_pictures::Pointer { g: b["g"].as_u64()?, n: b["n"].as_u64()? }));
+                (*d.as_bytes(), name, pointer)
+            })
+            .collect();
+        if self.pictures.is_none() {
+            let keys: Vec<_> = peers.iter().map(|p| p.0).collect();
+            let wake = self.wake.clone();
+            let pointer: Arc<dyn Fn(orbiters_pictures::Pointer) + Send + Sync> = Arc::new(move |p| wake(ToActor::PicturesPointer(p)));
+            let wake = self.wake.clone();
+            let show: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake(ToActor::Show));
+            #[cfg(test)]
+            let scan = TEST_SCANS.locked().get(&me.to_string()).cloned().unwrap_or_else(|| Arc::new(Vec::new));
+            #[cfg(not(test))]
+            let scan = crate::device_pictures::app_scan();
+            self.pictures = Some(crate::device_pictures::Pictures::start(
+                self.running.clone(),
+                self.served.1.clone(),
+                &me.to_string(),
+                &self.data,
+                &orbiters_core::paths::documents_root(),
+                scan,
+                Arc::new(crate::device_pictures::AppThumbs),
+                pointer,
+                show,
+                &keys,
+            ));
+        }
+        if let Some(p) = &self.pictures {
+            p.send(crate::device_pictures::Cmd::Peers(peers));
+        }
+    }
+
+    /// What the window shows of the other devices' pictures.
+    pub fn pictures_view(&self) -> Option<crate::devices::PicturesView> {
+        self.pictures.as_ref().map(|p| p.view())
+    }
+
+    /// A press of the gallery about the other devices' pictures.
+    pub fn pictures_act(&self, action: crate::devices::PictureAction) {
+        use crate::device_pictures::Cmd;
+        use crate::devices::PictureAction as A;
+        let Some(p) = &self.pictures else { return };
+        let id = |h: &str| orbiters_pictures::from_hex(h);
+        let cmd = match action {
+            A::Seen(ids) => Some(Cmd::Seen(ids.iter().take(256).filter_map(|h| id(h)).collect())),
+            A::Open(h) => id(&h).map(Cmd::Open),
+            A::Keep(h) => id(&h).map(Cmd::Keep),
+            A::Cancel(h) => id(&h).map(Cmd::Cancel),
+            A::Mirror(on) => Some(Cmd::Mirror(on)),
+            A::Pause(on) => Some(Cmd::Pause(on)),
+        };
+        if let Some(cmd) = cmd {
+            p.send(cmd);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pictures(&self) -> Option<&crate::device_pictures::Pictures> {
+        self.pictures.as_ref()
     }
 
     /// The device this link is (a new key means a new link).
@@ -234,6 +347,16 @@ impl AccountLink {
                 }
             }
             ToActor::Show => {}
+            ToActor::PicturesPointer(p) => {
+                let me = engine.id().to_string();
+                let body = json!({ "g": p.g, "n": p.n });
+                if engine.effective(orbiters_pictures::wire::POINTER_KIND, &me).is_some_and(|r| !r.deleted && r.body == body) {
+                    return;
+                }
+                if let Err(f) = engine.write(&Engine::op_id(), orbiters_pictures::wire::POINTER_KIND, &me, body, false, crate::device_pictures::POINTER_TTL_MS, now) {
+                    orbiters_core::log_warn!("devices: the pictures' pointer could not be queued ({f})", f = f); // i18n: not shown (the log)
+                }
+            }
         }
     }
 

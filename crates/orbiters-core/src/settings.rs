@@ -261,6 +261,9 @@ pub struct ExperimentalSettings {
     /// The direct link between this member's own devices (crate `orbiters-link`, its `LINK.md`): off, and not shown in
     /// Settings, until the device list and its approval (sync stream F) are wired to it. Until then it admits nobody.
     pub device_link: bool,
+    /// Pictures and 3D pictures of the member's other devices in Photos & captures, over the direct link only (stream P,
+    /// crate `orbiters-pictures`): off, and not shown in Settings. Needs `device_link` on too.
+    pub device_pictures: bool,
 }
 
 /// The sound devices Windows uses by default while SteamVR runs: set for all three of Windows' roles (console,

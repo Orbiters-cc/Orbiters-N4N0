@@ -29,6 +29,7 @@ orbiters-translate = { workspace = true }
 orbiters-sync = { workspace = true }
 zeroize = "1"
 orbiters-link = { workspace = true }
+orbiters-pictures = { workspace = true }
 bytemuck = { workspace = true }
 orbiters-openvr = { workspace = true }
 orbiters-smooth = { workspace = true }

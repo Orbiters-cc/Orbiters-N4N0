@@ -410,6 +410,7 @@ fn label(a: &Action) -> &'static str {
         Action::Forget => "forget", // i18n: not shown (the log)
         Action::Rename(_) => "rename", // i18n: not shown (the log)
         Action::Retry => "retry", // i18n: not shown (the log)
+        Action::Pictures(_) => "pictures", // i18n: not shown (the log)
     }
 }
 
@@ -534,6 +535,14 @@ impl Actor {
             // Its own account's notes file only (each note was stamped with its account where it was made).
             Msg::Notes => self.drain_notes(),
             Msg::Inventory(inventory) => self.inventory = Some(inventory),
+            // The other devices' pictures (stream P): to the link's pictures, no request to Orbiters, nothing shown busy.
+            Msg::Act(Action::Pictures(action)) => {
+                if self.current() {
+                    if let Some(direct) = &self.direct {
+                        direct.pictures_act(action);
+                    }
+                }
+            }
             Msg::Act(action) => {
                 if self.current() {
                     self.act(action);
@@ -570,6 +579,7 @@ impl Actor {
         }
         if let Some(direct) = &mut self.direct {
             direct.turn(&self.engine, now);
+            direct.pictures_turn(&self.engine, self.ctl.view().settings.experimental.device_pictures);
         }
     }
 
@@ -992,7 +1002,7 @@ impl Actor {
                 Action::Remove(d) => id(d).and_then(|d| e.remove(link, &d, now)),
                 Action::Leave => e.leave(link, now),
                 Action::AnswerReset { accept, genesis } => hash_of(genesis).ok_or(Fail::Refused("bad_request".into())).and_then(|g| e.answer_reset(link, *accept, &g)),
-                Action::Forget | Action::Rename(_) | Action::Retry => Ok(()),
+                Action::Forget | Action::Rename(_) | Action::Retry | Action::Pictures(_) => Ok(()),
             }
         };
         self.code_for = code_for;
@@ -1167,6 +1177,7 @@ impl Actor {
             unsaved: self.unsaved.load(Ordering::SeqCst),
             parked: e.parked().iter().map(|(p, why)| crate::devices::Parked { kind: p.kind.clone(), why: why.clone() }).collect(),
             held_back: self.held_back,
+            pictures: self.direct.as_ref().and_then(|l| l.pictures_view()),
         }
     }
 }
@@ -1697,6 +1708,8 @@ impl Controller {
                     self.rests.wake_all();
                 }
             }
+            // The gallery's asks about the other devices' pictures are not presses: an older view's are dropped quietly.
+            Some(_) if matches!(command.action, Action::Pictures(_)) => {}
             Some(_) => {
                 drop(rt);
                 self.notify(NoticeKind::Info, tr("Your devices' view changed meanwhile. Look again, then press once more."));

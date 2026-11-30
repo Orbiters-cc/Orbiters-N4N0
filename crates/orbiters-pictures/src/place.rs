@@ -7,7 +7,7 @@
 //!   changed); 3D captures and kept copies are never removed by the app.
 //! - Thumbnails: the link's blob folder (the app's own), under a byte cap, the least recently seen out first ([`Thumbs`]).
 
-use crate::{fsx, hex, Id, Kind};
+use crate::{fsx, hex, Entry, Id, Kind};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io;
@@ -106,6 +106,9 @@ pub struct Copy {
     pub mtime: u128,
     /// When it was last opened or shown, by this ledger's own counter (no clock).
     pub seen: u64,
+    /// What the other device's index said of it: the copy still shows when no device holds it any more.
+    #[serde(default)]
+    pub entry: Option<Entry>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -146,12 +149,12 @@ impl Copies {
         self.items.iter()
     }
 
-    pub fn add(&mut self, id: Id, path: PathBuf, kind: Kind, kept: bool) {
+    pub fn add(&mut self, entry: &Entry, path: PathBuf, kept: bool) {
         let meta = std::fs::symlink_metadata(&path).ok();
         let (len, mtime) = meta.as_ref().map_or((0, 0), |m| (m.len(), fsx::mtime_ns(m)));
         self.clock += 1;
-        let kept = kept || self.items.get(&id).is_some_and(|c| c.kept);
-        self.items.insert(id, Copy { path, kind, kept, len, mtime, seen: self.clock });
+        let kept = kept || self.items.get(&entry.id).is_some_and(|c| c.kept);
+        self.items.insert(entry.id, Copy { path, kind: entry.kind, kept, len, mtime, seen: self.clock, entry: Some(entry.clone()) });
     }
 
     /// "Keep on this device": whether there was a copy to keep.
@@ -298,7 +301,8 @@ mod tests {
         for n in 0..4u8 {
             let p = dir.path().join(format!("{n}.png"));
             std::fs::write(&p, vec![n; 100]).unwrap();
-            copies.add([n; 32], p, Kind::Picture, n == 0);
+            let entry = Entry { id: [n; 32], ..crate::index::entry(1) };
+            copies.add(&entry, p, n == 0);
         }
         // 1 was changed by the person since.
         std::fs::write(dir.path().join("1.png"), vec![7u8; 100 + 1]).unwrap();

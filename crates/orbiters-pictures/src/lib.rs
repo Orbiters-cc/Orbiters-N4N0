@@ -28,6 +28,7 @@ pub mod index;
 pub mod mirror;
 pub mod place;
 pub mod remote;
+pub mod tiles;
 pub mod wire;
 
 /// A picture's id: the BLAKE3 hash of its file (a 3D capture's: of its manifest, [`capture::capture_id`]).

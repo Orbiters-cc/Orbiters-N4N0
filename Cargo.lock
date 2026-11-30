@@ -5496,6 +5496,7 @@ dependencies = [
  "orbiters-n4n0",
  "orbiters-n4n0-core",
  "orbiters-openvr",
+ "orbiters-pictures",
  "orbiters-projects",
  "orbiters-qr",
  "orbiters-reconstruct",

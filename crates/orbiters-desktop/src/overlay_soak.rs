@@ -1,0 +1,143 @@
+//! `orbiters-desktop --overlay-soak [--cycles n] [--parts camera,eye,eye-same,worlds,tab]` (batch 1130 O round 2): what the SteamVR
+//! overlay's parts that make something of their own at each use cost after many uses, without VRChat: the camera panel's
+//! reader (a thread, a D3D11 device and SteamVR's mirror textures at each opening of VRChat's camera), a reader of the eyes'
+//! pictures, and the 3D captures' render device (a device, its shaders and a capture's splats). Each part is made, used for a
+//! moment and dropped `n` times; this process's memory and threads are printed after each, so that what one use leaves
+//! behind is a number. The camera and eye parts need SteamVR running (the VR sandbox); the 3D captures' part does not, nor
+//! `tab`: the Orbiters tab of SteamVR's dashboard (the window's Home, painted on the CPU in this process) going through each of
+//! Home's features and back, as the screenshots paint it.
+//!
+//! `--growth-budget-mb <m>`: the run fails when a part's commit grew by more than `m` MB from its second use to its last
+//! (the first use makes what is kept on purpose: a device, an atlas). The regression guard: with SteamVR (the sandbox),
+//! `--parts eye,camera --cycles 8 --growth-budget-mb 5`; without, `--parts worlds,tab --cycles 10 --growth-budget-mb 25`.
+
+use crate::overlay::orbit::camera_frames::{CameraWatch, From};
+use crate::backend::{Ctl, Local};
+use std::time::{Duration, Instant};
+
+pub fn run(args: &[String]) -> anyhow::Result<()> {
+    let cycles: usize = args.iter().position(|a| a == "--cycles").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(20);
+    let parts: Vec<String> = args.iter().position(|a| a == "--parts").and_then(|i| args.get(i + 1)).map_or_else(|| vec!["camera".into(), "eye".into(), "worlds".into()], |v| v.split(',').map(str::to_string).collect());
+    let budget: Option<f32> = args.iter().position(|a| a == "--growth-budget-mb").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok());
+    let grown = std::cell::RefCell::new(Vec::<(String, f32)>::new());
+    let second = std::cell::RefCell::new(None::<f32>);
+    let say = |part: &str, n: usize| {
+        let own = crate::perf::own::now();
+        if n == 2 {
+            *second.borrow_mut() = Some(own.commit);
+        }
+        if n == cycles && n > 2 {
+            if let Some(at_second) = second.borrow_mut().take() {
+                grown.borrow_mut().push((part.to_string(), own.commit - at_second));
+            }
+        }
+        let threads = crate::perf::scan().into_iter().find(|p| p.pid == std::process::id()).map_or(0, |p| p.threads);
+        println!("{part:8} {n:4}: {own}; {threads} threads"); // i18n: not shown (a developer's harness)
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+    };
+    say("start", 0);
+    let steamvr = if parts.iter().any(|p| p.starts_with("camera") || p.starts_with("eye")) { crate::overlay::connect_steamvr()? } else { None };
+    for part in &parts {
+        match part.as_str() {
+            "camera" => {
+                let Some(client) = steamvr.as_ref() else { println!("camera: SteamVR is not running"); continue }; // i18n: not shown (a developer's harness)
+                let compositor = client.compositor().map_err(|e| anyhow::anyhow!("{e}"))?;
+                for n in 1..=cycles {
+                    let mut watch = CameraWatch::start(From { mirror: Some(compositor.mirror_source()), adapter: client.dxgi_adapter_index(), keep_frames: false });
+                    std::thread::sleep(Duration::from_secs(2));
+                    let _ = watch.take();
+                    watch.finish();
+                    drop(watch);
+                    say("camera", n);
+                }
+            }
+            "eye" => {
+                let Some(client) = steamvr.as_ref() else { println!("eye: SteamVR is not running"); continue }; // i18n: not shown (a developer's harness)
+                let compositor = client.compositor().map_err(|e| anyhow::anyhow!("{e}"))?;
+                for n in 1..=cycles {
+                    let reader = orbiters_openvr::mirror::EyeReader::new(client.dxgi_adapter_index()).map_err(anyhow::Error::msg)?;
+                    for _ in 0..5 {
+                        let _ = reader.read(&compositor, orbiters_openvr::compositor::Eye::Left);
+                    }
+                    drop(reader);
+                    say("eye", n);
+                }
+            }
+            "eye-same" => {
+                let Some(client) = steamvr.as_ref() else { println!("eye: SteamVR is not running"); continue }; // i18n: not shown (a developer's harness)
+                let compositor = client.compositor().map_err(|e| anyhow::anyhow!("{e}"))?;
+                let reader = orbiters_openvr::mirror::EyeReader::new(client.dxgi_adapter_index()).map_err(anyhow::Error::msg)?;
+                for n in 1..=cycles {
+                    for _ in 0..5 {
+                        let _ = reader.read(&compositor, orbiters_openvr::compositor::Eye::Left);
+                    }
+                    reader.release_mirrors();
+                    say("eye-same", n);
+                }
+            }
+            "worlds" => {
+                let capture = crate::overlay::worlds::sequence::made_up(7, 300_000);
+                for n in 1..=cycles {
+                    let began = Instant::now();
+                    let (_adapter, device, queue) = crate::overlay::worlds::render::device(None)?;
+                    let mut renderer = crate::overlay::worlds::render::FaceRenderer::new(device.clone(), queue.clone());
+                    renderer.load(&capture)?;
+                    let _ = device.poll(eframe::wgpu::PollType::wait_indefinitely());
+                    drop(renderer);
+                    drop((device, queue));
+                    say("worlds", n);
+                    let _ = began;
+                }
+            }
+            "tab" => {
+                use orbiters_n4n0_core::menu::Target;
+                let settings = orbiters_core::settings::Settings { consent_acknowledged: true, ..Default::default() };
+                let ctl = crate::controller::Controller::new(settings.clone());
+                ctl.set_snapshot(crate::screenshot::idle_snapshot(&settings, &[]));
+                let backend: Ctl = std::sync::Arc::new(Local::new(ctl));
+                let snap = backend.view();
+                let ctx = egui::Context::default();
+                orbiters_ui::install(&ctx);
+                let mut tab = crate::overlay::tab::Tab::default();
+                let mut sw = crate::overlay::painter();
+                let mut frame = 0u64;
+                let mut paint = |tab: &mut crate::overlay::tab::Tab, frames: u32| {
+                    for _ in 0..frames {
+                        frame += 1;
+                        let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, crate::overlay::tab::SIZE)), time: Some(frame as f64 / 60.0), ..Default::default() };
+                        input.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(crate::overlay::tab::PPP), focused: Some(true), ..Default::default() });
+                        let mut full = ctx.run_ui(input, |ui| tab.show(ui, &snap, &backend));
+                        sw.set_textures(&mut full.textures_delta);
+                        let prims = ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
+                        let _ = sw.paint(&prims, full.pixels_per_point, orbiters_ui::theme::ink_950());
+                        sw.free_textures(&mut full.textures_delta);
+                    }
+                };
+                paint(&mut tab, 30);
+                for n in 1..=cycles {
+                    for feature in [Target::YouTube, Target::Call, Target::Photo, Target::Music, Target::Light] {
+                        if let Some(host) = tab.home_mut().menu_host() {
+                            let _ = host.press(feature);
+                        }
+                        paint(&mut tab, 20);
+                        if let Some(host) = tab.home_mut().menu_host() {
+                            let _ = host.press(Target::Back);
+                        }
+                        paint(&mut tab, 10);
+                    }
+                    say("tab", n);
+                }
+            }
+            other => println!("no part {other}"), // i18n: not shown (a developer's harness)
+        }
+    }
+    let mut over = Vec::new();
+    for (part, mb) in grown.borrow().iter() {
+        println!("{part}: commit grew {mb:.1} MB from its second use to its {cycles}th"); // i18n: not shown (a developer's harness)
+        if budget.is_some_and(|b| *mb > b) {
+            over.push(part.clone());
+        }
+    }
+    anyhow::ensure!(over.is_empty(), "over the growth budget: {}", over.join(", ")); // i18n: not shown (a developer's harness)
+    Ok(())
+}

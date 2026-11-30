@@ -16,7 +16,6 @@ use super::opening::Opening;
 use crate::overlay::slots;
 use super::pacing::{Kind, Pacer};
 use super::render::FaceRenderer;
-use super::stereo::TurnStick;
 use super::stereo::{self, Cube, Placement, PlayCamera, V3};
 use orbiters_openvr::{self as vr, compositor::Eye, overlay_flag, Pose, Universe, MAX_DEVICES};
 use orbiters_i18n::{tr, tr_ctx};
@@ -149,6 +148,33 @@ pub struct Job {
     pub count: usize,
     /// The shared fence value the GPU waits for first.
     pub wait: u64,
+}
+
+/// How a capture opens until the person picks the other way on its page: small before them (Enzo, batch 2026-11-30: "Small
+/// here" is the default, no longer "Around me"). What they pick holds while that capture shows, as before.
+pub const SMALL_FIRST: bool = true;
+
+/// A move of VRChat's world in one turn larger than this is a step or a jump (a turn in steps, a teleport): every face anew.
+const JUMPED_RAD: f32 = 0.15;
+const JUMPED_M: f32 = 0.3;
+/// The faces' quads are turned again once what they should be turned by differs by this much (radians: 0.02 degrees).
+const QUAD_TURN_FROM_RAD: f32 = 0.000_35;
+
+type R3 = [[f32; 3]; 3];
+const R3_IDENTITY: R3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+fn rotation3(m: &vr::Matrix34) -> R3 {
+    std::array::from_fn(|i| [m.m[i][0], m.m[i][1], m.m[i][2]])
+}
+
+fn transposed3(r: &R3) -> R3 {
+    std::array::from_fn(|i| [r[0][i], r[1][i], r[2][i]])
+}
+
+/// Turning by `r` about `at`.
+fn about(r: &R3, at: V3) -> vr::Matrix34 {
+    let moved = stereo::sub(at, [r[0][0] * at[0] + r[0][1] * at[1] + r[0][2] * at[2], r[1][0] * at[0] + r[1][1] * at[1] + r[1][2] * at[2], r[2][0] * at[0] + r[2][1] * at[1] + r[2][2] * at[2]]);
+    vr::Matrix34 { m: std::array::from_fn(|i| [r[i][0], r[i][1], r[i][2], moved[i]]) }
 }
 
 /// How long the device and shaders stay with nothing shown, for the next capture to need no getting ready.
@@ -398,11 +424,16 @@ pub struct View {
     idle_since: Option<Instant>,
     /// The device went after [`IDLE_KEEPS_GPU`] with nothing shown ([`View::take_rested`]).
     rested: bool,
-    /// VRChat's turning stick, for what shows around the person; and how VRChat turns.
-    turning: TurnStick,
-    turn_read: Option<Instant>,
-    turned_smoothly: bool,
-    steps_turn: bool,
+    /// VRChat's world moved it smoothly since every face was last drawn whole (`View::world_moved`).
+    moved_smoothly: bool,
+    /// How far VRChat's world turned what shows since it began showing; as it had turned when the pictures showing now were planned;
+    /// what the faces' quads are turned by now about the head (`None`: as their cube placed them); the turn of the batch in flight.
+    world_turn: R3,
+    drawn_turn: R3,
+    quads_turned: Option<R3>,
+    planned_turn: Option<(u64, R3)>,
+    /// Where the head was at the last update: what the quads turn about.
+    pivot: V3,
     /// It lies across a menu, and how far it has gone for that.
     /// Faces handed to the compositor: `vr-test.log`.
     published: u64,
@@ -434,7 +465,7 @@ impl View {
             capture: None,
             placement: None,
             full: None,
-            small_on: false,
+            small_on: SMALL_FIRST,
             small: None,
             small_coming: None,
             small_place: None,
@@ -473,10 +504,12 @@ impl View {
             gpu_ready: false,
             idle_since: None,
             rested: false,
-            turning: TurnStick::default(),
-            turn_read: None,
-            turned_smoothly: false,
-            steps_turn: false,
+            moved_smoothly: false,
+            world_turn: R3_IDENTITY,
+            drawn_turn: R3_IDENTITY,
+            quads_turned: None,
+            planned_turn: None,
+            pivot: [0.0, 1.6, 0.0],
             published: 0,
             see_through: false,
             unseen_turn: 0,
@@ -567,9 +600,8 @@ impl View {
     /// Shows `capture`, its start view over where the head stands now (play space).
     pub fn show(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, capture: Arc<Capture>) {
         self.idle_since = None;
-        self.turning = TurnStick::default();
-        self.turn_read = None;
-        self.steps_turn = vrchat_turns_in_steps().unwrap_or(false);
+        self.moved_smoothly = false;
+        (self.world_turn, self.drawn_turn, self.quads_turned, self.planned_turn) = (R3_IDENTITY, R3_IDENTITY, None, None);
         // A thread that ended since the last turn is let go of first: this capture is for the one that takes over.
         self.answers(overlay);
         self.error = None;
@@ -688,11 +720,6 @@ impl View {
         self.placement = Some(small.placement(capture.view.eye()));
     }
 
-    /// Whether VRChat turns in steps here.
-    pub fn turns_in_steps(&self) -> bool {
-        self.steps_turn
-    }
-
     /// What this submits now, for `vr-test.log`: what a render cannot say of a headset.
     pub fn report(&self, overlay: &vr::Overlay) -> String {
         let (mut visible, mut total) = (0, 0);
@@ -739,31 +766,31 @@ impl View {
         self.small.as_ref().filter(|_| matches!(self.phase, Phase::Shown { .. }))
     }
 
-    /// VRChat's turning stick (-1 to 1), for what shows around the person: the capture turns about the head, as the world does in VRChat. Enzo: "so I can turn around and look around in
-    /// the same way as I would in vrchat and not feel stuck". What shows small has its own hand.
-    pub fn turn_stick(&mut self, stick: f32, steamvr: &vr::Client) -> f32 {
-        let now = Instant::now();
-        let seconds = self.turn_read.map_or(0.0, |t| now.duration_since(t).as_secs_f32()).min(0.1);
-        self.turn_read = Some(now);
-        if self.small.is_some() || !matches!(self.phase, Phase::Shown { .. }) {
-            return 0.0;
-        }
-        let by = self.turning.step(stick, seconds, self.steps_turn);
-        if by == 0.0 {
-            // Smoothly, only what is looked at was drawn anew: now all of it, from where it stopped.
-            if std::mem::take(&mut self.turned_smoothly) {
+    /// VRChat's world moved through the play space by `motion` this turn (`overlay::world_motion`), or did not (`None`): what shows
+    /// around the person moves with it, and what shows small too while it stands in the room (not in a hand, not in a panel's place),
+    /// so that it stays where it is in VRChat's world. Enzo, batch 2026-11-30: "when he walks, turns with the stick, jumps, is moved
+    /// by the world or teleports, the capture stays where it is in the world". A turn in a step (or a teleport) moves all of it at
+    /// once: every face is drawn anew. A smooth move draws what is looked at as it goes, and all of it once it stops.
+    pub fn world_moved(&mut self, motion: Option<&vr::Matrix34>) {
+        let Some(motion) = motion.filter(|_| matches!(self.phase, Phase::Shown { .. })) else {
+            if std::mem::take(&mut self.moved_smoothly) {
                 self.renew();
             }
-            return 0.0;
+            return;
+        };
+        let carried = match (self.small.as_mut(), &self.capture) {
+            (Some(small), Some(capture)) => small.carry(motion).then(|| small.placement(capture.view.eye())),
+            (None, _) => self.placement.map(|p| stereo::carried(&p, motion)),
+            _ => None,
+        };
+        let Some(placement) = carried else { return };
+        self.placement = Some(placement);
+        self.world_turn = stereo::mat_mul(&rotation3(motion), &self.world_turn);
+        if stereo::turned_by(motion) > JUMPED_RAD || stereo::length(stereo::position(motion)) > JUMPED_M {
+            self.renew();
+        } else {
+            self.moved_smoothly = true;
         }
-        self.turned_smoothly = !self.steps_turn;
-        if let Some(placement) = self.placement {
-            self.placement = Some(stereo::turned_about(&placement, stereo::position(&head_pose(steamvr, 0.0)), by));
-            if self.steps_turn {
-                self.renew();
-            }
-        }
-        by
     }
 
     /// What shows small goes back to its place in the panel.
@@ -773,9 +800,44 @@ impl View {
         }
     }
 
+    /// The faces' quads turned by what VRChat's world turned since the pictures showing were planned, about the head: SteamVR then shows a turn
+    /// with the stick at the headset's rate, exact as the pictures are projections from the eyes (a turn about the eye changes none of what they
+    /// show), where a new picture comes only with the next batch, 20 to 45 a second at most. A walk is left to the batches (its parallax
+    /// differs with each thing's distance). The whole cube turns as one, so that no seam opens between faces drawn at other moments.
+    fn keep_turned(&mut self, overlay: &vr::Overlay) {
+        let (Some(handles), Some(cube)) = (self.handles, self.cubes[self.active]) else { return };
+        let q = stereo::mat_mul(&self.world_turn, &transposed3(&self.drawn_turn));
+        if self.quads_turned.is_some_and(|was| stereo::turned_by(&about(&stereo::mat_mul(&q, &transposed3(&was)), [0.0; 3])) < QUAD_TURN_FROM_RAD) {
+            return;
+        }
+        let turn = about(&q, self.pivot);
+        for f in 0..6 {
+            let _ = overlay.set_transform_absolute(handles[self.active][f], &stereo::compose(&turn, &cube.transform(f)));
+        }
+        self.quads_turned = Some(q);
+    }
+
     fn forget_drawn(&mut self) {
         self.drawn = [Drawn::default(); 6];
         self.last_wide = None;
+    }
+
+    /// Its fade out is over: nothing shows, and the next capture starts afresh.
+    fn gone(&mut self) {
+        self.phase = Phase::Off;
+        self.capture = None;
+        self.full = None;
+        self.small = None;
+        self.small_coming = None;
+        // The next one opens the default way (small before the person, `SMALL_FIRST`), whatever this one was; Around me asks for itself.
+        self.small_on = SMALL_FIRST;
+        // The device and its shaders stay for the next capture, which then needs no getting ready (Enzo). They go after a while with nothing shown: see `IDLE_KEEPS_GPU`.
+        self.idle_since = Some(Instant::now());
+        self.cubes = [None; 2];
+        self.switching = None;
+        self.in_flight = None;
+        self.wide_opening = None;
+        self.opening_drawn = false;
     }
 
     /// Fades the capture out, then lets go of it (and of the GPU's memory).
@@ -890,6 +952,13 @@ impl View {
             self.observe(steamvr, Instant::now());
         }
         self.answers(overlay);
+        if matches!(self.phase, Phase::Shown { .. }) {
+            let head = tracked_head(steamvr, 0.0);
+            if head.pose_is_valid {
+                self.pivot = stereo::position(&head.device_to_absolute);
+            }
+            self.keep_turned(overlay);
+        }
         if let Some(sorted) = self.sorted() {
             let mut small = stereo::Small::new(&sorted.view, &head_pose(steamvr, 0.0), sorted.small_reach());
             if let Some((at, radius)) = self.small_place {
@@ -912,20 +981,7 @@ impl View {
                 let t = since.elapsed().as_secs_f32() / FADE_OUT.as_secs_f32();
                 if t >= 1.0 {
                     self.let_go_of_faces(overlay);
-                    self.phase = Phase::Off;
-                    self.capture = None;
-                    self.full = None;
-                    self.small = None;
-                    self.small_coming = None;
-                    // The next one opens around the person, whatever this one was (Enzo: immersive is the default); Small here asks for itself.
-                    self.small_on = false;
-                    // The device and its shaders stay for the next capture, which then needs no getting ready (Enzo). They go after a while with nothing shown: see `IDLE_KEEPS_GPU`.
-                    self.idle_since = Some(Instant::now());
-                    self.cubes = [None; 2];
-                    self.switching = None;
-                    self.in_flight = None;
-                    self.wide_opening = None;
-                    self.opening_drawn = false;
+                    self.gone();
                     return;
                 }
                 let from = self.alpha;
@@ -1003,6 +1059,9 @@ impl View {
                 horizon
             };
             self.in_flight = Some(job.id);
+            if job.work.kind() != Kind::Face {
+                self.planned_turn = Some((job.id, self.world_turn));
+            }
             self.pacer.admitted(now, job.id);
             self.trace.admitted(now, horizon);
             self.asked_at = Some(now);
@@ -1327,7 +1386,12 @@ impl View {
                         self.batch_ms = if self.batch_ms == 0.0 { ms as f32 } else { 0.8 * self.batch_ms + 0.2 * ms as f32 };
                     }
                     let submit = Instant::now();
+                    if let Some((_, turn)) = self.planned_turn.filter(|(planned, _)| *planned == id) {
+                        self.planned_turn = None;
+                        (self.drawn_turn, self.quads_turned) = (turn, None);
+                    }
                     self.handed(overlay, cube_index, work.faces(), eyes, count);
+                    self.keep_turned(overlay);
                     self.trace.rendered(work.kind(), ms, submit.saturating_duration_since(ready), submit.elapsed());
                     if redraw {
                         // A picture left splats out: drawn again whole by the next batch.
@@ -1531,6 +1595,66 @@ mod tests {
         faded.phase = super::Phase::Shown { since: std::time::Instant::now() };
         faded.hide();
         assert!(matches!(faded.phase, super::Phase::Leaving { since } if since.elapsed() < super::FADE_OUT));
+    }
+
+    /// Batch 2026-11-30, M1 (Enzo): a capture opens small before the person ("Small here") until they pick Around me on its page; what
+    /// they picked holds while it shows, and the next capture opens small again, as the one before Around me did.
+    #[test]
+    fn a_capture_opens_small_here_until_the_person_picks_around_me() {
+        let mut view = super::View::new("test");
+        assert!(view.small_on(), "the default is Small here");
+        // The person picked Around me on its page (`Action::Small(false)`): kept while it shows.
+        view.small_on = false;
+        view.phase = super::Phase::Shown { since: std::time::Instant::now() };
+        assert!(!view.small_on());
+        view.hide();
+        assert!(!view.small_on(), "still their choice while it fades");
+        view.gone();
+        assert!(view.small_on(), "the next one opens small again");
+    }
+
+    /// Batch 2026-11-30, M2: VRChat's world moving through the play space carries what shows around the person with it; a smooth move
+    /// draws what is looked at as it goes and every face once it stops; a step (or a teleport) every face at once. The quads turn by what
+    /// the world turned since the pictures showing were planned, about the head, which leaves a face's picture exact for an eye there.
+    #[test]
+    fn the_world_moving_carries_the_capture_and_its_quads_turn_at_once() {
+        use orbiters_translate::motion::{moved_by, turn_about};
+        let mut view = super::View::new("test");
+        view.phase = super::Phase::Shown { since: std::time::Instant::now() };
+        let start = stereo::Placement { rotation: R3_IDENTITY, offset: [0.0; 3], size: 1.0 };
+        view.placement = Some(start);
+        let head = [0.2, 1.6, -0.1];
+        view.world_moved(Some(&vr::Matrix34 { m: turn_about(head, 0.05) }));
+        let carried = view.placement.expect("placed");
+        assert!(stereo::length(stereo::sub(carried.apply(head), head)) < 1e-5, "where one stands stays");
+        assert!(view.moved_smoothly, "smooth: drawn as it goes");
+        assert!((stereo::turned_by(&about(&view.world_turn, [0.0; 3])) - 0.05).abs() < 1e-4);
+        // Stopped: every face anew, once.
+        view.cubes[0] = Some(stereo::Cube { center: head, half: 1.5, pixels: 64, margin: 4 });
+        view.world_moved(None);
+        assert!(!view.moved_smoothly);
+        assert_eq!(view.cubes[0].map(|c| c.pixels), Some(0), "the cube no longer holds: a new one is drawn whole");
+        // A step: at once.
+        view.cubes[0] = Some(stereo::Cube { center: head, half: 1.5, pixels: 64, margin: 4 });
+        view.world_moved(Some(&vr::Matrix34 { m: turn_about(head, std::f32::consts::FRAC_PI_6) }));
+        assert_eq!(view.cubes[0].map(|c| c.pixels), Some(0));
+        // A teleport too; a walk of a few centimetres not.
+        view.cubes[0] = Some(stereo::Cube { center: head, half: 1.5, pixels: 64, margin: 4 });
+        view.world_moved(Some(&vr::Matrix34 { m: moved_by([0.0, 0.0, 0.04]) }));
+        assert_eq!(view.cubes[0].map(|c| c.pixels), Some(64));
+        view.world_moved(Some(&vr::Matrix34 { m: moved_by([5.0, 0.0, 0.0]) }));
+        assert_eq!(view.cubes[0].map(|c| c.pixels), Some(0));
+        // A face's picture drawn for an eye at the head, its quad turned about the head by the world's turn, shows each point where the
+        // capture carried by that turn has it.
+        let q = stereo::mat_mul(&rotation3(&vr::Matrix34 { m: turn_about(head, 0.4) }), &R3_IDENTITY);
+        let turned = about(&q, head);
+        let point = [1.0, 1.2, -3.0];
+        let seen_before = stereo::sub(start.apply(point), head);
+        let after = stereo::carried(&start, &vr::Matrix34 { m: turn_about(head, 0.4) });
+        let seen_after = stereo::sub(after.apply(point), head);
+        let ap = |m: &vr::Matrix34, p: V3| -> V3 { std::array::from_fn(|i| m.m[i][0] * p[0] + m.m[i][1] * p[1] + m.m[i][2] * p[2] + m.m[i][3]) };
+        let quad_turned = stereo::sub(ap(&turned, stereo::add(head, seen_before)), head);
+        assert!(stereo::length(stereo::sub(quad_turned, seen_after)) < 1e-4, "{quad_turned:?} {seen_after:?}");
     }
 
     /// light-vr A: a cube switch with a refused face keeps the cube showing, three times in a row at most; a whole one goes at once.

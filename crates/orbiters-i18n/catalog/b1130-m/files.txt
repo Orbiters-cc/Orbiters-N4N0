@@ -1,0 +1,1 @@
+# Batch 2026-11-30, stream M: a 3D capture that stays in VRChat's world (its strings live in settings.rs and settings_registry.rs, covered by their areas).

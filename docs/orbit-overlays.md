@@ -49,11 +49,24 @@ would open its wheel; when that toggle did not land, our ring came over VRChat's
 | --- | --- | --- |
 | nothing | its Quick Menu on that hand, at the release | its wheel on that hand, at the hold (about 0.24 s), still up after the release |
 | its Quick Menu, same hand | closes at the release | nothing while held; closes at the release; **no wheel** |
-| its Quick Menu, other hand | it moves to the pressing hand | **nothing at all** |
+| its Quick Menu, other hand | it moves to the pressing hand | nothing, until the other hand closes it while this one is held: then its wheel |
 | its wheel, same hand | closes | closes at the release |
-| its wheel, other hand | closes, and its Quick Menu opens on the pressing hand | the wheel on the pressing hand (not measured) |
-| its Main Menu | closes it, nothing opens | **nothing at all** |
+| its wheel, other hand | closes, and its Quick Menu opens on the pressing hand | **a second wheel** on the pressing hand; both stay, a tap closes its own hand's only |
+| its Main Menu | closes it, nothing opens | **nothing at all** (either hand), even if the other hand closes the Main Menu while it is held |
 | a second tap within about 155 ms of the release of a first tap that opened its Quick Menu | its Main Menu (the first tap's Quick Menu shows for a moment); the tap after it closes it, and the one after that is a first tap again | |
+
+Each hand's press is its own (round 2): a tap of one hand while the other is held acts as above with what is up at its release (over the held hand's
+wheel, the Quick Menu opens on the tapping hand). Both buttons pressed within the same frame of VRChat's (14 ms at 72 Hz, the headset's frame read from
+SteamVR) are one press: the one SteamVR has first, the right on a tie. VRChat's hold (~0.24 s) and double tap (~155 ms) were measured at 72 Hz, the
+owner's rate (the sandbox's headset is built at 72 Hz); whether they follow the frame rate is not known. Ours draw one ring: with VRChat's two wheels up, it
+is around the newest.
+
+**Out of step, and back** (round 2). Button-only tracking cannot see a menu VRChat opened or closed without the button (our app started with one up, a
+press VRChat did not see, "Menu should be off" pressed while VRChat's menu was really up): before, every later tap kept ours opposite to VRChat's. The look
+at the eye's picture after each opening and press (`qm_buttons`; also while ours take a wheel as open) is believed when it finds nothing once it has found
+VRChat's Quick Menu at two openings this session (`TRUSTED_AFTER`): ours then close (VRChat had not opened it); and a look that finds the tabs with ours
+closed or on a wheel opens ours. So a disagreement does not outlive the next press. On a headset where the look never finds the tabs (the owner's reports up
+to 0.3.12; in the sandbox, a head held level puts the Quick Menu's row at the picture's edge), it never earns that trust and nothing changes.
 
 "Menu should be off" and "Wrong menu showing" on the menu mismatch strip also act (`docs/menu-mismatch-reports.md`).
 

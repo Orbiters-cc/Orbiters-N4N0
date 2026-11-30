@@ -6,7 +6,8 @@
 //! - [`geometry`] and [`place`]: rays from an eye's pixels into the room, a line's distance from both eyes, its plane,
 //! - [`runs`]: a detected line cut to the runs of letters it holds (arrows and pictograms left visible),
 //! - [`track`]: lines followed from look to look, so that a translation stays put,
-//! - [`motion`]: where VRChat's world is in tracking space as the person walks and turns with the sticks,
+//! - [`motion`]: where VRChat's world is in tracking space as the person walks and turns with the sticks, [`replay`]
+//!   how well it follows, measured on recorded runs,
 //! - [`language`]: which lines need translating at all,
 //! - [`provider`]: who translates (an AI server on this computer or the network, Orbiters), [`builtin`] the model
 //!   built in for a computer without one,
@@ -26,5 +27,6 @@ pub mod picture;
 pub mod pipeline;
 pub mod place;
 pub mod provider;
+pub mod replay;
 pub mod runs;
 pub mod track;

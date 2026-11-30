@@ -1,0 +1,607 @@
+//! How well [`Locomotion`] follows VRChat's world, measured on recorded timelines (batch 2026-11-30, stream M).
+//!
+//! **A recording** is what the overlay saw, turn by turn ([`Record`], one JSON object a line): the head in SteamVR's
+//! standing space and the sticks at each of its turns, what VRChat said over OSC (the avatar's `VelocityX`/`Y`/`Z`,
+//! `Grounded`, its eye height, and its camera's pose `/usercamera/Pose` while the camera is out), and the harness's own
+//! marks naming each part of a run ("walk", "turn", "room", "still"...). The overlay writes one when a development build
+//! is started with `ORBITERS_WORLD_MOTION_RECORD` naming the file (`overlay/world_motion.rs`). [`run`] replays it into an
+//! estimate and [`evaluate`] measures that estimate against the ground truth.
+//!
+//! **The ground truth** is VRChat's own camera. Opened and left alone, its panel stays where it is in SteamVR's space
+//! (measured in the sandbox, 2026-11-13: under 1 mm through walking and snap turns), so its pose in the world, which
+//! VRChat says over OSC, moves exactly as the play space moves through the world. Two constants are not said and are
+//! fitted once a run, each on the parts of the run where VRChat's own rule fixes it, never on the estimate:
+//! - the yaw between the world and the play space at the start: walking with the stick goes where the head faces (the
+//!   parts marked `walk`),
+//! - where the panel is in the room: a turn with the stick turns the play space about the player's head (`turn`),
+//! - the world's scale (world metres a room metre) is the estimate's own: nothing outside VRChat measures it (walking in
+//!   the room, VRChat sends no speed), so a wrong scale is not seen by this measure.
+//!
+//! **The error** at a moment is where the estimate has the world near the head against where it is: how far, in room
+//! metres, a point of the world at the head is from where the estimate shows it, and the yaw between the two. That is what
+//! a person sees of a capture held in the world: near them, off by that much, and turned by that much.
+
+use crate::geometry::{self, add, apply, axis, compose, inverse, norm, origin, rotate, scale, sub, M34, V3};
+use crate::motion::{Input, Locomotion, Tuning};
+use serde::{Deserialize, Serialize};
+
+/// One line of a recording. Times are seconds from the recording's start, on the overlay's monotonic clock.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "k", rename_all = "snake_case")]
+pub enum Record {
+    /// What was read once when it began: the person's height in VRChat's settings, and whether VRChat turns in steps.
+    Start { t: f64, player_height: Option<f32>, steps: bool },
+    /// One turn of the overlay: the head (standing space), the walking stick, the turning stick's side to side, and
+    /// whether the sticks then moved something else than the player (SteamVR's dashboard up).
+    Turn {
+        t: f64,
+        head: M34,
+        walk: [f32; 2],
+        turn: f32,
+        menu: bool,
+        /// A grip is held (VRChat's camera may be in a hand).
+        #[serde(default)]
+        grip: bool,
+    },
+    /// A value VRChat said over OSC, when the overlay got it (a pose's six values come as `<address>.0` to `.5`).
+    Osc { t: f64, n: String, v: f32 },
+    /// The harness's mark: a part of the run begins (`<kind> <words>`), or `end`.
+    Mark { t: f64, text: String },
+}
+
+impl Record {
+    pub fn t(&self) -> f64 {
+        match self {
+            Record::Start { t, .. } | Record::Turn { t, .. } | Record::Osc { t, .. } | Record::Mark { t, .. } => *t,
+        }
+    }
+}
+
+/// A recording read from its lines; a line that is not a record is skipped (a recording cut short ends mid-line).
+pub fn parse(text: &str) -> Vec<Record> {
+    text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+/// The camera's pose address, and its six values' names as the overlay forwards them.
+pub const CAMERA_POSE: &str = "/usercamera/Pose";
+
+/// A pose as VRChat's OSC says it (x, y, z metres; Euler x, y, z degrees, Unity's: left-handed, Y up, Z forward, turned
+/// Z then X then Y) in right-handed axes with Z back, as SteamVR's (the overlay's `camera_reckon::unity_pose`).
+pub fn unity_pose(v: [f32; 6]) -> M34 {
+    let (x, y, z) = (v[3].to_radians(), v[4].to_radians(), v[5].to_radians());
+    let rx = [[1.0, 0.0, 0.0], [0.0, x.cos(), -x.sin()], [0.0, x.sin(), x.cos()]];
+    let ry = [[y.cos(), 0.0, y.sin()], [0.0, 1.0, 0.0], [-y.sin(), 0.0, y.cos()]];
+    let rz = [[z.cos(), -z.sin(), 0.0], [z.sin(), z.cos(), 0.0], [0.0, 0.0, 1.0]];
+    let r = mul3(&mul3(&ry, &rx), &rz);
+    let s = |i: usize| if i == 2 { -1.0 } else { 1.0 };
+    std::array::from_fn(|i| [r[i][0] * s(i) * s(0), r[i][1] * s(i) * s(1), r[i][2] * s(i) * s(2), v[i] * s(i)])
+}
+
+fn mul3(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+}
+
+/// VRChat's camera in the world at a moment (right-handed, world metres).
+#[derive(Clone, Copy, Debug)]
+pub struct CameraSample {
+    pub t: f64,
+    pub pose: M34,
+}
+
+/// The camera's poses in a recording, its six values put together.
+pub fn camera_samples(records: &[Record]) -> Vec<CameraSample> {
+    let mut out = Vec::new();
+    let mut parts: [Option<(f64, f32)>; 6] = [None; 6];
+    for r in records {
+        let Record::Osc { t, n, v } = r else { continue };
+        let Some(i) = n.strip_prefix(CAMERA_POSE).and_then(|s| s.strip_prefix('.')).and_then(|s| s.parse::<usize>().ok()).filter(|i| *i < 6) else { continue };
+        parts[i] = Some((*t, *v));
+        if parts.iter().all(|p| p.is_some_and(|(at, _)| (at - t).abs() < 1e-3)) {
+            let v: [f32; 6] = std::array::from_fn(|k| parts[k].expect("all there").1);
+            out.push(CameraSample { t: *t, pose: unity_pose(v) });
+            parts = [None; 6];
+        }
+    }
+    out
+}
+
+/// What is estimated: VRChat's world in tracking space, from the start of the recording (anchor space to tracking space).
+#[derive(Clone, Debug, Default)]
+pub struct Track {
+    /// At each turn: its time, the estimate, the head.
+    pub turns: Vec<(f64, M34, M34)>,
+}
+
+impl Track {
+    /// The estimate at `t`: the last turn's at or before it.
+    pub fn at(&self, t: f64) -> Option<(M34, M34)> {
+        let i = self.turns.partition_point(|(at, _, _)| *at <= t);
+        let i = i.checked_sub(1)?;
+        Some((self.turns[i].1, self.turns[i].2))
+    }
+}
+
+/// What the overlay's 3D view did before batch 2026-11-30: the turning stick alone, at the stick model's speed; walking,
+/// jumps and the world's own movers not followed at all.
+pub fn turn_only() -> Tuning {
+    Tuning { walk: false, vertical: false, ..Tuning::before() }
+}
+
+/// The recording replayed into a [`Locomotion`] tuned so. `camera`: VRChat's camera poses are given to it as they came
+/// (the fusion), else it estimates from the outside signals alone.
+pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
+    let mut l = Locomotion::default();
+    l.tuning = tuning;
+    let mut steps = false;
+    let mut track = Track::default();
+    let mut pose: [Option<(f64, f32)>; 6] = [None; 6];
+    for r in records {
+        match r {
+            Record::Start { player_height, steps: s, .. } => {
+                l.read_player_height(*player_height);
+                steps = *s;
+            }
+            Record::Osc { t, n, v } => {
+                if let Some(i) = n.strip_prefix(CAMERA_POSE).and_then(|s| s.strip_prefix('.')).and_then(|s| s.parse::<usize>().ok()).filter(|i| *i < 6) {
+                    pose[i] = Some((*t, *v));
+                    if camera && pose.iter().all(|p| p.is_some_and(|(at, _)| (at - t).abs() < 1e-3)) {
+                        let v: [f32; 6] = std::array::from_fn(|k| pose[k].expect("all there").1);
+                        l.camera(*t, unity_pose(v));
+                        pose = [None; 6];
+                        // What the camera corrected counts from its moment, not from the next turn.
+                        if let Some(head) = track.turns.last().map(|turn| turn.2) {
+                            track.turns.push((*t, l.to_tracking, head));
+                        }
+                    }
+                } else {
+                    l.osc_value(*t, n, *v);
+                }
+            }
+            Record::Turn { t, head, walk, turn, menu, grip } => {
+                l.step(&Input { now: *t, head: *head, walk: *walk, turn: *turn, turn_in_steps: steps, menu_up: *menu, grip: *grip });
+                track.turns.push((*t, l.to_tracking, *head));
+            }
+            Record::Mark { .. } => {}
+        }
+    }
+    track
+}
+
+/// How many of a walk's first camera samples fix the yaw (about 0.2 s, half a metre to a metre).
+const YAW_FROM_SAMPLES: usize = 8;
+
+/// A part of a run between two marks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub kind: String,
+    pub text: String,
+    pub from: f64,
+    pub to: f64,
+}
+
+pub fn parts(records: &[Record]) -> Vec<Part> {
+    let marks: Vec<(f64, &str)> = records.iter().filter_map(|r| if let Record::Mark { t, text } = r { Some((*t, text.as_str())) } else { None }).collect();
+    let end = records.last().map_or(0.0, Record::t);
+    marks
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, text))| *text != "end")
+        .map(|(i, (t, text))| Part { kind: text.split_whitespace().next().unwrap_or("").to_string(), text: text.to_string(), from: *t, to: marks.get(i + 1).map_or(end, |m| m.0) })
+        .collect()
+}
+
+/// A similarity: `x ↦ s·R·x + T`.
+#[derive(Clone, Copy, Debug)]
+struct Similar {
+    s: f32,
+    r: M34,
+}
+
+impl Similar {
+    fn apply(&self, x: V3) -> V3 {
+        add(scale(rotate(&self.r, x), self.s), origin(&self.r))
+    }
+    fn undo(&self, y: V3) -> V3 {
+        let r = inverse(&[[self.r[0][0], self.r[0][1], self.r[0][2], 0.0], [self.r[1][0], self.r[1][1], self.r[1][2], 0.0], [self.r[2][0], self.r[2][1], self.r[2][2], 0.0]]);
+        scale(rotate(&r, sub(y, origin(&self.r))), 1.0 / self.s)
+    }
+}
+
+/// A rotation's turn about +Y, radians (what it does to +Z, levelled).
+fn yaw_of(m: &M34) -> f32 {
+    let z = axis(m, 2);
+    z[0].atan2(z[2])
+}
+
+fn yaw(angle: f32) -> M34 {
+    geometry::rotation([0.0, 1.0, 0.0], angle, [0.0; 3])
+}
+
+fn rotation_only(m: &M34) -> M34 {
+    [[m[0][0], m[0][1], m[0][2], 0.0], [m[1][0], m[1][1], m[1][2], 0.0], [m[2][0], m[2][1], m[2][2], 0.0]]
+}
+
+fn wrap(a: f32) -> f32 {
+    let tau = std::f32::consts::TAU;
+    (a + std::f32::consts::PI).rem_euclid(tau) - std::f32::consts::PI
+}
+
+/// The truth's constants, and how they were found.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Fit {
+    /// The play space's yaw in the world at the first camera sample, radians.
+    pub yaw0: f32,
+    /// Where the camera's panel is in the room (x, z), metres.
+    pub panel: [f32; 2],
+    /// World metres a room metre.
+    pub scale: f32,
+    pub yaw_from: usize,
+    pub panel_from: usize,
+    /// Where the scale came from (the estimate's own).
+    pub scale_from: String,
+}
+
+/// The ground truth of a run: VRChat's world in tracking space at each camera sample, from the first.
+pub struct Truth {
+    pub fit: Fit,
+    samples: Vec<CameraSample>,
+    /// The panel's rotation in the room (from the first sample and the fitted yaw).
+    panel_rotation: M34,
+}
+
+impl Truth {
+    /// World from tracking at sample `i`.
+    fn world(&self, i: usize) -> Similar {
+        let c = &self.samples[i].pose;
+        let r = compose(&rotation_only(c), &transposed(&self.panel_rotation));
+        let p = [self.fit.panel[0], 0.0, self.fit.panel[1]];
+        let t = sub(origin(c), scale(rotate(&r, p), self.fit.scale));
+        let mut m = r;
+        for k in 0..3 {
+            m[k][3] = t[k];
+        }
+        Similar { s: self.fit.scale, r: m }
+    }
+
+    /// Where a point of the room at sample `a` is in the room at sample `b`, following the world.
+    fn carry(&self, a: usize, b: usize, x: V3) -> V3 {
+        self.world(b).undo(self.world(a).apply(x))
+    }
+
+    pub fn samples(&self) -> &[CameraSample] {
+        &self.samples
+    }
+}
+
+fn transposed(m: &M34) -> M34 {
+    [[m[0][0], m[1][0], m[2][0], 0.0], [m[0][1], m[1][1], m[2][1], 0.0], [m[0][2], m[1][2], m[2][2], 0.0]]
+}
+
+/// The camera sample nearest `t` at or after it, and nearest at or before it.
+fn sample_after(samples: &[CameraSample], t: f64) -> Option<usize> {
+    let i = samples.partition_point(|s| s.t < t);
+    (i < samples.len()).then_some(i)
+}
+fn sample_before(samples: &[CameraSample], t: f64) -> Option<usize> {
+    samples.partition_point(|s| s.t <= t).checked_sub(1)
+}
+
+/// Fits the truth's constants on the parts of the run where VRChat's rules fix them.
+pub fn truth(records: &[Record]) -> Option<Truth> {
+    let samples = camera_samples(records);
+    if samples.len() < 2 {
+        return None;
+    }
+    let parts = parts(records);
+    let heads: Vec<(f64, M34)> = records.iter().filter_map(|r| if let Record::Turn { t, head, .. } = r { Some((*t, *head)) } else { None }).collect();
+    let head_at = |t: f64| -> Option<M34> {
+        let i = heads.partition_point(|(at, _)| *at <= t).checked_sub(1)?;
+        Some(heads[i].1)
+    };
+    let mut fit = Fit { scale: 1.0, ..Fit::default() };
+    // The scale: what the estimate takes (the avatar's eye height against the person's height, else 1). Nothing outside VRChat
+    // measures it otherwise: walking in the room, VRChat sends no speed (the sandbox, 2026-11-30). So the errors are in room
+    // metres at the estimate's own scale: a wrong scale is not measured here.
+    let mut l = Locomotion::default();
+    for r in records {
+        match r {
+            Record::Start { player_height, .. } => l.read_player_height(*player_height),
+            Record::Osc { t, n, v } => l.osc_value(*t, n, *v),
+            _ => {}
+        }
+    }
+    fit.scale = l.world_scale();
+    fit.scale_from = "the estimate's (eye height and player height, else 1)".into();
+    let c0 = rotation_only(&samples[0].pose);
+    // The yaw: a walk forward moves the world against where the head faces. Each walk's camera displacement, in the frame of
+    // the first sample's camera turned by the yaw, must point where the head's forward points.
+    let (mut sin, mut cos) = (0.0f32, 0.0f32);
+    for p in parts.iter().filter(|p| p.kind == "walk") {
+        let (Some(a), Some(end), Some(head)) = (sample_before(&samples, p.from + 0.05), sample_before(&samples, p.to - 0.02), head_at(p.from + 0.05)) else { continue };
+        // The walk's first samples only (its first metre or so): a walk that met a wall slides along it after.
+        let b = end.min(a + YAW_FROM_SAMPLES);
+        if b <= a {
+            continue;
+        }
+        // In room axes up to the yaw: R_ct = Ry(yaw0)^T C0; R_w(b)^T = R_ct C(b)^T: the room displacement is Ry(-yaw0) u.
+        let cb = rotation_only(&samples[b].pose);
+        let u = rotate(&compose(&c0, &transposed(&cb)), sub(origin(&samples[a].pose), origin(&samples[b].pose)));
+        if u[0].hypot(u[2]) < 0.1 {
+            continue;
+        }
+        // Where the world goes in the room: against the head's forward (-Z), i.e. along +Z of the head, levelled.
+        let back = axis(&head, 2);
+        let want = back[0].atan2(back[2]);
+        let got = u[0].atan2(u[2]);
+        // Ry(-yaw0) turns `got` to `want`: a rotation about +Y by -yaw0 adds -yaw0 to atan2(x, z).
+        let d = wrap(got - want);
+        sin += d.sin();
+        cos += d.cos();
+        fit.yaw_from += 1;
+    }
+    if fit.yaw_from == 0 {
+        return None;
+    }
+    fit.yaw0 = sin.atan2(cos);
+    let panel_rotation = compose(&transposed(&yaw(fit.yaw0)), &c0);
+    let mut truth = Truth { fit, samples, panel_rotation };
+    // The panel: a turn turns the room about the head. For each turn, the head where it was (room) is carried by the truth
+    // to where it is after: that must be the head. The carried point is affine in the panel's place: solved for it.
+    let (mut ata, mut atb) = ([[0.0f64; 2]; 2], [0.0f64; 2]);
+    for p in parts.iter().filter(|p| p.kind == "turn") {
+        let (Some(a), Some(b), Some(h)) = (sample_before(&truth.samples, p.from + 0.05), sample_before(&truth.samples, p.to - 0.02), head_at(p.from + 0.05)) else { continue };
+        if b <= a {
+            continue;
+        }
+        let h = origin(&h);
+        // f(panel) = carry(a, b, h) - h = A panel + c: probe it at three places.
+        let at = |x: f32, z: f32, truth: &mut Truth| {
+            truth.fit.panel = [x, z];
+            sub(truth.carry(a, b, h), h)
+        };
+        let f0 = at(0.0, 0.0, &mut truth);
+        let fx = sub(at(1.0, 0.0, &mut truth), f0);
+        let fz = sub(at(0.0, 1.0, &mut truth), f0);
+        for (row, want) in [(0usize, -f0[0]), (2usize, -f0[2])] {
+            let g = [fx[row] as f64, fz[row] as f64];
+            for i in 0..2 {
+                for j in 0..2 {
+                    ata[i][j] += g[i] * g[j];
+                }
+                atb[i] += g[i] * want as f64;
+            }
+        }
+        truth.fit.panel_from += 1;
+    }
+    let det = ata[0][0] * ata[1][1] - ata[0][1] * ata[1][0];
+    truth.fit.panel = if truth.fit.panel_from > 0 && det.abs() > 1e-9 {
+        [((atb[0] * ata[1][1] - atb[1] * ata[0][1]) / det) as f32, ((ata[0][0] * atb[1] - ata[1][0] * atb[0]) / det) as f32]
+    } else {
+        // No turn: the panel at the first head, which only matters for turns.
+        let h = head_at(truth.samples[0].t).map_or([0.0; 3], |h| origin(&h));
+        [h[0], h[2]]
+    };
+    Some(truth)
+}
+
+/// The error of an estimate at a moment.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct Error {
+    /// Room metres: a point of the world at the head, where the estimate has it against where it is. Level and up.
+    pub level_m: f32,
+    pub up_m: f32,
+    /// Degrees of yaw between the two.
+    pub yaw_deg: f32,
+}
+
+/// What a part of a run did, and how far the estimate went wrong in it (from the part's start) and in all (from the run's).
+#[derive(Clone, Debug, Serialize)]
+pub struct PartReport {
+    pub text: String,
+    /// How far the world moved through the room in it (room metres, at the head) and turned (degrees), by the truth.
+    pub moved_m: f32,
+    pub turned_deg: f32,
+    pub within: Error,
+    pub since_start: Error,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Report {
+    pub fit: Fit,
+    pub camera_samples: usize,
+    pub parts: Vec<PartReport>,
+    /// At the end of the run, from its start.
+    pub end: Error,
+    /// The largest error from the start over the run, and the sum of the parts' own errors.
+    pub worst: Error,
+    pub moved_m: f32,
+    pub turned_deg: f32,
+}
+
+fn error_between(truth: &Truth, track: &Track, a: usize, b: usize) -> Option<Error> {
+    let (ta, tb) = (truth.samples[a].t, truth.samples[b].t);
+    let ((ea, _), (eb, head)) = (track.at(ta)?, track.at(tb)?);
+    let h = origin(&head);
+    // A point of the world at the head at b: where it was in the room at a (the truth), carried by the estimate to b.
+    let was = truth.carry(b, a, h);
+    let shown = apply(&compose(&eb, &inverse(&ea)), was);
+    let d = sub(shown, h);
+    // The yaw: the estimate's turn from a to b against the truth's.
+    let est = yaw_of(&compose(&eb, &inverse(&ea)));
+    // The room at a to the room at b, following the world: its rotation's yaw.
+    let true_turn = yaw_of(&compose(&transposed(&rotation_only(&truth.world(b).r)), &rotation_only(&truth.world(a).r)));
+    Some(Error { level_m: d[0].hypot(d[2]), up_m: d[1].abs(), yaw_deg: wrap(est - true_turn).to_degrees().abs() })
+}
+
+/// The estimate in `track` against the truth, part by part and over the run.
+pub fn evaluate(records: &[Record], truth: &Truth, track: &Track) -> Report {
+    let n = truth.samples.len();
+    let mut reports = Vec::new();
+    let (mut moved, mut turned) = (0.0f32, 0.0f32);
+    for p in parts(records) {
+        let (Some(a), Some(b)) = (sample_before(&truth.samples, p.from).or_else(|| sample_after(&truth.samples, p.from)), sample_before(&truth.samples, p.to - 0.02)) else { continue };
+        if b <= a {
+            continue;
+        }
+        let Some(head) = track.at(truth.samples[b].t).map(|(_, h)| origin(&h)) else { continue };
+        let m = norm(sub(truth.carry(b, a, head), head));
+        let wa = truth.world(a);
+        let wb = truth.world(b);
+        let t = wrap(yaw_of(&compose(&transposed(&rotation_only(&wb.r)), &rotation_only(&wa.r)))).to_degrees().abs();
+        moved += m;
+        turned += t;
+        let within = error_between(truth, track, a, b).unwrap_or_default();
+        let since_start = error_between(truth, track, 0, b).unwrap_or_default();
+        reports.push(PartReport { text: p.text, moved_m: m, turned_deg: t, within, since_start });
+    }
+    let mut worst = Error::default();
+    for b in 1..n {
+        if let Some(e) = error_between(truth, track, 0, b) {
+            worst.level_m = worst.level_m.max(e.level_m);
+            worst.up_m = worst.up_m.max(e.up_m);
+            worst.yaw_deg = worst.yaw_deg.max(e.yaw_deg);
+        }
+    }
+    Report { fit: truth.fit.clone(), camera_samples: n, parts: reports, end: error_between(truth, track, 0, n - 1).unwrap_or_default(), worst, moved_m: moved, turned_deg: turned }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::motion::IDENTITY_TUNING;
+
+    /// A run made up: the world turned and walked as VRChat does; the camera's panel fixed in the room; its world poses as
+    /// VRChat would say them. The fitted truth finds the constants back, and a perfect estimate has no error.
+    fn made_up(rate: f32) -> Vec<Record> {
+        made_up_saying(rate, 1.0)
+    }
+
+    /// The same, VRChat's speed over OSC `said` times the real one.
+    fn made_up_saying(rate: f32, said: f32) -> Vec<Record> {
+        // World from room: yaw psi, scale s, at T. The panel in the room at (0.4, 1.2, -0.3), turned 20 degrees, tipped 10.
+        let s = 1.3f32;
+        let panel = compose(&geometry::rotation([0.0, 1.0, 0.0], 0.35, [0.4, 1.2, -0.3]), &geometry::rotation([1.0, 0.0, 0.0], 0.17, [0.0; 3]));
+        let mut psi = 0.7f32;
+        let mut t_w = [3.0f32, 0.5, -2.0];
+        let head = geometry::rotation([0.0, 1.0, 0.0], -0.4, [0.1, 1.6, 0.2]);
+        // The eye height that makes the scale 1.3 for a person of 1.7 m (`Locomotion::world_scale`).
+        let mut out = vec![Record::Start { t: 0.0, player_height: Some(1.7), steps: false }, Record::Osc { t: 0.0, n: crate::motion::EYE_HEIGHT.into(), v: 1.3 * 0.93 * 1.7 }];
+        let dt = 1.0 / 90.0;
+        let mut t = 0.0f64;
+        let push = |out: &mut Vec<Record>, t: f64, psi: f32, t_w: V3, walk: [f32; 2], turn: f32| {
+            out.push(Record::Turn { t, head, walk, turn, menu: false, grip: false });
+            // The camera in the world: W ∘ panel, as Unity says it.
+            let r = compose(&yaw(psi), &rotation_only(&panel));
+            let p = add(scale(rotate(&yaw(psi), origin(&panel)), s), t_w);
+            // Back to Unity's axes and Euler angles (Y X Z): from the right-handed matrix, flip Z.
+            let f = |i: usize| if i == 2 { -1.0 } else { 1.0 };
+            let u: [[f32; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| r[i][j] * f(i) * f(j)));
+            // R = Ry Rx Rz: x = asin(-u[1][2]), y = atan2(u[0][2], u[2][2]), z = atan2(u[1][0], u[1][1]).
+            let ex = (-u[1][2]).asin();
+            let ey = u[0][2].atan2(u[2][2]);
+            let ez = u[1][0].atan2(u[1][1]);
+            let v = [p[0], p[1], -p[2], ex.to_degrees(), ey.to_degrees(), ez.to_degrees()];
+            for (k, value) in v.iter().enumerate() {
+                out.push(Record::Osc { t, n: format!("{CAMERA_POSE}.{k}"), v: *value });
+            }
+        };
+        let forward_room = scale(axis(&head, 2), -1.0);
+        let forward_room = geometry::normalized([forward_room[0], 0.0, forward_room[2]]);
+        out.push(Record::Mark { t, text: "still".into() });
+        for _ in 0..45 {
+            push(&mut out, t, psi, t_w, [0.0; 2], 0.0);
+            t += dt as f64;
+        }
+        out.push(Record::Mark { t, text: "walk forward".into() });
+        for _ in 0..180 {
+            // 2 m/s in the world along the head's forward.
+            let step = scale(rotate(&yaw(psi), forward_room), 2.0 * dt);
+            t_w = add(t_w, step);
+            out.push(Record::Osc { t, n: "VelocityZ".into(), v: 2.0 * said });
+            push(&mut out, t, psi, t_w, [0.0, 1.0], 0.0);
+            t += dt as f64;
+        }
+        out.push(Record::Osc { t, n: "VelocityZ".into(), v: 0.0 });
+        out.push(Record::Mark { t, text: "turn right".into() });
+        for _ in 0..90 {
+            // Turning about the head: the world's place of the head stays.
+            let hw = add(scale(rotate(&yaw(psi), origin(&head)), s), t_w);
+            psi -= rate * dt;
+            t_w = sub(hw, scale(rotate(&yaw(psi), origin(&head)), s));
+            push(&mut out, t, psi, t_w, [0.0; 2], 1.0);
+            t += dt as f64;
+        }
+        out.push(Record::Mark { t, text: "end".into() });
+        push(&mut out, t, psi, t_w, [0.0; 2], 0.0);
+        out
+    }
+
+    /// Stream M: VRChat's camera, out and left alone, corrects what the sticks get wrong: a turn 43 % slower than the stick model's
+    /// and a speed said 1.5 times too high.
+    #[test]
+    fn the_camera_corrects_what_the_sticks_get_wrong() {
+        let records = made_up_saying(1.0, 1.5);
+        let truth = truth(&records).expect("a truth");
+        let outside = evaluate(&records, &truth, &run(&records, Tuning::default(), false));
+        let fused = evaluate(&records, &truth, &run(&records, Tuning::default(), true));
+        assert!(outside.end.yaw_deg > 20.0 && outside.end.level_m > 1.0, "{:?}", outside.end);
+        assert!(fused.end.yaw_deg < 1.0 && fused.end.level_m < 0.12, "{:?}", fused.end);
+    }
+
+    /// A recording made in the VR sandbox (`ORBITERS_MOTION_RECORDING=<world-motion.jsonl>`): every estimate's report, as JSON lines, to
+    /// `<recording>.report.json`. `cargo test -p orbiters-translate --lib -- --ignored a_recording_is_measured`.
+    #[test]
+    #[ignore = "needs a recording"]
+    fn a_recording_is_measured() {
+        let path = std::env::var("ORBITERS_MOTION_RECORDING").expect("ORBITERS_MOTION_RECORDING");
+        let records = parse(&std::fs::read_to_string(&path).unwrap());
+        let truth = truth(&records).expect("a truth: the camera out, walks and turns marked");
+        let mut out = String::new();
+        let mut estimates: Vec<(String, Tuning, bool)> = vec![("3D view before (turning stick only)".into(), turn_only(), false), ("live translation's estimate before".into(), Tuning::before(), false), ("outside only, now".into(), Tuning::default(), false), ("with VRChat's camera, now".into(), Tuning::default(), true)];
+        // More to try, without building again: `ORBITERS_MOTION_TUNINGS=[["name", {"turns_per_s": 1.9}, false], ...]` (what a tuning leaves out is the default's).
+        if let Ok(more) = std::env::var("ORBITERS_MOTION_TUNINGS") {
+            estimates.extend(serde_json::from_str::<Vec<(String, Tuning, bool)>>(&more).expect("ORBITERS_MOTION_TUNINGS"));
+        }
+        for (name, tuning, camera) in estimates {
+            let report = evaluate(&records, &truth, &run(&records, tuning, camera));
+            out.push_str(&serde_json::to_string(&serde_json::json!({ "estimate": name, "report": report })).unwrap());
+            out.push('\n');
+            println!("{name}: end {:?} worst {:?} over {:.1} m and {:.0} degrees", report.end, report.worst, report.moved_m, report.turned_deg);
+        }
+        std::fs::write(format!("{path}.report.json"), out).unwrap();
+    }
+
+    #[test]
+    fn the_truth_finds_the_constants_back() {
+        let records = made_up(1.75 * 0.75 / 0.8);
+        let truth = truth(&records).expect("a truth");
+        assert!((truth.fit.yaw0 - 0.7).abs() < 1e-3, "{:?}", truth.fit);
+        assert!((truth.fit.panel[0] - 0.4).abs() < 1e-2 && (truth.fit.panel[1] + 0.3).abs() < 1e-2, "{:?}", truth.fit);
+    }
+
+    #[test]
+    fn a_perfect_estimate_has_no_error_and_one_that_never_moves_has_it_all() {
+        let records = made_up(1.0);
+        let mut truth = truth(&records).expect("a truth");
+        // The scale as made up (no room walk in it).
+        truth.fit.scale = 1.3;
+        // The estimate that is the truth: replayed from the truth itself.
+        let mut perfect = Track::default();
+        let samples = truth.samples().to_vec();
+        for (i, s) in samples.iter().enumerate() {
+            let head = records.iter().rev().find_map(|r| if let Record::Turn { t, head, .. } = r { (*t <= s.t).then_some(*head) } else { None }).unwrap();
+            // The truth's map from the room at 0 to the room at i, as a rigid transform.
+            let o = truth.carry(0, i, [0.0; 3]);
+            let x = sub(truth.carry(0, i, [1.0, 0.0, 0.0]), o);
+            let y = sub(truth.carry(0, i, [0.0, 1.0, 0.0]), o);
+            let z = sub(truth.carry(0, i, [0.0, 0.0, 1.0]), o);
+            perfect.turns.push((s.t, geometry::from_axes(x, y, z, o), head));
+        }
+        let report = evaluate(&records, &truth, &perfect);
+        assert!(report.end.level_m < 1e-3 && report.end.yaw_deg < 0.05, "{:?}", report.end);
+        let still = run(&records, IDENTITY_TUNING, false);
+        let report = evaluate(&records, &truth, &still);
+        assert!((report.end.yaw_deg - 57.3).abs() < 1.0, "{:?}", report.end);
+        assert!(report.end.level_m > 3.0, "{:?}", report.end);
+    }
+}

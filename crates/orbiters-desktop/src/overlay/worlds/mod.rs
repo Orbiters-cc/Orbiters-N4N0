@@ -1247,6 +1247,45 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         entries.iter().find(|e| e.id == id).or(self.picked.as_ref().filter(|e| e.id == id)).filter(|e| e.capture && self.allowed(e)).cloned()
     }
 
+    /// In the VR sandbox only (a debug build it started): a capture shown or hidden as a file asks (`worlds-show.txt` in its logs folder:
+    /// part of a world's name, then `small` or `around`; or `hide`), for measuring a capture that stays in VRChat's world (batch 1130 M).
+    fn sandbox_show(&mut self) {
+        if !cfg!(debug_assertions) || std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_none() {
+            return;
+        }
+        let Some(file) = std::env::var_os("ORBITERS_SANDBOX_LOGS").map(|d| std::path::PathBuf::from(d).join("worlds-show.txt")).filter(|f| f.is_file()) else { return };
+        let asked = std::fs::read_to_string(&file).unwrap_or_default().trim().to_lowercase();
+        if asked != "hide" && self.captures().is_empty() {
+            // The listing is read when the panel opens: read it now, and look again once it came (a try every two seconds).
+            static TRIED: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+            let mut tried = TRIED.locked();
+            if tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                *tried = Some(Instant::now());
+                self.catalog.refresh(&self.source);
+            }
+            return;
+        }
+        let _ = std::fs::remove_file(&file);
+        if asked == "hide" {
+            self.deferred.push(Action::Hide);
+            return;
+        }
+        let (name, small) = match asked.rsplit_once(' ') {
+            Some((name, "small")) => (name.to_string(), Some(true)),
+            Some((name, "around")) => (name.to_string(), Some(false)),
+            _ => (asked.clone(), None),
+        };
+        let found = self.captures().into_iter().find(|e| e.name.to_lowercase().contains(&name));
+        super::vr_log::line(&format!("sandbox: show {asked:?}: {:?}", found.as_ref().map(|e| (&e.name, e.id)))); // i18n: not shown (a log's line)
+        if let Some(entry) = found {
+            if let Some(small) = small {
+                self.deferred.push(Action::Small(small));
+            }
+            self.deferred.push(Action::Show(entry.id));
+            self.picked = Some(entry);
+        }
+    }
+
     /// The listing's captures this player may see.
     fn captures(&self) -> Vec<Entry> {
         let (entries, ..) = self.catalog.snapshot();
@@ -1752,11 +1791,6 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         self.view.small()
     }
 
-    /// VRChat's turning stick, for what shows around the person.
-    pub fn turn_stick(&mut self, stick: f32, steamvr: &vr::Client) -> f32 {
-        self.view.turn_stick(stick, steamvr)
-    }
-
     /// The hands, for what shows small.
     pub fn small_input(&mut self, hands: [Option<vr::Matrix34>; 2], grips: [bool; 2], sticks: [f32; 2], pads: [[f32; 2]; 2], pointed: Option<(vr::Matrix34, [f32; 2])>) {
         self.view.small_input(hands, grips, sticks, pads, pointed);
@@ -1967,6 +2001,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             self.panel.say(said, time);
             self.panel.dirty = true;
         }
+        self.sandbox_show();
         let deferred = std::mem::take(&mut self.deferred);
         if !deferred.is_empty() {
             let entries = self.entries();

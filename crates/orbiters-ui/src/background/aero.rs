@@ -1,7 +1,7 @@
-//! Aero Shards as react-bits draws it today (`AeroShards.jsx`, batch 1129 E round 2), with the look Enzo chose on
+//! Aero Shards 2 (`aero-shards-2`): Aero Shards as react-bits draws it today (`AeroShards.jsx`, batch 1129 E round 2), with the look Enzo chose on
 //! reactbits.dev: parallax 0.44, spread 2, count 450, speed 0.69, glow 1.5, vignette 0 (the rest react-bits' defaults: full
 //! placement, glass, plus markers, shard size, twist, billow and scale 1, depth of field 0.75, grain 0.06, intro on). Its
-//! shaders are react-bits' WGSL (`aero_*.wgsl`); what its component does on the processor is here, line for line where it
+//! shaders are react-bits' WGSL (`aero_*.wgsl`; Aero Shards 1's are `aero1_*.wgsl`, [`super::aero1`]); what its component does on the processor is here, line for line where it
 //! draws: the five ribbons' paths, the 450 shards (react-bits' own random numbers, seed 1337: the same shards), where each
 //! is and how it turns at a time, their order, the markers' lattice, then its passes. Left out, as on orbiters.cc's pages:
 //! the pointer's push on shards and markers, clicks and press-and-hold. The pointer's lean of the camera (parallax) is

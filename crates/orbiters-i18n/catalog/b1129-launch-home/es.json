@@ -21,6 +21,7 @@
   "Display": "Pantalla",
   "Extra arguments": "Argumentos adicionales",
   "Frames per second at most. On the desktop VRChat's own is 90; in VR, the headset's refresh.": "Fotogramas por segundo como máximo. En escritorio, el de VRChat es 90; en VR, la frecuencia del visor.",
+  "Glass prisms in flowing light": "Prismas de cristal en una luz fluida",
   "Home's VRChat profile, chosen above and under the Play buttons.": "El perfil de VRChat de Inicio, elegido arriba y bajo los botones Jugar.",
   "How Play starts VRChat on the profile chosen. Applies at its next start.": "Cómo Jugar inicia VRChat en el perfil elegido. Se aplica en el próximo inicio.",
   "How Windows shares the processor with VRChat. High can take time from SteamVR and make the headset stutter.": "Cómo Windows reparte el procesador con VRChat. Alta puede quitarle tiempo a SteamVR y hacer que el visor dé tirones.",

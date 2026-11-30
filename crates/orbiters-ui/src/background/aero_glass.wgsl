@@ -121,26 +121,43 @@ fn cross2(a: vec2f, b: vec2f) -> f32 {
   return a.x * b.y - a.y * b.x;
 }
 
-fn outlineCoverage(p: vec2f, points: array<vec2f, 5>, count: i32) -> f32 {
-  var area = 0.0;
-  for (var i = 0; i < 5; i += 1) {
-    if (i < count) {
-      area += cross2(points[i], points[(i + 1) % count]);
-    }
+// Orbiters: a shard's outline walked with constant indices only. DX12's shader compiler, optimizing (a release build),
+// refuses an array made of the fragment's inputs indexed by a variable (FXC X4576): the window then drew no picture of
+// Aero Shards at all and showed black frames. The same values, in the same order, as react-bits' loops over `points[i]`
+// and `points[(i + 1) % count]`: the corner after the last is the first.
+fn edgeDistance(p: vec2f, a: vec2f, b: vec2f, orient: f32) -> f32 {
+  let edge = b - a;
+  let span = length(edge);
+  if (span > 1e-4) {
+    let n = vec2f(edge.y, -edge.x) * (orient / span);
+    return dot(p - a, n);
   }
+  return -1e9;
+}
+
+fn outlineCoverage(p: vec2f, points: array<vec2f, 5>, count: i32) -> f32 {
+  let p0 = points[0];
+  let p1 = points[1];
+  let p2 = points[2];
+  let p3 = points[3];
+  let p4 = points[4];
+  let n0 = select(p0, p1, count > 1);
+  let n1 = select(p0, p2, count > 2);
+  let n2 = select(p0, p3, count > 3);
+  let n3 = select(p0, p4, count > 4);
+  var area = 0.0;
+  if (count > 0) { area += cross2(p0, n0); }
+  if (count > 1) { area += cross2(p1, n1); }
+  if (count > 2) { area += cross2(p2, n2); }
+  if (count > 3) { area += cross2(p3, n3); }
+  if (count > 4) { area += cross2(p4, p0); }
   let orient = select(-1.0, 1.0, area > 0.0);
   var distance = -1e9;
-  for (var i = 0; i < 5; i += 1) {
-    if (i < count) {
-      let a = points[i];
-      let edge = points[(i + 1) % count] - a;
-      let span = length(edge);
-      if (span > 1e-4) {
-        let n = vec2f(edge.y, -edge.x) * (orient / span);
-        distance = max(distance, dot(p - a, n));
-      }
-    }
-  }
+  if (count > 0) { distance = max(distance, edgeDistance(p, p0, n0, orient)); }
+  if (count > 1) { distance = max(distance, edgeDistance(p, p1, n1, orient)); }
+  if (count > 2) { distance = max(distance, edgeDistance(p, p2, n2, orient)); }
+  if (count > 3) { distance = max(distance, edgeDistance(p, p3, n3, orient)); }
+  if (count > 4) { distance = max(distance, edgeDistance(p, p4, p0, orient)); }
   return clamp(0.5 - distance, 0.0, 1.0);
 }
 
@@ -148,6 +165,8 @@ struct Prism {
   points: array<vec2f, 5>,
   count: i32,
   half: f32,
+  // Orbiters: its planes, made once per pixel with constant indices (see `outlineCoverage`): react-bits' `plane(prism, k)`.
+  planes: array<vec4f, 7>,
 }
 
 struct Hit {
@@ -156,14 +175,32 @@ struct Hit {
   normal: vec3f,
 }
 
-fn plane(prism: Prism, k: i32) -> vec4f {
-  if (k == 0) { return vec4f(0.0, 0.0, 1.0, prism.half); }
-  if (k == 1) { return vec4f(0.0, 0.0, -1.0, prism.half); }
-  let a = prism.points[k - 2];
-  let b = prism.points[(k - 1) % prism.count];
+fn edgePlane(a: vec2f, b: vec2f) -> vec4f {
   let edge = b - a;
   let n = normalize(vec2f(edge.y, -edge.x));
   return vec4f(n, 0.0, dot(n, a));
+}
+
+// Its caps, then the side through corner k - 2 and the next corner; those past its corners are never read.
+fn prismPlanes(points: array<vec2f, 5>, count: i32, half: f32) -> array<vec4f, 7> {
+  let p0 = points[0];
+  let n0 = select(p0, points[1], count > 1);
+  let n1 = select(p0, points[2], count > 2);
+  let n2 = select(p0, points[3], count > 3);
+  let n3 = select(p0, points[4], count > 4);
+  return array<vec4f, 7>(
+    vec4f(0.0, 0.0, 1.0, half),
+    vec4f(0.0, 0.0, -1.0, half),
+    edgePlane(p0, n0),
+    edgePlane(points[1], n1),
+    edgePlane(points[2], n2),
+    edgePlane(points[3], n3),
+    edgePlane(points[4], p0),
+  );
+}
+
+fn plane(prism: Prism, k: i32) -> vec4f {
+  return prism.planes[k];
 }
 
 fn trace(prism: Prism, ro: vec3f, rd: vec3f) -> Hit {
@@ -285,6 +322,7 @@ fn shade(pixel: vec2f, in: VertexOut) -> Surface {
   prism.points = array<vec2f, 5>(in.p01.xy, in.p01.zw, in.p23.xy, in.p23.zw, in.p4.xy);
   prism.count = i32(in.p4.z);
   prism.half = in.axis.w;
+  prism.planes = prismPlanes(prism.points, prism.count, prism.half);
 
   let eye = scene.eye.xyz;
   let toLocal = mat3x3f(axis.x, side.x, plateNormal.x, axis.y, side.y, plateNormal.y, axis.z, side.z, plateNormal.z);

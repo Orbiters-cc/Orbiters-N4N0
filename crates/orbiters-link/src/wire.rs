@@ -24,24 +24,49 @@ pub struct Kind {
     pub max_reply: u32,
     /// Which stream of the programme owns its body format (SPEC.md).
     pub owner: &'static str,
+    /// Asking twice does what asking once does (a read): a request lost with a connection that lost to another is asked
+    /// again. Any other kind is never repeated by the link (VERIFY-F-L, "Link").
+    pub idempotent: bool,
 }
 
 /// Liveness and round-trip time: an empty body each way.
-pub const PING: Kind = Kind { id: 0x0001, name: "ping", max_request: 64, max_reply: 64, owner: "L" };
+pub const PING: Kind = Kind { id: 0x0001, name: "ping", max_request: 64, max_reply: 64, owner: "L", idempotent: true };
 /// What each side speaks: [`Hello`] both ways, asked once per connection by whoever needs it.
-pub const HELLO: Kind = Kind { id: 0x0002, name: "hello", max_request: 1024, max_reply: 1024, owner: "L" };
+pub const HELLO: Kind = Kind { id: 0x0002, name: "hello", max_request: 1024, max_reply: 1024, owner: "L", idempotent: true };
+/// "Call me back on this protocol" (body: one byte, [`ALPN_CODE_RPC`] or [`ALPN_CODE_BLOBS`]): asked of a device that can only
+/// call out, over the connection it opened, when another protocol is needed (its firewall would refuse that dial).
+pub const DIAL: Kind = Kind { id: 0x0003, name: "dial", max_request: 8, max_reply: 8, owner: "L", idempotent: true };
+pub const ALPN_CODE_RPC: u8 = 1;
+pub const ALPN_CODE_BLOBS: u8 = 2;
+
+pub fn alpn_code(alpn: &[u8]) -> u8 {
+    if alpn == ALPN_BLOBS {
+        ALPN_CODE_BLOBS
+    } else {
+        ALPN_CODE_RPC
+    }
+}
+
+pub fn alpn_of(code: u8) -> Option<&'static [u8]> {
+    match code {
+        ALPN_CODE_RPC => Some(ALPN_RPC),
+        ALPN_CODE_BLOBS => Some(ALPN_BLOBS),
+        _ => None,
+    }
+}
+
 /// Reserved for stream S: a device without a VRChat session asks for one (never stored, never in the mailbox).
-pub const SESSION_ASK: Kind = Kind { id: 0x0100, name: "vrchat.session.ask", max_request: 2048, max_reply: 8192, owner: "S" };
+pub const SESSION_ASK: Kind = Kind { id: 0x0100, name: "vrchat.session.ask", max_request: 2048, max_reply: 8192, owner: "S", idempotent: false };
 /// Reserved for stream S: the event host forwards VRChat's pipeline events (one-way).
-pub const HOST_EVENTS: Kind = Kind { id: 0x0101, name: "vrchat.host.events", max_request: 64 * 1024, max_reply: 64, owner: "S" };
+pub const HOST_EVENTS: Kind = Kind { id: 0x0101, name: "vrchat.host.events", max_request: 64 * 1024, max_reply: 64, owner: "S", idempotent: false };
 /// Reserved for stream S: the shared rate budget (a device asks the host for a slot).
-pub const RATE_SLOT: Kind = Kind { id: 0x0102, name: "vrchat.rate.slot", max_request: 256, max_reply: 256, owner: "S" };
+pub const RATE_SLOT: Kind = Kind { id: 0x0102, name: "vrchat.rate.slot", max_request: 256, max_reply: 256, owner: "S", idempotent: false };
 /// Reserved for stream P: a page of a device's picture index (no picture bytes: those are blobs).
-pub const PICTURE_INDEX: Kind = Kind { id: 0x0200, name: "pictures.index", max_request: 1024, max_reply: 512 * 1024, owner: "P" };
+pub const PICTURE_INDEX: Kind = Kind { id: 0x0200, name: "pictures.index", max_request: 1024, max_reply: 512 * 1024, owner: "P", idempotent: true };
 
 /// Every kind there is. A kind received that is not here is answered [`Status::Unknown`] (a request) or dropped (an
 /// event): never an error, so that a newer device can talk to an older one.
-pub const KINDS: &[Kind] = &[PING, HELLO, SESSION_ASK, HOST_EVENTS, RATE_SLOT, PICTURE_INDEX];
+pub const KINDS: &[Kind] = &[PING, HELLO, DIAL, SESSION_ASK, HOST_EVENTS, RATE_SLOT, PICTURE_INDEX];
 
 pub fn kind(id: u16) -> Option<&'static Kind> {
     KINDS.iter().find(|k| k.id == id)

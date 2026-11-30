@@ -54,6 +54,8 @@ pub struct MemoryBoard {
     pub reads: AtomicU64,
     /// While set, every call fails (the server unreachable).
     pub down: AtomicBool,
+    /// "Dial me" requests left in the mailbox: (from, to, protocol), oldest first.
+    pub dials: Mutex<Vec<(DeviceId, DeviceId, &'static [u8])>>,
 }
 
 impl MemoryBoard {
@@ -91,6 +93,14 @@ impl Signalling for MemorySignalling {
         }
         self.board.reads.fetch_add(1, Ordering::Relaxed);
         Ok(locked(&self.board.items).iter().map(|(id, (p, at))| (*id, p.clone(), *at)).collect())
+    }
+
+    fn ask_to_dial(&self, to: DeviceId, alpn: &'static [u8]) -> Result<(), String> {
+        if self.board.down.load(Ordering::Relaxed) {
+            return Err("unreachable".into());
+        }
+        locked(&self.board.dials).push((self.me, to, alpn));
+        Ok(())
     }
 }
 

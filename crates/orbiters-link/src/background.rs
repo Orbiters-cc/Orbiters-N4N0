@@ -60,6 +60,28 @@ impl Background {
         self.link().peers_changed();
     }
 
+    /// See [`Link::signalling_changed`] (waits for the read).
+    pub fn signalling_changed(&self) {
+        self.block_on(|l| l.signalling_changed());
+    }
+
+    /// See [`Link::reach_all`].
+    pub fn reach_all(&self, again: Duration) {
+        let _guard = self.runtime.as_ref().map(|r| r.enter());
+        self.link().reach_all(again);
+    }
+
+    /// See [`Link::dial_back`].
+    pub fn dial_back(&self, peer: DeviceId, alpn: &'static [u8]) {
+        let _guard = self.runtime.as_ref().map(|r| r.enter());
+        self.link().dial_back(peer, alpn);
+    }
+
+    /// See [`Link::recheck_inbound`].
+    pub fn recheck_inbound(&self) {
+        self.block_on(|l| l.recheck_inbound());
+    }
+
     /// Runs `f` with the link on its runtime and waits for it (from a thread that is not the runtime's).
     pub fn block_on<'a, F, Fut, T>(&'a self, f: F) -> T
     where

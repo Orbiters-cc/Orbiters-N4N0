@@ -114,15 +114,17 @@ async fn two_downloads_do_not_count_the_same_free_space() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_outbound_only_device_calls_out_and_is_not_dialled() {
     let board = MemoryBoard::new();
-    let a = device(1, &board, &[2], Handlers::new(), Setup { inbound: Some(Inbound::Blocked), ..Setup::default() }).await;
-    let b = device(2, &board, &[1], Handlers::new(), Setup::default()).await;
+    let quick = || Some(Limits { reverse_wait: Duration::from_millis(300), requests_per_sec: 1000, request_burst: 1000, ..Limits::default() });
+    let a = device(1, &board, &[2], Handlers::new(), Setup { inbound: Some(Inbound::Blocked), limits: quick(), ..Setup::default() }).await;
+    let b = device(2, &board, &[1], Handlers::new(), Setup { limits: quick(), ..Setup::default() }).await;
     assert_eq!(a.link.status().borrow().inbound, Inbound::Blocked);
     published(&board, a.id()).await;
     published(&board, b.id()).await;
     let record = LinkRecord::from_bytes(&board.payload(&a.id()).unwrap()).unwrap();
     assert!(record.outbound_only);
-    // b knows a only calls out: it does not dial in vain.
+    // b knows a only calls out: it does not dial in vain, it asks a (through the mailbox) to call; nobody answers here.
     assert!(matches!(b.link.call(a.id(), wire::PING, &[]).await, Err(LinkError::OutboundOnly)));
+    assert_eq!(board.dials.lock().unwrap().last().map(|d| (d.0, d.1)), Some((b.id(), a.id())));
     assert!(b.link.status().borrow().outbound_only_peers.contains(&a.id()));
     // a calls b; then b can ask a on that connection.
     assert_eq!(a.link.call(b.id(), wire::PING, &[]).await.unwrap(), Reply::Ok(Bytes::new()));
@@ -180,4 +182,61 @@ async fn a_junction_in_the_blob_folder_is_not_written_through() {
     assert!(matches!(r, Err(BlobError::Io(_))), "{r:?}");
     assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0, "nothing written through the junction");
     let _ = std::fs::remove_dir(&partial);
+}
+
+/// VERIFY-F-L "Link": a device that can only call out is asked to call back, through the mailbox when nothing is open, and
+/// over its RPC connection for another protocol; a blob then comes over the connection it made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outbound_only_device_calls_back_when_asked_and_serves_a_blob() {
+    let board = MemoryBoard::new();
+    let a = device(1, &board, &[2], Handlers::new(), Setup { inbound: Some(Inbound::Blocked), ..Setup::default() }).await;
+    let b = device(2, &board, &[1], Handlers::new(), Setup::default()).await;
+    published(&board, a.id()).await;
+    published(&board, b.id()).await;
+    b.link.signalling_changed().await;
+    let (file, hash) = random_file(a.dir.path(), "picture.png", 2 << 20, 6);
+    a.source.add(file.clone()).unwrap();
+    // The mailbox carries b's request to a, which dials back (what the desktop's actor does with the `dial` item).
+    let deliver = async {
+        loop {
+            let asked = board.dials.lock().unwrap().pop();
+            if let Some((from, to, alpn)) = asked {
+                assert_eq!(to, a.id());
+                a.link.dial_back(from, alpn);
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let (reply, ()) = tokio::join!(b.link.call(a.id(), wire::PING, &[]), deliver);
+    assert_eq!(reply.unwrap(), Reply::Ok(Bytes::new()));
+    // A blob: asked over that RPC connection, no mailbox needed.
+    let dials_before = board.dials.lock().unwrap().len();
+    let got = b.link.fetch_blob(a.id(), hash, FetchReason::Asked).await.unwrap();
+    assert_eq!(std::fs::read(got).unwrap(), std::fs::read(file).unwrap());
+    assert_eq!(board.dials.lock().unwrap().len(), dials_before, "asked on the open RPC connection");
+}
+
+/// Two devices that can only call out: no direct connection is possible, said as such (for the UI), nothing waited for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_outbound_only_devices_are_told_it_is_not_possible() {
+    let board = MemoryBoard::new();
+    let a = device(1, &board, &[2], Handlers::new(), Setup { inbound: Some(Inbound::Blocked), ..Setup::default() }).await;
+    let b = device(2, &board, &[1], Handlers::new(), Setup { inbound: Some(Inbound::Blocked), ..Setup::default() }).await;
+    published(&board, a.id()).await;
+    published(&board, b.id()).await;
+    b.link.signalling_changed().await;
+    let t = std::time::Instant::now();
+    assert!(matches!(b.link.call(a.id(), wire::PING, &[]).await, Err(LinkError::BothOutboundOnly)));
+    assert!(t.elapsed() < Duration::from_secs(2));
+    assert_eq!(b.link.status().borrow().peers.get(&a.id()), Some(&orbiters_link::PeerPath::Unreachable));
+}
+
+/// VERIFY-F-L "Link": a request that is not idempotent is never sent twice by the link.
+#[test]
+fn only_reads_are_asked_again() {
+    for k in orbiters_link::KINDS {
+        let read = matches!(k.name, "ping" | "hello" | "dial" | "pictures.index");
+        assert_eq!(k.idempotent, read, "{}", k.name);
+    }
 }

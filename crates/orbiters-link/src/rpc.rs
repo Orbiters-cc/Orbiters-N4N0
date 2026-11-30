@@ -50,7 +50,7 @@ impl Handlers {
     }
 
     fn handled(&self) -> Vec<u16> {
-        let mut k: Vec<u16> = [wire::PING.id, wire::HELLO.id].into_iter().chain(self.requests.keys().copied()).chain(self.events.keys().copied()).collect();
+        let mut k: Vec<u16> = [wire::PING.id, wire::HELLO.id, wire::DIAL.id].into_iter().chain(self.requests.keys().copied()).chain(self.events.keys().copied()).collect();
         k.sort();
         k.dedup();
         k
@@ -124,7 +124,7 @@ async fn answer(inner: Arc<Inner>, conn: Connection, send: SendStream, mut recv:
         }
     };
     let handler = inner.handlers.requests.get(&kind).cloned();
-    let Some(spec) = wire::kind(kind).filter(|_| handler.is_some() || kind == wire::PING.id || kind == wire::HELLO.id) else {
+    let Some(spec) = wire::kind(kind).filter(|_| handler.is_some() || kind == wire::PING.id || kind == wire::HELLO.id || kind == wire::DIAL.id) else {
         // A kind unknown here, or known and not handled: ignored, the body unread.
         let _ = recv.stop(VarInt::from_u32(0));
         return reply(&inner, send, Status::Unknown, &[]).await;
@@ -144,6 +144,19 @@ async fn answer(inner: Arc<Inner>, conn: Connection, send: SendStream, mut recv:
     inner.counters.requests_served.fetch_add(1, Ordering::Relaxed);
     let answer = if kind == wire::PING.id {
         Ok(Bytes::new())
+    } else if kind == wire::DIAL.id {
+        // The other device needs a connection on another protocol and cannot dial this one (it only calls out... or this
+        // one does): this one dials it. Only an approved device can ask, within its request budget.
+        match body.first().copied().and_then(wire::alpn_of) {
+            Some(alpn) => {
+                let me = inner.clone();
+                tokio::spawn(async move {
+                    let _ = me.connection(peer, alpn).await;
+                });
+                Ok(Bytes::new())
+            }
+            None => Err("unknown protocol".into()),
+        }
     } else if kind == wire::HELLO.id {
         let hello = wire::Hello { kinds: inner.handlers.handled(), app: inner.app_version.clone(), serves_blobs: true };
         Ok(Bytes::from(postcard::to_stdvec(&hello).unwrap_or_default()))
@@ -247,12 +260,31 @@ pub(crate) async fn call(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u
         };
         let result = tokio::time::timeout(inner.limits.call_timeout, exchange).await.map_err(|_| LinkError::Timeout)?;
         // The connection lost to another one to the same device (both dialled at once): once more, on the one kept.
-        if result.is_err() && !retried && conn.close_reason().is_some() && inner.open_connection(&(to, wire::ALPN_RPC)).is_some() {
+        // Only a request that does the same asked twice (a read): another could be done twice when only its reply was lost.
+        if kind.idempotent && result.is_err() && !retried && conn.close_reason().is_some() && inner.open_connection(&(to, wire::ALPN_RPC)).is_some() {
             retried = true;
             continue;
         }
         return result;
     }
+}
+
+/// One request on a given connection (the link's own: `dial`), its reply's status only.
+pub(crate) async fn ask_on(inner: &Arc<Inner>, conn: &Connection, kind: Kind, body: &[u8]) -> Result<(), LinkError> {
+    let exchange = async {
+        let (mut send, mut recv) = conn.open_bi().await.map_err(closed)?;
+        send.write_all(&wire::rpc_request_head(kind.id, body.len() as u32)).await.map_err(closed)?;
+        send.write_all(body).await.map_err(closed)?;
+        send.finish().map_err(closed)?;
+        let mut head = [0u8; RPC_HEAD];
+        recv.read_exact(&mut head).await.map_err(closed)?;
+        let (_, word, _) = wire::parse_head(&head);
+        match Status::from_u8((word >> 8) as u8) {
+            Some(Status::Ok) => Ok(()),
+            _ => Err(LinkError::Protocol("refused".into())),
+        }
+    };
+    tokio::time::timeout(inner.limits.call_timeout, exchange).await.map_err(|_| LinkError::Timeout)?
 }
 
 pub(crate) async fn notify(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u8]) -> Result<(), LinkError> {

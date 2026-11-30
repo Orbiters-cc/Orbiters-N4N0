@@ -60,6 +60,11 @@ pub trait Signalling: Send + Sync + 'static {
     fn publish(&self, payload: &[u8]) -> Result<(), String>;
     /// (device, payload, published at in Unix ms) for every approved device that published one.
     fn read_all(&self) -> Result<Vec<(DeviceId, Vec<u8>, u64)>, String>;
+    /// Asks `to`, which can only call out, to dial this device on `alpn` (an item in the mailbox addressed to it; direct
+    /// messages through the server were cut, DESIGN-V2 §0). The answer is its connection, waited for by the link.
+    fn ask_to_dial(&self, _to: DeviceId, _alpn: &'static [u8]) -> Result<(), String> {
+        Err("no way to ask".into())
+    }
 }
 
 /// The files this device serves, by BLAKE3 hash (the picture index, stream P). The bytes served are hashed again by
@@ -129,6 +134,8 @@ pub struct Limits {
     /// A write (a reply, a piece of a blob) that makes no progress for this long ends its stream: a device that stops
     /// reading frees what it held.
     pub stall_timeout: Duration,
+    /// How long a request waits for a device that can only call out to call back once asked.
+    pub reverse_wait: Duration,
 }
 
 impl Default for Limits {
@@ -148,6 +155,7 @@ impl Default for Limits {
             handlers: 64,
             max_connections: 64,
             stall_timeout: Duration::from_secs(30),
+            reverse_wait: Duration::from_secs(30),
         }
     }
 }
@@ -210,6 +218,9 @@ pub enum LinkError {
     /// That device cannot be called (its firewall): it reaches this one when it needs to.
     #[error("that device only calls out")]
     OutboundOnly,
+    /// Both devices can only call out (their firewalls): no direct connection between them is possible.
+    #[error("both devices only call out")]
+    BothOutboundOnly,
     #[error("the request took too long")]
     Timeout,
     #[error("the request is larger than its kind allows")]
@@ -240,12 +251,14 @@ pub enum Reply {
 /// How a device is reached right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeerPath {
-    /// On the LAN or hole-punched: blobs can go.
-    Direct { rtt_ms: u32 },
+    /// On the LAN (`lan`: the other end's address is a private one) or hole-punched across the internet: blobs can go.
+    Direct { rtt_ms: u32, lan: bool },
     /// Only through a relay: small RPC only; the gallery says "direct connection not possible right now".
     Relayed { rtt_ms: u32 },
-    /// No connection now.
+    /// No connection now (none was needed, or it ended).
     Offline,
+    /// The last attempt to connect failed: "not possible right now".
+    Unreachable,
 }
 
 /// Whether other devices can connect to this one.
@@ -318,6 +331,8 @@ pub(crate) struct Inner {
     pub(crate) lookup: MemoryLookup,
     pub(crate) conns: Mutex<HashMap<DeviceId, Vec<Live>>>,
     usage: Mutex<HashMap<DeviceId, PeerUse>>,
+    /// When `reach_all` last tried a device it could not reach.
+    tried: Mutex<HashMap<DeviceId, Instant>>,
     handler_budget: Arc<Semaphore>,
     /// Bytes promised to downloads under way, so that two of them do not count the same free space.
     pub(crate) reserved: Mutex<u64>,
@@ -325,6 +340,8 @@ pub(crate) struct Inner {
     outbound_only: std::sync::atomic::AtomicBool,
     inbound_check: InboundCheck,
     republish: Arc<tokio::sync::Notify>,
+    /// Woken at every connection adopted: a request waiting for a device to call back.
+    adopted: tokio::sync::Notify,
     pub(crate) dialing: Mutex<HashMap<ConnKey, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) status: watch::Sender<LinkStatus>,
     pub(crate) limits: Limits,
@@ -447,12 +464,14 @@ impl Link {
             lookup,
             conns: Mutex::default(),
             usage: Mutex::default(),
+            tried: Mutex::default(),
             handler_budget: Arc::new(Semaphore::new(config.limits.handlers.max(1))),
             reserved: Mutex::new(0),
             relay_urls,
             outbound_only: std::sync::atomic::AtomicBool::new(false),
             inbound_check: config.inbound,
             republish: Arc::new(tokio::sync::Notify::new()),
+            adopted: tokio::sync::Notify::new(),
             dialing: Mutex::default(),
             status: watch::Sender::new(LinkStatus::default()),
             uploads: Semaphore::new(config.limits.uploads.max(1)),
@@ -533,6 +552,40 @@ impl Link {
     /// Closes the connections to `peer` (they are made again at the next request; a blob transfer resumes).
     pub fn disconnect(&self, peer: DeviceId) {
         self.inner.close_all(peer, iroh::endpoint::VarInt::from_u32(0), b"disconnected");
+    }
+
+    /// Dials `peer` on `alpn` in the background (asked by `peer` through the mailbox: it can only be reached that way).
+    pub fn dial_back(&self, peer: DeviceId, alpn: &'static [u8]) {
+        let inner = self.inner.clone();
+        locked(&self.inner.tasks).push(tokio::spawn(async move {
+            let _ = inner.connection(peer, alpn).await;
+        }));
+    }
+
+    /// Makes sure there is a connection to every approved device that can be reached, so that the status says how each
+    /// is reached (and events can flow). Devices already connected cost nothing; one whose last try failed is tried
+    /// again at most every `again`.
+    pub fn reach_all(&self, again: Duration) {
+        let inner = self.inner.clone();
+        locked(&self.inner.tasks).push(tokio::spawn(async move {
+            let peers: Vec<DeviceId> = inner.peers.approved().into_iter().filter(|p| *p != inner.endpoint.id()).collect();
+            for peer in peers {
+                if inner.open_connection(&(peer, wire::ALPN_RPC)).is_some() {
+                    continue;
+                }
+                let tried = locked(&inner.tried).get(&peer).copied();
+                if tried.is_some_and(|t| t.elapsed() < again) {
+                    continue;
+                }
+                locked(&inner.tried).insert(peer, Instant::now());
+                let i = inner.clone();
+                tokio::spawn(async move {
+                    if i.connection(peer, wire::ALPN_RPC).await.is_ok() {
+                        locked(&i.tried).remove(&peer);
+                    }
+                });
+            }
+        }));
     }
 
     /// The open connections to `peer` the link holds (one per protocol is the rule).
@@ -750,7 +803,7 @@ impl Inner {
             self.read_signalling(false).await;
         }
         if self.status.borrow().outbound_only_peers.contains(&peer) {
-            return Err(LinkError::OutboundOnly);
+            return self.reverse(peer, alpn).await;
         }
         let mut tried_mailbox = false;
         loop {
@@ -761,8 +814,54 @@ impl Inner {
                     tried_mailbox = true;
                     self.read_signalling(true).await;
                 }
-                Ok(Err(_)) => return Err(LinkError::Unreachable),
-                Err(_) => return Err(LinkError::Timeout),
+                Ok(Err(_)) => {
+                    self.unreachable(peer);
+                    return Err(LinkError::Unreachable);
+                }
+                Err(_) => {
+                    self.unreachable(peer);
+                    return Err(LinkError::Timeout);
+                }
+            }
+        }
+    }
+
+    /// A dial that failed: "not possible right now", unless a connection to that device is up anyway.
+    fn unreachable(&self, peer: DeviceId) {
+        let up = locked(&self.conns).get(&peer).is_some_and(|l| l.iter().any(|c| c.conn.close_reason().is_none()));
+        if !up {
+            self.set_path(peer, PeerPath::Unreachable);
+        }
+    }
+
+    /// `peer` can only call out: it is asked to call this device on `alpn` — over its RPC connection when there is one
+    /// (a working RPC connection serves blobs this way too), else through the mailbox — and its call is waited for.
+    async fn reverse(self: &Arc<Self>, peer: DeviceId, alpn: &'static [u8]) -> Result<Connection, LinkError> {
+        if self.outbound_only.load(Ordering::Relaxed) {
+            // Neither can be called: no direct connection without a relay (LINK.md, "Outbound-only").
+            self.set_path(peer, PeerPath::Unreachable);
+            return Err(LinkError::BothOutboundOnly);
+        }
+        let key = (peer, alpn);
+        let rpc = (alpn != wire::ALPN_RPC).then(|| self.open_connection(&(peer, wire::ALPN_RPC))).flatten();
+        let asked = match rpc {
+            Some(conn) => rpc::ask_on(self, &conn, wire::DIAL, &[wire::alpn_code(alpn)]).await.is_ok(),
+            None => {
+                let signalling = self.signalling.clone();
+                tokio::task::spawn_blocking(move || signalling.ask_to_dial(peer, alpn)).await.is_ok_and(|r| r.is_ok())
+            }
+        };
+        if !asked {
+            return Err(LinkError::OutboundOnly);
+        }
+        let deadline = tokio::time::Instant::now() + self.limits.reverse_wait;
+        loop {
+            let woken = self.adopted.notified();
+            if let Some(c) = self.open_connection(&key) {
+                return Ok(c);
+            }
+            if tokio::time::timeout_at(deadline, woken).await.is_err() {
+                return self.open_connection(&key).ok_or(LinkError::OutboundOnly);
             }
         }
     }
@@ -823,6 +922,7 @@ impl Inner {
             }
         }
         let kept = kept?;
+        self.adopted.notify_waiters();
         if kept.stable_id() == conn.stable_id() {
             let weak = Arc::downgrade(self);
             let serve = tokio::spawn(rpc::serve(weak.clone(), conn.clone(), alpn));
@@ -920,6 +1020,14 @@ async fn publish_addresses(inner: std::sync::Weak<Inner>, interval: Duration, re
     }
 }
 
+/// An address of the local network (or this computer): the other device is "on your network".
+fn private(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}
+
 /// Up to `max`, from `seed` and the time: spreads the devices' refreshes.
 fn jitter(max: Duration, seed: &[u8]) -> Duration {
     let mut h = blake3::Hasher::new();
@@ -938,7 +1046,11 @@ async fn follow_paths(inner: std::sync::Weak<Inner>, conn: Connection) {
         let path = list.iter().find(|p| p.is_selected()).map_or(PeerPath::Offline, |p| {
             let rtt_ms = p.rtt().as_millis().min(u32::MAX as u128) as u32;
             if p.is_ip() {
-                PeerPath::Direct { rtt_ms }
+                let lan = match p.remote_addr() {
+                    TransportAddr::Ip(a) => private(a.ip()),
+                    _ => false,
+                };
+                PeerPath::Direct { rtt_ms, lan }
             } else {
                 PeerPath::Relayed { rtt_ms }
             }

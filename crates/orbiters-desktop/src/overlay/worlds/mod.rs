@@ -770,6 +770,16 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
     }
 
+    /// A trackpad's scroll over the side panel, in its units: the list goes with the fingers, one to one; over a capture shown large, it zooms as the wheel does.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn scroll_points(&mut self, by: f32) {
+        if let (Some((_, view)), Some(panel::Target::Hero)) = (&self.live, self.panel.hover) {
+            view.zoom(by / 40.0);
+        } else {
+            self.panel.scroll_by(-by);
+        }
+    }
+
     /// The same as [`Worlds::act`] with no SteamVR: nothing can be shown around the person, so a capture opens in the Orbiters window, and what only the view has does nothing.
     fn act_alone(&mut self, actions: Vec<Action>, entries: &[Entry]) {
         let headset = self.status().headset;

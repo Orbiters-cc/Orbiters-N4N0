@@ -31,7 +31,7 @@ use orbiters_core::app_log::OrLog as _;
 use super::desk_shared::{self, hit, Clicks, Hints, Presence};
 use super::detect::{MenuKey, Seen, Watcher};
 use super::zones::{self, Around, Zone};
-use super::Panels;
+use super::{Panels, Scrolled};
 use crate::backend::Ctl;
 use crate::ipc::{Client, Endpoint, Role};
 use crate::state::{OrbitNeeds, OrbitPointing, OrbitStatus, Snapshot};
@@ -45,7 +45,7 @@ use keyboard::{Keys, Source};
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEventMask, NSEventModifierFlags, NSEventType, NSWorkspace};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEventMask, NSEventModifierFlags, NSEventPhase, NSEventType, NSWorkspace};
 use objc2_foundation::{NSActivityOptions, NSDate, NSDefaultRunLoopMode, NSNotification, NSProcessInfo};
 use orbiters_i18n::mark;
 use panel::{Arrow, Hold, Layer, PanelWindow, Pill, RestRing};
@@ -160,6 +160,8 @@ enum Heard {
     Button(bool),
     /// The scroll wheel, in notches.
     Wheel(f32),
+    /// A trackpad's scroll (or a mouse's that says points), in points, and what of it this is.
+    Precise(Vec2, Scrolled),
     Key { code: u16, down: bool, command: bool, control: bool, modifiers: u32 },
 }
 
@@ -418,6 +420,8 @@ pub struct Desk {
     leaving: Option<Instant>,
     arrow: Arrow,
     given_back: bool,
+    /// A trackpad's points heard on a page, summed (what the lab compares with what it posted).
+    precise_heard: f32,
     /// An accent typed and waiting for its letter.
     dead: u32,
     clicks: Clicks,
@@ -498,6 +502,7 @@ impl Desk {
             leaving: None,
             arrow: Arrow::default(),
             given_back: false,
+            precise_heard: 0.0,
             dead: 0,
             clicks: Clicks::start(),
             said: None,
@@ -542,11 +547,21 @@ impl Desk {
             match event.r#type() {
                 NSEventType::LeftMouseDown => out.push(Heard::Button(true)),
                 NSEventType::LeftMouseUp => out.push(Heard::Button(false)),
-                NSEventType::ScrollWheel => {
-                    let dy = event.scrollingDeltaY();
-                    // A trackpad says points, a wheel its lines.
-                    out.push(Heard::Wheel((if event.hasPreciseScrollingDeltas() { dy / 40.0 } else { dy }) as f32));
+                NSEventType::ScrollWheel if event.hasPreciseScrollingDeltas() => {
+                    // A trackpad says points, and whether the fingers are on it or macOS's momentum goes on after them.
+                    let (phase, momentum) = (event.phase(), event.momentumPhase());
+                    let over = NSEventPhase::Ended | NSEventPhase::Cancelled;
+                    let how = if !momentum.is_empty() {
+                        if momentum.intersects(over) { Scrolled::Over } else { Scrolled::Momentum }
+                    } else if phase.intersects(over) {
+                        Scrolled::Lifted
+                    } else {
+                        Scrolled::Fingers
+                    };
+                    out.push(Heard::Precise(vec2(event.scrollingDeltaX() as f32, event.scrollingDeltaY() as f32), how));
                 }
+                // A wheel says its lines.
+                NSEventType::ScrollWheel => out.push(Heard::Wheel(event.scrollingDeltaY() as f32)),
                 kind @ (NSEventType::KeyDown | NSEventType::KeyUp) => {
                     let flags = event.modifierFlags();
                     let has = |f| flags.contains(f);
@@ -904,6 +919,17 @@ impl Desk {
                 }
                 Heard::Wheel(notches) if active && pushed.is_none() => self.panels.wheel(notches),
                 Heard::Wheel(_) => {}
+                // In the page's units: what is under the fingers stays under them.
+                Heard::Precise(by, how) if active && pushed.is_none() => {
+                    self.precise_heard += by.y;
+                    let unit = self.panels.takeover_place.map_or(1.0, |p| p.unit);
+                    self.panels.scroll_precise(by * (game.scale as f32 / unit), how, now);
+                }
+                Heard::Precise(_, how) => {
+                    if how == Scrolled::Over {
+                        self.panels.scroll_precise(Vec2::ZERO, how, now);
+                    }
+                }
                 Heard::Key { code, down, command, control, modifiers } => self.key(code, down, command, control, modifiers),
             }
         }
@@ -923,7 +949,9 @@ impl Desk {
         }
         let moving = self.mouse && self.moved.is_some_and(|t| now.duration_since(t) < MOVED_FOR);
         let quick = self.hold.held() || looking && self.watcher.look_every(now).is_zero() || self.panels.busy() || moving || pushed.is_some() || !moves.is_empty() && open == Some(Around::Wheel);
-        self.end(now, if quick { TURN } else { REST })
+        // A trackpad's scroll and its momentum: a page at each of the display's frames, and back to rest after.
+        let wait = if self.panels.gliding() { panel::frame_interval(self.mtm, &game) } else if quick { TURN } else { REST };
+        self.end(now, wait)
     }
 
     /// Takes the keyboard or gives it back as [`Pointing`] says, and puts the pointer on the parts once the engine let it go.

@@ -2,7 +2,7 @@
 //!
 //! - `frames <testdata> <out> <width> <height>` writes `wheel.bgra`, `qm.bgra`, `none.bgra`, `beside.bgra` and `camera.bgra`: pictures of that size with the real frames of VRChat's menus in their places.
 //! - `desk <launcher's process> [<the engine's host folder>]` turns the overlay's loop over the window of that process's window server, with a keyboard read from its standard input: `press esc|r|option|1..9`,
-//!   `let go ...`, `button down|up`, `scroll` (a notch of the wheel), `point <zone>` (the pointer over that part, while the keyboard is ours), `click`, `type <code>`, `say`, `cpu`, `quit`. Each change of what it
+//!   `let go ...`, `button down|up`, `scroll` (a notch of the wheel), `fill instances <n>`, `trace`, `point <zone>` (the pointer over that part, while the keyboard is ours), `click`, `type <code>`, `say`, `cpu`, `quit`. Each change of what it
 //!   does, and each `say`, is a line of JSON on its standard output.
 //! - `picture <window> <process> <width> <height> <out.png>`: one look's picture of a window.
 
@@ -340,6 +340,7 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
     let began = Instant::now();
     let mut last = String::new();
     let (mut cpu_at, mut cpu_was, mut turns) = (Instant::now(), cpu(), 0u64);
+    let mut trace: Vec<(f64, f32, u64, bool, f32)> = Vec::new();
     loop {
         loop {
             let line = match rx.try_recv() {
@@ -393,6 +394,18 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                     println!("{}", serde_json::json!({ "top": whose }));
                 }
                 ["scale"] => println!("{}", serde_json::json!({ "scale": desk.last.map(|g| g.scale) })),
+                // N4N0's list of visits, so long that the Instances sheet scrolls.
+                ["fill", "instances", n] => {
+                    let n: u64 = n.parse()?;
+                    let rows = (0..n).map(|i| orbiters_n4n0_core::menu::InstanceRow { location: format!("wrld_{i}:1"), world: format!("World {i}"), at: 1_700_000_000 + i }).collect();
+                    desk.panels.stage.host.menu.set_instances(rows, true, "");
+                }
+                // Each turn since the last `trace` while a sheet is up: its time, where the sheet's list is, the parts' pictures given to macOS so far, whether a trackpad's
+                // scroll runs, the trackpad's points heard so far; and how many pixels a unit of the page is, and a point.
+                ["trace"] => {
+                    let unit = desk.panels.takeover_place.map(|p| p.unit);
+                    println!("{}", serde_json::json!({ "trace": { "rows": std::mem::take(&mut trace), "unit": unit, "scale": desk.last.map(|g| g.scale) } }));
+                }
                 ["client"] => println!("{}", serde_json::json!({ "client": desk.last.map(|g| [g.client().x, g.client().y]) })),
                 // The pointer over the control of a part that does `action`, as macOS' own pointer goes.
                 ["control", zone, action] => println!("{}", serde_json::json!({ "pointed": control(&mut desk, zone, action) })),
@@ -445,6 +458,9 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
         }
         let next = desk.turn();
         turns += 1;
+        if desk.panels.sheet_open() && trace.len() < 20_000 {
+            trace.push((began.elapsed().as_secs_f64(), desk.panels.facts.gallery_scroll, desk.windows.painted, desk.panels.gliding(), desk.precise_heard));
+        }
         for what in std::mem::take(&mut *stub.said.locked()) {
             println!("{}", serde_json::json!({ "at": began.elapsed().as_secs_f64(), "said": what }));
         }

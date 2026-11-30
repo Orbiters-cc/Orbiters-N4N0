@@ -1803,36 +1803,6 @@ impl Controller {
         }
     }
 
-    /// A T-pose calibration from the overlay: kept for the next sessions, and added to the running one.
-    pub fn calibrated(self: &Shared, calibration: Calibration) {
-        let stored = StoredCalibration { utc_ms: unix_ms(), calibration };
-        let info = calibration_info(&stored);
-        *self.calibration.locked() = Some(stored.clone());
-        self.update(|s| s.steamvr.calibration = Some(info.clone()));
-        if self.is_capturing() {
-            if let Err(e) = self.send(&WorkerCommand::Calibration { calibration: Box::new(stored.calibration.clone()) }) {
-                log_warn!("calibration to the worker: {e:#}", e = e);
-            }
-        }
-        self.notify(NoticeKind::Success, tr!("Calibrated: eyes at {eyes} m, hands {hands} m apart.", eyes = format!("{:.2}", info.head_height_m), hands = format!("{:.2}", info.arm_span_m)));
-        if cfg!(test) {
-            return;
-        }
-        let ctl = self.clone();
-        std::thread::spawn(move || {
-            // Written whole: a crash or a power cut leaves the last calibration or this one.
-            let path = calibration_file();
-            let r = path
-                .parent()
-                .map(std::fs::create_dir_all)
-                .unwrap_or(Ok(()))
-                .and_then(|_| orbiters_core::write_atomic(&path, &serde_json::to_vec_pretty(&stored).unwrap_or_default()));
-            if let Err(e) = r {
-                ctl.notify(NoticeKind::Error, tr!("Could not keep the calibration: {error}", error = e));
-            }
-        });
-    }
-
     /// The overlay process connected or left (with it, whether the headset is worn is unknown).
     /// What the panels around VRChat's menus say of themselves, for Settings.
     pub fn set_orbit_status(self: &Shared, status: crate::state::OrbitStatus) {

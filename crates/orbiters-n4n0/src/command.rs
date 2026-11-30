@@ -16,6 +16,9 @@ pub enum MenuHolder {
     Panels,
     Window,
     Screen,
+    /// The window's Home as SteamVR's dashboard tab shows it (batch 1130 P): its own holder, so that the window's Home and
+    /// the tab never let go of each other's scanner or friends.
+    Dashboard,
 }
 
 /// The first identity epoch of a runtime (anonymous, before any account is read). Epochs only grow from it: 0 is never

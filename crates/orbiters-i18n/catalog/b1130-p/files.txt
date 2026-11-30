@@ -1,0 +1,2 @@
+# Batch 1130 stream P: SteamVR's dashboard tab is the window's Home; the files it adds.
+crates/orbiters-desktop/src/overlay/tab.rs

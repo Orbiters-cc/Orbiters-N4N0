@@ -32,6 +32,7 @@ use orbiters_ui::{toast, widgets};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod dashboard;
 mod floating;
 mod orbit;
 mod gallery_layouts;
@@ -2674,6 +2675,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         None => None,
     };
     let mut gpu = if layers.is_some() { None } else { Some(Offscreen::new()?) };
+    // The SteamVR dashboard's tab, the window's Home: its scenes beside the window's (batch 1130 P).
+    if let (Some("dashboard"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
+        return dashboard::shots(gpu, &out, &scenarios, scale);
+    }
     let mut missing = std::collections::BTreeSet::new();
     for (at, mut sc) in scenarios.into_iter().enumerate() {
         if layers.is_some_and(|(n, of)| at % of != n) {
@@ -3985,7 +3990,6 @@ impl crate::backend::Backend for Still {
     fn maps(&self) -> Option<crate::state::MapsMine> {
         None
     }
-    fn calibrated(&self, _calibration: orbiters_contracts::performance::calibration::Calibration) {}
     fn frames(&self, _chunk: crate::state::FrameChunk) {}
     fn headset(&self, _in_use: bool) {}
     fn walk_boost(&self, _strength: f32) {}
@@ -3994,165 +3998,17 @@ impl crate::backend::Backend for Still {
     fn quit(&self) {}
 }
 
-/// A body in a T-pose (or with the arms down) for the overlay's calibration shots.
-struct StandInBody {
-    t_pose: bool,
-}
-
-impl crate::overlay::ui::Poses for StandInBody {
-    fn read(&mut self) -> (Vec<orbiters_contracts::performance::tracking::Device>, Vec<orbiters_contracts::performance::tracking::Sample>) {
-        use orbiters_contracts::performance::tracking::{flags, Device, DeviceClass, Sample};
-        // A T-pose (the right hand a little higher), or the arms down with one hand raised.
-        let (hy, hx, dy) = if self.t_pose { (1.42, 0.68, 0.03) } else { (0.9, 0.3, 0.2) };
-        let at = |device: u8, position: [f32; 3]| Sample { device, flags: flags::POSE_VALID, position, rotation: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
-        let device = |class, role: &str, serial: &str| Device { class, role: role.into(), serial: serial.into(), ..Default::default() };
-        (
-            vec![
-                device(DeviceClass::Hmd, "head", "HMD"),
-                device(DeviceClass::Controller, "left_hand", "L"),
-                device(DeviceClass::Controller, "right_hand", "R"),
-                device(DeviceClass::Tracker, "waist", "T1"),
-                device(DeviceClass::Tracker, "left_foot", "T2"),
-                device(DeviceClass::Tracker, "right_foot", "T3"),
-            ],
-            vec![
-                at(0, [0.0, 1.63, 0.0]),
-                at(1, [-hx, hy, 0.0]),
-                at(2, [hx, hy + dy, 0.0]),
-                at(3, [0.02, 0.98, 0.02]),
-                at(4, [-0.13, 0.09, 0.03]),
-                at(5, [0.13, 0.09, 0.03]),
-            ],
-        )
-    }
-}
-
-/// `--only overlay`: the SteamVR dashboard tab in several states, painted on the CPU as SteamVR gets it.
+/// `--only overlay`: N4N0's menu in the play space as the overlay paints it. (The dashboard tab, the window's Home since batch
+/// 1130 P, is `--only dashboard`.)
 fn overlay_shots(out: &std::path::Path, settings: &Settings) -> anyhow::Result<()> {
-    use crate::overlay::ui::{OverlayUi, SIZE};
-    use crate::state::CalibrationInfo;
     let sessions = controller::list_sessions(&settings.sessions_dir);
     let mut idle = idle_snapshot(settings, &sessions);
     idle.steamvr.running = true;
     idle.steamvr.overlay = true;
     idle.osc.vrchat_found = true;
     idle.osc.values = 214;
-    idle.settings.performance.record_mic = true;
-    *idle.mics = vec![orbiters_core::protocol::AudioDeviceInfo { id: "1".into(), name: "Microphone (Valve Index)".into(), default: true }];
-    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-    idle.steamvr.calibration = Some(CalibrationInfo { head_height_m: 1.63, arm_span_m: 1.41, devices: 6, utc_ms: now_ms - 7 * 60_000 });
-    let mut recording = idle.clone();
-    recording.capture.state = CaptureState::Recording;
-    recording.capture.source = Some("Spout: VRChat".into());
-    recording.settings.performance.record_game_audio = true;
-    recording.vrchat.running = true;
-    recording.capture.stats = Some(CaptureStats {
-        frames: 5_412,
-        strip_ok: 5_410,
-        elapsed_s: 94.0,
-        parameter_changes: 48_210,
-        mic_level: Some(0.42),
-        game_level: Some(0.18),
-        tracking_connected: Some(true),
-        tracking_devices: 6,
-        tracking_samples: 50_760,
-        skeleton_frames: 4_050,
-        ..Default::default()
-    });
     let mut talking = n4n0_snapshot(&with_account(&idle, crate::state::AccountState::SignedIn { username: "Desktop Tester".into() }, None));
     talking.vrchat.running = true;
-    let mut listening = talking.clone();
-    listening.n4n0.listening = true;
-    listening.n4n0.voice.level = 0.55;
-    let calling = with_calls(&talking, true);
-    let mut walking = talking.clone();
-    walking.vrchat.world.in_world = true;
-    walking.settings.walk_boost.enabled = true;
-    walking.settings.walk_boost.strength = 0.35;
-    // (name, snapshot, calibration: (T-pose held, started at this time; the last frame is at 1.48 s)).
-    type Shot<'a> = (&'a str, &'a Snapshot, Option<(bool, f64)>);
-    let shots: [Shot; 9] = [
-        ("overlay-n4n0-call", &calling, None),
-        ("overlay-walk", &walking, None),
-        ("overlay-n4n0", &talking, None),
-        ("overlay-n4n0-listening", &listening, None),
-        ("overlay-idle", &idle, None),
-        ("overlay-recording", &recording, None),
-        ("overlay-countdown", &idle, Some((true, 0.0))),
-        ("overlay-holding", &idle, Some((false, -2.0))),
-        ("overlay-calibrated", &idle, Some((true, -3.0))),
-    ];
-    for (name, snap, calibrate) in shots {
-        let ctx = egui::Context::default();
-        orbiters_ui::install(&ctx);
-        let backend: Ctl = std::sync::Arc::new(Still);
-        let mut ui_state = OverlayUi::default();
-        if name.starts_with("overlay-n4n0") {
-            ui_state.page = crate::overlay::ui::Page::N4n0;
-        }
-        if name == "overlay-walk" {
-            ui_state.page = crate::overlay::ui::Page::Walk;
-        }
-        let mut body = StandInBody { t_pose: calibrate.is_some_and(|(t_pose, _)| t_pose) };
-        let mut sw = crate::overlay::painter();
-        let frames = 90;
-        let mut image = Vec::new();
-        for f in 0..frames {
-            let t = f as f64 / 60.0;
-            if let (Some((_, start)), 0) = (calibrate, f) {
-                ui_state.start_calibration(start, &mut body);
-                // The dashboard closes: the countdown starts at once.
-                ui_state.tick(start, false, &mut body, &backend);
-            }
-            ui_state.tick(t, false, &mut body, &backend);
-            let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)), time: Some(t), ..Default::default() };
-            input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(1.0), focused: Some(true), ..Default::default() });
-            let mut full = ctx.run_ui(input, |ui| ui_state.show(ui, snap, &backend, &mut body));
-            sw.set_textures(&mut full.textures_delta);
-            if f == frames - 1 {
-                let prims = ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
-                let started = std::time::Instant::now();
-                image = sw.paint(&prims, full.pixels_per_point, orbiters_ui::theme::ink_950()).to_vec();
-                let vertices: usize = prims
-                    .iter()
-                    .map(|p| match &p.primitive {
-                        egui::epaint::Primitive::Mesh(m) => m.vertices.len(),
-                        _ => 0,
-                    })
-                    .sum();
-                println!("{name}: painted in {:.1} ms ({} meshes, {vertices} vertices)", started.elapsed().as_secs_f64() * 1000.0, prims.len());
-            }
-            sw.free_textures(&mut full.textures_delta);
-        }
-        let img = egui::ColorImage::from_rgba_premultiplied([SIZE.x as usize, SIZE.y as usize], &image);
-        let path = out.join(format!("{name}.png"));
-        save_png(&path, &img)?;
-        println!("{}", path.display());
-
-        // The mirror and the hand targets as they stand in the play space at the last frame (on a dark ground,
-        // as the play space usually is behind them).
-        if calibrate.is_some() {
-            use crate::overlay::calibration::{self, MIRROR_PX, TARGET_PX};
-            let t = (frames - 1) as f64 / 60.0;
-            let cal = &ui_state.calibrator;
-            let mut canvas = crate::overlay::Canvas::new(MIRROR_PX[0], MIRROR_PX[1]);
-            let mut rgba = Vec::new();
-            for _ in 0..2 {
-                rgba = canvas.paint(t, |p| calibration::paint_mirror(p, cal, t)).to_vec();
-            }
-            let mirror = name.replace("overlay-", "mirror-");
-            save_png(&out.join(format!("{mirror}.png")), &over_ground(&rgba, MIRROR_PX[0], MIRROR_PX[1]))?;
-            let mut canvas = crate::overlay::Canvas::new(TARGET_PX, TARGET_PX);
-            for (i, label) in ["L", "R"].into_iter().enumerate() {
-                let on = cal.hand_on_target(i);
-                for _ in 0..2 {
-                    rgba = canvas.paint(t, |p| calibration::paint_target(p, label, on, t)).to_vec();
-                }
-                save_png(&out.join(format!("{}-target-{label}.png", mirror)), &over_ground(&rgba, TARGET_PX, TARGET_PX))?;
-            }
-            println!("{}", out.join(format!("{mirror}.png")).display());
-        }
-    }
     overlay_menu_shots(out, &talking)
 }
 
@@ -4347,32 +4203,6 @@ fn with_calls(snap: &Snapshot, ringing: bool) -> Snapshot {
 mod dashboard_tests {
     use super::*;
 
-    /// The SteamVR dashboard as it is painted, settled: its pixels.
-    fn dashboard(snap: &Snapshot) -> Vec<u8> {
-        use crate::overlay::ui::{OverlayUi, SIZE};
-        let ctx = egui::Context::default();
-        orbiters_ui::install(&ctx);
-        let backend: Ctl = std::sync::Arc::new(Still);
-        let mut ui_state = OverlayUi::default();
-        let mut body = StandInBody { t_pose: false };
-        let mut sw = crate::overlay::painter();
-        let mut image = Vec::new();
-        for f in 0..90 {
-            let t = f as f64 / 60.0;
-            ui_state.tick(t, false, &mut body, &backend);
-            let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)), time: Some(t), ..Default::default() };
-            input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(1.0), focused: Some(true), ..Default::default() });
-            let mut full = ctx.run_ui(input, |ui| ui_state.show(ui, snap, &backend, &mut body));
-            sw.set_textures(&mut full.textures_delta);
-            if f == 89 {
-                let prims = ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
-                image = sw.paint(&prims, full.pixels_per_point, orbiters_ui::theme::ink_950()).to_vec();
-            }
-            sw.free_textures(&mut full.textures_delta);
-        }
-        image
-    }
-
     /// Verify2-r21 M5: every frame of every scene, laid out: what shows over the page and takes a press or a key said so as
     /// it was shown. In a process of its own (this same executable, [`the_layers_walk`]): the screenshots' private folders
     /// stand for a whole process.
@@ -4481,20 +4311,5 @@ mod dashboard_tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    }
-
-    /// Enzo (F15): with nothing to stop, the dashboard's recorder starts nothing, and its button looks so: no bright red dot that reads as Record.
-    #[test]
-    fn the_dashboard_s_record_button_looks_disabled_with_nothing_to_stop() {
-        let mut idle = idle_snapshot(&Settings::default(), &[]);
-        idle.steamvr.running = true;
-        idle.steamvr.overlay = true;
-        let rec = orbiters_ui::theme::REC;
-        let reddish = |image: &[u8]| image.chunks_exact(4).filter(|p| (p[0] as i32 - rec.r() as i32).abs() < 40 && (p[1] as i32 - rec.g() as i32).abs() < 40 && (p[2] as i32 - rec.b() as i32).abs() < 40).count();
-        assert!(reddish(&dashboard(&idle)) < 40, "a record-red dot on a button that does nothing");
-        // Recording, its Stop is live and red as ever.
-        let mut recording = idle.clone();
-        recording.capture.state = CaptureState::Recording;
-        assert!(reddish(&dashboard(&recording)) > 40, "the live recorder lost its colour");
     }
 }

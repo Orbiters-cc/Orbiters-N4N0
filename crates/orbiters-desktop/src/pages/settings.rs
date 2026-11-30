@@ -1123,8 +1123,7 @@ fn performance_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, mi
     let perf_sub = match (&vr.calibration, vr.running) {
         (Some(c), _) => tr!("Calibrated: eyes at {height} m, hands {span} m apart", height = format!("{:.2}", c.head_height_m), span = format!("{:.2}", c.arm_span_m)),
         _ if snap.vrchat.running => tr("No T-pose needed in VRChat: it sends its head and hand poses").into(),
-        (None, true) => tr("SteamVR is running: calibrate in the Orbiters tab of its dashboard").into(),
-        (None, false) => tr("What a session records besides the frames").into(),
+        (None, _) => tr("What a session records besides the frames").into(),
     };
     section(ui, cx, index, icons::PERSON_ARMS_SPREAD, tr("Performance"), Some(&perf_sub), |ui| {
         widgets::field(
@@ -1187,7 +1186,7 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
     let mut apply = false;
     section(ui, cx, index, icons::VIRTUAL_REALITY, tr(registry::CARD_HEADSET), Some(tr("What Orbiters adds to SteamVR while you play")), |ui| {
         let tab = match (vr.running, vr.overlay) {
-            (true, true) => tr("Orbiters is in SteamVR's dashboard: record and calibrate without leaving VR."),
+            (true, true) => tr("Orbiters is in SteamVR's dashboard: your Home, without leaving VR."),
             (true, false) => tr("SteamVR is running; the tab appears in a moment."),
             (false, _) => tr("Orbiters as a tab in SteamVR's dashboard while SteamVR runs."),
         };

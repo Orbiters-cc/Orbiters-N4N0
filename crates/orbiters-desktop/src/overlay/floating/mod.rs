@@ -1,41 +1,39 @@
-//! Orbiters beside VRChat in the play space (docs/floating-overlay.md): the floating panel ([`panel`], the SteamVR tab's
-//! interface on an overlay that is no dashboard overlay, opened by the tab's Float button), the watch on a wrist that
-//! opens and closes N4N0's menu ([`watch`]), and the controllers' own lasers that use them and N4N0's menu in the play
-//! space ([`laser`], [`input`]).
+//! Orbiters beside VRChat in the play space (docs/floating-overlay.md): the watch on a wrist that opens and closes N4N0's
+//! menu ([`watch`]), the menu mismatch strip beside it ([`strip`]), the band before the eyes ([`prompt`]), and the
+//! controllers' own lasers that use them and N4N0's menu in the play space ([`laser`], [`input`]). (The floating panel, the
+//! old dashboard tab's pages opened by its Float button, went with those pages in batch 1130 P: the tab is the window's
+//! Home now, `overlay::tab`. Its surface, [`input::PANEL`], is never offered.)
 //!
 //! SteamVR's dashboard, and any overlay that turns SteamVR's laser mouse on, take the controllers from VRChat while
 //! they show. These take nothing: SteamVR gives the overlay's actions (each hand's tip, trigger and grip,
-//! [`crate::overlay::actions`]) to VRChat as well, and only a laser on the panel, its bar, N4N0's menu or the watch
+//! [`crate::overlay::actions`]) to VRChat as well, and only a laser on N4N0's menu, the watch, the strip or the band
 //! does anything here. A trigger pulled there reaches VRChat too, as it always does. N4N0's menu gets the lasers as
 //! the mouse events SteamVR's laser would send it ([`MouseSurfaces`], `Overlay::inject_event`).
 //!
 //! Every turn costs one read of the poses (predicted to when the turn's changes light the displays) while the watch is
-//! on or the panel open, the actions only while there is something to point at, and SteamVR calls only for what moved:
-//! the panel paints as the tab does, the watch and the bar when their hover changes, the lasers' pictures once.
+//! on or something is up, the actions only while there is something to point at, and SteamVR calls only for what moved:
+//! the watch and the strip when their hover changes, the lasers' pictures once.
 
 pub mod input;
 pub mod laser;
-pub mod panel;
 pub mod prompt;
 pub mod space;
 pub mod strip;
 pub mod watch;
 
 use super::actions::Actions;
-use super::ui::{OverlayUi, Poses};
 use super::Presenter;
 use crate::backend::Ctl;
 use crate::state::Snapshot;
-use input::{HandIn, Interaction, Outcome, Surface, Target, Targets, MENU, PANEL, SURFACES};
+use input::{HandIn, Interaction, Outcome, Surface, Target, Targets, MENU, SURFACES};
 use orbiters_core::settings::Hand;
 use orbiters_openvr::{self as vr, ControllerRole, Pose, Universe, MAX_DEVICES};
-use panel::{BarButton, Panel};
 use space::Quad;
 use std::sync::Arc;
 use std::time::Instant;
 use watch::Watch;
 
-/// What a turn of the overlay's loop hands the floating panel.
+/// What a turn of the overlay's loop hands the watch, the strip, the band and the lasers.
 pub struct Cx<'a, 'o> {
     pub overlay: &'a vr::Overlay<'o>,
     pub steamvr: &'a vr::Client,
@@ -200,7 +198,6 @@ fn band_says(said: &mut Option<u64>, showing: Option<u64>) -> Option<Option<u64>
 }
 
 pub struct Floating {
-    panel: Panel,
     watch: Watch,
     /// The menu mismatch strip (none when SteamVR would not make its overlay).
     strip: Option<strip::Strip>,
@@ -220,11 +217,7 @@ pub struct Floating {
     /// The headset's frame and its photons' delay after a vsync, for the poses' prediction (read once).
     timing: Option<(f32, f32)>,
     last_turn: Option<Instant>,
-    /// The width the settings last said (the bar's own change stands until the settings echo it).
-    width_seen: Option<f32>,
-    /// The bar's button just pressed, lit for a moment.
-    bar_pressed: Option<(BarButton, Instant)>,
-    /// Nothing of it shows (the watch off, the panel closed): the last turn put everything away.
+    /// Nothing of it shows (the watch off, nothing up): the last turn put everything away.
     resting: bool,
     /// Something of it could be pointed at, or is held, as of the last turn.
     reachable: bool,
@@ -233,7 +226,6 @@ pub struct Floating {
 impl Floating {
     pub fn new(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
         Ok(Self {
-            panel: Panel::new(overlay, key)?,
             watch: Watch::new(overlay, key)?,
             strip: strip::Strip::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
             prompt: prompt::Prompt::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
@@ -246,15 +238,12 @@ impl Floating {
             mouse: MouseSurfaces::default(),
             timing: None,
             last_turn: None,
-            width_seen: None,
-            bar_pressed: None,
             resting: false,
             reachable: false,
         })
     }
 
     pub fn destroy(&self, overlay: &vr::Overlay) {
-        self.panel.destroy(overlay);
         self.watch.destroy(overlay);
         if let Some(strip) = &self.strip {
             strip.destroy(overlay);
@@ -281,15 +270,12 @@ impl Floating {
         ((frame - since).max(0.0) + photons).clamp(0.0, 0.05)
     }
 
-    /// One turn: the watch, the lasers, the pointers of the panel and of N4N0's menu, a grab, the bar's buttons, then
-    /// the panel's picture when something asked. `state` is the tab's interface, shared with the tab.
-    pub fn update(&mut self, cx: Cx<'_, '_>, state: &mut OverlayUi, poses: &mut dyn Poses) -> Turn {
+    /// One turn: the watch, the strip, the band, the lasers, the pointers of N4N0's menu and a grab of it.
+    pub fn update(&mut self, cx: Cx<'_, '_>) -> Turn {
         let settings = &cx.snap.settings.floating;
         let now = Instant::now();
         let dt = self.last_turn.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
         self.last_turn = Some(now);
-        let asked = state.take_float();
-        let was_open = self.panel.is_open();
         let mut turn = Turn::default();
         // The menu mismatch strip shows whenever its switch is on: the moments it is for are those where N4N0's menus are wrong.
         let strip_on = crate::mismatch::switches(&cx.snap.settings).buttons && self.strip.is_some();
@@ -311,7 +297,7 @@ impl Floating {
         // Or, the band still free, "No 3D picture of this world yet" (REQUEST13), never over a menu, our panel or SteamVR's
         // dashboard: held back while one is up (its time waits, a little).
         let notice = cx.snap.explorer.notice.clone().filter(|n| n.up(crate::controller::explorer::now_ms()) && band.is_none() && self.prompt.is_some());
-        let in_the_way = cx.menu_open || !cx.menu.is_empty() || cx.dashboard || self.panel.is_shown();
+        let in_the_way = cx.menu_open || !cx.menu.is_empty() || cx.dashboard;
         if let Some(n) = notice.as_ref().filter(|_| in_the_way) {
             if self.notice_held.is_none_or(|at| now.duration_since(at).as_secs_f32() >= 1.0) {
                 self.notice_held = Some(now);
@@ -340,20 +326,15 @@ impl Floating {
         } else if let Some(p) = self.prompt.as_mut().filter(|_| band.is_some()) {
             p.fit(cx.overlay, prompt::Face::Talk);
         }
-        if !settings.watch && !strip_on && band.is_none() && !self.panel.is_shown() && !asked && cx.menu.is_empty() {
+        if !settings.watch && !strip_on && band.is_none() && cx.menu.is_empty() {
             if !self.resting {
-                self.rest(cx.overlay, cx.presenter, state, cx.backend);
+                self.rest(cx.overlay, cx.presenter, cx.backend);
             }
             self.reachable = false;
             return turn;
         }
         self.resting = false;
         let mut clicked = false;
-        // The width chosen elsewhere (the window, another panel's bar).
-        if self.width_seen != Some(settings.width_m) {
-            self.width_seen = Some(settings.width_m);
-            self.panel.resize(cx.overlay, settings.width_m);
-        }
 
         let seconds = self.prediction(cx.steamvr);
         let mut poses_now = [Pose::default(); MAX_DEVICES];
@@ -363,12 +344,7 @@ impl Floating {
             .map(|role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < MAX_DEVICES && poses_now[d as usize].pose_is_valid));
         let grip = |hand: usize| devices[hand].map(|d| poses_now[d as usize].device_to_absolute);
 
-        // The tab's Float button: before the eyes (or where it was left, when that is before them).
-        if let (true, Some(head)) = (asked, head.as_ref()) {
-            self.panel.open(cx.overlay, panel::opening_place(head, settings), settings.width_m);
-        }
-
-        // The watch, unless it is off, its hand holds the panel or SteamVR's dashboard has the controllers.
+        // The watch, unless it is off, its hand holds the menu or SteamVR's dashboard has the controllers.
         let watch_right = settings.watch_hand == Hand::Right;
         let watch_hand = watch_right as usize;
         let watch_at = (settings.watch && !cx.dashboard && self.input.holding() != Some(watch_hand))
@@ -376,7 +352,7 @@ impl Floating {
             .flatten();
         let live = !cx.snap.settings.reduce_motion;
         let watch = self.watch.place(cx.overlay, watch_at, head.as_ref(), dt, live);
-        // The strip on the same wrist, beside it, unless that hand holds the panel or SteamVR's dashboard has the controllers.
+        // The strip on the same wrist, beside it, unless that hand holds the menu or SteamVR's dashboard has the controllers.
         let strip_at = (strip_on && !cx.dashboard && self.input.holding() != Some(watch_hand))
             .then(|| devices[watch_hand].zip(grip(watch_hand)).map(|(d, g)| (d, watch_right, g)))
             .flatten();
@@ -391,12 +367,8 @@ impl Floating {
         }
 
         // Who points at what.
-        let panel_targets = self.panel.targets();
-        if let Some(head) = head.as_ref().filter(|_| self.panel.is_open()) {
-            self.panel.face(cx.overlay, head);
-        }
-        self.reachable = panel_targets.is_some() || watch.is_some() || strip.is_some() || prompt.is_some() || self.input.holding().is_some();
-        let pointing = !cx.dashboard && cx.input_read && head.is_some() && (panel_targets.is_some() || watch.is_some() || strip.is_some() || prompt.is_some() || !cx.menu.is_empty());
+        self.reachable = watch.is_some() || strip.is_some() || prompt.is_some() || self.input.holding().is_some();
+        let pointing = !cx.dashboard && cx.input_read && head.is_some() && (watch.is_some() || strip.is_some() || prompt.is_some() || !cx.menu.is_empty());
         let outcome = match head.filter(|_| pointing) {
             Some(head) => {
                 let lasers = cx.actions.lasers(cx.steamvr, seconds);
@@ -406,21 +378,21 @@ impl Floating {
                     grip(i).map(|g| HandIn { grip: g, tip: lasers[i].unwrap_or(g), trigger: triggers[i], grab: grabs[i] })
                 });
                 let mut surfaces = [None; SURFACES];
-                surfaces[PANEL] = panel_targets.map(|t| Surface { quad: t.0, carries: PANEL });
                 for (s, p) in (MENU..SURFACES).zip(cx.menu) {
                     surfaces[s] = Some(Surface { quad: p.quad, carries: MENU });
                 }
                 let targets = Targets {
                     surfaces,
-                    bar: panel_targets.map(|t| t.1),
-                    handle: panel_targets.map(|t| (BarButton::handle_uv(), t.2)),
+                    bar: None,
+                    handle: None,
                     watch: watch.map(|q| (watch_hand, q)),
                     strip: strip.map(|q| (watch_hand, q)),
                     prompt,
                 };
                 let mut outcome = self.input.step(&head, hands, &targets);
                 withhold(&mut outcome, Current {
-                    bar: self.panel.bar_current(),
+                    // No bar is offered (it was the floating panel's).
+                    bar: true,
                     watch: self.watch.current(),
                     strip: self.strip.as_ref().is_none_or(|s| s.current()),
                     prompt: self.prompt.as_ref().is_none_or(|p| p.current()),
@@ -429,9 +401,7 @@ impl Floating {
                 outcome
             }
             None => {
-                if self.input.reset() == Some(PANEL) {
-                    self.panel.pointer(None, Some(false), true);
-                }
+                self.input.reset();
                 self.mouse.let_go_all(&mut |h, e| cx.overlay.inject_event(h, e));
                 for hand in 0..2 {
                     self.lasers.update(cx.overlay, cx.presenter, hand, None);
@@ -444,15 +414,6 @@ impl Floating {
         turn.menu_moved = outcome.moved[MENU];
         turn.menu_released = outcome.released[MENU];
 
-        // A held panel follows its hand; let go, its place is kept (in the play space, for the next time).
-        if let Some(moved) = outcome.moved[PANEL] {
-            self.panel.place(cx.overlay, moved);
-        }
-        if outcome.released[PANEL] {
-            let mut changed = cx.snap.settings.clone();
-            changed.floating.placement = Some(self.panel.placed().m);
-            cx.backend.save_changes(&cx.snap.settings, &changed);
-        }
         // The watch: N4N0's menu opens, or closes (the caller's, as the controller binding's).
         if outcome.watch_press {
             clicked = true;
@@ -537,36 +498,6 @@ impl Floating {
                 p.pressed(cx.overlay, BandOffer::Rest(o.id).id());
             }
         }
-        // The bar's buttons.
-        if let Some(button) = outcome.bar_press.map(|uv| self.panel.picture_uv(uv)).and_then(BarButton::at) {
-            clicked = true;
-            self.bar_pressed = Some((button, now));
-            match button {
-                BarButton::Close => self.panel.close(),
-                BarButton::Smaller | BarButton::Larger => {
-                    let width = panel::step_width(self.panel.width, if button == BarButton::Larger { 1 } else { -1 });
-                    if (width - self.panel.width).abs() > 1e-4 {
-                        self.panel.resize(cx.overlay, width);
-                        let mut changed = cx.snap.settings.clone();
-                        changed.floating.width_m = width;
-                        cx.backend.save_changes(&cx.snap.settings, &changed);
-                    }
-                }
-                BarButton::Handle => {}
-            }
-        }
-        if self.panel.is_open() {
-            self.panel.pointer(outcome.pointer[PANEL], outcome.button[PANEL], outcome.gone[PANEL]);
-        } else if was_open {
-            // Closed under a held Talk: its end (the last picture lets go of the rest).
-            state.release(cx.backend);
-        }
-
-        // Pictures: the panel when something asked, the bar and the watch when their look changed.
-        clicked |= self.panel.paint(cx.overlay, cx.presenter, cx.snap, cx.backend, state, poses, dt);
-        let lit = self.bar_pressed.filter(|(_, at)| now.duration_since(*at).as_millis() < 150).map(|(b, _)| b);
-        let hover = outcome.bar_hover.map(|uv| self.panel.picture_uv(uv)).and_then(BarButton::at);
-        self.panel.paint_bar(cx.overlay, cx.presenter, hover, lit);
         self.watch.paint(cx.overlay, cx.presenter, outcome.watch_hover, cx.menu_open);
         if let Some(s) = self.strip.as_mut() {
             s.paint(cx.overlay, cx.presenter, outcome.strip_hover.and_then(|uv| strip::row_at(uv[1])), now);
@@ -632,12 +563,10 @@ impl Floating {
         }
     }
 
-    /// Everything put away (the watch turned off with the panel and the menu closed): nothing more is read or drawn
+    /// Everything put away (the watch turned off with the menu closed): nothing more is read or drawn
     /// until something shows.
-    fn rest(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, state: &mut OverlayUi, backend: &Ctl) {
-        if self.input.reset() == Some(PANEL) {
-            state.release(backend);
-        }
+    fn rest(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, backend: &Ctl) {
+        self.input.reset();
         if let Some(said) = band_says(&mut self.rest_said, None) {
             backend.window_rest_shown(said);
         }
@@ -694,7 +623,7 @@ struct Current {
 }
 
 /// Takes out of a turn's outcome the pointing and pressing on a piece whose picture SteamVR has not taken yet (verify2: its
-/// controls are the new picture's, what shows is the old one). The panel itself takes its egui events through the same rule.
+/// controls are the new picture's, what shows is the old one). The dashboard tab takes its events through the same rule.
 fn withhold(outcome: &mut Outcome, current: Current) {
     if !current.bar {
         outcome.bar_hover = None;

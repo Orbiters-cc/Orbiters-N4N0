@@ -6,7 +6,6 @@ use orbiters_core::locks::*;
 use crate::controller::{self, Notice, NoticeKind};
 use crate::ipc::{Client, N4n0Command, ToService, UpdateAction};
 use crate::state::{AccountState, MapsMine, Snapshot};
-use orbiters_contracts::performance::calibration::Calibration;
 use orbiters_core::settings::Settings;
 use orbiters_i18n::tr;
 use orbiters_n4n0::{Stamp, Surface};
@@ -193,8 +192,6 @@ pub trait Backend: Send + Sync {
     fn capture_share(&self, _request: controller::shares::Request) {}
     /// Share to … opened on a 3D capture not uploaded yet: the tray makes its upload files while friends are chosen.
     fn prepare_share(&self, _session: PathBuf) {}
-    /// A T-pose calibration taken in the overlay.
-    fn calibrated(&self, calibration: Calibration);
     /// N4N0: a question, the Talk button, the panel, saved videos.
     fn n4n0(&self, command: N4n0Command);
     /// Explorer points: the world notice's and the camera's share buttons' presses (controller/explorer.rs).
@@ -504,10 +501,6 @@ impl Backend for Remote {
         self.0.send(&ToService::OscReconnect);
     }
 
-    fn calibrated(&self, calibration: Calibration) {
-        self.0.send(&ToService::Calibrated { calibration: Box::new(calibration) });
-    }
-
     fn n4n0(&self, command: N4n0Command) {
         self.0.send(&ToService::N4n0 { command: self.0.shown.stamp(command, self.shown_epoch()) });
     }
@@ -767,10 +760,6 @@ impl Backend for Local {
 
     fn osc_reconnect(&self) {
         self.ctl.osc_rediscover();
-    }
-
-    fn calibrated(&self, calibration: Calibration) {
-        self.ctl.calibrated(calibration);
     }
 
     fn n4n0(&self, command: N4n0Command) {

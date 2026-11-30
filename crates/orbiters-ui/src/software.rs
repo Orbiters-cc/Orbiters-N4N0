@@ -198,6 +198,18 @@ impl Software {
         self.stale = true;
     }
 
+    /// `rgba` (premultiplied, top row first, this painter's size) as the backdrop of the following frames, painted whole
+    /// next; `None`: a plain colour again. A picture of another size is refused (false).
+    pub fn set_backdrop(&mut self, rgba: Option<&[u8]>) -> bool {
+        match rgba {
+            Some(rgba) if rgba.len() != self.width * self.height * 4 => return false,
+            Some(rgba) => self.backdrop = Some(rgba.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect()),
+            None => self.backdrop = None,
+        }
+        self.stale = true;
+        true
+    }
+
     /// Independent rows preserve triangle order and the exact sampling arithmetic.
     pub fn set_parallel(&mut self, on: bool) { self.parallel = on; }
 

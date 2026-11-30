@@ -421,6 +421,71 @@ impl Wallpaper {
     }
 }
 
+/// What lies behind the window's pages as one still picture, for SteamVR's dashboard tab, which shows the window's Home but
+/// paints on the CPU (`overlay::tab`): RGBA, opaque, `px` big.
+pub struct Still {
+    pub rgba: Vec<u8>,
+    pub px: [u32; 2],
+    /// The brightest the page's words lie on over it, as [`follow_in_window`] gives the window's colours (`None`: the glow alone,
+    /// nothing behind the pages).
+    pub ground: Option<Color32>,
+}
+
+/// The longest a picture of the person's own is waited for before the still is made without it.
+const PICTURE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The window's background (its glow, the scene chosen or the person's own picture) drawn as the window draws it, by its own
+/// [`Wallpaper`], at rest: one picture `px` pixels big at `ppp` pixels a point, on a GPU device made for it and given back
+/// after it (`Offscreen::for_one_picture`). In `mood`'s glow, as the window's while it records. Blocking: call it on a
+/// thread of its own.
+pub fn still(a: &AppearanceSettings, mood: orbiters_ui::glow::Mood, px: [u32; 2], ppp: f32) -> anyhow::Result<Still> {
+    let mut gpu = orbiters_ui::offscreen::Offscreen::for_one_picture()?;
+    let ctx = egui::Context::default();
+    orbiters_ui::install(&ctx);
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(px[0] as f32 / ppp, px[1] as f32 / ppp));
+    // At rest: its still frame (what reduced motion shows), at once, nothing fading in.
+    let motion = Motion { animate: false, while_playing: false, reduced: true, focused: false, playing: true, resting: true };
+    let mut wallpaper = Wallpaper::default();
+    let started = std::time::Instant::now();
+    let tokens = look::Tokens::of(&look(a));
+    // On this thread alone: the colours the settings ask for, and nothing said of a background to the rest of the process (the
+    // menus around VRChat's beside the tab).
+    theme::in_tokens(&tokens, || {
+        theme::with_background(false, || {
+            let mut t = 0.0;
+            loop {
+                // The person's own picture is read on a thread of its own: the still waits for it (not for ever).
+                let coming = wallpaper.picture.as_ref().is_none_or(|p| p.coming.is_some());
+                let waits = a.background == Background::Picture && a.shown_picture().is_some() && !wallpaper.covers(a) && coming && started.elapsed() < PICTURE_WAIT;
+                let mut input = egui::RawInput { screen_rect: Some(screen), time: Some(t), ..Default::default() };
+                input.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(ppp), focused: Some(false), ..Default::default() });
+                let image = gpu.frame(
+                    &ctx,
+                    input,
+                    |ui| {
+                        let full = ui.max_rect();
+                        if wallpaper.covers(a) {
+                            ui.painter().rect_filled(full, 0.0, theme::ink_950());
+                        } else {
+                            orbiters_ui::glow::paint(ui.painter(), full, mood);
+                        }
+                        wallpaper.paint(ui.painter(), full, a, motion);
+                    },
+                    !waits,
+                )?;
+                if let Some(image) = image {
+                    let (b, _, ground) = wallpaper.wanted(a);
+                    let ground = if b.scene != Scene::None { Some(ground) } else { wallpaper.picture_under(a).map(|(_, ground)| ground) };
+                    let rgba = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+                    return Ok(Still { rgba, px: [image.width() as u32, image.height() as u32], ground });
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                t += 0.02;
+            }
+        })
+    })
+}
+
 /// `texture` over `rect` "cover" (its middle, as much as fills it), at `presence`, under the website's wash toward the page (a
 /// quarter at the top, three quarters at the bottom), then `veil` of black.
 fn paint_cover(painter: &Painter, rect: Rect, texture: &egui::TextureHandle, presence: f32, veil: f32) {

@@ -1076,7 +1076,9 @@ class Session:
                                    'its world page (it does not travel), so another world or a fresh spawn needs '
                                    '`sandbox.py acquire --owner <you> --cold`.')
             if any(p['name'].lower()=='vrchat.exe' for p in processes()):raise RuntimeError('A VRChat this session did not start is running')
-            return self.launch(url,profile)
+            # osc_default: a profile's account (never the owner's) on VRChat's own OSC ports 9000/9001, for a test app that talks to
+            # those (batch 1130 L: the menus' campaign on the Orbiters test account, profile 1).
+            return self.launch(url,profile,osc_default=args.get('osc_default') is True)
         if action=='point':
             # Aims a controller so that VRChat's laser goes through one pixel of the left eye picture (a `capture`), then,
             # with click, presses the trigger: the VR stand-in for a mouse click, needing no window focus (nofocus,
@@ -1189,7 +1191,7 @@ class Session:
                 return {'device':args['device'],'input':args['input'],'value':value}
         raise ValueError('unknown action')
 
-    def launch(self,url,profile=0):
+    def launch(self,url,profile=0,osc_default=False):
         """Cold VRChat start through its EAC launcher, only once anti-cheat is fully idle; the launch is watched
         and a "Launch Error" window of the bootstrapper is detected, logged with the EAC state, closed, and retried
         once after EAC is idle again."""
@@ -1205,8 +1207,9 @@ class Session:
             # --profile=0 (the default, the owner's account) named: launch.exe hands a bare link to a VRChat already running
             # (a bridge session started first owns VRChat's link pipe) instead of starting one; with --profile it always starts.
             # A profile of its own (a bridge session's account) gets that profile's OSC ports, as the bridge gives them.
-            osc=[f'--osc={9000+10*profile}:127.0.0.1:{9001+10*profile}'] if profile else []
-            self.j['osc_in']=9000+10*profile;self.j['profile']=profile;atomic_json(JOURNAL,self.j)
+            own_ports=profile and not osc_default
+            osc=[f'--osc={9000+10*profile}:127.0.0.1:{9001+10*profile}'] if own_ports else []
+            self.j['osc_in']=9000+10*profile if own_ports else 9000;self.j['profile']=profile;atomic_json(JOURNAL,self.j)
             if 'vrchat_window' not in self.j:
                 # Before the first launch of the session: what VRChat's own window settings were (restore puts them back).
                 try:self.j['vrchat_window']=read_vrchat_window();atomic_json(JOURNAL,self.j)

@@ -545,6 +545,21 @@ class Check:
             moved = ((beside[0] - place[0]) / radius, (beside[1] - place[1]) / radius)
             self.note("that wheel's ring moved, in radii (it lies -0.06, +0.04 off)", (round(moved[0], 3), round(moved[1], 3)))
             self.ok("and the ring lies round it", abs(moved[0] + 0.06) < 0.035 and abs(moved[1] - 0.04) < 0.035, str(moved))
+        # VRChat's wheel as large and where it was in the owner's session on a Mac (1.25 times, 0.030 of the height right and down): the ring round it, as large.
+        self.close_menu()
+        time.sleep(0.5)
+        larger = self.ring_place("larger")
+        self.ok("a wheel 1.25 times as large is found", larger is not None, str(larger))
+        if place and larger:
+            w, high = self.answer("client", "client")
+            radius = 0.139 * high
+            # Its first cell's corner lies as far from the wheel's centre as in place, 1.25 times, round a centre 0.030 of the height right and down.
+            centre = (w / 2 + 0.1556 * high, high / 2 + 0.1583 * high)
+            want = tuple(centre[i] + (0.0299, 0.0303)[i] * high + 1.25 * (place[i] - centre[i]) for i in range(2))
+            off = ((larger[0] - want[0]) / radius, (larger[1] - want[1]) / radius)
+            self.note("that wheel's first cell from where it should be, in radii", (round(off[0], 3), round(off[1], 3)))
+            self.ok("and the ring lies round it, as large", abs(off[0]) < 0.035 and abs(off[1]) < 0.035, f"{larger} against {want}")
+
     def quick_menu(self):
         self.game.say("show qm")
         self.game.say("free")

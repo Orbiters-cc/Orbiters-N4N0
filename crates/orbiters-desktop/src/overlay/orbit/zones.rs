@@ -604,7 +604,11 @@ pub fn frame(around: Around, client: Vec2) -> (Pos2, f32) {
 
 /// One zone in a window: `None` when nothing of it fits whole. Every part shows whole or not at all: a cell cut by the window's edge would no longer be a cell.
 pub fn place(zone: Zone, client: Vec2) -> Option<Placed> {
-    let (center, unit) = frame(zone.menu(), client);
+    place_in(zone, client, frame(zone.menu(), client))
+}
+
+/// The same around a menu whose centre and unit are `(center, unit)`.
+fn place_in(zone: Zone, client: Vec2, (center, unit): (Pos2, f32)) -> Option<Placed> {
     let window = Rect::from_min_size(pos2(0.0, 0.0), client).shrink(EDGE);
     let bleed = if zone.on_the_wing_backing() { WING_BLEED } else { 0.0 };
     let at = |units: Rect| {
@@ -650,6 +654,13 @@ pub fn layout_as(around: Around, client: Vec2, strip: bool) -> Vec<Placed> {
         }
     }
     layout(around, client)
+}
+
+/// Every zone that fits around a wheel of VRChat's whose centre and radius are not where [`wheel`] has them: on a Mac's picture, where it was found
+/// (`desktop_mac::wheel`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn layout_wheel_at(client: Vec2, center: Pos2, radius: f32) -> Vec<Placed> {
+    Zone::around(Around::Wheel).iter().filter_map(|z| place_in(*z, client, (center, radius / 100.0))).collect()
 }
 
 /// Every zone that fits around a menu.

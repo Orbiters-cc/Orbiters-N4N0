@@ -625,8 +625,7 @@ impl Desk {
             // Its first tile.
             Some(Around::Camera) => &[Zone::CameraPeople],
             Some(Around::Wheel) => {
-                let (center, radius) = zones::wheel(size);
-                let center = center + self.wheel_at.map_or(Vec2::ZERO, |fit| fit.moved(size));
+                let (center, radius) = self.wheel_at.map_or_else(|| zones::wheel(size), |fit| fit.circle(size));
                 // The middle of the ring's first cell (Windows starts there too).
                 return Some(center + vec2(0.0, -1.4 * radius));
             }
@@ -838,18 +837,16 @@ impl Desk {
         // VRChat's menus first: they close its camera on the desktop.
         let open = open.or(camera_panel.filter(|_| !menu_up).map(|_| Around::Camera));
         let places = open.map_or_else(Vec::new, |menu| {
-            let mut places = match (menu, camera_panel) {
-                (Around::Camera, Some(panel)) => zones::camera_on_screen(panel, size),
+            let mut places = match (menu, camera_panel, self.wheel_at) {
+                (Around::Camera, Some(panel), _) => zones::camera_on_screen(panel, size),
+                // Around the wheel where it really is, and as large as it is.
+                (Around::Wheel, _, Some(fit)) => {
+                    let (center, radius) = fit.circle(size);
+                    zones::layout_wheel_at(size, center, radius)
+                }
                 _ => zones::layout_as(menu, size, snap.settings.orbit.layout == orbiters_core::settings::OrbitLayout::Strip),
             };
             places.retain(|p| snap.launcher.camera || !p.zone.needs_the_camera_s_frames());
-            // Around the wheel where it really is.
-            if let Some(fit) = self.wheel_at.filter(|_| menu == Around::Wheel) {
-                let moved = fit.moved(size);
-                for p in &mut places {
-                    (p.rect, p.center) = (p.rect.translate(moved), p.center + moved);
-                }
-            }
             places
         });
         self.panels.takeover_place = zones::place(Zone::Takeover, size);
@@ -1037,7 +1034,7 @@ impl Desk {
         let lit = self.gesture.at().is_some();
         if opens || lit != self.was_lit {
             // What the thresholds of the gesture are judged by after a real session.
-            super::super::vr_log::line(&format!("desk: the ring {} at {:?} radii (wheel's radius {:.0} points), {} moves so far, opens {opens} (scroll wheel {scrolled})", if lit { "lit" } else { "out" }, self.gesture.at().map(|a| (a.x, a.y)), zones::wheel(game.client()).1 / game.scale as f32, self.gesture.counted())); // i18n: not shown (a log's line)
+            super::super::vr_log::line(&format!("desk: the ring {} at {:?} radii (wheel's radius {:.0} points), {} moves so far, opens {opens} (scroll wheel {scrolled})", if lit { "lit" } else { "out" }, self.gesture.at().map(|a| (a.x, a.y)), self.wheel_at.map_or_else(|| zones::wheel(game.client()), |fit| fit.circle(game.client())).1 / game.scale as f32, self.gesture.counted())); // i18n: not shown (a log's line)
         }
         self.was_lit = lit;
         let level = panel::level(game, true);

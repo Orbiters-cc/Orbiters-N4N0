@@ -35,11 +35,15 @@ pub struct Setup {
     pub relay: RelayPolicy,
     pub upload_bytes_per_sec: Option<u64>,
     pub free_space: Option<orbiters_link::FreeSpace>,
+    /// The limits; `None`: the defaults with a request budget no test of throughput reaches.
+    pub limits: Option<orbiters_link::Limits>,
+    pub inbound: Option<orbiters_link::Inbound>,
+    pub refresh: Option<Duration>,
 }
 
 impl Default for Setup {
     fn default() -> Self {
-        Setup { bind: Bind::Loopback, relay: RelayPolicy::Off, upload_bytes_per_sec: None, free_space: None }
+        Setup { bind: Bind::Loopback, relay: RelayPolicy::Off, upload_bytes_per_sec: None, free_space: None, limits: None, inbound: None, refresh: None }
     }
 }
 
@@ -52,7 +56,19 @@ pub async fn device(seed: u8, board: &Arc<MemoryBoard>, approved: &[u8], handler
     config.port_mapping = false;
     config.app_version = "test".into();
     config.publish_interval = Duration::from_millis(200);
+    config.limits = setup.limits.unwrap_or(orbiters_link::Limits {
+        requests_per_sec: 1_000_000,
+        request_burst: 1_000_000,
+        inflight_per_device: 64,
+        ..orbiters_link::Limits::default()
+    });
     config.limits.upload_bytes_per_sec = setup.upload_bytes_per_sec;
+    if let Some(inbound) = setup.inbound {
+        config.inbound = Arc::new(move |_| inbound);
+    }
+    if let Some(refresh) = setup.refresh {
+        config.refresh_interval = refresh;
+    }
     config.insecure_relay_tls_for_tests = true;
     if let Some(f) = setup.free_space {
         config.free_space = f;

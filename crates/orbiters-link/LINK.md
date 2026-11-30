@@ -95,6 +95,31 @@ encrypted mailbox and direct messages) is stream F's; this crate uses it only to
    disk keeps 1 GB free or nothing is written (`NoSpace`).
 7. **Lightweight**: one tokio worker thread and two blocking threads (`Background`), no polling (the LAN thread wakes on
    announcements or every 10 minutes for the day's tag; the address publisher wakes on address changes).
+8. **One connection per device and protocol, all revoked together** (review 1130, B13): every connection is tracked;
+   when two devices dial each other at once both keep the one dialled by the lower id (the same choice on both sides),
+   and a device that dials again replaces its own older connection; the loser is closed at once. A removed device loses
+   every connection (its transfers end with them), and its requests are refused again after their body arrives and
+   before a reply is written; a blob being sent checks the list before every 256 KB.
+9. **Bounds against an approved device that misbehaves** (S05): per device 200 requests a second (burst 400) and 16
+   handled at once, 64 handled at once in all (RPC, events and blob requests alike; over: `Busy`, or an event dropped);
+   64 connections in all; a write that makes no progress for 30 s (a reply, a piece of a blob, the wait for the last
+   acknowledgement) ends its stream and frees its upload slot; uploads share 40 MB/s by default; downloads reserve their
+   bytes so that two never count the same free space.
+10. **The blob folder's files** (S04): never opened through a link or a reparse point (the folders and the partial file
+    are checked, files are opened with `O_NOFOLLOW` / `FILE_FLAG_OPEN_REPARSE_POINT`); a cached blob is used only when
+    its bytes are still its hash; a verified file is published with a hard link, which fails when the name exists (no
+    replace, no gap between a check and a rename; a rename after a look on disks without hard links).
+11. **Outbound-only** (the firewall): the platform says whether incoming connections reach the endpoint's port
+    (`Config::inbound`; on Windows the firewall's own manager, `INetFwMgr::IsPortAllowed` for the program and the UDP
+    port, read-only: no rule, no prompt, no elevation), at start and at each `peers_changed`. Blocked: the device does
+    not announce itself on the LAN (it still looks), its `link` record says `outbound_only`, the others do not dial it
+    (`LinkError::OutboundOnly`) and wait for its call, after which both ask on that connection. `LinkStatus::inbound`
+    and `outbound_only_peers` are for the UI ("this computer only calls out").
+12. **The address record** (S06) is published again every day (less up to three hours, at random) without a change,
+    well before the mailbox item expires (7 days); a relay-only address is published when relays are allowed; a relay
+    named in another device's record is used only when it is one of this device's own relays.
+13. **The approved list is the account's verified roster** (B03): `Peers::approved()` decides admission, so it must be
+    the roster `orbiters-sync` authenticates (signed additions and removals), never the server's word alone.
 
 ## Cost (measured 2026-11-30, Windows 11, release profile of the workspace: thin LTO, one codegen unit, stripped)
 
@@ -105,8 +130,8 @@ encrypted mailbox and direct messages) is stream F's; this crate uses it only to
 | Two endpoints linked, at rest | **3.7 MB** private bytes, **2.7 MB** private working set, CPU **< 0.015 %** | `idle --peer`: one open connection (iroh's heartbeat keeps it) |
 | First answer on a new connection | **2.7 ms** (loopback, release); 4.1 ms (debug) | `tests/soak.rs`: mailbox read, dial, handshake, one request |
 | One request on an open connection | **0.15 ms** | soak |
-| Small requests | **≈ 46 000 a second** (5 000, 32 at a time) | soak, release |
-| Blob throughput | **≈ 200 MB/s** (200 MB with a drop at 60 MB, resumed, verified) | soak, release, loopback |
+| Small requests | **≈ 46 000 a second** (5 000, 32 at a time) | soak, release, with the per-device budget lifted (by default one device gets 200 a second, burst 400, 16 at once: decision 9) |
+| Blob throughput | **≈ 200 MB/s** (200 MB with a drop at 60 MB, resumed, verified) | soak, release, loopback, upload budget lifted (40 MB/s by default) |
 
 On a LAN the first answer is the network's round trips (one for the QUIC handshake, one for the request) plus the
 mailbox read when the address is not yet known; not measured here (no second computer).
@@ -129,8 +154,7 @@ mailbox read when the address is not yet known; not measured here (no second com
   the sync key.
 - The RPC fallback through F's direct messages (a `Courier` beside `Link::call`) is stream S's (the only users of small
   RPC across the internet are its session hand-over and event host).
-- No Windows Firewall rule is read: whether inbound LAN dials are allowed is not detected, so the status cannot yet say
-  "this computer only dials out". Both sides dial on demand, so a pair where one side allows inbound still connects.
+- macOS's application firewall and Linux' are not asked (`Inbound::Unknown`, treated as allowed).
 - macOS and Linux do not report metered networks here yet (always unmetered).
 - mDNS discovery is not exercised by a test (a test may not listen on the network: Windows' firewall prompt); its tag
   is.

@@ -10,7 +10,7 @@
 
 use crate::admission::NOT_APPROVED;
 use crate::wire::{self, BlobStatus, BLOB_REPLY, BLOB_REQUEST, VERSION};
-use crate::{locked, DeviceId, Inner, LinkError};
+use crate::{locked, store, DeviceId, Inner, LinkError, Refusal};
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use noq::StreamAffinity;
 use std::path::{Path, PathBuf};
@@ -116,12 +116,17 @@ pub(crate) async fn serve(inner: Arc<Inner>, conn: Connection, mut send: SendStr
     if req[0] != VERSION {
         return answer(&mut send, BlobStatus::Version, 0).await;
     }
-    if !inner.approved(&conn.remote_id()) {
-        inner.counters.requests_refused.fetch_add(1, Ordering::Relaxed);
-        answer(&mut send, BlobStatus::NotApproved, 0).await;
-        conn.close(NOT_APPROVED, b"not approved");
-        return;
-    }
+    let peer = conn.remote_id();
+    // Counted as one request of that device for as long as it sends (its rate, its share, the global budget).
+    let _admitted = match inner.admit(peer) {
+        Ok(a) => a,
+        Err(Refusal::NotApproved) => {
+            answer(&mut send, BlobStatus::NotApproved, 0).await;
+            conn.close(NOT_APPROVED, b"not approved");
+            return;
+        }
+        Err(Refusal::Busy) => return answer(&mut send, BlobStatus::Busy, 0).await,
+    };
     let hash: [u8; 32] = req[1..33].try_into().unwrap_or([0; 32]);
     let offset = u64::from_be_bytes(req[33..41].try_into().unwrap_or([0; 8]));
     let Ok(_permit) = inner.uploads.try_acquire() else { return answer(&mut send, BlobStatus::Busy, 0).await };
@@ -139,7 +144,11 @@ pub(crate) async fn serve(inner: Arc<Inner>, conn: Connection, mut send: SendStr
     // Keeps the stream on a direct path for as long as it sends; aborted when this function returns.
     let keeper = tokio::spawn(keep_direct(conn.clone(), send.clone(), direct, inner.limits.direct_path_grace));
     let _abort = AbortOnDrop(keeper);
-    if send.write_all(&wire::blob_reply(BlobStatus::Ok, size)).await.is_err() || file.seek(std::io::SeekFrom::Start(offset)).await.is_err() {
+    let stall = inner.limits.stall_timeout;
+    if !matches!(tokio::time::timeout(stall, send.write_all(&wire::blob_reply(BlobStatus::Ok, size))).await, Ok(Ok(())))
+        || file.seek(std::io::SeekFrom::Start(offset)).await.is_err()
+    {
+        let _ = send.reset(VarInt::from_u32(3));
         return;
     }
     let mut buf = vec![0u8; CHUNK];
@@ -158,14 +167,27 @@ pub(crate) async fn serve(inner: Arc<Inner>, conn: Connection, mut send: SendStr
                 tokio::time::sleep(wait).await;
             }
         }
-        if send.write_all(&buf[..n]).await.is_err() {
+        // Removed meanwhile (whatever connection this is on): not one more byte (review 1130, B13).
+        if !inner.approved(&peer) {
+            let _ = send.reset(VarInt::from_u32(4));
+            conn.close(NOT_APPROVED, b"not approved");
             return;
+        }
+        match tokio::time::timeout(stall, send.write_all(&buf[..n])).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return,
+            Err(_) => {
+                // The receiver stopped reading: the upload slot goes back (review 1130, S05).
+                inner.counters.uploads_stalled.fetch_add(1, Ordering::Relaxed);
+                let _ = send.reset(VarInt::from_u32(3));
+                return;
+            }
         }
         inner.counters.blob_bytes_sent.fetch_add(n as u64, Ordering::Relaxed);
     }
     if send.finish().is_ok() {
-        // Until the receiver has everything (it may still need retransmissions), the keeper must stay.
-        let _ = send.stopped().await;
+        // Until the receiver has everything (it may still need retransmissions), the keeper must stay; bounded.
+        let _ = tokio::time::timeout(stall, send.stopped()).await;
     }
 }
 
@@ -213,7 +235,10 @@ async fn keep_direct(conn: Connection, send: SendStream, mut direct: noq::PathId
 pub(crate) async fn fetch(inner: &Arc<Inner>, from: DeviceId, hash: [u8; 32], why: FetchReason) -> Result<PathBuf, BlobError> {
     let name = hex(&hash);
     let done = inner.blob_dir.join(&name);
-    if done.is_file() {
+    let partial = inner.blob_dir.join("partial");
+    let (a, b) = (inner.blob_dir.clone(), partial.clone());
+    blocking(move || store::check_dir(&a).and_then(|()| store::check_dir(&b))).await?;
+    if cached(&done, &hash).await? {
         return Ok(done);
     }
     if why == FetchReason::Background && inner.cost.metered() {
@@ -222,11 +247,11 @@ pub(crate) async fn fetch(inner: &Arc<Inner>, from: DeviceId, hash: [u8; 32], wh
     let lock = locked(&inner.fetching).entry(hash).or_default().clone();
     let _forget = Forget { inner, hash };
     let _one_at_a_time = lock.lock().await;
-    if done.is_file() {
+    if cached(&done, &hash).await? {
         return Ok(done);
     }
     let _permit = inner.downloads.acquire().await.map_err(|_| BlobError::Link(LinkError::Stopped))?;
-    let part = inner.blob_dir.join("partial").join(format!("{name}.part"));
+    let part = partial.join(format!("{name}.part"));
     let conn = inner.connection(from, wire::ALPN_BLOBS).await?;
     // A connection just made may become direct a moment later (hole punching): wait a little for it.
     if direct_path(&conn).is_none() {
@@ -237,7 +262,8 @@ pub(crate) async fn fetch(inner: &Arc<Inner>, from: DeviceId, hash: [u8; 32], wh
     }
     let mut restarted = false;
     loop {
-        let offset = tokio::fs::metadata(&part).await.map_or(0, |m| m.len());
+        let p = part.clone();
+        let offset = blocking(move || Ok(store::partial_len(&p))).await?;
         match receive(inner, &conn, &hash, &part, offset).await {
             Err(BlobError::Protocol(p)) if p == "offset" && !restarted => {
                 restarted = true;
@@ -248,18 +274,56 @@ pub(crate) async fn fetch(inner: &Arc<Inner>, from: DeviceId, hash: [u8; 32], wh
         }
     }
     let check = part.clone();
-    let verified = tokio::task::spawn_blocking(move || hash_file(&check)).await.map_err(|e| BlobError::Io(e.to_string()))?;
-    if verified.map_err(|e| BlobError::Io(e.to_string()))? != hash {
+    if blocking(move || store::hash_file(&check)).await? != hash {
         let _ = tokio::fs::remove_file(&part).await;
         return Err(BlobError::Corrupt);
     }
-    if done.exists() {
-        // Never replaced (it can only be the same bytes: its name is their hash).
-        let _ = tokio::fs::remove_file(&part).await;
-    } else {
-        tokio::fs::rename(&part, &done).await.map_err(|e| BlobError::Io(e.to_string()))?;
-    }
+    let (p, d) = (part.clone(), done.clone());
+    blocking(move || store::publish(&p, &d, &hash)).await?;
     Ok(done)
+}
+
+/// Whether the blob is here already, whole: a file whose bytes are not its name's hash (damaged, replaced, a link)
+/// is removed (the link itself, never what it points to) and fetched again.
+async fn cached(done: &Path, hash: &[u8; 32]) -> Result<bool, BlobError> {
+    let (d, h) = (done.to_path_buf(), *hash);
+    blocking(move || {
+        if std::fs::symlink_metadata(&d).is_err() {
+            return Ok(false);
+        }
+        if store::valid(&d, &h) {
+            return Ok(true);
+        }
+        std::fs::remove_file(&d)?;
+        Ok(false)
+    })
+    .await
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> std::io::Result<T> + Send + 'static) -> Result<T, BlobError> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| BlobError::Io(e.to_string()))?.map_err(|e| BlobError::Io(e.to_string()))
+}
+
+/// Disk space promised to a download under way (review 1130, S05): two downloads never count the same free bytes.
+struct Reservation<'a> {
+    inner: &'a Inner,
+    bytes: u64,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        let mut r = locked(&self.inner.reserved);
+        *r = r.saturating_sub(self.bytes);
+    }
+}
+
+fn reserve(inner: &Inner, needed: u64) -> Result<Reservation<'_>, BlobError> {
+    let mut reserved = locked(&inner.reserved);
+    if (inner.free_space)(&inner.blob_dir).is_some_and(|free| free < reserved.saturating_add(needed).saturating_add(DISK_MARGIN)) {
+        return Err(BlobError::NoSpace { needed });
+    }
+    *reserved += needed;
+    Ok(Reservation { inner, bytes: needed })
 }
 
 /// Takes a finished fetch's lock out of the map when nobody else waits on it.
@@ -306,11 +370,15 @@ async fn receive(inner: &Arc<Inner>, conn: &Connection, hash: &[u8; 32], part: &
         return Err(BlobError::TooLarge);
     }
     let needed = size.saturating_sub(offset);
-    if (inner.free_space)(&inner.blob_dir).is_some_and(|free| free < needed.saturating_add(DISK_MARGIN)) {
-        let _ = recv.stop(VarInt::from_u32(0));
-        return Err(BlobError::NoSpace { needed });
-    }
-    let mut file = tokio::fs::OpenOptions::new().create(true).append(true).open(part).await.map_err(|e| BlobError::Io(e.to_string()))?;
+    let _reserved = match reserve(inner, needed) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = recv.stop(VarInt::from_u32(0));
+            return Err(e);
+        }
+    };
+    let p = part.to_path_buf();
+    let mut file = tokio::fs::File::from_std(blocking(move || store::open_part(&p)).await?);
     let mut have = offset;
     let mut buf = vec![0u8; 64 * 1024];
     while have < size {
@@ -340,9 +408,7 @@ fn interrupted<E>(_: E) -> BlobError {
 }
 
 pub(crate) fn hash_file(path: &Path) -> std::io::Result<[u8; 32]> {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update_reader(std::fs::File::open(path)?)?;
-    Ok(*hasher.finalize().as_bytes())
+    store::hash_file(path)
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 
 use crate::admission::NOT_APPROVED;
 use crate::wire::{self, Kind, Status, RPC_HEAD, VERSION};
-use crate::{blobs, DeviceId, Inner, LinkError, Reply};
+use crate::{blobs, DeviceId, Inner, LinkError, Refusal, Reply};
 use bytes::Bytes;
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use std::collections::HashMap;
@@ -80,11 +80,22 @@ pub(crate) async fn serve(inner: Weak<Inner>, conn: Connection, alpn: &'static [
     }
 }
 
-async fn reply(mut send: SendStream, status: Status, body: &[u8]) {
+/// Writes a reply, within the stall deadline: a device that stops reading does not hold the stream.
+async fn reply(inner: &Inner, mut send: SendStream, status: Status, body: &[u8]) {
     let head = wire::rpc_reply_head(status, body.len() as u32);
-    if send.write_all(&head).await.is_ok() && send.write_all(body).await.is_ok() {
-        let _ = send.finish();
+    let write = async {
+        send.write_all(&head).await.ok()?;
+        send.write_all(body).await.ok()?;
+        send.finish().ok()
+    };
+    if tokio::time::timeout(inner.limits.stall_timeout, write).await.is_err() {
+        let _ = send.reset(VarInt::from_u32(3));
     }
+}
+
+fn refuse_removed(inner: &Inner, conn: &Connection) {
+    inner.counters.requests_refused.fetch_add(1, Ordering::Relaxed);
+    conn.close(NOT_APPROVED, b"not approved");
 }
 
 async fn answer(inner: Arc<Inner>, conn: Connection, send: SendStream, mut recv: RecvStream) {
@@ -97,28 +108,38 @@ async fn answer(inner: Arc<Inner>, conn: Connection, send: SendStream, mut recv:
     let (version, kind, len) = wire::parse_head(&head);
     if version != VERSION {
         let _ = recv.stop(VarInt::from_u32(0));
-        return reply(send, Status::Version, &[]).await;
+        return reply(&inner, send, Status::Version, &[]).await;
     }
-    if !inner.approved(&peer) {
-        inner.counters.requests_refused.fetch_add(1, Ordering::Relaxed);
-        let _ = recv.stop(VarInt::from_u32(0));
-        reply(send, Status::NotApproved, &[]).await;
-        conn.close(NOT_APPROVED, b"not approved");
-        return;
-    }
+    let _admitted = match inner.admit(peer) {
+        Ok(a) => a,
+        Err(Refusal::NotApproved) => {
+            let _ = recv.stop(VarInt::from_u32(0));
+            reply(&inner, send, Status::NotApproved, &[]).await;
+            conn.close(NOT_APPROVED, b"not approved");
+            return;
+        }
+        Err(Refusal::Busy) => {
+            let _ = recv.stop(VarInt::from_u32(0));
+            return reply(&inner, send, Status::Busy, &[]).await;
+        }
+    };
     let handler = inner.handlers.requests.get(&kind).cloned();
     let Some(spec) = wire::kind(kind).filter(|_| handler.is_some() || kind == wire::PING.id || kind == wire::HELLO.id) else {
         // A kind unknown here, or known and not handled: ignored, the body unread.
         let _ = recv.stop(VarInt::from_u32(0));
-        return reply(send, Status::Unknown, &[]).await;
+        return reply(&inner, send, Status::Unknown, &[]).await;
     };
     if len > spec.max_request {
         let _ = recv.stop(VarInt::from_u32(0));
-        return reply(send, Status::TooLarge, &[]).await;
+        return reply(&inner, send, Status::TooLarge, &[]).await;
     }
     let mut body = vec![0u8; len as usize];
     if !matches!(tokio::time::timeout(inner.limits.call_timeout, recv.read_exact(&mut body)).await, Ok(Ok(()))) {
         return;
+    }
+    // Removed while its body arrived: not dispatched (review 1130, B13).
+    if !inner.approved(&peer) {
+        return refuse_removed(&inner, &conn);
     }
     inner.counters.requests_served.fetch_add(1, Ordering::Relaxed);
     let answer = if kind == wire::PING.id {
@@ -131,12 +152,16 @@ async fn answer(inner: Arc<Inner>, conn: Connection, send: SendStream, mut recv:
     } else {
         Err(String::new())
     };
+    // Removed while it was handled: the answer (a session, an index) is not given.
+    if !inner.approved(&peer) {
+        return refuse_removed(&inner, &conn);
+    }
     match answer {
-        Ok(b) if b.len() as u64 <= spec.max_reply as u64 => reply(send, Status::Ok, &b).await,
-        Ok(_) => reply(send, Status::Failed, b"reply too large").await,
+        Ok(b) if b.len() as u64 <= spec.max_reply as u64 => reply(&inner, send, Status::Ok, &b).await,
+        Ok(_) => reply(&inner, send, Status::Failed, b"reply too large").await,
         Err(why) => {
             let why = &why.as_bytes()[..why.len().min(200)];
-            reply(send, Status::Failed, why).await
+            reply(&inner, send, Status::Failed, why).await
         }
     }
 }
@@ -154,13 +179,19 @@ async fn event(inner: Arc<Inner>, conn: Connection, mut recv: RecvStream) {
         let _ = recv.stop(VarInt::from_u32(0));
         return; // ignored: an unknown kind, too large, another version
     };
-    if !inner.approved(&peer) {
-        inner.counters.requests_refused.fetch_add(1, Ordering::Relaxed);
-        conn.close(NOT_APPROVED, b"not approved");
-        return;
-    }
+    let _admitted = match inner.admit(peer) {
+        Ok(a) => a,
+        Err(Refusal::NotApproved) => return refuse_removed(&inner, &conn),
+        Err(Refusal::Busy) => {
+            let _ = recv.stop(VarInt::from_u32(0));
+            return; // dropped: over its budget
+        }
+    };
     let mut body = vec![0u8; len as usize];
     if matches!(tokio::time::timeout(inner.limits.call_timeout, recv.read_exact(&mut body)).await, Ok(Ok(()))) {
+        if !inner.approved(&peer) {
+            return refuse_removed(&inner, &conn);
+        }
         inner.counters.requests_served.fetch_add(1, Ordering::Relaxed);
         handler(peer, Bytes::from(body)).await;
     }
@@ -214,7 +245,13 @@ pub(crate) async fn call(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u
                 Status::TooLarge => return Err(LinkError::TooLarge),
             })
         };
-        return tokio::time::timeout(inner.limits.call_timeout, exchange).await.map_err(|_| LinkError::Timeout)?;
+        let result = tokio::time::timeout(inner.limits.call_timeout, exchange).await.map_err(|_| LinkError::Timeout)?;
+        // The connection lost to another one to the same device (both dialled at once): once more, on the one kept.
+        if result.is_err() && !retried && conn.close_reason().is_some() && inner.open_connection(&(to, wire::ALPN_RPC)).is_some() {
+            retried = true;
+            continue;
+        }
+        return result;
     }
 }
 

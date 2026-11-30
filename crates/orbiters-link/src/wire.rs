@@ -177,6 +177,9 @@ pub struct LinkRecord {
     pub relay: Option<String>,
     /// When it was made (Unix milliseconds): of two records the newer wins.
     pub at_ms: u64,
+    /// This device cannot be called (its firewall blocks incoming connections): it calls out when it needs, and the
+    /// others do not dial it in vain.
+    pub outbound_only: bool,
 }
 
 pub const MAX_RECORD: usize = 1024;
@@ -216,7 +219,7 @@ mod tests {
 
     #[test]
     fn a_record_survives_the_trip_and_garbage_is_none() {
-        let r = LinkRecord { v: 1, device: [7; 32], direct: vec!["192.168.1.20:4433".parse().unwrap()], relay: None, at_ms: 5 };
+        let r = LinkRecord { v: 1, device: [7; 32], direct: vec!["192.168.1.20:4433".parse().unwrap()], relay: None, at_ms: 5, outbound_only: true };
         assert_eq!(LinkRecord::from_bytes(&r.to_bytes()), Some(r));
         assert_eq!(LinkRecord::from_bytes(&[1, 2, 3]), None);
         assert_eq!(LinkRecord::from_bytes(&vec![0; MAX_RECORD + 1]), None);

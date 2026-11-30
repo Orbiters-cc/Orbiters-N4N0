@@ -8,7 +8,7 @@
 
 use orbiters_core::settings::Settings;
 use orbiters_link::memory::{MemoryBoard, MemoryPeers, NoBlobs};
-use orbiters_link::{Background, Bind, Config, Handlers, LinkError, NetworkCost};
+use orbiters_link::{Background, Bind, Config, Handlers, Inbound, LinkError, NetworkCost};
 use std::sync::Arc;
 
 /// The link while it runs; dropping it closes it (at most a few seconds of the app's quit).
@@ -35,6 +35,8 @@ fn start(settings: &Settings, bind: Bind) -> Option<DeviceLink> {
     // Nobody to reach until the device list is wired: no mapping asked of the router either.
     config.port_mapping = false;
     config.free_space = Arc::new(orbiters_core::disk::free_space);
+    // Whether the firewall lets the others call this computer: if not, the link calls out only (and says so).
+    config.inbound = Arc::new(inbound);
     let started = Background::start(config, MemoryPeers::new([]), MemoryBoard::new().device(me), Arc::new(NoBlobs), Arc::new(SystemCost), Handlers::new());
     match started {
         Ok(running) => {
@@ -70,6 +72,44 @@ fn metered() -> bool {
     kind == NetworkCostType::Fixed || kind == NetworkCostType::Variable || cost.Roaming().unwrap_or(false) || cost.OverDataLimit().unwrap_or(false)
 }
 
+/// Whether Windows' firewall lets incoming UDP reach this program on `port`: asked of the firewall's own manager
+/// (`INetFwMgr::IsPortAllowed`, read-only: no rule is added, nothing is shown, no elevation). A program the person never
+/// allowed (or blocked at Windows' prompt) is `Blocked`, and the link runs outbound-only.
+#[cfg(windows)]
+fn inbound(port: u16) -> Inbound {
+    use windows::core::BSTR;
+    use windows::Win32::NetworkManagement::WindowsFirewall::{INetFwMgr, NetFwMgr, NET_FW_IP_PROTOCOL_UDP, NET_FW_IP_VERSION_ANY};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+    use windows::Win32::System::Variant::VARIANT;
+    let Ok(exe) = std::env::current_exe() else { return Inbound::Unknown };
+    // SAFETY: COM is initialised on this (blocking-pool) thread for the call and released after; the interface and the
+    // VARIANTs live only inside it.
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let asked = (|| -> windows::core::Result<bool> {
+            let firewall: INetFwMgr = CoCreateInstance(&NetFwMgr, None, CLSCTX_INPROC_SERVER)?;
+            let (mut allowed, mut restricted) = (VARIANT::default(), VARIANT::default());
+            let image = BSTR::from(exe.to_string_lossy().as_ref());
+            firewall.IsPortAllowed(&image, NET_FW_IP_VERSION_ANY, i32::from(port), &BSTR::new(), NET_FW_IP_PROTOCOL_UDP, &mut allowed, &mut restricted)?;
+            bool::try_from(&allowed)
+        })();
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        match asked {
+            Ok(true) => Inbound::Allowed,
+            Ok(false) => Inbound::Blocked,
+            Err(_) => Inbound::Unknown,
+        }
+    }
+}
+
+/// macOS's application firewall and Linux' are not asked yet: not known (treated as allowed).
+#[cfg(not(windows))]
+fn inbound(_port: u16) -> Inbound {
+    Inbound::Unknown
+}
+
 /// macOS and Linux do not tell a program like this one without more of their frameworks: never metered there yet.
 #[cfg(not(windows))]
 fn metered() -> bool {
@@ -98,5 +138,14 @@ mod tests {
     #[test]
     fn the_system_s_network_cost_can_be_read() {
         let _ = SystemCost.metered();
+    }
+
+    /// Read-only: whatever the answer, the question is asked without a prompt or a change to the firewall.
+    #[test]
+    fn the_firewall_can_be_asked_about_a_port() {
+        let answer = inbound(9);
+        #[cfg(windows)]
+        assert_ne!(answer, Inbound::Unknown, "Windows' firewall manager answers");
+        let _ = answer;
     }
 }

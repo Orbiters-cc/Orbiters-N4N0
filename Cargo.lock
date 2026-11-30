@@ -5446,6 +5446,7 @@ dependencies = [
  "blake3",
  "bytes",
  "iroh",
+ "libc",
  "mdns-sd",
  "n0-future",
  "noq",

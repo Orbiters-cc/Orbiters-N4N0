@@ -26,6 +26,10 @@ tracing = "0.1"
 # Stream helpers (iroh's own async toolkit, already under iroh).
 n0-future = "0.3"
 
+[target.'cfg(unix)'.dependencies]
+# O_NOFOLLOW for the blob folder's files (store.rs).
+libc = "0.2"
+
 [features]
 default = ["port-mapping"]
 # Asking the person's own router for a port (UPnP/PCP/NAT-PMP): direct paths across the internet without a relay. 2.5 MB

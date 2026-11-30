@@ -20,6 +20,7 @@ const SERVICE: &str = "_orbiters-link._udp.local.";
 
 pub(crate) struct Lan {
     key: Zeroizing<[u8; 32]>,
+    announce: bool,
     daemon: mdns_sd::ServiceDaemon,
     stop: Arc<AtomicBool>,
 }
@@ -49,14 +50,19 @@ impl Lan {
         *self.key
     }
 
-    pub(crate) fn start(inner: Weak<Inner>, key: [u8; 32]) -> Option<Lan> {
+    pub(crate) fn announces(&self) -> bool {
+        self.announce
+    }
+
+    /// `announce`: false on an outbound-only device, which only looks for the others.
+    pub(crate) fn start(inner: Weak<Inner>, key: [u8; 32], announce: bool) -> Option<Lan> {
         let i = inner.upgrade()?;
         let port = i.endpoint.bound_sockets().into_iter().find(|a| a.is_ipv4() && !a.ip().is_loopback()).map(|a| a.port())?;
         let me = *i.endpoint.id().as_bytes();
         drop(i);
         let daemon = mdns_sd::ServiceDaemon::new().ok()?;
         let mut announced = day();
-        let mut fullname = announcement(&key, &me, announced, port).and_then(|a| {
+        let mut fullname = announcement(&key, &me, announced, port).filter(|_| announce).and_then(|a| {
             let name = a.get_fullname().to_string();
             daemon.register(a).ok().map(|()| name)
         });
@@ -72,7 +78,7 @@ impl Lan {
                     if thread_stop.load(Ordering::Relaxed) {
                         break;
                     }
-                    if day() != announced {
+                    if announce && day() != announced {
                         announced = day();
                         if let Some(old) = fullname.take() {
                             let _ = thread_daemon.unregister(&old);
@@ -108,7 +114,7 @@ impl Lan {
                 }
             })
             .ok()?;
-        Some(Lan { key: Zeroizing::new(key), daemon, stop })
+        Some(Lan { key: Zeroizing::new(key), announce, daemon, stop })
     }
 }
 

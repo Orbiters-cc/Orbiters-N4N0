@@ -422,6 +422,8 @@ pub struct View {
     /// A capture has shown on this device, and since when nothing has.
     gpu_ready: bool,
     idle_since: Option<Instant>,
+    /// The device went after [`IDLE_KEEPS_GPU`] with nothing shown ([`View::take_rested`]).
+    rested: bool,
     /// VRChat's world moved it smoothly since every face was last drawn whole (`View::world_moved`).
     moved_smoothly: bool,
     /// How far VRChat's world turned what shows since it began showing; as it had turned when the pictures showing now were planned;
@@ -501,6 +503,7 @@ impl View {
             alpha: 0.0,
             gpu_ready: false,
             idle_since: None,
+            rested: false,
             moved_smoothly: false,
             world_turn: R3_IDENTITY,
             drawn_turn: R3_IDENTITY,
@@ -969,16 +972,7 @@ impl View {
         }
         let now = Instant::now();
         if matches!(self.phase, Phase::Off) {
-            if self.idle_since.is_some_and(|t| t.elapsed() >= IDLE_KEEPS_GPU) {
-                self.idle_since = None;
-                // The device, the splats and the textures go with the thread.
-                self.let_go_of_thread();
-                #[cfg(windows)]
-                {
-                    self.d3d11 = None;
-                }
-                self.width = 0;
-            }
+            self.rest_if_idle(now);
             return;
         }
         match self.phase {
@@ -1273,6 +1267,26 @@ impl View {
         }
         self.last_unseen = Some(now);
         None
+    }
+
+    /// Nothing shown for [`IDLE_KEEPS_GPU`]: the device, the splats and the textures go with the thread.
+    fn rest_if_idle(&mut self, now: Instant) {
+        if self.idle_since.is_some_and(|t| now.saturating_duration_since(t) >= IDLE_KEEPS_GPU) {
+            self.idle_since = None;
+            self.rested = true;
+            self.let_go_of_thread();
+            #[cfg(windows)]
+            {
+                self.d3d11 = None;
+            }
+            self.width = 0;
+        }
+    }
+
+    /// Whether the device went since the last call, after [`IDLE_KEEPS_GPU`] with nothing shown: what was kept for showing
+    /// captures again soon may go with it (batch 1130 O round 2).
+    pub fn take_rested(&mut self) -> bool {
+        std::mem::take(&mut self.rested)
     }
 
     /// The render thread goes: [`View::warm_up`] starts another for the next capture, with a device, shaders and textures of its own.
@@ -1666,6 +1680,23 @@ mod tests {
     }
 
     use super::*;
+
+    /// Batch 1130 O round 2: after [`IDLE_KEEPS_GPU`] with nothing shown the device goes, and says so once, so that the captures
+    /// kept in memory for showing again soon go with it (`Worlds`' update); not before.
+    #[test]
+    fn an_idle_view_lets_go_of_its_device_and_says_so_once() {
+        let mut view = View::new("test");
+        let (tx, _asks) = mpsc::channel();
+        let (_answers, rx) = mpsc::channel();
+        view.thread = Some(Thread { tx, rx });
+        let off = Instant::now();
+        view.idle_since = Some(off);
+        view.rest_if_idle(off + IDLE_KEEPS_GPU - Duration::from_secs(1));
+        assert!(view.thread.is_some() && !view.take_rested(), "a little longer");
+        view.rest_if_idle(off + IDLE_KEEPS_GPU);
+        assert!(view.thread.is_none(), "the device goes with its thread");
+        assert!(view.take_rested() && !view.take_rested(), "said once");
+    }
 
     /// DOV-20: a render thread that failed, or ended without a word, is let go of at the next turn, so that the next capture starts another
     /// ([`View::warm_up`] starts one when there is none): it stayed, and every capture shown after it stayed loading.

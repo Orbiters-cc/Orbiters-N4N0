@@ -630,7 +630,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
 
 /// One non-launching runtime connection, admitted after bounded passive process observation.
 /// Overlay APIs use that same Background client: no probe/drop/Overlay Init window.
-fn connect_steamvr() -> anyhow::Result<Option<vr::Client>> {
+pub(crate) fn connect_steamvr() -> anyhow::Result<Option<vr::Client>> {
     let identity = crate::steamvr_start::ready_session();
     let Some(identity) = identity else { return Ok(None) };
     match vr::Client::connect_overlay_without_launch() {

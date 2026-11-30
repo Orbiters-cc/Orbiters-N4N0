@@ -52,6 +52,8 @@ mod member;
 mod menu_host;
 mod mismatch;
 mod mixer_inbox;
+#[cfg(windows)]
+mod overlay_soak;
 mod overlay;
 mod perf;
 mod pages;
@@ -188,6 +190,8 @@ fn main() -> anyhow::Result<()> {
         Some("--prepare-upload") => upload_prep::run(&args[1..]),
         #[cfg(windows)]
         Some("--eye-picture") => overlay::eye_picture::run(&args[1..]),
+        #[cfg(windows)]
+        Some("--overlay-soak") => overlay_soak::run(&args[1..]),
         #[cfg(target_os = "macos")]
         Some("--apply-update") => mac_update::run(&args[1..]),
         // The VRChat bridge's helpers: a window's picture, what releases input if this app dies, and its lab.

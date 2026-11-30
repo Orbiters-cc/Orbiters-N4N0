@@ -312,7 +312,14 @@ pub enum Verdict {
     Gone,
     /// It is there though taken as closed: Orbiters' parts come.
     There,
+    /// It was taken as opened by the menu button and no look found it, while looks found it at earlier openings this session (round 2 of batch 1130 L): VRChat
+    /// did not open it, ours and VRChat's were out of step. Orbiters' parts go.
+    NeverOpened,
 }
+
+/// Openings at which a look found VRChat's Quick Menu before a look that finds nothing after an opening is believed: on a headset where its row is never
+/// found (Enzo's reports of 2026-11-22 to 11-29), nothing changes.
+pub const TRUSTED_AFTER: u8 = 2;
 
 /// After a click or a press, looks at these moments: VRChat's menus take about 0.2 to 0.3 s to come or go.
 const LOOKS_AFTER: [u64; 4] = [300, 550, 850, 1300];
@@ -328,6 +335,8 @@ pub struct QmCheck {
     /// Looks in a row that found it gone, or there.
     gone: u8,
     there: u8,
+    /// Openings this session at which a look found it: the looks are believed when they find nothing ([`TRUSTED_AFTER`]).
+    trusted: u8,
 }
 
 impl QmCheck {
@@ -335,6 +344,16 @@ impl QmCheck {
         self.why = Some(why);
         self.due = after.iter().map(|ms| now + Duration::from_millis(*ms)).collect();
         (self.gone, self.there) = (0, 0);
+    }
+
+    /// No looks due, and nothing counted toward a verdict; what was learnt of the looks this session ([`QmCheck::trusted`]) stays.
+    pub fn stop(&mut self) {
+        *self = Self { trusted: self.trusted, ..Default::default() };
+    }
+
+    /// Openings at which a look found VRChat's Quick Menu this session.
+    pub fn trusted(&self) -> u8 {
+        self.trusted
     }
 
     /// Why the looks under way were asked for (for the log).
@@ -370,6 +389,9 @@ impl QmCheck {
     pub fn found(&mut self, found: Option<usize>, open: bool) -> Option<Verdict> {
         let found = found?;
         if found >= SEEN_AT_LEAST {
+            if open && !self.seen && self.why == Some(Why::Opened) {
+                self.trusted = self.trusted.saturating_add(1);
+            }
             self.seen = true;
             self.gone = 0;
             self.there = self.there.saturating_add(1);
@@ -384,6 +406,12 @@ impl QmCheck {
                 self.due.clear();
                 self.seen = false;
                 return Some(Verdict::Gone);
+            }
+            // Never seen since the menu button opened it, by looks that see it at other openings: VRChat did not open it (round 2: once ours and VRChat's
+            // disagree, every press kept them opposite).
+            if open && !self.seen && self.why == Some(Why::Opened) && self.trusted >= TRUSTED_AFTER && self.gone >= 2 {
+                self.due.clear();
+                return Some(Verdict::NeverOpened);
             }
             // Never seen in this opening: nothing is believed. Were the row never found in some light or headset, the parts would otherwise go each time
             // they open. (VRChat's Main Menu closing on the menu button is [`super::vr::MenuButtons::main_menu_opened`]'s.)
@@ -416,6 +444,38 @@ mod tests {
     }
 
     use super::*;
+
+    /// Round 2 of batch 1130 L: once ours and VRChat's disagree (our app started while VRChat's wheel was open, a press VRChat did not see), every tap kept
+    /// them opposite (the soak: 13 of 24 bursts ended out of step). Looks that found VRChat's tabs at two openings this session are believed when they find
+    /// nothing after an opening: VRChat did not open it. Before they have, or on a headset where the row is never found, nothing changes.
+    #[test]
+    fn looks_that_see_the_menu_are_believed_when_it_never_opened() {
+        let t0 = Instant::now();
+        let mut check = QmCheck::default();
+        let open_and_see = |check: &mut QmCheck, found: usize| {
+            check.taken(true, t0);
+            (check.found(Some(found), true), check.found(Some(found), true))
+        };
+        // Never seen at any opening yet: nothing found is not believed.
+        assert_eq!(open_and_see(&mut check, 0), (None, None));
+        assert_eq!(check.trusted(), 0);
+        // Seen at two openings.
+        open_and_see(&mut check, 4);
+        open_and_see(&mut check, 3);
+        assert_eq!(check.trusted(), TRUSTED_AFTER);
+        // Stopping the looks (a wheel opened) keeps what was learnt.
+        check.stop();
+        assert_eq!(check.trusted(), TRUSTED_AFTER);
+        // Now an opening where nothing is found twice: VRChat never opened it.
+        assert_eq!(open_and_see(&mut check, 0), (None, Some(Verdict::NeverOpened)));
+        // Half there (mid-animation) counts for neither.
+        check.taken(true, t0);
+        assert_eq!(check.found(Some(2), true), None);
+        assert_eq!(check.found(Some(0), true), None);
+        // After a press with ours closed, found there twice: VRChat's is there (as before).
+        check.taken(false, t0);
+        assert_eq!((check.found(Some(4), false), check.found(Some(4), false)), (None, Some(Verdict::There)));
+    }
 
     /// Enzo: VRChat's Avatars button takes its Quick Menu away and Orbiters' parts stayed. Seen there, clicked, then not seen twice: gone.
     #[test]

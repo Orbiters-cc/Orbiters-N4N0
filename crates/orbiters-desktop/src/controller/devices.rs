@@ -966,7 +966,7 @@ impl Actor {
                     }
                 }
             }
-            kept = Some(watches.clone());
+            kept = Some((watches.clone(), super::friend_watch::friend_watch_ticket()));
             if watches == s.friend_watch.watches {
                 return false;
             }
@@ -986,7 +986,7 @@ impl Actor {
         // The list as it is NOW is written (in order with every other save of it: a later local change is never overwritten by
         // this one's older copy; B1).
         match kept {
-            Some(_) => ctl.friend_watch_keep(),
+            Some((watches, ticket)) => ctl.friend_watch_keep(&watches, ticket),
             None => Err("not the current actor".into()), // i18n: not shown (the log)
         }
     }
@@ -1661,7 +1661,15 @@ impl Controller {
             self.devices_wake(&account);
         }
         if all_kept {
-            let _ = self.friend_watch_keep();
+            // The list as the state holds it now (read inside its update, numbered there).
+            let mut snapshot = None;
+            self.update_if(|s| {
+                snapshot = Some((s.friend_watch.watches.clone(), super::friend_watch::friend_watch_ticket()));
+                false
+            });
+            if let Some((watches, ticket)) = snapshot {
+                let _ = self.friend_watch_keep(&watches, ticket);
+            }
         }
     }
 

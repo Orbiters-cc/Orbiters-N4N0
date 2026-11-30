@@ -296,6 +296,11 @@ fn member(ui: &mut Ui, cx: &Cx, status: &Status, ui_state: &mut DevicesUi, send:
             });
         }
     }
+    // Sync 1130 S: devices asking to use this one's VRChat sign-in, each answered here (and told in the tray).
+    for ask in &status.vrchat_asks {
+        widgets::separator(ui);
+        vrchat_ask_row(ui, status, ask, send);
+    }
     // This device's name.
     widgets::separator(ui);
     let saved = if status.this_name.is_empty() { name_of(&cx.snap.settings.devices.name) } else { status.this_name.clone() };
@@ -371,6 +376,26 @@ fn request_row(ui: &mut Ui, status: &Status, r: &Request, send: &dyn Fn(Action))
     });
 }
 
+/// "Let <device> use your VRChat sign-in?" (sync 1130 S): No, This time or Always.
+fn vrchat_ask_row(ui: &mut Ui, status: &Status, ask: &crate::devices::VrchatAsk, send: &dyn Fn(Action)) {
+    use crate::devices::Consent;
+    let label = fill(&tr("Let {device} use your VRChat sign-in?"), &[("device", &ask.name)]);
+    let desc = tr("It has no VRChat session and asks for the one this device is signed in with, so you need not sign in there. It goes to that device alone, directly and encrypted for it. Always: it no longer asks.");
+    widgets::field(ui, &label, Some(desc), 300.0, |ui| {
+        if Button::new(tr("Always")).icon(icons::CHECK).variant(Variant::Primary).size(Size::Sm).id_salt(("vrchat-always", &ask.id)).enabled(!status.busy).confirm(ui) {
+            send(Action::VrchatAnswer { device: ask.id.clone(), consent: Consent::Always });
+        }
+        ui.add_space(8.0);
+        if Button::new(tr("This time")).variant(Variant::Secondary).size(Size::Sm).id_salt(("vrchat-once", &ask.id)).enabled(!status.busy).confirm(ui) {
+            send(Action::VrchatAnswer { device: ask.id.clone(), consent: Consent::ThisTime });
+        }
+        ui.add_space(8.0);
+        if Button::new(tr("No")).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-no", &ask.id)).enabled(!status.busy).confirm(ui) {
+            send(Action::VrchatAnswer { device: ask.id.clone(), consent: Consent::No });
+        }
+    });
+}
+
 fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut DevicesUi, send: &dyn Fn(Action)) {
     let label = format!("{}  {}", glyph(&device.platform), device.name);
     let desc = if device.platform.is_empty() { tr("One of your devices").to_string() } else { platform_name(&device.platform) };
@@ -380,6 +405,9 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
 {}", line.text()),
         None => desc,
     };
+    // It may use this device's VRChat sign-in without asking (sync 1130 S): said, and taken back with Ask each time.
+    let desc = if device.vrchat_always { format!("{desc}
+{}", tr("Uses your VRChat sign-in without asking")) } else { desc };
     widgets::field(ui, &label, Some(&desc), 250.0, |ui| {
         if ui_state.confirm_remove.as_deref() == Some(device.id.as_str()) {
             if Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).id_salt(("devices-cancel", &device.id)).show(ui).clicked() {
@@ -390,8 +418,16 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
                 ui_state.confirm_remove = None;
                 send(Action::Remove(device.id.clone()));
             }
-        } else if Button::new(tr("Remove")).variant(Variant::Secondary).size(Size::Sm).id_salt(("devices-remove", &device.id)).enabled(!status.busy).confirm(ui) {
-            ui_state.confirm_remove = Some(device.id.clone());
+        } else {
+            if Button::new(tr("Remove")).variant(Variant::Secondary).size(Size::Sm).id_salt(("devices-remove", &device.id)).enabled(!status.busy).confirm(ui) {
+                ui_state.confirm_remove = Some(device.id.clone());
+            }
+            if device.vrchat_always {
+                ui.add_space(8.0);
+                if Button::new(tr("Ask each time")).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-stop", &device.id)).enabled(!status.busy).confirm(ui) {
+                    send(Action::VrchatStop(device.id.clone()));
+                }
+            }
         }
     });
 }

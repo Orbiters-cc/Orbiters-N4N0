@@ -1,0 +1,16 @@
+{
+  "Getting your sign-in from {device}…": "{device} からサインインを受け取っています…",
+  "Let {device} use your VRChat sign-in?": "{device} にあなたの VRChat サインインを使わせますか？",
+  "Answer in N4N0, Settings, My devices: Always, This time or No.": "N4N0 の設定 › マイデバイスで答えてください：常に、今回だけ、いいえ。",
+  "N4N0 could not remember this answer: the device is asked again next time.": "N4N0 はこの答えを保存できませんでした。次回もう一度確認します。",
+  "It has no VRChat session and asks for the one this device is signed in with, so you need not sign in there. It goes to that device alone, directly and encrypted for it. Always: it no longer asks.": "そのデバイスには VRChat のセッションがなく、このデバイスのセッションを求めています。そちらでサインインせずに済みます。そのデバイスだけに、直接、そのデバイス用に暗号化して送ります。「常に」を選ぶと次からは確認しません。",
+  "Always": "常に",
+  "This time": "今回だけ",
+  "No": "いいえ",
+  "Uses your VRChat sign-in without asking": "確認なしで VRChat サインインを使います",
+  "Ask each time": "毎回確認する",
+  "Signed in on your other devices too": "ほかのデバイスでもサインイン中",
+  "Your devices share this VRChat sign-in. Here only: this device forgets it, the others stay signed in. Everywhere: VRChat ends it, and every device asks you to sign in again.": "あなたのデバイスはこの VRChat サインインを共有しています。ここだけ：このデバイスは忘れ、ほかのデバイスはサインインしたままです。すべて：VRChat が終了させ、各デバイスで再度サインインが必要になります。",
+  "Sign out everywhere": "すべてでサインアウト",
+  "Sign out here only": "ここだけサインアウト"
+}

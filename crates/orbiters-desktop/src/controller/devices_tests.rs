@@ -728,3 +728,7 @@ fn a_full_mailbox_parks_a_new_alert_lists_it_and_lets_other_changes_through() {
 /// The direct link (stream L) on these devices: `devices_link_tests.rs`.
 #[path = "devices_link_tests.rs"]
 mod link;
+
+/// VRChat across these devices (sync 1130 S): `vrchat_devices_e2e.rs`.
+#[path = "vrchat_devices_e2e.rs"]
+mod vrchat_e2e;

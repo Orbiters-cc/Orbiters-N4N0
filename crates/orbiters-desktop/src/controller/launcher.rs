@@ -46,6 +46,9 @@ const LOCAL_RETRY: Duration = Duration::from_secs(10);
 /// VRCX / VRCNext wrote since the last read: read again, at most this often (stream V: as fresh as their files).
 const LOCAL_SOON: Duration = Duration::from_secs(15);
 const FULL_EVERY: Duration = Duration::from_secs(30 * 60);
+/// A device that follows another's VRChat events (sync 1130 S) reads its list in full this rarely; the host reads every
+/// [`FULL_EVERY`] and says when its pipeline missed messages (this device then reads at once).
+const FOLLOWER_FULL_EVERY: Duration = Duration::from_secs(6 * 3600);
 const GAME_EVERY: Duration = Duration::from_secs(5);
 /// A start just asked for counts as "starting" this long (Steam, then Easy Anti-Cheat, then VRChat's process).
 const STARTING_FOR: Duration = Duration::from_secs(60);
@@ -1747,6 +1750,7 @@ impl Controller {
         let source_changed;
         let mut dropped = false;
         let mut forgotten = false;
+        let following = account.as_deref().is_some_and(|u| self.vrchat_following(u));
         let (due, machine, check_game) = {
             let mut rt = self.launcher.locked();
             // Another account of VRChat's, or the same one for another Orbiters member (or at another time of theirs).
@@ -1806,6 +1810,8 @@ impl Controller {
             let live_down = rt.following.pipeline_down.is_some_and(|t| t.elapsed() > LIVE_GRACE);
             let every = match account {
                 Some(_) if live_down => FULL_WHILE_DOWN,
+                // The event host does the periodic reads; this device reads again when the host says it missed messages.
+                Some(_) if following => FOLLOWER_FULL_EVERY,
                 Some(_) => FULL_EVERY,
                 None => LOCAL_EVERY,
             };
@@ -2577,6 +2583,7 @@ impl Controller {
     /// The one pipeline connection, until the account changes (or the session ends).
     fn launcher_pipeline(self: &Shared, client: Arc<ClientLock>, by: By) {
         let stop = Arc::new(AtomicBool::new(false));
+        let user = by.user.clone();
         {
             let mut rt = self.launcher.locked();
             rt.pipeline = Some(stop.clone());
@@ -2585,6 +2592,11 @@ impl Controller {
             // Down until it says it is up (since the drop, when it dropped before).
             rt.following.pipeline_up = false;
             rt.following.pipeline_down.get_or_insert_with(Instant::now);
+        }
+        // Another of the member's devices holds this account's events (sync 1130 S): its messages come over the direct link,
+        // through this very stand-in, and no websocket is opened here.
+        if self.vrchat_follows(&user, &stop) {
+            return;
         }
         // Tests never open a websocket to VRChat.
         if cfg!(test) {
@@ -2600,6 +2612,10 @@ impl Controller {
                     // A message of an account (or a sign-in) that is no longer the one shown is not applied.
                     if let Some(ctl) = weak.upgrade() {
                         ctl.launcher_message_of(&stop, message);
+                        // The member's other devices that follow this one's events get it too (sync 1130 S).
+                        if !stop.load(Ordering::Acquire) {
+                            ctl.vrchat_forward(message);
+                        }
                     }
                 },
                 |up| {
@@ -2641,6 +2657,8 @@ impl Controller {
         rt.following.pipeline_up = up;
         if !up {
             rt.following.pipeline_down.get_or_insert_with(Instant::now);
+            drop(rt);
+            self.vrchat_forward_up(false, false);
             return;
         }
         rt.following.pipeline_down = None;
@@ -2653,9 +2671,46 @@ impl Controller {
             rt.retry_at = Some(Instant::now());
         }
         drop(rt);
+        // Followers of this device's events hear it too, and read again what it missed (sync 1130 S).
+        self.vrchat_forward_up(up, was_down.is_some_and(|d| d > MISSED_AFTER));
         if read_now || was_down.is_some_and(|d| d > MISSED_AFTER) {
             self.rests.wake("launcher");
         }
+    }
+
+    /// Tests: the pipeline the next look would open for the session there is (sync 1130 S: the event host's stand-in when
+    /// this device follows one).
+    #[cfg(test)]
+    pub(super) fn launcher_open_pipeline_for_tests(self: &Shared) {
+        let session = self.vrchat_session().expect("signed in to VRChat");
+        self.launcher_pipeline(session.client, session.by);
+    }
+
+    /// The event host's pipeline missed messages (sync 1130 S): this device, following it, reads the list again.
+    pub(super) fn launcher_resync_from_host(&self, from: &Arc<AtomicBool>) {
+        let rt = self.launcher.locked();
+        if !rt.pipeline.as_ref().is_some_and(|p| Arc::ptr_eq(p, from)) || from.load(Ordering::Acquire) {
+            return;
+        }
+        rt.resync.store(true, Ordering::Release);
+        drop(rt);
+        self.rests.wake("launcher");
+    }
+
+    /// Who holds this account's events changed (sync 1130 S): the pipeline there is stops, and the next look opens the right
+    /// one (this device's own, or the host's stand-in).
+    pub(super) fn launcher_events_moved(&self) {
+        {
+            let mut rt = self.launcher.locked();
+            if let Some(stop) = rt.pipeline.take() {
+                stop.store(true, Ordering::Release);
+                rt.following.pipeline_up = false;
+                rt.following.pipeline_down.get_or_insert_with(Instant::now);
+            }
+            rt.pipeline_client = None;
+            rt.pipeline_by = None;
+        }
+        self.rests.wake("launcher");
     }
 
     /// What the page says of how the list follows VRChat: nothing while it does; else why not and since when.
@@ -2712,7 +2767,7 @@ impl Controller {
 
     /// One message of the pipeline `from`: applied only while it is still the launcher's pipeline (an old connection
     /// of an account, or of a sign-in, that was replaced never writes into the list on show).
-    fn launcher_message_of(&self, from: &Arc<AtomicBool>, message: &str) {
+    pub(super) fn launcher_message_of(&self, from: &Arc<AtomicBool>, message: &str) {
         self.launcher_apply(Some(from), message);
     }
 

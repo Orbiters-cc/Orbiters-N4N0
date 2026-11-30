@@ -53,6 +53,9 @@ pub struct Status {
     /// not be saved: B3).
     #[serde(default)]
     pub held_back: usize,
+    /// Devices asking to use this one's VRChat sign-in, waiting for the person (sync 1130 S).
+    #[serde(default)]
+    pub vrchat_asks: Vec<VrchatAsk>,
 }
 
 /// A change not sent: its kind (`dismissed`, `invite`, `alert`, `device`, `link`, `dial`) and the server's reason.
@@ -97,6 +100,9 @@ pub struct Shown {
     /// How the direct link (experimental) reaches it, once known; `None` while the link does not run.
     #[serde(default)]
     pub link: Option<crate::device_link_view::LinkLine>,
+    /// It may use this device's VRChat sign-in without asking ("Always", sync 1130 S).
+    #[serde(default)]
+    pub vrchat_always: bool,
 }
 
 /// This device's own pairing, as the new device.
@@ -183,6 +189,25 @@ pub enum Action {
     Forget,
     Rename(String),
     Retry,
+    /// The person's answer to a device asking to use this one's VRChat sign-in (sync 1130 S): its id and the answer.
+    VrchatAnswer { device: String, consent: Consent },
+    /// "Always" taken back for a device: it is asked again next time.
+    VrchatStop(String),
+}
+
+/// The person's answer to "Let <device> use your VRChat sign-in?" (sync 1130 S).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Consent {
+    Always,
+    ThisTime,
+    No,
+}
+
+/// A device asking to use this one's VRChat sign-in, waiting for the person (sync 1130 S).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VrchatAsk {
+    pub id: String,
+    pub name: String,
 }
 
 /// This computer's kind, as the API names it.

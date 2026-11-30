@@ -46,6 +46,14 @@ pub struct Status {
     /// its grant not answered, the file being read, VRChat not answered (r21). `known` is its last account when kept.
     #[serde(default)]
     pub restoring: bool,
+    /// Sync 1130 S: this device, with no session, is getting the one of another of the member's devices (its name): said
+    /// quietly in place of "Sign in to VRChat" for a few seconds, then the ordinary sign-in.
+    #[serde(default)]
+    pub from_device: Option<String>,
+    /// Sync 1130 S: the session signed in is also in use on another of the member's devices (given or taken): a sign-out says
+    /// whether it is for this device only or everywhere.
+    #[serde(default)]
+    pub shared: bool,
 }
 
 /// What every view shows of the VRChat sign-in (r21): only `SignedOut` offers "Sign in to VRChat".
@@ -62,11 +70,16 @@ impl Status {
     pub fn presence(&self) -> Presence {
         if self.user.is_some() {
             Presence::SignedIn
-        } else if self.restoring || self.waiting {
+        } else if self.restoring || self.waiting || self.from_device.is_some() {
             Presence::Connecting
         } else {
             Presence::SignedOut
         }
+    }
+    /// What a view says while it connects: "Getting your sign-in from <device>…" during a hand-over (sync 1130 S), else
+    /// `None` (the view's own words).
+    pub fn connecting_from(&self) -> Option<String> {
+        self.from_device.as_ref().filter(|_| self.user.is_none()).map(|d| orbiters_i18n::tr!("Getting your sign-in from {device}…", device = d))
     }
     /// The account to show: the one signed in, or the one being connected (its last known name and picture).
     pub fn shown_user(&self) -> Option<&User> {
@@ -144,6 +157,12 @@ pub enum Command {
     /// Stream V, the person's own press of "Use my VRCX sign-in": the VRChat sign-in VRCX saved on this computer is read
     /// in the service (never through the window), checked with VRChat once and kept in N4N0's own sealed session store.
     UseVrcx,
+    /// Sync 1130 S: signs out on this device only (forgotten here, VRChat not told: the member's other devices stay signed in).
+    SignOutHere,
+    /// Sync 1130 S: a session another of the member's devices gave, taken here for the account it is of. Made in the service
+    /// alone, never over the window's link (not serialized).
+    #[serde(skip)]
+    FromDevice { session: orbiters_core::vrchat_api::Handed, user: String, device: String },
 }
 
 /// VRCX's saved sign-in ([`orbiters_core::vrchat_accounts::vrcx_session`]); never the person's in tests.
@@ -708,17 +727,25 @@ impl Controller {
     }
     /// Starts immediately; all HTTP, disk and image decoding work runs away from the window thread.
     pub fn vrchat_command(self: &Shared, command: Command) {
-        let Some((api, token, stamp)) = self.vrchat_ready() else { return };
+        self.vrchat_start(command);
+    }
+    /// A session given by another of the member's devices (sync 1130 S), taken through the sign-in's own path. Whether it
+    /// started (nothing else under way).
+    pub(super) fn vrchat_command_handed(self: &Shared, session: orbiters_core::vrchat_api::Handed, user: String, device: String) -> bool {
+        self.vrchat_start(Command::FromDevice { session, user, device })
+    }
+    fn vrchat_start(self: &Shared, command: Command) -> bool {
+        let Some((api, token, stamp)) = self.vrchat_ready() else { return false };
         let identity = (api.url(""), token);
         let (client, generation) = {
             let mut rt = self.vrchat_login.locked();
             if !rt.allowed_for(&identity) || rt.busy {
-                return;
+                return false;
             }
             // An IPC peer cannot choose a verification method VRChat did not request.
             if let Command::Verify { method, .. } = &command {
                 if !self.view().vrchat_login.methods.contains(method) {
-                    return;
+                    return false;
                 }
             }
             rt.gate.cancel_operations();
@@ -727,7 +754,7 @@ impl Controller {
             // The person's own sign-in or "Try again": the saved session is theirs to read now.
             rt.restored = true;
             // A sign-out (or another sign-in) makes any cache write begun before it moot.
-            if matches!(command, Command::SignOut | Command::SignIn { .. } | Command::Cancel | Command::UseVrcx) {
+            if matches!(command, Command::SignOut | Command::SignOutHere | Command::SignIn { .. } | Command::Cancel | Command::UseVrcx | Command::FromDevice { .. }) {
                 rt.cache_generation += 1;
             }
             (rt.client.clone(), rt.generation)
@@ -739,7 +766,7 @@ impl Controller {
             let login = &self.view().vrchat_login;
             login.user.as_ref().or(login.known.as_ref()).map(|u| u.id.clone())
         };
-        let replacing_session = matches!(&command, Command::SignOut | Command::SignIn { .. } | Command::Cancel | Command::UseVrcx);
+        let replacing_session = matches!(&command, Command::SignOut | Command::SignOutHere | Command::SignIn { .. } | Command::Cancel | Command::UseVrcx);
         self.publish_login(&stamp, |st, _| {
             if replacing_session { st.user = None; st.picture = None; st.methods.clear(); }
             st.revision = st.revision.wrapping_add(1);
@@ -750,8 +777,11 @@ impl Controller {
         std::thread::spawn(move || {
             let mut c = client.locked();
             let signing_in = matches!(command, Command::SignIn { .. });
-            let signing_out = matches!(command, Command::SignOut);
+            let signing_out = matches!(command, Command::SignOut | Command::SignOutHere);
             let adopting = matches!(command, Command::UseVrcx);
+            // A sign-in of the person's own here: this device may ask the others again (sync 1130 S).
+            let own_sign_in = matches!(command, Command::SignIn { .. } | Command::Verify { .. } | Command::UseVrcx);
+            let from_device = matches!(command, Command::FromDevice { .. });
             let mut none_saved = false;
             let mut signed_out = None;
             let mut result = match command {
@@ -761,6 +791,19 @@ impl Controller {
                     signed_out = Some(out);
                     None
                 }),
+                Command::SignOutHere => c.sign_out_here().map(|out| {
+                    signed_out = Some(out);
+                    None
+                }),
+                Command::FromDevice { session, user, device } => {
+                    let r = c.adopt_handed(session, Some(&user)).map(Some);
+                    match &r {
+                        Ok(_) => orbiters_core::log_info!("VRChat: signed in with the sign-in of another of your devices"), // i18n: not shown (the log)
+                        Err(e) => orbiters_core::log_warn!("VRChat: the sign-in of another of your devices was not taken ({e:?})", e = e), // i18n: not shown (the log)
+                    }
+                    let _ = device;
+                    r
+                }
                 Command::Cancel => c.cancel_login().map(|_| None),
                 Command::Resume => c.resume(),
                 Command::UseVrcx => match vrcx_session() {
@@ -828,8 +871,17 @@ impl Controller {
                 Err(Error::Unavailable | Error::RateLimited(_) | Error::Storage) if !signing_out => Recovery::Resume,
                 _ => Recovery::None,
             };
-            let clear_session = forgotten || matches!(result, Err(Error::Unauthorized));
+            let clear_session = forgotten || (matches!(result, Err(Error::Unauthorized)) && !from_device);
+            // What this device does about the others' sessions (sync 1130 S): after a sign-out here, nothing until the person signs
+            // in here again.
+            if forgotten {
+                ctl.vrchat_asks_others(false);
+            } else if own_sign_in && matches!(result, Ok(Some(Login::SignedIn(_)))) {
+                ctl.vrchat_asks_others(true);
+            }
             let result = match result {
+                // A session another device gave that could not be taken: nothing said, the ordinary sign-in shows again.
+                Err(_) if from_device => Err(String::new()),
                 Err(Error::Unauthorized) if signing_in => Err(tr("The username or password was not accepted by VRChat.").to_string()),
                 Err(Error::Unauthorized) if none_saved => Err(tr("VRCX has no VRChat sign-in saved on this computer: sign in here, or in VRCX first.").to_string()),
                 Err(Error::Unauthorized) if adopting => Err(tr("VRChat did not accept VRCX's saved sign-in (it may have ended): sign in here, or in VRCX again.").to_string()),
@@ -852,6 +904,7 @@ impl Controller {
             };
             ctl.finish_vrchat_text(generation, &identity, &stamp, result, picture, clear_session, forgotten, recovery);
         });
+        true
     }
     fn finish_vrchat(self: &Shared, generation: u64, identity: &(String, String), stamp: &Stamp, result: orbiters_core::vrchat_api::Result<Option<Login>>, picture: Option<Picture>) {
         let recovery = match &result {
@@ -888,6 +941,8 @@ impl Controller {
             status.busy = false;
             status.recovery = recovery;
             status.revision = status.revision.wrapping_add(1);
+            // Whatever ended, the hand-over's line is over (sync 1130 S).
+            status.from_device = None;
             if clear_session {
                 status.restoring = false;
                 status.known = status.user.take().or(status.known.take());
@@ -898,6 +953,7 @@ impl Controller {
                 Ok(Some(Login::SignedIn(u))) => {
                     status.restoring = false;
                     status.user = Some(u);
+                    status.shared = rt.gate.shared();
                     status.known = None;
                     status.methods.clear();
                     status.error = None;
@@ -917,6 +973,8 @@ impl Controller {
                     status.methods.clear();
                     status.error = None;
                 }
+                // Nothing to say (a hand-over that did not take): the status stays as it was.
+                Err(e) if e.is_empty() => {}
                 Err(e) => status.error = Some(e),
             }
             // Signed out: nobody's name stays.
@@ -2202,6 +2260,39 @@ impl Controller {
     }
     pub(crate) fn test_vrchat_routed_paced(&self, route: Arc<dyn Fn(&orbiters_core::vrchat_api::Sent) -> orbiters_core::vrchat_api::Routed + Send + Sync>) -> Arc<Mutex<Vec<orbiters_core::vrchat_api::Sent>>> {
         self.test_vrchat_with(|gate| orbiters_core::vrchat_api::routed_client(gate, route, true))
+    }
+    /// Sync 1130 S: VRChat granted to the Orbiters member signed in now (left as it is: the devices tests' member), the client
+    /// answering through `route` (nothing reaches VRChat); signed in as `user`, or signed out (`None`).
+    pub(super) fn test_vrchat_for_member(&self, user: Option<&str>, route: Arc<dyn Fn(&orbiters_core::vrchat_api::Sent) -> orbiters_core::vrchat_api::Routed + Send + Sync>) -> Arc<Mutex<Vec<orbiters_core::vrchat_api::Sent>>> {
+        self.update(|s| {
+            s.account.state = AccountState::SignedIn { username: "tester".into() };
+            s.account.development = Server::current() == Server::Development;
+        });
+        let identity = self.vrchat_identity().expect("an Orbiters member signed in");
+        let mut rt = self.vrchat_login.lock().unwrap();
+        assert!(rt.grant(Duration::from_secs(3600)));
+        let id = (identity.0.url(""), identity.1);
+        rt.identity = Some(id.clone());
+        rt.grants.entry(id).or_insert_with(new_grant).answered(&Ok(true), Instant::now());
+        rt.restored = true;
+        rt.busy = false;
+        let (mut client, sent) = orbiters_core::vrchat_api::routed_client(rt.gate.clone(), route, false);
+        if user.is_none() {
+            client.cancel_login().unwrap();
+        }
+        rt.client = Arc::new(ClientLock::new(client));
+        drop(rt);
+        let stamp = self.vrchat_now().expect("whom VRChat is for");
+        let shown = user.map(|u| User { id: u.into(), display_name: "Pebble".into(), ..Default::default() });
+        assert!(self.publish_login(&stamp, |st, _| {
+            st.allowed = true;
+            st.busy = false;
+            st.user = shown;
+            st.known = None;
+            st.from_device = None;
+            st.shared = false;
+        }));
+        sent
     }
     /// The waits VRChat asked the client for are over.
     pub(crate) fn groups_forget_waits_for_tests(&self) {

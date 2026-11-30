@@ -1,0 +1,16 @@
+{
+  "Getting your sign-in from {device}…": "Pegando seu login de {device}…",
+  "Let {device} use your VRChat sign-in?": "Deixar {device} usar seu login do VRChat?",
+  "Answer in N4N0, Settings, My devices: Always, This time or No.": "Responda no N4N0, Configurações, Meus dispositivos: Sempre, Desta vez ou Não.",
+  "N4N0 could not remember this answer: the device is asked again next time.": "O N4N0 não conseguiu guardar esta resposta: o dispositivo será perguntado de novo na próxima vez.",
+  "It has no VRChat session and asks for the one this device is signed in with, so you need not sign in there. It goes to that device alone, directly and encrypted for it. Always: it no longer asks.": "Ele não tem sessão do VRChat e pede a que este dispositivo usa, para você não precisar entrar lá. Ela vai só para esse dispositivo, direto e criptografada para ele. Sempre: ele não pergunta mais.",
+  "Always": "Sempre",
+  "This time": "Desta vez",
+  "No": "Não",
+  "Uses your VRChat sign-in without asking": "Usa seu login do VRChat sem perguntar",
+  "Ask each time": "Perguntar sempre",
+  "Signed in on your other devices too": "Conectado também nos seus outros dispositivos",
+  "Your devices share this VRChat sign-in. Here only: this device forgets it, the others stay signed in. Everywhere: VRChat ends it, and every device asks you to sign in again.": "Seus dispositivos compartilham este login do VRChat. Só aqui: este dispositivo o esquece, os outros continuam conectados. Em todos: o VRChat o encerra, e cada dispositivo pede que você entre de novo.",
+  "Sign out everywhere": "Sair em todos",
+  "Sign out here only": "Sair só aqui"
+}

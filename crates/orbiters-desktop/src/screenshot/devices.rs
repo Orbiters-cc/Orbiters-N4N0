@@ -1,4 +1,4 @@
-//! `--only devices-off,devices-not-offered,devices-first,devices-first-code,devices-join,devices-member,devices-links,devices-reset,devices-mismatch,devices-unavailable`:
+//! `--only devices-off,devices-not-offered,devices-first,devices-first-code,devices-join,devices-member,devices-links,devices-reset,devices-vrchat-ask,devices-mismatch,devices-unavailable`:
 //! Settings, Account, My devices (stream F of 2026-11-30, protocol v2), on made-up devices: off; the first
 //! device (the code to send, then to type); this device asking to join (the code both show, Same code); a member with a device
 //! asking to join and another compared; a start over waiting with "This was not me"; the history-mismatch stop; and Orbiters
@@ -20,7 +20,7 @@ pub(super) fn stage(app: &mut App, name: &str, now: f64) -> bool {
 }
 
 fn laptop() -> Shown {
-    Shown { id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into(), link: None }
+    Shown { id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into(), link: None, vrchat_always: false }
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
@@ -52,7 +52,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let reset = ResetView { name: "Unknown PC".into(), short_id: "Xq3v9A".into(), effective_at: 1_796_126_400_000, own: false, genesis: "g".into() };
     scenarios.push(scene("devices-reset", true, Status { devices: vec![laptop()], reset: Some(reset), ..status(State::Member) }));
     // The direct link (experimental) on: one quiet line a device, this one only calling out.
-    let linked = |id: &str, name: &str, platform: &str, link: LinkLine| Shown { id: id.into(), name: name.into(), platform: platform.into(), link: Some(link) };
+    let linked = |id: &str, name: &str, platform: &str, link: LinkLine| Shown { id: id.into(), name: name.into(), platform: platform.into(), link: Some(link), vrchat_always: false };
     let devices = vec![
         linked("laptop", "Travel laptop", "macos", LinkLine::Lan),
         linked("studio", "Studio PC", "windows", LinkLine::Internet),
@@ -60,6 +60,11 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         linked("office", "Office PC", "windows", LinkLine::CallsOutOnly),
     ];
     scenarios.push(scene("devices-links", true, Status { devices, this_link: Some(LinkLine::CallsOutOnly), ..status(State::Member) }));
+    // Sync 1130 S: a device asks to use this one's VRChat sign-in (Always, This time, No); another may without asking (Ask each
+    // time takes that back).
+    let asks = vec![crate::devices::VrchatAsk { id: "laptop".into(), name: "Travel laptop".into() }];
+    let devices = vec![laptop(), Shown { id: "studio".into(), name: "Studio PC".into(), platform: "windows".into(), link: Some(LinkLine::Lan), vrchat_always: true }];
+    scenarios.push(scene("devices-vrchat-ask", true, Status { devices, vrchat_asks: asks, ..status(State::Member) }));
     scenarios.push(scene("devices-mismatch", true, status(State::Mismatch)));
     scenarios.push(scene("devices-unavailable", true, Status { state: State::Unavailable(orbiters_i18n::tr("Orbiters can't be reached for your devices right now.").into()), ..Default::default() }));
 }

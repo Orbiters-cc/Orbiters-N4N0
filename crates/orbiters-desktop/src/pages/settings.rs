@@ -1801,7 +1801,7 @@ fn code_cells(ui: &mut Ui, code: &mut String) -> egui::Response {
 }
 
 /// The signed-in account: picture with a presence ring, name, how it is kept; Sign out on the right.
-fn vrchat_identity(ui: &mut Ui, name: &str, picture: Option<&egui::TextureHandle>, busy: bool) -> bool {
+fn vrchat_identity(ui: &mut Ui, name: &str, picture: Option<&egui::TextureHandle>, busy: bool, button: bool) -> bool {
     let w = ui.available_width();
     let (row, _) = ui.allocate_exact_size(vec2(w, 72.0), Sense::hover());
     let p = ui.painter().clone();
@@ -1821,6 +1821,9 @@ fn vrchat_identity(ui: &mut Ui, name: &str, picture: Option<&egui::TextureHandle
         &Txt::new(tr("Connected · the session stays encrypted on this computer"), 12.0).color(theme::fg_3()),
         w - 240.0,
     );
+    if !button {
+        return false;
+    }
     let b = Button::new(if busy { tr("Signing out…") } else { tr("Sign out") }).icon(icons::SIGN_OUT).variant(Variant::Secondary).size(Size::Sm).enabled(!busy);
     let bw = b.desired_width(ui);
     vrchat_pressed(b.show_at(ui, Rect::from_min_size(pos2(row.right() - bw, row.center().y - 16.0), vec2(bw, 32.0))))
@@ -1867,7 +1870,8 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
         } else if connecting {
             state.picture = None;
             ui.add_space(6.0);
-            super::sharing::working(ui, cx.snap.account.connecting());
+            // Sync 1130 S: "Getting your sign-in from <device>…" while another device gives its session.
+            super::sharing::working(ui, &status.connecting_from().unwrap_or_else(|| cx.snap.account.connecting().to_string()));
         } else if let Some(user) = &status.user {
             if let Some(picture) = &status.picture {
                 if state.picture.as_ref().is_none_or(|(id, revision, _)| id != &user.id || *revision != status.revision) {
@@ -1878,8 +1882,27 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
             } else {
                 state.picture = None;
             }
-            if vrchat_identity(ui, &user.display_name, state.picture.as_ref().map(|(_, _, t)| t), busy) {
+            if vrchat_identity(ui, &user.display_name, state.picture.as_ref().map(|(_, _, t)| t), busy, !status.shared) {
                 command = Some(Command::SignOut);
+            }
+            // Sync 1130 S: a session shared with the member's other devices: here only, or everywhere, said plainly.
+            if status.shared {
+                widgets::separator(ui);
+                widgets::field(
+                    ui,
+                    tr("Signed in on your other devices too"),
+                    Some(tr("Your devices share this VRChat sign-in. Here only: this device forgets it, the others stay signed in. Everywhere: VRChat ends it, and every device asks you to sign in again.")),
+                    300.0,
+                    |ui| {
+                        if Button::new(if busy { tr("Signing out…") } else { tr("Sign out everywhere") }).variant(Variant::Danger).size(Size::Sm).id_salt("vrchat-out-everywhere").enabled(!busy).confirm(ui) {
+                            command = Some(Command::SignOut);
+                        }
+                        ui.add_space(8.0);
+                        if Button::new(tr("Sign out here only")).icon(icons::SIGN_OUT).variant(Variant::Secondary).size(Size::Sm).id_salt("vrchat-out-here").enabled(!busy).confirm(ui) {
+                            command = Some(Command::SignOutHere);
+                        }
+                    },
+                );
             }
         } else {
             state.picture = None;

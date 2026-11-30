@@ -4,6 +4,10 @@ use crate::controller::vrchat_login::{Picture, Recovery, Status};
 use crate::state::AccountState;
 use orbiters_core::vrchat_api::{TwoFactor, User};
 
+/// Sync 1130 S's scenes, verified for a made-up member whom the scenario's service stands in as signed in to Orbiters
+/// (`vrchat_kept::member`): else the service would show the session as waiting for Orbiters.
+pub(super) const SYNC_S: [&str; 2] = ["vrchat-login-shared", "vrchat-login-from-device"];
+
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let base = scenarios[0].snapshot.clone();
     for name in [
@@ -21,6 +25,10 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "vrchat-login-rate-limited",
         "vrchat-login-unavailable",
         "vrchat-login-remove-error",
+        // Sync 1130 S: a sign-in shared with the member's other devices (here only, or everywhere), and another device's being
+        // taken ("Getting your sign-in from Desk PC…").
+        "vrchat-login-shared",
+        "vrchat-login-from-device",
     ] {
         let mut snapshot = base.clone();
         snapshot.account.state = AccountState::SignedIn { username: "Desktop Tester".into() };
@@ -31,6 +39,17 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             "vrchat-login-recovery" => vec![TwoFactor::Recovery, TwoFactor::Totp],
             _ => vec![],
         };
+        if name == "vrchat-login-shared" {
+            status.user = Some(User { id: "usr_screenshot".into(), display_name: "Desktop Tester".into(), ..Default::default() });
+            status.shared = true;
+        }
+        if name == "vrchat-login-from-device" {
+            status.known = Some(User { id: "usr_screenshot".into(), display_name: "Desktop Tester".into(), ..Default::default() });
+            status.from_device = Some("Desk PC".into());
+        }
+        if SYNC_S.contains(&name) {
+            status.verified_for = Some(orbiters_core::launcher::VerifiedFor { epoch: 1, member: "00000000000000000000000000000b29".into(), user: Some("usr_screenshot".into()) });
+        }
         if name == "vrchat-login-signed-in" {
             status.user = Some(User { id: "usr_screenshot".into(), display_name: "Desktop Tester".into(), ..Default::default() });
             let mut rgba = Vec::new();

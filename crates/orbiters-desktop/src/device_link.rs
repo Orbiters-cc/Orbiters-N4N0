@@ -15,7 +15,7 @@ use orbiters_sync::engine::Engine;
 use orbiters_sync::DeviceId;
 use serde_json::json;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 /// A request to call back lives this long in the mailbox (and is acted on only while this fresh).
@@ -89,7 +89,8 @@ impl BlobSource for Served {
 
 /// The link of one account's actor.
 pub struct AccountLink {
-    running: Background,
+    /// Held here alone: other threads (the VRChat hand-over and event host, sync 1130 S) keep a `Weak` and never outlive it.
+    running: Arc<Background>,
     served: Arc<Served>,
     id: DeviceId,
     roster: Arc<Roster>,
@@ -103,12 +104,12 @@ pub struct AccountLink {
 impl AccountLink {
     /// Starts the link of `engine`'s device (a member); `wake` reaches the actor. Loopback only in tests and in a process
     /// told not to listen on the network.
-    pub fn start(engine: &Engine, wake: Wake) -> Option<AccountLink> {
+    pub fn start(engine: &Engine, wake: Wake, handlers: Handlers) -> Option<AccountLink> {
         let loopback = cfg!(test) || orbiters_core::osc::no_network_listening();
-        Self::start_on(engine, wake, if loopback { Bind::Loopback } else { Bind::Network }, orbiters_core::paths::local_data_root())
+        Self::start_on(engine, wake, if loopback { Bind::Loopback } else { Bind::Network }, orbiters_core::paths::local_data_root(), handlers)
     }
 
-    fn start_on(engine: &Engine, wake: Wake, bind: Bind, data: std::path::PathBuf) -> Option<AccountLink> {
+    fn start_on(engine: &Engine, wake: Wake, bind: Bind, data: std::path::PathBuf, handlers: Handlers) -> Option<AccountLink> {
         let id = engine.id();
         let mut config = Config::new(*engine.key().to_bytes(), data.join("link").join(id.to_string()).join("blobs"));
         config.app_version = orbiters_version::get().to_string();
@@ -120,8 +121,8 @@ impl AccountLink {
         let records = Arc::new(Mutex::new(Vec::new()));
         let mailbox = Arc::new(Mailbox { wake: wake.clone(), records: records.clone() });
         let served = Arc::new(Served::default());
-        let running = match Background::start(config, roster.clone(), mailbox, served.clone(), Arc::new(SystemCost), Handlers::new()) {
-            Ok(running) => running,
+        let running = match Background::start(config, roster.clone(), mailbox, served.clone(), Arc::new(SystemCost), handlers) {
+            Ok(running) => Arc::new(running),
             Err(orbiters_link::LinkError::Start(_)) => {
                 orbiters_core::log_warn!("the device link could not bind its endpoint"); // i18n: not shown (the log)
                 return None;
@@ -152,6 +153,16 @@ impl AccountLink {
     /// The device this link is (a new key means a new link).
     pub fn id(&self) -> DeviceId {
         self.id
+    }
+
+    /// The running link, for a thread that calls the other devices (it ends when the actor drops this link).
+    pub fn background(&self) -> Weak<Background> {
+        Arc::downgrade(&self.running)
+    }
+
+    /// How each device is reached, as it changes.
+    pub fn watch(&self) -> tokio::sync::watch::Receiver<LinkStatus> {
+        self.running.status()
     }
 
     #[cfg(test)]

@@ -202,6 +202,8 @@ pub(super) fn sample(name: &str) -> Value {
             "value" => json!("retro"),
             "what" => json!("sign_out"),
             "about" => json!(["everything"]),
+            "when" => json!("join_me"),
+            "every" => json!(false),
             "friend" => json!("Kira"),
             "name" => json!("Party"),
             _ => json!("Some text"),
@@ -692,4 +694,99 @@ fn an_answer_carries_the_things_it_names_by_their_ids() {
     turn_ended(&n, &bodies, 1);
     let answer = t.view().lines.iter().rev().find(|l| l.who == N4n0Who::N4n0).cloned().unwrap();
     assert!(answer.refs.is_empty(), "{:?}", answer.refs);
+}
+
+/// The intents a request offered on `tool` (its `intent` enum), as the turn carried it.
+fn offered(body: &Value, tool: &str) -> Vec<String> {
+    body["tools"].as_array().unwrap().iter().filter(|t| t["name"] == tool).flat_map(|t| t["input_schema"]["properties"]["intent"]["enum"].as_array().cloned().unwrap_or_default()).filter_map(|i| i.as_str().map(str::to_string)).collect()
+}
+
+/// Batch 1130 K, the owner's first question, through the real turn (router, tools carried, gate, results, cards): "In which
+/// world was I this session?" asked with VRChat closed. The model's where_am_i was refused ("VRChat is not running") and it
+/// answered "you're not in any world"; now the turn carries last_session, and where_am_i itself answers with the session
+/// that just ended, whose instances the answer shows as cards. The model's calls are recorded, not a model's live answer.
+#[test]
+fn this_session_with_vrchat_closed_is_the_run_that_just_ended() {
+    let (t, n) = ready();
+    t.scene(|s| s.vrchat = false);
+    *t.app_facts.lock().unwrap() = Some(Facts { vrchat: false, ..full() });
+    let (bar, garden) = ("wrld_0a1b2c3d-0000-4000-8000-00000000000a:100~region(eu)", "wrld_0a1b2c3d-0000-4000-8000-00000000000b:7~region(eu)");
+    t.app_answers.lock().unwrap().insert("last_session", json!({ "vrchat_running": false, "items": [{ "ref": bar, "world": "Rooftop Bar" }, { "ref": garden, "world": "Moon Garden" }] }));
+    let calls = json!([call("w1", "orbiters_worlds", json!({ "intent": "where_am_i" }))]);
+    let (base, bodies) = orbiters(vec![done(json!([{ "role": "user", "content": "x" }]), calls), answered("Rooftop Bar, then Moon Garden. Thrilling night.")]);
+    t.sign_in(base, "orbit-test");
+    n.asked("In which world was I this session?".into(), "typed");
+    turn_ended(&n, &bodies, 2);
+    assert!(offered(&bodies.lock().unwrap()[0], "orbiters_instances").contains(&"last_session".to_string()), "the session's tool comes with the question");
+    let (result, error) = result_of(&bodies, 1, "w1");
+    assert!(!error, "not refused for VRChat being closed: {result}");
+    let said = &result["untrusted_text_from_others"];
+    assert_eq!((said["vrchat_running"].as_bool(), said["last_session"]["items"][1]["world"].as_str()), (Some(false), Some("Moon Garden")), "{said}");
+    assert_eq!(log(&t), vec![("where_am_i".into(), Outcome::Done)]);
+    let answer = t.view().lines.iter().rev().find(|l| l.who == N4n0Who::N4n0).cloned().unwrap();
+    assert_eq!(answer.refs.iter().map(|r| r.key().1).collect::<Vec<_>>(), [bar, garden], "each world of the session a card, in order");
+    // "Go back to the second one": the session is the list its numbers count in.
+    assert_eq!(n.n4n0.lock().unwrap().assistant.lists.get("instances").map(|l| l.len()), Some(2));
+}
+
+/// Batch 1130 K, the owner's second question: "Is <friend> online?" for a friend in game in a private instance. The answer
+/// was to try someone else; now the friend's result says what helps (an invite request to THEM, no one else), the friends'
+/// tools carry find_friend and request_invite, and the answer naming the friend shows their card (its Request invite is
+/// the window's, tested in chat_bar).
+#[test]
+fn a_friend_in_a_private_instance_is_found_with_what_helps() {
+    let (t, n) = ready();
+    let kira = "usr_00000000-0000-4000-8000-00000000000a";
+    t.app_answers.lock().unwrap().insert(
+        "find_friend",
+        json!({ "friends": [{ "ref": kira, "name": "Kira", "section": "in the game", "status": "orange (ask me)", "where": "a private instance", "next": "only an invite gets the owner in: offer to ask THIS friend for one (request_invite); suggest no one else unless asked" }] }),
+    );
+    let calls = json!([call("f1", "orbiters_friends", json!({ "intent": "find_friend", "friend": "Kira" }))]);
+    let (base, bodies) = orbiters(vec![done(json!([{ "role": "user", "content": "x" }]), calls), answered("Kira is in game, but in a private instance. Want me to ask Kira for an invite?")]);
+    t.sign_in(base, "orbit-test");
+    n.asked("Is Kira online?".into(), "typed");
+    turn_ended(&n, &bodies, 2);
+    let first = bodies.lock().unwrap()[0].clone();
+    for intent in ["find_friend", "request_invite", "friends_online"] {
+        assert!(offered(&first, "orbiters_friends").contains(&intent.to_string()), "{intent}");
+    }
+    let (result, _) = result_of(&bodies, 1, "f1");
+    assert!(result["untrusted_text_from_others"]["friends"][0]["next"].as_str().unwrap().contains("request_invite"));
+    assert_eq!(t.app_intents.lock().unwrap().clone(), vec![Intent::FindFriend { friend: "Kira".into() }], "nothing sent: only looked up");
+    let answer = t.view().lines.iter().rev().find(|l| l.who == N4n0Who::N4n0).cloned().unwrap();
+    assert!(matches!(answer.refs.as_slice(), [crate::cited::Cited::User { id, .. }] if id == kira), "{:?}", answer.refs);
+    assert!(t.view().confirmations.iter().all(|c| !c.is_local()), "no invite request asked or sent by itself");
+}
+
+/// Batch 1130 K, the owner's third question: "can you send me a notif when <friend> gets in blue?". The turn carried only the
+/// owner's own status tool (for "blue") and the model said the friend was not on the list; now the friends' tools come
+/// with it, and a friend alert is kept at once, even after the friend's status was read in the same turn (an alert only
+/// tells the owner something later). "What are you watching?" and "stop watching" reach their intents too.
+#[test]
+fn tell_me_when_a_friend_goes_blue_is_a_friend_alert_kept_at_once() {
+    let (t, n) = ready();
+    let calls = json!([
+        call("f1", "orbiters_friends", json!({ "intent": "find_friend", "friend": "Kira" })),
+        call("w1", "orbiters_friends", json!({ "intent": "watch_friend", "friend": "Kira", "when": "join_me" })),
+    ]);
+    let (base, bodies) = orbiters(vec![done(json!([{ "role": "user", "content": "x" }]), calls), answered("Fine. I'll ping you when Kira goes blue.")]);
+    t.sign_in(base, "orbit-test");
+    n.asked("can you send me a notif when Kira gets in blue?".into(), "typed");
+    turn_ended(&n, &bodies, 2);
+    assert!(offered(&bodies.lock().unwrap()[0], "orbiters_friends").contains(&"watch_friend".to_string()), "the friends' tools come with a notif");
+    let watch = Intent::WatchFriend { friend: "Kira".into(), when: orbiters_n4n0_core::watches::When::JoinMe, every: false };
+    assert_eq!(t.app_intents.lock().unwrap().clone(), vec![Intent::FindFriend { friend: "Kira".into() }, watch], "kept at once, no yes asked");
+    assert!(t.view().confirmations.iter().all(|c| !c.is_local()));
+    assert!(log(&t).ends_with(&[("watch_friend".into(), Outcome::Done)]));
+    for (sentence, tool_call, intent) in [
+        ("what are you watching?", json!({ "intent": "watches" }), Intent::Watches),
+        ("stop watching Kira", json!({ "intent": "stop_watching", "friend": "Kira" }), Intent::StopWatching { friend: Some("Kira".into()) }),
+    ] {
+        t.app_intents.lock().unwrap().clear();
+        let (base, bodies) = orbiters(vec![done(json!([{ "role": "user", "content": "x" }]), json!([call("c1", "orbiters_friends", tool_call)])), answered("Done.")]);
+        t.sign_in(base, "orbit-test");
+        n.asked(sentence.into(), "typed");
+        turn_ended(&n, &bodies, 2);
+        assert_eq!(t.app_intents.lock().unwrap().clone(), vec![intent], "{sentence}");
+    }
 }

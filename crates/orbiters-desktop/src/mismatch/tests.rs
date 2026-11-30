@@ -133,7 +133,10 @@ fn every_kind_has_its_own_words_key_and_key_on_the_desktop() {
         assert_eq!(Kind::from_key(k.key()), Some(k));
         assert!(!k.words().is_empty());
     }
-    assert_eq!(Kind::ALL.map(Kind::words), ["Menu should be off", "Wheel should be on", "Quick menu should be on"]);
+    assert_eq!(Kind::ALL.map(Kind::words), ["Menu should be off", "Wheel should be on", "Quick menu should be on", "Wrong menu showing"]);
+    // Batch 1130 L: the two that can put it right do, the two "should be on" only report.
+    assert_eq!(Kind::ALL.map(Kind::helps), [true, false, false, true]);
+    assert_eq!(Kind::from_key("wrong-menu"), Some(Kind::WrongMenu));
 }
 
 #[test]

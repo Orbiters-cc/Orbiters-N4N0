@@ -1201,6 +1201,21 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             home: None,
             library: None,
         },
+        // Batch 1130 K: the friend alerts N4N0 keeps, listed with their Stop; one of them about another VRChat account.
+        Scenario {
+            name: "n4n0-friend-alerts",
+            page: Page::N4n0,
+            snapshot: with_friend_alerts(&n4n0_busy),
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 940.0,
+            world: None,
+            home: None,
+            library: None,
+        },
         // On your avatar: the panel, the menu, the AFK message, Keep my pose and Controller input (an avatar using four).
         Scenario {
             name: "n4n0-avatar",
@@ -3783,9 +3798,13 @@ fn n4n0_snapshot(base: &Snapshot) -> Snapshot {
         },
     ];
     *o.resources = vec![
-        ProcessUsage { name: "Orbiters - N4N0".into(), cpu_percent: 1.2, memory_mb: 148.0 },
-        ProcessUsage { name: "N4N0's ears".into(), cpu_percent: 0.4, memory_mb: 912.0 },
-        ProcessUsage { name: "VRChat".into(), cpu_percent: 187.0, memory_mb: 6840.0 },
+        ProcessUsage { name: "Orbiters - N4N0".into(), cpu_percent: 1.6, memory_mb: 179.0, part: false },
+        ProcessUsage { name: orbiters_i18n::tr("Window").into(), cpu_percent: 0.8, memory_mb: 96.0, part: true },
+        ProcessUsage { name: orbiters_i18n::tr("Background service").into(), cpu_percent: 0.4, memory_mb: 31.0, part: true },
+        ProcessUsage { name: orbiters_i18n::tr("SteamVR overlay").into(), cpu_percent: 0.4, memory_mb: 48.0, part: true },
+        ProcessUsage { name: orbiters_i18n::tr("Capture worker").into(), cpu_percent: 0.0, memory_mb: 2.0, part: true },
+        ProcessUsage { name: orbiters_i18n::tr("Helpers").into(), cpu_percent: 0.0, memory_mb: 2.0, part: true },
+        ProcessUsage { name: "VRChat".into(), cpu_percent: 187.0, memory_mb: 6840.0, part: false },
     ];
     s
 }
@@ -4131,6 +4150,30 @@ fn with_share_offer(snap: &Snapshot) -> Snapshot {
 fn without_calls(snap: &Snapshot) -> Snapshot {
     let mut s = snap.clone();
     s.n4n0.calls.set(orbiters_n4n0::status::CallsStatus::default());
+    s
+}
+
+/// Batch 1130 K: three friend alerts (made-up friends) for the VRChat account on show, and one of another account's.
+fn with_friend_alerts(snap: &Snapshot) -> Snapshot {
+    use orbiters_core::launcher::{Friend, Presence, Source, Status, Whereabouts};
+    use orbiters_n4n0_core::watches::{Watch, When};
+    let mut s = snap.clone();
+    let me = "usr_0a1b2c3d-0000-4000-8000-0000000000ff";
+    s.launcher.source = Source::SignedIn { user_id: me.into(), name: "orbit_sample".into() };
+    let friend = |id: &str, name: &str, status, presence, whereabouts| Friend { id: id.into(), name: name.into(), status, presence, whereabouts, ..Default::default() };
+    s.launcher.friends = vec![
+        friend("usr_0a1b2c3d-0000-4000-8000-0000000000a1", "Pebble", Status::AskMe, Presence::InGame, Whereabouts::Private),
+        friend("usr_0a1b2c3d-0000-4000-8000-0000000000a2", "Moss", Status::Offline, Presence::Offline, Whereabouts::Offline),
+        friend("usr_0a1b2c3d-0000-4000-8000-0000000000a3", "Juniper Vale", Status::Active, Presence::Website, Whereabouts::Website),
+    ]
+    .into();
+    let watch = |id: u64, account: &str, friend: &str, name: &str, when, every| Watch { id, account: account.into(), friend: friend.into(), name: name.into(), when, every, made_at: 0, armed: true, fired: 0 };
+    s.friend_watch.watches = vec![
+        watch(1, me, "usr_0a1b2c3d-0000-4000-8000-0000000000a1", "Pebble", When::JoinMe, false),
+        watch(2, me, "usr_0a1b2c3d-0000-4000-8000-0000000000a2", "Moss", When::Online, true),
+        watch(3, me, "usr_0a1b2c3d-0000-4000-8000-0000000000a3", "Juniper Vale", When::WithMe, false),
+        watch(4, "usr_0a1b2c3d-0000-4000-8000-0000000000ee", "usr_0a1b2c3d-0000-4000-8000-0000000000a4", "Kestrel", When::Busy, false),
+    ];
     s
 }
 

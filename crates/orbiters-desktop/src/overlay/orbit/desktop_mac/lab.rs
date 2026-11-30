@@ -396,7 +396,7 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                 // N4N0's list of visits, so long that the Instances sheet scrolls.
                 ["fill", "instances", n] => {
                     let n: u64 = n.parse()?;
-                    let rows = (0..n).map(|i| orbiters_n4n0_core::menu::InstanceRow { location: format!("wrld_{i}:1"), world: format!("World {i}"), at: 1_700_000_000 + i }).collect(); // i18n: not shown (the lab's made-up visits)
+                    let rows = (0..n).map(|i| orbiters_n4n0_core::menu::InstanceRow { location: format!("wrld_{i}:1"), world: format!("World {i}"), at: 1_700_000_000 + i }).collect(); // i18n: not shown (the lab's stand-in visits)
                     desk.panels.stage.host.menu.set_instances(rows, true, "");
                 }
                 // Each turn since the last `trace` while a sheet is up: its time, where the sheet's list is, the parts' pictures given to macOS so far, whether a trackpad's

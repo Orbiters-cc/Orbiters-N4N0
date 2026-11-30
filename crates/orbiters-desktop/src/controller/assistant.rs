@@ -4,7 +4,7 @@
 //! show, checked again before it goes. The gate (risk classes, the owner's yes) ran before any of this.
 
 use super::{Controller, Shared};
-use orbiters_core::launcher::{Action as Home, LaunchMode, Place, Presence, ProfileEdit, Source, Whereabouts};
+use orbiters_core::launcher::{Action as Home, LaunchMode, Place, Presence, ProfileEdit, Source};
 use orbiters_n4n0_core::context::{data, NAME_CHARS};
 use orbiters_n4n0_core::intents::{Facts, Intent, Page, SettingKey};
 use orbiters_i18n::tr;
@@ -28,35 +28,47 @@ fn show_page(page: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The one friend of `friends` (id, name) the owner named, as their id and name; several alike is a question for the owner.
+/// The one friend of `friends` (id, name) the owner named, as their id and name: look-alike letters, symbols, a start or a
+/// part of the name as said; several alike is a question for the owner, a close spelling a "did you mean"
+/// (`orbiters_n4n0_core::names`, batch 1130 K).
 fn pick<'a>(said: &str, friends: impl Iterator<Item = (&'a str, &'a str)>) -> Result<(String, String), String> {
-    let fold = |t: &str| -> String {
-        t.chars()
-            .flat_map(|c| match orbiters_contracts::n4n0::unaccented(c) {
-                Some(base) => base.to_lowercase().chars().collect::<Vec<_>>(),
-                None => c.to_lowercase().collect(),
-            })
-            .filter(|c| c.is_alphanumeric())
-            .collect()
+    orbiters_n4n0_core::names::pick(said, friends, |n| orbiters_n4n0_core::context::quoted(n, NAME_CHARS))
+}
+
+/// Friends listed for the model at most (every friend is found by name with find_friend).
+const FRIENDS_LISTED: usize = 40;
+/// Joins of a session listed at most (the newest; the model's lists keep 12).
+const SESSION_LISTED: usize = 12;
+
+/// The last session (`orbiters_core::visited::History::last_session`) for the model, at `now` (Unix seconds): its joins
+/// oldest first, each by its instance (its world when the instance is not known), batch 1130 K.
+fn session_items(history: &orbiters_core::visited::History, running: bool, now: u64) -> Value {
+    let Some(session) = history.last_session(running) else {
+        return json!({ "items": [], "note": "No VRChat session in this computer's history yet." }); // i18n: not shown
     };
-    let said_f = fold(said);
-    if said_f.is_empty() {
-        return Err("No name given: ask the owner who.".into()); // i18n: not shown
-    }
-    let scored: Vec<(u8, &str, &str)> = friends
-        .map(|(id, name)| {
-            let n = fold(name);
-            (if n == said_f { 2 } else if n.contains(&said_f) { 1 } else { 0 }, id, name)
+    let earlier = session.joins.len().saturating_sub(SESSION_LISTED);
+    let items: Vec<Value> = session
+        .joins
+        .iter()
+        .skip(earlier)
+        .map(|(v, name)| {
+            let known = !v.instance.is_empty();
+            let row = orbiters_n4n0_core::menu::InstanceRow { location: v.location(), world: String::new(), at: v.at };
+            json!({
+                "ref": if known { v.location() } else { v.world_id.clone() },
+                "world": data(name.as_deref().unwrap_or_default(), NAME_CHARS),
+                "type": known.then(|| row.kind()),
+                "joined_minutes_ago": now.saturating_sub(v.at) / 60,
+            })
         })
-        .filter(|s| s.0 > 0)
         .collect();
-    let best = scored.iter().map(|s| s.0).max().ok_or_else(|| format!("No friend called {}: ask the owner who they meant.", orbiters_n4n0_core::context::quoted(said, NAME_CHARS)))?; // i18n: not shown
-    let top: Vec<_> = scored.iter().filter(|s| s.0 == best).collect();
-    if top.len() > 1 {
-        let names: Vec<String> = top.iter().take(5).map(|s| orbiters_n4n0_core::context::quoted(s.2, NAME_CHARS)).collect();
-        return Err(format!("Several friends match: {}. Ask the owner which one.", names.join(", "))); // i18n: not shown
-    }
-    Ok((top[0].1.to_string(), top[0].2.to_string()))
+    json!({
+        "vrchat_running": running,
+        "session": if running { "the one under way" } else { "the last one: VRChat is closed" }, // i18n: not shown
+        "started_minutes_ago": now.saturating_sub(session.started) / 60,
+        "earlier_joins_not_listed": earlier,
+        "items": items,
+    })
 }
 
 impl Controller {
@@ -341,31 +353,44 @@ impl Controller {
                 let vr = self.launch_mode() == LaunchMode::Vr;
                 self.new_instance_and_play(target, &reference()?, &name, vr)
             }
-            // Home's friends list, by its sections (REQUEST20 3).
+            // Home's friends list, by its sections (REQUEST20 3): in the game first, then on the website. Batch 1130 K: a
+            // long list is cut (the model's tokens), and says so: anyone is found by name with find_friend.
             Intent::FriendsOnline => {
                 let s = self.view();
-                let items: Vec<Value> = s
-                    .launcher
-                    .friends
-                    .iter()
-                    .filter(|f| f.presence != Presence::Offline)
-                    .take(30)
-                    .map(|f| {
-                        let place = match &f.whereabouts {
-                            Whereabouts::World(p) => data(&p.world_name, NAME_CHARS),
-                            Whereabouts::Private => "a private instance".into(), // i18n: not shown
-                            Whereabouts::Traveling => "between worlds".into(), // i18n: not shown
-                            Whereabouts::Website => "on the website".into(), // i18n: not shown
-                            _ => String::new(),
-                        };
-                        json!({ "ref": f.id, "name": data(&f.name, NAME_CHARS), "section": if f.presence == Presence::InGame { "in the game" } else { "on the website" }, "status": format!("{:?}", f.status), "status_text": data(&f.status_text, NAME_CHARS), "where": place }) // i18n: not shown
-                    })
-                    .collect();
+                let mut online: Vec<&orbiters_core::launcher::Friend> = s.launcher.friends.iter().filter(|f| f.presence != Presence::Offline).collect();
+                online.sort_by_key(|f| f.presence != Presence::InGame);
+                let items: Vec<Value> = online.iter().take(FRIENDS_LISTED).map(|f| super::friend_watch::friend_json(f)).collect();
                 if items.is_empty() && !matches!(s.launcher.source, Source::SignedIn { .. } | Source::Database { .. }) {
                     return Err("No friends list here: the owner connects a VRChat account in Settings.".into()); // i18n: not shown
                 }
                 let offline = s.launcher.friends.iter().filter(|f| f.presence == Presence::Offline).count();
-                Ok(json!({ "friends": items, "offline_count": offline }))
+                let more = online.len().saturating_sub(FRIENDS_LISTED);
+                let note = (more > 0).then(|| format!("{more} more online are not listed: find_friend finds anyone by name.")); // i18n: not shown
+                Ok(json!({ "friends": items, "more_online_not_listed": more, "offline_count": offline, "note": note }))
+            }
+            // One friend by name, among all of them (batch 1130 K).
+            Intent::FindFriend { friend } => {
+                use orbiters_n4n0_core::names::{find, Found};
+                let s = self.view();
+                if s.launcher.friends.is_empty() && !matches!(s.launcher.source, Source::SignedIn { .. } | Source::Database { .. }) {
+                    return Err("No friends list here: the owner connects a VRChat account in Settings.".into()); // i18n: not shown
+                }
+                let one = super::friend_watch::friend_json;
+                Ok(match find(friend, s.launcher.friends.iter().map(|f| (f, f.name.as_str()))) {
+                    Found::One(f) => json!({ "friends": [one(f)] }),
+                    Found::Several(many) => json!({ "friends": many.into_iter().map(one).collect::<Vec<_>>(), "note": "Several friends fit: ask the owner which one." }), // i18n: not shown
+                    Found::Close(close) => json!({ "friends": close.into_iter().map(one).collect::<Vec<_>>(), "exact": false, "note": "Nobody by exactly that name: ask \"did you mean …?\" with these." }), // i18n: not shown
+                    Found::Nobody => json!({ "friends": [], "friends_known": s.launcher.friends.len(), "note": format!("No friend called {} among the {} friends of the list.", orbiters_n4n0_core::context::quoted(friend, NAME_CHARS), s.launcher.friends.len()) }), // i18n: not shown
+                })
+            }
+            // Friend alerts (batch 1130 K, controller/friend_watch.rs).
+            Intent::WatchFriend { friend, when, every } => self.friend_watch_add(friend, *when, *every),
+            Intent::Watches => Ok(self.friend_watch_list()),
+            Intent::StopWatching { friend } => self.friend_watch_stop(friend.as_deref()),
+            // The last VRChat run, start to close (batch 1130 K: "in which world was I this session?").
+            Intent::LastSession => {
+                let history = orbiters_core::visited::History::load(&orbiters_core::visited::history_file());
+                Ok(session_items(&history, self.view().vrchat.running, orbiters_core::visited::now()))
             }
             // Home's Boop (back), Request invite, profile.
             Intent::Boop { .. } => {
@@ -611,13 +636,81 @@ mod tests {
         assert_eq!((photos[0]["world"].as_str(), photos[0]["taken_unix"].as_u64()), (Some("Rooftop Bar"), Some(0)));
     }
 
+    fn friend_at(id: &str, name: &str, status: orbiters_core::launcher::Status, presence: Presence, whereabouts: orbiters_core::launcher::Whereabouts) -> orbiters_core::launcher::Friend {
+        orbiters_core::launcher::Friend { id: id.into(), name: name.into(), status, presence, whereabouts, ..Default::default() }
+    }
+
+    /// Batch 1130 K, the owner's third answer ("<friend> isn't on your list" of a friend who was online, in orange): the
+    /// list the model had was the first 30 online friends, said as if it were everyone, and a name was found only when its
+    /// letters folded to the same plain ones. Now every friend is found by name, whatever their place in a long list, their
+    /// presence or the letters of their name, with a "did you mean" for a slip; the list says it is cut.
+    #[test]
+    fn every_friend_is_found_by_name_whatever_the_list_or_the_letters() {
+        use orbiters_core::launcher::{Status, Whereabouts};
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let mut friends: Vec<orbiters_core::launcher::Friend> =
+            (0..44).map(|i| friend_at(&format!("usr_{i:02}"), &format!("Friend {i:02}"), Status::Active, Presence::InGame, Whereabouts::Traveling)).collect();
+        // The one asked about: in orange, in a private instance, late in the list, in small capitals.
+        friends.push(friend_at("usr_kira", "ᴋɪʀᴀ ♡", Status::AskMe, Presence::InGame, Whereabouts::Private));
+        friends.push(friend_at("usr_web", "Moth", Status::JoinMe, Presence::Website, Whereabouts::Website));
+        friends.push(friend_at("usr_off", "Juniper", Status::Offline, Presence::Offline, Whereabouts::Offline));
+        ctl.update(|s| {
+            s.launcher.source = Source::SignedIn { user_id: "usr_me".into(), name: String::new() };
+            s.launcher.friends = friends.into();
+        });
+        let online = ctl.assistant_intent(&Intent::FriendsOnline, None, &Value::Null).unwrap();
+        assert_eq!(online["friends"].as_array().unwrap().len(), FRIENDS_LISTED);
+        assert_eq!(online["more_online_not_listed"], 6);
+        assert!(online["note"].as_str().unwrap().contains("find_friend"), "the cut list says so: {online}");
+        let found = |said: &str| ctl.assistant_intent(&Intent::FindFriend { friend: said.into() }, None, &Value::Null).unwrap();
+        let kira = found("kira");
+        assert_eq!(kira["friends"][0]["ref"], "usr_kira", "{kira}");
+        assert_eq!(kira["friends"][0]["status"], "orange (ask me)");
+        assert_eq!(kira["friends"][0]["where"], "a private instance");
+        assert!(kira["friends"][0]["next"].as_str().unwrap().contains("request_invite"), "the help for a private instance: an invite request to them");
+        assert!(kira["friends"][0]["next"].as_str().unwrap().contains("no one else"));
+        assert_eq!(found("KIRA")["friends"][0]["ref"], "usr_kira");
+        assert_eq!(found("moth")["friends"][0]["section"], "on the website");
+        assert_eq!(found("juniper")["friends"][0]["section"], "offline", "offline friends are friends too");
+        let slip = found("kria");
+        assert_eq!((slip["friends"][0]["ref"].as_str(), slip["exact"].as_bool()), (Some("usr_kira"), Some(false)), "{slip}");
+        assert!(found("nobody here")["friends"].as_array().unwrap().is_empty());
+        // The same matching for what is done for a friend (a boop, an invite request).
+        let target = ctl.assistant_target(&Intent::RequestInvite { friend: "Kira".into() }, None).unwrap();
+        assert_eq!(target["friend"], "usr_kira");
+    }
+
+    /// Batch 1130 K, the owner's first answer: "in which world was I this session?" with VRChat closed is the run that just
+    /// ended, its worlds in order, as instances the chat shows as cards.
+    #[test]
+    fn the_last_session_is_listed_oldest_first_by_its_instances() {
+        let mut history = orbiters_core::visited::History::default();
+        let a = "wrld_00000000-0000-4000-8000-00000000000a";
+        let b = "wrld_00000000-0000-4000-8000-00000000000b";
+        history.worlds.insert(a.into(), orbiters_core::visited::WorldVisits { name: Some("Rooftop Bar".into()), visits: vec![1000, 3000] });
+        history.worlds.insert(b.into(), orbiters_core::visited::WorldVisits { name: Some("Moon Garden".into()), visits: vec![2000] });
+        let join = |w: &str, i: &str, at| orbiters_core::visited::InstanceVisit { world_id: w.into(), instance: i.into(), at };
+        history.runs.push(orbiters_core::visited::Run { log: "output_log_x.txt".into(), started: 900, joins: vec![join(a, "1~region(eu)", 1000), join(b, "2~private(usr_00000000-0000-4000-8000-000000000001)", 2000), join(a, "1~region(eu)", 3000)] });
+        let out = session_items(&history, false, 3600);
+        let worlds: Vec<&str> = out["items"].as_array().unwrap().iter().map(|i| i["world"].as_str().unwrap()).collect();
+        assert_eq!(worlds, ["Rooftop Bar", "Moon Garden", "Rooftop Bar"]);
+        assert_eq!(out["items"][1]["ref"], format!("{b}:2~private(usr_00000000-0000-4000-8000-000000000001)"));
+        assert_eq!(out["items"][1]["type"], "Invite");
+        assert_eq!((out["started_minutes_ago"].as_u64(), out["items"][0]["joined_minutes_ago"].as_u64()), (Some(45), Some(43)));
+        assert!(out["session"].as_str().unwrap().contains("closed"));
+        let cited = orbiters_n4n0::cited::of_list("instances", out["items"].as_array().unwrap());
+        assert_eq!(cited.len(), 3, "each join a card: {cited:?}");
+        assert!(session_items(&orbiters_core::visited::History::default(), false, 0)["note"].is_string());
+    }
+
     #[test]
     fn a_friend_is_named_once_or_asked_about() {
         let friends = [("usr_1", "Sam"), ("usr_2", "Samuel"), ("usr_3", "Kira"), ("usr_4", "Kíra Two")];
         assert_eq!(pick("sam", friends.iter().copied()), Ok(("usr_1".into(), "Sam".into())), "the exact name first");
         assert!(pick("kira", friends.iter().copied()) == Ok(("usr_3".into(), "Kira".into())));
-        assert!(pick("ki", friends.iter().copied()).unwrap_err().contains("Several"), "two alike: the owner is asked");
-        assert!(pick("nobody", friends.iter().copied()).unwrap_err().contains("No friend"));
+        assert!(pick("kir", friends.iter().copied()).unwrap_err().contains("Several"), "two alike: the owner is asked");
+        assert!(pick("nobody", friends.iter().copied()).unwrap_err().contains("Nobody called"));
+        assert!(pick("kria", friends.iter().copied()).unwrap_err().contains("did you mean"), "a slip: asked, never picked");
         assert!(pick("", friends.iter().copied()).is_err());
         assert_eq!(window_page("page:Home"), Some("Home"));
         assert_eq!(window_page("page:Nowhere"), None);

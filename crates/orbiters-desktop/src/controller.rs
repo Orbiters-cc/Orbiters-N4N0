@@ -258,6 +258,8 @@ pub struct Controller {
     calls: Mutex<calls::CallsRuntime>,
     /// The avatar gun: its parameters, the event stream, shots, hits and the change (controller/avatar_gun.rs).
     avatar_gun: Mutex<avatar_gun::Runtime>,
+    /// Friend alerts (controller/friend_watch.rs): read once, the alerts' numbers, the one held back.
+    friend_watch: Mutex<friend_watch::Runtime>,
     world_favorites: Mutex<world_favorites::Runtime>,
     shared_view: Mutex<shared_view::SharedRuntime>,
     /// Updates of an installed app (controller/update.rs).
@@ -553,6 +555,7 @@ mod calls_access;
 mod event_stream;
 mod cleanup;
 mod dolly;
+pub mod friend_watch;
 pub mod groups;
 mod groups_ledger;
 pub(crate) mod hide_self;
@@ -698,6 +701,7 @@ impl Controller {
             // (Counted on from the moment it starts: a press that waited in a window since before is for no call of now.)
             calls: Mutex::new(calls::CallsRuntime::from(if cfg!(test) { 0 } else { orbiters_n4n0::unix_ms() })),
             avatar_gun: Mutex::new(avatar_gun::Runtime::default()),
+            friend_watch: Mutex::new(friend_watch::Runtime::default()),
             world_favorites: Mutex::new(world_favorites::Runtime::default()),
             shared_view: Mutex::new(shared_view::SharedRuntime::default()),
             updates: Mutex::new(update::UpdateRuntime::default()),
@@ -793,6 +797,7 @@ impl Controller {
         shared_inbox::spawn(self.clone());
         world_captures::spawn(self.clone());
         world_feedback::spawn(self.clone());
+        self.friend_watch_load();
         self.load_identity(&orbiters_core::paths::config_dir().join("identity.json"));
         self.start_account();
         crate::language::follow(&self.settings());
@@ -941,6 +946,11 @@ impl Controller {
         self.subscribers.locked().retain(|m| m.post_snapshot(s.clone()));
         if let Some(ctx) = self.repaint.locked().as_ref() {
             orbiters_ui::anim::wake(ctx);
+        }
+        drop(_turn);
+        // Friend alerts (batch 1130 K): looked at when the friends list or the owner's place changed, from what was published.
+        if !(orbiters_core::slice::Slice::same(&previous.launcher, &s.launcher) && orbiters_core::slice::Slice::same(&previous.vrchat.world, &s.vrchat.world)) {
+            self.friend_watch_observe(&s);
         }
     }
 

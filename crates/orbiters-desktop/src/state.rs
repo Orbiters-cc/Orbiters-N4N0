@@ -843,6 +843,10 @@ pub struct Snapshot {
     /// The signed-in VRChat account's world favourites, for Previous instances' star (`crate::world_favorites`, read by controller/world_favorites.rs).
     #[serde(default)]
     pub world_favorites: crate::world_favorites::Status,
+    /// Friend alerts N4N0's assistant keeps (controller/friend_watch.rs): the list (the N4N0 page), the alert up (the
+    /// headset's band).
+    #[serde(default)]
+    pub friend_watch: crate::controller::friend_watch::Status,
 }
 
 /// The shared 3D view as the service holds it: looking at the same capture together, each copy in front of its own viewer.
@@ -970,7 +974,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, camera_tools, explorer, shared_inbox, projects_changed, window_rest, avatar_gun, world_favorites],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, camera_tools, explorer, shared_inbox, projects_changed, window_rest, avatar_gun, world_favorites, friend_watch],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1023,6 +1027,7 @@ impl Snapshot {
             shared_view: Default::default(),
             avatar_gun: Default::default(),
             world_favorites: Default::default(),
+            friend_watch: Default::default(),
             version: orbiters_core::app_version().into(),
             vrchat: VrchatStatus {
                 running: false,

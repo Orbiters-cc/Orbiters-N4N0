@@ -1176,6 +1176,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         }
         if let Some(kind) = mismatch_pressed {
             mismatch_report(kind, &steamvr, &snap, t.orbit.as_ref(), menus_up, dashboard, vrchat_scene, t.menu.host.menu.open);
+            // Then the button helps, as what it says asks (batch 1130 L): the report above has what showed before.
+            if let Some(orbit) = t.orbit.as_mut() {
+                vr_log::line(&format!("mismatch: {}", orbit.feedback(kind, &snap))); // i18n: not shown (a log's line)
+            }
         }
         meter.add(crate::perf::Part::Orbit, part);
         part = Instant::now();

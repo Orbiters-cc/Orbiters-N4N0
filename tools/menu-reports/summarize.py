@@ -22,6 +22,7 @@ KINDS = {
     "menu-should-be-off": "Menu should be off (ours showed, VRChat had no menu up)",
     "wheel-should-be-on": "Wheel should be on (VRChat's wheel was up, our ring was not)",
     "quick-menu-should-be-on": "Quick menu should be on (VRChat's Quick Menu was up, our parts beside it were not)",
+    "wrong-menu": "Wrong menu showing (ours showed another menu's parts than VRChat's)",
 }
 
 
@@ -87,6 +88,9 @@ def fault(r):
         return "nothing of ours was up at the press: a part that went just before it, a part outside the menus (the 3D view, a floating panel), or a press made by mistake"
     if k == "menu-should-be-off":
         return f"ours took {o} as open and nothing closed it: the rule that opened or kept it ({rule(r)})" if o not in ("nothing",) else "ours took nothing as open, yet something of ours showed: a part left up (a page, a held view, a let-go delay)"
+    if k == "wrong-menu":
+        shown = state(r).get("layout shown (ours)", o)
+        return f"ours showed {shown} for another of VRChat's menus: the rule that chose it ({rule(r)}); the press then showed the other menu's parts"
     want = "wheel" if k == "wheel-should-be-on" else "quick menu"
     if o == want:
         return f"ours took the {want} as open, yet the tester saw it missing: drawing or placement, not the rules"

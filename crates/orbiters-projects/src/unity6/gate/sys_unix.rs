@@ -192,7 +192,15 @@ pub fn list(dir: &File) -> io::Result<Vec<Listed>> {
         }
         let kind = s.st_mode as u32 & libc::S_IFMT as u32;
         let (folder, link, regular) = (kind == libc::S_IFDIR as u32, kind == libc::S_IFLNK as u32, kind == libc::S_IFREG as u32);
-        out.push(Listed { name, dir: folder, link, special: !folder && !link && !regular, len: s.st_size as u64 });
+        // A link says whether it leads to a folder, as a junction or a folder's link does on Windows: followed once, here only for
+        // that (one that leads nowhere is no folder's).
+        let leads_to_folder = link && {
+            // SAFETY: as above, following the link.
+            let mut t: libc::stat = unsafe { std::mem::zeroed() };
+            let followed = unsafe { libc::fstatat(dir.as_raw_fd(), at.as_ptr(), &mut t, 0) };
+            followed == 0 && t.st_mode as u32 & libc::S_IFMT as u32 == libc::S_IFDIR as u32
+        };
+        out.push(Listed { name, dir: folder || leads_to_folder, link, special: !folder && !link && !regular, len: s.st_size as u64 });
     }
     Ok(out)
 }

@@ -27,6 +27,8 @@ pub struct App {
     gpu: Option<crate::gpu::Handles>,
     page: Page,
     page_since: f64,
+    /// Since when the 3D view of Photos & captures is open while another page shows ([`App::let_go_of_unseen`]).
+    view_unseen_since: Option<std::time::Instant>,
     visit: u64,
     started: Option<f64>,
     show_splash: bool,
@@ -64,6 +66,10 @@ pub struct App {
     #[cfg(windows)]
     rest_card: crate::window_rest::card::Card,
 }
+
+/// How long a heavy part of a page (the 3D view) stays while the window shows other pages ([`App::let_go_of_unseen`]): a
+/// look at another page and back finds it as it was.
+pub const UNSEEN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A Mac window's three buttons, in macOS's own colours, and the room they take at the title bar's left.
 const MAC_CLOSE: egui::Color32 = egui::Color32::from_rgb(0xff, 0x5f, 0x57);
@@ -106,6 +112,7 @@ impl App {
             gpu: None,
             page: Page::Home,
             page_since: 0.0,
+            view_unseen_since: None,
             visit: 0,
             started: None,
             show_splash: true,
@@ -160,6 +167,25 @@ impl App {
             self.page = page;
             self.page_since = now;
             self.visit += 1;
+        }
+    }
+
+    /// What a page left behind and nobody sees is let go once the window has shown other pages for [`UNSEEN_FOR`]: the 3D
+    /// view of Photos & captures (batch 1130 O: "memory comes back after leaving a heavy page"). Asks for a turn at that
+    /// time, so that a window nobody touches lets go too. On the clock (`now`), not the interface's time: a minimized
+    /// window runs only this, and the interface's time stands still meanwhile.
+    fn let_go_of_unseen(&mut self, ctx: &egui::Context, now: std::time::Instant) {
+        if self.page == Page::Sessions || !self.sessions.has_view() {
+            self.view_unseen_since = None;
+            return;
+        }
+        let away = now.saturating_duration_since(*self.view_unseen_since.get_or_insert(now));
+        if away >= UNSEEN_FOR {
+            if self.sessions.let_go_of_unseen_view() {
+                self.view_unseen_since = None;
+            }
+        } else {
+            ctx.request_repaint_after(UNSEEN_FOR - away + std::time::Duration::from_millis(50));
         }
     }
 
@@ -1088,6 +1114,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
+        self.let_go_of_unseen(ctx, std::time::Instant::now());
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         // A Mac's window that macOS called covered is not drawn (eframe skips it), and macOS does not always say when
         // it shows again (mac_cover.rs).
@@ -1479,5 +1506,51 @@ mod tests {
         assert!(groups.reveal, "the section comes into view");
         assert!(groups.open.is_none() && groups.studio.is_none() && groups.flow.is_none(), "no group, no write");
     }
-}
 
+    /// Batch 1130 O: a 3D view left open on Photos & captures closes once the window has shown other pages for a minute
+    /// (what it held comes back), not before (a look at Home and back finds it), not while its page shows, and not when
+    /// closing would lose something (here: a picture of the view being saved). On the offscreen GPU (skipped without one).
+    #[test]
+    fn a_3d_view_left_unseen_for_a_minute_closes_and_gives_its_memory_back() {
+        let Ok(gpu) = orbiters_ui::offscreen::Offscreen::new() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let handles = crate::gpu::Handles::of_offscreen(&gpu);
+        let ctl: Ctl = Arc::new(pages::capture::tests::Recorder::default());
+        let ctx = egui::Context::default();
+        let start = std::time::Instant::now();
+        let at = |app: &mut App, seconds: u64| {
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.let_go_of_unseen(ctx, start + std::time::Duration::from_secs(seconds)));
+        };
+        let minute = UNSEEN_FOR.as_secs();
+        let none = std::env::temp_dir().join("orbiters-no-such-capture-b1130o");
+        let mut app = App::offline(ctl);
+        app.set_page(Page::Sessions, 1.0);
+        app.sessions.open_view_of(&ctx, &handles, &none);
+        at(&mut app, 0);
+        at(&mut app, 10 * minute);
+        assert!(app.sessions.has_view(), "its page shows: it stays");
+        app.set_page(Page::Home, 2.0);
+        at(&mut app, 10 * minute);
+        at(&mut app, 11 * minute - 1);
+        assert!(app.sessions.has_view(), "a look at another page: it stays");
+        app.set_page(Page::Sessions, 3.0);
+        at(&mut app, 11 * minute);
+        app.set_page(Page::Worlds, 4.0);
+        at(&mut app, 11 * minute + 1);
+        at(&mut app, 12 * minute);
+        assert!(app.sessions.has_view(), "back on its page in between: the minute starts again");
+        at(&mut app, 12 * minute + 1);
+        assert!(!app.sessions.has_view(), "a minute on other pages: closed");
+        // A picture of the view being saved: kept, whatever the time.
+        app.set_page(Page::Sessions, 5.0);
+        app.sessions.open_view_of(&ctx, &handles, &none);
+        app.sessions.viewer_mut().expect("open").hold_for_test();
+        at(&mut app, 13 * minute);
+        app.set_page(Page::Home, 6.0);
+        at(&mut app, 13 * minute);
+        at(&mut app, 30 * minute);
+        assert!(app.sessions.has_view(), "something would be lost: it stays");
+    }
+}

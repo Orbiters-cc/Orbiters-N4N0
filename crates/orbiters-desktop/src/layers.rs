@@ -10,13 +10,13 @@ const LAYERS: &[(&str, &[&str])] = &[
     // Data and what is on this computer: no service, no window.
     ("state", &[
         "audio_devices", "booster", "device", "gpu", "ipc", "keys", "language", "linux", "mac_display", "mailbox", "media", "member", "perf", "single", "startup", "state", "steamvr_start", "streams", "tracking", "views",
-        "words", "worker", "children", "world_favorites",
+        "words", "worker", "children", "world_favorites", "system_notice",
     ]),
     ("bridge", &["bridge"]),
     // What the service does, with no interface.
     ("service", &["capture_picture", "controller", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage"]),
     // What the window and the overlay share.
-    ("surface", &["appearance", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "backend", "drag_out", "drop_link", "mac_cover", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds"]),
+    ("surface", &["appearance", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "backend", "drag_out", "drop_link", "friend_watch_ui", "mac_cover", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds"]),
     ("overlay", &["coverage_window", "menu_host", "overlay", "qr"]),
     ("pages", &["chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.
@@ -45,7 +45,7 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("device.rs", "controller", 1),
     ("ipc.rs", "backend", 1),
     ("ipc.rs", "bridge", 1),
-    ("ipc.rs", "controller", 31),
+    ("ipc.rs", "controller", 32),
     ("ipc.rs", "usage", 1),
     ("linux/tray.rs", "service", 1),
     ("member.rs", "backend", 1),
@@ -69,7 +69,7 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("pages/translate_card.rs", "overlay", 6),
     ("pages/worlds.rs", "app", 1),
     ("state.rs", "bridge", 1),
-    ("state.rs", "controller", 8),
+    ("state.rs", "controller", 9),
     ("usage/mod.rs", "backend", 3),
     ("window_rest.rs", "overlay", 3),
     ("worlds.rs", "overlay", 2),

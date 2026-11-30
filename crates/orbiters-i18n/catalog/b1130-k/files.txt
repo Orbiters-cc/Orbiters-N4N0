@@ -1,0 +1,6 @@
+# The texts of batch 1130, stream K (N4N0's answers: last session, friends by name, friend alerts), in files of other areas; and the files it adds.
+crates/orbiters-n4n0-core/src/names.rs
+crates/orbiters-n4n0-core/src/watches.rs
+crates/orbiters-desktop/src/controller/friend_watch.rs
+crates/orbiters-desktop/src/friend_watch_ui.rs
+crates/orbiters-desktop/src/system_notice.rs

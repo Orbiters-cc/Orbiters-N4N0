@@ -194,7 +194,8 @@ fn list_of(intent: &Intent) -> Option<&'static str> {
         Intent::VideoHistory | Intent::HistoryCopy { .. } | Intent::HistoryDrop { .. } => "video_history",
         Intent::WorldSearch { .. } | Intent::WorldPage { index: Some(_) } | Intent::GoToWorld { .. } | Intent::CopyWorldName { index: Some(_) } => "worlds",
         Intent::Places | Intent::Play { index: Some(_), .. } => "places",
-        Intent::Instances | Intent::InviteMe { .. } | Intent::GoToInstance { .. } => "instances",
+        // The last session's instances are a list of instances too ("go back to the second one").
+        Intent::Instances | Intent::LastSession | Intent::InviteMe { .. } | Intent::GoToInstance { .. } => "instances",
         Intent::Invites | Intent::AcceptInvite { .. } => "invites",
         Intent::Captures | Intent::ShareCapture { which: Which::Index(_), .. } => "captures",
         _ => return None,
@@ -248,16 +249,11 @@ fn name_matches(said: &str, name: &str) -> u8 {
     }
 }
 
-/// The one of `candidates` (id, name) the owner named: exact first; several alike is a question for the owner.
+/// The one of `candidates` (id, name) the owner named: the whole name first, then its start, then inside it, look-alike
+/// letters and symbols aside; several alike is a question for the owner, a close spelling a "did you mean"
+/// ([`orbiters_n4n0_core::names`], batch 1130 K).
 pub(crate) fn pick_person<'a>(said: &str, candidates: impl Iterator<Item = (&'a str, &'a str)>) -> Result<(String, String), String> {
-    let scored: Vec<(u8, &str, &str)> = candidates.map(|(id, name)| (name_matches(said, name), id, name)).filter(|(s, ..)| *s > 0).collect();
-    let best = scored.iter().map(|s| s.0).max().ok_or_else(|| format!("Nobody called {} among the owner's friends here: ask who they meant.", context::quoted(said, NAME_CHARS)))?; // i18n: not shown
-    let top: Vec<_> = scored.iter().filter(|s| s.0 == best).collect();
-    if top.len() > 1 {
-        let names: Vec<String> = top.iter().take(5).map(|s| context::quoted(s.2, NAME_CHARS)).collect();
-        return Err(format!("Several friends match {}: {}. Ask the owner which one.", context::quoted(said, NAME_CHARS), names.join(", "))); // i18n: not shown
-    }
-    Ok((top[0].1.to_string(), top[0].2.to_string()))
+    orbiters_n4n0_core::names::pick(said, candidates, |n| context::quoted(n, NAME_CHARS))
 }
 
 impl crate::N4n0 {
@@ -595,15 +591,28 @@ impl Fence<'_> {
             Intent::WhereAmI => {
                 let world = self.host.world();
                 let kind = world.instance.as_deref().map(|i| orbiters_n4n0_core::menu::InstanceRow { location: format!("w:{i}"), world: String::new(), at: 0 }.kind());
-                (
-                    intents::untrusted(json!({
-                        "in_world": world.in_world,
-                        "world": world.world_name.as_deref().map(|n| context::data(n, NAME_CHARS)),
-                        "instance_type": kind,
-                        "people_besides_owner": world.others(),
-                    })),
-                    None,
-                )
+                let mut value = json!({
+                    "in_world": world.in_world,
+                    "world": world.world_name.as_deref().map(|n| context::data(n, NAME_CHARS)),
+                    "instance_type": kind,
+                    "people_besides_owner": world.others(),
+                });
+                // VRChat closed (batch 1130 K): the owner means where they just were. Their last session, as last_session
+                // gives it (its instances kept as the list "the second one" counts in).
+                if !self.host.scene().vrchat {
+                    value["vrchat_running"] = json!(false);
+                    match self.host.assistant_intent(&Intent::LastSession, None, &Value::Null) {
+                        Ok(mut last) => {
+                            if let Some(items) = last.get("items").and_then(Value::as_array).cloned() {
+                                last["items"] = Value::Array(self.keep_list(&Intent::LastSession, items));
+                            }
+                            value["last_session"] = last;
+                            value["note"] = json!("VRChat is closed: the owner means their last session, below (oldest first)."); // i18n: not shown
+                        }
+                        Err(e) => value["note"] = json!(format!("VRChat is closed, and the last session cannot be read here: {e}")), // i18n: not shown
+                    }
+                }
+                (intents::untrusted(value), None)
             }
             Intent::WorldPage { index } => {
                 let world = match index {

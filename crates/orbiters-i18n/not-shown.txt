@@ -85,6 +85,7 @@ crates/orbiters-desktop/src/usage
 crates/orbiters-desktop/src/mismatch/send.rs
 crates/orbiters-desktop/src/mismatch/tests.rs
 crates/orbiters-desktop/src/perf/facts.rs
+crates/orbiters-desktop/src/perf/own.rs
 crates/orbiters-desktop/src/perf/tests.rs
 # Matching tables for searches by name: letters, never shown.
 crates/orbiters-core/src/search.rs

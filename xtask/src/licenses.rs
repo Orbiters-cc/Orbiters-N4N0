@@ -66,7 +66,8 @@ fn shipped(meta: &serde_json::Value, programs: &[&str]) -> anyhow::Result<BTreeS
     Ok(seen
         .into_iter()
         .filter_map(|id| packages.get(id))
-        .filter(|p| !p["source"].is_null())
+        // Path packages are Orbiters' own, but for vendor/'s: published crates with a change of ours (vendor/*/ORBITERS.md).
+        .filter(|p| !p["source"].is_null() || p["manifest_path"].as_str().is_some_and(|m| m.replace('\\', "/").contains("/vendor/")))
         .filter_map(|p| Some(format!("{} {}", p["name"].as_str()?, p["version"].as_str()?)))
         .collect())
 }

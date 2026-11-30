@@ -1,0 +1,409 @@
+//! Friend alerts (batch 1130 K: "can you send me a notif when <friend> gets in blue?"). N4N0's assistant keeps a watch
+//! ([`orbiters_n4n0_core::watches`]) on what Home's friends list already says of a friend; it is looked at each time the
+//! state that list is part of is published ([`Controller::friend_watch_observe`], from [`Controller::publish`]): nothing
+//! more is asked of VRChat for it, no timer runs. When a watch fires: the system's notification (Windows' toast; where the
+//! system gives the app none, the window's own), and the headset's band when the VR overlay runs ([`Alert`],
+//! `crate::friend_watch_ui`). The watches are kept in `friend-alerts.json` beside the settings, and listed with their
+//! Stop on the N4N0 page.
+
+use super::{Controller, NoticeKind};
+use crate::state::Snapshot;
+use orbiters_core::launcher::Source;
+use orbiters_core::locks::*;
+use orbiters_i18n::tr;
+use orbiters_n4n0_core::context::{data, NAME_CHARS};
+use orbiters_n4n0_core::watches::{self, Fired, Watch, When};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+
+/// What the window and the headset show of the friend alerts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    pub watches: Vec<Watch>,
+    /// The alert that fired last, while it is up (the headset's band shows it).
+    #[serde(default)]
+    pub alert: Option<Alert>,
+}
+
+/// An alert that fired: its words, and how long the band shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Alert {
+    /// This run's number for it (the band's id), from 1.
+    pub id: u64,
+    pub friend: String,
+    pub text: String,
+    /// Unix ms.
+    pub until_ms: u64,
+    pub for_ms: u64,
+}
+
+impl Alert {
+    pub fn up(&self, now_ms: u64) -> bool {
+        now_ms < self.until_ms
+    }
+}
+
+/// How long the band shows an alert, and how long it may wait behind a menu at most.
+pub const ALERT_MS: u64 = 10_000;
+const HOLD_MAX_MS: u64 = 120_000;
+
+/// A press on an alert or on the list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Command {
+    /// The list's Stop: that watch removed.
+    Remove { id: u64 },
+    /// The band's cross: the alert put away.
+    Dismiss { id: u64 },
+    /// The band could not show it (a menu is up): its time waits, a little.
+    Held { id: u64 },
+}
+
+#[derive(Default)]
+pub(super) struct Runtime {
+    loaded: bool,
+    alerts: u64,
+    /// The alert held back, and since when (Unix ms).
+    held: Option<(u64, u64)>,
+}
+
+/// The file the watches are kept in.
+pub fn file() -> PathBuf {
+    orbiters_core::paths::config_dir().join("friend-alerts.json")
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Kept {
+    #[serde(default)]
+    watches: Vec<Watch>,
+}
+
+fn now_s() -> u64 {
+    orbiters_core::visited::now()
+}
+
+/// The owner's own instance (`wrld_…:…`) while VRChat runs and says it.
+fn mine(s: &Snapshot) -> Option<String> {
+    let w = &s.vrchat.world;
+    (s.vrchat.running).then(|| w.world_id.clone().zip(w.instance.clone()).map(|(a, b)| format!("{a}:{b}"))).flatten()
+}
+
+/// The VRChat account whose live list is on show (a copy read from VRCX or VRCNext is not live: nothing is watched on it).
+fn live_account(s: &Snapshot) -> Option<&str> {
+    match &s.launcher.source {
+        Source::SignedIn { user_id, .. } if !user_id.is_empty() => Some(user_id),
+        _ => None,
+    }
+}
+
+/// A friend as the model is told of them: where, how, and what helps now.
+pub(super) fn friend_json(f: &orbiters_core::launcher::Friend) -> Value {
+    use orbiters_core::launcher::{Presence, Whereabouts};
+    let colour = match (f.presence, f.status) {
+        (Presence::Offline, _) => None,
+        (_, orbiters_core::launcher::Status::JoinMe) => Some("blue (join me)"), // i18n: not shown
+        (_, orbiters_core::launcher::Status::Active) => Some("green (online)"), // i18n: not shown
+        (_, orbiters_core::launcher::Status::AskMe) => Some("orange (ask me)"), // i18n: not shown
+        (_, orbiters_core::launcher::Status::Busy) => Some("red (do not disturb)"), // i18n: not shown
+        _ => None,
+    };
+    let (place, next) = match &f.whereabouts {
+        Whereabouts::World(p) if f.presence == Presence::InGame => (data(&p.world_name, NAME_CHARS), Some("join them, or ask them for an invite (request_invite)")), // i18n: not shown
+        Whereabouts::Private if f.presence == Presence::InGame => {
+            ("a private instance".to_string(), Some("only an invite gets the owner in: offer to ask THIS friend for one (request_invite); suggest no one else unless asked")) // i18n: not shown
+        }
+        Whereabouts::Traveling => ("between worlds".to_string(), None), // i18n: not shown
+        _ if f.presence == Presence::Website => ("on the website, not in the game".to_string(), Some("a friend alert can tell the owner when they come in the game (watch_friend online)")), // i18n: not shown
+        _ => ("offline".to_string(), Some("a friend alert can tell the owner when they come online (watch_friend online)")), // i18n: not shown
+    };
+    json!({
+        "ref": f.id,
+        "name": data(&f.name, NAME_CHARS),
+        "section": match f.presence { Presence::InGame => "in the game", Presence::Website => "on the website", Presence::Offline => "offline" }, // i18n: not shown
+        "status": colour,
+        "status_text": data(&f.status_text, NAME_CHARS),
+        "where": place,
+        "next": next,
+    })
+}
+
+impl Controller {
+    /// The watches kept, read once (at the start of the loops, and before any is changed).
+    pub(super) fn friend_watch_load(&self) {
+        {
+            let mut rt = self.friend_watch.locked();
+            if std::mem::replace(&mut rt.loaded, true) {
+                return;
+            }
+        }
+        let kept: Kept = match orbiters_core::read_text(&file()) {
+            Ok(Some(text)) => serde_json::from_str(&text).unwrap_or_else(|e| {
+                orbiters_core::log_warn!("friend alerts: {path} could not be read ({e})", path = file().display(), e = e); // i18n: not shown (the log)
+                Kept::default()
+            }),
+            _ => Kept::default(),
+        };
+        if !kept.watches.is_empty() {
+            self.update(|s| s.friend_watch.watches = kept.watches);
+        }
+    }
+
+    fn friend_watch_save(&self, watches: &[Watch]) {
+        let kept = Kept { watches: watches.to_vec() };
+        let written = serde_json::to_vec_pretty(&kept).map_err(std::io::Error::other).and_then(|bytes| {
+            if let Some(dir) = file().parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            orbiters_core::write_atomic(&file(), &bytes)
+        });
+        if let Err(e) = written {
+            orbiters_core::log_warn!("friend alerts: not saved ({e})", e = e); // i18n: not shown (the log)
+        }
+    }
+
+    /// The friends list or the owner's place was published changed: the watches of the account on show are looked at, and
+    /// what fired is told. Never while a publish holds its turn (it publishes again).
+    pub(super) fn friend_watch_observe(&self, published: &Snapshot) {
+        let Some(account) = live_account(published) else { return };
+        if !published.friend_watch.watches.iter().any(|w| w.account == account) {
+            return;
+        }
+        let mut fired: Vec<Fired> = Vec::new();
+        let mut kept = None;
+        let now = super::unix_ms();
+        self.update_if(|s| {
+            let Some(account) = live_account(s).map(str::to_string) else { return false };
+            let mine = mine(s);
+            let mut watches = s.friend_watch.watches.clone();
+            let (changed, now_fired) = watches::observe(&mut watches, &account, &s.launcher.friends, mine.as_deref());
+            if !changed {
+                return false;
+            }
+            if let Some(last) = now_fired.last() {
+                let mut rt = self.friend_watch.locked();
+                rt.alerts += 1;
+                rt.held = None;
+                s.friend_watch.alert = Some(Alert { id: rt.alerts, friend: last.friend.clone(), text: last.when.says(&last.name), until_ms: now + ALERT_MS, for_ms: ALERT_MS });
+            }
+            s.friend_watch.watches = watches.clone();
+            kept = Some(watches);
+            fired = now_fired;
+            true
+        });
+        if let Some(watches) = kept {
+            self.friend_watch_save(&watches);
+        }
+        for f in fired {
+            self.friend_alert_out(&f);
+        }
+    }
+
+    /// What fired, told where the person is: the system's notification, else the window's.
+    fn friend_alert_out(&self, fired: &Fired) {
+        let text = fired.when.says(&fired.name);
+        let shown = crate::system_notice::here() && crate::system_notice::show(&text, tr("A friend alert you asked N4N0 for")).map_err(|e| orbiters_core::log_warn!("friend alerts: the notification was not shown ({e})", e = e)).is_ok(); // i18n: not shown (the log)
+        if !shown {
+            self.notify(NoticeKind::Info, text);
+        }
+    }
+
+    /// A press on an alert or on the list.
+    pub fn friend_watch_command(&self, command: Command) {
+        match command {
+            Command::Remove { id } => {
+                self.friend_watch_load();
+                let mut kept = None;
+                self.update_if(|s| {
+                    let before = s.friend_watch.watches.len();
+                    s.friend_watch.watches.retain(|w| w.id != id);
+                    let changed = s.friend_watch.watches.len() != before;
+                    if changed {
+                        kept = Some(s.friend_watch.watches.clone());
+                    }
+                    changed
+                });
+                if let Some(watches) = kept {
+                    self.friend_watch_save(&watches);
+                }
+            }
+            Command::Dismiss { id } => {
+                self.update_if(|s| s.friend_watch.alert.take_if(|a| a.id == id).is_some());
+            }
+            Command::Held { id } => {
+                let now = super::unix_ms();
+                let first = {
+                    let mut rt = self.friend_watch.locked();
+                    match rt.held {
+                        Some((held, at)) if held == id => at,
+                        _ => {
+                            rt.held = Some((id, now));
+                            now
+                        }
+                    }
+                };
+                if now.saturating_sub(first) < HOLD_MAX_MS {
+                    self.update_if(|s| match s.friend_watch.alert.as_mut().filter(|a| a.id == id) {
+                        Some(a) => {
+                            a.until_ms = now + a.for_ms;
+                            true
+                        }
+                        None => false,
+                    });
+                }
+            }
+        }
+    }
+
+    /// The assistant's watch_friend: a watch kept on the friend `said` names, or what to tell the owner instead.
+    pub(super) fn friend_watch_add(&self, said: &str, when: When, every: bool) -> Result<Value, String> {
+        self.friend_watch_load();
+        let s = self.view();
+        let account = live_account(&s).ok_or("Friend alerts watch the friends list of the VRChat account signed in in Orbiters - N4N0: none is signed in (Settings, VRChat account).")?.to_string(); // i18n: not shown
+        let (id, name) = orbiters_n4n0_core::names::pick(said, s.launcher.friends.iter().map(|f| (f.id.as_str(), f.name.as_str())), |n| orbiters_n4n0_core::context::quoted(n, NAME_CHARS))?;
+        let friend = s.launcher.friends.iter().find(|f| f.id == id).ok_or("No such friend.")?; // i18n: not shown
+        if when.holds(friend, mine(&s).as_deref()) {
+            return Ok(json!({ "kept": false, "already_true": true, "friend": friend_json(friend), "note": "It is already so: say it, nothing was kept." })); // i18n: not shown
+        }
+        let watch = Watch { id: 0, account: account.clone(), friend: id.clone(), name: name.clone(), when, every, made_at: now_s(), armed: true, fired: 0 };
+        let mut kept = Vec::new();
+        self.update(|s| {
+            let w = &mut s.friend_watch.watches;
+            w.retain(|x| !(x.account == account && x.friend == id && x.when == when));
+            let next = w.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+            w.push(Watch { id: next, ..watch });
+            let excess = w.len().saturating_sub(watches::MOST);
+            w.drain(..excess);
+            kept = w.clone();
+        });
+        self.friend_watch_save(&kept);
+        let told = if crate::system_notice::here() {
+            "a Windows notification, and in the headset while Orbiters' VR overlay runs" // i18n: not shown
+        } else {
+            "in the Orbiters window: this system has no notifications from the app yet" // i18n: not shown
+        };
+        Ok(json!({ "kept": true, "friend": data(&name, NAME_CHARS), "every_time": every, "told_by": told, "listed_on": "the N4N0 page, Friend alerts, where it can be stopped" })) // i18n: not shown
+    }
+
+    /// The assistant's watches: the alerts kept.
+    pub(super) fn friend_watch_list(&self) -> Value {
+        self.friend_watch_load();
+        let s = self.view();
+        let items: Vec<Value> = s
+            .friend_watch
+            .watches
+            .iter()
+            .map(|w| json!({ "ref": w.friend, "name": data(&w.name, NAME_CHARS), "when": w.when.key(), "every_time": w.every, "for_this_vrchat_account": live_account(&s) == Some(w.account.as_str()) }))
+            .collect();
+        json!({ "friends": items })
+    }
+
+    /// The assistant's stop_watching: the alerts about the friend `said` names (by the name kept, or the list's), or all.
+    pub(super) fn friend_watch_stop(&self, said: Option<&str>) -> Result<Value, String> {
+        self.friend_watch_load();
+        let s = self.view();
+        let ids: Vec<u64> = match said {
+            None => s.friend_watch.watches.iter().map(|w| w.id).collect(),
+            Some(said) => {
+                let named = |w: &Watch| s.launcher.friends.iter().find(|f| f.id == w.friend).map_or(w.name.clone(), |f| f.name.clone());
+                let people: Vec<(String, String)> = s.friend_watch.watches.iter().map(|w| (w.friend.clone(), named(w))).collect();
+                let (friend, _) = orbiters_n4n0_core::names::pick(said, people.iter().map(|(i, n)| (i.as_str(), n.as_str())), |n| orbiters_n4n0_core::context::quoted(n, NAME_CHARS))
+                    .map_err(|_| format!("No friend alert about {}.", orbiters_n4n0_core::context::quoted(said, NAME_CHARS)))?; // i18n: not shown
+                s.friend_watch.watches.iter().filter(|w| w.friend == friend).map(|w| w.id).collect()
+            }
+        };
+        if ids.is_empty() {
+            return Ok(json!({ "stopped": 0, "note": "There were no friend alerts." })); // i18n: not shown
+        }
+        let mut kept = Vec::new();
+        self.update(|s| {
+            s.friend_watch.watches.retain(|w| !ids.contains(&w.id));
+            kept = s.friend_watch.watches.clone();
+        });
+        self.friend_watch_save(&kept);
+        Ok(json!({ "stopped": ids.len() }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbiters_core::launcher::{Friend, Presence, Status as Vrc, Whereabouts};
+
+    fn friend(status: Vrc) -> Friend {
+        Friend { id: "usr_kira".into(), name: "Kira".into(), status, presence: Presence::InGame, whereabouts: Whereabouts::Private, ..Default::default() }
+    }
+
+    fn shown(ctl: &Controller, status: Vrc) {
+        ctl.update(|s| {
+            s.launcher.source = Source::SignedIn { user_id: "usr_me".into(), name: String::new() };
+            s.launcher.friends = vec![friend(status), Friend { id: "usr_moth".into(), name: "Moth".into(), ..Default::default() }].into();
+        });
+    }
+
+    /// The owner's "send me a notif when <friend> gets in blue": kept while the friend is orange, told once when the
+    /// list (as VRChat's pipeline keeps it) says blue (the system's notification, the headset's band), then gone; every
+    /// time fires again after the condition stopped holding; already true says so and keeps nothing; kept across a
+    /// restart (a condition that came true meanwhile fires when the list comes back); the list's Stop and stop_watching
+    /// remove them; the band's alert is held behind a menu and put away by its cross.
+    #[test]
+    fn a_friend_alert_fires_from_the_list_once_or_every_time_and_is_kept() {
+        let _ = std::fs::remove_file(file());
+        crate::system_notice::take_shown();
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        // Without the VRChat account's live list: said, nothing kept.
+        assert!(ctl.friend_watch_add("Kira", When::JoinMe, false).unwrap_err().contains("signed in"));
+        shown(&ctl, Vrc::AskMe);
+        let kept = ctl.friend_watch_add("kira", When::JoinMe, false).unwrap();
+        assert_eq!(kept["kept"], true, "{kept}");
+        let already = ctl.friend_watch_add("Kira", When::AskMe, false).unwrap();
+        assert_eq!((already["kept"].as_bool(), already["already_true"].as_bool()), (Some(false), Some(true)), "orange now: said, not kept");
+        assert!(ctl.friend_watch_add("Kria", When::JoinMe, false).unwrap_err().contains("did you mean"));
+        assert_eq!(ctl.view().friend_watch.watches.len(), 1);
+        assert!(crate::system_notice::take_shown().is_empty(), "nothing told yet");
+        // VRChat says blue: told once, and gone.
+        shown(&ctl, Vrc::JoinMe);
+        let told = crate::system_notice::take_shown();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].0.contains("Kira") && told[0].0.contains("blue"), "{told:?}");
+        let s = ctl.view();
+        assert!(s.friend_watch.watches.is_empty(), "once: gone");
+        let alert = s.friend_watch.alert.clone().expect("the headset's band has it");
+        assert_eq!(alert.text, told[0].0);
+        shown(&ctl, Vrc::AskMe);
+        shown(&ctl, Vrc::JoinMe);
+        assert!(crate::system_notice::take_shown().is_empty(), "not again");
+        // The band: held behind a menu (its time waits), put away by its cross.
+        let before = ctl.view().friend_watch.alert.clone().unwrap().until_ms;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        ctl.friend_watch_command(Command::Held { id: alert.id });
+        assert!(ctl.view().friend_watch.alert.as_ref().unwrap().until_ms > before);
+        ctl.friend_watch_command(Command::Dismiss { id: alert.id + 1 });
+        assert!(ctl.view().friend_watch.alert.is_some(), "another alert's cross: nothing");
+        ctl.friend_watch_command(Command::Dismiss { id: alert.id });
+        assert!(ctl.view().friend_watch.alert.is_none());
+        // Every time, kept across a restart: orange now, blue while the app was away fires when the list comes back.
+        shown(&ctl, Vrc::AskMe);
+        ctl.friend_watch_add("Kira", When::JoinMe, true).unwrap();
+        ctl.friend_watch_add("Moth", When::Online, false).unwrap();
+        drop(ctl);
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        ctl.friend_watch_load();
+        assert_eq!(ctl.view().friend_watch.watches.len(), 2, "read back");
+        shown(&ctl, Vrc::JoinMe);
+        assert_eq!(crate::system_notice::take_shown().len(), 1);
+        shown(&ctl, Vrc::Active);
+        shown(&ctl, Vrc::JoinMe);
+        assert_eq!(crate::system_notice::take_shown().len(), 1, "every time: again after it stopped holding");
+        assert_eq!(ctl.view().friend_watch.watches.len(), 2, "every time stays");
+        // The assistant's list and stop, and the page's Stop.
+        let listed = ctl.friend_watch_list();
+        assert_eq!(listed["friends"].as_array().unwrap().len(), 2);
+        assert_eq!(ctl.friend_watch_stop(Some("moth")).unwrap()["stopped"], 1);
+        let id = ctl.view().friend_watch.watches[0].id;
+        ctl.friend_watch_command(Command::Remove { id });
+        assert!(ctl.view().friend_watch.watches.is_empty());
+        let kept: Kept = serde_json::from_str(&std::fs::read_to_string(file()).unwrap()).unwrap();
+        assert!(kept.watches.is_empty(), "the file follows");
+        let _ = std::fs::remove_file(file());
+    }
+}

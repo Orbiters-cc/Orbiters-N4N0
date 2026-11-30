@@ -379,5 +379,6 @@
   "Menu should be off": "メニューは閉じているはず",
   "Wheel should be on": "ホイールが開いているはず",
   "Quick menu should be on": "クイックメニューが開いているはず",
-  "Noted": "記録しました"
+  "Noted": "記録しました",
+  "Wrong menu showing": "違うメニューが表示されている"
 }

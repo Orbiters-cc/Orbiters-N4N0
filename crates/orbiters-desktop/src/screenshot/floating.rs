@@ -65,6 +65,25 @@ pub(super) fn shots(out: &Path, _settings: &Settings) -> anyhow::Result<()> {
             println!("{}", path.display());
         }
     }
+    // A friend alert (batch 1130 K), at rest and with a laser on its cross, in every language.
+    {
+        let [w, h] = crate::world_notice::VR_PX;
+        let alert = |text: String| crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text, until_ms: u64::MAX, for_ms: 10_000 };
+        for language in orbiters_i18n::Language::ALL {
+            for (state, lit) in [("rest", false), ("close", true)] {
+                let mut canvas = Canvas::new(w, h);
+                orbiters_i18n::in_language(language, || {
+                    let a = alert(orbiters_n4n0_core::watches::When::JoinMe.says("Pebble"));
+                    for _ in 0..2 {
+                        canvas.paint(0.0, |p| crate::friend_watch_ui::paint_vr(p, &a, lit));
+                    }
+                });
+                let path = out.join(format!("friend-alert-vr-{}-{state}.png", language.tag()));
+                save_png(&path, &over_ground(canvas.pixels(), w, h))?;
+                println!("{}", path.display());
+            }
+        }
+    }
     // The shared 3D view (REQUEST14, stage 1): a friend's offer, at rest and with a laser on Show and on Not now; the share
     // chip's friend picker with one, two and three friends here, a laser on the second; in every language.
     for language in orbiters_i18n::Language::ALL {

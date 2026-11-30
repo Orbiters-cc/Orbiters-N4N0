@@ -2142,13 +2142,15 @@ fn orbit_camera(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core::s
     widgets::field(ui, tr("Around the camera"), Some(tr("3D pictures, Record and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.")), 48.0, |ui| {
         *apply |= widgets::toggle(ui, "orbit-camera", &mut orbit.camera_tiles);
     });
-    if orbit.camera_tiles {
+    // Both are the headset's alone (`vr.rs`): on a Mac, which has no headset overlay, a press would wait for ever.
+    let headset = orbiters_core::here::HERE.vr_overlay;
+    if orbit.camera_tiles && headset {
         widgets::separator(ui);
         widgets::field(ui, tr("Find the camera on screen"), Some(tr("Also looks for the camera's panel in what VRChat shows and moves the tiles onto it. Off by default: it can put them in the wrong place. It keeps nothing it sees.")), 48.0, |ui| {
             *apply |= widgets::toggle(ui, "orbit-camera-pattern", &mut orbit.camera_pattern);
         });
     }
-    if orbit.camera_tiles {
+    if orbit.camera_tiles && headset {
         widgets::separator(ui);
         camera_line_up(ui, snap);
     }

@@ -112,12 +112,32 @@ enum Does {
     Reveal(PathBuf),
     /// Wear this avatar ([`crate::backend::Backend::wear_avatar`]).
     Wear(String),
+    /// Ask this friend for an invite, as Home's row asks (batch 1130 K: a friend in a private instance).
+    RequestInvite(String),
     /// The world's public instances under its card, or put away.
     Instances(String),
 }
 
+/// Request invite on a friend's card, when they are in the game in a private instance (only an invite gets anyone in), as
+/// Home's row would send it: why not now, or nothing (batch 1130 K).
+fn request_invite(id: &str, snap: &Snapshot, requested: &std::collections::HashSet<String>) -> Option<Act> {
+    let friend = snap.launcher.friends.iter().find(|f| f.id == id)?;
+    if friend.presence != Presence::InGame || friend.whereabouts != orbiters_core::launcher::Whereabouts::Private {
+        return None;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let blocked = if account(snap).is_none() {
+        Some(tr("Sign in to VRChat in Settings to ask for invites from here."))
+    } else if requested.contains(id) || friend.request_ready_at.is_some_and(|at| at > now) {
+        Some(tr("You asked them for an invite a moment ago."))
+    } else {
+        None
+    };
+    Some(Act { label: tr("Request invite"), glyph: icons::PAPER_PLANE_TILT, does: Does::RequestInvite(id.to_string()), blocked })
+}
+
 /// What a card offers: its main action first, then its menu's.
-fn acts(cited: &Cited, snap: &Snapshot) -> Vec<Act> {
+fn acts(cited: &Cited, snap: &Snapshot, requested: &std::collections::HashSet<String>) -> Vec<Act> {
     let copy = |label: &'static str, text: String| Act { label, glyph: icons::COPY, does: Does::Copy(text), blocked: None };
     match cited {
         Cited::World { id, name, .. } => vec![
@@ -150,16 +170,19 @@ fn acts(cited: &Cited, snap: &Snapshot) -> Vec<Act> {
                 copy(tr("Copy world ID"), world_id.into()),
             ]
         }
-        Cited::User { id, .. } => vec![
-            Act {
-                label: tr("Profile"),
-                glyph: icons::USER,
-                does: Does::Profile(id.clone()),
-                blocked: account(snap).is_none().then(|| tr("Sign in to VRChat in Settings to see profiles here.")),
-            },
-            copy(tr("Copy link"), format!("https://vrchat.com/home/user/{id}")),
-            copy(tr("Copy user ID"), id.clone()),
-        ],
+        Cited::User { id, .. } => request_invite(id, snap, requested)
+            .into_iter()
+            .chain([
+                Act {
+                    label: tr("Profile"),
+                    glyph: icons::USER,
+                    does: Does::Profile(id.clone()),
+                    blocked: account(snap).is_none().then(|| tr("Sign in to VRChat in Settings to see profiles here.")),
+                },
+                copy(tr("Copy link"), format!("https://vrchat.com/home/user/{id}")),
+                copy(tr("Copy user ID"), id.clone()),
+            ])
+            .collect(),
         Cited::Capture { key, .. } => {
             let dir = PathBuf::from(key);
             // Only a capture of this computer's own library, still there.
@@ -425,7 +448,7 @@ impl ChatBar {
         let hover = anim::toggle(ui.ctx(), id.with("hover"), resp.hovered(), anim::Spring::SNAPPY);
         let p = ui.painter().clone();
         widgets::frame(&p, rect, RADIUS, theme::mix(theme::white(0.04), theme::white(0.07), hover));
-        let acts = acts(cited, snap);
+        let acts = acts(cited, snap, &self.requested);
         // The main action, then the "…" of the others, at the card's right.
         let main = &acts[0];
         let b = Button::new(main.label).icon(main.glyph).variant(Variant::Secondary).size(Size::Sm).enabled(main.blocked.is_none()).id_salt(id.with("main"));
@@ -695,6 +718,15 @@ impl ChatBar {
                     self.ask_instances(ctl, snap, world);
                 }
             }
+            Does::RequestInvite(id) => {
+                // Sent only on this press, bound to the VRChat account on show, as Home's rows send it.
+                let Some(me) = account(snap) else { return };
+                if ctl.launcher(Action::As { account: me, action: Box::new(Action::RequestInvite { to: id.clone() }) }) {
+                    self.requested.insert(id.clone());
+                    self.handoff = Some(Handoff::Told(tr("Invite requested").to_string()));
+                    self.focus = true;
+                }
+            }
             Does::Wear(id) => {
                 // Bound to the VRChat account on show, as Home's presses are.
                 let Some(me) = account(snap) else { return };
@@ -707,5 +739,34 @@ impl ChatBar {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod request_invite_tests {
+    use super::*;
+    use orbiters_core::launcher::{Friend, Whereabouts};
+
+    /// Batch 1130 K: a friend in the game in a private instance (only an invite gets anyone in) has Request invite first on
+    /// their card, sent only by its press; said why not when nobody is signed in to VRChat or it was just asked; a friend
+    /// in a world others can see keeps Profile first.
+    #[test]
+    fn a_friend_in_a_private_instance_has_request_invite_on_their_card() {
+        let mut snap = Snapshot::new(Default::default());
+        snap.launcher.source = Source::SignedIn { user_id: "usr_me".into(), name: String::new() };
+        let kira = |whereabouts| Friend { id: "usr_kira".into(), name: "Kira".into(), presence: Presence::InGame, whereabouts, ..Default::default() };
+        snap.launcher.friends = vec![kira(Whereabouts::Private)].into();
+        let cited = Cited::User { id: "usr_kira".into(), name: "Kira".into() };
+        let none = std::collections::HashSet::new();
+        let first = &acts(&cited, &snap, &none)[0];
+        assert!(matches!(&first.does, Does::RequestInvite(id) if id == "usr_kira") && first.blocked.is_none());
+        assert_eq!(first.label, tr("Request invite"));
+        let asked: std::collections::HashSet<String> = ["usr_kira".to_string()].into();
+        assert!(acts(&cited, &snap, &asked)[0].blocked.is_some(), "asked a moment ago");
+        let mut out = snap.clone();
+        out.launcher.source = Source::Nothing;
+        assert!(acts(&cited, &out, &none)[0].blocked.is_some(), "no VRChat sign-in");
+        snap.launcher.friends = vec![kira(Whereabouts::Traveling)].into();
+        assert!(matches!(&acts(&cited, &snap, &none)[0].does, Does::Profile(_)), "not in a private instance: Profile first");
     }
 }

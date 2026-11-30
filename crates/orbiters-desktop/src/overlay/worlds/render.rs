@@ -30,7 +30,8 @@ pub fn device(luid: Option<u64>) -> anyhow::Result<(wgpu::Adapter, wgpu::Device,
     let desc = wgpu::DeviceDescriptor {
         label: Some("3d-worlds"),
         required_limits: adapter.limits(),
-        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        // As the window's (batch 1130 O): small blocks, and what is larger in an allocation of its own, given back whole.
+        memory_hints: crate::gpu::WINDOW_MEMORY,
         ..Default::default()
     };
     let (device, queue) = block_on(adapter.request_device(&desc)).map_err(|e| anyhow!("{}", tr!("GPU device: {error}", error = e)))?;

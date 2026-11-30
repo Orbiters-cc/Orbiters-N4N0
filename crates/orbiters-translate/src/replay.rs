@@ -9,13 +9,13 @@
 //!
 //! **The ground truth** is VRChat's own camera. Opened and left alone, its panel stays where it is in SteamVR's space
 //! (measured in the sandbox, 2026-11-13: under 1 mm through walking and snap turns), so its pose in the world, which
-//! VRChat says over OSC, moves exactly as the play space moves through the world. Three constants are not said and are
+//! VRChat says over OSC, moves exactly as the play space moves through the world. Two constants are not said and are
 //! fitted once a run, each on the parts of the run where VRChat's own rule fixes it, never on the estimate:
 //! - the yaw between the world and the play space at the start: walking with the stick goes where the head faces (the
 //!   parts marked `walk`),
 //! - where the panel is in the room: a turn with the stick turns the play space about the player's head (`turn`),
-//! - the world's scale (world metres a room metre): walking in the room, VRChat's speed is the head's at that scale
-//!   (`room`).
+//! - the world's scale (world metres a room metre) is the estimate's own: nothing outside VRChat measures it (walking in
+//!   the room, VRChat sends no speed), so a wrong scale is not seen by this measure.
 //!
 //! **The error** at a moment is where the estimate has the world near the head against where it is: how far, in room
 //! metres, a point of the world at the head is from where the estimate shows it, and the yaw between the two. That is what
@@ -148,6 +148,10 @@ pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
                         let v: [f32; 6] = std::array::from_fn(|k| pose[k].expect("all there").1);
                         l.camera(*t, unity_pose(v));
                         pose = [None; 6];
+                        // What the camera corrected counts from its moment, not from the next turn.
+                        if let Some(head) = track.turns.last().map(|turn| turn.2) {
+                            track.turns.push((*t, l.to_tracking, head));
+                        }
                     }
                 } else {
                     l.osc_value(*t, n, *v);
@@ -162,6 +166,9 @@ pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
     }
     track
 }
+
+/// How many of a walk's first camera samples fix the yaw (about 0.2 s, half a metre to a metre).
+const YAW_FROM_SAMPLES: usize = 8;
 
 /// A part of a run between two marks.
 #[derive(Clone, Debug, PartialEq)]
@@ -230,7 +237,7 @@ pub struct Fit {
     pub scale: f32,
     pub yaw_from: usize,
     pub panel_from: usize,
-    /// "room" when walking in the room said it, else what the recording's eye height and player height make.
+    /// Where the scale came from (the estimate's own).
     pub scale_from: String,
 }
 
@@ -279,48 +286,6 @@ fn sample_before(samples: &[CameraSample], t: f64) -> Option<usize> {
     samples.partition_point(|s| s.t <= t).checked_sub(1)
 }
 
-/// The world's scale VRChat's speeds say while the head walks in the room with the sticks at rest: world metres a room metre.
-fn scale_from_room(records: &[Record], parts: &[Part]) -> Option<f32> {
-    let mut osc = Vec::new();
-    let mut heads = Vec::new();
-    let mut v = [0.0f32; 3];
-    for r in records {
-        match r {
-            Record::Osc { t, n, v: value } if n.starts_with("Velocity") && n.len() == 9 => {
-                let i = match &n[8..] {
-                    "X" => 0,
-                    "Y" => 1,
-                    _ => 2,
-                };
-                v[i] = *value;
-                osc.push((*t, v[0].hypot(v[2])));
-            }
-            Record::Turn { t, head, .. } => heads.push((*t, origin(head))),
-            _ => {}
-        }
-    }
-    let (mut world, mut room) = (0.0f64, 0.0f64);
-    for p in parts.iter().filter(|p| p.kind == "room") {
-        let h: Vec<&(f64, V3)> = heads.iter().filter(|(t, _)| *t >= p.from && *t <= p.to).collect();
-        for w in h.windows(2) {
-            let d = sub(w[1].1, w[0].1);
-            room += (d[0].hypot(d[2])) as f64;
-        }
-        // VRChat's speed comes a little late: counted to 0.6 s after the part.
-        let mut last: Option<(f64, f32)> = None;
-        for &(t, speed) in osc.iter().filter(|(t, _)| *t >= p.from && *t <= p.to + 0.6) {
-            if let Some((t0, s0)) = last {
-                world += (t - t0) * s0 as f64;
-            }
-            last = Some((t, speed));
-        }
-        if let Some((t0, s0)) = last {
-            world += ((p.to + 0.6).max(t0) - t0) * s0 as f64;
-        }
-    }
-    (room > 0.3).then(|| (world / room) as f32)
-}
-
 /// Fits the truth's constants on the parts of the run where VRChat's rules fix them.
 pub fn truth(records: &[Record]) -> Option<Truth> {
     let samples = camera_samples(records);
@@ -334,38 +299,34 @@ pub fn truth(records: &[Record]) -> Option<Truth> {
         Some(heads[i].1)
     };
     let mut fit = Fit { scale: 1.0, ..Fit::default() };
-    // The scale: walking in the room, else what the estimate itself would take.
-    match scale_from_room(records, &parts) {
-        Some(s) if s.is_finite() && s > 0.05 => {
-            fit.scale = s;
-            fit.scale_from = "room".into();
-        }
-        _ => {
-            let mut l = Locomotion::default();
-            for r in records {
-                match r {
-                    Record::Start { player_height, .. } => l.read_player_height(*player_height),
-                    Record::Osc { t, n, v } => l.osc_value(*t, n, *v),
-                    _ => {}
-                }
-            }
-            fit.scale = l.world_scale();
-            fit.scale_from = "eye height and player height".into();
+    // The scale: what the estimate takes (the avatar's eye height against the person's height, else 1). Nothing outside VRChat
+    // measures it otherwise: walking in the room, VRChat sends no speed (the sandbox, 2026-11-30). So the errors are in room
+    // metres at the estimate's own scale: a wrong scale is not measured here.
+    let mut l = Locomotion::default();
+    for r in records {
+        match r {
+            Record::Start { player_height, .. } => l.read_player_height(*player_height),
+            Record::Osc { t, n, v } => l.osc_value(*t, n, *v),
+            _ => {}
         }
     }
+    fit.scale = l.world_scale();
+    fit.scale_from = "the estimate's (eye height and player height, else 1)".into();
     let c0 = rotation_only(&samples[0].pose);
     // The yaw: a walk forward moves the world against where the head faces. Each walk's camera displacement, in the frame of
     // the first sample's camera turned by the yaw, must point where the head's forward points.
     let (mut sin, mut cos) = (0.0f32, 0.0f32);
     for p in parts.iter().filter(|p| p.kind == "walk") {
-        let (Some(a), Some(b), Some(head)) = (sample_before(&samples, p.from + 0.05), sample_before(&samples, p.to - 0.02), head_at(p.from + 0.05)) else { continue };
+        let (Some(a), Some(end), Some(head)) = (sample_before(&samples, p.from + 0.05), sample_before(&samples, p.to - 0.02), head_at(p.from + 0.05)) else { continue };
+        // The walk's first samples only (its first metre or so): a walk that met a wall slides along it after.
+        let b = end.min(a + YAW_FROM_SAMPLES);
         if b <= a {
             continue;
         }
         // In room axes up to the yaw: R_ct = Ry(yaw0)^T C0; R_w(b)^T = R_ct C(b)^T: the room displacement is Ry(-yaw0) u.
         let cb = rotation_only(&samples[b].pose);
         let u = rotate(&compose(&c0, &transposed(&cb)), sub(origin(&samples[a].pose), origin(&samples[b].pose)));
-        if u[0].hypot(u[2]) < 0.3 {
+        if u[0].hypot(u[2]) < 0.1 {
             continue;
         }
         // Where the world goes in the room: against the head's forward (-Z), i.e. along +Z of the head, levelled.
@@ -596,7 +557,12 @@ mod tests {
         let records = parse(&std::fs::read_to_string(&path).unwrap());
         let truth = truth(&records).expect("a truth: the camera out, walks and turns marked");
         let mut out = String::new();
-        for (name, tuning, camera) in [("3D view before (turning stick only)", turn_only(), false), ("live translation's estimate before", Tuning::before(), false), ("outside only, now", Tuning::default(), false), ("with VRChat's camera, now", Tuning::default(), true)] {
+        let mut estimates: Vec<(String, Tuning, bool)> = vec![("3D view before (turning stick only)".into(), turn_only(), false), ("live translation's estimate before".into(), Tuning::before(), false), ("outside only, now".into(), Tuning::default(), false), ("with VRChat's camera, now".into(), Tuning::default(), true)];
+        // More to try, without building again: `ORBITERS_MOTION_TUNINGS=[["name", {"turns_per_s": 1.9}, false], ...]` (what a tuning leaves out is the default's).
+        if let Ok(more) = std::env::var("ORBITERS_MOTION_TUNINGS") {
+            estimates.extend(serde_json::from_str::<Vec<(String, Tuning, bool)>>(&more).expect("ORBITERS_MOTION_TUNINGS"));
+        }
+        for (name, tuning, camera) in estimates {
             let report = evaluate(&records, &truth, &run(&records, tuning, camera));
             out.push_str(&serde_json::to_string(&serde_json::json!({ "estimate": name, "report": report })).unwrap());
             out.push('\n');

@@ -268,7 +268,7 @@ mod tests {
         let _gpu = super::testing::lock();
         let config = super::options(WindowGpu::GraphicsCard);
         let WgpuSetup::CreateNew(setup) = &config.wgpu_setup else { unreachable!() };
-        let instance = wgpu::Instance::new(setup.instance_descriptor.clone());
+        let instance = orbiters_reconstruct::gpu::block_on(config.wgpu_setup.new_instance());
         let every = orbiters_reconstruct::gpu::block_on(instance.enumerate_adapters(setup.instance_descriptor.backends));
         if every.is_empty() {
             eprintln!("no GPU adapter: skipped");

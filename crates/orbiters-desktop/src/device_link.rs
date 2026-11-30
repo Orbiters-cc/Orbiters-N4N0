@@ -47,11 +47,11 @@ struct Roster {
 
 impl Peers for Roster {
     fn approved(&self) -> Vec<orbiters_link::DeviceId> {
-        self.ids.read().unwrap_or_else(|p| p.into_inner()).clone()
+        self.ids.read_locked().clone()
     }
 
     fn lan_key(&self) -> Option<[u8; 32]> {
-        *self.lan_key.read().unwrap_or_else(|p| p.into_inner())
+        *self.lan_key.read_locked()
     }
 }
 
@@ -83,7 +83,7 @@ pub struct Served(RwLock<Option<Arc<dyn BlobSource>>>);
 
 impl BlobSource for Served {
     fn path_of(&self, hash: &[u8; 32]) -> Option<std::path::PathBuf> {
-        self.0.read().unwrap_or_else(|p| p.into_inner()).as_ref()?.path_of(hash)
+        self.0.read_locked().as_ref()?.path_of(hash)
     }
 }
 
@@ -146,7 +146,7 @@ impl AccountLink {
 
     /// What this device serves to the others (the picture index, stream P).
     pub fn serve(&self, source: Arc<dyn BlobSource>) {
-        *self.served.0.write().unwrap_or_else(|p| p.into_inner()) = Some(source);
+        *self.served.0.write_locked() = Some(source);
     }
 
     /// The device this link is (a new key means a new link).
@@ -166,10 +166,10 @@ impl AccountLink {
         let ids: Vec<orbiters_link::DeviceId> = engine.roster().iter().filter(|d| **d != me).filter_map(link_id).collect();
         let epoch = engine.ring().epoch();
         let mut changed = false;
-        if *self.roster.ids.read().unwrap_or_else(|p| p.into_inner()) != ids || self.epoch != epoch {
-            *self.roster.ids.write().unwrap_or_else(|p| p.into_inner()) = ids;
+        if *self.roster.ids.read_locked() != ids || self.epoch != epoch {
+            *self.roster.ids.write_locked() = ids;
             let key = epoch.and_then(|e| engine.ring().get(e)).map(|k| orbiters_link::lan_key_from(k.bytes()));
-            *self.roster.lan_key.write().unwrap_or_else(|p| p.into_inner()) = key;
+            *self.roster.lan_key.write_locked() = key;
             self.epoch = epoch;
             // A device removed loses every connection now; the LAN tags follow the key.
             self.running.peers_changed();

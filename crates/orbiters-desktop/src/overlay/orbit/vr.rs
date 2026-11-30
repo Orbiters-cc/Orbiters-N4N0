@@ -34,11 +34,6 @@ use std::time::{Duration, Instant};
 /// A press this long is the wheel's, shorter the Quick Menu's, unless Settings says otherwise ([`orbiters_core::settings::OrbitSettings::wheel_hold`]).
 /// VRChat does not publish its own: to be confirmed in the headset.
 pub const HOLD: Duration = Duration::from_millis(orbiters_core::settings::OrbitSettings::DEFAULT_WHEEL_HOLD_MS as u64);
-/// When a press with the Quick Menu open closes it, in case it becomes a long one ([`close_ahead`]): as late as can be, so that hardly any short press lasts
-/// this long, and soon enough for VRChat to find its Quick Menu closed when the press becomes long (380 ms of 500 when it was found to work).
-pub fn close_ahead(hold: Duration) -> Duration {
-    Duration::from_millis((hold.as_millis() as u64 * 76).div_ceil(100))
-}
 /// With no press, no laser on them and nothing seen of VRChat's menu for this long, the panels go and nothing is taken to be open: VRChat says nothing of
 /// its menus, so a menu taken as open and never confirmed is let go rather than kept over what VRChat shows now (2026-11-29: from 300 s).
 pub const IDLE_OPEN: Duration = Duration::from_secs(60);
@@ -75,28 +70,64 @@ pub enum Open {
     Wheel(usize),
 }
 
+/// What VRChat had up when a press began: its own rules for that press hang on it (measured in the SteamVR sandbox on 2026-11-30, batch 1130 L,
+/// Touch controllers, VRChat's "Hold Quick Menu for Action Menu" on, `docs/orbit-overlays.md`, "What VRChat does with its menu button").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Found {
+    /// None of its menus: short, its Quick Menu on that hand at the release; held, its wheel on that hand.
+    Nothing,
+    /// Its Quick Menu on the pressing hand: it closes at the release, held or not, and no wheel opens (a held press closes it at the release too).
+    QuickMenuHere,
+    /// Its Quick Menu on the other hand: short, it moves to the pressing hand; held, nothing at all happens.
+    QuickMenuThere,
+    /// Its wheel on the pressing hand: it closes at the release.
+    WheelHere,
+    /// Its wheel on the other hand: short, it closes and the Quick Menu opens on the pressing hand; held, the wheel is on the pressing hand.
+    WheelThere,
+    /// Its Main Menu: short, it closes and nothing opens; held, nothing at all happens.
+    MainMenu,
+}
+
+/// A press of the menu button under way.
+#[derive(Clone, Copy, Debug)]
+struct Press {
+    hand: usize,
+    /// When it began, as SteamVR timed it.
+    began: Instant,
+    found: Found,
+    /// It began within [`DOUBLE_TAP`] of a short press's release on the same hand, with VRChat's double tap on: short, it is VRChat's Main Menu.
+    second_tap: bool,
+}
+
+/// A short press began this soon after the release of a short press on the same hand is a double tap: with its setting on, VRChat opens its Main Menu
+/// (sandbox, 2026-11-30: second presses 115 to 160 ms after the first's release opened it, 157 to 169 ms did not; the app's own edge times, a frame either way).
+pub const DOUBLE_TAP: Duration = Duration::from_millis(155);
+
 /// From the menu button of each hand to what VRChat should be showing: one menu at a time, as VRChat has them.
 #[derive(Clone, Copy, Debug)]
 pub struct MenuButtons {
     open: Open,
     down: [bool; 2],
-    /// The press under way: on which hand, since when, and whether it began on that hand's open wheel.
-    press: Option<(usize, Instant, bool)>,
-    /// The Quick Menu this closed for a press that may be long, on which hand.
-    closed_ahead: Option<usize>,
-    /// What VRChat must be told now: its Quick Menu toggled, on that hand.
-    toggle: Option<usize>,
-    /// VRChat's Main Menu is up (a button of its Quick Menu opened it): a short press of the menu button closes it and opens nothing (seen in the SteamVR sandbox).
+    /// The press under way.
+    press: Option<Press>,
+    /// VRChat's Main Menu is up (a button of its Quick Menu, a double tap, a binding opened it): a short press of the menu button closes it and opens
+    /// nothing, a held one does nothing (seen in the SteamVR sandbox).
     main_menu: bool,
     /// The hand of the last press.
     last: Option<usize>,
     /// When the last press began, as SteamVR timed it.
     began: Option<Instant>,
+    /// The last short press: its hand and its release (for VRChat's double tap).
+    last_short: Option<(usize, Instant)>,
     /// How long a press is held to be the wheel's ([`HOLD`] unless Settings says otherwise).
     hold: Duration,
     /// VRChat opens its wheel on a held menu button (its setting "Hold Quick Menu for Action Menu", on unless turned off): off, a press of any length is the
     /// Quick Menu's.
     hold_opens_wheel: bool,
+    /// VRChat opens its Main Menu on a double tap of the menu button (its setting, read like the one above; off unless it says on).
+    double_tap: bool,
+    /// The person said what shows with a feedback button: a look at the eye's picture does not overrule that until the next press.
+    said_by_person: bool,
     /// Why `open` is what it is: the rule that last changed it (for the menu mismatch reports, [`crate::mismatch`]).
     why: &'static str,
 }
@@ -104,7 +135,7 @@ pub struct MenuButtons {
 impl Default for MenuButtons {
     fn default() -> Self {
         // Buttons taken as held: one already down when this starts presses nothing.
-        Self { open: Open::Closed, down: [true; 2], press: None, closed_ahead: None, toggle: None, main_menu: false, last: None, began: None, hold: HOLD, hold_opens_wheel: true, why: "start" }
+        Self { open: Open::Closed, down: [true; 2], press: None, main_menu: false, last: None, began: None, last_short: None, hold: HOLD, hold_opens_wheel: true, double_tap: false, said_by_person: false, why: "start" }
     }
 }
 
@@ -118,6 +149,11 @@ impl MenuButtons {
         self.why
     }
 
+    /// Whether VRChat's Main Menu is taken as up.
+    pub fn main_menu(&self) -> bool {
+        self.main_menu
+    }
+
     /// [`MenuButtons::reset`], saying why.
     pub fn reset_because(&mut self, why: &'static str) {
         self.reset();
@@ -129,7 +165,43 @@ impl MenuButtons {
         self.open = Open::Closed;
         self.press = None;
         self.main_menu = false;
+        self.last_short = None;
         self.why = "reset";
+    }
+
+    /// The person pressed "Menu should be off" (batch 1130 L): nothing of ours is to show, at once, and it is not to come back wrongly. What VRChat's log says
+    /// of its Main Menu now (`main_menu_up`) is taken anew, so that the next press does what VRChat will do with it (with its Main Menu up, it closes it and opens
+    /// nothing); the press under way, if any, is forgotten (its release opens nothing of ours); and no look at the eye's picture reopens the Quick Menu's parts
+    /// before the next press.
+    pub fn person_said_off(&mut self, main_menu_up: bool) {
+        self.open = Open::Closed;
+        self.press = None;
+        self.main_menu = main_menu_up;
+        self.last_short = None;
+        self.said_by_person = true;
+        self.why = "the person pressed \"Menu should be off\": nothing is taken as open, VRChat's Main Menu as its log says"; // i18n: not shown (a menu mismatch report's line)
+    }
+
+    /// The person pressed "Wrong menu showing" (batch 1130 L): what shows is the other of VRChat's two menus on the same hand, the Quick Menu's parts for the
+    /// wheel's and the other way round; with VRChat's log saying its Main Menu is up, ours over it go (none of ours goes with its Main Menu). With nothing of ours
+    /// up there is nothing to change. Says what is taken as open now.
+    pub fn person_said_wrong(&mut self, main_menu_up: bool) -> Open {
+        self.press = None;
+        self.last_short = None;
+        self.said_by_person = true;
+        (self.open, self.why) = match self.open {
+            Open::QuickMenu(_) if main_menu_up => {
+                self.main_menu = true;
+                (Open::Closed, "the person pressed \"Wrong menu showing\" over the Quick Menu's parts with VRChat's Main Menu up: ours went") // i18n: not shown (a menu mismatch report's line)
+            }
+            Open::QuickMenu(hand) => (Open::Wheel(hand), "the person pressed \"Wrong menu showing\" over the Quick Menu's parts: the wheel's on that hand"), // i18n: not shown (a menu mismatch report's line)
+            Open::Wheel(hand) => (Open::QuickMenu(hand), "the person pressed \"Wrong menu showing\" over the wheel's parts: the Quick Menu's on that hand"), // i18n: not shown (a menu mismatch report's line)
+            Open::Closed => (Open::Closed, "the person pressed \"Wrong menu showing\" with nothing of ours taken as open: nothing to change"), // i18n: not shown (a menu mismatch report's line)
+        };
+        if matches!(self.open, Open::Wheel(_) | Open::QuickMenu(_)) {
+            self.main_menu = false;
+        }
+        self.open
     }
 
     /// VRChat's Quick Menu was seen to go under a click of one of its buttons: its Main Menu took its place, most likely (`qm_buttons`).
@@ -139,10 +211,13 @@ impl MenuButtons {
         self.why = "the Quick Menu's tabs were gone from the eye's picture after a click VRChat got: its Main Menu, most likely"; // i18n: not shown (a menu mismatch report's line)
     }
 
-    /// VRChat's Quick Menu was seen up on `hand` while these took it as closed.
+    /// VRChat's Quick Menu was seen up on `hand` while these took it as closed. Not over what the person said with a feedback button, nor over VRChat's Main
+    /// Menu as its log has it (its tabs are seen for a moment while a double tap turns the Quick Menu into the Main Menu: sandbox, 2026-11-30).
     pub fn seen_open(&mut self, hand: usize) {
+        if self.said_by_person || self.main_menu || self.press.is_some() {
+            return;
+        }
         self.open = Open::QuickMenu(hand);
-        self.main_menu = false;
         self.why = "the Quick Menu's tabs were seen in the eye's picture while it was taken as closed"; // i18n: not shown (a menu mismatch report's line)
     }
 
@@ -164,18 +239,11 @@ impl MenuButtons {
         self.open = Open::Closed;
         self.why = "VRChat said its camera opened: its wheel goes then"; // i18n: not shown (a menu mismatch report's line)
         self.press = None;
-        self.closed_ahead = None;
-        self.toggle = None;
     }
 
-    /// VRChat's Quick Menu to toggle now, on which hand, once.
-    pub fn quick_menu_to_toggle(&mut self) -> Option<usize> {
-        self.toggle.take()
-    }
-
-    /// How long a press is held to be the wheel's, and whether a held press opens VRChat's wheel at all (its own setting).
-    pub fn set_rule(&mut self, hold: Duration, hold_opens_wheel: bool) {
-        (self.hold, self.hold_opens_wheel) = (hold, hold_opens_wheel);
+    /// How long a press is held to be the wheel's, whether a held press opens VRChat's wheel at all, and whether a double tap opens its Main Menu (its own settings).
+    pub fn set_rule(&mut self, hold: Duration, hold_opens_wheel: bool, double_tap: bool) {
+        (self.hold, self.hold_opens_wheel, self.double_tap) = (hold, hold_opens_wheel, double_tap);
     }
 
     /// The hold now in force.
@@ -184,8 +252,9 @@ impl MenuButtons {
     }
 
     /// VRChat's log said its Main Menu came up (`up`) or went, in the second ending at `until` (its lines carry whole seconds). Up, the Quick Menu is not
-    /// what shows: what was taken as open goes, unless a press began after that second (that press is newer than what the log says, and its own rules
-    /// stand). Gone, nothing of it is left to close: the next short press opens the Quick Menu.
+    /// what shows: what was taken as open goes, unless a press began within or after that second (that press may be newer than what the log says, and its
+    /// own rules stand: the campaign's quick taps opened and closed the Main Menu within one second, and its line, read after them, closed the Quick Menu the
+    /// last tap had opened). Gone, nothing of it is left to close: the next short press opens the Quick Menu.
     pub fn main_menu_said(&mut self, up: bool, until: Instant) {
         if !up {
             if std::mem::take(&mut self.main_menu) {
@@ -193,7 +262,8 @@ impl MenuButtons {
             }
             return;
         }
-        if self.began.is_some_and(|began| began > until) || self.press.is_some() {
+        let second = until.checked_sub(Duration::from_secs(1)).unwrap_or(until);
+        if self.began.is_some_and(|began| began > second) || self.press.is_some() {
             return;
         }
         self.main_menu = true;
@@ -216,72 +286,87 @@ impl MenuButtons {
         self.step_read(down.map(|down| ButtonRead { down, since: now }), now)
     }
 
+    /// What VRChat has up for a press beginning on `hand`.
+    fn found(&self, hand: usize) -> Found {
+        match self.open {
+            Open::Wheel(h) if h == hand => Found::WheelHere,
+            Open::Wheel(_) => Found::WheelThere,
+            Open::QuickMenu(h) if h == hand => Found::QuickMenuHere,
+            Open::QuickMenu(_) => Found::QuickMenuThere,
+            Open::Closed if self.main_menu => Found::MainMenu,
+            Open::Closed => Found::Nothing,
+        }
+    }
+
     /// One turn: each hand's menu button as read, with SteamVR's time of its last change. A press is timed from its own press to its own release, never from
-    /// the turns that saw them: a turn late by a frame or a stall moves neither (VRChat times them on its own frames, independent of these).
+    /// the turns that saw them: a turn late by a frame or a stall moves neither (VRChat times them on its own frames, independent of these). What a press does
+    /// is VRChat's own rule for what it found up when it began ([`Found`]): nothing here makes VRChat do anything.
     pub fn step_read(&mut self, read: [ButtonRead; 2], now: Instant) -> Open {
-        let hold = self.hold;
         // Off in VRChat, a held button never opens its wheel: every press is the Quick Menu's.
-        let wheel_at = if self.hold_opens_wheel { hold } else { Duration::MAX };
-        for hand in 0..2 {
+        let wheel_at = if self.hold_opens_wheel { self.hold } else { Duration::MAX };
+        // Both pressed since the last turn: the one SteamVR has first, the right on a tie (sandbox, 2026-11-30: both buttons together, VRChat took the right
+        // hand's, twice; it was 2 and 6 ms first).
+        let order = if read[0].down && read[1].down && !self.down[0] && !self.down[1] && read[0].since < read[1].since { [0, 1] } else { [1, 0] };
+        for hand in order {
             if read[hand].down && !self.down[hand] && self.press.is_none() {
                 let began = read[hand].since.min(now);
-                self.press = Some((hand, began, self.open == Open::Wheel(hand)));
-                self.closed_ahead = None;
+                let second_tap = self.double_tap && self.last_short.is_some_and(|(h, released)| h == hand && began.saturating_duration_since(released) <= DOUBLE_TAP);
+                self.press = Some(Press { hand, began, found: self.found(hand), second_tap });
                 self.last = Some(hand);
                 self.began = Some(began);
+                self.said_by_person = false;
             }
         }
-        if let Some((hand, since, on_wheel)) = self.press {
+        if let Some(press) = self.press {
+            let hand = press.hand;
             if read[hand].down {
-                let held = now.saturating_duration_since(since);
-                // Enzo: a long press with the Quick Menu open only closed it. VRChat opens its wheel for a press that finds its Quick Menu closed, and nothing here can open its wheel, so
-                // the Quick Menu is closed just before the press becomes a long one.
-                if let Open::QuickMenu(on) = self.open {
-                    if self.hold_opens_wheel && held >= close_ahead(hold) && !on_wheel && self.closed_ahead.is_none() {
-                        self.closed_ahead = Some(on);
-                        self.toggle = Some(on);
-                    }
-                }
-                // The wheel takes the place of what was open.
-                if held >= wheel_at && !on_wheel {
+                let held = now.saturating_duration_since(press.began);
+                // VRChat opens its wheel while the button is still held, and only for a press that found none of its menus up, or its wheel on the other hand
+                // (sandbox: over its Quick Menu, on either hand, or its Main Menu, a held press opens no wheel).
+                if held >= wheel_at && matches!(press.found, Found::Nothing | Found::WheelThere) {
                     self.wheel(hand);
                 }
             } else {
                 // Let go when SteamVR says it was, not when this turn saw it.
-                let held = read[hand].since.clamp(since, now.max(since)).saturating_duration_since(since);
-                // A slow short press after all: VRChat toggles its Quick Menu at the release, back open. It was to close.
-                if let Some(on) = self.closed_ahead.take().filter(|_| held < wheel_at) {
-                    self.toggle = Some(on);
-                }
-                if on_wheel {
-                    self.open = Open::Closed;
-                    self.why = "menu button pressed and let go on that hand's open wheel: closed"; // i18n: not shown (a menu mismatch report's line)
-                } else if held >= wheel_at {
-                    // Held long enough, and let go before a turn saw it so (a late turn): the wheel, as VRChat opened it while it was held.
-                    self.wheel(hand);
-                } else if std::mem::take(&mut self.main_menu) {
-                    // VRChat's Main Menu was up: this press closed it, and nothing opened.
-                    self.open = Open::Closed;
-                    self.why = "short press with VRChat's Main Menu taken as up: it closed, nothing opened"; // i18n: not shown (a menu mismatch report's line)
-                } else {
-                    self.why = match self.open {
-                        Open::Wheel(_) => "short press with a wheel open: the wheel closed", // i18n: not shown (a menu mismatch report's line)
-                        open if open == Open::QuickMenu(hand) => "short press on the Quick Menu's own hand: closed", // i18n: not shown (a menu mismatch report's line)
-                        _ => "short press (under HOLD) let go: the Quick Menu on that hand", // i18n: not shown (a menu mismatch report's line)
-                    };
-                    // As VRChat must, this waits for the release: only then is it known not to be the wheel's. With a wheel open on either hand it only closes the wheel, and it
-                    // takes another press for the Quick Menu (Enzo). A Quick Menu on the other hand gives way to it ("opening the right quick menu closes the left").
-                    self.open = match self.open {
-                        Open::Wheel(_) => Open::Closed,
-                        open if open == Open::QuickMenu(hand) => Open::Closed,
-                        _ => Open::QuickMenu(hand),
-                    };
-                }
+                let released = read[hand].since.clamp(press.began, now.max(press.began));
+                let long = released.saturating_duration_since(press.began) >= wheel_at;
+                self.release(press, long);
+                // Only a tap that found nothing up (it opened the Quick Menu) begins a double tap: seven quick taps in the sandbox gave the Quick Menu, its Main
+                // Menu, closed, the Quick Menu, its Main Menu, closed, the Quick Menu (campaign case `fast-clicks`, 2026-11-30).
+                self.last_short = (!long && !press.second_tap && press.found == Found::Nothing).then_some((hand, released));
                 self.press = None;
             }
         }
         self.down = read.map(|r| r.down);
         self.open
+    }
+
+    /// What VRChat does at the release of `press`, held past the hold or not.
+    fn release(&mut self, press: Press, long: bool) {
+        let hand = press.hand;
+        (self.open, self.why) = match press.found {
+            _ if press.second_tap && !long => {
+                self.main_menu = true;
+                (Open::Closed, "a second short press within the double tap: VRChat's Main Menu") // i18n: not shown (a menu mismatch report's line)
+            }
+            Found::WheelHere => (Open::Closed, "menu button pressed and let go on that hand's open wheel: closed"), // i18n: not shown (a menu mismatch report's line)
+            Found::QuickMenuHere if long => (Open::Closed, "held press on the Quick Menu's own hand: VRChat closes it at the release, and opens no wheel"), // i18n: not shown (a menu mismatch report's line)
+            Found::QuickMenuHere => (Open::Closed, "short press on the Quick Menu's own hand: closed"), // i18n: not shown (a menu mismatch report's line)
+            Found::QuickMenuThere if long => (self.open, "held press on the other hand with the Quick Menu up: VRChat does nothing"), // i18n: not shown (a menu mismatch report's line)
+            Found::QuickMenuThere => (Open::QuickMenu(hand), "short press on the other hand: the Quick Menu moves to it"), // i18n: not shown (a menu mismatch report's line)
+            Found::MainMenu if long => (Open::Closed, "held press with VRChat's Main Menu up: VRChat does nothing"), // i18n: not shown (a menu mismatch report's line)
+            Found::MainMenu => {
+                self.main_menu = false;
+                (Open::Closed, "short press with VRChat's Main Menu taken as up: it closed, nothing opened") // i18n: not shown (a menu mismatch report's line)
+            }
+            Found::WheelThere if long => (Open::Wheel(hand), "menu button held past the hold time with the wheel on the other hand: the wheel on this one"), // i18n: not shown (a menu mismatch report's line)
+            Found::WheelThere => (Open::QuickMenu(hand), "short press on the other hand with a wheel open: VRChat closes the wheel and opens its Quick Menu on this hand"), // i18n: not shown (a menu mismatch report's line)
+            Found::Nothing if long => (Open::Wheel(hand), "menu button held past the hold time with nothing up: the wheel"), // i18n: not shown (a menu mismatch report's line)
+            Found::Nothing => (Open::QuickMenu(hand), "short press (under the hold) let go: the Quick Menu on that hand"), // i18n: not shown (a menu mismatch report's line)
+        };
+        if matches!(self.open, Open::Wheel(_) | Open::QuickMenu(_)) {
+            self.main_menu = false;
+        }
     }
 
     /// The press on `hand` is the wheel's: it takes the place of what was open.
@@ -299,6 +384,12 @@ impl MenuButtons {
 fn vrchat_hold_opens_wheel(controller: &str) -> Option<bool> {
     let name = hold_qm_value(controller)?;
     vrchat_dword(name).map(|v| v != 0)
+}
+
+/// VRChat's setting "double tap the menu button for the Main Menu" in SteamVR (`VRC_DOUBLE_TAP_MAIN_MENU_STEAMVR2`, Enzo's: 1, read 2026-11-29). `None` where it
+/// cannot be read: then a double tap is left to VRChat's log, a second or so late, rather than guessed.
+fn vrchat_double_tap_main_menu() -> Option<bool> {
+    vrchat_dword("VRC_DOUBLE_TAP_MAIN_MENU_STEAMVR2_h2259292525").map(|v| v != 0) // i18n: not shown (a registry value name)
 }
 
 /// The registry value that holds it, by SteamVR's controller type.
@@ -910,77 +1001,6 @@ pub struct Turn {
 /// How much of the eye VRChat's window shows, as worked back from Enzo's two pictures: its tiles were 1.4 times the panel's scale, and how far they were off grows with the place on the picture by that.
 const WINDOW_SHARE: f32 = 0.716;
 const WINDOW_MOVED: [f32; 2] = [0.0, 0.0];
-/// How long VRChat's Quick Menu toggle stays at 1, and at 0 before it may go to 1 again.
-const OSC_PRESS: Duration = Duration::from_millis(60);
-
-/// The edges of VRChat's Quick Menu toggle buttons still to send: each toggle is a 1 and, [`OSC_PRESS`] later, a 0; a toggle asked
-/// while one is under way for that hand comes after its 0 (OVL2-19: a second toggle within 60 ms overwrote the first, its 1 sent
-/// while the button was still at 1, and VRChat saw no edge).
-#[derive(Debug, Default)]
-struct OscButton {
-    /// Edges to send: hand, value, not before, and the port its press went to (its release goes there too).
-    queue: std::collections::VecDeque<(usize, i32, Instant, u16)>,
-    /// Per hand: when the last edge was really sent, its value and port.
-    sent: [Option<(Instant, i32, u16)>; 2],
-}
-
-impl OscButton {
-    fn toggle(&mut self, hand: usize, now: Instant, port: u16) {
-        let hand = hand.min(1);
-        // Not before the last edge queued for that hand, nor the last one sent, give OSC_PRESS (verify-vr: a toggle asked just
-        // after a release went out sent its press in the same instant).
-        let queued = self.queue.iter().rev().find(|(h, ..)| *h == hand).map(|(_, _, at, _)| *at + OSC_PRESS);
-        let sent = self.sent[hand].map(|(at, ..)| at + OSC_PRESS);
-        let at = [Some(now), queued, sent].into_iter().flatten().max().unwrap_or(now);
-        self.queue.push_back((hand, 1, at, port));
-        self.queue.push_back((hand, 0, at + OSC_PRESS, port));
-    }
-
-    /// What is due now, in order: (hand, value, port). At most one edge a hand a call, and the hand's next ones put
-    /// OSC_PRESS after this real send: a turn late by 200 ms no longer sends a release, a press and a release together, which
-    /// VRChat takes for nothing (verify-vr).
-    fn due(&mut self, now: Instant) -> Vec<(usize, i32, u16)> {
-        let mut out = Vec::new();
-        let mut sent_now = [false; 2];
-        let mut kept = std::collections::VecDeque::with_capacity(self.queue.len());
-        let mut next_at: [Option<Instant>; 2] = [None, None];
-        while let Some((hand, value, at, port)) = self.queue.pop_front() {
-            let at = next_at[hand].map_or(at, |n| at.max(n));
-            if !sent_now[hand] && at <= now {
-                sent_now[hand] = true;
-                self.sent[hand] = Some((now, value, port));
-                out.push((hand, value, port));
-                next_at[hand] = Some(now + OSC_PRESS);
-            } else {
-                kept.push_back((hand, value, at, port));
-                next_at[hand] = Some(at + OSC_PRESS);
-            }
-        }
-        self.queue = kept;
-        out
-    }
-
-    /// The buttons last sent pressed, to be let go at an orderly end: (hand, port).
-    fn held(&self) -> Vec<(usize, u16)> {
-        (0..2).filter_map(|h| self.sent[h].filter(|(_, value, _)| *value == 1).map(|(_, _, port)| (h, port))).collect()
-    }
-}
-
-/// VRChat's `/input/QuickMenuToggle*`, as a button going to `value`, sent straight to it on this computer.
-fn send_quick_menu_toggle(hand: usize, value: i32, port: u16) {
-    let Ok(socket) = std::net::UdpSocket::bind(("127.0.0.1", 0)) else { return };
-    let _ = socket.send_to(&osc_int(if hand == 0 { "/input/QuickMenuToggleLeft" } else { "/input/QuickMenuToggleRight" }, value), ("127.0.0.1", port));
-}
-
-/// An OSC message of one integer.
-fn osc_int(address: &str, value: i32) -> Vec<u8> {
-    let mut out = address.as_bytes().to_vec();
-    out.extend(std::iter::repeat_n(0u8, 4 - out.len() % 4));
-    out.extend_from_slice(b",i\0\0");
-    out.extend_from_slice(&value.to_be_bytes());
-    out
-}
-
 fn settings_walk_left(snap: &Snapshot) -> bool {
     snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left
 }
@@ -1059,14 +1079,49 @@ impl OrbitVr {
     }
     /// The menus' state for a menu mismatch report ([`crate::mismatch`]): what the buttons take as open and why, the press under way, what
     /// of ours shows.
+    /// What of ours shows around VRChat's menus, as the person saw it: the layout a "Wrong menu showing" report is about.
+    fn layout_shown(&self) -> String {
+        match self.panels.open_menu() {
+            Some(menu) if self.last_shown => format!("{menu:?} on {:?}{}", self.buttons.open(), if self.panels.sheet_open() { ", a page up" } else { "" }), // i18n: not shown (a menu mismatch report's line)
+            _ => "nothing".into(), // i18n: not shown (a menu mismatch report's line)
+        }
+    }
+
+    /// A feedback button of the menu mismatch strip was pressed (batch 1130 L): after its report is taken, it helps at once. "Menu should be off" puts
+    /// away everything of ours around VRChat's menus (the parts, a page, the camera's tools) and takes VRChat's state anew ([`MenuButtons::person_said_off`]);
+    /// "Wrong menu showing" shows the other of the two menus' parts ([`MenuButtons::person_said_wrong`]). The others only report. Says what it did, for the log.
+    pub fn feedback(&mut self, kind: crate::mismatch::Kind, snap: &Snapshot) -> String {
+        use crate::mismatch::Kind;
+        let main_menu_up = snap.vrchat.world.main_menu.up();
+        let was = self.buttons.open();
+        match kind {
+            Kind::MenuShouldBeOff => {
+                if self.panels.open_menu() == Some(Around::Camera) {
+                    self.camera_said_off = Some(snap.camera_open_said);
+                }
+                self.buttons.person_said_off(main_menu_up);
+                self.qm_check = Default::default();
+                // The parts, a page with them, go at the next turn, all at once (`Panels::set_open` with nothing open, then `close`).
+                format!("menu should be off: {was:?} -> Closed, VRChat's Main Menu taken as {}", if main_menu_up { "up" } else { "closed" }) // i18n: not shown (a log's line)
+            }
+            Kind::WrongMenu => {
+                let now = self.buttons.person_said_wrong(main_menu_up);
+                self.qm_check = Default::default();
+                format!("wrong menu showing: {was:?} -> {now:?}") // i18n: not shown (a log's line)
+            }
+            Kind::WheelShouldBeOn | Kind::QuickMenuShouldBeOn => format!("{kind:?}: reported only"), // i18n: not shown (a log's line)
+        }
+    }
+
     pub fn mismatch_state(&self) -> Vec<(String, String)> {
         vec![
             ("taken as open".into(), format!("{:?}", self.buttons.open())), // i18n: not shown (a menu mismatch report's line)
             ("why".into(), self.buttons.why().into()),
-            ("press under way (hand, ms held, began on its wheel)".into(), format!("{:?}", self.buttons.press.map(|(h, at, w)| (h, at.elapsed().as_millis(), w)))), // i18n: not shown (a menu mismatch report's line)
+            ("press under way (hand, ms held, what VRChat had up, a double tap's second)".into(), format!("{:?}", self.buttons.press.map(|p| (p.hand, p.began.elapsed().as_millis(), p.found, p.second_tap)))), // i18n: not shown (a menu mismatch report's line)
             ("Main Menu taken as up".into(), self.buttons.main_menu.to_string()), // i18n: not shown (a menu mismatch report's line)
             ("last hand".into(), format!("{:?}", self.buttons.last)), // i18n: not shown (a menu mismatch report's line)
             ("ours".into(), self.doing()),
+            ("layout shown (ours)".into(), self.layout_shown()), // i18n: not shown (a menu mismatch report's line)
             ("Quick Menu check".into(), format!("{:?}", self.qm_check.why())), // i18n: not shown (a menu mismatch report's line)
         ]
     }
@@ -1895,7 +1950,11 @@ pub struct OrbitVr {
     /// VRChat opens its wheel on a held menu button, as its setting for the controllers in hand says (read with the tune, once a second).
     hold_opens_wheel: bool,
     /// The rule of the menu button last written to the log.
-    rule_noted: Option<(Duration, bool)>,
+    rule_noted: Option<(Duration, bool, bool)>,
+    /// VRChat opens its Main Menu on a double tap of the menu button, as its setting says (read with the tune, once a second).
+    double_tap: bool,
+    /// "Menu should be off" pressed while our camera tools showed: they stay away while VRChat's camera stays as OSC said then (batch 1130 L).
+    camera_said_off: Option<Option<bool>>,
     /// The count of VRChat's Main Menu's changes its log said last ([`orbiters_core::vrchat_log::MainMenu::changes`]).
     main_menu_changes: Option<u64>,
     aligning: Option<Aligning>,
@@ -1957,7 +2016,6 @@ pub struct OrbitVr {
     hole_logged: super::super::vr_log::Every,
     /// What the headset shows, kept when asked (`ORBITERS_VR_PICTURES`).
     moments: super::super::eye_picture::Moments,
-    osc_toggle: OscButton,
     /// VRChat's Quick Menu taken away by one of its own buttons (I-qm-leave): the clicks VRChat gets (no overlay, no trigger taken), and looks at its tabs in the eye's
     /// picture after one ([`super::qm_buttons`]).
     qm_clicks: super::qm_buttons::ClickWatch,
@@ -1997,10 +2055,6 @@ impl Drop for OrbitVr {
         // Teardown owns this OrbitVr while borrowing the live SteamVR Client. Normal camera
         // closing only retires readers; shutdown joins before Client::drop cleans its interfaces.
         if let Some(watch) = self.camera_watch.as_mut() { watch.finish(); }
-        // VRChat's Quick Menu buttons are not left pressed by an overlay that ends between a toggle's edges.
-        for (hand, port) in self.osc_toggle.held() {
-            send_quick_menu_toggle(hand, 0, port);
-        }
         for watch in &mut self.camera_retired { watch.finish(); }
     }
 }
@@ -2016,6 +2070,8 @@ impl OrbitVr {
             tune_read: now,
             hold_opens_wheel: true,
             rule_noted: None,
+            double_tap: false,
+            camera_said_off: None,
             main_menu_changes: None,
             aligning: None,
             jelly: HashMap::new(),
@@ -2059,7 +2115,6 @@ impl OrbitVr {
             camera_side: Default::default(),
             hole_logged: Default::default(),
             moments: Default::default(),
-            osc_toggle: OscButton::default(),
             qm_clicks: Default::default(),
             qm_check: Default::default(),
             qm_sight: None,
@@ -2209,10 +2264,6 @@ impl OrbitVr {
         let now = Instant::now();
         // A let-go that earned an action runs it at this turn, whatever became of the menus since (verify-vr).
         self.panels.run_pending(cx.snap);
-        // The Quick Menu toggle's edges due, before any early return (OVL2-19: a turn that returned early held its 0 back).
-        for (hand, value, port) in self.osc_toggle.due(now) {
-            send_quick_menu_toggle(hand, value, port);
-        }
         let dt = now.duration_since(self.last_turn).as_secs_f32();
         self.last_turn = now;
         if self.camera_reopen.context(cx.snap.vrchat.world.world_id.as_deref(),cx.snap.vrchat.world.instance.as_deref(),cx.snap.vrchat.world.in_world && cx.snap.vrchat.running,cx.snap.vrchat.pid) {
@@ -2252,13 +2303,14 @@ impl OrbitVr {
             // VRChat's own switch for its wheel on a held menu button, for the controllers in hand (read as its turning setting is).
             let controller = [ControllerRole::RightHand, ControllerRole::LeftHand].into_iter().find_map(|role| cx.steamvr.controller_index(role).and_then(|d| cx.steamvr.string_property(d, vr::prop::CONTROLLER_TYPE)));
             self.hold_opens_wheel = controller.as_deref().and_then(vrchat_hold_opens_wheel).unwrap_or(true);
+            self.double_tap = vrchat_double_tap_main_menu().unwrap_or(false);
         }
-        let rule = (settings.wheel_hold(), self.hold_opens_wheel);
+        let rule = (settings.wheel_hold(), self.hold_opens_wheel, self.double_tap);
         if self.rule_noted != Some(rule) {
             self.rule_noted = Some(rule);
-            super::super::vr_log::line(&format!("buttons: the wheel after {} ms held, VRChat opens it on a hold: {}", rule.0.as_millis(), rule.1)); // i18n: not shown (a log's line)
+            super::super::vr_log::line(&format!("buttons: the wheel after {} ms held, VRChat opens it on a hold: {}, its Main Menu on a double tap: {}", rule.0.as_millis(), rule.1, rule.2)); // i18n: not shown (a log's line)
         }
-        self.buttons.set_rule(rule.0, rule.1);
+        self.buttons.set_rule(rule.0, rule.1, rule.2);
         // VRChat's Main Menu, as its log says (a Quick Menu button, a double press, a binding of its own opened it): the Quick Menu is not what shows.
         let said = &cx.snap.vrchat.world.main_menu;
         if self.main_menu_changes != Some(said.changes) {
@@ -2280,13 +2332,6 @@ impl OrbitVr {
             crate::mismatch::note_change("input: menu buttons [left, right]", &mut self.noted.down, down); // i18n: not shown (a menu mismatch report's line)
             crate::mismatch::note_change("input: triggers [left, right]", &mut self.noted.triggers, cx.actions.triggers()); // i18n: not shown (a menu mismatch report's line)
             self.buttons.step_read(reads, now);
-            if let Some(hand) = self.buttons.quick_menu_to_toggle() {
-                super::super::vr_log::line(&format!("buttons: toggling VRChat's Quick Menu on hand {hand}, open {:?}", self.buttons.open())); // i18n: not shown (a log's line)
-                self.osc_toggle.toggle(hand, now, cx.snap.settings.osc.vrchat_port);
-                for (hand, value, port) in self.osc_toggle.due(now) {
-                    send_quick_menu_toggle(hand, value, port);
-                }
-            }
             // Walking closes VRChat's Quick Menu. A moment's touch of the stick does not; laying the parts on it is not walking.
             // A left stick taken from VRChat (moving in a 3D capture) walks nowhere.
             let taken = cx.actions.sticks_taken()[0];
@@ -2306,6 +2351,10 @@ impl OrbitVr {
             self.panels.close_sheet();
         }
         self.camera_was = camera;
+        // What the person put away with "Menu should be off" around VRChat's camera comes back when OSC says another thing of its camera.
+        if self.camera_said_off.is_some_and(|said| said != camera) {
+            self.camera_said_off = None;
+        }
         if settings.around_quick_menu() {
             self.quick_menu_looks(&cx, now);
         }
@@ -2387,7 +2436,7 @@ impl OrbitVr {
         let menu = match open {
             Open::QuickMenu(_) if settings.around_quick_menu() => Some(Around::QuickMenu),
             Open::Wheel(_) if settings.around_wheel() => Some(Around::Wheel),
-            Open::Closed if camera_plane.is_some() => Some(Around::Camera),
+            Open::Closed if camera_plane.is_some() && self.camera_said_off.is_none() => Some(Around::Camera),
             _ => None,
         };
         if camera_plane.is_some() && menu != Some(Around::Camera) {
@@ -2772,10 +2821,6 @@ impl OrbitVr {
                 self.panels.stick(pads.sticks[hand].y, dt, cx.snap);
             }
         }
-        // The toggle's button lets go a moment later, as a finger does.
-        for (hand, value, port) in self.osc_toggle.due(now) {
-            send_quick_menu_toggle(hand, value, port);
-        }
         turn.menu_hand = match open {
             Open::Wheel(hand) | Open::QuickMenu(hand) => Some(hand),
             Open::Closed => None,
@@ -2949,56 +2994,6 @@ impl OrbitVr {
 
 #[cfg(test)]
 mod tests {
-    /// OVL2-19: two toggles 20 ms apart give 1, 0, 1, 0, each state held 60 ms; a 0 due during turns that did not run is sent first.
-    #[test]
-    fn quick_menu_toggles_never_lose_an_edge() {
-        use super::OscButton;
-        use std::time::{Duration, Instant};
-        let t = Instant::now();
-        let ms = |n: u64| t + Duration::from_millis(n);
-        let mut button = OscButton::default();
-        button.toggle(1, t, 9000);
-        assert_eq!(button.due(t), [(1, 1, 9000)], "the first at once, as before");
-        button.toggle(1, ms(20), 9001);
-        assert!(button.due(ms(20)).is_empty(), "not while the button is still at 1");
-        assert_eq!(button.due(ms(60)), [(1, 0, 9000)], "its release where its press went");
-        assert!(button.due(ms(100)).is_empty());
-        assert_eq!(button.due(ms(120)), [(1, 1, 9001)]);
-        assert_eq!(button.held(), [(1, 9001)], "pressed now: let go at an orderly end");
-        assert_eq!(button.due(ms(700)), [(1, 0, 9001)], "after a gap with no turns, the pending 0");
-        assert!(button.queue.is_empty() && button.held().is_empty());
-        button.toggle(0, ms(800), 9000);
-        button.toggle(1, ms(800), 9000);
-        assert_eq!(button.due(ms(800)), [(0, 1, 9000), (1, 1, 9000)], "each hand its own button");
-    }
-
-    /// verify-vr: a turn 180 ms late sends one edge a hand, the next ones spaced from that real send; a toggle asked just after a
-    /// release went out waits its 60 ms.
-    #[test]
-    fn a_late_turn_never_sends_several_edges_together() {
-        use super::OscButton;
-        use std::time::{Duration, Instant};
-        let t = Instant::now();
-        let ms = |n: u64| t + Duration::from_millis(n);
-        let mut button = OscButton::default();
-        button.toggle(1, t, 9000);
-        assert_eq!(button.due(t), [(1, 1, 9000)]);
-        button.toggle(1, ms(20), 9000);
-        assert_eq!(button.due(ms(200)), [(1, 0, 9000)], "one edge, not three");
-        assert!(button.due(ms(200)).is_empty());
-        assert!(button.due(ms(259)).is_empty());
-        assert_eq!(button.due(ms(260)), [(1, 1, 9000)]);
-        assert!(button.due(ms(300)).is_empty());
-        assert_eq!(button.due(ms(320)), [(1, 0, 9000)]);
-        // A toggle asked in the turn whose top sent a release.
-        button.toggle(0, ms(400), 9000);
-        assert_eq!(button.due(ms(400)), [(0, 1, 9000)]);
-        assert_eq!(button.due(ms(460)), [(0, 0, 9000)]);
-        button.toggle(0, ms(460), 9000);
-        assert!(button.due(ms(460)).is_empty(), "not in the instant its release went out");
-        assert_eq!(button.due(ms(520)), [(0, 1, 9000)]);
-    }
-
     /// OVL2-1: both lasers on our parts, the right the pointer with nothing held: the left's pull takes the pointer and is the
     /// press delivered; with the right's trigger held, the left takes nothing.
     #[test]
@@ -3364,6 +3359,16 @@ mod tests {
         open
     }
 
+    /// [`run`] from `from` ms on, so that a press under way at `from` goes on.
+    fn run_span(buttons: &mut MenuButtons, t0: Instant, presses: &[(usize, u64, u64)], from: u64, until: u64) -> Open {
+        let mut open = buttons.open();
+        for ms in (from..=until).step_by(11) {
+            let down = std::array::from_fn(|hand| presses.iter().any(|&(h, a, b)| h == hand && (a..b).contains(&ms)));
+            open = buttons.step(down, at(t0, ms));
+        }
+        open
+    }
+
     fn fresh(t0: Instant) -> MenuButtons {
         let mut b = MenuButtons::default();
         b.step([false; 2], t0);
@@ -3384,16 +3389,24 @@ mod tests {
     fn opening_the_other_menu_takes_the_first_s_place_and_never_turns_it_inside_out() {
         let t0 = Instant::now();
         let mut b = fresh(t0);
-        // The wheel over the Quick Menu: it takes its place, and when it closes nothing is open.
+        // A held press of the other hand over the Quick Menu: VRChat does nothing at all (sandbox, 2026-11-30), and neither do these; its own hand's
+        // short press closes it.
         assert_eq!(run(&mut b, t0, &[(1, 100, 200)], 300), Open::QuickMenu(1));
-        assert_eq!(run(&mut b, t0, &[(0, 400, 1100)], 1200), Open::Wheel(0));
-        assert_eq!(run(&mut b, t0, &[(0, 1300, 1400)], 1500), Open::Closed);
+        assert_eq!(run(&mut b, t0, &[(0, 400, 1100)], 1200), Open::QuickMenu(1));
+        assert_eq!(run(&mut b, t0, &[(1, 1300, 1400)], 1500), Open::Closed);
         // Then the Quick Menu opens with its first press, and closes with its second.
         assert_eq!(run(&mut b, t0, &[(1, 1600, 1700)], 1800), Open::QuickMenu(1));
         assert_eq!(run(&mut b, t0, &[(1, 1900, 2000)], 2100), Open::Closed);
-        // Enzo: a press with a wheel open closes it, whichever hand, and it takes another for the Quick Menu.
+        // A tap with a wheel open closes it on its own hand (Enzo), and it takes another for the Quick Menu; on the other hand, it closes the wheel and opens
+        // the Quick Menu on that hand at once (sandbox, 2026-11-30: shots/L/campaign/sheet-35-otherhand-wheel).
         assert_eq!(run(&mut b, t0, &[(0, 2200, 2900)], 3000), Open::Wheel(0));
-        assert_eq!(run(&mut b, t0, &[(1, 3100, 3200)], 3300), Open::Closed);
+        assert_eq!(run(&mut b, t0, &[(0, 3100, 3200)], 3300), Open::Closed);
+        assert_eq!(run(&mut b, t0, &[(0, 3310, 3390)], 3400), Open::QuickMenu(0));
+        assert_eq!(run(&mut b, t0, &[(0, 3405, 3480)], 3490), Open::Closed);
+        assert_eq!(run(&mut b, t0, &[(0, 3800, 4500)], 4600), Open::Wheel(0), "then a hold: the wheel");
+        assert_eq!(run(&mut b, t0, &[(1, 4700, 4800)], 4900), Open::QuickMenu(1), "the other hand's tap: the Quick Menu there");
+        assert_eq!(run(&mut b, t0, &[(1, 5000, 5100)], 5200), Open::Closed);
+        let mut b = fresh(t0);
         assert_eq!(run(&mut b, t0, &[(1, 3310, 3390)], 3400), Open::QuickMenu(1));
         // Enzo: a Quick Menu opened on the other hand closes the first, and is the one open: the next press there closes it.
         assert_eq!(run(&mut b, t0, &[(0, 3400, 3500)], 3600), Open::QuickMenu(0));
@@ -3674,20 +3687,19 @@ mod tests {
     fn the_hold_is_the_settings_and_vrchats_switch_is_followed() {
         let t0 = Instant::now();
         let mut b = fresh(t0);
-        b.set_rule(Duration::from_millis(600), true);
+        b.set_rule(Duration::from_millis(600), true, false);
         assert_eq!(run(&mut b, t0, &[(1, 100, 650)], 800), Open::QuickMenu(1), "550 ms is short at 600");
         assert_eq!(run(&mut b, t0, &[(1, 900, 950)], 1000), Open::Closed);
         assert_eq!(run(&mut b, t0, &[(1, 1100, 1720)], 1800), Open::Wheel(1));
         let mut b = fresh(t0);
-        b.set_rule(HOLD, false);
+        b.set_rule(HOLD, false, false);
         assert_eq!(run(&mut b, t0, &[(0, 100, 200)], 300), Open::QuickMenu(0));
         assert_eq!(run(&mut b, t0, &[(1, 400, 1400)], 1500), Open::QuickMenu(1), "a second held: still the Quick Menu, on that hand");
-        assert_eq!(b.quick_menu_to_toggle(), None, "nothing closed ahead of a wheel that will not come");
         // Settings' value is held within its range.
         let mut settings = orbiters_core::settings::OrbitSettings::default();
         assert_eq!(settings.wheel_hold(), HOLD);
         settings.vr_wheel_hold_ms = 5;
-        assert_eq!(settings.wheel_hold(), Duration::from_millis(250));
+        assert_eq!(settings.wheel_hold(), Duration::from_millis(150));
         assert_eq!(hold_qm_value("oculus_touch"), Some("VRC_BINDING_STEAMVR_TOUCH_HOLD_QM_h2199240096"));
         assert_eq!(hold_qm_value("vive_controller"), None, "no such switch: VRChat's default");
         assert_eq!(vrchat_hold_opens_wheel("oculus_touch"), None, "tests read no registry");
@@ -3709,13 +3721,13 @@ mod tests {
         // Closed by its own X instead: the log says so, and the next press opens the Quick Menu (not taken as closing a Main Menu long gone).
         let mut b = fresh(t0);
         assert_eq!(run(&mut b, t0, &[(1, 100, 200)], 300), Open::QuickMenu(1));
-        b.main_menu_said(true, at(t0, 1000));
+        b.main_menu_said(true, at(t0, 1300));
         b.main_menu_said(false, at(t0, 4000));
         assert_eq!(run(&mut b, t0, &[(1, 5000, 5100)], 5200), Open::QuickMenu(1));
         // Opened straight by a double press: the second press closed ours, and the log only says it is so.
         let mut b = fresh(t0);
         assert_eq!(run(&mut b, t0, &[(0, 100, 180), (0, 260, 340)], 400), Open::Closed);
-        b.main_menu_said(true, at(t0, 1000));
+        b.main_menu_said(true, at(t0, 1400));
         assert_eq!(run(&mut b, t0, &[(0, 2000, 2100)], 2200), Open::Closed, "closes the Main Menu");
         // A line older than the last press says nothing of what that press did.
         let mut b = fresh(t0);
@@ -3739,54 +3751,205 @@ mod tests {
         assert_eq!(run(&mut b, t0, &[(0, 400, 500)], 600), Open::QuickMenu(0), "the next press opens it, not inside out");
     }
 
-    /// Enzo: "When long clicking on the hand wheel menu button while the quick menu is open, it doesn't open the wheel menu but just closes the quick menu".
+    /// Batch 1130 L, item 1 (Enzo: "with VRChat's quick menu or big menu open, a long press of the menu button shows our wheel overlay. It must not"). What
+    /// VRChat itself did in the SteamVR sandbox on 2026-11-30, with nothing of ours sending it anything (shots/L/campaign/sheet-12-A-noapp, 13-B, 18-CD, 25-E):
+    /// its Quick Menu up on a hand, a 1.5 s hold of that hand's button showed nothing new while held and closed the Quick Menu at the release, no wheel; a hold of
+    /// the other hand did nothing at all; its Main Menu up, a hold of either hand did nothing at all. These do the same: in no case does the wheel's ring come
+    /// over an open menu. Before, the wheel came at the hold over every one of them (and an OSC toggle was sent to VRChat to close its Quick Menu ahead).
     #[test]
-    fn a_long_press_closes_the_quick_menu_ahead_of_the_wheel() {
+    fn a_held_press_over_an_open_menu_opens_no_wheel_as_vrchat_does() {
         let t0 = Instant::now();
-        let at = |ms: u64| t0 + Duration::from_millis(ms);
-        let open_quick = |b: &mut MenuButtons| {
-            b.step([false, false], at(0));
-            b.step([false, true], at(10));
-            b.step([false, false], at(60));
-            assert_eq!(b.open(), Open::QuickMenu(1));
-            assert_eq!(b.quick_menu_to_toggle(), None);
-        };
-        let (ahead, hold) = (close_ahead(HOLD).as_millis() as u64, HOLD.as_millis() as u64);
-        assert!(200 < ahead && ahead < hold);
-        // Long: closed just before it becomes long, once, and then it is the wheel.
-        let mut b = MenuButtons::default();
-        open_quick(&mut b);
-        b.step([false, true], at(1000));
-        b.step([false, true], at(1200));
-        assert_eq!(b.quick_menu_to_toggle(), None, "a short press is no business of this");
-        b.step([false, true], at(1000 + ahead));
-        assert_eq!(b.quick_menu_to_toggle(), Some(1));
-        b.step([false, true], at(1000 + hold - 5));
-        assert_eq!(b.quick_menu_to_toggle(), None, "once");
-        assert_eq!(b.step([false, true], at(1000 + hold)), Open::Wheel(1));
-        assert_eq!(b.step([false, false], at(1000 + hold + 100)), Open::Wheel(1));
-        // A slow short one: VRChat opens it again at the release, so it is told again; what is open is nothing.
-        let mut b = MenuButtons::default();
-        open_quick(&mut b);
-        b.step([false, true], at(1000));
-        b.step([false, true], at(1000 + hold - 10));
-        assert_eq!(b.quick_menu_to_toggle(), Some(1));
-        assert_eq!(b.step([false, false], at(1000 + hold - 5)), Open::Closed);
-        assert_eq!(b.quick_menu_to_toggle(), Some(1));
-        // A quick one: VRChat closes it itself, as ever.
-        let mut b = MenuButtons::default();
-        open_quick(&mut b);
-        b.step([false, true], at(1000));
-        assert_eq!(b.step([false, false], at(1100)), Open::Closed);
-        assert_eq!(b.quick_menu_to_toggle(), None);
+        for (qm, held) in [(1, 1), (1, 0), (0, 0), (0, 1)] {
+            let mut b = fresh(t0);
+            assert_eq!(run(&mut b, t0, &[(qm, 0, 120)], 300), Open::QuickMenu(qm));
+            let hold = &[(held, 1500, 3000)];
+            assert_eq!(run_span(&mut b, t0, hold, 1400, 1500 + HOLD.as_millis() as u64 + 20), Open::QuickMenu(qm), "Quick Menu on {qm}, {held} held past the hold: no wheel");
+            assert_eq!(run_span(&mut b, t0, hold, 1500 + HOLD.as_millis() as u64 + 31, 2900), Open::QuickMenu(qm), "nor later while held");
+            let after = run_span(&mut b, t0, hold, 2911, 3300);
+            if qm == held {
+                assert_eq!(after, Open::Closed, "its own hand: closed at the release, no wheel");
+            } else {
+                assert_eq!(after, Open::QuickMenu(qm), "the other hand: nothing at all");
+            }
+        }
+        // The Main Menu (as VRChat's log says), a hold of either hand: nothing; then a tap closes it and opens nothing; the next tap is the Quick Menu.
+        let mut b = fresh(t0);
+        b.main_menu_said(true, t0);
+        assert_eq!(run_span(&mut b, t0, &[(1, 1000, 2500)], 900, 2400), Open::Closed, "no wheel over the Main Menu while held");
+        assert_eq!(run_span(&mut b, t0, &[(1, 1000, 2500)], 2411, 2700), Open::Closed);
+        assert_eq!(run(&mut b, t0, &[(0, 3000, 4500)], 4700), Open::Closed, "nor with the other hand");
+        assert!(b.main_menu(), "the Main Menu is still up");
+        assert_eq!(run(&mut b, t0, &[(1, 5000, 5100)], 5200), Open::Closed, "a tap closes it");
+        assert_eq!(run(&mut b, t0, &[(1, 5400, 5500)], 5600), Open::QuickMenu(1));
+        // With nothing up, a hold is the wheel, and it stays after the release, as VRChat's does.
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(0, 100, 1600)], 1800), Open::Wheel(0));
     }
 
+    /// Batch 1130 L: VRChat's own hold, measured in the SteamVR sandbox (Touch controllers, presses timed by the sandbox's controller): 225 and 230 ms always its
+    /// Quick Menu, 235 ms once in four its wheel, 240 ms and longer always its wheel. The campaign's `holds-around-threshold` case (200, 260, 330 ms) showed the
+    /// earlier default of 400 ms taking 260 and 330 ms holds for the Quick Menu while VRChat opened its wheel: Enzo's "I often get the Quick Menu's overlay
+    /// when I wanted the wheel".
     #[test]
-    fn an_osc_message_is_padded_as_osc_has_it() {
-        let m = osc_int("/input/Jump", 1);
-        assert_eq!(m.len() % 4, 0);
-        assert_eq!(&m[..12], b"/input/Jump\0");
-        assert_eq!(&m[12..], &[b',', b'i', 0, 0, 0, 0, 0, 1]);
+    fn the_default_hold_is_vrchats_measured_one() {
+        let t0 = Instant::now();
+        let settings = orbiters_core::settings::OrbitSettings::default();
+        let mut by = |hold: Duration, ms: u64| {
+            let mut b = fresh(t0);
+            b.set_rule(hold, true, false);
+            run_read(&mut b, t0, (1, 100, 100 + ms), &(0..200).map(|k| k * 14).collect::<Vec<_>>())
+        };
+        for (ms, vrchat) in [(200, Open::QuickMenu(1)), (225, Open::QuickMenu(1)), (230, Open::QuickMenu(1)), (240, Open::Wheel(1)), (260, Open::Wheel(1)), (330, Open::Wheel(1)), (520, Open::Wheel(1))] {
+            assert_eq!(by(settings.wheel_hold(), ms), vrchat, "{ms} ms with the default hold");
+        }
+        let earlier = Duration::from_millis(u64::from(orbiters_core::settings::OrbitSettings::EARLIER_WHEEL_HOLD_MS));
+        assert_eq!(by(earlier, 260), Open::QuickMenu(1), "what the earlier default made of 260 ms, while VRChat showed its wheel");
+        assert_eq!(by(earlier, 330), Open::QuickMenu(1));
+    }
+
+    /// Batch 1130 L: with VRChat's double tap on (Enzo's `VRC_DOUBLE_TAP_MAIN_MENU_STEAMVR2` is 1), a second tap within about 155 ms of the first's release opens
+    /// its Main Menu: the first tap's Quick Menu shows for a moment and the Main Menu takes its place (sandbox: 115 to 160 ms after the release opened it, 157 to
+    /// 169 ms did not). Ours: the Quick Menu's parts go at the second release, not a second or two later when the log says so; the next tap closes the Main Menu.
+    #[test]
+    fn a_double_tap_is_vrchats_main_menu_at_once() {
+        let t0 = Instant::now();
+        let mut b = fresh(t0);
+        b.set_rule(HOLD, true, true);
+        assert_eq!(run(&mut b, t0, &[(1, 100, 180), (1, 300, 380)], 500), Open::Closed);
+        assert!(b.main_menu(), "the Main Menu, at once");
+        b.seen_open(1);
+        assert_eq!(b.open(), Open::Closed, "its Quick Menu's tabs seen for a moment as it turns into the Main Menu are not it");
+        assert_eq!(run(&mut b, t0, &[(1, 1000, 1100)], 1200), Open::Closed, "the next tap closes the Main Menu, nothing opens");
+        assert!(!b.main_menu());
+        assert_eq!(run(&mut b, t0, &[(1, 1500, 1600)], 1700), Open::QuickMenu(1));
+        // Further apart, two taps: open, then closed. Off in VRChat: the same.
+        assert_eq!(run(&mut b, t0, &[(1, 2000, 2080)], 2200), Open::Closed);
+        assert_eq!(run(&mut b, t0, &[(1, 2500, 2580), (1, 2760, 2840)], 3000), Open::Closed);
+        assert!(!b.main_menu(), "180 ms after the release: two taps");
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(1, 100, 180), (1, 300, 380)], 500), Open::Closed);
+        assert!(!b.main_menu(), "VRChat's double tap off: two taps");
+        // A third tap right after a double tap is a first again.
+        let mut b = fresh(t0);
+        b.set_rule(HOLD, true, true);
+        assert_eq!(run(&mut b, t0, &[(1, 100, 180), (1, 300, 380), (1, 500, 580)], 700), Open::Closed);
+        assert!(!b.main_menu(), "the third tap closed the Main Menu");
+        assert_eq!(run(&mut b, t0, &[(1, 700, 780)], 800), Open::QuickMenu(1), "and the fourth, right after, is a first tap again: the Quick Menu");
+        // A log line of that second, read after the taps, says nothing of the last one.
+        b.main_menu_said(true, at(t0, 1500));
+        assert_eq!(b.open(), Open::QuickMenu(1));
+    }
+
+    /// Batch 1130 L, campaign case `both-hands-at-once`: both buttons pressed together (2 and 6 ms apart, the right first), VRChat's menu came on the right
+    /// both times; ours took the left (the first hand looked at). Now: the one SteamVR has first, the right on a tie.
+    #[test]
+    fn both_buttons_together_are_the_first_pressed_or_the_right() {
+        let t0 = Instant::now();
+        let mut b = fresh(t0);
+        b.step_read([ButtonRead { down: true, since: at(t0, 100) }, ButtonRead { down: true, since: at(t0, 100) }], at(t0, 110));
+        assert_eq!(b.step_read([ButtonRead { down: false, since: at(t0, 210) }, ButtonRead { down: false, since: at(t0, 210) }], at(t0, 220)), Open::QuickMenu(1), "a tie: the right");
+        let mut b = fresh(t0);
+        b.step_read([ButtonRead { down: true, since: at(t0, 100) }, ButtonRead { down: true, since: at(t0, 106) }], at(t0, 110));
+        assert_eq!(b.step_read([ButtonRead { down: false, since: at(t0, 210) }, ButtonRead { down: false, since: at(t0, 210) }], at(t0, 220)), Open::QuickMenu(0), "the left first by 6 ms: the left");
+        let mut b = fresh(t0);
+        b.step_read([ButtonRead { down: true, since: at(t0, 106) }, ButtonRead { down: true, since: at(t0, 100) }], at(t0, 110));
+        assert_eq!(b.step_read([ButtonRead { down: true, since: at(t0, 106) }, ButtonRead { down: true, since: at(t0, 100) }], at(t0, 100 + HOLD.as_millis() as u64 + 20)), Open::Wheel(1), "held 362 ms, the right first: VRChat's wheel on the right");
+    }
+
+    /// Batch 1130 L, item 4: the campaign's recordings in the SteamVR sandbox (`testdata/menu-campaign-1130.json`: the menu buttons' edges as sent, the stick's
+    /// walking, and what VRChat showed at moments read from timed eye frames), fed to the buttons as SteamVR gives them, a turn every 11 ms: at each of those
+    /// moments, what is taken as open is what VRChat showed. The same kinds of moments went wrong live with 0.3.13-dev.1 (the campaign's "before" run: our ring
+    /// over VRChat's Main Menu and beside its Quick Menu, the Quick Menu's parts around its wheel after 260 and 330 ms holds, both buttons together taken as the
+    /// left's, the other hand's tap over the wheel taken as closing it only, the Quick Menu's parts over the Main Menu a second after a double tap).
+    #[test]
+    fn the_campaigns_recorded_timelines_follow_vrchat() {
+        let data: serde_json::Value = serde_json::from_str(include_str!("testdata/menu-campaign-1130.json")).expect("the recordings");
+        let t0 = Instant::now() + Duration::from_secs(10);
+        let at_ms = |ms: i64| if ms >= 0 { t0 + Duration::from_millis(ms as u64) } else { t0 - Duration::from_millis(ms.unsigned_abs()) };
+        let mut wrong = Vec::new();
+        let cases = data["cases"].as_array().expect("cases");
+        assert!(cases.len() >= 9);
+        for case in cases {
+            let name = case["name"].as_str().unwrap_or_default();
+            let edges: Vec<(i64, usize, bool)> = case["edges"].as_array().unwrap().iter().map(|e| (e[0].as_i64().unwrap(), e[1].as_u64().unwrap() as usize, e[2].as_bool().unwrap())).collect();
+            let walks: Vec<(i64, i64)> = case["walks"].as_array().map(|w| w.iter().map(|w| (w[0].as_i64().unwrap(), w[1].as_i64().unwrap())).collect()).unwrap_or_default();
+            let vrchat: Vec<(i64, String)> = case["vrchat"].as_array().unwrap().iter().map(|v| (v[0].as_i64().unwrap(), v[1].as_str().unwrap().to_owned())).collect();
+            let from = edges[0].0 - 100;
+            let until = vrchat.last().unwrap().0 + 50;
+            let mut b = fresh(at_ms(from - 11));
+            b.set_rule(HOLD, true, case["double_tap"].as_bool().unwrap_or(false));
+            let mut checks = vrchat.iter().peekable();
+            let mut walking_since: Option<i64> = None;
+            let mut ms = from;
+            while ms <= until {
+                let read: [ButtonRead; 2] = std::array::from_fn(|h| {
+                    let last = edges.iter().filter(|e| e.1 == h && e.0 <= ms).last();
+                    ButtonRead { down: last.is_some_and(|e| e.2), since: at_ms(last.map_or(from, |e| e.0)) }
+                });
+                b.step_read(read, at_ms(ms));
+                walking_since = walks.iter().any(|(a, z)| (*a..*z).contains(&ms)).then(|| walking_since.unwrap_or(ms));
+                if walking_since.is_some_and(|since| ms - since >= WALKS_AFTER.as_millis() as i64) {
+                    b.walking();
+                }
+                while let Some((t, shows)) = checks.peek() {
+                    if *t > ms {
+                        break;
+                    }
+                    let ours = match b.open() {
+                        Open::QuickMenu(h) => format!("qm{h}"),
+                        Open::Wheel(h) => format!("wheel{h}"),
+                        Open::Closed if b.main_menu() => "main".to_owned(),
+                        Open::Closed => "none".to_owned(),
+                    };
+                    if ours != *shows {
+                        wrong.push(format!("{name} at {t} ms: VRChat showed {shows}, taken as {ours} ({})", b.why()));
+                    }
+                    checks.next();
+                }
+                ms += 11;
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("
+"));
+    }
+
+    /// Batch 1130 L, item 2: "Menu should be off" closes ours at once, and VRChat's state is taken anew so that nothing comes back wrongly: a look at the eye's
+    /// picture does not bring the Quick Menu's parts back before the next press, and with VRChat's Main Menu up (its log) the next press closes it and opens
+    /// nothing of ours, as VRChat does.
+    #[test]
+    fn menu_should_be_off_closes_ours_and_takes_vrchats_state_anew() {
+        let t0 = Instant::now();
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(0, 100, 200)], 300), Open::QuickMenu(0));
+        b.person_said_off(true);
+        assert_eq!(b.open(), Open::Closed);
+        b.seen_open(0);
+        assert_eq!(b.open(), Open::Closed, "a look does not overrule the person");
+        assert_eq!(run(&mut b, t0, &[(0, 1000, 1100)], 1200), Open::Closed, "VRChat's Main Menu was up: this press closes it, nothing of ours opens");
+        assert_eq!(run(&mut b, t0, &[(0, 1400, 1500)], 1600), Open::QuickMenu(0));
+        // With nothing up in VRChat, the next press opens the Quick Menu; a press under way is forgotten (its release opens nothing).
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(1, 100, 900)], 1000), Open::Wheel(1));
+        b.step([false, true], at(t0, 1100));
+        b.person_said_off(false);
+        assert_eq!(b.step([false, false], at(t0, 1200)), Open::Closed);
+        assert_eq!(run(&mut b, t0, &[(1, 1400, 1500)], 1600), Open::QuickMenu(1));
+    }
+
+    /// Batch 1130 L, item 3: "Wrong menu showing" shows the other of the two menus' parts on the same hand, and the next presses go on from there as VRChat's do;
+    /// over the Quick Menu's parts with VRChat's Main Menu up, ours go.
+    #[test]
+    fn wrong_menu_shows_the_other_menus_parts() {
+        let t0 = Instant::now();
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(1, 100, 200)], 300), Open::QuickMenu(1));
+        assert_eq!(b.person_said_wrong(false), Open::Wheel(1));
+        assert_eq!(run(&mut b, t0, &[(1, 500, 600)], 700), Open::Closed, "a tap closes VRChat's wheel, and ours with it");
+        assert_eq!(run(&mut b, t0, &[(0, 800, 1600)], 1700), Open::Wheel(0));
+        assert_eq!(b.person_said_wrong(false), Open::QuickMenu(0));
+        assert_eq!(b.person_said_wrong(true), Open::Closed, "VRChat's Main Menu: none of ours");
+        assert!(b.main_menu());
+        assert_eq!(b.person_said_wrong(false), Open::Closed, "nothing of ours: nothing to change");
     }
 
     /// Enzo: "when I open the camera, the wheel menu disappears".
@@ -3805,7 +3968,6 @@ mod tests {
         b.camera_opened();
         assert_eq!(b.step([false,true],t0+Duration::from_millis(2100)),Open::Closed,"the held press must not reopen the wheel over the camera");
         assert_eq!(b.step([false,false],t0+Duration::from_millis(2200)),Open::Closed,"its release must not reopen a companion either");
-        assert!(b.quick_menu_to_toggle().is_none());
     }
 
     /// As Enzo laid them.

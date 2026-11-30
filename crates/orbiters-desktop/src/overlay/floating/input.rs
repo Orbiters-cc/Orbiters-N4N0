@@ -654,8 +654,10 @@ mod tests {
         let rise = 0.045 / 2.0 + strip::GAP_M + strip::height_m() / 2.0;
         let band = Quad { transform: space::offset(&watch.transform, [0.0, rise, strip::LIFT_M]), width: strip::WIDTH_M, height: strip::height_m() };
         let t = Targets { watch: Some((0, watch)), strip: Some((0, band)), ..Default::default() };
-        // The last row (Quick menu should be on), by the right hand's laser.
-        let row = space::apply(&band.transform, [0.0, -band.height / 3.0, 0.0]);
+        // The third row (Quick menu should be on), by the right hand's laser: its middle, from the band's top (`strip::row_at`).
+        let pad = 10.0 / strip::PX[1] as f32;
+        let v = pad + 2.5 * (1.0 - 2.0 * pad) / crate::mismatch::Kind::ALL.len() as f32;
+        let row = space::apply(&band.transform, [0.0, (0.5 - v) * band.height, 0.0]);
         let own = hand([-0.25, 1.1, -0.1], row, false, false);
         let mut i = Interaction::default();
         assert!(i.step(&head(), [Some(own), None], &t).strip_hover.is_none(), "its own hand: nothing");

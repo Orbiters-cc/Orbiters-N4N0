@@ -31,12 +31,31 @@ VRChat says little: OSC reports no menu state, and SteamVR no other application'
 | | Desktop mode | VR |
 | --- | --- | --- |
 | What starts it | Esc or R, read with `GetAsyncKeyState` while VRChat is in front | VRChat's menu button of either hand, through the overlay's own actions, as VRChat's bindings have it |
-| What decides | **VRChat's window's picture** (Windows Graphics Capture, while looking or open only): the wheel's disc at its exact place, the Quick Menu's row of icons by shape | The press's length on SteamVR's own times of its press and release (`fUpdateTime`, not the turns that saw them): shorter than Settings' **Hold time for the wheel menu** (0.40 s by default) the Quick Menu, held that long the wheel, at once while still held. VRChat's own switch "Hold Quick Menu for Action Menu" off (its registry, for Touch and Index): every press is the Quick Menu's |
+| What decides | **VRChat's window's picture** (Windows Graphics Capture, while looking or open only): the wheel's disc at its exact place, the Quick Menu's row of icons by shape | The press's length on SteamVR's own times of its press and release (`fUpdateTime`, not the turns that saw them), and what VRChat had up when it began, by VRChat's own rules (below): shorter than Settings' **Hold time for the wheel menu** (0.24 s by default, VRChat's own as measured) a tap, held that long a hold. VRChat's own switches (its registry): "Hold Quick Menu for Action Menu" off (Touch and Index), every press is a tap; "double tap for the Main Menu" on, a second tap is its Main Menu |
 | It closes when | The picture no longer shows it, two frames in a row just after Esc or R, else three looks in a row (about 180 ms, a sub-page's slide lasts that long), or no new frame for 600 ms | The button, VRChat's log saying its Main Menu came up (the Quick Menu only), a world change, the dashboard, VRChat losing the scene, the headset taken off, 60 s with no press, no laser on a panel, no click in VRChat's menu and no sight of its tabs |
 | How soon | On a key the parts go at once (3 to 10 ms) and looks run at each frame. VRChat shows nothing for about 200 ms after R, the wheel's rim is in place at about 235 ms and the rest at about 300: right after R the rim alone starts the ring, and the whole wheel must follow within 400 ms. From the key to the ring up about 0.25 s, the Quick Menu's wing about 135 ms | |
-| Can it be wrong? | Late, not wrong: a gamepad or OSC opening it has no key to start the looking, so nothing shows. A key that closed nothing brings the parts back after 350 ms | **Yes:** VRChat's hold is not published, so a press near the hold can be read the other way (tune it in Settings). VRChat's Quick Menu closing by a way not seen (its own buttons other than the Main Menu, a teleport) leaves the panels until they time out. The Main Menu is seen a second or so late: its log lines carry whole seconds and are read once a second |
+| Can it be wrong? | Late, not wrong: a gamepad or OSC opening it has no key to start the looking, so nothing shows. A key that closed nothing brings the parts back after 350 ms | **Yes:** VRChat's hold is not published (measured: between 235 and 240 ms in the sandbox), so a press within a frame of it can be read the other way (tune it in Settings). VRChat's Quick Menu closing by a way not seen (its own buttons other than the Main Menu, a teleport) leaves the panels until they time out. The Main Menu opened from the Quick Menu's buttons is seen a second or so late: its log lines carry whole seconds and are read once a second (a double tap is known at once) |
 
 An eye picture could settle VR the way the window's does (`orbiters_openvr::mirror`), once a menu has been measured in a headset.
+
+### What VRChat does with its menu button (VR, measured)
+
+Measured in the SteamVR sandbox on 2026-11-30 (batch 1130 L: emulated Touch controllers, VRChat's "Hold Quick Menu for Action Menu" and "double tap for
+the Main Menu" on, nothing of ours sending it anything; pictures and records in `.orbiters-build/night-1119/batch-1130/shots/L/campaign`). `MenuButtons`
+follows exactly this, and never makes VRChat do anything (until 0.3.13 a held press over the Quick Menu toggled VRChat's Quick Menu over OSC so that VRChat
+would open its wheel; when that toggle did not land, our ring came over VRChat's open menu, which Enzo reported):
+
+| VRChat has up when the press begins | Tap (under the hold) | Hold |
+| --- | --- | --- |
+| nothing | its Quick Menu on that hand, at the release | its wheel on that hand, at the hold (about 0.24 s), still up after the release |
+| its Quick Menu, same hand | closes at the release | nothing while held; closes at the release; **no wheel** |
+| its Quick Menu, other hand | it moves to the pressing hand | **nothing at all** |
+| its wheel, same hand | closes | closes at the release |
+| its wheel, other hand | closes, and its Quick Menu opens on the pressing hand | the wheel on the pressing hand (not measured) |
+| its Main Menu | closes it, nothing opens | **nothing at all** |
+| a second tap within about 155 ms of the release of a first tap that opened its Quick Menu | its Main Menu (the first tap's Quick Menu shows for a moment); the tap after it closes it, and the one after that is a first tap again | |
+
+"Menu should be off" and "Wrong menu showing" on the menu mismatch strip also act (`docs/menu-mismatch-reports.md`).
 
 ## Where they go
 
@@ -198,4 +217,4 @@ A script cannot type in the search: the keyboard's hook (`keys.rs`) leaves out i
 
 `Panels::keep_screen` keeps each screen as it was left, by its sheet and name: its scroll, the picture it had open, and for N4N0's pages the page they were on (the menu itself keeps its results). The Worlds panel keeps its own search, list and page. Every sheet has its Back in one place on its head (`Action::Back`, `go_back`): within what shows first, then through `trail`, which records what opened each screen, then off the sheet. N4N0's own Back does not show on a sheet (`Menu::back_on_the_sheet`), nor does the Worlds panel's (`Panel::on_sheet`). The stick that does not walk scrolls what is on the sheet with its up and down (`Panels::stick`), unless a hand holds what shows small; its side to side turns a capture around the person.
 
-The Worlds list goes on as far as there are worlds wherever it shows, and asks for more as it nears its end. The side panel comes out on `Spring::EXPAND`, by `Panel::side_out`, while the cards go to their two columns. A long press with the Quick Menu open closes it over OSC at `close_ahead` (0.76 of the hold), just before it is long, as VRChat opens its wheel only for a press that finds its Quick Menu closed and nothing here can open that wheel. Not yet seen working in a headset.
+The Worlds list goes on as far as there are worlds wherever it shows, and asks for more as it nears its end. The side panel comes out on `Spring::EXPAND`, by `Panel::side_out`, while the cards go to their two columns.

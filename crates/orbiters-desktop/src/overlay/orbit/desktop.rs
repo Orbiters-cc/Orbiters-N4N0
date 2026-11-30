@@ -102,6 +102,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let clicks = Clicks::start();
     let mut corner = Corner::default();
     let mut noted = MismatchNoted::default();
+    // What the person said with the corner's buttons (batch 1130 L): "Wrong menu showing" shows the other menu's parts while VRChat's window shows what the
+    // watcher saw at the press; "Menu should be off" over the camera's tools keeps them away while OSC says the same of VRChat's camera.
+    let mut swapped: Option<(Seen, Around)> = None;
+    let mut camera_said_off: Option<Option<bool>> = None;
     // The performance self-check (`perf`): this loop's cost, to the service every ten seconds.
     let mut meter = crate::perf::TurnMeter::new("orbit-desktop", Instant::now());
     // Translation on the desktop (REQUEST15 item 2): its reading thread while it is on, and its translations over VRChat's window.
@@ -264,6 +268,16 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             Seen::Open(Around::QuickMenu) if snap.settings.orbit.around_quick_menu() => Some(Around::QuickMenu),
             _ => None,
         };
+        let menu = match swapped {
+            Some((at, other)) if at == seen => Some(other),
+            _ => {
+                swapped = None;
+                menu
+            }
+        };
+        if camera_said_off.is_some_and(|said| said != snap.camera_open_said) {
+            camera_said_off = None;
+        }
         // A menu of VRChat's that went may have opened its camera (with OSC off, nothing else says so).
         let menu_up = matches!(seen, Seen::Open(_));
         if was_menu && !menu_up {
@@ -277,7 +291,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             None => None,
         };
         // VRChat's menus first: they close its camera on the desktop.
-        let open = menu.or(panel.filter(|_| !menu_up).map(|_| Around::Camera));
+        let mut open = menu.or(panel.filter(|_| !menu_up && camera_said_off.is_none()).map(|_| Around::Camera));
         crate::mismatch::note_change("decide: ours follow", &mut noted.open, open); // i18n: not shown (a menu mismatch report's line)
         let size = client_size(window);
         let origin = client_origin(window);
@@ -297,6 +311,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 ("seen".to_owned(), format!("{seen:?}")),
                 ("watcher".to_owned(), watcher.why()),
                 ("ours follow".to_owned(), format!("{open:?}")), // i18n: not shown (a menu mismatch report's line)
+                ("layout shown (ours)".to_owned(), format!("{open:?}, {:?}{}", snap.settings.orbit.layout, if swapped.is_some() { ", swapped by the person" } else { "" })), // i18n: not shown (a menu mismatch report's line)
                 ("ours".to_owned(), panels.doing()),
                 ("VRChat's camera panel seen".to_owned(), format!("{:?}", panel.is_some())), // i18n: not shown (a menu mismatch report's line)
                 ("window client size".to_owned(), format!("{} x {}", size.x, size.y)), // i18n: not shown (a menu mismatch report's line)
@@ -311,6 +326,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 None
             };
             crate::mismatch::press(kind, crate::mismatch::Context { surface: "desktop".into(), state, ..Default::default() }, &snap.settings, snap.vrchat.world.log_file.clone(), picture);
+            // Then it helps, as it says (batch 1130 L): the report above has what showed.
+            open = feedback(kind, open, seen, snap.camera_open_said, &mut watcher, &mut swapped, &mut camera_said_off);
+            pointer.stop();
+            super::super::vr_log::line(&format!("desk mismatch: {kind:?} pressed, ours now follow {open:?}")); // i18n: not shown (a log's line)
         }
         let places = match (open, panel) {
             (Some(Around::Camera), Some(panel)) => zones::camera_on_screen(panel, size),
@@ -1665,9 +1684,10 @@ fn on_screen(game: HWND) -> bool {
 
 // --------------------------------------------------------------------------------------------- the menu mismatch corner
 
-/// The beta's menu mismatch buttons on the desktop ([`crate::mismatch`]): three rows in the bottom left corner of VRChat's window (VRChat's own hints are in its top
+/// The beta's menu mismatch buttons on the desktop ([`crate::mismatch`]): four rows in the bottom left corner of VRChat's window (VRChat's own hints are in its top
 /// corners), above every window of ours, each pressed with a plain click or with Left Alt and its function key, which also works while VRChat's wheel holds the
-/// pointer at its window's centre. Only its rows take the mouse; a press says Noted on its row for a moment and reports, nothing else.
+/// pointer at its window's centre. Only its rows take the mouse; a press says Noted on its row for a moment and reports, and two of them put it right
+/// ([`crate::mismatch::Kind::helps`]).
 #[derive(Default)]
 pub(crate) struct Corner {
     window: Option<PanelWindow>,
@@ -1677,12 +1697,13 @@ pub(crate) struct Corner {
     /// What its picture shows: the row that says Noted, and the language.
     drawn: Option<(Option<crate::mismatch::Kind>, orbiters_i18n::Language)>,
     noted: Option<(crate::mismatch::Kind, Instant)>,
-    keys: [bool; 3],
+    keys: [bool; 4],
 }
 
 impl Corner {
     /// Its size in its units (pixels of a 720 high window), its margin from the window's edges.
-    pub(crate) const SIZE: Vec2 = vec2(320.0, 3.0 * Self::ROW + 2.0 * Self::GAP);
+    /// Narrow enough to fit beside the wheel's second ring over the strip under the Quick Menu in a square window, with its four rows (batch 1130 L).
+    pub(crate) const SIZE: Vec2 = vec2(300.0, crate::mismatch::Kind::ALL.len() as f32 * (Self::ROW + Self::GAP) - Self::GAP);
     const ROW: f32 = 30.0;
     const GAP: f32 = 5.0;
     pub(super) const MARGIN: f32 = 14.0;
@@ -1795,6 +1816,30 @@ impl Corner {
     }
 }
 
+/// What a press of the corner's `kind` does after its report, with ours following `open` and the window watcher seeing `seen` (batch 1130 L). "Menu should be
+/// off": everything of ours goes at once, and the watcher rests until the next Esc or R, which looks at VRChat's window anew (so nothing comes back from the
+/// look that was wrong); over the camera's tools, they stay away while OSC says the same of VRChat's camera. "Wrong menu showing": the other menu's parts, while
+/// the window shows what the watcher saw at the press. The others only report. Returns what ours follow now.
+pub(super) fn feedback(kind: crate::mismatch::Kind, open: Option<Around>, seen: Seen, camera: Option<bool>, watcher: &mut Watcher, swapped: &mut Option<(Seen, Around)>, camera_said_off: &mut Option<Option<bool>>) -> Option<Around> {
+    use crate::mismatch::Kind;
+    match (kind, open) {
+        (Kind::MenuShouldBeOff, _) => {
+            if open == Some(Around::Camera) {
+                *camera_said_off = Some(camera);
+            }
+            watcher.reset();
+            *swapped = None;
+            None
+        }
+        (Kind::WrongMenu, Some(menu @ (Around::Wheel | Around::QuickMenu))) => {
+            let other = if menu == Around::Wheel { Around::QuickMenu } else { Around::Wheel };
+            *swapped = Some((seen, other));
+            Some(other)
+        }
+        _ => open,
+    }
+}
+
 /// The corner's picture in its units: a row a kind, its words and its keys, the one just pressed saying Noted.
 pub(crate) fn paint_corner(p: &egui::Painter, noted: Option<crate::mismatch::Kind>) {
     use orbiters_ui::theme::{self, weight, Txt};
@@ -1810,6 +1855,8 @@ pub(crate) fn paint_corner(p: &egui::Painter, noted: Option<crate::mismatch::Kin
         } else if kind == crate::mismatch::Kind::MenuShouldBeOff {
             p.circle_stroke(dot, 5.5, egui::Stroke::new(1.6, theme::fg_3()));
             p.line_segment([dot + vec2(-4.0, 4.0), dot + vec2(4.0, -4.0)], egui::Stroke::new(1.6, theme::fg_3()));
+        } else if kind == crate::mismatch::Kind::WrongMenu {
+            crate::overlay::floating::strip::swap_mark(p, dot, 5.5, egui::Stroke::new(1.6, theme::accent()));
         } else {
             p.circle_filled(dot, 5.5, theme::accent());
         }

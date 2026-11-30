@@ -203,11 +203,11 @@ pub fn measure(bgra: &[u8], width: usize, height: usize, stride: usize, shot: &S
     let mut out = Measured { coming: scores.edge >= detect::WHEEL_EDGE, wheel: scores, ..Measured::default() };
     // The wheel first: it is cheaper, and the Quick Menu's row is not under it when it shows.
     let seen = match search {
-        _ if scores.has(&wheel::IN_PLACE) && !matches!(search, Search::At(_)) => true,
-        Search::InPlace => false,
+        Search::InPlace => scores.has(&wheel::IN_PLACE),
+        // Where it really is and how large, even when its place has enough of it (one a little larger passes there too, and the ring would lie on it); else in place.
         Search::Around => {
-            out.fit = wheel::near(&whole, client);
-            out.fit.is_some_and(|f| f.scores.has(&wheel::FIT))
+            out.fit = wheel::near(&whole, client).filter(|f| f.scores.has(&wheel::FIT) || !scores.has(&wheel::IN_PLACE));
+            out.fit.is_some_and(|f| f.scores.has(&wheel::FIT)) || scores.has(&wheel::IN_PLACE)
         }
         Search::At(fit) => {
             out.fit = Some(*fit);

@@ -1046,6 +1046,87 @@ fn the_stick_scrolls_what_is_on_the_sheet() {
     assert_eq!(person.panels.gallery_to, 0.0, "and no further than its start");
 }
 
+/// Enzo, on a Mac: two fingers on the trackpad should scroll "as smooth and natural as scrolling a webpage in Safari". Each event moves the list by its own amount, at
+/// once, and macOS's momentum after the fingers too: nothing of ours is added (no steps, no easing, no row to come to rest on). Fingers laid again stop it where it shows;
+/// past its end it gives, and comes back once let go; with Reduce motion it stops at its end. A mouse's wheel keeps its steps.
+#[test]
+fn a_trackpad_moves_the_list_with_the_fingers_and_macos_s_momentum_alone() {
+    use super::Scrolled::{Fingers, Lifted, Momentum, Over};
+    let mut person = Person::new();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Page(Target::Instances));
+    person.turns(2);
+    // Forty worlds visited, as N4N0's menu lists them (the sheet's list is made from it at each turn).
+    person.panels.stage.host.menu.instances = (0..40).map(|i| orbiters_n4n0_core::menu::InstanceRow { location: format!("wrld_{i}:1"), world: format!("World {i}"), at: 1_700_000_000 + i }).collect();
+    person.turns(2);
+    let max = super::panels::max_scroll(Sheet::Instances, &person.panels.facts);
+    assert!(max > 1000.0, "{max}");
+    let at = |p: &Person| p.panels.facts.gallery_scroll;
+    // The fingers, a frame at a time, in uneven amounts: after each, the list is where their sum has it.
+    let mut want = 0.0f32;
+    for i in 0..30 {
+        let dy = -(1.3 + (i % 7) as f32 * 0.9);
+        person.panels.scroll_precise(egui::vec2(0.0, dy), Fingers, Instant::now());
+        want -= dy;
+        person.turns(1);
+        assert!((at(&person) - want).abs() < 1e-3, "frame {i}: {} for {want}", at(&person));
+        assert!(person.panels.gliding());
+    }
+    // Lifted, then macOS's momentum, slowing: the list goes with it and with nothing else.
+    person.panels.scroll_precise(egui::vec2(0.0, -6.0), Lifted, Instant::now());
+    want += 6.0;
+    person.turns(1);
+    for i in 0..40 {
+        let dy = -12.0 * 0.92f32.powi(i);
+        person.panels.scroll_precise(egui::vec2(0.0, dy), Momentum, Instant::now());
+        want -= dy;
+        person.turns(1);
+        assert!((at(&person) - want).abs() < 1e-3, "momentum {i}: {} for {want}", at(&person));
+    }
+    person.panels.scroll_precise(egui::Vec2::ZERO, Over, Instant::now());
+    person.turns(20);
+    assert!(!person.panels.gliding());
+    assert!((at(&person) - want).abs() < 1e-3, "over: it rests where it is, no row to snap to: {} for {want}", at(&person));
+
+    // A wheel's notch still steps, eased, to a row's top; fingers laid on it while it goes stop it there at once.
+    person.panels.wheel(-1.0);
+    person.turns(1);
+    let mid = at(&person);
+    assert!(mid > want && mid < want + 180.0, "on its way: {mid}");
+    person.panels.scroll_precise(egui::Vec2::ZERO, Fingers, Instant::now());
+    person.turns(10);
+    assert_eq!(at(&person), mid, "laid fingers hold it where it was");
+    person.panels.scroll_precise(egui::Vec2::ZERO, Lifted, Instant::now());
+    std::thread::sleep(Duration::from_millis(80));
+    person.turns(3);
+    assert!(!person.panels.gliding(), "lifted with no momentum after it: over");
+    assert_eq!(at(&person), mid);
+
+    // Past the start: it gives, less and less, and comes back once let go.
+    let mut shown = Vec::new();
+    for _ in 0..40 {
+        person.panels.scroll_precise(egui::vec2(0.0, 80.0), Fingers, Instant::now());
+        person.turns(1);
+        shown.push(at(&person));
+    }
+    let past = *shown.last().unwrap();
+    assert!(past < 0.0 && past > -60.0, "it gives, and only so far: {past}");
+    assert!(shown.windows(2).all(|w| w[1] <= w[0]), "and goes the fingers' way: {shown:?}");
+    person.panels.scroll_precise(egui::Vec2::ZERO, Over, Instant::now());
+    person.turns(80);
+    assert_eq!(at(&person), 0.0, "back at its start");
+
+    // With Reduce motion it stops at its end.
+    person.panels.elastic = false;
+    person.panels.scroll_precise(egui::vec2(0.0, 50.0), Fingers, Instant::now());
+    person.turns(1);
+    assert_eq!(at(&person), 0.0);
+    person.panels.scroll_precise(egui::vec2(0.0, -25.0), Fingers, Instant::now());
+    person.turns(1);
+    assert_eq!(at(&person), 25.0, "and comes back with the fingers' first move");
+}
+
 /// Enzo: "the hole is glitchy and I don't see the 3D view behind it". What is submitted for the sheet's page and its back, by the same painting as in a headset, read back at the hole. This says
 /// the pictures are clear there: what becomes of them in the compositor only `vr-test.log` can say.
 ///

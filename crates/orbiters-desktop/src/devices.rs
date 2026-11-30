@@ -13,8 +13,18 @@ pub struct Status {
     pub this_name: String,
     /// The member's other devices.
     pub devices: Vec<Shown>,
-    /// While this device waits for approval: each approved device's name and the code it shows.
-    pub codes: Vec<(String, String)>,
+    /// While this device waits for approval: each approved device that compared codes with it, the code (both show it), and
+    /// whether the person said here that it is the same.
+    pub codes: Vec<Compared>,
+    /// While this device waits: the devices whose comparison has begun but not finished, and those whose comparison failed (a
+    /// reveal that did not open its commitment: do not let them add this one).
+    #[serde(default)]
+    pub comparing_with: Vec<String>,
+    #[serde(default)]
+    pub broken_with: Vec<String>,
+    /// Another device started over and made this one pending: which, and when.
+    #[serde(default)]
+    pub reset: Option<Reset>,
     /// A press is being carried out.
     pub busy: bool,
 }
@@ -43,14 +53,41 @@ pub struct Shown {
     /// ISO time it was last seen by Orbiters.
     pub last_seen: Option<String>,
     pub pending: bool,
-    /// For a pending device: the code this device shows for it (the new device shows the same).
+    /// For a pending device: the code of the comparison this device started with it, once both values are known (the new device
+    /// shows the same).
     pub code: Option<String>,
+    /// For a pending device: a comparison started here is waiting for the new device's answer.
+    #[serde(default)]
+    pub comparing: bool,
+}
+
+/// A finished comparison of codes, as the new device shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compared {
+    /// The approving device.
+    pub id: String,
+    pub name: String,
+    pub code: String,
+    /// The person pressed Same code here: a key is taken from that device, and from no other.
+    pub confirmed: bool,
+}
+
+/// Who started over, and when (ISO).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reset {
+    pub name: String,
+    pub platform: String,
+    pub at: String,
 }
 
 /// A press in Settings, My devices.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     Rename(String),
+    /// Start comparing codes with a pending device (commit-reveal, `orbiters_sync::pairing`).
+    Compare(String),
+    /// On the new device: the code the approving device shows is the same (`orbiters_sync::replica::Replica::confirm`).
+    Confirm(String),
     Approve(String),
     /// A pending device refused, or an approved one removed (the key changes for the others).
     Remove(String),

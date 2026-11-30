@@ -16,6 +16,16 @@ struct Device {
     platform: String,
     state: String,
     approved_by: Option<String>,
+    reset_by: Option<String>,
+}
+
+/// A comparison of codes: (approver, commit, nonce, reveal), base64url.
+#[derive(Clone, Debug, Default)]
+pub struct Pairing {
+    pub approver: String,
+    pub commit: String,
+    pub nonce: Option<String>,
+    pub reveal: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -32,10 +42,13 @@ struct Item {
 #[derive(Default)]
 struct Member {
     devices: Vec<Device>,
-    envelopes: HashMap<String, (u64, String)>,
+    /// By device: (epoch, sealed key, signature, sealer).
+    envelopes: HashMap<String, (u64, String, String, String)>,
     epoch: u64,
     seq: u64,
     items: BTreeMap<(String, String), Item>,
+    /// By pending device.
+    pairings: HashMap<String, Pairing>,
 }
 
 #[derive(Default)]
@@ -69,6 +82,30 @@ impl Server {
         self.0.lock().unwrap().events.remove(&(member, device.to_string())).unwrap_or_default()
     }
 
+    /// Tests: the comparison of a pending device as the server holds it, changed by `f` (a server in the middle).
+    pub fn tamper(&self, member: u64, pending: &DeviceId, f: impl FnOnce(&mut Pairing)) {
+        let mut s = self.0.lock().unwrap();
+        if let Some(p) = s.members.get_mut(&member).and_then(|m| m.pairings.get_mut(&pending.to_string())) {
+            f(p);
+        }
+    }
+
+    /// Tests: the key the server hands `device` replaced (a server that is not honest).
+    pub fn set_envelope(&self, member: u64, device: &DeviceId, epoch: u64, sealed: &str, signature: &str, sealer: &DeviceId) {
+        let mut s = self.0.lock().unwrap();
+        if let Some(m) = s.members.get_mut(&member) {
+            m.envelopes.insert(device.to_string(), (epoch, sealed.into(), signature.into(), sealer.to_string()));
+        }
+    }
+
+    /// Tests: a device the server lists as approved that no device of the member added (a server that is not honest).
+    pub fn inject_approved(&self, member: u64, device: &DeviceId) {
+        let mut s = self.0.lock().unwrap();
+        if let Some(m) = s.members.get_mut(&member) {
+            m.devices.push(Device { id: device.to_string(), name: "Injected".into(), platform: "windows".into(), state: "approved".into(), approved_by: None, reset_by: None });
+        }
+    }
+
     pub fn set_offline(&self, offline: bool) {
         self.0.lock().unwrap().offline = offline;
     }
@@ -85,7 +122,7 @@ fn err(status: u16, code: &str) -> (u16, Value) {
 }
 
 fn shown(d: &Device, caller: &str) -> Value {
-    json!({ "device_id": d.id, "name": d.name, "platform": d.platform, "state": d.state, "approved_by": d.approved_by, "this": d.id == caller })
+    json!({ "device_id": d.id, "name": d.name, "platform": d.platform, "state": d.state, "approved_by": d.approved_by, "this": d.id == caller, "reset_by": d.reset_by, "reset_at": d.reset_by.as_ref().map(|_| "2026-11-30T00:00:00Z") })
 }
 
 fn item_json(i: &Item) -> Value {
@@ -149,7 +186,7 @@ impl State {
                     (200, false)
                 } else {
                     let any = m.devices.iter().any(|d| d.state == "approved");
-                    m.devices.push(Device { id: device.clone(), name: body["name"].as_str().unwrap_or_default().into(), platform: body["platform"].as_str().unwrap_or_default().into(), state: if any { "pending" } else { "approved" }.into(), approved_by: None });
+                    m.devices.push(Device { id: device.clone(), name: body["name"].as_str().unwrap_or_default().into(), platform: body["platform"].as_str().unwrap_or_default().into(), state: if any { "pending" } else { "approved" }.into(), approved_by: None, reset_by: None });
                     (201, !any)
                 };
                 let d = self.members[&member].devices.iter().find(|d| d.id == device).cloned().unwrap();
@@ -182,7 +219,7 @@ impl State {
             ("GET", ["key"]) => match (approved, m.envelopes.get(&caller)) {
                 (false, _) => err(403, "not_approved"),
                 (true, None) => err(404, "not_found"),
-                (true, Some((epoch, sealed))) => (200, json!({ "epoch": epoch, "sealed_key": sealed })),
+                (true, Some((epoch, sealed, signature, sealer))) => (200, json!({ "epoch": epoch, "sealed_key": sealed, "signature": signature, "sealer": sealer })),
             },
             ("PUT", ["key"]) => {
                 let others = m.devices.iter().any(|d| d.state == "approved" && d.id != caller);
@@ -191,7 +228,7 @@ impl State {
                 }
                 m.epoch += 1;
                 m.items.clear();
-                m.envelopes.insert(caller.clone(), (m.epoch, body["sealed_key"].as_str().unwrap_or_default().into()));
+                m.envelopes.insert(caller.clone(), (m.epoch, body["sealed_key"].as_str().unwrap_or_default().into(), body["signature"].as_str().unwrap_or_default().into(), caller.clone()));
                 let epoch = m.epoch;
                 self.publish(member, "key_changed", json!({ "epoch": epoch }), None, None);
                 (200, json!({ "epoch": epoch }))
@@ -208,10 +245,16 @@ impl State {
                 if body["epoch"].as_u64() != Some(epoch) || epoch == 0 {
                     return err(409, "epoch_conflict");
                 }
+                let target_id = d.id.clone();
+                if !m.pairings.get(&target_id).is_some_and(|p| p.approver == caller && p.reveal.is_some()) {
+                    return err(409, "pairing_required");
+                }
+                let d = m.devices.iter_mut().find(|d| d.id == target_id).unwrap();
                 d.state = "approved".into();
                 d.approved_by = Some(caller.clone());
+                d.reset_by = None;
                 let d = d.clone();
-                m.envelopes.insert(d.id.clone(), (epoch, body["sealed_key"].as_str().unwrap_or_default().into()));
+                m.envelopes.insert(d.id.clone(), (epoch, body["sealed_key"].as_str().unwrap_or_default().into(), body["signature"].as_str().unwrap_or_default().into(), caller.clone()));
                 self.publish(member, "devices_changed", json!({}), None, None);
                 (200, json!({ "device": shown(&d, &caller) }))
             }
@@ -239,7 +282,7 @@ impl State {
                         }
                         m.epoch += 1;
                         for e in envelopes {
-                            m.envelopes.insert(e["device_id"].as_str().unwrap().into(), (m.epoch, e["sealed_key"].as_str().unwrap_or_default().into()));
+                            m.envelopes.insert(e["device_id"].as_str().unwrap().into(), (m.epoch, e["sealed_key"].as_str().unwrap_or_default().into(), e["signature"].as_str().unwrap_or_default().into(), caller.clone()));
                         }
                     }
                 }
@@ -267,11 +310,17 @@ impl State {
                 for d in &mut m.devices {
                     d.state = if d.id == caller { "approved" } else { "pending" }.into();
                     d.approved_by = None;
+                    if d.id != caller {
+                        d.reset_by = Some(caller.clone());
+                    }
                 }
                 m.envelopes.clear();
                 m.items.clear();
-                m.envelopes.insert(caller.clone(), (m.epoch, body["sealed_key"].as_str().unwrap_or_default().into()));
+                m.pairings.clear();
+                m.envelopes.insert(caller.clone(), (m.epoch, body["sealed_key"].as_str().unwrap_or_default().into(), body["signature"].as_str().unwrap_or_default().into(), caller.clone()));
                 let epoch = m.epoch;
+                let by = m.devices.iter().find(|d| d.id == caller).cloned().unwrap();
+                self.publish(member, "devices_reset", json!({ "by": by.id, "name": by.name, "platform": by.platform, "at": "2026-11-30T00:00:00Z" }), None, Some(&caller));
                 self.publish(member, "devices_changed", json!({}), None, None);
                 self.publish(member, "key_changed", json!({ "epoch": epoch }), None, None);
                 (200, json!({ "epoch": epoch }))
@@ -284,6 +333,57 @@ impl State {
                 d.name = body["name"].as_str().unwrap_or_default().into();
                 let d = d.clone();
                 (200, json!({ "device": shown(&d, &caller) }))
+            }
+            ("GET", ["pairing"]) => {
+                let list: Vec<Value> = m.pairings.iter().filter(|(pending, p)| **pending == caller || p.approver == caller).map(|(pending, p)| json!({ "device": pending, "approver": p.approver, "commit": p.commit, "nonce": p.nonce, "reveal": p.reveal })).collect();
+                (200, json!({ "pairings": list }))
+            }
+            ("POST", ["pairing"]) => {
+                let other = body["device"].as_str().unwrap_or_default().to_string();
+                let value = body["value"].as_str().unwrap_or_default().to_string();
+                let Some(other_row) = m.devices.iter().find(|d| d.id == other).cloned() else { return err(404, "not_found") };
+                let (pending, approver) = match body["step"].as_str() {
+                    Some("commit") => {
+                        if !approved {
+                            return err(403, "not_approved");
+                        }
+                        if other_row.state != "pending" {
+                            return err(400, "bad_request");
+                        }
+                        m.pairings.insert(other.clone(), Pairing { approver: caller.clone(), commit: value, nonce: None, reveal: None });
+                        (other, caller.clone())
+                    }
+                    Some("nonce") => {
+                        let Some(p) = m.pairings.get_mut(&caller) else { return err(404, "not_found") };
+                        if p.approver != other || p.nonce.is_some() {
+                            return err(409, "pairing_order");
+                        }
+                        p.nonce = Some(value);
+                        (caller.clone(), other)
+                    }
+                    Some("reveal") => {
+                        let Some(p) = m.pairings.get_mut(&other) else { return err(404, "not_found") };
+                        if p.approver != caller || p.nonce.is_none() || p.reveal.is_some() {
+                            return err(409, "pairing_order");
+                        }
+                        let ok = (|| -> Option<bool> {
+                            let reveal: [u8; 32] = from_b64u(&value).ok()?.try_into().ok()?;
+                            let commit = crate::pairing::commitment(&caller.parse().ok()?, &other.parse().ok()?, &reveal);
+                            Some(crate::ids::b64u(&commit) == p.commit)
+                        })()
+                        .unwrap_or(false);
+                        if !ok {
+                            m.pairings.remove(&other);
+                            return err(409, "pairing_failed");
+                        }
+                        p.reveal = Some(value);
+                        (other, caller.clone())
+                    }
+                    _ => return err(400, "bad_request"),
+                };
+                self.publish(member, "pairing_changed", json!({}), Some(&pending), None);
+                self.publish(member, "pairing_changed", json!({}), Some(&approver), None);
+                (200, json!({}))
             }
             (_, ["mailbox", ..]) if !approved => err(403, "not_approved"),
             ("GET", ["mailbox"]) => {

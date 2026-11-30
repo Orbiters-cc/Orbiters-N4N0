@@ -29,6 +29,11 @@ fn note(ui: &mut Ui, text: &str, color: egui::Color32) {
     ui.painter().galley(r.min, g, color);
 }
 
+/// "482913" as "482 913".
+fn spaced(code: &str) -> String {
+    format!("{} {}", code.get(..3).unwrap_or(""), code.get(3..).unwrap_or(""))
+}
+
 fn glyph(platform: &str) -> &'static str {
     match platform {
         "ios" | "android" => icons::DEVICE_MOBILE,
@@ -77,6 +82,13 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
         if !matches!(status.state, State::Ready | State::Pending) {
             return;
         }
+        // Reset by another device's Start over: said first, in plain words.
+        if let Some(reset) = &status.reset {
+            widgets::separator(ui);
+            let when = reset.at.get(..16).map(|t| t.replace('T', " ")).unwrap_or_default();
+            let desc = fill(&tr("{name} ({platform}) started over on {when}: this device shares nothing with your others until it is added again from there, after comparing codes. If that was not you, change your Orbiters password."), &[("name", &reset.name), ("platform", &platform_name(&reset.platform)), ("when", &when)]);
+            widgets::field(ui, tr("Your devices were reset"), Some(&desc), 0.0, |_| {});
+        }
         // This device's name.
         widgets::separator(ui);
         let saved = if status.this_name.is_empty() { name_of(&cx.snap.settings.devices.name) } else { status.this_name.clone() };
@@ -92,12 +104,37 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
             ui.add_space(8.0);
             widgets::text_field(ui, "devices-name", typed, &saved, 200.0, false);
         });
-        // Waiting to be added: the code each device shows for this one.
+        // Waiting to be added: the comparison of codes with the device that adds this one.
         if status.state == State::Pending {
             widgets::separator(ui);
-            let codes: Vec<String> = status.codes.iter().map(|(name, code)| fill(&tr("{device} shows {code}"), &[("device", name), ("code", &format!("{} {}", &code[..3], &code[3..]))])).collect();
-            let desc = if codes.is_empty() { tr("None of your devices can add this one: none is approved. Start over below to make this one the first.").to_string() } else { format!("{} {}", tr("Approve this device on one of your devices, after checking its code:"), codes.join(" · ")) };
+            let any_approved = status.devices.iter().any(|d| !d.pending);
+            let mut lines: Vec<String> = status.comparing_with.iter().map(|name| fill(&tr("Comparing with {device}…"), &[("device", name)])).collect();
+            lines.extend(status.broken_with.iter().map(|name| fill(&tr("The comparison with {device} failed: don't let it add this device."), &[("device", name)])));
+            let desc = if !lines.is_empty() {
+                lines.join(" ")
+            } else if !status.codes.is_empty() {
+                tr("Compare the code below with the one the other device shows.").to_string()
+            } else if any_approved {
+                tr("On one of your other devices, open Settings, My devices, and press Compare codes beside this one.").to_string()
+            } else {
+                tr("None of your devices can add this one: none is approved. Start over below to make this one the first.").to_string()
+            };
             widgets::field(ui, tr("Waiting to be added"), Some(&desc), 0.0, |_| {});
+            // Each finished comparison: the code, and Same code, pressed here too (a key is taken only from a device confirmed here).
+            for compared in &status.codes {
+                widgets::separator(ui);
+                let label = fill(&tr("{device} must show {code}"), &[("device", &compared.name), ("code", &spaced(&compared.code))]);
+                let desc = if compared.confirmed {
+                    fill(&tr("Same code confirmed: {device} can add this device now."), &[("device", &compared.name)])
+                } else {
+                    fill(&tr("Press Same code only if {device} shows exactly this code, then add this device there."), &[("device", &compared.name)])
+                };
+                widgets::field(ui, &label, Some(&desc), 130.0, |ui| {
+                    if !compared.confirmed && Button::new(tr("Same code")).icon(icons::CHECK).variant(Variant::Primary).size(Size::Sm).id_salt(("devices-same", &compared.id)).enabled(!status.busy).confirm(ui) {
+                        cx.ctl.devices(Command::Confirm(compared.id.clone()));
+                    }
+                });
+            }
         }
         // The other devices.
         for device in &status.devices {
@@ -130,8 +167,11 @@ fn device_row(ui: &mut Ui, cx: &Cx, status: &Status, device: &Shown, ui_state: &
     let ready = status.state == State::Ready;
     let label = format!("{}  {}", glyph(&device.platform), device.name);
     let desc = if device.pending {
-        let code = device.code.as_deref().unwrap_or("");
-        fill(&tr("{platform} · asks to join · its code: {code}"), &[("platform", &platform_name(&device.platform)), ("code", &format!("{} {}", code.get(..3).unwrap_or(""), code.get(3..).unwrap_or("")))])
+        match (&device.code, device.comparing) {
+            (Some(code), _) => fill(&tr("{platform} · asks to join · code {code}: add it only if {device} shows the same"), &[("platform", &platform_name(&device.platform)), ("code", &spaced(code)), ("device", &device.name)]),
+            (None, true) => fill(&tr("{platform} · asks to join · waiting for it to answer the comparison…"), &[("platform", &platform_name(&device.platform))]),
+            (None, false) => fill(&tr("{platform} · asks to join: compare codes first"), &[("platform", &platform_name(&device.platform))]),
+        }
     } else {
         format!("{} · {}", platform_name(&device.platform), seen(device.last_seen.as_deref()))
     };
@@ -150,10 +190,19 @@ fn device_row(ui: &mut Ui, cx: &Cx, status: &Status, device: &Shown, ui_state: &
             return;
         }
         if device.pending {
-            // (From the right: Add, then Refuse before it.)
-            let add = Button::new(tr("Add")).icon(icons::CHECK).variant(Variant::Primary).size(Size::Sm).id_salt(("devices-add", &device.id)).enabled(ready && !status.busy);
-            if (if ready { add } else { add.hint(&why_not) }).confirm(ui) {
-                cx.ctl.devices(Command::Approve(device.id.clone()));
+            // (From the right: Add — or Compare codes first — then Refuse before it.)
+            if device.code.is_some() {
+                let add = Button::new(tr("Add")).icon(icons::CHECK).variant(Variant::Primary).size(Size::Sm).id_salt(("devices-add", &device.id)).enabled(ready && !status.busy);
+                if (if ready { add } else { add.hint(&why_not) }).confirm(ui) {
+                    cx.ctl.devices(Command::Approve(device.id.clone()));
+                }
+            } else {
+                let can = ready && !status.busy && !device.comparing;
+                let compare = Button::new(tr("Compare codes")).variant(Variant::Primary).size(Size::Sm).id_salt(("devices-compare", &device.id)).enabled(can);
+                let compare = if !ready { compare.hint(&why_not) } else if device.comparing { compare.hint(tr("Waiting for the new device to answer: keep it open on My devices.")) } else { compare };
+                if compare.confirm(ui) {
+                    cx.ctl.devices(Command::Compare(device.id.clone()));
+                }
             }
             ui.add_space(8.0);
             let refuse = Button::new(tr("Refuse")).variant(Variant::Ghost).size(Size::Sm).id_salt(("devices-refuse", &device.id)).enabled(ready && !status.busy);

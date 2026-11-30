@@ -8,7 +8,7 @@ use crate::ids::{b64u, from_b64u, DeviceId};
 use ed25519_dalek::{Signer, SigningKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// How many epochs a ring keeps (the current one and earlier ones).
@@ -48,6 +48,12 @@ impl DeviceKey {
         b64u(&self.0.sign(message.as_bytes()).to_bytes())
     }
 
+    /// This device's signature on a key envelope it sealed (review B02): who sealed which ring to whom, for which account and
+    /// epoch, over the sealed bytes' digest.
+    pub fn sign_envelope(&self, scope: &str, member_id: u64, recipient: &DeviceId, epoch: u32, sealed: &str) -> String {
+        b64u(&self.0.sign(envelope_message(scope, member_id, recipient, epoch, sealed).as_bytes()).to_bytes())
+    }
+
     fn box_secret(&self) -> crypto_box::SecretKey {
         crypto_box::SecretKey::from(*Zeroizing::new(self.0.to_scalar_bytes()))
     }
@@ -57,6 +63,19 @@ impl std::fmt::Debug for DeviceKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "DeviceKey({})", self.id())
     }
+}
+
+fn envelope_message(scope: &str, member_id: u64, recipient: &DeviceId, epoch: u32, sealed: &str) -> String {
+    let digest = Sha256::digest(sealed.as_bytes());
+    format!("orbiters-envelope/1\n{scope}\n{member_id}\n{recipient}\n{epoch}\n{}", b64u(&digest))
+}
+
+/// Whether `signature` is `sealer`'s on this envelope ([`DeviceKey::sign_envelope`]); strict Ed25519 verification.
+pub fn verify_envelope(sealer: &DeviceId, scope: &str, member_id: u64, recipient: &DeviceId, epoch: u32, sealed: &str, signature: &str) -> bool {
+    let Ok(key) = ed25519_dalek::VerifyingKey::from_bytes(sealer.as_bytes()) else { return false };
+    let Ok(bytes) = from_b64u(signature) else { return false };
+    let Ok(sig) = ed25519_dalek::Signature::from_slice(&bytes) else { return false };
+    !key.is_weak() && key.verify_strict(envelope_message(scope, member_id, recipient, epoch, sealed).as_bytes(), &sig).is_ok()
 }
 
 /// The X25519 public key a device's id seals to. `None` for bytes that are no Ed25519 point.
@@ -93,19 +112,28 @@ impl std::fmt::Debug for SyncKey {
 ///
 /// The id key does not change when a device is removed (only at "Start over"): an item about the same thing keeps its id across
 /// rotations. A removed device that kept it can tell which ids name the things it already knew of; it can read nothing.
+///
+/// `scope` names the environment (production, development…) the account is of: a ring of one is never taken for the other's
+/// (review B06). `roster` is the set of approved devices as its sealer trusted them when sealing (review B03).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyRing {
     pub member_id: u64,
+    pub scope: String,
     keys: BTreeMap<u32, SyncKey>,
     id_key: SyncKey,
+    pub roster: BTreeSet<DeviceId>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Sealed {
     v: u32,
     member_id: u64,
+    #[serde(default)]
+    scope: String,
     keys: Vec<SealedKey>,
     id_key: String,
+    #[serde(default)]
+    roster: Vec<DeviceId>,
 }
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -117,18 +145,34 @@ struct SealedKey {
 
 impl KeyRing {
     /// A ring of one new key at `epoch` (a first device, or "Start over").
-    pub fn new(member_id: u64, epoch: u32) -> Self {
-        Self { member_id, keys: BTreeMap::from([(epoch, SyncKey::generate())]), id_key: SyncKey::generate() }
+    pub fn new(scope: &str, member_id: u64, epoch: u32) -> Self {
+        Self { member_id, scope: scope.to_string(), keys: BTreeMap::from([(epoch, SyncKey::generate())]), id_key: SyncKey::generate(), roster: BTreeSet::new() }
     }
 
     /// The ring with a new key for the next epoch (a device was removed); the oldest go past [`KEPT_EPOCHS`].
     pub fn rotated(&self) -> Self {
+        self.rotated_keeping(&BTreeSet::new())
+    }
+
+    /// [`Self::rotated`], keeping besides every epoch in `needed` (live items still under it: review B07).
+    pub fn rotated_keeping(&self, needed: &BTreeSet<u32>) -> Self {
         let mut keys = self.keys.clone();
-        keys.insert(self.epoch() + 1, SyncKey::generate());
-        while keys.len() > KEPT_EPOCHS {
-            keys.pop_first();
-        }
-        Self { member_id: self.member_id, keys, id_key: self.id_key.clone() }
+        let next = self.epoch() + 1;
+        keys.insert(next, SyncKey::generate());
+        let newest: BTreeSet<u32> = keys.keys().rev().take(KEPT_EPOCHS).copied().collect();
+        keys.retain(|e, _| newest.contains(e) || needed.contains(e));
+        Self { member_id: self.member_id, scope: self.scope.clone(), keys, id_key: self.id_key.clone(), roster: self.roster.clone() }
+    }
+
+    /// The same keys, with this roster.
+    pub fn with_roster(mut self, roster: &BTreeSet<DeviceId>) -> Self {
+        self.roster = roster.clone();
+        self
+    }
+
+    /// The epochs it holds.
+    pub fn epochs(&self) -> BTreeSet<u32> {
+        self.keys.keys().copied().collect()
     }
 
     /// The key [`crate::crypt::item_id`] derives from.
@@ -160,18 +204,25 @@ impl KeyRing {
         Ok(b64u(&sealed))
     }
 
-    /// Opens a ring sealed to `device`. Refused when it names another member than `member_id`.
-    pub fn open(device: &DeviceKey, member_id: u64, sealed: &str) -> anyhow::Result<Self> {
-        let bytes = from_b64u(sealed)?;
+    /// Opens a ring sealed to `device`. Refused when it names another member or environment than asked.
+    pub fn open(device: &DeviceKey, scope: &str, member_id: u64, sealed: &str) -> anyhow::Result<Self> {
+        let bytes = Zeroizing::new(from_b64u(sealed)?);
         let plain = Zeroizing::new(device.box_secret().unseal(&bytes).map_err(|_| anyhow::anyhow!("the key could not be opened"))?);
         let ring = Self::import(&plain)?;
-        anyhow::ensure!(ring.member_id == member_id, "the key is for another account");
+        anyhow::ensure!(ring.member_id == member_id && ring.scope == scope, "the key is for another account");
         Ok(ring)
     }
 
     /// For the device's own protected store (sealed there by the platform): epoch → key.
     pub fn export(&self) -> Zeroizing<Vec<u8>> {
-        let sealed = Sealed { v: 1, member_id: self.member_id, keys: self.keys.iter().map(|(e, k)| SealedKey { epoch: *e, key: b64u(&k.0) }).collect(), id_key: b64u(&self.id_key.0) };
+        let sealed = Sealed {
+            v: 1,
+            member_id: self.member_id,
+            scope: self.scope.clone(),
+            keys: self.keys.iter().map(|(e, k)| SealedKey { epoch: *e, key: b64u(&k.0) }).collect(),
+            id_key: b64u(&self.id_key.0),
+            roster: self.roster.iter().copied().collect(),
+        };
         let bytes = Zeroizing::new(serde_json::to_vec(&sealed).unwrap_or_default());
         let mut sealed = sealed;
         sealed.id_key.zeroize();
@@ -191,19 +242,8 @@ impl KeyRing {
         let id_key = key(&sealed.id_key);
         sealed.id_key.zeroize();
         anyhow::ensure!(sealed.v == 1 && !keys.is_empty(), "no key");
-        Ok(Self { member_id: sealed.member_id, keys, id_key: id_key? })
+        Ok(Self { member_id: sealed.member_id, scope: std::mem::take(&mut sealed.scope), keys, id_key: id_key?, roster: sealed.roster.iter().copied().collect() })
     }
-}
-
-/// The six digits both devices show before one approves the other: from the approving device's key and the new device's.
-pub fn pairing_code(approver: &DeviceId, new: &DeviceId) -> String {
-    let mut hash = Sha256::new();
-    hash.update(b"orbiters-device-code/1\0");
-    hash.update(approver.as_bytes());
-    hash.update(new.as_bytes());
-    let digest = hash.finalize();
-    let n = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 1_000_000;
-    format!("{n:06}")
 }
 
 #[cfg(test)]
@@ -213,18 +253,26 @@ mod tests {
     #[test]
     fn a_ring_sealed_to_a_device_opens_with_that_device_only_and_for_that_member_only() {
         let (a, b) = (DeviceKey::generate(), DeviceKey::generate());
-        let ring = KeyRing::new(42, 1);
+        let ring = KeyRing::new("p", 42, 1);
         let sealed = ring.seal_to(&b.id()).unwrap();
-        assert_eq!(KeyRing::open(&b, 42, &sealed).unwrap(), ring);
-        assert!(KeyRing::open(&a, 42, &sealed).is_err());
-        assert!(KeyRing::open(&b, 43, &sealed).is_err());
+        assert_eq!(KeyRing::open(&b, "p", 42, &sealed).unwrap(), ring);
+        assert!(KeyRing::open(&a, "p", 42, &sealed).is_err());
+        assert!(KeyRing::open(&b, "p", 43, &sealed).is_err());
+        assert!(KeyRing::open(&b, "d", 42, &sealed).is_err());
+        // The sealer's signature: verified for exactly what it covers.
+        let sig = a.sign_envelope("p", 42, &b.id(), 1, &sealed);
+        assert!(verify_envelope(&a.id(), "p", 42, &b.id(), 1, &sealed, &sig));
+        assert!(!verify_envelope(&b.id(), "p", 42, &b.id(), 1, &sealed, &sig));
+        assert!(!verify_envelope(&a.id(), "p", 42, &b.id(), 2, &sealed, &sig));
+        assert!(!verify_envelope(&a.id(), "d", 42, &b.id(), 1, &sealed, &sig));
+        assert!(!verify_envelope(&a.id(), "p", 42, &a.id(), 1, &sealed, &sig));
         // Two seals of the same ring differ (an ephemeral key each).
         assert_ne!(sealed, ring.seal_to(&b.id()).unwrap());
     }
 
     #[test]
     fn a_rotated_ring_keeps_earlier_epochs_up_to_four() {
-        let mut ring = KeyRing::new(1, 1);
+        let mut ring = KeyRing::new("p", 1, 1);
         let first = ring.current().unwrap().clone();
         for _ in 0..5 {
             ring = ring.rotated();
@@ -248,29 +296,10 @@ mod tests {
     }
 
     #[test]
-    fn the_pairing_code_is_six_digits_and_depends_on_both_keys_in_order() {
-        let (a, b, c) = (DeviceKey::generate().id(), DeviceKey::generate().id(), DeviceKey::generate().id());
-        let code = pairing_code(&a, &b);
-        assert_eq!(code.len(), 6);
-        assert!(code.chars().all(|c| c.is_ascii_digit()));
-        assert_eq!(code, pairing_code(&a, &b));
-        assert_ne!(code, pairing_code(&a, &c));
-        // Fixed vector: the server-independent formula of the contract.
-        let zero = DeviceId::from_bytes([0; 32]);
-        let one = DeviceId::from_bytes([1; 32]);
-        let mut h = Sha256::new();
-        h.update(b"orbiters-device-code/1\0");
-        h.update([0u8; 32]);
-        h.update([1u8; 32]);
-        let d = h.finalize();
-        assert_eq!(pairing_code(&zero, &one), format!("{:06}", u32::from_be_bytes([d[0], d[1], d[2], d[3]]) % 1_000_000));
-    }
-
-    #[test]
     fn a_weak_key_is_never_sealed_to() {
         // The identity point (small order).
         let mut identity = [0u8; 32];
         identity[0] = 1;
-        assert!(KeyRing::new(1, 1).seal_to(&DeviceId::from_bytes(identity)).is_err());
+        assert!(KeyRing::new("p", 1, 1).seal_to(&DeviceId::from_bytes(identity)).is_err());
     }
 }

@@ -15,13 +15,16 @@ fn controller() -> Shared {
     let mut settings = Settings::default();
     settings.devices.sync = true;
     let ctl = Controller::new(settings);
-    ctl.update(|s| s.launcher.source = Source::SignedIn { user_id: ACCOUNT.into(), name: "Pebble".into() });
+    ctl.update(|s| {
+        s.launcher.source = Source::SignedIn { user_id: ACCOUNT.into(), name: "Pebble".into() };
+        s.account.member = Some(format!("production/{MEMBER}"));
+    });
     ctl
 }
 
 fn replica(server: &Server, name: &str) -> Replica<AnyTransport> {
     let identity = Identity { name: name.into(), platform: "windows".into(), app_version: "0.3.13".into() };
-    Replica::new(Client::new(AnyTransport(Box::new(server.transport(MEMBER))), DeviceKey::generate(), identity), None, Saved::default())
+    Replica::new(Client::new(AnyTransport(Box::new(server.transport(MEMBER))), DeviceKey::generate(), identity), "production", None, Saved::default())
 }
 
 /// Two controllers whose devices are approved, each with its replica attached.
@@ -31,6 +34,11 @@ fn two(server: &Server) -> ((Shared, Shared2), (Shared, Shared2)) {
     let mut rb = replica(server, "Laptop");
     assert_eq!(ra.connect().unwrap(), Standing::Ready);
     assert_eq!(rb.connect().unwrap(), Standing::Pending);
+    ra.compare_with(&rb.id()).unwrap();
+    rb.comparisons().unwrap();
+    ra.comparisons().unwrap();
+    rb.comparisons().unwrap();
+    rb.confirm(&ra.id()).unwrap();
     ra.approve(&rb.id()).unwrap();
     assert_eq!(rb.refresh_key().unwrap(), Standing::Ready);
     let (sa, sb) = (a.devices_attach(ra), b.devices_attach(rb));
@@ -102,9 +110,9 @@ fn an_invite_received_on_one_shows_on_the_other_and_a_hide_on_either_hides_it_on
 fn the_friend_alerts_are_one_list_and_nothing_is_written_back() {
     let server = Server::default();
     let ((a, sa), (b, sb)) = two(&server);
-    // (Both controllers of this test share one settings folder: each reads its kept list now, before the other writes it.)
-    a.friend_watch_load();
-    b.friend_watch_load();
+    // (The controllers of this process share one settings folder: the kept lists count as read, never read from it.)
+    a.friend_watch_loaded_for_tests();
+    b.friend_watch_loaded_for_tests();
     let watch = Watch { id: 7, account: ACCOUNT.into(), friend: "usr_friend".into(), name: "Moss".into(), when: When::JoinMe, every: false, made_at: 1_700_000_000, armed: true, fired: 0 };
     a.update(|s| s.friend_watch.watches = vec![watch.clone()]);
     a.devices_watches(&[watch.clone()]);
@@ -133,25 +141,92 @@ fn the_friend_alerts_are_one_list_and_nothing_is_written_back() {
 }
 
 #[test]
-fn a_new_device_and_the_approving_one_show_the_same_code() {
+fn a_new_device_is_added_after_both_show_the_same_code_of_one_comparison() {
     let server = Server::default();
     let ((a, sa), _) = two(&server);
     let c = controller();
     let mut rc = replica(&server, "Travel Mac");
     assert_eq!(rc.connect().unwrap(), Standing::Pending);
     let c_id = rc.id();
-    c.devices_show(&rc, Standing::Pending).unwrap();
-    let a_id = sa.locked().id();
-    let waiting = c.view().devices.clone();
-    assert_eq!(waiting.state, State::Pending);
-    let shown_on_c = waiting.codes.iter().find(|(name, _)| name == "Desk PC").map(|(_, code)| code.clone()).unwrap();
-    a.devices_show(&sa.locked(), Standing::Ready).unwrap();
-    let listed = a.view().devices.clone();
-    let row = listed.devices.iter().find(|d| d.id == c_id.to_string()).unwrap();
-    assert!(row.pending);
-    assert_eq!(row.code.as_deref(), Some(shown_on_c.as_str()));
-    assert_eq!(shown_on_c, pairing_code(&a_id, &c_id));
-    assert_eq!(listed.this_name, "Desk PC");
+    let sc = c.devices_attach(rc);
+    a.devices_show(&mut sa.locked(), Standing::Ready).unwrap();
+    let row = a.view().devices.devices.iter().find(|d| d.id == c_id.to_string()).cloned().unwrap();
+    assert!(row.pending && row.code.is_none() && !row.comparing);
+    // Adding before comparing is refused (the server's rule), and nothing reaches the new device.
+    a.devices_run(Command::Approve(c_id.to_string()));
+    assert_eq!(sc.locked().refresh_key().unwrap(), Standing::Pending);
+    // One press of Compare codes on the PC; the two devices then move it on as their streams tell them.
+    a.devices_run(Command::Compare(c_id.to_string()));
+    assert!(a.view().devices.devices.iter().any(|d| d.id == c_id.to_string() && d.comparing));
+    c.devices_show(&mut sc.locked(), Standing::Pending).unwrap();
+    assert_eq!(c.view().devices.comparing_with, vec!["Desk PC".to_string()]);
+    a.devices_show(&mut sa.locked(), Standing::Ready).unwrap();
+    c.devices_show(&mut sc.locked(), Standing::Pending).unwrap();
+    let on_a = a.view().devices.devices.iter().find(|d| d.id == c_id.to_string()).and_then(|d| d.code.clone()).unwrap();
+    let on_c = c.view().devices.codes.clone();
+    let a_id = sa.locked().id().to_string();
+    assert_eq!(on_c, vec![Compared { id: a_id.clone(), name: "Desk PC".into(), code: on_a.clone(), confirmed: false }]);
+    assert_eq!(on_a.len(), 6);
+    a.devices_run(Command::Approve(c_id.to_string()));
+    // Approved there, but the person has not said here that the code is the same: no key is taken yet.
+    assert_eq!(sc.locked().refresh_key().unwrap(), Standing::Pending);
+    c.devices_run(Command::Confirm(a_id));
+    assert!(sc.locked().ready());
+    assert_eq!(c.view().devices.state, State::Ready);
+}
+
+#[test]
+fn a_start_over_is_told_loudly_on_the_other_devices_naming_the_device() {
+    let server = Server::default();
+    let ((a, sa), (b, _sb)) = two(&server);
+    a.devices_show(&mut sa.locked(), Standing::Ready).unwrap();
+    b.devices_run(Command::StartOver);
+    follow(&server, &a, &sa);
+    let shown = a.view().devices.clone();
+    assert_eq!(shown.state, State::Pending);
+    assert_eq!(shown.reset.as_ref().map(|r| r.name.as_str()), Some("Laptop"));
+    assert!(sa.locked().ring().is_none());
+    // Told once, not at every refresh.
+    let told = a.devices.locked().told_reset.clone();
+    assert!(told.is_some());
+    a.devices_show(&mut sa.locked(), Standing::Pending).unwrap();
+    assert_eq!(a.devices.locked().told_reset, told);
+}
+
+#[test]
+fn a_change_made_under_one_orbiters_account_is_never_sent_under_another() {
+    let server = Server::default();
+    let ((a, _sa), _) = two(&server);
+    // Another member signs in here while the replica of the first is still up.
+    a.update(|s| s.account.member = Some("production/6".into()));
+    a.devices_dismissed("bp_other");
+    assert!(server.stored(MEMBER).iter().all(|(kind, ..)| kind != "dismissed"));
+    // Its note waits for its own account (and an event of the first account is not applied any more).
+    assert!(a.devices.locked().notes.iter().all(|(account, _)| account == "production/6"));
+}
+
+#[test]
+fn alerts_made_apart_on_two_devices_both_survive() {
+    let server = Server::default();
+    let ((a, sa), (b, sb)) = two(&server);
+    a.friend_watch_loaded_for_tests();
+    b.friend_watch_loaded_for_tests();
+    a.devices_publish_all(&mut sa.locked());
+    b.devices_publish_all(&mut sb.locked());
+    let w = |id: u64, friend: &str| Watch { id, account: ACCOUNT.into(), friend: friend.into(), name: friend.into(), when: When::Online, every: true, made_at: 1_700_000_000 + id, armed: true, fired: 0 };
+    let (wa, wb) = (w(1, "usr_a"), w(2, "usr_b"));
+    a.update(|s| s.friend_watch.watches = vec![wa.clone()]);
+    a.devices_watches(&[wa.clone()]);
+    b.update(|s| s.friend_watch.watches = vec![wb.clone()]);
+    b.devices_watches(&[wb.clone()]);
+    follow(&server, &a, &sa);
+    follow(&server, &b, &sb);
+    follow(&server, &a, &sa);
+    for ctl in [&a, &b] {
+        let mut friends: Vec<String> = ctl.view().friend_watch.watches.iter().map(|w| w.friend.clone()).collect();
+        friends.sort();
+        assert_eq!(friends, ["usr_a", "usr_b"]);
+    }
 }
 
 #[test]

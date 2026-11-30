@@ -54,6 +54,11 @@ pub struct Device {
     pub last_seen_at: Option<String>,
     #[serde(default)]
     pub this: bool,
+    /// Made pending by another device's "Start over": which one, and when.
+    #[serde(default)]
+    pub reset_by: Option<DeviceId>,
+    #[serde(default)]
+    pub reset_at: Option<String>,
 }
 
 impl Device {
@@ -109,6 +114,36 @@ pub struct Message {
     pub ciphertext: String,
     #[serde(default)]
     pub sent_at: Option<String>,
+}
+
+/// A ring sealed to one device, and the sealer's signature over it ([`crate::keys::DeviceKey::sign_envelope`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Envelope {
+    pub sealed_key: String,
+    pub signature: String,
+}
+
+/// The ring the server keeps sealed for this device (`GET /n4n0/devices/key`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Sealed {
+    pub epoch: u32,
+    pub sealed_key: String,
+    #[serde(default)]
+    pub signature: String,
+    #[serde(default)]
+    pub sealer: Option<DeviceId>,
+}
+
+/// A comparison of codes as the server relays it (`GET /n4n0/devices/pairing`), values base64url.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pairing {
+    pub device: DeviceId,
+    pub approver: DeviceId,
+    pub commit: String,
+    #[serde(default)]
+    pub nonce: Option<String>,
+    #[serde(default)]
+    pub reveal: Option<String>,
 }
 
 /// What this device registers as.
@@ -223,37 +258,51 @@ impl<T: Transport> Client<T> {
         Ok(serde_json::from_value(v["device"].clone())?)
     }
 
-    pub fn approve(&self, target: &DeviceId, epoch: u32, sealed_key: &str) -> anyhow::Result<Device> {
-        let v: Value = self.call("POST", &format!("/{target}/approve"), Some(json!({ "epoch": epoch, "sealed_key": sealed_key })))?;
+    pub fn approve(&self, target: &DeviceId, epoch: u32, envelope: &Envelope) -> anyhow::Result<Device> {
+        let v: Value = self.call("POST", &format!("/{target}/approve"), Some(json!({ "epoch": epoch, "sealed_key": envelope.sealed_key, "signature": envelope.signature })))?;
         Ok(serde_json::from_value(v["device"].clone())?)
     }
 
-    /// Removes `target`; `envelopes`: the next epoch's key sealed to each remaining approved device (empty for a pending one).
-    pub fn remove(&self, target: &DeviceId, rotation: Option<(u32, Vec<(DeviceId, String)>)>) -> anyhow::Result<u32> {
-        let body = rotation.map(|(epoch, envelopes)| json!({ "epoch": epoch, "envelopes": envelopes.iter().map(|(d, k)| json!({ "device_id": d, "sealed_key": k })).collect::<Vec<_>>() }));
+    /// Removes `target`; `envelopes`: the next epoch's key sealed to each remaining approved device (none for a pending one).
+    pub fn remove(&self, target: &DeviceId, rotation: Option<(u32, Vec<(DeviceId, Envelope)>)>) -> anyhow::Result<u32> {
+        let body = rotation.map(|(epoch, envelopes)| {
+            json!({ "epoch": epoch, "envelopes": envelopes.iter().map(|(d, e)| json!({ "device_id": d, "sealed_key": e.sealed_key, "signature": e.signature })).collect::<Vec<_>>() })
+        });
         let v: Value = self.call("DELETE", &format!("/{target}"), body)?;
         Ok(v["epoch"].as_u64().unwrap_or(0) as u32)
     }
 
-    pub fn put_first_key(&self, epoch: u32, sealed_key: &str) -> anyhow::Result<u32> {
-        let v: Value = self.call("PUT", "/key", Some(json!({ "epoch": epoch, "sealed_key": sealed_key })))?;
+    pub fn put_first_key(&self, epoch: u32, envelope: &Envelope) -> anyhow::Result<u32> {
+        let v: Value = self.call("PUT", "/key", Some(json!({ "epoch": epoch, "sealed_key": envelope.sealed_key, "signature": envelope.signature })))?;
         Ok(v["epoch"].as_u64().unwrap_or(0) as u32)
     }
 
-    /// The ring sealed to this device: (epoch, sealed).
-    pub fn key_sealed(&self) -> anyhow::Result<(u32, String)> {
+    /// The ring sealed to this device, with who sealed it and their signature.
+    pub fn key_sealed(&self) -> anyhow::Result<Sealed> {
         let v: Value = self.call("GET", "/key", None)?;
-        Ok((v["epoch"].as_u64().unwrap_or(0) as u32, v["sealed_key"].as_str().unwrap_or_default().to_string()))
+        Ok(serde_json::from_value(v)?)
     }
 
-    pub fn start_over(&self, epoch: u32, sealed_key: &str) -> anyhow::Result<u32> {
-        let v: Value = self.call("POST", "/start-over", Some(json!({ "epoch": epoch, "sealed_key": sealed_key })))?;
+    pub fn start_over(&self, epoch: u32, envelope: &Envelope) -> anyhow::Result<u32> {
+        let v: Value = self.call("POST", "/start-over", Some(json!({ "epoch": epoch, "sealed_key": envelope.sealed_key, "signature": envelope.signature })))?;
         Ok(v["epoch"].as_u64().unwrap_or(0) as u32)
+    }
+
+    /// One step of a comparison with `device`: "commit", "nonce" or "reveal", a base64url value of 32 bytes.
+    pub fn pairing_step(&self, device: &DeviceId, step: &str, value: &str) -> anyhow::Result<()> {
+        self.call::<Value>("POST", "/pairing", Some(json!({ "device": device, "step": step, "value": value }))).map(|_| ())
+    }
+
+    /// The comparisons this device takes part in.
+    pub fn pairings(&self) -> anyhow::Result<Vec<Pairing>> {
+        let v: Value = self.call("GET", "/pairing", None)?;
+        Ok(serde_json::from_value(v["pairings"].clone())?)
     }
 
     pub fn mailbox(&self, since: u64, kind: Option<&str>) -> anyhow::Result<Page> {
         let kind = kind.map(|k| format!("&kind={k}")).unwrap_or_default();
-        self.call("GET", &format!("/mailbox?since={since}&limit=500{kind}"), None)
+        // At most 50 items a page: at 16 KB each, a page stays under the reader's limit (review B08).
+        self.call("GET", &format!("/mailbox?since={since}&limit=50{kind}"), None)
     }
 
     pub fn put_item(&self, kind: &str, id: &str, version: u32, epoch: u32, ciphertext: &str, ttl_days: Option<u32>) -> anyhow::Result<Item> {
@@ -290,6 +339,10 @@ pub enum Event {
     KeyChanged { epoch: u32 },
     Message(Message),
     Removed,
+    /// A comparison this device takes part in moved on.
+    PairingChanged,
+    /// Another device started over: every other device is pending again.
+    DevicesReset { by: String, name: String, platform: String, at: String },
     /// A kind this version does not know: ignored, never an error.
     Other,
 }
@@ -309,6 +362,13 @@ impl Event {
             "key_changed" => Event::KeyChanged { epoch: v["epoch"].as_u64().unwrap_or(0) as u32 },
             "message" => serde_json::from_value(v).map(Event::Message).unwrap_or(Event::Other),
             "removed" => Event::Removed,
+            "pairing_changed" => Event::PairingChanged,
+            "devices_reset" => Event::DevicesReset {
+                by: v["by"].as_str().unwrap_or_default().to_string(),
+                name: v["name"].as_str().unwrap_or_default().to_string(),
+                platform: v["platform"].as_str().unwrap_or_default().to_string(),
+                at: v["at"].as_str().unwrap_or_default().to_string(),
+            },
             _ => Event::Other,
         }
     }

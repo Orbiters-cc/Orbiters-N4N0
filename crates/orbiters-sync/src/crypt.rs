@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn an_item_opens_only_as_the_item_it_was_sealed_for() {
-        let ring = KeyRing::new(9, 1);
+        let ring = KeyRing::new("p", 9, 1);
         let (epoch, sealed) = seal_item(&ring, "invite", "abc", 3, b"hello").unwrap();
         assert_eq!(epoch, 1);
         assert_eq!(&**open_item(&ring, "invite", "abc", 3, 1, &sealed).unwrap(), b"hello");
@@ -101,7 +101,7 @@ mod tests {
         let mut other_member = ring.clone();
         other_member.member_id = 10;
         assert!(open_item(&other_member, "invite", "abc", 3, 1, &sealed).is_err());
-        assert!(open_item(&KeyRing::new(9, 1), "invite", "abc", 3, 1, &sealed).is_err());
+        assert!(open_item(&KeyRing::new("p", 9, 1), "invite", "abc", 3, 1, &sealed).is_err());
         // A flipped byte.
         let mut bytes = from_b64u(&sealed).unwrap();
         bytes[30] ^= 1;
@@ -110,7 +110,7 @@ mod tests {
 
     #[test]
     fn an_item_of_an_earlier_epoch_opens_after_a_rotation() {
-        let ring = KeyRing::new(9, 1);
+        let ring = KeyRing::new("p", 9, 1);
         let (_, sealed) = seal_item(&ring, "k", "i", 1, b"x").unwrap();
         let rotated = ring.rotated();
         assert_eq!(&**open_item(&rotated, "k", "i", 1, 1, &sealed).unwrap(), b"x");
@@ -119,7 +119,7 @@ mod tests {
 
     #[test]
     fn messages_are_bound_to_sender_and_receiver_and_ids_hide_their_source() {
-        let ring = KeyRing::new(1, 1);
+        let ring = KeyRing::new("p", 1, 1);
         let (epoch, sealed) = seal_message(&ring, "A", "B", b"hi").unwrap();
         assert_eq!(&**open_message(&ring, epoch, "A", "B", &sealed).unwrap(), b"hi");
         assert!(open_message(&ring, epoch, "A", "C", &sealed).is_err());
@@ -129,7 +129,7 @@ mod tests {
         assert!(!id.contains("not_"));
         assert_eq!(id, item_id(&ring, "invite", "not_0000").unwrap());
         assert_ne!(id, item_id(&ring, "dismissed", "not_0000").unwrap());
-        assert_ne!(id, item_id(&KeyRing::new(1, 1), "invite", "not_0000").unwrap());
+        assert_ne!(id, item_id(&KeyRing::new("p", 1, 1), "invite", "not_0000").unwrap());
         // A rotation keeps the ids.
         assert_eq!(id, item_id(&ring.rotated(), "invite", "not_0000").unwrap());
     }

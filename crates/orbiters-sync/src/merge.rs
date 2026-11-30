@@ -49,8 +49,13 @@ pub fn merge(rule: Rule, a: &Record, b: &Record) -> Record {
         Rule::Tombstone => match (a.deleted, b.deleted) {
             (true, false) => a.clone(),
             (false, true) => b.clone(),
-            // Hidden twice: the first hide stays (hiding again writes nothing).
-            (true, true) => older.clone(),
+            // Hidden twice: one total order, so the outcome is the same whatever the order of arrival: a hide that also went to
+            // VRChat (`at_vrchat`) first (review S09: that it was done is never lost), then the first one (hiding again writes
+            // nothing).
+            (true, true) => {
+                let rank = |r: &Record| (!r.body["at_vrchat"].as_bool().unwrap_or(false), r.hlc.clone());
+                if rank(a) <= rank(b) { a.clone() } else { b.clone() }
+            }
             (false, false) => newer.clone(),
         },
         Rule::Register => newer.clone(),
@@ -75,6 +80,36 @@ mod tests {
             assert_eq!(forward, backward, "{rule:?}");
             assert_eq!(merge(rule, &forward, &forward), forward);
         }
+    }
+
+    #[test]
+    fn every_order_of_hides_and_receipts_gives_one_outcome() {
+        let versions = [
+            rec(10, "A", true, json!({ "at_vrchat": false })),
+            rec(20, "B", true, json!({ "at_vrchat": true })),
+            rec(30, "A", true, json!({ "at_vrchat": false })),
+            rec(25, "C", false, json!("received")),
+        ];
+        let mut outcomes = std::collections::BTreeSet::new();
+        for a in 0..4 {
+            for b in 0..4 {
+                for c in 0..4 {
+                    for d in 0..4 {
+                        let order = [a, b, c, d];
+                        if (0..4).any(|i| !order.contains(&i)) {
+                            continue;
+                        }
+                        for rule in [Rule::GrowOnly, Rule::Tombstone, Rule::Register] {
+                            let out = order[1..].iter().fold(versions[order[0]].clone(), |acc, i| merge(rule, &acc, &versions[*i]));
+                            outcomes.insert((format!("{rule:?}"), serde_json::to_string(&out).unwrap()));
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(outcomes.len(), 3, "{outcomes:?}");
+        // The hide that went to VRChat is the one kept.
+        assert!(outcomes.iter().any(|(r, o)| r == "Tombstone" && o.contains("\"at_vrchat\":true")));
     }
 
     #[test]

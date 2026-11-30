@@ -19,10 +19,11 @@ pub mod ids;
 pub mod keys;
 pub mod link;
 pub mod merge;
+pub mod pairing;
 pub mod replica;
 
 pub use ids::DeviceId;
-pub use keys::{pairing_code, DeviceKey, KeyRing};
+pub use keys::{DeviceKey, KeyRing};
 
 /// The member's approved devices: whom a link may admit (`orbiters-link`'s peer admission).
 pub trait Peers: Send + Sync {

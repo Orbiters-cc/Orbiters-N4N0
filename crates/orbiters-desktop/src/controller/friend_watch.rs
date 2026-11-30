@@ -148,6 +148,13 @@ impl Controller {
         }
     }
 
+    /// Tests of several controllers in one process (they share one settings folder): the kept list counts as read, without
+    /// reading the file another test may be writing.
+    #[cfg(test)]
+    pub(super) fn friend_watch_loaded_for_tests(&self) {
+        self.friend_watch.locked().loaded = true;
+    }
+
     /// Keeps the watches changed here, and tells the member's other devices (My devices).
     fn friend_watch_save(&self, watches: &[Watch]) {
         self.friend_watch_keep(watches);

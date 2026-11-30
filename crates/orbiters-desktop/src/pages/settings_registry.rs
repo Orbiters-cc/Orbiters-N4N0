@@ -312,7 +312,7 @@ pub static ENTRIES: &[Entry] = &[
         .gate(Gate::VrchatLogin)
         .whole().controls(&["vrchat-username", "vrchat-factor-code", mark("Show the password"), mark("Hide the password")]),
     e("account.devices", Account, mark("My devices"), mark("Use my devices together"), super::settings_devices::WHAT_SERVER_READS, mark("devices computers laptop phone sync together approve add code remove start over key"))
-        .rows(&[mark("Use my devices together"), mark("This device's name"), mark("Waiting to be added"), mark("Start over"), mark("Try again")])
+        .rows(&[mark("Use my devices together"), mark("Your devices were reset"), mark("This device's name"), mark("Waiting to be added"), mark("Start over"), mark("Try again")])
         .controls(&["devices-sync", "devices-name"]),
     // Appearance.
     e("appearance.reset", Appearance, appearance::PREVIEW, appearance::RESET, mark("The colors, the font, the size and the background, as they were."), mark("default theme restore original undo")).controls(&[mark("Reset")]),
@@ -563,6 +563,8 @@ pub static ACTIONS: &[(&str, &str)] = &[
     (mark("My devices"), mark("Try again")),
     (mark("My devices"), mark("Cancel")),
     (mark("My devices"), mark("Add")),
+    (mark("My devices"), mark("Compare codes")),
+    (mark("My devices"), mark("Same code")),
     (mark("My devices"), mark("Refuse")),
     (mark("My devices"), mark("Remove")),
     (mark("My devices"), mark("Remove it")),

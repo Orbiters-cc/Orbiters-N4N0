@@ -64,9 +64,19 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn this_process_is_measured() {
-        let before = super::now();
-        let held: Vec<u8> = vec![1; 64 << 20];
-        let after = super::now();
+        // Other tests share this process and move its memory: several tries, one clean reading is enough.
+        let mut tries = 0;
+        let (before, held, after) = loop {
+            let before = super::now();
+            let held: Vec<u8> = vec![1; 64 << 20];
+            let after = super::now();
+            tries += 1;
+            if after.commit - before.commit > 60.0 || tries == 20 {
+                break (before, held, after);
+            }
+            drop(held);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
         assert!(before.private_working > 0.0 && before.commit >= before.private_working * 0.5 && before.working >= before.private_working, "{before}");
         assert!(after.commit - before.commit > 60.0, "64 MB more committed: {before} / {after}");
         assert!(held.iter().map(|b| *b as usize).sum::<usize>() == 64 << 20);

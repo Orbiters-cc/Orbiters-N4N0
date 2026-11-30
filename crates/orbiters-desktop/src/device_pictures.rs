@@ -207,10 +207,6 @@ impl Pictures {
         self.shared.view.locked().clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn holder(&self) -> Arc<Holder> {
-        self.shared.holder.clone()
-    }
 }
 
 impl Drop for Pictures {
@@ -743,7 +739,8 @@ impl Thumbnailer for AppThumbs {
     }
 }
 
-/// What the app scans: the pictures and captures Photos & captures lists on this computer.
+/// What the app scans: the pictures and captures Photos & captures lists on this computer (tests give their own).
+#[cfg_attr(test, allow(dead_code))]
 pub fn app_scan() -> Scan {
     Arc::new(|| {
         let settings = orbiters_core::settings::Settings::load();
@@ -753,6 +750,7 @@ pub fn app_scan() -> Scan {
 }
 
 /// The gallery's entries of this computer as the index's scan wants them (pictures and captures; nothing from Orbiters).
+#[cfg_attr(test, allow(dead_code))]
 pub fn found_of(entries: Vec<crate::controller::shares::Entry>) -> Vec<Found> {
     use crate::controller::shares::Local;
     entries

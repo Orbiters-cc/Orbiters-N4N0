@@ -3778,9 +3778,13 @@ fn n4n0_snapshot(base: &Snapshot) -> Snapshot {
         },
     ];
     *o.resources = vec![
-        ProcessUsage { name: "Orbiters - N4N0".into(), cpu_percent: 1.2, memory_mb: 148.0 },
-        ProcessUsage { name: "N4N0's ears".into(), cpu_percent: 0.4, memory_mb: 912.0 },
-        ProcessUsage { name: "VRChat".into(), cpu_percent: 187.0, memory_mb: 6840.0 },
+        ProcessUsage { name: "Orbiters - N4N0".into(), cpu_percent: 1.6, memory_mb: 179.0, part: false },
+        ProcessUsage { name: orbiters_i18n::tr("Window").into(), cpu_percent: 0.8, memory_mb: 96.0, part: true },
+        ProcessUsage { name: orbiters_i18n::tr("Background service").into(), cpu_percent: 0.4, memory_mb: 31.0, part: true },
+        ProcessUsage { name: orbiters_i18n::tr("SteamVR overlay").into(), cpu_percent: 0.4, memory_mb: 48.0, part: true },
+        ProcessUsage { name: orbiters_i18n::tr("Capture worker").into(), cpu_percent: 0.0, memory_mb: 2.0, part: true },
+        ProcessUsage { name: orbiters_i18n::tr("Helpers").into(), cpu_percent: 0.0, memory_mb: 2.0, part: true },
+        ProcessUsage { name: "VRChat".into(), cpu_percent: 187.0, memory_mb: 6840.0, part: false },
     ];
     s
 }

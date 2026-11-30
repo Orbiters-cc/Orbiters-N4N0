@@ -241,6 +241,8 @@ pub struct ProcUse {
     /// Percent of one core (100: a whole core; the whole processor is 100 × its logical processors).
     pub cpu: f32,
     pub working_mb: f32,
+    /// Task Manager's "Memory": the working set's pages of its own.
+    pub private_working_mb: f32,
     pub private_mb: f32,
     pub read_kb_s: f32,
     pub write_kb_s: f32,
@@ -414,6 +416,7 @@ pub fn uses(before: &[Raw], now: &[Raw], seconds: f32) -> Vec<ProcUse> {
                 pid: p.pid,
                 cpu: round2(p.cpu.saturating_sub(cpu0) as f32 / 1e5 / seconds),
                 working_mb: round2(p.working as f32 / 1048576.0),
+                private_working_mb: round2(p.private_working as f32 / 1048576.0),
                 private_mb: round2(p.private as f32 / 1048576.0),
                 read_kb_s: round2(p.read.saturating_sub(read0) as f32 / 1024.0 / seconds),
                 write_kb_s: round2(p.write.saturating_sub(write0) as f32 / 1024.0 / seconds),

@@ -308,24 +308,65 @@ impl Osc for Link {
     }
 }
 
-/// The N4N0 page's footprint rows from `(name, cpu percent of a core, memory MB)` of every process.
-fn footprint<'a>(processes: impl Iterator<Item = (&'a str, f32, f32)>) -> Vec<ProcessUsage> {
-    let groups: [(&str, &[&str]); 5] = [
-        ("Orbiters - N4N0", &["orbiters-desktop.exe", "orbiters-desktop"]),
-        (mark("Capture worker"), &["orbiters-capture.exe", "orbiters-capture"]),
-        (mark("N4N0's ears"), &["orbiters-voice.exe", "orbiters-voice"]),
-        (mark("Reconstruction"), &["orbiters-reconstruct.exe", "orbiters-reconstruct"]),
-        ("VRChat", &["vrchat.exe", "vrchat"]),
+/// One process as the N4N0 page's footprint reads it: its program's file name, its process number, its share of one core,
+/// and its memory in MB.
+pub(crate) struct Seen<'a> {
+    pub name: &'a str,
+    pub pid: u32,
+    pub cpu: f32,
+    pub memory: f32,
+}
+
+/// The N4N0 page's footprint rows (batch 1130 O: "almost 500 MB seems like a lot"). First Orbiters - N4N0 as a whole: this
+/// process (`own`, the service) and every program it started that still runs (`started`, [`crate::children::running`]),
+/// whatever their names, and nothing else (a second copy, a developer's bench); then each of those by what it is, under
+/// it; then VRChat. The memory is what the system calls the process's own: on Windows Task Manager's "Memory", the private
+/// working set. A whole working set (what the row showed before) also counts the pages of the system's DLLs and the GPU
+/// driver every program shares, and read some 2.5 times the private one for the window (measured: 229 MB against 73).
+fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &[(u32, &str)]) -> Vec<ProcessUsage> {
+    /// Each kind of process of ours as the footprint names it, in its order; what is not here is a helper.
+    const PARTS: [(&str, &[&str]); 8] = [
+        (mark("Window"), &["window"]),
+        (mark("Background service"), &[""]),
+        (mark("SteamVR overlay"), &["overlay"]),
+        (mark("Panels beside VRChat's menus"), &["orbit-desktop"]),
+        (mark("Capture worker"), &["capture worker"]),
+        (mark("N4N0's ears"), &["voice worker"]),
+        (mark("Calls"), &["call worker"]),
+        (mark("Reconstruction"), &["reconstruction"]),
     ];
-    let processes: Vec<(String, f32, f32)> = processes.map(|(n, c, m)| (n.to_lowercase(), c, m)).collect();
-    let mut usage = Vec::new();
-    for (label, names) in groups {
-        let mut found = processes.iter().filter(|(n, _, _)| names.contains(&n.as_str())).peekable();
-        if found.peek().is_none() {
-            continue;
+    let mut ours: Vec<(usize, f32, f32)> = Vec::new();
+    let mut vrchat: Option<(f32, f32)> = None;
+    for p in processes {
+        let role = if p.pid == own { Some("") } else { started.iter().find(|(pid, _)| *pid == p.pid).map(|(_, r)| *r) };
+        match role {
+            Some(role) => {
+                let part = PARTS.iter().position(|(_, roles)| roles.contains(&role)).unwrap_or(PARTS.len());
+                ours.push((part, p.cpu, p.memory));
+            }
+            None if p.name.eq_ignore_ascii_case("vrchat.exe") || p.name.eq_ignore_ascii_case("vrchat") => {
+                let (c, m) = vrchat.unwrap_or_default();
+                vrchat = Some((c + p.cpu, m + p.memory));
+            }
+            None => {}
         }
-        let (cpu, memory) = found.fold((0.0f32, 0.0f32), |(c, m), p| (c + p.1, m + p.2));
-        usage.push(ProcessUsage { name: tr(label).to_string(), cpu_percent: cpu, memory_mb: memory });
+    }
+    let mut usage = Vec::new();
+    if !ours.is_empty() {
+        let total = ours.iter().fold((0.0f32, 0.0f32), |(c, m), p| (c + p.1, m + p.2));
+        usage.push(ProcessUsage { name: "Orbiters - N4N0".to_string(), cpu_percent: total.0, memory_mb: total.1, part: false });
+        for i in 0..=PARTS.len() {
+            let these: Vec<_> = ours.iter().filter(|p| p.0 == i).collect();
+            if these.is_empty() {
+                continue;
+            }
+            let (cpu, memory) = these.iter().fold((0.0f32, 0.0f32), |(c, m), p| (c + p.1, m + p.2));
+            let name = PARTS.get(i).map_or_else(|| tr("Helpers"), |(label, _)| tr(label));
+            usage.push(ProcessUsage { name: name.to_string(), cpu_percent: cpu, memory_mb: memory, part: true });
+        }
+    }
+    if let Some((cpu, memory)) = vrchat {
+        usage.push(ProcessUsage { name: "VRChat".to_string(), cpu_percent: cpu, memory_mb: memory, part: false });
     }
     usage
 }
@@ -456,15 +497,19 @@ impl Controller {
         let scan = crate::perf::scan();
         let Some((then, old)) = before.replace((now, scan.clone())) else { return };
         let used = crate::perf::uses(&old, &scan, now.duration_since(then).as_secs_f32());
-        self.n4n0.set_resources(footprint(used.iter().map(|p| (p.name.as_str(), p.cpu, p.working_mb))));
+        let started = crate::children::running();
+        self.n4n0.set_resources(footprint(used.iter().map(|p| Seen { name: &p.name, pid: p.pid, cpu: p.cpu, memory: p.private_working_mb }), std::process::id(), &started));
     }
 
     /// CPU and memory of Orbiters' processes and VRChat's (the N4N0 page's footprint).
     fn n4n0_resources(&self, system: &mut sysinfo::System) {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().without_tasks().with_cpu().with_memory());
-        let processes: Vec<(String, f32, f32)> = system.processes().values().map(|p| (p.name().to_string_lossy().into_owned(), p.cpu_usage(), p.memory() as f32 / (1024.0 * 1024.0))).collect();
-        self.n4n0.set_resources(footprint(processes.iter().map(|(n, c, m)| (n.as_str(), *c, *m))));
+        // sysinfo's memory is the resident set there (macOS and Linux have no private working set to ask for).
+        let processes: Vec<(String, u32, f32, f32)> =
+            system.processes().iter().map(|(pid, p)| (p.name().to_string_lossy().into_owned(), pid.as_u32(), p.cpu_usage(), p.memory() as f32 / (1024.0 * 1024.0))).collect();
+        let started = crate::children::running();
+        self.n4n0.set_resources(footprint(processes.iter().map(|(n, pid, c, m)| Seen { name: n, pid: *pid, cpu: *c, memory: *m }), std::process::id(), &started));
     }
 }
 
@@ -550,11 +595,48 @@ mod motion_news_tests {
 
 #[cfg(test)]
 mod footprint_tests {
-    /// The N4N0 page's footprint groups processes by program, whatever the case of their names, and leaves out absent ones.
+    use super::Seen;
+
+    /// The N4N0 page's footprint (batch 1130 O): Orbiters - N4N0 is this process and every program it started, whatever their
+    /// names, and only them (another copy of the program is not counted), each also on a row of its own by what it is, under
+    /// it; VRChat after.
     #[test]
-    fn the_footprint_groups_processes_by_program() {
-        let rows = super::footprint([("orbiters-desktop.exe", 1.5, 100.0), ("Orbiters-Desktop.exe", 0.5, 50.0), ("VRChat.exe", 60.0, 7000.0), ("other.exe", 99.0, 1.0)].into_iter());
-        let got: Vec<(String, f32, f32)> = rows.iter().map(|r| (r.name.clone(), r.cpu_percent, r.memory_mb)).collect();
-        assert_eq!(got, vec![("Orbiters - N4N0".to_string(), 2.0, 150.0), ("VRChat".to_string(), 60.0, 7000.0)]);
+    fn the_footprint_counts_the_app_s_own_processes_by_what_they_are() {
+        let seen = [
+            Seen { name: "orbiters-desktop.exe", pid: 10, cpu: 1.5, memory: 40.0 },
+            Seen { name: "Orbiters-Desktop.exe", pid: 11, cpu: 0.5, memory: 150.0 },
+            Seen { name: "orbiters-capture.exe", pid: 12, cpu: 0.0, memory: 2.0 },
+            Seen { name: "orbiters-desktop.exe", pid: 13, cpu: 0.0, memory: 3.0 },
+            Seen { name: "orbiters-desktop.exe", pid: 99, cpu: 9.0, memory: 900.0 },
+            Seen { name: "VRChat.exe", pid: 20, cpu: 60.0, memory: 7000.0 },
+            Seen { name: "other.exe", pid: 21, cpu: 99.0, memory: 1.0 },
+        ];
+        let rows = super::footprint(seen.into_iter(), 10, &[(11, "window"), (12, "capture worker"), (13, "input guard")]);
+        let got: Vec<(String, f32, f32, bool)> = rows.iter().map(|r| (r.name.clone(), r.cpu_percent, r.memory_mb, r.part)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("Orbiters - N4N0".to_string(), 2.0, 195.0, false),
+                ("Window".to_string(), 0.5, 150.0, true),
+                ("Background service".to_string(), 1.5, 40.0, true),
+                ("Capture worker".to_string(), 0.0, 2.0, true),
+                ("Helpers".to_string(), 0.0, 3.0, true),
+                ("VRChat".to_string(), 60.0, 7000.0, false),
+            ]
+        );
+    }
+
+    /// The memory the footprint shows is Task Manager's: the process's private working set, not its whole working set.
+    #[cfg(windows)]
+    #[test]
+    fn the_footprint_s_memory_is_task_manager_s() {
+        let scan = crate::perf::scan();
+        let me = scan.iter().find(|p| p.pid == std::process::id()).expect("this process");
+        let used = crate::perf::uses(&scan, &scan, 1.0);
+        let mine = used.iter().find(|p| p.pid == std::process::id()).expect("this process");
+        assert!(me.private_working > 0 && me.private_working <= me.working, "{} of {}", me.private_working, me.working);
+        assert_eq!(mine.private_working_mb, crate::perf::megabytes(me.private_working));
+        let rows = super::footprint(used.iter().map(|p| Seen { name: &p.name, pid: p.pid, cpu: p.cpu, memory: p.private_working_mb }), std::process::id(), &[]);
+        assert_eq!(rows[0].memory_mb, mine.private_working_mb);
     }
 }

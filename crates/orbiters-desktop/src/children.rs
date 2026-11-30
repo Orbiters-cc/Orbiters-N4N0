@@ -59,6 +59,12 @@ pub fn start(cmd: &mut Command, what: &'static str, tie: Tie) -> std::io::Result
     APP.start(cmd, what, tie)
 }
 
+/// The programs of the app this process started that still run, by their process number and role (the N4N0 page's
+/// footprint names Orbiters' processes by them).
+pub fn running() -> Vec<(u32, &'static str)> {
+    APP.running()
+}
+
 /// From now on nothing of the app is started ([`start`] refuses). Whether it was already so.
 pub fn begin_quit() -> bool {
     APP.begin_quit()

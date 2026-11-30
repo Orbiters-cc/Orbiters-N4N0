@@ -212,14 +212,22 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     ui.add_space(8.0);
                 }
                 for (i, p) in n4n0.resources.iter().enumerate() {
-                    if i > 0 {
+                    // A process of Orbiters (its window, its service…) under the whole: no line between them, set in.
+                    if i > 0 && !p.part {
                         widgets::separator(ui);
                     }
-                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), if p.part { 30.0 } else { 40.0 }), Sense::hover());
                     let painter = ui.painter();
-                    widgets::text(painter, row.left_center(), Align2::LEFT_CENTER, &Txt::new(&p.name, 13.5).weight(weight::MEDIUM));
+                    let name = if p.part { Txt::new(&p.name, 12.5).color(theme::fg_2()) } else { Txt::new(&p.name, 13.5).weight(weight::MEDIUM) };
+                    widgets::text(painter, row.left_center() + vec2(if p.part { 16.0 } else { 0.0 }, 0.0), Align2::LEFT_CENTER, &name);
                     let usage = format!("{:.0} % CPU · {:.0} MB", p.cpu_percent, p.memory_mb);
-                    widgets::text(painter, row.right_center(), Align2::RIGHT_CENTER, &Txt::new(usage, 12.5).color(theme::fg_2()).mono());
+                    let usage = Txt::new(usage, if p.part { 12.0 } else { 12.5 }).color(if p.part { theme::fg_3() } else { theme::fg_2() }).mono();
+                    widgets::text(painter, row.right_center(), Align2::RIGHT_CENTER, &usage);
+                }
+                if !n4n0.resources.is_empty() {
+                    ui.add_space(4.0);
+                    note(ui, tr("Memory as Task Manager counts it: what each process takes for itself."), theme::fg_3());
+                    ui.add_space(8.0);
                 }
             }));
 

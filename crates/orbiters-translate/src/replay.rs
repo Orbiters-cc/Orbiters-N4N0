@@ -175,7 +175,7 @@ const YAW_FROM_SAMPLES: usize = 8;
 /// by the camera's truth, read from the head `late` seconds before each reading comes (VRChat's frame and OSC). Room metres an
 /// N4N0 unit `unit`.
 pub fn with_simulated_anchor(records: &[Record], truth: &Truth, late: f64, unit: f32) -> Vec<Record> {
-    use crate::motion::{ANCHOR_PREFIX, ANCHOR_REACH, ANCHOR_SENDER, ANCHOR_SPACING, ANCHOR_BASELINE};
+    use crate::motion::{ANCHOR_PREFIX, ANCHOR_SPACING, ANCHOR_BASELINE};
     let heads: Vec<(f64, M34)> = records.iter().filter_map(|r| if let Record::Turn { t, head, .. } = r { Some((*t, *head)) } else { None }).collect();
     let head_at = |t: f64| heads[heads.partition_point(|(at, _)| *at <= t).saturating_sub(1)].1;
     if truth.samples.is_empty() {
@@ -209,7 +209,7 @@ pub fn with_simulated_anchor(records: &[Record], truth: &Truth, late: f64, unit:
             for j in 0..4 {
                 let o = [[0.0, 0.0, 0.0], [ANCHOR_SPACING, 0.0, 0.0], [0.0, ANCHOR_SPACING, 0.0], [0.0, 0.0, -ANCHOR_SPACING]][j];
                 let at = apply(&head, scale(o, unit));
-                values[4 * k + j] = (1.0 - (norm(sub(*point, at)) / unit - ANCHOR_SENDER) / ANCHOR_REACH).clamp(0.0, 1.0);
+                values[4 * k + j] = crate::motion::anchor_reading(norm(sub(*point, at)) / unit, 1.0);
             }
         }
         for (n, v) in values.iter().enumerate() {

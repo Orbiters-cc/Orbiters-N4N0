@@ -178,14 +178,15 @@ pub const ANCHOR_PREFIX: &str = "N4N0/World/";
 pub const ANCHOR_HOLD: &str = "N4N0/World/Hold";
 /// How long after a hold its readings are not used yet (seconds).
 pub const ANCHOR_SETTLE_S: f64 = 0.05;
-/// The Toolkit's figures, in N4N0's own units: how far a receiver reads (VRChat's contacts read no further than 3 m: a radius of
-/// 10 in the prefab still stopped at 3, the SDK's contact simulation, 2026-11-30), the receivers' spacing (at the eyes, then along
-/// the head's right, up and forward), point B from A.
+/// The Toolkit's figures. How far a receiver reads, in VRChat's world metres whatever the avatar's size (VRChat's contacts
+/// read no further than 3 m: a radius of 10 in the prefab, or receivers scaled 10 times, still stopped at 3, and an avatar
+/// scaled 2 times read world metres against 3 m: the SDK's contact simulation, 2026-11-30). In N4N0's own units, which scale
+/// with the avatar: the receivers' spacing (at the eyes, then along the head's right, up and forward), point B from A.
 pub const ANCHOR_REACH: f32 = 3.0;
 pub const ANCHOR_SPACING: f32 = 0.15;
 pub const ANCHOR_BASELINE: f32 = 0.6;
-/// Its senders' radius: a proximity reads from the sender's surface (the VRChat SDK's contact simulation, 2026-11-30:
-/// `1 - (distance - radius) / reach`, to 0.03 mm).
+/// Its senders' radius, N4N0's units: a proximity reads from the sender's surface (the VRChat SDK's contact simulation,
+/// 2026-11-30: `1 - (distance - radius) / reach`, to 0.03 mm).
 pub const ANCHOR_SENDER: f32 = 0.001;
 /// A reading under this is near the receiver's edge: the service drops the anchor anew there.
 pub const ANCHOR_EDGE: f32 = 0.25;
@@ -204,17 +205,58 @@ pub fn anchor_index(name: &str) -> Option<usize> {
     }
 }
 
-/// A point's place in the head's frame, N4N0's units and Unity's axes (x right, y up, z forward), from its four readings:
-/// spheres around the receivers, `ANCHOR_REACH` times what is left of each reading. `None` while a reading is at the edge
-/// or past it.
-pub fn trilaterate(readings: [f32; 4]) -> Option<V3> {
+/// What a receiver reads of a sender: 1 at it, 0 at [`ANCHOR_REACH`] world metres or further. `distance` in world metres,
+/// `size` the world metres an N4N0 unit makes (the avatar's scale). For tests and the replay's simulated anchor.
+pub fn anchor_reading(distance: f32, size: f32) -> f32 {
+    (1.0 - (distance - ANCHOR_SENDER * size) / ANCHOR_REACH).clamp(0.0, 1.0)
+}
+
+/// The receivers' spacing in world metres (an N4N0 unit's world metres times [`ANCHOR_SPACING`]) from both points' readings:
+/// the four distances of a point fix it and the spacing (with `u` the spacing squared, `D_i = d0^2 - d_i^2`:
+/// `3u^2 + (2 sum D - 4 d0^2) u + sum D^2 = 0`), both points share it, and B stands `ANCHOR_BASELINE / ANCHOR_SPACING`
+/// spacings from A. The root that agrees best on all three. `None` while a reading is at the edge or past it.
+pub fn anchor_spacing(readings: [f32; 8]) -> Option<f32> {
     if readings.iter().any(|r| !r.is_finite() || *r <= 0.0) {
         return None;
     }
-    let d: [f32; 4] = readings.map(|r| ANCHOR_REACH * (1.0 - r.min(1.0)) + ANCHOR_SENDER);
-    let s = ANCHOR_SPACING;
+    let point = |k: usize| -> [f32; 4] { std::array::from_fn(|i| ANCHOR_REACH * (1.0 - readings[4 * k + i].min(1.0))) };
+    let roots = |d: [f32; 4]| -> [f32; 2] {
+        let dd: [f64; 3] = std::array::from_fn(|i| (d[0] as f64).powi(2) - (d[i + 1] as f64).powi(2));
+        let (a, b, c) = (3.0, 2.0 * dd.iter().sum::<f64>() - 4.0 * (d[0] as f64).powi(2), dd.iter().map(|x| x * x).sum::<f64>());
+        let disc = (b * b - 4.0 * a * c).max(0.0).sqrt();
+        [((-b - disc) / (2.0 * a)) as f32, ((-b + disc) / (2.0 * a)) as f32]
+    };
+    let (da, db) = (point(0), point(1));
+    let ratio = ANCHOR_BASELINE / ANCHOR_SPACING;
+    let mut best: Option<(f32, f32)> = None;
+    for u in roots(da).into_iter().chain(roots(db)) {
+        if !(u > 1e-6) {
+            continue;
+        }
+        let s = u.sqrt();
+        let (Some(a), Some(b)) = (trilaterate_at(da, s), trilaterate_at(db, s)) else { continue };
+        // How far each point's own distance and the baseline are from what this spacing makes of them.
+        let miss = (geometry::norm(a) - da[0]).abs() + (geometry::norm(b) - db[0]).abs() + (geometry::norm(geometry::sub(b, a)) - ratio * s).abs();
+        if best.is_none_or(|(_, m)| miss < m) {
+            best = Some((s, miss));
+        }
+    }
+    best.map(|(s, _)| s)
+}
+
+fn trilaterate_at(d: [f32; 4], s: f32) -> Option<V3> {
+    let d = d.map(|d| d + ANCHOR_SENDER * s / ANCHOR_SPACING);
     let along = |k: usize| (d[0] * d[0] - d[k] * d[k] + s * s) / (2.0 * s);
     Some([along(1), along(2), along(3)])
+}
+
+/// A point's place in the head's frame, VRChat's world metres and Unity's axes (x right, y up, z forward), from its four
+/// readings and the receivers' spacing in world metres ([`anchor_spacing`]). `None` while a reading is at the edge or past it.
+pub fn trilaterate(readings: [f32; 4], spacing: f32) -> Option<V3> {
+    if readings.iter().any(|r| !r.is_finite() || *r <= 0.0) || !(spacing > 0.0) {
+        return None;
+    }
+    trilaterate_at(readings.map(|r| ANCHOR_REACH * (1.0 - r.min(1.0))), spacing)
 }
 
 /// What [`Locomotion::solve_anchor`] keeps.
@@ -231,16 +273,18 @@ pub struct AnchorFix {
     /// The last solve's two points in the room and the head then, and what the sticks moved the world by since.
     last: Option<(V3, V3, V3, [V3; 2])>,
     since: M34,
-    /// Room metres an N4N0 unit makes (the avatar's size against the person's), learnt from the head moving with the sticks
+    /// Room metres a world metre makes (the avatar's size against the person's), learnt from the head moving with the sticks
     /// at rest; its sums.
     pub scale: Option<f32>,
     scale_sums: (f32, f32),
+    /// The receivers' spacing in world metres ([`anchor_spacing`]): the avatar's size, as the last full reading said.
+    pub spacing: Option<f32>,
     pub used: u64,
 }
 
 impl Default for AnchorFix {
     fn default() -> Self {
-        Self { values: [None; 8], fresh: false, heard: false, drop: 0, held: false, held_since: None, last: None, since: IDENTITY, scale: None, scale_sums: (0.0, 0.0), used: 0 }
+        Self { values: [None; 8], fresh: false, heard: false, drop: 0, held: false, held_since: None, last: None, since: IDENTITY, scale: None, scale_sums: (0.0, 0.0), spacing: None, used: 0 }
     }
 }
 
@@ -663,16 +707,19 @@ impl Locomotion {
     /// N4N0's world anchor on the avatar (round 2 of batch 2026-11-30): two points dropped in VRChat's world, each read from the
     /// head by four receivers. Trilaterated in the head's frame and placed in the room with the headset's pose, they say exactly
     /// how the world moved through the room between two readings: that replaces what the sticks made of the same moment, turns
-    /// (from the line A to B) and moves alike, a world's movers too. The room metres an N4N0 unit makes are learnt from the head
+    /// (from the line A to B) and moves alike, a world's movers too. The room metres a world metre makes are learnt from the head
     /// moving with the sticks at rest (the anchor stays put in the world, so the points must stay put in the room); until then,
     /// one. Across a new drop nothing is compared; past the receivers' reach (a teleport, a respawn) nothing is known: the sticks'
     /// estimate goes on (the capture keeps its place against the player) until the anchor is dropped again.
     fn solve_anchor(&mut self, head_pose: &M34, sticks: bool) {
         let fix = &mut self.anchor;
-        let read = |b: usize| -> Option<V3> {
-            let r: [f32; 4] = std::array::from_fn(|i| fix.values[4 * b + i].unwrap_or(0.0));
-            trilaterate(r)
-        };
+        let all: [f32; 8] = std::array::from_fn(|i| fix.values[i].unwrap_or(0.0));
+        // The avatar's size can change at any moment (VRChat's avatar scaling): read with each reading; kept when it cannot be.
+        if let Some(s) = anchor_spacing(all) {
+            fix.spacing = Some(s);
+        }
+        let spacing = fix.spacing.unwrap_or(ANCHOR_SPACING);
+        let read = |b: usize| -> Option<V3> { trilaterate(std::array::from_fn(|i| all[4 * b + i]), spacing) };
         let (Some(a), Some(b)) = (read(0), read(1)) else {
             fix.last = None;
             return;
@@ -982,12 +1029,13 @@ mod tests {
 
     /// Round 2 of batch 1130 M: N4N0's world anchor on the avatar. Its eight readings, made from where its two points stand in
     /// the room against the head's receivers, carry the world as it really moved (the sticks saying nothing of it), and the
-    /// avatar's scale (1.3 room metres an N4N0 unit here) is learnt from the head moving in the room first.
+    /// world's scale (1.3 room metres a world metre here) is learnt from the head moving in the room first; N4N0 is 1.7 times
+    /// its size on that avatar, which the readings say by themselves (its receivers' reach is in world metres).
     #[test]
     fn the_avatar_s_anchor_carries_the_world_and_learns_its_scale() {
-        let unit = 1.3f32;
+        let (unit, size) = (1.3f32, 1.7f32);
         // Where the two points were dropped in the room, and the head.
-        let (a0, b0) = ([0.2f32, 1.5, -0.1], [0.2 + ANCHOR_BASELINE * unit, 1.5, -0.1]);
+        let (a0, b0) = ([0.2f32, 1.5, -0.1], [0.2 + ANCHOR_BASELINE * size * unit, 1.5, -0.1]);
         let readings = |world: &M34, head: &M34| -> [f32; 8] {
             let (a, b) = (apply(world, a0), apply(world, b0));
             let mut out = [0.0; 8];
@@ -995,8 +1043,8 @@ mod tests {
                 for i in 0..4 {
                     // Unity's head axes (z forward) to SteamVR's (z back), N4N0's units to room metres.
                     let o = [[0.0, 0.0, 0.0], [ANCHOR_SPACING, 0.0, 0.0], [0.0, ANCHOR_SPACING, 0.0], [0.0, 0.0, -ANCHOR_SPACING]][i];
-                    let at = apply(head, scale(o, unit));
-                    out[4 * k + i] = 1.0 - (norm(sub(*point, at)) / unit - ANCHOR_SENDER) / ANCHOR_REACH;
+                    let at = apply(head, scale(o, size * unit));
+                    out[4 * k + i] = anchor_reading(norm(sub(*point, at)) / unit, size);
                 }
             }
             out
@@ -1020,6 +1068,8 @@ mod tests {
         }
         let learnt = l.anchor.scale.expect("learnt");
         assert!((learnt - unit).abs() < 0.01, "{learnt}");
+        let spacing = l.anchor.spacing.expect("read");
+        assert!((spacing - ANCHOR_SPACING * size).abs() < 1e-3, "{spacing}");
         // Now the world turns 90 degrees about the head and moves 3 m, with no stick: the anchor alone says so.
         let start = l.to_tracking;
         let head = standing(0.0, 0.0, 0.0);
@@ -1051,6 +1101,34 @@ mod tests {
         l.read_player_height(Some(1.73));
         l.osc.eye_height = Some(1.73 * 0.93 * 2.0);
         assert!((l.world_scale() - 2.0).abs() < 1e-4);
+    }
+
+    /// The receivers' spacing comes out of the readings alone, for an avatar of any size and any place of the points, even with
+    /// A dropped at the eyes (its four distances then say the spacing twice over).
+    #[test]
+    fn the_readings_say_the_avatar_s_size() {
+        for size in [0.3f32, 1.0, 2.0, 6.0] {
+            let s = ANCHOR_SPACING * size;
+            for (a, b) in [([0.0f32, 0.0, 0.0], [0.6 * size, 0.0, 0.0]), ([0.4, -0.2, 1.1], [0.9, 0.1, 0.8]), ([-1.5, 0.3, 1.2], [-0.9, 0.3, 1.0])] {
+                // Keep B on the baseline from A.
+                let dir = sub(b, a);
+                let b = add(a, scale(dir, ANCHOR_BASELINE * size / norm(dir)));
+                let mut r = [0.0f32; 8];
+                for (k, p) in [a, b].iter().enumerate() {
+                    for i in 0..4 {
+                        let o = [[0.0, 0.0, 0.0], [s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]][i];
+                        r[4 * k + i] = anchor_reading(norm(sub(*p, o)), size);
+                    }
+                }
+                if r.iter().any(|v| *v <= 0.0) {
+                    continue;
+                }
+                let got = anchor_spacing(r).expect("spacing");
+                assert!((got - s).abs() < 2e-3 * size.max(1.0), "size {size}: {got} for {s}");
+                let at = trilaterate(std::array::from_fn(|i| r[i]), got).unwrap();
+                assert!(norm(sub(at, a)) < 5e-3 * size.max(1.0), "size {size}: {at:?} for {a:?}");
+            }
+        }
     }
 
     #[test]

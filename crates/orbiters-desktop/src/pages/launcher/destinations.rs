@@ -1051,7 +1051,8 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     let signed_out = cx.snap.vrchat_login.presence() == crate::controller::vrchat_login::Presence::SignedOut;
     let hint = hint(state, &cards, me.is_some(), can_create, clock, profile_account.as_deref(), !signed_out, who.log.as_ref());
     // Signed out of VRChat: the way to sign in, at the line's end.
-    let offer_sign_in = signed_out && !matches!(state.data.source, Source::SignedIn { .. }) && state.places.notice.is_none() && state.places.making().is_none() && state.places.held().is_none();
+    // (Connected through VRCX / VRCNext: the friends column's one quiet line offers it, not this row too.)
+    let offer_sign_in = signed_out && !matches!(state.data.source, Source::SignedIn { .. }) && super::states::connected(&state.data).is_none() && state.places.notice.is_none() && state.places.making().is_none() && state.places.held().is_none();
     let mut sign_in = false;
     // The instance chosen is closed, not known or cannot be asked about: what can be had instead, at the line's end.
     let offer_new = state.places.notice.is_none() && super::previous::alternatives(&state.places);
@@ -1204,6 +1205,8 @@ fn hint(state: &mut State, cards: &[Suggestion], signed_in: bool, can_create: bo
         }
         // r21: a saved session being restored (or its list on the way) is not "signed out".
         (_, false) if connecting => Some((state.places.previous.connecting_text().into(), Tone::Busy)),
+        // Stream V: connected through VRCX / VRCNext, the friends column says once what the sign-in adds.
+        (Source::Database { following: true, .. }, false) => None,
         (_, false) => Some((tr("Sign in to VRChat to see invites here and open Friends+ instances.").into(), Tone::Quiet)),
         _ => None,
     }

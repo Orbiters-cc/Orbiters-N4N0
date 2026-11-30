@@ -1,0 +1,2 @@
+# The texts of sync 1130, stream V (VRCX / VRCNext make N4N0 feel connected), in files of other areas; and the files it adds.
+crates/orbiters-core/src/launcher_seen.rs

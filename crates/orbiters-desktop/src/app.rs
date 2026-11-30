@@ -812,7 +812,11 @@ impl App {
                 };
                 (tr_n("{count} VRChat", "{count} VRChats", snap.vrchat.runs.len() as u64), text)
             }
-            None => ("VRChat".to_string(), vrchat_text),
+            // Stream V: no sign-in here, VRCX or VRCNext follows VRChat: the row says through which.
+            None => match pages::launcher::states::connected(&snap.launcher).filter(|_| snap.vrchat_login.user.is_none()) {
+                Some(app) => (tr!("VRChat through {app}", app = pages::launcher::states::app_name(app)), vrchat_text),
+                None => ("VRChat".to_string(), vrchat_text),
+            },
         };
         let vrchat_row = Rect::from_min_size(pos2(inner.left(), bottom - 34.0 - 88.0), vec2(inner.width(), 40.0));
         if several.is_some() {

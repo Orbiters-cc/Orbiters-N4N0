@@ -16,8 +16,19 @@ pub enum Source {
     Nothing,
     /// The VRChat account signed in in N4N0 (Settings > VRChat account), kept live through VRChat's pipeline.
     SignedIn { user_id: String, name: String },
-    /// A copy of VRCX's or VRCNext's own database: names, pictures, last seen, favourite groups, notes; no live status.
-    Database { app: DatabaseApp, read_at: i64 },
+    /// A copy of VRCX's or VRCNext's own database: names, pictures, last seen, favourite groups, notes, and who is in game
+    /// where with which status as their own event log last said it (stream V). `read_at`: the newest moment that app wrote
+    /// what was read ("as of"). `following`: that app runs and keeps writing, so the copy follows VRChat as closely as its
+    /// files do; else it is a copy of `read_at`, said so.
+    Database {
+        app: DatabaseApp,
+        read_at: i64,
+        #[serde(default)]
+        following: bool,
+        /// The VRChat account the copy is of (`usr_…`); empty when that app does not say.
+        #[serde(default)]
+        account: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

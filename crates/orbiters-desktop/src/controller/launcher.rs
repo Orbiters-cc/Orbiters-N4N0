@@ -29,6 +29,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const LOCAL_EVERY: Duration = Duration::from_secs(120);
+
+/// [`orbiters_core::launcher_local::stamp`]; nothing of the person's in tests.
+fn local_stamp() -> u64 {
+    if cfg!(test) { 0 } else { orbiters_core::launcher_local::stamp() }
+}
 /// A world or decoration lookup that failed (not "not found": a time-out, VRChat unreachable) is asked again after this.
 const LOOKUP_AGAIN: Duration = Duration::from_secs(10 * 60);
 /// A profile's details, kept per person this long (at most this many people).
@@ -38,6 +43,8 @@ const PROFILES_KEPT: usize = 64;
 const DISMISSED_FOR: i64 = 30 * 24 * 3600;
 /// A local copy caught busy is read again after this.
 const LOCAL_RETRY: Duration = Duration::from_secs(10);
+/// VRCX / VRCNext wrote since the last read: read again, at most this often (stream V: as fresh as their files).
+const LOCAL_SOON: Duration = Duration::from_secs(15);
 const FULL_EVERY: Duration = Duration::from_secs(30 * 60);
 const GAME_EVERY: Duration = Duration::from_secs(5);
 /// A start just asked for counts as "starting" this long (Steam, then Easy Anti-Cheat, then VRChat's process).
@@ -1213,6 +1220,8 @@ pub(super) struct Runtime {
     /// Reads of VRChat that failed in a row, and when the next try is (none: the usual clock).
     failures: u32,
     retry_at: Option<Instant>,
+    /// What VRCX and VRCNext had written when their copy was last read ([`orbiters_core::launcher_local::stamp`]).
+    local_stamp: u64,
     favourite_groups: Vec<(String, String)>,
     cooldowns: Cooldowns,
     /// Decoration template id → picture (`None` while unknown or failed).
@@ -1377,6 +1386,7 @@ impl Default for Runtime {
             loaded_at: None,
             failures: 0,
             retry_at: None,
+            local_stamp: 0,
             favourite_groups: Vec::new(),
             cooldowns: Cooldowns::default(),
             pictures: HashMap::new(),
@@ -1802,7 +1812,10 @@ impl Controller {
             // The pipeline came back: a full read, but not more often than every few minutes (kept pending meanwhile).
             let resync = rt.resync.load(Ordering::Acquire) && rt.loaded_at.is_none_or(|t| t.elapsed() > RESYNC_AFTER);
             // Woken from a sleep: read now, unless VRChat itself asked to wait.
+            // Stream V: no sign-in, and VRCX or VRCNext wrote since their copy was read (one look at their files' times).
+            let wrote = account.is_none() && rt.retry_at.is_none() && rt.loaded_at.is_some_and(|t| t.elapsed() > LOCAL_SOON) && local_stamp() != rt.local_stamp;
             let due = changed
+                || wrote
                 || (woke && account.is_some() && !rt.following.rate_limited)
                 || match rt.retry_at {
                     // After a failure only its own clock counts.
@@ -2426,6 +2439,8 @@ impl Controller {
     }
 
     fn launcher_read_local(&self) {
+        // What they had written before this read: a write during it is read again next time.
+        self.launcher.locked().local_stamp = local_stamp();
         // (Tests never look at the person's own VRCX or VRCNext.)
         let read = if cfg!(test) { Ok(orbiters_core::launcher_local::nothing()) } else { orbiters_core::launcher_local::read_now() };
         let Ok(mut state) = read else {

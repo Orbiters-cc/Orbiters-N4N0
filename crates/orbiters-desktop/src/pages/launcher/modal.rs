@@ -392,6 +392,13 @@ fn boop_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Frien
         widgets::text_truncated(&p, pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(cx.snap.account.connecting(), 13.0).color(theme::fg_2()), r.width() - 30.0);
         return;
     }
+    if reach == Reach::SignIn && states::connected(&state.data).is_some() {
+        // Stream V: connected through VRCX / VRCNext, the column's one line offers the sign-in; here only what it is for.
+        widgets::icon(&p, pos2(r.left() + 10.0, r.center().y), icons::INFO, 15.0, theme::fg_3());
+        let t = tr("Boops and invite requests need your VRChat sign-in in N4N0.");
+        widgets::text_truncated(&p, pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(t, 13.0).color(theme::fg_3()), r.width() - 30.0);
+        return;
+    }
     if reach == Reach::SignIn {
         widgets::icon(&p, pos2(r.left() + 10.0, r.center().y), icons::INFO, 15.0, theme::BLUE);
         let t = tr("Sign in to VRChat to boop and ask for invites.");

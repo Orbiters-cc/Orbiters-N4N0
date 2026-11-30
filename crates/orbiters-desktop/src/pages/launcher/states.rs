@@ -42,7 +42,13 @@ pub fn request(state: &LauncherState, friend: &Friend, sent_at: Option<f64>, clo
     if !state.possible.request_invite {
         // (Only who can be asked will have it.)
         let there = friend.presence == Presence::InGame && !matches!(friend.whereabouts, Whereabouts::Website | Whereabouts::Offline);
-        return if state.kept.is_none() { Reach::SignIn } else if there { Reach::Waiting } else { Reach::NotNow };
+        // A copy (VRCX / VRCNext): asking needs the sign-in, said on the button of who could be asked alone.
+        return match (state.kept.is_none(), there) {
+            (true, true) => Reach::SignIn,
+            (true, false) if !matches!(state.source, Source::Database { .. }) => Reach::SignIn,
+            (false, true) => Reach::Waiting,
+            _ => Reach::NotNow,
+        };
     }
     if sent_at.is_some_and(|at| clock - at < SENT_FOR) || notice_sent(state, friend, SentKind::RequestInvite) {
         return Reach::Sent;
@@ -217,6 +223,23 @@ pub enum Live {
     Nothing,
 }
 
+/// The app whose copy the list is, its name as people know it.
+pub fn app_name(app: orbiters_core::launcher::DatabaseApp) -> &'static str {
+    match app {
+        orbiters_core::launcher::DatabaseApp::Vrcx => "VRCX",
+        orbiters_core::launcher::DatabaseApp::VrcNext => "VRCNext",
+    }
+}
+
+/// N4N0 is connected to VRChat through VRCX or VRCNext (stream V): the list is that app's copy and the app runs and keeps
+/// writing it, so it follows VRChat as closely as its files. The sign-in prompts give way to one quiet line then.
+pub fn connected(state: &LauncherState) -> Option<orbiters_core::launcher::DatabaseApp> {
+    match state.source {
+        Source::Database { app, following: true, .. } => Some(app),
+        _ => None,
+    }
+}
+
 pub fn live(state: &LauncherState) -> Live {
     match state.source {
         Source::SignedIn { .. } => Live::SignedIn,
@@ -282,12 +305,17 @@ mod tests {
     #[test]
     fn a_database_copy_asks_for_the_sign_in_instead_of_dead_buttons() {
         let mut s = sample();
-        s.source = Source::Database { app: DatabaseApp::Vrcx, read_at: NOW - 60 };
+        s.source = Source::Database { app: DatabaseApp::Vrcx, read_at: NOW - 60, following: false, account: String::new() };
         s.possible = Possible { play: true, ..Default::default() };
         assert_eq!(live(&s), Live::Copy);
         assert_eq!(request(&s, &s.friends[0], None, 0.0, NOW), Reach::SignIn);
         assert_eq!(boop(&s, &s.friends[0], None, 0.0, NOW), Reach::SignIn);
         assert_eq!(play(&s), PlayState::Ready, "playing needs no sign-in");
+        assert_eq!(connected(&s), None, "a copy nobody writes now is not a connection");
+        s.source = Source::Database { app: DatabaseApp::Vrcx, read_at: NOW - 60, following: true, account: String::new() };
+        assert_eq!(connected(&s), Some(DatabaseApp::Vrcx));
+        let offline = s.friends.iter().find(|f| f.presence == Presence::Offline).unwrap().clone();
+        assert_eq!(request(&s, &offline, None, 0.0, NOW), Reach::NotNow, "no disabled Request for someone who could not be asked anyway");
     }
 
     fn on(profile: u32, running: Option<LaunchMode>, starting: Option<LaunchMode>) -> GameProfile {

@@ -61,6 +61,41 @@ pub(crate) fn vrcnext_dir() -> Option<PathBuf> {
     roaming().map(|d| d.join("VRCNext"))
 }
 
+/// The VRChat sign-in VRCX saved in its own database (`cookies`, key `default`: base64 of a JSON list of .NET cookies,
+/// read only, never written): the `auth` and `twoFactorAuth` cookies of `api.vrchat.cloud` that have not expired. Read
+/// only when the person presses "Use my VRCX sign-in"; the values go nowhere but [`crate::vrchat_api::Client::adopt`].
+pub fn vrcx_session() -> Option<crate::vrchat_api::Borrowed> {
+    let db = open(&vrcx_db()?)?;
+    let _ = db.busy_timeout(std::time::Duration::from_millis(500));
+    let value: String = db.query_row("SELECT value FROM cookies WHERE key = 'default'", [], |r| r.get(0)).ok()?; // i18n: not shown (SQL)
+    vrcx_cookies(&value)
+}
+
+/// [`vrcx_session`] on the stored value.
+pub fn vrcx_cookies(stored: &str) -> Option<crate::vrchat_api::Borrowed> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let bytes = STANDARD.decode(stored.trim()).ok()?;
+    let list: Vec<serde_json::Value> = serde_json::from_slice(&bytes).ok()?;
+    let mut auth = String::new();
+    let mut two_factor = String::new();
+    for cookie in &list {
+        let text = |k: &str| cookie.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
+        let domain = text("Domain").trim_start_matches('.'); // i18n: not shown (VRCX's JSON keys)
+        if !(domain == "vrchat.cloud" || domain.ends_with(".vrchat.cloud") || domain == "vrchat.com" || domain.ends_with(".vrchat.com")) {
+            continue;
+        }
+        if cookie.get("Expired").and_then(serde_json::Value::as_bool) == Some(true) {
+            continue;
+        }
+        match text("Name") { // i18n: not shown (VRCX's JSON keys)
+            "auth" => auth = text("Value").to_string(), // i18n: not shown (VRCX's JSON keys)
+            "twoFactorAuth" => two_factor = text("Value").to_string(), // i18n: not shown (VRCX's JSON keys)
+            _ => {}
+        }
+    }
+    (!auth.is_empty()).then(|| crate::vrchat_api::Borrowed::of(&auth, &two_factor))
+}
+
 /// The account VRCX last signed in with.
 pub(crate) fn vrcx_account(db: &Connection) -> Option<String> {
     db.query_row("SELECT value FROM configs WHERE key = 'config:lastuserloggedin'", [], |r| r.get::<_, String>(0)).ok().filter(|id| is_user_id(id)) // i18n: not shown (SQL)
@@ -144,6 +179,21 @@ fn vrcx_friends(db: &Connection, account: &str) -> BTreeSet<String> {
     let table = format!("{}_friend_log_current", vrcx_table_prefix(account));
     let Ok(mut q) = db.prepare(&format!("SELECT user_id FROM \"{table}\"")) else { return BTreeSet::new() }; // i18n: not shown (SQL)
     q.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().filter(|id| is_user_id(id)).collect()).unwrap_or_default()
+}
+
+/// The account VRCNext uses now: its `settings.json`'s active account (`ActiveAccountId` → that account's `UserId`), else
+/// its one profile folder. Nothing else of that file is read.
+pub(crate) fn vrcnext_account(dir: &Path) -> Option<String> {
+    let bytes = std::fs::read(dir.join("settings.json")).ok();
+    let settings: Option<serde_json::Value> = bytes.as_deref().map(|b| b.strip_prefix(&[0xEF_u8, 0xBB, 0xBF][..]).unwrap_or(b)).and_then(|b| serde_json::from_slice(b).ok());
+    let active = settings.as_ref().and_then(|s| {
+        let id = s.get("ActiveAccountId")?.as_str()?;
+        s.get("Accounts")?.as_array()?.iter().find(|a| a.get("AccountId").and_then(serde_json::Value::as_str) == Some(id))?.get("UserId")?.as_str().map(str::to_string)
+    });
+    active.filter(|id| is_user_id(id)).or_else(|| match vrcnext_accounts(dir).as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    })
 }
 
 /// VRCNext keeps one profile folder per account it signed in with.
@@ -295,6 +345,23 @@ fn choose(log_account: Option<&str>, vrcx: Option<&str>, next: &[String]) -> Opt
 
 #[cfg(test)]
 mod tests {
+    /// VRCX's stored cookies (invented values): the two of VRChat's API, not expired ones nor another site's.
+    #[test]
+    fn vrcxs_stored_sign_in_gives_its_two_cookies() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let list = serde_json::json!([
+            {"Name": "auth", "Value": "authcookie_test", "Domain": "api.vrchat.cloud", "Expired": false},
+            {"Name": "twoFactorAuth", "Value": "tfa_test", "Domain": "api.vrchat.cloud", "Expired": false},
+            {"Name": "auth", "Value": "elsewhere", "Domain": "example.com", "Expired": false}
+        ]);
+        let b = vrcx_cookies(&STANDARD.encode(list.to_string())).unwrap();
+        assert_eq!((b.auth.as_str(), b.two_factor_auth.as_str()), ("authcookie_test", "tfa_test"));
+        assert_eq!(format!("{b:?}"), "Borrowed(hidden)");
+        let expired = serde_json::json!([{"Name": "auth", "Value": "x", "Domain": "api.vrchat.cloud", "Expired": true}]);
+        assert!(vrcx_cookies(&STANDARD.encode(expired.to_string())).is_none());
+        assert!(vrcx_cookies("not base64 !").is_none());
+    }
+
     use super::*;
 
     #[test]

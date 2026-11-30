@@ -88,10 +88,12 @@ fn mine(s: &Snapshot) -> Option<String> {
     (s.vrchat.running).then(|| w.world_id.clone().zip(w.instance.clone()).map(|(a, b)| format!("{a}:{b}"))).flatten()
 }
 
-/// The VRChat account whose live list is on show (a copy read from VRCX or VRCNext is not live: nothing is watched on it).
+/// The VRChat account whose live list is on show: signed in here, or VRCX's / VRCNext's copy while that app runs and
+/// writes it (stream V: it follows VRChat as closely as their files). A copy nobody writes now is not watched.
 fn live_account(s: &Snapshot) -> Option<&str> {
     match &s.launcher.source {
         Source::SignedIn { user_id, .. } if !user_id.is_empty() => Some(user_id),
+        Source::Database { following: true, account, .. } if !account.is_empty() => Some(account),
         _ => None,
     }
 }
@@ -404,6 +406,20 @@ mod tests {
         assert!(ctl.view().friend_watch.watches.is_empty());
         let kept: Kept = serde_json::from_str(&std::fs::read_to_string(file()).unwrap()).unwrap();
         assert!(kept.watches.is_empty(), "the file follows");
+        // Stream V: no sign-in here, VRCX runs and writes its copy of the same account: the alert fires from it; a copy
+        // nobody writes now watches nothing.
+        let copy = |ctl: &Controller, status: Vrc, following: bool| {
+            ctl.update(|s| {
+                s.launcher.source = Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, read_at: 0, following, account: "usr_me".into() };
+                s.launcher.friends = vec![friend(status)].into();
+            });
+        };
+        copy(&ctl, Vrc::AskMe, true);
+        ctl.friend_watch_add("Kira", When::JoinMe, false).unwrap();
+        copy(&ctl, Vrc::JoinMe, false);
+        assert!(crate::system_notice::take_shown().is_empty(), "a copy VRCX no longer writes says nothing of now");
+        copy(&ctl, Vrc::JoinMe, true);
+        assert_eq!(crate::system_notice::take_shown().len(), 1, "VRCX's live copy fires it");
         let _ = std::fs::remove_file(file());
     }
 }

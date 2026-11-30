@@ -141,6 +141,14 @@ pub enum Command {
     SignOut,
     Cancel,
     Resume,
+    /// Stream V, the person's own press of "Use my VRCX sign-in": the VRChat sign-in VRCX saved on this computer is read
+    /// in the service (never through the window), checked with VRChat once and kept in N4N0's own sealed session store.
+    UseVrcx,
+}
+
+/// VRCX's saved sign-in ([`orbiters_core::vrchat_accounts::vrcx_session`]); never the person's in tests.
+fn vrcx_session() -> Option<orbiters_core::vrchat_api::Borrowed> {
+    if cfg!(test) { None } else { orbiters_core::vrchat_accounts::vrcx_session() }
 }
 /// How often Orbiters is asked again whether this Orbiters account may use its VRChat sign-in (r20: was three hours, with
 /// the session dropped and read again each time).
@@ -719,7 +727,7 @@ impl Controller {
             // The person's own sign-in or "Try again": the saved session is theirs to read now.
             rt.restored = true;
             // A sign-out (or another sign-in) makes any cache write begun before it moot.
-            if matches!(command, Command::SignOut | Command::SignIn { .. } | Command::Cancel) {
+            if matches!(command, Command::SignOut | Command::SignIn { .. } | Command::Cancel | Command::UseVrcx) {
                 rt.cache_generation += 1;
             }
             (rt.client.clone(), rt.generation)
@@ -731,7 +739,7 @@ impl Controller {
             let login = &self.view().vrchat_login;
             login.user.as_ref().or(login.known.as_ref()).map(|u| u.id.clone())
         };
-        let replacing_session = matches!(&command, Command::SignOut | Command::SignIn { .. } | Command::Cancel);
+        let replacing_session = matches!(&command, Command::SignOut | Command::SignIn { .. } | Command::Cancel | Command::UseVrcx);
         self.publish_login(&stamp, |st, _| {
             if replacing_session { st.user = None; st.picture = None; st.methods.clear(); }
             st.revision = st.revision.wrapping_add(1);
@@ -743,6 +751,8 @@ impl Controller {
             let mut c = client.locked();
             let signing_in = matches!(command, Command::SignIn { .. });
             let signing_out = matches!(command, Command::SignOut);
+            let adopting = matches!(command, Command::UseVrcx);
+            let mut none_saved = false;
             let mut signed_out = None;
             let mut result = match command {
                 Command::SignIn { username, password } => c.sign_in(username.trim(), &password.0).map(Some),
@@ -753,6 +763,13 @@ impl Controller {
                 }),
                 Command::Cancel => c.cancel_login().map(|_| None),
                 Command::Resume => c.resume(),
+                Command::UseVrcx => match vrcx_session() {
+                    Some(borrowed) => c.adopt(borrowed).map(Some),
+                    None => {
+                        none_saved = true;
+                        Err(Error::Unauthorized)
+                    }
+                },
             };
             let picture = if let Ok(Some(Login::SignedIn(u))) = &result {
                 if !u.picture().is_empty() {
@@ -814,6 +831,8 @@ impl Controller {
             let clear_session = forgotten || matches!(result, Err(Error::Unauthorized));
             let result = match result {
                 Err(Error::Unauthorized) if signing_in => Err(tr("The username or password was not accepted by VRChat.").to_string()),
+                Err(Error::Unauthorized) if none_saved => Err(tr("VRCX has no VRChat sign-in saved on this computer: sign in here, or in VRCX first.").to_string()),
+                Err(Error::Unauthorized) if adopting => Err(tr("VRChat did not accept VRCX's saved sign-in (it may have ended): sign in here, or in VRCX again.").to_string()),
                 Err(Error::Unauthorized) => Err(ended_text(ended.as_ref())),
                 // Not done at all (Orbiters stopped the use of it meanwhile): still signed in here, said so.
                 Err(_) if signing_out => Err(tr("The saved VRChat session could not be removed. Try signing out again.").into()),

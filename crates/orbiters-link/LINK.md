@@ -12,10 +12,11 @@ encrypted mailbox and direct messages) is stream F's; this crate uses it only to
   `EndpointId`/`EndpointAddr`), and the stream-affinity API this crate relies on is new in 1.x.
 - **MSRV 1.91** (ours: 1.99). **Licence MIT OR Apache-2.0** (iroh, noq, iroh-relay, n0-*), as the rest of the
   dependencies it brings (checked by `scripts/third_party_licenses.py`).
-- Features: `default-features = false`, `tls-ring` (ring, as the rest of the workspace) and `portmapper`. Off: `metrics`
-  (counters we do not read), `fast-apple-datapath` (private Apple socket calls; a phone build must pass store review).
+- Features: `default-features = false`, `tls-ring` (ring, as the rest of the workspace), and `portmapper` through our
+  default feature `port-mapping` (a phone build can leave it out). Off: `metrics` (counters we do not read),
+  `fast-apple-datapath` (private Apple socket calls; a phone build must pass store review).
 - It brings 74 crates the workspace did not have (of 247 under the crate; tokio, rustls, ring, reqwest and the
-  `windows` crate were already there). Cost in binary size and at rest: "Cost" below.
+  `windows` crate were already there). Cost in program size and at rest: "Cost" below.
 
 ## What was found (iroh's 1.5 source and docs, read 2026-11-30)
 
@@ -94,6 +95,21 @@ encrypted mailbox and direct messages) is stream F's; this crate uses it only to
    disk keeps 1 GB free or nothing is written (`NoSpace`).
 7. **Lightweight**: one tokio worker thread and two blocking threads (`Background`), no polling (the LAN thread wakes on
    announcements or every 10 minutes for the day's tag; the address publisher wakes on address changes).
+
+## Cost (measured 2026-11-30, Windows 11, release profile of the workspace: thin LTO, one codegen unit, stripped)
+
+| What | Number | How |
+|---|---|---|
+| Program size added | **≈ 9.4 MB** (of which the port mapper 2.5 MB) | `examples/idle.rs` 15.39 MB against `examples/size_baseline.rs` 5.94 MB, which links the same runtime and the HTTPS stack `orbiters-desktop.exe` already has (reqwest, hyper, rustls with ring); 12.85 MB for `idle` without `port-mapping`. Built in a separate workspace that uses the crate as the desktop does (inside this workspace the crate's dev-dependencies would turn on iroh's `metrics` and `test-utils`). `orbiters-desktop.exe` is about 110 MB. |
+| An endpoint at rest | **2.7 MB** private bytes, **1.9 MB** private working set, CPU **< 0.015 %** of one core (under the timer's 15.6 ms in 107 s), 2 more threads | `idle` alone (whole process, runtime included), 20 s to settle then 107 s, `sample.ps1` (Get-Process + `Win32_PerfFormattedData_PerfProc_Process`) |
+| Two endpoints linked, at rest | **3.7 MB** private bytes, **2.7 MB** private working set, CPU **< 0.015 %** | `idle --peer`: one open connection (iroh's heartbeat keeps it) |
+| First answer on a new connection | **2.7 ms** (loopback, release); 4.1 ms (debug) | `tests/soak.rs`: mailbox read, dial, handshake, one request |
+| One request on an open connection | **0.15 ms** | soak |
+| Small requests | **≈ 46 000 a second** (5 000, 32 at a time) | soak, release |
+| Blob throughput | **≈ 200 MB/s** (200 MB with a drop at 60 MB, resumed, verified) | soak, release, loopback |
+
+On a LAN the first answer is the network's round trips (one for the QUIC handshake, one for the request) plus the
+mailbox read when the address is not yet known; not measured here (no second computer).
 
 ## What a relay or a third party can observe, by mode
 

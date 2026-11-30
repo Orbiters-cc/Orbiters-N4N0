@@ -3,7 +3,8 @@
 //!
 //! Without `--network` it listens on loopback only (no firewall prompt). `--peer` starts a second device in the same
 //! process, approved by the first, and keeps one connection open between them (the cost of a linked, idle pair).
-//! Prints its process id, so a sampler can read its CPU time and private bytes.
+//! Prints its process id, so a sampler can read its CPU time and private bytes. For sizes, build it from a workspace of its
+//! own that depends on this crate (here the crate's dev-dependencies turn on iroh's `metrics` and `test-utils`).
 
 use orbiters_link::memory::{FixedCost, MemoryBoard, MemoryPeers, NoBlobs};
 use orbiters_link::{device_id_of, Bind, Config, Handlers, Link, Reply};

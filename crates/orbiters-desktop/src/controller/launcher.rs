@@ -487,7 +487,7 @@ impl MacMachine {
             // Said to the program too, which checks it against the session it starts with: no other account between the two.
             match self.start_home(HomeLaunch { args, destination: launch.place(), ..launch.clone() }, steam) {
                 Ok(()) => return Ok(()),
-                Err(super::obelisk_cli::Refused::Wait(wait)) if wait <= Duration::from_secs(100) => std::thread::sleep(wait + Duration::from_secs(1)),
+                Err(super::obelisk_cli::Refused::Wait(wait) | super::obelisk_cli::Refused::Settling(wait)) if wait <= Duration::from_secs(100) => std::thread::sleep(wait + Duration::from_secs(1)),
                 Err(refused) => return Err(refused.words()),
             }
         }

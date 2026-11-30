@@ -41,7 +41,8 @@
   effect. The Mac's game is `controller/bridge_mac.rs`: only its own launch (launch id, Game session UUID, launcher birth, the log
   whose `Arg:` lines name its link) is ever read, looked at or closed; Home's VRChat is the person's. It starts through the start
   Home's Play shares (`obelisk_cli::Play`: one at a time, reserved by the bridge before it makes an instance, none within 80 s
-  of an early end, by this run's exit, a deadline on the boot clock (`kern.bootsessionuuid`) and the engine's records; a record
+  of an early end (one the player quit, by its own log, picture and exit code, is no failure and its wait is said as closing:
+  `obelisk_cli::early_end`), by this run's exit, a deadline on the boot clock (`kern.bootsessionuuid`) and the engine's records; a record
   that cannot be read holds starts 80 s from first sight, then is history, except the current session's, which Home names with a
   **Set aside** button: never a lock for ever, never "nothing"; one slot for the computer, a lock beside the gate's file, held from
   before the gate is read again and the start decided until how its game ended is known and kept, also against this very N4N0, and

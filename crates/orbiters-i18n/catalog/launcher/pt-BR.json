@@ -83,5 +83,8 @@
   "VRChat did not quit in time: quit it yourself, then press Play.": "O VRChat não fechou a tempo: feche-o você mesmo e depois toque em Jogar.",
   "VRChat draws again, or is no longer the one Home started: nothing was done.": "O VRChat voltou a mostrar imagem, ou não é mais o que o Início iniciou: nada foi feito.",
   "VRChat is starting again.": "O VRChat está iniciando de novo.",
-  "This place was made for another VRChat account: choose another one.": "Este lugar foi criado para outra conta do VRChat: escolha outro."
+  "This place was made for another VRChat account: choose another one.": "Este lugar foi criado para outra conta do VRChat: escolha outro.",
+  "VRChat closed a moment ago: it can be started again in {seconds} s.": "O VRChat fechou há um instante: ele poderá ser iniciado de novo em {seconds} s.",
+  "VRChat closed.": "O VRChat fechou.",
+  "VRChat closed shortly after it started.": "O VRChat fechou logo depois de iniciar."
 }

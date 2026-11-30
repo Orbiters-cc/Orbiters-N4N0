@@ -37,6 +37,8 @@ every crate built into the programs, and of the native libraries next to them, a
 | flate2 | MIT OR Apache-2.0 |
 | sha2 (RustCrypto) | MIT OR Apache-2.0 |
 | socket2 | MIT OR Apache-2.0 |
+| iroh, iroh-base, iroh-relay (client), iroh-dns, noq, n0-future, n0-watcher, netwatch, portmapper (n0; the link between a member's own devices, `orbiters-link`) | MIT OR Apache-2.0 |
+| ed25519-dalek, curve25519-dalek (dalek-cryptography), blake3, postcard | BSD-3-Clause, BSD-3-Clause, CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception, MIT OR Apache-2.0 |
 | if-addrs | MIT OR BSD-3-Clause |
 | rayon, fastrand (the reconstruction; rayon also the photo editor) | MIT OR Apache-2.0, Apache-2.0 OR MIT |
 | zune-jpeg, zune-core (N4N0's thumbnails) | MIT OR Apache-2.0 OR Zlib |

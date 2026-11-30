@@ -1267,6 +1267,8 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
     }
 
     let settings = Settings::load();
+    // The direct link between the member's own devices: off unless the experimental setting is on (`device_link.rs`).
+    let _device_link = crate::device_link::start_if_enabled(&settings);
     std::fs::create_dir_all(&settings.sessions_dir).or_log("a folder could not be made");
     std::fs::create_dir_all(&settings.raw_captures_dir).or_log("a folder could not be made");
     let ctl = Controller::new(settings);

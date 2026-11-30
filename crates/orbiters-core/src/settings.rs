@@ -258,6 +258,9 @@ pub struct ExperimentalSettings {
     /// The developer VR sandbox's folder (`tools/vr-sandbox` of a checkout of this repository, with Python and psutil), for the
     /// bridge's VR sessions (`open_session` with `vr`, docs/vrchat-bridge.md): empty, none. Not shown in Settings.
     pub vrchat_bridge_vr_sandbox: String,
+    /// The direct link between this member's own devices (crate `orbiters-link`, its `LINK.md`): off, and not shown in
+    /// Settings, until the device list and its approval (sync stream F) are wired to it. Until then it admits nobody.
+    pub device_link: bool,
 }
 
 /// The sound devices Windows uses by default while SteamVR runs: set for all three of Windows' roles (console,

@@ -25,6 +25,9 @@ orbiters-n4n0 = { workspace = true }
 orbiters-update = { workspace = true, features = ["net"] }
 orbiters-reconstruct = { workspace = true }
 orbiters-translate = { workspace = true }
+# My devices: the device key, the sync key and the encrypted mailbox (controller/devices.rs).
+orbiters-sync = { workspace = true }
+zeroize = "1"
 bytemuck = { workspace = true }
 orbiters-openvr = { workspace = true }
 orbiters-smooth = { workspace = true }
@@ -82,6 +85,7 @@ objc2-core-foundation = { version = "0.3", features = ["CFCGTypes", "CFString"] 
 
 [dev-dependencies]
 orbiters-core = { workspace = true, features = ["test-support"] }
+orbiters-sync = { workspace = true, features = ["fake"] }
 dirs = { workspace = true }
 # Reads back the SPZ files Export writes (version 3: one gzip stream).
 flate2 = { workspace = true }

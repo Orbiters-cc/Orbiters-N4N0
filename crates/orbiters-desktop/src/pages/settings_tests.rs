@@ -1002,6 +1002,7 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
     let sources = [
         include_str!("settings.rs"),
         include_str!("settings_n4n0.rs"),
+        include_str!("settings_devices.rs"),
         include_str!("vr_audio.rs"),
         include_str!("mic.rs"),
         include_str!("mic_grid.rs"),

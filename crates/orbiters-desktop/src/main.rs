@@ -25,6 +25,7 @@ mod capture_picture;
 mod controller;
 mod coverage_window;
 mod device;
+mod devices;
 mod drag_out;
 mod drop_link;
 mod gpu;

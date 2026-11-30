@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 mod dashboard;
+mod devices;
 mod floating;
 mod orbit;
 mod gallery_layouts;
@@ -2617,6 +2618,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     launcher_real::append(&mut scenarios);
     // REQUEST21 2: Settings in sub-tabs, with its search.
     settings_r21::append(&mut scenarios);
+    // Stream F of 2026-11-30: Settings, My devices.
+    devices::append(&mut scenarios);
     appearance::append(&mut scenarios);
     avatar_gun::append(&mut scenarios);
     // REQUEST20 4: Previous instances' Invite me answered: sent from the person's own VRChat account, the instance closed,
@@ -2864,7 +2867,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 app.open_capture(part, t);
             }
             if sc.page == Page::Settings {
-                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t);
+                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t);
             }
             if sc.name.starts_with("avatar-gun") {
                 avatar_gun::stage(&ctx, &mut app, sc.name);

@@ -263,6 +263,8 @@ pub struct Controller {
     avatar_gun: Mutex<avatar_gun::Runtime>,
     /// Friend alerts (controller/friend_watch.rs): read once, the alerts' numbers, the one held back.
     friend_watch: Mutex<friend_watch::Runtime>,
+    /// My devices (controller/devices.rs): the replica of this device, what waits to be written, the stream's number.
+    devices: Mutex<devices::Runtime>,
     world_favorites: Mutex<world_favorites::Runtime>,
     shared_view: Mutex<shared_view::SharedRuntime>,
     /// Updates of an installed app (controller/update.rs).
@@ -563,6 +565,7 @@ mod event_stream;
 mod cleanup;
 mod dolly;
 pub mod friend_watch;
+pub mod devices;
 pub mod groups;
 mod groups_ledger;
 pub(crate) mod hide_self;
@@ -710,6 +713,7 @@ impl Controller {
             calls: Mutex::new(calls::CallsRuntime::from(if cfg!(test) { 0 } else { orbiters_n4n0::unix_ms() })),
             avatar_gun: Mutex::new(avatar_gun::Runtime::default()),
             friend_watch: Mutex::new(friend_watch::Runtime::default()),
+            devices: Mutex::new(devices::Runtime::default()),
             world_favorites: Mutex::new(world_favorites::Runtime::default()),
             shared_view: Mutex::new(shared_view::SharedRuntime::default()),
             updates: Mutex::new(update::UpdateRuntime::default()),
@@ -817,6 +821,7 @@ impl Controller {
         self.start_perf();
         self.start_calls();
         self.start_avatar_gun();
+        self.start_devices();
         self.start_shared_view();
         self.start_updates();
     }
@@ -960,6 +965,8 @@ impl Controller {
         if !(orbiters_core::slice::Slice::same(&previous.launcher, &s.launcher) && orbiters_core::slice::Slice::same(&previous.vrchat.world, &s.vrchat.world)) {
             self.friend_watch_observe(&s);
         }
+        // My devices: invites that arrived here go to the member's other devices.
+        self.devices_observe(&previous, &s);
     }
 
     pub(crate) fn update<R>(&self, f: impl FnOnce(&mut Snapshot) -> R) -> R {
@@ -2702,6 +2709,7 @@ impl Controller {
         self.kept_save(true);
         self.calls_stop();
         self.stop_avatar_gun();
+        self.stop_devices();
         self.put_vrchat_back();
         // Stopped outside the lock: stopping waits for the receiving thread.
         let osc = self.osc.locked().take();

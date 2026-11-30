@@ -114,6 +114,19 @@ pub struct Settings {
     /// The avatar gun (contracts `Docs/avatar-gun.md`): who may change this player's avatar with one, and the avatar this
     /// player's own gun is loaded with.
     pub avatar_gun: AvatarGunSettings,
+    /// One Orbiters account, several apps that work as one (contracts `Docs/n4n0-devices.md`, Settings, My devices).
+    pub devices: DevicesSettings,
+}
+
+/// This app among the member's devices.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DevicesSettings {
+    /// This app joins the member's devices: what is put away or received on one shows on the others. Off until switched on
+    /// (stream F of 2026-11-30: it stays off by default until its security review).
+    pub sync: bool,
+    /// This device's name as the member chose it (empty: the computer's name).
+    pub name: String,
 }
 
 /// Who may change this player's avatar with an avatar gun (contracts `Docs/avatar-gun.md`, `avatar_gun.allow`).
@@ -1003,6 +1016,7 @@ impl Default for Settings {
             mismatch: MismatchSettings::default(),
             launch: crate::vrchat_launch::LaunchSettings::default(),
             avatar_gun: AvatarGunSettings::default(),
+            devices: DevicesSettings::default(),
         }
     }
 }

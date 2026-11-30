@@ -148,7 +148,14 @@ impl Controller {
         }
     }
 
+    /// Keeps the watches changed here, and tells the member's other devices (My devices).
     fn friend_watch_save(&self, watches: &[Watch]) {
+        self.friend_watch_keep(watches);
+        self.devices_watches(watches);
+    }
+
+    /// Keeps the watches (as another device changed them: nothing is told back).
+    pub(super) fn friend_watch_keep(&self, watches: &[Watch]) {
         let kept = Kept { watches: watches.to_vec() };
         let written = serde_json::to_vec_pretty(&kept).map_err(std::io::Error::other).and_then(|bytes| {
             if let Some(dir) = file().parent() {

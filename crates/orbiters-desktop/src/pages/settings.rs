@@ -42,6 +42,8 @@ pub struct State {
     mic_grid: super::mic_grid::State,
     /// "Sign out" was pressed once: it asks before signing every tool out.
     confirm_sign_out: bool,
+    /// My devices: the name as typed, what asks before it is done.
+    devices: super::settings_devices::DevicesUi,
     /// Whether Windows starts the app: read when the page opens (on the visit it was read), set at once by its switch
     /// while the registry is written.
     windows_start: Option<bool>,
@@ -828,6 +830,10 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
             });
             place(&mut m, c, 2, mark("VRChat account"), |ui| {
                 vrchat_account(ui, cx, &mut state.vrchat);
+                false
+            });
+            place(&mut m, c, 3, mark("My devices"), |ui| {
+                super::settings_devices::card(ui, cx, 3, &mut state.devices);
                 false
             });
         }

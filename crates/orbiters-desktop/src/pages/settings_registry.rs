@@ -311,6 +311,9 @@ pub static ENTRIES: &[Entry] = &[
         .rows(&[mark("Username"), mark("Password"), mark("Authenticator code"), mark("Email code"), mark("Recovery code")])
         .gate(Gate::VrchatLogin)
         .whole().controls(&["vrchat-username", "vrchat-factor-code", mark("Show the password"), mark("Hide the password")]),
+    e("account.devices", Account, mark("My devices"), mark("Use my devices together"), super::settings_devices::WHAT_SERVER_READS, mark("devices computers laptop phone sync together approve add code remove start over key"))
+        .rows(&[mark("Use my devices together"), mark("This device's name"), mark("Waiting to be added"), mark("Start over"), mark("Try again")])
+        .controls(&["devices-sync", "devices-name"]),
     // Appearance.
     e("appearance.reset", Appearance, appearance::PREVIEW, appearance::RESET, mark("The colors, the font, the size and the background, as they were."), mark("default theme restore original undo")).controls(&[mark("Reset")]),
     e("appearance.palette", Appearance, appearance::COLOURS, mark("Palette"), mark("The surfaces, the accent and the background's colors together."), mark("theme color scheme dark Aurora Ember Lagoon Daydream")).controls(&["appearance-palette"]),
@@ -555,6 +558,16 @@ pub static ACTIONS: &[(&str, &str)] = &[
     // Signing in to VRChat: the form's steps and what follows a failure.
     (mark("VRChat account"), mark("Sign in to VRChat")),
     (mark("VRChat account"), mark("Signing in…")),
+    // My devices: renaming, adding, refusing, removing and starting over are presses, not choices kept.
+    (mark("My devices"), mark("Save")),
+    (mark("My devices"), mark("Try again")),
+    (mark("My devices"), mark("Cancel")),
+    (mark("My devices"), mark("Add")),
+    (mark("My devices"), mark("Refuse")),
+    (mark("My devices"), mark("Remove")),
+    (mark("My devices"), mark("Remove it")),
+    (mark("My devices"), mark("Start over")),
+    (mark("My devices"), mark("Start over here")),
     (mark("VRChat account"), mark("Sign out")),
     (mark("VRChat account"), mark("Signing out…")),
     (mark("VRChat account"), "vrchat-factor-method"),

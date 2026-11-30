@@ -557,7 +557,7 @@ mod tests {
         let records = parse(&std::fs::read_to_string(&path).unwrap());
         let truth = truth(&records).expect("a truth: the camera out, walks and turns marked");
         let mut out = String::new();
-        let mut estimates: Vec<(String, Tuning, bool)> = vec![("3D view before (turning stick only)".into(), turn_only(), false), ("live translation's estimate before".into(), Tuning::before(), false), ("outside only, now".into(), Tuning::default(), false), ("with VRChat's camera, now".into(), Tuning::default(), true)];
+        let mut estimates: Vec<(String, Tuning, bool)> = vec![("3D view before (turning stick only)".into(), turn_only(), false), ("live translation's estimate before".into(), Tuning::before(), false), ("outside only, now".into(), Tuning { anchor: false, ..Tuning::default() }, false), ("with VRChat's camera, now".into(), Tuning { anchor: false, ..Tuning::default() }, true), ("with N4N0 on the avatar, camera closed".into(), Tuning::default(), false)];
         // More to try, without building again: `ORBITERS_MOTION_TUNINGS=[["name", {"turns_per_s": 1.9}, false], ...]` (what a tuning leaves out is the default's).
         if let Ok(more) = std::env::var("ORBITERS_MOTION_TUNINGS") {
             estimates.extend(serde_json::from_str::<Vec<(String, Tuning, bool)>>(&more).expect("ORBITERS_MOTION_TUNINGS"));

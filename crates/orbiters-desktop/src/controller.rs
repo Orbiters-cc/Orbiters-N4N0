@@ -227,6 +227,8 @@ pub struct Controller {
     /// The overlay shows a 3D capture that follows VRChat's world (`ToService::WorldMotion`): how the player moves is
     /// forwarded to it, as for live translation.
     world_motion: AtomicBool,
+    /// N4N0's world anchor on the avatar, held while a capture follows the world (controller/world_anchor.rs).
+    world_anchor: Mutex<world_anchor::AnchorRuntime>,
     /// What the FPS booster holds back, and all it keeps here (controller/booster.rs).
     pub(crate) booster: booster::Hub,
     /// Why a session's last reconstruction failed, for the VRChat bridge: a toast reaches no agent.
@@ -606,6 +608,7 @@ pub mod explorer;
 mod shared_view;
 pub mod shared_inbox;
 mod window_rest;
+mod world_anchor;
 mod world_captures;
 mod world_feedback;
 pub mod world_favorites;
@@ -688,6 +691,7 @@ impl Controller {
             travel: Mutex::new(None),
             bridge_holds_reconstructions: AtomicBool::new(false),
             world_motion: AtomicBool::new(false),
+            world_anchor: Mutex::default(),
             booster: Default::default(),
             reconstruction_failures: Mutex::default(),
             maps_mine: Mutex::new(None),
@@ -1875,6 +1879,7 @@ impl Controller {
     /// The overlay shows (or no longer shows) a 3D capture that follows VRChat's world: how the player moves is forwarded to it.
     pub fn set_world_motion(self: &Shared, on: bool) {
         self.world_motion.store(on, Ordering::Relaxed);
+        self.world_anchor_wanted(on);
     }
 
     pub fn set_overlay_connected(self: &Shared, connected: bool) {
@@ -2007,6 +2012,10 @@ impl Controller {
         for event in events.drain(..) {
             if translating {
                 match &event {
+                    OscEvent::Parameter { name, value: OscValue::Float(v) } if name.starts_with(orbiters_translate::motion::ANCHOR_PREFIX) => {
+                        locomotion.push((name.clone(), *v));
+                        self.world_anchor_reading(*v);
+                    }
                     OscEvent::Parameter { name, value } if LOCOMOTION.contains(&name.as_str()) => match value {
                         OscValue::Float(v) => locomotion.push((name.clone(), *v)),
                         OscValue::Bool(b) => locomotion.push((name.clone(), *b as u8 as f32)),
@@ -2046,6 +2055,7 @@ impl Controller {
                     messages.push((format!("{PARAMETERS_PREFIX}{name}"), vec![value]));
                 }
                 OscEvent::AvatarChanged { id } => {
+                    self.world_anchor_avatar_changed();
                     self.invalidate_kit(Some(id.clone()));
                     invalidated = Some(id.clone());
                     self.on_avatar_changed();
@@ -2083,9 +2093,7 @@ impl Controller {
             }
         }
         if !locomotion.is_empty() {
-            let mut subs = self.subscribers.locked();
-            // Only the readers that show things (the overlay, a window): the tray's mailbox would only keep them.
-            subs.retain(|m| !m.shows_notices() || m.post(ToClient::Locomotion { values: locomotion.clone() }));
+            self.post_locomotion(locomotion);
         }
         self.on_osc_after(messages, at_ns, invalidated);
         if went_off {

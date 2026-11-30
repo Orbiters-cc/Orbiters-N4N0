@@ -355,10 +355,6 @@ impl Locomotion {
                 }
                 let steady_for = self.walk_steady_since.map_or(0.0, |t| input.now - t);
                 let mut speed = model_speed * self.world_speed;
-                // Against a wall from the start, VRChat's speed never rises (it rises to half the push's within a quarter of a second).
-                if said.is_some_and(|v| held > 0.25 && v < 0.15 * speed) {
-                    speed = said.unwrap_or(0.0);
-                }
                 // VRChat's speed holding still (within 2 % for a fifth of a second): it caught up with the push.
                 let level = said.is_some_and(|v| self.said_last.is_some_and(|l| (v - l).abs() <= 0.02 * l.max(0.1)));
                 if !level {

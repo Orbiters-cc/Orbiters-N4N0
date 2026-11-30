@@ -302,9 +302,13 @@ Settings' "A 3D capture stays in VRChat's world" is on (`orbit.immersive_turn`, 
 service for what VRChat says over OSC (`ToService::WorldMotion`; the avatar's `VelocityX`/`Y`/`Z`, `Grounded`,
 `Seated`, `InStation`, its eye height, its camera's `/usercamera/Pose`, `Mode` and `Flying`) and each turn works out how
 VRChat's world moved through the play space (`overlay/world_motion.rs`, `orbiters_translate::motion::Locomotion`, the
-estimate live translation already used): the walking stick's direction about the head's heading at VRChat's own speed
-(divided by the world's scale, from the avatar's eye height and the person's Player Height), VRChat's vertical speed
-(no creep while standing on the ground), the turning stick smoothly or in steps as VRChat's comfort setting says, and
+estimate live translation already used, tuned in batch 2026-11-30 on two recorded sandbox runs): the walking stick's
+direction about the head's heading (VRChat walks exactly where the head faces), at VRChat's speed for the push from
+the push to the release (`motion::stick_velocity`: run 4, strafe 2 m/s, a part push in proportion past a 0.25 dead
+zone, times the world's own speed learnt from VRChat's steady `Velocity`; a wall when that falls), divided by the
+world's scale (the avatar's eye height against the person's Player Height); VRChat's vertical speed (no creep while
+standing on the ground); the turning stick at 3.5 rad/s once pushed past 0.7 (half a push turned nothing), or in steps
+as VRChat's comfort setting says; and
 **VRChat's camera while it is out**: left alone, its panel stays where it is in the room, so its pose in the world moves
 exactly as the play space does. Between two of its poses that replaces what the sticks made of the moment: every turn,
 and once its heading in the room is learnt from the first 15 cm walked, every move without a turn, a world's movers and
@@ -316,6 +320,13 @@ the eye), so the cube's quads are turned by what the world turned since the pict
 (`View::keep_turned`): SteamVR shows a stick turn at once, where new pictures come with the next batch only. The whole
 cube turns as one, so no seam opens. A walk is left to the batches (its parallax differs with each thing's distance); a
 step or a jump redraws every face.
+
+**What VRChat's own camera taught** (2026-11-30, the sandbox's emulated player, the Orbiters test account): VRChat's
+locomotion is instant (full speed within a frame of the push, still within a frame of the release) while its
+`VelocityX`/`Z` parameters ramp over 0.4 s each way (integrating them, as live translation did, overshot every walk
+and kept walking after each stop); it sends no speed at all for walking in the room (so the world's scale cannot be
+learnt from it); a whole push of the turning stick turned 200 degrees a second (the stick model had 100), half a push
+nothing; a diagonal push walks at 27 degrees, not 45 (sideways is half as fast).
 
 **Measuring it.** `tools/vr-sandbox/world_motion_run.py` drives the sandbox's emulated player through a seeded run
 (still, walking in the room, stick walks full and half, back, a square, strafes, a diagonal, the head turned while

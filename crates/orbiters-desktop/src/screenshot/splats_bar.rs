@@ -34,10 +34,10 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
 fn paint(width: f32, actions: usize, title: &str) -> Vec<u8> {
     let ctx = egui::Context::default();
     orbiters_ui::install(&ctx);
-    // The software painter draws the overlay's whole size: the bar is drawn in its top left corner and cut out.
-    let full_size = crate::overlay::ui::SIZE;
+    // A software painter of 1024 x 640 at a pixel a point: the bar is drawn in its top left corner and cut out.
+    let full_size = vec2(1024.0, 640.0);
     let size = vec2(width.min(full_size.x), 76.0);
-    let mut sw = crate::overlay::painter();
+    let mut sw = orbiters_ui::software::Software::new(full_size.x as u32, full_size.y as u32);
     let mut image = Vec::new();
     for f in 0..3 {
         let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, full_size)), time: Some(f as f64 / 60.0), ..Default::default() };

@@ -147,9 +147,17 @@ pub struct State {
     launcher: super::launcher::State,
     /// The groups the account runs, at Home's bottom, and a group's page in Home's place (REQUEST22).
     groups: super::groups::State,
+    /// Whose Home this is for N4N0 (MENU-13): the window's (`None`), or SteamVR's dashboard tab's ([`State::in_dashboard`]).
+    holder: Option<orbiters_n4n0::MenuHolder>,
 }
 
 impl State {
+    /// Home as SteamVR's dashboard tab shows it (`crate::overlay::tab`): the same page, its scanner and friends asked for as the
+    /// tab's own.
+    pub fn in_dashboard() -> Self {
+        Self { holder: Some(orbiters_n4n0::MenuHolder::Dashboard), ..Self::default() }
+    }
+
     /// The feature's page shown on Home, if one is (the usage statistics name it).
     pub fn shown(&self) -> Option<Page> {
         self.shown.filter(|p| *p != Page::Home)
@@ -249,17 +257,17 @@ fn go_home(host: &mut MenuHost) -> Vec<Effect> {
 
 /// What Home shows on its first frame, read before it (`App::prepare`).
 pub fn prepare(ui: &Ui, cx: &mut Cx, state: &mut State) {
-    let State { host, launcher, .. } = state;
-    wired(ui.ctx(), cx, host, launcher);
+    let State { host, launcher, holder, .. } = state;
+    wired(ui.ctx(), cx, host, launcher, *holder);
     super::launcher::destinations::prepare(ui.ctx(), cx, launcher);
 }
 
 /// The launcher and the menu's host, following what the service says.
-fn wired<'h>(ctx: &egui::Context, cx: &Cx, host: &'h mut Option<MenuHost>, launcher: &mut super::launcher::State) -> &'h mut MenuHost {
+fn wired<'h>(ctx: &egui::Context, cx: &Cx, host: &'h mut Option<MenuHost>, launcher: &mut super::launcher::State, holder: Option<orbiters_n4n0::MenuHolder>) -> &'h mut MenuHost {
     launcher.wire(ctx, cx);
     let host = host.get_or_insert_with(|| {
         // What it fetches (YouTube's answers, thumbnails) asks for a frame when it arrives.
-        let mut host = MenuHost::waking(ctx.clone()).holding(orbiters_n4n0::MenuHolder::Window);
+        let mut host = MenuHost::waking(ctx.clone()).holding(holder.unwrap_or(orbiters_n4n0::MenuHolder::Window));
         host.open(cx.snap);
         host
     });
@@ -274,8 +282,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups } = state;
-    let host = wired(&ctx, cx, host, launcher);
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder } = state;
+    let host = wired(&ctx, cx, host, launcher, *holder);
     // The music card names what plays, and the music page shows it: read while one of them shows. The watch keeps
     // the readings coming between frames, and asks for one when what the page shows of them changed.
     if matches!(host.menu.page, Page::Home | Page::Music) {
@@ -1934,7 +1942,6 @@ mod tests {
         fn maps(&self) -> Option<crate::state::MapsMine> {
             None
         }
-        fn calibrated(&self, _calibration: orbiters_contracts::performance::calibration::Calibration) {}
         fn frames(&self, _chunk: crate::state::FrameChunk) {}
         fn headset(&self, _in_use: bool) {}
         fn walk_boost(&self, _strength: f32) {}

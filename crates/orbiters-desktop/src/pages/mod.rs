@@ -131,6 +131,28 @@ impl Cx<'_> {
     }
 }
 
+thread_local! {
+    static ON_DASHBOARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f`, which draws a page for SteamVR's dashboard tab (`overlay::tab`: the window's Home), on this thread.
+pub fn on_dashboard<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ON_DASHBOARD.with(|d| d.set(self.0));
+        }
+    }
+    let _restore = Restore(ON_DASHBOARD.with(|d| d.replace(true)));
+    f()
+}
+
+/// The page drawn now is in SteamVR's dashboard tab: what only someone at the desktop could use (a file dialog on the
+/// desktop's screen, which the tab's loop would also wait on) is not offered there.
+pub fn in_dashboard() -> bool {
+    ON_DASHBOARD.with(std::cell::Cell::get)
+}
+
 /// Where a page's scroll bar goes: below the title bar, which the content scrolls on under.
 pub fn below_bar(ui: &Ui, cx: &Cx) -> Rect {
     let r = ui.max_rect();

@@ -1495,7 +1495,7 @@ fn tiles(ui: &mut Ui, cx: &mut Cx, rect: Rect) {
 }
 
 /// What the session records besides the frames: avatar parameters, voice, VRChat's sound, body tracking, and the
-/// SteamVR tab with the latest T-pose calibration.
+/// latest T-pose calibration kept (made in the old SteamVR tab, before batch 1130 P).
 fn performance(ui: &mut Ui, cx: &mut Cx) {
     let snap = cx.snap;
     let capturing = snap.is_capturing();
@@ -1505,14 +1505,13 @@ fn performance(ui: &mut Ui, cx: &mut Cx) {
         let p = ui.painter().clone();
         widgets::text(&p, pos2(rect.left() + 20.0, rect.top() + 26.0), Align2::LEFT_CENTER, &Txt::caps(tr("Performance")));
         let vr = &snap.steamvr;
-        let right = match (&vr.calibration, vr.running, vr.overlay) {
+        let right = match &vr.calibration {
             _ if capturing => tr("Switches apply to the next recording").to_string(),
-            (Some(c), _, _) => tr!("T-pose: eyes at {eyes} m, hands {hands} m apart", eyes = format!("{:.2}", c.head_height_m), hands = format!("{:.2}", c.arm_span_m)),
+            Some(c) => tr!("T-pose: eyes at {eyes} m, hands {hands} m apart", eyes = format!("{:.2}", c.head_height_m), hands = format!("{:.2}", c.arm_span_m)),
             // VRChat sends its head and hand poses: Mixer needs no T-pose for its sessions.
             _ if snap.vrchat.running => tr("No T-pose needed: VRChat sends its head and hand poses").into(),
-            (None, true, true) => tr("Calibrate in the Orbiters tab of SteamVR's dashboard").into(),
-            (None, true, false) => tr("SteamVR is running").into(),
-            (None, false, _) => tr("Not calibrated: start SteamVR, then calibrate in its dashboard").into(),
+            // The T-pose calibration was the old dashboard tab's (batch 1130 P): only one kept from before is said.
+            _ => String::new(),
         };
         widgets::text_truncated(
             &p,
@@ -1716,7 +1715,6 @@ pub(crate) mod tests {
         fn maps(&self) -> Option<crate::state::MapsMine> {
             None
         }
-        fn calibrated(&self, _calibration: orbiters_contracts::performance::calibration::Calibration) {}
         fn frames(&self, _chunk: crate::state::FrameChunk) {}
         fn headset(&self, _in_use: bool) {}
         fn walk_boost(&self, _strength: f32) {}

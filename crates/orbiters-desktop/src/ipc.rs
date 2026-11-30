@@ -12,7 +12,6 @@
 use orbiters_core::locks::*;
 use crate::controller::Notice;
 use crate::state::{MapsMine, Snapshot};
-use orbiters_contracts::performance::calibration::Calibration;
 use orbiters_core::settings::Settings;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -292,10 +291,6 @@ pub enum ToService {
     /// Share to … opened on a 3D capture not uploaded yet: its upload files are made while friends are chosen.
     PrepareShare {
         session: PathBuf,
-    },
-    /// A T-pose calibration taken in the overlay (`time_ns` is a shared-clock reading).
-    Calibrated {
-        calibration: Box<Calibration>,
     },
     /// N4N0: a question, the Talk button, the panel, saved videos.
     N4n0 {

@@ -1,17 +1,12 @@
-//! `--only floating`: the floating Orbiters panel and the watch as SteamVR gets them (overlay/floating), painted on the
-//! CPU: `floating-panel*.png` the tab's interface on the floating panel (no Float button) with a laser on one of its
-//! buttons and the bar under it with a laser on its handle, as they hang in the play space; `floating-bar*.png` the bar
-//! alone; `floating-watch.png` the watch closed, and open under a laser; `floating-laser.png` the beam and its dot.
-//! `settings-watch` (a window scenario): the watch's switches in Settings.
+//! `--only floating`: what hangs beside VRChat as SteamVR gets it (overlay/floating), painted on the CPU: the band's faces
+//! before the eyes, `floating-watch.png` the watch closed, and open under a laser; `floating-laser.png` the beam and its dot.
+//! `settings-watch` (a window scenario): the watch's switches in Settings. (The floating panel, the old dashboard tab's
+//! pages, went with them in batch 1130 P.)
 
-use super::{idle_snapshot, n4n0_snapshot, over_ground, with_account, Page, Scenario, StandInBody, Still};
-use crate::backend::Ctl;
-use crate::overlay::floating::{laser, panel, watch};
-use crate::overlay::ui::{OverlayUi, Page as TabPage, Surface, SIZE};
+use super::{over_ground, Page, Scenario};
+use crate::overlay::floating::{laser, watch};
 use crate::overlay::Canvas;
-use crate::state::Snapshot;
-use egui::{pos2, Event, Pos2, RawInput, Rect, ViewportId, ViewportInfo};
-use orbiters_core::settings::{FloatingSettings, Settings};
+use orbiters_core::settings::Settings;
 use orbiters_ui::offscreen::save_png;
 use std::path::Path;
 
@@ -54,39 +49,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     });
 }
 
-pub(super) fn shots(out: &Path, settings: &Settings) -> anyhow::Result<()> {
-    let sessions = crate::controller::list_sessions(&settings.sessions_dir);
-    let mut idle = idle_snapshot(settings, &sessions);
-    idle.steamvr.running = true;
-    idle.steamvr.overlay = true;
-    idle.vrchat.running = true;
-    idle.osc.vrchat_found = true;
-    let mut talking = n4n0_snapshot(&with_account(&idle, crate::state::AccountState::SignedIn { username: "Desktop Tester".into() }, None));
-    talking.vrchat.running = true;
-    // (name, snapshot, the tab's page, where the laser points on the panel).
-    let shots: [(&str, &Snapshot, TabPage, Pos2); 2] =
-        [("floating-panel", &idle, TabPage::Capture, pos2(250.0, 210.0)), ("floating-panel-n4n0", &talking, TabPage::N4n0, pos2(250.0, 330.0))];
-    for (name, snap, page, laser_at) in shots {
-        let panel_px = paint_panel(snap, page, laser_at);
-        let bar_px = paint_bar(Some(panel::BarButton::Handle), None, FloatingSettings::default().width_m);
-        let (w, h, image) = hung(&panel_px, &bar_px, FloatingSettings::default().width_m, Some(laser_at));
-        let path = out.join(format!("{name}.png"));
-        save_png(&path, &over_ground(&image, w, h))?;
-        println!("{}", path.display());
-    }
-    // The bar alone: at rest, a laser on larger, close pressed, at the smallest width (smaller dim).
-    let widths = FloatingSettings::WIDTHS;
-    for (name, hover, pressed, width) in [
-        ("floating-bar", None, None, 0.8),
-        ("floating-bar-larger", Some(panel::BarButton::Larger), None, 0.8),
-        ("floating-bar-close", Some(panel::BarButton::Close), Some(panel::BarButton::Close), 0.8),
-        ("floating-bar-smallest", Some(panel::BarButton::Smaller), None, widths[0]),
-    ] {
-        let px = paint_bar(hover, pressed, width);
-        let path = out.join(format!("{name}.png"));
-        save_png(&path, &over_ground(&px, panel::BAR_PX[0], panel::BAR_PX[1]))?;
-        println!("{}", path.display());
-    }
+pub(super) fn shots(out: &Path, _settings: &Settings) -> anyhow::Result<()> {
     // "Talk with N4N0?" before the eyes (N4N0-11): in every language, at rest and under a laser, half its time left.
     let [w, h] = crate::wake_offer::VR_PX;
     for language in orbiters_i18n::Language::ALL {
@@ -185,59 +148,6 @@ pub(super) fn shots(out: &Path, settings: &Settings) -> anyhow::Result<()> {
     save_png(&path, &over_ground(&laser_img, lw, lh))?;
     println!("{}", path.display());
     Ok(())
-}
-
-/// The floating panel's picture after a second of frames with a laser at `laser_at`, as the overlay paints it.
-fn paint_panel(snap: &Snapshot, page: TabPage, laser_at: Pos2) -> Vec<u8> {
-    let ctx = egui::Context::default();
-    orbiters_ui::install(&ctx);
-    let backend: Ctl = std::sync::Arc::new(Still);
-    let mut state = OverlayUi::default();
-    state.page = page;
-    let mut body = StandInBody { t_pose: false };
-    let mut sw = crate::overlay::painter();
-    let mut image = Vec::new();
-    for f in 0..60 {
-        let t = f as f64 / 60.0;
-        let events = if f == 1 { vec![Event::PointerMoved(laser_at)] } else { Vec::new() };
-        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)), time: Some(t), events, ..Default::default() };
-        input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(1.0), focused: Some(true), ..Default::default() });
-        let mut full = ctx.run_ui(input, |ui| state.show_in(ui, snap, &backend, &mut body, Surface::Floating));
-        sw.set_textures(&mut full.textures_delta);
-        let prims = ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
-        image = sw.paint(&prims, full.pixels_per_point, orbiters_ui::theme::ink_950()).to_vec();
-        sw.free_textures(&mut full.textures_delta);
-    }
-    image
-}
-
-fn paint_bar(hover: Option<panel::BarButton>, pressed: Option<panel::BarButton>, width: f32) -> Vec<u8> {
-    let mut canvas = Canvas::new(panel::BAR_PX[0], panel::BAR_PX[1]);
-    for _ in 0..2 {
-        canvas.paint(0.0, |p| panel::paint_bar(p, hover, pressed, width));
-    }
-    canvas.pixels().to_vec()
-}
-
-/// The panel and its bar as they hang in the play space, at the panel's pixels per metre (`width` metres wide), with
-/// the laser's dot where it points: (width, height, premultiplied RGBA).
-fn hung(panel_px: &[u8], bar_px: &[u8], width: f32, laser_at: Option<Pos2>) -> (u32, u32, Vec<u8>) {
-    let per_m = panel::PX[0] as f32 / width;
-    let bar_w = (panel::BAR_WIDTH_M * per_m).round() as u32;
-    let bar_h = (bar_w as f32 * panel::BAR_PX[1] as f32 / panel::BAR_PX[0] as f32).round() as u32;
-    let gap = (0.012 * per_m).round() as u32;
-    let (w, h) = (panel::PX[0], panel::PX[1] + gap + bar_h);
-    let mut image = vec![0u8; (w * h * 4) as usize];
-    blit(&mut image, w, panel_px, panel::PX[0], panel::PX[1], 0, 0);
-    let bar = resize(bar_px, panel::BAR_PX[0], panel::BAR_PX[1], bar_w, bar_h);
-    blit(&mut image, w, &bar, bar_w, bar_h, (w - bar_w) / 2, panel::PX[1] + gap);
-    if let Some(at) = laser_at {
-        let dot_px = (laser::DOT_WIDTH_M * per_m).round().max(4.0) as u32;
-        let mut dot = Canvas::new(64, 64);
-        let pixels = resize(dot.paint(0.0, laser::paint_dot), 64, 64, dot_px, dot_px);
-        blit(&mut image, w, &pixels, dot_px, dot_px, (at.x as u32).saturating_sub(dot_px / 2), (at.y as u32).saturating_sub(dot_px / 2));
-    }
-    (w, h, image)
 }
 
 /// `src` (premultiplied, `sw` × `sh`) over `dst` (`dw` wide) at (`x`, `y`).

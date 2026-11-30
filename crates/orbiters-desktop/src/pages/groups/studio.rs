@@ -522,7 +522,8 @@ fn body(ui: &mut Ui, cx: &Cx, studio: &mut Studio, thumbs: &HashMap<String, egui
     // Where the picture comes from.
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-        if widgets::Button::new(tr("Choose a picture…")).icon(icons::FOLDER_OPEN).variant(if studio.source.is_none() { widgets::Variant::Primary } else { widgets::Variant::Secondary }).id_salt("studio-file").show(ui).clicked() {
+        // In SteamVR's dashboard no file dialog is offered: nobody in the headset sees one on the desktop (batch 1130 P).
+        if !crate::pages::in_dashboard() && widgets::Button::new(tr("Choose a picture…")).icon(icons::FOLDER_OPEN).variant(if studio.source.is_none() { widgets::Variant::Primary } else { widgets::Variant::Secondary }).id_salt("studio-file").show(ui).clicked() {
             acts.push(Act::PickFile);
         }
         if widgets::Button::new(tr("Your VRChat gallery")).icon(icons::IMAGES).id_salt("studio-gallery").show(ui).clicked() {

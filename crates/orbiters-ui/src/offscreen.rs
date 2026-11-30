@@ -65,6 +65,34 @@ impl Offscreen {
         pollster::block_on(instance.enumerate_adapters(backends)).into_iter().filter(|a| kinds.contains(&a.get_info().device_type)).collect()
     }
 
+    /// A renderer for one picture of a process that paints on the CPU (SteamVR's dashboard tab, `overlay::tab`): on the
+    /// backend the window draws with and the GPU a game plays on (the high-performance one, whose driver that process has
+    /// loaded already for its own textures), made for the picture and dropped after it.
+    pub fn for_one_picture() -> anyhow::Result<Self> {
+        let backends = if cfg!(windows) {
+            wgpu::Backends::DX12
+        } else if cfg!(target_os = "macos") {
+            wgpu::Backends::METAL
+        } else {
+            wgpu::Backends::VULKAN
+        };
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            flags: wgpu::InstanceFlags::default().with_env(),
+            backend_options: wgpu::BackendOptions::default(),
+            memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+            display: None,
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .context("no GPU adapter")?; // i18n: not shown (a log's line)
+        Self::on(adapter)
+    }
+
     /// An offscreen renderer on `adapter`.
     pub fn on(adapter: wgpu::Adapter) -> anyhow::Result<Self> {
         // Small allocator blocks and a small D3D12 view heap: the defaults reserve hundreds of MB up front.

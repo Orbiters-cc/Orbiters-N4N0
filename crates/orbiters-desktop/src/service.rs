@@ -704,7 +704,6 @@ impl Service {
             ToService::CaptureShare { request, epoch } => ctl.capture_share(*request, epoch),
             ToService::PrepareShare { session } => ctl.prepare_share(session),
             ToService::Maps => ctl.refresh_maps(),
-            ToService::Calibrated { calibration } => ctl.calibrated(*calibration),
             ToService::Frames { chunk } => ctl.frames(chunk),
             ToService::Headset { in_use } => ctl.set_headset(Some(in_use)),
             ToService::SteamVrDevices { kinds } => {

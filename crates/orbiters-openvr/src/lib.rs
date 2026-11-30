@@ -177,6 +177,11 @@ pub mod event {
     pub const DASHBOARD_ACTIVATED: u32 = 502;
     pub const DASHBOARD_DEACTIVATED: u32 = 503;
     pub const QUIT: u32 = 700;
+    /// SteamVR's keyboard, opened for an overlay of this process: closed, a key typed (`VREvent_Keyboard_t`'s
+    /// `cNewInput`, [`super::Event::keyboard_input`]), Done pressed.
+    pub const KEYBOARD_CLOSED: u32 = 1200;
+    pub const KEYBOARD_CHAR_INPUT: u32 = 1201;
+    pub const KEYBOARD_DONE: u32 = 1202;
     pub const PROCESS_QUIT: u32 = 701;
     /// The play space changed under the applications: another chaperone universe, a seated or standing zero pose
     /// reset (a recenter), a cache to read again, room setup starting or saved (`CommitWorkingCopy`, by any
@@ -239,6 +244,11 @@ impl Event {
         Self { event_type, device: 0, age_seconds: 0.0, data }
     }
 
+    /// A scroll as SteamVR's laser sends one (`SCROLL_SMOOTH`, `SCROLL_DISCRETE`): `VREvent_Scroll_t`'s x and y deltas, for tests.
+    pub fn scroll_event(event_type: u32, x: f32, y: f32) -> Self {
+        Self { event_type, device: 0, age_seconds: 0.0, data: [x.to_bits() as u64 | (y.to_bits() as u64) << 32, 0, 0, 0, 0, 0] }
+    }
+
     /// `VREvent_Mouse_t`: x, y (overlay mouse scale units, origin bottom left), button (1 left, 2 right, 4 middle).
     pub fn mouse(&self) -> (f32, f32, u32) {
         let w = self.words();
@@ -249,6 +259,24 @@ impl Event {
     pub fn scroll(&self) -> (f32, f32) {
         let w = self.words();
         (f32::from_bits(w[0]), f32::from_bits(w[1]))
+    }
+
+    /// `VREvent_Keyboard_t`'s `cNewInput`: what was typed (up to 8 bytes of UTF-8, ended by a NUL when shorter): a
+    /// character, a backspace character for Backspace, a line feed for Enter.
+    pub fn keyboard_input(&self) -> String {
+        // (A copy: Linux packs the event to 4 bytes.)
+        let data = self.data;
+        let bytes = data[0].to_le_bytes();
+        let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+        String::from_utf8_lossy(&bytes[..end]).into_owned()
+    }
+
+    /// A keyboard event as SteamVR sends one (`KEYBOARD_CHAR_INPUT` with `input`'s first 8 bytes), for tests.
+    pub fn keyboard_event(event_type: u32, input: &str) -> Self {
+        let mut bytes = [0u8; 8];
+        let n = input.len().min(8);
+        bytes[..n].copy_from_slice(&input.as_bytes()[..n]);
+        Self { event_type, device: 0, age_seconds: 0.0, data: [u64::from_le_bytes(bytes), 0, 0, 0, 0, 0] }
     }
 
     /// `VREvent_Chaperone_t`: the tracking universe before and after (`ChaperoneUniverseHasChanged`).
@@ -1168,6 +1196,25 @@ impl Overlay<'_> {
         // SAFETY: entry 69 is IsActiveDashboardOverlay.
         unsafe { entry::<F>(self.table, 69)(handle) }
     }
+
+    /// SteamVR's keyboard for `handle`, in its minimal mode (no text box of its own: each key comes as a
+    /// [`event::KEYBOARD_CHAR_INPUT`] for the field of ours that has the focus), one line, Done closing it.
+    pub fn show_keyboard_for(&self, handle: OverlayHandle) -> Result<(), i32> {
+        type F = unsafe extern "system" fn(u64, i32, i32, u32, *const c_char, u32, *const c_char, u64) -> i32;
+        const NORMAL: i32 = 0;
+        const SINGLE_LINE: i32 = 0;
+        const MINIMAL: u32 = 1;
+        // SAFETY: entry 75 is ShowKeyboardForOverlay (`EGamepadTextInputMode`, `EGamepadTextInputLineMode`, `EKeyboardFlags`,
+        // description, its longest text, the text it starts with, a value of ours); NUL-terminated strings that live past the call.
+        overlay_result(unsafe { entry::<F>(self.table, 75)(handle, NORMAL, SINGLE_LINE, MINIMAL, c"".as_ptr(), 512, c"".as_ptr(), 0) })
+    }
+
+    /// SteamVR's keyboard closed, whoever opened it.
+    pub fn hide_keyboard(&self) {
+        type F = unsafe extern "system" fn();
+        // SAFETY: entry 77 is HideKeyboard.
+        unsafe { entry::<F>(self.table, 77)() }
+    }
 }
 
 /// A pose in Unity conventions (`tracking.bin`), for device number `number` of `tracking.json`.
@@ -1204,6 +1251,16 @@ pub fn role_name(class: DeviceClass, role: ControllerRole, controller_type: Opti
 
 #[cfg(test)]
 mod tests {
+    /// `VREvent_Keyboard_t`'s eight bytes: a character, a longer one, Backspace, and eight bytes with no NUL after them.
+    #[test]
+    fn keyboard_input_is_read_up_to_its_nul() {
+        use super::{event, Event};
+        for typed in ["a", "é", "\u{3042}", "\u{8}", "\n", "abcdefgh"] {
+            assert_eq!(Event::keyboard_event(event::KEYBOARD_CHAR_INPUT, typed).keyboard_input(), typed);
+        }
+        assert_eq!(Event::scroll_event(event::SCROLL_SMOOTH, 0.25, -1.5).scroll(), (0.25, -1.5));
+    }
+
     #[test]
     fn the_server_is_known_by_its_executable_name_in_any_case() {
         let wide = |s: &str| s.encode_utf16().chain([0, b'x' as u16]).collect::<Vec<u16>>();

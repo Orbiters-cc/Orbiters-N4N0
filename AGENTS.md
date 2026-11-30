@@ -172,3 +172,8 @@ in one piece when no other session is landing bridge changes. Until Enzo says it
   the six tools, icon and name, at the same places and size on every page in a language, the open one lit (a page
   reached from All tools lights All tools); while a capture shows, a recording runs or a status is up they are icons,
   again the same on every page. No page gets its own tab variant. Test: `panels::tests::one_tab_row_on_every_page`.
+- **SteamVR's dashboard tab is the window's Home** (2026-11-30, batch 1130 P: "replace all the UI / pages of Orbiters N4N0
+  in the steamVR app menu by a copy of the Home tab"). The tab draws `pages::home::show` itself (`overlay/tab.rs`,
+  `docs/dashboard-home.md`): no page, card or control of its own beside Home's, so the two cannot drift apart. What only
+  a headset needs (laser, SteamVR's keyboard, a desktop page opened on the desktop, no file dialog) stays in the tab's
+  frame around Home. Tests: `overlay::tab::tests::the_tab_is_the_window_s_home_under_the_laser`.

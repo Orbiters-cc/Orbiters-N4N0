@@ -896,7 +896,11 @@ fn head(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
     }
     if editable {
         let at = Rect::from_center_size(icon.center() + vec2(31.0, -31.0), vec2(32.0, 32.0));
-        let items = [popup::Item::new(tr("Choose from your icons")).icon(icons::IMAGES), popup::Item::new(tr("Upload a new icon")).icon(icons::UPLOAD_SIMPLE)];
+        // In SteamVR's dashboard no file dialog is offered: nobody in the headset sees one on the desktop (batch 1130 P).
+        let mut items = vec![popup::Item::new(tr("Choose from your icons")).icon(icons::IMAGES)];
+        if !crate::pages::in_dashboard() {
+            items.push(popup::Item::new(tr("Upload a new icon")).icon(icons::UPLOAD_SIMPLE));
+        }
         match edit_button(ui, mark("Change the icon"), "icon", at, &items, busy) {
             Some(0) => acts.push(Act::Picker(Purpose::Art(ArtSlot::Icon))),
             Some(_) => {

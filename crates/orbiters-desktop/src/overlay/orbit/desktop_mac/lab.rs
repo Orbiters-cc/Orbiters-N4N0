@@ -436,8 +436,19 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                 // Each turn since the last `trace` while a sheet is up: its time, where the sheet's list is, the parts' pictures given to macOS so far, whether a trackpad's
                 // scroll runs, the trackpad's points heard so far; and how many pixels a unit of the page is, and a point.
                 ["trace"] => {
-                    let unit = desk.panels.takeover_place.map(|p| p.unit);
+                    let unit = desk.panels.page_unit();
                     println!("{}", serde_json::json!({ "trace": { "rows": std::mem::take(&mut trace), "unit": unit, "scale": desk.last.map(|g| g.scale) } }));
+                }
+                // The lab's clock, which `trace` times its turns by.
+                ["clock"] => println!("{}", serde_json::json!({ "clock": began.elapsed().as_secs_f64() })),
+                // The page's list put at so many of its units, at rest there (each of check.py's hands begins from a place it knows).
+                ["list", "at", units] => {
+                    let units: f32 = units.parse()?;
+                    desk.panels.throw = 0.0;
+                    (desk.panels.facts.gallery_scroll, desk.panels.gallery_to) = (units, units);
+                    if let Some(page) = desk.panels.takeover.as_mut() {
+                        page.dirty = true;
+                    }
                 }
                 ["client"] => println!("{}", serde_json::json!({ "client": desk.last.map(|g| [g.client().x, g.client().y]) })),
                 // The pointer over the control of a part that does `action`, as macOS' own pointer goes.

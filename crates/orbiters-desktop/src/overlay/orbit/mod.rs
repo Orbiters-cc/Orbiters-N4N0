@@ -1015,6 +1015,9 @@ pub struct Panels {
     /// A trackpad's scroll under way ([`Panels::scroll_precise`]), and the sheet it is on.
     trackpad: Trackpad,
     trackpad_sheet: Option<Sheet>,
+    /// Each scroll of a list told in numbers to `vr-test.log` ([`elastic::Trace`]), where a person's own hands are to be read (a Mac's overlay asks for it).
+    scroll_trace: elastic::Trace,
+    trace_scrolls: bool,
     /// The invite asked for last, and when; the result whose link was copied, and when.
     invited: Option<(String, Instant)>,
     copied: Option<(usize, Instant)>,
@@ -1216,6 +1219,8 @@ impl Panels {
             throw: 0.0,
             trackpad: Trackpad::default(),
             trackpad_sheet: None,
+            scroll_trace: elastic::Trace::default(),
+            trace_scrolls: false,
             invited: None,
             copied: None,
             drag: None,
@@ -1289,6 +1294,8 @@ impl Panels {
     pub fn on_a_mac(mut self) -> Self {
         self.mac = true;
         self.facts.mac = true;
+        // (a Mac's trackpad and pointer, read afterwards from a real hand's session)
+        self.trace_scrolls = true;
         self
     }
 
@@ -2031,11 +2038,24 @@ impl Panels {
             self.trackpad = Trackpad::default();
             return;
         };
+        // The button pressed on the list has it: the trackpad's fingers (a thumb resting on a MacBook's while its button is pressed says MayBegin, and Cancelled when it
+        // lifts) neither hold it, nor stop its throw, nor take it back afterwards.
+        if self.drag.is_some() {
+            self.trackpad.taken();
+            return;
+        }
+        self.scroll_trace.heard(how, -by.y, now);
         let (max, length) = (panels::max_scroll(sheet, &self.facts), panels::list_length(sheet, &self.facts));
         let (to, throw) = match self.trackpad.event(self.facts.gallery_scroll, -by.y, how, max, length, self.elastic, now) {
-            Moved::Nothing => return,
+            Moved::Nothing => {
+                self.scroll_trace.nothing();
+                return;
+            }
             Moved::To(to) => (to, 0.0),
-            Moved::Bounce(to, speed) => (to, speed),
+            Moved::Bounce(to, speed) => {
+                self.scroll_trace.let_go(to - to.clamp(0.0, max), speed, now);
+                (to, speed)
+            }
         };
         self.throw = throw;
         self.gallery_to = to.clamp(0.0, max);
@@ -2045,6 +2065,29 @@ impl Panels {
                 panel.dirty = true;
             }
         }
+    }
+
+    /// A trackpad's end (its fingers lifted, or its momentum's end) read in a turn the mouse was not ours: handed on with nothing in it all the same, so that a list past its
+    /// end is let go whatever window the gesture's last events went to.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn scroll_ended_away(&mut self, how: Scrolled, now: Instant) {
+        if matches!(how, Scrolled::Lifted | Scrolled::Over) {
+            self.scroll_trace.unheard();
+            self.scroll_precise(Vec2::ZERO, how, now);
+        }
+    }
+
+    /// How many pixels of the game's picture one of the page's own units is: the page is [`layout::WIDTH`] of them across its place (704 of the menu's units), what a
+    /// trackpad's points are turned into for its list to go one to one with the fingers. (The menu's unit, [`Placed::unit`], took a list 0.69 of the way.)
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn page_unit(&self) -> Option<f32> {
+        self.takeover_place.map(|p| p.rect.width() / layout::WIDTH as f32)
+    }
+
+    /// The button holds a list of the page: it follows the pointer wherever it goes, off its page and over the other parts too, until let go ([`desk_shared::hit`]).
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    pub fn holds_list(&self) -> bool {
+        self.drag.is_some()
     }
 
     /// A list moves by itself or under a trackpad's fingers (a trackpad's scroll and its momentum, a throw, a bounce at its end): its page is drawn at each of the display's
@@ -3081,6 +3124,9 @@ impl Panels {
                 drag.follow(p.y, panels::max_scroll(sheet, &self.facts), panels::list_length(sheet, &self.facts), self.elastic, now)
             };
             if let Some(to) = to {
+                if to != self.facts.gallery_scroll {
+                    self.scroll_trace.dragged(to - self.facts.gallery_scroll, now);
+                }
                 self.gallery_to = to;
                 self.facts.gallery_scroll = to;
                 if let Some(panel) = self.takeover.as_mut() {
@@ -3198,6 +3244,8 @@ impl Panels {
         self.pressed_facts = self.list.iter().chain(self.takeover.iter()).find(|p| p.hover.is_some()).and_then(|p| p.displayed.clone()).or_else(|| self.stage.presented.as_ref().map(|(_, facts, _)| facts.clone()));
         let mut out = self.press_what(snap);
         if self.drag.is_none() { self.pressed_facts = None; }
+        // The button has the list now: whatever the trackpad was doing is over (a thumb resting on a MacBook's says so, and lifts seconds later).
+        if self.drag.is_some() { self.trackpad.taken(); }
         out.clicked |= on_something;
         out
     }
@@ -4227,6 +4275,11 @@ impl Panels {
                 self.pressed_late = drag.action;
             }
             self.throw = drag.throw(Instant::now());
+            if drag.moved {
+                let max = self.facts.sheet.map_or(0.0, |sheet| panels::max_scroll(sheet, &self.facts));
+                let x = self.facts.gallery_scroll;
+                self.scroll_trace.let_go(x - x.clamp(0.0, max), self.throw, Instant::now());
+            }
             // Let go with no throw: to rest as well. Past an end it comes back by itself.
             if drag.moved && !drag.bar && self.throw == 0.0 {
                 if let Some(sheet) = self.facts.sheet {
@@ -4989,7 +5042,12 @@ impl Panels {
             panel.appear.step(dt);
         }
         // A trackpad's scroll ends when its momentum does, when the fingers left with none to follow, or when nothing more came of it.
-        self.trackpad.expire(Instant::now());
+        let now = Instant::now();
+        let max = self.facts.sheet.map_or(0.0, |sheet| panels::max_scroll(sheet, &self.facts));
+        let past = self.facts.gallery_scroll - self.facts.gallery_scroll.clamp(0.0, max);
+        if self.trackpad.expire(now) {
+            self.scroll_trace.expired(past, now);
+        }
         // A list thrown goes on, slowing, past its end and back; or it glides to where its wheel sent it. Only its page paints.
         // A picture shown large leaves the list where it was. Under the fingers, it is where they have it.
         if self.drag.is_none() && self.facts.opened.is_none() && !self.trackpad.holds() {
@@ -5007,6 +5065,22 @@ impl Panels {
                 if let Some(panel) = self.takeover.as_mut() {
                     panel.dirty = true;
                 }
+            }
+        }
+        let x = self.facts.gallery_scroll;
+        let rests = self.drag.is_none() && !self.trackpad.holds() && self.throw == 0.0 && x == x.clamp(0.0, max);
+        let holder = if self.drag.is_some() {
+            elastic::Holder::Button
+        } else if self.trackpad.holds() {
+            elastic::Holder::Trackpad
+        } else if self.facts.opened.is_some() {
+            elastic::Holder::Picture
+        } else {
+            elastic::Holder::Nothing
+        };
+        if let Some(line) = self.scroll_trace.frame(x - x.clamp(0.0, max), rests, holder, now) {
+            if self.trace_scrolls {
+                super::vr_log::line(&line);
             }
         }
     }
@@ -5363,8 +5437,8 @@ const THROW_SLOWS: f32 = 2.2;
 /// What a notch of the wheel at its end gives a list, its units a second: past it by 14 units, as before the spring became Apple's ([`elastic::spring`]).
 const WHEEL_KICK: f32 = 680.0;
 
-/// What a trackpad's points count for a picture's zoom, as a notch of a wheel.
-const PRECISE_PER_NOTCH: f32 = 40.0;
+/// What a trackpad's points count for a picture's zoom, as a notch of a wheel, in the page's units (40 of the menu's, as before they were the page's).
+const PRECISE_PER_NOTCH: f32 = 40.0 * 1024.0 / 704.0;
 
 /// The fastest a list can be thrown, in its units a second.
 const MAX_THROW: f32 = 6000.0;
@@ -5472,11 +5546,14 @@ fn scroll_step(mut x: f32, mut v: f32, mut to: f32, max: f32, dt: f32, elastic: 
             let outside = x < 0.0;
             // Apple's: a critically damped spring, past it in proportion to its speed and home in about half a second.
             (x, v) = elastic::spring(x, v, end, h);
-            // Back at its end: it rests there.
+            // Back at its end: it rests there. Flung back in through it (a spring from rest, or going out, never crosses its end), it goes on into the list as a throw,
+            // as on an iPhone: let go moving inwards, a list does not stop dead at its end.
             if (x >= end) == outside {
                 x = end;
-                v = 0.0;
-                break;
+                if v.abs() < 30.0 {
+                    v = 0.0;
+                    break;
+                }
             }
         }
     }

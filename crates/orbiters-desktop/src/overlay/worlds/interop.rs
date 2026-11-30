@@ -6,6 +6,7 @@
 //! texture over (SteamVR copies it on that device's context), so it never overwrites one being read.
 
 use anyhow::{anyhow, Context as _};
+use orbiters_core::locks::*;
 use orbiters_i18n::tr;
 use eframe::wgpu;
 use windows::core::{Interface, PCWSTR};
@@ -165,7 +166,7 @@ static DEVICES: std::sync::Mutex<Vec<(u64, ID3D11Device5, ID3D11DeviceContext4)>
 impl OverlaySide {
     /// On the process's device for the adapter with LUID `luid` ([`DEVICES`]), made the first time.
     pub fn new(luid: u64) -> anyhow::Result<Self> {
-        let mut devices = DEVICES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut devices = DEVICES.locked();
         // SAFETY: a plain query of a live device; one the driver removed is made again.
         devices.retain(|(_, device, _)| unsafe { device.GetDeviceRemovedReason() }.is_ok());
         let (device, context) = match devices.iter().find(|(l, _, _)| *l == luid) {
@@ -290,6 +291,7 @@ mod tests {
     /// textures of: one made at each warm-up stayed). On this computer's first GPU (skipped without one).
     #[test]
     fn every_view_s_steamvr_side_is_on_one_device() {
+        use orbiters_core::locks::*;
         let Some(luid) = super::luid_of_index(0) else {
             eprintln!("no GPU: skipped");
             return;
@@ -302,6 +304,6 @@ mod tests {
         use windows::core::Interface;
         assert_eq!(a.device.as_raw(), b.device.as_raw(), "one device");
         drop((a, b));
-        assert_eq!(super::OverlaySide::new(luid).unwrap().device.as_raw(), super::DEVICES.lock().unwrap()[0].1.as_raw(), "kept for the next view");
+        assert_eq!(super::OverlaySide::new(luid).unwrap().device.as_raw(), super::DEVICES.locked()[0].1.as_raw(), "kept for the next view");
     }
 }

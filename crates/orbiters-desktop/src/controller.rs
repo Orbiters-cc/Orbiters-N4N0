@@ -2014,7 +2014,7 @@ impl Controller {
                 match &event {
                     OscEvent::Parameter { name, value: OscValue::Float(v) } if name.starts_with(orbiters_translate::motion::ANCHOR_PREFIX) => {
                         locomotion.push((name.clone(), *v));
-                        self.world_anchor_reading(*v);
+                        self.world_anchor_reading(name, *v);
                     }
                     OscEvent::Parameter { name, value } if LOCOMOTION.contains(&name.as_str()) => match value {
                         OscValue::Float(v) => locomotion.push((name.clone(), *v)),

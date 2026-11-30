@@ -177,7 +177,7 @@ pub struct Osc {
 pub const ANCHOR_PREFIX: &str = "N4N0/World/";
 pub const ANCHOR_HOLD: &str = "N4N0/World/Hold";
 /// How long after a hold its readings are not used yet (seconds).
-pub const ANCHOR_SETTLE_S: f64 = 0.05;
+pub const ANCHOR_SETTLE_S: f64 = 0.025;
 /// The Toolkit's figures. How far a receiver reads, in VRChat's world metres whatever the avatar's size (VRChat's contacts
 /// read no further than 3 m: a radius of 10 in the prefab, or receivers scaled 10 times, still stopped at 3, and an avatar
 /// scaled 2 times read world metres against 3 m: the SDK's contact simulation, 2026-11-30). In N4N0's own units, which scale

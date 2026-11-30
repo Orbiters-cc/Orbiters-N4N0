@@ -59,6 +59,10 @@ pub struct LogView {
     /// The server's clock (Unix ms) when it answered: devices judge expiry by it, never by their own (DESIGN-V2 A16).
     #[serde(default)]
     pub now: u64,
+    /// The highest write sequence the server applied for the asking device in this log (A26): a device whose own file gave
+    /// fewer was restored from an earlier copy. `None` from a server that does not say.
+    #[serde(default)]
+    pub floor: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +81,10 @@ pub struct Page {
 pub struct Put {
     pub counter: u64,
     pub replay: bool,
+    /// The highest write sequence applied for this device (A26): with a replay answered without a receipt (`counter` 0), it
+    /// tells a retry of this device's own applied write (`floor` within what its file gave) from a restored file's.
+    #[serde(default)]
+    pub floor: u64,
 }
 
 /// What a one-time code confirms (amendment A4).

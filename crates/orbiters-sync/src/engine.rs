@@ -31,6 +31,8 @@ const HOUR_MS: u64 = 3600 * 1000;
 const PAIRING_MS: u64 = 10 * 60 * 1000;
 const PAGES_MOST: usize = 200;
 const CAS_TRIES: usize = 6;
+/// Refused for want of room, tried again per flush at most: in turn, the oldest first, each tried one goes last (B8).
+const PARKED_RETRY: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,6 +83,11 @@ pub struct Pending {
     /// wins and this is dropped. A later change of the same item replaces it.
     #[serde(default)]
     pub seed: bool,
+    /// From a state file the server shows was restored from an earlier copy (A26): it may have been applied already by the
+    /// lost later state. Sent only as a question (a sequence certainly applied): taken if the server has its receipt (applied,
+    /// delivered), else parked as `restored` (listed), never written as new.
+    #[serde(default)]
+    pub doubtful: bool,
 }
 
 impl Pending {
@@ -154,6 +161,13 @@ pub struct State {
     /// The last write sequence this device gave.
     #[serde(default)]
     pub next_seq: u64,
+    /// The owner's notes consumed — written, merged or judged to change nothing — kept until the notes are gone (B3): a note
+    /// read again after a crash is never judged again against a later value.
+    #[serde(default)]
+    pub consumed: Vec<String>,
+    /// When each `restored` parked operation was parked (server time): listed for its life, then dropped.
+    #[serde(default)]
+    pub restored_at: BTreeMap<String, u64>,
     /// Ops sent and accepted, by id: the last ones only.
     #[serde(default)]
     pub sent: Vec<String>,
@@ -199,6 +213,21 @@ pub struct Engine {
     pub made: Vec<(u32, [u8; 32])>,
     /// The next read starts from counter 0 (after a start, a reconnect, a log change; hourly).
     full_due: bool,
+    /// Whether this file's sequences were compared with the server's floor since it was loaded (A26): nothing is sent before.
+    floor_checked: bool,
+    /// Journal writes are held for one commit ([`Engine::atomically`]).
+    deferred: bool,
+    /// The last journal write failed: nothing is sent until one works (A26: never sent before it is kept).
+    dirty: bool,
+}
+
+/// How a send ended.
+enum Sent {
+    Done,
+    /// A doubtful operation the server has no receipt of: parked as `restored`.
+    Restored,
+    /// The server applied sequences this file never gave: it was restored from an earlier copy.
+    Rollback(u64),
 }
 
 fn slot_key(kind: &str, id: &str) -> String {
@@ -217,6 +246,9 @@ impl Engine {
             #[cfg(any(test, feature = "fake"))]
             made: Vec::new(),
             full_due: true,
+            floor_checked: false,
+            deferred: false,
+            dirty: false,
         }
     }
 
@@ -227,10 +259,82 @@ impl Engine {
     }
 
     fn persist(&mut self) -> Result<(), Fail> {
-        match self.journal.as_mut() {
+        if self.deferred {
+            return Ok(());
+        }
+        let kept = match self.journal.as_mut() {
             Some(j) => j(&self.st),
             None => Ok(()),
+        };
+        self.dirty = kept.is_err();
+        kept
+    }
+
+    /// Runs `f` with its journal writes held, then keeps the state ONCE: all of it, or — the write failing — none of it (the
+    /// state goes back to what it was). For the owner's notes: what a batch wrote and which notes it consumed are kept together.
+    pub fn atomically<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R, Fail>) -> Result<R, Fail> {
+        let before = self.st.clone();
+        self.deferred = true;
+        let done = f(self);
+        self.deferred = false;
+        match done.and_then(|v| self.persist().map(|_| v)) {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                self.st = before;
+                Err(e)
+            }
         }
+    }
+
+    /// Whether this file was compared with the server's floor since it was loaded (nothing is sent before: A26).
+    pub fn floor_checked(&self) -> bool {
+        self.floor_checked
+    }
+
+    /// Whether the owner's note `op` was consumed already (B3).
+    pub fn consumed(&self, op: &str) -> bool {
+        self.st.consumed.iter().any(|c| c == op)
+    }
+
+    /// Records the owner's note `op` as consumed (kept with the next journal write: inside [`Engine::atomically`]).
+    pub fn mark_consumed(&mut self, op: &str) {
+        if !self.consumed(op) {
+            self.st.consumed.push(op.to_string());
+        }
+    }
+
+    /// Forgets consumed notes that are no longer kept (`live`: the ids still in the notes): they cannot come back.
+    pub fn prune_consumed(&mut self, live: &[String]) {
+        self.st.consumed.retain(|c| live.contains(c));
+    }
+
+    /// One item's slot here (tests and the model).
+    pub fn slot(&self, kind: &str, source: &str) -> Option<&Slot> {
+        self.st.slots.get(&slot_key(kind, &item_id(&self.ring, kind, source)?))
+    }
+
+    /// Once per load, before anything is sent: was this file restored from an earlier copy (A26)?
+    fn check_floor(&mut self, view: &crate::server::LogView) -> Result<(), Fail> {
+        if !self.floor_checked {
+            if let Some(floor) = view.floor.filter(|f| *f > self.st.next_seq) {
+                self.restored(floor)?;
+            }
+            self.floor_checked = true;
+        }
+        Ok(())
+    }
+
+    /// The server's floor for this device is above what this file gave: it was restored from an earlier copy (A26). What it
+    /// still has to send may have been applied by the lost later state: doubtful. New sequences start above the floor, and
+    /// everything is read again before anything is sent.
+    fn restored(&mut self, floor: u64) -> Result<(), Fail> {
+        for p in self.st.outbox.iter_mut().chain(self.st.parked.iter_mut().filter(|(_, why)| why == "mailbox_full").map(|(p, _)| p)) {
+            p.doubtful = true;
+            p.seq = None;
+        }
+        self.st.next_seq = self.st.next_seq.max(floor);
+        self.full_due = true;
+        self.persist()
     }
 
     pub fn id(&self) -> DeviceId {
@@ -309,6 +413,7 @@ impl Engine {
         }
         let view = srv.log(self.st.chain.as_ref().map(|c| c.head_seq))?;
         self.heard(view.now, now);
+        self.check_floor(&view)?;
         let head_before = self.st.chain.as_ref().map(|c| c.head_hash);
         self.st.log_exists = view.genesis.is_some();
         self.st.pending_reset = view.pending_reset.clone();
@@ -331,7 +436,7 @@ impl Engine {
             },
             None => {
                 if !self.adopt_own_genesis(srv, &view)? && view.genesis.is_some() {
-                    self.join_if_added(srv)?;
+                    self.join_if_added(&view);
                 }
             }
         }
@@ -383,26 +488,27 @@ impl Engine {
         self.read_items(srv, now)
     }
 
-    /// "Am I in?" — a device with no log yet that compared codes: the whole log, verified from genesis, holds the add of this
-    /// device by the approver it compared with, carrying a transcript it froze (F08: whatever was lost meanwhile, a reply or
-    /// its own Same code flag).
-    fn join_if_added(&mut self, srv: &mut dyn Server) -> Result<(), Fail> {
+    /// "Am I in?" — a device with no log here whose key is a member of the whole log, verified from genesis, is in: added by
+    /// a member after the codes were compared (F08: whatever was lost meanwhile, a reply or its own Same code flag), or the
+    /// log's first device itself, its file restored from a copy older than that (A27; model test, seed 95). Under A15 the
+    /// verified log is the authority; the pairing this device froze, when it still has it, must be the one the add carries.
+    fn join_if_added(&mut self, view: &crate::server::LogView) {
         let me = self.id();
+        let Ok(chain) = Chain::from_entries(&self.ctx, &view.entries) else { return };
+        if !chain.is_member(&me) {
+            return;
+        }
+        let added_by = view.entries.iter().find(|e| e.op == Op::Add && e.subject == me).map(|e| e.by);
         let mine: Vec<(Hash, Option<DeviceId>)> = self.st.pairings.iter().filter(|p| p.role == Role::New).filter_map(|p| Some((p.transcript?, p.approver))).collect();
-        if mine.is_empty() {
-            return Ok(());
+        let frozen_elsewhere = added_by.is_some() && !mine.is_empty() && !chain.transcripts.get(&me).is_some_and(|t| mine.iter().any(|(m, a)| m == t && *a == added_by));
+        if frozen_elsewhere && self.st.pairings.iter().any(|p| p.role == Role::New && !p.broken && !p.done && p.transcript.is_some()) {
+            // A pairing of its own is still under way with another transcript: that one decides.
+            return;
         }
-        let full = srv.log(None)?;
-        let Ok(chain) = Chain::from_entries(&self.ctx, &full.entries) else { return Ok(()) };
-        let added_by = full.entries.iter().find(|e| e.op == Op::Add && e.subject == me).map(|e| e.by);
-        let joined = chain.transcripts.get(&me).is_some_and(|t| mine.iter().any(|(m, a)| m == t && *a == added_by));
-        if joined {
-            self.st.chain = Some(chain);
-            for p in self.st.pairings.iter_mut().filter(|p| p.role == Role::New) {
-                p.done = true;
-            }
+        self.st.chain = Some(chain);
+        for p in self.st.pairings.iter_mut().filter(|p| p.role == Role::New) {
+            p.done = true;
         }
-        Ok(())
     }
 
     fn adopt_own_genesis(&mut self, srv: &mut dyn Server, view: &crate::server::LogView) -> Result<bool, Fail> {
@@ -426,6 +532,8 @@ impl Engine {
             sent: keep.sent,
             // The sequence never goes back for this key: the server remembers the highest it applied (A20).
             next_seq: keep.next_seq,
+            consumed: keep.consumed,
+            restored_at: keep.restored_at,
             server_now: keep.server_now,
             heard_local: keep.heard_local,
             log_exists: true,
@@ -572,12 +680,13 @@ impl Engine {
 
     #[allow(clippy::too_many_arguments)]
     fn queue(&mut self, op_id: &str, kind: &str, source: &str, body: Value, deleted: bool, ttl_ms: u64, seed: bool) -> Result<(), Fail> {
-        if self.st.outbox.iter().any(|p| p.op_id == op_id || p.merged.iter().any(|m| m == op_id)) || self.st.sent.iter().any(|s| s == op_id) {
+        let has = |p: &Pending| p.op_id == op_id || p.merged.iter().any(|m| m == op_id);
+        if self.st.outbox.iter().any(has) || self.st.parked.iter().any(|(p, _)| has(p)) || self.st.sent.iter().any(|s| s == op_id) {
             return Ok(());
         }
         let before = self.st.outbox.clone();
         let ttl_ms = ttl_ms.min(TTL_MOST);
-        let op = Pending { op_id: op_id.into(), kind: kind.into(), source: source.into(), body, deleted, ttl_ms, merged: Vec::new(), seq: None, seed };
+        let op = Pending { op_id: op_id.into(), kind: kind.into(), source: source.into(), body, deleted, ttl_ms, merged: Vec::new(), seq: None, seed, doubtful: false };
         // Too large to ever be sent: refused now, to the caller (never a stuck head of the queue: B8).
         if serde_json::to_vec(&op.record()).map_or(true, |b| b.len() + 64 > crate::wire::MAX_ITEM) {
             return Err(Fail::Refused("item_too_large".into()));
@@ -592,7 +701,7 @@ impl Engine {
                 let ttl_ms = if self.st.outbox[i].seed { ttl_ms } else { self.st.outbox[i].ttl_ms.max(ttl_ms) };
                 let mut ids = std::mem::take(&mut self.st.outbox[i].merged);
                 ids.push(self.st.outbox[i].op_id.clone());
-                self.st.outbox[i] = Pending { op_id: op.op_id, kind: op.kind, source: op.source, body: merged.body, deleted: merged.deleted, ttl_ms, merged: ids, seq: None, seed: false };
+                self.st.outbox[i] = Pending { op_id: op.op_id, kind: op.kind, source: op.source, body: merged.body, deleted: merged.deleted, ttl_ms, merged: ids, seq: None, seed: false, doubtful: false };
             }
             None => {
                 if self.st.outbox.len() >= OUTBOX_MOST {
@@ -611,18 +720,34 @@ impl Engine {
     /// Sends what waits, in order; an op leaves the outbox once the server took it (or it changed nothing). A refusal for good
     /// parks that op and goes on with the others (F05, F13: no head of line blocking).
     pub fn flush(&mut self, srv: &mut dyn Server, now: u64) -> Result<(), Fail> {
-        if !self.ready() {
+        // Never before this file was compared with the server's floor (A26).
+        if !self.ready() || !self.floor_checked {
             return Ok(());
         }
-        // What the full mailbox refused is tried again, after the others (B8); a later change of the same item that waits takes
-        // it in (applied over it), so the older one never lands after the newer.
-        let mut again = BTreeSet::new();
+        // The last journal write failed: kept now, or nothing is sent (A26).
+        if self.dirty {
+            self.persist()?;
+        }
+        // `restored` operations are listed for their life, then dropped.
+        let t = self.time(now);
+        let before = self.st.parked.len();
+        let at = std::mem::take(&mut self.st.restored_at);
+        self.st.parked.retain(|(p, why)| why != "restored" || at.get(&p.op_id).is_none_or(|a| t < a.saturating_add(p.ttl_ms)));
+        self.st.restored_at = at.into_iter().filter(|(id, _)| self.st.parked.iter().any(|(p, _)| &p.op_id == id)).collect();
+        if self.st.parked.len() != before {
+            self.persist()?;
+        }
+        // What the full mailbox refused is tried again, after the others (B8): up to PARKED_RETRY a flush, the oldest first,
+        // each one refused again going last, so every one gets its turn whatever its size. A later change of the same item that
+        // waits takes it in (applied over it), so the older one never lands after the newer.
+        let mut tried = 0;
         let mut i = 0;
-        while i < self.st.parked.len() {
+        while i < self.st.parked.len() && tried < PARKED_RETRY {
             if self.st.parked[i].1 != "mailbox_full" {
                 i += 1;
                 continue;
             }
+            tried += 1;
             let (mut old, _) = self.st.parked.remove(i);
             old.seq = None;
             match self.st.outbox.iter().position(|p| p.kind == old.kind && p.source == old.source) {
@@ -644,29 +769,33 @@ impl Engine {
                         newer.merged.extend(old.merged);
                     }
                 }
-                None => {
-                    again.insert(old.op_id.clone());
-                    self.st.outbox.push(old);
-                }
+                None => self.st.outbox.push(old),
             }
         }
-        let mut full = false;
         let mut retried = false;
         while let Some(mut op) = self.st.outbox.first().cloned() {
-            // The mailbox is full now: what it refused before waits again without a request each (back-pressure, listed).
-            if full && again.contains(&op.op_id) {
-                self.st.outbox.remove(0);
-                self.st.parked.push((op, "mailbox_full".into()));
-                continue;
-            }
-            if op.seq.is_none() {
+            // A sequence is kept before it is sent; not kept, it is taken back and nothing is sent (A26).
+            if op.seq.is_none() && !op.doubtful {
                 self.st.next_seq += 1;
                 op.seq = Some(self.st.next_seq);
                 self.st.outbox[0].seq = op.seq;
-                self.persist()?;
+                if let Err(e) = self.persist() {
+                    self.st.outbox[0].seq = None;
+                    self.st.next_seq -= 1;
+                    return Err(e);
+                }
             }
             match self.send(srv, &op, now) {
-                Ok(()) => {
+                Ok(Sent::Rollback(floor)) => {
+                    self.restored(floor)?;
+                    continue;
+                }
+                Ok(Sent::Restored) => {
+                    self.st.outbox.remove(0);
+                    self.st.restored_at.insert(op.op_id.clone(), t);
+                    self.st.parked.push((op, "restored".into()));
+                }
+                Ok(Sent::Done) => {
                     self.st.outbox.remove(0);
                     self.st.sent.extend(op.merged.iter().cloned());
                     self.st.sent.push(op.op_id);
@@ -683,7 +812,6 @@ impl Engine {
                 }
                 // Refused: parked (listed), and the others go on (B8). Never applied, so a later try takes a new sequence.
                 Err(Fail::Refused(code)) if matches!(code.as_str(), "bad_request" | "item_too_large" | "mailbox_full") => {
-                    full |= code == "mailbox_full";
                     self.st.outbox.remove(0);
                     self.st.parked.push((op, code));
                 }
@@ -694,7 +822,7 @@ impl Engine {
         Ok(())
     }
 
-    fn send(&mut self, srv: &mut dyn Server, op: &Pending, now: u64) -> Result<(), Fail> {
+    fn send(&mut self, srv: &mut dyn Server, op: &Pending, now: u64) -> Result<Sent, Fail> {
         let chain = self.st.chain.clone().expect("member");
         let id = item_id(&self.ring, &op.kind, &op.source).ok_or(Fail::Refused("no_key".into()))?;
         let k = slot_key(&op.kind, &id);
@@ -703,11 +831,11 @@ impl Engine {
             let slot = self.st.slots.get(&k).cloned().unwrap_or_default();
             // A start-up value where the mailbox has (or had) something: what is there wins (B2).
             if op.seed && (slot.version > 0 || slot.counter > 0 || slot.record.is_some()) {
-                return Ok(());
+                return Ok(Sent::Done);
             }
             let record = merge::apply(merge::rule(&op.kind), slot.record.as_ref(), &mine);
             if slot.record.as_ref() == Some(&record) {
-                return Ok(());
+                return Ok(Sent::Done);
             }
             let expires_at = self.time(now).saturating_add(op.ttl_ms);
             let plain = serde_json::to_vec(&record).unwrap_or_default();
@@ -716,16 +844,31 @@ impl Engine {
                 return Err(Fail::Refused("item_too_large".into()));
             }
             let item = Item::seal(&self.ctx, &self.key, &chain, &self.ring, &op.kind, &id, slot.version + 1, expires_at, Some(&plain)).map_err(|_| Fail::Refused("no_key".into()))?;
-            match srv.put(slot.version, &item, &op.op_id, op.seq.unwrap_or(0)) {
+            // A doubtful operation asks with sequence 1, certainly applied already for a restored file: never written as new.
+            let seq = if op.doubtful { 1 } else { op.seq.unwrap_or(0) };
+            match srv.put(slot.version, &item, &op.op_id, seq) {
                 Ok(put) => {
-                    // A replay: the first attempt was taken (its answer lost); the next read brings what is stored.
                     if !put.replay {
                         // What is stored now is an effect too: the operation applied on another device's value may differ from
                         // what this device did locally.
                         self.st.effects.push(Change { kind: op.kind.clone(), id: id.clone(), record: Some(record.clone()) });
                         self.st.slots.insert(k, Slot { version: slot.version + 1, counter: put.counter.max(slot.counter), record: Some(record), expires_at, writer: Some(self.key.id()) });
+                        return Ok(Sent::Done);
                     }
-                    return Ok(());
+                    // Its receipt: the first attempt was taken (its answer lost); the next read brings what is stored.
+                    if put.counter > 0 {
+                        return Ok(Sent::Done);
+                    }
+                    // No receipt, a sequence at or below the floor (A26): a doubtful one stays unsent; a sequence of this
+                    // file's own, the floor within what it gave: its own applied write, the receipt evicted (B4); the floor
+                    // above what it gave: the file was restored from an earlier copy.
+                    if op.doubtful {
+                        return Ok(Sent::Restored);
+                    }
+                    if put.floor > self.st.next_seq {
+                        return Ok(Sent::Rollback(put.floor));
+                    }
+                    return Ok(Sent::Done);
                 }
                 Err(Fail::Conflict(stored)) => {
                     // What is stored now (none: nothing, e.g. expired and swept: F05); the operation is applied on it again.
@@ -792,6 +935,7 @@ impl Engine {
         // A first log is there at once; a start over when Orbiters installs it.
         let view = srv.log(None)?;
         self.heard(view.now, now);
+        self.check_floor(&view)?;
         self.adopt_own_genesis(srv, &view)?;
         self.persist()
     }

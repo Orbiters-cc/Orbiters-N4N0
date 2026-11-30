@@ -56,6 +56,8 @@ pub struct State {
     /// Test knobs (0: the protocol's numbers): how many receipts a member keeps, how many live items its mailbox takes.
     pub receipts_most: usize,
     pub items_most: usize,
+    /// Test knob: the live items' ciphertext bytes a member's mailbox takes (0: the protocol's 4 MB).
+    pub bytes_most: usize,
     /// Counts for tests: retries answered by their write sequence (no receipt left), writes refused by a full mailbox.
     pub seq_replays: usize,
     pub full_refusals: usize,
@@ -78,6 +80,11 @@ impl MemServer {
         let mut s = self.0.lock().unwrap();
         s.receipts_most = receipts;
         s.items_most = items;
+    }
+
+    /// The live bytes a mailbox takes, for tests (0: the protocol's).
+    pub fn set_bytes_most(&self, bytes: usize) {
+        self.0.lock().unwrap().bytes_most = bytes;
     }
 
     /// The one-time code sent "by email" for `op` to `device` (tests read it as the person would).
@@ -144,7 +151,10 @@ impl State {
 /// A new log replaces whatever was there: its entries, envelopes, items and sessions go.
 fn install(m: &mut Member, ctx: &Ctx, entry: Entry, envelope: Envelope) {
     let chain = Chain::start(ctx, &entry).expect("checked before");
-    *m = Member { codes: std::mem::take(&mut m.codes), counter: m.counter, receipts: std::mem::take(&mut m.receipts), applied: std::mem::take(&mut m.applied), ..Member::default() };
+    // A new log: of the sequences applied, only the installing device's stays (every other key of the old log can no longer
+    // write here, so its entry can go: the map is bounded by the log; A26).
+    let applied = m.applied.get(&entry.subject).map(|s| (entry.subject, *s)).into_iter().collect();
+    *m = Member { codes: std::mem::take(&mut m.codes), counter: m.counter, receipts: std::mem::take(&mut m.receipts), applied, ..Member::default() };
     m.entries = vec![entry];
     m.chain = Some(chain);
     m.envelopes = vec![envelope];
@@ -157,8 +167,10 @@ impl Server for Conn {
         let now = s.now;
         let m = s.member(&self.ctx);
         let from = after.map_or(0, |a| a + 1) as usize;
+        let floor = Some(m.applied.get(&self.device).copied().unwrap_or(0));
         Ok(LogView {
             now,
+            floor,
             genesis: m.chain.as_ref().map(|c| c.genesis),
             entries: m.entries.iter().skip(from).cloned().collect(),
             pending_reset: m.reset.as_ref().map(|p| PendingReset { by: p.entry.by, name: String::new(), genesis: p.entry.hash(&self.ctx), effective_at: p.effective_at }),
@@ -217,7 +229,7 @@ impl Server for Conn {
         }
         if next.roster().is_empty() {
             // The last device left: nothing can read what is kept any more, so all of it goes (no log again).
-            *m = Member { codes: std::mem::take(&mut m.codes), counter: m.counter, applied: std::mem::take(&mut m.applied), ..Member::default() };
+            *m = Member { codes: std::mem::take(&mut m.codes), counter: m.counter, ..Member::default() };
             return Ok(());
         }
         m.entries.extend(entries.iter().cloned());
@@ -308,6 +320,7 @@ impl Server for Conn {
         let now = s.now;
         let receipts_most = if s.receipts_most == 0 { RECEIPTS } else { s.receipts_most };
         let items_most = if s.items_most == 0 { MAX_ITEMS } else { s.items_most };
+        let bytes_most = if s.bytes_most == 0 { 4 << 20 } else { s.bytes_most };
         // The production route's rule (codec.js `opId`): an id it would refuse is refused here too (B6).
         if !(8..=64).contains(&op.len()) || !op.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b':' | b'.' | b'-')) {
             return Err(refused("bad_request"));
@@ -315,7 +328,7 @@ impl Server for Conn {
         let m = s.member(&ctx);
         // The same operation again: its first receipt, nothing written.
         if let Some((_, c)) = m.receipts.iter().find(|(o, _)| o == op) {
-            return Ok(Put { counter: *c, replay: true });
+            return Ok(Put { counter: *c, replay: true, floor: m.applied.get(&me).copied().unwrap_or(0) });
         }
         if seq == 0 {
             return Err(refused("bad_request"));
@@ -347,12 +360,15 @@ impl Server for Conn {
         // An older write of this device, its receipt long gone: applied once already (or overtaken by a later one of the same
         // device, which sends one at a time): never applied again over what came since (A20, B4). After the compare-and-set,
         // as on the production route.
-        if m.applied.get(&me).is_some_and(|a| seq <= *a) {
+        if let Some(floor) = m.applied.get(&me).copied().filter(|a| seq <= *a) {
             s.seq_replays += 1;
-            return Ok(Put { counter: 0, replay: true });
+            return Ok(Put { counter: 0, replay: true, floor });
         }
         let live = m.items.values().filter(|(_, i)| i.header.expires_at > now).count();
-        if !m.items.get(&key).is_some_and(|(_, i)| i.header.expires_at > now) && live >= items_most {
+        // As the production route: the live count (a replaced live item needs no room) and the live bytes (its own given back).
+        let replaced = m.items.get(&key).filter(|(_, i)| i.header.expires_at > now).map(|(_, i)| i.ciphertext.len());
+        let bytes: usize = m.items.values().filter(|(_, i)| i.header.expires_at > now).map(|(_, i)| i.ciphertext.len()).sum::<usize>() - replaced.unwrap_or(0) + item.ciphertext.len();
+        if (replaced.is_none() && live >= items_most) || bytes > bytes_most {
             s.full_refusals += 1;
             return Err(refused("mailbox_full"));
         }
@@ -366,7 +382,7 @@ impl Server for Conn {
             m.receipts.remove(0);
         }
         s.accepted.push((ctx, c, op.to_string(), item.clone(), genesis));
-        Ok(Put { counter: c, replay: false })
+        Ok(Put { counter: c, replay: false, floor: seq })
     }
 
     fn pairing_open(&mut self, name: &str, platform: &str) -> Result<Session, Fail> {

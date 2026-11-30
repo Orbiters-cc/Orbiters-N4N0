@@ -75,9 +75,7 @@ pub(super) fn through_line(ctx: &egui::Context, state: &State) -> Option<String>
 /// Connected through VRCX or VRCNext: no card, one quiet line of what signing in to VRChat in N4N0 would add, and a small
 /// way to do it. Returns where the next part starts.
 fn connected_line(ui: &mut Ui, cx: &mut Cx, inner: Rect, y: f32, ended: bool) -> f32 {
-    let row = Rect::from_min_size(pos2(inner.left() + 2.0, y), vec2(inner.width() - 4.0, 30.0));
     let p = ui.painter().clone();
-    widgets::icon(&p, pos2(row.left() + 10.0, row.center().y), icons::INFO, 13.0, theme::fg_3());
     let b = widgets::Button::new(tr_ctx("sign in to VRChat, short", "Sign in")).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).id_salt("launcher-connected-sign-in");
     let bw = b.desired_width(ui);
     let text = if ended {
@@ -85,10 +83,13 @@ fn connected_line(ui: &mut Ui, cx: &mut Cx, inner: Rect, y: f32, ended: bool) ->
     } else {
         tr("Signing in to VRChat in N4N0 adds invites, requests and boops from here.")
     };
-    let room = row.width() - 24.0 - bw - 6.0;
-    let shown = widgets::text_truncated(&p, pos2(row.left() + 22.0, row.center().y), Align2::LEFT_CENTER, &Txt::new(text, 12.0).color(theme::fg_3()), room);
-    // The whole of it where a narrow column cuts it.
-    ui.interact(shown, Id::unique("launcher-connected-line"), Sense::hover()).on_hover_text(text);
+    // Whole, on as many lines as the column needs (a narrow column never cuts it).
+    let left = inner.left() + 2.0;
+    let room = inner.width() - 4.0 - 22.0 - bw - 6.0;
+    let galley = p.layout_job(Txt::new(text, 12.0).color(theme::fg_3()).line_height(16.0).job(room));
+    let row = Rect::from_min_size(pos2(left, y), vec2(inner.width() - 4.0, (galley.size().y + 12.0).max(30.0)));
+    widgets::icon(&p, pos2(row.left() + 10.0, row.top() + 6.0 + 8.0), icons::INFO, 13.0, theme::fg_3());
+    p.galley(pos2(row.left() + 22.0, row.center().y - galley.size().y * 0.5), galley, theme::fg_3());
     if b.show_at(ui, Rect::from_min_size(pos2(row.right() - bw, row.center().y - 14.0), vec2(bw, 28.0))).clicked() {
         cx.go = Some(super::super::Go::VrchatAccount);
     }

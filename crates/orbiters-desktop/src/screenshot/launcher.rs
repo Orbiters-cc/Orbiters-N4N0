@@ -85,7 +85,10 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let base = scenarios[0].snapshot.clone();
     for name in CONNECTED {
         let mut snapshot = base.clone();
-        snapshot.vrchat_login = crate::controller::vrchat_login::Status::default();
+        // Signed out of VRChat for certain (Settings: the sign-in allowed, its card shown), for the made-up member the
+        // scenario's service stands in as signed in to Orbiters (`vrchat_kept::member`).
+        let verified_for = Some(VerifiedFor { epoch: 1, member: "00000000000000000000000000000b29".into(), user: None });
+        snapshot.vrchat_login = crate::controller::vrchat_login::Status { allowed: name == "launcher-vrcx-settings", verified_for, ..Default::default() };
         if name == "launcher-vrcx-session-ended" {
             behind_login(&mut snapshot, "launcher-session-ended");
         }
@@ -100,8 +103,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             splash: false,
             open_detail: false,
             toasts: vec![],
-            pointer: (name == "launcher-vrcx-hover").then_some(pos2(1100.0, 330.0)),
-            scroll: if settings { 380.0 } else { 0.0 },
+            // On the greyed Request pill of the first row: its reason on hover.
+            pointer: (name == "launcher-vrcx-hover").then_some(pos2(1205.0, 366.0)),
+            scroll: 0.0,
             world: None,
             home: None,
             library: None,

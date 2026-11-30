@@ -372,7 +372,8 @@ pub struct OrbitSettings {
     /// with no picture read: where the panel opens by the left hand, the hand that grabs it, its X pressed (Enzo, 2026-11-13: the looking
     /// "seems to work pretty shit", make it an option, off by default).
     pub camera_pattern: bool,
-    /// VRChat's turning stick turns what shows around the person, in a headset.
+    /// What shows around the person, or small in the room, stays in VRChat's world as the player walks, turns, jumps or is moved
+    /// there (`overlay::world_motion`; before batch 2026-11-30 only the turning stick turned it). The name is the setting's from then.
     pub immersive_turn: bool,
     /// How large the panels are in VR against where they are measured to be, one of [`OrbitSettings::VR_SIZES`]: VRChat
     /// scales its menus with things only the headset shows.

@@ -83,8 +83,9 @@ pub enum ToClient {
         id: String,
         result: crate::controller::translate::Answer,
     },
-    /// What VRChat said over OSC of how the player moves (`VelocityX`/`Y`/`Z`, `/avatar/eyeheight`), while live
-    /// translation is on: the overlay keeps translations on the world as the person walks with the stick.
+    /// What VRChat said over OSC of how the player moves (`VelocityX`/`Y`/`Z`, `Grounded`, `/avatar/eyeheight`, its
+    /// camera's pose), while live translation is on or a 3D capture follows the world: the overlay keeps them on the world
+    /// as the person walks with the stick.
     Locomotion {
         values: Vec<(String, f32)>,
     },
@@ -171,6 +172,11 @@ pub enum ToService {
     /// The beta's usage statistics this client noted since it last sent them (`usage`).
     Usage {
         steps: Vec<crate::usage::Step>,
+    },
+    /// The overlay shows a 3D capture that stays in VRChat's world, or no longer does: VRChat's speeds and camera pose
+    /// come to it as [`ToClient::Locomotion`] meanwhile.
+    WorldMotion {
+        on: bool,
     },
     /// What live translation in VR is doing (the overlay says).
     TranslateStatus {

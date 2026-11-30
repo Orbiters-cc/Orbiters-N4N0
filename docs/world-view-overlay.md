@@ -9,8 +9,10 @@ takes it) over VRChat's worlds in general (see [Every VRChat world](#every-vrcha
 and shared badged 3D, as cards with each world's thumbnail, likes, labels and frame rate (or the people in it now),
 ordered as listed, most liked or smoothest first and kept to the labels picked (and to the 3D captures). Pressing a
 world without a capture opens its page (Invite me or Launch VRChat, Open on VRChat). Pressing a capture's card
-downloads that capture and shows it around you: its ground on your play space's floor, its start view where you stand, facing the way
-you face, appearing from there outward. Its page has what Orbiters knows of the world and its feedback, given there as
+downloads that capture and shows it **small before you** ("Small here", the default since batch 2026-11-30; until then
+"Around me" was): in the panel's hole while the panel shows, where it was left once it closes. **Around me** on its page
+shows it around you instead: its ground on your play space's floor, its start view where you stand, facing the way
+you face, appearing from there outward. What you pick holds while that capture shows; the next one opens small again. Its page has what Orbiters knows of the world and its feedback, given there as
 in the VRChat world and on the website (Like, labels, comments). The capture's controls are on a bar of their own under
 the menu or the panel, whatever page shows, while a capture shows or loads: the capture (its page a press away), See
 VRChat (the capture at 55 %, VRChat behind it), Recenter, how sharp it is (Light, Balanced, Sharp) and Hide. The
@@ -283,9 +285,45 @@ pictures and two wide views), all freed when it is hidden (the render thread and
 ## What it covers, and walking
 
 Overlays draw over the whole scene: while a capture shows, VRChat's world, the other players, your own avatar and
-hands are behind it (See VRChat shows them through at 45 %). The capture is fixed in the play space: you walk through it
-by walking in your room; VRChat's own locomotion (the stick) moves VRChat's world behind it, not the capture.
-Recenter puts its start view where you stand again.
+hands are behind it (See VRChat shows them through at 45 %). You walk through it by walking in your room, and since
+batch 2026-11-30 also as you move in VRChat: see [Staying in VRChat's world](#staying-in-vrchats-world). Recenter puts
+its start view where you stand again.
+
+## Staying in VRChat's world
+
+Enzo (batch 2026-11-30): a capture shown in VR should sit in VRChat's world space, so that it almost feels part of the
+map: when he walks, turns with the stick, jumps, is moved by the world or teleports, it stays where it is in the world
+instead of following or drifting with his play space. Before, only the turning stick turned a capture shown around
+the person (at the stick model's rate, `stereo::TurnStick`), and walking with the stick, jumps and the world's movers
+were not followed at all; a capture left small in the room followed nothing.
+
+**What moves it.** While a capture shows (around the person, or small and out of the panel's hole and of any hand) and
+Settings' "A 3D capture stays in VRChat's world" is on (`orbit.immersive_turn`, on by default), the overlay asks the
+service for what VRChat says over OSC (`ToService::WorldMotion`; the avatar's `VelocityX`/`Y`/`Z`, `Grounded`,
+`Seated`, `InStation`, its eye height, its camera's `/usercamera/Pose`, `Mode` and `Flying`) and each turn works out how
+VRChat's world moved through the play space (`overlay/world_motion.rs`, `orbiters_translate::motion::Locomotion`, the
+estimate live translation already used): the walking stick's direction about the head's heading at VRChat's own speed
+(divided by the world's scale, from the avatar's eye height and the person's Player Height), VRChat's vertical speed
+(no creep while standing on the ground), the turning stick smoothly or in steps as VRChat's comfort setting says, and
+**VRChat's camera while it is out**: left alone, its panel stays where it is in the room, so its pose in the world moves
+exactly as the play space does. Between two of its poses that replaces what the sticks made of the moment: every turn,
+and once its heading in the room is learnt from the first 15 cm walked, every move without a turn, a world's movers and
+teleports included. Held in a hand (a grip down), flying or closed, it says nothing. The 3D view moves the capture by
+what the world moved (`View::world_moved`, `stereo::carried`, `Small::carry`).
+
+**Turns at the headset's rate.** A turn about the eye changes nothing a face's picture shows (each is a projection from
+the eye), so the cube's quads are turned by what the world turned since the pictures showing were planned
+(`View::keep_turned`): SteamVR shows a stick turn at once, where new pictures come with the next batch only. The whole
+cube turns as one, so no seam opens. A walk is left to the batches (its parallax differs with each thing's distance); a
+step or a jump redraws every face.
+
+**Measuring it.** `tools/vr-sandbox/world_motion_run.py` drives the sandbox's emulated player through a seeded run
+(still, walking in the room, stick walks full and half, back, a square, strafes, a diagonal, the head turned while
+walking, smooth turns, jumps, still again) while a development build records every turn and every OSC value
+(`world-motion.jsonl`); `orbiters_translate::replay` replays a recording into an estimate and measures it against
+VRChat's own camera (`truth`: its three unknown constants fitted on the run's own parts by VRChat's rules, never on the
+estimate). The error is where the estimate has the world at the head against where it is, in room metres, and the yaw
+between them. Results: stream M's report (`night-1119/batch-1130/M.md`).
 
 ## Next, if it is kept
 

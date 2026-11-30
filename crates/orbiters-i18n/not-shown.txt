@@ -11,6 +11,8 @@ crates/orbiters-desktop/src/controller/publish_cost.rs
 crates/orbiters-desktop/src/controller/picture_repair.rs
 crates/orbiters-desktop/src/link_smoke.rs
 crates/orbiters-desktop/src/link_between.rs
+# Recording how the player moves in VRChat, for measuring (batch 1130 M); its one log line is marked.
+crates/orbiters-desktop/src/overlay/world_motion.rs
 # The test of Quit over the built programs (batch 1129 A).
 crates/orbiters-desktop/src/quit_tests.rs
 # What AI clients read, not people.

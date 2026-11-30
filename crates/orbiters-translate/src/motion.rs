@@ -19,6 +19,9 @@
 
 use crate::geometry::{self, add, axis, compose, normalized, origin, scale, V3, IDENTITY, M34};
 
+/// VRChat's address for the avatar's eye height in the world (`orbiters_n4n0_core::states::EYE_HEIGHT`).
+pub const EYE_HEIGHT: &str = "/avatar/eyeheight";
+
 /// Under this a stick is at rest (VRChat's own dead zone is about this).
 pub const STICK_REST: f32 = 0.15;
 /// VRChat's speeds when a world leaves them as they are (`VRCPlayerApi` defaults): run 4 m/s, walk 2 m/s, strafe 2 m/s.
@@ -39,6 +42,41 @@ pub const TURN_STEP: f32 = std::f32::consts::FRAC_PI_6;
 const TURN_REST: f32 = 0.2;
 const TURN_PUSHED: f32 = 0.7;
 
+/// What [`Locomotion`] follows and with which figures. [`Tuning::before`] is how it followed the world before batch
+/// 2026-11-30 (live translation's); the default is what the recorded runs in the sandbox measured best
+/// (`crate::replay`, stream M's report).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tuning {
+    /// The walking stick moves the player (at VRChat's speed over OSC).
+    pub walk: bool,
+    /// VRChat's vertical speed moves the player up and down.
+    pub vertical: bool,
+    /// The turning stick turns the player.
+    pub turn: bool,
+    /// A smooth turn with the stick all the way, radians a second; a step.
+    pub turns_per_s: f32,
+    pub turn_step: f32,
+    /// VRChat's speed still counts this long after the stick was let go.
+    pub coast_s: f64,
+    /// Standing on the ground (`Grounded`), with the stick at rest, a small vertical speed is no motion (metres a second).
+    pub grounded_still: f32,
+}
+
+impl Tuning {
+    pub const fn before() -> Self {
+        Self { walk: true, vertical: true, turn: true, turns_per_s: TURNS_PER_S, turn_step: TURN_STEP, coast_s: COAST_S, grounded_still: 0.0 }
+    }
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self { grounded_still: 0.3, ..Self::before() }
+    }
+}
+
+/// An estimate that never moves: what a capture fixed in the room does.
+pub const IDENTITY_TUNING: Tuning = Tuning { walk: false, vertical: false, turn: false, ..Tuning::before() };
+
 /// VRChat's turning stick: smoothly, or a step each push (the same rule as the immersive 3D view's
 /// `overlay::worlds::stereo::TurnStick`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -49,12 +87,17 @@ pub struct TurnStick {
 impl TurnStick {
     /// How far the world turns now, in radians about up: pushed right, what is ahead goes to the left.
     pub fn step(&mut self, stick: f32, seconds: f32, in_steps: bool, per_s: f32) -> f32 {
+        self.step_by(stick, seconds, in_steps, per_s, TURN_STEP)
+    }
+
+    /// The same, a step being `step` radians.
+    pub fn step_by(&mut self, stick: f32, seconds: f32, in_steps: bool, per_s: f32, step: f32) -> f32 {
         if in_steps {
             if stick.abs() < TURN_REST {
                 self.pushed = false;
             } else if stick.abs() >= TURN_PUSHED && !self.pushed {
                 self.pushed = true;
-                return TURN_STEP * stick.signum();
+                return step * stick.signum();
             }
             return 0.0;
         }
@@ -80,6 +123,8 @@ pub struct Input {
     pub turn_in_steps: bool,
     /// A menu of VRChat's is up: the sticks then move in its lists, not the player.
     pub menu_up: bool,
+    /// A grip is held: VRChat's camera may be in a hand, its pose then says nothing of the world ([`Locomotion::camera`]).
+    pub grip: bool,
 }
 
 /// What VRChat said over OSC lately.
@@ -92,12 +137,60 @@ pub struct Osc {
     /// A speed ever came over OSC: VRChat's OSC is on, and a speed not sent lately is the last one said (VRChat sends
     /// a value when it changes).
     pub speaks: bool,
+    /// The avatar stands on something (`Grounded`), as VRChat last said.
+    pub grounded: Option<bool>,
+}
+
+/// Camera poses further apart than this (seconds) are not compared: VRChat sends one each frame while it moves.
+const CAMERA_GAP_S: f64 = 0.25;
+/// A grip held this lately: the camera may have been in a hand.
+const CAMERA_GRIP_S: f64 = 0.3;
+/// Between two poses, a turn larger than this (radians) is a moment of turning.
+const CAMERA_TURNING_RAD: f32 = 0.002;
+/// How far the sticks walk before the camera's heading in the room counts as known (room metres).
+const CAMERA_LEARNT_M: f32 = 0.15;
+
+/// What [`Locomotion::camera`] keeps.
+#[derive(Clone, Debug)]
+pub struct CameraFix {
+    /// Its last pose (world, right-handed) and when.
+    last: Option<(f64, M34)>,
+    /// What the sticks moved the world by since then.
+    since: M34,
+    /// The head at the last turn.
+    head: Option<V3>,
+    grip_at: Option<f64>,
+    flying: bool,
+    mode: Option<i32>,
+    /// The camera's heading in the room (radians, as [`heading`] has it), once learnt; and its learning (weighted sine, cosine, weight).
+    pub heading: Option<f32>,
+    learn: (f32, f32, f32),
+    /// Pairs of poses compared; of them, used for where the world went.
+    pub samples: u64,
+    pub used: u64,
+}
+
+impl Default for CameraFix {
+    fn default() -> Self {
+        Self { last: None, since: IDENTITY, head: None, grip_at: None, flying: false, mode: None, heading: None, learn: (0.0, 0.0, 0.0), samples: 0, used: 0 }
+    }
+}
+
+/// A pose's heading about up, radians (where its +Z points, levelled: atan2(x, z)).
+pub fn heading(m: &M34) -> f32 {
+    let z = axis(m, 2);
+    z[0].atan2(z[2])
+}
+
+fn wrap(a: f32) -> f32 {
+    (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
 }
 
 #[derive(Clone, Debug)]
 pub struct Locomotion {
     /// Anchor space to tracking space now.
     pub to_tracking: M34,
+    pub tuning: Tuning,
     pub osc: Osc,
     /// The person's real height (VRChat's Player Height), metres: with the avatar's eye height, the world's scale.
     pub player_height: Option<f32>,
@@ -116,6 +209,8 @@ pub struct Locomotion {
     walked_by: V3,
     /// Walked (metres) and turned (radians) in all, for [`crate::track::Tracker::moved`].
     pub total: [f32; 2],
+    /// VRChat's camera, while it is out (see [`Locomotion::camera`]).
+    pub cam: CameraFix,
     /// The walking stick's last push and when, and since when it is pushed.
     walk_last: Option<([f32; 2], f64)>,
     walk_since: Option<f64>,
@@ -123,7 +218,7 @@ pub struct Locomotion {
 
 impl Default for Locomotion {
     fn default() -> Self {
-        Self { to_tracking: IDENTITY, osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], walk_last: None, walk_since: None }
+        Self { to_tracking: IDENTITY, tuning: Tuning::default(), osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], cam: CameraFix::default(), walk_last: None, walk_since: None }
     }
 }
 
@@ -194,8 +289,8 @@ impl Locomotion {
             other => other,
         };
         // Pushed, or let go a moment ago while VRChat still says the player moves.
-        let stick = if pushed { Some(input.walk) } else { self.walk_last.filter(|(_, at)| input.now - at < COAST_S && fresh.is_some()).map(|(s, _)| s) };
-        if let (Some(stick), Some(f), Some(r)) = (stick, forward, right) {
+        let stick = if pushed { Some(input.walk) } else { self.walk_last.filter(|(_, at)| input.now - at < self.tuning.coast_s && fresh.is_some()).map(|(s, _)| s) };
+        if let (Some(stick), Some(f), Some(r), true) = (stick, forward, right, self.tuning.walk) {
             let dir = normalized(add(scale(r, stick[0]), scale(f, stick[1])));
             let speed = match fresh {
                 Some(v) => (v[0] * v[0] + v[2] * v[2]).sqrt() / self.world_scale(),
@@ -207,9 +302,13 @@ impl Locomotion {
             };
             step = scale(dir, speed * self.gain * seconds);
         }
-        // Up and down: VRChat's own vertical speed (stairs, jumps, falls), whatever the stick does.
-        if let Some(v) = fresh {
-            step[1] = v[1] / self.world_scale() * seconds;
+        // Up and down: VRChat's own vertical speed (stairs, jumps, falls), whatever the stick does; but standing on the
+        // ground with the stick at rest a little of it is no motion (it crept the world down while standing).
+        if let Some(v) = fresh.filter(|_| self.tuning.vertical) {
+            let standing = !pushed && stick.is_none() && self.osc.grounded == Some(true) && v[1].abs() < self.tuning.grounded_still;
+            if !standing {
+                step[1] = v[1] / self.world_scale() * seconds;
+            }
         }
         if geometry::norm(step) > 0.0 {
             // The player moved by `step` through the world: the world moves the other way through tracking space.
@@ -220,7 +319,7 @@ impl Locomotion {
         }
         // Turning: the stick's push at VRChat's usual speed. VRChat's `AngularY` was tried and is no turning speed: for a
         // 31 degree turn in 0.3 s it said 600 to 1000 in steps of 200 (the sandbox, 2026-11-13).
-        let turned = self.turn.step(input.turn, seconds, input.turn_in_steps, TURNS_PER_S * if input.turn_in_steps { 1.0 } else { self.turn_gain });
+        let turned = if self.tuning.turn { self.turn.step_by(input.turn, seconds, input.turn_in_steps, self.tuning.turns_per_s * if input.turn_in_steps { 1.0 } else { self.turn_gain }, self.tuning.turn_step) } else { 0.0 };
         if !input.turn_in_steps {
             self.turned_by += turned;
         }
@@ -230,6 +329,11 @@ impl Locomotion {
             self.total[1] += turned.abs();
         }
         self.to_tracking = compose(&motion, &self.to_tracking);
+        self.cam.since = compose(&motion, &self.cam.since);
+        self.cam.head = Some(head);
+        if input.grip {
+            self.cam.grip_at = Some(input.now);
+        }
         motion
     }
 
@@ -271,6 +375,110 @@ impl Locomotion {
         compose(&self.to_tracking, anchored)
     }
 
+    /// A value VRChat said over OSC at `now` (seconds, the clock of [`Input::now`]): its speeds, `Grounded`, its eye height.
+    /// Others are not this one's.
+    pub fn osc_value(&mut self, now: f64, name: &str, value: f32) {
+        let set = |l: &mut Self, i: usize| {
+            let mut v = l.osc.velocity.map_or([0.0; 3], |(v, _)| v);
+            v[i] = value;
+            l.osc.velocity = Some((v, now));
+            l.osc.speaks = true;
+        };
+        match name {
+            "VelocityX" => set(self, 0),
+            "VelocityY" => set(self, 1),
+            "VelocityZ" => set(self, 2),
+            "Grounded" => self.osc.grounded = Some(value > 0.5),
+            EYE_HEIGHT => self.osc.eye_height = Some(value),
+            "/usercamera/Mode" | "/usercamera/Flying" => self.camera_state(name, value),
+            _ => {}
+        }
+    }
+
+    /// Where VRChat says its camera is in the world now (right-handed, as [`crate::replay::unity_pose`] makes it).
+    ///
+    /// Opened and left alone, VRChat's camera stays where it is in the room (its panel lives in SteamVR's space: walking and
+    /// turning with the sticks leave it there to the millimetre, measured 2026-11-13), so between two of its poses the
+    /// world moved through the room exactly as the camera moved through the world, the other way. That replaces what the
+    /// sticks made of the same moment: what turned, always (its heading in the world turned by as much as the room did);
+    /// what moved, once the camera's heading in the room is known (learnt from the first walks: the sticks say which way
+    /// the player went, the camera how far and where in the world), and in moments without a turn (in one, the camera
+    /// also swings round the head, and its place in the room is not known). A world's movers and teleports are moves
+    /// too: nothing else from outside VRChat sees them. While a grip is held (the camera may be in a hand), flying, or
+    /// closed, it says nothing, and its heading is learnt again after a grip.
+    pub fn camera(&mut self, now: f64, pose: M34) {
+        let fix = &mut self.cam;
+        let usable = !fix.flying && fix.mode != Some(0) && pose.iter().flatten().all(|v| v.is_finite());
+        let held = fix.grip_at.is_some_and(|t| now - t < CAMERA_GRIP_S);
+        if held {
+            fix.heading = None;
+            fix.learn = (0.0, 0.0, 0.0);
+        }
+        let last = fix.last.replace((now, pose));
+        let since = std::mem::replace(&mut fix.since, IDENTITY);
+        let (Some((then, before)), true, false, Some(head)) = (last, usable, held, fix.head) else { return };
+        if now - then > CAMERA_GAP_S || now <= then {
+            return;
+        }
+        fix.samples += 1;
+        // The world turned by `turned` in the room (about up), the camera by as much in the world the other way.
+        let turned = -wrap(heading(&pose) - heading(&before));
+        let estimated_turn = heading(&since);
+        let s = match (self.osc.eye_height, self.player_height) {
+            (Some(eye), Some(height)) if eye > 0.05 && height > 0.5 => (eye / (0.93 * height)).clamp(0.05, 20.0),
+            _ => 1.0,
+        };
+        // How the camera moved through the world, level and up.
+        let d = geometry::sub(origin(&pose), origin(&before));
+        let mut correct = turn_about(head, turned - estimated_turn);
+        let quiet = turned.abs() < CAMERA_TURNING_RAD && estimated_turn.abs() < CAMERA_TURNING_RAD;
+        if quiet {
+            // In the room the world moved by t: the camera moved by -s R t in the world, R the room's yaw there.
+            let estimated = origin(&since);
+            let level = [estimated[0], 0.0, estimated[2]];
+            let world_level = [d[0], 0.0, d[2]];
+            match fix.heading {
+                Some(room_yaw) => {
+                    let r = geometry::rotation([0.0, 1.0, 0.0], -(heading(&before) - room_yaw), [0.0; 3]);
+                    let t = scale(geometry::rotate(&r, d), -1.0 / s);
+                    correct = compose(&correct, &moved_by(geometry::sub(t, estimated)));
+                    fix.used += 1;
+                }
+                None => {
+                    // Learning which way the camera faces in the room: the sticks' direction against the world's.
+                    let (a, b) = (geometry::norm(level), geometry::norm(world_level));
+                    if a > 1e-3 && b > 1e-3 {
+                        let phi = wrap((-world_level[0]).atan2(-world_level[2]) - level[0].atan2(level[2]));
+                        let room_yaw = wrap(heading(&before) - phi);
+                        fix.learn.0 += a * room_yaw.sin();
+                        fix.learn.1 += a * room_yaw.cos();
+                        fix.learn.2 += a;
+                        if fix.learn.2 >= CAMERA_LEARNT_M {
+                            fix.heading = Some(fix.learn.0.atan2(fix.learn.1));
+                        }
+                    }
+                    // Up and down is the same whichever way it faces.
+                    correct = compose(&correct, &moved_by([0.0, -d[1] / s - estimated[1], 0.0]));
+                }
+            }
+        }
+        self.to_tracking = compose(&correct, &self.to_tracking);
+    }
+
+    /// What VRChat says of its camera besides its pose (`/usercamera/Mode`, `/usercamera/Flying`).
+    fn camera_state(&mut self, name: &str, value: f32) {
+        match name {
+            "/usercamera/Mode" => {
+                self.cam.mode = Some(value.round() as i32);
+                if value.round() as i32 == 0 {
+                    self.cam.last = None;
+                }
+            }
+            "/usercamera/Flying" => self.cam.flying = value > 0.5,
+            _ => {}
+        }
+    }
+
     /// The person's real height from VRChat's settings (its `PlayerHeight`, metres), when it says.
     pub fn read_player_height(&mut self, metres: Option<f32>) {
         self.player_height = metres.filter(|m| (0.5..3.0).contains(m));
@@ -300,7 +508,7 @@ mod tests {
     use crate::geometry::{apply, norm, sub};
 
     fn input(now: f64, head: M34, walk: [f32; 2], turn: f32) -> Input {
-        Input { now, head, walk, turn, turn_in_steps: false, menu_up: false }
+        Input { now, head, walk, turn, turn_in_steps: false, menu_up: false, grip: false }
     }
     fn standing(x: f32, z: f32, yaw: f32) -> M34 {
         let mut m = geometry::rotation([0.0, 1.0, 0.0], yaw, [0.0; 3]);

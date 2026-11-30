@@ -110,10 +110,13 @@ pub trait Backend: Send + Sync {
     fn typed(&self, _key: orbiters_n4n0_core::menu::KeyInput) {}
     /// What live translation in VR is doing, for the menus and Settings.
     fn translate_status(&self, _status: crate::state::TranslateStatus) {}
+    /// A 3D capture that stays in VRChat's world shows in the overlay, or no longer does: how the player moves comes meanwhile.
+    fn world_motion(&self, _on: bool) {}
     /// The beta's usage statistics noted in this process since the last call (`usage`): only a process linked to the service sends them.
     fn usage(&self, _steps: Vec<crate::usage::Step>) {}
     /// What VRChat said over OSC of how the player moves since the last call (the service forwards it while live
-    /// translation is on): when it came, the name (`VelocityX`, `VelocityY`, `VelocityZ`, `/avatar/eyeheight`), the value.
+    /// translation is on or a 3D capture follows the world): when it came, the name (`VelocityX`, `VelocityY`,
+    /// `VelocityZ`, `Grounded`, `/avatar/eyeheight`, `/usercamera/Pose.0` to `.5`...), the value.
     fn take_locomotion(&self) -> Vec<(std::time::Instant, String, f32)> {
         Vec::new()
     }
@@ -289,6 +292,9 @@ impl Backend for Remote {
     }
     fn translate_status(&self, status: crate::state::TranslateStatus) {
         self.0.send(&ToService::TranslateStatus { status });
+    }
+    fn world_motion(&self, on: bool) {
+        self.0.send(&ToService::WorldMotion { on });
     }
     fn usage(&self, steps: Vec<crate::usage::Step>) {
         self.0.send(&ToService::Usage { steps });
@@ -580,6 +586,7 @@ impl Backend for Local {
     fn keep_window_open(&self, id: u64) { self.ctl.keep_window_open(id); }
     fn shared_view(&self, command: crate::ipc::SharedViewCommand) { self.ctl.shared_view(command, self.shown_epoch()); }
     fn translate_status(&self, status: crate::state::TranslateStatus) { self.ctl.set_translate_status(status); }
+    fn world_motion(&self, on: bool) { self.ctl.set_world_motion(on); }
     fn translate(&self, batch: orbiters_translate::provider::Batch) -> controller::translate::Answer { self.ctl.translate_remote(&batch, false) }
     fn switch_demo_avatar(&self) { self.ctl.switch_demo_avatar(); }
     fn wear_avatar(&self, account: String, avatar: String) { self.ctl.wear_avatar(account, avatar); }

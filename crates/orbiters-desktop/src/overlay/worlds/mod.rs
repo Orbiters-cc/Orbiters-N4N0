@@ -1742,11 +1742,6 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         self.view.small()
     }
 
-    /// VRChat's turning stick, for what shows around the person.
-    pub fn turn_stick(&mut self, stick: f32, steamvr: &vr::Client) -> f32 {
-        self.view.turn_stick(stick, steamvr)
-    }
-
     /// The hands, for what shows small.
     pub fn small_input(&mut self, hands: [Option<vr::Matrix34>; 2], grips: [bool; 2], sticks: [f32; 2], pads: [[f32; 2]; 2], pointed: Option<(vr::Matrix34, [f32; 2])>) {
         self.view.small_input(hands, grips, sticks, pads, pointed);

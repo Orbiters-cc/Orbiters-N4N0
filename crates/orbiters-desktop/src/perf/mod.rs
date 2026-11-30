@@ -15,6 +15,7 @@
 
 mod facts;
 pub mod gpu;
+pub mod own;
 pub mod report;
 #[cfg(test)]
 mod tests;
@@ -240,6 +241,8 @@ pub struct ProcUse {
     /// Percent of one core (100: a whole core; the whole processor is 100 × its logical processors).
     pub cpu: f32,
     pub working_mb: f32,
+    /// Task Manager's "Memory": the working set's pages of its own.
+    pub private_working_mb: f32,
     pub private_mb: f32,
     pub read_kb_s: f32,
     pub write_kb_s: f32,
@@ -257,6 +260,8 @@ pub struct Raw {
     /// User and kernel time, 100 ns units.
     pub cpu: u64,
     pub working: u64,
+    /// The working set's pages of its own (Task Manager's "Memory"): what the process takes from the computer's RAM.
+    pub private_working: u64,
     pub private: u64,
     pub read: u64,
     pub write: u64,
@@ -273,7 +278,7 @@ pub fn scan() -> Vec<Raw> {
     struct Info {
         next: u32,
         threads: u32,
-        _private_working: i64,
+        private_working: i64,
         _hard_faults: u32,
         _threads_peak: u32,
         _cycles: u64,
@@ -328,6 +333,7 @@ pub fn scan() -> Vec<Raw> {
                     created: info.created,
                     cpu: (info.user + info.kernel).max(0) as u64,
                     working: info.working as u64,
+                    private_working: info.private_working.max(0) as u64,
                     private: info.private as u64,
                     read: info.read.max(0) as u64,
                     write: info.write.max(0) as u64,
@@ -410,6 +416,7 @@ pub fn uses(before: &[Raw], now: &[Raw], seconds: f32) -> Vec<ProcUse> {
                 pid: p.pid,
                 cpu: round2(p.cpu.saturating_sub(cpu0) as f32 / 1e5 / seconds),
                 working_mb: round2(p.working as f32 / 1048576.0),
+                private_working_mb: round2(p.private_working as f32 / 1048576.0),
                 private_mb: round2(p.private as f32 / 1048576.0),
                 read_kb_s: round2(p.read.saturating_sub(read0) as f32 / 1024.0 / seconds),
                 write_kb_s: round2(p.write.saturating_sub(write0) as f32 / 1024.0 / seconds),

@@ -1,0 +1,74 @@
+//! This process's own memory, as Task Manager counts it, and what its heap holds (batch 1130 O, "almost 500 MB seems like
+//! a lot for a lightweight companion app"): what `--gpu-bench tour` prints at each step and holds to its budget.
+
+/// One look at this process's memory, in MB (2^20 bytes).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Own {
+    /// The pages of its own in RAM: Task Manager's "Memory" column.
+    pub private_working: f32,
+    /// Everything it committed of its own (private bytes): the private working set, what is paged out, and the GPU driver's
+    /// allocations in system memory.
+    pub commit: f32,
+    /// Its whole working set, the pages it shares with other programs (DLLs, mapped files) included.
+    pub working: f32,
+    /// The process heap (Rust's allocator and the system libraries'): allocated, and committed for it.
+    pub heap_used: f32,
+    pub heap_committed: f32,
+}
+
+/// This process now (zeros where this is not Windows).
+pub fn now() -> Own {
+    let me = std::process::id();
+    let scan = super::scan();
+    let mut own = scan.iter().find(|p| p.pid == me).map_or_else(Own::default, |p| Own {
+        private_working: super::megabytes(p.private_working),
+        commit: super::megabytes(p.private),
+        working: super::megabytes(p.working),
+        ..Own::default()
+    });
+    if let Some((used, committed)) = heap() {
+        own.heap_used = super::megabytes(used);
+        own.heap_committed = super::megabytes(committed);
+    }
+    own
+}
+
+/// The process heap's bytes allocated and committed.
+#[cfg(windows)]
+fn heap() -> Option<(u64, u64)> {
+    use windows::Win32::System::Memory::{GetProcessHeap, HeapSummary, HEAP_SUMMARY};
+    let mut summary = HEAP_SUMMARY { cb: std::mem::size_of::<HEAP_SUMMARY>() as u32, ..Default::default() };
+    // SAFETY: the process's own heap, and a structure of the size said.
+    let ok = unsafe { HeapSummary(GetProcessHeap().ok()?, 0, &mut summary) };
+    ok.as_bool().then_some((summary.cbAllocated as u64, summary.cbCommitted as u64))
+}
+
+#[cfg(not(windows))]
+fn heap() -> Option<(u64, u64)> {
+    None
+}
+
+impl std::fmt::Display for Own {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "private working set {:.1} MB, commit {:.1} MB, working set {:.1} MB, heap {:.1} MB of {:.1} MB", // i18n: not shown (a developer's bench)
+            self.private_working, self.commit, self.working, self.heap_used, self.heap_committed
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A process has memory of its own, and the heap holds what was just allocated in it.
+    #[cfg(windows)]
+    #[test]
+    fn this_process_is_measured() {
+        let before = super::now();
+        let held: Vec<u8> = vec![1; 64 << 20];
+        let after = super::now();
+        assert!(before.private_working > 0.0 && before.commit >= before.private_working * 0.5 && before.working >= before.private_working, "{before}");
+        assert!(after.commit - before.commit > 60.0, "64 MB more committed: {before} / {after}");
+        assert!(held.iter().map(|b| *b as usize).sum::<usize>() == 64 << 20);
+    }
+}

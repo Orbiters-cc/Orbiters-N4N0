@@ -153,8 +153,14 @@ def shipped_packages(meta):
             if any("proc-macro" in target["kind"] for target in package["targets"]):
                 continue
             stack.append(dep["pkg"])
-    # Path dependencies (the workspace, the contracts submodule) are Orbiters' own.
-    return sorted((packages[i] for i in seen if packages[i]["source"]), key=lambda p: (p["name"], p["version"]))
+    # Path dependencies (the workspace, the contracts submodule) are Orbiters' own; but vendor/ holds published crates with a
+    # change of ours (vendor/*/ORBITERS.md), still under their authors' licences.
+    return sorted((packages[i] for i in seen if packages[i]["source"] or vendored(packages[i])), key=lambda p: (p["name"], p["version"]))
+
+
+def vendored(package):
+    """A published crate kept in vendor/ with a change of ours."""
+    return "/vendor/" in package["manifest_path"].replace("\\", "/")
 
 
 def choose(expression):

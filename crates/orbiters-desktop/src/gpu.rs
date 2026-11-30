@@ -12,7 +12,7 @@
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetupCreateNew};
 use eframe::wgpu;
 use orbiters_core::settings::WindowGpu;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// wgpu answers an error nobody was set to catch with a panic: one frame of the 3D view the GPU refused (a sort over
@@ -72,14 +72,26 @@ pub struct Adapter {
 impl Adapter {
     fn of(adapter: &wgpu::Adapter, available: &[wgpu::Adapter]) -> Self {
         let info = adapter.get_info();
-        let has = |kind| available.iter().any(|a| a.get_info().device_type == kind);
-        Self {
-            name: info.name,
-            integrated: info.device_type == wgpu::DeviceType::IntegratedGpu,
-            choice: has(wgpu::DeviceType::IntegratedGpu) && has(wgpu::DeviceType::DiscreteGpu),
-        }
+        Self { name: info.name, integrated: info.device_type == wgpu::DeviceType::IntegratedGpu, choice: both_kinds(available) || BOTH_KINDS.load(Ordering::Relaxed) }
     }
 }
+
+/// What the window's adapter selector saw ([`options`]): this computer has an integrated GPU and a graphics card. The
+/// adapters themselves are not kept past the window's start (vendor/egui-wgpu/ORBITERS.md: each one held an idle device on
+/// its GPU), so Settings' choice of GPU reads this.
+static BOTH_KINDS: AtomicBool = AtomicBool::new(false);
+
+fn both_kinds(adapters: &[wgpu::Adapter]) -> bool {
+    let has = |kind| adapters.iter().any(|a| a.get_info().device_type == kind);
+    has(wgpu::DeviceType::IntegratedGpu) && has(wgpu::DeviceType::DiscreteGpu)
+}
+
+/// How the window's device places what it allocates (batch 1130 O): in blocks of 4 to 8 MB of graphics memory and 4 MB of
+/// system memory, and anything larger in an allocation of its own, given back whole when it is dropped. wgpu's
+/// `MemoryUsage` grows its blocks to 64 and 32 MB; after the 3D view of a capture had come and gone, the window kept such
+/// blocks, each held by a few small textures made later (a page's pictures), and with the driver's own pools 186 MB more
+/// commit and 112 MB more graphics memory than before it opened (`--gpu-bench tour`, release build, RTX 4080).
+pub const WINDOW_MEMORY: wgpu::MemoryHints = wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(8 << 20) };
 
 /// The window's GPU setup, on the kind of GPU `gpu` asks for (see the module).
 pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
@@ -98,6 +110,7 @@ pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
         WindowGpu::GraphicsCard => wgpu::DeviceType::DiscreteGpu,
     };
     setup.native_adapter_selector = Some(Arc::new(move |adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
+        BOTH_KINDS.store(both_kinds(adapters), Ordering::Relaxed);
         let shows = |a: &wgpu::Adapter| a.get_info().device_type == kind && surface.is_none_or(|s| a.is_surface_supported(s));
         match adapters.iter().find(|a| shows(a)) {
             Some(a) => Ok(a.clone()),
@@ -112,7 +125,7 @@ pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
         wgpu::DeviceDescriptor {
             label: Some("orbiters window"), // i18n: not shown
             required_limits: limits(base),
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            memory_hints: WINDOW_MEMORY,
             ..Default::default()
         }
     });
@@ -239,5 +252,34 @@ pub mod testing {
         let adapter = block_on_within(&format!("{what}: the GPU adapter"), SET_UP, instance.request_adapter(&Default::default())).unwrap_or_else(|e| panic!("{e}")).ok()?;
         let (device, queue) = block_on_within(&format!("{what}: the GPU device"), SET_UP, adapter.request_device(&Default::default())).unwrap_or_else(|e| panic!("{e}")).ok()?;
         Some((device, queue, held))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui_wgpu::{self, wgpu, WgpuSetup};
+    use orbiters_core::settings::WindowGpu;
+
+    /// Batch 1130 O (vendor/egui-wgpu/ORBITERS.md): the window's render state keeps only the adapter it draws on (each
+    /// adapter kept held an idle D3D12 device on its GPU), and Settings still knows whether the computer has both kinds of
+    /// GPU. On this computer's GPUs (skipped without one).
+    #[test]
+    fn the_window_keeps_only_the_gpu_it_draws_on() {
+        let _gpu = super::testing::lock();
+        let config = super::options(WindowGpu::GraphicsCard);
+        let WgpuSetup::CreateNew(setup) = &config.wgpu_setup else { unreachable!() };
+        let instance = orbiters_reconstruct::gpu::block_on(config.wgpu_setup.new_instance());
+        let every = orbiters_reconstruct::gpu::block_on(instance.enumerate_adapters(setup.instance_descriptor.backends));
+        if every.is_empty() {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        }
+        let both = super::both_kinds(&every);
+        drop(every);
+        let state = orbiters_reconstruct::gpu::block_on(egui_wgpu::RenderState::create(&config, &instance, None, Default::default())).expect("the window's GPU");
+        assert_eq!(state.available_adapters.len(), 1, "only the adapter in use is kept");
+        assert_eq!(state.available_adapters[0].get_info(), state.adapter.get_info());
+        let adapter = super::Adapter::of(&state.adapter, &state.available_adapters);
+        assert_eq!(adapter.choice, both, "Settings' choice of GPU as before");
     }
 }

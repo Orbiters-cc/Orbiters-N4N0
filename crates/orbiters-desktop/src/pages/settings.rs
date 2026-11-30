@@ -2043,7 +2043,7 @@ fn orbit_settings(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core:
     }
     if here.vr_overlay {
         widgets::separator(ui);
-        widgets::field(ui, tr("Turn around in a 3D capture"), Some(tr("In a headset, with a capture around you: VRChat's turning stick turns what you see, smoothly or in steps as VRChat is set to.")), 48.0, |ui| {
+        widgets::field(ui, tr("A 3D capture stays in VRChat's world"), Some(tr("In a headset: walking, turning, jumping or being moved in VRChat moves you through a capture shown around you, or left small in the room, as through the world itself. Off, it stays in your room.")), 48.0, |ui| {
             apply |= widgets::toggle(ui, "orbit-immersive-turn", &mut orbit.immersive_turn);
         });
     }

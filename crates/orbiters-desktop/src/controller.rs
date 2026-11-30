@@ -224,6 +224,9 @@ pub struct Controller {
     pub(crate) travel: Mutex<Option<Arc<dyn travel::Travel>>>,
     /// The bridge restarts VRChat between two worlds: the moments it is closed start no reconstruction.
     bridge_holds_reconstructions: AtomicBool,
+    /// The overlay shows a 3D capture that follows VRChat's world (`ToService::WorldMotion`): how the player moves is
+    /// forwarded to it, as for live translation.
+    world_motion: AtomicBool,
     /// What the FPS booster holds back, and all it keeps here (controller/booster.rs).
     pub(crate) booster: booster::Hub,
     /// Why a session's last reconstruction failed, for the VRChat bridge: a toast reaches no agent.
@@ -350,9 +353,13 @@ struct CameraState {
 }
 
 const CAMERA_MODE: &str = "/usercamera/Mode";
-/// VRChat's avatar parameters that say how the player moves, forwarded to the overlay for live translation
-/// ([`ToClient::Locomotion`]): the avatar's velocity in its own axes, world metres a second.
-const LOCOMOTION: [&str; 3] = ["VelocityX", "VelocityY", "VelocityZ"];
+/// VRChat's camera while it is out (`/usercamera/Pose`, six values, forwarded as `<address>.0` to `.5`; `/usercamera/Mode`):
+/// where it is in the world says how the play space moves through it (`orbiters_translate::replay`).
+const CAMERA_POSE: &str = "/usercamera/Pose";
+/// VRChat's avatar parameters that say how the player moves, forwarded to the overlay for live translation and the 3D
+/// view that stays in VRChat's world ([`ToClient::Locomotion`]): the avatar's velocity in its own axes, world metres a
+/// second; whether it stands on something, sits, is in a station (a bool as 0 or 1).
+const LOCOMOTION: [&str; 6] = ["VelocityX", "VelocityY", "VelocityZ", "Grounded", "Seated", "InStation"]; // i18n: not shown (VRChat's parameter names)
 const CAMERA_STREAMING: &str = "/usercamera/Streaming";
 /// `/usercamera/Mode` for the Stream camera (0 off, 1 photo, 2 stream).
 const STREAM_MODE: i32 = 2;
@@ -680,6 +687,7 @@ impl Controller {
             quieted: Mutex::new(Vec::new()),
             travel: Mutex::new(None),
             bridge_holds_reconstructions: AtomicBool::new(false),
+            world_motion: AtomicBool::new(false),
             booster: Default::default(),
             reconstruction_failures: Mutex::default(),
             maps_mine: Mutex::new(None),
@@ -1864,6 +1872,11 @@ impl Controller {
         true
     }
 
+    /// The overlay shows (or no longer shows) a 3D capture that follows VRChat's world: how the player moves is forwarded to it.
+    pub fn set_world_motion(self: &Shared, on: bool) {
+        self.world_motion.store(on, Ordering::Relaxed);
+    }
+
     pub fn set_overlay_connected(self: &Shared, connected: bool) {
         self.update_if(|s| {
             let changed = s.steamvr.overlay != connected;
@@ -1989,20 +2002,34 @@ impl Controller {
         // walks with the stick): forwarded only while it is on.
         let mut locomotion: Vec<(String, f32)> = Vec::new();
         let translating = self.view().settings.translate.enabled
+            || self.world_motion.load(Ordering::Relaxed)
             || (cfg!(debug_assertions) && (std::env::var_os("ORBITERS_TRANSLATE_ON").is_some() || std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some()));
         for event in events.drain(..) {
             if translating {
                 match &event {
-                    OscEvent::Parameter { name, value } if LOCOMOTION.contains(&name.as_str()) => {
-                        if let OscValue::Float(v) = value {
-                            locomotion.push((name.clone(), *v));
-                        }
-                    }
+                    OscEvent::Parameter { name, value } if LOCOMOTION.contains(&name.as_str()) => match value {
+                        OscValue::Float(v) => locomotion.push((name.clone(), *v)),
+                        OscValue::Bool(b) => locomotion.push((name.clone(), *b as u8 as f32)),
+                        _ => {}
+                    },
                     OscEvent::Values { address, values } if address == orbiters_n4n0_core::states::EYE_HEIGHT => {
                         if let Some(OscValue::Float(v)) = values.first() {
                             locomotion.push((address.clone(), *v));
                         }
                     }
+                    OscEvent::Values { address, values } if address == CAMERA_POSE && values.len() == 6 => {
+                        for (i, v) in values.iter().enumerate() {
+                            if let OscValue::Float(v) = v {
+                                locomotion.push((format!("{address}.{i}"), *v));
+                            }
+                        }
+                    }
+                    OscEvent::Values { address, values } if address == CAMERA_MODE || address == "/usercamera/Flying" => match values.first() {
+                        Some(OscValue::Int(v)) => locomotion.push((address.clone(), *v as f32)),
+                        Some(OscValue::Bool(b)) => locomotion.push((address.clone(), *b as u8 as f32)),
+                        Some(OscValue::Float(v)) => locomotion.push((address.clone(), *v)),
+                        _ => {}
+                    },
                     _ => {}
                 }
             }

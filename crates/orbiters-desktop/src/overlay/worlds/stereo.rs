@@ -331,38 +331,6 @@ pub struct Small {
     moved: [f32; 2],
 }
 
-/// What a stick that turns does, as VRChat has it: smoothly, or a step each push.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct TurnStick {
-    pushed: bool,
-}
-
-/// How fast a stick all the way turns, and how far a step goes, in radians. Not read from VRChat, which does not say: about what it does.
-const TURNS_PER_S: f32 = 1.75;
-const TURN_STEP: f32 = std::f32::consts::FRAC_PI_6;
-/// Under this a stick is at rest, and a step needs this far, and a return under the first to go again.
-const TURN_REST: f32 = 0.2;
-const TURN_PUSHED: f32 = 0.7;
-
-impl TurnStick {
-    /// How far the world turns now, in radians about up: pushed right, what is ahead goes to the left.
-    pub fn step(&mut self, stick: f32, seconds: f32, in_steps: bool) -> f32 {
-        if in_steps {
-            if stick.abs() < TURN_REST {
-                self.pushed = false;
-            } else if stick.abs() >= TURN_PUSHED && !self.pushed {
-                self.pushed = true;
-                return TURN_STEP * stick.signum();
-            }
-            return 0.0;
-        }
-        if stick.abs() < TURN_REST {
-            return 0.0;
-        }
-        (stick.abs() - TURN_REST) / (1.0 - TURN_REST) * stick.signum() * TURNS_PER_S * seconds
-    }
-}
-
 /// How far apart two rotations are, about as radians for small ones.
 fn turned_away(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> f32 {
     let mut trace = 0.0;
@@ -374,11 +342,15 @@ fn turned_away(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> f32 {
     (((trace - 1.0) / 2.0).clamp(-1.0, 1.0)).acos()
 }
 
-/// `placement` turned by `radians` about the vertical through `about`.
-pub fn turned_about(placement: &Placement, about: V3, radians: f32) -> Placement {
-    let (s, c) = radians.sin_cos();
-    let turn = [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]];
-    Placement { rotation: mat_mul(&turn, &placement.rotation), offset: add(about, mat_vec(&turn, sub(placement.offset, about))), size: placement.size }
+/// `placement` carried by a rigid motion of the room (VRChat's world moving through the play space: `overlay::world_motion`).
+pub fn carried(placement: &Placement, motion: &Matrix34) -> Placement {
+    let r = rotation_of(motion);
+    Placement { rotation: mat_mul(&r, &placement.rotation), offset: add(mat_vec(&r, placement.offset), position(motion)), size: placement.size }
+}
+
+/// How far a rigid motion of the room turns, about as radians.
+pub fn turned_by(motion: &Matrix34) -> f32 {
+    turned_away(&rotation_of(motion), &[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
 }
 
 /// A menu standing in the room, as far as what is drawn over it goes: its place (its middle, Z towards who looks) and size in metres.
@@ -558,6 +530,18 @@ impl Small {
     /// Back to its place in the panel, from wherever a hand left it.
     pub fn bring_back(&mut self) {
         (self.taken, self.settled, self.held) = (false, false, None);
+    }
+
+    /// Carried by a rigid motion of the room, as the world it was left in moves through the play space. Not while a hand holds it, nor
+    /// while it lies in a panel's place (the hand, the panel have it then).
+    pub fn carry(&mut self, motion: &Matrix34) -> bool {
+        if self.held.is_some() || self.docked {
+            return false;
+        }
+        let r = rotation_of(motion);
+        self.rotation = mat_mul(&r, &self.rotation);
+        self.anchor = add(mat_vec(&r, self.anchor), position(motion));
+        true
     }
 
     /// One frame of the hands: their poses, grips and sticks' up and down, and where in a panel it may lie. A grip closing
@@ -1044,24 +1028,27 @@ mod tests {
         assert_eq!(small.moved_by(), held_at);
     }
 
-    /// Enzo: "the vrchat rotation joystick command to be reproduced". Pushed right, one turns right: what was ahead goes left, and where one stands stays.
+    /// Enzo: "the vrchat rotation joystick command to be reproduced". The world turned about the head (pushed right, one turns right: what was
+    /// ahead goes left, and where one stands stays) carries what shows around the person with it; batch 2026-11-30, M2: walking too.
     #[test]
-    fn the_turning_stick_turns_the_world_about_the_head() {
+    fn the_world_turning_and_walking_carries_the_capture_with_it() {
         let placement = Placement { rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], offset: [0.0, 0.0, 0.0], size: 1.0 };
         let head = [0.0, 1.6, 0.0];
-        let turned = turned_about(&placement, head, 0.5);
+        let turn = Matrix34 { m: orbiters_translate::motion::turn_about(head, 0.5) };
+        let turned = carried(&placement, &turn);
         assert!(length(sub(turned.apply(head), head)) < 1e-5, "where one stands stays");
         let ahead = turned.apply([0.0, 1.6, -1.0]);
         assert!(ahead[0] < -0.4, "what was ahead goes left: {ahead:?}");
         assert!((ahead[1] - 1.6).abs() < 1e-5, "no higher or lower");
-        let mut stick = TurnStick::default();
-        assert_eq!(stick.step(0.1, 0.1, false), 0.0, "a thumb at rest");
-        assert!(stick.step(1.0, 0.1, false) > 0.0 && stick.step(-1.0, 0.1, false) < 0.0);
-        // In steps: one for each push.
-        assert_eq!(stick.step(0.9, 0.1, true), TURN_STEP);
-        assert_eq!(stick.step(0.9, 0.1, true), 0.0, "held, no more");
-        assert_eq!(stick.step(0.0, 0.1, true), 0.0);
-        assert_eq!(stick.step(-0.9, 0.1, true), -TURN_STEP);
+        assert!((turned_by(&turn) - 0.5).abs() < 1e-4);
+        // Walking forward 1 m: the world, and the capture with it, comes 1 m nearer.
+        let walked = carried(&placement, &Matrix34 { m: orbiters_translate::motion::moved_by([0.0, 0.0, 1.0]) });
+        assert!(length(sub(walked.apply([0.0, 1.6, -2.0]), [0.0, 1.6, -1.0])) < 1e-5);
+        // What shows small, left in the room, goes with it; held in a hand, not.
+        let mut small = small_for_hands();
+        let before = small.anchor;
+        assert!(small.carry(&Matrix34 { m: orbiters_translate::motion::moved_by([0.0, 0.0, 1.0]) }));
+        assert!(length(sub(small.anchor, add(before, [0.0, 0.0, 1.0]))) < 1e-5);
     }
 
     /// Enzo: "it's better that the 3D captures never go in front of the menus".

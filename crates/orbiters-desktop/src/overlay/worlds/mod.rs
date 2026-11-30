@@ -1987,6 +1987,12 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
         self.prepare_ahead();
         self.view.update(overlay, steamvr);
+        // Nothing shown for minutes and the device gone (`IDLE_KEEPS_GPU`): the captures kept for showing again soon go too, up to
+        // `cache::MEMORY_BUDGET` (384 MB) that stayed for the rest of a VR session (the owner's log: 339 MB of them for good after a
+        // few minutes of flipping). The next one is read from the disk's cache as the first was (20-180 ms).
+        if self.view.take_rested() {
+            self.captures.clear();
+        }
         self.log_flip_times();
         self.update_hint(overlay, steamvr, presenter, snap);
         self.update_hide_chip(overlay, steamvr, presenter);

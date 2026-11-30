@@ -118,6 +118,11 @@ impl Memory {
         self.items.iter().map(|k| k.bytes).sum()
     }
 
+    /// Lets go of every capture kept (the 3D view's device went after minutes with nothing shown).
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
     pub fn holds(&self, key: &Key) -> bool {
         self.items.iter().any(|k| k.key == *key)
     }

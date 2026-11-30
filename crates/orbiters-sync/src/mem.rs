@@ -320,12 +320,6 @@ impl Server for Conn {
         if seq == 0 {
             return Err(refused("bad_request"));
         }
-        // An older write of this device, its receipt long gone: applied once already (or overtaken by a later one of the same
-        // device, which was sent after it): never applied again over what came since (A20, B4).
-        if m.applied.get(&me).is_some_and(|a| seq <= *a) {
-            s.seq_replays += 1;
-            return Ok(Put { counter: 0, replay: true });
-        }
         let Some(chain) = m.chain.as_ref() else { return Err(refused("not_member")) };
         let h = &item.header;
         // The writer is the caller, a member now, writing under the CURRENT epoch with no rekey owed (F03), signed.
@@ -349,6 +343,13 @@ impl Server for Conn {
         let stored = m.items.get(&key).map(|(_, i)| i.header.version).unwrap_or(0);
         if stored != expected || h.version != expected + 1 {
             return Err(Fail::Conflict(m.items.get(&key).map(|(_, i)| Box::new(i.clone()))));
+        }
+        // An older write of this device, its receipt long gone: applied once already (or overtaken by a later one of the same
+        // device, which sends one at a time): never applied again over what came since (A20, B4). After the compare-and-set,
+        // as on the production route.
+        if m.applied.get(&me).is_some_and(|a| seq <= *a) {
+            s.seq_replays += 1;
+            return Ok(Put { counter: 0, replay: true });
         }
         let live = m.items.values().filter(|(_, i)| i.header.expires_at > now).count();
         if !m.items.get(&key).is_some_and(|(_, i)| i.header.expires_at > now) && live >= items_most {

@@ -9,7 +9,7 @@ use windows::core::Interface;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Resource, ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Resource, ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ,
     D3D11_CREATE_DEVICE_FLAG, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -29,8 +29,8 @@ pub struct EyePicture {
     pub whole: [u32; 2],
 }
 
-/// Reads eyes' pictures through one small D3D11 device on the headset's GPU (DXGI adapter `adapter`, the default one
-/// when unknown).
+/// Reads eyes' pictures through the process's D3D11 device on the headset's GPU (DXGI adapter `adapter`, the default one
+/// when unknown), [`shared_device`]: every reader of the process shares it.
 pub struct EyeReader {
     mirrors: RefCell<MirrorViews>,
     device: ID3D11Device,
@@ -39,32 +39,67 @@ pub struct EyeReader {
     staging: RefCell<[Option<(ID3D11Texture2D, [u32; 2], i32)>; 2]>,
 }
 
+/// The process's D3D11 devices for reading the eyes, one an adapter (batch 1130 O round 2). A device SteamVR has handed a
+/// mirror texture (`GetMirrorTextureD3D11`) is never freed, whatever is released after: SteamVR's client keeps it. Measured in the
+/// VR sandbox, a new reader's device left 98 MB of commit, 87 MB of RAM and 15 driver threads behind for good, while one reader
+/// asking for the mirrors again and again left nothing; every opening of VRChat's camera made a new reader (the camera panel's),
+/// and the SteamVR overlay grew by as much each time (to 1-4 GB over a VR session in the owner's log). Shared, the device is
+/// made once: its context is protected for use from several threads (each reader keeps its own staging textures), and a
+/// device the driver removed is made again.
+static DEVICES: std::sync::Mutex<Vec<(Option<u32>, ID3D11Device, ID3D11DeviceContext)>> = std::sync::Mutex::new(Vec::new());
+
+/// The device and context for `adapter`, made the first time ([`DEVICES`]).
+pub fn shared_device(adapter: Option<u32>) -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
+    let mut devices = DEVICES.lock().unwrap_or_else(|e| e.into_inner());
+    // A device the driver removed (a reset, an update) is no use any more: made again.
+    // SAFETY: a plain query of a live device.
+    devices.retain(|(_, device, _)| unsafe { device.GetDeviceRemovedReason() }.is_ok());
+    if let Some((_, device, context)) = devices.iter().find(|(a, _, _)| *a == adapter) {
+        return Ok((device.clone(), context.clone()));
+    }
+    let (device, context) = make_device(adapter)?;
+    // Several readers on several threads use its one context: D3D11 then takes a lock around each call.
+    if let Ok(protect) = context.cast::<ID3D11Multithread>() {
+        // SAFETY: a plain setting of a live context.
+        unsafe {
+            let _ = protect.SetMultithreadProtected(true);
+        }
+    }
+    devices.push((adapter, device.clone(), context.clone()));
+    Ok((device, context))
+}
+
+fn make_device(adapter: Option<u32>) -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
+    let chosen: Option<IDXGIAdapter> = adapter.and_then(|i| {
+        // SAFETY: plain DXGI factory and adapter queries.
+        let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
+        unsafe { factory.EnumAdapters1(i) }.ok().and_then(|a| a.cast().ok())
+    });
+    let levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0];
+    let (mut device, mut context) = (None, None);
+    let driver = if chosen.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
+    // SAFETY: out parameters are valid; the adapter (if any) lives through the call.
+    unsafe {
+        D3D11CreateDevice(
+            chosen.as_ref(),
+            driver,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_FLAG(0),
+            Some(&levels),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )
+    }
+    .map_err(|e| format!("D3D11CreateDevice: {e}"))?;
+    Ok((device.ok_or("no device")?, context.ok_or("no context")?)) // i18n: not shown (a graphics call named in an error detail)
+}
+
 impl EyeReader {
     pub fn new(adapter: Option<u32>) -> Result<Self, String> {
-        let chosen: Option<IDXGIAdapter> = adapter.and_then(|i| {
-            // SAFETY: plain DXGI factory and adapter queries.
-            let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
-            unsafe { factory.EnumAdapters1(i) }.ok().and_then(|a| a.cast().ok())
-        });
-        let levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0];
-        let (mut device, mut context) = (None, None);
-        let driver = if chosen.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
-        // SAFETY: out parameters are valid; the adapter (if any) lives through the call.
-        unsafe {
-            D3D11CreateDevice(
-                chosen.as_ref(),
-                driver,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_FLAG(0),
-                Some(&levels),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )
-        }
-        .map_err(|e| format!("D3D11CreateDevice: {e}"))?;
-        Ok(Self { mirrors:RefCell::new(MirrorViews::default()),device: device.ok_or("no device")?, context: context.ok_or("no context")?, staging: RefCell::new([None, None]) }) // i18n: not shown (a graphics call named in an error detail)
+        let (device, context) = shared_device(adapter)?;
+        Ok(Self { mirrors: RefCell::new(MirrorViews::default()), device, context, staging: RefCell::new([None, None]) })
     }
 
     /// `eye`'s picture now, copied whole and read back (a few milliseconds for a 2k × 2k eye).
@@ -179,6 +214,11 @@ impl EyeReader {
         Ok(())
     }
 
+    /// Lets go of SteamVR's mirror streams of the eyes; the device stays, and the next read asks for them again.
+    pub fn release_mirrors(&self) {
+        *self.mirrors.borrow_mut() = MirrorViews::default();
+    }
+
     // SteamVR fills a newly requested mirror on subsequent compositor frames.
     // Keep each stream alive; releasing it after every read repeatedly tears down
     // acquisition. This reader must be dropped before its source Client dies.
@@ -268,6 +308,21 @@ impl MirrorViews {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1130 O round 2: every reader of the process reads through one device (a device SteamVR handed a mirror is never
+    /// freed, so a device a reader made it leaked at each camera opening), on any GPU (skipped without one).
+    #[test]
+    fn readers_share_one_device() {
+        let Ok(a) = EyeReader::new(None) else {
+            eprintln!("no Direct3D 11 device here: skipped");
+            return;
+        };
+        let b = std::thread::spawn(|| EyeReader::new(None).map(|r| r.device.as_raw() as usize)).join().unwrap().unwrap();
+        assert_eq!(a.device.as_raw() as usize, b, "one device, from any thread");
+        drop(a);
+        let c = EyeReader::new(None).unwrap();
+        assert_eq!(c.device.as_raw() as usize, b, "and again after a reader went");
+    }
     use std::sync::atomic::{AtomicUsize,Ordering};
     static RELEASES:AtomicUsize=AtomicUsize::new(0);
     #[test]

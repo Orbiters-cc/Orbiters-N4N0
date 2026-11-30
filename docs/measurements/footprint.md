@@ -40,3 +40,20 @@ Home at rest starts at about 133 MB of commit (162 before batch 1130); with ever
 it must come back under 300 MB (259 MB after batch 1130, 375 MB before). A test holds the 3D view's part without a window:
 `app::tests::a_3d_view_left_unseen_for_a_minute_closes_and_gives_its_memory_back`; and
 `gpu::tests::the_window_keeps_only_the_gpu_it_draws_on` the adapters'.
+
+## The overlay's soak (round 2)
+
+The SteamVR overlay grew from 75 MB to 1-4 GB over a VR session (the owner's log). The cause: each opening of VRChat's
+camera made a new eye reader with a D3D11 device of its own, and a device SteamVR has handed a mirror texture
+(`GetMirrorTextureD3D11`) is never freed (98 MB of commit and 15 driver threads each, for good). The readers now share one
+device (`orbiters_openvr::mirror::shared_device`). The same held for the 3D view's SteamVR side, a D3D11 device made at each
+warm-up whose textures SteamVR showed (17.7 MB and 15 threads each, for good): one device a GPU now
+(`overlay::worlds::interop`). Never make a D3D11 device per use in the overlay when SteamVR is handed anything of it: keep one.
+
+    orbiters-desktop --overlay-soak --parts eye,camera,overlay-tex --cycles 8 --growth-budget-mb 5   # SteamVR running (the VR sandbox)
+    orbiters-desktop --overlay-soak --parts worlds,tab --cycles 10 --growth-budget-mb 25   # anywhere
+
+each part made, used and dropped n times; it fails when a part's commit grew past the budget from its second use to its
+last (before the fix the eye part grew 98 MB a use; after, 0). In the sandbox, a debug build only (release builds leave the
+sandbox's SteamVR alone): `ORBITERS_VR_SANDBOX_ROOT=<worktree>/tools/vr-sandbox`. The thread census of a running process
+(`tools/threads.py` in the batch folder) names who holds the threads: a leaked device shows as NVIDIA driver threads.

@@ -359,14 +359,14 @@ impl Controller {
                 let s = self.view();
                 let mut online: Vec<&orbiters_core::launcher::Friend> = s.launcher.friends.iter().filter(|f| f.presence != Presence::Offline).collect();
                 online.sort_by_key(|f| f.presence != Presence::InGame);
-                let items: Vec<Value> = online.iter().take(FRIENDS_LISTED).map(|f| super::friend_watch::friend_json(f)).collect();
+                let items: Vec<Value> = online.iter().take(FRIENDS_LISTED).map(|f| super::friend_watch::friend_json_for(f, &s)).collect();
                 if items.is_empty() && !matches!(s.launcher.source, Source::SignedIn { .. } | Source::Database { .. }) {
                     return Err("No friends list here: the owner connects a VRChat account in Settings.".into()); // i18n: not shown
                 }
                 let offline = s.launcher.friends.iter().filter(|f| f.presence == Presence::Offline).count();
                 let more = online.len().saturating_sub(FRIENDS_LISTED);
                 let note = (more > 0).then(|| format!("{more} more online are not listed: find_friend finds anyone by name.")); // i18n: not shown
-                Ok(json!({ "friends": items, "more_online_not_listed": more, "offline_count": offline, "note": note }))
+                Ok(json!({ "friends": items, "more_online_not_listed": more, "offline_count": offline, "note": note, "connection": super::friend_watch::connection_note(&s) }))
             }
             // One friend by name, among all of them (batch 1130 K).
             Intent::FindFriend { friend } => {
@@ -375,7 +375,7 @@ impl Controller {
                 if s.launcher.friends.is_empty() && !matches!(s.launcher.source, Source::SignedIn { .. } | Source::Database { .. }) {
                     return Err("No friends list here: the owner connects a VRChat account in Settings.".into()); // i18n: not shown
                 }
-                let one = super::friend_watch::friend_json;
+                let one = |f: &orbiters_core::launcher::Friend| super::friend_watch::friend_json_for(f, &s);
                 Ok(match find(friend, s.launcher.friends.iter().map(|f| (f, f.name.as_str()))) {
                     Found::One(f) => json!({ "friends": [one(f)] }),
                     Found::Several(many) => json!({ "friends": many.into_iter().map(one).collect::<Vec<_>>(), "note": "Several friends fit: ask the owner which one." }), // i18n: not shown
@@ -678,6 +678,14 @@ mod tests {
         // The same matching for what is done for a friend (a boop, an invite request).
         let target = ctl.assistant_target(&Intent::RequestInvite { friend: "Kira".into() }, None).unwrap();
         assert_eq!(target["friend"], "usr_kira");
+        // Owner feedback on 0.3.13-dev.12: through VRCX / VRCNext (no session) the model is told what can be done: no
+        // invite request; Join where the card offers it.
+        ctl.update(|s| s.launcher.source = Source::Database { app: orbiters_core::launcher::DatabaseApp::VrcNext, read_at: 0, following: true, account: "usr_me".into() });
+        let kira = found("kira");
+        let next = kira["friends"][0]["next"].as_str().unwrap();
+        assert!(next.contains("not on") && next.contains("do not offer a request"), "{next}");
+        let online = ctl.assistant_intent(&Intent::FriendsOnline, None, &Value::Null).unwrap();
+        assert!(online["connection"].as_str().unwrap().contains("cannot be sent from here"), "{online}");
     }
 
     /// Batch 1130 K, the owner's first answer: "in which world was I this session?" with VRChat closed is the run that just

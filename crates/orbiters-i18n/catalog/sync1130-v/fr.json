@@ -12,5 +12,10 @@
   "N4N0 reads the VRChat sign-in VRCX saved on this computer and keeps its own protected copy. Signing out here leaves VRCX signed in.": "N4N0 lit la connexion VRChat que VRCX a enregistrée sur cet ordinateur et en garde sa propre copie protégée. Te déconnecter ici laisse VRCX connecté.",
   "Use my VRCX sign-in": "Utiliser ma connexion VRCX",
   "VRCX has no VRChat sign-in saved on this computer: sign in here, or in VRCX first.": "VRCX n’a pas de connexion VRChat enregistrée sur cet ordinateur : connecte-toi ici, ou d’abord dans VRCX.",
-  "VRChat did not accept VRCX's saved sign-in (it may have ended): sign in here, or in VRCX again.": "VRChat n’a pas accepté la connexion enregistrée par VRCX (elle a peut-être pris fin) : connecte-toi ici, ou à nouveau dans VRCX."
+  "VRChat did not accept VRCX's saved sign-in (it may have ended): sign in here, or in VRCX again.": "VRChat n’a pas accepté la connexion enregistrée par VRCX (elle a peut-être pris fin) : connecte-toi ici, ou à nouveau dans VRCX.",
+  "Their instance takes only invited people: asking them for an invite needs your VRChat sign-in in N4N0.": "Leur instance n’accepte que les personnes invitées : leur demander une invitation demande ta connexion VRChat dans N4N0.",
+  "Their group instance takes its members (or their friends) as VRChat checks: asking for an invite needs your VRChat sign-in in N4N0.": "Leur instance de groupe accepte ses membres (ou leurs amis), selon ce que vérifie VRChat : demander une invitation demande ta connexion VRChat dans N4N0.",
+  "Their instance takes only the owner's friends: asking for an invite needs your VRChat sign-in in N4N0.": "Leur instance n’accepte que les amis de son créateur : demander une invitation demande ta connexion VRChat dans N4N0.",
+  "They are in a private instance: asking them for an invite needs your VRChat sign-in in N4N0.": "Cette personne est dans une instance privée : lui demander une invitation demande ta connexion VRChat dans N4N0.",
+  "On VRChat's website": "Sur le site de VRChat"
 }

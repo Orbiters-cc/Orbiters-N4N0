@@ -113,6 +113,21 @@ pub fn access(instance: &str) -> (InstanceAccess, String) {
     (kind, region)
 }
 
+/// Whether VRChat's own link to `instance` takes the account `me` in without anyone being asked (REQUEST23; one rule for
+/// Where, Select, Join and the assistant, the service's and the window's): public, a group's public one, Friends+, a
+/// Friends-only one of `me` or of a friend (`friend_of`), `me`'s own invite one. Not: another's invite / invite+ (an invite
+/// is needed), a group's plus / members-only (membership is not known here).
+pub fn joinable_without_asking(instance: &str, me: &str, friend_of: &dyn Fn(&str) -> bool) -> bool {
+    let (access, _) = access(instance);
+    let tag = |name: &str| instance.split('~').find_map(|t| t.strip_prefix(name).and_then(|t| t.strip_prefix('(')).and_then(|t| t.strip_suffix(')')));
+    match access {
+        InstanceAccess::Public | InstanceAccess::GroupPublic | InstanceAccess::FriendsPlus => true,
+        InstanceAccess::Friends => tag("friends").is_some_and(|owner| (!me.is_empty() && owner == me) || friend_of(owner)),
+        InstanceAccess::Invite | InstanceAccess::InvitePlus => !me.is_empty() && tag("private") == Some(me),
+        InstanceAccess::GroupPlus | InstanceAccess::Group | InstanceAccess::Unknown => false,
+    }
+}
+
 /// `wrld_…:instance` as a [`Place`]; anything else (`private`, `offline`, `traveling`, empty) is not one.
 pub fn place(location: &str, world_name: &str) -> Option<Place> {
     let (world, instance) = location.split_once(':')?;

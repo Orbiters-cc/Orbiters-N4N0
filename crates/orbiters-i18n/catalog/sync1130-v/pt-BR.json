@@ -12,5 +12,10 @@
   "N4N0 reads the VRChat sign-in VRCX saved on this computer and keeps its own protected copy. Signing out here leaves VRCX signed in.": "O N4N0 lê o login do VRChat que o VRCX salvou neste computador e guarda a própria cópia protegida. Sair aqui deixa o VRCX conectado.",
   "Use my VRCX sign-in": "Usar meu login do VRCX",
   "VRCX has no VRChat sign-in saved on this computer: sign in here, or in VRCX first.": "O VRCX não tem login do VRChat salvo neste computador: entre aqui, ou primeiro no VRCX.",
-  "VRChat did not accept VRCX's saved sign-in (it may have ended): sign in here, or in VRCX again.": "O VRChat não aceitou o login salvo pelo VRCX (ele pode ter terminado): entre aqui, ou de novo no VRCX."
+  "VRChat did not accept VRCX's saved sign-in (it may have ended): sign in here, or in VRCX again.": "O VRChat não aceitou o login salvo pelo VRCX (ele pode ter terminado): entre aqui, ou de novo no VRCX.",
+  "Their instance takes only invited people: asking them for an invite needs your VRChat sign-in in N4N0.": "A instância só aceita pessoas convidadas: pedir um convite precisa do seu login no VRChat no N4N0.",
+  "Their group instance takes its members (or their friends) as VRChat checks: asking for an invite needs your VRChat sign-in in N4N0.": "A instância do grupo aceita os membros (ou os amigos deles), como o VRChat verifica: pedir um convite precisa do seu login no VRChat no N4N0.",
+  "Their instance takes only the owner's friends: asking for an invite needs your VRChat sign-in in N4N0.": "A instância só aceita os amigos de quem a criou: pedir um convite precisa do seu login no VRChat no N4N0.",
+  "They are in a private instance: asking them for an invite needs your VRChat sign-in in N4N0.": "Essa pessoa está numa instância privada: pedir um convite precisa do seu login no VRChat no N4N0.",
+  "On VRChat's website": "No site do VRChat"
 }

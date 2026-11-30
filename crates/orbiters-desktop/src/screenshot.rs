@@ -2838,7 +2838,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         let t = f as f64 / 60.0;
         let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(t), ..Default::default() };
         input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(scale), focused: Some(true), ..Default::default() });
-        if let Some(p) = sc.pointer {
+        // A scene that shows a tooltip (`-tooltip`): the pointer comes once and stays still, as a hand on a mouse does; sent
+        // again each frame, egui takes it for a move and never opens the tooltip.
+        if let Some(p) = sc.pointer.filter(|_| f == 0 || !sc.name.ends_with("-tooltip")) {
             input.events.push(Event::PointerMoved(p));
         }
         // `ORBITERS_SCREENSHOT_SCROLL`: any scene, further down.

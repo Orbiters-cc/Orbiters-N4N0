@@ -476,6 +476,23 @@ pub fn only(account: Option<&Account>) {
     shared().retain(|(a, _)| a.is_none() || a.as_ref() == account);
 }
 
+/// The picture of `user` kept on this computer whatever their picture's address is now (owner feedback on 0.3.13-dev.12:
+/// "it should have kept all the profile pics it loaded from previous sessions ... and show them now as fallback"): from the
+/// folder of `account` (the signed-in or last verified VRChat account), else, for VRCX's or VRCNext's copy of the VRChat
+/// account `copy` with no session, that account's only folder here ([`orbiters_core::vrchat_store::only_folder_of`]), then
+/// this computer's own (pictures read before from VRCX's or VRCNext's caches). Nothing in tests but what they kept.
+pub fn kept_of(account: Option<Account>, copy: Option<&str>, user: &str) -> Option<ColorImage> {
+    if !orbiters_core::vrchat_accounts::is_user_id(user) {
+        return None;
+    }
+    let account = account.or_else(|| copy.filter(|c| !c.is_empty()).and_then(|c| orbiters_core::vrchat_store::only_folder_of(&orbiters_core::vrchat_store::root(), c)));
+    let of = |account: Option<&Account>| match Profiles::of(account).now("", Some(user), Size::Face) {
+        Kept::Exact(i) | Kept::Older(i) => Some(i),
+        Kept::Nothing => None,
+    };
+    account.as_ref().and_then(|a| of(Some(a))).or_else(|| of(None))
+}
+
 /// The kept pictures, VRCX's and VRCNext's, and the asking.
 pub struct Profiles {
     store: Arc<Store>,

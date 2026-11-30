@@ -152,7 +152,7 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
     let rise = 14.0 * (1.0 - settle);
     let pic = Rect::from_min_size(pos2(f.left() + 28.0, band.bottom() - PICTURE * 0.62 + rise), vec2(PICTURE, PICTURE));
     p.circle_filled(pic.center(), PICTURE * 0.5 + 5.0, theme::surface_strong());
-    let picture = state.picture(&friend.look.icon).or_else(|| state.picture(&profile.picture));
+    let picture = state.picture(&friend.look.icon).or_else(|| state.picture(&profile.picture)).or_else(|| state.kept_face(&friend.id));
     let frame = state.picture(&friend.look.icon_frame);
     person_picture(&p, pic, picture.as_ref(), frame.as_ref(), friend, theme::surface_strong());
 
@@ -304,12 +304,12 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
     let now = state.now();
     let reach = states::request(&state.data, friend, state.requested.get(&friend.id).copied(), clock, now);
     // An instance that takes the account without asking: Select (into Where) in Request invite's place (REQUEST23).
-    let select = (reach == Reach::Ready).then(|| super::previous::friend_selectable(state, friend)).flatten();
+    let select = matches!(reach, Reach::Ready | Reach::SignIn).then(|| super::previous::friend_selectable(state, friend)).flatten();
     let label = if select.is_some() { tr_ctx("choose an instance", "Select") } else { tr("Request invite") };
     let wide = |l: &str| widgets::text_size(ui, &Txt::new(l, 12.5).weight(weight::SEMIBOLD)).x + 46.0;
     let pill_w = match reach {
         // As wide as what it says: Select leaves the world's name its room beside Join.
-        Reach::Ready | Reach::Waiting => wide(label),
+        Reach::Ready | Reach::Waiting | Reach::SignIn => wide(label),
         Reach::Sent => wide(tr("Request invite")),
         Reach::Cooling(_) => 80.0,
         _ => 0.0,
@@ -354,7 +354,7 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
                 }
                 state.act(cx, clock, Action::CloseProfile);
             }
-        } else if reach_pill(ui, pr, ("launcher-modal-request", friend.id.as_str()), reach, icons::PAPER_PLANE_TILT, label, state.requested.get(&friend.id).copied(), clock) {
+        } else if super::row::reach_pill_why(ui, pr, ("launcher-modal-request", friend.id.as_str()), reach, icons::PAPER_PLANE_TILT, label, state.requested.get(&friend.id).copied(), clock, Some(super::row::copy_reason(friend))) {
             state.act(cx, clock, Action::RequestInvite { to: friend.id.clone() });
         }
     }

@@ -113,6 +113,8 @@ pub struct State {
     /// The list over the page on a narrow window, and since when.
     drawer: Option<f64>,
     pictures: HashMap<String, egui::TextureHandle>,
+    /// People whose kept picture was looked for and is not there (looked for again with new data).
+    no_kept_face: HashSet<String>,
     wanted: Vec<String>,
     /// A fixed clock (pictures of the page).
     now_fixed: Option<i64>,
@@ -169,6 +171,7 @@ impl Default for State {
             modal: None,
             drawer: None,
             pictures: HashMap::new(),
+            no_kept_face: HashSet::new(),
             wanted: Vec::new(),
             now_fixed: None,
             loader: None,
@@ -206,6 +209,7 @@ impl State {
 
     /// What the controller knows now (the page keeps where the person was in the list).
     pub fn set_data(&mut self, data: Arc<LauncherState>) {
+        self.no_kept_face.clear();
         *self.friend_ids.get_mut() = None;
         self.data = data;
         self.staged = true;
@@ -216,6 +220,7 @@ impl State {
     pub fn wire(&mut self, ctx: &egui::Context, cx: &Cx) {
         let data = cx.snap.launcher.arc();
         if !self.staged && !Arc::ptr_eq(&data, &self.data) {
+            self.no_kept_face.clear();
             *self.friend_ids.get_mut() = None;
             self.data = data;
             self.take_back_failed();
@@ -506,6 +511,17 @@ impl State {
     fn as_shown(&self, action: Action) -> Action {
         match &self.data.source {
             orbiters_core::launcher::Source::SignedIn { user_id, .. } if !user_id.is_empty() => Action::As { account: user_id.clone(), action: Box::new(action) },
+            // Stream V round 2: VRCX's / VRCNext's followed copy: its places (an invite, a friend's instance) and their
+            // dismissal go bound to its account, so that they go only while that copy is the one on show.
+            orbiters_core::launcher::Source::Database { following: true, account, .. }
+                if !account.is_empty()
+                    && matches!(
+                        action,
+                        Action::AcceptInvite { .. } | Action::AcceptInviteOn { .. } | Action::AcceptInviteRunning { .. } | Action::PlayAt { .. } | Action::JoinRunning { .. } | Action::Play { destination: Some(_), .. } | Action::Dismiss { .. }
+                    ) =>
+            {
+                Action::As { account: account.clone(), action: Box::new(action) }
+            }
             _ => action,
         }
     }
@@ -563,6 +579,39 @@ impl State {
             self.wanted.push(url.to_string());
         }
         None
+    }
+
+    /// A person's face: the picture at `url` (live, kept, VRCX's or VRCNext's copy, asked of VRChat), and meanwhile, or
+    /// when there is no address or nothing can be had at it now, the picture of theirs N4N0 kept before (owner feedback
+    /// on 0.3.13-dev.12: "it should have kept all the profile pics it loaded from previous sessions ... and show them now
+    /// as fallback"). The letter only when neither exists.
+    fn face(&mut self, url: &str, user: &str) -> Option<egui::TextureHandle> {
+        self.picture(url).or_else(|| self.kept_face(user))
+    }
+
+    /// The picture of `user` kept on this computer (by their id: the last one N4N0 showed of them), from the account's own
+    /// folder: the signed-in one's, or, on VRCX's / VRCNext's copy with no session, that account's folder here.
+    fn kept_face(&mut self, user: &str) -> Option<egui::TextureHandle> {
+        if !orbiters_core::vrchat_accounts::is_user_id(user) || self.no_kept_face.contains(user) {
+            return None;
+        }
+        let key = format!("kept-face:{user}");
+        if let Some(t) = self.pictures.get(&key) {
+            return Some(t.clone());
+        }
+        let ctx = self.ctx.clone()?;
+        let copy = match &self.data.source {
+            orbiters_core::launcher::Source::Database { account, .. } => Some(account.clone()),
+            _ => None,
+        };
+        let found = crate::worlds::profile_pictures::kept_of(self.scope.as_ref().and_then(|s| s.account()), copy.as_deref(), user);
+        let Some(image) = found else {
+            self.no_kept_face.insert(user.to_string());
+            return None;
+        };
+        let texture = ctx.load_texture(key.clone(), image, egui::TextureOptions::LINEAR);
+        self.pictures.insert(key, texture.clone());
+        Some(texture)
     }
 
     fn fold(&mut self, group: &str) {

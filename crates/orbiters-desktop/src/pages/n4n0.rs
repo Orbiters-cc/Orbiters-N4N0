@@ -35,8 +35,10 @@ fn friend_alerts(ui: &mut Ui, cx: &Cx) {
     let snap = cx.snap;
     let watches = &snap.friend_watch.watches;
     let sub = if watches.is_empty() { tr("Ask N4N0 to tell you when a friend goes blue, comes online…").to_string() } else { tr_n("{count} alert", "{count} alerts", watches.len() as u64) };
+    // (Stream V round 2: VRCX's / VRCNext's followed copy is watched too, as `friend_watch::live_account` does.)
     let shown = match &snap.launcher.source {
         orbiters_core::launcher::Source::SignedIn { user_id, .. } => Some(user_id.as_str()),
+        orbiters_core::launcher::Source::Database { following: true, account, .. } if !account.is_empty() => Some(account.as_str()),
         _ => None,
     };
     section(ui, cx, 7, icons::BELL, tr("Friend alerts"), Some(&sub), |ui| {

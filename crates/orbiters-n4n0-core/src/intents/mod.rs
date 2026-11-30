@@ -609,8 +609,19 @@ pub enum Intent {
     /// Home's Play: VRChat started (or, running, sent) in VR or desktop mode, at its home or at the `index`-th place of
     /// the last list of places.
     Play { vr: bool, index: Option<usize> },
+    /// The latest VRChat run, start to close (the one under way while VRChat runs): its instances in order (batch 1130 K:
+    /// "in which world was I this session?", asked with VRChat closed).
+    LastSession,
     // Friends.
     FriendsOnline,
+    /// One friend by name among all of them, online or not (batch 1130 K: a friend who was online "isn't on your list").
+    FindFriend { friend: String },
+    /// A friend alert: told when `when` comes true for `friend`, once or `every` time.
+    WatchFriend { friend: String, when: crate::watches::When, every: bool },
+    /// The friend alerts kept.
+    Watches,
+    /// The alerts about `friend` removed, or (`None`) all of them.
+    StopWatching { friend: Option<String> },
     /// `None`: whoever booped last.
     Boop { friend: Option<String> },
     RequestInvite { friend: String },
@@ -694,7 +705,8 @@ pub const CATALOGUE: &[Spec] = &[
     spec("history_copy", G::Videos, R::Act, &[N::Computer], false, true),
     spec("history_drop", G::Videos, R::Confirm, &[N::Computer, N::Vrchat, N::CanDrop], false, true),
     spec("take_back_card", G::Videos, R::Ask, &[N::Vrchat], false, true),
-    spec("where_am_i", G::Worlds, R::Act, &[N::Vrchat], true, false),
+    // With VRChat closed it says the last session (batch 1130 K): nothing it needs is missing then.
+    spec("where_am_i", G::Worlds, R::Act, &[], true, false),
     spec("world_search", G::Worlds, R::Act, &[N::Computer], true, false),
     spec("world_page", G::Worlds, R::Act, &[N::Computer], false, false),
     spec("world_like", G::Worlds, R::Confirm, &[N::Computer, N::SignedIn, N::Vrchat], false, true),
@@ -708,7 +720,12 @@ pub const CATALOGUE: &[Spec] = &[
     spec("go_to_instance", G::Instances, R::Confirm, &[N::Computer], false, true),
     spec("places", G::Instances, R::Act, &[N::Computer], true, false),
     spec("play", G::Instances, R::Confirm, &[N::Computer], false, true),
+    spec("last_session", G::Instances, R::Act, &[N::Computer], true, false),
     spec("friends_online", G::Friends, R::Act, &[N::Computer], true, false),
+    spec("find_friend", G::Friends, R::Act, &[N::Computer], true, false),
+    spec("watch_friend", G::Friends, R::Act, &[N::Computer, N::VrchatAccount], false, true),
+    spec("watches", G::Friends, R::Act, &[N::Computer], true, false),
+    spec("stop_watching", G::Friends, R::Act, &[N::Computer], false, true),
     spec("boop", G::Friends, R::Confirm, &[N::Computer, N::VrchatAccount], false, true),
     spec("request_invite", G::Friends, R::Confirm, &[N::Computer, N::VrchatAccount], false, true),
     spec("friend_profile", G::Friends, R::Act, &[N::Computer], false, false),
@@ -787,10 +804,15 @@ impl Intent {
             Intent::CopyWorldName { .. } => "copy_world_name",
             Intent::Places => "places",
             Intent::Play { .. } => "play",
+            Intent::LastSession => "last_session",
             Intent::Instances => "instances",
             Intent::InviteMe { .. } => "invite_me",
             Intent::GoToInstance { .. } => "go_to_instance",
             Intent::FriendsOnline => "friends_online",
+            Intent::FindFriend { .. } => "find_friend",
+            Intent::WatchFriend { .. } => "watch_friend",
+            Intent::Watches => "watches",
+            Intent::StopWatching { .. } => "stop_watching",
             Intent::Boop { .. } => "boop",
             Intent::RequestInvite { .. } => "request_invite",
             Intent::FriendProfile { .. } => "friend_profile",
@@ -839,6 +861,12 @@ impl Intent {
     /// It opens the Ask page, which listens by itself as it opens (verify5-r21 m2).
     pub fn listens(&self) -> bool {
         matches!(self, Intent::OpenPage { page: Page::Ask })
+    }
+
+    /// Only what the app tells the owner later changes (a friend alert kept or taken away): other people's text read in the
+    /// same turn can at most make the app tell the owner something, so it needs no yes after such a read.
+    pub fn tells_later(&self) -> bool {
+        matches!(self, Intent::WatchFriend { .. } | Intent::StopWatching { .. })
     }
 
     /// It replaces what the clipboard holds.
@@ -907,9 +935,16 @@ impl Intent {
             Intent::Play { vr: true, index: Some(i) } => tr!("Start VRChat in VR at place {n}", n = n(i)),
             Intent::Play { vr: false, index: Some(i) } => tr!("Start VRChat in desktop mode at place {n}", n = n(i)),
             Intent::Instances => tr("Read your previous instances").into(),
+            Intent::LastSession => tr("Read your last VRChat session").into(),
             Intent::InviteMe { index } => tr!("Invite you to previous instance {n}", n = n(index)),
             Intent::GoToInstance { index } => tr!("Go to previous instance {n}", n = n(index)),
             Intent::FriendsOnline => tr("Read who is online").into(),
+            Intent::FindFriend { friend } => tr!("Look for {name} among your friends", name = q(friend)),
+            Intent::WatchFriend { friend, when, every: false } => tr!("Tell you when {what}", what = when.says(&q(friend))),
+            Intent::WatchFriend { friend, when, every: true } => tr!("Tell you every time {what}", what = when.says(&q(friend))),
+            Intent::Watches => tr("Read your friend alerts").into(),
+            Intent::StopWatching { friend: Some(f) } => tr!("Stop the alerts about {name}", name = q(f)),
+            Intent::StopWatching { friend: None } => tr("Stop every friend alert").into(),
             Intent::Boop { friend: Some(f) } => tr!("Boop {name}", name = q(f)),
             Intent::Boop { friend: None } => tr("Boop back whoever booped you last").into(),
             Intent::RequestInvite { friend } => tr!("Ask {name} for an invite", name = q(friend)),
@@ -1136,9 +1171,21 @@ fn parse_in(group: Group, input: &Value) -> Result<Intent, String> {
             index: if input.get("index").is_some() { Some(index(input, "index")?) } else { None },
         },
         "instances" => Intent::Instances,
+        "last_session" => Intent::LastSession,
         "invite_me" => Intent::InviteMe { index: index(input, "index")? },
         "go_to_instance" => Intent::GoToInstance { index: index(input, "index")? },
         "friends_online" => Intent::FriendsOnline,
+        "find_friend" => Intent::FindFriend { friend: said(input, "friend", 64)? },
+        "watch_friend" => Intent::WatchFriend {
+            friend: said(input, "friend", 64)?,
+            when: text(input, "when").and_then(|w| crate::watches::When::of_key(&w)).ok_or_else(|| {
+                let keys: Vec<&str> = crate::watches::When::ALL.iter().map(|w| w.key()).collect();
+                format!("watch_friend needs \"when\": one of {}.", keys.join(", ")) // i18n: not shown
+            })?,
+            every: flag(input, "every").unwrap_or(false),
+        },
+        "watches" => Intent::Watches,
+        "stop_watching" => Intent::StopWatching { friend: text(input, "friend").map(|f| crate::context::exact(&f, 64)).filter(|f| !f.is_empty()) },
         "boop" => Intent::Boop { friend: text(input, "friend").map(|f| crate::context::exact(&f, 64)).filter(|f| !f.is_empty()) },
         "request_invite" => Intent::RequestInvite { friend: said(input, "friend", 64)? },
         "friend_profile" => Intent::FriendProfile { friend: said(input, "friend", 64)? },
@@ -1261,7 +1308,7 @@ pub fn gate(intent: &Intent, facts: &Facts, tainted: bool) -> Gate {
         // The text it replaces could not be put back.
         Risk::Act if intent.copies() && !facts.clipboard => Gate::Confirm,
         // A change after reading others' text is the person's to say yes to.
-        Risk::Act if tainted && (spec.changes || intent.listens()) => Gate::Confirm,
+        Risk::Act if tainted && (spec.changes || intent.listens()) && !intent.tells_later() => Gate::Confirm,
         Risk::Act => Gate::Run,
     }
 }

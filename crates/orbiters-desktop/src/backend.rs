@@ -201,6 +201,8 @@ pub trait Backend: Send + Sync {
     fn explorer(&self, _command: controller::explorer::Command) {}
     /// The avatar gun: a press on the hit player's card (Allow, Not now, Undo).
     fn avatar_gun(&self, _command: controller::avatar_gun::Command) {}
+    /// Friend alerts: a Stop on the list, the band's cross or its being held back (controller/friend_watch.rs).
+    fn friend_watch(&self, _command: controller::friend_watch::Command) {}
     /// VRChat's frames the overlay saw, for world performance statistics.
     fn frames(&self, chunk: crate::state::FrameChunk);
     /// Whether someone wears the headset (the overlay reads SteamVR's activity level).
@@ -516,6 +518,9 @@ impl Backend for Remote {
     fn avatar_gun(&self, command: controller::avatar_gun::Command) {
         self.0.send(&ToService::AvatarGun { command });
     }
+    fn friend_watch(&self, command: controller::friend_watch::Command) {
+        self.0.send(&ToService::FriendWatch { command });
+    }
 
     fn updates(&self, action: UpdateAction) {
         self.0.send(&ToService::Updates { action });
@@ -774,6 +779,10 @@ impl Backend for Local {
 
     fn explorer(&self, command: controller::explorer::Command) {
         self.ctl.explorer_command(command, self.shown_epoch());
+    }
+
+    fn friend_watch(&self, command: controller::friend_watch::Command) {
+        self.ctl.friend_watch_command(command);
     }
 
     fn avatar_gun(&self, command: controller::avatar_gun::Command) {

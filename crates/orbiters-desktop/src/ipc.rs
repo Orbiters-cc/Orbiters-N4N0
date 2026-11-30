@@ -305,6 +305,10 @@ pub enum ToService {
     AvatarGun {
         command: crate::controller::avatar_gun::Command,
     },
+    /// Friend alerts: a Stop on the N4N0 page's list, the band's cross, the band held back.
+    FriendWatch {
+        command: crate::controller::friend_watch::Command,
+    },
     /// Explorer points: a press on the world notice or the camera's share buttons.
     Explorer {
         command: crate::controller::explorer::Command,
@@ -1505,6 +1509,7 @@ pub(crate) mod tests {
         });
         // The avatar gun: worn, loaded, its picker asked for once.
         s.avatar_gun = crate::controller::avatar_gun::Status { gun: true, loaded: true, choose: 1, ..Default::default() };
+        s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text: "Pebble is in blue".into(), until_ms: 2, for_ms: 1 });
         s
     }
 

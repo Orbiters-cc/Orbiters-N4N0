@@ -148,9 +148,9 @@ fn unwrapped(value: &Value) -> &Value {
 pub(crate) fn kind_of(intent: &Intent) -> Option<&'static str> {
     Some(match intent {
         Intent::WorldSearch { .. } => "worlds",
-        Intent::Instances => "instances",
+        Intent::Instances | Intent::LastSession => "instances",
         Intent::Places => "places",
-        Intent::FriendsOnline => "friends",
+        Intent::FriendsOnline | Intent::FindFriend { .. } => "friends",
         Intent::Captures => "captures",
         Intent::VideoHistory => "video_history",
         Intent::YoutubeSearch { .. } => "youtube",
@@ -163,6 +163,11 @@ pub(crate) fn kind_of(intent: &Intent) -> Option<&'static str> {
 
 /// The references in an intent's answer, as the model got it.
 pub(crate) fn of_result(intent: &Intent, value: &Value) -> Vec<Cited> {
+    // With VRChat closed, where_am_i answers with the last session (batch 1130 K): its instances, as last_session's.
+    if matches!(intent, Intent::WhereAmI) {
+        let items = unwrapped(value).get("last_session").and_then(|l| l.get("items")).and_then(Value::as_array);
+        return items.map_or_else(Vec::new, |items| of_list("instances", items));
+    }
     let Some(kind) = kind_of(intent) else { return Vec::new() };
     let value = unwrapped(value);
     let items = ["items", "friends", "captures", "results", "avatars", "photos", "projects"].into_iter().find_map(|k| value.get(k).and_then(Value::as_array));
@@ -170,7 +175,7 @@ pub(crate) fn of_result(intent: &Intent, value: &Value) -> Vec<Cited> {
 }
 
 /// The references of a list of `kind` (its items as the model got them, each with its `ref`).
-pub(crate) fn of_list(kind: &str, items: &[Value]) -> Vec<Cited> {
+pub fn of_list(kind: &str, items: &[Value]) -> Vec<Cited> {
     items.iter().filter_map(|item| one(kind, item)).filter(Cited::valid).collect()
 }
 
@@ -183,6 +188,8 @@ fn one(kind: &str, item: &Value) -> Option<Cited> {
             author: text(item, "author").map(str::to_string),
             people: item.get("people_now").and_then(Value::as_u64).map(|n| n.min(u32::MAX as u64) as u32),
         },
+        // A join of the last session whose instance is not known any more (an old history's): its world.
+        "instances" if !reference.contains(':') => Cited::World { id: reference, name: text(item, "world")?.to_string(), author: None, people: None },
         "instances" => Cited::Instance { location: reference, world: text(item, "world")?.to_string() },
         // Home's Where: an instance of the history, a world visited often; VRChat's home and invites are not things to show.
         "places" => match text(item, "go")? {

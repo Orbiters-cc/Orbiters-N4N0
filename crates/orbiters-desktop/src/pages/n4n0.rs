@@ -29,6 +29,47 @@ impl State {
     pub fn leave(&mut self, _cx: &crate::backend::Ctl) {}
 }
 
+/// Friend alerts (controller/friend_watch.rs, batch 1130 K): each with the friend's name as Home shows it, what it waits for,
+/// once or every time, and its Stop; how they are told; how to make one.
+fn friend_alerts(ui: &mut Ui, cx: &Cx) {
+    let snap = cx.snap;
+    let watches = &snap.friend_watch.watches;
+    let sub = if watches.is_empty() { tr("Ask N4N0 to tell you when a friend goes blue, comes online…").to_string() } else { tr_n("{count} alert", "{count} alerts", watches.len() as u64) };
+    let shown = match &snap.launcher.source {
+        orbiters_core::launcher::Source::SignedIn { user_id, .. } => Some(user_id.as_str()),
+        _ => None,
+    };
+    section(ui, cx, 7, icons::BELL, tr("Friend alerts"), Some(&sub), |ui| {
+        for (i, w) in watches.iter().enumerate() {
+            if i > 0 {
+                widgets::separator(ui);
+            }
+            let name = snap.launcher.friends.iter().find(|f| f.id == w.friend).map_or(w.name.as_str(), |f| f.name.as_str());
+            let mut desc = format!("{} · {}", w.when.waits(), if w.every { tr("Every time") } else { tr("Once") });
+            if shown.is_some_and(|me| me != w.account) {
+                desc = format!("{desc} · {}", tr("Another VRChat account"));
+            }
+            widgets::field(ui, name, Some(&desc), 40.0, |ui| {
+                if Button::new("").icon(icons::TRASH).variant(Variant::Ghost).size(Size::Sm).hint(tr("Stop this alert")).id_salt(("friend-alert-stop", w.id)).confirm(ui) {
+                    cx.ctl.friend_watch(crate::controller::friend_watch::Command::Remove { id: w.id });
+                }
+            });
+        }
+        if !watches.is_empty() {
+            ui.add_space(4.0);
+        }
+        let how = if shown.is_none() {
+            tr("Friend alerts watch your VRChat friends list: sign in to VRChat in Settings.")
+        } else if crate::system_notice::here() {
+            tr("N4N0 tells you with a Windows notification, and in the headset while the VR overlay runs.")
+        } else {
+            tr("N4N0 tells you in this window: this system shows no notifications from Orbiters yet.")
+        };
+        note(ui, how, theme::fg_3());
+        ui.add_space(8.0);
+    })
+}
+
 pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let snap = cx.snap;
     // A setting of N4N0's asked for (the heading's Settings, the Calls card's): Settings opens on it.
@@ -205,6 +246,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     ui.add_space(8.0);
                 }
             }));
+
+            // Friend alerts N4N0 keeps (batch 1130 K): the one place they are listed and stopped.
+            m.add(7, |ui| friend_alerts(ui, cx));
 
             m.add(8, |ui| section(ui, cx, 8, icons::CPU, tr("Footprint"), Some(tr("What Orbiters and VRChat use on this computer")), |ui| {
                 if n4n0.resources.is_empty() {

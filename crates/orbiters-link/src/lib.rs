@@ -231,6 +231,10 @@ pub enum LinkError {
     Closed(String),
     #[error("the link is stopped")]
     Stopped,
+    /// A kind that travels on direct paths only ([`wire::Kind::direct_only`]) and the connection has none: "direct
+    /// connection not possible right now". Nothing of the request was sent.
+    #[error("direct connection not possible right now")]
+    NotDirect,
     #[error("could not start the endpoint: {0}")]
     Start(String),
 }

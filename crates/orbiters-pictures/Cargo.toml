@@ -1,0 +1,21 @@
+[package]
+name = "orbiters-pictures"
+description = "Pictures and 3D pictures across one member's own devices: each device's index, exchanged device to device over the direct link, thumbnails and originals as verified blobs, 3D captures as whole units (stream P)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiters-link = { workspace = true }
+blake3 = "1"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+bytes = "1"
+
+[dev-dependencies]
+orbiters-link = { workspace = true, features = ["test-utils"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tempfile = "3"
+iroh = { version = "=1.5.0", default-features = false, features = ["tls-ring", "test-utils"] }

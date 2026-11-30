@@ -5617,6 +5617,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbiters-pictures"
+version = "0.3.12"
+dependencies = [
+ "blake3",
+ "bytes",
+ "iroh",
+ "orbiters-link",
+ "postcard",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "orbiters-projects"
 version = "0.3.12"
 dependencies = [

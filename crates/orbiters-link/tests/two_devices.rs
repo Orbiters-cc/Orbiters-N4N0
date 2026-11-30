@@ -35,7 +35,7 @@ async fn two_devices_find_each_other_through_the_mailbox_and_talk() {
 
     // A kind this side knows and does not handle, and one nobody knows (a newer app): ignored, never an error.
     assert_eq!(a.link.call(b.id(), wire::SESSION_ASK, b"?").await.unwrap(), Reply::Ignored);
-    let newer = Kind { id: 0x7777, name: "from a newer app", max_request: 100, max_reply: 100, owner: "future", idempotent: false };
+    let newer = Kind { id: 0x7777, name: "from a newer app", max_request: 100, max_reply: 100, owner: "future", idempotent: false, direct_only: false };
     assert_eq!(a.link.call(b.id(), newer, b"hello from the future").await.unwrap(), Reply::Ignored);
     a.link.notify(b.id(), newer, b"an event of a newer app").await.unwrap();
 

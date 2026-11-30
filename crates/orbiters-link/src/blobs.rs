@@ -101,7 +101,7 @@ async fn answer(send: &mut SendStream, status: BlobStatus, size: u64) {
 }
 
 /// The first direct path of `conn`, the selected one first.
-fn direct_path(conn: &Connection) -> Option<noq::PathId> {
+pub(crate) fn direct_path(conn: &Connection) -> Option<noq::PathId> {
     let paths = conn.paths();
     let found = paths.iter().filter(|p| p.is_ip()).max_by_key(|p| p.is_selected()).map(|p| p.id());
     found

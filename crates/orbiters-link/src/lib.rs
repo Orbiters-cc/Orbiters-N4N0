@@ -18,7 +18,7 @@ mod store;
 pub mod wire;
 
 pub use background::{device_id_of, lan_key_from, new_secret_key, Background};
-pub use blobs::{BlobError, FetchReason, DISK_MARGIN};
+pub use blobs::{BlobError, FetchReason, Size, DISK_MARGIN};
 pub use iroh::EndpointId as DeviceId;
 pub use rpc::{EventHandler, Handlers, RequestHandler};
 pub use wire::{Kind, KINDS};
@@ -71,6 +71,11 @@ pub trait Signalling: Send + Sync + 'static {
 /// whoever receives them: a file changed since it was indexed fails there and is not kept.
 pub trait BlobSource: Send + Sync + 'static {
     fn path_of(&self, hash: &[u8; 32]) -> Option<PathBuf>;
+    /// Asked again before every 256 KB of a blob being sent: `false` ends the transfer there (an authorization that ran
+    /// out, a picture removed from the index meanwhile).
+    fn still(&self, _hash: &[u8; 32]) -> bool {
+        true
+    }
 }
 
 /// Whether the network this device is on now is metered (the platform says so: Windows' connection cost, a phone's
@@ -550,7 +555,13 @@ impl Link {
     /// Fetches the blob `hash` from `from` into the blob folder, resuming what an earlier attempt left, and verifies it;
     /// gives its path. Only over a direct path: [`BlobError::NotDirect`] otherwise.
     pub async fn fetch_blob(&self, from: DeviceId, hash: [u8; 32], why: FetchReason) -> Result<PathBuf, BlobError> {
-        blobs::fetch(&self.inner, from, hash, why).await
+        blobs::fetch(&self.inner, from, hash, why, Size::AtMost(self.inner.limits.max_blob)).await
+    }
+
+    /// [`Link::fetch_blob`] of a blob whose size is known (`Size::Exactly`) or bounded (`Size::AtMost`): a blob of another
+    /// size is refused before its first byte is written ([`BlobError::TooLarge`]), a cached one too (and removed).
+    pub async fn fetch_blob_sized(&self, from: DeviceId, hash: [u8; 32], why: FetchReason, size: Size) -> Result<PathBuf, BlobError> {
+        blobs::fetch(&self.inner, from, hash, why, size).await
     }
 
     /// Closes the connections to `peer` (they are made again at the next request; a blob transfer resumes).

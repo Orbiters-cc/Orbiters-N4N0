@@ -5623,13 +5623,17 @@ version = "0.3.12"
 dependencies = [
  "blake3",
  "bytes",
+ "chacha20poly1305",
  "iroh",
  "orbiters-link",
  "postcard",
+ "rand_core 0.6.4",
+ "rusqlite",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

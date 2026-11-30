@@ -12,13 +12,18 @@ pub const MAX_PAGE: u32 = 480 * 1024;
 /// At most this many ids in one "have these ready".
 pub const MAX_PREPARE: usize = 64;
 
-/// "Your index, after change `after` of generation `generation`, at most `max_bytes`."
+/// "Your index, after change `after` of generation `generation`, at most `max_bytes`." A whole read (`fresh`, after a
+/// reset or a new generation) names the change it started at (`start`): it needs only what is live, and the removals made
+/// since it started, so the index's oldest kept removal cannot send it back to the beginning (review B11) — unless removals
+/// made since its start were dropped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexAsk {
     pub v: u8,
     pub generation: u64,
     pub after: u64,
     pub max_bytes: u32,
+    pub fresh: bool,
+    pub start: u64,
 }
 
 /// A page of an index: the changes numbered above `from`, in order, up to `next`.
@@ -31,6 +36,8 @@ pub struct IndexPage {
     pub reset: bool,
     /// The change this page continues from (what was asked, or 0 on a reset).
     pub from: u64,
+    /// A whole read's start (the head when it began; given by a reset page, echoed after).
+    pub start: u64,
     /// The last change number in this page (the next ask's `after`).
     pub next: u64,
     /// The index's newest change number now.
@@ -115,14 +122,14 @@ mod tests {
         assert!(encode(&ask).len() as u32 <= orbiters_link::wire::PICTURE_PREPARE.max_request);
         let reply = PrepareReply { v: VERSION, thumbs: vec![([1; 32], Ready::Blob([2; 32], u64::MAX)); MAX_PREPARE], captures: vec![] };
         assert!(encode(&reply).len() as u32 <= orbiters_link::wire::PICTURE_PREPARE.max_reply);
-        let ask = IndexAsk { v: VERSION, generation: u64::MAX, after: u64::MAX, max_bytes: u32::MAX };
+        let ask = IndexAsk { v: VERSION, generation: u64::MAX, after: u64::MAX, max_bytes: u32::MAX, fresh: true, start: u64::MAX };
         assert!(encode(&ask).len() as u32 <= orbiters_link::wire::PICTURE_INDEX.max_request);
         assert!(MAX_PAGE + 1024 <= orbiters_link::wire::PICTURE_INDEX.max_reply);
     }
 
     #[test]
     fn another_version_or_garbage_is_refused() {
-        assert_eq!(decode_ask(&encode(&IndexAsk { v: 2, generation: 1, after: 0, max_bytes: 9 })), None);
+        assert_eq!(decode_ask(&encode(&IndexAsk { v: 2, generation: 1, after: 0, max_bytes: 9, fresh: false, start: 0 })), None);
         assert_eq!(decode_page(&[0xff, 0xff, 3]), None);
     }
 }

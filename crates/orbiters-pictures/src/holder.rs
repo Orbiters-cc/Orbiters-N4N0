@@ -1,14 +1,22 @@
-//! What this device serves to its other devices: its index ([`Holder::page`]), thumbnails and 3D captures' file lists
-//! made on request ([`Holder::prepare`], on its own thread: never on the network's), and the files themselves by hash
-//! ([`orbiters_link::BlobSource`]). Only what the index lists, and what was prepared from it, can be asked for: a hash
-//! names nothing else on this device.
+//! What this device serves to its other devices: its index ([`Holder::page`]), thumbnails made on request on its own thread
+//! (never on the network's), 3D captures' file lists, and the files themselves by hash ([`orbiters_link::BlobSource`]).
+//! Only what the index lists now, the thumbnails made from it and the files of its captures' current lists can be asked for:
+//! a hash names nothing else on this device, and a scan that drops a picture or changes a capture drops what it served
+//! (review B08).
+//!
+//! Serving needs a current authorization ([`Slot::authorize_until`], review B10): the account's devices actor refreshes it
+//! each time it has verified who the member's devices are (a sync of the log); when it could not for longer than the grace
+//! it gave, every request is refused ("not ready") and no byte is served, even to a device still connected.
 
-use crate::capture::{self, Manifest};
+use crate::capture::Manifest;
+use crate::db::{err, Db};
+use crate::hashes::Scanned;
 use crate::wire::{IndexAsk, IndexPage, PrepareAsk, PrepareReply, Ready, MAX_PREPARE, VERSION};
 use crate::{fsx, hex, Id, Kind, LocalIndex};
+use rusqlite::{params, OptionalExtension};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -21,8 +29,6 @@ pub trait Thumbnailer: Send + Sync + 'static {
 pub const MAX_THUMB: usize = 512 * 1024;
 /// Jobs waiting to be made at most; more are answered "not yet" and asked again.
 const MAX_QUEUE: usize = 512;
-/// A capture's file list is made again after this long (a reconstruction adds files to a capture).
-const MANIFEST_LIFE: Duration = Duration::from_secs(600);
 /// Thumbnails made for the other devices, kept on disk up to this many bytes.
 const THUMBS_CAP: u64 = 512 << 20;
 
@@ -33,31 +39,34 @@ enum Job {
 }
 
 #[derive(Default)]
-struct Prepared {
-    thumbs: HashMap<Id, Ready>,
-    captures: HashMap<Id, (Ready, Instant)>,
-    /// Files made or listed for the others, by hash: thumbnails, capture manifests, capture files.
-    served: HashMap<Id, PathBuf>,
+struct Queue {
     queued: HashSet<Job>,
     queue: VecDeque<Job>,
+    /// Thumbnails that could not be made (an unreadable file), until the next scan.
+    failed: HashSet<Id>,
+    /// Capture lists written as files for the others, by the list's blob hash.
+    lists: HashMap<Id, PathBuf>,
     made: u64,
 }
 
 pub struct Holder {
     index: RwLock<LocalIndex>,
+    db: Arc<Db>,
     dir: PathBuf,
-    prepared: Mutex<Prepared>,
+    queue: Mutex<Queue>,
     wake: Condvar,
     stop: AtomicBool,
     thumbnailer: Arc<dyn Thumbnailer>,
 }
 
 impl Holder {
-    /// A holder of `index`, with its cache folder `dir` (`thumbs/`, `manifests/`), and its thread that makes what is asked.
-    pub fn start(index: LocalIndex, dir: &Path, thumbnailer: Arc<dyn Thumbnailer>) -> (Arc<Holder>, std::thread::JoinHandle<()>) {
+    /// A holder of the index in `db`, with its cache folder `dir` (`thumbs/`, `lists/`), and its thread that makes what is
+    /// asked.
+    pub fn start(db: Arc<Db>, dir: &Path, thumbnailer: Arc<dyn Thumbnailer>) -> (Arc<Holder>, std::thread::JoinHandle<()>) {
         let _ = std::fs::create_dir_all(dir.join("thumbs"));
-        let _ = std::fs::create_dir_all(dir.join("manifests"));
-        let holder = Arc::new(Holder { index: RwLock::new(index), dir: dir.to_path_buf(), prepared: Mutex::default(), wake: Condvar::new(), stop: AtomicBool::new(false), thumbnailer });
+        let _ = std::fs::create_dir_all(dir.join("lists"));
+        let index = LocalIndex::open(db.clone());
+        let holder = Arc::new(Holder { index: RwLock::new(index), db, dir: dir.to_path_buf(), queue: Mutex::default(), wake: Condvar::new(), stop: AtomicBool::new(false), thumbnailer });
         let h = holder.clone();
         let thread = std::thread::Builder::new().name("pictures-holder".into()).spawn(move || h.work()).expect("a thread");
         (holder, thread)
@@ -69,24 +78,68 @@ impl Holder {
         self.wake.notify_all();
     }
 
-    fn prepared(&self) -> std::sync::MutexGuard<'_, Prepared> {
-        self.prepared.lock().unwrap_or_else(|p| p.into_inner())
+    fn queue(&self) -> std::sync::MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn index(&self) -> std::sync::RwLockReadGuard<'_, LocalIndex> {
         self.index.read().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Replaces the index with what a scan found (the caller saves it); forgets what was prepared of pictures gone.
-    pub fn update(&self, found: Vec<(crate::Entry, PathBuf)>) -> bool {
-        let changed = self.index.write().unwrap_or_else(|p| p.into_inner()).update(found);
-        if changed {
+    /// Makes the index what a scan found, and reconciles what is served with it: the file lists of captures no longer here
+    /// (or changed) go, with their files' hashes and list files; thumbnails of pictures gone go. Whether the index changed.
+    pub fn update(&self, scanned: Scanned) -> std::io::Result<bool> {
+        let changed = self.index.write().unwrap_or_else(|p| p.into_inner()).update(scanned.entries)?;
+        let current: HashSet<Id> = scanned.captures.iter().map(|c| c.0).collect();
+        {
+            let conn = self.db.lock();
+            let tx = conn.unchecked_transaction().map_err(err)?;
+            let caps: Vec<Vec<u8>> = tx.prepare("SELECT cap FROM manifests").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).map_err(err)?;
+            for cap in caps {
+                if <Id>::try_from(cap.as_slice()).is_ok_and(|c| !current.contains(&c)) {
+                    tx.execute("DELETE FROM manifests WHERE cap=?1", [cap.as_slice()]).map_err(err)?;
+                    tx.execute("DELETE FROM capfiles WHERE cap=?1", [cap.as_slice()]).map_err(err)?;
+                }
+            }
+            for (id, manifest, dir) in &scanned.captures {
+                let there = tx.query_row("SELECT 1 FROM manifests WHERE cap=?1", [id.as_slice()], |_| Ok(())).optional().map_err(err)?.is_some();
+                if there {
+                    continue;
+                }
+                let data = self.db.seal("manifests", id, &manifest.to_bytes());
+                tx.execute("INSERT INTO manifests(cap, data) VALUES(?1, ?2)", params![id.as_slice(), data]).map_err(err)?;
+                for f in &manifest.files {
+                    let path = dir.join(Path::new(&f.rel));
+                    let key = [f.hash.as_slice(), id.as_slice()].concat();
+                    let data = self.db.seal("capfiles", &key, path.to_string_lossy().as_bytes());
+                    tx.execute("INSERT OR REPLACE INTO capfiles(hash, cap, data) VALUES(?1, ?2, ?3)", params![f.hash.as_slice(), id.as_slice(), data]).map_err(err)?;
+                }
+            }
+            // Thumbnails of pictures no longer in the index.
+            let made: Vec<Vec<u8>> = tx.prepare("SELECT id FROM made").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).map_err(err)?;
             let index = self.index();
-            let mut p = self.prepared();
-            p.thumbs.retain(|id, _| index.contains(id));
-            p.captures.retain(|id, _| index.contains(id));
+            for id in made {
+                if <Id>::try_from(id.as_slice()).is_ok_and(|i| !index.contains(&i)) {
+                    tx.execute("DELETE FROM made WHERE id=?1", [id.as_slice()]).map_err(err)?;
+                    let _ = std::fs::remove_file(self.dir.join("thumbs").join(hex(&id.as_slice().try_into().unwrap_or([0; 32]))));
+                }
+            }
+            drop(index);
+            tx.commit().map_err(err)?;
         }
-        changed
+        // List files written for others: only the current captures'.
+        let mut q = self.queue();
+        q.failed.clear();
+        q.lists.retain(|_, p| p.file_name().and_then(|n| crate::from_hex(&n.to_string_lossy())).is_some_and(|c| current.contains(&c)));
+        drop(q);
+        if let Ok(rd) = std::fs::read_dir(self.dir.join("lists")) {
+            for e in rd.flatten() {
+                if crate::from_hex(&e.file_name().to_string_lossy()).is_none_or(|c| !current.contains(&c)) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        Ok(changed)
     }
 
     /// The answer to an index page request.
@@ -94,19 +147,26 @@ impl Holder {
         self.index().page(ask)
     }
 
+    fn made(&self, id: &Id) -> Option<(Id, u64)> {
+        let (hash, size): (Vec<u8>, i64) = self.db.lock().query_row("SELECT hash, size FROM made WHERE id=?1", [id.as_slice()], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+        self.dir.join("thumbs").join(hex(id)).is_file().then_some((<Id>::try_from(hash.as_slice()).ok()?, size.max(0) as u64))
+    }
+
     /// The answer to "have these ready": what is ready, what is being made (queued now), what this device does not hold.
     pub fn prepare(&self, ask: &PrepareAsk) -> PrepareReply {
         let index = self.index();
-        let mut p = self.prepared();
         let mut reply = PrepareReply { v: VERSION, ..Default::default() };
+        let mut q = self.queue();
         for id in ask.thumbs.iter().take(MAX_PREPARE) {
             let state = if !index.contains(id) {
                 Ready::Unknown
+            } else if q.failed.contains(id) {
+                Ready::Failed
             } else {
-                match p.thumbs.get(id).copied() {
-                    Some(r @ (Ready::Blob(..) | Ready::Failed)) => r,
-                    _ => {
-                        Self::enqueue(&mut p, Job::Thumb(*id));
+                match self.made(id) {
+                    Some((h, s)) => Ready::Blob(h, s),
+                    None => {
+                        Self::enqueue(&mut q, Job::Thumb(*id));
                         Ready::Pending
                     }
                 }
@@ -114,105 +174,92 @@ impl Holder {
             reply.thumbs.push((*id, state));
         }
         for id in ask.captures.iter().take(MAX_PREPARE - reply.thumbs.len()) {
-            let capture = index.get(id).is_some_and(|e| e.kind == Kind::Capture);
-            let state = if !capture {
+            let state = if index.kind_of(id) != Some(Kind::Capture) {
                 Ready::Unknown
             } else {
-                match p.captures.get(id).copied() {
-                    Some((r @ Ready::Blob(..), at)) if at.elapsed() < MANIFEST_LIFE => r,
-                    Some((Ready::Failed, _)) => Ready::Failed,
+                let file = self.dir.join("lists").join(hex(id));
+                match q.lists.iter().find(|(_, p)| **p == file).map(|(h, _)| *h) {
+                    Some(h) if file.is_file() => Ready::Blob(h, std::fs::metadata(&file).map_or(0, |m| m.len())),
                     _ => {
-                        Self::enqueue(&mut p, Job::Capture(*id));
+                        Self::enqueue(&mut q, Job::Capture(*id));
                         Ready::Pending
                     }
                 }
             };
             reply.captures.push((*id, state));
         }
-        drop(p);
+        drop(q);
         self.wake.notify_all();
         reply
     }
 
-    fn enqueue(p: &mut Prepared, job: Job) {
-        if p.queue.len() < MAX_QUEUE && p.queued.insert(job) {
-            p.queue.push_back(job);
+    fn enqueue(q: &mut Queue, job: Job) {
+        if q.queue.len() < MAX_QUEUE && q.queued.insert(job) {
+            q.queue.push_back(job);
         }
     }
 
     fn work(&self) {
         loop {
             let job = {
-                let mut p = self.prepared();
+                let mut q = self.queue();
                 loop {
                     if self.stop.load(Ordering::SeqCst) {
                         return;
                     }
-                    if let Some(j) = p.queue.pop_front() {
+                    if let Some(j) = q.queue.pop_front() {
                         break j;
                     }
-                    p = self.wake.wait_timeout(p, Duration::from_secs(60)).map(|r| r.0).unwrap_or_else(|e| e.into_inner().0);
+                    q = self.wake.wait_timeout(q, Duration::from_secs(60)).map(|r| r.0).unwrap_or_else(|e| e.into_inner().0);
                 }
             };
             match job {
                 Job::Thumb(id) => self.make_thumb(id),
-                Job::Capture(id) => self.make_manifest(id),
+                Job::Capture(id) => self.write_list(id),
             }
-            self.prepared().queued.remove(&job);
+            self.queue().queued.remove(&job);
         }
     }
 
     fn make_thumb(&self, id: Id) {
         let found = {
             let index = self.index();
-            index.get(&id).map(|e| e.kind).zip(index.path_of(&id).map(Path::to_path_buf))
+            index.kind_of(&id).zip(index.path_of(&id))
         };
         let Some((kind, path)) = found else { return };
         let file = self.dir.join("thumbs").join(hex(&id));
-        // Made before (this run or an earlier one): its bytes are its hash.
-        let existing = fsx::hash_file(&file).ok().zip(std::fs::metadata(&file).ok().map(|m| m.len()));
-        let made = existing.or_else(|| {
-            let bytes = self.thumbnailer.thumbnail(&path, kind).filter(|b| !b.is_empty() && b.len() <= MAX_THUMB)?;
+        let made = self.thumbnailer.thumbnail(&path, kind).filter(|b| !b.is_empty() && b.len() <= MAX_THUMB).and_then(|bytes| {
             fsx::write_atomic(&file, &bytes).ok()?;
             Some((*blake3::hash(&bytes).as_bytes(), bytes.len() as u64))
         });
-        let mut p = self.prepared();
         match made {
             Some((hash, size)) => {
-                p.served.insert(hash, file);
-                p.thumbs.insert(id, Ready::Blob(hash, size));
-                p.made += 1;
-                if p.made % 64 == 0 {
-                    drop(p);
+                let _ = self.db.lock().execute("INSERT OR REPLACE INTO made(id, hash, size) VALUES(?1, ?2, ?3)", params![id.as_slice(), hash.as_slice(), size as i64]);
+                let mut q = self.queue();
+                q.made += 1;
+                let trim = q.made % 64 == 0;
+                drop(q);
+                if trim {
                     self.trim_thumbs();
                 }
             }
             None => {
-                p.thumbs.insert(id, Ready::Failed);
+                let mut q = self.queue();
+                if q.failed.len() < 10_000 {
+                    q.failed.insert(id);
+                }
             }
         }
     }
 
-    fn make_manifest(&self, id: Id) {
-        let Some(dir) = self.index().path_of(&id).map(Path::to_path_buf) else { return };
-        let built = capture::build(&dir).ok().filter(|m| m.id == id);
-        let mut p = self.prepared();
-        let Some(manifest) = built else {
-            p.captures.insert(id, (Ready::Failed, Instant::now()));
-            return;
-        };
-        let bytes = manifest.to_bytes();
-        let file = self.dir.join("manifests").join(hex(&id));
-        if fsx::write_atomic(&file, &bytes).is_err() {
-            p.captures.insert(id, (Ready::Failed, Instant::now()));
-            return;
+    /// A capture's list as a file the others fetch (by its hash), from the store.
+    fn write_list(&self, id: Id) {
+        let data: Option<Vec<u8>> = self.db.lock().query_row("SELECT data FROM manifests WHERE cap=?1", [id.as_slice()], |r| r.get(0)).optional().ok().flatten();
+        let Some(bytes) = data.and_then(|d| self.db.unseal("manifests", &id, &d)) else { return };
+        let file = self.dir.join("lists").join(hex(&id));
+        if fsx::write_atomic(&file, &bytes).is_ok() {
+            self.queue().lists.insert(*blake3::hash(&bytes).as_bytes(), file);
         }
-        let hash = *blake3::hash(&bytes).as_bytes();
-        for f in &manifest.files {
-            p.served.insert(f.hash, dir.join(Path::new(&f.rel)));
-        }
-        p.served.insert(hash, file);
-        p.captures.insert(id, (Ready::Blob(hash, bytes.len() as u64), Instant::now()));
     }
 
     /// Thumbnails made for the others past their cap: the oldest files go (they are made again when asked).
@@ -228,72 +275,89 @@ impl Holder {
             }
             total -= len;
             let _ = std::fs::remove_file(&path);
-            let mut p = self.prepared();
-            p.served.retain(|_, v| *v != path);
             if let Some(id) = path.file_name().and_then(|n| crate::from_hex(&n.to_string_lossy())) {
-                p.thumbs.remove(&id);
+                let _ = self.db.lock().execute("DELETE FROM made WHERE id=?1", [id.as_slice()]);
             }
         }
     }
 
-    /// A prepared manifest's content (tests and diagnostics).
+    /// A capture's list as this device holds it (tests and diagnostics).
     pub fn manifest(&self, id: &Id) -> Option<Manifest> {
-        Manifest::from_bytes(&std::fs::read(self.dir.join("manifests").join(hex(id))).ok()?)
+        let data: Vec<u8> = self.db.lock().query_row("SELECT data FROM manifests WHERE cap=?1", [id.as_slice()], |r| r.get(0)).ok()?;
+        Manifest::from_bytes(&self.db.unseal("manifests", id, &data)?)
     }
-}
 
-impl orbiters_link::BlobSource for Holder {
-    fn path_of(&self, hash: &[u8; 32]) -> Option<PathBuf> {
+    fn serve(&self, hash: &[u8; 32]) -> Option<PathBuf> {
         // A picture of the index (its id is its file's hash); a capture's id names a folder, never served as a file.
         let index = self.index();
-        if index.get(hash).is_some_and(|e| e.kind == Kind::Picture) {
-            return index.path_of(hash).map(Path::to_path_buf);
+        if index.kind_of(hash) == Some(Kind::Picture) {
+            return index.path_of(hash);
         }
         drop(index);
-        self.prepared().served.get(hash).cloned()
+        if let Some(p) = self.queue().lists.get(hash).cloned() {
+            return Some(p);
+        }
+        let made: Option<Vec<u8>> = self.db.lock().query_row("SELECT id FROM made WHERE hash=?1", [hash.as_slice()], |r| r.get(0)).optional().ok().flatten();
+        if let Some(id) = made.and_then(|v| <Id>::try_from(v.as_slice()).ok()) {
+            return Some(self.dir.join("thumbs").join(hex(&id)));
+        }
+        // A file of a current capture's list.
+        let row: Option<(Vec<u8>, Vec<u8>)> = self.db.lock().query_row("SELECT cap, data FROM capfiles WHERE hash=?1 LIMIT 1", [hash.as_slice()], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten();
+        let (cap, data) = row?;
+        let path = self.db.unseal("capfiles", &[hash.as_slice(), cap.as_slice()].concat(), &data)?;
+        Some(PathBuf::from(String::from_utf8(path).ok()?))
     }
 }
 
-/// The link's handlers for stream P's kinds, answering from `holder`.
-pub fn handlers(holder: &Arc<Holder>, handlers: orbiters_link::Handlers) -> orbiters_link::Handlers {
-    let h = holder.clone();
-    let p = holder.clone();
-    handlers
-        .on_request(orbiters_link::wire::PICTURE_INDEX, move |_from, body| {
-            let h = h.clone();
-            async move {
-                let ask = crate::wire::decode_ask(&body).ok_or("bad request")?;
-                Ok(bytes::Bytes::from(crate::wire::encode(&h.page(&ask))))
-            }
-        })
-        .on_request(orbiters_link::wire::PICTURE_PREPARE, move |_from, body| {
-            let p = p.clone();
-            async move {
-                let ask = crate::wire::decode_prepare(&body).ok_or("bad request")?;
-                Ok(bytes::Bytes::from(crate::wire::encode(&p.prepare(&ask))))
-            }
-        })
+/// The holder the link answers from, and whether it may answer now: none, or an authorization that ran out, answers every
+/// request "not ready" and serves no byte (fail closed, review B10).
+#[derive(Clone)]
+pub struct Slot {
+    holder: Arc<RwLock<Option<Arc<Holder>>>>,
+    base: Instant,
+    /// Until when (ms since `base`) serving is authorized.
+    until: Arc<AtomicU64>,
 }
 
-/// Handlers that answer from whatever holder is set at the time (the desktop: none until its first scan, another after
-/// a new index); `None` answers every request "failed" (the asker tries later).
-#[derive(Clone, Default)]
-pub struct Slot(pub Arc<RwLock<Option<Arc<Holder>>>>);
+impl Default for Slot {
+    fn default() -> Self {
+        Slot { holder: Arc::default(), base: Instant::now(), until: Arc::new(AtomicU64::new(0)) }
+    }
+}
 
 impl Slot {
     pub fn set(&self, holder: Option<Arc<Holder>>) {
-        *self.0.write().unwrap_or_else(|p| p.into_inner()) = holder;
+        *self.holder.write().unwrap_or_else(|p| p.into_inner()) = holder;
     }
 
     pub fn get(&self) -> Option<Arc<Holder>> {
-        self.0.read().unwrap_or_else(|p| p.into_inner()).clone()
+        self.holder.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Serving is authorized for `grace` from now (the roster was just verified).
+    pub fn authorize_for(&self, grace: Duration) {
+        let until = (self.base.elapsed() + grace).as_millis() as u64;
+        self.until.store(until, Ordering::SeqCst);
+    }
+
+    /// No serving from now (a removal learned, an account ended).
+    pub fn revoke(&self) {
+        self.until.store(0, Ordering::SeqCst);
+    }
+
+    pub fn authorized(&self) -> bool {
+        (self.base.elapsed().as_millis() as u64) < self.until.load(Ordering::SeqCst)
+    }
+
+    fn serving(&self) -> Option<Arc<Holder>> {
+        self.authorized().then(|| self.get()).flatten()
     }
 
     pub fn handlers(&self, handlers: orbiters_link::Handlers) -> orbiters_link::Handlers {
         let (a, b) = (self.clone(), self.clone());
         handlers
             .on_request(orbiters_link::wire::PICTURE_INDEX, move |_from, body| {
-                let h = a.get();
+                let h = a.serving();
                 async move {
                     let h = h.ok_or("not ready")?;
                     let ask = crate::wire::decode_ask(&body).ok_or("bad request")?;
@@ -301,7 +365,7 @@ impl Slot {
                 }
             })
             .on_request(orbiters_link::wire::PICTURE_PREPARE, move |_from, body| {
-                let h = b.get();
+                let h = b.serving();
                 async move {
                     let h = h.ok_or("not ready")?;
                     let ask = crate::wire::decode_prepare(&body).ok_or("bad request")?;
@@ -313,6 +377,10 @@ impl Slot {
 
 impl orbiters_link::BlobSource for Slot {
     fn path_of(&self, hash: &[u8; 32]) -> Option<PathBuf> {
-        self.get()?.path_of(hash)
+        self.serving()?.serve(hash)
+    }
+
+    fn still(&self, _hash: &[u8; 32]) -> bool {
+        self.serving().is_some()
     }
 }

@@ -1,11 +1,13 @@
-//! What the pictures across devices hold in memory at rest, measured with a counting allocator: this device's index of
-//! 10 000 pictures (with its paths) and another device's 10 000 kept here, plus the hash cache of a scan of 10 000 files.
+//! What the pictures across devices hold in memory at rest, measured with a counting allocator (Rust's heap) and SQLite's
+//! own counter: this device's index of 50 000 pictures (with its paths) and another device's 50 000 kept here.
 //! The report's "memory added to the service at rest" comes from here (`cargo test -p orbiters-pictures --test memory --
 //! --nocapture`).
 
+use orbiters_pictures::db::Db;
 use orbiters_pictures::remote::RemoteStore;
 use orbiters_pictures::wire::{IndexAsk, MAX_PAGE};
 use orbiters_pictures::{Entry, Kind, LocalIndex};
+use std::sync::Arc;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -47,26 +49,39 @@ fn entry(n: u32) -> Entry {
     }
 }
 
+/// The service at rest holds no index (it is in the store, sealed, on disk): what grows with the pictures is the store's
+/// file, not memory. Measured: the heap kept by an index of 50 000 pictures and another device's 50 000, opened, written
+/// and read, then at rest; and SQLite's own memory (its page cache is capped at 1 MB a store).
 #[test]
-fn ten_thousand_pictures_at_rest() {
-    let found: Vec<(Entry, PathBuf)> = (0..10_000).map(|n| (entry(n), PathBuf::from(format!("C:/Users/Someone/Pictures/VRChat/2026-11/{n}.png")))).collect();
-    let before = LIVE.load(Ordering::SeqCst);
-    let mut index = LocalIndex::new();
-    index.update(found.clone());
-    let index_bytes = LIVE.load(Ordering::SeqCst) - before;
-
+fn fifty_thousand_pictures_at_rest() {
     let dir = tempfile::tempdir().unwrap();
+    let n = 50_000u32;
+    let heap0 = LIVE.load(Ordering::SeqCst);
+    let found: Vec<(Entry, PathBuf)> = (0..n).map(|n| (entry(n), PathBuf::from(format!("C:/Users/Someone/Pictures/VRChat/2026-11/{n}.png")))).collect();
+    let sql0 = Db::sqlite_memory();
+    let db = Arc::new(Db::open(&dir.path().join("holder.db"), &[1; 32]).unwrap());
+    let mut index = LocalIndex::open(db.clone());
+    index.update(found).unwrap();
     let peer = [7u8; 32];
-    let before = LIVE.load(Ordering::SeqCst);
-    let mut store = RemoteStore::open(dir.path(), &[peer]);
+    let rdb = Arc::new(Db::open(&dir.path().join("reader.db"), &[2; 32]).unwrap());
+    let mut store = RemoteStore::open(rdb.clone(), &[peer]);
+    let t = std::time::Instant::now();
     loop {
         let ask = IndexAsk { max_bytes: MAX_PAGE, ..store.ask_for(&peer) };
         if !store.apply(&peer, index.page(&ask)).unwrap() {
             break;
         }
     }
-    let store_bytes = LIVE.load(Ordering::SeqCst) - before;
-    assert_eq!(store.entries_of(&peer), 10_000);
-    println!("MEASURE at rest, 10000 pictures: this device's index {:.1} MB, another device's kept here {:.1} MB", index_bytes as f64 / 1e6, store_bytes as f64 / 1e6);
-    assert!(index_bytes < 16 << 20 && store_bytes < 16 << 20);
+    let took = t.elapsed();
+    assert_eq!(store.entries_of(&peer), n as usize);
+    let heap = LIVE.load(Ordering::SeqCst) - heap0;
+    let sql = Db::sqlite_memory() - sql0;
+    let disk: u64 = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.metadata().unwrap().len()).sum();
+    println!(
+        "MEASURE at rest, 50000 pictures here and 50000 of another device: heap {:.2} MB, SQLite {:.2} MB, on disk {:.1} MB; read whole from the store in {took:?}",
+        heap as f64 / 1e6,
+        sql as f64 / 1e6,
+        disk as f64 / 1e6
+    );
+    assert!(heap as i64 + sql < 10_000_000, "under 10 MB for 50 000 pictures: {} + {}", heap, sql);
 }

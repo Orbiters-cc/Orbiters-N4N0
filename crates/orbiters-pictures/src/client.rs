@@ -1,17 +1,23 @@
-//! Asking the other devices: their index, page by page into [`RemoteStore`]; a thumbnail; an original or a whole 3D
-//! capture, into the link's blob folder first (resumable, verified), then into its place ([`crate::place`]).
+//! Asking the other devices: their index, page by page into [`RemoteStore`]; a thumbnail; an original or a whole 3D capture,
+//! into the link's blob folder first (resumable, verified), then into its place ([`crate::place`]).
 //!
 //! Every request is one the link answers on a direct path only (index pages, "have these ready") or a blob (direct only):
-//! nothing personal goes on a relay, and nothing at all goes through Orbiters' server. Cancelling is dropping the future:
-//! what arrived of a blob stays in its partial file, and the next try resumes from there.
+//! nothing personal goes on a relay, and nothing at all goes through Orbiters' server. Nothing a peer sends is taken on its
+//! word (review B04–B06): each blob is fetched with the size this device expects (a thumbnail at most [`MAX_THUMB`], a file
+//! list at most [`MAX_MANIFEST_BYTES`], a picture exactly its indexed size, a capture's file exactly its listed size), a file
+//! list must be the one the capture's id names, and sizes add up with checked sums. Cancelling is dropping the future: what
+//! arrived of a blob stays in its partial file, and the next try resumes from there.
 
-use crate::capture::Manifest;
+use crate::capture::{Manifest, MAX_MANIFEST_BYTES};
+use crate::db::Db;
+use crate::holder::MAX_THUMB;
+use crate::place::{self, Staging};
 use crate::remote::{DeviceKey, Refused, RemoteStore};
 use crate::wire::{self, PrepareAsk, PrepareReply, Ready};
-use crate::{hex, place, Entry, Id, Kind};
-use orbiters_link::{BlobError, DeviceId, FetchReason, Link, LinkError, PeerPath, Reply};
+use crate::{hex, Entry, Id, Kind};
+use orbiters_link::{BlobError, DeviceId, FetchReason, Link, LinkError, PeerPath, Reply, Size};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -152,7 +158,8 @@ pub async fn prepare(link: &Link, peer: DeviceId, thumbs: Vec<Id>, captures: Vec
     }
 }
 
-/// The thumbnail of `entry`, from the first holder that has it ready: its hash and the file in the blob folder.
+/// The thumbnail of `entry`, from the first holder that has it ready: its hash and the file in the blob folder. At most
+/// [`MAX_THUMB`] bytes, whatever the holder says (a cached file over it is refused and removed).
 pub async fn thumbnail(link: &Link, holders: &[DeviceKey], entry: &Entry) -> Result<(Id, PathBuf), ClientError> {
     let mut failed = None;
     for holder in by_reach(link, holders) {
@@ -160,12 +167,12 @@ pub async fn thumbnail(link: &Link, holders: &[DeviceKey], entry: &Entry) -> Res
             Some(h) => h,
             None => match prepare(link, holder, vec![entry.id], vec![]).await {
                 Ok(r) => match r.thumbs.first().map(|t| t.1) {
-                    Some(Ready::Blob(h, size)) if size <= crate::holder::MAX_THUMB as u64 => h,
+                    Some(Ready::Blob(h, _)) => h,
                     Some(Ready::Pending) => {
                         failed = worse(failed, ClientError::NotYet);
                         continue;
                     }
-                    Some(Ready::Failed) | Some(Ready::Blob(..)) => {
+                    Some(Ready::Failed) => {
                         failed = worse(failed, ClientError::Malformed("no thumbnail".into()));
                         continue;
                     }
@@ -180,7 +187,7 @@ pub async fn thumbnail(link: &Link, holders: &[DeviceKey], entry: &Entry) -> Res
                 }
             },
         };
-        match link.fetch_blob(holder, hash, FetchReason::Background).await {
+        match link.fetch_blob_sized(holder, hash, FetchReason::Background, Size::AtMost(MAX_THUMB as u64)).await {
             Ok(path) => return Ok((hash, path)),
             Err(e) => failed = worse(failed, blob_error(e)),
         }
@@ -193,11 +200,11 @@ pub fn partial_of(blob_dir: &Path, hash: &Id) -> PathBuf {
     blob_dir.join("partial").join(format!("{}.part", hex(hash)))
 }
 
-/// One blob from the first holder that gives it, with `progress(bytes done)` every 200 ms meanwhile.
-async fn blob(link: &Link, holders: &[DeviceId], hash: Id, why: FetchReason, blob_dir: &Path, progress: &(dyn Fn(u64) + Sync)) -> Result<PathBuf, ClientError> {
+/// One blob of a known size from the first holder that gives it, with `progress(bytes done)` every 200 ms meanwhile.
+async fn blob(link: &Link, holders: &[DeviceId], hash: Id, size: Size, why: FetchReason, blob_dir: &Path, progress: &(dyn Fn(u64) + Sync)) -> Result<PathBuf, ClientError> {
     let mut failed = None;
     for holder in holders {
-        let fetch = link.fetch_blob(*holder, hash, why);
+        let fetch = link.fetch_blob_sized(*holder, hash, why, size);
         tokio::pin!(fetch);
         let part = partial_of(blob_dir, &hash);
         let got = loop {
@@ -217,21 +224,25 @@ async fn blob(link: &Link, holders: &[DeviceId], hash: Id, why: FetchReason, blo
     Err(failed.unwrap_or(ClientError::Gone))
 }
 
-/// What an original arrived as, in the blob folder: a picture's file, or a capture's manifest and its files' blobs.
+/// What an original arrived as, in the blob folder: a picture's file, or a capture's checked file list (its files' blobs
+/// are there too).
 pub enum Arrived {
     Picture(PathBuf),
     Capture(Manifest),
 }
 
 /// Fetches `entry` whole from its holders into the blob folder, with `progress(done, total)`. A capture: its file list
-/// (asked for, made by the holder, waited for up to a minute), checked against the free space (`free`) before anything,
-/// then every file; whole or an error.
+/// (asked for, written by the holder, waited for up to a minute), checked to be the one its id names, its whole size checked
+/// against the free space of where it will be placed (`free(dest)`, with the link's margin; unknown free space refuses)
+/// before anything, then every file at its listed size; whole or an error.
+#[allow(clippy::too_many_arguments)]
 pub async fn original(
     link: &Link,
     holders: &[DeviceKey],
     entry: &Entry,
     why: FetchReason,
     blob_dir: &Path,
+    dest: &Path,
     free: &(dyn Fn(&Path) -> Option<u64> + Sync),
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Arrived, ClientError> {
@@ -241,21 +252,25 @@ pub async fn original(
     }
     if entry.kind == Kind::Picture {
         let total = entry.bytes;
-        let path = blob(link, &order, entry.id, why, blob_dir, &|d| progress(d, total)).await?;
+        if free(dest).is_none_or(|f| f < total.saturating_add(orbiters_link::DISK_MARGIN)) {
+            return Err(ClientError::NoSpace { needed: total });
+        }
+        let path = blob(link, &order, entry.id, Size::Exactly(total), why, blob_dir, &|d| progress(d, total)).await?;
         progress(total, total);
         return Ok(Arrived::Picture(path));
     }
-    // A capture: its manifest first.
+    // A capture: its file list first.
     let mut failed = None;
     let mut manifest = None;
     'holders: for holder in &order {
         for wait in 0..60u64 {
             match prepare(link, *holder, vec![], vec![entry.id]).await {
                 Ok(r) => match r.captures.first().map(|c| c.1) {
-                    Some(Ready::Blob(h, size)) if size <= 16 << 20 => {
-                        match blob(link, &[*holder], h, why, blob_dir, &|_| {}).await {
+                    Some(Ready::Blob(h, _)) => {
+                        match blob(link, &[*holder], h, Size::AtMost(MAX_MANIFEST_BYTES), why, blob_dir, &|_| {}).await {
                             Ok(p) => {
-                                let m = std::fs::read(&p).ok().and_then(|b| Manifest::from_bytes(&b)).filter(|m| m.id == entry.id);
+                                let small = std::fs::metadata(&p).is_ok_and(|m| m.len() <= MAX_MANIFEST_BYTES);
+                                let m = small.then(|| std::fs::read(&p).ok()).flatten().and_then(|b| Manifest::from_bytes(&b)).filter(|m| m.id() == entry.id);
                                 let _ = std::fs::remove_file(&p);
                                 match m {
                                     Some(m) => {
@@ -274,7 +289,7 @@ pub async fn original(
                         failed = worse(failed, ClientError::Gone);
                         continue 'holders;
                     }
-                    Some(Ready::Failed) | Some(Ready::Blob(..)) => {
+                    Some(Ready::Failed) => {
                         failed = worse(failed, ClientError::Malformed("its file list could not be made".into()));
                         continue 'holders;
                     }
@@ -288,36 +303,41 @@ pub async fn original(
         failed = worse(failed, ClientError::NotYet);
     }
     let Some((manifest, holder)) = manifest else { return Err(failed.unwrap_or(ClientError::Gone)) };
-    // AGENTS.md's preflight: the whole size known, checked before the first byte.
-    let total = manifest.bytes();
-    if free(blob_dir).is_none_or(|f| f < total.saturating_add(orbiters_link::DISK_MARGIN)) {
+    // AGENTS.md's preflight: the whole size (checked sum) on the destination's volume, before the first byte.
+    let total = manifest.bytes().ok_or_else(|| ClientError::Malformed("sizes that do not add up".into()))?;
+    let needed = total.saturating_add(orbiters_link::DISK_MARGIN);
+    if free(dest).is_none_or(|f| f < needed) || free(blob_dir).is_none_or(|f| f < needed) {
         return Err(ClientError::NoSpace { needed: total });
     }
     let mut done = 0u64;
     let first: Vec<DeviceId> = std::iter::once(holder).chain(order.iter().copied().filter(|h| *h != holder)).collect();
     for f in &manifest.files {
         let base = done;
-        blob(link, &first, f.hash, why, blob_dir, &|d| progress(base + d, total)).await?;
-        done += f.size;
+        blob(link, &first, f.hash, Size::Exactly(f.size), why, blob_dir, &|d| progress(base.saturating_add(d), total)).await?;
+        done = done.saturating_add(f.size);
         progress(done, total);
     }
     Ok(Arrived::Capture(manifest))
 }
 
-/// Puts what [`original`] fetched in its place: `<root>/<device folder>/<its name>` (a free name), and removes its blobs
-/// from the blob folder. The final path; a capture appears there only whole.
-pub fn put_in_place(arrived: &Arrived, entry: &Entry, blob_dir: &Path, root: &Path, device_name: &str) -> std::io::Result<PathBuf> {
-    let dir = root.join(place::device_folder(device_name));
-    std::fs::create_dir_all(&dir)?;
-    match arrived {
-        Arrived::Picture(blob) => place::rename_to_free(blob, &dir, &place::file_name(&entry.name, &entry.id)),
-        Arrived::Capture(manifest) => {
-            let staging = dir.join(format!(".incoming-{}", &hex(&entry.id)[..16]));
-            let done = crate::capture::assemble(manifest, |h| Some(blob_dir.join(hex(h))), &staging, &dir, &place::file_name(&entry.name, &entry.id))?;
-            for f in &manifest.files {
-                let _ = std::fs::remove_file(blob_dir.join(hex(&f.hash)));
-            }
-            Ok(done)
-        }
+/// Places a fetched picture: its blob linked or copied into `dir` under a free name (never over a file), `commit()` asked
+/// right before; the blob is then removed from the link's folder.
+pub fn place_picture(blob: &Path, dir: &Path, name: &str, commit: &dyn Fn() -> bool) -> std::io::Result<PathBuf> {
+    let done = place::publish_file(blob, dir, name, commit)?;
+    let _ = std::fs::remove_file(blob);
+    Ok(done)
+}
+
+/// Places a fetched capture: put together in a staging folder of its own under `staging_parent` (the destination's volume),
+/// every file's size and hash checked and the capture's format (`valid`), then published as a new folder in `dir`, `commit()`
+/// asked right before; its blobs are then removed from the link's folder. The staging folder goes whatever happens.
+#[allow(clippy::too_many_arguments)]
+pub fn place_capture(db: &Arc<Db>, manifest: &Manifest, blob_dir: &Path, staging_parent: &Path, dir: &Path, name: &str, valid: &dyn Fn(&Path) -> bool, commit: &dyn Fn() -> bool) -> std::io::Result<PathBuf> {
+    let staging = Staging::new(db, staging_parent)?;
+    crate::capture::assemble(manifest, &|h| Some(blob_dir.join(hex(h))), &staging.path, valid)?;
+    let done = place::publish_dir(&staging, dir, name, commit)?;
+    for f in &manifest.files {
+        let _ = std::fs::remove_file(blob_dir.join(hex(&f.hash)));
     }
+    Ok(done)
 }

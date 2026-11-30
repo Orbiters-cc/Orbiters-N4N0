@@ -6,10 +6,11 @@
 use orbiters_link::memory::{FixedCost, MemoryBoard, MemoryPeers};
 use orbiters_link::{Bind, Config, DeviceId, Handlers, Link, RelayPolicy};
 use orbiters_pictures::client::{self, Arrived, ClientError};
+use orbiters_pictures::db::Db;
 use orbiters_pictures::hashes::{Found, Hashes};
 use orbiters_pictures::holder::{Holder, Slot, Thumbnailer};
 use orbiters_pictures::remote::RemoteStore;
-use orbiters_pictures::{capture, Entry, Kind, LocalIndex};
+use orbiters_pictures::{capture, Entry, Kind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,6 +32,7 @@ struct Dev {
     link: Link,
     peers: Arc<MemoryPeers>,
     slot: Slot,
+    db: Arc<Db>,
     thumbs: Arc<MadeUpThumbs>,
     dir: tempfile::TempDir,
     _holder_thread: Option<std::thread::JoinHandle<()>>,
@@ -69,10 +71,12 @@ async fn dev(seed: u8, board: &Arc<MemoryBoard>, approved: &[u8], bind: Bind, re
     let peers = MemoryPeers::new(approved.iter().map(|s| id_of(*s)));
     let slot = Slot::default();
     let thumbs = Arc::new(MadeUpThumbs(AtomicU64::new(0)));
-    let (holder, thread) = Holder::start(LocalIndex::new(), &dir.path().join("holder"), thumbs.clone());
+    let db = Arc::new(Db::open(&dir.path().join("pictures.db"), &[seed; 32]).unwrap());
+    let (holder, thread) = Holder::start(db.clone(), &dir.path().join("holder"), thumbs.clone());
     slot.set(Some(holder));
+    slot.authorize_for(Duration::from_secs(3600));
     let link = Link::start(config, peers.clone(), board.device(id_of(seed)), Arc::new(slot.clone()), Arc::new(FixedCost::default()), slot.handlers(Handlers::new())).await.unwrap();
-    Dev { link, peers, slot, thumbs, dir, _holder_thread: Some(thread) }
+    Dev { link, peers, slot, db, thumbs, dir, _holder_thread: Some(thread) }
 }
 
 async fn pair(board: &Arc<MemoryBoard>) -> (Dev, Dev) {
@@ -118,16 +122,25 @@ fn fill(dev: &Dev, n: u32, size: usize) -> Vec<Entry> {
     picture(&cap.join("frames"), "0001.qoi", 300_000, 77);
     picture(&cap, "picture.qoi", 20_000, 78);
     all.push(found(cap, Kind::Capture, 10_000));
-    let mut hashes = Hashes::default();
-    let entries = hashes.entries(&all);
-    dev.holder().update(entries.clone());
-    entries.into_iter().map(|e| e.0).collect()
+    let scanned = Hashes::new(dev.db.clone()).scan(&all);
+    let entries: Vec<Entry> = scanned.entries.iter().map(|e| e.0.clone()).collect();
+    dev.holder().update(scanned).unwrap();
+    entries
 }
 
 fn store_of(dir: &Path, peers: &[&Dev]) -> Mutex<RemoteStore> {
     let keys: Vec<[u8; 32]> = peers.iter().map(|d| *d.id().as_bytes()).collect();
-    Mutex::new(RemoteStore::open(&dir.join("remote"), &keys))
+    Mutex::new(RemoteStore::open(Arc::new(Db::open(&dir.join("remote.db"), &[42; 32]).unwrap()), &keys))
 }
+
+/// The two folders a receiving test places into, and its store for staging.
+fn dests(dir: &Path) -> (PathBuf, PathBuf, Arc<Db>) {
+    let root = orbiters_pictures::place::safe_dir(dir, &["From my devices"]).unwrap();
+    let device = orbiters_pictures::place::safe_dir(&root, &["Desk PC"]).unwrap();
+    (root, device, Arc::new(Db::in_memory(&[43; 32])))
+}
+
+const FREE: &(dyn Fn(&Path) -> Option<u64> + Sync) = &|_| Some(1 << 40);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pictures_thumbnails_originals_and_a_whole_capture_go_directly_between_two_devices() {
@@ -163,26 +176,27 @@ async fn pictures_thumbnails_originals_and_a_whole_capture_go_directly_between_t
     assert_eq!(b.thumbs.0.load(Ordering::Relaxed), 1);
 
     // The original, into From my devices/<device>, never over a file there.
-    let root = local_a.path().join("From my devices");
-    std::fs::create_dir_all(root.join("Desk PC")).unwrap();
-    std::fs::write(root.join("Desk PC").join(&pic.name), b"a file of the person's").unwrap();
+    let (root, device, sdb) = dests(local_a.path());
+    std::fs::write(device.join(&pic.name), b"a file of the person's").unwrap();
     let progress = Mutex::new(Vec::new());
-    let arrived = client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &a.blobs(), &|_| Some(1 << 40), &|d, t| progress.lock().unwrap().push((d, t))).await.unwrap();
-    let placed = client::put_in_place(&arrived, &pic, &a.blobs(), &root, "Desk PC").unwrap();
-    assert_ne!(placed, root.join("Desk PC").join(&pic.name));
-    assert_eq!(std::fs::read(root.join("Desk PC").join(&pic.name)).unwrap(), b"a file of the person's");
+    let arrived = client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &a.blobs(), &device, FREE, &|d, t| progress.lock().unwrap().push((d, t))).await.unwrap();
+    let Arrived::Picture(blob) = arrived else { panic!() };
+    let placed = client::place_picture(&blob, &device, &pic.name, &|| true).unwrap();
+    assert_ne!(placed, device.join(&pic.name));
+    assert_eq!(std::fs::read(device.join(&pic.name)).unwrap(), b"a file of the person's");
     assert_eq!(*blake3::hash(&std::fs::read(&placed).unwrap()).as_bytes(), pic.id);
     assert_eq!(progress.lock().unwrap().last(), Some(&(pic.bytes, pic.bytes)));
     assert!(!a.blobs().join(orbiters_pictures::hex(&pic.id)).exists(), "moved out of the blob folder");
 
     // The 3D capture: its file list made on b, every file verified, the folder appearing only whole.
     let cap = on_b.iter().find(|e| e.kind == Kind::Capture).unwrap().clone();
-    let arrived = client::original(&a.link, &holders, &cap, orbiters_link::FetchReason::Asked, &a.blobs(), &|_| Some(1 << 40), &|_, _| {}).await.unwrap();
-    assert!(matches!(arrived, Arrived::Capture(_)));
-    let folder = client::put_in_place(&arrived, &cap, &a.blobs(), &root, "Desk PC").unwrap();
-    assert_eq!(capture::capture_id(&folder).unwrap(), cap.id);
+    let arrived = client::original(&a.link, &holders, &cap, orbiters_link::FetchReason::Asked, &a.blobs(), &device, FREE, &|_, _| {}).await.unwrap();
+    let Arrived::Capture(manifest) = arrived else { panic!() };
+    let folder = client::place_capture(&sdb, &manifest, &a.blobs(), &root, &device, &cap.name, &|p| p.join(capture::MANIFEST_FILE).is_file(), &|| true).unwrap();
+    let rebuilt = capture::build(&folder, &mut |p, _| orbiters_pictures::fsx::hash_file(p)).unwrap();
+    assert_eq!(rebuilt.id(), cap.id, "the copy is the capture, every file");
     assert_eq!(std::fs::read(folder.join("frames/0001.qoi")).unwrap().len(), 300_000);
-    assert!(std::fs::read_dir(root.join("Desk PC")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".incoming")));
+    assert!(std::fs::read_dir(root.join(".incoming")).unwrap().next().is_none(), "its staging folder went");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -192,7 +206,7 @@ async fn a_capture_that_does_not_fit_is_refused_before_its_first_byte() {
     let on_b = fill(&b, 1, 1000);
     let cap = on_b.iter().find(|e| e.kind == Kind::Capture).unwrap().clone();
     let holders = [*b.id().as_bytes()];
-    let got = client::original(&a.link, &holders, &cap, orbiters_link::FetchReason::Asked, &a.blobs(), &|_| Some(100), &|_, _| {}).await;
+    let got = client::original(&a.link, &holders, &cap, orbiters_link::FetchReason::Asked, &a.blobs(), &a.blobs(), &|_| Some(100), &|_, _| {}).await;
     assert!(matches!(got, Err(ClientError::NoSpace { .. })), "{:?}", got.err());
     assert_eq!(a.link.counters().blob_bytes_received.load(Ordering::Relaxed) as usize, b.holder().manifest(&cap.id).unwrap().to_bytes().len(), "only its file list");
 }
@@ -224,13 +238,13 @@ async fn ten_thousand_pictures_index_survives_a_crash_and_a_lost_connection() {
             (e, PathBuf::from(format!("C:/made-up/{n}.png")))
         })
         .collect();
-    b.holder().update(found);
+    b.holder().update(orbiters_pictures::hashes::Scanned { entries: found, captures: vec![] }).unwrap();
     let local = tempfile::tempdir().unwrap();
     // The first page, then a crash (the store is dropped after its write).
     {
         let store = store_of(local.path(), &[&b]);
         assert!(!client::read_index(&a.link, b.id(), &store, 1).await.unwrap());
-        store.lock().unwrap().save();
+        drop(store); // every page is written with its cursor
     }
     let store = store_of(local.path(), &[&b]);
     assert!(store.lock().unwrap().ask_for(b.id().as_bytes()).after > 0, "resumed, not started over");
@@ -251,7 +265,7 @@ async fn ten_thousand_pictures_index_survives_a_crash_and_a_lost_connection() {
         let mut after = 0;
         let mut total = 0;
         loop {
-            let p = index.page(&orbiters_pictures::wire::IndexAsk { v: 1, generation: index.generation(), after, max_bytes: orbiters_pictures::wire::MAX_PAGE });
+            let p = index.page(&orbiters_pictures::wire::IndexAsk { v: 1, generation: index.generation(), after, max_bytes: orbiters_pictures::wire::MAX_PAGE, fresh: true, start: index.head() });
             total += orbiters_pictures::wire::encode(&p).len();
             after = p.next;
             if !p.more {
@@ -259,7 +273,7 @@ async fn ten_thousand_pictures_index_survives_a_crash_and_a_lost_connection() {
             }
         }
     };
-    let on_disk: u64 = std::fs::read_dir(fresh.path().join("remote")).unwrap().flatten().map(|e| e.metadata().unwrap().len()).sum();
+    let on_disk: u64 = std::fs::read_dir(fresh.path()).unwrap().flatten().map(|e| e.metadata().unwrap().len()).sum();
     println!("MEASURE index of 10000 pictures: {wire} bytes on the wire, {on_disk} bytes kept, read whole in {took:?} (loopback)");
 
     // Thumbnails: 50 made and fetched, one after another.
@@ -273,7 +287,7 @@ async fn ten_thousand_pictures_index_survives_a_crash_and_a_lost_connection() {
             (e, p)
         })
         .collect();
-    b.holder().update(real.clone());
+    b.holder().update(orbiters_pictures::hashes::Scanned { entries: real.clone(), captures: vec![] }).unwrap();
     let holders = [*b.id().as_bytes()];
     let t = Instant::now();
     for (e, _) in &real {
@@ -306,7 +320,7 @@ async fn a_device_removed_mid_read_and_mid_transfer_gets_nothing_more() {
     let holders = [*b.id().as_bytes()];
     let root = local.path().join("From my devices");
     let blobs = a.blobs();
-    let fetch = client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &blobs, &|_| Some(1 << 40), &|_, _| {});
+    let fetch = client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &blobs, &blobs, FREE, &|_, _| {});
     let remove = async {
         tokio::time::sleep(Duration::from_millis(1500)).await;
         b.peers.remove(&a.id());
@@ -325,6 +339,7 @@ async fn a_device_removed_mid_read_and_mid_transfer_gets_nothing_more() {
     a.peers.remove(&b.id());
     a.link.peers_changed();
     store.lock().unwrap().forget_others(&[]);
+    let _ = root;
     assert!(store.lock().unwrap().tiles(&|_| false).is_empty());
 }
 
@@ -339,7 +354,7 @@ async fn an_interrupted_original_resumes_and_a_cancel_places_nothing() {
     let pic = on_b.iter().find(|e| e.kind == Kind::Picture).unwrap().clone();
     let holders = [*b.id().as_bytes()];
     // Cancelled after a second (the person pressed Cancel, or the app quit): dropping the future.
-    let first = tokio::time::timeout(Duration::from_millis(1200), client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &a.blobs(), &|_| Some(1 << 40), &|_, _| {})).await;
+    let first = tokio::time::timeout(Duration::from_millis(1200), client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &a.blobs(), &a.blobs(), FREE, &|_, _| {})).await;
     assert!(first.is_err(), "cancelled");
     let part = client::partial_of(&a.blobs(), &pic.id);
     let kept = std::fs::metadata(&part).map_or(0, |m| m.len());
@@ -347,7 +362,7 @@ async fn an_interrupted_original_resumes_and_a_cancel_places_nothing() {
     // Again: only what was missing is sent.
     a.link.disconnect(b.id());
     let before = b.link.counters().blob_bytes_sent.load(Ordering::Relaxed);
-    let arrived = client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &a.blobs(), &|_| Some(1 << 40), &|_, _| {}).await.unwrap();
+    let arrived = client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &a.blobs(), &a.blobs(), FREE, &|_, _| {}).await.unwrap();
     let resent = b.link.counters().blob_bytes_sent.load(Ordering::Relaxed) - before;
     assert!(resent <= pic.bytes - kept + (1 << 20), "resent {resent} of {} with {kept} kept", pic.bytes);
     let Arrived::Picture(p) = arrived else { panic!() };
@@ -376,14 +391,14 @@ async fn nothing_of_a_picture_or_its_index_takes_a_relayed_path() {
     let holders = [*b.id().as_bytes()];
     let pic = on_b[0].clone();
     assert_eq!(client::thumbnail(&a.link, &holders, &pic).await.err(), Some(ClientError::NotDirect));
-    let got = client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &a.blobs(), &|_| Some(1 << 40), &|_, _| {}).await;
+    let got = client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &a.blobs(), &a.blobs(), FREE, &|_, _| {}).await;
     assert_eq!(got.err(), Some(ClientError::NotDirect));
     assert_eq!(b.link.counters().blob_bytes_sent.load(Ordering::Relaxed), 0);
     assert_eq!(b.thumbs.0.load(Ordering::Relaxed), 0, "not even a thumbnail made");
     let relayed = relay.metrics().server.bytes_sent.get() - relayed_before;
     // The index pages alone of 5 entries would be ~1.5 KB, the pictures 1 MB: the relay carried only handshakes and refusals.
     assert!(relayed < 32 * 1024, "the relay carried {relayed} bytes");
-    let page_bytes = orbiters_pictures::wire::encode(&b.holder().page(&orbiters_pictures::wire::IndexAsk { v: 1, generation: 0, after: 0, max_bytes: 1 << 20 }));
+    let page_bytes = orbiters_pictures::wire::encode(&b.holder().page(&orbiters_pictures::wire::IndexAsk { v: 1, generation: 0, after: 0, max_bytes: 1 << 20, fresh: false, start: 0 }));
     let names_seen = on_b.iter().any(|e| page_bytes.windows(e.name.len()).any(|w| w == e.name.as_bytes()));
     assert!(names_seen, "the page does carry names (so the refusal above is what kept them off the relay)");
 }
@@ -401,4 +416,90 @@ async fn a_device_of_another_member_reads_nothing() {
     assert_eq!(client::read_index(&stranger.link, b.id(), &store, 10).await, Err(ClientError::Offline));
     assert!(store.lock().unwrap().tiles(&|_| false).is_empty());
     assert_eq!(b.link.counters().requests_served.load(Ordering::Relaxed), 0);
+}
+
+/// A device whose answers are made by the test: its handlers and the files it serves.
+async fn raw(seed: u8, board: &Arc<MemoryBoard>, approved: &[u8], handlers: Handlers, source: Arc<orbiters_link::memory::MemorySource>) -> (Link, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::new([seed; 32], dir.path().join("blobs"));
+    config.bind = Bind::Loopback;
+    config.lan_discovery = false;
+    config.port_mapping = false;
+    config.limits.upload_bytes_per_sec = None;
+    let peers = MemoryPeers::new(approved.iter().map(|s| id_of(*s)));
+    let link = Link::start(config, peers, board.device(id_of(seed)), source, Arc::new(FixedCost::default()), handlers).await.unwrap();
+    (link, dir)
+}
+
+/// B04, B06, B08: a peer that claims small and sends large, sends fields far over their bounds, or a file list that is not
+/// its capture's: each is refused before a byte is kept, and nothing of it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hostile_peer_s_oversized_everything_is_refused_before_it_is_kept() {
+    use orbiters_pictures::wire::{self, IndexPage, PrepareReply, Ready};
+    let board = MemoryBoard::new();
+    let a = dev(1, &board, &[2], Bind::Loopback, RelayPolicy::Off, None).await;
+    let source = orbiters_link::memory::MemorySource::new();
+    let junk = tempfile::tempdir().unwrap();
+    // A "thumbnail" of 3 MB, said to be 1 000 bytes; a file list that is not the capture's.
+    let big = picture(junk.path(), "big.jpg", 3 << 20, 9);
+    let big_hash = source.add(big).unwrap();
+    let mut fake = capture::Manifest::of(vec![capture::FileRef { rel: capture::MANIFEST_FILE.into(), size: 2, hash: [7; 32] }]);
+    fake.files[0].size = 2;
+    let list = junk.path().join("list");
+    std::fs::write(&list, fake.to_bytes()).unwrap();
+    let list_hash = source.add(list).unwrap();
+    let handlers = Handlers::new()
+        .on_request(orbiters_link::wire::PICTURE_PREPARE, move |_, body| async move {
+            let ask = wire::decode_prepare(&body).ok_or("bad")?;
+            let reply = PrepareReply {
+                v: wire::VERSION,
+                thumbs: ask.thumbs.iter().map(|id| (*id, Ready::Blob(big_hash, 1000))).collect(),
+                captures: ask.captures.iter().map(|id| (*id, Ready::Blob(list_hash, 100))).collect(),
+            };
+            Ok(bytes::Bytes::from(wire::encode(&reply)))
+        })
+        .on_request(orbiters_link::wire::PICTURE_INDEX, |_, _| async {
+            let mut e = Entry { id: [1; 32], kind: Kind::Picture, name: "x".into(), taken: 1, world_id: "w".into(), world_name: "n".repeat(50_000), instance: None, people: vec![], bytes: 1, dims: None, thumb: None };
+            e.people = vec!["p".repeat(40); 10];
+            let page = IndexPage { v: wire::VERSION, generation: 9, reset: true, from: 0, start: 1, next: 1, head: 1, more: false, entries: vec![e], removed: vec![] };
+            Ok(bytes::Bytes::from(wire::encode(&page)))
+        });
+    let (b, _bdir) = raw(2, &board, &[1], handlers, source).await;
+    a.link.add_address(b.addr());
+    let local = tempfile::tempdir().unwrap();
+    let store = Mutex::new(RemoteStore::open(Arc::new(Db::open(&local.path().join("r.db"), &[1; 32]).unwrap()), &[*b.id().as_bytes()]));
+    assert!(matches!(client::read_index(&a.link, b.id(), &store, 10).await, Err(ClientError::Malformed(_))));
+    assert!(store.lock().unwrap().tiles(&|_| false).is_empty(), "nothing of the oversized page kept");
+    let holders = [*b.id().as_bytes()];
+    let entry = Entry { id: [5; 32], kind: Kind::Picture, name: "p.png".into(), taken: 1, world_id: String::new(), world_name: String::new(), instance: None, people: vec![], bytes: 10, dims: None, thumb: None };
+    assert!(matches!(client::thumbnail(&a.link, &holders, &entry).await, Err(ClientError::Malformed(_))));
+    assert!(a.link.counters().blob_bytes_received.load(Ordering::Relaxed) < 64 * 1024, "refused at its announced size");
+    assert!(!a.blobs().join(orbiters_pictures::hex(&big_hash)).exists());
+    let cap = Entry { kind: Kind::Capture, id: [6; 32], bytes: 2, ..entry.clone() };
+    let got = client::original(&a.link, &holders, &cap, orbiters_link::FetchReason::Asked, &a.blobs(), &a.blobs(), FREE, &|_, _| {}).await;
+    assert!(matches!(got, Err(ClientError::Malformed(_))), "a list that is not the capture's id: {:?}", got.err());
+}
+
+/// B10: a holder whose authorization ran out (it could not verify its roster for longer than its grace) serves nothing —
+/// no page, no thumbnail, no byte — to a device that is still connected; once verified again, it serves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_holder_whose_authorization_ran_out_serves_nothing() {
+    let board = MemoryBoard::new();
+    let (a, b) = pair(&board).await;
+    let on_b = fill(&b, 2, 50_000);
+    let local = tempfile::tempdir().unwrap();
+    let store = store_of(local.path(), &[&b]);
+    assert!(client::read_index(&a.link, b.id(), &store, 10).await.unwrap());
+    b.slot.revoke();
+    let fresh = tempfile::tempdir().unwrap();
+    let again = store_of(fresh.path(), &[&b]);
+    assert_eq!(client::read_index(&a.link, b.id(), &again, 10).await, Err(ClientError::NotYet));
+    let pic = on_b.iter().find(|e| e.kind == Kind::Picture).unwrap().clone();
+    let holders = [*b.id().as_bytes()];
+    assert!(client::thumbnail(&a.link, &holders, &pic).await.is_err());
+    let before = b.link.counters().blob_bytes_sent.load(Ordering::Relaxed);
+    assert!(client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &a.blobs(), &a.blobs(), FREE, &|_, _| {}).await.is_err());
+    assert_eq!(b.link.counters().blob_bytes_sent.load(Ordering::Relaxed), before, "not one byte");
+    b.slot.authorize_for(Duration::from_secs(60));
+    assert!(client::read_index(&a.link, b.id(), &again, 10).await.unwrap());
 }

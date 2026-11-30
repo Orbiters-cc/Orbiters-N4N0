@@ -332,6 +332,10 @@ pub(crate) async fn notify(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &
     if body.len() as u64 > kind.max_request as u64 {
         return Err(LinkError::TooLarge);
     }
+    // Personal content goes by request and reply only, bound to a direct path (review N02): never as an event.
+    if kind.direct_only {
+        return Err(LinkError::NotDirect);
+    }
     let conn = inner.connection(to, wire::ALPN_RPC).await?;
     let send = async {
         let mut send = conn.open_uni().await.map_err(closed)?;

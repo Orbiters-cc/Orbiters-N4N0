@@ -167,8 +167,9 @@ pub(crate) async fn serve(inner: Arc<Inner>, conn: Connection, mut send: SendStr
                 tokio::time::sleep(wait).await;
             }
         }
-        // Removed meanwhile (whatever connection this is on): not one more byte (review 1130, B13).
-        if !inner.approved(&peer) {
+        // Removed meanwhile (whatever connection this is on), or no longer served: not one more byte (review 1130, B13;
+        // stream P's review B10).
+        if !inner.approved(&peer) || !inner.source.still(&hash) {
             let _ = send.reset(VarInt::from_u32(4));
             conn.close(NOT_APPROVED, b"not approved");
             return;
@@ -231,14 +232,31 @@ async fn keep_direct(conn: Connection, send: SendStream, mut direct: noq::PathId
     }
 }
 
+/// The size a fetch expects: what its caller knows of the blob (a picture's size in the index, a thumbnail's bound), checked
+/// against the sender's announcement before a byte is written, and against a cached file too (review B04).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    Exactly(u64),
+    AtMost(u64),
+}
+
+impl Size {
+    fn fits(self, n: u64) -> bool {
+        match self {
+            Size::Exactly(s) => n == s,
+            Size::AtMost(m) => n <= m,
+        }
+    }
+}
+
 /// Fetches `hash` from `from` (see the module's text).
-pub(crate) async fn fetch(inner: &Arc<Inner>, from: DeviceId, hash: [u8; 32], why: FetchReason) -> Result<PathBuf, BlobError> {
+pub(crate) async fn fetch(inner: &Arc<Inner>, from: DeviceId, hash: [u8; 32], why: FetchReason, size: Size) -> Result<PathBuf, BlobError> {
     let name = hex(&hash);
     let done = inner.blob_dir.join(&name);
     let partial = inner.blob_dir.join("partial");
     let (a, b) = (inner.blob_dir.clone(), partial.clone());
     blocking(move || store::check_dir(&a).and_then(|()| store::check_dir(&b))).await?;
-    if cached(&done, &hash).await? {
+    if cached(&done, &hash, size).await? {
         return Ok(done);
     }
     if why == FetchReason::Background && inner.cost.metered() {
@@ -247,7 +265,7 @@ pub(crate) async fn fetch(inner: &Arc<Inner>, from: DeviceId, hash: [u8; 32], wh
     let lock = locked(&inner.fetching).entry(hash).or_default().clone();
     let _forget = Forget { inner, hash };
     let _one_at_a_time = lock.lock().await;
-    if cached(&done, &hash).await? {
+    if cached(&done, &hash, size).await? {
         return Ok(done);
     }
     let _permit = inner.downloads.acquire().await.map_err(|_| BlobError::Link(LinkError::Stopped))?;
@@ -264,7 +282,7 @@ pub(crate) async fn fetch(inner: &Arc<Inner>, from: DeviceId, hash: [u8; 32], wh
     loop {
         let p = part.clone();
         let offset = blocking(move || Ok(store::partial_len(&p))).await?;
-        match receive(inner, &conn, &hash, &part, offset).await {
+        match receive(inner, &conn, &hash, &part, offset, size).await {
             Err(BlobError::Protocol(p)) if p == "offset" && !restarted => {
                 restarted = true;
                 let _ = tokio::fs::remove_file(&part).await;
@@ -285,13 +303,11 @@ pub(crate) async fn fetch(inner: &Arc<Inner>, from: DeviceId, hash: [u8; 32], wh
 
 /// Whether the blob is here already, whole: a file whose bytes are not its name's hash (damaged, replaced, a link)
 /// is removed (the link itself, never what it points to) and fetched again.
-async fn cached(done: &Path, hash: &[u8; 32]) -> Result<bool, BlobError> {
+async fn cached(done: &Path, hash: &[u8; 32], size: Size) -> Result<bool, BlobError> {
     let (d, h) = (done.to_path_buf(), *hash);
     blocking(move || {
-        if std::fs::symlink_metadata(&d).is_err() {
-            return Ok(false);
-        }
-        if store::valid(&d, &h) {
+        let Ok(meta) = std::fs::symlink_metadata(&d) else { return Ok(false) };
+        if size.fits(meta.len()) && store::valid(&d, &h) {
             return Ok(true);
         }
         std::fs::remove_file(&d)?;
@@ -342,8 +358,11 @@ impl Drop for Forget<'_> {
     }
 }
 
-async fn receive(inner: &Arc<Inner>, conn: &Connection, hash: &[u8; 32], part: &Path, offset: u64) -> Result<(), BlobError> {
+async fn receive(inner: &Arc<Inner>, conn: &Connection, hash: &[u8; 32], part: &Path, offset: u64, expect: Size) -> Result<(), BlobError> {
     let (mut send, mut recv) = conn.open_bi().await.map_err(interrupted)?;
+    // The request (a picture's hash) goes on the direct path too (review N02).
+    let direct = direct_path(conn).ok_or(BlobError::NotDirect)?;
+    send.set_affinity(StreamAffinity::Sticky(direct)).map_err(|_| BlobError::NotDirect)?;
     send.write_all(&wire::blob_request(hash, offset)).await.map_err(interrupted)?;
     let _ = send.finish();
     let mut head = [0u8; BLOB_REPLY];
@@ -365,7 +384,7 @@ async fn receive(inner: &Arc<Inner>, conn: &Connection, hash: &[u8; 32], part: &
         Some(BlobStatus::BadOffset) => return Err(BlobError::Protocol("offset".into())),
         Some(BlobStatus::Version) | None => return Err(BlobError::Protocol(format!("status {}", head[1]))),
     }
-    if size > inner.limits.max_blob {
+    if size > inner.limits.max_blob || !expect.fits(size) {
         let _ = recv.stop(VarInt::from_u32(0));
         return Err(BlobError::TooLarge);
     }

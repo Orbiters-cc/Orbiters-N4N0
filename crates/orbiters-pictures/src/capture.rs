@@ -1,31 +1,23 @@
-//! A 3D capture (a folder of many files) moves as one unit: its holder lists every file with its size and BLAKE3 hash in
-//! a manifest (made on request, [`build`]), the manifest travels as a blob verified by its hash, then every file as a
-//! blob verified by its own; the folder is assembled aside and appears under its final name only when whole ([`assemble`]).
+//! A 3D capture (a folder of many files) moves as one unit, and its id covers all of it (review B06): the holder lists every
+//! file with its size and BLAKE3 hash in a canonical manifest (sorted, no duplicate, nothing outside the folder), and the
+//! capture's id is the purpose-labelled BLAKE3 of that manifest. A capture whose files change (a reconstruction adds its
+//! result) is another capture with another id; one with the same recording but different frames too. The receiver checks
+//! the manifest against the id it asked for, then every file's size and hash, then the capture's own format, before any of
+//! it is published ([`crate::place`]).
 //!
-//! A capture's id is the BLAKE3 (purpose-labelled) of its `manifest.json`, the file the capture was recorded with: cheap
-//! to know at every scan (no need to hash gigabytes), the same on every device that holds a copy, and checked again on
-//! the copy before it is shown.
+//! The scan hashes a capture's files once (the hash cache keys each file by its size and change time).
 
 use crate::{fsx, Id};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
-/// The file whose bytes name a capture.
+/// The file every capture has (its recording's description).
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const MAX_FILES: usize = 50_000;
 pub const MAX_BYTES: u64 = 64 << 30;
-
-/// A capture's id from the bytes of its `manifest.json`.
-pub fn id_of_manifest(bytes: &[u8]) -> Id {
-    let mut h = blake3::Hasher::new_derive_key("orbiters-pictures 2026-11-30 capture id");
-    h.update(bytes);
-    *h.finalize().as_bytes()
-}
-
-/// The id of the capture in `dir`.
-pub fn capture_id(dir: &Path) -> std::io::Result<Id> {
-    Ok(id_of_manifest(&std::fs::read(dir.join(MANIFEST_FILE))?))
-}
+/// A manifest's bytes at most (50 000 files of long names).
+pub const MAX_MANIFEST_BYTES: u64 = 8 << 20;
+const VERSION: u8 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileRef {
@@ -38,36 +30,58 @@ pub struct FileRef {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     pub v: u8,
-    pub id: Id,
+    /// Sorted by `rel`, each once.
     pub files: Vec<FileRef>,
 }
 
 impl Manifest {
-    pub fn bytes(&self) -> u64 {
-        self.files.iter().map(|f| f.size).sum()
+    /// The canonical manifest of these files (sorted).
+    pub fn of(mut files: Vec<FileRef>) -> Manifest {
+        files.sort_by(|a, b| a.rel.cmp(&b.rel));
+        Manifest { v: VERSION, files }
+    }
+
+    /// The capture's id: what names it everywhere, and what its copy is checked against.
+    pub fn id(&self) -> Id {
+        id_of_manifest(&self.to_bytes())
+    }
+
+    /// All its bytes; `None` when the sum does not fit (a peer's numbers are never trusted to add up).
+    pub fn bytes(&self) -> Option<u64> {
+        self.files.iter().try_fold(0u64, |t, f| t.checked_add(f.size))
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
         postcard::to_stdvec(self).unwrap_or_default()
     }
 
-    /// `None` for garbage, another version, too many files, a path that could leave the folder, or no `manifest.json`.
+    /// `None` for anything too large, of another version, not canonical (unsorted, a duplicate), with a path that could
+    /// leave the folder, without `manifest.json`, or whose sizes do not add up within [`MAX_BYTES`].
     pub fn from_bytes(b: &[u8]) -> Option<Manifest> {
+        if b.len() as u64 > MAX_MANIFEST_BYTES {
+            return None;
+        }
         let m: Manifest = postcard::from_bytes(b).ok()?;
-        let ok = m.v == 1
+        let sorted = m.files.windows(2).all(|w| w[0].rel < w[1].rel);
+        let ok = m.v == VERSION
+            && sorted
             && m.files.len() <= MAX_FILES
-            && m.bytes() <= MAX_BYTES
+            && m.bytes().is_some_and(|t| t <= MAX_BYTES)
             && m.files.iter().all(|f| valid_rel(&f.rel))
             && m.files.iter().any(|f| f.rel == MANIFEST_FILE);
-        let mut rels: Vec<&str> = m.files.iter().map(|f| f.rel.as_str()).collect();
-        rels.sort_unstable();
-        rels.dedup();
-        (ok && rels.len() == m.files.len()).then_some(m)
+        ok.then_some(m)
     }
 }
 
-/// A relative path that stays inside its folder on every platform: plain names joined by `/`, no `..`, no root, no
-/// drive, no backslash or colon, no empty part, nothing reserved by Windows.
+/// A capture's id from its manifest's bytes.
+pub fn id_of_manifest(bytes: &[u8]) -> Id {
+    let mut h = blake3::Hasher::new_derive_key("orbiters-pictures 2026-12-01 capture id");
+    h.update(bytes);
+    *h.finalize().as_bytes()
+}
+
+/// A relative path that stays inside its folder on every platform: plain names joined by `/`, no `..`, no root, no drive,
+/// no backslash or colon, no empty part, nothing reserved by Windows.
 pub fn valid_rel(rel: &str) -> bool {
     if rel.is_empty() || rel.len() > 512 || rel.contains('\\') || rel.contains(':') || rel.starts_with('/') {
         return false;
@@ -79,10 +93,12 @@ pub fn valid_rel(rel: &str) -> bool {
     }) && Path::new(rel).components().all(|c| matches!(c, Component::Normal(_)))
 }
 
-/// Lists every file of the capture in `dir` with its hash (the holder, on request, off the network's threads). Links and
-/// reparse points are skipped, never followed.
-pub fn build(dir: &Path) -> std::io::Result<Manifest> {
-    let id = capture_id(dir)?;
+/// Lists every file of the capture in `dir` with its hash (`hash_of(path, its metadata)`: the scan's cache). Links and
+/// reparse points are skipped, never followed. An error for a folder without `manifest.json`, or too large to move.
+pub fn build(dir: &Path, hash_of: &mut dyn FnMut(&Path, &std::fs::Metadata) -> std::io::Result<Id>) -> std::io::Result<Manifest> {
+    if !dir.join(MANIFEST_FILE).is_file() {
+        return Err(std::io::Error::other("not a capture"));
+    }
     let mut files = Vec::new();
     let mut stack = vec![(dir.to_path_buf(), String::new())];
     let mut total = 0u64;
@@ -99,41 +115,24 @@ pub fn build(dir: &Path) -> std::io::Result<Manifest> {
             if meta.is_dir() {
                 stack.push((path, rel));
             } else if meta.is_file() && valid_rel(&rel) {
-                total += meta.len();
+                total = total.saturating_add(meta.len());
                 if files.len() >= MAX_FILES || total > MAX_BYTES {
                     return Err(std::io::Error::other("capture too large to move"));
                 }
-                files.push(FileRef { rel, size: meta.len(), hash: fsx::hash_file(&path)? });
+                files.push(FileRef { rel, size: meta.len(), hash: hash_of(&path, &meta)? });
             }
         }
     }
-    files.sort_by(|a, b| a.rel.cmp(&b.rel));
-    Ok(Manifest { v: 1, id, files })
+    Ok(Manifest::of(files))
 }
 
-/// Puts the verified blobs of `manifest` (`blob_of(hash)`: where each one is here) together in `staging` (made empty
-/// first), checks every file's hash and that `manifest.json` names the capture, then renames `staging` to a free name
-/// beside it built from `name` (never over a folder that is there). Gives the final folder. Nothing appears under the
-/// final name unless it is whole.
-pub fn assemble(manifest: &Manifest, blob_of: impl Fn(&Id) -> Option<PathBuf>, staging: &Path, dest_dir: &Path, name: &str) -> std::io::Result<PathBuf> {
-    let done = put_together(manifest, blob_of, staging);
-    match done {
-        Ok(()) => crate::place::rename_to_free(staging, dest_dir, name),
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(staging);
-            Err(e)
-        }
+/// Puts the blobs of `manifest` (`blob_of(hash)`: where each one is here) into `staging` (a folder of the caller's, made
+/// for this transfer and empty), checks every file's size and hash, then the capture's own format (`valid`). Nothing is
+/// published here ([`crate::place::publish_dir`] does, under the account's fence).
+pub fn assemble(manifest: &Manifest, blob_of: &dyn Fn(&Id) -> Option<PathBuf>, staging: &Path, valid: &dyn Fn(&Path) -> bool) -> std::io::Result<()> {
+    if fsx::is_link(staging) || !staging.is_dir() {
+        return Err(std::io::Error::other("the staging folder is not the app's"));
     }
-}
-
-fn put_together(manifest: &Manifest, blob_of: impl Fn(&Id) -> Option<PathBuf>, staging: &Path) -> std::io::Result<()> {
-    if fsx::is_link(staging) {
-        return Err(std::io::Error::other("the staging folder is a link"));
-    }
-    if staging.exists() {
-        std::fs::remove_dir_all(staging)?;
-    }
-    std::fs::create_dir_all(staging)?;
     for f in &manifest.files {
         if !valid_rel(&f.rel) {
             return Err(std::io::Error::other("a path outside the capture"));
@@ -142,14 +141,18 @@ fn put_together(manifest: &Manifest, blob_of: impl Fn(&Id) -> Option<PathBuf>, s
         let dst = staging.join(Path::new(&f.rel));
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)?;
+            if fsx::is_link(parent) {
+                return Err(std::io::Error::other("a link inside the staging folder"));
+            }
         }
         crate::place::link_or_copy_new(&src, &dst)?;
-        if fsx::hash_file(&dst)? != f.hash {
+        let len = std::fs::symlink_metadata(&dst)?.len();
+        if len != f.size || fsx::hash_file(&dst)? != f.hash {
             return Err(std::io::Error::other("a file of the capture arrived damaged"));
         }
     }
-    if capture_id(staging)? != manifest.id {
-        return Err(std::io::Error::other("the capture is not the one asked for"));
+    if !valid(staging) {
+        return Err(std::io::Error::other("not a capture this app can open"));
     }
     Ok(())
 }
@@ -168,36 +171,60 @@ mod tests {
         }
     }
 
+    fn hashed(p: &Path, _: &std::fs::Metadata) -> std::io::Result<Id> {
+        fsx::hash_file(p)
+    }
+
     #[test]
-    fn a_capture_is_listed_moved_and_checked_whole() {
+    fn the_id_covers_every_file_and_a_changed_capture_is_another() {
         let dir = tempfile::tempdir().unwrap();
         let cap = dir.path().join("session-1");
         std::fs::create_dir_all(cap.join("frames")).unwrap();
         std::fs::write(cap.join(MANIFEST_FILE), br#"{"made":"up"}"#).unwrap();
         std::fs::write(cap.join("frames/1.qoi"), vec![3u8; 5000]).unwrap();
-        std::fs::write(cap.join("picture.qoi"), vec![9u8; 100]).unwrap();
-        let m = build(&cap).unwrap();
-        assert_eq!(m.files.len(), 3);
+        let m = build(&cap, &mut hashed).unwrap();
         assert_eq!(Manifest::from_bytes(&m.to_bytes()), Some(m.clone()));
-        // The blobs as they would arrive (by hash, in a cache folder).
+        // Same recording, other frames (or a reconstruction added): another id.
+        std::fs::write(cap.join("frames/1.qoi"), vec![4u8; 5000]).unwrap();
+        let other = build(&cap, &mut hashed).unwrap();
+        assert_ne!(other.id(), m.id());
+        std::fs::write(cap.join("result.ply"), b"splats").unwrap();
+        assert_ne!(build(&cap, &mut hashed).unwrap().id(), other.id());
+        // Not canonical, or a file outside: refused.
+        let mut unsorted = m.clone();
+        unsorted.files.reverse();
+        assert_eq!(Manifest::from_bytes(&unsorted.to_bytes()), None);
+        let mut outside = m.clone();
+        outside.files[0].rel = "../x".into();
+        assert_eq!(Manifest::from_bytes(&outside.to_bytes()), None);
+        let mut huge = m.clone();
+        huge.files[0].size = u64::MAX;
+        assert_eq!(Manifest::from_bytes(&huge.to_bytes()), None, "sizes that do not add up");
+    }
+
+    #[test]
+    fn assembly_checks_sizes_hashes_and_the_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let cap = dir.path().join("c");
+        std::fs::create_dir_all(&cap).unwrap();
+        std::fs::write(cap.join(MANIFEST_FILE), b"{}").unwrap();
+        std::fs::write(cap.join("picture.qoi"), vec![9u8; 100]).unwrap();
+        let m = build(&cap, &mut hashed).unwrap();
         let blobs = dir.path().join("blobs");
         std::fs::create_dir_all(&blobs).unwrap();
         for f in &m.files {
             std::fs::copy(cap.join(&f.rel), blobs.join(crate::hex(&f.hash))).unwrap();
         }
-        let dest = dir.path().join("From my devices").join("Laptop");
-        std::fs::create_dir_all(&dest).unwrap();
-        let staging = dest.join(".incoming-1");
-        let done = assemble(&m, |h| Some(blobs.join(crate::hex(h))), &staging, &dest, "session-1").unwrap();
-        assert_eq!(done, dest.join("session-1"));
-        assert_eq!(capture_id(&done).unwrap(), m.id);
-        assert!(!staging.exists());
-        // A second copy never lands over the first.
-        let again = assemble(&m, |h| Some(blobs.join(crate::hex(h))), &staging, &dest, "session-1").unwrap();
-        assert_eq!(again, dest.join("session-1 (2)"));
-        // A damaged file: nothing appears under a final name.
-        std::fs::write(blobs.join(crate::hex(&m.files[0].hash)), b"not it").unwrap();
-        assert!(assemble(&m, |h| Some(blobs.join(crate::hex(h))), &staging, &dest, "session-1").is_err());
-        assert!(!dest.join("session-1 (3)").exists() && !staging.exists());
+        let blob_of = |h: &Id| Some(blobs.join(crate::hex(h)));
+        let stage = dir.path().join("stage1");
+        std::fs::create_dir_all(&stage).unwrap();
+        assemble(&m, &blob_of, &stage, &|_| true).unwrap();
+        let stage2 = dir.path().join("stage2");
+        std::fs::create_dir_all(&stage2).unwrap();
+        assert!(assemble(&m, &blob_of, &stage2, &|_| false).is_err(), "the format check refuses it");
+        std::fs::write(blobs.join(crate::hex(&m.files[1].hash)), b"not it").unwrap();
+        let stage3 = dir.path().join("stage3");
+        std::fs::create_dir_all(&stage3).unwrap();
+        assert!(assemble(&m, &blob_of, &stage3, &|_| true).is_err());
     }
 }

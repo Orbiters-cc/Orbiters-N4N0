@@ -21,6 +21,7 @@
 
 pub mod capture;
 pub mod client;
+pub mod db;
 pub mod fsx;
 pub mod hashes;
 pub mod holder;

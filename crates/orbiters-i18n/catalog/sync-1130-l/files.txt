@@ -1,0 +1,2 @@
+# The texts of sync 1130, stream L (the direct link between the member's devices); the files it adds.
+crates/orbiters-desktop/src/device_link_view.rs

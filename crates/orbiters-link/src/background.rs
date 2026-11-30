@@ -17,6 +17,12 @@ pub fn new_secret_key() -> [u8; 32] {
     iroh::SecretKey::generate().to_bytes()
 }
 
+/// The key the LAN announcements are tagged with, from the account's current sync key (SPEC.md amendment, stream L: a
+/// key only the member's devices have, changing with the key epoch). BLAKE3's key derivation, purpose-labelled.
+pub fn lan_key_from(sync_key: &[u8; 32]) -> [u8; 32] {
+    blake3::derive_key("orbiters-link 2026-11-30 LAN tag key", sync_key)
+}
+
 /// The device id (public key) of a device key's secret.
 pub fn device_id_of(secret: &[u8; 32]) -> DeviceId {
     iroh::SecretKey::from_bytes(secret).public()
@@ -75,6 +81,13 @@ impl Background {
     pub fn dial_back(&self, peer: DeviceId, alpn: &'static [u8]) {
         let _guard = self.runtime.as_ref().map(|r| r.enter());
         self.link().dial_back(peer, alpn);
+    }
+
+    /// Runs `f` on the link's runtime in the background (ended with it).
+    pub fn spawn<F: Future<Output = ()> + Send + 'static>(&self, f: F) {
+        if let Some(r) = self.runtime.as_ref() {
+            r.spawn(f);
+        }
     }
 
     /// See [`Link::recheck_inbound`].

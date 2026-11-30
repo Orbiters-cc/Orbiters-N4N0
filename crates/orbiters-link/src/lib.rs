@@ -17,7 +17,7 @@ mod rpc;
 mod store;
 pub mod wire;
 
-pub use background::{device_id_of, new_secret_key, Background};
+pub use background::{device_id_of, lan_key_from, new_secret_key, Background};
 pub use blobs::{BlobError, FetchReason, DISK_MARGIN};
 pub use iroh::EndpointId as DeviceId;
 pub use rpc::{EventHandler, Handlers, RequestHandler};
@@ -655,6 +655,7 @@ impl Inner {
             self.lookup.remove_endpoint_info(id);
         }
         locked(&self.usage).retain(|id, _| approved.contains(id));
+        locked(&self.tried).clear();
         self.status.send_modify(|s| {
             s.peers.retain(|id, _| approved.contains(id));
             s.outbound_only_peers.retain(|id| approved.contains(id));
@@ -757,6 +758,8 @@ impl Inner {
         }
         let signalling = self.signalling.clone();
         let Ok(Ok(records)) = tokio::task::spawn_blocking(move || signalling.read_all()).await else { return };
+        // New addresses: a device that could not be reached is worth trying again at once.
+        locked(&self.tried).clear();
         let approved = self.peers.approved();
         for (device, payload, _at) in records {
             if device == self.endpoint.id() || !approved.contains(&device) {

@@ -107,6 +107,8 @@ pub(super) enum Msg {
     Resync,
     Note(Note),
     Act(Action),
+    /// From the direct link (`device_link.rs`), when it runs.
+    Link(crate::device_link::ToActor),
     Stop,
 }
 
@@ -283,6 +285,8 @@ pub(super) struct Actor {
     busy: bool,
     /// The device session, shared with the stream's thread.
     session: Arc<Mutex<Option<String>>>,
+    /// The direct link between the member's devices (experimental, off by default), while this device is a member.
+    direct: Option<crate::device_link::AccountLink>,
 }
 
 impl Actor {
@@ -291,7 +295,7 @@ impl Actor {
         let key = key_of(&file.key).unwrap_or_else(DeviceKey::generate);
         let link = make_link(&DeviceKey::from_bytes(&key.to_bytes()));
         let engine = Engine::new(ctx, key, file.state);
-        Self { ctl, account, generation, engine, link, make_link, intents: file.intents, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, session: Arc::new(Mutex::new(None)) }
+        Self { ctl, account, generation, engine, link, make_link, intents: file.intents, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, session: Arc::new(Mutex::new(None)), direct: None }
     }
 
     fn current(&self) -> bool {
@@ -319,8 +323,37 @@ impl Actor {
                 self.save();
             }
             Msg::Act(action) => self.act(action),
+            Msg::Link(message) => {
+                if let Some(direct) = &mut self.direct {
+                    direct.message(message, &mut self.engine, super::unix_ms());
+                }
+            }
         }
         true
+    }
+
+    /// The direct link, after a turn: running while the setting is on and this device is a member, with this account's key
+    /// (a new key, a new link); fed with the verified roster and the others' addresses.
+    fn link_turn(&mut self, now: u64) {
+        let on = self.ctl.view().settings.experimental.device_link && self.capable != Some(false) && self.engine.ready();
+        if !on || self.direct.as_ref().is_some_and(|l| l.id() != self.engine.id()) {
+            self.direct = None;
+        }
+        if !on {
+            return;
+        }
+        if self.direct.is_none() {
+            let tx = self.ctl.devices.locked().actor.as_ref().filter(|h| h.generation == self.generation).map(|h| h.tx.clone());
+            let Some(tx) = tx else { return };
+            let tx = Mutex::new(tx);
+            let wake: crate::device_link::Wake = Arc::new(move |m| {
+                let _ = tx.locked().send(Msg::Link(m));
+            });
+            self.direct = crate::device_link::AccountLink::start(&self.engine, wake);
+        }
+        if let Some(direct) = &mut self.direct {
+            direct.turn(&self.engine, now);
+        }
     }
 
     /// A change noted here, into the outbox (deduplicated against what the mailbox holds). Only while the feature is offered.
@@ -413,6 +446,7 @@ impl Actor {
             self.offers.clear();
         }
         self.do_intents(now);
+        self.link_turn(now);
         *self.session.locked() = self.link.session();
         self.save();
         self.tell(was);
@@ -692,7 +726,12 @@ impl Actor {
             .roster()
             .into_iter()
             .filter(|d| *d != me)
-            .map(|d| Shown { id: d.to_string(), name: name_of_id(&d), platform: names.get(&d.to_string()).map(|(_, p)| p.clone()).unwrap_or_default() })
+            .map(|d| Shown {
+                id: d.to_string(),
+                name: name_of_id(&d),
+                platform: names.get(&d.to_string()).map(|(_, p)| p.clone()).unwrap_or_default(),
+                link: self.direct.as_ref().and_then(|l| l.line(&d)),
+            })
             .collect();
         let joining = e.st.pairings.iter().rev().find(|p| p.role == Role::New && !p.done).map(|p| Joining { sid: b64(&p.sid), approver: p.approver.map(|a| name_of_id(&a)), code: p.code(), confirmed: p.pressed, broken: p.broken });
         let mut requests: Vec<Request> = e
@@ -723,6 +762,7 @@ impl Actor {
             not_synced: e.st.outbox.len(),
             paused: !e.may_pair(now),
             busy: self.busy,
+            this_link: self.direct.as_ref().and_then(|l| l.this_line()),
         }
     }
 }
@@ -739,24 +779,32 @@ fn run(mut actor: Actor, rx: mpsc::Receiver<Msg>) {
     actor.turn();
     loop {
         let wait = if actor.failures > 0 { TICK.saturating_mul(1 << actor.failures.min(3)).min(RETRY_MOST) } else { TICK };
+        // A change of the link's status asks for the view only, not a turn (no request to Orbiters).
+        let mut view_only = true;
         match rx.recv_timeout(wait) {
             Ok(msg) => {
+                view_only &= matches!(msg, Msg::Link(crate::device_link::ToActor::Show));
                 if !actor.handle(msg) {
                     return;
                 }
                 while let Ok(msg) = rx.try_recv() {
+                    view_only &= matches!(msg, Msg::Link(crate::device_link::ToActor::Show));
                     if !actor.handle(msg) {
                         return;
                     }
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => view_only = false,
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
         if !actor.current() {
             return;
         }
-        actor.turn();
+        if view_only {
+            actor.show();
+        } else {
+            actor.turn();
+        }
     }
 }
 

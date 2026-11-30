@@ -36,6 +36,9 @@ pub struct Status {
     pub paused: bool,
     /// A press is being carried out.
     pub busy: bool,
+    /// The direct link (experimental): this device can only call out. `None` while the link does not run.
+    #[serde(default)]
+    pub this_link: Option<crate::device_link_view::LinkLine>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +73,9 @@ pub struct Shown {
     pub id: String,
     pub name: String,
     pub platform: String,
+    /// How the direct link (experimental) reaches it, once known; `None` while the link does not run.
+    #[serde(default)]
+    pub link: Option<crate::device_link_view::LinkLine>,
 }
 
 /// This device's own pairing, as the new device.

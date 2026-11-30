@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 const LAYERS: &[(&str, &[&str])] = &[
     // Data and what is on this computer: no service, no window.
     ("state", &[
-        "audio_devices", "booster", "device", "devices", "gpu", "ipc", "keys", "language", "linux", "mac_display", "mailbox", "media", "member", "perf", "single", "startup", "state", "steamvr_start", "streams", "tracking", "views",
+        "audio_devices", "booster", "device", "devices", "device_link_view", "gpu", "ipc", "keys", "language", "linux", "mac_display", "mailbox", "media", "member", "perf", "single", "startup", "state", "steamvr_start", "streams", "tracking", "views",
         "words", "worker", "children", "world_favorites", "system_notice",
     ]),
     ("bridge", &["bridge"]),

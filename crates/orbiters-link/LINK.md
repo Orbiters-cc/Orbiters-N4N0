@@ -121,6 +121,29 @@ encrypted mailbox and direct messages) is stream F's; this crate uses it only to
 13. **The approved list is the account's verified roster** (B03): `Peers::approved()` decides admission, so it must be
     the roster `orbiters-sync` authenticates (signed additions and removals), never the server's word alone.
 
+## Round 3 (2026-11-30): wired to the account's verified devices (orbiters-sync v2)
+
+14. **Who is admitted is the verified roster.** The desktop's devices actor (one per environment and member, DESIGN-V2
+    §7) owns the link while this device is a member of its account's verified device log and the flag is on.
+    `Peers::approved()` is that log's roster from the device's own head (minus itself), updated at each of the actor's
+    turns; a change closes every connection of a device no longer in it (decision 8). The link's identity is the
+    account's device key (DESIGN-V2 A13): another account or environment, signing out, being removed or "Start again"
+    (a new key) ends the endpoint, and a new one starts with the new key.
+15. **Addresses are the account's `link` items** (`orbiters_sync::link::publish`/`read_all`): encrypted, signed by their
+    writer and checked against the log (A3); the link's publisher asks the actor to write them (refresh every day, the
+    item lives 7 days). The LAN key is derived from the current epoch's sync key with BLAKE3's purpose-labelled key
+    derivation (`lan_key_from`), so it changes at every rekey.
+16. **Reverse initiation.** A device that can only call out is asked to call back: over its RPC connection when one is
+    open (the built-in `dial` request, which is also how a working RPC connection gets a blob connection), else through
+    a `dial` item in the mailbox addressed to it (source `<from>><to>`, 10 minutes; acted on only when its writer — verified by
+    the log — is the `from` device and it is a member). The request waits up to 30 s for the call. Two devices that both
+    only call out: refused at once (`BothOutboundOnly`).
+17. **Only reads are repeated.** A request lost with a connection that lost the tie-break is asked again only when its
+    kind is `idempotent` (ping, hello, dial, pictures.index); stream S's kinds are never repeated by the link.
+18. **Status for the UI.** `PeerPath::Direct { lan }` (the other end's address is a private one) and `Unreachable` (the
+    last try failed); `reach_all` keeps a connection to every reachable member (tried again at most every 5 minutes, at
+    once when the roster or the addresses change). Settings, My devices shows one quiet line a device.
+
 ## Cost (measured 2026-11-30, Windows 11, release profile of the workspace: thin LTO, one codegen unit, stripped)
 
 | What | Number | How |
@@ -147,13 +170,12 @@ mailbox read when the address is not yet known; not measured here (no second com
 
 ## Not here (listed, not half-done)
 
-- The desktop runs the link only behind `experimental.device_link` (off, not in Settings) and, until stream F's
-  `orbiters-sync` is merged, on an identity made per run with an empty device list: it admits nobody. Wiring: F's
-  `Peers` and `link::publish`/`read_all` into `Peers`/`Signalling`, the device key from F's store, `peers_changed` on
-  `devices_changed`/`key_changed`/`removed`, `signalling_changed` on `mailbox_changed` of kind `link`, the LAN key from
-  the sync key.
-- The RPC fallback through F's direct messages (a `Courier` beside `Link::call`) is stream S's (the only users of small
-  RPC across the internet are its session hand-over and event host).
+- The link runs only behind `experimental.device_link` (off, not in Settings), inside the account's devices actor of
+  `orbiters-sync` v2 (round 3, below); nothing of it shows unless that flag is on.
+- No relay: two devices that both can only call out (their firewalls) cannot connect (`LinkError::BothOutboundOnly`,
+  "not possible right now" for both); and a device behind a NAT that maps no port cannot be reached from the internet.
+- Nothing serves blobs yet in the app (`AccountLink::serve` waits for the picture index, stream P), and no RPC kind has a
+  handler beyond the link's own (`ping`, `hello`, `dial`): streams S and P add theirs.
 - macOS's application firewall and Linux' are not asked (`Inbound::Unknown`, treated as allowed).
 - macOS and Linux do not report metered networks here yet (always unmetered).
 - mDNS discovery is not exercised by a test (a test may not listen on the network: Windows' firewall prompt); its tag

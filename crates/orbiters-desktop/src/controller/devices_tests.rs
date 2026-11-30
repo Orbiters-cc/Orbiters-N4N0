@@ -359,3 +359,7 @@ fn a_removed_device_says_so_and_starts_again_with_a_new_key() {
     assert_eq!(b.status().state, State::Outside);
     join(&mut a, &mut b, false);
 }
+
+/// The direct link (stream L) on these devices: `devices_link_tests.rs`.
+#[path = "devices_link_tests.rs"]
+mod link;

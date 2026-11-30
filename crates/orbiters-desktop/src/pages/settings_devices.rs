@@ -247,7 +247,12 @@ fn member(ui: &mut Ui, cx: &Cx, status: &Status, ui_state: &mut DevicesUi, send:
     widgets::separator(ui);
     let saved = if status.this_name.is_empty() { name_of(&cx.snap.settings.devices.name) } else { status.this_name.clone() };
     let typed = ui_state.name.get_or_insert_with(|| saved.clone());
-    widgets::field(ui, tr("This device's name"), Some(tr("How your other devices call this one.")), 300.0, |ui| {
+    let about = match status.this_link {
+        Some(line) => format!("{}
+{}", tr("How your other devices call this one."), line.text()),
+        None => tr("How your other devices call this one.").to_string(),
+    };
+    widgets::field(ui, tr("This device's name"), Some(&about), 300.0, |ui| {
         let changed = !typed.trim().is_empty() && typed.trim() != saved;
         if Button::new(tr("Save")).variant(Variant::Secondary).size(Size::Sm).enabled(changed && !status.busy).show(ui).clicked() {
             let name = typed.trim().to_string();
@@ -316,6 +321,12 @@ fn request_row(ui: &mut Ui, status: &Status, r: &Request, send: &dyn Fn(Action))
 fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut DevicesUi, send: &dyn Fn(Action)) {
     let label = format!("{}  {}", glyph(&device.platform), device.name);
     let desc = if device.platform.is_empty() { tr("One of your devices").to_string() } else { platform_name(&device.platform) };
+    // How the direct link (experimental) reaches it: one quiet line, only while the link runs.
+    let desc = match device.link {
+        Some(line) => format!("{desc}
+{}", line.text()),
+        None => desc,
+    };
     widgets::field(ui, &label, Some(&desc), 250.0, |ui| {
         if ui_state.confirm_remove.as_deref() == Some(device.id.as_str()) {
             if Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).id_salt(("devices-cancel", &device.id)).show(ui).clicked() {

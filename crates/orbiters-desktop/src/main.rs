@@ -27,6 +27,7 @@ mod coverage_window;
 mod device;
 mod devices;
 mod device_link;
+mod device_link_view;
 mod drag_out;
 mod drop_link;
 mod gpu;

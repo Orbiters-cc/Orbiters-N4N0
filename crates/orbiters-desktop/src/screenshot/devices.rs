@@ -1,4 +1,4 @@
-//! `--only devices-off,devices-first,devices-first-code,devices-join,devices-member,devices-reset,devices-mismatch,devices-unavailable`:
+//! `--only devices-off,devices-first,devices-first-code,devices-join,devices-member,devices-links,devices-reset,devices-mismatch,devices-unavailable`:
 //! Settings, Account, My devices (stream F of 2026-11-30, protocol v2), on made-up devices: off; the first
 //! device (the code to send, then to type); this device asking to join (the code both show, Same code); a member with a device
 //! asking to join and another compared; a start over waiting with "This was not me"; the history-mismatch stop; and Orbiters
@@ -6,6 +6,7 @@
 
 use super::{Page, Scenario};
 use crate::app::App;
+use crate::device_link_view::LinkLine;
 use crate::devices::{CodeOp, Joining, Request, ResetView, Shown, State, Status};
 
 /// Opens the card for a `devices-` scene.
@@ -19,7 +20,7 @@ pub(super) fn stage(app: &mut App, name: &str, now: f64) -> bool {
 }
 
 fn laptop() -> Shown {
-    Shown { id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into() }
+    Shown { id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into(), link: None }
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
@@ -44,6 +45,15 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     scenarios.push(scene("devices-member", true, Status { devices: vec![laptop()], requests, not_synced: 3, ..status(State::Member) }));
     let reset = ResetView { name: "Unknown PC".into(), short_id: "Xq3v9A".into(), effective_at: 1_764_590_400_000, own: false };
     scenarios.push(scene("devices-reset", true, Status { devices: vec![laptop()], reset: Some(reset), ..status(State::Member) }));
+    // The direct link (experimental) on: one quiet line a device, this one only calling out.
+    let linked = |id: &str, name: &str, platform: &str, link: LinkLine| Shown { id: id.into(), name: name.into(), platform: platform.into(), link: Some(link) };
+    let devices = vec![
+        linked("laptop", "Travel laptop", "macos", LinkLine::Lan),
+        linked("studio", "Studio PC", "windows", LinkLine::Internet),
+        linked("cabin", "Cabin PC", "windows", LinkLine::NotPossible),
+        linked("office", "Office PC", "windows", LinkLine::CallsOutOnly),
+    ];
+    scenarios.push(scene("devices-links", true, Status { devices, this_link: Some(LinkLine::CallsOutOnly), ..status(State::Member) }));
     scenarios.push(scene("devices-mismatch", true, status(State::Mismatch)));
     scenarios.push(scene("devices-unavailable", true, Status { state: State::Unavailable(orbiters_i18n::tr("Orbiters can't be reached for your devices right now.").into()), ..Default::default() }));
 }

@@ -264,9 +264,14 @@ impl RenderState {
         // Orbiters - N4N0 (batch 1130 O, see ORBITERS.md): with DX12 every enumerated adapter holds a D3D12 device on
         // its GPU for as long as it lives (wgpu-hal's `Adapter` owns one). Kept here for the window's whole life, they
         // held a device on every GPU of the computer: about 7 MB of RAM and 30 MB of commit for an idle integrated GPU,
-        // 18 MB and 65 MB, with graphics memory, for an idle graphics card. Only the adapter in use is kept.
+        // 18 MB and 65 MB, with graphics memory, for an idle graphics card. Only the adapter in use is kept; the others
+        // are let go on a thread of their own, as ending a D3D12 device took some 30 ms of the window's start.
         #[cfg(not(target_arch = "wasm32"))]
-        let available_adapters = vec![adapter.clone()];
+        let available_adapters = {
+            let others = available_adapters;
+            let _ = std::thread::Builder::new().name("egui-wgpu adapters".to_owned()).spawn(move || drop(others));
+            vec![adapter.clone()]
+        };
 
         let surface_formats = {
             profiling::scope!("get_capabilities");

@@ -9,6 +9,7 @@ in `src/lib.rs` (`RenderState::create`), marked "Orbiters - N4N0":
   `C:\Users\Enzo\.orbiters-build\night-1119\batch-1130\O.md`): an idle D3D12 device costs about 7 MB of private working
   set and 30 MB of commit on the integrated GPU, 18 MB and 65 MB plus graphics memory on the graphics card.
   Orbiters reads whether the computer has both kinds of GPU from its own adapter selector instead
-  (`crates/orbiters-desktop/src/gpu.rs`).
+  (`crates/orbiters-desktop/src/gpu.rs`). The other adapters are let go on a thread of their own: ending a D3D12 device
+  inside `RenderState::create` added about 30 ms to the window's start.
 
 To update egui: take the new version's crate from the registry, apply the same change, and keep this file.

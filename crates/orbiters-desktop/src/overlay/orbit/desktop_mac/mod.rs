@@ -31,6 +31,7 @@ use orbiters_core::app_log::OrLog as _;
 use super::desk_shared::{self, hit, Clicks, Hints, Presence};
 use super::detect::{MenuKey, Seen, Watcher};
 use super::zones::{self, Around, Zone};
+use super::super::elastic::{Dropped, Intake, Raw, Took};
 use super::{Panels, Scrolled};
 use crate::backend::Ctl;
 use crate::ipc::{Client, Endpoint, Role};
@@ -45,7 +46,7 @@ use keyboard::{Keys, Source};
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEventMask, NSEventModifierFlags, NSEventPhase, NSEventType, NSWorkspace};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEventMask, NSEventModifierFlags, NSEventType, NSWorkspace};
 use objc2_foundation::{NSActivityOptions, NSDate, NSDefaultRunLoopMode, NSNotification, NSProcessInfo};
 use orbiters_i18n::mark;
 use panel::{Arrow, Hold, Layer, PanelWindow, Pill, RestRing};
@@ -422,6 +423,9 @@ pub struct Desk {
     given_back: bool,
     /// A trackpad's points heard on a page, summed (what the lab compares with what it posted).
     precise_heard: f32,
+    /// Every scroll event that reached this process, counted, and what became of it ([`Intake`]); why this turn's were dropped if nothing took them.
+    intake: Intake,
+    drop_why: Dropped,
     /// An accent typed and waiting for its letter.
     dead: u32,
     clicks: Clicks,
@@ -503,6 +507,8 @@ impl Desk {
             arrow: Arrow::default(),
             given_back: false,
             precise_heard: 0.0,
+            intake: Intake::default(),
+            drop_why: Dropped::NoGame,
             dead: 0,
             clicks: Clicks::start(),
             said: None,
@@ -535,11 +541,13 @@ impl Desk {
         });
     }
 
-    /// What our windows heard since the last turn.
-    fn heard(&self) -> Vec<Heard> {
+    /// What our windows heard since the last turn. Each scroll event is counted as it came ([`Intake`]).
+    fn heard(&mut self, now: Instant) -> Vec<Heard> {
         let app = NSApplication::sharedApplication(self.mtm);
         let past = NSDate::distantPast();
         let mut out = Vec::new();
+        // (the window numbers of ours, to tell what lay under the pointer of a scroll event)
+        let ours: Vec<i64> = self.windows.list.values().map(|w| w.number() as i64).collect();
         // (bounded: a flood of events never keeps the loop from its turn)
         for _ in 0..256 {
             // SAFETY: AppKit's own run loop mode.
@@ -548,20 +556,19 @@ impl Desk {
                 NSEventType::LeftMouseDown => out.push(Heard::Button(true)),
                 NSEventType::LeftMouseUp => out.push(Heard::Button(false)),
                 NSEventType::ScrollWheel if event.hasPreciseScrollingDeltas() => {
-                    // A trackpad says points, and whether the fingers are on it or macOS's momentum goes on after them.
-                    let (phase, momentum) = (event.phase(), event.momentumPhase());
-                    let over = NSEventPhase::Ended | NSEventPhase::Cancelled;
-                    let how = if !momentum.is_empty() {
-                        if momentum.intersects(over) { Scrolled::Over } else { Scrolled::Momentum }
-                    } else if phase.intersects(over) {
-                        Scrolled::Lifted
-                    } else {
-                        Scrolled::Fingers
-                    };
-                    out.push(Heard::Precise(vec2(event.scrollingDeltaX() as f32, event.scrollingDeltaY() as f32), how));
+                    // A trackpad says points, and whether the fingers are on it or macOS's momentum goes on after them, in any combination of its two phases.
+                    let by = vec2(event.scrollingDeltaX() as f32, event.scrollingDeltaY() as f32);
+                    let [continuous, count, option, under] = cg_scroll_fields(&event);
+                    let over_ours = (under != 0).then(|| ours.contains(&under));
+                    let raw = Raw { phase: event.phase().0 as u32, momentum: event.momentumPhase().0 as u32, empty: by == Vec2::ZERO, continuous: continuous != 0, count, option, over_ours };
+                    self.intake.arrived(raw, now);
+                    out.push(Heard::Precise(by, raw.scrolled()));
                 }
                 // A wheel says its lines.
-                NSEventType::ScrollWheel => out.push(Heard::Wheel(event.scrollingDeltaY() as f32)),
+                NSEventType::ScrollWheel => {
+                    self.intake.wheel(now);
+                    out.push(Heard::Wheel(event.scrollingDeltaY() as f32));
+                }
                 kind @ (NSEventType::KeyDown | NSEventType::KeyUp) => {
                     let flags = event.modifierFlags();
                     let has = |f| flags.contains(f);
@@ -692,7 +699,9 @@ impl Desk {
         let now = Instant::now();
         let dt = now.duration_since(self.last_turn).as_secs_f32();
         self.last_turn = now;
-        let heard = self.heard();
+        let heard = self.heard(now);
+        // (scroll events this turn that nothing takes: no game window of VRChat's, until one is found)
+        self.drop_why = Dropped::NoGame;
         let snap = self.backend.view();
         // What is pressed this turn was pressed on pictures of the member shown before it.
         self.backend.shown(self.settling.turn(snap.n4n0.account_epoch, now), orbiters_n4n0::Surface::Overlay);
@@ -771,6 +780,7 @@ impl Desk {
             self.panels.serve_menu(&snap);
             return self.end(now, REST);
         };
+        self.drop_why = Dropped::NoMenu;
         // VRChat's camera panel: its window of another size, its panel goes with it now, not two looks later.
         let size = game.client();
         let camera_wanted = snap.launcher.camera && snap.settings.orbit.camera_tiles && self.allowed.0;
@@ -923,11 +933,19 @@ impl Desk {
                 Heard::Precise(by, how) if active && pushed.is_none() => {
                     self.precise_heard += by.y;
                     let unit = self.panels.page_unit().unwrap_or(1.0);
-                    self.panels.scroll_precise(by * (game.scale as f32 / unit), how, now);
+                    let took = self.panels.scroll_precise(by * (game.scale as f32 / unit), how, now);
+                    self.intake.took(took, false);
                 }
                 // Read in a turn the mouse was not ours (it went to the game a moment, or around the wheel): the fingers lifting, or the momentum's end, all the same,
                 // with nothing in it. Dropped, a list past its end stayed there, the fingers gone (Enzo, on 0.3.13-dev.10: "it stays stuck at the top of the stretch").
-                Heard::Precise(_, how) => self.panels.scroll_ended_away(how, now),
+                Heard::Precise(_, how) => {
+                    let took = self.panels.scroll_ended_away(how, now);
+                    let took = match took {
+                        Took::Dropped(Dropped::MouseNotOurs) if pushed.is_some() => Took::Dropped(Dropped::AroundTheWheel),
+                        other => other,
+                    };
+                    self.intake.took(took, matches!(how, Scrolled::Lifted | Scrolled::Over));
+                }
                 Heard::Key { code, down, command, control, modifiers } => self.key(code, down, command, control, modifiers),
             }
         }
@@ -937,7 +955,7 @@ impl Desk {
             }
         }
         // A button let go off a part never reaches its window: what is held ends with it, a list dragged by its empty space too (held, it would never move again).
-        if !self.source.button() && (self.panels.all().any(|p| p.pressed.is_some()) || self.panels.holds_list()) {
+        if !self.source.button() && (self.panels.all().any(|p| p.pressed.is_some()) || self.panels.button_holds_a_list()) {
             self.panels.release();
         }
         let layer = if front { Layer::Above(panel::level(&game, true)) } else { Layer::With(game.window.id) };
@@ -1143,6 +1161,11 @@ impl Desk {
 
     fn end(&mut self, began: Instant, wait: Duration) -> Next {
         self.log(began);
+        // Every scroll event this turn is accounted for, and a gesture's account written once nothing more came of it.
+        self.intake.unclaimed(self.drop_why);
+        if let Some(line) = self.intake.line(Instant::now()) {
+            super::super::vr_log::line(&line);
+        }
         self.watchdog.beat(self.hold.held());
         self.meter.turn(began.elapsed());
         if let Some(turns) = self.meter.take(Instant::now()) {
@@ -1206,4 +1229,34 @@ mod tests {
         assert!(hung(5_000, 6_500));
         assert!(!hung(6_000, 5_000), "a beat after the clock was read");
     }
+}
+
+/// CoreGraphics' event, as AppKit names its type (`-[NSEvent CGEvent]` returns `^{__CGEvent=}`).
+#[repr(C)]
+struct CgEvent {
+    _opaque: [u8; 0],
+}
+
+// SAFETY: the encoding AppKit gives the pointer `-[NSEvent CGEvent]` returns.
+unsafe impl objc2::encode::RefEncode for CgEvent {
+    const ENCODING_REF: objc2::encode::Encoding = objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("__CGEvent", &[]));
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventGetIntegerValueField(event: *const CgEvent, field: u32) -> i64;
+}
+
+/// Of a scroll event, what CoreGraphics says beside AppKit, for `vr-test.log`'s account of what a real trackpad gives: whether it is continuous (points, a trackpad's or
+/// a smooth mouse's), its scroll count (the legacy count of a gesture's accelerated flicks), its momentum option phase, and the window under the pointer (0: not said).
+fn cg_scroll_fields(event: &objc2_app_kit::NSEvent) -> [i64; 4] {
+    // kCGScrollWheelEventIsContinuous, kCGScrollWheelEventScrollCount, kCGScrollWheelEventMomentumOptionPhase, kCGMouseEventWindowUnderMousePointer
+    const FIELDS: [u32; 4] = [88, 100, 173, 91];
+    // SAFETY: an NSEvent's CGEvent is its own, alive as long as it is (null for one made with none).
+    let cg: *const CgEvent = unsafe { msg_send![event, CGEvent] };
+    if cg.is_null() {
+        return [0; 4];
+    }
+    // SAFETY: a CGEvent of a scroll wheel's, and fields any event has (an unknown one reads 0).
+    FIELDS.map(|field| unsafe { CGEventGetIntegerValueField(cg, field) })
 }

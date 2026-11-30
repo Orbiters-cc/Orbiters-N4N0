@@ -536,8 +536,10 @@ pub struct Panel {
     vr_throw: f32,
     vr_throw_at: f64,
     vr_most: std::cell::Cell<f32>,
-    /// A trackpad's scroll on the list, on a Mac: past its ends it gives, and springs back ([`crate::overlay::elastic`]).
-    trackpad: crate::overlay::elastic::Trackpad,
+    /// What a trackpad does to the list, on a Mac: past its ends it gives, and springs back, as every list of a sheet does ([`crate::overlay::elastic::Scroller`]); and the
+    /// last line it has for `vr-test.log`, until the overlay takes it.
+    scroller: crate::overlay::elastic::Scroller,
+    scroll_line: Option<String>,
     pub hover: Option<Target>,
     pub pressed: Option<Target>,
     /// The capture whose page shows (its listing id).
@@ -1099,12 +1101,12 @@ impl Panel {
     }
 
     /// A trackpad's scroll on the list (a Mac), by `by` of its units at `time` (the panel's clock; `now`, the event's): with the fingers and macOS's momentum one to one;
-    /// past its ends it gives as Apple's rubber band does, and let go there, or carried into an end by the momentum, it springs back from the speed it had.
+    /// past its ends it gives as Apple's rubber band does, and let go there, or carried into an end by the momentum, it springs back from the speed it had. The button
+    /// on the list (a drag) holds it: fingers resting on the trackpad meanwhile are nothing.
     pub fn scroll_precise(&mut self, by: f32, how: crate::overlay::elastic::Scrolled, now: std::time::Instant, time: f64) {
-        use crate::overlay::elastic::Moved;
-        let shape = self.list_shape(self.list_headset.get());
-        let most = self.vr_most.get();
-        match self.trackpad.event(self.vr_scroll, by, how, most, shape.bottom - shape.top, self.moves, now) {
+        use crate::overlay::elastic::{Moved, Surface};
+        self.scroller.on(Surface::Worlds);
+        match self.scroller.event(self.vr_scroll, by, how, self.list_span(), self.vr_hold.is_some(), now) {
             Moved::Nothing => {}
             Moved::To(to) => {
                 self.vr_throw = 0.0;
@@ -1117,9 +1119,72 @@ impl Panel {
         }
     }
 
+    /// The trackpad event that follows is a gesture's end read in a turn the mouse was not ours.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn scroll_ended_away(&mut self) {
+        self.scroller.ended_away();
+    }
+
+    /// Where the list's ends are, and how it gives past them.
+    fn list_span(&self) -> crate::overlay::elastic::Span {
+        let shape = self.list_shape(self.list_headset.get());
+        crate::overlay::elastic::Span { max: self.vr_most.get(), length: shape.bottom - shape.top, elastic: self.moves }
+    }
+
+    /// One turn of the list at `time` (the panel's clock; `now`, the loop's), whatever is painted: the trackpad's scroll ends when it is over, and nothing holding it,
+    /// past an end, its spring brings it home a frame on ([`crate::overlay::elastic::Scroller::frame`]). Asked at each of the overlay's turns as well as at each paint:
+    /// stepped only when the page was painted, a list let go past its start stood there until something else of the page changed, and then jumped home (Enzo, on
+    /// 0.3.13-dev.13: "the scroll getting stuck at the stretch position"). Whether it moved.
+    pub fn step_list(&mut self, time: f64, now: std::time::Instant) -> bool {
+        use crate::overlay::elastic::Holder;
+        let span = self.list_span();
+        let holder = if self.vr_hold.is_some() { Holder::Button } else { Holder::Nothing };
+        let (free, line) = self.scroller.frame(self.vr_scroll, self.vr_throw, span, holder, now);
+        if line.is_some() {
+            self.scroll_line = line;
+        }
+        if free && (self.vr_scroll < 0.0 || self.vr_scroll > span.max) {
+            self.vr_spring(time, span.max);
+            return true;
+        }
+        // (the spring's first frame is one frame long, however long the fingers held it out there)
+        if self.vr_throw == 0.0 {
+            self.vr_throw_at = time;
+        }
+        false
+    }
+
+    /// The line the list has for `vr-test.log`, once.
+    pub fn take_scroll_line(&mut self) -> Option<String> {
+        self.scroll_line.take()
+    }
+
+    /// The button holds the list (a press on it, that may be a drag).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn holds_list(&self) -> bool {
+        self.vr_hold.is_some()
+    }
+
+    /// The list put at `to` of its units, at rest there, nothing of a trackpad's scroll going on (the lab's `list at`).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn list_at(&mut self, to: f32) {
+        self.vr_throw = 0.0;
+        self.scroller.forget();
+        self.vr_show(to);
+    }
+
+    /// Stretched `past` its start by fingers that hold it still and are heard of no more, with nothing of the page to paint: only the last guard lets it go.
+    #[cfg(test)]
+    pub fn held_stretched_for_test(&mut self, past: f32, now: std::time::Instant) {
+        self.vr_throw = 0.0;
+        self.vr_show(-past);
+        self.scroller.held_unheard_for_test(-past, now);
+        self.dirty = false;
+    }
+
     /// A trackpad's scroll or the spring after it moves the list: it is drawn at each of the display's frames.
     pub fn gliding(&self) -> bool {
-        self.trackpad.holds() || self.vr_scroll < 0.0 || self.vr_scroll > self.vr_most.get() || (self.vr_throw != 0.0 && self.vr_hold.is_none())
+        self.scroller.holds() || self.vr_scroll < 0.0 || self.vr_scroll > self.vr_most.get() || (self.vr_throw != 0.0 && self.vr_hold.is_none())
     }
 
     /// How far down the list is, past its ends too.
@@ -1198,12 +1263,9 @@ impl Panel {
         hold.target
     }
 
-    /// A list thrown goes on, slowing. Past an end (where only a trackpad takes it), the spring brings it back.
+    /// A list thrown goes on, slowing. Past an end (where only a trackpad takes it), the spring brings it back ([`Panel::step_list`]).
     pub fn vr_coast(&mut self, time: f64) {
-        self.trackpad.expire(std::time::Instant::now());
-        let most = self.vr_most.get();
-        if !self.trackpad.holds() && self.vr_hold.is_none() && (self.vr_scroll < 0.0 || self.vr_scroll > most) {
-            self.vr_spring(time, most);
+        if self.step_list(time, std::time::Instant::now()) {
             return;
         }
         if self.vr_throw == 0.0 {
@@ -1220,18 +1282,12 @@ impl Panel {
         self.dirty = true;
     }
 
-    /// One frame of the spring that brings a list past its end back to it ([`crate::overlay::elastic::spring`]); a throw that came back in goes on as one.
+    /// One frame of the spring that brings a list past its end back to it, every list's ([`crate::overlay::elastic::home`]); a throw that came back in goes on as one.
     fn vr_spring(&mut self, time: f64, most: f32) {
-        use crate::overlay::elastic::{spring, REST_BELOW, REST_WITHIN};
         // (the spring is exact over any time: a slow paint leaves it where it would be, not behind)
         let seconds = (time - self.vr_throw_at).clamp(0.0, 0.5) as f32;
         self.vr_throw_at = time;
-        let end = if self.vr_scroll < 0.0 { 0.0 } else { most };
-        let outside = self.vr_scroll < 0.0;
-        let (mut x, mut v) = spring(self.vr_scroll, self.vr_throw, end, seconds);
-        if (x >= end) == outside || ((x - end).abs() < REST_WITHIN && v.abs() < REST_BELOW) {
-            (x, v) = (end, 0.0);
-        }
+        let (x, v) = crate::overlay::elastic::home(self.vr_scroll, self.vr_throw, most, seconds);
         self.vr_throw = v;
         self.vr_show(x);
     }

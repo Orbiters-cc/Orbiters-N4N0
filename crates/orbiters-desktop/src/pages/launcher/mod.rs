@@ -506,6 +506,17 @@ impl State {
     fn as_shown(&self, action: Action) -> Action {
         match &self.data.source {
             orbiters_core::launcher::Source::SignedIn { user_id, .. } if !user_id.is_empty() => Action::As { account: user_id.clone(), action: Box::new(action) },
+            // Stream V round 2: VRCX's / VRCNext's followed copy: its places (an invite, a friend's instance) and their
+            // dismissal go bound to its account, so that they go only while that copy is the one on show.
+            orbiters_core::launcher::Source::Database { following: true, account, .. }
+                if !account.is_empty()
+                    && matches!(
+                        action,
+                        Action::AcceptInvite { .. } | Action::AcceptInviteOn { .. } | Action::AcceptInviteRunning { .. } | Action::PlayAt { .. } | Action::JoinRunning { .. } | Action::Play { destination: Some(_), .. } | Action::Dismiss { .. }
+                    ) =>
+            {
+                Action::As { account: account.clone(), action: Box::new(action) }
+            }
             _ => action,
         }
     }

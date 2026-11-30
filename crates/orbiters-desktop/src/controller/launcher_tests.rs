@@ -214,6 +214,34 @@ fn accepting_an_invite_starts_in_its_instance() {
     assert!(matches!(c.launcher_do(mine(Action::AcceptInvite { invite: "not_1".into(), mode: LaunchMode::Vr })), Some(Notice::Error(_))));
 }
 
+/// Stream V round 2: no sign-in here, VRCX's followed copy on show with an invite it recorded: Accept starts VRChat by the
+/// invite's own link (no session needed, nothing asked of VRChat), and the invite is put away here and stays away when
+/// the copy is read again; a copy nobody writes now (or another account's press) starts nothing.
+#[test]
+fn an_invite_from_vrcxs_copy_is_joined_by_its_link_without_a_session() {
+    let machine = Arc::new(Pretend { installed: true, ..Default::default() });
+    let c = controller(machine.clone());
+    let place = launcher_feed::place(&format!("{W}:5~hidden({A})~region(eu)"), "Sky").unwrap();
+    let copy = |following: bool| Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, read_at: 0, following, account: "usr_copy".into() };
+    let invite = Invite { id: "not_9".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place), message: String::new(), received_at: 0 };
+    c.update(|s| {
+        s.launcher.source = copy(false);
+        s.launcher.invites = vec![invite.clone()];
+    });
+    let as_copy = |action: Action| Action::As { account: "usr_copy".into(), action: Box::new(action) };
+    assert!(matches!(c.launcher_do(as_copy(Action::AcceptInvite { invite: "not_9".into(), mode: LaunchMode::Vr })), Some(Notice::Error(_))), "a copy nobody writes: nothing");
+    assert!(machine.started.lock().unwrap().is_empty());
+    c.update(|s| s.launcher.source = copy(true));
+    assert!(matches!(c.launcher_do(Action::As { account: "usr_other".into(), action: Box::new(Action::AcceptInvite { invite: "not_9".into(), mode: LaunchMode::Vr }) }), Some(Notice::Error(_))), "another account's press");
+    assert!(machine.started.lock().unwrap().is_empty());
+    let said = c.launcher_do(as_copy(Action::AcceptInvite { invite: "not_9".into(), mode: LaunchMode::Vr }));
+    assert!(!matches!(said, Some(Notice::Error(_))), "{said:?}");
+    let args = machine.started.lock().unwrap()[0].clone();
+    assert_eq!(args.last().unwrap(), &format!("vrchat://launch?ref=orbiters.cc&id={W}:5~hidden({A})~region(eu)"));
+    assert!(c.view().launcher.invites.is_empty(), "the card goes");
+    assert!(c.launcher.lock().unwrap().dismissed.as_ref().is_some_and(|d| d.contains_key("not_9")), "kept put away: the copy's files still list it");
+}
+
 #[test]
 fn not_installed_says_so() {
     let c = controller(Arc::new(Pretend::default()));

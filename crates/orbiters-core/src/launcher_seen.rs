@@ -273,6 +273,144 @@ pub fn vrcnext_rows(db: &rusqlite::Connection, now: i64) -> Option<Vec<(String, 
     Some(out)
 }
 
+/// How long an invite, request or boop VRCX still lists as not expired is shown: VRCX marks a notification expired once
+/// VRChat no longer lists it (hidden, accepted, gone); an old one it never saw go says nothing of now.
+pub const VRCX_NOTES_FOR: i64 = 12 * 3600;
+/// VRCNext keeps no such mark: only its last two hours are shown.
+pub const VRCNEXT_NOTES_FOR: i64 = 2 * 3600;
+
+/// One invite, invite request or boop an app recorded: (id, received at, kind `invite` / `requestInvite` / `boop`, sender
+/// id, sender name, location, world name, message).
+pub type Note = (String, i64, String, String, String, String, String, String);
+
+fn since_text(at: i64) -> Option<String> {
+    let t = time::OffsetDateTime::from_unix_timestamp(at).ok()?;
+    Some(format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", t.year(), t.month() as u8, t.day(), t.hour(), t.minute(), t.second()))
+}
+
+fn notes_of(q: &mut rusqlite::Statement, since: String) -> Option<Vec<Note>> {
+    let text = |r: &rusqlite::Row, i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
+    let rows = q.query_map([since], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?, text(r, 3)?, text(r, 4)?, text(r, 5)?, text(r, 6)?, text(r, 7)?))).ok()?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, at, kind, from, name, location, world, message) = row.ok()?;
+        let Some(at) = launcher_feed::seconds(&at) else { continue };
+        out.push((id, at, kind, from, name, location, world, message));
+    }
+    Some(out)
+}
+
+/// VRCX's invites, requests and boops for `prefix` that VRChat still listed (not `expired`), of the last
+/// [`VRCX_NOTES_FOR`]. `None`: the database could not be read now.
+pub fn vrcx_notes(db: &rusqlite::Connection, prefix: &str, now: i64) -> Option<Vec<Note>> {
+    let sql = format!("SELECT id, created_at, type, sender_user_id, sender_username, world_id, world_name, COALESCE(NULLIF(invite_message, ''), NULLIF(request_message, ''), '') FROM \"{prefix}_notifications\" WHERE (expired IS NULL OR expired = 0) AND type IN ('invite', 'requestInvite', 'boop') AND created_at >= ?1 ORDER BY created_at DESC LIMIT 50"); // i18n: not shown (SQL)
+    match prepared(db, &sql).ok()? {
+        Some(mut q) => notes_of(&mut q, since_text(now - VRCX_NOTES_FOR)?),
+        None => Some(Vec::new()),
+    }
+}
+
+/// VRCNext's invites, requests and boops of the last [`VRCNEXT_NOTES_FOR`] (its `events` of type `notification`).
+pub fn vrcnext_notes(db: &rusqlite::Connection, now: i64) -> Option<Vec<Note>> {
+    let sql = "SELECT notif_id, timestamp, notif_type, sender_id, sender_name, location, world_name, message FROM events WHERE type = 'notification' AND notif_type IN ('invite', 'requestInvite', 'boop') AND timestamp >= ?1 ORDER BY timestamp DESC LIMIT 50"; // i18n: not shown (SQL)
+    match prepared(db, sql).ok()? {
+        Some(mut q) => notes_of(&mut q, since_text(now - VRCNEXT_NOTES_FOR)?),
+        None => Some(Vec::new()),
+    }
+}
+
+/// The notes as the list's invites, requests and boops (newest first), each sender's picture from their row; an invite
+/// that names no instance VRChat's link could go to is left out. Only on a copy that follows VRChat (or wrote lately).
+pub fn apply_notes(state: &mut LauncherState, notes: &[Note], as_of: i64, following: bool, now: i64) {
+    if !(following || now - as_of < STALE_AFTER) {
+        return;
+    }
+    let icon = |id: &str| state.friend(id).map(|f| f.look.icon.clone()).unwrap_or_default();
+    let mut invites = Vec::new();
+    let mut boops = Vec::new();
+    for (id, at, kind, from, name, location, world, message) in notes {
+        if id.is_empty() || id.len() > 128 || !crate::vrchat_accounts::is_user_id(from) {
+            continue;
+        }
+        let name = if name.is_empty() { from.clone() } else { name.clone() };
+        match kind.as_str() {
+            "invite" => {
+                let Some(place) = launcher_feed::place(location, world) else { continue };
+                invites.push(Invite { id: id.clone(), kind: InviteKind::Invite, from_id: from.clone(), from_name: name, from_icon: icon(from), place: Some(place), message: message.clone(), received_at: *at });
+            }
+            "requestInvite" => invites.push(Invite { id: id.clone(), kind: InviteKind::Request, from_id: from.clone(), from_name: name, from_icon: icon(from), place: None, message: message.clone(), received_at: *at }),
+            "boop" => boops.push(Boop { id: id.clone(), from_id: from.clone(), from_name: name, from_icon: icon(from), emoji: None, received_at: *at }),
+            _ => {}
+        }
+    }
+    invites.sort_by_key(|i| std::cmp::Reverse(i.received_at));
+    invites.dedup_by(|a, b| a.id == b.id);
+    boops.sort_by_key(|b| std::cmp::Reverse(b.received_at));
+    boops.dedup_by(|a, b| a.id == b.id);
+    state.invites = invites;
+    state.boops = boops;
+}
+
+/// A world as VRCX or VRCNext keep it: name and picture.
+pub type LocalWorld = (String, String);
+
+/// The worlds `ids` as VRCNext's `world_tracking` and VRCX's `cache_world` keep them (each looked up by its key).
+pub fn worlds_in(db: &rusqlite::Connection, vrcnext: bool, ids: &[String]) -> std::collections::HashMap<String, LocalWorld> {
+    let sql = if vrcnext {
+        "SELECT world_name, COALESCE(NULLIF(world_thumb, ''), world_image_url, '') FROM world_tracking WHERE world_id = ?1" // i18n: not shown (SQL)
+    } else {
+        "SELECT name, COALESCE(NULLIF(thumbnail_image_url, ''), image_url, '') FROM cache_world WHERE id = ?1" // i18n: not shown (SQL)
+    };
+    let mut out = std::collections::HashMap::new();
+    let Ok(Some(mut q)) = prepared(db, sql) else { return out };
+    for id in ids {
+        if let Ok((name, picture)) = q.query_row([id], |r| Ok((r.get::<_, Option<String>>(0)?.unwrap_or_default(), r.get::<_, Option<String>>(1)?.unwrap_or_default()))) {
+            out.insert(id.clone(), (name, picture));
+        }
+    }
+    out
+}
+
+/// The worlds the list names (friends' places, invites).
+pub fn named_worlds(state: &LauncherState) -> Vec<String> {
+    let mut ids: Vec<String> = state
+        .friends
+        .iter()
+        .filter_map(|f| match &f.whereabouts {
+            Whereabouts::World(p) => Some(p.world_id.clone()),
+            _ => None,
+        })
+        .chain(state.invites.iter().filter_map(|i| i.place.as_ref().map(|p| p.world_id.clone())))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Names and pictures the list's places lack, from `worlds`.
+pub fn fill_places(state: &mut LauncherState, worlds: &std::collections::HashMap<String, LocalWorld>) {
+    let fill = |p: &mut Place| {
+        if let Some((name, picture)) = worlds.get(&p.world_id) {
+            if p.world_name.is_empty() {
+                p.world_name = name.clone();
+            }
+            if p.world_picture.is_empty() && picture.starts_with("https://") {
+                p.world_picture = picture.clone();
+            }
+        }
+    };
+    for f in &mut state.friends {
+        if let Whereabouts::World(p) = &mut f.whereabouts {
+            fill(p);
+        }
+    }
+    for i in &mut state.invites {
+        if let Some(p) = &mut i.place {
+            fill(p);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,6 +498,62 @@ mod tests {
         ]);
         let a = &seen[A];
         assert_eq!((a.online, a.status.clone(), a.place.as_ref().map(|p| p.1.as_str())), (Some((true, 30)), Some((25, "join me".into())), Some("private")));
+    }
+
+    /// Round 2: VRCX's invites VRChat still lists (not expired, recent) and VRCNext's recent ones become the list's invites,
+    /// requests and boops; an old or expired one, a non-user sender, an invite with no instance stay out; a stale copy
+    /// shows none. World names and pictures come from VRCNext's `world_tracking`.
+    #[test]
+    fn invites_requests_and_boops_come_from_what_the_apps_recorded() {
+        let dir = std::env::temp_dir().join(format!("n4n0-notes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let x = rusqlite::Connection::open(dir.join("vrcx.sqlite3")).unwrap();
+        let p = "usr00000000000040008000000000000099";
+        let now = launcher_feed::seconds("2026-11-30T12:00:00Z").unwrap();
+        x.execute_batch(&format!(
+            "CREATE TABLE {p}_notifications (id TEXT PRIMARY KEY, created_at TEXT, type TEXT, sender_user_id TEXT, sender_username TEXT, receiver_user_id TEXT, message TEXT, world_id TEXT, world_name TEXT, image_url TEXT, invite_message TEXT, request_message TEXT, response_message TEXT, expired INTEGER);
+             INSERT INTO {p}_notifications VALUES ('not_1', '2026-11-30T11:00:00.000Z', 'invite', '{A}', 'Nova', '', '', '{W}:5~hidden({A})~region(eu)', 'Sky', '', 'come!', '', '', 0);
+             INSERT INTO {p}_notifications VALUES ('not_2', '2026-11-30T11:30:00.000Z', 'requestInvite', '{B}', 'Kite', '', '', '', '', '', '', 'can I?', '', 0);
+             INSERT INTO {p}_notifications VALUES ('not_3', '2026-11-30T11:40:00.000Z', 'boop', '{B}', 'Kite', '', '', '', '', '', '', '', '', NULL);
+             INSERT INTO {p}_notifications VALUES ('not_4', '2026-11-30T11:50:00.000Z', 'invite', '{A}', 'Nova', '', '', '{W}:6', 'Sky', '', '', '', '', 1);
+             INSERT INTO {p}_notifications VALUES ('not_5', '2026-11-28T11:00:00.000Z', 'invite', '{A}', 'Nova', '', '', '{W}:7', 'Sky', '', '', '', '', 0);
+             INSERT INTO {p}_notifications VALUES ('not_6', '2026-11-30T11:55:00.000Z', 'invite', '{A}', 'Nova', '', '', 'offline', '', '', '', '', '', 0);
+             INSERT INTO {p}_notifications VALUES ('not_7', '2026-11-30T11:56:00.000Z', 'invite', 'bad', 'X', '', '', '{W}:8', '', '', '', '', '', 0);"
+        ))
+        .unwrap();
+        let notes = vrcx_notes(&x, p, now).unwrap();
+        let mut s = list();
+        s.friends[0].look.icon = "https://api.vrchat.cloud/nova".into();
+        apply_notes(&mut s, &notes, now - 10, true, now);
+        let ids: Vec<&str> = s.invites.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["not_2", "not_1"], "newest first; expired, old, placeless and non-user ones out");
+        let invite = &s.invites[1];
+        assert_eq!((invite.kind, invite.message.as_str(), invite.from_icon.as_str()), (InviteKind::Invite, "come!", "https://api.vrchat.cloud/nova"));
+        assert_eq!(invite.place.as_ref().map(|p| (p.world_name.as_str(), p.access)), Some(("Sky", InstanceAccess::FriendsPlus)));
+        assert_eq!((s.invites[0].kind, s.invites[0].message.as_str()), (InviteKind::Request, "can I?"));
+        assert_eq!(s.boops.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["not_3"]);
+        let mut stale = list();
+        apply_notes(&mut stale, &notes, now - STALE_AFTER - 1, false, now);
+        assert!(stale.invites.is_empty() && stale.boops.is_empty(), "a copy nobody writes shows no invite");
+        let n = rusqlite::Connection::open(dir.join("vrcn.db")).unwrap();
+        n.execute_batch(&format!(
+            "CREATE TABLE events ( id TEXT PRIMARY KEY, type TEXT NOT NULL DEFAULT '', timestamp TEXT NOT NULL DEFAULT '', world_id TEXT DEFAULT '', world_name TEXT DEFAULT '', world_thumb TEXT DEFAULT '', location TEXT DEFAULT '', photo_path TEXT DEFAULT '', photo_url TEXT DEFAULT '', user_id TEXT DEFAULT '', user_name TEXT DEFAULT '', user_image TEXT DEFAULT '', notif_id TEXT DEFAULT '', notif_type TEXT DEFAULT '', sender_name TEXT DEFAULT '', sender_id TEXT DEFAULT '', sender_image TEXT DEFAULT '', message TEXT DEFAULT '', notif_title TEXT DEFAULT '', left_at TEXT DEFAULT NULL, tracked INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO events (id, type, timestamp, notif_id, notif_type, sender_id, sender_name, location, world_name) VALUES ('e1', 'notification', '2026-11-30T11:30:00.0000000Z', 'not_8', 'invite', '{A}', 'Nova', '{W}:9', '');
+             INSERT INTO events (id, type, timestamp, notif_id, notif_type, sender_id, sender_name, location) VALUES ('e2', 'notification', '2026-11-30T08:00:00.0000000Z', 'not_9', 'invite', '{A}', 'Nova', '{W}:10');
+             CREATE TABLE world_tracking ( world_id TEXT PRIMARY KEY, world_name TEXT NOT NULL DEFAULT '', world_thumb TEXT NOT NULL DEFAULT '', world_image_url TEXT NOT NULL DEFAULT '');
+             INSERT INTO world_tracking VALUES ('{W}', 'Sky Garden', 'https://api.vrchat.cloud/sky', '');"
+        ))
+        .unwrap();
+        let mut s = list();
+        apply_notes(&mut s, &vrcnext_notes(&n, now).unwrap(), now, true, now);
+        assert_eq!(s.invites.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["not_8"], "VRCNext: its last two hours");
+        let worlds = worlds_in(&n, true, &named_worlds(&s));
+        fill_places(&mut s, &worlds);
+        let place = s.invites[0].place.clone().unwrap();
+        assert_eq!((place.world_name.as_str(), place.world_picture.as_str()), ("Sky Garden", "https://api.vrchat.cloud/sky"));
+        assert!(worlds_in(&x, false, &[W.to_string()]).is_empty(), "VRCX without cache_world: nothing, no error");
+        drop((x, n));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The real queries on databases of the apps' own shapes (invented rows): VRCX's per-account tables and VRCNext's

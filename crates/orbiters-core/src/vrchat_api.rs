@@ -142,7 +142,8 @@ struct Cookies {
     two_factor_auth: String,
     /// Taken from another app's sign-in on this computer at the person's own press ([`Client::adopt`]): a sign-out here
     /// forgets it here and never tells VRChat, which would end that app's session too.
-    #[serde(default)]
+    /// Written only when true: an ordinary session's file holds the two cookies and nothing else, as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     borrowed: bool,
 }
 /// A cookie value as RFC 6265 allows it: never another header or cookie.
@@ -2977,6 +2978,25 @@ pub(crate) mod tests {
         assert_eq!(c.instance_alive("wrld_a", "5"), Err(Error::InvalidResponse));
         assert_eq!(c.instance_alive("wrld_a", "6"), Err(Error::Refused(302, String::new())));
         assert!(!c.instances.contains_key(&("wrld_a".into(), "4".into())), "errors are not cached"); // i18n: not shown (inside a test the scan cannot skip)
+    }
+    /// Stream V: a borrowed session stays borrowed across a restart (its sealed file says so), so that its sign-out there
+    /// still never tells VRChat; an ordinary session's file keeps its two cookies only (the test below).
+    #[cfg(windows)]
+    #[test]
+    fn a_borrowed_session_is_still_borrowed_after_a_restart() {
+        let path = std::env::temp_dir().join(format!("orbiters-vrchat-borrowed-{}.bin", uuid::Uuid::new_v4()));
+        let (mut c, _) = mock(vec![response(200, r#"{"id":"usr_test","displayName":"Tester"}"#, &[])]);
+        c.store = Some(path.clone());
+        c.adopt(Borrowed::of("authcookie_x", "")).unwrap();
+        let (mut restored, seen) = mock(vec![]);
+        restored.cookies = Cookies::default();
+        restored.store = Some(path.clone());
+        assert!(restored.restore().unwrap());
+        assert!(restored.borrowed());
+        let out = restored.sign_out().unwrap();
+        assert!(matches!(out.told, Told::Nothing) && seen.lock().unwrap().is_empty(), "no PUT /logout after a restart either");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(backup_of(&path));
     }
     #[cfg(windows)]
     #[test]

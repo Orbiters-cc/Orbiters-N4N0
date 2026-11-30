@@ -65,6 +65,12 @@ pub fn vrcnext_now(dir: &Path) -> Result<Option<LauncherState>, Busy> {
         if let Some(rows) = crate::launcher_seen::vrcnext_rows(&db, now) {
             crate::launcher_seen::apply(&mut state, &crate::launcher_seen::fold(rows), as_of, following, now);
         }
+        // Round 2: the invites, requests and boops it recorded (its last two hours), and its worlds' names and pictures.
+        if let Some(notes) = crate::launcher_seen::vrcnext_notes(&db, now) {
+            crate::launcher_seen::apply_notes(&mut state, &notes, as_of, following, now);
+        }
+        let worlds = crate::launcher_seen::worlds_in(&db, true, &crate::launcher_seen::named_worlds(&state));
+        crate::launcher_seen::fill_places(&mut state, &worlds);
     }
     let account = crate::vrchat_accounts::vrcnext_account(dir).unwrap_or_default();
     state.source = Source::Database { app: DatabaseApp::VrcNext, read_at: as_of, following, account };
@@ -164,6 +170,11 @@ pub fn vrcx_now(db: &Path) -> Result<Option<LauncherState>, Busy> {
     // Its feed (who came online, went where, with which status): a failing read is that round's, as for the rest.
     let log = crate::launcher_seen::vrcx_rows(&connection, &prefix).ok_or(Busy)?;
     crate::launcher_seen::apply(&mut state, &crate::launcher_seen::fold(log), as_of, following, now);
+    // Round 2: the invites, requests and boops VRChat still listed for VRCX, and its worlds' names and pictures.
+    let notes = crate::launcher_seen::vrcx_notes(&connection, &prefix, now).ok_or(Busy)?;
+    crate::launcher_seen::apply_notes(&mut state, &notes, as_of, following, now);
+    let worlds = crate::launcher_seen::worlds_in(&connection, false, &crate::launcher_seen::named_worlds(&state));
+    crate::launcher_seen::fill_places(&mut state, &worlds);
     state.source = Source::Database { app: DatabaseApp::Vrcx, read_at: as_of, following, account: account.clone() };
     Ok((!state.friends.is_empty()).then_some(state))
 }
@@ -245,7 +256,37 @@ pub fn nothing() -> LauncherState {
 /// [`read`], or `Err(Busy)` when the copy to show could not be read now: VRCNext's copy that is there but unreadable
 /// does not fall to VRCX's (another list, other groups).
 pub fn read_now() -> Result<LauncherState, Busy> {
-    choose(crate::vrchat_accounts::vrcnext_dir().map_or(Ok(None), |d| vrcnext_now(&d)), || crate::vrchat_accounts::vrcx_db().map_or(Ok(None), |d| vrcx_now(&d)))
+    let mut state = choose(crate::vrchat_accounts::vrcnext_dir().map_or(Ok(None), |d| vrcnext_now(&d)), || crate::vrchat_accounts::vrcx_db().map_or(Ok(None), |d| vrcx_now(&d)))?;
+    // VRCX's copy takes the worlds VRCNext knows too (VRCX keeps few: its `cache_world` is often empty).
+    if matches!(state.source, Source::Database { app: DatabaseApp::Vrcx, .. }) {
+        if let Some(db) = crate::vrchat_accounts::vrcnext_dir().and_then(|d| crate::vrchat_accounts::open(&d.join("VRCNData.db"))) {
+            let worlds = crate::launcher_seen::worlds_in(&db, true, &crate::launcher_seen::named_worlds(&state));
+            crate::launcher_seen::fill_places(&mut state, &worlds);
+        }
+    }
+    Ok(state)
+}
+
+/// A friend's profile as `app` keeps it (stream V round 2): bio, its links, pronouns. VRCX: `<account>_user_profile`;
+/// VRCNext: `user_tracking`. Read when the profile opens on a copy, one row.
+pub fn profile_of(app: DatabaseApp, account: &str, id: &str) -> Option<(String, Vec<String>, String)> {
+    let links = |text: String| serde_json::from_str::<Vec<String>>(&text).unwrap_or_default().into_iter().filter(|l| l.starts_with("https://")).take(8).collect::<Vec<_>>();
+    let text = |r: &rusqlite::Row, i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
+    match app {
+        DatabaseApp::Vrcx => {
+            let db = crate::vrchat_accounts::open(&crate::vrchat_accounts::vrcx_db()?)?;
+            let prefix = crate::vrchat_accounts::vrcx_table_prefix(account);
+            let sql = format!("SELECT bio, bio_links FROM \"{prefix}_user_profile\" WHERE user_id = ?1"); // i18n: not shown (SQL)
+            let (bio, l) = db.query_row(&sql, [id], |r| Ok((text(r, 0)?, text(r, 1)?))).ok()?;
+            Some((bio, links(l), String::new()))
+        }
+        DatabaseApp::VrcNext => {
+            let db = crate::vrchat_accounts::open(&crate::vrchat_accounts::vrcnext_dir()?.join("VRCNData.db"))?;
+            let sql = "SELECT profile_bio, profile_bio_links, profile_pronouns FROM user_tracking WHERE user_id = ?1"; // i18n: not shown (SQL)
+            let (bio, l, pronouns) = db.query_row(sql, [id], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))).ok()?;
+            Some((bio, links(l), pronouns))
+        }
+    }
 }
 
 /// What VRCX and VRCNext last wrote, as one number (their files' lengths and times, nothing opened): a change says a

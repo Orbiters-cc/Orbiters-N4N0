@@ -238,6 +238,29 @@ fn got_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, g: &Got, clo
 /// seconds left while it cools down; nothing for what is not possible now. Returns whether it was pressed.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn reach_pill(ui: &mut Ui, rect: Rect, salt: (&str, &str), reach: Reach, glyph: &str, label: &str, sent_at: Option<f64>, clock: f64) -> bool {
+    reach_pill_why(ui, rect, salt, reach, glyph, label, sent_at, clock, None)
+}
+
+/// Why a friend cannot be joined or asked from VRCX's / VRCNext's copy (stream V round 2): their instance takes only
+/// people invited (or a group's members), or the place is not known; asking needs the sign-in.
+pub(super) fn copy_reason(friend: &Friend) -> &'static str {
+    use orbiters_core::launcher::InstanceAccess;
+    match &friend.whereabouts {
+        Whereabouts::World(p) if matches!(p.access, InstanceAccess::Invite | InstanceAccess::InvitePlus) => {
+            tr("Their instance takes only invited people: asking them for an invite needs your VRChat sign-in in N4N0.")
+        }
+        Whereabouts::World(p) if matches!(p.access, InstanceAccess::Group | InstanceAccess::GroupPlus) => {
+            tr("Their group instance takes its members (or their friends) as VRChat checks: asking for an invite needs your VRChat sign-in in N4N0.")
+        }
+        Whereabouts::World(p) if p.access == InstanceAccess::Friends => tr("Their instance takes only the owner's friends: asking for an invite needs your VRChat sign-in in N4N0."),
+        Whereabouts::Private => tr("They are in a private instance: asking them for an invite needs your VRChat sign-in in N4N0."),
+        _ => tr("Needs your VRChat sign-in in N4N0 (Settings, VRChat account)."),
+    }
+}
+
+/// [`reach_pill`], with what a greyed pill says on hover when it needs the sign-in.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn reach_pill_why(ui: &mut Ui, rect: Rect, salt: (&str, &str), reach: Reach, glyph: &str, label: &str, sent_at: Option<f64>, clock: f64, why: Option<&str>) -> bool {
     let id = Id::unique(salt);
     match reach {
         Reach::NotNow => false,
@@ -246,7 +269,7 @@ pub(super) fn reach_pill(ui: &mut Ui, rect: Rect, salt: (&str, &str), reach: Rea
             let p = ui.painter();
             p.rect_filled(rect, theme::radius(rect.height() * 0.5), theme::white(0.05));
             pill_content(p, rect, glyph, label, theme::fg_4());
-            ui.interact(rect, id.with("sign-in"), Sense::hover()).on_hover_text(tr("Needs your VRChat sign-in in N4N0 (Settings, VRChat account)."));
+            ui.interact(rect, id.with("sign-in"), Sense::hover()).on_hover_text(why.unwrap_or(tr("Needs your VRChat sign-in in N4N0 (Settings, VRChat account).")));
             false
         }
         Reach::Waiting => {
@@ -518,7 +541,8 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     let boop = states::boop(&state.data, friend, booped.as_ref().map(|b| b.0), clock, now);
     // An instance that takes the account without asking: Select (into Where) in Request's place (REQUEST23); both words
     // get the wider one's room, so a row never jumps between them.
-    let select = (request == Reach::Ready).then(|| super::previous::friend_selectable(state, friend)).flatten();
+    // (A copy's row too, stream V round 2: Select needs no session, VRChat's link goes there.)
+    let select = matches!(request, Reach::Ready | Reach::SignIn).then(|| super::previous::friend_selectable(state, friend)).flatten();
     let request_w = match request {
         Reach::Ready | Reach::Waiting | Reach::SignIn => pill_width(ui, tr_ctx("request invite, short", "Request")).max(pill_width(ui, tr_ctx("choose an instance", "Select"))),
         Reach::Sent => pill_width(ui, tr_ctx("sent", "Sent")),
@@ -558,7 +582,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
             // Short on the row, so the name keeps its room; the whole words in its tooltip and the profile.
             let label = tr_ctx("request invite, short", "Request");
             let hint = orbiters_i18n::tr!("Request an invite from {name}", name = friend.name);
-            let pressed = reach_pill(&mut q, r, ("launcher-request", salt.as_str()), request, icons::PAPER_PLANE_TILT, label, state.requested.get(&friend.id).copied(), clock);
+            let pressed = reach_pill_why(&mut q, r, ("launcher-request", salt.as_str()), request, icons::PAPER_PLANE_TILT, label, state.requested.get(&friend.id).copied(), clock, Some(copy_reason(friend)));
             if request == Reach::Ready {
                 q.interact(r, Id::unique(("launcher-request-hint", salt.as_str())), Sense::hover()).on_hover_text(hint);
             }

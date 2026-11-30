@@ -831,6 +831,9 @@ pub(super) struct Who {
     pub log: Option<orbiters_core::launcher::LogTrouble>,
     /// The friends list is this account's own, read with its session (its invites can be offered).
     pub feed: bool,
+    /// Stream V round 2: no session here, the account is the one VRCX / VRCNext follow: VRChat cannot be asked anything
+    /// (whether an instance is open, a new instance), its own links go as chosen.
+    pub unasked: bool,
 }
 
 pub(super) fn who(state: &State, cx: &Cx, profile_account: Option<&str>) -> Who {
@@ -841,7 +844,14 @@ pub(super) fn who(state: &State, cx: &Cx, profile_account: Option<&str>) -> Who 
     let verified = login.user.as_ref().filter(|_| login.allowed);
     let feed_of = |id: &str| matches!(&state.data.source, Source::SignedIn { user_id, .. } if user_id == id) && !state.stale();
     let staged = state.places.staged.as_ref();
+    // Stream V round 2: no sign-in, VRCX's / VRCNext's followed copy on show: its account, its invites.
+    let copy = match &state.data.source {
+        Source::Database { following: true, account, .. } if !account.is_empty() && !state.stale() => Some(account.clone()),
+        _ => None,
+    };
+    let unasked = verified.is_none() && presence == Presence::SignedOut && copy.is_some();
     let (me, feed) = match (verified, presence, staged) {
+        (None, Presence::SignedOut, _) if copy.is_some() => (copy.clone(), true),
         (Some(u), _, _) if own(&u.display_name) => (Some(u.id.clone()), feed_of(&u.id)),
         (Some(_), _, _) => (None, false),
         // Pictures of the page and tests that hand the friends list in alone (no sign-in in their snapshot): its account.
@@ -858,8 +868,8 @@ pub(super) fn who(state: &State, cx: &Cx, profile_account: Option<&str>) -> Who 
     let can_create = match staged {
         Some(s) => s.signed_in && me.is_some(),
         None => me.is_some() && login.allowed,
-    };
-    Who { me, can_create, connecting: presence == Presence::Connecting && verified.is_none(), elsewhere, log, feed }
+    } && !unasked;
+    Who { me, can_create, connecting: presence == Presence::Connecting && verified.is_none(), elsewhere, log, feed, unasked }
 }
 
 /// What Where's cards are made from, read before they show (`App::prepare`).
@@ -1026,6 +1036,7 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     state.places.previous.unreadable = cx.snap.account.unreadable;
     // The account and the profile chosen now first: an answer for another counts for nothing.
     state.places.desk.set_asker(Asker { account: me.clone(), profile });
+    state.places.desk.set_unasked(who.unasked);
     state.places.desk.drawn(ctx.cumulative_pass_nr());
     super::previous::follow(state, cx, clock);
     let (cards, loading) = cards(ui, cx, state, me.as_deref(), who.feed);

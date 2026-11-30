@@ -177,7 +177,8 @@ fn acts(cited: &Cited, snap: &Snapshot, requested: &std::collections::HashSet<St
                     label: tr("Profile"),
                     glyph: icons::USER,
                     does: Does::Profile(id.clone()),
-                    blocked: account(snap).is_none().then(|| tr("Sign in to VRChat in Settings to see profiles here.")),
+                    // (A profile shows from VRCX's / VRCNext's followed copy too: stream V round 2.)
+                    blocked: (account(snap).is_none() && !matches!(&snap.launcher.source, Source::Database { following: true, .. })).then(|| tr("Sign in to VRChat in Settings to see profiles here.")),
                 },
                 copy(tr("Copy link"), format!("https://vrchat.com/home/user/{id}")),
                 copy(tr("Copy user ID"), id.clone()),

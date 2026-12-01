@@ -487,6 +487,26 @@ mod linux {
             Ok(unlocked)
         }
 
+        /// Whether a key can be kept here now: ours is there, or the default collection exists and is unlocked (or its unlock
+        /// question can be shown). A keyring that answers but stays locked on a headless computer is not chosen.
+        pub fn usable(&self) -> Result<(), StoreError> {
+            if self.get()?.is_some() {
+                return Ok(());
+            }
+            let (conn, _) = self.connect()?;
+            let service = Proxy::new(&conn, DEST, SERVICE_PATH, SERVICE).map_err(unavailable)?;
+            let (collection,): (OwnedObjectPath,) = service.call("ReadAlias", &("default",)).map_err(unavailable)?;
+            if none_path(&collection) {
+                return Err(StoreError::Unavailable("the Secret Service has no default collection".into())); // i18n: not shown (the log)
+            }
+            let c = Proxy::new(&conn, DEST, collection, COLLECTION).map_err(unavailable)?;
+            let locked: bool = c.get_property("Locked").map_err(unavailable)?;
+            if locked && !self.may_prompt {
+                return Err(StoreError::Locked("the default collection is locked and no question can be asked here".into())); // i18n: not shown (the log)
+            }
+            Ok(())
+        }
+
         /// The oldest of our items (two processes adding at once may make two; everyone takes the oldest).
         fn oldest(&self, conn: &Connection, items: Vec<OwnedObjectPath>) -> Result<Option<OwnedObjectPath>, StoreError> {
             let mut dated = Vec::new();
@@ -627,7 +647,7 @@ pub fn for_devices(dir: &Path) -> Result<Arc<dyn KeyStore>, StoreError> {
             Err(e) => return Err(StoreError::Locked(format!("{}: {e}", marker.display()))), // i18n: not shown (the log)
         };
         // Whether the Secret Service answers: its items can be searched (a locked one is asked only on a desktop).
-        let answers = |h: &SecretServiceHolder| h.get().map(|_| ());
+        let answers = |h: &SecretServiceHolder| h.usable();
         let holder = secret_service();
         let probe = if remembered.is_none() || remembered == Some(Kind::SecretService) { answers(&holder) } else { Ok(()) };
         match choose(remembered, probe) {

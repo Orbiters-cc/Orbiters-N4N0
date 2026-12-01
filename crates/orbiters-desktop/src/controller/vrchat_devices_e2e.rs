@@ -1362,7 +1362,11 @@ fn a_sign_out_s_refusal_goes_to_the_member_who_pressed_it() {
     let scope = scope_of(&b).expect("b's scope");
     b.ctl.vrchat_login.lock().unwrap().between = Some(Box::new(|ctl, at| {
         if at == "sign-out-admitted" {
+            // Another member signs in, and the first one's devices share ends (as its actor's retirement does).
             ctl.sign_in_for_test("77");
+            if let Some(share) = ctl.devices_share() {
+                ctl.devices_drop_share(share.generation());
+            }
         }
     }));
     b.ctl.vrchat_command(here_only(&b));

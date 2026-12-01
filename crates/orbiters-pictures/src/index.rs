@@ -264,17 +264,26 @@ impl LocalIndex {
         let mut page = IndexPage { v: VERSION, generation: self.generation, reset, from, start, next: from, head: self.seq, more: false, entries: Vec::new(), removed: Vec::new() };
         let conn = self.db.lock();
         let mut after = from;
+        // A read that failed part way is never taken for the end (review note on B11): the head is not acknowledged.
+        let mut failed = false;
         'pages: loop {
             let Ok(mut stmt) = conn.prepare_cached(
                 "SELECT seq, id, data FROM local WHERE seq > ?1 UNION ALL SELECT seq, id, NULL FROM tomb WHERE seq > ?1 AND (?2 = 0 OR seq > ?3) ORDER BY seq LIMIT 512",
             ) else {
+                failed = true;
                 break;
             };
-            let Ok(rows) = stmt.query_map(params![after as i64, fresh as i64, start as i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, Option<Vec<u8>>>(2)?))) else { break };
+            let Ok(rows) = stmt.query_map(params![after as i64, fresh as i64, start as i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, Option<Vec<u8>>>(2)?))) else {
+                failed = true;
+                break;
+            };
             let mut any = false;
-            for row in rows.flatten() {
+            for row in rows {
+                let Ok((seq, id, data)) = row else {
+                    failed = true;
+                    break 'pages;
+                };
                 any = true;
-                let (seq, id, data) = row;
                 after = seq as u64;
                 let Ok(id) = <Id>::try_from(id.as_slice()) else { continue };
                 let entry = data.and_then(|d| self.db.unseal("local", &id, &d)).and_then(|b| postcard::from_bytes::<Row>(&b).ok()).map(|r| r.entry);
@@ -296,7 +305,9 @@ impl LocalIndex {
         }
         // Read to the end: the cursor is the index's head (review B11). What lies between the last change sent and the head
         // is only removals a whole read does not need, so the next look is incremental, never another whole read.
-        if !page.more {
+        if failed {
+            page.more = true;
+        } else if !page.more {
             page.next = page.next.max(self.seq);
         }
         page
@@ -369,6 +380,21 @@ mod tests {
         assert_eq!(after, index.head());
         let p = index.page(&ask(&index, after));
         assert!(p.entries.is_empty() && !p.more && p.next == after);
+    }
+
+    /// Review note on B11: a row that cannot be read part way through a page is never stepped over as if the read had ended:
+    /// the page says there is more and its cursor stays before the row, so the head is not acknowledged with rows unread.
+    #[test]
+    fn a_row_that_cannot_be_read_never_acknowledges_the_head() {
+        let mut index = index();
+        index.update(found(0..20)).unwrap();
+        let head = index.head();
+        // A damaged row in the middle (an id stored as a number: it does not read as bytes).
+        let mid: i64 = index.db.lock().query_row("SELECT seq FROM local ORDER BY seq LIMIT 1 OFFSET 10", [], |r| r.get(0)).unwrap();
+        index.db.lock().execute("UPDATE local SET id = 12345 WHERE seq = ?1", [mid]).unwrap();
+        let p = index.page(&ask(&index, 0));
+        assert!(p.more, "not the end");
+        assert!(p.next < mid as u64 && p.next < head, "the cursor stays before the damaged row: {} / {mid} / {head}", p.next);
     }
 
     #[test]

@@ -525,3 +525,41 @@ fn pause_stops_a_mirror_transfer_under_way() {
     drop(a);
     assert!(t.elapsed() < Duration::from_secs(5), "no pacing wait held the end: {:?}", t.elapsed());
 }
+
+/// Review S02: Keep pressed while an Open of the same picture is under way. The copy is published into Documents (From my
+/// devices) and only then counted as kept; it is never a cache file labelled "kept" that a later Keep could not repair.
+#[test]
+fn keep_during_an_open_ends_in_documents_not_a_cache_file_called_kept() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let name = named(&b, "open-then-keep");
+    let b_dir = Scratch::new();
+    png(b_dir.path(), "VRChat_made_up_open.png", 11);
+    scans(&a, &b, None, b_dir.path().to_path_buf());
+    on(&a);
+    on(&b);
+    until(&mut a, &mut b, "listed", 30, |a, _| tiles(a).len() == 1);
+    // The Open's transfer is held right before its placement, long enough for the Keep to arrive.
+    let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let h = held.clone();
+    *crate::device_pictures::BEFORE_PLACE.lock().unwrap() = Some(Box::new(move || {
+        h.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(1500));
+    }));
+    let id = hex(&tiles(&a)[0].entry.id);
+    act(&mut a, PictureAction::Open(id.clone()));
+    let start = Instant::now();
+    while !held.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(30) {
+        a.pump();
+        b.pump();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(held.load(Ordering::SeqCst), "the Open reached its placement");
+    act(&mut a, PictureAction::Keep(id.clone()));
+    *crate::device_pictures::BEFORE_PLACE.lock().unwrap() = None;
+    until(&mut a, &mut b, "kept in Documents", 60, |a, _| tiles(a).iter().any(|t| t.kept) && !empty(&copies_of(&name)));
+    let t = tiles(&a).into_iter().next().unwrap();
+    let here = t.here.expect("a copy here");
+    assert!(here.starts_with(copies_of(&name)), "the kept copy is in Documents, not the cache: {}", here.display());
+    assert_eq!(orbiters_pictures::fsx::hash_file(&here).unwrap(), t.entry.id);
+}

@@ -15,6 +15,8 @@ import _thread, argparse, ctypes, glob, json, os, pathlib, plistlib, queue, re, 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 TESTDATA = REPO / "crates/orbiters-desktop/src/overlay/orbit/testdata"
+# Every list of the Mac's overlay that a trackpad scrolls, as `--orbit-lab`'s `sheet` names them: `--only hands` runs its trackpad's hands over each.
+SURFACES = ("Instances", "Worlds", "Pictures", "Results", "VideoHistory", "AvatarGun", "Talk")
 
 def idle():
     out = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True).stdout
@@ -754,7 +756,8 @@ class Check:
 
     def hands(self):
         """What a person's hands give, in the order and with the silences a MacBook's trackpad and button give them, over the Instances page opened from VRChat's Quick
-        Menu (with the engine that lets the pointer go, the mouse the person's, as Enzo has it). Enzo, on 0.3.13-dev.10: "if I drag it by keeping the mouse pressed, it
+        Menu (with the engine that lets the pointer go, the mouse the person's, as Enzo has it), then the trackpad's over every other list a trackpad scrolls
+        ([`trackpad_hands`], `SURFACES`). Enzo, on 0.3.13-dev.10: "if I drag it by keeping the mouse pressed, it
         abruptly stops and when I scroll with the trackpad, it stays stuck at the top of the stretch". A trackpad lifted held still says Ended (nothing in it) and then
         nothing at all; Cancelled for fingers that rested and lifted without moving; macOS's momentum only after fingers that left with speed, cut short with no end of it
         said when fingers are laid again; its events go to whatever window is under the pointer. A list must never rest stretched once nothing moves it."""
@@ -827,74 +830,6 @@ class Check:
         went = rows[-1][1] - 300 if rows else None
         self.note("hands 0: 100 points of two fingers: the list went, units, for", (went is not None and round(went, 1), round(100 * k_page, 1)))
         self.ok("hands 0: two fingers move the list one to one", went is not None and abs(went - 100 * k_page) < 1.0, f"{went} {100 * k_page}")
-        # 1. Pulled past its start, held still a moment, lifted (Ended, nothing in it), and then nothing at all.
-        t0 = begin(0)
-        tp(0, phase=128)
-        for i in range(30):
-            tp(10.0, phase=1 if i == 0 else 2)
-        time.sleep(0.25)
-        lifted = now(); tp(0, phase=4)
-        time.sleep(1.3)
-        rows, k = rows_since(t0)
-        out, back = value_at(rows, lifted), home_after(rows, lifted)
-        self.note("hands 1: lifted held still past its start: past it by, units; home after the lift, s", (round(-(out or 0), 1), back and round(back, 3)))
-        self.ok("hands 1: lifted held still past its start, with nothing after, it springs home at once", out is not None and out < -10 and back is not None and back < 0.75, f"{out} {back}")
-        # 2. Pulled fast past its start and lifted moving: Ended with nothing in it, macOS's momentum 4 ms later, its end. One return home, no fight.
-        t0 = begin(0)
-        tp(0, phase=128)
-        for i in range(12):
-            tp(14.0, phase=1 if i == 0 else 2)
-        lifted = now(); self.mouse.scroll(0, phase=4); time.sleep(0.004)
-        for i in range(40):
-            tp(float(max(1, round(20 * 0.92 ** i))), momentum=1 if i == 0 else 2)
-        tp(0, momentum=3)
-        time.sleep(1.0)
-        rows, _ = rows_since(t0)
-        after = [r for r in rows if r[0] >= lifted]
-        furthest = min(range(len(after)), key=lambda i: after[i][1]) if after else 0
-        back = home_after(rows, lifted)
-        self.note("hands 2: lifted moving past its start, the momentum after: furthest, units; home after the lift, s", (after and round(after[furthest][1], 1), back and round(back, 3)))
-        self.ok("hands 2: lifted moving past its start, macOS's momentum after it: home once, with no fight", bool(after) and back is not None and back < 1.0 and not swings(after[furthest:]), f"{back} {[round(r[1], 1) for r in after[:40]]}")
-        # 3. Thrown into its start by the momentum, cut short by fingers laid again while it comes back (no end of the momentum said), lifted without moving (Cancelled).
-        t0 = begin(150)
-        tp(0, phase=128)
-        for i in range(6):
-            tp(8.0, phase=1 if i == 0 else 2)
-        tp(0, phase=4)
-        for i in range(25):
-            tp(float(max(1, round(30 * 0.94 ** i))), momentum=1 if i == 0 else 2)
-        tp(0, phase=128)
-        time.sleep(0.15)
-        lifted = now(); tp(0, phase=8)
-        time.sleep(1.2)
-        rows, _ = rows_since(t0)
-        back = home_after(rows, lifted)
-        self.note("hands 3: the momentum cut short at its start: furthest past it, units; home after the fingers lifted, s", (round(min([r[1] for r in rows] or [0]), 1), back and round(back, 3)))
-        self.ok("hands 3: the momentum cut short by fingers laid and lifted without moving: home, at rest", bool(rows) and back is not None and back < 0.8, f"{back} {rows[-1] if rows else None}")
-        # 4. Fingers resting on the trackpad, lifted without moving (MayBegin, Cancelled): nothing moves.
-        t0 = begin(300)
-        tp(0, phase=128)
-        time.sleep(0.2)
-        tp(0, phase=8)
-        time.sleep(0.4)
-        rows, _ = rows_since(t0)
-        self.ok("hands 4: fingers resting and lifted without moving move nothing", bool(rows) and all(abs(r[1] - 300) < 0.01 for r in rows) and not rows[-1][3], str(sorted({round(r[1], 1) for r in rows})[:6]))
-        # 5. The pointer leaves the page mid-gesture: the rest of the gesture, its end included, goes to the window under it (the game's).
-        t0 = begin(0, (0.5, 0.5))
-        tp(0, phase=128)
-        for i in range(20):
-            tp(10.0, phase=1 if i == 0 else 2)
-        w, h = self.answer("client", "client")
-        x, y = self.mouse.where()
-        self.mouse.move(20, y, 20 - x, 0); time.sleep(0.05)
-        for i in range(5):
-            tp(10.0, phase=2)
-        last = now(); tp(0, phase=4)
-        time.sleep(1.6)
-        rows, _ = rows_since(t0)
-        back = home_after(rows, last)
-        self.note("hands 5: the pointer left the page mid-gesture: past its start by, units; home after the gesture's last event, s", (round(-min([r[1] for r in rows] or [0]), 1), back and round(back, 3)))
-        self.ok("hands 5: the pointer left the page mid-gesture: the list does not rest stretched", bool(rows) and min(r[1] for r in rows) < -10 and back is not None and back < 1.0, f"{back}")
         # 6. The button held on the list and dragged up the page, one to one; let go moving: thrown on.
         t0 = begin(300, (0.5, 0.8))
         x, y = self.mouse.where()
@@ -970,8 +905,148 @@ class Check:
         out, back = value_at(rows, let_go), home_after(rows, let_go)
         self.note("hands 9: a thumb resting, the list let go past its start: past it by, units; home after let go, s", (out is not None and round(-out, 1), back and round(back, 3)))
         self.ok("hands 9: a thumb resting on the trackpad, the list let go past its start springs home at once", out is not None and out < -10 and back is not None and back < 0.8, f"{out} {back}")
+        # The trackpad's hands over every list a trackpad scrolls, Instances first (Enzo, on 0.3.13-dev.13: "still the same issue of the scroll getting stuck at the
+        # stretch position", and no line of any scroll in his session's log: what he scrolled was not Instances, which alone these ran over).
+        lines_from = 0
+        logs = self.answer("logs", "logs")
+        log = pathlib.Path(logs) / "vr-test.log" if logs else None
+        lines_from = len(log.read_text().splitlines()) if log and log.exists() else 0
+        tried = []
+        for sheet in SURFACES:
+            if sheet != "Instances":
+                if self.answer(f"sheet {sheet}", "sheet") != sheet:
+                    self.ok(f"hands, {sheet}: opened", False)
+                    continue
+                time.sleep(0.9)
+            where = (0.25, 0.85) if sheet == "Worlds" else (0.5, 0.6)
+            to(page_at(*where))
+            if self.answer("top", "top") != "ours":
+                self.ok(f"hands, {sheet}: the pointer is over it", False, f"{self.answer('place Takeover', 'place')}")
+                continue
+            tried.append(sheet)
+            self.trackpad_hands(sheet, where, begin, rows_since, value_at, home_after, swings, tp, now)
+        # What the lab's own vr-test.log said of it all: every gesture's events accounted for, each list by its name, and none left away from its rest.
+        said = log.read_text().splitlines()[lines_from:] if log and log.exists() else []
+        intake = [l for l in said if " scroll in: " in l]
+        self.note("hands: lines of scroll events in vr-test.log, and of lists", (len(intake), len([l for l in said if " scroll: " in l])))
+        if intake:
+            self.note("hands: the account of the last gesture", intake[-1].split(" ", 1)[-1])
+        for sheet in tried:
+            self.ok(f"hands, {sheet}: vr-test.log says the list took its gestures, by name", any(f"went to: {sheet} " in l or f", {sheet} " in l.split("went to: ")[-1] for l in intake) and any(f"scroll: trackpad on {sheet}," in l for l in said), f"{len(intake)} lines")
+        self.ok("hands: every scroll event that reached the overlay is in an account of its gesture", bool(intake) and all("went to: -" not in l for l in intake), str(intake[-1:] if intake else said[-3:]))
+        self.ok("hands: no list was left away from its rest", not any("NOT home" in l for l in said), str([l for l in said if "NOT home" in l][:2]))
         self.close_menu()
         time.sleep(0.5)
+
+    def trackpad_hands(self, sheet, where, begin, rows_since, value_at, home_after, swings, tp, now):
+        """The trackpad's hands over one list (Instances' own names as before; another's with its name): in the order and with the silences a MacBook's trackpad gives
+        them. A list must never rest stretched once nothing moves it, and its way home must go on at the display's frames (Worlds' list stood stretched until something
+        else of its page was painted, then jumped home)."""
+        t = 1 / 120
+        named = lambda n, what: f"hands {n}: {what}" if sheet == "Instances" else f"hands {n}, {sheet}: {what}"
+        # (a list from its start: its own length matters not)
+        mid = 150 if sheet == "Instances" else 0
+        rest = 300 if sheet == "Instances" else 0
+        def jumped(rows, at):
+            """Its way home after `at`: whether it ever stood three frames at once away from its start, or came home from far in fewer than eight steps."""
+            way = [r[1] for r in rows if r[0] >= at]
+            far = min(way or [0])
+            first = way.index(far) if way else 0
+            way = way[first:]
+            while len(way) > 1 and way[1] == way[0]:
+                way = way[1:]
+            steps = sum(1 for a, b in zip(way, way[1:]) if a != b)
+            stood = any(a == b == c != 0.0 for a, b, c in zip(way, way[1:], way[2:]))
+            return stood or (far < -20 and steps < 8)
+        # 1. Pulled past its start, held still a moment, lifted (Ended, nothing in it), and then nothing at all.
+        t0 = begin(0, where)
+        tp(0, phase=128)
+        for i in range(30):
+            tp(10.0, phase=1 if i == 0 else 2)
+        time.sleep(0.25)
+        lifted = now(); tp(0, phase=4)
+        time.sleep(1.3)
+        rows, k = rows_since(t0)
+        out, back = value_at(rows, lifted), home_after(rows, lifted)
+        self.note(named(1, "lifted held still past its start: past it by, units; home after the lift, s"), (round(-(out or 0), 1), back and round(back, 3)))
+        self.ok(named(1, "lifted held still past its start, with nothing after, it springs home at once"), out is not None and out < -10 and back is not None and back < 0.75 and not jumped(rows, lifted), f"{out} {back}")
+        # 2. Pulled fast past its start and lifted moving: Ended with nothing in it, macOS's momentum 4 ms later, its end. One return home, no fight.
+        t0 = begin(0, where)
+        tp(0, phase=128)
+        for i in range(12):
+            tp(14.0, phase=1 if i == 0 else 2)
+        lifted = now(); self.mouse.scroll(0, phase=4); time.sleep(0.004)
+        for i in range(40):
+            tp(float(max(1, round(20 * 0.92 ** i))), momentum=1 if i == 0 else 2)
+        tp(0, momentum=3)
+        time.sleep(1.0)
+        rows, _ = rows_since(t0)
+        after = [r for r in rows if r[0] >= lifted]
+        furthest = min(range(len(after)), key=lambda i: after[i][1]) if after else 0
+        back = home_after(rows, lifted)
+        self.note(named(2, "lifted moving past its start, the momentum after: furthest, units; home after the lift, s"), (after and round(after[furthest][1], 1), back and round(back, 3)))
+        self.ok(named(2, "lifted moving past its start, macOS's momentum after it: home once, with no fight"), bool(after) and back is not None and back < 1.0 and not swings(after[furthest:]) and not jumped(rows, lifted), f"{back} {[round(r[1], 1) for r in after[:40]]}")
+        # 3. Thrown into its start by the momentum, cut short by fingers laid again while it comes back (no end of the momentum said), lifted without moving (Cancelled).
+        t0 = begin(mid, where)
+        tp(0, phase=128)
+        for i in range(6):
+            tp(8.0, phase=1 if i == 0 else 2)
+        tp(0, phase=4)
+        for i in range(25):
+            tp(float(max(1, round(30 * 0.94 ** i))), momentum=1 if i == 0 else 2)
+        tp(0, phase=128)
+        time.sleep(0.15)
+        lifted = now(); tp(0, phase=8)
+        time.sleep(1.2)
+        rows, _ = rows_since(t0)
+        back = home_after(rows, lifted)
+        self.note(named(3, "the momentum cut short at its start: furthest past it, units; home after the fingers lifted, s"), (round(min([r[1] for r in rows] or [0]), 1), back and round(back, 3)))
+        self.ok(named(3, "the momentum cut short by fingers laid and lifted without moving: home, at rest"), bool(rows) and back is not None and back < 0.8, f"{back} {rows[-1] if rows else None}")
+        # 4. Fingers resting on the trackpad, lifted without moving (MayBegin, Cancelled): nothing moves.
+        t0 = begin(rest, where)
+        tp(0, phase=128)
+        time.sleep(0.2)
+        tp(0, phase=8)
+        time.sleep(0.4)
+        rows, _ = rows_since(t0)
+        self.ok(named(4, "fingers resting and lifted without moving move nothing"), bool(rows) and all(abs(r[1] - rest) < 0.01 for r in rows) and not rows[-1][3], str(sorted({round(r[1], 1) for r in rows})[:6]))
+        # 5. The pointer leaves the page mid-gesture: the rest of the gesture, its end included, goes to the window under it (the game's).
+        t0 = begin(0, where)
+        tp(0, phase=128)
+        for i in range(20):
+            tp(10.0, phase=1 if i == 0 else 2)
+        w, h = self.answer("client", "client")
+        x, y = self.mouse.where()
+        self.mouse.move(20, y, 20 - x, 0); time.sleep(0.05)
+        for i in range(5):
+            tp(10.0, phase=2)
+        last = now(); tp(0, phase=4)
+        time.sleep(1.6)
+        rows, _ = rows_since(t0)
+        back = home_after(rows, last)
+        self.note(named(5, "the pointer left the page mid-gesture: past its start by, units; home after the gesture's last event, s"), (round(-min([r[1] for r in rows] or [0]), 1), back and round(back, 3)))
+        self.ok(named(5, "the pointer left the page mid-gesture: the list does not rest stretched"), bool(rows) and min(r[1] for r in rows) < -10 and back is not None and back < 1.0 and not jumped(rows, last), f"{back}")
+        # 10. Pulled past its start and nothing more at all: no lift, no end (it went to the game's window under the pointer, or never came).
+        t0 = begin(0, where)
+        tp(0, phase=128)
+        for i in range(20):
+            tp(10.0, phase=1 if i == 0 else 2)
+        last = now()
+        time.sleep(1.5)
+        rows, _ = rows_since(t0)
+        back = home_after(rows, last)
+        self.note(named(10, "no end at all: past its start by, units; home after the last event, s"), (round(-min([r[1] for r in rows] or [0]), 1), back and round(back, 3)))
+        self.ok(named(10, "no end at all: home within a second of the last event, at each frame"), bool(rows) and min(r[1] for r in rows) < -10 and back is not None and back < 1.1 and not jumped(rows, last), f"{back}")
+        # 11. The last guard: stretched 80 units past its start and held there by fingers of which nothing more is heard (forced by the lab).
+        t0 = begin(0, where)
+        self.tell("stretch 80")
+        forced = now()
+        time.sleep(1.5)
+        rows, _ = rows_since(t0)
+        back = home_after(rows, forced)
+        self.note(named(11, "forced stretched, nothing more heard: home after, s"), back and round(back, 3))
+        self.ok(named(11, "forced stretched with nothing more heard of it: home within a second, at each frame"), bool(rows) and min(r[1] for r in rows) < -60 and back is not None and back < 1.1 and not jumped(rows, forced), f"{back} {min([r[1] for r in rows] or [0])}")
+
 
     def quick_menu(self):
         self.game.say("show qm")
@@ -1149,7 +1224,7 @@ def main():
     p.add_argument("--wsd")
     p.add_argument("--headers", default=os.path.expanduser("~/.orbiters-forks/src/voile-lkd/wsd"))
     p.add_argument("--app", default=str(REPO / "target/debug/orbiters-desktop"))
-    p.add_argument("--only", choices=["hands"], help="hands: only what a person's trackpad and held button do to a page's list (about 40 s)")
+    p.add_argument("--only", choices=["hands"], help="hands: only what a person's trackpad and held button do to the lists of the pages (every list a trackpad scrolls; about 2 min)")
     a = p.parse_args()
     if not a.force and idle() < a.idle:
         sys.exit(f"somebody used this Mac {idle():.0f} s ago: not started (--force)")

@@ -1914,6 +1914,17 @@ impl Panels {
     }
 
     /// A page of N4N0's menu on the sheet, as it was left, or from its Home as the menu starts there.
+    /// Share to … for the 3D picture of folder `dir`, from its tile (batch 1201 B): N4N0's History on the sheet, then its friends to
+    /// choose as soon as History lists it ([`orbiters_n4n0_core::menu::Menu::share_folder`]). Nothing goes before the person's Share.
+    fn share_capture(&mut self, dir: &std::path::Path, snap: &Snapshot) {
+        self.open_page(Target::History, snap);
+        let folder = dir.to_string_lossy().into_owned();
+        let host = &mut self.stage.host;
+        let effects = host.menu.share_folder(&folder);
+        host.effects(effects, snap, &self.backend);
+        host.dirty = true;
+    }
+
     fn open_page(&mut self, target: Target, snap: &Snapshot) {
         let title = match target {
             Target::YouTube => "YouTube",
@@ -2158,8 +2169,9 @@ impl Panels {
         // The sheet's back has the same hole as the page on it: page units to its own, the page lying 52 under its top.
         let hole = self.stage.worlds.as_ref().filter(|_| self.facts.sheet == Some(Sheet::Worlds)).and_then(|w| w.small_hole());
         let hole = hole.map(|h| egui::Rect::from_min_max(pos2(h.min.x * 0.6875, h.min.y * 0.6875 + panels::SHEET_HEAD), pos2(h.max.x * 0.6875, h.max.y * 0.6875 + panels::SHEET_HEAD)));
-        if showing != self.facts.view_showing || said != self.facts.view_said || status.small != self.facts.view_small || hole != self.facts.sheet_hole {
+        if showing != self.facts.view_showing || said != self.facts.view_said || status.small != self.facts.view_small || hole != self.facts.sheet_hole || status.current_local != self.facts.view_dir {
             self.facts.view_showing = showing;
+            self.facts.view_dir = status.current_local.clone();
             self.facts.view_said = said;
             self.facts.view_small = status.small;
             self.facts.sheet_hole = hole;
@@ -2923,6 +2935,8 @@ impl Panels {
             bloomed: self.facts.bloomed,
             hint: self.facts.hint,
             view_showing: self.facts.view_showing,
+            view_dir: self.facts.view_dir.clone(),
+            gallery_pointed: self.facts.gallery_pointed,
             invite_chip: self.invited.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(6)).map(|(place, _)| {
                 let state = if menu.invite_waiting {
                     panels::InviteChip::Asking
@@ -3112,6 +3126,17 @@ impl Panels {
         let mut on_zone = None;
         self.header_pointer = on.filter(|(at, _)| self.list.get(*at).is_some_and(|p| p.zone == Zone::SheetBack)).map(|(_, p)| p);
         self.sheet_pointer = on.filter(|(at, _)| *at == count).map(|(_, p)| p);
+        // The gallery's tile a laser is on, in a headset: its 3D picture's buttons come on it (batch 1201 B).
+        let tile = self
+            .sheet_pointer
+            .filter(|_| sheet == Some(Sheet::Pictures) && self.worlds_here && !desktop && self.facts.opened.is_none() && self.facts.gallery_set.is_none() && !stale)
+            .and_then(|p| panels::gallery_tile_at(&self.facts, p));
+        if tile != self.facts.gallery_pointed {
+            self.facts.gallery_pointed = tile;
+            if let Some(panel) = self.takeover.as_mut() {
+                panel.dirty = true;
+            }
+        }
         if let (Some(from), Some(p), Some(view)) = (self.turning, self.sheet_pointer, &self.sheet_view) {
             view.turn(p.x - from.x, p.y - from.y);
             self.turning = Some(p);
@@ -3645,6 +3670,29 @@ impl Panels {
                     panels::RecentKind::Capture | panels::RecentKind::Picture => {
                         self.open_tile(n, snap);
                     }
+                }
+            }
+            // A 3D picture's buttons on its tile (batch 1201 B): around the person or small, as the 3D worlds' page asks (the way first,
+            // then the capture); Share to … on N4N0's History on the sheet; Hide.
+            Action::Tile(n, act) => {
+                let Some(recent) = self.recents.tile(n).filter(|r| r.kind() == panels::RecentKind::Capture && self.worlds_here && !self.facts.desktop) else { return };
+                let (key, name, changed) = (recent.key.clone(), shown_title(&recent.title), recent.modified);
+                let showing = panels::tile_showing(&self.facts, n);
+                match act {
+                    panels::TileAct::Around | panels::TileAct::Small => {
+                        let small = act == panels::TileAct::Small;
+                        self.local_asked.push(super::worlds::Relayed::View(super::worlds::panel::Action::Small(small)));
+                        if !showing {
+                            self.local_asked.push(super::worlds::Relayed::ShowLocal { dir: key, name, changed });
+                        }
+                    }
+                    panels::TileAct::Share => self.share_capture(&key, snap),
+                    panels::TileAct::Hide if showing => {
+                        if let Some(worlds) = self.stage.worlds.as_mut() {
+                            worlds.hide_view();
+                        }
+                    }
+                    panels::TileAct::Hide => out.clicked = false,
                 }
             }
             Action::Filter(filter) => {

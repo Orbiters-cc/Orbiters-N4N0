@@ -795,6 +795,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut input_log = vr_log::Every::default();
     // Whose stick VRChat does not get, while it moves in a 3D capture or flips captures (K-small-stick).
     let mut stick_take = actions::StickTake::default();
+    // The pane beside a small 3D view (batch 1201 B): a hand whose laser is on it has its trigger taken from VRChat while it stays there, by
+    // the panels' own rules (`orbit::block`), with the same watch should the loop hang with it taken.
+    let mut pane_block = orbit::block::Block::default();
+    let mut pane_stuck: Option<orbit::block::Stuck> = None;
     let mut world_motion = world_motion::WorldMotion::new();
     let mut painter = painter();
     let mut presenter = Presenter::new(&steamvr);
@@ -851,6 +855,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     loop {
         let turn = Instant::now();
         let mut part = turn;
+        let mut pane_seen = false;
         t.menu.worlds.view.input_turn(turn);
         if client.should_close() {
             vr_log::line(&format!("overlay: its link to the service ended: {}", client.ended_because().unwrap_or_else(|| "no reason given".into()))); // i18n: not shown (a log's line)
@@ -1165,8 +1170,22 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                     vr_log::line(&format!("small input: read {} sticks {:?} moves {:?} grips {grabs:?} menu hand {menu_hand:?} pointing {pointing:?} pointed stick {:?} taken {:?}", read.is_some(), sticks, moves, pointed.map(|p| p.1), actions.sticks_taken())); // i18n: not shown (a log's line)
                 }
                 t.menu.worlds.small_input(lasers, grabs, sticks, moves, pointed);
-                t.menu.worlds.small_tools(lasers, actions.orbit_triggers(&steamvr, [false; 2]));
+                // Read through what took them at this read, whoever did: the pane's hand reads its own trigger there.
+                let triggers = actions.orbit_triggers(&steamvr, actions.blocked_active());
+                let on_pane = t.menu.worlds.small_pane_hands(lasers);
+                pane_block.step(std::array::from_fn(|h| orbit::block::HandNow { on_panel: on_pane[h], trigger: triggers[h] }), true);
+                pane_seen = true;
+                t.menu.worlds.small_tools(lasers, triggers);
             }
+        }
+        // Nothing small showing (or no panels around VRChat's): nothing of the pane's is taken, at once.
+        if !pane_seen {
+            pane_block.release();
+        }
+        actions.set_pane_block(pane_block.blocked());
+        let pane_taking = pane_block.blocked() != [false; 2];
+        if pane_taking || pane_stuck.is_some() {
+            pane_stuck.get_or_insert_with(orbit::block::Stuck::start).beat(pane_taking);
         }
         // VRChat's world moving through the play space (the sticks, VRChat's speeds, jumps): a 3D capture stays where it is in it
         // (`world_motion`). It moves with a menu up too: a capture shown from these menus goes when they close, so holding it still then

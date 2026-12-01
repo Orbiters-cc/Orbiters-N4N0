@@ -1,0 +1,22 @@
+{
+  "A package change of this project is running: Unity opens once it ends.": "Hay un cambio de paquetes de este proyecto en curso: Unity se abre en cuanto termine.",
+  "Unity is not stuck any more: it was left open.": "Unity ya no está bloqueado: se dejó abierto.",
+  "Unity is still closing. Try again in a moment.": "Unity todavía se está cerrando. Vuelve a intentarlo en un momento.",
+  "Unity stopped responding while opening {name}. Orbiters closed it and is opening the project again.": "Unity dejó de responder al abrir {name}. Orbiters lo cerró y está abriendo el proyecto de nuevo.",
+  "Cancelled: the packages were not changed.": "Cancelado: los paquetes no se cambiaron.",
+  "Unity is still opening this project: the packages were not changed. Try again once it is open.": "Unity todavía está abriendo este proyecto: los paquetes no se cambiaron. Vuelve a intentarlo cuando esté abierto.",
+  "Cancelled: Unity was not opened.": "Cancelado: Unity no se abrió.",
+  "A package change of this project is still running: Unity was not opened. Try again once it ends.": "Un cambio de paquetes de este proyecto sigue en curso: Unity no se abrió. Vuelve a intentarlo cuando termine.",
+  "Close Unity and open again": "Cerrar Unity y volver a abrir",
+  "Show Unity's log": "Mostrar el registro de Unity",
+  "Closing Unity and opening the project again…": "Cerrando Unity y abriendo el proyecto de nuevo…",
+  "Unity never showed its window, so nothing is lost.": "Unity nunca mostró su ventana, así que no se pierde nada.",
+  "Unity got stuck again while opening this project": "Unity se volvió a bloquear al abrir este proyecto",
+  "Orbiters already closed it once and opened the project again. Its log may say why: the last lines are where it stopped. You can leave it, or close it and try once more.": "Orbiters ya lo cerró una vez y volvió a abrir el proyecto. Su registro puede decir por qué: las últimas líneas muestran dónde se detuvo. Puedes dejarlo así, o cerrarlo e intentarlo una vez más.",
+  "Unity stopped responding while opening this project": "Unity dejó de responder al abrir este proyecto",
+  "It has shown only its splash for minutes without working or writing to its log. Closing it loses nothing: it never opened the project.": "Lleva minutos mostrando solo su pantalla de inicio, sin trabajar ni escribir en su registro. Cerrarlo no pierde nada: nunca llegó a abrir el proyecto.",
+  "Waiting for Unity to finish opening this project": "Esperando a que Unity termine de abrir este proyecto",
+  "The package change runs by itself once Unity's window is up: packages changed while Unity loads them can leave it stuck.": "El cambio de paquetes se hace solo en cuanto aparezca la ventana de Unity: cambiar paquetes mientras Unity los carga puede dejarlo bloqueado.",
+  "Waiting for the package change to end": "Esperando a que termine el cambio de paquetes",
+  "Unity opens this project by itself once the change is over.": "Unity abre este proyecto solo cuando termine el cambio."
+}

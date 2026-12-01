@@ -18,6 +18,8 @@ pub(super) enum ProjectAct {
     Open,
     /// Open in Unity already: its window to the front, quit (Unity asks to save), ended (after the panel's confirmation).
     ShowUnity,
+    /// Unity stuck while opening the project: closed and the project opened again.
+    ReopenStuck,
     SaveExit,
     Kill,
     Add,
@@ -36,6 +38,9 @@ pub(super) fn project_items(state: &State, project: &Project, opening: bool) -> 
     let mut acts = Vec::new();
     if opening {
         let session = state.session(&project.path);
+        if let orbiters_projects::starting::Verdict::Stuck { .. } = state.verdict(&project.path) {
+            acts.push((Item::new(tr("Close Unity and open again")).icon(icons::ARROW_COUNTER_CLOCKWISE), ProjectAct::ReopenStuck));
+        }
         if project.registered && session.open() {
             acts.push((Item::new(tr("Show in Unity")).icon(icons::ARROW_SQUARE_OUT), ProjectAct::ShowUnity));
             if matches!(session, orbiters_projects::editor::Session::Open { .. }) {
@@ -98,6 +103,13 @@ pub(super) fn project_act(ctx: &egui::Context, cx: &mut Cx, state: &mut State, p
             state.open_unity(ctx, project, false);
         }
         ProjectAct::ShowUnity => state.show_editor(ctx, project),
+        // Said in the panel, where the project opens.
+        ProjectAct::ReopenStuck => {
+            if let orbiters_projects::starting::Verdict::Stuck { pid, .. } = state.verdict(&project.path) {
+                state.reopen_stuck(ctx, project, pid);
+            }
+            state.open(ctx, project.path.clone());
+        }
         ProjectAct::SaveExit => state.save_and_exit(ctx, project),
         // Its confirmation is the panel's: the project opens there, Kill asking first.
         ProjectAct::Kill => {

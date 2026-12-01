@@ -603,6 +603,7 @@ pub mod translate;
 pub mod travel;
 pub mod vrchat_data;
 pub mod vrchat_login;
+mod vrchat_devices;
 mod vrchat_kept;
 mod vrchat_scope;
 pub mod camera_tools;
@@ -826,6 +827,8 @@ impl Controller {
         self.start_calls();
         self.start_avatar_gun();
         self.start_devices();
+        // Every end of a VRChat session told to the diagnostics, whatever the switches say (sync 1130 S).
+        self.start_vrchat_diagnostics();
         self.start_shared_view();
         self.start_updates();
     }
@@ -971,6 +974,10 @@ impl Controller {
         }
         // My devices: invites that arrived here go to the member's other devices.
         self.devices_observe(&previous, &s);
+        // VRChat across devices (sync 1130 S): an invite, a request or a boop told once on this device.
+        if !orbiters_core::slice::Slice::same(&previous.launcher, &s.launcher) {
+            self.vrchat_arrivals(&s);
+        }
     }
 
     pub(crate) fn update<R>(&self, f: impl FnOnce(&mut Snapshot) -> R) -> R {

@@ -129,3 +129,6 @@ crates/orbiters-projects/src/unity_install/tests.rs
 crates/orbiters-sync
 crates/orbiters-desktop/src/controller/devices_tests.rs
 crates/orbiters-desktop/src/controller/devices_pictures_tests.rs
+# VRChat across the member's devices (sync 1130 S): its tests' made-up devices and accounts.
+crates/orbiters-desktop/src/controller/vrchat_devices_tests.rs
+crates/orbiters-desktop/src/controller/vrchat_devices_e2e.rs

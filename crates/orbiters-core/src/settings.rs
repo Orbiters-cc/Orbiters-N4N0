@@ -272,6 +272,10 @@ pub struct ExperimentalSettings {
     /// Pictures and 3D pictures of the member's other devices in Photos & captures, over the direct link only (stream P,
     /// crate `orbiters-pictures`): off, and not shown in Settings. Needs `device_link` on too.
     pub device_pictures: bool,
+    /// VRChat across the member's own devices (sync 1130 S): a device without a VRChat session gets one from another of them
+    /// (with the person's consent there), and one of them holds VRChat's events for the others. Needs `device_link`; off, and
+    /// not shown in Settings, until it was reviewed.
+    pub vrchat_devices: bool,
 }
 
 /// The sound devices Windows uses by default while SteamVR runs: set for all three of Windows' roles (console,

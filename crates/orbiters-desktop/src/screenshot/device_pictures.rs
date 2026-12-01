@@ -47,7 +47,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     member.account.state = crate::state::AccountState::SignedIn { username: "SampleMember".into() };
     member.settings.devices.sync = true;
     member.settings.devices.keep_copies = true;
-    let shown = |name: &str| Shown { id: name.into(), name: name.into(), platform: "windows".into(), link: None };
+    let shown = |name: &str| Shown { id: name.into(), name: name.into(), platform: "windows".into(), link: None, ..Default::default() };
     let status = |mirror: MirrorView| Status {
         state: State::Member,
         generation: 1,

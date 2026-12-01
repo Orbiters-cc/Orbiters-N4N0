@@ -914,3 +914,6 @@ mod link;
 /// The other devices' pictures (stream P) on these devices: `devices_pictures_tests.rs`.
 #[path = "devices_pictures_tests.rs"]
 mod pictures;
+/// VRChat across these devices (sync 1130 S): `vrchat_devices_e2e.rs`.
+#[path = "vrchat_devices_e2e.rs"]
+mod vrchat_e2e;

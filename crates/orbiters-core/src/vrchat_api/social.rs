@@ -125,6 +125,49 @@ impl Client {
         self.request("invites", "POST", format!("{BASE}/users/{}/boop", encode(user)), None, Some(body)).map(drop)
     }
 
+    /// Invites `user` to the instance `location` (`wrld_…:…`) the account is in (`inviteUser`, `POST /invite/{userId}`, body
+    /// `InviteRequest`: `instanceId`, and `messageSlot` for one of the account's saved invite messages).
+    pub fn invite(&mut self, user: &str, location: &str, slot: Option<u8>) -> Result<()> {
+        self.authenticated()?;
+        if !crate::vrchat_accounts::is_user_id(user) {
+            return Err(Error::NotFound);
+        }
+        let body = invite_body(location, slot)?;
+        self.request("invites", "POST", format!("{BASE}/invite/{}", encode(user)), None, Some(body)).map(drop)
+    }
+
+    /// [`Client::request_invite`] with one of the account's saved request messages (`requestSlot`).
+    pub fn request_invite_saying(&mut self, user: &str, slot: u8) -> Result<()> {
+        self.authenticated()?;
+        if !crate::vrchat_accounts::is_user_id(user) || slot >= SLOTS {
+            return Err(Error::NotFound);
+        }
+        let body = serde_json::json!({ "requestSlot": slot }).to_string();
+        self.request("invites", "POST", format!("{BASE}/requestInvite/{}", encode(user)), None, Some(body)).map(drop)
+    }
+
+    /// The account's own saved messages of a kind (`getInviteMessages`, `GET /message/{userId}/{messageType}`): twelve
+    /// `InviteMessage`s, each with its slot, its text and how long until it may change again.
+    pub fn saved_messages(&mut self, kind: MessageKind) -> Result<Vec<SavedMessage>> {
+        self.authenticated()?;
+        let me = self.own_id()?;
+        let r = self.get("invites", &format!("/message/{}/{}", encode(&me), kind.path()))?;
+        Ok(list(&r.body)?.iter().filter_map(SavedMessage::of).collect())
+    }
+
+    /// Writes `text` into the account's own saved message `slot` of a kind (`updateInviteMessage`, `PUT
+    /// /message/{userId}/{messageType}/{slot}`, body `UpdateInviteMessageRequest`); VRChat lets each slot change once an hour.
+    pub fn write_saved_message(&mut self, kind: MessageKind, slot: u8, text: &str) -> Result<Vec<SavedMessage>> {
+        self.authenticated()?;
+        let me = self.own_id()?;
+        if slot >= SLOTS || text.trim().is_empty() || text.chars().count() > crate::social::MESSAGE_MAX {
+            return Err(Error::NotFound);
+        }
+        let body = serde_json::json!({ "message": text }).to_string();
+        let r = self.request("invites", "PUT", format!("{BASE}/message/{}/{}/{slot}", encode(&me), kind.path()), None, Some(body))?;
+        Ok(list(&r.body)?.iter().filter_map(SavedMessage::of).collect())
+    }
+
     /// An inventory template's picture (`getInventoryTemplate`): what an `iconFrame` / `nameplateEffect` id is drawn
     /// with ([`decoration_picture`]); `NotFound` when it names none.
     pub fn inventory_template_picture(&mut self, id: &str) -> Result<String> {
@@ -241,6 +284,85 @@ pub fn own_profile_body(edit: &crate::launcher::ProfileEdit) -> Result<Value> {
     })
 }
 
+/// The saved messages of a kind VRChat keeps for an account.
+pub const SLOTS: u8 = 12;
+
+/// Which of an account's saved messages: those an invite carries, those an invite request carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MessageKind {
+    Invite,
+    Request,
+}
+
+impl MessageKind {
+    fn path(self) -> &'static str {
+        match self {
+            MessageKind::Invite => "message",
+            MessageKind::Request => "request",
+        }
+    }
+}
+
+/// One of the account's saved messages.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SavedMessage {
+    pub slot: u8,
+    pub text: String,
+    /// Minutes until VRChat lets it change again (0: now).
+    pub cooldown_minutes: u32,
+    /// VRChat says it can be changed at all.
+    pub can_change: bool,
+}
+
+impl SavedMessage {
+    fn of(v: &Value) -> Option<Self> {
+        let slot = v.get("slot")?.as_u64().filter(|s| *s < SLOTS as u64)? as u8;
+        Some(SavedMessage {
+            slot,
+            text: v.get("message").and_then(Value::as_str).unwrap_or_default().to_string(),
+            cooldown_minutes: v.get("remainingCooldownMinutes").and_then(Value::as_u64).unwrap_or(0).min(u32::MAX as u64) as u32,
+            can_change: v.get("canBeUpdated").and_then(Value::as_bool).unwrap_or(true),
+        })
+    }
+}
+
+/// How a message goes with an invite or a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    /// A saved message says it already.
+    Use(u8),
+    /// It is written into this saved message first (the one changed longest ago of those VRChat lets change now).
+    Write(u8),
+    /// Every saved message changed within the hour: the soonest may change in this many minutes.
+    Wait(u32),
+}
+
+/// Where `text` goes among the account's saved messages: one that says it already, else the last one VRChat lets change
+/// now (the first ones are the ones people pick in the game, VRChat's defaults among them), else how long to wait.
+pub fn choose_slot(saved: &[SavedMessage], text: &str) -> Slot {
+    let text = text.trim();
+    if let Some(m) = saved.iter().find(|m| m.text.trim() == text) {
+        return Slot::Use(m.slot);
+    }
+    if let Some(m) = saved.iter().filter(|m| m.can_change && m.cooldown_minutes == 0).max_by_key(|m| m.slot) {
+        return Slot::Write(m.slot);
+    }
+    Slot::Wait(saved.iter().filter(|m| m.can_change).map(|m| m.cooldown_minutes).min().unwrap_or(60).max(1))
+}
+
+/// The body of an invite: the instance VRChat's link names (`wrld_…:…`), and a saved message's slot.
+pub fn invite_body(location: &str, slot: Option<u8>) -> Result<String> {
+    let Some((world, instance)) = location.split_once(':') else { return Err(Error::NotFound) };
+    if !crate::vrchat_launch::is_destination(world, instance) || slot.is_some_and(|s| s >= SLOTS) {
+        return Err(Error::NotFound);
+    }
+    let mut body = serde_json::json!({ "instanceId": location });
+    if let Some(slot) = slot {
+        body["messageSlot"] = slot.into();
+    }
+    Ok(body.to_string())
+}
+
 /// The boop's body: only VRChat's default emoji ids (`default_…`, `DefaultEmojiID`) are sent; no emoji, `{}`.
 pub fn boop_body(emoji: Option<&str>) -> Result<String> {
     match emoji {
@@ -355,6 +477,46 @@ mod tests {
                 ("PUT".into(), "/auth/user/notifications/not_1/hide".into(), None),
             ]
         );
+    }
+
+    #[test]
+    fn invites_and_messages_go_to_the_specs_paths_with_the_specs_bodies() {
+        let place = "wrld_11111111-1111-1111-1111-111111111111:12345~hidden(usr_test)~region(eu)";
+        let saved = r#"[{"slot":0,"message":"Come hang out","remainingCooldownMinutes":0,"canBeUpdated":true},{"slot":11,"message":"old","remainingCooldownMinutes":12,"canBeUpdated":true}]"#;
+        let (mut c, seen) = client(&[(200, "{}"), (200, "{}"), (200, "{}"), (200, saved), (200, saved)]);
+        c.invite(A, place, Some(3)).unwrap();
+        c.invite(A, place, None).unwrap();
+        c.request_invite_saying(A, 11).unwrap();
+        let got = c.saved_messages(MessageKind::Request).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[1].slot, got[1].cooldown_minutes), (11, 12));
+        c.write_saved_message(MessageKind::Invite, 11, "see you there").unwrap();
+        assert!(c.invite(A, "not a place", None).is_err(), "nothing sent for a text that is no instance");
+        assert!(c.write_saved_message(MessageKind::Invite, 12, "x").is_err());
+        assert!(c.write_saved_message(MessageKind::Invite, 1, &"x".repeat(65)).is_err());
+        let seen = seen.lock().unwrap();
+        let got: Vec<(String, String, Option<String>)> = seen.iter().map(|(m, u, b)| (m.clone(), u.trim_start_matches(BASE).to_string(), b.clone())).collect();
+        assert_eq!(
+            got,
+            [
+                ("POST".into(), format!("/invite/{A}"), Some(format!(r#"{{"instanceId":"{place}","messageSlot":3}}"#))),
+                ("POST".into(), format!("/invite/{A}"), Some(format!(r#"{{"instanceId":"{place}"}}"#))),
+                ("POST".into(), format!("/requestInvite/{A}"), Some(r#"{"requestSlot":11}"#.into())),
+                ("GET".into(), "/message/usr_test/request".into(), None),
+                ("PUT".into(), "/message/usr_test/message/11".into(), Some(r#"{"message":"see you there"}"#.into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_message_takes_the_saved_one_that_says_it_else_the_last_free_one() {
+        let m = |slot: u8, text: &str, cooldown: u32| SavedMessage { slot, text: text.into(), cooldown_minutes: cooldown, can_change: true };
+        let saved = vec![m(0, "Come hang out", 0), m(1, "Busy, later", 0), m(10, "x", 0), m(11, "y", 30)];
+        assert_eq!(choose_slot(&saved, " Busy, later "), Slot::Use(1));
+        assert_eq!(choose_slot(&saved, "new words"), Slot::Write(10), "the last that may change now, never the first ones first");
+        let cooling = vec![m(0, "a", 40), m(1, "b", 5)];
+        assert_eq!(choose_slot(&cooling, "new"), Slot::Wait(5));
+        assert_eq!(choose_slot(&[], "new"), Slot::Wait(60));
     }
 
     #[test]

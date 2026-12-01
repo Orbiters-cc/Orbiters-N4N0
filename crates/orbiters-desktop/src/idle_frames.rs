@@ -35,7 +35,7 @@ const PAGES: [(&str, Page); 10] = [
     ("home", Page::Home),
     (STATES, Page::Home),
     (CONNECTING, Page::Home),
-    ("n4n0", Page::N4n0),
+    ("social", Page::Social),
     ("projects", Page::Projects),
     ("sessions", Page::Sessions),
     ("worlds", Page::Worlds),

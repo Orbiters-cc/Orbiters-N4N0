@@ -64,6 +64,8 @@ pub struct State {
     appearance: super::appearance::State,
     /// Beta feedback: the menu mismatch buttons and their reports.
     beta: super::beta_feedback::State,
+    /// The N4N0 tab's cards, here since the tab became Social (batch 1201 D): the avatar gun's picker.
+    n4n0: super::n4n0::State,
     /// The sub-tab shown: kept while the app runs, whatever page is visited in between.
     group: Group,
     /// When it was chosen (its cards enter from then), and how many times one was.
@@ -123,6 +125,11 @@ struct Jump {
 
 impl State {
     /// Ends the mic test (leaving the page).
+    /// The N4N0 tab's cards shown here (batch 1201 D): the avatar gun's picker.
+    pub fn n4n0_mut(&mut self) -> &mut super::n4n0::State {
+        &mut self.n4n0
+    }
+
     pub fn stop_mic_test(&mut self) {
         self.mic = MicTest::default();
         self.ears_mic = MicTest::default();
@@ -718,6 +725,10 @@ fn group_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, draf
     }
     let _ = &card_of;
     light(ui, state, &cards, &rows, &controls, now);
+    if state.group == Group::N4n0 {
+        let ctx = ui.ctx().clone();
+        super::n4n0::over_page(&ctx, cx, &mut state.n4n0);
+    }
 }
 
 /// Above a sub-tab, the setting the search opened in it: where it is, and a cross. True when it is dismissed.
@@ -850,6 +861,8 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
             if open_here(cx).lets(registry::Gate::AvatarGunChanged) {
                 apply |= place(&mut m, c, 4, super::avatar_gun::TITLE, |ui| super::settings_n4n0::avatar_gun_card(ui, cx, 4, draft));
             }
+            // What the N4N0 tab showed, under the settings (batch 1201 D: the tab is Social now).
+            super::n4n0::cards(&mut m, cx, &mut state.n4n0, 4);
         }
         Group::Voice => {
             apply |= place(&mut m, c, 1, mark("Assistant"), |ui| super::settings_n4n0::assistant_card(ui, cx, 1, draft));

@@ -2972,6 +2972,9 @@ impl Controller {
             }
             Action::RequestInvite { to } => Some(self.launcher_send(false, &to, None, account)),
             Action::Boop { to, emoji } => Some(self.launcher_send(true, &to, emoji.as_deref(), account)),
+            // Social (batch 1201 D): an invite into the instance the account is in, a request with its message.
+            Action::Invite { to, message } => Some(self.launcher_invite_with(&to, true, message.as_deref(), account)),
+            Action::RequestInviteSaying { to, message } => Some(self.launcher_invite_with(&to, false, Some(&message), account)),
             Action::As { .. } => Some(changed_account()),
             Action::OpenProfile { id } => {
                 self.launcher_profile(&id, account);
@@ -3955,7 +3958,12 @@ impl Controller {
             if boop { c.boop(to, emoji) } else { c.request_invite(to) }
         };
         let notice = match sent {
-            Ok(()) => Notice::Sent { to: to.into(), action: if boop { SentKind::Boop } else { SentKind::RequestInvite } },
+            Ok(()) => {
+                // Social's history of this friend (batch 1201 D).
+                let kind = if boop { orbiters_core::social::Kind::Boop { emoji: emoji.map(str::to_string) } } else { orbiters_core::social::Kind::Request { message: String::new() } };
+                self.social_sent(account, to, kind);
+                Notice::Sent { to: to.into(), action: if boop { SentKind::Boop } else { SentKind::RequestInvite } }
+            }
             Err(e) => {
                 // Not sent (refused or never left): the person may try again at once. A maybe-sent keeps its cool-down.
                 if !matches!(e, Error::OutcomeUnknown) {
@@ -3967,6 +3975,94 @@ impl Controller {
         let cooldowns = self.launcher.locked().cooldowns.clone();
         self.publish_launcher(&session.by, |l| cooldowns.mark(&mut l.friends, now()));
         notice
+    }
+
+    /// Social (batch 1201 D): an invite into the instance the account is in now, or an invite request, carrying `message`
+    /// in one of VRChat's twelve saved messages of that kind: one that says it already, else the last VRChat lets change now
+    /// (written first), else nothing is sent and the person is told how long to wait. A request keeps the request's
+    /// cool-down. Only with the press's account, checked under the lock the send takes.
+    fn launcher_invite_with(&self, to: &str, invite: bool, message: Option<&str>, account: Option<&str>) -> Notice {
+        use orbiters_core::vrchat_api::{choose_slot, MessageKind, Slot};
+        let kind = if invite { SentKind::Invite } else { SentKind::RequestInvite };
+        let failed = |text: String| Notice::Failed { to: to.into(), action: kind, text };
+        let (session, account) = match (self.launcher_sender(account), account) {
+            (Ok(session), Some(account)) => (session, account),
+            (Err(Notice::Error(text)), _) => return failed(text),
+            (Err(notice), _) => return notice,
+            (Ok(_), None) => return failed(tr("This list is of another VRChat account now: nothing was sent.").into()),
+        };
+        let location = if invite {
+            match super::social::own_instance(&self.view()) {
+                Some(location) => Some(location),
+                None => return failed(tr("You're in no instance VRChat can invite to now: join one, then invite.").into()),
+            }
+        } else {
+            None
+        };
+        let message = message.map(orbiters_core::social::message).filter(|m| !m.is_empty());
+        let at = now();
+        if !invite {
+            if let Err(until) = self.launcher.locked().cooldowns.take(false, to, at) {
+                return Notice::CoolingDown { to: to.into(), until };
+            }
+        }
+        let release = |me: &Self| {
+            if !invite {
+                me.launcher.locked().cooldowns.release(false, to);
+            }
+        };
+        let sent = {
+            let mut c = session.client.locked();
+            if c.signed_in_user_id() != Some(account) {
+                drop(c);
+                release(self);
+                return failed(tr("This list is of another VRChat account now: nothing was sent.").into());
+            }
+            let slot = match &message {
+                None => Ok(None),
+                Some(text) => {
+                    let kind = if invite { MessageKind::Invite } else { MessageKind::Request };
+                    match c.saved_messages(kind).map(|saved| choose_slot(&saved, text)) {
+                        Ok(Slot::Use(slot)) => Ok(Some(slot)),
+                        Ok(Slot::Write(slot)) => c.write_saved_message(kind, slot, text).map(|_| Some(slot)),
+                        Ok(Slot::Wait(minutes)) => {
+                            drop(c);
+                            release(self);
+                            return failed(tr!("VRChat lets each of your 12 saved messages change once an hour, and they all changed lately: try again in {minutes} min, or send it without a message.", minutes = minutes));
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+            };
+            slot.and_then(|slot| match (invite, slot, &location) {
+                (true, slot, Some(location)) => c.invite(to, location, slot),
+                (false, Some(slot), _) => c.request_invite_saying(to, slot),
+                _ => c.request_invite(to),
+            })
+        };
+        match sent {
+            Ok(()) => {
+                let text = message.unwrap_or_default();
+                let entry = if invite {
+                    let world = self.view().vrchat.world.world_name.clone().unwrap_or_default();
+                    orbiters_core::social::Kind::Invite { world, location: location.unwrap_or_default(), message: text }
+                } else {
+                    orbiters_core::social::Kind::Request { message: text }
+                };
+                self.social_sent(account, to, entry);
+                if !invite {
+                    let cooldowns = self.launcher.locked().cooldowns.clone();
+                    self.publish_launcher(&session.by, |l| cooldowns.mark(&mut l.friends, now()));
+                }
+                Notice::Sent { to: to.into(), action: kind }
+            }
+            Err(e) => {
+                if !matches!(e, Error::OutcomeUnknown) {
+                    release(self);
+                }
+                failed(error_text(&e))
+            }
+        }
     }
 
     fn launcher_profile(&self, id: &str, account: Option<&str>) {

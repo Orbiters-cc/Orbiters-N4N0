@@ -19,7 +19,7 @@
 mod cards;
 pub mod layout;
 pub mod morph;
-mod panel;
+pub(crate) mod panel;
 #[cfg(test)]
 mod tests;
 
@@ -676,6 +676,19 @@ impl ChatBar {
         if enter {
             self.send(ctl, snap);
         }
+    }
+
+    /// Social's composer (batch 1201 D): `text` said to N4N0 as typed in the bar, the chat staying where it is (Social shows
+    /// the conversation itself).
+    pub fn ask(&mut self, ctl: &Ctl, snap: &Snapshot, text: &str) -> bool {
+        let text = text.trim().to_string();
+        if text.is_empty() || snap.n4n0.thinking || gate(snap) != Gate::Ready {
+            return false;
+        }
+        self.follow = true;
+        self.log = false;
+        ctl.n4n0(N4n0Command::Ask { text, stamp: self.stamp() });
+        true
     }
 
     /// Sends what is typed (not while N4N0 still answers the last one, as the runtime would refuse it).

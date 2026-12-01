@@ -107,5 +107,5 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     scenarios.push(scene("r21-no-results", Page::Settings, 90));
     // Lit at its brightest: half a second after it was chosen.
     scenarios.push(scene("r21-jump", Page::Settings, 60));
-    scenarios.push(scene("r21-n4n0-page", Page::N4n0, 90));
+    scenarios.push(scene("r21-n4n0-page", Page::Social, 90));
 }

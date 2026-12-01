@@ -310,6 +310,10 @@ pub enum ToService {
     FriendWatch {
         command: crate::controller::friend_watch::Command,
     },
+    /// Social: an instances history asked for, or put away.
+    Social {
+        command: crate::controller::social::Command,
+    },
     /// My devices: a press (the code, joining, adding, removing, leaving, answering a start over), on the view of its generation.
     Devices {
         command: crate::devices::Command,

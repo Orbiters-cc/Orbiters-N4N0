@@ -29,6 +29,7 @@ pub mod avatar_gun_sheet;
 pub mod social_sheet;
 pub use social_sheet::{SocialButton, SocialFacts, SocialKey, SocialState};
 pub use avatar_gun_sheet::GunFacts;
+pub mod public_avatars_sheet;
 pub use history_sheet::HistoryFacts;
 pub use share_sheet::{ChooserRow, ChooserView, ShareView};
 pub use booster_sheet::{booster_level_at, BoosterFacts, BoosterPick};
@@ -214,6 +215,21 @@ pub enum Action {
     AvatarGun,
     AvatarGunPick(usize),
     AvatarGunRetry,
+    /// Public Avatars ([`public_avatars_sheet`]): the sheet; an avatar pressed (its place in the page's tiles); a list's Show
+    /// more; Try again; the search field; a key of its keyboard (space included), Backspace, Search; the platform and rank
+    /// chips; Equip.
+    PublicAvatars,
+    PublicAvatarPick(usize),
+    PublicAvatarMore(crate::public_avatars::Kind),
+    PublicAvatarRetry,
+    PublicAvatarField,
+    PublicAvatarKey(char),
+    PublicAvatarBackspace,
+    PublicAvatarClear,
+    PublicAvatarDone,
+    PublicAvatarPlatform,
+    PublicAvatarRank,
+    PublicAvatarEquip,
     /// Live translation's sheet.
     Translate,
     /// The sheet of settings for these menus, and something chosen on it.
@@ -403,6 +419,8 @@ pub enum Sheet {
     VideoHistory,
     /// The avatar gun's picker: the avatars of the account's favourite lists.
     AvatarGun,
+    /// Public Avatars: a gallery of public avatars to wear.
+    PublicAvatars,
     /// Social (batch 1201 D): the conversations, one open, their instances.
     Social,
 }
@@ -800,6 +818,8 @@ pub struct Facts {
     /// Social's window and the quick menu's row over Now playing (batch 1201 D).
     pub social: SocialFacts,
     pub can_avatar_gun: bool,
+    /// Public Avatars' page ([`public_avatars_sheet`]).
+    pub public_avatars: public_avatars_sheet::AvatarsFacts,
     /// Talking with N4N0: where it stands, the conversation (whether the person said it, what was said), what N4N0 says right now, and how to call it by name when that is on.
     pub talk: TalkNow,
     /// Listening by itself (it hears when the person starts and stops), or by the button (F24).
@@ -1140,6 +1160,13 @@ pub enum Look {
     AvatarGunTile(usize),
     AvatarGunRetry,
     AvatarGunConnect,
+    /// Public Avatars ([`public_avatars_sheet`]): an avatar's tile, the search field, a chip, a key, a button (its action
+    /// says which).
+    PublicAvatarTile(usize),
+    PublicAvatarField,
+    PublicAvatarChip,
+    PublicAvatarKey,
+    PublicAvatarButton,
     HistoryRow(usize),
     HistoryCopy(usize),
     HistoryDrop(usize),
@@ -1463,6 +1490,8 @@ fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
     small.push((Action::Page(Target::WorldFeedback), icons::HEART, tr("World feedback")));
     // No QR code here (REQUEST15 item 2): reading one needs VRChat's camera open already, so it is a tile beside the camera, and only there.
     small.push((Action::Page(Target::Suggest), icons::CHAT_TEARDROP_TEXT, tr("Suggest")));
+    // Public avatars to wear (batch 1201 E).
+    small.push((Action::PublicAvatars, icons::PERSON_ARMS_SPREAD, tr(crate::public_avatars::TITLE)));
     // VRChat's cache, cleaned without starting VRChat (batch 1201 C), where VRChat runs on this computer.
     if orbiters_core::osc::VRCHAT_RUNS_HERE {
         small.push((Action::CleanCache, icons::BROOM, tr_ctx("tile", "VRChat cache")));
@@ -1867,7 +1896,9 @@ fn hide_view_gap(facts: &Facts) -> f32 {
 pub fn sheet_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
     let mut items = sheet_page_items(sheet, facts);
     if let Some((top, track, _)) = scroll_bar(sheet, facts) {
-        items.push(Item { action: Action::ScrollBar, rect: r(1024.0 - SCROLL_BAR_GRAB, top, SCROLL_BAR_GRAB, track), look: Look::ScrollBar });
+        // Public Avatars' list is its left part: its bar between it and the side pane.
+        let x = if sheet == Sheet::PublicAvatars { public_avatars_sheet::BAR_X } else { 1024.0 - SCROLL_BAR_GRAB };
+        items.push(Item { action: Action::ScrollBar, rect: r(x, top, SCROLL_BAR_GRAB, track), look: Look::ScrollBar });
     }
     items
 }
@@ -2095,6 +2126,7 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
         Sheet::Translate => translate_items(facts),
         Sheet::VideoHistory => history_sheet::items(facts),
         Sheet::AvatarGun => avatar_gun_sheet::items(facts),
+        Sheet::PublicAvatars => public_avatars_sheet::items(facts),
         Sheet::Social => social_sheet::items(facts),
         Sheet::Menu | Sheet::Worlds => Vec::new(),
     }
@@ -2489,6 +2521,7 @@ pub fn snap_scroll(sheet: Sheet, facts: &Facts, to: f32) -> f32 {
         }
         Sheet::VideoHistory => nearest(&mut history_sheet::row_tops(facts)),
         Sheet::AvatarGun => nearest(&mut avatar_gun_sheet::row_tops(&facts.avatar_gun).into_iter()),
+        Sheet::PublicAvatars => nearest(&mut public_avatars_sheet::row_tops(&facts.public_avatars).into_iter()),
         _ => to,
     }
 }
@@ -2506,6 +2539,7 @@ pub fn max_scroll(sheet: Sheet, facts: &Facts) -> f32 {
         }
         Sheet::VideoHistory => history_sheet::max_scroll(facts),
         Sheet::AvatarGun => avatar_gun_sheet::max_scroll(&facts.avatar_gun),
+        Sheet::PublicAvatars => public_avatars_sheet::max_scroll(&facts.public_avatars),
         Sheet::Talk if facts.talk_actions => (TALK_TOP + facts.talk_log.len() as f32 * (TALK_LOG_ROW + 8.0) + 8.0 - talk_bottom(facts)).max(0.0),
         Sheet::Talk => (TALK_TOP + (0..facts.talk_lines.len()).map(|i| talk_entry_height(facts, i)).sum::<f32>() + facts.talk_heard.as_deref().map_or(0.0, talk_line_height) + 8.0 - talk_bottom(facts)).max(0.0),
         _ => 0.0,
@@ -2514,7 +2548,7 @@ pub fn max_scroll(sheet: Sheet, facts: &Facts) -> f32 {
 
 /// Whether a sheet's list scrolls by [`Facts::gallery_scroll`] (whether or not it is long enough to): what a trackpad stretches past its ends.
 pub fn scrolls(sheet: Sheet) -> bool {
-    matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::Talk)
+    matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars | Sheet::Talk)
 }
 
 /// How long a sheet's list shows, in its page's units: what its give past an end is measured against (Apple's rubber band: the view's length).
@@ -2525,6 +2559,7 @@ pub fn list_length(sheet: Sheet, facts: &Facts) -> f32 {
         Sheet::Results => RESULTS_TOP,
         Sheet::VideoHistory => history_sheet::TOP,
         Sheet::AvatarGun => avatar_gun_sheet::TOP,
+        Sheet::PublicAvatars => public_avatars_sheet::TOP,
         Sheet::Talk => TALK_TOP,
         _ => 0.0,
     };
@@ -2541,6 +2576,7 @@ pub fn scroll_bar(sheet: Sheet, facts: &Facts) -> Option<(f32, f32, f32)> {
             Sheet::Results => RESULTS_TOP,
             Sheet::VideoHistory => history_sheet::TOP,
             Sheet::AvatarGun => avatar_gun_sheet::TOP,
+            Sheet::PublicAvatars => public_avatars_sheet::TOP,
             Sheet::Talk => TALK_TOP,
             _ => 8.0,
         };
@@ -2556,8 +2592,8 @@ pub fn scroll_from_bar(sheet: Sheet, facts: &Facts, y: f32) -> f32 {
 
 /// Whether a press on this is the start of a drag as much as a press: what lies in a list that scrolls. It only acts if let go without moving.
 pub fn scrolls_with_a_drag(sheet: Sheet, look: &Look) -> bool {
-    matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun)
-        && matches!(look, Look::Capture(_) | Look::Visit(_) | Look::Chip { .. } | Look::VisitStar(_) | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::AvatarGunTile(_))
+    matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars)
+        && matches!(look, Look::Capture(_) | Look::Visit(_) | Look::Chip { .. } | Look::VisitStar(_) | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::AvatarGunTile(_) | Look::PublicAvatarTile(_))
 }
 
 /// Where what plays's timeline lies on its panel, tall enough for a laser to find.
@@ -2667,6 +2703,7 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
         Action::Page(Target::Suggest) => tr("Tell the Orbiters team"),
         Action::Booster => tr("More frames, only what helps"),
         Action::AvatarGun => tr(avatar_gun_sheet::TILE_LINE),
+        Action::PublicAvatars => tr(public_avatars_sheet::TILE_LINE),
         Action::Social => tr(social_sheet::TILE_LINE),
         Action::Translate => tr("Signs and chat in your language"),
         Action::Settings => tr("These menus' look and sound"),
@@ -3000,6 +3037,7 @@ fn sheet_how(facts: &Facts) -> Option<String> {
         Sheet::Results => tr("Drop in world puts a card there that anyone can take.").to_string(),
         Sheet::VideoHistory => tr("Press a video to copy its link, for the world's player.").to_string(),
         Sheet::AvatarGun => tr(avatar_gun_sheet::HOW).to_string(),
+        Sheet::PublicAvatars => tr(public_avatars_sheet::HOW).to_string(),
         Sheet::Social => tr("Press someone on the left. Write opens the keyboard.").to_string(),
         Sheet::Talk => tr("N4N0 answers aloud and here, in the conversation.").to_string(),
         Sheet::All => tr("Point at a tile to read what it does.").to_string(),
@@ -3016,6 +3054,7 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::Results) => tr("Copy a link for the world's player, or drop it in the world."),
         Some(Sheet::VideoHistory) => tr(history_sheet::OPEN_WHY),
         Some(Sheet::AvatarGun) => tr(avatar_gun_sheet::OPEN_WHY),
+        Some(Sheet::PublicAvatars) => tr(public_avatars_sheet::OPEN_WHY),
         Some(Sheet::Social) => tr(social_sheet::OPEN_WHY),
         Some(Sheet::Talk) => tr("Press the button, and ask N4N0 anything."),
         Some(Sheet::Settings) => tr("How these menus lie, move, sound and look."),
@@ -3041,6 +3080,7 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
         Some(Sheet::Tracking) => (icons::VIRTUAL_REALITY, tool_tint(Action::Page(Target::Tracking))),
         Some(Sheet::Booster) => (icons::GAUGE, look::label()),
         Some(Sheet::AvatarGun) => (icons::CROSSHAIR, look::label()),
+        Some(Sheet::PublicAvatars) => (icons::PERSON_ARMS_SPREAD, look::label()),
         Some(Sheet::Social) => (icons::CHAT_CIRCLE_TEXT, look::label()),
         Some(Sheet::Translate) => (icons::GLOBE, look::label()),
         // A colour of its own too, as every sheet's head has (round 11's judges found it the only grey one): indigo, which no large tile of it has.
@@ -3090,8 +3130,17 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         }
         Action::Invite(group, visit) => {
             let place = facts.worlds_visited.get(group);
+            let location = place.and_then(|v| if visit == 0 { Some(v.location.as_str()) } else { v.earlier.get(visit - 1).map(|e| e.0.as_str()) });
             let when = place.and_then(|v| if visit == 0 { None } else { v.earlier.get(visit - 1).map(|e| e.1.clone()) });
-            (tr("Invite me").into(), when.map_or_else(|| tr("An invite to the instance you were last in here.").to_string(), |w| tr!("To the instance you were in {when}.", when = w)))
+            // This very one was asked: how that goes, and what to do when it did not go (batch 1201 A).
+            match facts.invite_chip.as_ref().filter(|(at, _)| Some(at.as_str()) == location).map(|(_, state)| *state) {
+                Some(InviteChip::Asking) => (tr("Sending your invite…").into(), tr("VRChat is asked now: it shows in your notifications once sent.").into()),
+                Some(state @ (InviteChip::Sent | InviteChip::Failed)) => {
+                    let title = if state == InviteChip::Sent { tr("Invite sent") } else { tr("Invite not sent") };
+                    (title.into(), facts.invite_said.clone().unwrap_or_default())
+                }
+                None => (tr("Invite me").into(), when.map_or_else(|| tr("An invite to the instance you were last in here.").to_string(), |w| tr!("To the instance you were in {when}.", when = w))),
+            }
         }
         Action::Favorite(group) => match facts.worlds_visited.get(group).map(|v| &v.star) {
             Some(VisitStar::On(list)) => (tr!("In your favorites: {list}", list = list), tr("Press to take it out of your VRChat favorites.").into()),
@@ -3170,6 +3219,14 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::AskAnswer(true) => (tr("Yes, do it").into(), tr("N4N0 does what it asked, this once.").into()),
         Action::AskAnswer(false) => (tr("No, leave it").into(), tr("Nothing is done.").into()),
         Action::TalkCard(i, j) => match facts.talk_refs.get(i).and_then(|r| r.get(j)).and_then(|c| talk_card_act(c, facts)) {
+            // An invite asked from this card: how it goes, and what to do when it did not (batch 1201 A).
+            Some(_) if matches!(facts.talk_refs.get(i).and_then(|r| r.get(j)), Some(orbiters_n4n0::cited::Cited::Instance { location, .. }) if facts.invite_chip.as_ref().is_some_and(|(at, _)| at == location)) => {
+                match facts.invite_chip.as_ref().map(|(_, state)| *state) {
+                    Some(InviteChip::Asking) => (tr("Sending your invite…").into(), tr("VRChat is asked now: it shows in your notifications once sent.").into()),
+                    Some(InviteChip::Sent) => (tr("Invite sent").into(), facts.invite_said.clone().unwrap_or_default()),
+                    _ => (tr("Invite not sent").into(), facts.invite_said.clone().unwrap_or_default()),
+                }
+            }
             Some((label, _, true)) => (label.into(), tr("Done for the account on show, as its own page does it.").into()),
             Some((label, _, false)) => (label.into(), tr("Not from here now: sign in to VRChat in Orbiters, or open Worlds in 3D.").into()),
             None => (String::new(), String::new()),
@@ -3211,6 +3268,9 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::ResultsBack => (tr("Search again").into(), tr("Back to the search, to change what you looked for.").into()),
         Action::VideoHistory | Action::HistoryCopy(_) | Action::HistoryDrop(_) => return history_sheet::caption(action, facts),
         Action::AvatarGun | Action::AvatarGunPick(_) | Action::AvatarGunRetry => return avatar_gun_sheet::caption(action, facts),
+        Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarEquip => return public_avatars_sheet::caption(action, facts),
+        // A key, a list's buttons: their words say it.
+        Action::PublicAvatarMore(_) | Action::PublicAvatarRetry | Action::PublicAvatarKey(_) | Action::PublicAvatarBackspace | Action::PublicAvatarClear | Action::PublicAvatarDone => return None,
         Action::Social
         | Action::SocialOpen(_)
         | Action::SocialPick(_)
@@ -3621,6 +3681,9 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
     }
     if sheet == Sheet::AvatarGun {
         avatar_gun_sheet::draw_page(p, facts);
+    }
+    if sheet == Sheet::PublicAvatars {
+        public_avatars_sheet::draw_page(p, facts);
     }
     if sheet == Sheet::Social {
         social_sheet::draw_page(p, facts);
@@ -4737,6 +4800,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::HistoryButton => history_sheet::draw_round_button(p, rect, hovered, pressed),
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
+        Look::PublicAvatarTile(_) | Look::PublicAvatarField | Look::PublicAvatarChip | Look::PublicAvatarKey | Look::PublicAvatarButton => public_avatars_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialPager(_) | Look::SocialButton(_) | Look::SocialWith => social_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::WingSocialFace(_) | Look::WingSocialMore | Look::WingSocialField | Look::WingSocialMic => social_sheet::draw_wing(p, item, facts, hovered, pressed),
         Look::HistoryBack | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) => history_sheet::draw_item(p, item, facts, hovered, pressed),
@@ -4759,14 +4823,31 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             p.text(pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, fit(p, tr("Drop in world: a card anyone can grab"), &font, room), font, look::label());
         }
         Look::TalkCard(i, j) => {
-            let Some((label, glyph, can)) = facts.talk_refs.get(i).and_then(|r| r.get(j)).and_then(|c| talk_card_act(c, facts)) else { return };
-            let fill = if !can { look::TILE } else if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else if hovered { look::TILE_HOVER } else { theme::mix(look::TILE, look::accent(), 0.35) };
+            let cited = facts.talk_refs.get(i).and_then(|r| r.get(j));
+            let Some((label, glyph, can)) = cited.and_then(|c| talk_card_act(c, facts)) else { return };
+            // An Invite me pressed here or on the instances' chips: how it goes, on it (batch 1201 A).
+            let invite = match cited {
+                Some(orbiters_n4n0::cited::Cited::Instance { location, .. }) => facts.invite_chip.as_ref().filter(|(at, _)| at == location).map(|(_, state)| *state),
+                _ => None,
+            };
+            let (label, glyph, fill, ink) = match invite {
+                Some(InviteChip::Asking) => (tr("Sending…"), icons::PAPER_PLANE_TILT, theme::mix(look::OPAQUE, look::accent(), 0.3), look::label()),
+                Some(InviteChip::Sent) => (tr("Invited"), icons::CHECK_CIRCLE, look::accent(), look::on_accent()),
+                Some(InviteChip::Failed) => (tr("Not sent"), icons::WARNING_CIRCLE, theme::mix(look::OPAQUE, theme::DANGER, 0.3), look::label()),
+                None => {
+                    let fill = if !can { look::TILE } else if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else if hovered { look::TILE_HOVER } else { theme::mix(look::TILE, look::accent(), 0.35) };
+                    (label, glyph, fill, if can { look::label() } else { look::muted() })
+                }
+            };
             p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
-            let ink = if can { look::label() } else { look::muted() };
             let (words, font) = fitted(p, label, 17.0, weight::SEMIBOLD, rect.width() - 56.0, 13.0);
             let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
             let left = rect.center().x - (wide + 28.0) / 2.0;
-            widgets::icon(p, pos2(left + 9.0, rect.center().y), glyph, 18.0, ink);
+            if invite == Some(InviteChip::Asking) {
+                orbiters_ui::feedback::spinner(p, pos2(left + 9.0, rect.center().y), 7.5, 2.2, look::accent());
+            } else {
+                widgets::icon(p, pos2(left + 9.0, rect.center().y), glyph, 18.0, ink);
+            }
             p.text(pos2(left + 28.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
         }
         Look::NewTalk => {
@@ -5027,9 +5108,9 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let state = facts.invite_chip.as_ref().filter(|(at, _)| Some(at.as_str()) == visit_place).map(|(_, state)| *state);
             let radius = look::radius(rect.height() / 2.0);
             let (fill, ink, edge, words): (Color32, Color32, Color32, String) = match state {
-                Some(InviteChip::Asking) => (theme::mix(look::OPAQUE, look::accent(), 0.3), look::label(), look::accent(), tr("Asking…").to_string()),
+                Some(InviteChip::Asking) => (theme::mix(look::OPAQUE, look::accent(), 0.3), look::label(), look::accent(), tr("Sending…").to_string()),
                 Some(InviteChip::Sent) => (look::accent(), look::on_accent(), look::accent(), tr("Invited").to_string()),
-                Some(InviteChip::Failed) => (theme::mix(look::OPAQUE, theme::DANGER, 0.3), look::label(), theme::DANGER, tr("Failed").to_string()),
+                Some(InviteChip::Failed) => (theme::mix(look::OPAQUE, theme::DANGER, 0.3), look::label(), theme::DANGER, tr("Not sent").to_string()),
                 // Only the first on offer is solid: a list of them would shout. Invited, solid, then says at once what it did.
                 // Round 8's judges: a first one solid said something nobody could read. All rest alike; what is pointed at lights.
                 None if false => (if pressed { theme::mix(look::accent(), Color32::BLACK, 0.25) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.15) } else { look::accent() }, look::on_accent(), look::accent(), words),
@@ -5043,7 +5124,15 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 p.text(pos2(rect.center().x, rect.top() - 9.0), Align2::CENTER_CENTER, tr("Last visit"), look::font(17.5, weight::SEMIBOLD), theme::mix(look::muted(), Color32::WHITE, 0.35));
             }
             let font = look::font(if primary { 18.0 } else { 16.5 }, if primary { weight::BOLD } else { weight::SEMIBOLD });
-            p.text(rect.center(), Align2::CENTER_CENTER, fit(p, &words, &font, rect.width() - 12.0), font, ink);
+            if state == Some(InviteChip::Asking) {
+                // Busy until VRChat answers (batch 1201 A): a turning spinner before the words.
+                let r = (rect.height() * 0.2).clamp(6.0, 9.0);
+                orbiters_ui::feedback::spinner(p, pos2(rect.left() + 12.0 + r, rect.center().y), r, 2.2, look::accent());
+                let text_left = rect.left() + 12.0 + 2.0 * r + 8.0;
+                p.text(pos2((text_left + rect.right() - 6.0) * 0.5, rect.center().y), Align2::CENTER_CENTER, fit(p, &words, &font, rect.right() - 6.0 - text_left), font, ink);
+            } else {
+                p.text(rect.center(), Align2::CENTER_CENTER, fit(p, &words, &font, rect.width() - 12.0), font, ink);
+            }
             // A time says what it does, on it.
             if hovered && !primary && state.is_none() {
                 let said = tr!("Invite to {time}", time = words);

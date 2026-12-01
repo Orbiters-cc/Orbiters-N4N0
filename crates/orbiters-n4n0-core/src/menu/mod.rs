@@ -1199,6 +1199,9 @@ pub struct Menu {
     pub instances_ready: bool,
     /// How the last invite went, once answered: for what shows it on the button pressed.
     pub invite_went: Option<bool>,
+    /// What the last invite's answer said, whole, in the person's language (the window's and the overlay's rows show it beside
+    /// the button pressed, with what to do when it did not go: batch 1201 A); `notice` is its short form for the avatar.
+    pub invite_said: Option<String>,
     pub instances_note: String,
     pub instance_page: usize,
     /// The location an Invite me was asked for (Try again on Add Orbiters as a friend asks it again), and whether
@@ -3063,6 +3066,7 @@ impl Menu {
 
     fn ask_invite(&mut self, location: String) -> Vec<Effect> {
         self.invite_went = None;
+        self.invite_said = None;
         self.inviting = Some(location.clone());
         self.invite_waiting = true;
         vec![Effect::InviteMe { location }]
@@ -3074,6 +3078,11 @@ impl Menu {
         self.invite_went = Some(matches!(answer, InviteAnswer::Sent));
         self.invite_waiting = false;
         self.invite_vrchat = None;
+        self.invite_said = Some(match &answer {
+            InviteAnswer::Sent => tr("Invite sent: look at your VRChat notifications").to_string(),
+            InviteAnswer::NeedsFriend { message, .. } | InviteAnswer::NeedsVrchat { message } => message.clone(),
+            InviteAnswer::Failed { message } => tr!("Not invited: {error}", error = message),
+        });
         match answer {
             InviteAnswer::Sent => {
                 if self.page == Page::AddFriend {

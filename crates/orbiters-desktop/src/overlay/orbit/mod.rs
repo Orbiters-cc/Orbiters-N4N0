@@ -1040,6 +1040,11 @@ pub struct Panels {
     gun_pictures: Option<crate::worlds::Pictures>,
     gun_choose_seen: Option<u64>,
     gun_choose_wait: Option<(u64, Instant)>,
+    /// Public Avatars (`crate::public_avatars`): its lists, read while its page shows; the pictures of its avatars; its
+    /// keyboard up.
+    avatars: crate::public_avatars::Gallery,
+    avatar_pictures: Option<crate::worlds::Pictures>,
+    avatars_typing: bool,
     /// A press on a list, which may yet be a drag; where the pointer is on the sheet; and what it turned out to press.
     drag: Option<Drag>,
     sheet_pointer: Option<Pos2>,
@@ -1193,6 +1198,9 @@ impl Panels {
             gun_pictures: None,
             gun_choose_seen: None,
             gun_choose_wait: None,
+            avatars: crate::public_avatars::Gallery::default(),
+            avatar_pictures: None,
+            avatars_typing: false,
             talk_had: 0,
             talk_foot: 0.0,
             seeking: None,
@@ -1692,6 +1700,21 @@ impl Panels {
         }
     }
 
+    /// The sheet's page to be drawn again (something on it changed).
+    fn dirty_takeover(&mut self) {
+        if let Some(panel) = self.takeover.as_mut() {
+            panel.dirty = true;
+        }
+    }
+
+    /// Public Avatars' list back to its top (another search, another filter).
+    fn avatars_to_top(&mut self) {
+        self.facts.gallery_scroll = 0.0;
+        self.gallery_to = 0.0;
+        self.throw = 0.0;
+        self.dirty_takeover();
+    }
+
     fn open_sheet(&mut self, sheet: Sheet, title: &str, snap: &Snapshot) {
         let Some(place) = self.takeover_place else { return };
         let ask_enter = sheet == Sheet::Talk && self.facts.sheet != Some(Sheet::Talk);
@@ -1870,7 +1893,7 @@ impl Panels {
 
     /// What opens a screen of the sheet, for the way back. What brought them there is what brings them back: everything else about it is kept by [`Panels::keep_screen`].
     fn opens_a_screen(action: Action) -> bool {
-        matches!(action, Action::Worlds | Action::All | Action::Pictures | Action::Talk | Action::Settings | Action::Page(_) | Action::WorldInfo(_) | Action::VideoHistory | Action::AvatarGun | Action::Social | Action::SocialOpen(_))
+        matches!(action, Action::Worlds | Action::All | Action::Pictures | Action::Talk | Action::Settings | Action::Page(_) | Action::WorldInfo(_) | Action::VideoHistory | Action::AvatarGun | Action::PublicAvatars | Action::Social | Action::SocialOpen(_))
     }
 
     /// Before leaving a screen, or showing another of the same name: what it has.
@@ -2763,6 +2786,16 @@ impl Panels {
                 panel.dirty = panel.dirty || read || self.stage.host.dirty;
             }
         }
+        // Public Avatars: its lists read while its page shows, as they come; the search once the typing paused.
+        if self.facts.sheet == Some(Sheet::PublicAvatars) {
+            let came = self.avatars.follow(Some(&self.backend), snap);
+            let waiting = self.avatars.loading() || self.avatars.wake_at().is_some() || self.avatar_pictures.as_ref().is_some_and(|p| p.loading());
+            if let Some(panel) = self.takeover.as_mut() {
+                panel.dirty = panel.dirty || came || waiting;
+            }
+        } else {
+            self.avatars_typing = false;
+        }
         // The avatar gun's picker: its lists read while its page shows, as they come.
         if self.facts.sheet == Some(Sheet::AvatarGun) {
             let came = self.gun_store.follow(Some(&self.backend), snap);
@@ -2959,7 +2992,8 @@ impl Panels {
             view_showing: self.facts.view_showing,
             view_dir: self.facts.view_dir.clone(),
             gallery_pointed: self.facts.gallery_pointed,
-            invite_chip: self.invited.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(6)).map(|(place, _)| {
+            // Busy until the answer comes, however long it takes; what it said a while after (batch 1201 A).
+            invite_chip: self.invited.as_ref().filter(|(_, at)| menu.invite_waiting || at.elapsed() < Duration::from_secs(12)).map(|(place, _)| {
                 let state = if menu.invite_waiting {
                     panels::InviteChip::Asking
                 } else {
@@ -3000,6 +3034,7 @@ impl Panels {
             social: panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now()),
             avatar_gun: if self.facts.sheet == Some(Sheet::AvatarGun) { panels::avatar_gun_sheet::facts(&self.gun_store, snap, self.gun_picked.as_ref().map(|(id, _)| id.as_str())) } else { Default::default() },
             can_avatar_gun: snap.avatar_gun.gun,
+            public_avatars: if self.facts.sheet == Some(Sheet::PublicAvatars) { panels::public_avatars_sheet::facts(&self.avatars, snap, self.avatars_typing, self.stage.host.menu.layout) } else { Default::default() },
             booster: if self.facts.sheet == Some(Sheet::Booster) { panels::BoosterFacts::of(snap, self.booster_details, self.booster_asking, self.booster_held) } else { Default::default() },
             translate: panels::TranslateFacts {
                 // On the desktop it is on once turned on there (verify2-r15 S3).
@@ -3071,7 +3106,16 @@ impl Panels {
             digits: self.open == Some(Around::Wheel) && self.takeover.is_none() && (snap.n4n0.desktop_mode || !snap.steamvr.running),
             beside_wing: self.open == Some(Around::QuickMenu) && self.list.iter().any(|p| Zone::WING.contains(&p.zone) || p.zone == Zone::QmStrip),
             worlds_visited: visited,
-            invite_said: matches!(self.facts.sheet, Some(Sheet::Instances | Sheet::Results | Sheet::VideoHistory)).then(|| menu.notice.as_deref().map(|said| tr(said).to_string())).flatten(),
+            // The invite's whole answer while it is the latest (batch 1201 A: what to do was cut off), else the menu's notice.
+            invite_said: {
+                let answer = menu.invite_said.clone().filter(|_| !menu.invite_waiting && self.invited.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(12)));
+                match self.facts.sheet {
+                    Some(Sheet::Instances | Sheet::Results | Sheet::VideoHistory) => answer.or_else(|| menu.notice.as_deref().map(|said| tr(said).to_string())),
+                    // The answers' cards' Invite me: its answer only.
+                    Some(Sheet::Talk) => answer,
+                    _ => None,
+                }
+            },
             note: self.facts.note.clone(),
             picture_wait: snap.n4n0.photo_wait,
             pointed: self.facts.pointed,
@@ -4123,6 +4167,70 @@ impl Panels {
                 self.gun_store.again();
             }
             Action::AvatarGunRetry => self.gun_store.again(),
+            Action::PublicAvatars => {
+                self.avatars_typing = false;
+                self.open_sheet(Sheet::PublicAvatars, crate::public_avatars::TITLE, snap);
+            }
+            Action::PublicAvatarPick(i) => {
+                let id = self.action_facts().public_avatars.tiles.get(i).map(|t| t.avatar.id.clone());
+                if let Some(id) = id {
+                    self.avatars.select(&id, Some(&self.backend), snap);
+                    self.dirty_takeover();
+                }
+            }
+            Action::PublicAvatarMore(kind) => {
+                self.avatars.more(kind, Some(&self.backend), snap);
+                self.dirty_takeover();
+            }
+            Action::PublicAvatarRetry => {
+                self.avatars.again();
+                self.dirty_takeover();
+            }
+            Action::PublicAvatarField => {
+                self.avatars_typing = !self.avatars_typing;
+                if !self.avatars_typing {
+                    self.avatars.search_now();
+                }
+                self.dirty_takeover();
+            }
+            Action::PublicAvatarKey(c) => {
+                let mut query = self.avatars.query().to_string();
+                if !(c == ' ' && (query.is_empty() || query.ends_with(' '))) {
+                    query.push(c);
+                }
+                self.avatars.set_query(&query);
+                self.dirty_takeover();
+            }
+            Action::PublicAvatarClear => {
+                self.avatars.set_query("");
+                self.dirty_takeover();
+            }
+            Action::PublicAvatarBackspace => {
+                let mut query = self.avatars.query().to_string();
+                query.pop();
+                self.avatars.set_query(&query);
+                self.dirty_takeover();
+            }
+            Action::PublicAvatarDone => {
+                self.avatars_typing = false;
+                self.avatars.search_now();
+                self.avatars_to_top();
+            }
+            Action::PublicAvatarPlatform => {
+                self.avatars.filters.platform = panels::public_avatars_sheet::next_platform(self.avatars.filters.platform);
+                self.avatars_to_top();
+            }
+            Action::PublicAvatarRank => {
+                self.avatars.filters.at_least = panels::public_avatars_sheet::next_rank(self.avatars.filters.at_least);
+                self.avatars_to_top();
+            }
+            Action::PublicAvatarEquip => {
+                let picked = self.action_facts().public_avatars.selected.as_ref().map(|(a, _, _)| (a.id.clone(), a.name.clone()));
+                let can = self.action_facts().public_avatars.equip.as_ref().is_some_and(|v| v.enabled);
+                if let (Some((id, name)), true) = (picked, can) {
+                    self.backend.public_avatars(crate::controller::public_avatars::Command::Equip { id, name });
+                }
+            }
             // Social (batch 1201 D).
             Action::Social => self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap),
             Action::SocialOpen(key) => {
@@ -4987,6 +5095,24 @@ impl Panels {
                             }
                         }
                     }
+                    // Public Avatars' avatars in view, and the one picked: their VRChat pictures, read through the service.
+                    if sheet == Sheet::PublicAvatars {
+                        let pictures = self.avatar_pictures.get_or_insert_with(|| crate::worlds::Pictures::with_backend(&ctx, Some(self.backend.clone())).within(super::PICTURES_HOLD));
+                        let scroll = facts.gallery_scroll;
+                        let f = &mut facts.public_avatars;
+                        if let Some(scope) = f.scope.clone() {
+                            let mut picture = |id: &str, url: &str| (!url.is_empty()).then(|| pictures.get(&ctx, &crate::worlds::Picture::Avatar { scope: scope.clone(), avatar_id: id.to_string(), url: url.to_string() }).map(|t| t.id())).flatten();
+                            if !f.typing {
+                                for i in panels::public_avatars_sheet::shown(f, scroll) {
+                                    let (id, url) = (f.tiles[i].avatar.id.clone(), f.tiles[i].avatar.thumbnail.clone());
+                                    f.tiles[i].picture = picture(&id, &url);
+                                }
+                            }
+                            if let Some((a, _, pic)) = f.selected.as_mut() {
+                                *pic = picture(&a.id, &a.thumbnail);
+                            }
+                        }
+                    }
                     let (hover, pressed) = (panel.hover, panel.pressed);
                     // Results captured the current host data; later arrivals set this flag again.
                     if sheet == Sheet::Results { stage.host.dirty = false; }
@@ -5784,6 +5910,7 @@ fn list_surface(sheet: Sheet) -> Option<Surface> {
         Sheet::Results => Surface::Results,
         Sheet::VideoHistory => Surface::VideoHistory,
         Sheet::AvatarGun => Surface::AvatarGun,
+        Sheet::PublicAvatars => Surface::PublicAvatars,
         Sheet::Talk => Surface::Talk,
         _ => return None,
     };

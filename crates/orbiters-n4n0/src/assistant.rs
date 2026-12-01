@@ -726,7 +726,7 @@ impl Fence<'_> {
                 if target.app.get("vrchat").and_then(Value::as_str) != self.host.invite_account().as_deref() {
                     return Err(tr("Your VRChat account changed meanwhile: nothing was sent.").into());
                 }
-                self.invite_send(location, false);
+                self.invite_send(location, false, true);
                 (json!({ "done": true, "note": "The invite's answer shows on Previous instances." }), None) // i18n: not shown
             }
             Intent::Call { .. } => {
@@ -983,6 +983,85 @@ impl Fence<'_> {
         facts.clipboard = intent.copies() && self.device.clipboard.restorable().is_some();
     }
 
+    /// A question the app answers by itself (batch 1201 A: "who's online" went through the model for dozens of seconds, and
+    /// the model misread the list): from the very list Home shows and VRChat's log, at once, with no network. Said in the
+    /// conversation with its cards, on the avatar's panel, and told to the model at its next turn.
+    pub(crate) fn answer_locally(&self, text: &str, question: intents::quick::Question) {
+        use intents::quick::Question;
+        let started = Instant::now();
+        self.add_line(N4n0Who::You, text.to_string());
+        let quoted = context::quoted(text, 200);
+        let (answer, panel, note, refs, taint) = match question {
+            Question::WhoIsOnline => {
+                let listed = self.host.assistant_intent(&Intent::FriendsOnline, None, &Value::Null);
+                match listed {
+                    Ok(value) => {
+                        let (answer, panel, english) = who_is_online_words(&value);
+                        let found = crate::cited::of_result(&Intent::FriendsOnline, &value);
+                        let refs = crate::cited::cite(&answer, &found, &[]);
+                        let note = format!("The owner asked {quoted}; Orbiters - N4N0 answered it itself from Home's friends list: {english}"); // i18n: not shown
+                        (answer, panel, note, refs, context::Taint::Others)
+                    }
+                    Err(_) => {
+                        let answer = tr("No friends list yet: connect your VRChat account in Orbiters - N4N0's Settings, or run VRCX or VRCNext.").to_string();
+                        let panel = orbiters_n4n0_core::text::latin(|| tr("No friends list yet: connect VRChat in Settings.").to_string());
+                        let note = format!("The owner asked {quoted}; Orbiters - N4N0 said itself that it has no friends list (no VRChat account connected, no VRCX or VRCNext)."); // i18n: not shown
+                        (answer, panel, note, Vec::new(), context::Taint::None)
+                    }
+                }
+            }
+            Question::WhereAmI => {
+                let running = self.host.scene().vrchat;
+                let world = self.host.world();
+                let name = world.world_name.as_deref().filter(|n| world.in_world && !n.trim().is_empty()).map(|n| context::data(n, NAME_CHARS));
+                let others = world.others();
+                let words = |latin: bool| -> String {
+                    let say = || match (&name, running) {
+                        (_, false) => tr("VRChat is not running.").to_string(),
+                        (None, true) => tr("You're not in a world yet.").to_string(),
+                        (Some(n), true) if others == 0 => tr!("You're in {world}, with nobody else.", world = n),
+                        (Some(n), true) if others == 1 => tr!("You're in {world}, with 1 other person.", world = n),
+                        (Some(n), true) => tr!("You're in {world}, with {count} other people.", world = n, count = others),
+                    };
+                    if latin { orbiters_n4n0_core::text::latin(say) } else { say() }
+                };
+                let refs = match (&name, &world.world_id, &world.instance) {
+                    (Some(n), Some(id), Some(instance)) if !instance.is_empty() => {
+                        vec![crate::cited::Cited::Instance { location: format!("{id}:{instance}"), world: n.clone() }]
+                    }
+                    (Some(n), Some(id), _) => vec![crate::cited::Cited::World { id: id.clone(), name: n.clone(), author: None, people: None }],
+                    _ => Vec::new(),
+                };
+                let refs: Vec<crate::cited::Cited> = refs.into_iter().filter(crate::cited::Cited::valid).collect();
+                let english = orbiters_i18n::in_language(orbiters_i18n::Language::En, || words(false));
+                let note = format!("The owner asked {quoted}; Orbiters - N4N0 answered it itself from VRChat's log: {english}"); // i18n: not shown
+                (words(false), words(true), note, refs, if name.is_some() { context::Taint::Others } else { context::Taint::None })
+            }
+        };
+        let mut rt = self.n4n0.locked();
+        rt.answer_line(answer, refs);
+        rt.show(&panel);
+        rt.notes.push(context::Note::new(&note, taint));
+        drop(rt);
+        self.log_line(
+            match question {
+                Question::WhoIsOnline => "friends_online",
+                Question::WhereAmI => "where_am_i",
+            },
+            match question {
+                Question::WhoIsOnline => Intent::FriendsOnline.says(),
+                Question::WhereAmI => Intent::WhereAmI.says(),
+            },
+            Risk::Act,
+            Outcome::Done,
+            None,
+            Via::Quick,
+        );
+        crate::timing::local_answer(started.elapsed());
+        self.publish();
+        self.keep_conversation();
+    }
+
     /// The offline path: the person's sentence `text` was a known command; `actions` run now, in order. Said in the
     /// conversation, on the avatar's panel, logged, and told to the model at its next turn.
     pub(crate) fn quick(&self, text: &str, actions: Vec<Action>) {
@@ -1069,7 +1148,95 @@ impl Fence<'_> {
     }
 }
 
+/// Names listed in a local "who is online" answer at most, per section; the rest is counted.
+const LOCAL_NAMES: usize = 12;
+
+/// N4N0's own answer to "who is online" from `friends_online`'s value (batch 1201 A): the window's words, the avatar panel's
+/// (Latin letters, short), and the model's note (English).
+pub(crate) fn who_is_online_words(value: &Value) -> (String, String, String) {
+    let items: Vec<&Value> = value.get("friends").and_then(Value::as_array).map(|a| a.iter().collect()).unwrap_or_default();
+    let in_game: Vec<&Value> = items.iter().copied().filter(|f| f.get("_where").and_then(Value::as_str).is_some_and(|w| !matches!(w, "website" | "offline"))).collect();
+    let website: Vec<&Value> = items.iter().copied().filter(|f| f.get("_where").and_then(Value::as_str) == Some("website")).collect();
+    let count = |k: &str, listed: usize| value.get(k).and_then(Value::as_u64).map_or(listed, |n| n as usize);
+    let (n_game, n_web) = (count("in_game_count", in_game.len()), count("on_website_count", website.len()));
+    let behind = value.get("_behind").and_then(Value::as_bool).unwrap_or(false);
+    let name = |f: &Value| f.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+    let one = |f: &Value| -> String {
+        let n = name(f);
+        match f.get("_where").and_then(Value::as_str) {
+            Some("world") => match f.get("_world").and_then(Value::as_str).filter(|w| !w.is_empty()) {
+                Some(w) => tr!("{name} in {world}", name = n, world = w),
+                None => n,
+            },
+            Some("private") => tr!("{name} (private)", name = n),
+            Some("traveling") => tr!("{name} (between worlds)", name = n),
+            _ => n,
+        }
+    };
+    let list = |people: &[&Value], total: usize, each: &dyn Fn(&Value) -> String| -> String {
+        let mut shown: Vec<String> = people.iter().take(LOCAL_NAMES).map(|f| each(f)).collect();
+        let more = total.saturating_sub(shown.len());
+        if more > 0 {
+            shown.push(tr!("{count} more", count = more));
+        }
+        shown.join(", ")
+    };
+    let say = |each: &dyn Fn(&Value) -> String| -> String {
+        let mut parts = Vec::new();
+        if n_game > 0 {
+            parts.push(tr!("In the game ({count}): {names}.", count = n_game, names = list(&in_game, n_game, each)));
+        } else {
+            parts.push(tr("Nobody is in the game right now.").to_string());
+        }
+        if n_web > 0 {
+            parts.push(tr!("On the website ({count}): {names}.", count = n_web, names = list(&website, n_web, &|f: &Value| name(f))));
+        }
+        if behind {
+            parts.push(tr("This list may be out of date.").to_string());
+        }
+        parts.join(" ")
+    };
+    let answer = say(&one);
+    // The avatar's panel: short, names only.
+    let panel = orbiters_n4n0_core::text::latin(|| {
+        let names: Vec<String> = in_game.iter().take(5).map(|f| name(f)).collect();
+        match n_game {
+            0 => tr("Nobody is in the game right now.").to_string(),
+            _ => tr!("In the game ({count}): {names}", count = n_game, names = names.join(", ")),
+        }
+    });
+    let english = orbiters_i18n::in_language(orbiters_i18n::Language::En, || say(&one));
+    (answer, panel, english)
+}
+
 /// The start of an error, for a line.
 fn short(e: &str) -> String {
     e.chars().take(120).collect()
+}
+
+#[cfg(test)]
+mod local_answer_tests {
+    use super::*;
+
+    /// Batch 1201 A: "who's online" answered by the app itself from Home's list: those in the game named with where they
+    /// are, those on the website after, a list not live said so; nobody in the game said plainly.
+    #[test]
+    fn who_is_online_is_said_from_the_list_home_shows() {
+        let value = json!({
+            "in_game_count": 3, "on_website_count": 1, "offline_count": 190, "_behind": true,
+            "friends": [
+                { "ref": "usr_a", "name": "Kira", "section": "in the game", "_where": "world", "_world": "Midnight Rooftop" },
+                { "ref": "usr_b", "name": "Moth", "section": "in the game", "_where": "private", "_world": "" },
+                { "ref": "usr_c", "name": "Juni", "section": "in the game", "_where": "unknown", "_world": "" },
+                { "ref": "usr_d", "name": "Pebble", "section": "on the website", "_where": "website", "_world": "" },
+            ],
+        });
+        let (answer, panel, english) = orbiters_i18n::in_language(orbiters_i18n::Language::En, || who_is_online_words(&value));
+        assert_eq!(answer, "In the game (3): Kira in Midnight Rooftop, Moth (private), Juni. On the website (1): Pebble. This list may be out of date.");
+        assert!(panel.starts_with("In the game (3): Kira, Moth, Juni"), "{panel}");
+        assert_eq!(english, answer);
+        let nobody = json!({ "in_game_count": 0, "on_website_count": 0, "offline_count": 193, "friends": [] });
+        let (answer, _, _) = orbiters_i18n::in_language(orbiters_i18n::Language::En, || who_is_online_words(&nobody));
+        assert_eq!(answer, "Nobody is in the game right now.");
+    }
 }

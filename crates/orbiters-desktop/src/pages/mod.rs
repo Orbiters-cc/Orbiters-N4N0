@@ -17,6 +17,7 @@ pub mod friend_menu;
 pub mod groups;
 pub mod header;
 pub mod home;
+pub mod public_avatars;
 pub mod language_card;
 pub mod launcher;
 pub mod mic;

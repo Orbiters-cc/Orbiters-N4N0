@@ -4,7 +4,7 @@
 //! show, checked again before it goes. The gate (risk classes, the owner's yes) ran before any of this.
 
 use super::{Controller, Shared};
-use orbiters_core::launcher::{Action as Home, LaunchMode, Place, Presence, ProfileEdit, Source};
+use orbiters_core::launcher::{Action as Home, LaunchMode, Place, ProfileEdit, Source};
 use orbiters_n4n0_core::context::{data, NAME_CHARS};
 use orbiters_n4n0_core::intents::{Facts, Intent, Page, SettingKey};
 use orbiters_i18n::tr;
@@ -115,11 +115,11 @@ impl Controller {
     /// The app's own state for the assistant's questions, keyed as `intents::About` (others' text cut short as data).
     pub(super) fn assistant_state(&self) -> Value {
         let s = self.view();
-        let (in_game, website) = s.launcher.friends.iter().fold((0, 0), |(g, w), f| match f.presence {
-            Presence::InGame => (g + 1, w),
-            Presence::Website => (g, w + 1),
-            Presence::Offline => (g, w),
-        });
+        // The counts Home's own sections give (batch 1201 A: one list for the window and the assistant).
+        let (in_game, website) = {
+            let sections = s.launcher.sections();
+            (sections.in_game.len(), sections.website.len())
+        };
         let recording = match s.capture.state {
             crate::state::CaptureState::Idle => "idle",
             crate::state::CaptureState::Starting => "starting",
@@ -359,18 +359,30 @@ impl Controller {
             }
             // Home's friends list, by its sections (REQUEST20 3): in the game first, then on the website. Batch 1130 K: a
             // long list is cut (the model's tokens), and says so: anyone is found by name with find_friend.
+            // Batch 1201 A: the very sections Home draws (`LauncherState::sections`), in their order, with how fresh the list is.
             Intent::FriendsOnline => {
                 let s = self.view();
-                let mut online: Vec<&orbiters_core::launcher::Friend> = s.launcher.friends.iter().filter(|f| f.presence != Presence::Offline).collect();
-                online.sort_by_key(|f| f.presence != Presence::InGame);
+                let sections = s.launcher.sections();
+                let online: Vec<&orbiters_core::launcher::Friend> = sections.in_game.iter().chain(&sections.website).copied().collect();
                 let items: Vec<Value> = online.iter().take(FRIENDS_LISTED).map(|f| super::friend_watch::friend_json_for(f, &s)).collect();
                 if items.is_empty() && !matches!(s.launcher.source, Source::SignedIn { .. } | Source::Database { .. }) {
                     return Err("No friends list here: the owner connects a VRChat account in Settings.".into()); // i18n: not shown
                 }
-                let offline = s.launcher.friends.iter().filter(|f| f.presence == Presence::Offline).count();
                 let more = online.len().saturating_sub(FRIENDS_LISTED);
                 let note = (more > 0).then(|| format!("{more} more online are not listed: find_friend finds anyone by name.")); // i18n: not shown
-                Ok(json!({ "friends": items, "more_online_not_listed": more, "offline_count": offline, "note": note, "connection": super::friend_watch::connection_note(&s) }))
+                Ok(json!({
+                    "in_game_count": sections.in_game.len(),
+                    "on_website_count": sections.website.len(),
+                    "friends": items,
+                    "more_online_not_listed": more,
+                    "offline_count": sections.offline.len(),
+                    "note": note,
+                    "connection": super::friend_watch::connection_note(&s),
+                    "list_freshness": super::friend_watch::freshness_note(&s),
+                    // For N4N0's own answer (`_` fields never reach the model): the list may be behind, and why in the person's words.
+                    "_behind": super::friend_watch::freshness_note(&s).is_some(),
+                    "_signed_in": matches!(s.launcher.source, Source::SignedIn { .. }),
+                }))
             }
             // One friend by name, among all of them (batch 1130 K).
             Intent::FindFriend { friend } => {
@@ -589,6 +601,7 @@ mod paths_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orbiters_core::launcher::Presence;
 
     /// A yes is for the friend and the VRChat account it was asked about: the list changing since changes nobody, another VRChat account
     /// refuses.
@@ -658,6 +671,52 @@ mod tests {
 
     fn friend_at(id: &str, name: &str, status: orbiters_core::launcher::Status, presence: Presence, whereabouts: orbiters_core::launcher::Whereabouts) -> orbiters_core::launcher::Friend {
         orbiters_core::launcher::Friend { id: id.into(), name: name.into(), status, presence, whereabouts, ..Default::default() }
+    }
+
+    /// Batch 1201 A, the owner's report: "who's online?" answered "Only 193 offline friends" while Home showed friends in the
+    /// game. A recorded shape of that moment (made-up people): VRCNext's copy says all 195 are offline, its event log has two
+    /// in the game with no place said since they came online. Home's list and the assistant read the same sections, and
+    /// neither says "offline" of someone in the game.
+    #[test]
+    fn the_assistant_reads_the_friends_list_home_shows() {
+        use orbiters_core::launcher::{DatabaseApp, Status, Whereabouts};
+        use orbiters_core::launcher_seen::{apply, fold, Event};
+        let id = |i: usize| format!("usr_{i:08x}-1201-4a00-8000-00000000000a");
+        let now = 1_795_000_000;
+        let mut state = orbiters_core::launcher::LauncherState {
+            friends: (0..195).map(|i| friend_at(&id(i), &format!("Friend {i:03}"), Status::Offline, Presence::Offline, Whereabouts::Offline)).collect::<Vec<_>>().into(),
+            ..Default::default()
+        };
+        let rows = vec![
+            (id(7), now - 600, Event::Online { location: String::new(), world: String::new(), status: "active".into() }),
+            (id(42), now - 300, Event::Online { location: "private".into(), world: String::new(), status: "join me".into() }),
+            // A place from before coming online is the last session's: not where they are.
+            (id(7), now - 4000, Event::Place { location: "wrld_00000000-1201-4a00-8000-00000000000b:123".into(), world: "Old Place".into(), picture: String::new() }),
+        ];
+        apply(&mut state, &fold(rows), now - 60, true, now);
+        state.source = Source::Database { app: DatabaseApp::VrcNext, read_at: now - 60, following: true, account: "usr_me".into() };
+        // Home: the sections it draws.
+        let rows = crate::pages::launcher::list::rows(&state, "", &Default::default());
+        let in_game: Vec<usize> = rows.iter().filter_map(|r| match r { crate::pages::launcher::list::Row::Person { group, friend } if group == crate::pages::launcher::list::IN_GAME => Some(*friend), _ => None }).collect();
+        assert_eq!(in_game.len(), 2, "Home shows two in the game");
+        assert_eq!(crate::pages::launcher::list::counts(&state), (2, 0, 195));
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        ctl.update(|s| *s.launcher = state.clone());
+        let online = ctl.assistant_intent(&Intent::FriendsOnline, None, &Value::Null).unwrap();
+        let friends = online["friends"].as_array().unwrap();
+        assert_eq!((friends.len(), online["in_game_count"].as_u64(), online["offline_count"].as_u64()), (2, Some(2), Some(193)), "{online}");
+        for f in friends {
+            assert_eq!(f["section"], "in the game", "{f}");
+            assert_ne!(f["where"], "offline", "in the game is never said to be offline: {f}");
+            assert!(!f["next"].as_str().unwrap_or_default().contains("come online"), "{f}");
+        }
+        let unknown = friends.iter().find(|f| f["ref"] == id(7).as_str()).unwrap();
+        assert_eq!((unknown["where"].as_str(), unknown["_where"].as_str()), (Some("in the game, where is not known"), Some("unknown")));
+        let private = friends.iter().find(|f| f["ref"] == id(42).as_str()).unwrap();
+        assert_eq!(private["_where"], "private");
+        assert!(online["list_freshness"].as_str().is_some_and(|n| n.contains("VRCX")), "a copy says what it is: {online}");
+        // The state counts are Home's too.
+        assert_eq!(ctl.assistant_state()["friends"]["in_game"], 2);
     }
 
     /// Batch 1130 K, the owner's third answer ("<friend> isn't on your list" of a friend who was online, in orange): the

@@ -62,6 +62,7 @@ mod chat_bar;
 mod settings_r21;
 mod appearance;
 mod avatar_gun;
+mod public_avatars;
 mod social;
 mod photos_capture;
 
@@ -331,6 +332,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // The avatar gun's picker sheet and the hit player's card faces (made-up lists, avatars and names).
     if only.as_deref() == Some("avatar-gun") {
         return orbit::avatar_gun_shots(&out);
+    }
+    // Public Avatars' sheet in the menus (made-up avatars and names), batch 1201 E.
+    if only.as_deref() == Some("public-avatars") {
+        return public_avatars::sheet_shots(&out);
     }
     if let Some(refs) = only.as_deref().and_then(|o| o.strip_prefix("orbit-vr=")) {
         return orbit::vr_shots(&out, std::path::Path::new(refs));
@@ -2635,6 +2640,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     devices::append(&mut scenarios);
     appearance::append(&mut scenarios);
     avatar_gun::append(&mut scenarios);
+    public_avatars::append(&mut scenarios);
     social::append(&mut scenarios);
     // REQUEST20 4: Previous instances' Invite me answered: sent from the person's own VRChat account, the instance closed,
     // full, VRChat's pace, its session expired (Connect VRChat), and Orbiters' account unable without one (Connect VRChat).
@@ -2894,6 +2900,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             if sc.name.starts_with("avatar-gun") {
                 avatar_gun::stage(&ctx, &mut app, sc.name);
             }
+            if sc.name.starts_with("public-avatars") {
+                public_avatars::stage(&ctx, &mut app, sc.name);
+            }
             if sc.name.starts_with("projects-") || sc.name.starts_with("capture-toolkit") {
                 app.projects_mut().stage(&ctx, sc.name);
             }
@@ -3048,6 +3057,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 if let Some(answer) = invite_answer(sc.name) {
                     let _ = host.press(orbiters_n4n0_core::menu::Target::InviteMe(0));
                     host.menu.invite_answered(answer);
+                }
+                // Batch 1201 A: pressed, VRChat not answered yet: the row's button is busy.
+                if sc.name == "home-invite-sending" {
+                    let _ = host.press(orbiters_n4n0_core::menu::Target::InviteMe(0));
                 }
                 // VRChat's camera was closed when the picture was asked for.
                 if sc.name == "home-photo-camera" {
@@ -3233,7 +3246,7 @@ fn stage_videos(ctx: &egui::Context, app: &mut App, name: &str) {
 /// thumbnails too, nothing fetched) or as it opens; calls, the music and the light as the snapshot and the stand-in
 /// music say.
 /// REQUEST20 4's pictures of Invite me's answers (made-up instances, nothing sent).
-const INVITE_SHOTS: [&str; 6] = ["home-invite-sent", "home-invite-closed", "home-invite-full", "home-invite-rate", "home-invite-expired", "home-invite-orbiters"];
+const INVITE_SHOTS: [&str; 7] = ["home-invite-sending", "home-invite-sent", "home-invite-closed", "home-invite-full", "home-invite-rate", "home-invite-expired", "home-invite-orbiters"];
 
 /// The answer each of [`INVITE_SHOTS`] shows, in the words the app gives it.
 fn invite_answer(name: &str) -> Option<orbiters_n4n0_core::menu::InviteAnswer> {

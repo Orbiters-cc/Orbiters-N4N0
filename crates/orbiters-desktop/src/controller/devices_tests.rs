@@ -893,7 +893,8 @@ fn an_unreadable_notes_file_is_never_written_over() {
     let boops = ["bp_r1", "bp_r2"].map(|id| Boop { id: id.into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 });
     b.ctl.update(|s| s.launcher.boops = boops.to_vec());
     assert!(a.ctl.devices_dismissed("bp_r1", a.ctl.devices_stamp()));
-    let path = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    // The notes file itself (its writers' lock file lies beside it since review K01).
+    let path = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| !n.to_string_lossy().starts_with('.'))).unwrap();
     let good = std::fs::read(&path).unwrap();
     std::fs::write(&path, b"not a sealed file").unwrap();
     assert!(!a.ctl.devices_dismissed("bp_r2", a.ctl.devices_stamp()), "not kept: said");

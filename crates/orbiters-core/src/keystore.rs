@@ -341,21 +341,16 @@ pub mod files {
     #[cfg(unix)]
     pub fn read_private_key(path: &Path) -> io::Result<Option<Zeroizing<[u8; 32]>>> {
         use std::os::unix::ffi::OsStrExt as _;
-        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+        use std::os::unix::fs::MetadataExt as _;
         use std::os::unix::io::{AsRawFd as _, FromRawFd as _};
         let denied = |why: &str| io::Error::new(io::ErrorKind::PermissionDenied, why.to_string());
         // SAFETY: geteuid has no preconditions.
         let me = unsafe { libc::geteuid() };
-        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let d = match OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC).open(dir) {
+        let d = match open_private_dir(path) {
             Ok(d) => d,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        let dm = d.metadata()?;
-        if (dm.uid() != me && dm.uid() != 0) || dm.mode() & 0o022 != 0 {
-            return Err(denied("the key's folder can be changed by other users")); // i18n: not shown (the log)
-        }
         let name = std::ffi::CString::new(path.file_name().unwrap_or_default().as_bytes()).map_err(|_| denied("not a file name"))?; // i18n: not shown (the log)
         // SAFETY: a valid folder descriptor and a NUL-terminated name; the descriptor returned is owned by the File below.
         let fd = unsafe { libc::openat(d.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC) };
@@ -377,6 +372,30 @@ pub mod files {
             return Err(denied("the key file can be read by other users: it is not used")); // i18n: not shown (the log)
         }
         key_from(f)
+    }
+
+    /// The opened folder of `path`, this user's (or root's) and writable by no one else.
+    #[cfg(unix)]
+    fn open_private_dir(path: &Path) -> io::Result<File> {
+        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let d = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC).open(dir)?;
+        let dm = d.metadata()?;
+        if (dm.uid() != me && dm.uid() != 0) || dm.mode() & 0o022 != 0 {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the key's folder can be changed by other users")); // i18n: not shown (the log)
+        }
+        Ok(d)
+    }
+
+    /// Whether the folder of `path` is one only this user can change (the folder of a key file; missing: fine, made later).
+    #[cfg(unix)]
+    pub fn private_dir(path: &Path) -> io::Result<()> {
+        match open_private_dir(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// Elsewhere (Windows: tests only) the folder's own rights.

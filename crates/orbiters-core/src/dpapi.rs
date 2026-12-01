@@ -88,6 +88,8 @@ mod sealing {
         if let Some(folder) = file.parent() {
             std::fs::create_dir_all(folder)?;
         }
+        // Never a key in a folder other users can change (review H K03).
+        crate::keystore::files::private_dir(file)?;
         // Repair and first creation one process at a time (a lock beside it), every look made again under it: another
         // process may have repaired or made it meanwhile.
         let _held = lock(file)?;
@@ -112,10 +114,12 @@ mod sealing {
     }
 
     /// Reads the key file whole: `None` when there is none, `Some(Err)` for one of another length (or unreadable).
+    /// Read through the opened file and its opened folder (review H K03, the same rule as My devices' key file): a key file
+    /// other users can read, a link or a special file is never used.
     pub(super) fn read_whole(file: &std::path::Path) -> Option<Result<[u8; KEY_LEN], ()>> {
-        match std::fs::read(file) {
-            Ok(bytes) => Some(<[u8; KEY_LEN]>::try_from(bytes.as_slice()).map_err(|_| ())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        match crate::keystore::files::read_private_key(file) {
+            Ok(Some(key)) => Some(Ok(*key)),
+            Ok(None) => None,
             Err(_) => Some(Err(())),
         }
     }
@@ -145,9 +149,14 @@ mod sealing {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let bytes = std::fs::read(file)?;
-        if let Ok(key) = <[u8; KEY_LEN]>::try_from(bytes.as_slice()) {
-            return Ok(Some(key));
+        // A folder others can change is not repaired here (a new key there would be as exposed): an error.
+        crate::keystore::files::private_dir(file)?;
+        match crate::keystore::files::read_private_key(file) {
+            Ok(Some(key)) => return Ok(Some(*key)),
+            Ok(None) => return Ok(None),
+            // Another length, a link, a special file or one other users can read: damage, set aside below, never used.
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::PermissionDenied) => {}
+            Err(e) => return Err(e.into()),
         }
         let age = before.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
         anyhow::ensure!(age >= std::time::Duration::from_secs(60), "{}", tr("the key file is being written: try again"));
@@ -222,6 +231,29 @@ mod sealing {
             assert_ne!(file_key(&file).unwrap(), first);
             assert_eq!(std::fs::read(&file).unwrap().len(), KEY_LEN);
             assert_eq!(std::fs::read(file.with_file_name(format!("{KEY_FILE}.damaged"))).unwrap(), b"cut short");
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+
+        /// Review H K03 (the same class as My devices' key file): a session key file other users can read is never used — after
+        /// a minute it is set aside as damage and a new key made; a folder others can change is refused, never repaired there.
+        #[test]
+        fn an_exposed_session_key_file_is_never_used() {
+            use std::os::unix::fs::PermissionsExt as _;
+            let folder = std::env::temp_dir().join(format!("orbiters-key-exposed-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = folder.join(KEY_FILE);
+            std::fs::write(&file, [6u8; KEY_LEN]).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120)).unwrap();
+            assert!(matches!(read_whole(&file), Some(Err(()))), "not read as a key");
+            let key = file_key(&file).unwrap();
+            assert_ne!(key, [6u8; KEY_LEN], "the exposed key is not the key");
+            assert_eq!(std::fs::read(file.with_file_name(format!("{KEY_FILE}.damaged"))).unwrap(), [6u8; KEY_LEN], "set aside, not deleted");
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o777)).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            assert!(file_key(&file).is_err(), "no key made in a folder others can change");
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
             let _ = std::fs::remove_dir_all(&folder);
         }
 

@@ -54,6 +54,9 @@ pub struct Status {
     /// whether it is for this device only or everywhere.
     #[serde(default)]
     pub shared: bool,
+    /// Sync 1130 S (round 3): the session's version as shown: a sign-out button carries it, and does nothing when it changed.
+    #[serde(default)]
+    pub session: u64,
 }
 
 /// What every view shows of the VRChat sign-in (r21): only `SignedOut` offers "Sign in to VRChat".
@@ -158,15 +161,16 @@ pub enum Command {
     /// in the service (never through the window), checked with VRChat once and kept in N4N0's own sealed session store.
     UseVrcx,
     /// Sync 1130 S: signs out on this device only (forgotten here, VRChat not told: the member's other devices stay signed in).
-    SignOutHere,
+    /// `version`: the session's version shown when it was pressed; another session since: nothing is done (round 3 S08).
+    SignOutHere { version: u64 },
     /// Sync 1130 S: signs out everywhere: VRChat is told, which ends the session on every device holding it. A shared session
     /// is signed out only by this or [`Command::SignOutHere`] (S08): a plain [`Command::SignOut`] of one is refused.
-    SignOutEverywhere,
+    SignOutEverywhere { version: u64 },
     /// Sync 1130 S: a session another of the member's devices gave, taken here for the account it is of, over the session state
     /// (`version`) and under the Orbiters identity (`epoch`) the question was asked from. Made in the service alone, never over
     /// the window's link (not serialized).
     #[serde(skip)]
-    FromDevice { session: orbiters_core::vrchat_api::Handed, user: String, version: u64, epoch: u64 },
+    FromDevice { session: orbiters_core::vrchat_api::Handed, user: String, version: u64, epoch: u64, intake: u64 },
 }
 
 /// VRCX's saved sign-in ([`orbiters_core::vrchat_accounts::vrcx_session`]); never the person's in tests.
@@ -739,8 +743,8 @@ impl Controller {
     }
     /// A session given by another of the member's devices (sync 1130 S), taken through the sign-in's own path. Whether it
     /// started (nothing else under way).
-    pub(super) fn vrchat_command_handed(self: &Shared, session: orbiters_core::vrchat_api::Handed, user: String, version: u64, epoch: u64) -> bool {
-        self.vrchat_start(Command::FromDevice { session, user, version, epoch })
+    pub(super) fn vrchat_command_handed(self: &Shared, session: orbiters_core::vrchat_api::Handed, user: String, version: u64, epoch: u64, intake: u64) -> bool {
+        self.vrchat_start(Command::FromDevice { session, user, version, epoch, intake })
     }
     fn vrchat_start(self: &Shared, command: Command) -> bool {
         let Some((api, token, stamp)) = self.vrchat_ready() else { return false };
@@ -763,6 +767,17 @@ impl Controller {
                 }
             }
             // A shared session is never signed out by the plain Sign out: which one is meant is said, nothing is done (S08).
+            // A sign-out pressed on a session that is not the one there now does nothing (round 3 S08).
+            if let Command::SignOutHere { version } | Command::SignOutEverywhere { version } = &command {
+                if *version != rt.gate.session_version() {
+                    drop(rt);
+                    self.publish_login(&stamp, |st, _| {
+                        st.revision = st.revision.wrapping_add(1);
+                        st.error = Some(tr("This VRChat sign-in changed since that was shown: nothing was done. Look again and choose.").to_string());
+                    });
+                    return false;
+                }
+            }
             if matches!(command, Command::SignOut) && rt.gate.shared() {
                 drop(rt);
                 self.publish_login(&stamp, |st, _| {
@@ -777,7 +792,7 @@ impl Controller {
             // The person's own sign-in or "Try again": the saved session is theirs to read now.
             rt.restored = true;
             // A sign-out (or another sign-in) makes any cache write begun before it moot.
-            if matches!(command, Command::SignOut | Command::SignOutHere | Command::SignOutEverywhere | Command::SignIn { .. } | Command::Cancel | Command::UseVrcx | Command::FromDevice { .. }) {
+            if matches!(command, Command::SignOut | Command::SignOutHere { .. } | Command::SignOutEverywhere { .. } | Command::SignIn { .. } | Command::Cancel | Command::UseVrcx | Command::FromDevice { .. }) {
                 rt.cache_generation += 1;
             }
             (rt.client.clone(), rt.generation)
@@ -789,16 +804,22 @@ impl Controller {
             let login = &self.view().vrchat_login;
             login.user.as_ref().or(login.known.as_ref()).map(|u| u.id.clone())
         };
-        let replacing_session = matches!(&command, Command::SignOut | Command::SignOutHere | Command::SignOutEverywhere | Command::SignIn { .. } | Command::Cancel | Command::UseVrcx);
+        let replacing_session = matches!(&command, Command::SignOut | Command::SignOutHere { .. } | Command::SignOutEverywhere { .. } | Command::SignIn { .. } | Command::Cancel | Command::UseVrcx);
         // Sync 1130 S: whose devices' preference a sign-out or sign-in here changes, taken now (the Orbiters account signed in
         // when it was pressed), and only while VRChat across devices is switched on: else nothing of it is written (S07).
-        let scope = self.vrchat_devices_scope();
-        if matches!(&command, Command::SignOut | Command::SignOutHere | Command::SignOutEverywhere) {
+        // Whose it is cannot be known (the devices' file unreadable) with the switch on: a sign-out is not done blind (S07).
+        let scope_known = self.vrchat_devices_scope();
+        let scope = scope_known.clone().ok().flatten();
+        if matches!(&command, Command::SignOut | Command::SignOutHere { .. } | Command::SignOutEverywhere { .. }) {
             // Whatever is under way between the devices stops at a sign-out here (S05).
             self.vrchat_cancel_transfers();
             // This device stops taking the others' sessions, kept BEFORE anything is forgotten (S07); if that cannot be kept,
             // nothing is signed out and the person is told.
-            if let Err(e) = self.vrchat_refuse_asks(scope.as_ref()) {
+            let refused = match &scope_known {
+                Ok(scope) => self.vrchat_refuse_asks(scope.as_ref()),
+                Err(e) => Err(e.clone()),
+            };
+            if let Err(e) = refused {
                 orbiters_core::log_warn!("VRChat: the sign-out was not done: its refusal of other devices' sign-ins could not be kept ({e})", e = e); // i18n: not shown (the log)
                 {
                     let mut rt = self.vrchat_login.locked();
@@ -807,7 +828,7 @@ impl Controller {
                 self.publish_login(&stamp, |st, _| {
                     st.revision = st.revision.wrapping_add(1);
                     st.busy = false;
-                    st.error = Some(tr("Not signed out: N4N0 could not keep that this device stops using your other devices' VRChat sign-in. Try again.").to_string());
+                    st.error = Some(tr("Not signed out: N4N0 could not keep that this device stops using your other devices' VRChat sign-in. Try again, or turn off Use my devices together in Settings, My devices, then sign out.").to_string());
                 });
                 return false;
             }
@@ -822,7 +843,7 @@ impl Controller {
         std::thread::spawn(move || {
             let mut c = client.locked();
             let signing_in = matches!(command, Command::SignIn { .. });
-            let signing_out = matches!(command, Command::SignOut | Command::SignOutHere | Command::SignOutEverywhere);
+            let signing_out = matches!(command, Command::SignOut | Command::SignOutHere { .. } | Command::SignOutEverywhere { .. });
             let adopting = matches!(command, Command::UseVrcx);
             // A sign-in of the person's own here: this device may ask the others again (sync 1130 S).
             let own_sign_in = matches!(command, Command::SignIn { .. } | Command::Verify { .. } | Command::UseVrcx);
@@ -831,21 +852,26 @@ impl Controller {
             let mut signed_out = None;
             // A shared session that became shared since admission is not signed out by the plain Sign out either (S08).
             let plain_of_shared = matches!(command, Command::SignOut) && c.shared() && !c.borrowed();
+            let stale = matches!(&command, Command::SignOutHere { version } | Command::SignOutEverywhere { version } if *version != c.session_version());
             let mut result = match command {
                 Command::SignOut if plain_of_shared => Err(Error::Disabled),
                 Command::SignIn { username, password } => c.sign_in(username.trim(), &password.0).map(Some),
                 Command::Verify { method, code } => c.verify(method, code.0.trim()).map(Some),
-                Command::SignOut | Command::SignOutEverywhere => c.sign_out().map(|out| {
+                // Bound to the session shown: checked again under the client (round 3 S08).
+                Command::SignOutHere { version } | Command::SignOutEverywhere { version } if version != c.session_version() => Err(Error::Disabled),
+                Command::SignOut | Command::SignOutEverywhere { .. } => c.sign_out().map(|out| {
                     signed_out = Some(out);
                     None
                 }),
-                Command::SignOutHere => c.sign_out_here().map(|out| {
+                Command::SignOutHere { .. } => c.sign_out_here().map(|out| {
                     signed_out = Some(out);
                     None
                 }),
-                Command::FromDevice { session, user, version, .. } => {
-                    // Refused here too, when this device stopped taking the others' sessions meanwhile (S07).
-                    let r = if ctl.vrchat_asks_refused(scope.as_ref()) { Err(Error::Disabled) } else { c.adopt_handed(session, Some(&user), version).map(Some) };
+                Command::FromDevice { session, user, version, intake, .. } => {
+                    // Refused when this device stopped taking the others' sessions meanwhile (S07), and asked again right before
+                    // it is kept, after VRChat's answer (round 3 S04).
+                    let still = || ctl.vrchat_intake_holds(intake) && !ctl.vrchat_asks_refused(scope.as_ref());
+                    let r = if !still() { Err(Error::Disabled) } else { c.adopt_handed(session, Some(&user), version, &still).map(Some) };
                     match &r {
                         Ok(_) => orbiters_core::log_info!("VRChat: signed in with the sign-in of another of your devices"), // i18n: not shown (the log)
                         // Its class only: never VRChat's text (S19).
@@ -916,7 +942,7 @@ impl Controller {
             }
             let recovery = match &result {
                 // Refused before anything was done (a preference that could not be kept, a shared session's plain Sign out).
-                Err(_) if signing_out && plain_of_shared => Recovery::None,
+                Err(_) if signing_out && (plain_of_shared || stale) => Recovery::None,
                 Err(_) if signing_out => Recovery::RemoveSavedSession,
                 _ if signing_out && !removed => Recovery::RemoveSavedSession,
                 Err(Error::Unavailable | Error::RateLimited(_) | Error::Storage) if !signing_out => Recovery::Resume,
@@ -932,6 +958,7 @@ impl Controller {
                 // A session another device gave that could not be taken: nothing said, the ordinary sign-in shows again.
                 Err(_) if from_device => Err(String::new()),
                 Err(_) if plain_of_shared => Err(tr("This VRChat sign-in is shared with your other devices: choose Sign out here only, or Sign out everywhere.").to_string()),
+                Err(_) if stale => Err(tr("This VRChat sign-in changed since that was shown: nothing was done. Look again and choose.").to_string()),
                 Err(Error::Unauthorized) if signing_in => Err(tr("The username or password was not accepted by VRChat.").to_string()),
                 Err(Error::Unauthorized) if none_saved => Err(tr("VRCX has no VRChat sign-in saved on this computer: sign in here, or in VRCX first.").to_string()),
                 Err(Error::Unauthorized) if adopting => Err(tr("VRChat did not accept VRCX's saved sign-in (it may have ended): sign in here, or in VRCX again.").to_string()),
@@ -1039,6 +1066,10 @@ impl Controller {
         let (api, token, stamp) = self.vrchat_ready()?;
         let rt = self.vrchat_login.locked();
         rt.allowed_for(&(api.url(""), token)).then(|| (rt.client.clone(), stamp))
+    }
+    /// Whether the session signed in now is another app's (VRCX's), without waiting for the client (sync 1130 S).
+    pub(super) fn vrchat_borrowed_now(&self) -> bool {
+        self.vrchat_login.locked().gate.borrowed()
     }
     /// The session's version (it changes whenever who is signed in changes), without waiting for the client (sync 1130 S).
     pub(super) fn vrchat_session_version(&self) -> u64 {

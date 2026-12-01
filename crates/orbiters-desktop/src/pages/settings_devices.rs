@@ -326,9 +326,14 @@ fn member(ui: &mut Ui, cx: &Cx, status: &Status, ui_state: &mut DevicesUi, send:
         widgets::separator(ui);
         vrchat_ask_row(ui, status, ask, send);
     }
-    if status.vrchat_blocked {
-        ui.add_space(4.0);
-        note(ui, tr("N4N0 could not keep that change: no device gets your VRChat sign-in until it can."), theme::WARN);
+    // The store of what other devices may use cannot be read: said plainly, with the way out (round 3 S06).
+    if let Some(trouble) = &status.vrchat_trouble {
+        widgets::separator(ui);
+        widgets::field(ui, tr("Your VRChat sign-in on your devices"), Some(trouble), 260.0, |ui| {
+            if Button::new(tr("Reset")).variant(Variant::Secondary).size(Size::Sm).id_salt("vrchat-reset").enabled(!status.busy).confirm(ui) {
+                send(Action::VrchatReset);
+            }
+        });
     }
     // This device's name.
     widgets::separator(ui);
@@ -429,18 +434,29 @@ fn vrchat_ask_row(ui: &mut Ui, status: &Status, ask: &crate::devices::VrchatAsk,
         desc.push_str(tr("Another of your devices has a similar name: check this code on the device that asks."));
     }
     desc.push('\n');
-    desc.push_str(tr("It has no VRChat session and asks for this device's, so you need not sign in there. It goes to that device alone, directly and encrypted for it. A sign-in given cannot be taken back, except by Sign out everywhere. Always: for this device and this VRChat account, it no longer asks."));
+    if ask.conflict {
+        // Two of the member's devices show this code: neither can be told apart, so neither is approved (round 3 S03).
+        desc.push_str(tr("Two of your devices show this same code, so this one cannot be told apart and cannot be given your sign-in. Remove the device you do not recognise."));
+    } else if ask.borrowed {
+        desc.push_str(tr("It has no VRChat session and asks for this device's, which is VRCX's sign-in. It goes to that device alone, directly and encrypted for it. A sign-in given cannot be taken back from here: only signing out in VRCX ends it. Always: for this device and this VRChat account, it no longer asks."));
+    } else {
+        desc.push_str(tr("It has no VRChat session and asks for this device's, so you need not sign in there. It goes to that device alone, directly and encrypted for it. A sign-in given cannot be taken back, except by Sign out everywhere. Always: for this device and this VRChat account, it no longer asks."));
+    }
+    // A press names this very question and what it showed (round 3 S02).
+    let press = |consent: Consent| Action::VrchatAnswer { question: ask.question.clone(), code: ask.code.clone(), account: ask.account.clone(), consent };
     widgets::field(ui, &label, Some(&desc), 300.0, |ui| {
-        if Button::new(tr("Always")).icon(icons::CHECK).variant(Variant::Primary).size(Size::Sm).id_salt(("vrchat-always", &ask.id)).enabled(!status.busy).confirm(ui) {
-            send(Action::VrchatAnswer { question: ask.question.clone(), consent: Consent::Always });
+        if !ask.conflict {
+            if Button::new(tr("Always")).icon(icons::CHECK).variant(Variant::Primary).size(Size::Sm).id_salt(("vrchat-always", &ask.question)).enabled(!status.busy).confirm(ui) {
+                send(press(Consent::Always));
+            }
+            ui.add_space(8.0);
+            if Button::new(tr("This time")).variant(Variant::Secondary).size(Size::Sm).id_salt(("vrchat-once", &ask.question)).enabled(!status.busy).confirm(ui) {
+                send(press(Consent::ThisTime));
+            }
+            ui.add_space(8.0);
         }
-        ui.add_space(8.0);
-        if Button::new(tr("This time")).variant(Variant::Secondary).size(Size::Sm).id_salt(("vrchat-once", &ask.id)).enabled(!status.busy).confirm(ui) {
-            send(Action::VrchatAnswer { question: ask.question.clone(), consent: Consent::ThisTime });
-        }
-        ui.add_space(8.0);
-        if Button::new(tr("No")).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-no", &ask.id)).enabled(!status.busy).confirm(ui) {
-            send(Action::VrchatAnswer { question: ask.question.clone(), consent: Consent::No });
+        if Button::new(tr("No")).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-no", &ask.question)).enabled(!status.busy).confirm(ui) {
+            send(press(Consent::No));
         }
     });
 }
@@ -457,6 +473,8 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
     // Its key's code beside its name (S03); a look-alike name said; and whether it may use this device's VRChat sign-in without
     // asking (taken back with Ask each time).
     let desc = if device.code.is_empty() { desc } else { format!("{desc} · {}", fill(&tr("code {code}"), &[("code", &device.code)])) };
+    let desc = if device.conflict { format!("{desc}
+{}", tr("Another of your devices shows this same code: remove the one you do not recognise.")) } else { desc };
     let desc = if device.look_alike { format!("{desc}
 {}", tr("Another of your devices has a similar name: tell them apart by their codes.")) } else { desc };
     let desc = if device.vrchat_always { format!("{desc}

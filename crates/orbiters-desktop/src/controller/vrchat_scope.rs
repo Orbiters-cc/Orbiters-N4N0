@@ -204,6 +204,11 @@ pub(super) fn enforce(s: &mut Snapshot, rt: &mut Runtime, now: Option<&Stamp>) {
     if s.vrchat_login.shared != shared {
         s.vrchat_login.shared = shared;
     }
+    // The session's version as shown (a sign-out button carries it: round 3 S08); none shown, none (0).
+    let session = if s.vrchat_login.user.is_some() { rt.gate.session_version() } else { 0 };
+    if s.vrchat_login.session != session {
+        s.vrchat_login.session = session;
+    }
     if let Source::SignedIn { user_id, .. } = &s.launcher.source {
         let known = rt.list_for.is_some() || !cfg!(test);
         let login = &s.vrchat_login;

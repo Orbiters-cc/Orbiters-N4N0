@@ -20,7 +20,7 @@ pub(super) fn stage(app: &mut App, name: &str, now: f64) -> bool {
 }
 
 fn laptop() -> Shown {
-    Shown { id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into(), link: None, vrchat_always: false, code: "7KQ2-M9XD".into(), look_alike: false }
+    Shown { id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into(), link: None, vrchat_always: false, code: "7KQ2-M9XD-4HZ8-PV31".into(), look_alike: false, conflict: false }
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
@@ -57,7 +57,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let reset = ResetView { name: "Unknown PC".into(), short_id: "Xq3v9A".into(), effective_at: 1_796_126_400_000, own: false, genesis: "g".into() };
     scenarios.push(scene("devices-reset", true, Status { devices: vec![laptop()], reset: Some(reset), ..status(State::Member) }));
     // The direct link (experimental) on: one quiet line a device, this one only calling out.
-    let linked = |id: &str, name: &str, platform: &str, link: LinkLine| Shown { id: id.into(), name: name.into(), platform: platform.into(), link: Some(link), vrchat_always: false, code: "4HZ8-PV31".into(), look_alike: false };
+    let linked = |id: &str, name: &str, platform: &str, link: LinkLine| Shown { id: id.into(), name: name.into(), platform: platform.into(), link: Some(link), vrchat_always: false, code: "4HZ8-PV31-C3TB-0QF6".into(), look_alike: false, conflict: false };
     let devices = vec![
         linked("laptop", "Travel laptop", "macos", LinkLine::Lan),
         linked("studio", "Studio PC", "windows", LinkLine::Internet),
@@ -68,13 +68,18 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     // Sync 1130 S: a device asks to use this one's VRChat sign-in (Always, This time, No); another may without asking (Ask each
     // time takes that back).
     // Two devices whose names look alike: the question says so, each row shows its code.
-    let asks = vec![crate::devices::VrchatAsk { question: "1".into(), id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into(), code: "7KQ2-M9XD".into(), look_alike: true, account: "Sample Me".into() }];
+    let ask = crate::devices::VrchatAsk { question: "q1".into(), id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into(), code: "7KQ2-M9XD-4HZ8-PV31".into(), look_alike: true, account: "Sample Me".into(), conflict: false, borrowed: false };
     let devices = vec![
         Shown { look_alike: true, ..laptop() },
-        Shown { id: "laptop2".into(), name: "Travel Iaptop".into(), platform: "windows".into(), link: Some(LinkLine::Lan), vrchat_always: false, code: "C3TB-0QF6".into(), look_alike: true },
-        Shown { id: "studio".into(), name: "Studio PC".into(), platform: "windows".into(), link: Some(LinkLine::Lan), vrchat_always: true, code: "R8VW-2JN5".into(), look_alike: false },
+        Shown { id: "laptop2".into(), name: "Travel Iaptop".into(), platform: "windows".into(), link: Some(LinkLine::Lan), vrchat_always: false, code: "C3TB-0QF6-R8VW-2JN5".into(), look_alike: true, conflict: false },
+        Shown { id: "studio".into(), name: "Studio PC".into(), platform: "windows".into(), link: Some(LinkLine::Lan), vrchat_always: true, code: "R8VW-2JN5-D5GE-K1AH".into(), look_alike: false, conflict: false },
     ];
-    scenarios.push(scene("devices-vrchat-ask", true, Status { devices, vrchat_asks: asks, this_code: "D5GE-K1AH".into(), ..status(State::Member) }));
+    scenarios.push(scene("devices-vrchat-ask", true, Status { devices: devices.clone(), vrchat_asks: vec![ask.clone()], this_code: "D5GE-K1AH-7KQ2-M9XD".into(), ..status(State::Member) }));
+    // Round 3: two devices showing one code (a conflict: no approval offered), and a store that cannot be read (Reset).
+    let conflicting = vec![Shown { conflict: true, code: "7KQ2-M9XD-4HZ8-PV31".into(), ..devices[0].clone() }, Shown { conflict: true, code: "7KQ2-M9XD-4HZ8-PV31".into(), ..devices[1].clone() }];
+    scenarios.push(scene("devices-vrchat-conflict", true, Status { devices: conflicting, vrchat_asks: vec![crate::devices::VrchatAsk { conflict: true, ..ask }], this_code: "D5GE-K1AH-7KQ2-M9XD".into(), ..status(State::Member) }));
+    let trouble = Some(orbiters_i18n::tr("N4N0 can't read or keep what your devices may use of your VRChat sign-in, so nothing is given or taken. It tries again by itself; Reset starts it again.").to_string());
+    scenarios.push(scene("devices-vrchat-trouble", true, Status { devices, vrchat_trouble: trouble, vrchat_blocked: true, this_code: "D5GE-K1AH-7KQ2-M9XD".into(), ..status(State::Member) }));
     scenarios.push(scene("devices-mismatch", true, status(State::Mismatch)));
     scenarios.push(scene("devices-unavailable", true, Status { state: State::Unavailable(orbiters_i18n::tr("Orbiters can't be reached for your devices right now.").into()), ..Default::default() }));
 }

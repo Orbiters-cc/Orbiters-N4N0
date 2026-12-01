@@ -60,6 +60,10 @@ pub fn alpn_of(code: u8) -> Option<&'static [u8]> {
 
 /// Reserved for stream S: a device without a VRChat session asks for one (never stored, never in the mailbox).
 pub const SESSION_ASK: Kind = Kind { id: 0x0100, name: "vrchat.session.ask", max_request: 2048, max_reply: 8192, owner: "S", idempotent: false, direct_only: false };
+/// Stream S (round 3): the session itself, sealed to the asking device, sent by the giving device right after its last check,
+/// inside the section every revocation takes (the answer to `vrchat.session.ask` never carries it). Direct paths only (round 4):
+/// a request whose body is bound to a direct path before its first byte; its reply is a small acknowledgement.
+pub const SESSION_GIVE: Kind = Kind { id: 0x0103, name: "vrchat.session.give", max_request: 8192, max_reply: 64, owner: "S", idempotent: false, direct_only: true };
 /// Reserved for stream S: the event host forwards VRChat's pipeline events (one-way).
 pub const HOST_EVENTS: Kind = Kind { id: 0x0101, name: "vrchat.host.events", max_request: 64 * 1024, max_reply: 64, owner: "S", idempotent: false, direct_only: false };
 /// Reserved for stream S: the shared rate budget (a device asks the host for a slot).
@@ -73,7 +77,7 @@ pub const PICTURE_PREPARE: Kind = Kind { id: 0x0201, name: "pictures.prepare", m
 
 /// Every kind there is. A kind received that is not here is answered [`Status::Unknown`] (a request) or dropped (an
 /// event): never an error, so that a newer device can talk to an older one.
-pub const KINDS: &[Kind] = &[PING, HELLO, DIAL, SESSION_ASK, HOST_EVENTS, RATE_SLOT, PICTURE_INDEX, PICTURE_PREPARE];
+pub const KINDS: &[Kind] = &[PING, HELLO, DIAL, SESSION_ASK, HOST_EVENTS, RATE_SLOT, SESSION_GIVE, PICTURE_INDEX, PICTURE_PREPARE];
 
 pub fn kind(id: u16) -> Option<&'static Kind> {
     KINDS.iter().find(|k| k.id == id)

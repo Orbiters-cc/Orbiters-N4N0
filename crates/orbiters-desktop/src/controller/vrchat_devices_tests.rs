@@ -235,7 +235,9 @@ fn notifications_are_deduplicated_by_vrchat_s_id_and_presence_never() {
         n.first(format!("{:08}", 10_000_000 - i));
     }
     assert!(n.len() <= NOTIFIED_MOST);
-    assert!(!n.first(format!("{:08}", 10_000_000 - (NOTIFIED_MOST * 2 - 1))));
+    for i in (NOTIFIED_MOST * 2 - 10)..(NOTIFIED_MOST * 2) {
+        assert!(!n.first(format!("{:08}", 10_000_000 - i)), "a recent id forgotten: {i}");
+    }
 }
 
 #[test]

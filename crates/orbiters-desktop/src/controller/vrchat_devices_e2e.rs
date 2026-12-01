@@ -287,6 +287,8 @@ fn a_device_removed_in_the_middle_loses_its_question_and_gets_nothing() {
     a.press(Action::Remove(b_id.clone()));
     a.pump();
     assert!(asks(&a).is_empty(), "the question of a removed device goes");
+    a.pump();
+    assert_eq!(a.ctl.devices_share().unwrap().told_for_tests(), 0, "and what was told of it (S16)");
     // A press made on the question shown before answers nothing.
     press_on(&mut a, &shown, Consent::Always);
     never(&mut a, &mut b, Duration::from_secs(3), "a removed device gets the session", |_, b| user_of(b).is_some());

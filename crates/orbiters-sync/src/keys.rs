@@ -198,9 +198,49 @@ impl Ring {
     }
 }
 
+/// The binding an application payload is sealed with: its domain and the associated data the caller gives.
+fn payload_binding(domain: &str, aad: &[u8]) -> crate::enc::Hash {
+    crate::enc::sha256(&crate::enc::Enc::new("orbiters-app-payload/1").str(domain).bytes(aad).done())
+}
+
+/// An application payload (stream S's request, DESIGN-V2 A38): `plain` sealed to one member device's key — the construction
+/// the key envelopes use, a libsodium sealed box to the X25519 form of its Ed25519 key — bound to `domain` (the application's
+/// own name, e.g. "orbiters-vrchat-handover/1") and to `aad` (what the caller binds it to: environment, member, giver, asker, a
+/// nonce...). Only that device opens it, and only with the same domain and associated data. It keeps the payload secret and
+/// tied to its context; it does not prove who sealed it (sign with [`DeviceKey::sign`] when that matters).
+pub fn seal_payload(to: &DeviceId, domain: &str, aad: &[u8], plain: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let public = box_public(to).ok_or_else(|| anyhow::anyhow!("not a device key"))?;
+    let mut bound = Zeroizing::new(Vec::with_capacity(32 + plain.len()));
+    bound.extend_from_slice(&payload_binding(domain, aad));
+    bound.extend_from_slice(plain);
+    public.seal(&mut rand_core::OsRng, &bound).map_err(|_| anyhow::anyhow!("the payload could not be sealed"))
+}
+
+/// Opens a payload sealed to `device` with [`seal_payload`], for the same `domain` and `aad` only.
+pub fn open_payload(device: &DeviceKey, domain: &str, aad: &[u8], sealed: &[u8]) -> anyhow::Result<Zeroizing<Vec<u8>>> {
+    let bound = Zeroizing::new(device.box_secret().unseal(sealed).map_err(|_| anyhow::anyhow!("the payload could not be opened"))?);
+    let expected = payload_binding(domain, aad);
+    anyhow::ensure!(bound.len() >= 32, "the payload could not be opened");
+    // Compared without an early exit.
+    let differs = bound[..32].iter().zip(expected.iter()).fold(0u8, |acc, (a, b)| acc | (a ^ b));
+    anyhow::ensure!(differs == 0, "the payload is not for this use");
+    Ok(Zeroizing::new(bound[32..].to_vec()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_payload_opens_for_its_device_domain_and_associated_data_only() {
+        let (a, b) = (DeviceKey::generate(), DeviceKey::generate());
+        let sealed = seal_payload(&b.id(), "orbiters-test/1", b"giver,asker,nonce", b"cookies").unwrap();
+        assert_eq!(open_payload(&b, "orbiters-test/1", b"giver,asker,nonce", &sealed).unwrap().as_slice(), b"cookies");
+        assert!(open_payload(&a, "orbiters-test/1", b"giver,asker,nonce", &sealed).is_err(), "another device");
+        assert!(open_payload(&b, "orbiters-other/1", b"giver,asker,nonce", &sealed).is_err(), "another domain");
+        assert!(open_payload(&b, "orbiters-test/1", b"giver,asker,other", &sealed).is_err(), "another context");
+        assert!(Ring::open(&b, &sealed).is_err(), "never a key ring");
+    }
 
     #[test]
     fn a_ring_sealed_to_a_device_opens_with_that_device_only() {

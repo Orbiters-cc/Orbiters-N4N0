@@ -41,6 +41,8 @@ fn controller() -> Shared {
 thread_local! {
     /// The notes file refuses to be written (a full disk), on this thread.
     pub(super) static FAIL_NOTES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The VRChat account signed in here, for the hides' rules (no VRChat session in tests).
+    pub(super) static VRCHAT_NOW: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// A connection to the reference server that can be cut (Orbiters unreachable), and whose gate can be withdrawn (every
@@ -82,8 +84,8 @@ macro_rules! slow {
 }
 
 impl Server for Slow {
-    fn log(&mut self, after: Option<u64>) -> Result<orbiters_sync::server::LogView, Fail> {
-        slow!(self, "log", self.conn.log(after))
+    fn log(&mut self, after: Option<u64>, mark: u64) -> Result<orbiters_sync::server::LogView, Fail> {
+        slow!(self, "log", self.conn.log(after, mark))
     }
     fn append(&mut self, e: &[orbiters_sync::log::Entry], v: &[orbiters_sync::wire::Envelope], p: Option<&[u8; 16]>) -> Result<(), Fail> {
         slow!(self, "append", self.conn.append(e, v, p))
@@ -127,8 +129,8 @@ impl Link for Slow {
 }
 
 impl Server for Flaky {
-    fn log(&mut self, after: Option<u64>) -> Result<orbiters_sync::server::LogView, Fail> {
-        up!(self, self.conn.log(after))
+    fn log(&mut self, after: Option<u64>, mark: u64) -> Result<orbiters_sync::server::LogView, Fail> {
+        up!(self, self.conn.log(after, mark))
     }
     fn append(&mut self, e: &[orbiters_sync::log::Entry], v: &[orbiters_sync::wire::Envelope], p: Option<&[u8; 16]>) -> Result<(), Fail> {
         up!(self, self.conn.append(e, v, p))
@@ -313,7 +315,7 @@ fn a_boop_put_away_on_one_device_is_put_away_on_the_other_and_the_server_sees_ne
     let (mut a, mut b) = two(&srv);
     let boop = Boop { id: "bp_1".into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 };
     b.ctl.update(|s| s.launcher.boops = vec![boop.clone()]);
-    a.ctl.devices_dismissed("bp_1", a.ctl.devices_who());
+    a.ctl.devices_dismissed("bp_1", a.ctl.devices_stamp());
     a.pump();
     b.pump();
     assert!(b.ctl.view().launcher.boops.is_empty());
@@ -329,6 +331,7 @@ fn an_invite_received_on_one_shows_on_the_other_and_a_hide_on_either_hides_it_on
     let (mut a, mut b) = two(&srv);
     // Hiding at VRChat what was dismissed elsewhere is the person's choice (round 6): on here.
     a.ctl.update(|s| s.settings.devices.hide_at_vrchat = true);
+    VRCHAT_NOW.with(|v| *v.borrow_mut() = Some(ACCOUNT.into()));
     a.ctl.update(|s| s.launcher.invites = vec![invite("not_1")]);
     a.pump();
     b.pump();
@@ -342,7 +345,7 @@ fn an_invite_received_on_one_shows_on_the_other_and_a_hide_on_either_hides_it_on
     assert_eq!(srv.stored(&ctx()).len(), stored);
     // Hidden on the laptop, where VRChat had no session: gone from the PC's list, and kept there as a hide to do at VRChat.
     b.ctl.update(|s| s.launcher.invites.clear());
-    b.ctl.devices_invite_hidden("not_1", false, Some(ACCOUNT.into()), b.ctl.devices_who());
+    b.ctl.devices_invite_hidden("not_1", false, Some(ACCOUNT.into()), b.ctl.devices_stamp());
     b.pump();
     a.pump();
     assert!(a.ctl.view().launcher.invites.is_empty());
@@ -359,7 +362,7 @@ fn the_friend_alerts_are_one_list_and_nothing_is_written_back() {
     let (mut a, mut b) = two(&srv);
     let watch = Watch { id: 7, account: ACCOUNT.into(), friend: "usr_friend".into(), name: "Moss".into(), when: When::JoinMe, every: false, made_at: 1_700_000_000, armed: true, fired: 0 };
     a.ctl.update(|s| s.friend_watch.watches = vec![watch.clone()]);
-    a.ctl.devices_watches(&[watch.clone()]);
+    a.ctl.devices_watches(&[watch.clone()], a.ctl.devices_stamp());
     a.pump();
     b.pump();
     let theirs = b.ctl.view().friend_watch.watches.clone();
@@ -375,14 +378,14 @@ fn the_friend_alerts_are_one_list_and_nothing_is_written_back() {
     fired.armed = false;
     fired.fired = 1;
     b.ctl.update(|s| s.friend_watch.watches = vec![fired.clone()]);
-    b.ctl.devices_watches(&[fired]);
+    b.ctl.devices_watches(&[fired], b.ctl.devices_stamp());
     b.pump();
     a.pump();
     let mine = a.ctl.view().friend_watch.watches.clone();
     assert_eq!((mine[0].id, mine[0].armed, mine[0].fired), (7, false, 1));
     // Stopped on the PC: gone on the laptop.
     a.ctl.update(|s| s.friend_watch.watches.clear());
-    a.ctl.devices_watches(&[]);
+    a.ctl.devices_watches(&[], a.ctl.devices_stamp());
     a.pump();
     b.pump();
     assert!(b.ctl.view().friend_watch.watches.is_empty());
@@ -422,7 +425,7 @@ fn a_change_made_while_orbiters_is_unreachable_is_kept_and_sent_after_a_restart(
     let boop = Boop { id: "bp_9".into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 };
     b.ctl.update(|s| s.launcher.boops = vec![boop]);
     a.down.store(true, Ordering::SeqCst);
-    a.ctl.devices_dismissed("bp_9", a.ctl.devices_who());
+    a.ctl.devices_dismissed("bp_9", a.ctl.devices_stamp());
     a.pump();
     assert_eq!(a.status().not_synced, 1, "kept, and said not synced yet");
     // The process ends: only the kept file survives (its contents, as written).
@@ -439,7 +442,7 @@ fn nothing_noted_under_another_account_reaches_this_accounts_actor() {
     let srv = MemServer::default();
     let (mut a, _b) = two(&srv);
     a.ctl.sign_in_for_test(&(MEMBER + 1).to_string());
-    a.ctl.devices_dismissed("bp_2", a.ctl.devices_who());
+    a.ctl.devices_dismissed("bp_2", a.ctl.devices_stamp());
     assert!(a.rx.try_recv().is_err(), "not sent to the actor of account {MEMBER}");
     assert!(a.ctl.devices_notes_of(&format!("production/{MEMBER}")).unwrap().is_empty());
     // And the actor of the account signed in before does nothing any more.
@@ -478,7 +481,7 @@ fn an_actor_that_is_not_the_current_one_any_more_changes_nothing_outside_itself(
     let (mut a, mut b) = two(&srv);
     let boop = Boop { id: "bp_7".into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 };
     b.ctl.update(|s| s.launcher.boops = vec![boop]);
-    a.ctl.devices_dismissed("bp_7", a.ctl.devices_who());
+    a.ctl.devices_dismissed("bp_7", a.ctl.devices_stamp());
     a.pump();
     // b's account was switched meanwhile (another actor is current): b's old actor does nothing at all — no call, nothing
     // applied (F04, B1); the change waits on Orbiters for the actor that comes next.
@@ -509,7 +512,7 @@ fn eventually(what: &str, done: impl Fn() -> bool) {
 }
 
 fn test_server(srv: &MemServer, delay_ms: u64) -> TestServer {
-    TestServer { srv: srv.clone(), offered: Arc::new(AtomicBool::new(true)), delay_ms: Arc::new(std::sync::atomic::AtomicU64::new(delay_ms)), calls: Default::default(), fail_read: Default::default(), read_delay_ms: Default::default() }
+    TestServer { srv: srv.clone(), offered: Arc::new(AtomicBool::new(true)), delay_ms: Arc::new(std::sync::atomic::AtomicU64::new(delay_ms)), calls: Default::default(), fail_read: Default::default(), read_delay_ms: Default::default(), reads: Default::default() }
 }
 
 /// B1: the supervisor's account switch with two REAL actor threads and Orbiters answering slowly. Account 5's actor is in the
@@ -577,7 +580,7 @@ fn a_withdrawn_gate_stops_the_actor_and_its_link_and_nothing_more_is_applied() {
     let boop = Boop { id: "bp_5".into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 };
     b.ctl.update(|s| s.launcher.boops = vec![boop]);
     b.gate_off.store(true, Ordering::SeqCst);
-    a.ctl.devices_dismissed("bp_5", a.ctl.devices_who());
+    a.ctl.devices_dismissed("bp_5", a.ctl.devices_stamp());
     a.pump();
     b.pump();
     assert!(b.actor.direct.is_none(), "its link stopped");
@@ -600,7 +603,7 @@ fn a_change_kept_before_its_actor_saw_it_survives_a_crash() {
     let (mut a, mut b) = two(&srv);
     let boop = Boop { id: "bp_6".into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 };
     b.ctl.update(|s| s.launcher.boops = vec![boop]);
-    a.ctl.devices_dismissed("bp_6", a.ctl.devices_who());
+    a.ctl.devices_dismissed("bp_6", a.ctl.devices_stamp());
     // The process stops before the actor read its messages: what was only in memory is gone.
     while a.rx.try_recv().is_ok() {}
     a.restart(&srv);
@@ -610,10 +613,10 @@ fn a_change_kept_before_its_actor_saw_it_survives_a_crash() {
     assert!(a.ctl.devices_notes_of(&format!("production/{MEMBER}")).unwrap().is_empty(), "out of the notes once in the journal");
     // The disk refusing the notes: said, and kept with the next change.
     FAIL_NOTES.with(|f| f.set(true));
-    a.ctl.devices_dismissed("bp_7", a.ctl.devices_who());
+    a.ctl.devices_dismissed("bp_7", a.ctl.devices_stamp());
     FAIL_NOTES.with(|f| f.set(false));
     assert_eq!(a.ctl.devices.locked().unkept.len(), 1);
-    a.ctl.devices_dismissed("bp_8", a.ctl.devices_who());
+    a.ctl.devices_dismissed("bp_8", a.ctl.devices_stamp());
     assert_eq!(a.ctl.devices_notes_of(&format!("production/{MEMBER}")).unwrap().len(), 2);
     assert!(a.ctl.devices.locked().unkept.is_empty());
 }
@@ -626,12 +629,12 @@ fn a_change_from_another_device_is_acknowledged_only_once_the_local_list_is_save
     let (mut a, mut b) = two(&srv);
     let w = watch("usr_friend", 1_700_000_000);
     a.ctl.update(|s| s.friend_watch.watches = vec![w.clone()]);
-    a.ctl.devices_watches(std::slice::from_ref(&w));
+    a.ctl.devices_watches(std::slice::from_ref(&w), a.ctl.devices_stamp());
     a.pump();
     b.pump();
     assert_eq!(b.ctl.view().friend_watch.watches.len(), 1);
     a.ctl.update(|s| s.friend_watch.watches.clear());
-    a.ctl.devices_watches(&[]);
+    a.ctl.devices_watches(&[], a.ctl.devices_stamp());
     a.pump();
     super::super::friend_watch::FAIL_SAVE.with(|f| f.set(true));
     b.pump();
@@ -652,12 +655,13 @@ fn hides_with_no_room_left_wait_unapplied_and_are_applied_once_there_is_room() {
     let (mut a, mut b) = two(&srv);
     let now = super::super::unix_ms();
     b.ctl.update(|s| s.settings.devices.hide_at_vrchat = true);
+    VRCHAT_NOW.with(|v| *v.borrow_mut() = Some(ACCOUNT.into()));
     b.actor.intents.locked().extend((0..INTENTS_MOST).map(|i| Intent { invite: format!("old_{i}"), vrchat: ACCOUNT.into(), at: now, tried: false }));
     a.ctl.update(|s| s.launcher.invites = vec![invite("not_8")]);
     a.pump();
     b.pump();
     a.ctl.update(|s| s.launcher.invites.clear());
-    a.ctl.devices_invite_hidden("not_8", false, Some(ACCOUNT.into()), a.ctl.devices_who());
+    a.ctl.devices_invite_hidden("not_8", false, Some(ACCOUNT.into()), a.ctl.devices_stamp());
     a.pump();
     b.pump();
     assert!(b.status().held_back > 0, "said to wait");
@@ -676,13 +680,13 @@ fn a_restart_s_inventory_never_brings_back_an_alert_deleted_elsewhere() {
     let (mut a, mut b) = two(&srv);
     let w = watch("usr_friend", 1_700_000_000);
     a.ctl.update(|s| s.friend_watch.watches = vec![w.clone()]);
-    a.ctl.devices_watches(std::slice::from_ref(&w));
+    a.ctl.devices_watches(std::slice::from_ref(&w), a.ctl.devices_stamp());
     a.pump();
     b.pump();
     assert_eq!(b.ctl.view().friend_watch.watches.len(), 1);
     // Stopped on b while a is not running; a starts again with its list still holding the alert.
     b.ctl.update(|s| s.friend_watch.watches.clear());
-    b.ctl.devices_watches(&[]);
+    b.ctl.devices_watches(&[], b.ctl.devices_stamp());
     b.pump();
     a.restart(&srv);
     a.ctl.devices_publish_all();
@@ -709,19 +713,19 @@ fn a_full_mailbox_parks_a_new_alert_lists_it_and_lets_other_changes_through() {
     let (mut a, mut b) = two(&srv);
     let w1 = watch("usr_friend", 1_700_000_000);
     a.ctl.update(|s| s.friend_watch.watches = vec![w1.clone()]);
-    a.ctl.devices_watches(std::slice::from_ref(&w1));
+    a.ctl.devices_watches(std::slice::from_ref(&w1), a.ctl.devices_stamp());
     a.pump();
     b.pump();
     srv.set_limits(0, srv.stored(&ctx()).len());
     let w2 = watch("usr_other", 1_700_000_500);
     a.ctl.update(|s| s.friend_watch.watches = vec![w1.clone(), w2.clone()]);
-    a.ctl.devices_watches(&[w1.clone(), w2.clone()]);
+    a.ctl.devices_watches(&[w1.clone(), w2.clone()], a.ctl.devices_stamp());
     a.pump();
-    assert_eq!(a.status().parked, vec![crate::devices::Parked { kind: "alert".into(), why: "mailbox_full".into() }]);
+    assert_eq!(a.status().parked, vec![crate::devices::Parked { kind: "alert".into(), why: "mailbox_full".into(), about: "Moss".into() }]);
     let mut w1b = w1.clone();
     w1b.armed = false;
     a.ctl.update(|s| s.friend_watch.watches = vec![w1b.clone(), w2.clone()]);
-    a.ctl.devices_watches(&[w1b.clone(), w2.clone()]);
+    a.ctl.devices_watches(&[w1b.clone(), w2.clone()], a.ctl.devices_stamp());
     a.pump();
     b.pump();
     assert_eq!(b.ctl.view().friend_watch.watches.iter().map(|w| (w.friend.as_str(), w.armed)).collect::<Vec<_>>(), [("usr_friend", false)]);
@@ -769,16 +773,17 @@ fn hiding_at_vrchat_for_another_device_is_off_by_default_once_when_on_and_never_
     a.pump();
     b.pump();
     a.ctl.update(|s| s.launcher.invites.retain(|i| i.id != "not_a"));
-    a.ctl.devices_invite_hidden("not_a", false, Some(ACCOUNT.into()), a.ctl.devices_who());
+    a.ctl.devices_invite_hidden("not_a", false, Some(ACCOUNT.into()), a.ctl.devices_stamp());
     a.pump();
     b.pump();
     assert!(!b.ctl.view().launcher.invites.iter().any(|i| i.id == "not_a"), "hidden in Orbiters");
     assert!(spied().is_empty(), "nothing sent to VRChat with the switch off");
     // On: the hide waits here (no VRChat session for it yet).
     b.ctl.update(|s| s.settings.devices.hide_at_vrchat = true);
+    VRCHAT_NOW.with(|v| *v.borrow_mut() = Some(ACCOUNT.into()));
     super::super::launcher::HIDE_SPY.with(|s| *s.borrow_mut() = None);
     a.ctl.update(|s| s.launcher.invites.clear());
-    a.ctl.devices_invite_hidden("not_b", false, Some(ACCOUNT.into()), a.ctl.devices_who());
+    a.ctl.devices_invite_hidden("not_b", false, Some(ACCOUNT.into()), a.ctl.devices_stamp());
     a.pump();
     b.pump();
     assert_eq!(b.actor.intents.locked().iter().map(|i| i.invite.as_str()).collect::<Vec<_>>(), ["not_b"]);
@@ -811,7 +816,7 @@ fn an_unknown_capability_applies_nothing_new_and_resumes_by_itself() {
     b.ctl.update(|s| s.launcher.boops = vec![boop]);
     b.actor.handle(Msg::Resync);
     b.cap_down.store(true, Ordering::SeqCst);
-    a.ctl.devices_dismissed("bp_c", a.ctl.devices_who());
+    a.ctl.devices_dismissed("bp_c", a.ctl.devices_stamp());
     a.pump();
     b.pump();
     assert_eq!(b.ctl.view().launcher.boops.len(), 1, "nothing new applied while unknown");
@@ -829,7 +834,7 @@ fn an_alert_removal_is_kept_for_the_other_devices_before_this_computer_s_file() 
     let (mut a, mut b) = two(&srv);
     let w = watch("usr_friend", 1_700_000_000);
     a.ctl.update(|s| s.friend_watch.watches = vec![w.clone()]);
-    a.ctl.devices_watches(std::slice::from_ref(&w));
+    a.ctl.devices_watches(std::slice::from_ref(&w), a.ctl.devices_stamp());
     a.pump();
     b.pump();
     let saves = super::super::friend_watch::SAVES.with(|n| n.get());
@@ -838,7 +843,7 @@ fn an_alert_removal_is_kept_for_the_other_devices_before_this_computer_s_file() 
     FAIL_NOTES.with(|f| f.set(false));
     assert_eq!(super::super::friend_watch::SAVES.with(|n| n.get()), saves, "the local file waits for the change to be kept");
     assert_eq!(a.ctl.devices.locked().unkept.len(), 1);
-    a.ctl.devices_keep_unkept();
+    a.ctl.devices_keep_unkept_then(true);
     assert_eq!(super::super::friend_watch::SAVES.with(|n| n.get()), saves + 1, "written once the change is kept");
     a.pump();
     b.pump();
@@ -854,7 +859,7 @@ fn a_note_judged_to_change_nothing_is_never_judged_again_after_a_crash() {
     let (mut a, mut b) = two(&srv);
     let w = watch("usr_friend", 1_700_000_000);
     b.ctl.update(|s| s.friend_watch.watches = vec![w.clone()]);
-    b.ctl.devices_watches(std::slice::from_ref(&w));
+    b.ctl.devices_watches(std::slice::from_ref(&w), b.ctl.devices_stamp());
     b.pump();
     a.pump();
     // a sees the same value, and notes it (nothing to change).
@@ -867,7 +872,7 @@ fn a_note_judged_to_change_nothing_is_never_judged_again_after_a_crash() {
     // The trim was lost (a crash): the note is read again — after b deleted the alert.
     a.ctl.devices.locked().notes_mem.insert(account.clone(), vec![(op, note)]);
     b.ctl.update(|s| s.friend_watch.watches.clear());
-    b.ctl.devices_watches(&[]);
+    b.ctl.devices_watches(&[], b.ctl.devices_stamp());
     b.pump();
     a.pump();
     b.pump();
@@ -887,11 +892,11 @@ fn an_unreadable_notes_file_is_never_written_over() {
     a.ctl.devices.locked().notes_dir = Some(dir.clone());
     let boops = ["bp_r1", "bp_r2"].map(|id| Boop { id: id.into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 });
     b.ctl.update(|s| s.launcher.boops = boops.to_vec());
-    assert!(a.ctl.devices_dismissed("bp_r1", a.ctl.devices_who()));
+    assert!(a.ctl.devices_dismissed("bp_r1", a.ctl.devices_stamp()));
     let path = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
     let good = std::fs::read(&path).unwrap();
     std::fs::write(&path, b"not a sealed file").unwrap();
-    assert!(!a.ctl.devices_dismissed("bp_r2", a.ctl.devices_who()), "not kept: said");
+    assert!(!a.ctl.devices_dismissed("bp_r2", a.ctl.devices_stamp()), "not kept: said");
     assert_eq!(std::fs::read(&path).unwrap(), b"not a sealed file", "never written over");
     std::fs::write(&path, &good).unwrap();
     a.ctl.devices_keep_unkept();
@@ -900,17 +905,205 @@ fn an_unreadable_notes_file_is_never_written_over() {
     b.pump();
     assert!(b.ctl.view().launcher.boops.is_empty(), "both arrive");
     // Kept, not drained yet, then "Start again on this device": gone with the key.
-    assert!(a.ctl.devices_dismissed("bp_r3", a.ctl.devices_who()));
+    assert!(a.ctl.devices_dismissed("bp_r3", a.ctl.devices_stamp()));
     a.actor.act(Action::Forget);
     assert!(a.ctl.devices_notes_of(&format!("production/{MEMBER}")).unwrap().is_empty());
     assert!(a.actor.engine.st.outbox.iter().all(|p| p.kind != "dismissed"), "nothing of the earlier key enters the new one");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// VERIFY5 B1: a delayed action (a launch, then the dismissal; an alert change) took its Orbiters member when it finished. The
+/// stamp is now taken at the person's action; a note whose stamp is no longer the sign-in on show is refused — never written
+/// into another member's mailbox.
+#[test]
+fn a_change_made_under_one_sign_in_never_enters_another_member_s_mailbox() {
+    let srv = MemServer::default();
+    let (a, _b) = two(&srv);
+    let stamp = a.ctl.devices_stamp();
+    assert_eq!(stamp.as_ref().map(|s| s.account.clone()), Some(format!("production/{MEMBER}")));
+    a.ctl.sign_in_for_test(&(MEMBER + 1).to_string());
+    a.ctl.devices.locked().offered = Some((format!("production/{}", MEMBER + 1), true, super::super::unix_ms()));
+    assert!(a.ctl.devices_dismissed("bp_late", stamp.clone()));
+    assert!(a.ctl.devices_notes_of(&format!("production/{}", MEMBER + 1)).unwrap().is_empty(), "not into the member signed in now");
+    assert!(a.ctl.devices_notes_of(&format!("production/{MEMBER}")).unwrap().is_empty(), "nor the earlier one's, no longer current");
+    // Signed out and back to the same member: another sign-in (epoch); the earlier stamp is refused too.
+    a.ctl.sign_in_for_test(&MEMBER.to_string());
+    assert!(a.ctl.devices_dismissed("bp_late", stamp));
+    assert!(a.ctl.devices_notes_of(&format!("production/{MEMBER}")).unwrap().is_empty());
+}
+
+/// VERIFY5 B3: a recurring alert fires while the owner removes it; the removal's save went first and the delayed save of the
+/// earlier snapshot then queued a WatchSet that brought the alert back on both PCs. A snapshot older than one already noted
+/// is now dropped whole: no note, no file.
+#[test]
+fn a_delayed_alert_save_never_brings_back_a_removal() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let w = watch("usr_friend", 1_700_000_000);
+    a.ctl.update(|s| s.friend_watch.watches = vec![w.clone()]);
+    a.ctl.devices_watches(std::slice::from_ref(&w), a.ctl.devices_stamp());
+    a.pump();
+    b.pump();
+    let stamp = a.ctl.devices_stamp();
+    let mut fired = w.clone();
+    fired.fired = 1;
+    let older = super::super::friend_watch::friend_watch_ticket();
+    let newer = super::super::friend_watch::friend_watch_ticket();
+    a.ctl.update(|s| s.friend_watch.watches.clear());
+    a.ctl.friend_watch_save(&[], newer, stamp.clone());
+    a.ctl.friend_watch_save(std::slice::from_ref(&fired), older, stamp);
+    a.pump();
+    b.pump();
+    assert!(b.ctl.view().friend_watch.watches.is_empty(), "the removal stands there");
+    assert!(a.actor.engine.record("alert", &watch_source(&w)).is_some_and(|r| r.deleted), "and in the mailbox");
+}
+
+/// VERIFY5 B3: a dismissal whose note for the other devices could not be kept (an unreadable or full notes file) was still put
+/// away here; a crash then lost the peer's half. Not kept now means nothing done here either (the person is told).
+#[test]
+fn a_dismissal_whose_note_cannot_be_kept_is_not_done_here_either() {
+    let srv = MemServer::default();
+    let (a, _b) = two(&srv);
+    a.ctl.update(|s| {
+        s.launcher.source = Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, read_at: 1, following: true, account: ACCOUNT.into() };
+        s.launcher.invites = vec![invite("not_copy")];
+    });
+    FAIL_NOTES.with(|f| f.set(true));
+    a.ctl.launcher_do(orbiters_core::launcher::Action::Dismiss { id: "not_copy".into() });
+    FAIL_NOTES.with(|f| f.set(false));
+    assert_eq!(a.ctl.view().launcher.invites.len(), 1, "still shown: nothing put away here");
+}
+
+/// VERIFY5 B4: another copy of this computer's devices key writes: this one is told, says so plainly, writes nothing more,
+/// and offers to be set up again.
+#[test]
+fn a_second_copy_of_this_computer_says_so_and_writes_nothing_more() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let mut copy = Dev::new(&srv);
+    let key = *a.actor.engine.key().to_bytes();
+    let mut engine = Engine::new(ctx(), DeviceKey::from_bytes(&key), a.actor.engine.st.clone());
+    std::mem::swap(&mut copy.actor.engine, &mut engine);
+    copy.actor.link = make_flaky(&srv, &copy.down, &copy.gate_off, &copy.cap_down)(&DeviceKey::from_bytes(&key));
+    copy.pump();
+    let boop = Boop { id: "bp_k".into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 };
+    b.ctl.update(|s| s.launcher.boops = vec![boop]);
+    a.ctl.devices_dismissed("bp_k", a.ctl.devices_stamp());
+    a.pump();
+    copy.ctl.devices_dismissed("bp_other", copy.ctl.devices_stamp());
+    copy.pump();
+    assert_eq!(copy.status().state, State::Cloned);
+    assert!(copy.actor.engine.cloned());
+    b.pump();
+    assert!(b.ctl.view().launcher.boops.is_empty(), "the original's change arrived");
+}
+
+/// VERIFY5 B5: the member's credential replaced (same member, same sign-in): the running actor kept its old credential and, once
+/// that was revoked, stayed on "checking" for good. A new credential now starts an actor that uses it.
+#[test]
+fn a_replaced_credential_starts_an_actor_that_uses_it() {
+    let srv = MemServer::default();
+    srv.set_now(super::super::unix_ms());
+    let ctl = controller();
+    let t = test_server(&srv, 0);
+    ctl.devices.locked().test_server = Some(t.clone());
+    ctl.devices_supervise();
+    let first = ctl.devices.locked().actor.as_ref().map(|h| (h.generation, h.cred.clone())).unwrap();
+    ctl.replace_credential_for_test("orbit-test-renewed");
+    ctl.devices_supervise();
+    let second = ctl.devices.locked().actor.as_ref().map(|h| (h.generation, h.cred.clone())).unwrap();
+    assert_ne!(second.0, first.0, "another actor");
+    assert_eq!(second.1, cred_of("orbit-test-renewed"), "with the new credential");
+    ctl.stop_devices();
+    ctl.devices_retire();
+}
+
+/// VERIFY5 (new): an unreadable devices file restarted the worker at once, over and over, waking every loop. It is now read
+/// again after a growing pause, said once; "Try again" reads it at once. Measured: reads and this process's CPU over 3 s.
+#[test]
+fn an_unreadable_file_is_read_again_after_a_pause_never_in_a_loop() {
+    let srv = MemServer::default();
+    srv.set_now(super::super::unix_ms());
+    let ctl = controller();
+    let t = test_server(&srv, 0);
+    t.fail_read.store(true, Ordering::SeqCst);
+    ctl.devices.locked().test_server = Some(t.clone());
+    let cpu = || {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::Foundation::FILETIME;
+            use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+            let (mut a, mut b, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+            let _ = GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut k, &mut u);
+            let t = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) / 10_000;
+            t(k) + t(u)
+        }
+        #[cfg(not(windows))]
+        0u64
+    };
+    let before = cpu();
+    ctl.start_devices();
+    std::thread::sleep(Duration::from_secs(3));
+    let reads = t.reads.load(Ordering::SeqCst);
+    let used = cpu().saturating_sub(before);
+    eprintln!("unreadable file: {reads} reads, {used} ms of CPU in 3 s (the whole test process)");
+    assert!((1..=2).contains(&reads), "read again after a pause, not in a loop: {reads} reads");
+    assert!(matches!(ctl.view().devices.state, State::Unavailable(_)));
+    // "Try again": read at once.
+    t.fail_read.store(false, Ordering::SeqCst);
+    ctl.devices_command(Command { generation: ctl.view().devices.generation, action: Action::Retry });
+    eventually("read again at once", || ctl.view().devices.state == State::NoLog);
+    ctl.stop_devices();
+    ctl.devices_retire();
+}
+
+/// VERIFY5, the hide switch on: a hide sent at VRChat, its effect not acknowledged (the alerts' file refused in the same
+/// batch), used to be made again from the retained effect and sent twice. The mark of the attempt now stays for the invite's
+/// life. Switching off, or another VRChat account, drops what waits at once.
+#[test]
+fn with_the_switch_on_a_hide_is_sent_once_and_what_waits_goes_with_consent_or_the_account() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    b.ctl.update(|s| s.settings.devices.hide_at_vrchat = true);
+    VRCHAT_NOW.with(|v| *v.borrow_mut() = Some(ACCOUNT.into()));
+    super::super::launcher::HIDE_SPY.with(|s| *s.borrow_mut() = Some(Vec::new()));
+    let spied = || super::super::launcher::HIDE_SPY.with(|s| s.borrow().clone().unwrap_or_default());
+    a.ctl.update(|s| s.launcher.invites = vec![invite("not_o")]);
+    a.pump();
+    b.pump();
+    // The hide and an alert change in one batch; the alerts' file refuses: the batch stays unacknowledged.
+    let w = watch("usr_friend", 1_700_000_000);
+    a.ctl.update(|s| s.friend_watch.watches = vec![w.clone()]);
+    a.ctl.devices_watches(std::slice::from_ref(&w), a.ctl.devices_stamp());
+    a.ctl.update(|s| s.launcher.invites.clear());
+    a.ctl.devices_invite_hidden("not_o", false, Some(ACCOUNT.into()), a.ctl.devices_stamp());
+    a.pump();
+    super::super::friend_watch::FAIL_SAVE.with(|f| f.set(true));
+    b.pump();
+    b.pump();
+    b.pump();
+    super::super::friend_watch::FAIL_SAVE.with(|f| f.set(false));
+    assert_eq!(spied().len(), 1, "sent once: {:?}", spied());
+    // Queued hides go with the consent or the account: another VRChat account signed in, nothing waits any more.
+    super::super::launcher::HIDE_SPY.with(|s| *s.borrow_mut() = None);
+    b.actor.intents.locked().push(Intent { invite: "not_q".into(), vrchat: ACCOUNT.into(), at: super::super::unix_ms(), tried: false });
+    VRCHAT_NOW.with(|v| *v.borrow_mut() = Some("usr_someone_else".into()));
+    b.pump();
+    assert!(!b.actor.intents.locked().iter().any(|i| i.invite == "not_q"), "dropped with the VRChat account");
+    VRCHAT_NOW.with(|v| *v.borrow_mut() = Some(ACCOUNT.into()));
+    b.actor.intents.locked().push(Intent { invite: "not_r".into(), vrchat: ACCOUNT.into(), at: super::super::unix_ms(), tried: false });
+    b.ctl.update(|s| s.settings.devices.hide_at_vrchat = false);
+    b.pump();
+    assert!(!b.actor.intents.locked().iter().any(|i| i.invite == "not_r"), "dropped with the consent");
+}
+
 /// The direct link (stream L) on these devices: `devices_link_tests.rs`.
 #[path = "devices_link_tests.rs"]
 mod link;
 
+/// The other devices' pictures (stream P) on these devices: `devices_pictures_tests.rs`.
+#[path = "devices_pictures_tests.rs"]
+mod pictures;
 /// VRChat across these devices (sync 1130 S): `vrchat_devices_e2e.rs`.
 #[path = "vrchat_devices_e2e.rs"]
 mod vrchat_e2e;

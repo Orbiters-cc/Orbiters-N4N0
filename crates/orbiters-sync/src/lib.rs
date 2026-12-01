@@ -12,6 +12,7 @@ pub mod enc;
 pub mod engine;
 pub mod ids;
 pub mod keys;
+pub mod lease;
 pub mod link;
 pub mod log;
 #[cfg(any(test, feature = "fake"))]

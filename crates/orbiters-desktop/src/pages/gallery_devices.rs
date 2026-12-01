@@ -1,0 +1,437 @@
+//! Photos & captures: the pictures of the member's other devices (stream P, experimental, off), in the one timeline with
+//! this computer's. Each tile says quietly where it lives when it is not here ("On Laptop", "On Laptop — offline", "Direct
+//! connection not possible right now"); opening one fetches it into Documents › Orbiters › From my devices › <device>
+//! (progress on the tile, Stop in its menu) and opens it once here; "Keep on this device" keeps the copy. A copy here is
+//! an ordinary picture of this computer for everything else (Share, Edit, Copy: what needs the bytes has them).
+//!
+//! The list is a file the service writes (`PicturesView::tiles_file`, sealed under the run's key the view gives), read and
+//! made into entries on a worker when its revision moves, with which thumbnails are here: nothing of it is read or built
+//! while painting, a tile is found by its key in a map (review S03), and a new list never moves what the person looks at
+//! (the gallery's anchor keeps the place). The list belongs to the account's actor that made it (its generation and file):
+//! another one, or none, clears it at once, and a read asked for an earlier one is dropped when it lands (review B07).
+//! Entries are keyed `device:<picture id>` (`:3d` after a 3D capture's).
+
+use super::super::{Cx, Job};
+use crate::controller::shares::{Entry, Local};
+use crate::devices::{Action, Command, FetchFail, PictureAction, PicturesView, Reach};
+use crate::device_pictures::TileOut;
+use egui::{pos2, vec2, Align2, Color32, Rect};
+use orbiters_i18n::tr;
+use orbiters_pictures::{hex, Kind};
+use orbiters_ui::anim::{self, Spring};
+use orbiters_ui::theme::{weight, Txt};
+use orbiters_ui::{icons, theme, widgets};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+const KEY: &str = "device:";
+
+pub fn owns(key: &str) -> bool {
+    key.starts_with(KEY)
+}
+
+/// The picture's id (hex) of a key: `device:<id>`, or `device:<id>:3d` for a 3D capture.
+fn id_of(key: &str) -> Option<&str> {
+    key.strip_prefix(KEY).map(|rest| rest.split(':').next().unwrap_or(rest))
+}
+
+/// What a tile of another device says on it, and its progress while it is fetched.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Caption {
+    /// On the picture's corner: where it lives, or why it cannot come (none for a copy here).
+    pub badge: Option<String>,
+    /// The grid card's line under the picture.
+    pub line: String,
+    pub glyph: &'static str,
+    pub color: Color32,
+    pub progress: Option<f32>,
+}
+
+/// What a list was made from: the actor's generation, the file, its revision and its thumbnails' revision.
+type From = (u64, String, u64, u64);
+
+/// A list made on the worker: the tiles by key, the entries, and what it was made from.
+struct Loaded {
+    from: From,
+    tiles: HashMap<String, TileOut>,
+    entries: Vec<Entry>,
+}
+
+#[derive(Default)]
+pub struct State {
+    /// What the entries shown were made from.
+    loaded: Option<From>,
+    /// What the read under way was asked for.
+    asked: Option<From>,
+    job: Job<Loaded>,
+    tiles: HashMap<String, TileOut>,
+    entries: Vec<Entry>,
+    /// Keys drawn this frame, and what was last said seen (asked again every second while it changes).
+    visible: Vec<String>,
+    said: (f64, Vec<String>),
+    /// A tile opened (or shared: `true`) before it was here: its window opens once it is.
+    open_when_here: Option<(String, bool)>,
+    /// Screenshots: a made-up list and view, instead of the service's.
+    fixture: Option<(Vec<TileOut>, PicturesView, HashSet<String>)>,
+}
+
+fn view<'a>(state: &'a State, cx: &'a Cx) -> Option<&'a PicturesView> {
+    match &state.fixture {
+        Some((_, v, _)) => Some(v),
+        None => cx.snap.devices.pictures.as_ref(),
+    }
+}
+
+/// A tile as the gallery's entry: a copy here is a picture (or capture) of this computer; else its thumbnail once here.
+fn entry_of(t: &TileOut, thumbs_dir: &Path, thumbs: &HashSet<String>) -> Entry {
+    let id = hex(&t.entry.id);
+    let local = t.here.as_ref().map(|p| match t.entry.kind {
+        Kind::Picture => Local::Picture(p.clone()),
+        Kind::Capture => Local::Session(p.clone()),
+    });
+    let picture = match (&t.here, t.entry.kind) {
+        (Some(p), Kind::Picture) => Some(crate::worlds::Picture::Shot { path: p.clone(), size: t.entry.bytes, width: crate::worlds::THUMB_WIDTH }),
+        (Some(p), Kind::Capture) => Some(crate::worlds::Picture::Session(p.clone())),
+        (None, _) if thumbs.contains(&id) => Some(crate::worlds::Picture::Shot { path: crate::device_pictures::thumb_path(thumbs_dir, &t.entry.id), size: 0, width: crate::worlds::THUMB_WIDTH }),
+        (None, _) => None,
+    };
+    let ready = match (&t.here, t.entry.kind) {
+        (Some(p), Kind::Capture) => orbiters_core::reconstruction::read_report(p).is_some(),
+        _ => true,
+    };
+    Entry {
+        key: key_of(t),
+        world_id: t.entry.world_id.clone(),
+        world_name: t.entry.world_name.clone(),
+        taken: t.entry.taken,
+        instance: t.entry.instance.clone(),
+        source_key: None,
+        people: t.entry.people.clone(),
+        local,
+        remote: None,
+        content: Default::default(),
+        ready,
+        no_keyframes: false,
+        picture_mode: None,
+        no_depth: false,
+        trimmed: false,
+        result: None,
+        picture,
+        size: t.entry.dims,
+        layers: Vec::new(),
+        edits: None,
+        uploaded_edits: None,
+    }
+}
+
+fn key_of(t: &TileOut) -> String {
+    let id = hex(&t.entry.id);
+    if t.entry.kind == Kind::Capture {
+        format!("{KEY}{id}:3d")
+    } else {
+        format!("{KEY}{id}")
+    }
+}
+
+/// The list read, its thumbnails looked for and its entries made: all of it on a worker.
+fn read(from: From, key: String, thumbs_dir: PathBuf) -> Loaded {
+    let tiles = crate::device_pictures::read_tiles(Path::new(&from.1), &key);
+    make(from, tiles, &thumbs_dir, None)
+}
+
+fn make(from: From, tiles: Vec<TileOut>, thumbs_dir: &Path, thumbs: Option<&HashSet<String>>) -> Loaded {
+    let have = |id: &str| thumbs.map_or_else(|| thumbs_dir.join(id).is_file(), |t| t.contains(id));
+    let thumbs: HashSet<String> = tiles.iter().map(|t| hex(&t.entry.id)).filter(|id| have(id)).collect();
+    let entries = tiles.iter().map(|t| entry_of(t, thumbs_dir, &thumbs)).collect();
+    Loaded { from, tiles: tiles.into_iter().map(|t| (key_of(&t), t)).collect(), entries }
+}
+
+impl State {
+    /// Follows the service's list: read again (on a worker) when its revision or its thumbnails' moved. Whether what shows
+    /// changed. Off (the switch, another account, removed): nothing shows.
+    pub fn poll(&mut self, ctx: &egui::Context, cx: &Cx) -> bool {
+        if let Some((tiles, view, thumbs)) = self.fixture.clone() {
+            if self.loaded.is_none() {
+                let from = (0, view.tiles_file.clone(), view.revision, view.thumbs_revision);
+                let made = make(from.clone(), tiles, Path::new(&view.thumbs_dir), Some(&thumbs));
+                self.loaded = Some(from);
+                self.entries = made.entries;
+                self.tiles = made.tiles;
+                return true;
+            }
+            return false;
+        }
+        let Some(view) = cx.snap.devices.pictures.as_ref() else {
+            let had = !self.entries.is_empty() || self.loaded.is_some();
+            self.clear();
+            return had;
+        };
+        let want: From = (cx.snap.devices.generation, view.tiles_file.clone(), view.revision, view.thumbs_revision);
+        // Another actor (another account, a restart) or another file: what showed goes now, not when the new list lands.
+        let mut changed = false;
+        if self.loaded.as_ref().is_some_and(|l| (l.0, &l.1) != (want.0, &want.1)) {
+            self.clear();
+            changed = true;
+        }
+        if view.revision > 0 && self.loaded.as_ref() != Some(&want) && self.asked.as_ref() != Some(&want) && !self.job.running() {
+            self.asked = Some(want.clone());
+            let (key, thumbs) = (view.tiles_key.clone(), PathBuf::from(&view.thumbs_dir));
+            let from = want.clone();
+            self.job = Job::spawn(ctx, move || read(from, key, thumbs));
+        }
+        if let Some(made) = self.job.take() {
+            self.asked = None;
+            // Made for another actor or file than the one current now: dropped.
+            if (made.from.0, &made.from.1) == (want.0, &want.1) {
+                self.loaded = Some(made.from);
+                self.entries = made.entries;
+                self.tiles = made.tiles;
+                return true;
+            }
+        }
+        changed
+    }
+
+    /// Nothing of the other devices shows any more (another account: at once, review B07).
+    pub fn clear(&mut self) {
+        let fixture = self.fixture.take();
+        *self = State::default();
+        self.fixture = fixture;
+    }
+
+    /// The tiles that match the search (the world, or who was there).
+    pub fn entries(&self, find: &orbiters_core::search::Query) -> Vec<Entry> {
+        self.entries.iter().filter(|e| find.matches(&e.world_name) || e.people.iter().any(|p| find.matches(p))).cloned().collect()
+    }
+
+    fn tile(&self, key: &str) -> Option<&TileOut> {
+        self.tiles.get(key)
+    }
+
+    /// Whether the copy here of this tile was kept ("Keep on this device"); `None` for what is not another device's.
+    pub fn kept(&self, key: &str) -> Option<bool> {
+        self.tile(key).map(|t| t.kept)
+    }
+
+    /// Whether it is being fetched now.
+    pub fn fetching(&self, cx: &Cx, key: &str) -> bool {
+        let id = id_of(key).unwrap_or_default();
+        view(self, cx).is_some_and(|v| v.fetching.iter().any(|f| f.id == id && f.failed.is_none()))
+    }
+
+    /// How the best of its holders is reached now.
+    pub fn reach(&self, cx: &Cx, key: &str) -> Option<Reach> {
+        let t = self.tile(key)?;
+        let v = view(self, cx)?;
+        let reaches: Vec<Reach> = t.holders.iter().filter_map(|h| v.devices.iter().find(|d| d.key == hex(h))).map(|d| d.reach).collect();
+        Some(if reaches.contains(&Reach::Direct) {
+            Reach::Direct
+        } else if reaches.contains(&Reach::NotDirect) {
+            Reach::NotDirect
+        } else {
+            Reach::Offline
+        })
+    }
+
+    /// What its tile says (see [`Caption`]).
+    pub fn caption(&self, cx: &Cx, key: &str) -> Option<Caption> {
+        let t = self.tile(key)?;
+        let v = view(self, cx)?;
+        let id = hex(&t.entry.id);
+        // The holder to name: one reached directly if any, else the first.
+        let devices: Vec<_> = t.holders.iter().filter_map(|h| v.devices.iter().find(|d| d.key == hex(h))).collect();
+        let best = devices.iter().find(|d| d.reach == Reach::Direct).or(devices.first()).copied();
+        let name = best.map(|d| d.name.clone()).unwrap_or_else(|| tr("another device").to_string());
+        let fetch = v.fetching.iter().find(|f| f.id == id);
+        if t.here.is_some() {
+            let line = if t.kept { tr!("From {device}", device = name) } else { tr!("From {device} · not kept yet", device = name) };
+            return Some(Caption { badge: None, line, glyph: icons::HARD_DRIVE, color: theme::fg_3(), progress: None });
+        }
+        if let Some(f) = fetch {
+            if let Some(why) = f.failed {
+                let text = match why {
+                    FetchFail::NotDirect => tr("Direct connection not possible right now").to_string(),
+                    FetchFail::Offline => tr!("On {device} — offline", device = name),
+                    FetchFail::NoSpace => tr("Not enough space on this computer").to_string(),
+                    FetchFail::Metered => tr("Waiting for a network that isn't metered").to_string(),
+                    FetchFail::Gone => tr("No device has it any more").to_string(),
+                    FetchFail::Failed => tr!("Couldn't get it from {device}", device = name),
+                };
+                return Some(Caption { badge: Some(text.clone()), line: text, glyph: icons::WARNING, color: theme::WARN, progress: None });
+            }
+            let fraction = if f.total > 0 { (f.done as f64 / f.total as f64).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            let text = tr!("Getting it from {device}… {percent}%", device = name, percent = format!("{:.0}", fraction * 100.0));
+            return Some(Caption { badge: Some(text.clone()), line: text, glyph: icons::DOWNLOAD_SIMPLE, color: theme::accent(), progress: Some(fraction) });
+        }
+        let reach = best.map_or(Reach::Offline, |d| d.reach);
+        let (text, color) = match reach {
+            Reach::Direct => (tr!("On {device}", device = name), theme::fg_2()),
+            Reach::NotDirect => (tr("Direct connection not possible right now").to_string(), theme::WARN),
+            Reach::Offline => (tr!("On {device} — offline", device = name), theme::fg_3()),
+        };
+        Some(Caption { badge: Some(text.clone()), line: text, glyph: icons::DESKTOP, color, progress: None })
+    }
+
+    fn send(cx: &Cx, action: PictureAction) {
+        cx.ctl.devices(Command { generation: cx.snap.devices.generation, action: Action::Pictures(action) });
+    }
+
+    /// A tile pressed: one not here is fetched (and opens once here; nothing is offered that cannot work: an offline or
+    /// not-direct one only says so). Whether the press was taken (the gallery opens nothing itself then).
+    pub fn clicked(&mut self, cx: &Cx, e: &Entry) -> bool {
+        self.fetch_first(cx, e, false)
+    }
+
+    /// Share… of a tile not here: it is fetched first, and its window opens on sharing once here, with the same steps and
+    /// consent as any picture of this computer (review S05). Whether it was taken (it is another device's, not here).
+    pub fn share(&mut self, cx: &Cx, e: &Entry) -> bool {
+        self.fetch_first(cx, e, true)
+    }
+
+    fn fetch_first(&mut self, cx: &Cx, e: &Entry, share: bool) -> bool {
+        if !owns(&e.key) || e.local.is_some() || self.fixture.is_some() {
+            return false;
+        }
+        if self.reach(cx, &e.key) == Some(Reach::Direct) && !self.fetching(cx, &e.key) {
+            Self::send(cx, PictureAction::Open(id_of(&e.key).unwrap_or_default().to_string()));
+            self.open_when_here = Some((e.key.clone(), share));
+        }
+        true
+    }
+
+    /// The tile opened before it was here, once it is (the gallery opens its window; on sharing when `true`).
+    pub fn take_open(&mut self, entries: &[Entry]) -> Option<(Entry, bool)> {
+        let (key, share) = self.open_when_here.clone()?;
+        let e = entries.iter().find(|e| e.key == key && e.local.is_some())?.clone();
+        self.open_when_here = None;
+        Some((e, share))
+    }
+
+    pub fn keep(&mut self, cx: &Cx, key: &str) {
+        if let Some(id) = id_of(key) {
+            Self::send(cx, PictureAction::Keep(id.to_string()));
+        }
+    }
+
+    pub fn stop(&mut self, cx: &Cx, key: &str) {
+        if let Some(id) = id_of(key) {
+            Self::send(cx, PictureAction::Cancel(id.to_string()));
+            if self.open_when_here.as_ref().is_some_and(|o| o.0 == key) {
+                self.open_when_here = None;
+            }
+        }
+    }
+
+    /// A tile drawn this frame.
+    pub fn drawn(&mut self, key: &str) {
+        if owns(key) && self.visible.len() < 256 {
+            self.visible.push(key.to_string());
+        }
+    }
+
+    /// After the frame: the tiles in view are told to the service (their thumbnails come; they count as seen), at most
+    /// every second and only when what is in view changed (or every ten seconds while it shows: a thumbnail asked for that
+    /// was not ready yet).
+    pub fn flush(&mut self, cx: &Cx, now: f64) {
+        let mut visible = std::mem::take(&mut self.visible);
+        visible.sort();
+        visible.dedup();
+        if visible.is_empty() || self.fixture.is_some() {
+            return;
+        }
+        let changed = visible != self.said.1;
+        if (changed && now - self.said.0 >= 1.0) || now - self.said.0 >= 10.0 {
+            let ids = visible.iter().filter_map(|k| id_of(k)).map(str::to_string).collect();
+            Self::send(cx, PictureAction::Seen(ids));
+            self.said = (now, visible);
+        }
+    }
+
+    /// Screenshots: a made-up list of two other devices' pictures (thumbnails from `thumbs`, a folder of pictures).
+    pub fn stage(&mut self, tiles: Vec<TileOut>, view: PicturesView, thumbs: HashSet<String>) {
+        self.fixture = Some((tiles, view, thumbs));
+        self.loaded = None;
+    }
+}
+
+/// A tile's rows in its card's menu: Open and "Keep on this device" while it can come (a holder reached directly), Stop
+/// while it comes; for a copy here not kept, "Keep on this device" alone.
+pub(super) fn menu_rows(state: &State, cx: &Cx, key: &str) -> Vec<(super::Menu, String, &'static str)> {
+    let mut rows = Vec::new();
+    let here = state.tile(key).is_some_and(|t| t.here.is_some());
+    let fetching = state.fetching(cx, key);
+    let can_come = here || state.reach(cx, key) == Some(Reach::Direct);
+    if !here && can_come && !fetching {
+        rows.push((super::Menu::Open, tr("Open").to_string(), icons::ARROWS_OUT));
+    }
+    if state.kept(key) == Some(false) && can_come {
+        rows.push((super::Menu::KeepHere, tr("Keep on this device").to_string(), icons::HARD_DRIVE));
+    }
+    // A picture not here can be shared: it comes first, then the window shares it as any of this computer's (S05).
+    if !here && can_come && !fetching && !key.ends_with(":3d") {
+        rows.push((super::Menu::ShareTo, tr("Share to …").to_string(), icons::USERS));
+    }
+    if fetching {
+        rows.push((super::Menu::StopFetch, tr("Stop getting it").to_string(), icons::X));
+    }
+    rows
+}
+
+/// A tile's caption on its picture: where it lives (or why it cannot come) in a quiet pill on its top right, cut to the
+/// picture's width, and the transfer's progress along its bottom.
+pub(super) fn paint(p: &egui::Painter, ui: &egui::Ui, id: egui::Id, thumb: Rect, tile: bool, left_used: f32, c: &Caption) {
+    if let Some(text) = &c.badge {
+        let t = Txt::new(text.as_str(), 10.5).weight(weight::SEMIBOLD).tracking(0.025).color(c.color);
+        let room = (thumb.width() - 12.0 - left_used - 8.0).max(48.0);
+        let w = (widgets::text_size(ui, &t).x + 34.0).min(room);
+        let r = Rect::from_min_size(pos2(thumb.right() - 12.0 - w, thumb.top() + 12.0), vec2(w, 22.0));
+        p.rect_filled(r, theme::radius(11.0), theme::black(0.55));
+        widgets::icon(p, pos2(r.left() + 13.0, r.center().y), c.glyph, 11.5, c.color);
+        widgets::text_truncated(p, pos2(r.left() + 23.0, r.center().y), Align2::LEFT_CENTER, &t, w - 31.0);
+    }
+    if let Some(f) = c.progress {
+        let inset = if tile { 12.0 } else { 0.0 };
+        let bar = Rect::from_min_max(pos2(thumb.left() + inset, thumb.bottom() - 3.0 - inset * 0.5), pos2(thumb.right() - inset, thumb.bottom() - inset * 0.5));
+        let f = anim::spring_from(ui.ctx(), id.with("device-fetch"), [0.0], [f], Spring::SOFT)[0].clamp(0.0, 1.0);
+        let round = if tile { 1.5 } else { 0.0 };
+        p.rect_filled(bar, round, theme::white(0.08));
+        p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * f, 3.0)), round, theme::accent());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devices::PictureDevice;
+
+    /// S05: "Share to …" on a tile of another device that is not here asks only for the picture (Open), never to share it;
+    /// once it is here its window opens on the existing sharing window, where the person chooses (nothing is shared
+    /// before that press).
+    #[test]
+    fn share_on_a_remote_tile_fetches_first_then_opens_the_existing_consent() {
+        let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+        let mut snap = (*ctl.view()).clone();
+        let holder = [4u8; 32];
+        snap.devices.pictures = Some(PicturesView { devices: vec![PictureDevice { key: hex(&holder), name: "Desk PC".into(), reach: Reach::Direct }], ..Default::default() });
+        let entry = orbiters_pictures::Entry { id: [8; 32], kind: Kind::Picture, name: "p.png".into(), taken: 1, world_id: String::new(), world_name: "Made-up".into(), instance: None, people: vec![], bytes: 10, dims: None, thumb: None };
+        let tile = TileOut { entry, holders: vec![holder], here: None, kept: false };
+        let mut state = State::default();
+        let made = make((0, String::new(), 1, 0), vec![tile.clone()], Path::new("."), Some(&HashSet::new()));
+        state.tiles = made.tiles;
+        state.entries = made.entries;
+        let e = state.entries[0].clone();
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+        assert!(state.share(&cx, &e), "taken: it is another device's, not here");
+        assert_eq!(state.open_when_here, Some((e.key.clone(), true)));
+        assert!(state.take_open(&state.entries.clone()).is_none(), "nothing opens before it is here");
+        // Here now: its window opens on sharing (the existing consent), and nothing was shared on the way.
+        let here = make((0, String::new(), 2, 0), vec![TileOut { here: Some("C:/made-up/p.png".into()), ..tile }], Path::new("."), Some(&HashSet::new()));
+        let (opened, share) = state.take_open(&here.entries).unwrap();
+        assert!(share && opened.local.is_some());
+        assert!(cx.snap.capture_shares.is_empty(), "nothing shared before the person's press");
+        // A menu offers Share only for what can come.
+        let rows = menu_rows(&state, &cx, &e.key);
+        assert!(rows.iter().any(|r| r.0 == super::super::Menu::ShareTo));
+    }
+}

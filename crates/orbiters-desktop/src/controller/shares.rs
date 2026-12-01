@@ -424,6 +424,8 @@ impl Entry {
         matches!(self.local, Some(Local::Picture(_)))
             || self.remote.as_ref().is_some_and(|i| i.kind == Kind::Picture)
             || self.local.is_none() && self.remote.is_none() && (self.key.starts_with("community:") || self.key.starts_with("asset:"))
+            // Another device's picture not here (`device:<id>`; its 3D captures end with `:3d`).
+            || self.local.is_none() && self.remote.is_none() && self.key.starts_with("device:") && !self.key.ends_with(":3d")
     }
 
     /// A VRChat multi-layer picture's layers ([`Layer`]: each file, VRChat's name for it, its size), back to front, the

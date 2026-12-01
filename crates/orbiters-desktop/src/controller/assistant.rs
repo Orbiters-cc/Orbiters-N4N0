@@ -275,7 +275,11 @@ impl Controller {
                 let items: Vec<Value> = videos
                     .iter()
                     .take(12)
-                    .map(|v| json!({ "ref": v.url, "title": v.title.as_deref().map(|t| data(t, NAME_CHARS)).unwrap_or_default(), "channel": v.channel.as_deref().map(|c| data(c, NAME_CHARS)), "plays": v.plays, "last_unix": v.last }))
+                    .map(|v| {
+                        // A web link is the video's address; anything else (a file a player played) stays here.
+                        let key = if orbiters_core::video_history::openable(&v.url) { "ref" } else { LOCAL };
+                        json!({ (key): v.url, "title": v.title.as_deref().map(|t| data(t, NAME_CHARS)).unwrap_or_default(), "channel": v.channel.as_deref().map(|c| data(c, NAME_CHARS)), "plays": v.plays, "last_unix": v.last })
+                    })
                     .collect();
                 Ok(json!({ "items": items }))
             }
@@ -468,7 +472,9 @@ impl Controller {
             // Photos & captures' pictures (2D): the library's index as the window last read it (`screenshots.json`).
             Intent::Photos => {
                 let index = orbiters_core::visited::ShotIndex::load(&orbiters_core::visited::shot_index_file());
-                Ok(json!({ "photos": photo_items(index.shots()) }))
+                let shots = index.shots();
+                let in_library = shots.len();
+                Ok(json!({ "photos": photo_items(shots), "pictures_in_library": in_library }))
             }
             // The Unity projects tab's list (its last scan).
             Intent::UnityProjects => Ok(json!({ "projects": project_items(&orbiters_projects::discovery::cached().projects) })),
@@ -541,14 +547,19 @@ fn avatar_items(projects: &[orbiters_projects::discovery::Project], favourites: 
     out
 }
 
-/// The library's pictures (2D) for the model, newest first.
+/// The library's pictures (2D) for the model, newest first: when and where each was taken. Its file stays on this
+/// computer ([`LOCAL`]: the window's card opens it); the model gets an opaque reference for it (the runtime's). The world's
+/// name goes: it is what the owner asks about ("where was my last picture?") and what names the card in the answer.
 fn photo_items(shots: Vec<orbiters_core::visited::Shot>) -> Vec<Value> {
     shots
         .into_iter()
         .take(LISTED)
-        .map(|s| json!({ "ref": s.path.to_string_lossy(), "world": s.info.world_name.as_deref().map(|n| data(n, NAME_CHARS)).unwrap_or_default(), "taken_unix": s.info.taken }))
+        .map(|s| json!({ (LOCAL): s.path.to_string_lossy(), "world": s.info.world_name.as_deref().map(|n| data(n, NAME_CHARS)).unwrap_or_default(), "taken_unix": s.info.taken }))
         .collect()
 }
+
+/// A thing of this computer in an item ([`orbiters_n4n0::cited::LOCAL`]): never sent to Orbiters.
+const LOCAL: &str = orbiters_n4n0::cited::LOCAL;
 
 /// The Unity projects tab's projects for the model, the ones worked on last first.
 fn project_items(projects: &[orbiters_projects::discovery::Project]) -> Vec<Value> {
@@ -559,7 +570,8 @@ fn project_items(projects: &[orbiters_projects::discovery::Project]) -> Vec<Valu
         .take(LISTED)
         .map(|p| {
             let kind = orbiters_i18n::in_language(orbiters_i18n::Language::En, || p.kind.label().to_string());
-            json!({ "ref": p.path.to_string_lossy(), "name": data(&p.name, NAME_CHARS), "unity": p.unity, "kind": kind })
+            // Its folder stays here ([`LOCAL`]): the model has its name, Unity version and kind.
+            json!({ (LOCAL): p.path.to_string_lossy(), "name": data(&p.name, NAME_CHARS), "unity": p.unity, "kind": kind })
         })
         .collect()
 }
@@ -568,6 +580,11 @@ fn project_items(projects: &[orbiters_projects::discovery::Project]) -> Vec<Valu
 pub fn window_page(page: &str) -> Option<&'static str> {
     page.strip_prefix("page:").and_then(|name| Page::ALL.into_iter().filter_map(Page::window_name).find(|n| *n == name))
 }
+
+/// What the assistant sends never holds a path of this computer, through the real request path.
+#[cfg(test)]
+#[path = "assistant_paths_tests.rs"]
+mod paths_tests;
 
 #[cfg(test)]
 mod tests {
@@ -624,6 +641,8 @@ mod tests {
         let listed = project_items(&projects);
         assert_eq!(listed.iter().map(|p| p["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Rooftop Bar", "Fox"], "the last worked on first, missing ones left out");
         assert_eq!((listed[1]["unity"].as_str(), listed[1]["kind"].as_str()), (Some("2022.3.22f1"), Some("Avatars")));
+        // A project's folder stays on this computer: the model gets an opaque reference for it (the runtime's).
+        assert_eq!((listed[1][LOCAL].as_str(), listed[1].get("ref")), (Some("D:/Unity/Fox"), None));
         let shot = |path: &str, world: &str, taken: u64| orbiters_core::visited::Shot {
             path: path.into(),
             size: 1,
@@ -634,6 +653,7 @@ mod tests {
         let photos = photo_items((0..20).map(|i| shot(&format!("C:/Pictures/VRChat_{i}.png"), "Rooftop Bar", i)).collect());
         assert_eq!(photos.len(), LISTED);
         assert_eq!((photos[0]["world"].as_str(), photos[0]["taken_unix"].as_u64()), (Some("Rooftop Bar"), Some(0)));
+        assert_eq!((photos[0][LOCAL].as_str(), photos[0].get("ref")), (Some("C:/Pictures/VRChat_0.png"), None), "the file stays here");
     }
 
     fn friend_at(id: &str, name: &str, status: orbiters_core::launcher::Status, presence: Presence, whereabouts: orbiters_core::launcher::Whereabouts) -> orbiters_core::launcher::Friend {

@@ -7,7 +7,7 @@
 use super::{section, Cx};
 use crate::devices::{name_of, platform_name, spaced, Action, CodeOp, Command, Request, Shown, State, Status};
 use egui::Ui;
-use orbiters_i18n::{fill, mark, tr};
+use orbiters_i18n::{fill, mark, tr, tr_n};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
@@ -29,6 +29,8 @@ pub const WHAT_SERVER_READS: &str = mark("What one device puts away or receives 
 const NO_RECOVERY: &str = mark("Start over when you no longer have any of your other devices: this one makes new keys, what your devices kept at Orbiters is dropped, and each other device must be added again. Your devices are told and can say it was not you; unless one of them accepts it, it takes effect after 24 hours.");
 /// The switch for hiding at VRChat what was dismissed on another device (round 6: off by default).
 pub const HIDE_AT_VRCHAT: &str = mark("Off: what you dismiss on another of your devices is hidden in Orbiters here, and nothing is sent to VRChat from this computer. On: this computer also hides it at VRChat, once, for the VRChat account it was shown under.");
+/// A second copy of this computer's devices key writes too (round 7, A33).
+const CLONED: &str = mark("Another copy of this computer uses the same keys for your devices (a copied disk, or a backup running on another computer), so this one stopped writing to keep your changes from getting lost. Set this computer up again: Start again on this device, then add it from one of your other devices.");
 const FIRST: &str = mark("Make this computer your first device: it holds the keys your other devices will use. A code is sent to your account's email to confirm it is you.");
 const JOIN: &str = mark("Ask to join from here, then open Settings, My devices on one of your devices: it shows this one and compares a code with it.");
 const MISMATCH: &str = mark("Your devices' history on Orbiters does not match this device's, so it stopped syncing. Nothing was lost here. If you did not change your devices, someone may have; leave and start again on this device, then add it from one of your devices.");
@@ -117,6 +119,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
         State::Removed => tr("No longer among your devices"),
         State::Mismatch => tr("Stopped: the history does not match"),
         State::Replaced => tr("Stopped: your devices were reset"),
+        State::Cloned => tr("Stopped: another copy of this computer"),
         State::Unavailable(why) => why.as_str(),
     };
     section(ui, cx, index, icons::DESKTOP, tr(TITLE), Some(sub), |ui| {
@@ -134,7 +137,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
             // Not offered (or not known): asked again on a press, the cached answer dropped (B5).
             State::Unavailable(_) | State::Absent => {
                 widgets::separator(ui);
-                widgets::field(ui, tr("Try again"), None, 110.0, |ui| {
+                widgets::field(ui, tr("Ask Orbiters again"), None, 110.0, |ui| {
                     if Button::new(tr("Try again")).icon(icons::ARROW_CLOCKWISE).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
                         send(Action::Retry);
                     }
@@ -149,10 +152,14 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
                 widgets::separator(ui);
                 start_over(ui, status, ui_state, &send);
             }
-            State::Member => member(ui, cx, status, ui_state, &send),
+            State::Member => {
+                member(ui, cx, status, ui_state, &send);
+                super::settings_device_pictures::rows(ui, cx, status, &send);
+            }
             State::Removed => stopped(ui, status, ui_state, tr("No longer among your devices"), tr(REMOVED), &send),
             State::Mismatch => stopped(ui, status, ui_state, tr("The history does not match"), tr(MISMATCH), &send),
             State::Replaced => stopped(ui, status, ui_state, tr("Your devices were reset"), tr(REPLACED), &send),
+            State::Cloned => stopped(ui, status, ui_state, tr("Another copy of this computer writes"), tr(CLONED), &send),
             State::Off | State::SignedOut | State::Connecting => {}
         }
         if status.state == State::Absent {
@@ -160,8 +167,13 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
             note(ui, tr("Orbiters does not offer My devices to your account right now. Nothing of it is kept on this computer; you can turn it off."), theme::fg_3());
         }
         if status.checking {
-            ui.add_space(4.0);
-            note(ui, tr("Checking that Orbiters still offers My devices: nothing new is applied here until it answers."), theme::fg_3());
+            // One row: what is happening, and the press that asks again (it also recovers by itself).
+            widgets::separator(ui);
+            widgets::field(ui, tr("Checking with Orbiters"), Some(tr("Checking that Orbiters still offers My devices: nothing new is applied here until it answers.")), 110.0, |ui| {
+                if Button::new(tr("Try again")).icon(icons::ARROW_CLOCKWISE).variant(Variant::Secondary).size(Size::Sm).id_salt("devices-checking-retry").show(ui).clicked() {
+                    send(Action::Retry);
+                }
+            });
         }
         if status.unsaved {
             ui.add_space(4.0);
@@ -169,18 +181,23 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
         }
         if status.not_synced > 0 {
             ui.add_space(4.0);
-            note(ui, &fill(&tr("Not synced yet: {count} changes wait to reach your other devices."), &[("count", &status.not_synced.to_string())]), theme::fg_3());
+            note(ui, &tr_n("Not synced yet: {count} change waits to reach your other devices.", "Not synced yet: {count} changes wait to reach your other devices.", status.not_synced as u64), theme::fg_3());
         }
         // What Orbiters refused, each said with what it is (B8): a few lines, then how many more (no list of its own to scroll).
         for p in status.parked.iter().take(PARKED_SHOWN) {
-            note(ui, &fill(&tr("Not sent: {what}. {why}"), &[("what", &parked_what(&p.kind)), ("why", &parked_why(&p.why))]), theme::fg_3());
+            let line = if p.about.is_empty() {
+                fill(&tr("Not sent: {what}. {why}"), &[("what", &parked_what(&p.kind)), ("why", &parked_why(&p.why))])
+            } else {
+                fill(&tr("Not sent: {what} ({about}). {why}"), &[("what", &parked_what(&p.kind)), ("about", &p.about), ("why", &parked_why(&p.why))])
+            };
+            note(ui, &line, theme::fg_3());
         }
         if status.parked.len() > PARKED_SHOWN {
             note(ui, &fill(&tr("And {count} more not sent."), &[("count", &(status.parked.len() - PARKED_SHOWN).to_string())]), theme::fg_3());
         }
         if status.held_back > 0 {
             ui.add_space(4.0);
-            note(ui, &fill(&tr("{count} changes from your other devices wait to be applied here."), &[("count", &status.held_back.to_string())]), theme::fg_3());
+            note(ui, &tr_n("{count} change from your other devices waits to be applied here.", "{count} changes from your other devices wait to be applied here.", status.held_back as u64), theme::fg_3());
         }
         ui.add_space(8.0);
     });

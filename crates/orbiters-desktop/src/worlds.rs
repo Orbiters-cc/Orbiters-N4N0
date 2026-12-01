@@ -1132,7 +1132,9 @@ fn decode(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
                 return Some(ColorImage::from_rgba_unmultiplied([h.width as usize, h.height as usize], &rgba));
             }
             let before = picture_cache::stamp(path);
-            let (w, h, rgba) = decode_png(&std::fs::read(path).ok()?)?;
+            // A picture file of at most 256 MB, a PNG or (another device's thumbnail) a JPEG, bounded before any allocation.
+            let bytes = read_bounded(path, MAX_PICTURE_FILE)?;
+            let (w, h, rgba) = decode_png(&bytes).or_else(|| decode_image_bounded(&bytes))?;
             let (tw, th, rgb) = bundle::downscale(&rgba, w, h, *width);
             picture_cache::write(picture, path, *width, before, &qoi::encode(&rgb, tw, th, 3));
             Some(ColorImage::from_rgb([tw as usize, th as usize], &rgb))
@@ -1319,11 +1321,46 @@ fn decode_image(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((image.width(), image.height(), image.into_raw()))
 }
 
-/// A PNG as RGBA.
+/// The largest picture file decoded for a card (VRChat's 8K pictures are far under it).
+pub const MAX_PICTURE_FILE: u64 = 256 << 20;
+/// The most pixels a picture may have to be decoded (16K × 16K would be 1 GB; 8K is 33 million).
+pub const MAX_PIXELS: u64 = 80_000_000;
+const MAX_SIDE: u32 = 16_384;
+
+/// A file's bytes when it is at most `max` long (asked before reading it).
+pub fn read_bounded(path: &std::path::Path, max: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > max {
+        return None;
+    }
+    let mut out = Vec::new();
+    file.take(max + 1).read_to_end(&mut out).ok()?;
+    (out.len() as u64 <= max).then_some(out)
+}
+
+/// Any picture format the app reads (JPEG, WebP, PNG…) as RGBA, its size checked against the bounds before decoding.
+pub fn decode_image_bounded(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_PIXELS * 4);
+    reader.limits(limits);
+    let image = reader.decode().ok()?.to_rgba8();
+    Some((image.width(), image.height(), image.into_raw()))
+}
+
+/// A PNG as RGBA; one whose header says more than [`MAX_PIXELS`] (or a side over 16 384) is not decoded (nothing is
+/// allocated for it: review B04).
 pub fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
+    let (w, h) = (reader.info().width, reader.info().height);
+    if w > MAX_SIDE || h > MAX_SIDE || w as u64 * h as u64 > MAX_PIXELS {
+        return None;
+    }
     let mut buf = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
     let px = &buf[..info.buffer_size()];

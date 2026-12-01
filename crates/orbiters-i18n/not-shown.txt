@@ -132,3 +132,5 @@ crates/orbiters-desktop/src/controller/devices_pictures_tests.rs
 # VRChat across the member's devices (sync 1130 S): its tests' made-up devices and accounts.
 crates/orbiters-desktop/src/controller/vrchat_devices_tests.rs
 crates/orbiters-desktop/src/controller/vrchat_devices_e2e.rs
+# The assistant sends no path of this computer (2026-12-01): its end-to-end test, a stand-in Orbiters and made-up pictures.
+crates/orbiters-desktop/src/controller/assistant_paths_tests.rs

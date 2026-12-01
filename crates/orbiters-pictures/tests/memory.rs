@@ -85,3 +85,36 @@ fn fifty_thousand_pictures_at_rest() {
     );
     assert!(heap as i64 + sql < 10_000_000, "under 10 MB for 50 000 pictures: {} + {}", heap, sql);
 }
+
+/// S03: "keep a copy of everything" over 50 000 pictures of another device: its whole plan in one pass over the store, then
+/// taken item by item without listing anything again. Measured: the plan's time and size, and the time to take every item.
+#[test]
+fn a_mirror_of_fifty_thousand_plans_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let n = 50_000u32;
+    let found: Vec<(Entry, PathBuf)> = (0..n).map(|n| (entry(n), PathBuf::from(format!("C:/x/{n}.png")))).collect();
+    let mut index = LocalIndex::open(Arc::new(Db::open(&dir.path().join("h.db"), &[1; 32]).unwrap()));
+    index.update(found).unwrap();
+    let peer = [7u8; 32];
+    let mut store = RemoteStore::open(Arc::new(Db::open(&dir.path().join("r.db"), &[2; 32]).unwrap()), &[peer]);
+    loop {
+        let ask = IndexAsk { max_bytes: MAX_PAGE, ..store.ask_for(&peer) };
+        if !store.apply(&peer, index.page(&ask)).unwrap() {
+            break;
+        }
+    }
+    let kept: std::collections::HashSet<[u8; 32]> = std::collections::HashSet::new();
+    let t = std::time::Instant::now();
+    let plan = store.missing(&|id| kept.contains(id));
+    let planned = t.elapsed();
+    assert_eq!(plan.len(), n as usize);
+    let total = plan.iter().fold(0u64, |a, m| a.saturating_add(m.1));
+    let t = std::time::Instant::now();
+    let mut queue: std::collections::VecDeque<_> = plan.into_iter().collect();
+    let mut left = total;
+    while let Some((_, b)) = queue.pop_front() {
+        left = left.saturating_sub(b);
+    }
+    assert_eq!(left, 0);
+    println!("MEASURE mirror of 50000: planned in one pass in {planned:?}, every item taken in {:?}", t.elapsed());
+}

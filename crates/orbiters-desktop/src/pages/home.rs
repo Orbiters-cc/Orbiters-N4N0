@@ -214,11 +214,6 @@ impl State {
         self.avatars.get_or_insert_with(Default::default)
     }
 
-    /// Public Avatars is open.
-    pub fn public_avatars_open(&self) -> bool {
-        self.avatars_open
-    }
-
     /// The window leaves Home for another page (the sidebar): the QR code scanner its page holds stops, the friends its
     /// Share to … holds are forgotten, now (MENU-13: nothing reads the camera for a page nobody sees); shown again, its
     /// page takes them up again.

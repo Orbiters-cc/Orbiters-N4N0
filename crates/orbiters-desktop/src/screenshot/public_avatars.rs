@@ -58,8 +58,9 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
+    // No Orbiters account: the service keeps a VRChat session only for the member it was recorded for, and Public Avatars
+    // needs none.
     let mut snapshot = scenarios[0].snapshot.clone();
-    snapshot.account.state = crate::state::AccountState::SignedIn { username: "SampleMember".into() };
     snapshot.vrchat_login.allowed = true;
     snapshot.vrchat_login.user = serde_json::from_value(serde_json::json!({"id": "usr_00000000-0000-4000-8000-000000000009", "displayName": "SampleMember"})).ok();
     snapshot.vrchat.running = true;

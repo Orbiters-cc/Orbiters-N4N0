@@ -9,7 +9,7 @@ use crate::controller::public_avatars as equip;
 use crate::controller::vrchat_data::Scope;
 use crate::public_avatars::{self as gallery, Checked, Gallery, Kind, Load, Section};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Rect, Sense, TextureId, Ui, UiBuilder};
-use orbiters_core::avatar_search::{Filters, Platform, PublicAvatar, Rank};
+use orbiters_core::avatar_search::{Platform, PublicAvatar, Rank};
 use orbiters_i18n::{fill, mark, tr, tr_ctx};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::icons;
@@ -19,7 +19,6 @@ use orbiters_ui::widgets::{self, Button, SegOption, Size, Variant};
 /// The narrowest card, the room under its picture, the side pane's width.
 const CARD_MIN: f32 = 150.0;
 const CARD_BODY: f32 = 50.0;
-const GAP: f32 = 14.0;
 
 #[derive(Default)]
 pub struct State {
@@ -39,10 +38,6 @@ impl State {
             }
         }
         self.gallery.stand_in(query, found, featured, favorites, selected);
-    }
-
-    pub fn gallery_mut(&mut self) -> &mut Gallery {
-        &mut self.gallery
     }
 }
 
@@ -104,7 +99,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) -> Option<Out> {
     // The heading: Home's caption the way back, the title, what it is.
     let head = Rect::from_min_size(area.min, vec2(area.width(), 72.0));
     {
-        let id = Id::new("public-avatars-back");
+        let id = Id::unique("public-avatars-back");
         let caption = Txt::caps(tr("Home"));
         let size = widgets::text_size(ui, &caption);
         let link = Rect::from_min_size(pos2(head.left() - 6.0, head.top() - 4.0), vec2(size.x + 34.0, 22.0));
@@ -254,7 +249,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) -> Option<Out> {
                 if !r.intersects(clip.expand(200.0)) {
                     continue;
                 }
-                let id = Id::new(("public-avatar", section.kind as u8, &a.id));
+                let id = Id::unique(("public-avatar", section.kind as u8, &a.id));
                 let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 widgets::note_control(&ctx, &a.name, r, true);
                 let selected = state.gallery.selected_id() == Some(a.id.as_str());

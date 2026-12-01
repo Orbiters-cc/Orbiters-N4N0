@@ -14,6 +14,10 @@
 //!   [`crate::overlay::floating::prompt`]), pressed with a laser; never over a menu, our panel or SteamVR's dashboard.
 //! - In desktop mode: in the bottom right corner of VRChat's window ([`crate::overlay::orbit::desk_notice`]).
 //! Settings › Orbiters account turns these notices off.
+//!
+//! Pointed at (the window's pointer, a laser in a headset, the mouse over VRChat's window), its time starts again (batch 1201 B,
+//! Enzo: "it doesn't disappear while he was about to click on it"): each surface says so at most every [`POINTED_EVERY`]
+//! ([`pointed_due`], [`Command::NoticePointed`]).
 
 use crate::backend::Ctl;
 use crate::controller::explorer::{Command, WorldNotice, EARNED_ONE, NOTICE_EARNS, NOTICE_TITLE, NOTICE_WHY, NOT_NOW, TAKE};
@@ -66,6 +70,23 @@ const DARKER: f32 = 0.14;
 /// How long it takes to come and to go.
 pub const FADE_IN_MS: u64 = 300;
 pub const FADE_OUT_MS: u64 = 900;
+
+/// How often a surface says the card is still pointed at: its time starts again each time, well before it could start to fade.
+pub const POINTED_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether a surface should say now that the card is pointed at (`pointed`): at once when the pointing starts, then every
+/// [`POINTED_EVERY`] while it lasts; `last` is when it last said so, forgotten once nothing points at it.
+pub fn pointed_due(last: &mut Option<std::time::Instant>, pointed: bool, now: std::time::Instant) -> bool {
+    if !pointed {
+        *last = None;
+        return false;
+    }
+    if last.is_some_and(|at| now.duration_since(at) < POINTED_EVERY) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
 
 /// The two parts of the card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -227,6 +248,23 @@ pub fn window(ctx: &Context, ctl: &Ctl, notice: Option<&WorldNotice>, lift: f32)
         let card = ui.interact(rect, id.with("card"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let part = |at: Option<Pos2>| at.and_then(|h| part_at_in(((h - rect.min) / WINDOW_S).to_pos2(), tall));
         let hover = part(card.hover_pos());
+        // Pointed at: its time starts again (batch 1201 B).
+        let said = Id::new(("orbiters-world-notice-pointed", notice.id));
+        let mut last = ctx.data(|d| d.get_temp::<std::time::Instant>(said));
+        if pointed_due(&mut last, hover.is_some(), std::time::Instant::now()) {
+            ctl.explorer(Command::NoticePointed { id: notice.id });
+        }
+        ctx.data_mut(|d| {
+            if let Some(at) = last {
+                d.insert_temp(said, at);
+            } else {
+                d.remove::<std::time::Instant>(said);
+            }
+        });
+        if hover.is_some() {
+            // A pointer resting still moves nothing: a frame comes to say it again.
+            ctx.request_repaint_after(POINTED_EVERY);
+        }
         let card = match (hover, notice.switch.as_ref()) {
             (Some(Part::Close), _) => card.on_hover_text(tr(NOT_NOW)),
             (Some(Part::Switch), Some(sw)) => card.on_hover_text(sw.hint()),
@@ -288,6 +326,23 @@ mod tests {
 
     fn notice(until_ms: u64, for_ms: u64) -> WorldNotice {
         WorldNotice { id: 1, world_id: "wrld_x".into(), world_name: String::new(), earns: Some(1.0), until_ms, for_ms, switch: None }
+    }
+
+    /// Batch 1201 B: a surface says the card is pointed at once when the pointing starts, then once a second while it lasts,
+    /// and starts again at once after the pointer left.
+    #[test]
+    fn pointing_is_said_at_once_then_once_a_second() {
+        let t0 = std::time::Instant::now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        let mut last = None;
+        assert!(!pointed_due(&mut last, false, at(0)));
+        assert!(pointed_due(&mut last, true, at(0)), "at once");
+        assert!(!pointed_due(&mut last, true, at(16)) && !pointed_due(&mut last, true, at(999)));
+        assert!(pointed_due(&mut last, true, at(1_000)), "a second later");
+        assert!(!pointed_due(&mut last, false, at(1_100)) && last.is_none(), "left");
+        assert!(pointed_due(&mut last, true, at(1_200)), "back on it: at once");
+        // Said well before its fade out could start, whatever its time left.
+        assert!(POINTED_EVERY.as_millis() as u64 + FADE_OUT_MS < crate::controller::explorer::NOTICE_MS);
     }
 
     #[test]

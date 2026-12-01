@@ -61,6 +61,8 @@ pub(crate) trait Shown {
     fn press(&self, backend: &Ctl, part: Self::Part);
     /// It could not show (something lies on its place): the service keeps its time.
     fn held(&self, _backend: &Ctl) {}
+    /// The mouse is on it: the service starts its time again (batch 1201 B), at most every [`world_notice::POINTED_EVERY`].
+    fn pointed(&self, _backend: &Ctl) {}
     fn opacity(&self, now_ms: u64) -> f32;
 }
 
@@ -92,6 +94,9 @@ impl Shown for WorldNotice {
     }
     fn held(&self, backend: &Ctl) {
         backend.explorer(Command::NoticeHeld { id: self.id });
+    }
+    fn pointed(&self, backend: &Ctl) {
+        backend.explorer(Command::NoticePointed { id: self.id });
     }
     fn opacity(&self, now_ms: u64) -> f32 {
         world_notice::opacity(self, now_ms)
@@ -138,13 +143,14 @@ pub(crate) struct Card<T: Shown> {
     down: Option<(u64, T::Part)>,
     /// The card pressed here: it goes at once, before the service's word.
     gone: Option<u64>,
-    /// When the service last heard that it is held back.
+    /// When the service last heard that it is held back; that the mouse is on it.
     held_said: Option<Instant>,
+    pointed_said: Option<Instant>,
 }
 
 impl<T: Shown> Default for Card<T> {
     fn default() -> Self {
-        Self { window: None, canvas: None, px: [0, 0], drawn: None, down: None, gone: None, held_said: None }
+        Self { window: None, canvas: None, px: [0, 0], drawn: None, down: None, gone: None, held_said: None, pointed_said: None }
     }
 }
 
@@ -196,6 +202,9 @@ impl<T: Shown> Card<T> {
         let screen = rect.translate(origin.to_vec2());
         let c = pos2(cursor.0 as f32, cursor.1 as f32);
         let over = screen.contains(c).then(|| n.part_at(((c - screen.min) / zoom).to_pos2())).flatten();
+        if world_notice::pointed_due(&mut self.pointed_said, over.is_some(), now) {
+            n.pointed(backend);
+        }
         let mut acted = false;
         for &down in clicks {
             if down {

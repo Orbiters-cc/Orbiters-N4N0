@@ -137,8 +137,20 @@ pub(super) fn friend_json(f: &orbiters_core::launcher::Friend) -> Value {
             ("a private instance".to_string(), Some("only an invite gets the owner in: offer to ask THIS friend for one (request_invite); suggest no one else unless asked")) // i18n: not shown
         }
         Whereabouts::Traveling => ("between worlds".to_string(), None), // i18n: not shown
+        // Batch 1201 A: in the game by VRCX's / VRCNext's log, with no place said since (or a place this source cannot
+        // tell): in the game all the same. Said "offline" before, the model told the owner nobody was online.
+        _ if f.presence == Presence::InGame => ("in the game, where is not known".to_string(), None), // i18n: not shown
         _ if f.presence == Presence::Website => ("on the website, not in the game".to_string(), Some("a friend alert can tell the owner when they come in the game (watch_friend online)")), // i18n: not shown
         _ => ("offline".to_string(), Some("a friend alert can tell the owner when they come online (watch_friend online)")), // i18n: not shown
+    };
+    // For N4N0's own answer in the person's language (batch 1201 A; `_` fields never reach the model: `cited::for_model`).
+    let (kind, world) = match &f.whereabouts {
+        Whereabouts::World(p) if f.presence == Presence::InGame => ("world", data(&p.world_name, NAME_CHARS)),
+        Whereabouts::Private if f.presence == Presence::InGame => ("private", String::new()),
+        Whereabouts::Traveling if f.presence == Presence::InGame => ("traveling", String::new()),
+        _ if f.presence == Presence::InGame => ("unknown", String::new()),
+        _ if f.presence == Presence::Website => ("website", String::new()),
+        _ => ("offline", String::new()),
     };
     json!({
         "ref": f.id,
@@ -148,6 +160,8 @@ pub(super) fn friend_json(f: &orbiters_core::launcher::Friend) -> Value {
         "status_text": data(&f.status_text, NAME_CHARS),
         "where": place,
         "next": next,
+        "_where": kind,
+        "_world": world,
     })
 }
 
@@ -189,6 +203,32 @@ pub(super) fn connection_note(s: &Snapshot) -> Option<&'static str> {
         Source::SignedIn { .. } => None,
         Source::Database { following: true, .. } => Some("Connected to VRChat through VRCX or VRCNext, without a VRChat sign-in in Orbiters - N4N0: joining friends by VRChat's own link works where their instance allows; invites, invite requests and boops cannot be sent from here. Propose only what each friend's `next` says."), // i18n: not shown
         _ => Some("This list is a copy that is not live, and there is no VRChat sign-in in Orbiters - N4N0: nothing can be sent to friends from here; where they are may be out of date."), // i18n: not shown
+    }
+}
+
+/// How fresh the friends list is, said with it (batch 1201 A: Home showed 2 in the game while VRChat had 7): `None` while it
+/// follows VRChat live; else since when it may be behind, so that no answer says "nobody" of a list that is not live.
+pub(super) fn freshness_note(s: &Snapshot) -> Option<String> {
+    let now = orbiters_core::visited::now() as i64;
+    let ago = |at: i64| (now - at).max(0) / 60;
+    let launcher = &s.launcher;
+    if let Some(at) = launcher.kept {
+        return Some(format!("The list kept from the last run, last live {} minutes ago: who is online may have changed.", ago(at))); // i18n: not shown
+    }
+    if let Some(behind) = &launcher.behind {
+        return Some(match behind.since {
+            Some(at) => format!("Not following VRChat right now (live {} minutes ago): who is online may have changed.", ago(at)), // i18n: not shown
+            None => "Not following VRChat right now: who is online may have changed.".to_string(), // i18n: not shown
+        });
+    }
+    match &launcher.source {
+        Source::Database { following: false, read_at, .. } => {
+            Some(format!("VRCX / VRCNext stopped writing {} minutes ago: who is online may have changed.", ago(*read_at))) // i18n: not shown
+        }
+        Source::Database { following: true, .. } => {
+            Some("Read from VRCX / VRCNext, which follow VRChat: friends they did not see come online are not in it.".to_string()) // i18n: not shown
+        }
+        _ => None,
     }
 }
 

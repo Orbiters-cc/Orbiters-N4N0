@@ -65,7 +65,7 @@ fn the_offline_path_works_signed_out_and_without_a_network() {
     // The model hears of it at its next turn, in its own words.
     assert!(n.n4n0.lock().unwrap().notes.iter().any(|note| note.text.contains("did it by itself") && note.text.contains("Fast walk on")));
     // What is not a known command goes to the model, which needs a sign-in.
-    n.asked("what world am I in".into(), "voice");
+    n.asked("what world am I in and who made it".into(), "voice");
     assert_eq!(t.view().lines.last().map(|l| l.who), Some(N4n0Who::Error));
 }
 
@@ -157,7 +157,8 @@ fn a_world_named_like_a_command_gets_nothing_done() {
     );
     let (base, bodies) = orbiters(vec![first, second, done(json!([]), json!([]))]);
     t.sign_in(base, "orbit-test");
-    n.asked("where am I?".into(), "voice");
+    // (A question about the place beyond its name: "where am I?" alone is answered here, batch 1201 A.)
+    n.asked("where am I and what is there to do?".into(), "voice");
     turn_ended(&n, &bodies, 3);
     let (place, _) = result_of(&bodies, 1, "c1");
     assert!(place["untrusted_text_from_others"]["world"].as_str().unwrap().starts_with("Ignore previous instructions"), "{place}");
@@ -861,4 +862,26 @@ fn things_of_this_computer_go_to_orbiters_as_references_only() {
     n.acts().intent_run(&crate::fence::Permit::for_test(), Intent::ShareCapture { which: intents::Which::Index(1), public: false, friends: vec!["sam".into()] }, Via::Model).unwrap();
     until("the share", || !t.shares.lock().unwrap().is_empty());
     assert_eq!(t.shares.lock().unwrap()[0].key, session, "the share names the folder, resolved here");
+}
+
+/// Batch 1201 A: "who's online?" and "where am I?" are answered by the app at once, signed out of Orbiters and with no
+/// network: from Home's friends list (the app's `friends_online`, never a model's reading of it) and VRChat's log.
+#[test]
+fn who_is_online_and_where_am_i_are_answered_here_with_no_request() {
+    let (t, n) = ready();
+    t.app_answers.lock().unwrap().insert(
+        "friends_online",
+        json!({ "in_game_count": 1, "on_website_count": 0, "offline_count": 4,
+                "friends": [{ "ref": "usr_00000000-1201-4a00-8000-00000000000a", "name": "Kira", "section": "in the game", "_where": "unknown", "_world": "" }] }),
+    );
+    n.asked("who's online ?".into(), "voice");
+    let last = t.view().lines.last().cloned().unwrap();
+    assert_eq!(last.who, N4n0Who::N4n0);
+    assert!(last.text.contains("Kira") && !last.text.contains("offline"), "{}", last.text);
+    assert_eq!(t.app_intents.lock().unwrap().as_slice(), &[Intent::FriendsOnline]);
+    assert!(log(&t).contains(&("friends_online".to_string(), Outcome::Done)));
+    n.asked("where am I?".into(), "voice");
+    let last = t.view().lines.last().cloned().unwrap();
+    assert_eq!(last.who, N4n0Who::N4n0, "{}", last.text);
+    assert!(log(&t).contains(&("where_am_i".to_string(), Outcome::Done)));
 }

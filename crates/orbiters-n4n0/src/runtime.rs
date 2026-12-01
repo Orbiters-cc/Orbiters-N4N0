@@ -2641,7 +2641,7 @@ impl N4n0 {
             }
             Command::InviteMe { location, stamp } => {
                 if let Some((fence, _)) = self.let_in(stamp) {
-                    fence.invite_send(location, false);
+                    fence.invite_send(location, false, false);
                 }
             }
             Command::Qr { on, holder } => self.qr_scan(on, holder),
@@ -3026,7 +3026,10 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
             before();
         }
         let read_there = std::cell::Cell::new(false);
-        let done = assistant::send(&api, &token, &request, &cancel, || drop(admitted.take()), |e| {
+        let done = assistant::send(&api, &token, &request, &cancel, || {
+            drop(admitted.take());
+            crate::timing::mark(crate::timing::Stage::Sent);
+        }, |e| {
             // Nothing that arrives is shown or kept once the turn is over or its member signed out.
             let Some(fence) = actor.fence() else {
                 cancel.store(true, Ordering::Relaxed);
@@ -3034,6 +3037,7 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
             };
             match e {
                 Event::Text(t) => {
+                    crate::timing::mark(crate::timing::Stage::FirstText);
                     answer.push_str(&t);
                     fence.stream_answer(&answer, &mut streamed_at);
                 }
@@ -3052,6 +3056,9 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
             Err(e) => break Err(e),
             Ok(done) => {
                 let Some(fence) = actor.fence() else { return };
+                if done.tool_calls.is_empty() {
+                    crate::timing::mark(crate::timing::Stage::Answered);
+                }
                 if done.quota.is_some() {
                     fence.n4n0.locked().quota = done.quota;
                 }
@@ -3086,6 +3093,7 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
     rt.end_stream();
     let mut asked = None;
     let mut automatic_at = None;
+    let timed = if outcome.is_ok() { "answered" } else { "failed" };
     match outcome {
         Ok(()) => {
             rt.assistant.last_groups = std::mem::take(&mut tools_run.own_groups);
@@ -3116,6 +3124,7 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
                 // What it names that the app's tools gave with an id goes with it, as cards in the window.
                 let refs = crate::cited::cite(&shown, &tools_run.found, &rt.assistant.cited);
                 rt.answer_line(shown.clone(), refs);
+                crate::timing::mark(crate::timing::Stage::Shown);
             }
             rt.assistant.cited.extend(std::mem::take(&mut tools_run.found));
             let excess = rt.assistant.cited.len().saturating_sub(CITED_KEPT);
@@ -3182,6 +3191,7 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
         }
     }
     drop(rt);
+    crate::timing::finish(timed);
     fence.publish();
     fence.keep_conversation();
     if let Some(at) = automatic_at {
@@ -3211,6 +3221,7 @@ impl Fence<'_> {
         if text.is_empty() {
             return;
         }
+        crate::timing::mark(crate::timing::Stage::Asked);
         // Something else is said: the failed message is no longer waiting to be sent again.
         self.n4n0.locked().assistant.clear_failure();
         if shown.is_some_and(|shown| self.answer_with(policy::reply(&text), shown)) {
@@ -3223,6 +3234,12 @@ impl Fence<'_> {
         // The common short commands, from the person's own sentence alone: at once, with no network (REQUEST20 6).
         if let Some(actions) = intents::quick::understand(&text) {
             self.quick(&text, actions);
+            crate::timing::finish("quick");
+            return;
+        }
+        // Who is online, where am I: answered from what the app knows, at once (batch 1201 A).
+        if let Some(question) = intents::quick::question(&text) {
+            self.answer_locally(&text, question);
             return;
         }
         self.start_turn(text, via, None);

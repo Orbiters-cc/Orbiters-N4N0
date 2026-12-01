@@ -92,6 +92,8 @@ pub struct Instances {
     pub list: Option<Result<Vec<orbiters_core::vrchat_api::WorldInstance>, String>>,
     /// Join or Invite me pressed on an instance: its answer coming, then what it said (and whether it went).
     going: Option<std::sync::mpsc::Receiver<(String, Result<String, String>)>>,
+    /// Which instance, and whether Join (else Invite me), the answer coming is for: its button turns busy (batch 1201 A).
+    pressed: Option<(String, bool)>,
     said: std::collections::HashMap<String, Result<String, String>>,
 }
 
@@ -360,9 +362,15 @@ impl ChatBar {
                     Ok((instance, said)) => {
                         view.said.insert(instance, said);
                         view.going = None;
+                        view.pressed = None;
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => waiting = true,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => view.going = None,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        view.going = None;
+                        if let Some((instance, _)) = view.pressed.take() {
+                            view.said.insert(instance, Err(tr("Nothing was sent: Orbiters - N4N0 lost the answer. Look at your VRChat notifications, then try again.").to_string()));
+                        }
+                    }
                 }
             }
         }
@@ -380,6 +388,7 @@ impl ChatBar {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         view.going = Some(rx);
+        view.pressed = Some((instance.to_string(), join));
         view.said.remove(instance);
         let (ctl, scope, world, instance) = (ctl.clone(), crate::controller::vrchat_data::Scope::of(snap), world.to_string(), instance.to_string());
         let _ = std::thread::Builder::new().name("chat-go".into()).spawn(move || {
@@ -389,13 +398,33 @@ impl ChatBar {
             let said = match ctl.vrchat_data(scope, request) {
                 Ok(Response::Went(Went::Direct)) => Ok(tr("Taking you there").to_string()),
                 Ok(Response::Went(Went::Started)) => Ok(tr("Starting VRChat").to_string()),
-                Ok(Response::Went(Went::Invited(_))) | Ok(Response::Invited) => Ok(tr("Invite sent").to_string()),
+                Ok(Response::Went(Went::Invited(_))) | Ok(Response::Invited) => Ok(tr("Invite sent: look at your VRChat notifications").to_string()),
+                // What went wrong and what to do (batch 1201 A).
+                Ok(Response::WorldError(e)) if !join => Err(crate::invite_me::failure_words(&e)),
                 Ok(Response::WorldError(e)) => Err(e.words()),
                 Ok(_) => Err(tr("VRChat answered something unexpected.").to_string()),
                 Err(e) => Err(e),
             };
             let _ = tx.send((instance, said));
         });
+    }
+
+    /// Screenshots (no VRChat): Invite me (or Join) pressed on `instance` of `world`, its answer coming (`said` none: busy for
+    /// ever) or come.
+    pub fn stage_instance_press(&mut self, world: &str, instance: &str, join: bool, said: Option<Result<String, String>>) {
+        let Some(view) = self.instances.get_mut(world) else { return };
+        match said {
+            Some(said) => {
+                view.said.insert(instance.to_string(), said);
+            }
+            None => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                // Never answered: the picture is of the wait.
+                std::mem::forget(tx);
+                view.going = Some(rx);
+                view.pressed = Some((instance.to_string(), join));
+            }
+        }
     }
 
     /// Shows `list` as `world`'s instances, open under its card of the answer said at `line` (screenshots: no VRChat).
@@ -450,11 +479,22 @@ impl ChatBar {
             let said = self.instances.get(world).and_then(|v| v.said.get(&inst.id).cloned());
             let mut right = row.right() - 10.0;
             if let Some(said) = said {
-                let (words, color) = match said {
-                    Ok(w) => (w, theme::OK),
-                    Err(e) => (e, theme::DANGER),
+                let (ok, words) = match said {
+                    Ok(w) => (true, w),
+                    Err(e) => (false, e),
                 };
-                widgets::text_truncated(&p, pos2(right, row.center().y), Align2::RIGHT_CENTER, &Txt::new(words, 12.0).color(color), (row.width() - 230.0).max(60.0));
+                let room = Rect::from_min_max(pos2(row.left() + 230.0, row.top()), pos2(right, row.bottom()));
+                let shown = crate::invite_me::said(&p, room, ok, &words, 11.5);
+                // Cut to two lines: all of it on hover.
+                ui.interact(shown, Id::unique(("chat-instance-said", line, world, i)), Sense::hover()).on_hover_text(words);
+                continue;
+            }
+            // The pressed button turns busy until VRChat answers (batch 1201 A).
+            if let Some((_, join)) = self.instances.get(world).and_then(|v| v.pressed.as_ref()).filter(|(at, _)| *at == inst.id).filter(|_| going) {
+                let words = crate::invite_me::sending_words(*join);
+                let w = crate::invite_me::busy_width(ui, words, 12.0, 32.0);
+                crate::invite_me::busy(&p, Rect::from_min_size(pos2(right - w, row.center().y - 16.0), vec2(w, 32.0)), words, 12.0);
+                ui.ctx().request_repaint();
                 continue;
             }
             let id = Id::unique(("chat-instance", line, world, i));

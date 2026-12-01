@@ -182,7 +182,7 @@ fn pages_that_listen_or_open_instead_wait_after_others_text() {
             w.in_world = true;
             w.world_name = Some("INJECTED WORLD".into());
         });
-        turn(&t, &n, "what is this world called", calls.clone());
+        turn(&t, &n, "what is this world called and what can I do here", calls.clone());
         assert!(t.view().assistant.open.is_none() && t.app_intents.lock().unwrap().is_empty(), "{opens}: {:?}", t.view().assistant.open);
         let question = question_shown(&t);
         assert!(question.is_some(), "{opens}: asked");

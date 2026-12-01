@@ -263,3 +263,99 @@ fn action(said: Said, seconds: u32) -> Option<Action> {
         Said::Status(status) => Action::App(Intent::SetStatus { status }),
     })
 }
+
+/// A question the app answers from what it knows, with no model and no network (batch 1201 A: "who's online" took dozens of
+/// seconds through the model, and the model misread the list). Only these, said whole, in the five languages: anything
+/// more ("who is online in Midnight Rooftop", "and invite Kira") goes to the model as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Question {
+    /// Who is online: Home's friends list, by its sections.
+    WhoIsOnline,
+    /// Where the owner is: the world VRChat's log names, and how many are there.
+    WhereAmI,
+}
+
+/// The sentences of each question, per language (en, fr, es, pt, ja), before their fillers are dropped.
+const WHO_IS_ONLINE: [&[&str]; 5] = [
+    &[
+        "who is online", "who's online", "who online", "who is on", "who's on", "whos online", "who is connected", "who is in game", "who is in the game",
+        "who's in game", "who is playing", "which friends are online", "what friends are online", "which of my friends are online", "are any friends online",
+        "are my friends online", "is anyone online", "anyone online", "friends online", "online friends", "show online friends", "show me who is online",
+        "tell me who is online", "list online friends", "who is online right now", "who's online right now",
+    ],
+    &[
+        "qui est en ligne", "qui est connecté", "qui est co", "qui est connecte", "quels amis sont en ligne", "y a qui en ligne", "il y a qui en ligne",
+        "qui est en jeu", "qui est dans le jeu", "qui joue", "amis en ligne", "mes amis en ligne", "est ce que des amis sont en ligne", "y a des amis en ligne",
+        "il y a des amis en ligne", "qui est en ligne en ce moment", "dis moi qui est en ligne", "montre moi qui est en ligne",
+    ],
+    &[
+        "quién está en línea", "quien esta en linea", "quién está conectado", "quién está online", "qué amigos están en línea", "amigos en línea",
+        "hay alguien en línea", "hay amigos en línea", "quién está jugando", "quién está en el juego", "dime quién está en línea",
+    ],
+    &[
+        "quem está online", "quem esta online", "quem está on", "quem está conectado", "quais amigos estão online", "amigos online", "tem alguém online",
+        "tem amigos online", "quem está jogando", "quem está no jogo", "me diz quem está online",
+    ],
+    &["誰がオンライン", "誰がオンラインですか", "誰がオンライン？", "オンラインの友達", "オンラインのフレンド", "誰がインしてる", "誰がインしてますか", "オンラインなのは誰"],
+];
+
+const WHERE_AM_I: [&[&str]; 5] = [
+    &[
+        "where am i", "where are we", "what world am i in", "which world am i in", "what world is this", "which world is this", "what's this world",
+        "what is this world", "what is this world called", "what's this world called", "name of this world", "what world are we in", "where am i now",
+    ],
+    &[
+        "où suis je", "ou suis je", "je suis où", "je suis ou", "on est où", "on est ou", "dans quel monde je suis", "dans quel monde suis je", "quel est ce monde",
+        "c'est quoi ce monde", "c'est quel monde", "comment s'appelle ce monde", "on est dans quel monde",
+    ],
+    &["dónde estoy", "donde estoy", "en qué mundo estoy", "qué mundo es este", "cómo se llama este mundo", "dónde estamos"],
+    &["onde estou", "onde eu estou", "em que mundo estou", "que mundo é esse", "que mundo é este", "como se chama esse mundo", "onde estamos"],
+    &["ここはどこ", "ここどこ", "今どこ", "どのワールド", "このワールドは何", "このワールドの名前は", "ここは何のワールド"],
+];
+
+fn questions() -> &'static HashMap<String, Question> {
+    static TABLE: OnceLock<HashMap<String, Question>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut out = HashMap::new();
+        for (sentences, question) in [(WHO_IS_ONLINE, Question::WhoIsOnline), (WHERE_AM_I, Question::WhereAmI)] {
+            for (lang, list) in sentences.iter().enumerate() {
+                for s in list.iter() {
+                    let k = if lang == 4 { key_ja(s) } else { key(s) };
+                    if !k.is_empty() {
+                        out.entry(k).or_insert(question);
+                    }
+                }
+            }
+        }
+        out
+    })
+}
+
+/// The question `sentence` is, when it is one of those the app answers by itself, said whole.
+pub fn question(sentence: &str) -> Option<Question> {
+    let sentence = sentence.trim();
+    if sentence.is_empty() || sentence.chars().count() > 80 {
+        return None;
+    }
+    let k = if japanese(sentence) { key_ja(sentence) } else { key(sentence) };
+    questions().get(&k).copied()
+}
+
+#[cfg(test)]
+mod question_tests {
+    use super::*;
+
+    #[test]
+    fn who_is_online_and_where_am_i_are_known_in_every_language_and_nothing_more() {
+        for said in ["who's online ?", "Who is online?", "N4N0, who's online", "qui est en ligne ?", "Qui est connecté", "¿Quién está en línea?", "quem está online?", "誰がオンライン？"] {
+            assert_eq!(question(said), Some(Question::WhoIsOnline), "{said}");
+        }
+        for said in ["where am I?", "Où suis-je ?", "on est où", "¿Dónde estoy?", "onde estou", "ここはどこ"] {
+            assert_eq!(question(said), Some(Question::WhereAmI), "{said}");
+        }
+        // More than the question: the model.
+        for said in ["who is online in Midnight Rooftop", "who's online and invite Kira", "turn on fast walk", "is Kira online", "where am I going tonight"] {
+            assert_eq!(question(said), None, "{said}");
+        }
+    }
+}

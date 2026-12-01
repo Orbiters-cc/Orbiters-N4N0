@@ -84,6 +84,7 @@ mod avatar_gun_ui;
 mod wake_offer;
 mod world_notice;
 mod friend_watch_ui;
+mod invite_me;
 mod world_favorites;
 mod window_rest;
 mod worlds;

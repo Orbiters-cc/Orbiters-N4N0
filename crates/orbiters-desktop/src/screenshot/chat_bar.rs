@@ -636,5 +636,46 @@ pub(super) fn cards_shots(gpu: &mut Offscreen, out: &Path, settings: &Settings, 
         );
         s.wait(0.5)
     })?;
+    // Batch 1201 A: Invite me pressed on an instance, busy until VRChat answers; then refused, with what to do.
+    let staged = |press: Option<Result<String, String>>| {
+        move |s: &mut Shot<'_>| -> anyhow::Result<()> {
+            use orbiters_core::launcher::InstanceAccess;
+            let at = s.ctl.view().n4n0.lines.iter().find(|l| l.who == N4n0Who::N4n0).map_or(0, |l| l.at_ms);
+            let instance = |id: &str, region: &str, occupants: u32| orbiters_core::vrchat_api::WorldInstance {
+                world: w1.into(),
+                id: id.into(),
+                access: InstanceAccess::Public,
+                region: region.into(),
+                occupants,
+                capacity: Some(32),
+                friends: None,
+                full: false,
+                closed: false,
+                can_join: true,
+            };
+            s.app.chat_mut().stage_instances(at, w1, vec![instance("10442~region(us)", "us", 14), instance("20551~region(eu)", "eu", 31)]);
+            s.app.chat_mut().stage_instance_press(w1, "10442~region(us)", false, press.clone());
+            s.wait(0.5)
+        }
+    };
+    open(gpu, snap.clone(), "chat-cards-invite-sending", &staged(None))?;
+    let full = crate::invite_me::failure_words(&crate::controller::vrchat_data::WorldError::Full);
+    open(gpu, snap.clone(), "chat-cards-invite-failed", &staged(Some(Err(full))))?;
+    open(gpu, snap.clone(), "chat-cards-invite-sent", &staged(Some(Ok(orbiters_i18n::tr("Invite sent: look at your VRChat notifications").to_string()))))?;
+    // Batch 1201 A: "who's online?" answered by the app itself, from Home's list, with the friends' cards.
+    let mut online = base.clone();
+    online.n4n0.lines = vec![
+        line(N4n0Who::You, &said("who's online ?", "qui est en ligne ?", "誰がオンライン？"), 1),
+        answer(
+            &format!(
+                "{} {}",
+                orbiters_i18n::tr!("In the game ({count}): {names}.", count = 1, names = orbiters_i18n::tr!("{name} in {world}", name = "Pebble", world = "Rooftop Bar")),
+                orbiters_i18n::tr!("On the website ({count}): {names}.", count = 1, names = "Moss")
+            ),
+            vec![Cited::User { id: u1.into(), name: "Pebble".into() }, Cited::User { id: u2.into(), name: "Moss".into() }],
+        ),
+    ]
+    .into();
+    open(gpu, online, "chat-cards-who-online", &|s| s.wait(0.3))?;
     Ok(())
 }

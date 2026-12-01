@@ -3049,6 +3049,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                     let _ = host.press(orbiters_n4n0_core::menu::Target::InviteMe(0));
                     host.menu.invite_answered(answer);
                 }
+                // Batch 1201 A: pressed, VRChat not answered yet: the row's button is busy.
+                if sc.name == "home-invite-sending" {
+                    let _ = host.press(orbiters_n4n0_core::menu::Target::InviteMe(0));
+                }
                 // VRChat's camera was closed when the picture was asked for.
                 if sc.name == "home-photo-camera" {
                     host.menu.notice = Some(orbiters_n4n0::platform::CAMERA_CLOSED.into());
@@ -3233,7 +3237,7 @@ fn stage_videos(ctx: &egui::Context, app: &mut App, name: &str) {
 /// thumbnails too, nothing fetched) or as it opens; calls, the music and the light as the snapshot and the stand-in
 /// music say.
 /// REQUEST20 4's pictures of Invite me's answers (made-up instances, nothing sent).
-const INVITE_SHOTS: [&str; 6] = ["home-invite-sent", "home-invite-closed", "home-invite-full", "home-invite-rate", "home-invite-expired", "home-invite-orbiters"];
+const INVITE_SHOTS: [&str; 7] = ["home-invite-sending", "home-invite-sent", "home-invite-closed", "home-invite-full", "home-invite-rate", "home-invite-expired", "home-invite-orbiters"];
 
 /// The answer each of [`INVITE_SHOTS`] shows, in the words the app gives it.
 fn invite_answer(name: &str) -> Option<orbiters_n4n0_core::menu::InviteAnswer> {

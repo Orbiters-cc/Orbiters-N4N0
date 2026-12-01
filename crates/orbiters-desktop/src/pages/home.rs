@@ -1806,18 +1806,39 @@ fn instances(ui: &mut Ui, cx: &Cx, menu: &Menu, own_vrchat: bool, acts: &mut Vec
                 widgets::separator(ui);
             }
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+            // This row's invite is the one asked (batch 1201 A): busy until the answer, then the answer under its name.
+            let this = menu.page_instances().get(i).is_some_and(|row| menu.inviting.as_deref() == Some(row.location.as_str()));
+            let busy = this && menu.invite_waiting;
+            let answered = menu.invite_said.as_deref().filter(|_| this && !menu.invite_waiting);
             let invite =
                 Button::new(tr("Invite me")).icon(icons::PAPER_PLANE_TILT).size(Size::Sm).enabled(!menu.invite_waiting).id_salt(("orbiters-home-invite", i));
-            let invite_w = invite.desired_width(ui);
+            let sending = crate::invite_me::sending_words(false);
+            let invite_w = if busy { crate::invite_me::busy_width(ui, sending, 12.5, 32.0) } else { invite.desired_width(ui) };
+            let button = Rect::from_min_size(pos2(r.right() - invite_w, r.center().y - 16.0), vec2(invite_w, 32.0));
             {
                 let p = ui.painter();
                 let room = r.width() - invite_w - 16.0;
                 let world = Txt::new(layout::text(menu, Content::InstanceWorld(i as u8)), 13.5).weight(weight::MEDIUM);
                 widgets::text_truncated(p, pos2(r.left(), r.center().y - 9.0), Align2::LEFT_CENTER, &world, room);
-                let meta = Txt::new(layout::text(menu, Content::InstanceMeta(i as u8)), 12.0).color(theme::fg_3());
-                widgets::text_truncated(p, pos2(r.left(), r.center().y + 11.0), Align2::LEFT_CENTER, &meta, room);
+                match answered {
+                    Some(said) => {
+                        let ok = menu.invite_went == Some(true);
+                        let color = if ok { theme::OK } else { theme::DANGER };
+                        let glyph = if ok { icons::CHECK_CIRCLE } else { icons::WARNING_CIRCLE };
+                        widgets::icon(p, pos2(r.left() + 7.0, r.center().y + 11.0), glyph, 13.0, color);
+                        let line = widgets::text_truncated(p, pos2(r.left() + 18.0, r.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(said, 12.0).color(color), room - 18.0);
+                        ui.interact(line, Id::unique(("orbiters-home-invite-said", i)), Sense::hover()).on_hover_text(said);
+                    }
+                    None => {
+                        let meta = Txt::new(layout::text(menu, Content::InstanceMeta(i as u8)), 12.0).color(theme::fg_3());
+                        widgets::text_truncated(p, pos2(r.left(), r.center().y + 11.0), Align2::LEFT_CENTER, &meta, room);
+                    }
+                }
             }
-            if invite.confirm_at(ui, Rect::from_min_size(pos2(r.right() - invite_w, r.center().y - 16.0), vec2(invite_w, 32.0))) {
+            if busy {
+                crate::invite_me::busy(ui.painter(), button, sending, 12.5);
+                ui.ctx().request_repaint();
+            } else if invite.confirm_at(ui, button) {
                 acts.push(Act::Press(Target::InviteMe(i as u8)));
             }
         });

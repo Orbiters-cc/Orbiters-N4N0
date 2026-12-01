@@ -4,7 +4,7 @@
 //! through sherpa-onnx. Audio is kept in memory only until its sentence is transcribed.
 //!
 //! Only the VAD (2 MB) stays loaded: the recogniser (about 1 GB) loads on a thread of its own when a sentence needs
-//! it (a press of Talk starts it, so a held sentence rarely waits) and is let go after ten minutes without one. With
+//! it (a press of Talk starts it, and so does an assistant surface opening) and is let go after thirty minutes without one. With
 //! the wake word on, a long sentence is first transcribed for its start only, and whole only when that start holds a
 //! wake word: talk with friends costs a fraction of what it did.
 //!
@@ -35,8 +35,9 @@ const THREADS: i32 = 2;
 /// A microphone that went away or failed is opened again after this, doubling up to [`REOPEN_MAX`].
 const REOPEN_FIRST: Duration = Duration::from_secs(1);
 const REOPEN_MAX: Duration = Duration::from_secs(30);
-/// The recogniser is let go after this long without a sentence.
-const IDLE_UNLOAD: Duration = Duration::from_secs(10 * 60);
+/// The recogniser is let go after this long without a sentence (10 minutes until batch 1201 A: a question after a pause waited
+/// for a load of seconds; it is also loaded when an assistant surface opens, [`VoiceCommand::Warm`]).
+const IDLE_UNLOAD: Duration = Duration::from_secs(30 * 60);
 /// The start of a long wake-word sentence transcribed first: room for a greeting and the wake word.
 const PREFIX: usize = RATE * 5 / 2;
 /// An install whose download or unpacking does not move for this long is given up (what came is kept).
@@ -554,6 +555,7 @@ impl Worker {
                 self.reopen_at = None;
                 self.need_recognizer();
             }
+            VoiceCommand::Warm => self.need_recognizer(),
             VoiceCommand::Finish => {
                 self.partial_id.store(0, Ordering::Relaxed);
                 if let Some(listen) = self.listen.take_if(|l| l.hold) {

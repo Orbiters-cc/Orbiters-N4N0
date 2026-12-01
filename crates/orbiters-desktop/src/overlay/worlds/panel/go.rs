@@ -402,7 +402,14 @@ impl Panel {
         };
         if !line.is_empty() {
             let room = if go_pages(go) > 1 { 380.0 } else { 760.0 };
-            text_cut(p, pos2(32.0, 520.0), room, orbit_look::txt(line, 16.0).color(fade(tint, shown)));
+            // Busy: a turning spinner before what it does, until VRChat answers (batch 1201 A).
+            let left = if go.busy.is_some() {
+                orbiters_ui::feedback::spinner(p, pos2(40.0, 529.0), 8.0, 2.2, fade(orbit_look::accent(), shown));
+                58.0
+            } else {
+                32.0
+            };
+            text_cut(p, pos2(left, 520.0), room - (left - 32.0), orbit_look::txt(line, 16.0).color(fade(tint, shown)));
         }
     }
 }

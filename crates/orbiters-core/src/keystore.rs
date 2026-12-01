@@ -850,7 +850,9 @@ fn kinds_of_files(dir: &Path) -> Vec<Kind> {
         .filter_map(|e| {
             let mut head = [0u8; 64];
             let n = std::fs::File::open(e.path()).and_then(|mut f| f.read(&mut head)).ok()?;
-            let line = std::str::from_utf8(&head[..n]).ok()?.split('\n').next()?.to_string();
+            // Only the first line is text: the sealed bytes after it are not (a Pi run found the whole read refused as UTF-8).
+            let line = head[..n].split(|b| *b == b'\n').next()?;
+            let line = std::str::from_utf8(line).ok()?.to_string();
             Kind::from_name(line.strip_prefix("Orbiters keystore 1 ")?)
         })
         .collect();
@@ -1330,8 +1332,9 @@ mod tests {
         assert_eq!(Kind::from_name("secret-service\n"), Some(ss));
         assert_ne!(folder_tag(Path::new("/a")), folder_tag(Path::new("/b")));
         let dir = temp("kinds");
-        std::fs::write(dir.join("devices-v2-production-1.bin"), b"Orbiters keystore 1 file\nxxxx").unwrap();
-        std::fs::write(dir.join("devices-v2-notes-production-1.bin"), b"Orbiters keystore 1 file\nxxxx").unwrap();
+        // As the files are: the header line, then sealed bytes that are not text.
+        std::fs::write(dir.join("devices-v2-production-1.bin"), [b"Orbiters keystore 1 file\n".as_slice(), &[0xff, 0xfe, 0x80, 0x00, 0xc3]].concat()).unwrap();
+        std::fs::write(dir.join("devices-v2-notes-production-1.bin"), [b"Orbiters keystore 1 file\n".as_slice(), &[0x9f; 40]].concat()).unwrap();
         std::fs::write(dir.join("unrelated.bin"), b"Orbiters keystore 1 secret-service\n").unwrap();
         assert_eq!(kinds_of_files(&dir), vec![file]);
         let _ = std::fs::remove_dir_all(&dir);

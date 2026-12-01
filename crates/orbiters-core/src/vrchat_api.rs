@@ -18,7 +18,7 @@ mod groups;
 mod social;
 pub use favorites::{WorldFavorite, WORLD_GROUP_MOST};
 pub use groups::{art_body, EVENTS_PAGE as GROUP_EVENTS_PAGE, file_md5 as group_file_md5, post_create_body, role_create_body, role_update_body, Failure as GroupFailure, Refusal as GroupRefusal, FileDetail as GroupFile, Inventory as GroupInventory, Members, Posts, PAGE as GROUP_PAGE, UPLOAD_MAX as GROUP_UPLOAD_MAX};
-pub use social::{boop_body, own_profile_body, own_status_body};
+pub use social::{boop_body, choose_slot, invite_body, own_profile_body, own_status_body, MessageKind, SavedMessage, Slot, SLOTS as MESSAGE_SLOTS};
 
 const BASE: &str = "https://api.vrchat.cloud/api/1";
 const UA_CONTACT: &str = concat!(" blackorbit.eclaire@gmail.com");
@@ -496,6 +496,24 @@ pub struct Avatar {
     /// `public` or `private`; empty when the answer did not say (Orbiters' fallback says nothing of it).
     #[serde(default)]
     pub release_status: String,
+    /// Who uploaded it, its description (the Public Avatars gallery shows them).
+    #[serde(default)]
+    pub author_name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Its builds: each one's platform (`standalonewindows`, `android`, `ios`) and, where VRChat says it, its rank.
+    #[serde(default)]
+    pub unity_packages: Vec<UnityPackage>,
+    /// Its rank on each platform, as VRChat's newer answers give it (`{"standalonewindows": "Good"}`).
+    #[serde(default)]
+    pub performance: std::collections::BTreeMap<String, serde_json::Value>,
+}
+/// One build of an avatar.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UnityPackage {
+    pub platform: String,
+    pub performance_rating: Option<String>,
 }
 impl Avatar {
     /// VRChat says anybody may wear it.

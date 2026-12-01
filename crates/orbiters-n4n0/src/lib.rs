@@ -27,6 +27,7 @@ mod held;
 mod runtime;
 mod screen;
 mod states;
+pub mod timing;
 pub mod status;
 mod voice;
 

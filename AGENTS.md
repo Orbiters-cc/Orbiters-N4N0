@@ -190,3 +190,9 @@ in one piece when no other session is landing bridge changes. Until Enzo says it
   The rules: `docs/orbit-overlays.md`, "What VRChat does with its menu button"; `vr::MenuButtons`; tests
   `vr::tests::a_held_press_over_an_open_menu_opens_no_wheel_as_vrchat_does`, `the_default_hold_is_vrchats_measured_one`. The menu mismatch buttons
   "Menu should be off" and "Wrong menu showing" also put it right at once, after their report (`docs/menu-mismatch-reports.md`).
+- **World names may be sent to N4N0's assistant** (Enzo, 2026-12-01, batch 1201 A). The name of the world the owner is in (and
+  the worlds of friends, instances and visits the assistant lists) may go to Orbiters' assistant with a request. They are still
+  other people's text: they go as data (`orbiters_n4n0_core::context`, the moment's JSON block), mark the turn as having read
+  others' text (an action after it asks the owner first), and go with the requests that need them (`intents::route::needs`).
+  "Who is online" and "where am I" are answered by the app itself from Home's friends list and VRChat's log, with no request
+  at all (`intents::quick::question`).

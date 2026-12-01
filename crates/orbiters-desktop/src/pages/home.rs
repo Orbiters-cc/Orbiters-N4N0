@@ -115,6 +115,8 @@ enum Act {
     AddN4n0,
     /// Drop pressed while VRChat has not said which avatar is worn: said so.
     DropWaits,
+    /// Public Avatars opened (batch 1201 E).
+    Avatars,
 }
 
 #[derive(Default)]
@@ -149,6 +151,9 @@ pub struct State {
     groups: super::groups::State,
     /// Whose Home this is for N4N0 (MENU-13): the window's (`None`), or SteamVR's dashboard tab's ([`State::in_dashboard`]).
     holder: Option<orbiters_n4n0::MenuHolder>,
+    /// Public Avatars in Home's place while open (batch 1201 E); its lists kept while the app runs.
+    avatars: Option<Box<super::public_avatars::State>>,
+    avatars_open: bool,
 }
 
 impl State {
@@ -179,6 +184,7 @@ impl State {
     pub fn back_home(&mut self) {
         self.groups.close();
         self.all_tools = false;
+        self.avatars_open = false;
         if let Some(host) = self.host.as_mut() {
             self.pending.extend(go_home(host));
         }
@@ -200,6 +206,12 @@ impl State {
     /// All tools shows, every feature of N4N0's menu (screenshots, tests).
     pub fn open_all_tools(&mut self) {
         self.all_tools = true;
+    }
+
+    /// Public Avatars shows in Home's place (Home's button, the screenshot review).
+    pub fn open_public_avatars(&mut self) -> &mut super::public_avatars::State {
+        self.avatars_open = true;
+        self.avatars.get_or_insert_with(Default::default)
     }
 
     /// The window leaves Home for another page (the sidebar): the QR code scanner its page holds stops, the friends its
@@ -264,6 +276,9 @@ pub fn prepare(ui: &Ui, cx: &mut Cx, state: &mut State) {
 
 /// The launcher and the menu's host, following what the service says.
 fn wired<'h>(ctx: &egui::Context, cx: &Cx, host: &'h mut Option<MenuHost>, launcher: &mut super::launcher::State, holder: Option<orbiters_n4n0::MenuHolder>) -> &'h mut MenuHost {
+    // Home's list opens profiles (Social's picks conversations).
+    launcher.picking = false;
+    launcher.selected = None;
     launcher.wire(ctx, cx);
     let host = host.get_or_insert_with(|| {
         // What it fetches (YouTube's answers, thumbnails) asks for a frame when it arrives.
@@ -280,9 +295,17 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if state.groups.page_open() {
         return super::groups::show_page(ui, cx, &mut state.groups);
     }
+    // So does Public Avatars (batch 1201 E).
+    if state.avatars_open {
+        let avatars = state.avatars.get_or_insert_with(Default::default);
+        if let Some(super::public_avatars::Out::Home) = super::public_avatars::show(ui, cx, avatars) {
+            state.avatars_open = false;
+        }
+        return;
+    }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder } = state;
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open } = state;
     let host = wired(&ctx, cx, host, launcher, *holder);
     // The music card names what plays, and the music page shows it: read while one of them shows. The watch keeps
     // the readings coming between frames, and asks for one when what the page shows of them changed.
@@ -449,6 +472,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             Act::VrchatAccount => cx.go = Some(super::Go::VrchatAccount),
             Act::AddN4n0 => cx.go = Some(super::Go::Projects),
             Act::DropWaits => cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, DropWhy::NoAvatarYet.says()),
+            Act::Avatars => *avatars_open = true,
         }
     }
     // It stays open here (nothing closes it): a close goes back to Home. A dropped card is on the avatar's screen: the
@@ -541,6 +565,12 @@ fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, idle: &str, copied: Option<&str>,
         let mw = more.desired_width(ui);
         if more.show_at(ui, Rect::from_min_size(pos2(cap.right() - mw, cap.top() - 1.0), vec2(mw, 32.0))).clicked() {
             acts.push(Act::Tools(true));
+        }
+        // Public Avatars (batch 1201 E): a gallery of public avatars to wear, beside All tools.
+        let avatars = Button::new(tr(crate::public_avatars::TITLE)).icon(icons::PERSON_ARMS_SPREAD).variant(Variant::Ghost).size(Size::Sm).id_salt("home-public-avatars").hint(tr(crate::public_avatars::SUB));
+        let aw = avatars.desired_width(ui);
+        if avatars.show_at(ui, Rect::from_min_size(pos2(cap.right() - mw - 8.0 - aw, cap.top() - 1.0), vec2(aw, 32.0))).clicked() {
+            acts.push(Act::Avatars);
         }
         ui.add_space(-10.0);
     }
@@ -1776,18 +1806,39 @@ fn instances(ui: &mut Ui, cx: &Cx, menu: &Menu, own_vrchat: bool, acts: &mut Vec
                 widgets::separator(ui);
             }
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+            // This row's invite is the one asked (batch 1201 A): busy until the answer, then the answer under its name.
+            let this = menu.page_instances().get(i).is_some_and(|row| menu.inviting.as_deref() == Some(row.location.as_str()));
+            let busy = this && menu.invite_waiting;
+            let answered = menu.invite_said.as_deref().filter(|_| this && !menu.invite_waiting);
             let invite =
                 Button::new(tr("Invite me")).icon(icons::PAPER_PLANE_TILT).size(Size::Sm).enabled(!menu.invite_waiting).id_salt(("orbiters-home-invite", i));
-            let invite_w = invite.desired_width(ui);
+            let sending = crate::invite_me::sending_words(false);
+            let invite_w = if busy { crate::invite_me::busy_width(ui, sending, 12.5, 32.0) } else { invite.desired_width(ui) };
+            let button = Rect::from_min_size(pos2(r.right() - invite_w, r.center().y - 16.0), vec2(invite_w, 32.0));
             {
                 let p = ui.painter();
                 let room = r.width() - invite_w - 16.0;
                 let world = Txt::new(layout::text(menu, Content::InstanceWorld(i as u8)), 13.5).weight(weight::MEDIUM);
                 widgets::text_truncated(p, pos2(r.left(), r.center().y - 9.0), Align2::LEFT_CENTER, &world, room);
-                let meta = Txt::new(layout::text(menu, Content::InstanceMeta(i as u8)), 12.0).color(theme::fg_3());
-                widgets::text_truncated(p, pos2(r.left(), r.center().y + 11.0), Align2::LEFT_CENTER, &meta, room);
+                match answered {
+                    Some(said) => {
+                        let ok = menu.invite_went == Some(true);
+                        let color = if ok { theme::OK } else { theme::DANGER };
+                        let glyph = if ok { icons::CHECK_CIRCLE } else { icons::WARNING_CIRCLE };
+                        widgets::icon(p, pos2(r.left() + 7.0, r.center().y + 11.0), glyph, 13.0, color);
+                        let line = widgets::text_truncated(p, pos2(r.left() + 18.0, r.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(said, 12.0).color(color), room - 18.0);
+                        ui.interact(line, Id::unique(("orbiters-home-invite-said", i)), Sense::hover()).on_hover_text(said);
+                    }
+                    None => {
+                        let meta = Txt::new(layout::text(menu, Content::InstanceMeta(i as u8)), 12.0).color(theme::fg_3());
+                        widgets::text_truncated(p, pos2(r.left(), r.center().y + 11.0), Align2::LEFT_CENTER, &meta, room);
+                    }
+                }
             }
-            if invite.confirm_at(ui, Rect::from_min_size(pos2(r.right() - invite_w, r.center().y - 16.0), vec2(invite_w, 32.0))) {
+            if busy {
+                crate::invite_me::busy(ui.painter(), button, sending, 12.5);
+                ui.ctx().request_repaint();
+            } else if invite.confirm_at(ui, button) {
                 acts.push(Act::Press(Target::InviteMe(i as u8)));
             }
         });

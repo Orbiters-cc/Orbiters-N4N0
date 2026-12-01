@@ -262,9 +262,9 @@ pub fn anchor_at(keys: &[String], tops: &[f32], offset: f32) -> Option<(String, 
 
 /// The counts the header gives: in the game, on the website, everyone.
 pub fn counts(state: &LauncherState) -> (usize, usize, usize) {
-    use orbiters_core::launcher::Presence;
-    let n = |p: Presence| state.friends.iter().filter(|f| f.presence == p).count();
-    (n(Presence::InGame), n(Presence::Website), state.friends.len())
+    // The sections' own members, as the rows (and N4N0's assistant, batch 1201 A) read them.
+    let (in_game, website) = state.online_counts();
+    (in_game, website, state.friends.len())
 }
 
 /// The favourite groups only (what a person's modal says they are in).

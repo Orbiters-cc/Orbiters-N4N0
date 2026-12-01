@@ -228,6 +228,10 @@ impl N4n0 {
             rt.voice.speech = false;
             rt.voice.level = 0.0;
         }
+        // Someone opened the page to talk: the recogniser loads now (batch 1201 A).
+        if open {
+            self.voice_warm();
+        }
         // Even wake-word capture must release the microphone when this page leaves. What the worker was told is kept,
         // so that the wake word's next look gives it back.
         if let Some(h) = self.voice.locked().handle.as_mut() {
@@ -460,8 +464,21 @@ impl N4n0 {
 
     /// The held sentence ended (the Talk button was let go): the worker transcribes it.
     pub(crate) fn voice_finish(self: &Shared) {
+        crate::timing::mark(crate::timing::Stage::Released);
         if let Some(handle) = self.voice.locked().handle.as_mut() {
             let _ = handle.inner.send(&VoiceCommand::Finish);
+        }
+    }
+
+    /// An assistant surface opened (the Ask page, N4N0's menu in VR): the running worker loads its recogniser now, so the
+    /// sentence that follows does not wait seconds for it (batch 1201 A). Starts nothing: a worker that is not running is
+    /// started by the Talk press, which loads it too.
+    pub(crate) fn voice_warm(self: &Shared) {
+        if self.voice_readiness() != crate::status::VoiceReadiness::Ready || !self.with_settings(|s| s.n4n0.enabled && s.n4n0.assistant) {
+            return;
+        }
+        if let Some(handle) = self.voice.locked().handle.as_mut() {
+            let _ = handle.inner.send(&VoiceCommand::Warm);
         }
     }
 
@@ -542,6 +559,7 @@ impl N4n0 {
             VoiceEvent::Finalizing { listen } => {
                 let rt = self.voice.locked();
                 if rt.current_id() != Some(listen) { return; }
+                crate::timing::mark(crate::timing::Stage::AudioClosed);
                 { let mut n = self.n4n0.locked(); n.listening = None; n.voice.finalizing = true; }
                 drop(rt);
                 self.publish();
@@ -599,6 +617,7 @@ impl N4n0 {
                     return;
                 }
                 eprintln!("voice: {seconds:.1} s transcribed in {decode_ms} ms");
+                crate::timing::transcribed(seconds, decode_ms);
                 // A sentence for a cancelled listen goes nowhere; one for the latest listen ends N4N0's listening, and is
                 // taken as of that listen's start (its stamp), however late it was recognised.
                 let stamp = {

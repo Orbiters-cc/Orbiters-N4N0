@@ -521,7 +521,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     let resp = ui.interact(card, id, Sense::click());
     let inside = ui.rect_contains_pointer(card) && !super::modal::covers(&ctx);
     let hover = anim::toggle(&ctx, id.with("hover"), inside, Spring::SNAPPY);
-    let open = state.modal.as_ref().is_some_and(|m| m.id == friend.id && m.closing.is_none());
+    let open = if state.picking { state.selected.as_deref() == Some(friend.id.as_str()) } else { state.modal.as_ref().is_some_and(|m| m.id == friend.id && m.closing.is_none()) };
     let p = ui.painter().clone();
     let fill = theme::mix(column_fill(), theme::ink_800(), hover.max(if open { 1.0 } else { 0.0 }));
     widgets::frame(&p, card, 14.0, fill);
@@ -597,7 +597,10 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
             state.act(cx, clock, Action::Boop { to: friend.id.clone(), emoji: None });
         }
     }
-    if resp.clicked() {
+    if resp.clicked() && state.picking {
+        // Social: the conversation with them.
+        state.picked = Some(friend.id.clone());
+    } else if resp.clicked() {
         state.open_profile(&ctx, &friend.id, card);
         state.act(cx, clock, Action::OpenProfile { id: friend.id.clone() });
     }
@@ -703,8 +706,12 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
         let frame = state.picture(&friend.look.icon_frame);
         person_picture(&p, r, picture.as_ref(), frame.as_ref(), &friend, column_fill());
         if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&friend.name).clicked() {
-            state.open_profile(&ctx, &friend.id, r);
-            state.act(cx, clock, Action::OpenProfile { id: friend.id.clone() });
+            if state.picking {
+                state.picked = Some(friend.id.clone());
+            } else {
+                state.open_profile(&ctx, &friend.id, r);
+                state.act(cx, clock, Action::OpenProfile { id: friend.id.clone() });
+            }
         }
     }
     if more > 0 {

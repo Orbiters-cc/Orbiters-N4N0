@@ -371,6 +371,24 @@ pub static ENTRIES: &[Entry] = &[
     e("n4n0.avatar-gun", N4n0, super::avatar_gun::TITLE, super::avatar_gun::WHO, super::avatar_gun::WHO_WHY, super::avatar_gun::KEYWORDS)
         .gate(Gate::AvatarGunChanged)
         .controls(&["avatar-gun-allow"]),
+    // The N4N0 tab's cards, here since batch 1201 D made the tab Social.
+    e("n4n0.on-avatar", N4n0, mark("On your avatar"), mark("On your avatar"), mark("N4N0 looks at your avatar once VRChat loads it."), mark("panel prop test message picture menu"))
+        .rows(&[mark("Menu")])
+        .controls(&[mark("Show a test message"), mark("Clear"), mark("Picture in 3 s")]),
+    e("n4n0.calls-now", N4n0, mark("Friends to call"), mark("Friends to call"), mark("Call VRChat friends who have Orbiters and N4N0 too"), mark("call contacts link answer hang up"))
+        .whole()
+        .controls(&[mark("Link on Orbiters"), mark("Decline"), mark("Hang up"), mark("Answer"), mark("Call")]),
+    e("n4n0.avatar-gun-load", N4n0, super::avatar_gun::TITLE, super::avatar_gun::TITLE, super::avatar_gun::SUB, super::avatar_gun::KEYWORDS)
+        .gate(Gate::VrchatHere)
+        .controls(&[mark("Choose avatar"), "n4n0-avatar-gun-allow"]),
+    e("n4n0.videos", N4n0, mark("Saved videos"), mark("Saved videos"), mark("Saved videos stay on this computer. Copy a link and paste it in a world's video player."), mark("video link youtube copy save"))
+        .whole()
+        .controls(&[mark("Save it"), mark("Open"), mark("Copy link")]),
+    e("n4n0.friend-alerts", N4n0, mark("Friend alerts"), mark("Friend alerts"), mark("Ask N4N0 to tell you when a friend goes blue, comes online…"), mark("notification online friend watch")).whole(),
+    e("n4n0.footprint", N4n0, mark("Footprint"), mark("Footprint"), mark("What Orbiters and VRChat use on this computer"), mark("memory CPU RAM usage lightweight")).whole(),
+    e("n4n0.testing", N4n0, mark("Testing"), mark("Testing"), mark("Hold N4N0 in one state, as everyone sees it, or play them all, two seconds each. Automatic follows what N4N0 is doing."), mark("states panel text away diagnostics touch"))
+        .rows(&[mark("States"), mark("Panel text"), mark("Act as away"), mark("Picture diagnostics"), mark("Touch N4N0")])
+        .controls(&[mark("Play every state"), "n4n0-test-face", mark("Short"), mark("Full panel"), mark("Several pages"), mark("Every glyph"), mark("Clear"), "n4n0-test-afk", "n4n0-test-pictures", mark("Touch")]),
     // Voice & assistant.
     e("voice.assistant", Voice, mark("Assistant"), mark("AI assistant"), mark("Off, N4N0 is a tool without AI: nothing is transcribed, and nothing goes to Orbiters."), mark("AI brain chat answers")).controls(&["n4n0-ai"]),
     e("voice.personality", Voice, mark("Assistant"), mark("Personality and own key"), mark("N4N0's roast level, its language and your own AI key are on the Orbiters website."), mark("roast API key website")).controls(&[mark("Open")]),

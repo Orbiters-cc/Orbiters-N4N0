@@ -192,6 +192,22 @@ impl Source {
             None => Err(Error::Unauthorized.into()),
         }
     }
+    /// The avatar as the personal session sees it (its release status, builds, author); None when VRChat does not know it.
+    /// Never Orbiters' fallback, which cannot say whether it is public. Needs the personal session.
+    pub fn avatar_seen(&self, id: &str) -> anyhow::Result<Option<Avatar>> {
+        match self.direct(|c| c.avatar(id)) {
+            Some(Err(e)) if e.downcast_ref::<Error>() == Some(&Error::NotFound) => Ok(None),
+            Some(r) => r.map(Some),
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// VRChat's featured public avatars, page `page`, and whether more may follow. Needs the personal session.
+    pub fn featured_avatars(&self, page: usize) -> anyhow::Result<(Vec<Avatar>, bool)> {
+        match self.in_turns(|c| Client::featured_avatars(c, page)) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
     /// A new private instance of `world`, owned by the signed-in account. Needs the personal session.
     pub fn create_private_instance(&self, world: &str, region: &str) -> anyhow::Result<String> {
         match self.direct(|c| c.create_private_instance(world, region)) {

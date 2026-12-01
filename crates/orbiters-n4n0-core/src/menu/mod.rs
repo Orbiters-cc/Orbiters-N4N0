@@ -153,6 +153,11 @@ pub enum Typing {
     Comment,
     /// Why the world is what the label waiting for it says (the AI world label's justification).
     Justification,
+    /// What to ask N4N0, typed in the overlay's Social window (batch 1201 D).
+    Ask,
+    /// A message to a friend (its name in [`Menu::message_to`]), typed in the overlay's Social window: it goes with an
+    /// invite or an invite request, in one of VRChat's saved messages.
+    Message,
 }
 
 impl Typing {
@@ -164,6 +169,8 @@ impl Typing {
             Typing::Friend => crate::captures::FIND_MAX,
             Typing::Comment => orbiters_contracts::world_feedback::max_comment(),
             Typing::Justification => orbiters_contracts::world_feedback::max_justification(),
+            Typing::Ask => SUGGESTION_MAX,
+            Typing::Message => MESSAGE_MAX,
         }
     }
 }
@@ -172,6 +179,8 @@ impl Typing {
 pub const STATE_NAME_MAX: usize = 32;
 /// A suggestion, in characters (the server takes up to 2000; the screen shows the end of a longer one).
 pub const SUGGESTION_MAX: usize = 400;
+/// A message to a friend: what VRChat's saved messages hold.
+pub const MESSAGE_MAX: usize = 64;
 
 /// The video the world's player plays now (VRChat's log), as the Music page shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1167,6 +1176,10 @@ pub struct Menu {
     /// What the keyboard page types for, and what it holds.
     pub typing: Typing,
     pub typed: String,
+    /// Whom a [`Typing::Message`] goes to (their name, for the keyboard page's title).
+    pub message_to: String,
+    /// What a [`Typing::Ask`] or [`Typing::Message`] keyboard page's Done gave: the host takes it ([`Menu::take_message`]).
+    pub message_out: Option<(Typing, String)>,
     /// Tracking smoothing, when the host offers it (`None`: Tracking says why not, from `tracking_note`).
     pub tracking: Option<Tracking>,
     pub tracking_note: String,
@@ -1186,6 +1199,9 @@ pub struct Menu {
     pub instances_ready: bool,
     /// How the last invite went, once answered: for what shows it on the button pressed.
     pub invite_went: Option<bool>,
+    /// What the last invite's answer said, whole, in the person's language (the window's and the overlay's rows show it beside
+    /// the button pressed, with what to do when it did not go: batch 1201 A); `notice` is its short form for the avatar.
+    pub invite_said: Option<String>,
     pub instances_note: String,
     pub instance_page: usize,
     /// The location an Invite me was asked for (Try again on Add Orbiters as a friend asks it again), and whether
@@ -1436,7 +1452,20 @@ impl Menu {
             Typing::Friend => Page::ShareTo,
             Typing::Comment => Page::Comments,
             Typing::Justification => Page::FeedbackLabels,
+            Typing::Ask | Typing::Message => Page::Home,
         }
+    }
+
+    /// The keyboard page for the overlay's Social window: to N4N0 (`to` none), or a message to the friend named `to`.
+    pub fn type_message(&mut self, to: Option<&str>) {
+        self.message_to = to.unwrap_or_default().to_string();
+        self.message_out = None;
+        self.type_for(if to.is_some() { Typing::Message } else { Typing::Ask }, String::new());
+    }
+
+    /// What the Social window's keyboard page gave on Done, once.
+    pub fn take_message(&mut self) -> Option<(Typing, String)> {
+        self.message_out.take()
     }
 
     /// Saves the state as `draft` says: listed at once (until the host's list has it), the States page showing it.
@@ -1713,6 +1742,8 @@ impl Menu {
                     }
                     Typing::Comment => return self.send_comment(&text),
                     Typing::Justification => return self.send_justification(&text),
+                    Typing::Ask | Typing::Message if !text.is_empty() => self.message_out = Some((self.typing, text)),
+                    Typing::Ask | Typing::Message => {}
                 }
                 self.go(self.typed_from());
                 Vec::new()
@@ -3035,6 +3066,7 @@ impl Menu {
 
     fn ask_invite(&mut self, location: String) -> Vec<Effect> {
         self.invite_went = None;
+        self.invite_said = None;
         self.inviting = Some(location.clone());
         self.invite_waiting = true;
         vec![Effect::InviteMe { location }]
@@ -3046,6 +3078,11 @@ impl Menu {
         self.invite_went = Some(matches!(answer, InviteAnswer::Sent));
         self.invite_waiting = false;
         self.invite_vrchat = None;
+        self.invite_said = Some(match &answer {
+            InviteAnswer::Sent => tr("Invite sent: look at your VRChat notifications").to_string(),
+            InviteAnswer::NeedsFriend { message, .. } | InviteAnswer::NeedsVrchat { message } => message.clone(),
+            InviteAnswer::Failed { message } => tr!("Not invited: {error}", error = message),
+        });
         match answer {
             InviteAnswer::Sent => {
                 if self.page == Page::AddFriend {
@@ -4763,3 +4800,29 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod social_typing_tests {
+    use super::*;
+
+    /// Batch 1201 D: the overlay's Social window opens the keyboard page for N4N0 or a friend; Done gives the text to the
+    /// host once, cut to what VRChat's saved messages hold for a friend, and nothing for an empty text.
+    #[test]
+    fn the_social_window_s_keyboard_gives_its_text_once() {
+        let mut menu = Menu { pages: Pages::Mirror, ..Default::default() };
+        menu.open();
+        menu.type_message(Some("Nova"));
+        assert_eq!((menu.page, menu.typing, menu.message_to.as_str()), (Page::Type, Typing::Message, "Nova"));
+        for c in "see you".chars() {
+            menu.press(if c == ' ' { Target::Space } else { Target::Key(c) });
+        }
+        menu.press(Target::Done);
+        assert_eq!(menu.take_message(), Some((Typing::Message, "see you".to_string())));
+        assert_eq!(menu.take_message(), None, "once");
+        assert_eq!(Typing::Message.max(), MESSAGE_MAX);
+        menu.type_message(None);
+        assert_eq!(menu.typing, Typing::Ask);
+        menu.press(Target::Done);
+        assert_eq!(menu.take_message(), None, "nothing typed: nothing sent");
+    }
+}

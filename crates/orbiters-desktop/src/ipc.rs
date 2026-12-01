@@ -306,9 +306,17 @@ pub enum ToService {
     AvatarGun {
         command: crate::controller::avatar_gun::Command,
     },
+    /// Public Avatars: Equip pressed.
+    PublicAvatars {
+        command: crate::controller::public_avatars::Command,
+    },
     /// Friend alerts: a Stop on the N4N0 page's list, the band's cross, the band held back.
     FriendWatch {
         command: crate::controller::friend_watch::Command,
+    },
+    /// Social: an instances history asked for, or put away.
+    Social {
+        command: crate::controller::social::Command,
     },
     /// My devices: a press (the code, joining, adding, removing, leaving, answering a start over), on the view of its generation.
     Devices {
@@ -1451,6 +1459,7 @@ pub(crate) mod tests {
         s.worn_kit = Some(true);
         s.n4n0.avatar_read = true;
         s.world_favorites.read = true;
+        s.public_avatars.equip = Some(crate::controller::public_avatars::Equip { id: "avtr_x".into(), name: "Paper Fox".into(), state: crate::controller::public_avatars::EquipState::Busy, serial: 2 });
         s.camera_open_said = Some(false);
         s.vrchat_wrists = [Some([0.1, 1.2, -0.3, 10.0, 20.0, 30.0]), None];
         s.vrchat_wrists_ns = [7, 0];
@@ -1520,6 +1529,8 @@ pub(crate) mod tests {
         s.avatar_gun = crate::controller::avatar_gun::Status { gun: true, loaded: true, choose: 1, ..Default::default() };
         s.devices = crate::devices::Status { state: crate::devices::State::Member, generation: 3, this_name: "Desk PC".into(), ..Default::default() };
         s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text: "Pebble is in blue".into(), until_ms: 2, for_ms: 1 });
+        // Social (batch 1201 D): a conversation with one boop.
+        s.social.set(crate::controller::social::Status { account: Some("usr_me".into()), recent: vec![("usr_x".into(), 5)], ..Default::default() });
         s
     }
 

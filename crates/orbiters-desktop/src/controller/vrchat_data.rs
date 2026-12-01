@@ -147,6 +147,21 @@ pub enum Request {
     AvatarFavorites {
         group: String,
     },
+    /// Public Avatars: page `page` of what the avatar databases this app may ask found for `query`
+    /// ([`orbiters_core::avatar_search`], one searcher for the app): [`Response::PublicAvatars`].
+    PublicAvatarSearch {
+        query: String,
+        page: usize,
+    },
+    /// Public Avatars: VRChat's featured public avatars, page `page`: [`Response::PublicAvatarPage`] or [`Response::ListError`].
+    FeaturedAvatars {
+        page: usize,
+    },
+    /// Public Avatars: one avatar as VRChat says it now (its builds, its author, whether it is public):
+    /// [`Response::PublicAvatar`] (None: not public, or gone; hidden from every search from then on) or [`Response::ListError`].
+    PublicAvatar {
+        id: String,
+    },
 }
 
 /// Why a list of the account's own could not be read: no personal session, VRChat's rate limit (for this long), or
@@ -188,6 +203,12 @@ pub enum Response {
     AvatarGroups(Vec<(String, String)>),
     /// A group's public avatars.
     AvatarList(Vec<orbiters_core::vrchat_api::Avatar>),
+    /// What the avatar databases found, and what each said.
+    PublicAvatars(orbiters_core::avatar_search::Found),
+    /// A page of VRChat's featured public avatars, and whether a next may hold more.
+    PublicAvatarPage { avatars: Vec<orbiters_core::avatar_search::PublicAvatar>, more: bool },
+    /// One avatar, when VRChat says it is public.
+    PublicAvatar(Option<orbiters_core::avatar_search::PublicAvatar>),
     ListError(ListError),
 }
 
@@ -410,6 +431,29 @@ impl Controller {
                     Ok(avatars) => Response::AvatarList(avatars),
                     Err(e) => Response::ListError(ListError::of(&e)),
                 },
+                Request::PublicAvatarSearch { query, page } => {
+                    anyhow::ensure!(page < 20, "{}", tr("That page of avatars is too far."));
+                    Response::PublicAvatars(super::public_avatars::searcher().locked().search(&query, page))
+                }
+                Request::FeaturedAvatars { page } => match source.featured_avatars(page) {
+                    Ok((avatars, more)) => {
+                        let searcher = super::public_avatars::searcher().locked();
+                        let avatars = avatars.iter().filter_map(orbiters_core::avatar_search::PublicAvatar::from_vrchat).filter(|a| !searcher.hidden(&a.id)).collect();
+                        Response::PublicAvatarPage { avatars, more }
+                    }
+                    Err(e) => Response::ListError(ListError::of(&e)),
+                },
+                Request::PublicAvatar { id } => {
+                    anyhow::ensure!(orbiters_core::contracts::avatar_gun::is_avatar_id(&id), "{}", tr("That is not an avatar."));
+                    match source.avatar_seen(&id) {
+                        Ok(Some(a)) if a.public() => Response::PublicAvatar(orbiters_core::avatar_search::PublicAvatar::from_vrchat(&a)),
+                        Ok(_) => {
+                            super::public_avatars::searcher().locked().hide(&id);
+                            Response::PublicAvatar(None)
+                        }
+                        Err(e) => Response::ListError(ListError::of(&e)),
+                    }
+                }
                 Request::WorldDetails { .. } | Request::WorldInstances { .. } | Request::WorldInstancesNext { .. } | Request::CreateInstance { .. } | Request::InviteSelf { .. } | Request::GoThere { .. } => unreachable!(),
             })
         })()

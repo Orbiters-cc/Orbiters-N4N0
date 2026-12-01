@@ -1,0 +1,579 @@
+//! Social (batch 1201 D): what passed between the person and each VRChat friend (boops, invites, invite requests with
+//! their messages, friend alerts), kept on this computer for each VRChat account, and where people were: the places the
+//! app saw a friend in, the instances it saw someone share with the person, and what VRCX's and VRCNext's own logs say
+//! of both (read here, never sent anywhere).
+//!
+//! Nothing of it leaves the computer: it is the history of the Social tab and its window in the overlay, and the
+//! instances history of a friend or of someone in the room.
+
+use crate::launcher::{InviteKind, LauncherState, Place, Whereabouts};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Entries kept for one person (the newest).
+pub const ENTRIES_KEPT: usize = 200;
+/// Places kept for one person (the newest).
+pub const PLACES_KEPT: usize = 60;
+/// People kept with places or entries (those seen longest ago go first).
+pub const PEOPLE_KEPT: usize = 3000;
+/// VRChat's saved messages (what an invite or an invite request carries) hold this many characters at most.
+pub const MESSAGE_MAX: usize = 64;
+/// A visit read from VRCX or VRCNext within this of one the app saw, at the same instance, is the same visit.
+const SAME_VISIT: i64 = 10 * 60;
+/// What a history reads from each app at most.
+pub const HISTORY_MOST: usize = 80;
+
+/// Who sent it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Way {
+    /// From the friend to the person.
+    In,
+    /// From the person to the friend.
+    Out,
+}
+
+/// What it was.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    /// A boop, with VRChat's emoji id when it had one.
+    Boop { emoji: Option<String> },
+    /// An invite to a place (its world's name, its location text `wrld_…:…`), with its message.
+    Invite { world: String, location: String, message: String },
+    /// An invite request, with its message.
+    Request { message: String },
+    /// A friend alert that fired (its words, as the alert said them).
+    Alert { text: String },
+}
+
+/// One thing in a conversation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// VRChat's notification id for what came in; ours (`out-…`, `alert-…`) for the rest. Kept once.
+    pub id: String,
+    /// Unix seconds.
+    pub at: i64,
+    pub way: Way,
+    pub kind: Kind,
+}
+
+/// A video a world's player played while someone was in the person's instance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenVideo {
+    /// Unix seconds: when it started.
+    pub at: i64,
+    pub url: String,
+    /// The world's name.
+    pub world: String,
+    /// Seen in the app's own record of the room (`true`), or matched afterwards from the video history by world and time.
+    pub exact: bool,
+}
+
+/// Videos kept for one person (the newest).
+pub const VIDEOS_KEPT: usize = 60;
+/// The same link again within this is the same showing.
+const SAME_SHOWING: i64 = 3 * 3600;
+
+/// Where a visit was learnt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Seen {
+    /// The friends list said they were there (this app saw it).
+    List,
+    /// They were in the person's own instance (this app read it in VRChat's log).
+    Met,
+    /// VRCX's logs.
+    Vrcx,
+    /// VRCNext's logs.
+    VrcNext,
+}
+
+/// One place someone was in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Visit {
+    /// Unix seconds: when they were seen there first.
+    pub at: i64,
+    pub place: Place,
+    /// The person was in the same instance.
+    pub together: bool,
+    pub seen: Seen,
+}
+
+/// What this computer keeps for one VRChat account.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Log {
+    /// The VRChat account (`usr_…`) it is for.
+    pub account: String,
+    /// Each person's conversation, oldest first.
+    #[serde(default)]
+    pub entries: BTreeMap<String, Vec<Entry>>,
+    /// Each person's places, oldest first.
+    #[serde(default)]
+    pub places: BTreeMap<String, Vec<Visit>>,
+    /// The names of people met who are no friends (the friends list names the others).
+    #[serde(default)]
+    pub names: BTreeMap<String, String>,
+    /// Each person's videos seen together, oldest first.
+    #[serde(default)]
+    pub videos: BTreeMap<String, Vec<SeenVideo>>,
+}
+
+impl Log {
+    pub fn new(account: &str) -> Self {
+        Self { account: account.into(), ..Default::default() }
+    }
+
+    /// Adds `entry` to `person`'s conversation, once (by its id); false when it was there.
+    pub fn add(&mut self, person: &str, entry: Entry) -> bool {
+        if !crate::vrchat_accounts::is_user_id(person) {
+            return false;
+        }
+        let list = self.entries.entry(person.into()).or_default();
+        if list.iter().any(|e| e.id == entry.id) {
+            return false;
+        }
+        let at = list.partition_point(|e| e.at <= entry.at);
+        list.insert(at, entry);
+        if list.len() > ENTRIES_KEPT {
+            list.drain(..list.len() - ENTRIES_KEPT);
+        }
+        self.trim();
+        true
+    }
+
+    /// Notes that `person` was at `visit`'s place: false when their newest place was that same instance already (one visit
+    /// lasts as long as they stay), or the same instance seen together now that it was seen apart (it becomes together).
+    pub fn saw(&mut self, person: &str, visit: Visit) -> bool {
+        if !crate::vrchat_accounts::is_user_id(person) {
+            return false;
+        }
+        let list = self.places.entry(person.into()).or_default();
+        if let Some(last) = list.last_mut() {
+            if same_instance(&last.place, &visit.place) {
+                if visit.together && !last.together {
+                    last.together = true;
+                    return true;
+                }
+                return false;
+            }
+        }
+        list.push(visit);
+        if list.len() > PLACES_KEPT {
+            list.drain(..list.len() - PLACES_KEPT);
+        }
+        self.trim();
+        true
+    }
+
+    /// Notes that `person` was in the room while `video` played: false when it is the same showing already kept.
+    pub fn watched(&mut self, person: &str, video: SeenVideo) -> bool {
+        if !crate::vrchat_accounts::is_user_id(person) || video.url.is_empty() {
+            return false;
+        }
+        let list = self.videos.entry(person.into()).or_default();
+        if list.iter().any(|v| v.url == video.url && (v.at - video.at).abs() < SAME_SHOWING) {
+            return false;
+        }
+        list.push(video);
+        list.sort_by_key(|v| v.at);
+        if list.len() > VIDEOS_KEPT {
+            list.drain(..list.len() - VIDEOS_KEPT);
+        }
+        true
+    }
+
+    /// The people of the log by the time of their newest entry, newest first.
+    pub fn recent(&self) -> Vec<(&str, i64)> {
+        let mut out: Vec<(&str, i64)> = self.entries.iter().filter_map(|(p, e)| Some((p.as_str(), e.last()?.at))).collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        out
+    }
+
+    /// Keeps [`PEOPLE_KEPT`] people: those whose newest entry or place is oldest go first.
+    fn trim(&mut self) {
+        let people = self.entries.len().max(self.places.len());
+        if people <= PEOPLE_KEPT {
+            return;
+        }
+        let mut last: BTreeMap<&str, i64> = BTreeMap::new();
+        for (p, e) in &self.entries {
+            last.insert(p, e.last().map_or(0, |e| e.at));
+        }
+        for (p, v) in &self.places {
+            let at = v.last().map_or(0, |v| v.at);
+            let slot = last.entry(p).or_insert(at);
+            *slot = (*slot).max(at);
+        }
+        let mut order: Vec<(String, i64)> = last.into_iter().map(|(p, at)| (p.to_string(), at)).collect();
+        order.sort_by_key(|(_, at)| *at);
+        let extra = order.len().saturating_sub(PEOPLE_KEPT);
+        for (p, _) in order.into_iter().take(extra) {
+            self.entries.remove(&p);
+            self.places.remove(&p);
+            self.names.remove(&p);
+            self.videos.remove(&p);
+        }
+    }
+}
+
+/// The same instance of the same world (its kind and region are part of the instance's id).
+pub fn same_instance(a: &Place, b: &Place) -> bool {
+    a.world_id == b.world_id && a.instance_id == b.instance_id
+}
+
+/// The invites, invite requests and boops the friends list holds, as entries of their senders' conversations.
+pub fn received(state: &LauncherState) -> Vec<(String, Entry)> {
+    let mut out = Vec::new();
+    for i in &state.invites {
+        let kind = match i.kind {
+            InviteKind::Invite => {
+                let (world, location) = i.place.as_ref().map_or_else(Default::default, |p| (p.world_name.clone(), format!("{}:{}", p.world_id, p.instance_id)));
+                Kind::Invite { world, location, message: i.message.clone() }
+            }
+            InviteKind::Request => Kind::Request { message: i.message.clone() },
+        };
+        out.push((i.from_id.clone(), Entry { id: i.id.clone(), at: i.received_at, way: Way::In, kind }));
+    }
+    for b in &state.boops {
+        out.push((b.from_id.clone(), Entry { id: b.id.clone(), at: b.received_at, way: Way::In, kind: Kind::Boop { emoji: b.emoji.clone() } }));
+    }
+    out
+}
+
+/// The friends the list shows in a world's instance now, as visits seen at `now`.
+pub fn places(state: &LauncherState, now: i64) -> Vec<(String, Visit)> {
+    state
+        .friends
+        .iter()
+        .filter_map(|f| match &f.whereabouts {
+            Whereabouts::World(place) => Some((f.id.clone(), Visit { at: now, place: place.clone(), together: false, seen: Seen::List })),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The people VRChat's log says are in the person's own instance (`players`, by user id; the local player `me` left out),
+/// as visits together at `now`.
+pub fn met(players: &BTreeMap<String, String>, world_id: &str, world_name: &str, instance: &str, me: Option<&str>, now: i64) -> Vec<(String, String, Visit)> {
+    let Some(place) = crate::launcher_feed::place(&format!("{world_id}:{instance}"), world_name) else { return Vec::new() };
+    players
+        .iter()
+        .filter(|(id, _)| crate::vrchat_accounts::is_user_id(id) && Some(id.as_str()) != me)
+        .map(|(id, name)| (id.clone(), name.clone(), Visit { at: now, place: place.clone(), together: true, seen: Seen::Met }))
+        .collect()
+}
+
+/// Someone's places, newest first: what this app kept and what VRCX's and VRCNext's logs say, the same visit once (an
+/// app's row within [`SAME_VISIT`] of one kept here, at the same instance, adds nothing but "together").
+pub fn history(own: &[Visit], others: Vec<Visit>, most: usize) -> Vec<Visit> {
+    let mut all: Vec<Visit> = own.to_vec();
+    for v in others {
+        if let Some(kept) = all.iter_mut().find(|k| same_instance(&k.place, &v.place) && (k.at - v.at).abs() <= SAME_VISIT) {
+            kept.together |= v.together;
+            kept.at = kept.at.min(v.at);
+            if kept.place.world_name.is_empty() {
+                kept.place.world_name = v.place.world_name.clone();
+            }
+            continue;
+        }
+        all.push(v);
+    }
+    all.sort_by(|a, b| b.at.cmp(&a.at));
+    all.truncate(most);
+    all
+}
+
+fn visit_of(at: &str, location: &str, world: &str, together: bool, seen: Seen) -> Option<Visit> {
+    let at = crate::launcher_feed::seconds(at)?;
+    let place = crate::launcher_feed::place(location, world)?;
+    Some(Visit { at, place, together, seen })
+}
+
+/// What VRCX's logs say of `person` for the account whose tables start with `prefix`: the places its friends feed saw them
+/// go to, and the instances they joined while the person was there (`gamelog_join_leave`), the newest `most` of each.
+pub fn vrcx_history(db: &rusqlite::Connection, prefix: &str, person: &str, most: usize) -> Vec<Visit> {
+    let mut out = Vec::new();
+    let text = |r: &rusqlite::Row, i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
+    let gps = format!("SELECT created_at, location, world_name FROM \"{prefix}_feed_gps\" WHERE user_id = ?1 ORDER BY id DESC LIMIT ?2"); // i18n: not shown (SQL)
+    if let Ok(mut q) = db.prepare(&gps) {
+        if let Ok(rows) = q.query_map(rusqlite::params![person, most as i64], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))) {
+            out.extend(rows.flatten().filter_map(|(at, location, world)| visit_of(&at, &location, &world, false, Seen::Vrcx)));
+        }
+    }
+    let joins = "SELECT j.created_at, j.location, COALESCE((SELECT l.world_name FROM gamelog_location l WHERE l.location = j.location ORDER BY l.id DESC LIMIT 1), '') FROM gamelog_join_leave j WHERE j.user_id = ?1 AND j.type = 'OnPlayerJoined' ORDER BY j.id DESC LIMIT ?2"; // i18n: not shown (SQL)
+    if let Ok(mut q) = db.prepare(joins) {
+        if let Ok(rows) = q.query_map(rusqlite::params![person, most as i64], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))) {
+            out.extend(rows.flatten().filter_map(|(at, location, world)| visit_of(&at, &location, &world, true, Seen::Vrcx)));
+        }
+    }
+    out
+}
+
+/// What VRCNext's log says of `person`: the places it saw them go to (`friend_events` of type `friend_gps`).
+pub fn vrcnext_history(db: &rusqlite::Connection, person: &str, most: usize) -> Vec<Visit> {
+    let text = |r: &rusqlite::Row, i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
+    let sql = "SELECT timestamp, location, world_name FROM friend_events WHERE friend_id = ?1 AND type = 'friend_gps' ORDER BY timestamp DESC LIMIT ?2"; // i18n: not shown (SQL)
+    let Ok(mut q) = db.prepare(sql) else { return Vec::new() };
+    let Ok(rows) = q.query_map(rusqlite::params![person, most as i64], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))) else { return Vec::new() };
+    rows.flatten().filter_map(|(at, location, world)| visit_of(&at, &location, &world, false, Seen::VrcNext)).collect()
+}
+
+/// The videos seen together with someone: what the app saw in the room, and the video history's plays in a world and at a
+/// time where a visit together was (`together`: those visits; a play counts when it started or last played within three
+/// hours after one began). Newest first, the same showing once.
+pub fn videos_together(kept: &[SeenVideo], together: &[Visit], played: &[crate::video_history::Played]) -> Vec<SeenVideo> {
+    let mut out: Vec<SeenVideo> = kept.to_vec();
+    for p in played {
+        let Some(world) = p.world_id.as_deref() else { continue };
+        for v in together.iter().filter(|v| v.together && v.place.world_id == world) {
+            let start = v.at;
+            let hit = [p.first as i64, p.last as i64].into_iter().find(|t| *t >= start - 60 && *t <= start + SAME_SHOWING);
+            if let Some(at) = hit {
+                if !out.iter().any(|o| o.url == p.url && (o.at - at).abs() < SAME_SHOWING) {
+                    out.push(SeenVideo { at, url: p.url.clone(), world: p.world.clone().unwrap_or_else(|| v.place.world_name.clone()), exact: false });
+                }
+                break;
+            }
+        }
+    }
+    out.sort_by(|a, b| b.at.cmp(&a.at));
+    out
+}
+
+/// Which of VRCX and VRCNext a history was read from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Read {
+    pub vrcx: bool,
+    pub vrcnext: bool,
+}
+
+/// What VRCX and VRCNext on this computer say of `person` for `account` (VRCX's tables of that account; VRCNext's log
+/// when VRCNext names that account or none). Read only; nothing when neither is there.
+pub fn local_history(account: &str, person: &str) -> (Vec<Visit>, Read) {
+    let mut out = Vec::new();
+    let mut read = Read::default();
+    if let Some(db) = crate::vrchat_accounts::vrcx_db().and_then(|p| crate::vrchat_accounts::open(&p)) {
+        let _ = db.busy_timeout(std::time::Duration::from_millis(500));
+        let prefix = crate::vrchat_accounts::vrcx_table_prefix(account);
+        let found = vrcx_history(&db, &prefix, person, HISTORY_MOST);
+        read.vrcx = true;
+        out.extend(found);
+    }
+    if let Some(dir) = crate::vrchat_accounts::vrcnext_dir() {
+        let theirs = crate::vrchat_accounts::vrcnext_account(&dir);
+        if theirs.as_deref().is_none_or(|a| a == account) {
+            if let Some(db) = crate::vrchat_accounts::open(&dir.join("VRCNData.db")) {
+                let _ = db.busy_timeout(std::time::Duration::from_millis(500));
+                out.extend(vrcnext_history(&db, person, HISTORY_MOST));
+                read.vrcnext = true;
+            }
+        }
+    }
+    (out, read)
+}
+
+/// Where an account's log is kept: one file an account, named by a digest of its id.
+pub fn file(account: &str) -> PathBuf {
+    file_in(&crate::paths::config_dir(), account)
+}
+
+pub fn file_in(dir: &Path, account: &str) -> PathBuf {
+    dir.join("social").join(format!("{}.json", crate::vrchat_accounts::friend_hash(account)))
+}
+
+/// The account's log as kept (a new one when none is, or it cannot be read).
+pub fn load(path: &Path, account: &str) -> Log {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Log>(&b).ok())
+        .filter(|l| l.account == account)
+        .unwrap_or_else(|| Log::new(account))
+}
+
+/// Keeps the log, whole or not at all (a temporary file put in its place).
+pub fn save(path: &Path, log: &Log) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(log).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// A message cut to what VRChat's saved messages hold, its ends trimmed.
+pub fn message(text: &str) -> String {
+    text.trim().chars().take(MESSAGE_MAX).collect::<String>().trim_end().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launcher::{Boop, Friend, Invite};
+
+    const A: &str = "usr_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    const B: &str = "usr_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    const ME: &str = "usr_cccccccc-cccc-cccc-cccc-cccccccccccc";
+    const LOC: &str = "wrld_11111111-1111-1111-1111-111111111111:12345~hidden(usr_cccccccc-cccc-cccc-cccc-cccccccccccc)~region(eu)";
+    const LOC2: &str = "wrld_22222222-2222-2222-2222-222222222222:777~region(us)";
+
+    fn place(location: &str, name: &str) -> Place {
+        crate::launcher_feed::place(location, name).unwrap()
+    }
+
+    fn boop(id: &str, at: i64) -> Entry {
+        Entry { id: id.into(), at, way: Way::In, kind: Kind::Boop { emoji: None } }
+    }
+
+    #[test]
+    fn an_entry_is_kept_once_in_time_order() {
+        let mut log = Log::new(ME);
+        assert!(log.add(A, boop("n2", 20)));
+        assert!(log.add(A, boop("n1", 10)));
+        assert!(!log.add(A, boop("n2", 20)), "the same notification twice");
+        assert!(!log.add("not a person", boop("n3", 30)));
+        let ids: Vec<&str> = log.entries[A].iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["n1", "n2"]);
+        for i in 0..(ENTRIES_KEPT + 5) {
+            log.add(B, boop(&format!("b{i}"), 100 + i as i64));
+        }
+        assert_eq!(log.entries[B].len(), ENTRIES_KEPT);
+        assert_eq!(log.entries[B][0].id, "b5", "the oldest go first");
+        assert_eq!(log.recent()[0].0, B);
+    }
+
+    #[test]
+    fn a_stay_is_one_visit_and_meeting_there_makes_it_together() {
+        let mut log = Log::new(ME);
+        let seen = Visit { at: 10, place: place(LOC, "Lounge"), together: false, seen: Seen::List };
+        assert!(log.saw(A, seen.clone()));
+        assert!(!log.saw(A, Visit { at: 20, ..seen.clone() }), "still there");
+        assert!(log.saw(A, Visit { at: 30, together: true, seen: Seen::Met, ..seen.clone() }), "met there");
+        assert_eq!(log.places[A].len(), 1);
+        assert!(log.places[A][0].together);
+        assert!(log.saw(A, Visit { at: 40, place: place(LOC2, "Cafe"), together: false, seen: Seen::List }));
+        assert!(log.saw(A, Visit { at: 50, ..seen }), "back: a new visit");
+        assert_eq!(log.places[A].len(), 3);
+    }
+
+    #[test]
+    fn the_list_s_invites_and_boops_become_their_senders_entries() {
+        let mut state = LauncherState::default();
+        state.invites.push(Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place(LOC, "Lounge")), message: "come!".into(), received_at: 5 });
+        state.invites.push(Invite { id: "not_2".into(), kind: InviteKind::Request, from_id: B.into(), from_name: "Kite".into(), from_icon: String::new(), place: None, message: "can I?".into(), received_at: 6 });
+        state.boops.push(Boop { id: "not_3".into(), from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), emoji: Some("default_wave".into()), received_at: 7 });
+        let got = received(&state);
+        assert_eq!(got.len(), 3);
+        assert!(matches!(&got[0].1.kind, Kind::Invite { world, message, location } if world == "Lounge" && message == "come!" && location.starts_with("wrld_1")));
+        assert_eq!(got[1].0, B);
+        assert!(matches!(&got[1].1.kind, Kind::Request { message } if message == "can I?"));
+        assert!(matches!(&got[2].1.kind, Kind::Boop { emoji: Some(e) } if e == "default_wave"));
+        state.friends.push(Friend { id: A.into(), whereabouts: Whereabouts::World(place(LOC, "Lounge")), ..Default::default() });
+        state.friends.push(Friend { id: B.into(), whereabouts: Whereabouts::Private, ..Default::default() });
+        let seen = places(&state, 99);
+        assert_eq!(seen.len(), 1, "a private place says nothing of where");
+        assert_eq!(seen[0].1.at, 99);
+    }
+
+    #[test]
+    fn people_in_the_room_are_met_but_the_person_is_not() {
+        let players: BTreeMap<String, String> = [(A.to_string(), "Nova".to_string()), (ME.to_string(), "Me".to_string()), ("name:Ghost".to_string(), "Ghost".to_string())].into();
+        let (world, instance) = LOC.split_once(':').unwrap();
+        let got = met(&players, world, "Lounge", instance, Some(ME), 50);
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].0.as_str(), got[0].1.as_str()), (A, "Nova"));
+        assert!(got[0].2.together);
+    }
+
+    #[test]
+    fn apps_logs_join_what_was_kept_without_counting_a_visit_twice() {
+        let kept = vec![Visit { at: 1_000, place: place(LOC, ""), together: false, seen: Seen::List }];
+        let others = vec![
+            Visit { at: 1_200, place: place(LOC, "Lounge"), together: true, seen: Seen::Vrcx },
+            Visit { at: 5_000, place: place(LOC2, "Cafe"), together: false, seen: Seen::VrcNext },
+            Visit { at: 9_000, place: place(LOC, "Lounge"), together: false, seen: Seen::Vrcx },
+        ];
+        let h = history(&kept, others, 10);
+        assert_eq!(h.len(), 3);
+        assert_eq!(h[0].at, 9_000, "newest first");
+        assert_eq!(h[2].at, 1_000);
+        assert!(h[2].together, "VRCX saw them join the person there");
+        assert_eq!(h[2].place.world_name, "Lounge", "the name comes from the app");
+        assert_eq!(history(&kept, Vec::new(), 0).len(), 0);
+    }
+
+    #[test]
+    fn vrcx_s_feed_and_game_log_give_places_and_meetings() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let p = crate::vrchat_accounts::vrcx_table_prefix(ME);
+        db.execute_batch(&format!(
+            "CREATE TABLE \"{p}_feed_gps\" (id INTEGER PRIMARY KEY, created_at TEXT, user_id TEXT, display_name TEXT, location TEXT, world_name TEXT, previous_location TEXT, time INTEGER, group_name TEXT);
+             CREATE TABLE gamelog_join_leave (id INTEGER PRIMARY KEY, created_at TEXT, type TEXT, display_name TEXT, location TEXT, user_id TEXT, time INTEGER);
+             CREATE TABLE gamelog_location (id INTEGER PRIMARY KEY, created_at TEXT, location TEXT, world_id TEXT, world_name TEXT, time INTEGER, group_name TEXT);"
+        ))
+        .unwrap();
+        db.execute(&format!("INSERT INTO \"{p}_feed_gps\" (created_at, user_id, location, world_name) VALUES ('2026-11-30T10:00:00Z', ?1, ?2, 'Cafe')"), [A, LOC2]).unwrap();
+        db.execute(&format!("INSERT INTO \"{p}_feed_gps\" (created_at, user_id, location, world_name) VALUES ('2026-11-30T11:00:00Z', ?1, ?2, 'Cafe')"), [B, LOC2]).unwrap();
+        db.execute("INSERT INTO gamelog_location (created_at, location, world_name) VALUES ('2026-11-30T09:00:00Z', ?1, 'Lounge')", [LOC]).unwrap();
+        db.execute("INSERT INTO gamelog_join_leave (created_at, type, location, user_id) VALUES ('2026-11-30T09:05:00Z', 'OnPlayerJoined', ?1, ?2)", [LOC, A]).unwrap();
+        db.execute("INSERT INTO gamelog_join_leave (created_at, type, location, user_id) VALUES ('2026-11-30T09:50:00Z', 'OnPlayerLeft', ?1, ?2)", [LOC, A]).unwrap();
+        let got = vrcx_history(&db, &p, A, 10);
+        assert_eq!(got.len(), 2);
+        let gps = got.iter().find(|v| !v.together).unwrap();
+        assert_eq!(gps.place.world_name, "Cafe");
+        let together = got.iter().find(|v| v.together).unwrap();
+        assert_eq!(together.place.world_name, "Lounge");
+        assert_eq!(together.seen, Seen::Vrcx);
+        // An app without those tables (another version): nothing, no error.
+        let empty = rusqlite::Connection::open_in_memory().unwrap();
+        assert!(vrcx_history(&empty, &p, A, 10).is_empty());
+    }
+
+    #[test]
+    fn vrcnext_s_events_give_places() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE friend_events (id INTEGER PRIMARY KEY, timestamp TEXT, type TEXT, friend_id TEXT, friend_name TEXT, location TEXT, world_name TEXT, world_thumb TEXT, old_value TEXT, new_value TEXT);").unwrap();
+        db.execute("INSERT INTO friend_events (timestamp, type, friend_id, location, world_name) VALUES ('2026-11-30T12:00:00', 'friend_gps', ?1, ?2, 'Cafe')", [A, LOC2]).unwrap();
+        db.execute("INSERT INTO friend_events (timestamp, type, friend_id, location, world_name) VALUES ('2026-11-30T12:30:00', 'friend_status', ?1, '', '')", [A]).unwrap();
+        let got = vrcnext_history(&db, A, 10);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].seen, Seen::VrcNext);
+    }
+
+    #[test]
+    fn a_log_is_kept_whole_and_only_for_its_account() {
+        let dir = crate::paths::test_roots().config.join(format!("social-test-{}", std::process::id()));
+        let path = file_in(&dir, ME);
+        let mut log = Log::new(ME);
+        log.add(A, boop("n1", 1));
+        save(&path, &log).unwrap();
+        assert_eq!(load(&path, ME), log);
+        assert_eq!(load(&path, A), Log::new(A), "another account's file is not this one's");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn videos_seen_together_are_the_room_s_and_the_history_s_once() {
+        let mut log = Log::new(ME);
+        let v = |at, url: &str| SeenVideo { at, url: url.into(), world: "Lounge".into(), exact: true };
+        assert!(log.watched(A, v(100, "https://youtu.be/a")));
+        assert!(!log.watched(A, v(200, "https://youtu.be/a")), "the same showing");
+        assert!(log.watched(A, v(100 + SAME_SHOWING + 1, "https://youtu.be/a")), "shown again later");
+        let together = vec![Visit { at: 1_000, place: place(LOC, "Lounge"), together: true, seen: Seen::Met }, Visit { at: 9_000, place: place(LOC2, "Cafe"), together: false, seen: Seen::List }];
+        let played = |url: &str, first: u64, world: &str| crate::video_history::Played { url: url.into(), first, last: first, world_id: Some(world.into()), world: Some("Lounge".into()), ..Default::default() };
+        let (w1, _) = LOC.split_once(':').unwrap();
+        let (w2, _) = LOC2.split_once(':').unwrap();
+        let history = vec![played("https://youtu.be/b", 1_500, w1), played("https://youtu.be/c", 9_100, w2), played("https://youtu.be/d", 1_000 + SAME_SHOWING as u64 + 600, w1)];
+        let got = videos_together(&log.videos[A], &together, &history);
+        let urls: Vec<&str> = got.iter().map(|v| v.url.as_str()).collect();
+        assert!(urls.contains(&"https://youtu.be/b"), "played there while together");
+        assert!(!urls.contains(&"https://youtu.be/c"), "a visit apart says nothing");
+        assert!(!urls.contains(&"https://youtu.be/d"), "long after");
+        assert!(!got.iter().find(|v| v.url.ends_with('b')).unwrap().exact);
+        assert!(got.windows(2).all(|w| w[0].at >= w[1].at), "newest first");
+    }
+
+    #[test]
+    fn messages_are_cut_to_vrchat_s_length() {
+        assert_eq!(message("  hi  "), "hi");
+        assert_eq!(message(&"é".repeat(100)).chars().count(), MESSAGE_MAX);
+    }
+}

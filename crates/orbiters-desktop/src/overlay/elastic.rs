@@ -362,6 +362,7 @@ pub enum Surface {
     Results,
     VideoHistory,
     AvatarGun,
+    PublicAvatars,
     Talk,
     /// A world's capture turning on Worlds' side panel: zoomed.
     WorldView,

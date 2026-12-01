@@ -709,6 +709,11 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
         return round_18_over_the_game(out, &idle);
     }
     let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, music: Some(("The Weeknd - Moth to a Flame".into(), true)), ..Default::default() };
+    // Batch 1201 D: Social's window and the quick menu's row (`ORBIT_ONLY_SOCIAL`: these alone).
+    social_shots(out, hd, &idle)?;
+    if std::env::var_os("ORBIT_ONLY_SOCIAL").is_some() {
+        return Ok(());
+    }
     let hint = Some(("Hold Left Alt to use this ring", "Your mouse then points here instead of at VRChat's wheel."));
     let empty = Facts { recent: Default::default(), music: None, ..idle.clone() };
     let busy = Facts { recording: true, recording_seconds: Some(83), capture_busy: true, reconstructing: Some(0.42), waiting: 2, ..idle.clone() };
@@ -775,6 +780,8 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     let pressed = |chip| Some(("wrld_2:1~region(eu)".to_string(), chip));
     let sent = Facts { invite_chip: pressed(panels::InviteChip::Sent), invite_said: Some(orbiters_i18n::tr("Invite sent: look at your VRChat notifications").into()), ..instances.clone() };
     qm_scene("orbit-invite-sent", out, hd, &sent, None, Some(Sheet::Instances))?;
+    // Batch 1201 A: busy until VRChat answers (a spinner on the button pressed, what it does in the head when pointed at).
+    qm_scene("orbit-invite-asking", out, hd, &Facts { invite_chip: pressed(panels::InviteChip::Asking), pointed: Some(Action::Invite(2, 0)), ..instances.clone() }, None, Some(Sheet::Instances))?;
     let full = orbiters_i18n::tr!("Not invited: {error}", error = orbiters_i18n::tr("This instance is full right now: try later or pick another."));
     qm_scene("orbit-invite-full", out, hd, &Facts { invite_chip: pressed(panels::InviteChip::Failed), invite_said: Some(full), ..instances.clone() }, None, Some(Sheet::Instances))?;
     let connect = orbiters_i18n::tr!("Connect your VRChat account here and the invite comes from it. Orbiters' account could not invite you: {reason}", reason = "VRChat refused this invite. The instance may have closed.");
@@ -2517,6 +2524,48 @@ pub(super) fn avatar_gun_shots(out: &Path) -> anyhow::Result<()> {
 
 /// The picker's sheet over the Quick Menu (a stand-in), its avatars given made-up pictures (every fifth none, as if not
 /// read yet).
+/// Public Avatars' sheet (batch 1201 E) beside the Quick Menu: made-up pictures on its tiles (every fifth none, as if not
+/// fetched yet) and on the avatar picked.
+pub(super) fn public_avatars_scene(name: &str, out: &Path, client: Vec2, facts: &Facts, pointed: Option<panels::Action>) -> anyhow::Result<()> {
+    let (w, h) = (client.x as u32, client.y as u32);
+    let mut ground = Canvas::new(w, h);
+    stand_in_menu(Around::QuickMenu, client, &mut ground);
+    let mut image = ground.pixels().to_vec();
+    let back = zones::place(Zone::SheetBack, client).expect("it fits");
+    let (pixels, px) = picture(&back, facts, None, None);
+    blit(&mut image, w, &pixels, px, back.rect.min);
+    let page = zones::place(Zone::Takeover, client).expect("it fits");
+    let page_px = [page.rect.width() as u32, page.rect.height() as u32];
+    let mut canvas = Canvas::zoomed(page_px[0], page_px[1], page_px[0] as f32 / 1024.0).in_orbit_look();
+    let textures: Vec<_> = (0..7).map(|i| canvas.ctx().load_texture("avatar", avatar_portrait(i), TextureOptions::LINEAR)).collect();
+    let mut facts = facts.clone();
+    for (i, tile) in facts.public_avatars.tiles.iter_mut().enumerate().filter(|(i, _)| i % 5 != 4) {
+        tile.picture = Some(textures[i % textures.len()].id());
+    }
+    if let Some((_, _, picture)) = facts.public_avatars.selected.as_mut() {
+        *picture = Some(textures[1].id());
+    }
+    let sheet = facts.sheet.expect("a sheet");
+    let hover = pointed.and_then(|a| panels::sheet_items(sheet, &facts).iter().position(|i| i.action == a));
+    for _ in 0..2 {
+        canvas.paint(0.0, |p| panels::paint_sheet(p, sheet, &facts, hover, None));
+    }
+    let from = canvas.pixels().to_vec();
+    let mut pixels = from.clone();
+    panels::finish_picture(&mut pixels, &from, page_px, page_px[0] as f32 / 1024.0, [0, 0, page_px[0], page_px[1]]);
+    panels::cut_page_corners(&mut pixels, page_px, [0, 0, page_px[0], page_px[1]]);
+    blit(&mut image, w, &pixels, page_px, page.rect.min);
+    let path = out.join(format!("{name}.png"));
+    save_png(&path, &over_ground(&image, w, h))?;
+    println!("{}", path.display());
+    Ok(())
+}
+
+/// All tools with Public Avatars' tile pointed at.
+pub(super) fn public_avatars_all_tools(name: &str, out: &Path, client: Vec2, facts: &Facts) -> anyhow::Result<()> {
+    r19_scene(name, out, client, facts, Some(panels::Action::PublicAvatars), false)
+}
+
 fn avatar_gun_scene(name: &str, out: &Path, client: Vec2, facts: &Facts, pointed: Option<panels::Action>) -> anyhow::Result<()> {
     let (w, h) = (client.x as u32, client.y as u32);
     let mut ground = Canvas::new(w, h);
@@ -2549,5 +2598,84 @@ fn avatar_gun_scene(name: &str, out: &Path, client: Vec2, facts: &Facts, pointed
     let path = out.join(format!("{name}.png"));
     save_png(&path, &over_ground(&image, w, h))?;
     println!("{}", path.display());
+    Ok(())
+}
+
+/// Batch 1201 D: Social's window on the sheet (a friend's conversation, N4N0's, a friend's instances, the people of the
+/// instance) and the quick menu with its row over Now playing. Made-up people only.
+fn social_shots(out: &Path, client: Vec2, idle: &Facts) -> anyhow::Result<()> {
+    use panels::social_sheet::{SocialLine, SocialRow};
+    use panels::{Sheet, SocialFacts, SocialKey};
+    let blue = egui::Color32::from_rgb(0x4f, 0x89, 0xff);
+    let green = egui::Color32::from_rgb(0x2e, 0xcc, 0x71);
+    let row = |key, name: &str, line: &str, dot: Option<egui::Color32>, lit: bool| SocialRow { key, name: name.into(), line: line.into(), dot, lit };
+    let line = |out: bool, icon: &'static str, words: &str, quote: &str, when: &str| SocialLine { out, system: false, icon, words: words.into(), quote: quote.into(), when: when.into() };
+    let rows = |open: SocialKey| {
+        vec![
+            row(SocialKey::N4n0, "N4N0", "Your assistant", None, open == SocialKey::N4n0),
+            row(SocialKey::Room, "In your instance", "4 people", None, open == SocialKey::Room),
+            row(SocialKey::Person(1), "Nova Sample", "Rooftop Lounge", Some(blue), open == SocialKey::Person(1)),
+            row(SocialKey::Person(2), "Pebble Comet", "Sample Lounge", Some(green), false),
+            row(SocialKey::Person(3), "Marble Otter", "Midnight Rooftop", Some(blue), false),
+            row(SocialKey::Person(4), "Velvet Static", "Sample Lounge", Some(green), false),
+            row(SocialKey::Person(5), "Pixel Fox", "In a private instance", Some(green), false),
+            row(SocialKey::Person(6), "Mochi Byte", "Chill House", Some(green), false),
+        ]
+    };
+    let wing = vec![(SocialKey::N4n0, "N4N0".to_string()), (SocialKey::Person(1), "Nova Sample".to_string()), (SocialKey::Person(2), "Pebble Comet".to_string()), (SocialKey::Person(3), "Marble Otter".to_string())];
+    let friend = SocialFacts {
+        rows: rows(SocialKey::Person(1)),
+        page: 0,
+        pages: 3,
+        open: SocialKey::Person(1),
+        head: ("Nova Sample".into(), "Rooftop Lounge".into()),
+        lines: vec![
+            line(false, orbiters_ui::icons::HAND_WAVING, "Nova Sample booped you", "", "1 d ago"),
+            line(true, orbiters_ui::icons::HAND_WAVING, "You booped Nova Sample", "", "1 d ago"),
+            SocialLine { out: false, system: true, icon: orbiters_ui::icons::BELL, words: "Nova is online".into(), quote: String::new(), when: "5 h ago".into() },
+            line(true, orbiters_ui::icons::ENVELOPE_SIMPLE, "You asked Nova Sample for an invite", "Room for one more?", "4 h ago"),
+            line(false, orbiters_ui::icons::PAPER_PLANE_TILT, "Nova Sample invited you to Rooftop Lounge", "Come, sunset in 5", "4 h ago"),
+            line(false, orbiters_ui::icons::ENVELOPE_SIMPLE, "Nova Sample asked you for an invite", "Can I join you?", "40 min ago"),
+        ],
+        friend: true,
+        can_boop: true,
+        can_invite: true,
+        can_request: true,
+        can_write: true,
+        wing: wing.clone(),
+        ..Default::default()
+    };
+    let sheet = |social: SocialFacts| Facts { sheet: Some(Sheet::Social), sheet_title: "Social".into(), social, ..idle.clone() };
+    qm_scene("orbit-sheet-social-friend", out, client, &sheet(friend.clone()), None, Some(Sheet::Social))?;
+    qm_scene("orbit-sheet-social-sent", out, client, &sheet(SocialFacts { said: Some((true, "Sent".into())), ..friend.clone() }), None, Some(Sheet::Social))?;
+    let visits = vec![
+        ("Rooftop Lounge".to_string(), "3 h ago · Public · with you".to_string(), true),
+        ("Chill House".to_string(), "1 d ago · Friends".to_string(), false),
+        ("Midnight Arcade".to_string(), "3 d ago · Public".to_string(), false),
+    ];
+    qm_scene("orbit-sheet-social-instances", out, client, &sheet(SocialFacts { instances: true, visits, visits_note: "The newest. The window's Social tab has them all.".into(), ..friend.clone() }), None, Some(Sheet::Social))?;
+    let n4n0 = SocialFacts {
+        rows: rows(SocialKey::N4n0),
+        pages: 3,
+        open: SocialKey::N4n0,
+        head: ("N4N0".into(), "Ask anything, or hold Talk and speak".into()),
+        lines: vec![line(true, orbiters_ui::icons::USER, "who's online?", "", "2 min ago"), line(false, orbiters_ui::icons::N4N0, "Nova, Pebble and Marble are in game. Nova's at Rooftop Lounge.", "", "2 min ago")],
+        can_write: true,
+        wing: wing.clone(),
+        ..Default::default()
+    };
+    qm_scene("orbit-sheet-social-n4n0", out, client, &sheet(n4n0), None, Some(Sheet::Social))?;
+    let room = SocialFacts {
+        rows: rows(SocialKey::Room),
+        pages: 3,
+        open: SocialKey::Room,
+        head: ("Pixel Plaza".into(), "4 people".into()),
+        people: vec![(2, "Pebble Comet".into(), true), (6, "Mochi Byte".into(), true), (9, "Velvet Moth".into(), false)],
+        wing: wing.clone(),
+        ..Default::default()
+    };
+    qm_scene("orbit-sheet-social-room", out, client, &sheet(room), None, Some(Sheet::Social))?;
+    // The quick menu itself: its row over Now playing.
+    qm_scene("orbit-qm-social", out, client, &Facts { social: SocialFacts { wing, ..Default::default() }, ..idle.clone() }, None, None)?;
     Ok(())
 }

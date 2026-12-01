@@ -398,3 +398,40 @@ pub(super) fn paint(p: &egui::Painter, ui: &egui::Ui, id: egui::Id, thumb: Rect,
         p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * f, 3.0)), round, theme::accent());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devices::PictureDevice;
+
+    /// S05: "Share to …" on a tile of another device that is not here asks only for the picture (Open), never to share it;
+    /// once it is here its window opens on the existing sharing window, where the person chooses (nothing is shared
+    /// before that press).
+    #[test]
+    fn share_on_a_remote_tile_fetches_first_then_opens_the_existing_consent() {
+        let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+        let mut snap = (*ctl.view()).clone();
+        let holder = [4u8; 32];
+        snap.devices.pictures = Some(PicturesView { devices: vec![PictureDevice { key: hex(&holder), name: "Desk PC".into(), reach: Reach::Direct }], ..Default::default() });
+        let entry = orbiters_pictures::Entry { id: [8; 32], kind: Kind::Picture, name: "p.png".into(), taken: 1, world_id: String::new(), world_name: "Made-up".into(), instance: None, people: vec![], bytes: 10, dims: None, thumb: None };
+        let tile = TileOut { entry, holders: vec![holder], here: None, kept: false };
+        let mut state = State::default();
+        let made = make((0, String::new(), 1, 0), vec![tile.clone()], Path::new("."), Some(&HashSet::new()));
+        state.tiles = made.tiles;
+        state.entries = made.entries;
+        let e = state.entries[0].clone();
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+        assert!(state.share(&cx, &e), "taken: it is another device's, not here");
+        assert_eq!(state.open_when_here, Some((e.key.clone(), true)));
+        assert!(state.take_open(&state.entries.clone()).is_none(), "nothing opens before it is here");
+        // Here now: its window opens on sharing (the existing consent), and nothing was shared on the way.
+        let here = make((0, String::new(), 2, 0), vec![TileOut { here: Some("C:/made-up/p.png".into()), ..tile }], Path::new("."), Some(&HashSet::new()));
+        let (opened, share) = state.take_open(&here.entries).unwrap();
+        assert!(share && opened.local.is_some());
+        assert!(cx.snap.capture_shares.is_empty(), "nothing shared before the person's press");
+        // A menu offers Share only for what can come.
+        let rows = menu_rows(&state, &cx, &e.key);
+        assert!(rows.iter().any(|r| r.0 == super::super::Menu::ShareTo));
+    }
+}

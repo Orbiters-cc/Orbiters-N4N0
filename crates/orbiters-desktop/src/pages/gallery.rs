@@ -45,17 +45,24 @@ thread_local! {
     pub(crate) static FEED_ASKED: std::cell::RefCell<Vec<Query>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Tests (review B01): the requests of the feed the gallery's own search path builds when `typed` is searched, with `snap`
-/// (whether the other devices' pictures show).
+/// Tests (review B01): the requests of the feed the gallery's own search path builds over the snapshots `snaps` in turn (as
+/// they would come: the other devices' pictures there, then gone…), `typed` typed in the search field at the first one.
 #[cfg(test)]
-pub(crate) fn search_requests(snap: &crate::state::Snapshot, typed: &str) -> Vec<Query> {
+pub(crate) fn search_requests(snaps: &[&crate::state::Snapshot], typed: &str) -> Vec<Query> {
     FEED_ASKED.with(|q| q.borrow_mut().clear());
     let ctx = egui::Context::default();
     let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
-    let mut toasts = orbiters_ui::toast::Toasts::default();
-    let cx = Cx { ctl: &ctl, snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
-    let mut state = State { query: typed.into(), query_changed: -10.0, ..Default::default() };
-    follow_lists(&mut state, &ctx, &cx, Server::Development);
+    let mut state = State::default();
+    for (n, snap) in snaps.iter().enumerate() {
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let cx = Cx { ctl: &ctl, snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+        if n == 0 {
+            follow_lists(&mut state, &ctx, &cx, Server::Development);
+            state.query = typed.into();
+            state.typed(-10.0);
+        }
+        follow_lists(&mut state, &ctx, &cx, Server::Development);
+    }
     FEED_ASKED.with(|q| q.borrow().clone())
 }
 
@@ -185,6 +192,12 @@ pub struct State {
     /// Searches stay on this computer: what is typed is never sent to Orbiters' feed (the other devices' pictures can show,
     /// whose worlds and people are personal: review B01). The feed's pages are then filtered here.
     local_search: bool,
+    /// The other devices' pictures were in this gallery during this session: searches stay here for the rest of it, whatever
+    /// happens to them (review B01: sticky, fail closed).
+    devices_seen: bool,
+    /// The text in the search field was typed while searches stayed here: it is never sent, even once they no longer do (only
+    /// text typed anew where searches are sent is).
+    query_local: bool,
     /// A picture from Orbiters saved from a card's menu (Download).
     download_job: Job<anyhow::Result<std::path::PathBuf>>,
     /// How the groups are laid out: chosen here at once, saved in the settings (`photos_layout`), followed when the
@@ -256,9 +269,15 @@ fn server_only_feed(template: &orbiters_core::shares::Item) -> Vec<orbiters_core
 }
 
 impl State {
+    /// The search field changed (typed): its text takes the scope searches have now, for good (B01).
+    fn typed(&mut self, now: f64) {
+        self.query_changed = now;
+        self.query_local = self.local_search;
+    }
+
     /// What a request of the feed carries of the search: nothing while searches stay on this computer.
     fn sent_query(&self) -> String {
-        if self.local_search {
+        if self.local_search || self.query_local {
             String::new()
         } else {
             self.query.trim().to_owned()
@@ -833,8 +852,12 @@ fn follow_lists(state: &mut State, ctx: &egui::Context, cx: &Cx, server: Server)
     if state.assets.poll(ctx, cx, state.filter.assets() && !state.fixture) {
         state.shown_key = None;
     }
-    // The other devices' pictures can show: what is typed stays on this computer (review B01).
-    state.local_search = cx.snap.devices.pictures.is_some();
+    // The other devices' pictures can show, may show (the switch is on, their view not there yet), or showed in this session:
+    // what is typed stays on this computer (review B01: fail closed, and sticky).
+    if cx.snap.devices.pictures.is_some() {
+        state.devices_seen = true;
+    }
+    state.local_search = state.devices_seen || cx.snap.devices.pictures.is_some() || cx.snap.settings.experimental.device_pictures;
     if state.fixture || !state.filter.own() || anim::time(ctx) - state.query_changed <= 0.3 {
         return;
     }
@@ -1578,7 +1601,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     };
     widgets::search_field(&mut su, "gallery-search", &mut state.query, hint, search.width());
     if state.query != before {
-        state.query_changed = now;
+        state.typed(now);
     }
     if let Some((item, origin)) = state.requests.show(ui, cx, request_button) {
         let entry = controller::remote_entry(item);

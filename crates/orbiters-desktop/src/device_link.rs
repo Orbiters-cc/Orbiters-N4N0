@@ -243,6 +243,10 @@ impl AccountLink {
                 pointer,
                 show,
                 current,
+                member: {
+                    let roster = self.roster.clone();
+                    Arc::new(move |k: &orbiters_pictures::remote::DeviceKey| roster.ids.read_locked().iter().any(|d| d.as_bytes() == k))
+                },
                 roster: keys,
                 #[cfg(test)]
                 free: TEST_FREE.locked().get(&me.to_string()).cloned().unwrap_or_else(|| Arc::new(orbiters_core::disk::free_space)),
@@ -268,8 +272,8 @@ impl AccountLink {
 
     /// The actor has just verified who the member's devices are (a sync of the log): the pictures may be served for
     /// [`SERVE_GRACE`] from now. Without another verification within it, nothing is served (fail closed, review B10).
-    pub fn roster_verified(&self) {
-        self.served.1.authorize_for(SERVE_GRACE);
+    pub fn roster_verified(&self, obtained: Instant) {
+        self.served.1.authorize_from(obtained, SERVE_GRACE);
     }
 
     /// What the window shows of the other devices' pictures.
@@ -294,6 +298,13 @@ impl AccountLink {
         if let Some(cmd) = cmd {
             p.send(cmd);
         }
+    }
+
+    /// Tests: takes a device out of the link's roster at once (as the actor does when it learns a removal).
+    #[cfg(test)]
+    pub(crate) fn unroster_for_tests(&self) -> impl Fn(&DeviceId) + Send + 'static {
+        let roster = self.roster.clone();
+        move |d: &DeviceId| roster.ids.write_locked().retain(|x| x.as_bytes() != d.as_bytes())
     }
 
     #[cfg(test)]

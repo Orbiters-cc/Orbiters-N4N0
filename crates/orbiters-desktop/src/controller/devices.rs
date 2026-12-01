@@ -487,8 +487,8 @@ pub(super) struct Actor {
     inventory: Option<Inventory>,
     /// What other devices changed that waits unapplied here (no room for more hides, or the local list not saved: B3).
     held_back: usize,
-    /// This turn's sync verified the member's devices (the pictures may be served a little longer).
-    verified: bool,
+    /// When this turn's sync that verified the member's devices began (the pictures' lease runs from it, B10).
+    verified: Option<std::time::Instant>,
     /// Whether Orbiters still offers devices here is NOT KNOWN (a gate refusal not confirmed, a capability check that failed):
     /// nothing new is applied and nothing is done outside this app until it answers yes; asked again each turn (B5).
     doubt: bool,
@@ -519,7 +519,7 @@ impl Actor {
         let unsaved = Arc::new(AtomicBool::new(false));
         let mut engine = Engine::new(ctx, DeviceKey::from_bytes(&key.to_bytes()), file.state);
         engine.set_journal(journal(account.clone(), key, intents.clone(), unsaved.clone()));
-        Self { ctl, account, generation, engine, link, make_link, intents, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, fence, epoch, inventory: None, held_back: 0, verified: false, doubt: false, #[cfg(test)] skew: 0 }
+        Self { ctl, account, generation, engine, link, make_link, intents, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, fence, epoch, inventory: None, held_back: 0, verified: None, doubt: false, #[cfg(test)] skew: 0 }
     }
 
     /// Not retired and the identity it was selected for still signed in: two atomic reads, so it can be asked inside the
@@ -628,8 +628,8 @@ impl Actor {
             });
             direct.pictures_turn(&self.engine, view.settings.experimental.device_pictures, view.settings.devices.keep_copies, current);
             // Serving the pictures needs the roster verified by this turn's sync (B10).
-            if verified {
-                direct.roster_verified();
+            if let Some(at) = verified {
+                direct.roster_verified(at);
             }
         }
     }
@@ -786,6 +786,8 @@ impl Actor {
             }
         }
         let was = self.engine.st.status;
+        // The roster this sync verifies is obtained no earlier than now: the lease of the pictures runs from here (B10).
+        let syncing = std::time::Instant::now();
         let result = (|| -> Result<(), Fail> {
             self.engine.sync(&mut *self.link, now)?;
             self.engine.pair_advance(&mut *self.link, now)?;
@@ -795,7 +797,7 @@ impl Actor {
             Ok(()) => {
                 self.failures = 0;
                 self.unreachable = false;
-                self.verified = true;
+                self.verified = Some(syncing);
             }
             Err(Fail::Unreachable) => {
                 self.failures += 1;

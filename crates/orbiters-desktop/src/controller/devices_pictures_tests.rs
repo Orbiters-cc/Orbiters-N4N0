@@ -233,7 +233,9 @@ fn a_device_s_pictures_reach_the_other_directly_and_only_a_pointer_rides_the_mai
 }
 
 /// B01: with the other devices' pictures in the gallery, a search for a person's or a world's name never leaves the
-/// computer: no request of the feed carries it, whatever is typed. With them off, the feed is searched as before.
+/// computer: not while they show, not when they go away (switched off, the account's actor gone), not in the gap before
+/// they show with the switch on. Every request the gallery's own search path builds is sent by the real HTTPS client to a
+/// listener here, and none carries the text. A gallery that never had them searches the feed as before.
 #[test]
 fn a_search_stays_on_this_computer_while_other_devices_pictures_show() {
     let srv = MemServer::default();
@@ -241,21 +243,26 @@ fn a_search_stays_on_this_computer_while_other_devices_pictures_show() {
     on(&a);
     a.pump();
     assert!(view(&a).is_some());
-    let snap = a.ctl.view();
-    crate::pages::gallery::FEED_ASKED.with(|q| q.borrow_mut().clear());
-    let asked = crate::pages::gallery::search_requests(&snap, "Invented Person Zyx");
+    let with = (*a.ctl.view()).clone();
+    // Gone: the switch off (the view with it).
+    a.ctl.update(|s| s.settings.experimental.device_pictures = false);
+    a.pump();
+    let without = (*a.ctl.view()).clone();
+    assert!(without.devices.pictures.is_none());
+    let asked = crate::pages::gallery::search_requests(&[&with, &with, &without, &without], "Invented Person Zyx");
     assert!(!asked.is_empty(), "the feed was asked");
-    assert!(asked.iter().all(|q| !q.q.contains("Zyx") && q.q.is_empty()), "{asked:?}");
-    // The real request those make (the HTTPS client's, here to a listener on this computer): nothing of it either.
     for q in &asked {
+        assert!(q.q.is_empty(), "{q:?}");
         let request = captured_request(q);
         assert!(request.contains("GET /captures") && !request.contains("Zyx"), "{request}");
     }
-    // Off: the feed's own search, as before.
-    a.ctl.update(|s| s.settings.experimental.device_pictures = false);
-    a.pump();
-    let snap = a.ctl.view();
-    let asked = crate::pages::gallery::search_requests(&snap, "Lounge");
+    // The switch on, the view not there yet (the start's gap): nothing sent either.
+    let mut gap = without.clone();
+    gap.settings.experimental.device_pictures = true;
+    let asked = crate::pages::gallery::search_requests(&[&gap, &gap], "Invented Person Zyx");
+    assert!(asked.iter().all(|q| q.q.is_empty()), "{asked:?}");
+    // A gallery that never had them, the switch off: the feed's own search, as before.
+    let asked = crate::pages::gallery::search_requests(&[&without, &without], "Lounge");
     assert!(asked.iter().any(|q| q.q == "Lounge"));
 }
 
@@ -407,4 +414,108 @@ fn the_pictures_stop_while_the_capability_is_unknown() {
     b.gate_off.store(false, Ordering::SeqCst);
     b.cap_down.store(false, Ordering::SeqCst);
     until(&mut a, &mut b, "back at the first yes", 30, |_, b| !b.status().checking && view(b).is_some());
+}
+
+/// B07: the device the bytes came from is removed between the end of the download and its publication: nothing is
+/// published (the fence is asked right before the one rename), nothing appears in Documents.
+#[test]
+fn a_source_removed_before_publication_publishes_nothing() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let name = named(&b, "removed-source");
+    let b_dir = Scratch::new();
+    png(b_dir.path(), "VRChat_made_up_0.png", 9);
+    scans(&a, &b, None, b_dir.path().to_path_buf());
+    on(&a);
+    on(&b);
+    until(&mut a, &mut b, "listed", 30, |a, _| tiles(a).len() == 1);
+    let unroster = a.actor.direct.as_ref().unwrap().unroster_for_tests();
+    let source = b.actor.engine.id();
+    *crate::device_pictures::BEFORE_PLACE.lock().unwrap() = Some(Box::new(move || unroster(&source)));
+    let first = hex(&tiles(&a)[0].entry.id);
+    act(&mut a, PictureAction::Keep(first));
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(20) && !view(&a).unwrap().fetching.iter().any(|f| f.failed.is_some()) {
+        a.pump();
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    *crate::device_pictures::BEFORE_PLACE.lock().unwrap() = None;
+    assert!(view(&a).unwrap().fetching.iter().any(|f| f.failed.is_some()), "refused at its publication");
+    assert!(empty(&copies_of(&name)), "nothing published");
+    assert!(tiles(&a).iter().all(|t| t.here.is_none()));
+}
+
+/// B05: two imports that fit one at a time, not together: the one ledger refuses the second before its first byte.
+#[test]
+fn two_imports_share_one_reservation_ledger() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let name = named(&b, "ledger");
+    let b_dir = Scratch::new();
+    big(b_dir.path(), "VRChat_made_up_1.png", 40);
+    big(b_dir.path(), "VRChat_made_up_2.png", 41);
+    // Room for one (twice its size, the margin kept), not for two.
+    let room = orbiters_link::DISK_MARGIN + (3 * 41 << 20);
+    crate::device_link::TEST_FREE.locked().insert(a.actor.engine.id().to_string(), Arc::new(move |_| Some(room)));
+    scans(&a, &b, None, b_dir.path().to_path_buf());
+    on(&a);
+    on(&b);
+    until(&mut a, &mut b, "listed", 30, |a, _| tiles(a).len() == 2);
+    let ids: Vec<String> = tiles(&a).iter().map(|t| hex(&t.entry.id)).collect();
+    act(&mut a, PictureAction::Keep(ids[0].clone()));
+    act(&mut a, PictureAction::Keep(ids[1].clone()));
+    until(&mut a, &mut b, "one refused for room", 60, |a, _| view(a).unwrap().fetching.iter().any(|f| f.failed == Some(crate::devices::FetchFail::NoSpace)));
+    until(&mut a, &mut b, "the other kept", 120, |a, _| tiles(a).iter().filter(|t| t.kept).count() == 1);
+    assert_eq!(std::fs::read_dir(copies_of(&name)).unwrap().flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')).count(), 1);
+}
+
+/// S02: a queued Keep cancelled leaves nothing behind that would swallow a later request of the same picture.
+#[test]
+fn a_cancelled_queued_keep_never_strands_a_later_request() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let b_dir = Scratch::new();
+    big(b_dir.path(), "VRChat_made_up_a.png", 60);
+    big(b_dir.path(), "VRChat_made_up_b.png", 61);
+    png(b_dir.path(), "VRChat_made_up_small.png", 5);
+    scans(&a, &b, None, b_dir.path().to_path_buf());
+    on(&a);
+    on(&b);
+    until(&mut a, &mut b, "listed", 30, |a, _| tiles(a).len() == 3);
+    let t = tiles(&a);
+    let small = t.iter().find(|t| t.entry.bytes < 1 << 20).unwrap().entry.id;
+    for x in t.iter().filter(|t| t.entry.id != small) {
+        act(&mut a, PictureAction::Keep(hex(&x.entry.id)));
+    }
+    a.pump();
+    // Two run (the most at once); the small one waits in the queue: cancelled there, then asked again.
+    act(&mut a, PictureAction::Keep(hex(&small)));
+    act(&mut a, PictureAction::Cancel(hex(&small)));
+    act(&mut a, PictureAction::Open(hex(&small)));
+    until(&mut a, &mut b, "the later request done", 120, |a, _| tiles(a).iter().any(|t| t.entry.id == small && t.here.is_some()));
+}
+
+/// B09: Pause reaches a mirror transfer under way within moments (it does not run to its end), and nothing is placed.
+#[test]
+fn pause_stops_a_mirror_transfer_under_way() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let name = named(&b, "mirror");
+    let b_dir = Scratch::new();
+    big(b_dir.path(), "VRChat_made_up_big.png", 160);
+    scans(&a, &b, None, b_dir.path().to_path_buf());
+    on(&a);
+    on(&b);
+    until(&mut a, &mut b, "listed", 30, |a, _| tiles(a).len() == 1);
+    a.ctl.update(|s| s.settings.devices.keep_copies = true);
+    until(&mut a, &mut b, "the mirror's transfer under way", 60, |a, _| view(a).unwrap().fetching.iter().any(|f| f.done > 0));
+    act(&mut a, PictureAction::Pause(true));
+    let t = Instant::now();
+    until(&mut a, &mut b, "the transfer stopped", 5, |a, _| view(a).unwrap().fetching.is_empty());
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    assert!(empty(&copies_of(&name)));
+    a.ctl.update(|s| s.settings.devices.keep_copies = false);
+    let t = Instant::now();
+    drop(a);
+    assert!(t.elapsed() < Duration::from_secs(5), "no pacing wait held the end: {:?}", t.elapsed());
 }

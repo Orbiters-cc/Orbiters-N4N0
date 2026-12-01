@@ -139,6 +139,11 @@ struct Shared {
     tiles_key: [u8; 32],
     current: Current,
     free: Free,
+    /// Whether a device is a member now: the link's roster, which the actor changes before anything else when it learns a
+    /// removal (B07).
+    member: Member,
+    /// Bytes reserved by the transfers under way, all of them in one ledger (B05).
+    reserved: Mutex<u64>,
     /// Tells the actor the view changed (a view-only turn).
     show: Arc<dyn Fn() + Send + Sync>,
     /// Another number each time the tiles file must be written again (copies changed).
@@ -173,10 +178,19 @@ impl Shared {
         self.names.locked().get(key).cloned().unwrap_or_else(|| hex(key)[..6].to_string())
     }
 
-    /// Whether one of `holders` is a member now (the roster as the actor last gave it).
-    fn member(&self, holders: &[DeviceKey]) -> bool {
-        let names = self.names.locked();
-        holders.iter().any(|h| names.contains_key(h))
+    /// Reserves `n` bytes on the disks of `dirs` for one transfer, in the one ledger of all transfers under way (B05):
+    /// refused when a disk's free space is not known, or does not hold every reservation with the margin left. Released when
+    /// dropped (done, failed, cancelled; a crash leaves only files the next start removes).
+    fn reserve(&self, n: u64, dirs: &[&Path]) -> Result<Reservation<'_>, ClientError> {
+        let mut r = self.reserved.locked();
+        for d in dirs {
+            let free = (self.free)(d).ok_or(ClientError::NoSpace { needed: n })?;
+            if free < r.saturating_add(n).saturating_add(orbiters_link::DISK_MARGIN) {
+                return Err(ClientError::NoSpace { needed: n });
+            }
+        }
+        *r = r.saturating_add(n);
+        Ok(Reservation { s: self, n })
     }
 
     /// Waits `d`, or less when `until()` says so (looked at every 100 ms): never a sleep the account's end must wait for.
@@ -187,6 +201,20 @@ impl Shared {
         }
     }
 }
+
+struct Reservation<'a> {
+    s: &'a Shared,
+    n: u64,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        let mut r = self.s.reserved.locked();
+        *r = r.saturating_sub(self.n);
+    }
+}
+
+pub type Member = Arc<dyn Fn(&DeviceKey) -> bool + Send + Sync>;
 
 /// The account link's pictures: its thread, and what the link serves.
 pub struct Pictures {
@@ -212,6 +240,7 @@ pub struct Setup {
     pub pointer: Arc<dyn Fn(Pointer) + Send + Sync>,
     pub show: Arc<dyn Fn() + Send + Sync>,
     pub current: Current,
+    pub member: Member,
     pub roster: Vec<DeviceKey>,
     /// The free space of a folder's disk (`orbiters_core::disk::free_space`; tests make a disk "full").
     pub free: Free,
@@ -254,6 +283,8 @@ impl Pictures {
             tiles_key,
             current: setup.current,
             free: setup.free,
+            member: setup.member,
+            reserved: Mutex::new(0),
             show: setup.show,
             copies_rev: AtomicU64::new(1),
             paused: AtomicBool::new(false),
@@ -414,7 +445,12 @@ impl Worker {
             Cmd::Open(id) => self.queue(id, Intent::Open),
             Cmd::Keep(id) => self.queue(id, Intent::Keep),
             Cmd::Cancel(id) => {
-                self.queued.retain(|q| *q != id);
+                // Queued, not started: its record goes with it, so that a later request is never swallowed (S02). One under
+                // way sees the cancel within 100 ms and its thread removes its record.
+                if self.queued.contains(&id) {
+                    self.queued.retain(|q| *q != id);
+                    self.s.in_flight.locked().remove(&id);
+                }
                 self.s.view.locked().fetching.retain(|f| f.id != hex(&id));
                 self.s.shown(true);
             }
@@ -583,18 +619,17 @@ impl Worker {
 
     fn queue(&mut self, id: Id, intent: Intent) {
         self.s.cancels.locked().remove(&id);
-        // Already under way: its intent merged (a Keep during an Open keeps it once here).
-        if let Some(i) = self.s.in_flight.locked().get_mut(&id) {
-            if intent.keeps() {
-                *i = Intent::Keep;
+        {
+            // One operation a picture, one record whoever asked, its intent merged (a Keep during an Open keeps), held until
+            // the operation ends (S02).
+            let mut ops = self.s.in_flight.locked();
+            if let Some(i) = ops.get_mut(&id) {
+                if intent.keeps() && *i == Intent::Open {
+                    *i = Intent::Keep;
+                }
+                return;
             }
-            return;
-        }
-        if self.queued.contains(&id) {
-            if intent.keeps() {
-                self.s.in_flight.locked().insert(id, Intent::Keep);
-            }
-            return;
+            ops.insert(id, intent);
         }
         let total = self.s.store.locked().entry(&id).map_or(0, |e| e.0.bytes);
         let mut view = self.s.view.locked();
@@ -602,9 +637,6 @@ impl Worker {
         view.fetching.push(Fetching { id: hex(&id), done: 0, total, failed: None, keep: intent.keeps() });
         drop(view);
         self.queued.push(id);
-        if intent.keeps() {
-            self.s.in_flight.locked().insert(id, Intent::Keep);
-        }
         self.s.shown(true);
     }
 
@@ -612,12 +644,16 @@ impl Worker {
         self.fetchers.retain(|f| !f.is_finished());
         while self.fetchers.len() < FETCHERS && !self.queued.is_empty() {
             let id = self.queued.remove(0);
-            let intent = self.s.in_flight.locked().remove(&id).unwrap_or(Intent::Open);
             let s = self.s.clone();
-            if let Ok(t) = std::thread::Builder::new().name("pictures-fetch".into()).spawn(move || {
-                let _ = fetch_one(&s, id, intent);
-            }) {
-                self.fetchers.push(t);
+            let spawned = std::thread::Builder::new().name("pictures-fetch".into()).spawn(move || {
+                let _ = fetch_one(&s, id);
+                s.in_flight.locked().remove(&id);
+            });
+            match spawned {
+                Ok(t) => self.fetchers.push(t),
+                Err(_) => {
+                    self.s.in_flight.locked().remove(&id);
+                }
             }
         }
     }
@@ -687,41 +723,99 @@ fn ext_of(name: &str) -> &str {
     }
 }
 
-/// A capture the app can open: its recording's description reads.
-fn valid_capture(dir: &Path) -> bool {
-    orbiters_core::bundle::read_manifest(dir).is_ok()
+/// A file of at most `max` bytes (asked before reading anything of it).
+fn small(p: &Path, max: u64) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && m.len() <= max)
 }
 
-/// One picture or capture brought here for `intent`, then placed: opened pictures in the app's cache, kept ones (and every
-/// capture) in From my devices. A copy already here is promoted without a byte on the network. The copy is registered only
-/// once in its place, whole, and placed only if, at that moment, the account is still current, the transfer not cancelled
-/// and one of its holders still a member (B07).
-fn fetch_one(s: &Arc<Shared>, id: Id, intent: Intent) -> Result<(), ClientError> {
-    let done = |s: &Shared, r: &Result<(), ClientError>| {
-        let mut view = s.view.locked();
-        match r {
-            Ok(()) => view.fetching.retain(|f| f.id != hex(&id)),
-            Err(e) => {
-                if let Some(f) = view.fetching.iter_mut().find(|f| f.id == hex(&id)) {
-                    f.failed = Some(fail_of(e));
-                }
+/// A QOI picture's header within `max_pixels` (read: its 14 bytes only).
+fn qoi_fits(p: &Path, max_pixels: u64) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 14];
+    let read = std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut head));
+    read.is_ok() && &head[..4] == b"qoif" && {
+        let w = u32::from_be_bytes([head[4], head[5], head[6], head[7]]) as u64;
+        let h = u32::from_be_bytes([head[8], head[9], head[10], head[11]]) as u64;
+        w * h <= max_pixels
+    }
+}
+
+/// A capture this app can open, as its loaders need it (review B06), and nothing in it its readers would read whole beyond
+/// their bounds (B04): its description (`manifest.json`, at most 1 MB, of the session format), its reconstruction's report
+/// (at most 4 MB) and its pictures (at most 16 MB, their headers within 4 096 × 4 096) when there; then the recording's
+/// required parts: `frames.bin` holding every frame it says it recorded, and each keyframe and depth frame it says it has —
+/// or, for a capture kept as its 3D view only (no keyframes folder: `cleanup::trimmed`), its reconstruction.
+pub(crate) fn valid_capture(dir: &Path) -> bool {
+    use orbiters_core::contracts::manifest as m;
+    let mf = dir.join(m::MANIFEST_FILE);
+    if !small(&mf, 1 << 20) {
+        return false;
+    }
+    let text = {
+        use std::io::Read;
+        let mut out = Vec::new();
+        if std::fs::File::open(&mf).and_then(|f| f.take((1 << 20) + 1).read_to_end(&mut out)).is_err() || out.len() > 1 << 20 {
+            return false;
+        }
+        out
+    };
+    let Ok(man) = serde_json::from_slice::<m::SessionManifest>(&text) else { return false };
+    if man.format != m::MANIFEST_FORMAT {
+        return false;
+    }
+    let report = orbiters_core::reconstruction::result_dir(dir).join(orbiters_core::reconstruction::REPORT_FILE);
+    if report.exists() && !small(&report, 4 << 20) {
+        return false;
+    }
+    for t in [m::THUMBNAIL_FILE, orbiters_core::bundle::PICTURE_THUMBNAIL_FILE] {
+        let p = dir.join(t);
+        if p.exists() && !(small(&p, 16 << 20) && qoi_fits(&p, 4096 * 4096)) {
+            return false;
+        }
+    }
+    if !dir.join(m::KEYFRAMES_DIR).is_dir() {
+        return report.is_file();
+    }
+    let records = man.stats.frames.saturating_mul(orbiters_core::contracts::frame_record::RECORD_SIZE as u64);
+    if !std::fs::symlink_metadata(dir.join(m::FRAMES_FILE)).is_ok_and(|f| f.is_file() && f.len() >= records) {
+        return false;
+    }
+    let all = |sub: &str, n: u64, name: fn(i32) -> String| (0..n.min(1 << 20)).all(|i| dir.join(sub).join(name(i as i32)).is_file());
+    all(m::KEYFRAMES_DIR, man.stats.keyframes, orbiters_core::bundle::keyframe_file) && all(m::DEPTH_DIR, man.stats.depth_frames, orbiters_core::bundle::depth_file)
+}
+
+/// Tests: what happens between a download's end and its publication (a removal, an account switch).
+#[cfg(test)]
+pub(crate) static BEFORE_PLACE: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(None);
+
+/// One picture or capture brought here for what its record asks (Open, Keep, keep everything: read at placement, so a Keep
+/// arriving meanwhile keeps), then placed: opened pictures in the app's cache, kept ones (and every capture) in From my
+/// devices, each complete and checked before ONE publication under a new name, at which moment the account must still be
+/// current and every device its bytes came from still a member (B02, B07). Space for it is reserved before its first byte
+/// (B05); what a failure fetched is removed.
+fn fetch_one(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
+    let r = fetch_inner(s, id);
+    // Stopped on purpose (a cancel, the account's end, the mirror paused or off): no failure to show.
+    let mirror = s.in_flight.locked().get(&id) == Some(&Intent::Mirror);
+    let stopped = s.cancelled(&id) || (mirror && (!s.mirror_on.load(Ordering::SeqCst) || s.paused.load(Ordering::SeqCst)));
+    let mut view = s.view.locked();
+    match &r {
+        Ok(()) => view.fetching.retain(|f| f.id != hex(&id)),
+        Err(_) if stopped => view.fetching.retain(|f| f.id != hex(&id)),
+        Err(e) => {
+            if let Some(f) = view.fetching.iter_mut().find(|f| f.id == hex(&id)) {
+                f.failed = Some(fail_of(e));
             }
         }
-        drop(view);
-        s.shown(true);
-    };
-    let r = fetch_inner(s, id, intent);
-    if r.is_err() && s.cancelled(&id) {
-        s.view.locked().fetching.retain(|f| f.id != hex(&id));
-        s.shown(true);
-    } else {
-        done(s, &r);
     }
+    drop(view);
+    s.shown(true);
     r
 }
 
-fn fetch_inner(s: &Arc<Shared>, id: Id, intent: Intent) -> Result<(), ClientError> {
+fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
     let io = |e: std::io::Error| ClientError::Io(e.to_string());
+    let intent = || s.in_flight.locked().get(&id).copied().unwrap_or(Intent::Open);
     let (entry, holders) = match s.store.locked().entry(&id) {
         Some(e) => e,
         None => match s.copies.here(&id) {
@@ -729,33 +823,41 @@ fn fetch_inner(s: &Arc<Shared>, id: Id, intent: Intent) -> Result<(), ClientErro
             None => return Err(ClientError::Gone),
         },
     };
-    let keeps = intent.keeps() || entry.kind == Kind::Capture;
+    // Opening a picture larger than the whole cache would evict it at once: it is kept instead (B03).
+    if entry.kind == Kind::Picture && entry.bytes > COPIES_CAP {
+        if let Some(i) = s.in_flight.locked().get_mut(&id) {
+            *i = Intent::Keep;
+        }
+    }
+    let keeps = || intent().keeps() || entry.kind == Kind::Capture;
+    // A mirror transfer also stops for Pause and the switch going off (B09).
+    let stop = || s.cancelled(&id) || (intent() == Intent::Mirror && (!s.mirror_on.load(Ordering::SeqCst) || s.paused.load(Ordering::SeqCst)));
     let device = holders.first().map(|h| s.name_of(h)).unwrap_or_else(|| "Device".into()); // i18n: not shown (a folder name's fallback)
+    let root = || place::safe_dir(&s.dirs.documents, &[FROM_MY_DEVICES]).map_err(io);
     let kept_dir = || place::safe_dir(&s.dirs.documents, &[FROM_MY_DEVICES, &place::device_folder(&device)]).map_err(io);
-    // Already here: kept now (promoted from the cache by a link or a copy, never a byte on the network).
+    let name = place::file_name(&entry.name, &id, entry.kind);
+    // Already here: kept now from the cache, as a complete checked copy published once (never a byte on the network).
     if let Some(c) = s.copies.here(&id) {
-        if c.place == Place::Kept || !keeps {
+        if c.place == Place::Kept || !keeps() {
             s.copies.touch(&id);
             return Ok(());
         }
-        let dir = kept_dir()?;
-        let commit = || !s.cancelled(&id) && (s.current)();
-        let to = place::publish_file(&c.path, &dir, &place::file_name(&entry.name, &id, entry.kind), &commit).map_err(io)?;
-        if orbiters_pictures::fsx::hash_file(&to).map_err(io)? != id {
-            return Err(ClientError::Malformed("the copy changed".into())); // i18n: not shown (shown as "Couldn't get it")
-        }
+        let (root, dir) = (root()?, kept_dir()?);
+        let _space = s.reserve(entry.bytes, &[&dir])?;
+        let commit = || !stop() && (s.current)();
+        let to = place::publish_file(&s.db, &c.path, &root, &dir, &name, &id, &stop, &commit).map_err(io)?;
         s.copies.add(&entry, to, Place::Kept).map_err(io)?;
-        if orbiters_pictures::fsx::hash_file(&c.path).is_ok_and(|h| h == id) {
-            let _ = std::fs::remove_file(&c.path);
-        }
+        let _ = orbiters_pictures::fsx::delete_if_hash(&c.path, &id);
         s.copies_rev.fetch_add(1, Ordering::SeqCst);
         return Ok(());
     }
     if holders.is_empty() {
         return Err(ClientError::Gone);
     }
-    let dest = if keeps { kept_dir()? } else { place::safe_dir(&s.dirs.opened(), &[]).map_err(io)? };
-    let why = if intent == Intent::Mirror { FetchReason::Background } else { FetchReason::Asked };
+    let dest = if keeps() { kept_dir()? } else { place::safe_dir(&s.dirs.opened(), &[]).map_err(io)? };
+    // Twice its size: the blob, and its copy where the disk cannot link one to the other; both disks must hold it.
+    let _space = s.reserve(entry.bytes.saturating_mul(2), &[&dest, &s.dirs.blobs])?;
+    let why = if intent() == Intent::Mirror { FetchReason::Background } else { FetchReason::Asked };
     let blobs = s.dirs.blobs.clone();
     let progress = |done: u64, total: u64| {
         if let Some(f) = s.view.locked().fetching.iter_mut().find(|f| f.id == hex(&id)) {
@@ -764,35 +866,63 @@ fn fetch_inner(s: &Arc<Shared>, id: Id, intent: Intent) -> Result<(), ClientErro
         }
         s.shown(false);
     };
-    let free = |p: &Path| (s.free)(p);
+    // The space was reserved above, in the one ledger: the transfer's own check is that reservation.
+    let reserved = |_: &Path| Some(u64::MAX);
     let s2 = s.clone();
     let (e2, h2, d2) = (entry.clone(), holders.clone(), dest.clone());
-    // A mirror transfer also stops for Pause and the switch going off (B09).
-    let stop = move |s: &Shared| s.cancelled(&id) || (intent == Intent::Mirror && (!s.mirror_on.load(Ordering::SeqCst) || s.paused.load(Ordering::SeqCst)));
-    let got = s.link.block_on(|l| async move { orbiters_pictures::tiles::until(&|| stop(&s2), client::original(l, &h2, &e2, why, &blobs, &d2, &free, &progress)).await });
-    let arrived = got.ok_or(ClientError::Offline)??;
-    // The commit's fence: still this account, not cancelled, a holder still a member (looked at again right before the
-    // name is claimed).
-    let commit = || !stop(s) && (s.current)() && s.member(&holders);
-    let path = match arrived {
-        Arrived::Picture(blob) => {
-            let name = if keeps { place::file_name(&entry.name, &id, entry.kind) } else { format!("{}.{}", hex(&id), ext_of(&entry.name)) };
-            client::place_picture(&blob, &dest, &name, &commit).map_err(io)?
-        }
-        Arrived::Capture(manifest) => {
-            let root = place::safe_dir(&s.dirs.documents, &[FROM_MY_DEVICES]).map_err(io)?;
-            client::place_capture(&s.db, &manifest, &s.dirs.blobs, &root, &dest, &place::file_name(&entry.name, &id, entry.kind), &valid_capture, &commit).map_err(io)?
+    let stop2 = move || s2.cancelled(&id) || (s2.in_flight.locked().get(&id) == Some(&Intent::Mirror) && (!s2.mirror_on.load(Ordering::SeqCst) || s2.paused.load(Ordering::SeqCst)));
+    let got = s.link.block_on(|l| async move { orbiters_pictures::tiles::until(&stop2, client::original(l, &h2, &e2, why, &blobs, &d2, &reserved, &progress)).await });
+    let arrived = got.ok_or(ClientError::Offline)?;
+    let reclaim = |hashes: Vec<Id>| {
+        for h in hashes {
+            let _ = std::fs::remove_file(s.dirs.blobs.join(hex(&h)));
         }
     };
-    s.copies.add(&entry, path, if keeps { Place::Kept } else { Place::Cache }).map_err(io)?;
-    s.copies.trim_cache(COPIES_CAP);
+    let arrived = match arrived {
+        Ok(a) => a,
+        Err(e) => {
+            // What a failure fetched goes (a cancel keeps its partial file to resume).
+            reclaim(vec![id]);
+            return Err(e);
+        }
+    };
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_PLACE.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        hook();
+    }
+    // The commit's fence, asked right before the one publication: still this account, not stopped, and every device the
+    // bytes came from still a member (the link's roster, now).
+    let fenced = |from: &[DeviceKey]| !stop() && (s.current)() && from.iter().all(|k| (s.member)(k));
+    let placed = match &arrived {
+        Arrived::Picture(blob, from) => {
+            let (staging_parent, name) = if keeps() { (root()?, name.clone()) } else { (dest.clone(), format!("{}.{}", hex(&id), ext_of(&entry.name))) };
+            client::place_picture(&s.db, blob, &id, &staging_parent, &dest, &name, &stop, &|| fenced(from))
+        }
+        Arrived::Capture(manifest, from) => client::place_capture(&s.db, manifest, &s.dirs.blobs, &root()?, &dest, &name, &valid_capture, &stop, &|| fenced(from)),
+    };
+    let path = match placed {
+        Ok(p) => p,
+        Err(e) => {
+            if !stop() {
+                match &arrived {
+                    Arrived::Picture(..) => reclaim(vec![id]),
+                    Arrived::Capture(m, _) => reclaim(m.files.iter().map(|f| f.hash).collect()),
+                }
+            }
+            return Err(io(e));
+        }
+    };
+    let kept = keeps();
+    s.copies.add(&entry, path, if kept { Place::Kept } else { Place::Cache }).map_err(io)?;
+    s.copies.trim_cache(COPIES_CAP, &id);
     s.copies_rev.fetch_add(1, Ordering::SeqCst);
     Ok(())
 }
 
-/// "Keep a copy of everything from my other devices here": the whole size of what is missing checked against the free space
-/// of where copies go before anything, and again before each item; paused, metered, off and stopped respected (each within
-/// 100 ms, a transfer under way too); the pace held with verified sizes and cancellable waits; never deletes anything.
+/// "Keep a copy of everything from my other devices here": planned once from the store in one pass (what is missing, oldest
+/// first, and its whole size), planned again only when the others' indexes or the copies here changed (S03); the whole size
+/// checked against the free space of where copies go before anything, and again before each item; paused, metered, off and
+/// stopped respected (each within 100 ms, a transfer under way too); the pace held with cancellable waits; never deletes.
 fn run_mirror(s: Arc<Shared>) {
     let set = |state: MirrorState| {
         let mut view = s.view.locked();
@@ -806,70 +936,95 @@ fn run_mirror(s: Arc<Shared>) {
     let (mut copied, mut copied_bytes) = (0u32, 0u64);
     let mut failed: HashSet<Id> = HashSet::new();
     let mut failed_at = Instant::now();
+    // The plan: what is missing, oldest first, its whole size; made again when what it was made from changed.
+    let mut plan: std::collections::VecDeque<(Id, u64)> = Default::default();
+    let mut plan_bytes = 0u64;
+    let mut planned_at: Option<(u64, u64)> = None;
     while !s.stopped() && on(&s) {
         if s.paused.load(Ordering::SeqCst) {
             s.wait(Duration::from_secs(1), &|| !s.paused.load(Ordering::SeqCst) || !on(&s));
             continue;
         }
-        // Items that failed (their device offline) are tried again every 5 minutes.
         if failed_at.elapsed() >= Duration::from_secs(300) {
             failed.clear();
             failed_at = Instant::now();
+            planned_at = None;
         }
-        let kept = s.copies.kept_ids();
-        let busy: HashSet<Id> = s.in_flight.locked().keys().copied().collect();
-        let skip = |id: &Id| kept.contains(id) || failed.contains(id) || busy.contains(id);
-        let (next, missing) = {
-            let store = s.store.locked();
-            (store.oldest(1, &skip), store.bytes_missing(&|id| kept.contains(id)))
-        };
-        let Some(id) = next.first().copied() else {
-            // Nothing to fetch now: everything here, or what is missing waits for its device (S02: never "done" then).
-            let left = s.store.locked().oldest(usize::MAX, &|id| kept.contains(id)).len() as u32;
-            set(if left == 0 { MirrorState::Done { items: copied, bytes: copied_bytes } } else { MirrorState::Waiting { left } });
-            s.wait(Duration::from_secs(30), &|| !on(&s));
+        let revision = (s.store.locked().revision, s.copies_rev.load(Ordering::SeqCst));
+        if planned_at != Some(revision) {
+            let here = s.holder.index().ids();
+            let kept = s.copies.kept_ids();
+            let missing = s.store.locked().missing(&|id| here.contains(id) || kept.contains(id));
+            plan_bytes = missing.iter().fold(0u64, |t, m| t.saturating_add(m.1));
+            plan = missing.into_iter().collect();
+            planned_at = Some(revision);
+        }
+        // The next not failed and not under way (taken in the same lock that registers it: S02).
+        let mut next = None;
+        while let Some((id, bytes)) = plan.pop_front() {
+            if failed.contains(&id) {
+                continue;
+            }
+            let mut ops = s.in_flight.locked();
+            if ops.contains_key(&id) {
+                continue;
+            }
+            ops.insert(id, Intent::Mirror);
+            next = Some((id, bytes));
+            break;
+        }
+        let Some((id, bytes)) = next else {
+            let left = (plan.len() + failed.len()) as u32;
+            set(if failed.is_empty() && plan.is_empty() { MirrorState::Done { items: copied, bytes: copied_bytes } } else { MirrorState::Waiting { left } });
+            s.wait(Duration::from_secs(30), &|| !on(&s) || (s.store.locked().revision, s.copies_rev.load(Ordering::SeqCst)) != revision);
             continue;
         };
-        let Some(missing) = missing else {
-            set(MirrorState::SizeUnknown);
-            s.wait(Duration::from_secs(60), &|| !on(&s));
-            continue;
+        let release = |s: &Shared| {
+            s.in_flight.locked().remove(&id);
         };
         let root = match place::safe_dir(&s.dirs.documents, &[FROM_MY_DEVICES]) {
             Ok(r) => r,
             Err(_) => {
+                release(&s);
                 set(MirrorState::SizeUnknown);
                 s.wait(Duration::from_secs(60), &|| !on(&s));
                 continue;
             }
         };
-        match mirror::preflight(missing, (s.free)(&root), orbiters_link::DISK_MARGIN) {
+        let busy = *s.reserved.locked();
+        match mirror::preflight(plan_bytes.saturating_add(busy), (s.free)(&root), orbiters_link::DISK_MARGIN) {
             mirror::Preflight::Fits => {}
             mirror::Preflight::Unknown => {
+                release(&s);
                 set(MirrorState::SizeUnknown);
                 s.wait(Duration::from_secs(60), &|| !on(&s));
                 continue;
             }
             mirror::Preflight::NoRoom { needed, free } => {
+                release(&s);
                 set(MirrorState::NoRoom { needed, free });
                 s.wait(Duration::from_secs(60), &|| !on(&s));
                 continue;
             }
         }
         if orbiters_link::NetworkCost::metered(&crate::device_link::SystemCost) {
+            release(&s);
             set(MirrorState::Metered);
             s.wait(Duration::from_secs(60), &|| !on(&s));
             continue;
         }
-        let items_left = s.store.locked().oldest(usize::MAX, &|id| kept.contains(id)).len() as u32;
-        set(MirrorState::Copying { items: copied, of: copied + items_left, bytes: copied_bytes, of_bytes: copied_bytes.saturating_add(missing) });
+        set(MirrorState::Copying { items: copied, of: copied + 1 + plan.len() as u32, bytes: copied_bytes, of_bytes: copied_bytes.saturating_add(plan_bytes) });
+        {
+            let mut view = s.view.locked();
+            view.fetching.retain(|f| f.id != hex(&id));
+            view.fetching.push(Fetching { id: hex(&id), done: 0, total: bytes, failed: None, keep: true });
+        }
         let started = Instant::now();
-        s.in_flight.locked().insert(id, Intent::Mirror);
-        let r = fetch_one(&s, id, Intent::Mirror);
-        s.in_flight.locked().remove(&id);
+        let r = fetch_one(&s, id);
+        release(&s);
+        plan_bytes = plan_bytes.saturating_sub(bytes);
         match r {
             Ok(()) => {
-                let bytes = s.copies.here(&id).map_or(0, |c| c.entry.bytes);
                 copied += 1;
                 copied_bytes = copied_bytes.saturating_add(bytes);
                 let pace = mirror::pace(bytes, started.elapsed(), Some(MIRROR_BYTES_PER_SEC));
@@ -935,4 +1090,73 @@ pub fn found_of(entries: Vec<crate::controller::shares::Entry>) -> Vec<Found> {
             Some(Found { path, kind, taken: e.taken, world_id: e.world_id, world_name: e.world_name, instance: e.instance, people: e.people, dims: e.size })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn capture(dir: &Path, frames: u64, keyframes: u64, depth: u64) {
+        use orbiters_core::contracts::manifest as m;
+        std::fs::create_dir_all(dir.join(m::KEYFRAMES_DIR)).unwrap();
+        std::fs::create_dir_all(dir.join(m::DEPTH_DIR)).unwrap();
+        let manifest = serde_json::json!({ "format": m::MANIFEST_FORMAT, "version": 1, "stats": { "frames": frames, "keyframes": keyframes, "depth_frames": depth } });
+        std::fs::write(dir.join(m::MANIFEST_FILE), manifest.to_string()).unwrap();
+        std::fs::write(dir.join(m::FRAMES_FILE), vec![0u8; frames as usize * orbiters_core::contracts::frame_record::RECORD_SIZE]).unwrap();
+        for i in 0..keyframes {
+            std::fs::write(dir.join(m::KEYFRAMES_DIR).join(orbiters_core::bundle::keyframe_file(i as i32)), b"k").unwrap();
+        }
+        for i in 0..depth {
+            std::fs::write(dir.join(m::DEPTH_DIR).join(orbiters_core::bundle::depth_file(i as i32)), b"d").unwrap();
+        }
+    }
+
+    /// B06/B04: a capture is valid only with the parts its loaders need, and with nothing its readers would read whole
+    /// beyond their bounds.
+    #[test]
+    fn a_capture_is_valid_only_whole_and_within_its_readers_bounds() {
+        use orbiters_core::contracts::manifest as m;
+        let root = orbiters_core::paths::local_data_root().join(format!("valid-capture-{}", std::process::id()));
+        let dir = root.join("whole");
+        capture(&dir, 3, 2, 1);
+        assert!(valid_capture(&dir));
+        // A keyframe it says it has is missing; frames.bin shorter than its frames; a depth frame missing.
+        let missing = root.join("missing");
+        capture(&missing, 3, 2, 1);
+        std::fs::remove_file(missing.join(m::KEYFRAMES_DIR).join(orbiters_core::bundle::keyframe_file(1))).unwrap();
+        assert!(!valid_capture(&missing));
+        let short = root.join("short");
+        capture(&short, 3, 2, 1);
+        std::fs::write(short.join(m::FRAMES_FILE), b"x").unwrap();
+        assert!(!valid_capture(&short));
+        // Another format; a description over 1 MB; a picture whose header says more pixels than its reader takes.
+        let other = root.join("other");
+        capture(&other, 1, 0, 0);
+        std::fs::write(other.join(m::MANIFEST_FILE), r#"{"format":"something else"}"#).unwrap();
+        assert!(!valid_capture(&other));
+        let big = root.join("big");
+        capture(&big, 1, 0, 0);
+        let mut text = std::fs::read_to_string(big.join(m::MANIFEST_FILE)).unwrap();
+        text.insert_str(text.len() - 1, &format!(",\"notes\":\"{}\"", "n".repeat(2 << 20)));
+        std::fs::write(big.join(m::MANIFEST_FILE), text).unwrap();
+        assert!(!valid_capture(&big));
+        let thumb = root.join("thumb");
+        capture(&thumb, 1, 0, 0);
+        let mut head = b"qoif".to_vec();
+        head.extend_from_slice(&60_000u32.to_be_bytes());
+        head.extend_from_slice(&60_000u32.to_be_bytes());
+        head.extend_from_slice(&[4, 0]);
+        std::fs::write(thumb.join(m::THUMBNAIL_FILE), head).unwrap();
+        assert!(!valid_capture(&thumb));
+        // Kept as its 3D view only: valid with its reconstruction, not without.
+        let view = root.join("view");
+        capture(&view, 1, 0, 0);
+        std::fs::remove_dir_all(view.join(m::KEYFRAMES_DIR)).unwrap();
+        assert!(!valid_capture(&view));
+        let report = orbiters_core::reconstruction::result_dir(&view);
+        std::fs::create_dir_all(&report).unwrap();
+        std::fs::write(report.join(orbiters_core::reconstruction::REPORT_FILE), b"{}").unwrap();
+        assert!(valid_capture(&view));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

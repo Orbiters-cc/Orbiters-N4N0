@@ -1,4 +1,4 @@
-//! `--only gallery-devices,gallery-devices-grid,devices-keep-copies,devices-keep-copies-full`: the pictures of the member's
+//! `--only gallery-devices,gallery-devices-grid,gallery-devices-share,devices-keep-copies,devices-keep-copies-full`: the pictures of the member's
 //! other devices (stream P, experimental) on made-up devices and pictures. Photos & captures with this computer's made-up
 //! pictures and four of other devices: one on a device reached directly ("On Desk PC"), one coming (its progress), one on a
 //! device offline, one only reachable through a relay ("Direct connection not possible right now"), and a copy kept here
@@ -13,7 +13,7 @@ use orbiters_pictures::{hex, Entry, Kind};
 use std::collections::HashSet;
 use std::path::Path;
 
-const NAMES: [&str; 2] = ["gallery-devices", "gallery-devices-grid"];
+const NAMES: [&str; 3] = ["gallery-devices", "gallery-devices-grid", "gallery-devices-share"];
 
 fn devices() -> Vec<PictureDevice> {
     vec![
@@ -91,8 +91,19 @@ fn tile(n: u8, holder: u8, name: &str, taken: u64, here: Option<&Path>, kept: bo
 }
 
 /// What each gallery scenario does on frame `f`: this computer's made-up pictures, the other devices' tiles, the layout.
-pub(super) fn stage(gallery: &mut crate::pages::gallery::State, name: &str, f: u32) {
-    if !NAMES.contains(&name) || !(f == 0 || f == 45) {
+pub(super) fn stage(ctx: &egui::Context, gallery: &mut crate::pages::gallery::State, name: &str, f: u32) {
+    if !NAMES.contains(&name) {
+        return;
+    }
+    // Share to … on a picture of another device, once fetched here: the existing sharing window, where the person chooses.
+    if name == "gallery-devices-share" && f == 80 {
+        let key = format!("device:{}", hex(&[15; 32]));
+        if let Some(e) = gallery.shown().iter().find(|e| e.key == key).cloned() {
+            gallery.open_share_to(ctx, e);
+        }
+        return;
+    }
+    if !(f == 0 || f == 45) {
         return;
     }
     let pictures = orbiters_core::paths::stand_ins().join("gallery-fixture");

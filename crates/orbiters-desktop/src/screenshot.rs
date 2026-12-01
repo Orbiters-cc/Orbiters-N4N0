@@ -2974,7 +2974,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // The layouts and a multi-layer picture, on made-up pictures.
             gallery_layouts::stage(&ctx, gallery, sc.name, f);
             // The other devices' pictures (stream P), on made-up devices.
-            device_pictures::stage(gallery, sc.name, f);
+            device_pictures::stage(&ctx, gallery, sc.name, f);
             // REQUEST21 5: the capture element over made-up pictures.
             photos_capture::stage(&ctx, &mut app, sc.name, f, t);
             let gallery = app.sessions_mut().gallery_mut();

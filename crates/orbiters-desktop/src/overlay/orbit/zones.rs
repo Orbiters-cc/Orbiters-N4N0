@@ -217,6 +217,9 @@ pub enum Zone {
     WingTalk,
     WingAll,
     WingPlaying,
+    /// Over Now playing (batch 1201 D, Enzo: "Above the 'Now playing' tile, put a new text input where the user can either
+    /// message the assistant or a friend"): N4N0 and three people as faces, More, the field and its microphone.
+    WingSocial,
     /// The wing's tiles in a row under the Quick Menu's tabs, where the window has no room beside it: VRChat's own panels stay uncovered.
     QmStrip,
     /// What is pointed at, in words, right above the wing.
@@ -251,9 +254,9 @@ impl Zone {
         Zone::WheelCaption,
         Zone::WheelStop,
     ];
-    pub const WING: [Zone; 8] = [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingPlaying];
-    pub const QUICK_MENU: [Zone; 11] =
-        [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingPlaying, Zone::QmCaption, Zone::QmStop, Zone::QmShare];
+    pub const WING: [Zone; 9] = [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingSocial, Zone::WingPlaying];
+    pub const QUICK_MENU: [Zone; 12] =
+        [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingSocial, Zone::WingPlaying, Zone::QmCaption, Zone::QmStop, Zone::QmShare];
 
     /// The zones around a menu.
     pub const CAMERA: [Zone; 13] = [
@@ -373,6 +376,8 @@ impl Zone {
             Zone::WingAll => wing_tile(1.0, 2.0),
             // Its foot level with VRChat's main panel's (round 15's judges, mockup-sonnet-1): the sheet ends there too.
             Zone::WingPlaying => r(362.0, 144.0, 524.0, 205.5),
+            // Between the tiles and Now playing (batch 1201 D): the tiles are lower for it, the wing as tall as it was.
+            Zone::WingSocial => r(362.0, 72.0, 524.0, 138.0),
             Zone::QmStrip => r(-300.0, 266.0, 300.0, 318.0),
             // On the wing, as wide as it, right over its name: its words wrap, and it is as high as they take.
             // Its foot where the wing's name pill is: on a screen the name heads it (the pill is not there); a headset keeps it above that pill ([`QM_CAPTION_OVER_THE_NAME`]).
@@ -538,7 +543,8 @@ fn camera_tile(row: usize) -> Rect {
 /// A tile of the wing, in its column and row.
 fn wing_tile(column: f32, row: f32) -> Rect {
     const WIDTH: f32 = 78.0;
-    const HEIGHT: f32 = 80.0;
+    // 80 until batch 1201 D: the row over Now playing (`Zone::WingSocial`) takes what they gave.
+    const HEIGHT: f32 = 56.0;
     const GAP: f32 = 6.0;
     let min = pos2(362.0 + column * (WIDTH + GAP), -114.0 + row * (HEIGHT + GAP));
     Rect::from_min_size(min, vec2(WIDTH, HEIGHT))
@@ -555,7 +561,7 @@ pub const WING_BLEED: f32 = 3.0;
 impl Zone {
     /// One of the wing's tiles, which lie on one backing on a screen.
     pub fn on_the_wing_backing(self) -> bool {
-        matches!(self, Zone::WingWorlds | Zone::WingYouTube | Zone::WingInstances | Zone::WingPictures | Zone::WingTalk | Zone::WingAll | Zone::WingPlaying)
+        matches!(self, Zone::WingWorlds | Zone::WingYouTube | Zone::WingInstances | Zone::WingPictures | Zone::WingTalk | Zone::WingAll | Zone::WingSocial | Zone::WingPlaying)
     }
 }
 

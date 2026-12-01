@@ -13,7 +13,7 @@ use super::Controller;
 use crate::state::Snapshot;
 use orbiters_core::launcher::Source;
 use orbiters_core::locks::*;
-use orbiters_core::social::{self, Entry, Kind, Log, Read, Visit, Way};
+use orbiters_core::social::{self, Entry, Kind, Log, Read, SeenVideo, Visit, Way};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -54,6 +54,10 @@ pub struct History {
     pub visits: Vec<Visit>,
     /// Which apps' logs were read.
     pub read: Read,
+    /// The videos seen together, newest first (what the app saw in the room, and the video history's plays matched to the
+    /// visits together).
+    #[serde(default)]
+    pub videos: Vec<SeenVideo>,
     /// Still being read.
     pub loading: bool,
 }
@@ -117,8 +121,13 @@ pub fn observe(log: &mut Log, s: &Snapshot, alert_seen: &mut Option<u64>, now: i
         if let (Some(world), Some(instance)) = (w.world_id.as_deref(), w.instance.as_deref()) {
             let name = w.world_name.clone().unwrap_or_default();
             let account = log.account.clone();
+            // What a world's player plays now, seen with everyone in the room.
+            let playing = w.last_video.as_ref().map(|v| SeenVideo { at: v.at.map_or(now, |t| t as i64), url: v.url.clone(), world: name.clone(), exact: true });
             for (person, shown, visit) in social::met(&w.players, world, &name, instance, Some(&account), now) {
                 places |= log.saw(&person, visit);
+                if let Some(video) = &playing {
+                    places |= log.watched(&person, video.clone());
+                }
                 if s.launcher.friend(&person).is_none() && log.names.get(&person) != Some(&shown) {
                     log.names.insert(person, shown);
                     entries = true;
@@ -222,17 +231,20 @@ impl Controller {
                     return;
                 }
                 let Some(account) = account_of(&self.view()).map(str::to_string) else { return };
-                let (asked, own) = {
+                let (asked, own, seen) = {
                     let mut rt = self.social.locked();
                     rt.asked += 1;
-                    let own = rt.log.as_ref().filter(|l| l.account == account).and_then(|l| l.places.get(&person).cloned()).unwrap_or_default();
-                    (rt.asked, own)
+                    let log = rt.log.as_ref().filter(|l| l.account == account);
+                    let own = log.and_then(|l| l.places.get(&person).cloned()).unwrap_or_default();
+                    let seen = log.and_then(|l| l.videos.get(&person).cloned()).unwrap_or_default();
+                    (rt.asked, own, seen)
                 };
                 // At once what this computer kept, then with what the apps' logs add.
                 let shown = social::history(&own, Vec::new(), social::HISTORY_MOST);
                 self.update(|s| {
                     let mut status = (*s.social).clone();
-                    status.history = Some(History { person: person.clone(), visits: shown, read: Read::default(), loading: true });
+                    let videos = social::videos_together(&seen, &shown, &[]);
+                    status.history = Some(History { person: person.clone(), visits: shown, read: Read::default(), loading: true, videos });
                     s.social.set(status);
                 });
                 let weak = std::sync::Arc::downgrade(self);
@@ -241,6 +253,8 @@ impl Controller {
                     .spawn(move || {
                         let (others, read) = social::local_history(&account, &person);
                         let visits = social::history(&own, others, social::HISTORY_MOST);
+                        let played = orbiters_core::video_history::History::load(&orbiters_core::video_history::history_file()).videos;
+                        let videos = social::videos_together(&seen, &visits, &played);
                         let Some(ctl) = weak.upgrade() else { return };
                         if ctl.social.locked().asked != asked {
                             return;
@@ -250,7 +264,7 @@ impl Controller {
                                 return;
                             }
                             let mut status = (*s.social).clone();
-                            status.history = Some(History { person: person.clone(), visits, read, loading: false });
+                            status.history = Some(History { person: person.clone(), visits, read, loading: false, videos });
                             s.social.set(status);
                         });
                     });

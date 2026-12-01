@@ -73,14 +73,15 @@ fn friend_alerts(ui: &mut Ui, cx: &Cx) {
 /// The N4N0 tab's cards, in Settings › N4N0 companion since the tab became Social (batch 1201 D, Enzo: "All the options that
 /// wouldn't make sense or integrate well there from the current 'N4N0' tab will go in the settings tab"): what N4N0 knows of
 /// the avatar, calls under way, the avatar gun, saved videos, friend alerts, the footprint and the tests, under Settings' own
-/// cards, from `key` on.
-pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize) {
+/// cards, from `key` on; each card's English title and where it went join `cards`, as Settings' own do (its search and its
+/// lights find them by it, `settings_registry`).
+pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize, cards: &mut Vec<(&'static str, egui::Rect)>) {
     let snap = cx.snap;
     let n4n0 = &snap.n4n0;
     {
         {
             let avatar_sub = avatar_line(snap);
-            m.add(key + 2, |ui| section(ui, cx, key + 2, icons::PERSON, tr("On your avatar"), Some(&avatar_sub), |ui| {
+            placed(m, cards, key + 2, mark("On your avatar"), |ui| section(ui, cx, key + 2, icons::PERSON, tr("On your avatar"), Some(&avatar_sub), |ui| {
                 panel_preview(ui, n4n0);
                 ui.add_space(10.0);
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
@@ -130,7 +131,7 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize)
                 (None, CallLink::NotLinked { .. }) => tr("Link your VRChat account on Orbiters to be called").to_string(),
             };
             // Beside Settings' own Calls card (its switch): who can be called now, the call under way, linking the account.
-            m.add(key + 4, |ui| section(ui, cx, key + 4, icons::BROADCAST, tr("Friends to call"), Some(&calls_sub), |ui| {
+            placed(m, cards, key + 4, mark("Friends to call"), |ui| section(ui, cx, key + 4, icons::BROADCAST, tr("Friends to call"), Some(&calls_sub), |ui| {
                 if calls.coming_soon() {
                     note(ui, tr(CALLS_SOON_WHY_PAGE), theme::fg_3());
                     ui.add_space(8.0);
@@ -188,9 +189,9 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize)
             // The avatar gun: what it is loaded with, its picker, who may change this avatar (where VRChat runs here).
             if orbiters_core::osc::VRCHAT_RUNS_HERE {
                 let gun = &mut state.gun;
-                m.add(key + 6, |ui| super::avatar_gun::card(ui, cx, key + 6, gun));
+                placed(m, cards, key + 6, super::avatar_gun::TITLE, |ui| super::avatar_gun::card(ui, cx, key + 6, gun));
             }
-            m.add(key + 5, |ui| section(ui, cx, key + 5, icons::FILM_STRIP, tr("Saved videos"), Some(&videos_sub), |ui| {
+            placed(m, cards, key + 5, mark("Saved videos"), |ui| section(ui, cx, key + 5, icons::FILM_STRIP, tr("Saved videos"), Some(&videos_sub), |ui| {
                 if let Some(video) = &snap.vrchat.world.last_video {
                     widgets::field(ui, tr("Playing in this world"), Some(&video.url), 150.0, |ui| {
                         if Button::new(tr("Save it")).icon(icons::DOWNLOAD_SIMPLE).size(Size::Sm).show(ui).clicked() {
@@ -229,9 +230,9 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize)
             }));
 
             // Friend alerts N4N0 keeps (batch 1130 K): the one place they are listed and stopped.
-            m.add(key + 7, |ui| friend_alerts(ui, cx));
+            placed(m, cards, key + 7, mark("Friend alerts"), |ui| friend_alerts(ui, cx));
 
-            m.add(key + 8, |ui| section(ui, cx, key + 8, icons::CPU, tr("Footprint"), Some(tr("What Orbiters and VRChat use on this computer")), |ui| {
+            placed(m, cards, key + 8, mark("Footprint"), |ui| section(ui, cx, key + 8, icons::CPU, tr("Footprint"), Some(tr("What Orbiters and VRChat use on this computer")), |ui| {
                 if n4n0.resources.is_empty() {
                     note(ui, tr("Measured every few seconds while Orbiters runs."), theme::fg_3());
                     ui.add_space(8.0);
@@ -261,7 +262,7 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize)
                 Some(n) => tr!("What everyone sees of your N4N0 · {count} text slots", count = n),
                 None => tr("Wear an avatar with the N4N0 prop in VRChat to test it").to_string(),
             };
-            m.add(key + 9, |ui| section(ui, cx, key + 9, icons::FLASK, tr("Testing"), Some(&testing_sub), |ui| {
+            placed(m, cards, key + 9, mark("Testing"), |ui| section(ui, cx, key + 9, icons::FLASK, tr("Testing"), Some(&testing_sub), |ui| {
                 // The button's own width (a longer word in another language), so the description does not run under it.
                 let play_w = Button::new(tr("Play every state")).icon(icons::PLAY).size(Size::Sm).desired_width(ui).max(150.0);
                 widgets::field(
@@ -329,6 +330,14 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize)
             }));
         }
     }
+}
+
+/// Card `key` (its English title `card`) in its column, noted where it went.
+fn placed(m: &mut super::Masonry, cards: &mut Vec<(&'static str, egui::Rect)>, key: usize, card: &'static str, f: impl FnOnce(&mut Ui)) {
+    m.add(key, |ui| {
+        let r = ui.scope(f);
+        cards.push((card, r.response.rect));
+    });
 }
 
 /// The avatar gun's picker, over the page while it shows (Settings › N4N0 companion draws it after its cards).

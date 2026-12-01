@@ -62,6 +62,7 @@ mod chat_bar;
 mod settings_r21;
 mod appearance;
 mod avatar_gun;
+mod social;
 mod photos_capture;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
@@ -2624,6 +2625,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     devices::append(&mut scenarios);
     appearance::append(&mut scenarios);
     avatar_gun::append(&mut scenarios);
+    social::append(&mut scenarios);
     // REQUEST20 4: Previous instances' Invite me answered: sent from the person's own VRChat account, the instance closed,
     // full, VRChat's pace, its session expired (Connect VRChat), and Orbiters' account unable without one (Connect VRChat).
     for name in INVITE_SHOTS {
@@ -2887,6 +2889,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
         }
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);
+        social::stage(&mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         vrchat_kept::stage(&mut app, sc.name, f);
         launcher_real::stage(&ctx, &mut app, sc.name, f);

@@ -413,6 +413,15 @@ impl State {
         self.chosen_profile = Some(profile);
     }
 
+    /// Screenshots: `id`'s VRChat profile read, with these links in its bio (Social shows them by the name).
+    pub fn stand_in_profile_links(&mut self, id: &str, links: Vec<String>) {
+        let mut data = (*self.data).clone();
+        if let Some(friend) = data.friends.iter().find(|f| f.id == id).cloned() {
+            data.profile = Some(orbiters_core::launcher::Profile { friend, links, ..Default::default() });
+        }
+        self.set_data(Arc::new(data));
+    }
+
     /// The list's data (tests).
     #[cfg(test)]
     pub fn data_for_tests(&self) -> Arc<LauncherState> {

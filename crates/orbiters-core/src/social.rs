@@ -57,6 +57,23 @@ pub struct Entry {
     pub kind: Kind,
 }
 
+/// A video a world's player played while someone was in the person's instance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenVideo {
+    /// Unix seconds: when it started.
+    pub at: i64,
+    pub url: String,
+    /// The world's name.
+    pub world: String,
+    /// Seen in the app's own record of the room (`true`), or matched afterwards from the video history by world and time.
+    pub exact: bool,
+}
+
+/// Videos kept for one person (the newest).
+pub const VIDEOS_KEPT: usize = 60;
+/// The same link again within this is the same showing.
+const SAME_SHOWING: i64 = 3 * 3600;
+
 /// Where a visit was learnt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Seen {
@@ -95,6 +112,9 @@ pub struct Log {
     /// The names of people met who are no friends (the friends list names the others).
     #[serde(default)]
     pub names: BTreeMap<String, String>,
+    /// Each person's videos seen together, oldest first.
+    #[serde(default)]
+    pub videos: BTreeMap<String, Vec<SeenVideo>>,
 }
 
 impl Log {
@@ -144,6 +164,23 @@ impl Log {
         true
     }
 
+    /// Notes that `person` was in the room while `video` played: false when it is the same showing already kept.
+    pub fn watched(&mut self, person: &str, video: SeenVideo) -> bool {
+        if !crate::vrchat_accounts::is_user_id(person) || video.url.is_empty() {
+            return false;
+        }
+        let list = self.videos.entry(person.into()).or_default();
+        if list.iter().any(|v| v.url == video.url && (v.at - video.at).abs() < SAME_SHOWING) {
+            return false;
+        }
+        list.push(video);
+        list.sort_by_key(|v| v.at);
+        if list.len() > VIDEOS_KEPT {
+            list.drain(..list.len() - VIDEOS_KEPT);
+        }
+        true
+    }
+
     /// The people of the log by the time of their newest entry, newest first.
     pub fn recent(&self) -> Vec<(&str, i64)> {
         let mut out: Vec<(&str, i64)> = self.entries.iter().filter_map(|(p, e)| Some((p.as_str(), e.last()?.at))).collect();
@@ -173,6 +210,7 @@ impl Log {
             self.entries.remove(&p);
             self.places.remove(&p);
             self.names.remove(&p);
+            self.videos.remove(&p);
         }
     }
 }
@@ -277,6 +315,28 @@ pub fn vrcnext_history(db: &rusqlite::Connection, person: &str, most: usize) -> 
     let Ok(mut q) = db.prepare(sql) else { return Vec::new() };
     let Ok(rows) = q.query_map(rusqlite::params![person, most as i64], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))) else { return Vec::new() };
     rows.flatten().filter_map(|(at, location, world)| visit_of(&at, &location, &world, false, Seen::VrcNext)).collect()
+}
+
+/// The videos seen together with someone: what the app saw in the room, and the video history's plays in a world and at a
+/// time where a visit together was (`together`: those visits; a play counts when it started or last played within three
+/// hours after one began). Newest first, the same showing once.
+pub fn videos_together(kept: &[SeenVideo], together: &[Visit], played: &[crate::video_history::Played]) -> Vec<SeenVideo> {
+    let mut out: Vec<SeenVideo> = kept.to_vec();
+    for p in played {
+        let Some(world) = p.world_id.as_deref() else { continue };
+        for v in together.iter().filter(|v| v.together && v.place.world_id == world) {
+            let start = v.at;
+            let hit = [p.first as i64, p.last as i64].into_iter().find(|t| *t >= start - 60 && *t <= start + SAME_SHOWING);
+            if let Some(at) = hit {
+                if !out.iter().any(|o| o.url == p.url && (o.at - at).abs() < SAME_SHOWING) {
+                    out.push(SeenVideo { at, url: p.url.clone(), world: p.world.clone().unwrap_or_else(|| v.place.world_name.clone()), exact: false });
+                }
+                break;
+            }
+        }
+    }
+    out.sort_by(|a, b| b.at.cmp(&a.at));
+    out
 }
 
 /// Which of VRCX and VRCNext a history was read from.
@@ -488,6 +548,27 @@ mod tests {
         assert_eq!(load(&path, ME), log);
         assert_eq!(load(&path, A), Log::new(A), "another account's file is not this one's");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn videos_seen_together_are_the_room_s_and_the_history_s_once() {
+        let mut log = Log::new(ME);
+        let v = |at, url: &str| SeenVideo { at, url: url.into(), world: "Lounge".into(), exact: true };
+        assert!(log.watched(A, v(100, "https://youtu.be/a")));
+        assert!(!log.watched(A, v(200, "https://youtu.be/a")), "the same showing");
+        assert!(log.watched(A, v(100 + SAME_SHOWING + 1, "https://youtu.be/a")), "shown again later");
+        let together = vec![Visit { at: 1_000, place: place(LOC, "Lounge"), together: true, seen: Seen::Met }, Visit { at: 9_000, place: place(LOC2, "Cafe"), together: false, seen: Seen::List }];
+        let played = |url: &str, first: u64, world: &str| crate::video_history::Played { url: url.into(), first, last: first, world_id: Some(world.into()), world: Some("Lounge".into()), ..Default::default() };
+        let (w1, _) = LOC.split_once(':').unwrap();
+        let (w2, _) = LOC2.split_once(':').unwrap();
+        let history = vec![played("https://youtu.be/b", 1_500, w1), played("https://youtu.be/c", 9_100, w2), played("https://youtu.be/d", 1_000 + SAME_SHOWING as u64 + 600, w1)];
+        let got = videos_together(&log.videos[A], &together, &history);
+        let urls: Vec<&str> = got.iter().map(|v| v.url.as_str()).collect();
+        assert!(urls.contains(&"https://youtu.be/b"), "played there while together");
+        assert!(!urls.contains(&"https://youtu.be/c"), "a visit apart says nothing");
+        assert!(!urls.contains(&"https://youtu.be/d"), "long after");
+        assert!(!got.iter().find(|v| v.url.ends_with('b')).unwrap().exact);
+        assert!(got.windows(2).all(|w| w[0].at >= w[1].at), "newest first");
     }
 
     #[test]

@@ -52,6 +52,9 @@ pub enum View {
     #[default]
     Chat,
     Instances,
+    /// The instances you were in together, and the videos seen together (owner, batch 1201: "a button to easily see all
+    /// the previous instances the friend was with the user in and the previous videos seen together").
+    Together,
 }
 
 /// How a message to a friend goes: with an invite request, or with an invite into your instance.
@@ -89,6 +92,8 @@ pub struct State {
     history_asked: Option<String>,
     /// "Tell them about N4N0" copied, when.
     copied: Option<f64>,
+    /// Whose VRChat profile (their bio's links) was asked for.
+    profile_asked: Option<String>,
 }
 
 impl State {
@@ -116,6 +121,18 @@ impl State {
         self.view = if instances { View::Instances } else { View::Chat };
         let key = self.key();
         self.drafts.insert(key, draft.into());
+    }
+
+    /// Screenshots: what shows of the conversation.
+    pub fn stand_in_view(&mut self, together: bool) {
+        if together {
+            self.view = View::Together;
+        }
+    }
+
+    /// Screenshots: a send to `to` under way.
+    pub fn stand_in_sending(&mut self, to: &str) {
+        self.sending = Some(Sending { to: to.into(), kind: SentKind::RequestInvite, since: f64::MAX / 2.0, at: i64::MAX, before: None });
     }
 
     /// Leaving the page: an instances history asked for is put away.
@@ -150,9 +167,10 @@ fn name_of(cx: &Cx, data: &orbiters_core::launcher::LauncherState, id: &str) -> 
     id.chars().take(12).collect()
 }
 
-/// Whether Orbiters sees N4N0 on that friend's side now (they can be called: `CallLink::Linked`'s contacts).
-fn has_n4n0(cx: &Cx, id: &str) -> bool {
-    cx.snap.n4n0.calls.contacts.iter().any(|c| c.id == id)
+/// Whether Orbiters sees N4N0 on that friend's side now: one of the friends who can be called (`CallLink::Linked`'s contacts,
+/// opaque ids with the VRChat name of their verified link; VRChat's names are unique).
+fn has_n4n0(cx: &Cx, name: &str) -> bool {
+    cx.snap.n4n0.calls.contacts.iter().any(|c| c.name == name)
 }
 
 /// The people in your instance (VRChat's log), you left out.
@@ -161,7 +179,9 @@ fn room(cx: &Cx, me: Option<&str>) -> Vec<(String, String)> {
     if !(cx.snap.vrchat.running && w.in_world) {
         return Vec::new();
     }
-    w.players.iter().filter(|(id, _)| orbiters_core::vrchat_accounts::is_user_id(id) && Some(id.as_str()) != me).map(|(id, n)| (id.clone(), n.clone())).collect()
+    // You by your account, or by the name VRChat's log gives you.
+    let local = w.local_player.as_deref();
+    w.players.iter().filter(|(id, n)| orbiters_core::vrchat_accounts::is_user_id(id) && Some(id.as_str()) != me && Some(n.as_str()) != local).map(|(id, n)| (id.clone(), n.clone())).collect()
 }
 
 fn me(data: &orbiters_core::launcher::LauncherState) -> Option<&str> {
@@ -364,11 +384,14 @@ fn n4n0(ui: &mut Ui, cx: &mut Cx, state: &mut State, main: Rect) {
         for item in &items {
             use crate::chat_bar::panel::Item;
             match item {
+                // A line kept from before its time was (no time): none said.
                 Item::You(line) => {
-                    bubble(ui, true, icons::USER, &line.text, None, &when(&ctx, (line.at_ms / 1000) as i64, (now_ms / 1000) as i64));
+                    let at = if line.at_ms == 0 { String::new() } else { when(&ctx, (line.at_ms / 1000) as i64, (now_ms / 1000) as i64) };
+                    bubble(ui, true, icons::USER, &line.text, None, &at);
                 }
                 Item::N4n0 { line, .. } => {
-                    bubble(ui, false, icons::N4N0, &line.text, None, &when(&ctx, (line.at_ms / 1000) as i64, (now_ms / 1000) as i64));
+                    let at = if line.at_ms == 0 { String::new() } else { when(&ctx, (line.at_ms / 1000) as i64, (now_ms / 1000) as i64) };
+                    bubble(ui, false, icons::N4N0, &line.text, None, &at);
                 }
                 Item::Note(text) | Item::Doing(text) => system_line(ui, text, theme::fg_3()),
                 Item::Error { text, .. } => system_line(ui, text, theme::WARN),
@@ -405,21 +428,22 @@ fn n4n0(ui: &mut Ui, cx: &mut Cx, state: &mut State, main: Rect) {
 #[allow(clippy::too_many_arguments)]
 fn composer_ui(ui: &mut Ui, rect: Rect, salt: &str, draft: &mut String, hint: &str, blocked: Option<&str>, most: Option<usize>, busy: bool, under: Option<&str>) -> Option<String> {
     let p = ui.painter().clone();
-    let field = Rect::from_min_size(rect.min, vec2(rect.width(), 48.0));
-    widgets::frame(&p, field, 24.0, theme::ink_800());
+    // The field's own well, Send at its end.
+    let field = Rect::from_min_size(rect.min, vec2(rect.width(), 36.0));
     let send_w = 108.0;
-    let mut fu = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(pos2(field.left() + 18.0, field.top() + 9.0), pos2(field.right() - send_w - 16.0, field.bottom() - 9.0))).id_salt((salt, "field")));
+    let mut fu = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(field.min, pos2(field.right() - send_w - 10.0, field.bottom()))).id_salt((salt, "field")));
     if let Some(most) = most {
         if draft.chars().count() > most {
             *draft = draft.chars().take(most).collect();
         }
     }
-    let resp = widgets::text_field(&mut fu, (salt, "text"), draft, hint, field.width() - send_w - 34.0, false);
+    let resp = widgets::text_field(&mut fu, (salt, "text"), draft, hint, field.width() - send_w - 10.0, false);
     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     let can = blocked.is_none() && !busy && !draft.trim().is_empty();
     let label = if busy { tr("Sending…") } else { tr("Send") };
     let b = Button::new(label).icon(if busy { icons::CIRCLE_NOTCH } else { icons::PAPER_PLANE_TILT }).variant(Variant::Primary).size(Size::Sm).enabled(can).id_salt((salt, "send"));
-    let pressed = b.show_at(ui, Rect::from_min_size(pos2(field.right() - send_w - 8.0, field.center().y - 16.0), vec2(send_w, 32.0))).clicked();
+    // Level with the field, as tall as it.
+    let pressed = b.show_at(ui, Rect::from_min_size(pos2(field.right() - send_w, field.top()), vec2(send_w, field.height()))).clicked();
     if busy {
         // The busy mark turns while VRChat answers.
         ui.ctx().request_repaint();
@@ -512,16 +536,30 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
             launcher.open_profile(&ctx, id, h);
             launcher.act(cx, clock, Action::OpenProfile { id: id.into() });
         }
+        // Owner, batch 1201: "add a 'Request' button next to the 'Boop' button" (an invite request with no message).
+        let request_hint = if signed_in { tr!("Request an invite from {name}", name = name) } else { tr("Sign in to VRChat in Settings to boop and ask for invites.").to_string() };
+        if button(ui, Button::new(tr_ctx("request invite, short", "Request")).icon(icons::ENVELOPE_SIMPLE).variant(Variant::Secondary).size(Size::Sm).enabled(signed_in && !busy).hint(&request_hint).id_salt(("social-request", id))) {
+            send(state, cx, launcher, clock, id, SentKind::RequestInvite, Action::RequestInvite { to: id.into() });
+        }
         let boop_hint = if signed_in { tr("Boop") } else { tr("Sign in to VRChat in Settings to boop and ask for invites.") };
         if button(ui, Button::new(tr("Boop")).icon(icons::HAND_WAVING).variant(Variant::Secondary).size(Size::Sm).enabled(signed_in && !busy).hint(boop_hint).id_salt(("social-boop", id))) {
             send(state, cx, launcher, clock, id, SentKind::Boop, Action::Boop { to: id.into(), emoji: None });
         }
+        // Their VRChat profile (the links of their bio), read once a conversation is open; Home's modal stays closed.
+        if state.profile_asked.as_deref() != Some(id) {
+            state.profile_asked = Some(id.to_string());
+            launcher.act(cx, clock, Action::OpenProfile { id: id.into() });
+        }
+        let links: Vec<String> = data.profile.as_ref().filter(|p| p.friend.id == id).map(|p| p.links.clone()).unwrap_or_default();
+        bio_links(ui, &h, &name, &links, x);
     }
-    let seg_w = 220.0;
+    let seg_w = 320.0;
     let seg = Rect::from_min_size(pos2(main.left(), h.bottom() + 10.0), vec2(seg_w, 30.0));
     let mut view = state.view;
     let mut su = ui.new_child(UiBuilder::new().max_rect(seg).id_salt(("social-view", id)));
-    widgets::segmented(&mut su, ("social-view-seg", id), &mut view, &[SegOption::new(View::Chat, tr_ctx("social", "Conversation")), SegOption::new(View::Instances, tr("Instances"))], true);
+    let views = [SegOption::new(View::Chat, tr_ctx("social", "Conversation")), SegOption::new(View::Instances, tr("Instances")), SegOption::new(View::Together, tr("Together"))];
+    let views = if f.is_some() { &views[..] } else { &views[..2] };
+    widgets::segmented(&mut su, ("social-view-seg", id), &mut view, views, true);
     if view != state.view {
         state.view = view;
     }
@@ -531,13 +569,17 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
         widgets::text_truncated(ui.painter(), pos2(seg.right() + 16.0, seg.center().y), Align2::LEFT_CENTER, &Txt::new(text, 12.5).color(color), main.right() - seg.right() - 16.0);
     }
     let body = Rect::from_min_max(pos2(main.left(), seg.bottom() + 12.0), pos2(main.right(), if state.view == View::Chat && f.is_some() { main.bottom() - COMPOSER_H } else { main.bottom() }));
-    if state.view == View::Instances {
+    if matches!(state.view, View::Instances | View::Together) {
         if state.history_asked.as_deref() != Some(id) {
             state.history_asked = Some(id.to_string());
             cx.ctl.social(Command::History { person: id.into() });
         }
         let history = cx.snap.social.history.as_ref().filter(|h| h.person == id);
-        instances(ui, cx, body, &name, history, f.as_ref());
+        if state.view == View::Together {
+            together(ui, body, &name, history);
+        } else {
+            instances(ui, cx, body, &name, history, f.as_ref());
+        }
         return;
     }
     let now = launcher.now();
@@ -598,7 +640,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
     } else {
         None
     };
-    let under_text = if has_n4n0(cx, &f.id) {
+    let under_text = if has_n4n0(cx, &f.name) {
         tr!("{name} has Orbiters - N4N0 too. Messages go through VRChat for now: with an invite request, or an invite into your instance.", name = f.name)
     } else {
         tr!("{name} doesn't seem to have Orbiters - N4N0: messages go through VRChat, with an invite request or an invite. VRChat carries them in one of your 12 saved messages (64 characters).", name = f.name)
@@ -618,7 +660,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
     let draft = state.drafts.entry(id.to_string()).or_default();
     let sent = composer_ui(ui, composer, &format!("social-{id}"), draft, &hint, blocked, Some(orbiters_core::social::MESSAGE_MAX), busy, Some(&under_text));
     // Tell them about N4N0: words to paste in a chat of theirs.
-    if !has_n4n0(cx, &f.id) {
+    if !has_n4n0(cx, &f.name) {
         let copied = state.copied.is_some_and(|t| clock - t < 2.0);
         let tell = Button::new(if copied { tr("Copied") } else { tr("Tell them about N4N0") }).icon(if copied { icons::CHECK } else { icons::COPY_SIMPLE }).variant(Variant::Ghost).size(Size::Sm).id_salt(("social-tell", id));
         let tw = tell.desired_width(ui);
@@ -676,6 +718,82 @@ fn instances(ui: &mut Ui, cx: &Cx, body: Rect, name: &str, history: Option<&Hist
         }
     });
     let _ = cx;
+}
+
+/// The links of their VRChat bio, after their name in the head, as far as there is room before the buttons (`right`).
+fn bio_links(ui: &mut Ui, head: &Rect, name: &str, links: &[String], right: f32) {
+    if links.is_empty() {
+        return;
+    }
+    let name_w = widgets::text_size(ui, &Txt::new(name, 22.0).weight(weight::SEMIBOLD).tracking(-0.01)).x.min(head.width() * 0.5);
+    let mut x = head.left() + 62.0 + name_w + 14.0;
+    let y = head.center().y + 2.0;
+    for (i, link) in links.iter().take(6).enumerate() {
+        let host = link.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.").split('/').next().unwrap_or(link).to_string();
+        let txt = Txt::new(&host, 11.5).color(theme::fg_2());
+        let w = widgets::text_size(ui, &txt).x.min(140.0) + 30.0;
+        if x + w > right - 8.0 {
+            break;
+        }
+        let r = Rect::from_min_size(pos2(x, y - 12.0), vec2(w, 24.0));
+        let resp = ui.interact(r, Id::unique(("social-bio-link", i, link)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let p = ui.painter();
+        widgets::frame(p, r, 12.0, if resp.hovered() { theme::ink_800() } else { theme::white(0.06) });
+        widgets::icon(p, pos2(r.left() + 12.0, r.center().y), icons::LINK_SIMPLE, 12.0, theme::fg_3());
+        widgets::text_truncated(p, pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, &txt, w - 28.0);
+        if resp.on_hover_text(link.as_str()).clicked() && (link.starts_with("https://") || link.starts_with("http://")) {
+            let _ = crate::controller::open_url(link);
+        }
+        x += w + 6.0;
+    }
+}
+
+/// The instances you were in together, then the videos seen together: one list, one scroll region.
+fn together(ui: &mut Ui, body: Rect, name: &str, history: Option<&History>) {
+    let ctx = ui.ctx().clone();
+    let now = orbiters_core::launcher_seen::now();
+    let mut bu = ui.new_child(UiBuilder::new().max_rect(body).id_salt(("social-together", name)));
+    egui::ScrollArea::vertical().id_salt(("social-together-scroll", name)).auto_shrink([false, false]).show(&mut bu, |ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
+        let Some(h) = history else {
+            system_line(ui, tr("Reading…"), theme::fg_3());
+            return;
+        };
+        let caption = |ui: &mut Ui, text: &str| {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+            widgets::text(ui.painter(), pos2(r.left() + 2.0, r.center().y + 4.0), Align2::LEFT_CENTER, &Txt::caps(text));
+        };
+        let visits: Vec<&Visit> = h.visits.iter().filter(|v| v.together).collect();
+        caption(ui, tr("Instances together"));
+        if visits.is_empty() {
+            let words = if h.loading { tr("Reading…").to_string() } else { tr!("No instance with {name} is known on this computer yet.", name = name) };
+            system_line(ui, &words, theme::fg_3());
+        }
+        for v in visits {
+            visit_row(ui, &ctx, v, now, false);
+        }
+        ui.add_space(8.0);
+        caption(ui, tr("Videos seen together"));
+        if h.videos.is_empty() {
+            system_line(ui, tr("No video seen together yet: a world's player playing while you are both there shows here."), theme::fg_3());
+        }
+        for v in &h.videos {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+            let link = orbiters_core::video_history::openable(&v.url);
+            let resp = if link { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
+            let p = ui.painter();
+            widgets::frame(p, r, 12.0, if resp.hovered() && link { theme::ink_800() } else { theme::ink_900() });
+            widgets::icon(p, pos2(r.left() + 24.0, r.center().y), icons::FILM_STRIP, 16.0, theme::fg_2());
+            let title = orbiters_core::video_history::youtube_id(&v.url).map_or_else(|| v.url.clone(), |id| format!("YouTube · {id}")); // i18n: not shown (a brand and a video's id)
+            widgets::text_truncated(p, pos2(r.left() + 46.0, r.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(title, 13.5).weight(weight::MEDIUM), r.width() * 0.62);
+            let line = if v.exact { v.world.clone() } else { format!("{} · {}", v.world, tr("matched by time")) };
+            widgets::text_truncated(p, pos2(r.left() + 46.0, r.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_3()), r.width() * 0.62);
+            widgets::text(p, pos2(r.right() - 14.0, r.center().y), Align2::RIGHT_CENTER, &Txt::new(super::ago(&ctx, v.at.max(0) as u64, now.max(0) as u64), 12.0).color(theme::fg_3()));
+            if resp.clicked() && link {
+                let _ = crate::controller::open_url(&v.url);
+            }
+        }
+    });
 }
 
 fn visit_row(ui: &mut Ui, ctx: &egui::Context, v: &Visit, now: i64, live: bool) {

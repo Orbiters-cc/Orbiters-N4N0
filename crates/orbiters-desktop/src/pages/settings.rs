@@ -862,7 +862,7 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
                 apply |= place(&mut m, c, 4, super::avatar_gun::TITLE, |ui| super::settings_n4n0::avatar_gun_card(ui, cx, 4, draft));
             }
             // What the N4N0 tab showed, under the settings (batch 1201 D: the tab is Social now).
-            super::n4n0::cards(&mut m, cx, &mut state.n4n0, 4);
+            super::n4n0::cards(&mut m, cx, &mut state.n4n0, 4, c);
         }
         Group::Voice => {
             apply |= place(&mut m, c, 1, mark("Assistant"), |ui| super::settings_n4n0::assistant_card(ui, cx, 1, draft));

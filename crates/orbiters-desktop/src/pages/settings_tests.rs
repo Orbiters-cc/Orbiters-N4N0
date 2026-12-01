@@ -536,7 +536,8 @@ fn each_view_has_one_scrolling_region() {
     ] {
         assert_eq!(count(source), 0, "{name} has a scroll area inside Settings' own");
     }
-    assert_eq!(count(include_str!("n4n0.rs")), 1, "the N4N0 page scrolls once");
+    // The N4N0 tab's cards are Settings' since batch 1201 D (the tab is Social): they scroll with it.
+    assert_eq!(count(include_str!("n4n0.rs")), 0, "the N4N0 tab's cards have a scroll area inside Settings' own");
 }
 
 /// In a window 900 wide the sub-tabs are a row and every row of every card stays inside the page.
@@ -1002,6 +1003,9 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
     let sources = [
         include_str!("settings.rs"),
         include_str!("settings_n4n0.rs"),
+        // The N4N0 tab's cards, in Settings since batch 1201 D.
+        include_str!("n4n0.rs"),
+        include_str!("avatar_gun.rs"),
         include_str!("settings_devices.rs"),
         include_str!("vr_audio.rs"),
         include_str!("mic.rs"),

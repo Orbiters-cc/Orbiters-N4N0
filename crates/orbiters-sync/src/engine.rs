@@ -168,6 +168,14 @@ pub struct State {
     /// When each `restored` parked operation was parked (server time): listed for its life, then dropped.
     #[serde(default)]
     pub restored_at: BTreeMap<String, u64>,
+    /// How many times this file was kept (A32): told to the server with every read of the log, so a file below what the server
+    /// was told is known restored even when nothing was written since.
+    #[serde(default)]
+    pub mark: u64,
+    /// Another copy of this device's key writes too (a cloned disk, a restored backup running beside the original: A33): this
+    /// one writes nothing more; the person sets this PC up again (a new key).
+    #[serde(default)]
+    pub cloned: bool,
     /// Ops sent and accepted, by id: the last ones only.
     #[serde(default)]
     pub sent: Vec<String>,
@@ -219,6 +227,9 @@ pub struct Engine {
     deferred: bool,
     /// The last journal write failed: nothing is sent until one works (A26: never sent before it is kept).
     dirty: bool,
+    /// The file's mark when it was loaded, and the last one kept (what the server is told: A32).
+    loaded_mark: u64,
+    kept_mark: u64,
 }
 
 /// How a send ended.
@@ -237,6 +248,7 @@ fn slot_key(kind: &str, id: &str) -> String {
 impl Engine {
     pub fn new(ctx: Ctx, key: DeviceKey, st: State) -> Self {
         let ring = crate::ids::from_b64u(&st.ring).ok().and_then(|b| Ring::import(&zeroize::Zeroizing::new(b)).ok()).unwrap_or_default();
+        let mark = st.mark;
         Self {
             ctx,
             key,
@@ -249,6 +261,8 @@ impl Engine {
             floor_checked: false,
             deferred: false,
             dirty: false,
+            loaded_mark: mark,
+            kept_mark: mark,
         }
     }
 
@@ -262,11 +276,16 @@ impl Engine {
         if self.deferred {
             return Ok(());
         }
+        self.st.mark += 1;
         let kept = match self.journal.as_mut() {
             Some(j) => j(&self.st),
             None => Ok(()),
         };
         self.dirty = kept.is_err();
+        match kept {
+            Ok(()) => self.kept_mark = self.st.mark,
+            Err(_) => self.st.mark -= 1,
+        }
         kept
     }
 
@@ -284,6 +303,11 @@ impl Engine {
                 Err(e)
             }
         }
+    }
+
+    /// Another copy of this device's key writes too: this one writes nothing more (A33).
+    pub fn cloned(&self) -> bool {
+        self.st.cloned
     }
 
     /// Whether this file was compared with the server's floor since it was loaded (nothing is sent before: A26).
@@ -316,7 +340,10 @@ impl Engine {
     /// Once per load, before anything is sent: was this file restored from an earlier copy (A26)?
     fn check_floor(&mut self, view: &crate::server::LogView) -> Result<(), Fail> {
         if !self.floor_checked {
-            if let Some(floor) = view.floor.filter(|f| *f > self.st.next_seq) {
+            // A floor above what this file gave, or a mark told above this file's (nothing written since included: A32).
+            let floor = view.floor.unwrap_or(0);
+            if floor > self.st.next_seq || view.mark.is_some_and(|m| m > self.loaded_mark) {
+                self.st.mark = self.st.mark.max(view.mark.unwrap_or(0));
                 self.restored(floor)?;
             }
             self.floor_checked = true;
@@ -411,7 +438,7 @@ impl Engine {
         if self.stopped() {
             return Ok(Vec::new());
         }
-        let view = srv.log(self.st.chain.as_ref().map(|c| c.head_seq))?;
+        let view = srv.log(self.st.chain.as_ref().map(|c| c.head_seq), self.kept_mark)?;
         self.heard(view.now, now);
         self.check_floor(&view)?;
         let head_before = self.st.chain.as_ref().map(|c| c.head_hash);
@@ -491,20 +518,14 @@ impl Engine {
     /// "Am I in?" — a device with no log here whose key is a member of the whole log, verified from genesis, is in: added by
     /// a member after the codes were compared (F08: whatever was lost meanwhile, a reply or its own Same code flag), or the
     /// log's first device itself, its file restored from a copy older than that (A27; model test, seed 95). Under A15 the
-    /// verified log is the authority; the pairing this device froze, when it still has it, must be the one the add carries.
+    /// verified log is the authority (round 7: even when this file holds another pairing of its own: a disk copy, model seed 761).
     fn join_if_added(&mut self, view: &crate::server::LogView) {
         let me = self.id();
         let Ok(chain) = Chain::from_entries(&self.ctx, &view.entries) else { return };
         if !chain.is_member(&me) {
             return;
         }
-        let added_by = view.entries.iter().find(|e| e.op == Op::Add && e.subject == me).map(|e| e.by);
-        let mine: Vec<(Hash, Option<DeviceId>)> = self.st.pairings.iter().filter(|p| p.role == Role::New).filter_map(|p| Some((p.transcript?, p.approver))).collect();
-        let frozen_elsewhere = added_by.is_some() && !mine.is_empty() && !chain.transcripts.get(&me).is_some_and(|t| mine.iter().any(|(m, a)| m == t && *a == added_by));
-        if frozen_elsewhere && self.st.pairings.iter().any(|p| p.role == Role::New && !p.broken && !p.done && p.transcript.is_some()) {
-            // A pairing of its own is still under way with another transcript: that one decides.
-            return;
-        }
+        // The log decides (A15): whatever pairing this file still holds (a copy of the disk may hold another's) is over.
         self.st.chain = Some(chain);
         for p in self.st.pairings.iter_mut().filter(|p| p.role == Role::New) {
             p.done = true;
@@ -515,7 +536,7 @@ impl Engine {
         let mine = self.st.own_genesis.iter().chain(self.st.older_geneses.iter()).find(|(g, _)| view.genesis == Some(g.hash(&self.ctx))).cloned();
         let Some((g, ring)) = mine else { return Ok(false) };
         let mut chain = Chain::start(&self.ctx, &g).map_err(|_| Fail::Refused("invalid_entry".into()))?;
-        let rest = srv.log(Some(0))?;
+        let rest = srv.log(Some(0), self.kept_mark)?;
         if chain.extend_all(Some(&chain.genesis.clone()), &rest.entries).is_err() {
             return Ok(false);
         }
@@ -534,6 +555,8 @@ impl Engine {
             next_seq: keep.next_seq,
             consumed: keep.consumed,
             restored_at: keep.restored_at,
+            mark: keep.mark,
+            cloned: keep.cloned,
             server_now: keep.server_now,
             heard_local: keep.heard_local,
             log_exists: true,
@@ -656,7 +679,8 @@ impl Engine {
     /// even a deletion or an expired one) and nothing waits for. A local copy older than what was merged is never written back
     /// over it. Whether it was queued.
     pub fn seed(&mut self, op_id: &str, kind: &str, source: &str, body: Value, ttl_ms: u64, _now: u64) -> Result<bool, Fail> {
-        if self.known(kind, source) || self.st.outbox.iter().any(|p| p.kind == kind && p.source == source) {
+        let waits = |p: &Pending| p.kind == kind && p.source == source;
+        if self.known(kind, source) || self.st.outbox.iter().any(waits) || self.st.parked.iter().any(|(p, why)| why == "mailbox_full" && waits(p)) {
             return Ok(false);
         }
         self.queue(op_id, kind, source, body, false, ttl_ms, true).map(|_| true)
@@ -684,12 +708,19 @@ impl Engine {
         if self.st.outbox.iter().any(has) || self.st.parked.iter().any(|(p, _)| has(p)) || self.st.sent.iter().any(|s| s == op_id) {
             return Ok(());
         }
-        let before = self.st.outbox.clone();
+        let before = (self.st.outbox.clone(), self.st.parked.clone());
         let ttl_ms = ttl_ms.min(TTL_MOST);
         let op = Pending { op_id: op_id.into(), kind: kind.into(), source: source.into(), body, deleted, ttl_ms, merged: Vec::new(), seq: None, seed, doubtful: false };
         // Too large to ever be sent: refused now, to the caller (never a stuck head of the queue: B8).
         if serde_json::to_vec(&op.record()).map_or(true, |b| b.len() + 64 > crate::wire::MAX_ITEM) {
             return Err(Fail::Refused("item_too_large".into()));
+        }
+        // One pending operation per item across everything that waits (B8 of VERIFY5): an earlier change of this item parked
+        // for want of room is taken back into the queue and this one is applied over it, so the older can never land after it.
+        if let Some(j) = self.st.parked.iter().position(|(p, why)| why == "mailbox_full" && p.kind == kind && p.source == source) {
+            let (mut old, _) = self.st.parked.remove(j);
+            old.seq = None;
+            self.st.outbox.push(old);
         }
         match self.st.outbox.iter().position(|p| p.kind == kind && p.source == source) {
             Some(i) => {
@@ -705,13 +736,14 @@ impl Engine {
             }
             None => {
                 if self.st.outbox.len() >= OUTBOX_MOST {
+                    (self.st.outbox, self.st.parked) = before;
                     return Err(Fail::Refused("outbox_full".into()));
                 }
                 self.st.outbox.push(op);
             }
         }
         if let Err(e) = self.persist() {
-            self.st.outbox = before;
+            (self.st.outbox, self.st.parked) = before;
             return Err(e);
         }
         Ok(())
@@ -723,6 +755,10 @@ impl Engine {
         // Never before this file was compared with the server's floor (A26).
         if !self.ready() || !self.floor_checked {
             return Ok(());
+        }
+        // Another copy of this key writes: nothing more from this one (A33).
+        if self.st.cloned {
+            return Err(Fail::Refused("key_cloned".into()));
         }
         // The last journal write failed: kept now, or nothing is sent (A26).
         if self.dirty {
@@ -811,6 +847,11 @@ impl Engine {
                     continue;
                 }
                 // Refused: parked (listed), and the others go on (B8). Never applied, so a later try takes a new sequence.
+                Err(Fail::Refused(code)) if code == "key_cloned" => {
+                    self.st.cloned = true;
+                    self.persist()?;
+                    return Err(Fail::Refused(code));
+                }
                 Err(Fail::Refused(code)) if matches!(code.as_str(), "bad_request" | "item_too_large" | "mailbox_full") => {
                     self.st.outbox.remove(0);
                     self.st.parked.push((op, code));
@@ -844,8 +885,8 @@ impl Engine {
                 return Err(Fail::Refused("item_too_large".into()));
             }
             let item = Item::seal(&self.ctx, &self.key, &chain, &self.ring, &op.kind, &id, slot.version + 1, expires_at, Some(&plain)).map_err(|_| Fail::Refused("no_key".into()))?;
-            // A doubtful operation asks with sequence 1, certainly applied already for a restored file: never written as new.
-            let seq = if op.doubtful { 1 } else { op.seq.unwrap_or(0) };
+            // A doubtful operation only ASKS (sequence 0: its receipt, or nothing written): never written as new (A26, A33).
+            let seq = if op.doubtful { 0 } else { op.seq.unwrap_or(0) };
             match srv.put(slot.version, &item, &op.op_id, seq) {
                 Ok(put) => {
                     if !put.replay {
@@ -933,7 +974,7 @@ impl Engine {
             Err(e) => return Err(e),
         }
         // A first log is there at once; a start over when Orbiters installs it.
-        let view = srv.log(None)?;
+        let view = srv.log(None, self.kept_mark)?;
         self.heard(view.now, now);
         self.check_floor(&view)?;
         self.adopt_own_genesis(srv, &view)?;

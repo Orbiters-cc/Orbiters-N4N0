@@ -152,8 +152,8 @@ macro_rules! fenced {
 }
 
 impl Server for Fenced {
-    fn log(&mut self, after: Option<u64>) -> Result<orbiters_sync::server::LogView, Fail> {
-        fenced!(self, self.inner.log(after))
+    fn log(&mut self, after: Option<u64>, mark: u64) -> Result<orbiters_sync::server::LogView, Fail> {
+        fenced!(self, self.inner.log(after, mark))
     }
     fn append(&mut self, e: &[orbiters_sync::log::Entry], v: &[orbiters_sync::wire::Envelope], p: Option<&[u8; 16]>) -> Result<(), Fail> {
         fenced!(self, self.inner.append(e, v, p))

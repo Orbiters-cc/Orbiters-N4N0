@@ -22,6 +22,11 @@
 //! (i) a start-up value (`Engine::seed`) is accepted only where the mailbox held nothing for its item (never over a later
 //!     deletion or edit); (j) with no fault in the way, a flush leaves nothing waiting behind a refused operation.
 //!
+//! Round 7 (VERIFY5-F) adds: a DISK CLONE — a copy of a device's whole state running beside the original, the same key —,
+//! more than 16 changes parked for want of room (24 items, a mailbox of 3), restores with nothing written since (the file's
+//! mark, A32); and the invariant (m) per writer and item, changes reach the server in the order they were made (a parked
+//! older change never lands after a newer one). A cloned key must be told (`key_cloned`) and that copy stop writing.
+//!
 //! Round 6 (VERIFY4-F) adds: a device's state file RESTORED from an earlier copy (a backup taken at some step, put back
 //! later), a journal write REFUSED without the process stopping (a full disk: the engine goes on), items of mixed sizes under
 //! a byte budget; and the invariants (k) an acknowledged change of an alert is never silently lost — the writer's item ends
@@ -148,8 +153,8 @@ macro_rules! through {
 }
 
 impl Server for Faulty {
-    fn log(&mut self, after: Option<u64>) -> Result<LogView, Fail> {
-        through!(self, self.inner.log(after))
+    fn log(&mut self, after: Option<u64>, mark: u64) -> Result<LogView, Fail> {
+        through!(self, self.inner.log(after, mark))
     }
     fn append(&mut self, e: &[Entry], v: &[Envelope], p: Option<&[u8; 16]>) -> Result<(), Fail> {
         through!(self, self.inner.append(e, v, p))
@@ -216,9 +221,10 @@ enum Action {
     SwitchMidFlight,
     Backup,
     RestoreOld,
+    CloneDisk,
 }
 
-const ACTIONS: [(Action, u64); 22] = [
+const ACTIONS: [(Action, u64); 23] = [
     (Action::Genesis, 1),
     (Action::Pair, 6),
     (Action::Remove, 3),
@@ -241,6 +247,7 @@ const ACTIONS: [(Action, u64); 22] = [
     (Action::SwitchMidFlight, 2),
     (Action::Backup, 2),
     (Action::RestoreOld, 1),
+    (Action::CloneDisk, 1),
 ];
 
 /// One account's engine on one device, its journal's file and its faults.
@@ -344,6 +351,10 @@ struct World {
     /// One broken inside a call (the connection's).
     broken: Arc<Mutex<Option<String>>>,
     restores: usize,
+    /// Items per member written to (4; 24 in an eleventh of the runs, with a mailbox of 3: many parked).
+    sources: u64,
+    /// Keys with more than one live copy (disk clones).
+    cloned_keys: HashSet<[u8; 32]>,
 }
 
 impl World {
@@ -367,7 +378,12 @@ impl World {
         if seed % 7 == 0 {
             srv.set_bytes_most(14_000);
         }
-        World { srv, devices, now: 1_000_000_000, faults, made: HashSet::new(), removals: Vec::new(), steps: 0, next_op: 0, seed, gate_until: 0, seeds: HashSet::new(), violation: None, broken: Arc::new(Mutex::new(None)), restores: 0 }
+        // Many items for a mailbox of 3 in an eleventh: more than 16 changes parked (VERIFY5 B8).
+        if seed % 11 == 0 {
+            let receipts = srv.0.lock().unwrap().receipts_most;
+            srv.set_limits(receipts, 3);
+        }
+        World { srv, devices, now: 1_000_000_000, faults, made: HashSet::new(), removals: Vec::new(), steps: 0, next_op: 0, seed, gate_until: 0, seeds: HashSet::new(), violation: None, broken: Arc::new(Mutex::new(None)), restores: 0, sources: if seed % 11 == 0 { 24 } else { 4 }, cloned_keys: HashSet::new() }
     }
 
     fn local(&self, d: usize) -> u64 {
@@ -521,7 +537,7 @@ impl World {
                 // F12: a watch made and stopped while Orbiters cannot be reached.
                 let ins = self.devices[d].installs.get_mut(&member).unwrap();
                 ins.f.lock().unwrap().down = true;
-                let source = format!("m{member}-s{}", rng.below(4));
+                let source = format!("m{member}-s{}", rng.below(self.sources));
                 self.next_op += 2;
                 let (o1, o2) = (format!("op-model-{}", self.next_op - 1), format!("op-model-{}", self.next_op));
                 let g = self.engine(d).st.chain.as_ref().map(|c| c.genesis);
@@ -583,7 +599,7 @@ impl World {
                     return;
                 }
                 let kind = ["dismissed", "invite", "alert"][rng.below(3) as usize];
-                let source = format!("m{member}-s{}", rng.below(4));
+                let source = format!("m{member}-s{}", rng.below(self.sources));
                 self.next_op += 1;
                 let op = format!("op-model-{}", self.next_op);
                 let body = json!({ "member": member, "n": self.next_op, "seed": true });
@@ -617,6 +633,25 @@ impl World {
                     ins.restart(member);
                 }
             }
+            Action::CloneDisk => {
+                // The whole disk of device d copied to another computer, both running (the same keys: A33).
+                if self.devices.len() >= 5 {
+                    return;
+                }
+                let mut installs = BTreeMap::new();
+                for (m, ins) in &self.devices[d].installs {
+                    let seed = self.seed.wrapping_add(self.steps as u64 * 7 + *m);
+                    let mut copy = Install::new(*m, ins.key, seed);
+                    *copy.disk.lock().unwrap() = ins.disk.lock().unwrap().clone();
+                    copy.applied = ins.applied.clone();
+                    copy.applied_log = ins.applied_log;
+                    copy.restart(*m);
+                    self.cloned_keys.insert(ins.key);
+                    installs.insert(*m, copy);
+                }
+                let (current, skew) = (self.devices[d].current, self.devices[d].skew);
+                self.devices.push(Device { installs, current, skew });
+            }
             Action::SwitchMidFlight => {
                 // A call made under one account; the person switches before its consumer ran; the other account works; then
                 // the first account's consumer runs (as the desktop's actor of the old account must not: it applies into
@@ -641,7 +676,7 @@ impl World {
             return;
         }
         let kind = ["dismissed", "invite", "alert"][rng.below(3) as usize];
-        let source = format!("m{member}-s{}", rng.below(4));
+        let source = format!("m{member}-s{}", rng.below(self.sources));
         self.next_op += 1;
         let op = format!("op-model-{}", self.next_op);
         // Mixed sizes: mostly small, some of a few KB (B8).
@@ -689,6 +724,25 @@ impl World {
                 if !seen.insert((c.member, op.clone())) {
                     return Err(format!("(h) member {}: operation {op} applied twice (again at counter {n})", c.member));
                 }
+            }
+        }
+        // (m) per writer and item, changes reach the server in the order they were made (VERIFY5 B8): a later accepted
+        // version never carries an older change of the same writer — keys with a live copy excepted (two writers, A33).
+        {
+            let cloned: HashSet<orbiters_sync::DeviceId> = self.cloned_keys.iter().map(|k| DeviceKey::from_bytes(k).id()).collect();
+            let mut last: BTreeMap<(u64, [u8; 32], orbiters_sync::DeviceId, String, String), (u64, u64)> = BTreeMap::new();
+            for (c, n, op, item, g) in self.srv.0.lock().unwrap().accepted.iter() {
+                let Some(made) = op.strip_prefix("op-model-").and_then(|x| x.parse::<u64>().ok()) else { continue };
+                if cloned.contains(&item.header.writer) {
+                    continue;
+                }
+                let key = (c.member, *g, item.header.writer, item.header.kind.clone(), item.header.id.clone());
+                if let Some((before, at)) = last.get(&key) {
+                    if made < *before {
+                        return Err(format!("(m) member {}: change {op} (made before op-model-{before}, taken at counter {at}) taken after it, at counter {n}", c.member));
+                    }
+                }
+                last.insert(key, (made, *n));
             }
         }
         // (i) a start-up value is taken only where nothing was stored for its item (B2).
@@ -828,6 +882,10 @@ impl World {
                 if e.st.chain.as_ref().unwrap().head_hash != sc.head_hash {
                     return Err(format!("(d) device {d} member {member} did not reach the log's head"));
                 }
+                // A copy told that another copy of its key writes stops writing (A33): the person sets it up again.
+                if e.cloned() {
+                    continue;
+                }
                 // Parked as `restored` (a restored file's doubtful change, listed) is a legitimate end; nothing else stays.
                 let restored = |op: &str| e.parked().iter().any(|(p, why)| why == "restored" && (p.op_id == op || p.merged.iter().any(|m| m == op)));
                 if !e.st.outbox.is_empty() || e.st.parked.iter().any(|(_, why)| why != "restored") {
@@ -918,6 +976,8 @@ struct Stats {
     restores: usize,
     restored_parked: usize,
     refused_writes: usize,
+    clones_found: usize,
+    copies: usize,
 }
 
 fn run(seed: u64, actions: &[Action], stats: &mut Stats) -> Result<(), String> {
@@ -947,6 +1007,8 @@ fn run(seed: u64, actions: &[Action], stats: &mut Stats) -> Result<(), String> {
     }
     stats.seeds_offered += w.seeds.len();
     stats.restores += w.restores;
+    stats.clones_found += w.srv.clones();
+    stats.copies += w.cloned_keys.len();
     for member in [1u64, 2] {
         for e in w.srv.log_entries(&ctx(member)) {
             stats.ops[e.op as usize] += 1;
@@ -974,6 +1036,9 @@ fn the_model_holds_under_thousands_of_schedules() {
     };
     let mut stats = Stats::default();
     for seed in &seeds {
+        if std::env::var("MODEL_SEEDLOG").is_ok() {
+            eprintln!("seed {seed}");
+        }
         let actions = schedule(*seed, len);
         if let Err(e) = run(*seed, &actions, &mut stats) {
             let mut short = actions.len();
@@ -988,8 +1053,8 @@ fn the_model_holds_under_thousands_of_schedules() {
     }
     let s = &stats;
     println!(
-        "model: {} runs ({} with faults), {} steps; crashes {}; items accepted {}; log entries genesis {} add {} remove {} leave {} rekey {}; devices stopped {}, removed {}; live items at the end {}; start-up values offered {} taken {}; late retries refused by sequence {}; full-mailbox refusals {}; files restored from a copy {}, their changes left listed as restored {}; journal writes refused {}",
-        s.runs, s.faulty, s.steps, s.crashes, s.accepted, s.ops[0], s.ops[1], s.ops[2], s.ops[3], s.ops[4], s.stopped, s.removed, s.items, s.seeds_offered, s.seeds_taken, s.seq_replays, s.full_refusals, s.restores, s.restored_parked, s.refused_writes
+        "model: {} runs ({} with faults), {} steps; crashes {}; items accepted {}; log entries genesis {} add {} remove {} leave {} rekey {}; devices stopped {}, removed {}; live items at the end {}; start-up values offered {} taken {}; late retries refused by sequence {}; full-mailbox refusals {}; files restored from a copy {}, their changes left listed as restored {}; journal writes refused {}; disk clones {} (writes refused as another copy's {})",
+        s.runs, s.faulty, s.steps, s.crashes, s.accepted, s.ops[0], s.ops[1], s.ops[2], s.ops[3], s.ops[4], s.stopped, s.removed, s.items, s.seeds_offered, s.seeds_taken, s.seq_replays, s.full_refusals, s.restores, s.restored_parked, s.refused_writes, s.copies, s.clones_found
     );
     assert!(s.ops[1] * 2 > s.runs && s.ops[2] > 0 && s.ops[3] > 0 && s.ops[4] > 0 && (s.crashes > 0 || s.faulty == 0), "the schedules do not exercise the protocol");
 }

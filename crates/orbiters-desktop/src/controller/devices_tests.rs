@@ -82,8 +82,8 @@ macro_rules! slow {
 }
 
 impl Server for Slow {
-    fn log(&mut self, after: Option<u64>) -> Result<orbiters_sync::server::LogView, Fail> {
-        slow!(self, "log", self.conn.log(after))
+    fn log(&mut self, after: Option<u64>, mark: u64) -> Result<orbiters_sync::server::LogView, Fail> {
+        slow!(self, "log", self.conn.log(after, mark))
     }
     fn append(&mut self, e: &[orbiters_sync::log::Entry], v: &[orbiters_sync::wire::Envelope], p: Option<&[u8; 16]>) -> Result<(), Fail> {
         slow!(self, "append", self.conn.append(e, v, p))
@@ -127,8 +127,8 @@ impl Link for Slow {
 }
 
 impl Server for Flaky {
-    fn log(&mut self, after: Option<u64>) -> Result<orbiters_sync::server::LogView, Fail> {
-        up!(self, self.conn.log(after))
+    fn log(&mut self, after: Option<u64>, mark: u64) -> Result<orbiters_sync::server::LogView, Fail> {
+        up!(self, self.conn.log(after, mark))
     }
     fn append(&mut self, e: &[orbiters_sync::log::Entry], v: &[orbiters_sync::wire::Envelope], p: Option<&[u8; 16]>) -> Result<(), Fail> {
         up!(self, self.conn.append(e, v, p))

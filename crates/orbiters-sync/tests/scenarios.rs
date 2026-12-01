@@ -158,7 +158,7 @@ fn add_before_same_code_strands_nobody() {
 fn a_rolled_back_or_forked_log_stops_a_device_and_keeps_its_data() {
     struct Old(orbiters_sync::mem::Conn, LogView);
     impl Server for Old {
-        fn log(&mut self, _: Option<u64>) -> Result<LogView, orbiters_sync::server::Fail> {
+        fn log(&mut self, _: Option<u64>, _: u64) -> Result<LogView, orbiters_sync::server::Fail> {
             Ok(self.1.clone())
         }
         fn append(&mut self, a: &[orbiters_sync::log::Entry], b: &[orbiters_sync::wire::Envelope], c: Option<&[u8; 16]>) -> Result<(), orbiters_sync::server::Fail> {
@@ -201,7 +201,7 @@ fn a_rolled_back_or_forked_log_stops_a_device_and_keeps_its_data() {
     b.sync(&srv, now);
     assert_eq!(b.e.records("dismissed").len(), 1);
     // The server now shows the log as it was before b was added (a rollback): b stops, keeps its data.
-    let old = LogView { genesis: srv.chain(&ctx()).map(|c| c.genesis), entries: srv.log_entries(&ctx())[..1].to_vec(), pending_reset: None, now: 0, floor: None };
+    let old = LogView { genesis: srv.chain(&ctx()).map(|c| c.genesis), entries: srv.log_entries(&ctx())[..1].to_vec(), pending_reset: None, now: 0, floor: None, mark: None };
     let mut rolled = Old(b.conn(&srv), LogView { entries: old.entries[1..].to_vec(), ..old.clone() });
     // Asked from b's head (seq 1), an empty answer is no rollback; one showing a different entry at a seq b holds is.
     b.e.sync(&mut rolled, now).unwrap();
@@ -507,8 +507,8 @@ fn a_capability_answer_that_says_neither_yes_nor_no_is_not_known() {
 fn a_late_retry_across_a_start_over_is_never_applied_twice() {
     struct LoseOnce(orbiters_sync::mem::Conn, bool);
     impl Server for LoseOnce {
-        fn log(&mut self, a: Option<u64>) -> Result<LogView, orbiters_sync::server::Fail> {
-            self.0.log(a)
+        fn log(&mut self, a: Option<u64>, m: u64) -> Result<LogView, orbiters_sync::server::Fail> {
+            self.0.log(a, m)
         }
         fn append(&mut self, e: &[orbiters_sync::log::Entry], v: &[orbiters_sync::wire::Envelope], p: Option<&[u8; 16]>) -> Result<(), orbiters_sync::server::Fail> {
             self.0.append(e, v, p)
@@ -566,4 +566,83 @@ fn a_late_retry_across_a_start_over_is_never_applied_twice() {
     a.e.flush(&mut a.conn(&srv), now + 1).unwrap();
     let times = srv.0.lock().unwrap().accepted.iter().filter(|x| x.2 == "op-test-x1").count();
     assert_eq!(times, 1, "applied once");
+}
+
+/// VERIFY5 B4: two live copies of one device key (a cloned disk, or a restored backup running beside the original) gave the
+/// same sequence to different changes; the second was answered "replay" and lost silently. The server now binds a sequence
+/// to the first operation that used it: the copy is told (`key_cloned`), writes nothing more, and the person sets it up again.
+#[test]
+fn a_second_copy_of_a_device_key_is_told_and_writes_nothing_more() {
+    let srv = MemServer::default();
+    let now = 1_000_000;
+    let key = *DeviceKey::generate().to_bytes();
+    let mut a = first_with(&srv, now, DeviceKey::from_bytes(&key));
+    let mut b = Dev::new();
+    pair(&srv, &mut a, &mut b, now, false);
+    a.sync(&srv, now);
+    let mut copy = Dev { e: Engine::new(ctx(), DeviceKey::from_bytes(&key), a.e.st.clone()) };
+    copy.sync(&srv, now);
+    alert(&mut a, &srv, "op-test-c1", "s1", json!({ "n": 1 }), now);
+    copy.e.write("op-test-c2", "alert", "s2", json!({ "n": 2 }), false, 3_600_000, now).unwrap();
+    let r = copy.e.flush(&mut copy.conn(&srv), now);
+    assert!(matches!(r, Err(orbiters_sync::server::Fail::Refused(ref c)) if c == "key_cloned"), "{r:?}");
+    assert!(copy.e.cloned());
+    assert!(copy.e.flush(&mut copy.conn(&srv), now).is_err(), "nothing more from this copy");
+    b.sync(&srv, now + 1);
+    assert_eq!(b.e.record("alert", "s1").unwrap().body["n"], 1, "the original's change arrived");
+}
+
+/// VERIFY5 B4: a backup holding a queued alert change; the other PC wrote the same value, so the later state consumed it with
+/// no write at all (the floor did not move); the other PC then deleted the alert; the backup is restored. The file's MARK,
+/// told to the server at every read, says it is older: its queued change is only asked about, never written over the deletion.
+#[test]
+fn a_restored_file_with_nothing_written_since_is_known_by_its_mark() {
+    let srv = MemServer::default();
+    let now = 1_000_000;
+    let key = *DeviceKey::generate().to_bytes();
+    let mut a = first_with(&srv, now, DeviceKey::from_bytes(&key));
+    let mut b = Dev::new();
+    pair(&srv, &mut a, &mut b, now, false);
+    a.sync(&srv, now);
+    a.e.write("op-test-m1", "alert", "s1", json!({ "n": 7 }), false, 3_600_000, now).unwrap();
+    let copy = a.e.st.clone();
+    alert(&mut b, &srv, "op-test-m2", "s1", json!({ "n": 7 }), now);
+    a.sync(&srv, now + 1);
+    a.e.flush(&mut a.conn(&srv), now + 1).unwrap();
+    assert!(a.e.st.outbox.is_empty(), "consumed with no write (the same value)");
+    a.sync(&srv, now + 2);
+    b.sync(&srv, now + 2);
+    b.e.write("op-test-m3", "alert", "s1", json!({}), true, 3_600_000, now + 2).unwrap();
+    b.e.flush(&mut b.conn(&srv), now + 2).unwrap();
+    let mut r = Dev { e: Engine::new(ctx(), DeviceKey::from_bytes(&key), copy) };
+    r.sync(&srv, now + 3);
+    r.e.flush(&mut r.conn(&srv), now + 3).unwrap();
+    b.sync(&srv, now + 4);
+    assert!(b.e.record("alert", "s1").unwrap().deleted, "the deletion stands");
+    assert_eq!(r.e.parked().iter().map(|(p, why)| (p.source.as_str(), why.as_str())).collect::<Vec<_>>(), [("s1", "restored")]);
+}
+
+/// VERIFY5 B8: with more than 16 changes parked for want of room, an older creation of an alert outside the first 16 could be
+/// sent after its newer removal. A change now takes in any parked change of the same item: one pending change per item.
+#[test]
+fn more_than_16_parked_never_land_an_older_change_after_a_newer_one() {
+    let srv = MemServer::default();
+    let now = 1_000_000;
+    let mut a = first(&srv, now);
+    srv.set_limits(0, 1);
+    let mut c = a.conn(&srv);
+    for i in 0..20 {
+        a.e.write(&format!("op-test-p{i:02}"), "alert", &format!("p{i}"), json!({ "n": i }), false, 3_600_000, now).unwrap();
+    }
+    a.e.flush(&mut c, now).unwrap();
+    assert!(a.e.parked().len() >= 19);
+    // The person removes the 18th.
+    a.e.write("op-test-p17-gone", "alert", "p17", json!({}), true, 3_600_000, now).unwrap();
+    srv.set_limits(0, 0);
+    for _ in 0..3 {
+        a.e.flush(&mut c, now).unwrap();
+    }
+    a.sync(&srv, now + 1);
+    assert!(a.e.record("alert", "p17").is_none_or(|r| r.deleted), "the removal stands");
+    assert!(a.e.parked().is_empty() && a.e.st.outbox.is_empty());
 }

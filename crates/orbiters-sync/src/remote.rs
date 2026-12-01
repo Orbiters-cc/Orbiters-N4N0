@@ -130,8 +130,8 @@ fn step_name(step: &Step) -> (&'static str, Value) {
 }
 
 impl<T: Transport> Server for Remote<T> {
-    fn log(&mut self, after: Option<u64>) -> Result<LogView, Fail> {
-        let q = after.map_or(String::new(), |a| format!("?after={a}"));
+    fn log(&mut self, after: Option<u64>, mark: u64) -> Result<LogView, Fail> {
+        let q = after.map_or(format!("?mark={mark}"), |a| format!("?after={a}&mark={mark}"));
         self.call("GET", &format!("/log{q}"), None)
     }
 

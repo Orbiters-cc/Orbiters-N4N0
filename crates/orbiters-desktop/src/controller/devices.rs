@@ -680,6 +680,10 @@ impl Actor {
             let wake: crate::device_link::Wake = Arc::new(move |m| {
                 let _ = tx.locked().send(Msg::Link(m));
             });
+            // A share made after Orbiters said yes (and nothing in doubt since) starts with that yes (round 5).
+            if self.capable == Some(true) && !self.doubt {
+                share.capable_now();
+            }
             self.direct = crate::device_link::AccountLink::start(&self.engine, wake, share.handlers());
             if let Some(direct) = &self.direct {
                 share.attach(direct.background(), direct.watch(), direct.relays_off());
@@ -843,12 +847,22 @@ impl Actor {
         if !matches!(f, Fail::Refused(c) if c == "not_found" || c == "gate") {
             return false;
         }
+        // The capability is in doubt from here until Orbiters answers: the VRChat share's authorization ends first (round 5,
+        // blocker 4: every transition to an unknown capability).
+        if let Some(share) = &self.share {
+            share.deauthorize();
+        }
         match self.link.capable() {
             Ok(false) => {
                 self.withdraw();
                 true
             }
-            Ok(true) => false,
+            Ok(true) => {
+                if let Some(share) = &self.share {
+                    share.capable_now();
+                }
+                false
+            }
             // Not known: nothing new applied, nothing done outside, until it says yes (fail closed, B5).
             Err(_) => {
                 self.doubt = true;
@@ -888,11 +902,19 @@ impl Actor {
         let now = self.now();
         // Asked at the start, hourly, after every reconnect, and at every turn while in doubt (B5).
         if self.capable.is_none() || self.doubt || now.saturating_sub(self.capable_at) > CAPABILITY_EVERY_MS {
+            // Asked again (at the start, hourly, after a reconnect, in doubt): the VRChat share's authorization ends until the
+            // yes (round 5, blocker 4).
+            if let Some(share) = &self.share {
+                share.deauthorize();
+            }
             match self.link.capable() {
                 Ok(true) => {
                     self.capable = Some(true);
                     self.capable_at = now;
                     self.doubt = false;
+                    if let Some(share) = &self.share {
+                        share.capable_now();
+                    }
                 }
                 Ok(false) => {
                     self.withdraw();

@@ -68,6 +68,8 @@ pub struct State {
     /// Every item version ever accepted, by member, with its counter, operation id and the log's genesis then: the model
     /// test's ground truth.
     pub accepted: Vec<(Ctx, u64, String, Item, Hash)>,
+    /// The server's time when each of `accepted` was taken (the lease test judges lapses by it).
+    pub accepted_at: Vec<u64>,
     /// Test knobs (0: the protocol's numbers): how many receipts a member keeps, how many live items its mailbox takes.
     pub receipts_most: usize,
     pub items_most: usize,
@@ -417,6 +419,7 @@ impl Server for Conn {
             m.receipts.remove(0);
         }
         s.accepted.push((ctx, c, op.to_string(), item.clone(), genesis));
+        s.accepted_at.push(now);
         Ok(Put { counter: c, replay: false, floor: seq })
     }
 

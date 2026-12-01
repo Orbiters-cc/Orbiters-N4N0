@@ -305,6 +305,82 @@ impl Engine {
         }
     }
 
+    /// ONE compare-and-set of an item on the version this device last read (`expected`), with no merging and no retry: what a
+    /// lease needs (A37: a claim, a renewal or a goodbye never lands over a write it did not see). Ok(true): written. Ok(false):
+    /// the item changed meanwhile (what is stored now is read into the slot): the caller reads again and decides. An error: the
+    /// outcome is not known — the caller reads again (sync) before anything else; a later try is a new operation with a new
+    /// sequence, judged on what it then reads. Kept in the journal before it leaves, like every write (A26).
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_if(&mut self, srv: &mut dyn Server, kind: &str, source: &str, body: Value, deleted: bool, ttl_ms: u64, expected: u64, now: u64) -> Result<bool, Fail> {
+        if !self.ready() || !self.floor_checked {
+            return Err(Fail::Refused("not_ready".into()));
+        }
+        if self.st.cloned {
+            return Err(Fail::Refused("key_cloned".into()));
+        }
+        // A change of the same item waiting in the queue would be applied over this one later: not mixed.
+        let waits = |p: &Pending| p.kind == kind && p.source == source;
+        if self.st.outbox.iter().any(waits) || self.st.parked.iter().any(|(p, why)| why == "mailbox_full" && waits(p)) {
+            return Err(Fail::Refused("pending".into()));
+        }
+        if self.dirty {
+            self.persist()?;
+        }
+        let chain = self.st.chain.clone().expect("member");
+        let id = item_id(&self.ring, kind, source).ok_or(Fail::Refused("no_key".into()))?;
+        let k = slot_key(kind, &id);
+        let slot = self.st.slots.get(&k).cloned().unwrap_or_default();
+        if slot.version != expected {
+            return Ok(false);
+        }
+        let record = Record { v: 1, source: source.into(), deleted, body };
+        let plain = serde_json::to_vec(&record).unwrap_or_default();
+        if plain.len() + 40 > crate::wire::MAX_ITEM {
+            return Err(Fail::Refused("item_too_large".into()));
+        }
+        let expires_at = self.time(now).saturating_add(ttl_ms.min(TTL_MOST));
+        let item = Item::seal(&self.ctx, &self.key, &chain, &self.ring, kind, &id, expected + 1, expires_at, Some(&plain)).map_err(|_| Fail::Refused("no_key".into()))?;
+        self.st.next_seq += 1;
+        if let Err(e) = self.persist() {
+            self.st.next_seq -= 1;
+            return Err(e);
+        }
+        match srv.put(expected, &item, &Engine::op_id(), self.st.next_seq) {
+            Ok(put) if !put.replay => {
+                self.st.effects.push(Change { kind: kind.into(), id: id.clone(), record: Some(record.clone()) });
+                self.st.slots.insert(k, Slot { version: expected + 1, counter: put.counter.max(slot.counter), record: Some(record), expires_at, writer: Some(self.key.id()) });
+                self.persist()?;
+                Ok(true)
+            }
+            Ok(_) => {
+                self.full_due = true;
+                Ok(false)
+            }
+            Err(Fail::Conflict(stored)) => {
+                let stored = stored.filter(|s| s.header.kind == kind && s.header.id == id);
+                if let Some(s) = stored {
+                    if let Verdict::Valid(plain) = s.judge(&chain, &self.ring) {
+                        let record = plain.and_then(|p| serde_json::from_slice::<Record>(&p).ok()).filter(|_| s.header.expires_at > self.time(now));
+                        if record != slot.record {
+                            self.st.effects.push(Change { kind: kind.into(), id: id.clone(), record: record.clone() });
+                        }
+                        self.st.slots.insert(k, Slot { version: s.header.version, counter: slot.counter, record, expires_at: s.header.expires_at, writer: Some(s.header.writer) });
+                        self.persist()?;
+                    } else {
+                        self.full_due = true;
+                    }
+                }
+                Ok(false)
+            }
+            Err(Fail::Refused(code)) if code == "key_cloned" => {
+                self.st.cloned = true;
+                self.persist()?;
+                Err(Fail::Refused(code))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// Another copy of this device's key writes too: this one writes nothing more (A33).
     pub fn cloned(&self) -> bool {
         self.st.cloned

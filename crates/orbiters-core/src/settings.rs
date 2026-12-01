@@ -131,6 +131,10 @@ pub struct DevicesSettings {
     /// is on): off until chosen, a setting of each device.
     #[serde(default)]
     pub keep_copies: bool,
+    /// What the person dismissed on another of their devices is hidden AT VRCHAT by this one too (round 6 of stream F: off by
+    /// default; off, it is hidden in Orbiters on every device and nothing is sent to VRChat by a device where nobody acted).
+    #[serde(default)]
+    pub hide_at_vrchat: bool,
 }
 
 /// Who may change this player's avatar with an avatar gun (contracts `Docs/avatar-gun.md`, `avatar_gun.allow`).

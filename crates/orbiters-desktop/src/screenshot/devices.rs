@@ -48,6 +48,10 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     // What Orbiters refused, said with what it is (B8), and changes from the other devices waiting here (B3).
     let parked = |kind: &str, why: &str| crate::devices::Parked { kind: kind.into(), why: why.into() };
     let parked = vec![parked("alert", "mailbox_full"), parked("invite", "mailbox_full"), parked("device", "item_too_large"), parked("dismissed", "mailbox_full"), parked("alert", "mailbox_full"), parked("link", "bad_request")];
+    // Round 6: the switch for hiding at VRChat what was dismissed on another device (off by default), the "checking" note while
+    // it is not known whether Orbiters still offers it, and a change of a restored copy listed.
+    let restored = vec![crate::devices::Parked { kind: "alert".into(), why: "restored".into() }];
+    scenarios.push(scene("devices-checking", true, Status { devices: vec![laptop()], parked: restored, checking: true, held_back: 1, ..status(State::Member) }));
     scenarios.push(scene("devices-parked", true, Status { devices: vec![laptop()], not_synced: 7, parked, held_back: 2, ..status(State::Member) }));
     let reset = ResetView { name: "Unknown PC".into(), short_id: "Xq3v9A".into(), effective_at: 1_796_126_400_000, own: false, genesis: "g".into() };
     scenarios.push(scene("devices-reset", true, Status { devices: vec![laptop()], reset: Some(reset), ..status(State::Member) }));

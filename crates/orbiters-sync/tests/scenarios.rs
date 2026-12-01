@@ -201,7 +201,7 @@ fn a_rolled_back_or_forked_log_stops_a_device_and_keeps_its_data() {
     b.sync(&srv, now);
     assert_eq!(b.e.records("dismissed").len(), 1);
     // The server now shows the log as it was before b was added (a rollback): b stops, keeps its data.
-    let old = LogView { genesis: srv.chain(&ctx()).map(|c| c.genesis), entries: srv.log_entries(&ctx())[..1].to_vec(), pending_reset: None, now: 0 };
+    let old = LogView { genesis: srv.chain(&ctx()).map(|c| c.genesis), entries: srv.log_entries(&ctx())[..1].to_vec(), pending_reset: None, now: 0, floor: None };
     let mut rolled = Old(b.conn(&srv), LogView { entries: old.entries[1..].to_vec(), ..old.clone() });
     // Asked from b's head (seq 1), an empty answer is no rollback; one showing a different entry at a seq b holds is.
     b.e.sync(&mut rolled, now).unwrap();
@@ -321,6 +321,7 @@ fn a_late_retry_whose_receipt_is_gone_never_overwrites_a_later_edit() {
     }
     // a starts again from its file and sends the very same operation again.
     let mut again = Dev { e: Engine::new(ctx(), DeviceKey::from_bytes(&key), before) };
+    again.sync(&srv, now + 3);
     again.e.flush(&mut again.conn(&srv), now + 3).unwrap();
     assert!(again.e.st.outbox.is_empty());
     again.sync(&srv, now + 4);
@@ -387,4 +388,182 @@ fn a_start_up_value_never_overwrites_a_deletion() {
     assert_eq!(a.e.record("alert", "s2").unwrap().body["n"], 9, "what nobody had is filled");
     // Known now: a second start-up seeds nothing.
     assert!(!b.e.seed("seed-test-3", "alert", "s1", json!({ "n": 1 }), 3_600_000, now + 2).unwrap());
+}
+
+fn alert(d: &mut Dev, srv: &MemServer, op: &str, source: &str, body: serde_json::Value, now: u64) {
+    d.e.write(op, "alert", source, body, false, 3_600_000, now).unwrap();
+    d.e.flush(&mut d.conn(srv), now).unwrap();
+}
+
+/// B4 (VERIFY4): the same PC's state file restored from an earlier copy. Round 5 gave its next change a sequence the server
+/// had already applied (for the lost later state), was answered "replay" and counted it as sent: new changes vanished. Now
+/// the first read compares the file with the server's floor: what the old file still had to send is asked about only (taken
+/// if the server has its receipt, else parked as `restored`, never written as new), and new changes take sequences above
+/// the floor.
+#[test]
+fn a_device_file_restored_from_an_earlier_copy_loses_no_new_change_and_replays_no_old_one() {
+    for receipts in [0, 1] {
+        let srv = MemServer::default();
+        srv.set_limits(receipts, 0);
+        let now = 1_000_000;
+        let key = *DeviceKey::generate().to_bytes();
+        let mut a = first_with(&srv, now, DeviceKey::from_bytes(&key));
+        let mut b = Dev::new();
+        pair(&srv, &mut a, &mut b, now, false);
+        alert(&mut a, &srv, "op-test-r1", "s1", json!({ "n": 1 }), now);
+        // The copy is taken while a change waits.
+        a.e.write("op-test-r2", "alert", "s4", json!({ "n": 10 }), false, 3_600_000, now).unwrap();
+        let copy = a.e.st.clone();
+        // The later state sends it and more; then the PC is restored from the copy.
+        a.e.flush(&mut a.conn(&srv), now).unwrap();
+        alert(&mut a, &srv, "op-test-r3", "s1", json!({ "n": 3 }), now);
+        b.sync(&srv, now);
+        alert(&mut b, &srv, "op-test-r4", "s4", json!({ "n": 11 }), now);
+        let mut r = Dev { e: Engine::new(ctx(), DeviceKey::from_bytes(&key), copy) };
+        r.sync(&srv, now + 1);
+        alert(&mut r, &srv, "op-test-r5", "s5", json!({ "n": 20 }), now + 1);
+        r.e.flush(&mut r.conn(&srv), now + 1).unwrap();
+        r.sync(&srv, now + 2);
+        b.sync(&srv, now + 2);
+        assert_eq!(b.e.record("alert", "s5").map(|x| x.body["n"].clone()), Some(json!(20)), "the new change arrives (receipts {receipts})");
+        assert_eq!(b.e.record("alert", "s1").unwrap().body["n"], 3, "nothing older written over it");
+        assert!(r.e.st.outbox.is_empty());
+        let parked: Vec<_> = r.e.parked().iter().map(|(p, why)| (p.source.as_str(), why.as_str())).collect();
+        if receipts == 0 {
+            assert!(parked.is_empty(), "its receipt says it was applied: delivered");
+        } else {
+            assert_eq!(parked, [("s4", "restored")], "no receipt left: listed, not written again");
+        }
+        assert_eq!(b.e.record("alert", "s4").unwrap().body["n"], 11, "the old change never written over the later one");
+    }
+}
+
+/// B4 (VERIFY4): a sequence must be in the journal before the write leaves. Round 5 set it in memory, and when that journal
+/// write failed a second flush in the same turn sent it anyway.
+#[test]
+fn a_sequence_is_never_sent_before_it_is_kept() {
+    let srv = MemServer::default();
+    let now = 1_000_000;
+    let mut a = first(&srv, now);
+    let refuse = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let r2 = refuse.clone();
+    a.e.set_journal(move |_: &State| if r2.load(std::sync::atomic::Ordering::SeqCst) { Err(orbiters_sync::server::Fail::Stopped) } else { Ok(()) });
+    a.e.write("op-test-k1", "alert", "s1", json!({ "n": 1 }), false, 3_600_000, now).unwrap();
+    refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+    let sent = srv.0.lock().unwrap().accepted.len();
+    assert!(a.e.flush(&mut a.conn(&srv), now).is_err());
+    assert!(a.e.flush(&mut a.conn(&srv), now).is_err());
+    assert_eq!(srv.0.lock().unwrap().accepted.len(), sent, "nothing reached the server while the disk refused");
+    assert_eq!(a.e.st.outbox[0].seq, None, "the sequence taken back");
+    refuse.store(false, std::sync::atomic::Ordering::SeqCst);
+    a.e.flush(&mut a.conn(&srv), now).unwrap();
+    assert_eq!(srv.0.lock().unwrap().accepted.len(), sent + 1);
+}
+
+/// B8 (VERIFY4): parked writes of mixed sizes. A large one parked first used to set "full" for the flush, and a small one
+/// behind it was put back without asking, every flush, though it fitted. Now each gets its turn.
+#[test]
+fn parked_writes_of_mixed_sizes_each_get_their_turn() {
+    let srv = MemServer::default();
+    let now = 1_000_000;
+    let mut a = first(&srv, now);
+    alert(&mut a, &srv, "op-test-m1", "w", json!({ "t": "x".repeat(2000) }), now);
+    let live: usize = srv.stored(&ctx()).iter().map(|i| i.ciphertext.len()).sum();
+    srv.set_bytes_most(live);
+    alert(&mut a, &srv, "op-test-m2", "large", json!({ "t": "y".repeat(8000) }), now);
+    alert(&mut a, &srv, "op-test-m3", "small", json!({ "t": "z".repeat(300) }), now);
+    let mut parked: Vec<_> = a.e.parked().iter().map(|(p, _)| p.source.as_str()).collect();
+    parked.sort();
+    assert_eq!(parked, ["large", "small"]);
+    // Room for the small one only: the large item replaced by a small value.
+    alert(&mut a, &srv, "op-test-m4", "w", json!({ "t": "x" }), now);
+    a.e.flush(&mut a.conn(&srv), now).unwrap();
+    a.sync(&srv, now + 1);
+    assert_eq!(a.e.record("alert", "small").map(|r| r.body["t"].as_str().unwrap().len()), Some(300), "the small one went");
+    assert_eq!(a.e.parked().iter().map(|(p, why)| (p.source.as_str(), why.as_str())).collect::<Vec<_>>(), [("large", "mailbox_full")]);
+}
+
+/// VERIFY4 B5: a success answer of the capability that does not say yes or no was taken for "no" (and cached an hour). It is
+/// now "not known" (asked again), never a no.
+#[test]
+fn a_capability_answer_that_says_neither_yes_nor_no_is_not_known() {
+    struct Answer(&'static [u8]);
+    impl orbiters_sync::remote::Transport for Answer {
+        fn call(&self, _: &str, _: &str, _: &[(&str, &str)], _: Option<&[u8]>) -> anyhow::Result<(u16, Vec<u8>)> {
+            Ok((200, self.0.to_vec()))
+        }
+    }
+    let key = || DeviceKey::generate();
+    assert!(orbiters_sync::remote::Remote::new(Answer(b"{}"), key()).capable().is_err());
+    assert!(orbiters_sync::remote::Remote::new(Answer(b"<html>"), key()).capable().is_err());
+    assert_eq!(orbiters_sync::remote::Remote::new(Answer(br#"{"enabled":false}"#), key()).capable().ok(), Some(false));
+    assert_eq!(orbiters_sync::remote::Remote::new(Answer(br#"{"enabled":true}"#), key()).capable().ok(), Some(true));
+}
+
+/// A late retry across a start over made by the same device (model test, seed 9321): its answer was lost, its receipt
+/// evicted, then the device started over (a new log) and sent it again. The server keeps the installing device's sequence at
+/// a new log, so it is a replay, never applied a second time.
+#[test]
+fn a_late_retry_across_a_start_over_is_never_applied_twice() {
+    struct LoseOnce(orbiters_sync::mem::Conn, bool);
+    impl Server for LoseOnce {
+        fn log(&mut self, a: Option<u64>) -> Result<LogView, orbiters_sync::server::Fail> {
+            self.0.log(a)
+        }
+        fn append(&mut self, e: &[orbiters_sync::log::Entry], v: &[orbiters_sync::wire::Envelope], p: Option<&[u8; 16]>) -> Result<(), orbiters_sync::server::Fail> {
+            self.0.append(e, v, p)
+        }
+        fn genesis(&mut self, e: &orbiters_sync::log::Entry, v: &orbiters_sync::wire::Envelope, op: GrantOp, c: &str) -> Result<(), orbiters_sync::server::Fail> {
+            self.0.genesis(e, v, op, c)
+        }
+        fn request_code(&mut self, op: GrantOp) -> Result<(), orbiters_sync::server::Fail> {
+            self.0.request_code(op)
+        }
+        fn answer_reset(&mut self, a: bool, g: &[u8; 32], s: &[u8; 64]) -> Result<(), orbiters_sync::server::Fail> {
+            self.0.answer_reset(a, g, s)
+        }
+        fn envelopes(&mut self) -> Result<Vec<orbiters_sync::wire::Envelope>, orbiters_sync::server::Fail> {
+            self.0.envelopes()
+        }
+        fn items(&mut self, after: u64) -> Result<orbiters_sync::server::Page, orbiters_sync::server::Fail> {
+            self.0.items(after)
+        }
+        fn put(&mut self, e: u64, i: &orbiters_sync::wire::Item, op: &str, seq: u64) -> Result<orbiters_sync::server::Put, orbiters_sync::server::Fail> {
+            let r = self.0.put(e, i, op, seq);
+            if std::mem::take(&mut self.1) {
+                return Err(orbiters_sync::server::Fail::Unreachable); // done, its answer lost
+            }
+            r
+        }
+        fn pairing_open(&mut self, n: &str, p: &str) -> Result<orbiters_sync::pairing::Session, orbiters_sync::server::Fail> {
+            self.0.pairing_open(n, p)
+        }
+        fn pairings(&mut self) -> Result<Vec<orbiters_sync::pairing::Session>, orbiters_sync::server::Fail> {
+            self.0.pairings()
+        }
+        fn pairing_step(&mut self, sid: &[u8; 16], st: orbiters_sync::server::Step) -> Result<(), orbiters_sync::server::Fail> {
+            self.0.pairing_step(sid, st)
+        }
+    }
+    let srv = MemServer::default();
+    srv.set_limits(1, 0);
+    let now = 1_000_000;
+    let mut a = first(&srv, now);
+    let mut b = Dev::new();
+    pair(&srv, &mut a, &mut b, now, false);
+    a.e.write("op-test-x1", "alert", "s1", json!({ "n": 1 }), false, 3_600_000, now).unwrap();
+    assert!(a.e.flush(&mut LoseOnce(a.conn(&srv), true), now).is_err(), "applied, the answer lost");
+    alert(&mut b, &srv, "op-test-x2", "other", json!({ "n": 2 }), now);
+    // a starts over (b says it was a), and sends again what waits.
+    let mut c = a.conn(&srv);
+    a.e.request_code(&mut c, GrantOp::Reset).unwrap();
+    let code = srv.code(&ctx(), GrantOp::Reset, &a.e.id()).unwrap();
+    a.e.genesis(&mut c, GrantOp::Reset, &code, now).unwrap();
+    b.sync(&srv, now);
+    let shown = b.e.st.pending_reset.clone().unwrap();
+    b.e.answer_reset(&mut b.conn(&srv), true, &shown.genesis).unwrap();
+    a.sync(&srv, now + 1);
+    a.e.flush(&mut a.conn(&srv), now + 1).unwrap();
+    let times = srv.0.lock().unwrap().accepted.iter().filter(|x| x.2 == "op-test-x1").count();
+    assert_eq!(times, 1, "applied once");
 }

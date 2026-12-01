@@ -88,7 +88,8 @@ impl<T: Transport> Remote<T> {
     /// Whether the server offers devices to this member (its gate: DESIGN-V2 §1).
     pub fn capable(&self) -> Result<bool, Fail> {
         match self.raw("GET", "/capability", None, false) {
-            Ok(v) => Ok(v["enabled"].as_bool().unwrap_or(false)),
+            // A success that does not say yes or no is not a no (VERIFY4 B5): not known, asked again.
+            Ok(v) => v["enabled"].as_bool().ok_or(Fail::Unreachable),
             Err(Fail::Refused(c)) if c == "not_found" || c == "gate" => Ok(false),
             Err(e) => Err(e),
         }

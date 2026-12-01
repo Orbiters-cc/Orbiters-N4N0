@@ -3747,10 +3747,15 @@ impl Controller {
         if shown.is_some() && !self.launcher_live(account) {
             return;
         }
+        // The Orbiters account this press is made under, taken now and carried to the end (My devices, B1: never the one
+        // signed in by the time VRChat answers).
+        let orbiters = self.devices_who();
         let was_invite = self.view().launcher.invites.iter().any(|i| i.id == id);
         // A copy's invites and requests (VRCX / VRCNext, stream V round 2) are read again from their files: kept put away too.
         let copy = matches!(self.view().launcher.source, Source::Database { .. });
         if self.view().launcher.boops.iter().any(|b| b.id == id) || (copy && was_invite) {
+            // Put away on the member's other devices too (My devices), kept for them BEFORE it is kept here (B3).
+            self.devices_dismissed(id, orbiters.clone());
             // VRChat lists a boop again at each full read: remembered here, so that it does not come back.
             let mut rt = self.launcher.locked();
             let at = now();
@@ -3759,22 +3764,36 @@ impl Controller {
             dismissed.insert(id.to_string(), at);
             save_dismissed(dismissed);
             drop(rt);
-            // Put away on the member's other devices too (My devices).
-            self.devices_dismissed(id);
         }
         self.forget_launcher(|l| {
             l.invites.retain(|i| i.id != id);
             l.boops.retain(|b| b.id != id);
         });
         if was_invite {
-            let at_vrchat = self.launcher_hide_at_vrchat(id, account);
-            // Hidden on the other devices too, and at VRChat by one that has a session when this one had none.
-            self.devices_invite_hidden(id, at_vrchat, account.map(str::to_string));
+            // Hidden on the other devices too, kept for them before VRChat is asked (B3), under the identities of the press (B1);
+            // done at VRChat by another device only where the person switched that on.
+            self.devices_invite_hidden(id, false, account.map(str::to_string), orbiters.clone());
+            if self.launcher_hide_at_vrchat(id, account) {
+                self.devices_invite_hidden(id, true, account.map(str::to_string), orbiters);
+            }
         }
+    }
+
+    /// Whether this computer has a session to hide something at VRChat as `account` (nothing is sent).
+    pub(super) fn launcher_can_hide_at_vrchat(&self, account: &str) -> bool {
+        #[cfg(test)]
+        if HIDE_SPY.with(|s| s.borrow().is_some()) {
+            return true;
+        }
+        self.launcher_sender(Some(account)).is_ok()
     }
 
     /// Hides the invite or request `id` at VRChat (nobody is told), when this computer has a session for `account`. Whether it went.
     pub(super) fn launcher_hide_at_vrchat(&self, id: &str, account: Option<&str>) -> bool {
+        #[cfg(test)]
+        if HIDE_SPY.with(|s| s.borrow_mut().as_mut().map(|v| v.push((id.to_string(), account.unwrap_or_default().to_string()))).is_some()) {
+            return true;
+        }
         match (self.launcher_sender(account), account) {
             (Ok(session), Some(account)) => send_as(&session.client, account, |c| c.hide_notification(id)).is_ok(),
             _ => false,
@@ -3782,8 +3801,9 @@ impl Controller {
     }
 
     /// Boops put away on another of the member's devices (My devices): kept put away here as if done here.
-    pub(super) fn launcher_dismissed_elsewhere(&self, ids: &[String]) {
-        {
+    /// Whether they were kept (the file written): only then does My devices acknowledge them (B3).
+    pub(super) fn launcher_dismissed_elsewhere(&self, ids: &[String]) -> bool {
+        let saved = {
             let mut rt = self.launcher.locked();
             let at = now();
             let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
@@ -3791,9 +3811,10 @@ impl Controller {
             for id in ids {
                 dismissed.entry(id.clone()).or_insert(at);
             }
-            save_dismissed(dismissed);
-        }
+            save_dismissed(dismissed)
+        };
         self.forget_launcher(|l| l.boops.retain(|b| !ids.contains(&b.id)));
+        saved
     }
 
     /// Whether `account` is the one signed in right now (the session, not the list on show). Never waits for what VRChat is being
@@ -3963,13 +3984,18 @@ fn load_dismissed() -> BTreeMap<String, i64> {
     kept
 }
 
-fn save_dismissed(kept: &BTreeMap<String, i64>) {
-    if let (Some(file), Ok(bytes)) = (dismissed_file(), serde_json::to_vec(kept)) {
-        let tmp = file.with_extension("json.tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
-            std::fs::rename(&tmp, &file).or_log("a file could not be moved or copied");
-        }
-    }
+#[cfg(test)]
+thread_local! {
+    /// Tests: a VRChat session that records each hide asked of it (none: no session), on this thread.
+    pub(super) static HIDE_SPY: std::cell::RefCell<Option<Vec<(String, String)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether it was written (tests keep it in memory: always).
+fn save_dismissed(kept: &BTreeMap<String, i64>) -> bool {
+    let Some(file) = dismissed_file() else { return true };
+    let Ok(bytes) = serde_json::to_vec(kept) else { return false };
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &file).map_err(|e| orbiters_core::log_warn!("launcher: the dismissals could not be kept ({e})", e = e)).is_ok() // i18n: not shown (the log)
 }
 
 /// The places of the list: the invites', then the friends' in the list's order.

@@ -65,12 +65,23 @@ pub(super) struct Runtime {
     alerts: u64,
     /// The alert held back, and since when (Unix ms).
     held: Option<(u64, u64)>,
+    /// The snapshot of the list last written (its ticket): an older snapshot is never written after it (My devices, B1).
+    saved: u64,
+}
+
+/// Snapshots of the list are numbered where they are taken (inside the state's update): the file follows the newest.
+static TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(super) fn friend_watch_ticket() -> u64 {
+    TICKET.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 }
 
 #[cfg(test)]
 thread_local! {
     /// Tests: the friend alerts' file refuses to be written (a full disk), on this thread.
     pub(super) static FAIL_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests: how many times the friend alerts' file was written, on this thread.
+    pub(super) static SAVES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// The file the watches are kept in.
@@ -204,17 +215,28 @@ impl Controller {
         self.friend_watch.locked().loaded = true;
     }
 
-    /// Keeps the watches changed here, and tells the member's other devices (My devices).
-    fn friend_watch_save(&self, watches: &[Watch]) {
-        if self.friend_watch_keep(watches).is_err() {
+    /// Keeps the watches changed here, and tells the member's other devices (My devices). The change for the other devices is
+    /// kept FIRST, then this computer's file: a crash between them never leaves the list changed here and the change for the
+    /// others lost (My devices, B3). When it cannot be kept (the disk refused, said), the file waits too and is written once it
+    /// is.
+    fn friend_watch_save(&self, watches: &[Watch], ticket: u64) {
+        if !self.devices_watches(watches) {
+            return;
+        }
+        if self.friend_watch_keep(watches, ticket).is_err() {
             self.notify(super::NoticeKind::Error, tr("Your friend alerts could not be saved on this computer. Free some space: they are saved again with the next change.").to_string());
         }
-        self.devices_watches(watches);
     }
 
-    /// Keeps the watches (as another device changed them: nothing is told back). An error when they could not be written: a
-    /// change from another device is then not acknowledged, and applied (and saved) again later (My devices, B3).
-    pub(super) fn friend_watch_keep(&self, watches: &[Watch]) -> Result<(), String> {
+    /// Keeps a snapshot of the watches (`ticket`: numbered where it was taken), one save at a time: one older than the snapshot
+    /// last written is never written after it (My devices, B1). An error when they could not be written: a change from another
+    /// device is then not acknowledged, and applied (and saved) again later (B3).
+    pub(super) fn friend_watch_keep(&self, watches: &[Watch], ticket: u64) -> Result<(), String> {
+        static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = SAVE.locked();
+        if ticket < self.friend_watch.locked().saved {
+            return Ok(());
+        }
         #[cfg(test)]
         if FAIL_SAVE.with(|f| f.get()) {
             return Err("refused (test)".into()); // i18n: not shown (the log)
@@ -226,6 +248,11 @@ impl Controller {
             }
             orbiters_core::write_atomic(&file(), &bytes)
         });
+        if written.is_ok() {
+            self.friend_watch.locked().saved = ticket;
+            #[cfg(test)]
+            SAVES.with(|n| n.set(n.get() + 1));
+        }
         written.map_err(|e| {
             orbiters_core::log_warn!("friend alerts: not saved ({e})", e = e); // i18n: not shown (the log)
             e.to_string()
@@ -257,12 +284,12 @@ impl Controller {
                 s.friend_watch.alert = Some(Alert { id: rt.alerts, friend: last.friend.clone(), text: last.when.says(&last.name), until_ms: now + ALERT_MS, for_ms: ALERT_MS });
             }
             s.friend_watch.watches = watches.clone();
-            kept = Some(watches);
+            kept = Some((watches, friend_watch_ticket()));
             fired = now_fired;
             true
         });
-        if let Some(watches) = kept {
-            self.friend_watch_save(&watches);
+        if let Some((watches, ticket)) = kept {
+            self.friend_watch_save(&watches, ticket);
         }
         for f in fired {
             self.friend_alert_out(&f);
@@ -289,12 +316,12 @@ impl Controller {
                     s.friend_watch.watches.retain(|w| w.id != id);
                     let changed = s.friend_watch.watches.len() != before;
                     if changed {
-                        kept = Some(s.friend_watch.watches.clone());
+                        kept = Some((s.friend_watch.watches.clone(), friend_watch_ticket()));
                     }
                     changed
                 });
-                if let Some(watches) = kept {
-                    self.friend_watch_save(&watches);
+                if let Some((watches, ticket)) = kept {
+                    self.friend_watch_save(&watches, ticket);
                 }
             }
             Command::Dismiss { id } => {
@@ -337,6 +364,7 @@ impl Controller {
         }
         let watch = Watch { id: 0, account: account.clone(), friend: id.clone(), name: name.clone(), when, every, made_at: now_s(), armed: true, fired: 0 };
         let mut kept = Vec::new();
+        let mut ticket = 0;
         self.update(|s| {
             let w = &mut s.friend_watch.watches;
             w.retain(|x| !(x.account == account && x.friend == id && x.when == when));
@@ -345,8 +373,9 @@ impl Controller {
             let excess = w.len().saturating_sub(watches::MOST);
             w.drain(..excess);
             kept = w.clone();
+            ticket = friend_watch_ticket();
         });
-        self.friend_watch_save(&kept);
+        self.friend_watch_save(&kept, ticket);
         let told = if crate::system_notice::here() {
             "a Windows notification, and in the headset while Orbiters' VR overlay runs" // i18n: not shown
         } else {
@@ -386,11 +415,13 @@ impl Controller {
             return Ok(json!({ "stopped": 0, "note": "There were no friend alerts." })); // i18n: not shown
         }
         let mut kept = Vec::new();
+        let mut ticket = 0;
         self.update(|s| {
             s.friend_watch.watches.retain(|w| !ids.contains(&w.id));
             kept = s.friend_watch.watches.clone();
+            ticket = friend_watch_ticket();
         });
-        self.friend_watch_save(&kept);
+        self.friend_watch_save(&kept, ticket);
         Ok(json!({ "stopped": ids.len() }))
     }
 }

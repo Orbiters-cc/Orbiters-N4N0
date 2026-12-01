@@ -384,3 +384,27 @@ fn a_full_disk_refuses_before_a_byte() {
     assert_eq!(blob_sent(&b), 0, "not a byte asked");
     assert!(empty(&copies_of(&name)));
 }
+
+/// Round 6's fail-closed state: while Orbiters' answer on offering devices is not known (a 404 not confirmed, a check that
+/// failed), the pictures stop with the account's link (nothing served, nothing fetched, the list gone from the window); they
+/// come back by themselves at the first yes.
+#[test]
+fn the_pictures_stop_while_the_capability_is_unknown() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let b_dir = Scratch::new();
+    png(b_dir.path(), "VRChat_made_up_0.png", 3);
+    scans(&a, &b, None, b_dir.path().to_path_buf());
+    on(&a);
+    on(&b);
+    until(&mut a, &mut b, "listed", 30, |a, _| tiles(a).len() == 1);
+    b.gate_off.store(true, Ordering::SeqCst);
+    b.cap_down.store(true, Ordering::SeqCst);
+    b.pump();
+    b.pump();
+    assert!(b.status().checking, "unknown");
+    assert!(b.actor.direct.is_none() && view(&b).is_none(), "b's link and pictures stopped");
+    b.gate_off.store(false, Ordering::SeqCst);
+    b.cap_down.store(false, Ordering::SeqCst);
+    until(&mut a, &mut b, "back at the first yes", 30, |_, b| !b.status().checking && view(b).is_some());
+}

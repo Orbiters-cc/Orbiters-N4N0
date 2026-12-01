@@ -56,6 +56,10 @@ pub struct Status {
     /// Pictures of the other devices (experimental, stream P): `None` while it does not run.
     #[serde(default)]
     pub pictures: Option<PicturesView>,
+    /// Whether Orbiters still offers My devices is being asked again (a refusal not confirmed, a check that failed): nothing
+    /// new is applied, and nothing is done outside this app, until it answers (B5).
+    #[serde(default)]
+    pub checking: bool,
 }
 
 /// What the window shows of the other devices' pictures (Photos & captures, Settings' My devices). The list itself is a

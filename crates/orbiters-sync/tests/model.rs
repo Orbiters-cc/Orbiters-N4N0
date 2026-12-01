@@ -22,6 +22,12 @@
 //! (i) a start-up value (`Engine::seed`) is accepted only where the mailbox held nothing for its item (never over a later
 //!     deletion or edit); (j) with no fault in the way, a flush leaves nothing waiting behind a refused operation.
 //!
+//! Round 6 (VERIFY4-F) adds: a device's state file RESTORED from an earlier copy (a backup taken at some step, put back
+//! later), a journal write REFUSED without the process stopping (a full disk: the engine goes on), items of mixed sizes under
+//! a byte budget; and the invariants (k) an acknowledged change of an alert is never silently lost — the writer's item ends
+//! with a version the server took after the acknowledgement, or the change is listed as `restored` — and (l) no write reaches
+//! the server with a sequence the writer's file did not keep.
+//!
 //! Round 5 adds the faults that let the ordinary-use blockers through (VERIFY3-F): receipts evicted (a member keeps 1 in a
 //! third of the runs: a late retry must still be refused), a full mailbox (4 live items in a fifth of the runs, the protocol's
 //! number again before convergence), start-up inventories, the gate withdrawn for a few steps (every route answers
@@ -72,6 +78,8 @@ struct Faults {
     crashed: bool,
     rng: Rng,
     crashes: usize,
+    /// Journal writes refused without a crash.
+    refused: usize,
 }
 
 type F = Arc<Mutex<Faults>>;
@@ -90,6 +98,9 @@ struct Faulty {
     f: F,
     /// The gate is withdrawn: every route answers as if it did not exist.
     gate_off: bool,
+    /// The writer's file (invariant l) and where a violation is said.
+    disk: Arc<Mutex<State>>,
+    broken: Arc<Mutex<Option<String>>>,
 }
 
 impl Faulty {
@@ -159,7 +170,16 @@ impl Server for Faulty {
         through!(self, self.inner.items(after))
     }
     fn put(&mut self, expected: u64, item: &Item, op: &str, seq: u64) -> Result<Put, Fail> {
-        through!(self, self.inner.put(expected, item, op, seq))
+        // (l) nothing is sent with a sequence the file did not keep (A26).
+        let kept = self.disk.lock().unwrap().next_seq;
+        if seq > kept {
+            *self.broken.lock().unwrap() = Some(format!("(l) {op} sent with sequence {seq}, the file kept {kept}"));
+        }
+        let r = through!(self, self.inner.put(expected, item, op, seq));
+        if std::env::var("MODEL_TRACE").is_ok() {
+            eprintln!("trace put {op} seq {seq} expected {expected} -> {:?}", r.as_ref().map(|p| (p.counter, p.replay, p.floor)).map_err(|e| format!("{e:?}").chars().take(40).collect::<String>()));
+        }
+        r
     }
     fn pairing_open(&mut self, name: &str, platform: &str) -> Result<Session, Fail> {
         through!(self, self.inner.pairing_open(name, platform))
@@ -194,9 +214,11 @@ enum Action {
     GateOff,
     ReadError,
     SwitchMidFlight,
+    Backup,
+    RestoreOld,
 }
 
-const ACTIONS: [(Action, u64); 20] = [
+const ACTIONS: [(Action, u64); 22] = [
     (Action::Genesis, 1),
     (Action::Pair, 6),
     (Action::Remove, 3),
@@ -217,6 +239,8 @@ const ACTIONS: [(Action, u64); 20] = [
     (Action::GateOff, 2),
     (Action::ReadError, 1),
     (Action::SwitchMidFlight, 2),
+    (Action::Backup, 2),
+    (Action::RestoreOld, 1),
 ];
 
 /// One account's engine on one device, its journal's file and its faults.
@@ -229,13 +253,21 @@ struct Install {
     /// begins another view: the old log's items are not this log's).
     applied: BTreeMap<String, Record>,
     applied_log: Option<[u8; 32]>,
-    /// Writes acknowledged (Ok), with the genesis they were made under: source → op id (the latest per source).
-    acked: BTreeMap<(String, String), (String, Option<[u8; 32]>)>,
+    /// Writes acknowledged (Ok), with the genesis they were made under and the server's counter then: source → op id (the
+    /// latest per source).
+    /// (op id, genesis, the server's counter then, the end of the change's life by the true time.)
+    acked: BTreeMap<(String, String), Acked>,
+    /// A copy of the app's folder — its file, the consumer's view (the local lists) — and what was acknowledged by then (put
+    /// back by `RestoreOld`).
+    backup: Option<Backup>,
     /// What it verified last (invariant c): genesis, head seq, head hash, ring length, counters.
     last: Option<([u8; 32], u64, [u8; 32], usize, BTreeMap<String, u64>)>,
     /// Its sealed file could not be read: nothing runs until the next start (the desktop's "Try again").
     unreadable: bool,
 }
+
+type Acked = (String, Option<[u8; 32]>, u64, u64);
+type Backup = (State, BTreeMap<(String, String), Acked>, BTreeMap<String, Record>, Option<[u8; 32]>);
 
 fn ctx(member: u64) -> Ctx {
     Ctx { env: "production".into(), member }
@@ -248,13 +280,17 @@ fn journal(disk: Arc<Mutex<State>>, f: F) -> impl FnMut(&State) -> Result<(), Fa
             return Err(Fail::Stopped);
         }
         if ff.on && ff.rng.chance(2) {
-            match ff.rng.below(3) {
+            match ff.rng.below(4) {
                 0 => return Err(ff.crash()), // before the write
                 1 => {
                     *disk.lock().unwrap() = st.clone(); // after the write
                     return Err(ff.crash());
                 }
-                _ => return Err(ff.crash()), // torn: the old file stays
+                2 => return Err(ff.crash()), // torn: the old file stays
+                _ => {
+                    ff.refused += 1;
+                    return Err(Fail::Stopped); // refused (a full disk): the old file stays, the process goes on
+                }
             }
         }
         *disk.lock().unwrap() = st.clone();
@@ -265,10 +301,10 @@ fn journal(disk: Arc<Mutex<State>>, f: F) -> impl FnMut(&State) -> Result<(), Fa
 impl Install {
     fn new(member: u64, key: [u8; 32], seed: u64) -> Self {
         let disk = Arc::new(Mutex::new(State::default()));
-        let f = Arc::new(Mutex::new(Faults { on: false, down: false, crashed: false, rng: Rng(seed), crashes: 0 }));
+        let f = Arc::new(Mutex::new(Faults { on: false, down: false, crashed: false, rng: Rng(seed), crashes: 0, refused: 0 }));
         let mut engine = Engine::new(ctx(member), DeviceKey::from_bytes(&key), State::default());
         engine.set_journal(journal(disk.clone(), f.clone()));
-        Install { engine, key, disk, f, applied: BTreeMap::new(), applied_log: None, acked: BTreeMap::new(), last: None, unreadable: false }
+        Install { engine, key, disk, f, applied: BTreeMap::new(), applied_log: None, acked: BTreeMap::new(), backup: None, last: None, unreadable: false }
     }
 
     /// The process starts again: only what the journal kept.
@@ -305,6 +341,9 @@ struct World {
     seeds: HashSet<String>,
     /// An invariant broken inside a step (reported by the next check).
     violation: Option<String>,
+    /// One broken inside a call (the connection's).
+    broken: Arc<Mutex<Option<String>>>,
+    restores: usize,
 }
 
 impl World {
@@ -324,7 +363,11 @@ impl World {
             .collect();
         // Receipts evicted almost at once in a third of the runs, a small mailbox in a fifth.
         srv.set_limits(if seed % 3 == 0 { 1 } else { 0 }, if seed % 5 == 0 { 4 } else { 0 });
-        World { srv, devices, now: 1_000_000_000, faults, made: HashSet::new(), removals: Vec::new(), steps: 0, next_op: 0, seed, gate_until: 0, seeds: HashSet::new(), violation: None }
+        // Items of mixed sizes under a small byte budget in a seventh of the runs (B8).
+        if seed % 7 == 0 {
+            srv.set_bytes_most(14_000);
+        }
+        World { srv, devices, now: 1_000_000_000, faults, made: HashSet::new(), removals: Vec::new(), steps: 0, next_op: 0, seed, gate_until: 0, seeds: HashSet::new(), violation: None, broken: Arc::new(Mutex::new(None)), restores: 0 }
     }
 
     fn local(&self, d: usize) -> u64 {
@@ -342,7 +385,7 @@ impl World {
             return Err(Fail::Stopped);
         }
         ins.f.lock().unwrap().on = self.faults;
-        let mut conn = Faulty { inner: self.srv.conn(&ctx(member), ins.engine.id()), f: ins.f.clone(), gate_off };
+        let mut conn = Faulty { inner: self.srv.conn(&ctx(member), ins.engine.id()), f: ins.f.clone(), gate_off, disk: ins.disk.clone(), broken: self.broken.clone() };
         let r = f(&mut ins.engine, &mut conn, now);
         for (_, k) in ins.engine.made.drain(..) {
             self.made.insert(k);
@@ -484,8 +527,9 @@ impl World {
                 let g = self.engine(d).st.chain.as_ref().map(|c| c.genesis);
                 for (op, del) in [(o1, false), (o2, true)] {
                     let body = json!({ "member": member, "n": self.next_op });
+                    let (c, until) = (self.counter(member), self.now + 3_600_000 * 24);
                     if self.with(d, |e, _, now| e.write(&op, "alert", &source, body, del, 3_600_000 * 24, now)).is_ok() {
-                        self.devices[d].installs.get_mut(&member).unwrap().acked.insert(("alert".into(), source.clone()), (op, g));
+                        self.devices[d].installs.get_mut(&member).unwrap().acked.insert(("alert".into(), source.clone()), (op, g, c, until));
                     }
                 }
                 let _ = self.with(d, |e, s, now| e.flush(s, now));
@@ -550,6 +594,29 @@ impl World {
             }
             Action::GateOff => self.gate_until = self.steps + 1 + rng.below(3) as usize,
             Action::ReadError => self.devices[d].installs.get_mut(&member).unwrap().unreadable = true,
+            Action::Backup => {
+                // A copy of the file, as a backup tool would take it, with what was acknowledged by then.
+                let ins = self.devices[d].installs.get_mut(&member).unwrap();
+                let st = ins.disk.lock().unwrap().clone();
+                ins.backup = Some((st, ins.acked.clone(), ins.applied.clone(), ins.applied_log));
+            }
+            Action::RestoreOld => {
+                // The person puts the earlier copy back (changes made since are gone from this PC by their choice), and the
+                // app starts again from it (B4).
+                let ins = self.devices[d].installs.get_mut(&member).unwrap();
+                if let Some((st, acked, applied, applied_log)) = ins.backup.take() {
+                    self.restores += 1;
+                    ins.applied = applied;
+                    ins.applied_log = applied_log;
+                    if std::env::var("MODEL_TRACE").is_ok() {
+                        eprintln!("trace restore device {d} member {member}: outbox {:?} parked {:?} sent {:?} next_seq {} acked {:?}", st.outbox.iter().map(|p| (&p.op_id, &p.merged, p.seq)).collect::<Vec<_>>(), st.parked.iter().map(|(p, w)| (&p.op_id, w)).collect::<Vec<_>>(), st.sent, st.next_seq, acked.values().map(|a| &a.0).collect::<Vec<_>>());
+                    }
+                    *ins.disk.lock().unwrap() = st;
+                    ins.acked = acked;
+                    ins.last = None;
+                    ins.restart(member);
+                }
+            }
             Action::SwitchMidFlight => {
                 // A call made under one account; the person switches before its consumer ran; the other account works; then
                 // the first account's consumer runs (as the desktop's actor of the old account must not: it applies into
@@ -577,19 +644,27 @@ impl World {
         let source = format!("m{member}-s{}", rng.below(4));
         self.next_op += 1;
         let op = format!("op-model-{}", self.next_op);
-        let body = json!({ "member": member, "n": self.next_op });
+        // Mixed sizes: mostly small, some of a few KB (B8).
+        let pad = "x".repeat(if rng.chance(20) { rng.below(6000) as usize } else { rng.below(40) as usize });
+        let body = json!({ "member": member, "n": self.next_op, "pad": pad });
         let ttl = 3_600_000 * (1 + rng.below(24 * 40));
         let g = self.engine(d).st.chain.as_ref().map(|c| c.genesis);
+        let (c, until) = (self.counter(member), self.now + ttl.min(orbiters_sync::engine::TTL_MOST));
         if self.with(d, |e, _, now| e.write(&op, kind, &source, body, deleted, ttl, now)).is_ok() {
-            self.devices[d].installs.get_mut(&member).unwrap().acked.insert((kind.into(), source), (op, g));
+            self.devices[d].installs.get_mut(&member).unwrap().acked.insert((kind.into(), source), (op, g, c, until));
         }
         let quiet = !self.faults && self.steps >= self.gate_until;
-        let ready = self.engine(d).ready();
+        let ready = self.engine(d).ready() && self.engine(d).floor_checked();
         let flushed = self.with(d, |e, s, now| e.flush(s, now));
         // (j) no fault in the way: everything was sent or parked, nothing waits behind a refusal (B8).
         if quiet && ready && flushed.is_ok() && !self.engine(d).st.outbox.is_empty() {
             self.violation = Some(format!("(j) device {d} member {member}: {} operations wait behind a refused one", self.engine(d).st.outbox.len()));
         }
+    }
+
+    /// The member's highest change counter on the server so far.
+    fn counter(&self, member: u64) -> u64 {
+        self.srv.0.lock().unwrap().accepted.iter().filter(|a| a.0.member == member).map(|a| a.1).max().unwrap_or(0)
     }
 
     fn note_removal(&mut self, member: u64, id: &orbiters_sync::DeviceId, key: [u8; 32], held: usize) {
@@ -602,7 +677,7 @@ impl World {
 
     /// (a), (b), (c), (f) on every device.
     fn check(&mut self) -> Result<(), String> {
-        if let Some(v) = self.violation.take() {
+        if let Some(v) = self.violation.take().or_else(|| self.broken.lock().unwrap().take()) {
             return Err(v);
         }
         let accepted: BTreeMap<(u64, u64), [u8; 32]> = self.srv.0.lock().unwrap().accepted.iter().map(|(c, n, _, i, _)| ((c.member, *n), sha256(&serde_json::to_vec(i).unwrap()))).collect();
@@ -667,14 +742,19 @@ impl World {
                         }
                     }
                 }
-                if let Some(c) = e.st.chain.as_ref() {
-                    let counters: BTreeMap<String, u64> = e.st.slots.iter().map(|(k, s)| (k.clone(), s.counter)).collect();
+                // (c) on what the file KEPT (round 6: a journal write may be refused without the process stopping; what was
+                // verified in memory only is read again after a restart, and nothing is sent until a write works).
+                let kept = ins.disk.lock().unwrap().clone();
+                let kept_ring = orbiters_sync::ids::from_b64u(&kept.ring).ok().and_then(|b| orbiters_sync::keys::Ring::import(&b).ok()).map_or(0, |r| r.len());
+                let kept_member = kept.status == Status::Member;
+                if let Some(c) = kept.chain.as_ref() {
+                    let counters: BTreeMap<String, u64> = kept.slots.iter().map(|(k, s)| (k.clone(), s.counter)).collect();
                     if let Some((g, seq, hash, ring_len, old)) = &ins.last {
                         if *g == c.genesis {
                             if c.head_seq < *seq || c.hash_at(*seq) != Some(*hash) {
                                 return Err(format!("(c) device {di} member {member}: head went back"));
                             }
-                            if e.ring().len() < *ring_len && e.member() {
+                            if kept_ring < *ring_len && kept_member {
                                 return Err(format!("(c) device {di} member {member}: keys went back"));
                             }
                             for (k, v) in old {
@@ -686,7 +766,7 @@ impl World {
                             }
                         }
                     }
-                    ins.last = Some((c.genesis, c.head_seq, c.head_hash, e.ring().len(), counters));
+                    ins.last = Some((c.genesis, c.head_seq, c.head_hash, kept_ring, counters));
                 }
             }
         }
@@ -700,6 +780,7 @@ impl World {
         self.gate_until = 0;
         let receipts = self.srv.0.lock().unwrap().receipts_most;
         self.srv.set_limits(receipts, 0);
+        self.srv.set_bytes_most(0);
         for dev in self.devices.iter_mut() {
             for (member, ins) in dev.installs.iter_mut() {
                 if ins.unreadable {
@@ -747,11 +828,24 @@ impl World {
                 if e.st.chain.as_ref().unwrap().head_hash != sc.head_hash {
                     return Err(format!("(d) device {d} member {member} did not reach the log's head"));
                 }
-                if !e.st.outbox.is_empty() || !e.st.parked.is_empty() {
+                // Parked as `restored` (a restored file's doubtful change, listed) is a legitimate end; nothing else stays.
+                let restored = |op: &str| e.parked().iter().any(|(p, why)| why == "restored" && (p.op_id == op || p.merged.iter().any(|m| m == op)));
+                if !e.st.outbox.is_empty() || e.st.parked.iter().any(|(_, why)| why != "restored") {
                     return Err(format!("(d) device {d} member {member}: {} unsent, {} parked", e.st.outbox.len(), e.st.parked.len()));
                 }
-                for ((kind, source), (op, g)) in &ins.acked {
-                    if *g == Some(sc.genesis) && !e.st.sent.contains(op) {
+                for ((kind, source), (op, g, c, until)) in &ins.acked {
+                    // A restored file's doubtful change is listed for its life, then dropped (it would have expired anyway).
+                    if *g != Some(sc.genesis) || restored(op) || self.now >= *until {
+                        continue;
+                    }
+                    // (k) an acknowledged change of an alert (a register: every one makes a new version) is on the server: a
+                    // version of its item taken after the acknowledgement (A26: never answered "replay" and lost).
+                    let id = orbiters_sync::wire::item_id(e.ring(), kind, source);
+                    let taken = self.srv.0.lock().unwrap().accepted.iter().any(|(x, n, _, item, g)| x.member == member && *g == sc.genesis && n > c && item.header.kind == "alert" && Some(&item.header.id) == id.as_ref());
+                    if kind == "alert" && !taken {
+                        return Err(format!("(k) device {d} member {member}: acknowledged alert {source} ({op}) at counter {c} never reached the server (held {:?})", e.slot(kind, source).map(|s| s.counter)));
+                    }
+                    if !e.st.sent.contains(op) {
                         let disk = ins.disk.lock().unwrap();
                         return Err(format!(
                             "(d) device {d} member {member}: acknowledged {kind} {source} ({op}) not delivered (sent tail {:?}; disk outbox {:?}; status {:?})",
@@ -821,6 +915,9 @@ struct Stats {
     seeds_offered: usize,
     seq_replays: usize,
     full_refusals: usize,
+    restores: usize,
+    restored_parked: usize,
+    refused_writes: usize,
 }
 
 fn run(seed: u64, actions: &[Action], stats: &mut Stats) -> Result<(), String> {
@@ -849,6 +946,7 @@ fn run(seed: u64, actions: &[Action], stats: &mut Stats) -> Result<(), String> {
         stats.full_refusals += s.full_refusals;
     }
     stats.seeds_offered += w.seeds.len();
+    stats.restores += w.restores;
     for member in [1u64, 2] {
         for e in w.srv.log_entries(&ctx(member)) {
             stats.ops[e.op as usize] += 1;
@@ -856,6 +954,8 @@ fn run(seed: u64, actions: &[Action], stats: &mut Stats) -> Result<(), String> {
         for d in &w.devices {
             let ins = &d.installs[&member];
             stats.crashes += ins.f.lock().unwrap().crashes;
+            stats.refused_writes += ins.f.lock().unwrap().refused;
+            stats.restored_parked += ins.engine.parked().iter().filter(|(_, why)| why == "restored").count();
             stats.stopped += ins.engine.stopped() as usize;
             stats.removed += (ins.engine.st.status == Status::Removed) as usize;
         }
@@ -888,8 +988,8 @@ fn the_model_holds_under_thousands_of_schedules() {
     }
     let s = &stats;
     println!(
-        "model: {} runs ({} with faults), {} steps; crashes {}; items accepted {}; log entries genesis {} add {} remove {} leave {} rekey {}; devices stopped {}, removed {}; live items at the end {}; start-up values offered {} taken {}; late retries refused by sequence {}; full-mailbox refusals {}",
-        s.runs, s.faulty, s.steps, s.crashes, s.accepted, s.ops[0], s.ops[1], s.ops[2], s.ops[3], s.ops[4], s.stopped, s.removed, s.items, s.seeds_offered, s.seeds_taken, s.seq_replays, s.full_refusals
+        "model: {} runs ({} with faults), {} steps; crashes {}; items accepted {}; log entries genesis {} add {} remove {} leave {} rekey {}; devices stopped {}, removed {}; live items at the end {}; start-up values offered {} taken {}; late retries refused by sequence {}; full-mailbox refusals {}; files restored from a copy {}, their changes left listed as restored {}; journal writes refused {}",
+        s.runs, s.faulty, s.steps, s.crashes, s.accepted, s.ops[0], s.ops[1], s.ops[2], s.ops[3], s.ops[4], s.stopped, s.removed, s.items, s.seeds_offered, s.seeds_taken, s.seq_replays, s.full_refusals, s.restores, s.restored_parked, s.refused_writes
     );
     assert!(s.ops[1] * 2 > s.runs && s.ops[2] > 0 && s.ops[3] > 0 && s.ops[4] > 0 && (s.crashes > 0 || s.faulty == 0), "the schedules do not exercise the protocol");
 }

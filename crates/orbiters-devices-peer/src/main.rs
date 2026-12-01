@@ -840,6 +840,11 @@ impl Peer {
                 continue;
             }
             let Some(lid) = link_id(&peer) else { continue };
+            // Only over a direct path (the index kinds are direct-only anyway): the test peer's one loop does not wait on a
+            // device it cannot reach (the app reads in its pictures' own threads).
+            if !matches!(link.bg.status().borrow().peers.get(&lid), Some(PeerPath::Direct { .. })) {
+                continue;
+            }
             let started = Instant::now();
             let read = link.bg.block_on(|l| orbiters_pictures::client::read_index(l, lid, &p.remote, 100));
             let entries = p.remote.lock().unwrap().entries_of(peer.as_bytes());

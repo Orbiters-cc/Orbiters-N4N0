@@ -555,6 +555,8 @@ pub fn equip_view(snap: &Snapshot, id: &str, checked: &Checked, worn: Option<&st
     };
     let (line, sign_in) = match (&state, &ready) {
         (Some(EquipState::Failed(why)), _) => (Some((why.says(), true)), why.signs_in()),
+        // Under way, or done: nothing more to say.
+        (Some(EquipState::Busy), _) => (None, false),
         _ if wearing => (None, false),
         (_, Err(why)) => (Some((why.says(), false)), why.signs_in()),
         _ if *checked == Checked::Checking => (Some((tr(CHECKING).into(), false)), false),
@@ -721,7 +723,7 @@ mod tests {
         assert!(equip_view(&snap, id, &Checked::NotPublic, None).hidden);
         snap.public_avatars.equip = Some(Equip { id: id.into(), name: "A".into(), state: EquipState::Busy, serial: 1 });
         let busy = equip_view(&snap, id, &Checked::Unknown, None);
-        assert!(!busy.enabled && busy.label == tr(EQUIPPING));
+        assert!(!busy.enabled && busy.label == tr(EQUIPPING) && busy.line.is_none());
         assert!(equip_view(&snap, "avtr_00000000-0000-4000-8000-000000000002", &Checked::Unknown, None).enabled, "another avatar's press is not this one's");
         snap.public_avatars.equip.as_mut().unwrap().state = EquipState::Failed(Why::DidNotFollow);
         let failed = equip_view(&snap, id, &Checked::Unknown, None);

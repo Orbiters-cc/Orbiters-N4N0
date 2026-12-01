@@ -1229,6 +1229,9 @@ pub struct Menu {
     asked: Option<(String, crate::captures::Sharing)>,
     /// When that share was pressed: the server's "explicit" takes the page only for [`EXPLICIT_JUMP`] after it (MENU-14).
     asked_at: Option<Instant>,
+    /// Share to … asked from elsewhere for the capture of this folder (batch 1201 B, [`Menu::share_folder`]), and when: its
+    /// friends open as soon as History lists it, for [`SHARE_WAIT`] at most, and only while History is still the page.
+    share_waiting: Option<(String, Instant)>,
     /// World feedback as the host knows it, the world shown (an index of its subjects), the page of Comments shown (from
     /// 0), and the label waiting for its justification on the keyboard.
     pub feedback: FeedbackView,
@@ -1286,6 +1289,15 @@ pub const UNASKED: Duration = Duration::from_millis(500);
 
 /// How long after Share publicly the server's "explicit" answer still opens the warning by itself (MENU-14).
 pub const EXPLICIT_JUMP: Duration = Duration::from_secs(5);
+/// How long Share to … asked from elsewhere waits for History to list its capture ([`Menu::share_folder`]).
+pub const SHARE_WAIT: Duration = Duration::from_secs(10);
+
+/// Whether a capture's key names the folder `folder` (its session folder's name, or a whole key): keys are folders, written
+/// with either slash.
+fn same_folder(key: &str, folder: &str) -> bool {
+    let last = |k: &str| k.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default().to_string();
+    !folder.is_empty() && (key == folder || last(key) == last(folder))
+}
 
 /// How long the overlay shows a like or a label switched on popping.
 pub const POP: Duration = Duration::from_millis(700);
@@ -2796,7 +2808,47 @@ impl Menu {
                 }
             }
         }
-        self.capture_thumbnails()
+        let mut effects = self.capture_thumbnails();
+        effects.extend(self.share_waiting_now());
+        effects
+    }
+
+    /// Share to … for the capture of `folder` (its session folder, as the gallery names it), asked from elsewhere than History
+    /// (batch 1201 B: a 3D picture's tile on the Pictures sheet, a small 3D view's pane): History opens, then its Share to …
+    /// as soon as the host lists that capture (at once when it does already). Nothing is shared before the person chooses
+    /// friends and presses Share.
+    #[must_use = "a host runs what the menu asks"]
+    pub fn share_folder(&mut self, folder: &str) -> Vec<Effect> {
+        let mut effects = self.press(Target::History);
+        if self.page != Page::History {
+            return effects;
+        }
+        self.share_waiting = Some((folder.to_string(), Instant::now()));
+        effects.extend(self.share_waiting_now());
+        effects
+    }
+
+    /// The Share to … asked from elsewhere, once History lists its capture; given up after [`SHARE_WAIT`] or once the person is
+    /// elsewhere.
+    fn share_waiting_now(&mut self) -> Vec<Effect> {
+        let Some((folder, at)) = self.share_waiting.clone() else { return Vec::new() };
+        if at.elapsed() > SHARE_WAIT || self.page != Page::History || !self.open {
+            self.share_waiting = None;
+            return Vec::new();
+        }
+        let found = self.captures.latest.iter().chain(&self.captures.history).find(|c| same_folder(&c.key, &folder)).map(|c| (c.key.clone(), c.shareable()));
+        match found {
+            Some((key, true)) => {
+                self.share_waiting = None;
+                self.share_to(key)
+            }
+            // Listed, but not shareable now (being saved): History shows it as it is.
+            Some((_, false)) => {
+                self.share_waiting = None;
+                Vec::new()
+            }
+            None => Vec::new(),
+        }
     }
 
     /// The VRChat friends as the host read them (`Friends::None`: forgotten).
@@ -3970,6 +4022,51 @@ mod tests {
         // Closed: judged by the list's changes again.
         menu.not_presented();
         assert!(menu.shown.is_none());
+    }
+
+    /// Batch 1201 B: Share to … asked from a 3D picture's tile or a small view's pane, by its folder: History opens and asks
+    /// for the list; once the host lists that capture (its key written with either slash), its friends open, nothing sent;
+    /// another capture's list, one still being saved, or the person gone elsewhere first, opens nothing.
+    #[test]
+    fn share_to_asked_from_elsewhere_waits_for_history_to_list_its_capture() {
+        use crate::captures::{CapturePhase, CaptureRow, CapturesView};
+        let row = |key: &str| CaptureRow { key: key.into(), world: "World".into(), phase: CapturePhase::Ready, ..Default::default() };
+        let view = |rows: Vec<CaptureRow>| CapturesView { history: rows, ..Default::default() };
+        let mut menu = Menu { pages: Pages::Share, ..Default::default() };
+        menu.open();
+        let effects = menu.share_folder("2026-11-10_21-00-12_Cat");
+        assert!(effects.contains(&Effect::Captures), "History asks for its list: {effects:?}");
+        assert_eq!(menu.page, Page::History, "waits on History");
+        assert!(menu.set_captures(view(vec![row("C:\\S\\2026-11-09_20-00-00_Dog")])).iter().all(|e| *e != Effect::Friends(true)));
+        assert_eq!(menu.page, Page::History, "another capture: nothing");
+        let effects = menu.set_captures(view(vec![row("C:\\S\\2026-11-09_20-00-00_Dog"), row("C:\\S\\2026-11-10_21-00-12_Cat\\")]));
+        assert!(effects.contains(&Effect::Friends(true)), "{effects:?}");
+        assert_eq!((menu.page, menu.sharing.as_deref()), (Page::ShareTo, Some("C:\\S\\2026-11-10_21-00-12_Cat\\")));
+        assert_eq!(menu.share_from, Page::History, "Back goes to History");
+        // Listed already: at once. Being saved: History shows it as it is.
+        let mut menu = Menu { pages: Pages::Share, ..Default::default() };
+        menu.open();
+        let _ = menu.set_captures(view(vec![row("C:/S/2026-11-10_21-00-12_Cat")]));
+        let _ = menu.share_folder("C:\\S\\2026-11-10_21-00-12_Cat");
+        assert_eq!(menu.page, Page::ShareTo);
+        let mut menu = Menu { pages: Pages::Share, ..Default::default() };
+        menu.open();
+        let saving = CaptureRow { phase: CapturePhase::Saving, ..row("C:/S/2026-11-10_21-00-12_Cat") };
+        let _ = menu.set_captures(view(vec![saving]));
+        let _ = menu.share_folder("2026-11-10_21-00-12_Cat");
+        assert_eq!(menu.page, Page::History);
+        // Gone elsewhere before the list came: nothing takes the page.
+        let mut menu = Menu { pages: Pages::Share, ..Default::default() };
+        menu.open();
+        let _ = menu.share_folder("2026-11-10_21-00-12_Cat");
+        let _ = menu.press(Target::Back);
+        let _ = menu.set_captures(view(vec![row("C:/S/2026-11-10_21-00-12_Cat")]));
+        assert_ne!(menu.page, Page::ShareTo);
+        // Without sharing pages (an older screen): nothing.
+        let mut menu = Menu::default();
+        menu.open();
+        let _ = menu.share_folder("2026-11-10_21-00-12_Cat");
+        assert_ne!(menu.page, Page::ShareTo);
     }
 
     #[test]

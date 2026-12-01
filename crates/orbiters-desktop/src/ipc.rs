@@ -1460,6 +1460,7 @@ pub(crate) mod tests {
         s.explorer.points = Some(orbiters_core::explorer::Explorer { points: 12.5, half_points: Some(25), ..Default::default() });
         s.shared_inbox = crate::controller::shared_inbox::Status { linked: Some(true), unseen: 2, latest: 41, vrchat_user_ids: vec!["usr_a".into()], latest_item: Some((orbiters_core::shares::Kind::Capture, 12)) };
         s.projects_changed = 5;
+        s.listings_changed = 3;
         s.translate.set(crate::state::TranslateStatus { lines: 3, ..Default::default() });
         s.perf.set(crate::perf::PerfView { hint: Some(crate::perf::Hint { key: "overlay_cpu".into(), part: None }), report: None });
         s.launcher.set(orbiters_core::launcher::sample());

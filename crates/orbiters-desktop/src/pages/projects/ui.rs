@@ -76,7 +76,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         busy: state.scanning(),
         search: Some(("project-search", tr("Find a project"))),
         actions: vec![
-            Action::new("refresh", tr("Look for projects again"), icons::ARROW_COUNTER_CLOCKWISE).icon_only().spinning(state.scanning()),
+            Action::new("refresh", tr("Look for projects and package updates again"), icons::ARROW_COUNTER_CLOCKWISE).icon_only().spinning(state.scanning()),
             Action::new("repos", tr("Package repos"), icons::STACK),
             Action::new("add", tr("Add existing"), icons::FOLDER_OPEN).enabled(!state.running()),
             Action::new("new", tr("New project"), icons::PLUS).primary(),

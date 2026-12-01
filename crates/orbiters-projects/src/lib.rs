@@ -10,6 +10,7 @@ mod disk;
 pub mod discovery;
 pub mod editor;
 pub mod gallery;
+pub mod gallery_updates;
 pub mod git;
 pub mod hidden;
 pub mod icons;

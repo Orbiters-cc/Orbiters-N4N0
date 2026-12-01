@@ -143,6 +143,31 @@ impl HttpClient for Client {
     }
 }
 
+/// [`Client`] asking again only for the listings `wanted` names: every other repository answers "as cached" (its file is left as
+/// it is), so a look at Orbiters' own listings costs one conditional request each, and others keep their own intervals.
+pub(crate) struct Only<'a, F> {
+    pub client: &'a Client,
+    pub wanted: F,
+}
+
+impl<F: Fn(&Url) -> bool + Sync> HttpClient for Only<'_, F> {
+    async fn get(&self, url: &Url, headers: &IndexMap<&str, &str>) -> io::Result<impl futures::AsyncRead + Send> {
+        self.client.get(url, headers).await
+    }
+
+    async fn get_with_etag(
+        &self,
+        url: &Url,
+        headers: &IndexMap<Box<str>, Box<str>>,
+        current_etag: Option<&str>,
+    ) -> io::Result<Option<(impl futures::AsyncRead + Send, Option<Box<str>>)>> {
+        if !(self.wanted)(url) {
+            return Ok(None);
+        }
+        self.client.get_with_etag(url, headers, current_etag).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

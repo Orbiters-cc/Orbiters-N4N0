@@ -135,3 +135,4 @@ crates/orbiters-desktop/src/controller/vrchat_devices_e2e.rs
 # The assistant sends no path of this computer (2026-12-01): its end-to-end test, a stand-in Orbiters and made-up pictures.
 crates/orbiters-desktop/src/controller/assistant_paths_tests.rs
 crates/orbiters-projects/src/starting/tests.rs
+crates/orbiters-projects/tests/listing_refresh.rs

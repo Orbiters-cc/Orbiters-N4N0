@@ -1625,6 +1625,15 @@ fn send_as<T>(client: &ClientLock, account: &str, send: impl FnOnce(&mut Client)
     send(&mut c).map_err(|e| Notice::Error(error_text(&e)))
 }
 
+/// [`send_as`], admitted by `admit` once the client is held (nothing leaves when it says no).
+fn send_as_if<T>(client: &ClientLock, account: &str, admit: &dyn Fn() -> bool, send: impl FnOnce(&mut Client) -> Result<T, Error>) -> Result<T, Notice> {
+    let mut c = client.locked();
+    if c.signed_in_user_id() != Some(account) || !admit() {
+        return Err(changed_account());
+    }
+    send(&mut c).map_err(|e| Notice::Error(error_text(&e)))
+}
+
 /// The words for an action that could not be done (in the page's language).
 pub fn error_text(e: &Error) -> String {
     e.to_string()
@@ -2813,8 +2822,10 @@ impl Controller {
         let ctl = self.clone();
         // Its outcome is said to the member who asked for it.
         let asked = self.vrchat_now();
+        // What it changes for the member's other devices goes under the Orbiters sign-in of the press (My devices, VERIFY5 B1).
+        let stamp = self.devices_stamp();
         std::thread::Builder::new().name("launcher-action".into()).spawn(move || {
-            let Some(notice) = ctl.launcher_do(action) else { return };
+            let Some(notice) = ctl.launcher_do_as(action, stamp) else { return };
             ctl.launcher_notice(asked.as_ref(), notice.clone());
             std::thread::sleep(NOTICE_FOR);
             ctl.launcher_notice_over(asked.as_ref(), &notice);
@@ -2840,6 +2851,12 @@ impl Controller {
     }
 
     pub(super) fn launcher_do(self: &Shared, action: Action) -> Option<Notice> {
+        let stamp = self.devices_stamp();
+        self.launcher_do_as(action, stamp)
+    }
+
+    /// [`Self::launcher_do`] with the My devices stamp taken at the press.
+    pub(super) fn launcher_do_as(self: &Shared, action: Action, stamp: Option<super::devices::DevicesStamp>) -> Option<Notice> {
         // The account the press was made on (the page names it); none, or one bound twice: nothing is sent for it.
         let (account, action) = match action {
             Action::As { account, action } if !matches!(*action, Action::As { .. }) => (Some(account), *action),
@@ -2883,11 +2900,11 @@ impl Controller {
                 }
                 None
             }
-            Action::AcceptInvite { invite, mode } => Some(self.launcher_accept(&invite, Errand::plain(mode, None), account)),
-            Action::AcceptInviteOn { invite, mode, profile } => Some(self.launcher_accept(&invite, Errand::plain(mode, Some(profile)), account)),
-            Action::AcceptInviteRunning { invite, mode } => Some(self.launcher_accept(&invite, Errand { running_only: true, ..Errand::plain(mode, None) }, account)),
+            Action::AcceptInvite { invite, mode } => Some(self.launcher_accept(&invite, Errand::plain(mode, None), account, stamp)),
+            Action::AcceptInviteOn { invite, mode, profile } => Some(self.launcher_accept(&invite, Errand::plain(mode, Some(profile)), account, stamp)),
+            Action::AcceptInviteRunning { invite, mode } => Some(self.launcher_accept(&invite, Errand { running_only: true, ..Errand::plain(mode, None) }, account, stamp)),
             Action::Dismiss { id } => {
-                self.launcher_dismiss(&id, account);
+                self.launcher_dismiss(&id, account, stamp);
                 None
             }
             Action::RequestInvite { to } => Some(self.launcher_send(false, &to, None, account)),
@@ -2903,7 +2920,7 @@ impl Controller {
                 // Its card is back: accepted as from there.
                 let back = errand.invite.clone().filter(|id| self.view().launcher.invites.iter().any(|i| i.id == *id));
                 Some(match (back, errand.account.clone()) {
-                    (Some(invite), Some(account)) => self.launcher_accept(&invite, errand, Some(&account)),
+                    (Some(invite), Some(account)) => self.launcher_accept(&invite, errand, Some(&account), stamp),
                     _ => self.launcher_run(errand),
                 })
             }
@@ -3049,7 +3066,7 @@ impl Controller {
     /// Accepts the invite `invite` of the list of `account` and plays it as `errand` says (its mode, its profile). One accept per
     /// invite, reserved before anything starts; the card goes at once and VRChat hides the invite once the account got there
     /// ([`Self::launcher_settle_accepted`]).
-    fn launcher_accept(self: &Shared, invite: &str, errand: Errand, account: Option<&str>) -> Notice {
+    fn launcher_accept(self: &Shared, invite: &str, errand: Errand, account: Option<&str>, stamp: Option<super::devices::DevicesStamp>) -> Notice {
         // Stream V round 2: an invite VRCX or VRCNext recorded, with no session here: VRChat's own link to its instance (no
         // session needed), and put away here (VRChat's copy of it is hidden by whoever has a session).
         if let Some(owner) = account.filter(|a| self.vrchat_signed_in_now().is_none() && self.launcher_copy_of(a)) {
@@ -3057,7 +3074,7 @@ impl Controller {
             let Some(found) = found.filter(|i| i.place.is_some()) else { return Notice::Error(tr("This invite is no longer here.").into()) };
             let notice = self.launcher_run(Errand { bound: true, ..errand.to(found.place.clone(), Some(owner)) });
             if !matches!(notice, Notice::Error(_)) {
-                self.launcher_dismiss(invite, Some(owner));
+                self.launcher_dismiss(invite, Some(owner), stamp);
             }
             return notice;
         }
@@ -3733,7 +3750,7 @@ impl Controller {
     }
 
     /// Hides an invite, a request or a boop here; an invite or a request is hidden at VRChat too (nobody is told).
-    fn launcher_dismiss(&self, id: &str, account: Option<&str>) {
+    fn launcher_dismiss(&self, id: &str, account: Option<&str>, stamp: Option<super::devices::DevicesStamp>) {
         // A press made on another account's list changes nothing of the list on show (nor the kept dismissals).
         let shown = match &self.view().launcher.source {
             Source::SignedIn { user_id, .. } => Some(user_id.clone()),
@@ -3747,15 +3764,16 @@ impl Controller {
         if shown.is_some() && !self.launcher_live(account) {
             return;
         }
-        // The Orbiters account this press is made under, taken now and carried to the end (My devices, B1: never the one
-        // signed in by the time VRChat answers).
-        let orbiters = self.devices_who();
+        // `stamp`: the Orbiters sign-in of the press, taken when it was made and carried to the end (My devices, B1).
         let was_invite = self.view().launcher.invites.iter().any(|i| i.id == id);
         // A copy's invites and requests (VRCX / VRCNext, stream V round 2) are read again from their files: kept put away too.
         let copy = matches!(self.view().launcher.source, Source::Database { .. });
         if self.view().launcher.boops.iter().any(|b| b.id == id) || (copy && was_invite) {
-            // Put away on the member's other devices too (My devices), kept for them BEFORE it is kept here (B3).
-            self.devices_dismissed(id, orbiters.clone());
+            // Put away on the member's other devices too (My devices), kept for them BEFORE it is kept here; not kept (said):
+            // nothing is put away here either, so the two never disagree after a crash (VERIFY5 B3).
+            if !self.devices_dismissed(id, stamp.clone()) {
+                return;
+            }
             // VRChat lists a boop again at each full read: remembered here, so that it does not come back.
             let mut rt = self.launcher.locked();
             let at = now();
@@ -3765,17 +3783,17 @@ impl Controller {
             save_dismissed(dismissed);
             drop(rt);
         }
+        // Hidden on the other devices too, kept for them BEFORE anything here or at VRChat (B3), under the press's sign-in (B1);
+        // done at VRChat by another device only where the person switched that on. Not kept (said): nothing is done.
+        if was_invite && !self.devices_invite_hidden(id, false, account.map(str::to_string), stamp.clone()) {
+            return;
+        }
         self.forget_launcher(|l| {
             l.invites.retain(|i| i.id != id);
             l.boops.retain(|b| b.id != id);
         });
-        if was_invite {
-            // Hidden on the other devices too, kept for them before VRChat is asked (B3), under the identities of the press (B1);
-            // done at VRChat by another device only where the person switched that on.
-            self.devices_invite_hidden(id, false, account.map(str::to_string), orbiters.clone());
-            if self.launcher_hide_at_vrchat(id, account) {
-                self.devices_invite_hidden(id, true, account.map(str::to_string), orbiters);
-            }
+        if was_invite && self.launcher_hide_at_vrchat(id, account) {
+            self.devices_invite_hidden(id, true, account.map(str::to_string), stamp);
         }
     }
 
@@ -3796,6 +3814,19 @@ impl Controller {
         }
         match (self.launcher_sender(account), account) {
             (Ok(session), Some(account)) => send_as(&session.client, account, |c| c.hide_notification(id)).is_ok(),
+            _ => false,
+        }
+    }
+
+    /// [`Self::launcher_hide_at_vrchat`] admitted by `admit` INSIDE VRChat's client lock, right before the request leaves (My
+    /// devices, the hide switch on: consent and the actor checked at the last moment, VERIFY5).
+    pub(super) fn launcher_hide_at_vrchat_if(&self, id: &str, account: Option<&str>, admit: &dyn Fn() -> bool) -> bool {
+        #[cfg(test)]
+        if HIDE_SPY.with(|s| s.borrow().is_some()) {
+            return admit() && self.launcher_hide_at_vrchat(id, account);
+        }
+        match (self.launcher_sender(account), account) {
+            (Ok(session), Some(account)) => send_as_if(&session.client, account, admit, |c| c.hide_notification(id)).is_ok(),
             _ => false,
         }
     }

@@ -67,7 +67,12 @@ pub(super) struct Runtime {
     held: Option<(u64, u64)>,
     /// The snapshot of the list last written (its ticket): an older snapshot is never written after it (My devices, B1).
     saved: u64,
+    /// The snapshot whose change for the other devices was kept last: an older one never makes a note after it (VERIFY5 B3).
+    noted: u64,
 }
+
+/// One save of the alerts at a time: the note for the other devices, then the file (My devices).
+static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Snapshots of the list are numbered where they are taken (inside the state's update): the file follows the newest.
 static TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -215,28 +220,40 @@ impl Controller {
         self.friend_watch.locked().loaded = true;
     }
 
-    /// Keeps the watches changed here, and tells the member's other devices (My devices). The change for the other devices is
-    /// kept FIRST, then this computer's file: a crash between them never leaves the list changed here and the change for the
-    /// others lost (My devices, B3). When it cannot be kept (the disk refused, said), the file waits too and is written once it
-    /// is.
-    fn friend_watch_save(&self, watches: &[Watch], ticket: u64) {
-        if !self.devices_watches(watches) {
+    /// Keeps the watches changed here, and tells the member's other devices (My devices), in ONE order under one lock: a
+    /// snapshot older than one already noted or written is dropped whole — no note, no file (VERIFY5 B3: a delayed save never
+    /// brings back what a newer one removed); then the change for the other devices is kept, then this computer's file (a crash
+    /// between never leaves the list changed here and the change for the others lost; both are idempotent when done again).
+    /// `stamp`: the Orbiters sign-in of the action (B1). Not kept (said): the file waits too and is written once it is.
+    pub(super) fn friend_watch_save(&self, watches: &[Watch], ticket: u64, stamp: Option<super::devices::DevicesStamp>) {
+        let _one = SAVE.locked();
+        let newest = { let rt = self.friend_watch.locked(); rt.saved.max(rt.noted) };
+        if ticket < newest {
             return;
         }
-        if self.friend_watch_keep(watches, ticket).is_err() {
+        if !self.devices_watches(watches, stamp) {
+            return;
+        }
+        self.friend_watch.locked().noted = ticket;
+        if self.friend_watch_write(watches, ticket).is_err() {
             self.notify(super::NoticeKind::Error, tr("Your friend alerts could not be saved on this computer. Free some space: they are saved again with the next change.").to_string());
         }
     }
 
-    /// Keeps a snapshot of the watches (`ticket`: numbered where it was taken), one save at a time: one older than the snapshot
-    /// last written is never written after it (My devices, B1). An error when they could not be written: a change from another
-    /// device is then not acknowledged, and applied (and saved) again later (B3).
+    /// Keeps a snapshot of the watches (`ticket`: numbered where it was taken) as another device changed them (nothing is told
+    /// back), in the same order: one older than the newest noted or written is never written after it (B1, B3). An error when
+    /// they could not be written: the change from the other device is then not acknowledged, and applied (and saved) again.
     pub(super) fn friend_watch_keep(&self, watches: &[Watch], ticket: u64) -> Result<(), String> {
-        static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = SAVE.locked();
-        if ticket < self.friend_watch.locked().saved {
+        let newest = { let rt = self.friend_watch.locked(); rt.saved.max(rt.noted) };
+        if ticket < newest {
             return Ok(());
         }
+        self.friend_watch_write(watches, ticket)
+    }
+
+    /// The file written (under [`SAVE`]).
+    fn friend_watch_write(&self, watches: &[Watch], ticket: u64) -> Result<(), String> {
         #[cfg(test)]
         if FAIL_SAVE.with(|f| f.get()) {
             return Err("refused (test)".into()); // i18n: not shown (the log)
@@ -263,6 +280,8 @@ impl Controller {
     /// what fired is told. Never while a publish holds its turn (it publishes again).
     pub(super) fn friend_watch_observe(&self, published: &Snapshot) {
         let Some(account) = live_account(published) else { return };
+        // My devices: under the Orbiters member that snapshot was published for, only while it is the one signed in (B1).
+        let stamp = self.devices_stamp_for(published.account.member.as_deref());
         if !published.friend_watch.watches.iter().any(|w| w.account == account) {
             return;
         }
@@ -289,7 +308,7 @@ impl Controller {
             true
         });
         if let Some((watches, ticket)) = kept {
-            self.friend_watch_save(&watches, ticket);
+            self.friend_watch_save(&watches, ticket, stamp);
         }
         for f in fired {
             self.friend_alert_out(&f);
@@ -309,6 +328,8 @@ impl Controller {
     pub fn friend_watch_command(&self, command: Command) {
         match command {
             Command::Remove { id } => {
+                // My devices: the Orbiters sign-in of the press (VERIFY5 B1).
+                let stamp = self.devices_stamp();
                 self.friend_watch_load();
                 let mut kept = None;
                 self.update_if(|s| {
@@ -321,7 +342,7 @@ impl Controller {
                     changed
                 });
                 if let Some((watches, ticket)) = kept {
-                    self.friend_watch_save(&watches, ticket);
+                    self.friend_watch_save(&watches, ticket, stamp);
                 }
             }
             Command::Dismiss { id } => {
@@ -354,6 +375,7 @@ impl Controller {
 
     /// The assistant's watch_friend: a watch kept on the friend `said` names, or what to tell the owner instead.
     pub(super) fn friend_watch_add(&self, said: &str, when: When, every: bool) -> Result<Value, String> {
+        let stamp = self.devices_stamp();
         self.friend_watch_load();
         let s = self.view();
         let account = live_account(&s).ok_or("Friend alerts watch the friends list of the VRChat account signed in in Orbiters - N4N0: none is signed in (Settings, VRChat account).")?.to_string(); // i18n: not shown
@@ -375,7 +397,7 @@ impl Controller {
             kept = w.clone();
             ticket = friend_watch_ticket();
         });
-        self.friend_watch_save(&kept, ticket);
+        self.friend_watch_save(&kept, ticket, stamp.clone());
         let told = if crate::system_notice::here() {
             "a Windows notification, and in the headset while Orbiters' VR overlay runs" // i18n: not shown
         } else {
@@ -399,6 +421,7 @@ impl Controller {
 
     /// The assistant's stop_watching: the alerts about the friend `said` names (by the name kept, or the list's), or all.
     pub(super) fn friend_watch_stop(&self, said: Option<&str>) -> Result<Value, String> {
+        let stamp = self.devices_stamp();
         self.friend_watch_load();
         let s = self.view();
         let ids: Vec<u64> = match said {
@@ -421,7 +444,7 @@ impl Controller {
             kept = s.friend_watch.watches.clone();
             ticket = friend_watch_ticket();
         });
-        self.friend_watch_save(&kept, ticket);
+        self.friend_watch_save(&kept, ticket, stamp.clone());
         Ok(json!({ "stopped": ids.len() }))
     }
 }

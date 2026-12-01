@@ -218,6 +218,15 @@ impl Controller {
 #[cfg(test)]
 impl Controller {
     /// Tests: member `user` is signed in, as the account thread installs them.
+    /// Tests: the same member's credential replaced (a token refreshed or re-issued): the identity epoch stays.
+    pub(crate) fn replace_credential_for_test(&self, token: &str) {
+        self.install_account(|rt| {
+            if let Some(a) = rt.account.as_mut() {
+                a.token = token.to_string();
+            }
+        });
+    }
+
     pub(crate) fn sign_in_for_test(&self, user: &str) {
         self.install_account(|rt| {
             rt.read = Some((Server::current(), None));

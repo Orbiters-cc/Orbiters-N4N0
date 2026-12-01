@@ -1029,6 +1029,8 @@ pub struct Panels {
     /// and when (ringed until the settings say it back); the pictures of its avatars; the `AvatarGun/Choose` press seen
     /// last, and one waiting for the panels to come up.
     gun_store: crate::avatar_gun_picker::Store,
+    /// Social's window and the quick menu's row (batch 1201 D): the conversation open, the list's page, a send under way.
+    social: panels::SocialState,
     gun_picked: Option<(String, Instant)>,
     gun_pictures: Option<crate::worlds::Pictures>,
     gun_choose_seen: Option<u64>,
@@ -1181,6 +1183,7 @@ impl Panels {
             history_copied: None,
             history_asked: None,
             gun_store: crate::avatar_gun_picker::Store::default(),
+            social: Default::default(),
             gun_picked: None,
             gun_pictures: None,
             gun_choose_seen: None,
@@ -1861,7 +1864,7 @@ impl Panels {
 
     /// What opens a screen of the sheet, for the way back. What brought them there is what brings them back: everything else about it is kept by [`Panels::keep_screen`].
     fn opens_a_screen(action: Action) -> bool {
-        matches!(action, Action::Worlds | Action::All | Action::Pictures | Action::Talk | Action::Settings | Action::Page(_) | Action::WorldInfo(_) | Action::VideoHistory | Action::AvatarGun)
+        matches!(action, Action::Worlds | Action::All | Action::Pictures | Action::Talk | Action::Settings | Action::Page(_) | Action::WorldInfo(_) | Action::VideoHistory | Action::AvatarGun | Action::Social | Action::SocialOpen(_))
     }
 
     /// Before leaving a screen, or showing another of the same name: what it has.
@@ -1914,6 +1917,17 @@ impl Panels {
     }
 
     /// A page of N4N0's menu on the sheet, as it was left, or from its Home as the menu starts there.
+    /// Share to … for the 3D picture of folder `dir`, from its tile (batch 1201 B): N4N0's History on the sheet, then its friends to
+    /// choose as soon as History lists it ([`orbiters_n4n0_core::menu::Menu::share_folder`]). Nothing goes before the person's Share.
+    fn share_capture(&mut self, dir: &std::path::Path, snap: &Snapshot) {
+        self.open_page(Target::History, snap);
+        let folder = dir.to_string_lossy().into_owned();
+        let host = &mut self.stage.host;
+        let effects = host.menu.share_folder(&folder);
+        host.effects(effects, snap, &self.backend);
+        host.dirty = true;
+    }
+
     fn open_page(&mut self, target: Target, snap: &Snapshot) {
         let title = match target {
             Target::YouTube => "YouTube",
@@ -2158,8 +2172,9 @@ impl Panels {
         // The sheet's back has the same hole as the page on it: page units to its own, the page lying 52 under its top.
         let hole = self.stage.worlds.as_ref().filter(|_| self.facts.sheet == Some(Sheet::Worlds)).and_then(|w| w.small_hole());
         let hole = hole.map(|h| egui::Rect::from_min_max(pos2(h.min.x * 0.6875, h.min.y * 0.6875 + panels::SHEET_HEAD), pos2(h.max.x * 0.6875, h.max.y * 0.6875 + panels::SHEET_HEAD)));
-        if showing != self.facts.view_showing || said != self.facts.view_said || status.small != self.facts.view_small || hole != self.facts.sheet_hole {
+        if showing != self.facts.view_showing || said != self.facts.view_said || status.small != self.facts.view_small || hole != self.facts.sheet_hole || status.current_local != self.facts.view_dir {
             self.facts.view_showing = showing;
+            self.facts.view_dir = status.current_local.clone();
             self.facts.view_said = said;
             self.facts.view_small = status.small;
             self.facts.sheet_hole = hole;
@@ -2923,6 +2938,8 @@ impl Panels {
             bloomed: self.facts.bloomed,
             hint: self.facts.hint,
             view_showing: self.facts.view_showing,
+            view_dir: self.facts.view_dir.clone(),
+            gallery_pointed: self.facts.gallery_pointed,
             // Busy until the answer comes, however long it takes; what it said a while after (batch 1201 A).
             invite_chip: self.invited.as_ref().filter(|(_, at)| menu.invite_waiting || at.elapsed() < Duration::from_secs(12)).map(|(place, _)| {
                 let state = if menu.invite_waiting {
@@ -2962,6 +2979,7 @@ impl Panels {
             tracking: snap.n4n0.tracking.as_ref().map(|t| (snap.settings.tracking.enabled, snap.settings.tracking.ms, t.note.clone())),
             tracking_note: snap.n4n0.tracking_note.clone(),
             smoothing_held: self.smoothing_held,
+            social: panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now()),
             avatar_gun: if self.facts.sheet == Some(Sheet::AvatarGun) { panels::avatar_gun_sheet::facts(&self.gun_store, snap, self.gun_picked.as_ref().map(|(id, _)| id.as_str())) } else { Default::default() },
             can_avatar_gun: snap.avatar_gun.gun,
             booster: if self.facts.sheet == Some(Sheet::Booster) { panels::BoosterFacts::of(snap, self.booster_details, self.booster_asking, self.booster_held) } else { Default::default() },
@@ -3122,6 +3140,17 @@ impl Panels {
         let mut on_zone = None;
         self.header_pointer = on.filter(|(at, _)| self.list.get(*at).is_some_and(|p| p.zone == Zone::SheetBack)).map(|(_, p)| p);
         self.sheet_pointer = on.filter(|(at, _)| *at == count).map(|(_, p)| p);
+        // The gallery's tile a laser is on, in a headset: its 3D picture's buttons come on it (batch 1201 B).
+        let tile = self
+            .sheet_pointer
+            .filter(|_| sheet == Some(Sheet::Pictures) && self.worlds_here && !desktop && self.facts.opened.is_none() && self.facts.gallery_set.is_none() && !stale)
+            .and_then(|p| panels::gallery_tile_at(&self.facts, p));
+        if tile != self.facts.gallery_pointed {
+            self.facts.gallery_pointed = tile;
+            if let Some(panel) = self.takeover.as_mut() {
+                panel.dirty = true;
+            }
+        }
         if let (Some(from), Some(p), Some(view)) = (self.turning, self.sheet_pointer, &self.sheet_view) {
             view.turn(p.x - from.x, p.y - from.y);
             self.turning = Some(p);
@@ -3657,6 +3686,29 @@ impl Panels {
                     }
                 }
             }
+            // A 3D picture's buttons on its tile (batch 1201 B): around the person or small, as the 3D worlds' page asks (the way first,
+            // then the capture); Share to … on N4N0's History on the sheet; Hide.
+            Action::Tile(n, act) => {
+                let Some(recent) = self.recents.tile(n).filter(|r| r.kind() == panels::RecentKind::Capture && self.worlds_here && !self.facts.desktop) else { return };
+                let (key, name, changed) = (recent.key.clone(), shown_title(&recent.title), recent.modified);
+                let showing = panels::tile_showing(&self.facts, n);
+                match act {
+                    panels::TileAct::Around | panels::TileAct::Small => {
+                        let small = act == panels::TileAct::Small;
+                        self.local_asked.push(super::worlds::Relayed::View(super::worlds::panel::Action::Small(small)));
+                        if !showing {
+                            self.local_asked.push(super::worlds::Relayed::ShowLocal { dir: key, name, changed });
+                        }
+                    }
+                    panels::TileAct::Share => self.share_capture(&key, snap),
+                    panels::TileAct::Hide if showing => {
+                        if let Some(worlds) = self.stage.worlds.as_mut() {
+                            worlds.hide_view();
+                        }
+                    }
+                    panels::TileAct::Hide => out.clicked = false,
+                }
+            }
             Action::Filter(filter) => {
                 if self.facts.gallery_filter != filter {
                     self.facts.gallery_filter = filter;
@@ -4030,6 +4082,50 @@ impl Panels {
                 self.gun_store.again();
             }
             Action::AvatarGunRetry => self.gun_store.again(),
+            // Social (batch 1201 D).
+            Action::Social => self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap),
+            Action::SocialOpen(key) => {
+                self.social_pick(key, snap);
+                self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap);
+            }
+            Action::SocialPick(key) => self.social_pick(key, snap),
+            Action::SocialPage(next) => {
+                self.social.page = if next { self.social.page + 1 } else { self.social.page.saturating_sub(1) };
+            }
+            Action::SocialWith(invite) => self.social.with_invite = invite,
+            Action::SocialInstances(on) => {
+                self.social.instances = on;
+                if let (true, Some(id)) = (on, self.social_person(snap)) {
+                    self.backend.social(crate::controller::social::Command::History { person: id });
+                }
+            }
+            Action::SocialBoop | Action::SocialInvite | Action::SocialRequest => {
+                if let Some(to) = self.social_person(snap) {
+                    let action = match action {
+                        Action::SocialBoop => orbiters_core::launcher::Action::Boop { to: to.clone(), emoji: None },
+                        Action::SocialInvite => orbiters_core::launcher::Action::Invite { to: to.clone(), message: None },
+                        _ => orbiters_core::launcher::Action::RequestInvite { to: to.clone() },
+                    };
+                    self.social_send(snap, to, action);
+                }
+            }
+            Action::SocialWrite => {
+                // N4N0's own keyboard page, on the sheet; Done comes back here ([`Self::serve_social`]).
+                let to = match self.social.open {
+                    panels::SocialKey::Person(_) => self.action_facts().social.head.0.clone().into(),
+                    _ => None,
+                };
+                if matches!(self.social.open, panels::SocialKey::Person(_)) && to.is_none() {
+                    return;
+                }
+                self.open_sheet(Sheet::Menu, panels::social_sheet::TITLE, snap);
+                let host = &mut self.stage.host;
+                let effects = host.menu.close();
+                host.effects(effects, snap, &self.backend);
+                host.open(snap);
+                host.menu.back_on_the_sheet = true;
+                host.menu.type_message(to.as_deref());
+            }
             // Loaded at once: ringed here before the settings say it back, and the page stays.
             Action::AvatarGunPick(i) => {
                 let id = self.action_facts().avatar_gun.tiles.get(i).map(|t| t.id.clone());
@@ -4933,6 +5029,93 @@ impl Panels {
         effects.extend(host.poll());
         if host.effects(effects, snap, &self.backend) && on_sheet {
             self.close_sheet();
+        }
+        self.serve_social(snap);
+    }
+
+    /// Social (batch 1201 D): the conversation `key` opened (the list's page stays; their instances asked again if shown).
+    fn social_pick(&mut self, key: panels::SocialKey, snap: &Snapshot) {
+        if self.social.open != key {
+            self.social.instances = false;
+        }
+        self.social.open = key;
+        // Someone met who is no friend: nothing to send them, their instances at once.
+        if let Some(id) = self.social_person(snap).filter(|id| !snap.launcher.friends.iter().any(|f| f.id == *id)) {
+            self.social.instances = true;
+            self.backend.social(crate::controller::social::Command::History { person: id });
+        }
+        if let Some(panel) = self.takeover.as_mut() {
+            panel.dirty = true;
+        }
+    }
+
+    /// The VRChat id of the person whose conversation is open.
+    fn social_person(&self, snap: &Snapshot) -> Option<String> {
+        match self.social.open {
+            panels::SocialKey::Person(key) => panels::social_sheet::person_of(snap, key),
+            _ => None,
+        }
+    }
+
+    /// Sends a boop, an invite or a request through the friends list's own sends, bound to the VRChat account signed in.
+    fn social_send(&mut self, snap: &Snapshot, to: String, action: orbiters_core::launcher::Action) {
+        let orbiters_core::launcher::Source::SignedIn { user_id, .. } = &snap.launcher.source else { return };
+        let before = snap.launcher.notice.clone();
+        if self.backend.launcher(orbiters_core::launcher::Action::As { account: user_id.clone(), action: Box::new(action) }) {
+            self.social.sending = Some((to, Instant::now(), orbiters_core::launcher_seen::now(), before));
+            self.social.said = None;
+        }
+    }
+
+    /// What Social's keyboard page gave (to N4N0, or a message to the open friend), and a send under way followed to its end:
+    /// the conversation got it (VRChat took it), the list's notice says it failed, or no word after 25 s.
+    fn serve_social(&mut self, snap: &Snapshot) {
+        use orbiters_n4n0_core::menu::Typing;
+        if let Some((typing, text)) = self.stage.host.menu.take_message() {
+            match typing {
+                Typing::Ask => {
+                    self.backend.n4n0(N4n0Command::Ask { text, stamp: None });
+                    self.social.open = panels::SocialKey::N4n0;
+                }
+                _ => {
+                    if let Some(to) = self.social_person(snap) {
+                        let action = if self.social.with_invite {
+                            orbiters_core::launcher::Action::Invite { to: to.clone(), message: Some(text) }
+                        } else {
+                            orbiters_core::launcher::Action::RequestInviteSaying { to: to.clone(), message: text }
+                        };
+                        self.social_send(snap, to, action);
+                    }
+                }
+            }
+            if self.open.is_some() && self.takeover_place.is_some() {
+                self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap);
+            }
+        }
+        let Some((to, since, at, before)) = self.social.sending.clone() else { return };
+        let took = snap.social.threads.get(&to).is_some_and(|t| t.iter().any(|e| e.way == orbiters_core::social::Way::Out && e.at >= at - 2));
+        let notice = snap.launcher.notice.clone();
+        let failed = match (&notice, notice != before) {
+            (Some(orbiters_core::launcher::Notice::Failed { to: who, text, .. }), true) if *who == to => Some(text.clone()),
+            (Some(orbiters_core::launcher::Notice::CoolingDown { to: who, .. }), true) if *who == to => Some(tr("You asked a moment ago: VRChat lets you ask again in a little while.").to_string()),
+            (Some(orbiters_core::launcher::Notice::Error(text)), true) => Some(text.clone()),
+            _ => None,
+        };
+        let outcome = if took {
+            Some((true, tr("Sent").to_string()))
+        } else if let Some(text) = failed {
+            Some((false, text))
+        } else if since.elapsed() > Duration::from_secs(25) {
+            Some((false, tr("VRChat has not answered yet. Look again in a moment: what went shows in the conversation.").to_string()))
+        } else {
+            None
+        };
+        if let Some((ok, words)) = outcome {
+            self.social.sending = None;
+            self.social.said = Some((to, ok, words, Instant::now()));
+            if let Some(panel) = self.takeover.as_mut() {
+                panel.dirty = true;
+            }
         }
     }
 

@@ -153,6 +153,11 @@ pub enum Typing {
     Comment,
     /// Why the world is what the label waiting for it says (the AI world label's justification).
     Justification,
+    /// What to ask N4N0, typed in the overlay's Social window (batch 1201 D).
+    Ask,
+    /// A message to a friend (its name in [`Menu::message_to`]), typed in the overlay's Social window: it goes with an
+    /// invite or an invite request, in one of VRChat's saved messages.
+    Message,
 }
 
 impl Typing {
@@ -164,6 +169,8 @@ impl Typing {
             Typing::Friend => crate::captures::FIND_MAX,
             Typing::Comment => orbiters_contracts::world_feedback::max_comment(),
             Typing::Justification => orbiters_contracts::world_feedback::max_justification(),
+            Typing::Ask => SUGGESTION_MAX,
+            Typing::Message => MESSAGE_MAX,
         }
     }
 }
@@ -172,6 +179,8 @@ impl Typing {
 pub const STATE_NAME_MAX: usize = 32;
 /// A suggestion, in characters (the server takes up to 2000; the screen shows the end of a longer one).
 pub const SUGGESTION_MAX: usize = 400;
+/// A message to a friend: what VRChat's saved messages hold.
+pub const MESSAGE_MAX: usize = 64;
 
 /// The video the world's player plays now (VRChat's log), as the Music page shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1167,6 +1176,10 @@ pub struct Menu {
     /// What the keyboard page types for, and what it holds.
     pub typing: Typing,
     pub typed: String,
+    /// Whom a [`Typing::Message`] goes to (their name, for the keyboard page's title).
+    pub message_to: String,
+    /// What a [`Typing::Ask`] or [`Typing::Message`] keyboard page's Done gave: the host takes it ([`Menu::take_message`]).
+    pub message_out: Option<(Typing, String)>,
     /// Tracking smoothing, when the host offers it (`None`: Tracking says why not, from `tracking_note`).
     pub tracking: Option<Tracking>,
     pub tracking_note: String,
@@ -1219,6 +1232,9 @@ pub struct Menu {
     asked: Option<(String, crate::captures::Sharing)>,
     /// When that share was pressed: the server's "explicit" takes the page only for [`EXPLICIT_JUMP`] after it (MENU-14).
     asked_at: Option<Instant>,
+    /// Share to … asked from elsewhere for the capture of this folder (batch 1201 B, [`Menu::share_folder`]), and when: its
+    /// friends open as soon as History lists it, for [`SHARE_WAIT`] at most, and only while History is still the page.
+    share_waiting: Option<(String, Instant)>,
     /// World feedback as the host knows it, the world shown (an index of its subjects), the page of Comments shown (from
     /// 0), and the label waiting for its justification on the keyboard.
     pub feedback: FeedbackView,
@@ -1276,6 +1292,15 @@ pub const UNASKED: Duration = Duration::from_millis(500);
 
 /// How long after Share publicly the server's "explicit" answer still opens the warning by itself (MENU-14).
 pub const EXPLICIT_JUMP: Duration = Duration::from_secs(5);
+/// How long Share to … asked from elsewhere waits for History to list its capture ([`Menu::share_folder`]).
+pub const SHARE_WAIT: Duration = Duration::from_secs(10);
+
+/// Whether a capture's key names the folder `folder` (its session folder's name, or a whole key): keys are folders, written
+/// with either slash.
+fn same_folder(key: &str, folder: &str) -> bool {
+    let last = |k: &str| k.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default().to_string();
+    !folder.is_empty() && (key == folder || last(key) == last(folder))
+}
 
 /// How long the overlay shows a like or a label switched on popping.
 pub const POP: Duration = Duration::from_millis(700);
@@ -1427,7 +1452,20 @@ impl Menu {
             Typing::Friend => Page::ShareTo,
             Typing::Comment => Page::Comments,
             Typing::Justification => Page::FeedbackLabels,
+            Typing::Ask | Typing::Message => Page::Home,
         }
+    }
+
+    /// The keyboard page for the overlay's Social window: to N4N0 (`to` none), or a message to the friend named `to`.
+    pub fn type_message(&mut self, to: Option<&str>) {
+        self.message_to = to.unwrap_or_default().to_string();
+        self.message_out = None;
+        self.type_for(if to.is_some() { Typing::Message } else { Typing::Ask }, String::new());
+    }
+
+    /// What the Social window's keyboard page gave on Done, once.
+    pub fn take_message(&mut self) -> Option<(Typing, String)> {
+        self.message_out.take()
     }
 
     /// Saves the state as `draft` says: listed at once (until the host's list has it), the States page showing it.
@@ -1704,6 +1742,8 @@ impl Menu {
                     }
                     Typing::Comment => return self.send_comment(&text),
                     Typing::Justification => return self.send_justification(&text),
+                    Typing::Ask | Typing::Message if !text.is_empty() => self.message_out = Some((self.typing, text)),
+                    Typing::Ask | Typing::Message => {}
                 }
                 self.go(self.typed_from());
                 Vec::new()
@@ -2771,7 +2811,47 @@ impl Menu {
                 }
             }
         }
-        self.capture_thumbnails()
+        let mut effects = self.capture_thumbnails();
+        effects.extend(self.share_waiting_now());
+        effects
+    }
+
+    /// Share to … for the capture of `folder` (its session folder, as the gallery names it), asked from elsewhere than History
+    /// (batch 1201 B: a 3D picture's tile on the Pictures sheet, a small 3D view's pane): History opens, then its Share to …
+    /// as soon as the host lists that capture (at once when it does already). Nothing is shared before the person chooses
+    /// friends and presses Share.
+    #[must_use = "a host runs what the menu asks"]
+    pub fn share_folder(&mut self, folder: &str) -> Vec<Effect> {
+        let mut effects = self.press(Target::History);
+        if self.page != Page::History {
+            return effects;
+        }
+        self.share_waiting = Some((folder.to_string(), Instant::now()));
+        effects.extend(self.share_waiting_now());
+        effects
+    }
+
+    /// The Share to … asked from elsewhere, once History lists its capture; given up after [`SHARE_WAIT`] or once the person is
+    /// elsewhere.
+    fn share_waiting_now(&mut self) -> Vec<Effect> {
+        let Some((folder, at)) = self.share_waiting.clone() else { return Vec::new() };
+        if at.elapsed() > SHARE_WAIT || self.page != Page::History || !self.open {
+            self.share_waiting = None;
+            return Vec::new();
+        }
+        let found = self.captures.latest.iter().chain(&self.captures.history).find(|c| same_folder(&c.key, &folder)).map(|c| (c.key.clone(), c.shareable()));
+        match found {
+            Some((key, true)) => {
+                self.share_waiting = None;
+                self.share_to(key)
+            }
+            // Listed, but not shareable now (being saved): History shows it as it is.
+            Some((_, false)) => {
+                self.share_waiting = None;
+                Vec::new()
+            }
+            None => Vec::new(),
+        }
     }
 
     /// The VRChat friends as the host read them (`Friends::None`: forgotten).
@@ -3953,6 +4033,51 @@ mod tests {
         assert!(menu.shown.is_none());
     }
 
+    /// Batch 1201 B: Share to … asked from a 3D picture's tile or a small view's pane, by its folder: History opens and asks
+    /// for the list; once the host lists that capture (its key written with either slash), its friends open, nothing sent;
+    /// another capture's list, one still being saved, or the person gone elsewhere first, opens nothing.
+    #[test]
+    fn share_to_asked_from_elsewhere_waits_for_history_to_list_its_capture() {
+        use crate::captures::{CapturePhase, CaptureRow, CapturesView};
+        let row = |key: &str| CaptureRow { key: key.into(), world: "World".into(), phase: CapturePhase::Ready, ..Default::default() };
+        let view = |rows: Vec<CaptureRow>| CapturesView { history: rows, ..Default::default() };
+        let mut menu = Menu { pages: Pages::Share, ..Default::default() };
+        menu.open();
+        let effects = menu.share_folder("2026-11-10_21-00-12_Cat");
+        assert!(effects.contains(&Effect::Captures), "History asks for its list: {effects:?}");
+        assert_eq!(menu.page, Page::History, "waits on History");
+        assert!(menu.set_captures(view(vec![row("C:\\S\\2026-11-09_20-00-00_Dog")])).iter().all(|e| *e != Effect::Friends(true)));
+        assert_eq!(menu.page, Page::History, "another capture: nothing");
+        let effects = menu.set_captures(view(vec![row("C:\\S\\2026-11-09_20-00-00_Dog"), row("C:\\S\\2026-11-10_21-00-12_Cat\\")]));
+        assert!(effects.contains(&Effect::Friends(true)), "{effects:?}");
+        assert_eq!((menu.page, menu.sharing.as_deref()), (Page::ShareTo, Some("C:\\S\\2026-11-10_21-00-12_Cat\\")));
+        assert_eq!(menu.share_from, Page::History, "Back goes to History");
+        // Listed already: at once. Being saved: History shows it as it is.
+        let mut menu = Menu { pages: Pages::Share, ..Default::default() };
+        menu.open();
+        let _ = menu.set_captures(view(vec![row("C:/S/2026-11-10_21-00-12_Cat")]));
+        let _ = menu.share_folder("C:\\S\\2026-11-10_21-00-12_Cat");
+        assert_eq!(menu.page, Page::ShareTo);
+        let mut menu = Menu { pages: Pages::Share, ..Default::default() };
+        menu.open();
+        let saving = CaptureRow { phase: CapturePhase::Saving, ..row("C:/S/2026-11-10_21-00-12_Cat") };
+        let _ = menu.set_captures(view(vec![saving]));
+        let _ = menu.share_folder("2026-11-10_21-00-12_Cat");
+        assert_eq!(menu.page, Page::History);
+        // Gone elsewhere before the list came: nothing takes the page.
+        let mut menu = Menu { pages: Pages::Share, ..Default::default() };
+        menu.open();
+        let _ = menu.share_folder("2026-11-10_21-00-12_Cat");
+        let _ = menu.press(Target::Back);
+        let _ = menu.set_captures(view(vec![row("C:/S/2026-11-10_21-00-12_Cat")]));
+        assert_ne!(menu.page, Page::ShareTo);
+        // Without sharing pages (an older screen): nothing.
+        let mut menu = Menu::default();
+        menu.open();
+        let _ = menu.share_folder("2026-11-10_21-00-12_Cat");
+        assert_ne!(menu.page, Page::ShareTo);
+    }
+
     #[test]
     fn the_3d_picture_page_shares_the_last_capture_and_history_from_version_12() {
         use crate::captures::{CapturePhase, CaptureRow, CapturesView, Friend, Friends, ShareAsk, Sharing, EXPLICIT_WARNING};
@@ -4675,3 +4800,29 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod social_typing_tests {
+    use super::*;
+
+    /// Batch 1201 D: the overlay's Social window opens the keyboard page for N4N0 or a friend; Done gives the text to the
+    /// host once, cut to what VRChat's saved messages hold for a friend, and nothing for an empty text.
+    #[test]
+    fn the_social_window_s_keyboard_gives_its_text_once() {
+        let mut menu = Menu { pages: Pages::Mirror, ..Default::default() };
+        menu.open();
+        menu.type_message(Some("Nova"));
+        assert_eq!((menu.page, menu.typing, menu.message_to.as_str()), (Page::Type, Typing::Message, "Nova"));
+        for c in "see you".chars() {
+            menu.press(if c == ' ' { Target::Space } else { Target::Key(c) });
+        }
+        menu.press(Target::Done);
+        assert_eq!(menu.take_message(), Some((Typing::Message, "see you".to_string())));
+        assert_eq!(menu.take_message(), None, "once");
+        assert_eq!(Typing::Message.max(), MESSAGE_MAX);
+        menu.type_message(None);
+        assert_eq!(menu.typing, Typing::Ask);
+        menu.press(Target::Done);
+        assert_eq!(menu.take_message(), None, "nothing typed: nothing sent");
+    }
+}

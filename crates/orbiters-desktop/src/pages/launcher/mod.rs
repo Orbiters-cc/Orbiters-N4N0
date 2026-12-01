@@ -149,6 +149,11 @@ pub struct State {
     /// VRChat's launch options' dialog while it is out (batch 1129 E1), and the last one's number.
     options: Option<options::Open>,
     options_serial: u64,
+    /// Social (batch 1201 D): a press on a row picks that person's conversation instead of opening their profile; the one
+    /// picked, until the page takes it; the one whose conversation shows (lit).
+    pub(in crate::pages) picking: bool,
+    pub(in crate::pages) picked: Option<String>,
+    pub(in crate::pages) selected: Option<String>,
 }
 
 impl Default for State {
@@ -191,6 +196,9 @@ impl Default for State {
             places: destinations::Places::default(),
             options: None,
             options_serial: 0,
+            picking: false,
+            picked: None,
+            selected: None,
         }
     }
 }
@@ -405,6 +413,15 @@ impl State {
         self.chosen_profile = Some(profile);
     }
 
+    /// Screenshots: `id`'s VRChat profile read, with these links in its bio (Social shows them by the name).
+    pub fn stand_in_profile_links(&mut self, id: &str, links: Vec<String>) {
+        let mut data = (*self.data).clone();
+        if let Some(friend) = data.friends.iter().find(|f| f.id == id).cloned() {
+            data.profile = Some(orbiters_core::launcher::Profile { friend, links, ..Default::default() });
+        }
+        self.set_data(Arc::new(data));
+    }
+
     /// The list's data (tests).
     #[cfg(test)]
     pub fn data_for_tests(&self) -> Arc<LauncherState> {
@@ -427,7 +444,7 @@ impl State {
         self.drawer = Some(anim::time(ctx));
     }
 
-    fn now(&self) -> i64 {
+    pub(in crate::pages) fn now(&self) -> i64 {
         self.now_fixed.unwrap_or_else(|| {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
         })
@@ -474,7 +491,7 @@ impl State {
     }
 
     /// Sends `action` and shows it at once.
-    fn act(&mut self, cx: &Cx, clock: f64, action: Action) {
+    pub(in crate::pages) fn act(&mut self, cx: &Cx, clock: f64, action: Action) {
         self.press(clock, action, |a| cx.ctl.launcher(a));
     }
 
@@ -558,7 +575,7 @@ impl State {
         }
     }
 
-    fn picture(&mut self, url: &str) -> Option<egui::TextureHandle> {
+    pub(in crate::pages) fn picture(&mut self, url: &str) -> Option<egui::TextureHandle> {
         // Nothing of a list whose account is gone is asked for (a picture would be read with the session of now).
         if url.is_empty() || self.stale() {
             return None;
@@ -585,7 +602,7 @@ impl State {
     /// when there is no address or nothing can be had at it now, the picture of theirs N4N0 kept before (owner feedback
     /// on 0.3.13-dev.12: "it should have kept all the profile pics it loaded from previous sessions ... and show them now
     /// as fallback"). The letter only when neither exists.
-    fn face(&mut self, url: &str, user: &str) -> Option<egui::TextureHandle> {
+    pub(in crate::pages) fn face(&mut self, url: &str, user: &str) -> Option<egui::TextureHandle> {
         self.picture(url).or_else(|| self.kept_face(user))
     }
 

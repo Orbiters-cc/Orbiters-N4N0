@@ -203,6 +203,8 @@ pub trait Backend: Send + Sync {
     fn avatar_gun(&self, _command: controller::avatar_gun::Command) {}
     /// Friend alerts: a Stop on the list, the band's cross or its being held back (controller/friend_watch.rs).
     fn friend_watch(&self, _command: controller::friend_watch::Command) {}
+    /// Social: an instances history asked for, or put away (controller/social.rs).
+    fn social(&self, _command: controller::social::Command) {}
     /// My devices: rename, approve, remove, start over (controller/devices.rs).
     fn devices(&self, _command: crate::devices::Command) {}
     /// VRChat's frames the overlay saw, for world performance statistics.
@@ -522,6 +524,9 @@ impl Backend for Remote {
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.0.send(&ToService::FriendWatch { command });
     }
+    fn social(&self, command: controller::social::Command) {
+        self.0.send(&ToService::Social { command });
+    }
     fn devices(&self, command: crate::devices::Command) {
         self.0.send(&ToService::Devices { command });
     }
@@ -784,6 +789,10 @@ impl Backend for Local {
 
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.ctl.friend_watch_command(command);
+    }
+
+    fn social(&self, command: controller::social::Command) {
+        self.ctl.social_command(command);
     }
 
     fn devices(&self, command: crate::devices::Command) {

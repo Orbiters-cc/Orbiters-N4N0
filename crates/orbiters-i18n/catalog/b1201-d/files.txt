@@ -1,0 +1,6 @@
+# The texts of batch 1201, stream D (Social: the tab in place of N4N0's, its window in the overlay, the quick menu's row over
+# Now playing, invites and requests with their message, instances histories), in files of other areas; and the files it adds.
+crates/orbiters-core/src/social.rs
+crates/orbiters-desktop/src/controller/social.rs
+crates/orbiters-desktop/src/pages/social.rs
+crates/orbiters-desktop/src/overlay/orbit/panels/social_sheet.rs

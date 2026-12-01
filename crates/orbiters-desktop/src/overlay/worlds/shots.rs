@@ -44,6 +44,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     }
     super::panel::shots(&out)?;
     super::small_hint::shots(&out)?;
+    super::small_pane::shots(&out)?;
     if let Some(report) = &report {
         std::fs::write(report, orbiters_ui::text_audit::report()).with_context(|| format!("writing {}", report.display()))?; // i18n: not shown (the --world-view review command, run by a developer)
     }

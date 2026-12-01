@@ -454,6 +454,12 @@ pub enum Action {
     RequestInvite { to: String },
     /// Boop; `emoji` from [`LauncherState::boop_emojis`], `None` for a plain boop.
     Boop { to: String, emoji: Option<String> },
+    /// Invites `to` into the instance the account is in now (Social, batch 1201 D), with `message` when there is one: one of
+    /// VRChat's twelve saved invite messages carries it (written into one first when none says it, as VRChat lets each
+    /// change once an hour).
+    Invite { to: String, message: Option<String> },
+    /// An invite request carrying `message`, in one of VRChat's saved request messages as for [`Action::Invite`].
+    RequestInviteSaying { to: String, message: String },
     /// Try again to go to the place that was not delivered ([`Joining`]).
     JoinAgain,
     /// Give that place up.
@@ -497,7 +503,7 @@ pub enum Notice {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SentKind { Boop, RequestInvite, Launch, Join }
+pub enum SentKind { Boop, RequestInvite, Launch, Join, Invite }
 
 /// Whom what VRChat said of an account was verified for: the Orbiters identity's epoch, the member (a digest of the
 /// environment and their id: never anything else) and the VRChat account.

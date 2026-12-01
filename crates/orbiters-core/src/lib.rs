@@ -21,6 +21,7 @@ pub mod group_events;
 pub mod groups;
 pub mod here;
 pub mod keyframes;
+pub mod keystore;
 pub mod lan;
 pub mod launcher;
 pub mod launcher_feed;
@@ -52,6 +53,7 @@ pub mod settings;
 pub mod shared_view;
 pub mod shares;
 pub mod slice;
+pub mod social;
 /// The app's own sources, for the tests that read them.
 #[cfg(any(test, feature = "test-support"))]
 pub mod source;

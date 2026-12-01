@@ -26,6 +26,8 @@ pub mod share_sheet;
 pub mod share_here;
 pub mod history_sheet;
 pub mod avatar_gun_sheet;
+pub mod social_sheet;
+pub use social_sheet::{SocialButton, SocialFacts, SocialKey, SocialState};
 pub use avatar_gun_sheet::GunFacts;
 pub use history_sheet::HistoryFacts;
 pub use share_sheet::{ChooserRow, ChooserView, ShareView};
@@ -184,9 +186,26 @@ pub mod look {
     pub const TILE_RADIUS: f32 = orbiters_ui::theme::TILE_RADIUS * 0.8;
 }
 
+/// A 3D picture's own buttons on its tile of the Pictures sheet, in a headset (batch 1201 B, Enzo: "when hovering a 3D picture
+/// thumbnail, show buttons 'Around me', 'small view', 'Share to ..' and when it's showing, 'Hide'"): over its picture while a
+/// laser is on it ([`tile_acts`], [`tile_act_rects`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TileAct {
+    /// It shows around the person.
+    Around,
+    /// It shows small before the person.
+    Small,
+    /// Share to …: N4N0's History on the sheet, its friends to choose.
+    Share,
+    /// It goes (only on the one showing).
+    Hide,
+}
+
 /// What pressing something does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    /// One of a 3D picture's buttons on its tile (its place in the gallery).
+    Tile(usize, TileAct),
     /// The sheet and all with it away for a moment, or back.
     Peek,
     /// The FPS booster's sheet.
@@ -330,6 +349,19 @@ pub enum Action {
     ChooserSend(u64),
     ChooserClose,
     ChooserRetry,
+    /// Social (batch 1201 D): its window (on its last conversation), a conversation opened from the quick menu's row (its
+    /// window comes too), one of its list picked, its list's page, Boop, Invite, Invite request, Write (the keyboard page),
+    /// their instances or the conversation, what a message goes with.
+    Social,
+    SocialOpen(SocialKey),
+    SocialPick(SocialKey),
+    SocialPage(bool),
+    SocialBoop,
+    SocialInvite,
+    SocialRequest,
+    SocialWrite,
+    SocialInstances(bool),
+    SocialWith(bool),
     /// Nothing: a place the pointer can be on.
     Idle,
 }
@@ -363,6 +395,8 @@ pub enum Sheet {
     VideoHistory,
     /// The avatar gun's picker: the avatars of the account's favourite lists.
     AvatarGun,
+    /// Social (batch 1201 D): the conversations, one open, their instances.
+    Social,
 }
 
 /// What can be chosen on the sheet of settings.
@@ -718,6 +752,10 @@ pub struct Facts {
     pub world_video: Option<String>,
     /// A capture shows in 3D around the person, asked from here.
     pub view_showing: bool,
+    /// The 3D picture of this computer the 3D view shows or opens (its session folder): its tile shows it is the one (batch 1201 B).
+    pub view_dir: Option<PathBuf>,
+    /// The gallery's tile a laser is on, in a headset: its 3D picture's buttons show on it ([`tile_acts`]).
+    pub gallery_pointed: Option<usize>,
     /// Which instance was last asked for and how that is going, on the button pressed. Which result's link was just copied.
     pub invite_chip: Option<(String, InviteChip)>,
     /// Only the person's own VRChat account can send the last Invite me (REQUEST20 4): Connect VRChat shows.
@@ -730,6 +768,8 @@ pub struct Facts {
     pub history: HistoryFacts,
     /// The avatar gun's picker, made only while it shows; and whether the worn avatar has the gun (All tools offers it then).
     pub avatar_gun: GunFacts,
+    /// Social's window and the quick menu's row over Now playing (batch 1201 D).
+    pub social: SocialFacts,
     pub can_avatar_gun: bool,
     /// Talking with N4N0: where it stands, the conversation (whether the person said it, what was said), what N4N0 says right now, and how to call it by name when that is on.
     pub talk: TalkNow,
@@ -1009,6 +1049,8 @@ pub struct Item {
 /// What an item is drawn as.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
+    /// A 3D picture's button on its tile ([`TileAct`]).
+    TileAct(usize, TileAct),
     /// A microphone and how much it hears.
     MicTile(usize),
     /// The microphone chosen for your voice, or for N4N0.
@@ -1054,6 +1096,17 @@ pub enum Look {
     /// page: its way back, a video's row, its Copy link and Drop in world ([`history_sheet`]).
     HistoryButton,
     HistoryBack,
+    /// Social ([`social_sheet`]): a row of its list, a person of the room, the list's arrows, the open one's buttons, what a
+    /// message goes with; the quick menu's row: a face, More, the field, its microphone.
+    SocialRow(usize),
+    SocialPerson(usize),
+    SocialPager(bool),
+    SocialButton(SocialButton),
+    SocialWith,
+    WingSocialFace(usize),
+    WingSocialMore,
+    WingSocialField,
+    WingSocialMic,
     /// The avatar gun's picker ([`avatar_gun_sheet`]): an avatar's tile, Try again, Connect VRChat.
     AvatarGunTile(usize),
     AvatarGunRetry,
@@ -1268,6 +1321,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::WingTalk => with_assistant_switch(vec![Item { action: Action::Talk, rect: whole, look: Look::Talk }], facts),
         Zone::WingAll => tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false),
         Zone::WingPlaying => vec![Item { action: Action::PlayPause, rect: whole, look: Look::Playing }],
+        // Over Now playing (batch 1201 D): N4N0 and three people, More, "Ask N4N0 / Message friend" and its microphone.
+        Zone::WingSocial => social_sheet::wing_items(whole.width(), whole.height(), facts).into_iter().map(|i| Item { rect: i.rect.translate(whole.min.to_vec2()), ..i }).collect(),
         Zone::QmStrip => strip(w, h, facts),
         Zone::SheetHint => Vec::new(),
         Zone::SheetPeek => vec![Item { action: Action::Peek, rect: whole, look: Look::PeekWord }],
@@ -1309,6 +1364,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
 /// All tools' accessories, and only what can work here.
 fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
     let mut small: Vec<(Action, &'static str, &'static str)> = vec![(Action::Talk, icons::MICROPHONE, tr_ctx("tile", "Ask N4N0"))];
+    // Social's window (batch 1201 D): the window's Social tab, made for a laser.
+    small.push((Action::Social, icons::CHAT_CIRCLE_TEXT, tr(social_sheet::TITLE)));
     if facts.can_states {
         small.push((Action::Page(Target::States), icons::BOOKMARKS_SIMPLE, tr("Saved looks")));
     }
@@ -1906,6 +1963,16 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                     out.push(Item { action: Action::Capture(i), rect, look: Look::Capture(i) });
                 }
             }
+            // The 3D picture under the laser: its own buttons, over its tile, before the person moves on (batch 1201 B). Only those
+            // whole in view, under the toolbar.
+            if let Some((n, rect)) = facts.gallery_pointed.and_then(|n| rects.get(n).map(|r| (n, r.translate(vec2(x0, GALLERY_TOP - facts.gallery_scroll))))) {
+                let acts = tile_acts(facts, n);
+                for (act, at) in acts.iter().zip(tile_act_rects(rect, acts.len())) {
+                    if at.top() >= GALLERY_TOP && at.bottom() <= 576.0 {
+                        out.push(Item { action: Action::Tile(n, *act), rect: at, look: Look::TileAct(n, *act) });
+                    }
+                }
+            }
             // Without the kit, not two buttons that refuse (all four round 10 judges): one line saying where to add it, and a button there.
             // One place's captures, opened from their tile: their name and how many over them, and the way back to all of them (round 12's judges found only the band said it).
             if let Some(name) = &facts.gallery_set {
@@ -1938,6 +2005,7 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
         Sheet::Translate => translate_items(facts),
         Sheet::VideoHistory => history_sheet::items(facts),
         Sheet::AvatarGun => avatar_gun_sheet::items(facts),
+        Sheet::Social => social_sheet::items(facts),
         Sheet::Menu | Sheet::Worlds => Vec::new(),
     }
 }
@@ -2509,6 +2577,7 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
         Action::Page(Target::Suggest) => tr("Tell the Orbiters team"),
         Action::Booster => tr("More frames, only what helps"),
         Action::AvatarGun => tr(avatar_gun_sheet::TILE_LINE),
+        Action::Social => tr(social_sheet::TILE_LINE),
         Action::Translate => tr("Signs and chat in your language"),
         Action::Settings => tr("These menus' look and sound"),
         Action::OpenApp => tr("The full app, on your computer."),
@@ -2802,6 +2871,7 @@ fn sheet_how(facts: &Facts) -> Option<String> {
         Sheet::Results => tr("Drop in world puts a card there that anyone can take.").to_string(),
         Sheet::VideoHistory => tr("Press a video to copy its link, for the world's player.").to_string(),
         Sheet::AvatarGun => tr(avatar_gun_sheet::HOW).to_string(),
+        Sheet::Social => tr("Press someone on the left. Write opens the keyboard.").to_string(),
         Sheet::Talk => tr("N4N0 answers aloud and here, in the conversation.").to_string(),
         Sheet::All => tr("Point at a tile to read what it does.").to_string(),
         _ => return None,
@@ -2817,6 +2887,7 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::Results) => tr("Copy a link for the world's player, or drop it in the world."),
         Some(Sheet::VideoHistory) => tr(history_sheet::OPEN_WHY),
         Some(Sheet::AvatarGun) => tr(avatar_gun_sheet::OPEN_WHY),
+        Some(Sheet::Social) => tr(social_sheet::OPEN_WHY),
         Some(Sheet::Talk) => tr("Press the button, and ask N4N0 anything."),
         Some(Sheet::Settings) => tr("How these menus lie, move, sound and look."),
         Some(Sheet::Tracking) => tr("Less jitter, a little more lag, in milliseconds."),
@@ -2841,6 +2912,7 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
         Some(Sheet::Tracking) => (icons::VIRTUAL_REALITY, tool_tint(Action::Page(Target::Tracking))),
         Some(Sheet::Booster) => (icons::GAUGE, look::label()),
         Some(Sheet::AvatarGun) => (icons::CROSSHAIR, look::label()),
+        Some(Sheet::Social) => (icons::CHAT_CIRCLE_TEXT, look::label()),
         Some(Sheet::Translate) => (icons::GLOBE, look::label()),
         // A colour of its own too, as every sheet's head has (round 11's judges found it the only grey one): indigo, which no large tile of it has.
         Some(Sheet::All) => (icons::SQUARES_FOUR, theme::INDIGO),
@@ -2993,6 +3065,16 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::TalkActions if facts.talk_actions => (tr("Conversation").into(), tr("Back to what was said.").into()),
         Action::TalkActions => (tr("What N4N0 did").into(), tr("Every action N4N0 took or asked about, and how it went.").into()),
         Action::HideView => (tr("Hide 3D").into(), tr("The capture around you goes.").into()),
+        Action::Tile(n, act) => {
+            let title = facts.recent.get(n).map(|r| r.title.clone()).unwrap_or_default();
+            let says = match act {
+                TileAct::Around => tr("Shows it around you, as if you stood there."),
+                TileAct::Small => tr("Shows it small before you: grip it to take it, its hand's stick zooms."),
+                TileAct::Share => tr("Choose friends who see this 3D picture."),
+                TileAct::Hide => tr("The 3D picture showing goes."),
+            };
+            (format!("{} · {}", tile_act_words(act), title), says.into())
+        }
         Action::SmallView(true) => (tr_ctx("view", "Small").into(), tr("Before you: grip it to take it, its hand's stick zooms.").into()),
         Action::SmallView(false) => (tr("Around you").into(), tr("Stand in it again.").into()),
         Action::Capture(n) => {
@@ -3017,6 +3099,16 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::ResultsBack => (tr("Search again").into(), tr("Back to the search, to change what you looked for.").into()),
         Action::VideoHistory | Action::HistoryCopy(_) | Action::HistoryDrop(_) => return history_sheet::caption(action, facts),
         Action::AvatarGun | Action::AvatarGunPick(_) | Action::AvatarGunRetry => return avatar_gun_sheet::caption(action, facts),
+        Action::Social
+        | Action::SocialOpen(_)
+        | Action::SocialPick(_)
+        | Action::SocialPage(_)
+        | Action::SocialBoop
+        | Action::SocialInvite
+        | Action::SocialRequest
+        | Action::SocialWrite
+        | Action::SocialInstances(_)
+        | Action::SocialWith(_) => return social_sheet::caption(if let Action::SocialOpen(key) = action { Action::SocialPick(key) } else { action }, facts),
         Action::Talk if facts.n4n0 && facts.assistant_off => (tr("Ask N4N0").into(), tr("Its assistant is off: open it to turn it back on.").into()),
         Action::Talk if facts.n4n0 => (tr("Ask N4N0").into(), tr("Your assistant in VRChat: talk to it, and see all it said.").into()),
         Action::AssistantSwitch if !facts.assistant_off => (tr("Assistant on").into(), tr("Press to turn it off: N4N0 stops listening and answering.").into()),
@@ -3404,6 +3496,9 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
     }
     if sheet == Sheet::AvatarGun {
         avatar_gun_sheet::draw_page(p, facts);
+    }
+    if sheet == Sheet::Social {
+        social_sheet::draw_page(p, facts);
     }
     if sheet == Sheet::Instances && facts.worlds_visited.is_empty() {
         widgets::icon(p, page.center() - vec2(0.0, 30.0), icons::CLOCK, 54.0, look::muted());
@@ -4514,6 +4609,8 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::HistoryButton => history_sheet::draw_round_button(p, rect, hovered, pressed),
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
+        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialPager(_) | Look::SocialButton(_) | Look::SocialWith => social_sheet::draw_item(p, item, facts, hovered, pressed),
+        Look::WingSocialFace(_) | Look::WingSocialMore | Look::WingSocialField | Look::WingSocialMic => social_sheet::draw_wing(p, item, facts, hovered, pressed),
         Look::HistoryBack | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) => history_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::Back => {
             // What was searched, as a field: it can be changed from here.
@@ -5053,6 +5150,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::Caption => draw_caption(p, zone, rect, facts),
         Look::Capture(n) => draw_capture(p, rect, n, facts, hovered, pressed),
+        Look::TileAct(n, act) => draw_tile_act(p, rect, n, act, facts, hovered, pressed),
         Look::BigPicture(n) => draw_big_picture(p, rect, n, facts),
         Look::PlayButton => {
             let playing = facts.music.as_ref().is_some_and(|m| m.1);
@@ -5445,6 +5543,11 @@ fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hovered: bool,
             widgets::icon(&clip, rect.center() - vec2(0.0, 14.0), glyph, 36.0, look::muted());
         }
     }
+    // Its buttons over it while a laser is on it (batch 1201 B): the picture dimmed behind them so that they read (its words over it stay bright), its badge under them.
+    let acting = facts.gallery_pointed == Some(n) && !tile_acts(facts, n).is_empty();
+    if acting {
+        orbiters_ui::paint::fill_convex(&clip, &points, |_| theme::alpha(theme::ink_950(), 0.42));
+    }
     let foot = if hovered { 0.97 } else { 0.92 };
     orbiters_ui::paint::fill_gradient(
         &clip,
@@ -5467,8 +5570,9 @@ fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hovered: bool,
         widgets::icon(&clip, pill.min + vec2(19.0, 16.0), icons::STACK, 17.0, Color32::WHITE);
         clip.text(pill.min + vec2(32.0, 16.0), Align2::LEFT_CENTER, words, font, Color32::WHITE);
     }
+    let showing = tile_showing(facts, n);
     // On Only 3D a 3D mark on every tile says nothing (round 11's judges): it shows where kinds mix.
-    if facts.gallery_filter != GalleryFilter::Captures {
+    if facts.gallery_filter != GalleryFilter::Captures && !acting {
     // In one gallery with VRChat's pictures, every tile says what it is in the same place (round 8's judges: only some had a badge, so the rest had to be guessed).
     let (glyph, word, tint) = match recent.kind {
         RecentKind::Capture => (icons::CUBE, "3D", look::accent()),
@@ -5487,9 +5591,136 @@ fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hovered: bool,
         let bar = Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 6.0), vec2(room * done.clamp(0.0, 1.0), 3.0));
         clip.rect_filled(bar, look::radius(1.5), look::accent());
     }
-    if hovered {
+    // The one the 3D view shows: plainly the one (batch 1201 B, Enzo: "make it obvious which one it is by showing it selected"), a thick
+    // ring in the accent and, at its top right, what it is doing.
+    if showing {
+        clip.rect_stroke(rect.shrink(2.0), look::radius(RADIUS), Stroke::new(4.0, look::accent()), egui::StrokeKind::Middle);
+        if !acting {
+            let font = look::font(15.0, weight::BOLD);
+            let words = if facts.view_small { tr("Showing small") } else { tr("Showing around you") };
+            let wide = clip.layout_no_wrap(words.to_string(), font.clone(), look::on_accent()).size().x.min(rect.width() - 80.0);
+            let pill = Rect::from_min_size(pos2(rect.right() - 10.0 - wide - 44.0, rect.top() + 10.0), vec2(wide + 44.0, 32.0));
+            clip.rect_filled(pill, look::radius(16.0), look::accent());
+            widgets::icon(&clip, pill.min + vec2(20.0, 16.0), icons::CUBE, 17.0, look::on_accent());
+            let words = fit(&clip, words, &font, wide + 1.0);
+            clip.text(pill.min + vec2(34.0, 16.0), Align2::LEFT_CENTER, words, font, look::on_accent());
+        }
+    } else if hovered {
         clip.rect_stroke(rect.shrink(1.0), look::radius(RADIUS), Stroke::new(2.0, look::accent()), egui::StrokeKind::Middle);
     }
+}
+
+/// The gallery's tile at `p` on the Pictures sheet's page (under its toolbar), as the items place them.
+pub fn gallery_tile_at(facts: &Facts, p: Pos2) -> Option<usize> {
+    if p.y < GALLERY_TOP {
+        return None;
+    }
+    let (rects, _) = gallery_rects(facts);
+    let shift = vec2(24.0, GALLERY_TOP - facts.gallery_scroll);
+    rects.iter().position(|r| r.translate(shift).contains(p))
+}
+
+/// Whether the 3D view shows (or opens) the 3D picture of tile `n` (batch 1201 B): its tile is lit as the one.
+pub fn tile_showing(facts: &Facts, n: usize) -> bool {
+    facts.recent.get(n).is_some_and(|r| r.kind == RecentKind::Capture && facts.view_dir.as_ref().is_some_and(|d| same_dir(d, &r.dir)))
+}
+
+/// The same folder, whichever way its path is written.
+fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let written = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase();
+    written(a) == written(b)
+}
+
+/// The buttons on tile `n` while a laser is on it: a 3D picture's, in a headset only (on a screen it turns on the sheet); Hide only on the
+/// one showing. None on a recording with no 3D yet, on one of VRChat's pictures, or on a tile standing for several captures (it opens to them).
+pub fn tile_acts(facts: &Facts, n: usize) -> Vec<TileAct> {
+    let Some(recent) = facts.recent.get(n) else { return Vec::new() };
+    if facts.desktop || recent.kind != RecentKind::Capture || recent.count > 1 {
+        return Vec::new();
+    }
+    let mut acts = vec![TileAct::Around, TileAct::Small, TileAct::Share];
+    if tile_showing(facts, n) {
+        acts.push(TileAct::Hide);
+    }
+    acts
+}
+
+/// Where a tile's buttons lie over it (`rect`, its place on the page): two a row over its picture, above its words, each a laser's size;
+/// on a tile too low for two rows, one row of round buttons whose names the caption gives.
+pub fn tile_act_rects(rect: Rect, count: usize) -> Vec<Rect> {
+    const PAD: f32 = 12.0;
+    const GAP: f32 = 8.0;
+    const HIGH: f32 = 44.0;
+    // Its words take the foot of the tile.
+    const WORDS: f32 = 54.0;
+    let rows = count.div_ceil(2);
+    if rect.height() - WORDS - PAD >= rows as f32 * HIGH + (rows.saturating_sub(1)) as f32 * GAP {
+        let wide = (rect.width() - PAD * 2.0 - GAP) / 2.0;
+        return (0..count)
+            .map(|i| {
+                let (row, column) = (i / 2, i % 2);
+                // The last one alone on its row takes it whole.
+                let w = if i + 1 == count && column == 0 { wide * 2.0 + GAP } else { wide };
+                Rect::from_min_size(pos2(rect.left() + PAD + column as f32 * (wide + GAP), rect.top() + PAD + row as f32 * (HIGH + GAP)), vec2(w, HIGH))
+            })
+            .collect();
+    }
+    let all = count as f32 * HIGH + count.saturating_sub(1) as f32 * GAP;
+    let left = rect.center().x - all / 2.0;
+    (0..count).map(|i| Rect::from_min_size(pos2(left + i as f32 * (HIGH + GAP), rect.top() + PAD), vec2(HIGH, HIGH))).collect()
+}
+
+/// A tile button's words.
+fn tile_act_words(act: TileAct) -> &'static str {
+    match act {
+        TileAct::Around => tr("Around me"),
+        TileAct::Small => tr("Small view"),
+        TileAct::Share => tr(share_sheet::SHARE_TO),
+        TileAct::Hide => tr("Hide"),
+    }
+}
+
+/// A 3D picture's button over its tile: a dark pill on the picture, its icon and words; the way it shows now lit in the accent; the
+/// pointed one lighter; Hide in its own quiet colour. Round, with its icon alone, where the tile is low.
+fn draw_tile_act(p: &Painter, rect: Rect, n: usize, act: TileAct, facts: &Facts, hovered: bool, pressed: bool) {
+    let clip = p.with_clip_rect(Rect::from_min_max(pos2(0.0, GALLERY_TOP), pos2(1024.0, 576.0)));
+    let showing = tile_showing(facts, n);
+    let lit = showing && match act {
+        TileAct::Around => !facts.view_small,
+        TileAct::Small => facts.view_small,
+        _ => false,
+    };
+    let fill = if lit {
+        if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else { look::accent() }
+    } else if pressed {
+        theme::alpha(look::TILE_DOWN, 0.96)
+    } else if hovered {
+        theme::alpha(look::TILE_HOVER, 0.96)
+    } else {
+        theme::alpha(theme::ink_900(), 0.86)
+    };
+    let ink = if lit { look::on_accent() } else { look::label() };
+    let glyph = match act {
+        TileAct::Around => icons::CUBE,
+        TileAct::Small => icons::HAND_GRABBING,
+        TileAct::Share => icons::USERS,
+        TileAct::Hide => icons::EYE_SLASH,
+    };
+    clip.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
+    if hovered && !lit {
+        clip.rect_stroke(rect, look::radius(rect.height() / 2.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
+    }
+    if rect.width() <= rect.height() + 1.0 {
+        widgets::icon(&clip, rect.center(), glyph, 20.0, ink);
+        return;
+    }
+    let font = look::font(15.0, weight::BOLD);
+    let room = rect.width() - 46.0 - 12.0;
+    let words = fit(&clip, tile_act_words(act), &font, room);
+    let wide = clip.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
+    let left = rect.center().x - (wide + 26.0) / 2.0;
+    widgets::icon(&clip, pos2(left + 9.0, rect.center().y), glyph, 18.0, ink);
+    clip.text(pos2(left + 26.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
 }
 
 /// A tile's picture, when it has come.
@@ -6567,6 +6798,58 @@ mod tests {
         assert!(caption(Action::VolumeBar, &app).unwrap().1.contains("Chrome"));
     }
 
+    /// Batch 1201 B (Enzo: "when hovering a 3D picture thumbnail, show buttons 'Around me', 'small view', 'Share to ..' and when it's showing,
+    /// 'Hide'. Also, when one is showing make it obvious which one it is by showing it selected"): in a headset, the tile a laser is on gets
+    /// its buttons over it, whole inside it and in view, each pressed before the tile under it; Hide only on the one showing, which is lit
+    /// as the one whatever its path's slashes; none on a screen, on a recording with no 3D, on a picture, or on a tile of several captures.
+    #[test]
+    fn a_3d_picture_s_tile_gets_its_buttons_under_the_laser_and_the_one_showing_is_lit() {
+        let base = Facts { sheet: Some(Sheet::Pictures), desktop: false, ..facts() };
+        let tile_rect = |f: &Facts, n: usize| sheet_items(Sheet::Pictures, f).into_iter().find(|i| i.action == Action::Capture(n)).unwrap().rect;
+        let acts_on = |f: &Facts, n: usize| sheet_items(Sheet::Pictures, f).into_iter().filter_map(|i| match i.action { Action::Tile(m, act) if m == n => Some((act, i.rect)), _ => None }).collect::<Vec<_>>();
+        // Nothing pointed: no buttons.
+        assert!(acts_on(&base, 0).is_empty());
+        // The laser on tile 1, found from where it is on the page.
+        let tile = tile_rect(&base, 1);
+        assert_eq!(gallery_tile_at(&base, tile.center()), Some(1));
+        assert_eq!(gallery_tile_at(&base, pos2(tile.center().x, GALLERY_TOP - 4.0)), None, "the toolbar is not a tile");
+        let pointed = Facts { gallery_pointed: Some(1), ..base.clone() };
+        let acts = acts_on(&pointed, 1);
+        assert_eq!(acts.iter().map(|a| a.0).collect::<Vec<_>>(), [TileAct::Around, TileAct::Small, TileAct::Share]);
+        let items = sheet_items(Sheet::Pictures, &pointed);
+        for (act, rect) in &acts {
+            assert!(tile.contains_rect(*rect) && rect.top() >= GALLERY_TOP, "{act:?} {rect:?} in {tile:?}");
+            assert!(rect.height() >= 44.0, "a laser's size");
+            assert_eq!(hit(&items, rect.center()).map(|i| items[i].action), Some(Action::Tile(1, *act)), "the button, not the tile under it");
+            assert!(caption(Action::Tile(1, *act), &pointed).is_some_and(|c| c.0.contains("World 1")));
+        }
+        // Its words stay clear of the buttons.
+        assert!(acts.iter().all(|(_, r)| r.bottom() <= tile.bottom() - 52.0));
+        // Showing (its folder written the other way): lit, and Hide on it.
+        assert!(!tile_showing(&pointed, 1));
+        let showing = Facts { view_dir: Some(PathBuf::from("s1")), view_small: true, view_showing: true, ..pointed.clone() };
+        assert!(tile_showing(&showing, 1) && !tile_showing(&showing, 0));
+        assert_eq!(acts_on(&showing, 1).last().map(|a| a.0), Some(TileAct::Hide));
+        let deep = Facts { recent: [Recent { dir: PathBuf::from("C:/Sessions/s1"), ..Default::default() }].into_iter().collect(), gallery_pointed: Some(0), view_dir: Some(PathBuf::from("C:\\Sessions\\s1")), ..base.clone() };
+        assert!(tile_showing(&deep, 0), "the same folder with the other slashes");
+        // On a screen, none (a capture turns on the sheet there).
+        assert!(acts_on(&Facts { desktop: true, ..pointed.clone() }, 1).is_empty());
+        // Not a 3D picture, or several of one place: none.
+        for kind in [RecentKind::NoView, RecentKind::Picture] {
+            let other = Facts { recent: [Recent { dir: PathBuf::from("x"), kind, ..Default::default() }].into_iter().collect(), gallery_pointed: Some(0), ..base.clone() };
+            assert!(acts_on(&other, 0).is_empty(), "{kind:?}");
+        }
+        let several = Facts { recent: [Recent { dir: PathBuf::from("x"), count: 3, ..Default::default() }].into_iter().collect(), gallery_pointed: Some(0), ..base.clone() };
+        assert!(acts_on(&several, 0).is_empty());
+        // Scrolled so that the tile's top is under the toolbar: only the buttons whole in view.
+        let scrolled = Facts { gallery_scroll: tile.top() - GALLERY_TOP + 30.0, ..pointed.clone() };
+        assert!(acts_on(&scrolled, 1).iter().all(|(_, r)| r.top() >= GALLERY_TOP));
+        // A low tile: one row of round buttons, still inside it.
+        let low = Rect::from_min_size(pos2(0.0, 100.0), vec2(300.0, 110.0));
+        let rects = tile_act_rects(low, 4);
+        assert!(rects.iter().all(|r| low.contains_rect(*r) && r.width() == r.height()));
+    }
+
     #[test]
     fn the_gallery_scrolls_through_everything_and_keeps_its_buttons_on_top() {
         let many = |n: usize| Facts { recent: (0..n).map(|i| Recent { dir: PathBuf::from(format!("s{i}")), title: format!("W{i}"), state: String::new(), progress: None, picture: None, ..Default::default() }).collect(), desktop: true, ..facts() };
@@ -7268,6 +7551,8 @@ mod anchor_regression {
 pub(super) fn remap_gallery_action(before: &Gallery, after: &Gallery, action: Action) -> Action {
     match action {
         Action::Capture(n) => before.get(n).and_then(|old| after.iter().position(|new| new.dir == old.dir)).map(Action::Capture).unwrap_or(Action::Idle),
+        // A 3D picture's button on its tile follows its picture too (batch 1201 B).
+        Action::Tile(n, act) => before.get(n).and_then(|old| after.iter().position(|new| new.dir == old.dir)).map(|n| Action::Tile(n, act)).unwrap_or(Action::Idle),
         other => other,
     }
 }
@@ -7282,6 +7567,9 @@ mod click_identity_regression {
         let Action::Capture(n) = remap_gallery_action(&before, &after, Action::Capture(1)) else { panic!("lost click"); };
         assert_eq!(after[n].dir, before[1].dir);
         assert_eq!(remap_gallery_action(&before, &Gallery::default(), Action::Capture(1)), Action::Idle);
+        let Action::Tile(n, TileAct::Share) = remap_gallery_action(&before, &after, Action::Tile(1, TileAct::Share)) else { panic!("lost a tile button's click"); };
+        assert_eq!(after[n].dir, before[1].dir);
+        assert_eq!(remap_gallery_action(&before, &Gallery::default(), Action::Tile(1, TileAct::Hide)), Action::Idle);
     }
 }
 

@@ -158,6 +158,21 @@ impl WorldNotice {
     pub fn up(&self, now_ms: u64) -> bool {
         now_ms < self.until_ms
     }
+
+    /// Pointed at, at `now_ms` (batch 1201 B): it stays its whole time from now, its fade in where it was (it shows whole at
+    /// once, even half way through its fade out), never less than it had. Says whether that changed anything.
+    pub fn pointed(&mut self, now_ms: u64) -> bool {
+        if !self.up(now_ms) {
+            return false;
+        }
+        let until = now_ms + NOTICE_MS;
+        if until <= self.until_ms {
+            return false;
+        }
+        self.for_ms += until - self.until_ms;
+        self.until_ms = until;
+        true
+    }
 }
 
 /// The two buttons after a 3D picture, and how its shares went.
@@ -243,6 +258,9 @@ pub enum Command {
     NoticeSwitch { id: u64 },
     /// It could not show: a menu is up. It waits (a little).
     NoticeHeld { id: u64 },
+    /// A laser or the pointer is on it (batch 1201 B, Enzo: "if the user is pointing at it, it resets the countdown"): its
+    /// time starts again, so that it does not go while a press is coming. Said again while it stays pointed at.
+    NoticePointed { id: u64 },
     /// "Share publicly" on the picture `offer`; `confirmed` the first time's question was answered yes (the settings
     /// remember it).
     SharePublic { offer: u64, confirmed: bool },
@@ -652,6 +670,10 @@ impl super::Controller {
                 }
             }
             Command::NoticeSwitch { id } => self.notice_switch(id),
+            Command::NoticePointed { id } => {
+                let now = now_ms();
+                self.update_if(|st| st.explorer.notice.as_mut().filter(|n| n.id == id).is_some_and(|n| n.pointed(now)));
+            }
             Command::NoticeHeld { id } => {
                 // Held behind a menu: its time starts again, up to HOLD_MAX after it came.
                 let mut s = self.explorer.locked();
@@ -1123,6 +1145,37 @@ mod tests {
         assert_eq!(notice_pressed(&Command::NoticeTake { id: 8 }, Some(&notice), &mut told, "ada"), Pressed::Nothing);
         assert_eq!(notice_pressed(&Command::NoticeTake { id: 9 }, None, &mut told, "ada"), Pressed::Nothing);
         assert_eq!(notice_pressed(&Command::NoticeHeld { id: 9 }, Some(&notice), &mut told, "ada"), Pressed::Nothing);
+    }
+
+    /// Batch 1201 B (Enzo: "if the user is pointing at it, it resets the countdown for it to disappear, so it doesn't disappear
+    /// while he was about to click on it"): pointed at, its whole time starts again from now, shown whole at once even half way
+    /// through its fade out, its fade in left where it was; never shortened; a notice already gone is not brought back. Not a
+    /// press: nothing is taken, nothing told.
+    #[test]
+    fn pointing_at_the_notice_gives_it_its_whole_time_again() {
+        let came = 1_000_000;
+        let mut n = WorldNotice { id: 9, world_id: "wrld_a".into(), world_name: "A".into(), earns: None, until_ms: came + NOTICE_MS, for_ms: NOTICE_MS, switch: None };
+        // Half way through its fade out, pointed at.
+        let late = came + NOTICE_MS - crate::world_notice::FADE_OUT_MS / 2;
+        assert!(crate::world_notice::opacity(&n, late) < 0.6);
+        assert!(n.pointed(late));
+        assert_eq!(n.until_ms, late + NOTICE_MS, "its whole time from now");
+        assert_eq!(n.until_ms - n.for_ms, came, "its fade in where it was");
+        assert_eq!(crate::world_notice::opacity(&n, late), 1.0, "whole at once");
+        assert!(n.up(late + NOTICE_MS - 1), "still up just before its new end");
+        // Pointed at again a moment later: a little more; at the same moment: nothing changes.
+        assert!(!n.pointed(late), "said twice at once: nothing to change");
+        assert!(n.pointed(late + 1_000) && n.until_ms == late + 1_000 + NOTICE_MS);
+        // Never shortened: a notice kept longer (its avatar switch) keeps its time.
+        let mut long = WorldNotice { until_ms: came + 60_000, for_ms: 60_000, ..n.clone() };
+        assert!(!long.pointed(came + 1_000) && long.until_ms == came + 60_000);
+        // Gone: not brought back.
+        let mut gone = WorldNotice { until_ms: came + NOTICE_MS, for_ms: NOTICE_MS, ..n.clone() };
+        assert!(!gone.pointed(came + NOTICE_MS) && !gone.up(came + NOTICE_MS));
+        // Not a press.
+        let mut told = Told::default();
+        assert_eq!(notice_pressed(&Command::NoticePointed { id: 9 }, Some(&n), &mut told, "ada"), Pressed::Nothing);
+        assert!(!told.has("ada", "wrld_a"));
     }
 
     fn item(id: u64, public: bool, grants: &[&str]) -> Item {

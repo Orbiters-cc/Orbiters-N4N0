@@ -148,6 +148,7 @@ fn scene(name: &str, out: &Path, around: Around, client: Vec2, facts: &Facts, ho
 }
 
 /// What a pixel of an eye sees: one image of `size`, from `eyes` looking along -Z, at about a headset's width of view.
+#[derive(Clone)]
 struct Eye {
     size: [u32; 2],
     pixels: Vec<u8>,
@@ -598,13 +599,25 @@ pub(super) fn vr_shots(out: &Path, refs: &Path) -> anyhow::Result<()> {
                 eprintln!("stick: eye {:?} solid {} middle {:?}", own(left), one.chunks_exact(4).filter(|p| p[3] > 20).count(), middle);
                 eye.quad(&Quad { transform: there, width: stick3d::WIDTH_M, height: stick3d::HEIGHT_M }, &one, stick3d::EYE_PX, 1.0);
             }
-            let mut canvas = Canvas::new(small_hint::CHIP_PX[0], small_hint::CHIP_PX[1]);
-            for _ in 0..2 {
-                canvas.paint(0.0, |p| small_hint::paint_chip(p, false));
-            }
-            let chip = small_hint::chip_place(held.anchor, held.radius(), space::position(&head), true);
-            eye.quad(&Quad { transform: small_hint::chip_quad(&chip), width: small_hint::CHIP_WIDTH_M, height: small_hint::CHIP_WIDTH_M * small_hint::CHIP_PX[1] as f32 / small_hint::CHIP_PX[0] as f32 }, canvas.pixels(), small_hint::CHIP_PX, 1.0);
+            // Its pane beside it (batch 1201 B: it took the X's place), as a 3D picture of this computer has it, then as a world's capture with a laser on Join.
+            let pane_at = crate::overlay::worlds::small_pane::place(held.anchor, held.radius(), space::position(&head));
+            let pane_quad = Quad { transform: pane_at, width: crate::overlay::worlds::small_pane::WIDTH_M, height: crate::overlay::worlds::small_pane::height_m() };
+            let pane = |kind, hover| {
+                use crate::overlay::worlds::small_pane;
+                let mut canvas = Canvas::new(small_pane::PX[0], small_pane::PX[1]);
+                for _ in 0..2 {
+                    canvas.paint(0.0, |p| small_pane::paint(p, &small_pane::acts(kind), hover, None));
+                }
+                canvas.pixels().to_vec()
+            };
+            let before_pane = eye.clone();
+            eye.quad(&pane_quad, &pane(crate::overlay::worlds::small_pane::Kind::Picture, None), crate::overlay::worlds::small_pane::PX, 1.0);
             eye.save(out, &format!("vr-small-in-a-hand{names}"))?;
+            {
+                let mut world_eye = before_pane.clone();
+                world_eye.quad(&pane_quad, &pane(crate::overlay::worlds::small_pane::Kind::World { join: true }, Some(0)), crate::overlay::worlds::small_pane::PX, 1.0);
+                world_eye.save(out, &format!("vr-small-pane-world{names}"))?;
+            }
             // The shared 3D view (REQUEST14, stage 1): with friends here, the share chip, the X's twin on the capture's other side; then lit, as while it shares.
             for (lit, name) in [(false, "vr-small-share-chip"), (true, "vr-small-share-chip-lit")] {
                 let mut canvas = Canvas::new(small_hint::CHIP_PX[0], small_hint::CHIP_PX[1]);
@@ -696,6 +709,11 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
         return round_18_over_the_game(out, &idle);
     }
     let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, music: Some(("The Weeknd - Moth to a Flame".into(), true)), ..Default::default() };
+    // Batch 1201 D: Social's window and the quick menu's row (`ORBIT_ONLY_SOCIAL`: these alone).
+    social_shots(out, hd, &idle)?;
+    if std::env::var_os("ORBIT_ONLY_SOCIAL").is_some() {
+        return Ok(());
+    }
     let hint = Some(("Hold Left Alt to use this ring", "Your mouse then points here instead of at VRChat's wheel."));
     let empty = Facts { recent: Default::default(), music: None, ..idle.clone() };
     let busy = Facts { recording: true, recording_seconds: Some(83), capture_busy: true, reconstructing: Some(0.42), waiting: 2, ..idle.clone() };
@@ -778,6 +796,7 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     ];
     qm_scene("orbit-sheet-mics", out, hd, &Facts { desktop: false, mics, voice_on: true, sheet: Some(Sheet::Mics), sheet_title: "Your microphones".into(), ..idle.clone() }, None, Some(Sheet::Mics))?;
     qm_scene("orbit-sheet-pictures", out, hd, &Facts { sheet: Some(Sheet::Pictures), sheet_title: "Pictures".into(), ..idle.clone() }, None, Some(Sheet::Pictures))?;
+    tile_scenes(out, &Facts { sheet: Some(Sheet::Pictures), sheet_title: "Pictures".into(), desktop: false, ..idle.clone() })?;
     let lines = vec![(true, "What's the weather like in Paris?".to_string()), (false, "It is 14 degrees and raining in Paris, with clear skies expected by this evening.".to_string()), (true, "Find a world with rain".to_string()), (false, "After The Rain has a 3D capture you can walk in. Open Worlds in 3D to see it.".to_string())];
     // YouTube's results, stand-in pictures and names: a search needs typing, which no test does in the game.
     let videos: Vec<panels::VideoTile> = [
@@ -1502,6 +1521,40 @@ fn sheet_picture(sheet: panels::Sheet, facts: &Facts, px: [u32; 2]) -> Vec<u8> {
     panels::finish_picture(&mut out, &from, px, px[0] as f32 / 1024.0, [0, 0, px[0], px[1]]);
     panels::cut_page_corners(&mut out, px, [0, 0, px[0], px[1]]);
     out
+}
+
+/// Batch 1201 B: a 3D picture's buttons on its tile of the Pictures sheet in a headset (a laser on the tile, then on one of them), and the tile
+/// of the picture showing, lit as the one: `orbit-pictures-tile-<what>.png`, the page alone at its own size.
+fn tile_scenes(out: &Path, facts: &Facts) -> anyhow::Result<()> {
+    use panels::{Action, Sheet, TileAct};
+    let page = |name: &str, facts: &Facts, hover: Option<Action>| -> anyhow::Result<()> {
+        let px = [1024u32, 576u32];
+        let mut canvas = Canvas::zoomed(px[0], px[1], 1.0).in_orbit_look();
+        let textures: Vec<_> = (0..4).map(|i| canvas.ctx().load_texture("recent", stand_in(i), TextureOptions::LINEAR)).collect();
+        let mut facts = facts.clone();
+        facts.recent_pictures = textures.iter().enumerate().map(|(n, texture)| (n, texture.id())).collect();
+        let items = panels::sheet_items(Sheet::Pictures, &facts);
+        let hovered = hover.and_then(|a| items.iter().position(|i| i.action == a));
+        anyhow::ensure!(hover.is_none() || hovered.is_some(), "{name}: {hover:?} is not on the page");
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| panels::paint_sheet(p, Sheet::Pictures, &facts, hovered, None));
+        }
+        let path = out.join(format!("{name}.png"));
+        save_png(&path, &over_ground(canvas.pixels(), px[0], px[1]))?;
+        println!("{}", path.display());
+        Ok(())
+    };
+    let pointed = Facts { gallery_pointed: Some(0), ..facts.clone() };
+    page("orbit-pictures-tile-pointed", &pointed, Some(Action::Capture(0)))?;
+    page("orbit-pictures-tile-around", &pointed, Some(Action::Tile(0, TileAct::Around)))?;
+    page("orbit-pictures-tile-share", &pointed, Some(Action::Tile(0, TileAct::Share)))?;
+    let showing = Facts { view_dir: Some(PathBuf::from("Sky Dream")), view_small: true, view_showing: true, ..facts.clone() };
+    page("orbit-pictures-tile-showing", &showing, None)?;
+    page("orbit-pictures-tile-showing-pointed", &Facts { gallery_pointed: Some(0), ..showing.clone() }, Some(Action::Tile(0, TileAct::Hide)))?;
+    page("orbit-pictures-tile-showing-around", &Facts { view_small: false, ..showing.clone() }, None)?;
+    // The second row's tile, pointed while another one shows.
+    page("orbit-pictures-tile-other-pointed", &Facts { gallery_pointed: Some(3), ..showing.clone() }, Some(Action::Tile(3, TileAct::Small)))?;
+    Ok(())
 }
 
 /// The sheet as the headset is given it: its back and its page in one picture ([`vr::compose_sheet`]), and where it goes.
@@ -2503,5 +2556,84 @@ fn avatar_gun_scene(name: &str, out: &Path, client: Vec2, facts: &Facts, pointed
     let path = out.join(format!("{name}.png"));
     save_png(&path, &over_ground(&image, w, h))?;
     println!("{}", path.display());
+    Ok(())
+}
+
+/// Batch 1201 D: Social's window on the sheet (a friend's conversation, N4N0's, a friend's instances, the people of the
+/// instance) and the quick menu with its row over Now playing. Made-up people only.
+fn social_shots(out: &Path, client: Vec2, idle: &Facts) -> anyhow::Result<()> {
+    use panels::social_sheet::{SocialLine, SocialRow};
+    use panels::{Sheet, SocialFacts, SocialKey};
+    let blue = egui::Color32::from_rgb(0x4f, 0x89, 0xff);
+    let green = egui::Color32::from_rgb(0x2e, 0xcc, 0x71);
+    let row = |key, name: &str, line: &str, dot: Option<egui::Color32>, lit: bool| SocialRow { key, name: name.into(), line: line.into(), dot, lit };
+    let line = |out: bool, icon: &'static str, words: &str, quote: &str, when: &str| SocialLine { out, system: false, icon, words: words.into(), quote: quote.into(), when: when.into() };
+    let rows = |open: SocialKey| {
+        vec![
+            row(SocialKey::N4n0, "N4N0", "Your assistant", None, open == SocialKey::N4n0),
+            row(SocialKey::Room, "In your instance", "4 people", None, open == SocialKey::Room),
+            row(SocialKey::Person(1), "Nova Sample", "Rooftop Lounge", Some(blue), open == SocialKey::Person(1)),
+            row(SocialKey::Person(2), "Pebble Comet", "Sample Lounge", Some(green), false),
+            row(SocialKey::Person(3), "Marble Otter", "Midnight Rooftop", Some(blue), false),
+            row(SocialKey::Person(4), "Velvet Static", "Sample Lounge", Some(green), false),
+            row(SocialKey::Person(5), "Pixel Fox", "In a private instance", Some(green), false),
+            row(SocialKey::Person(6), "Mochi Byte", "Chill House", Some(green), false),
+        ]
+    };
+    let wing = vec![(SocialKey::N4n0, "N4N0".to_string()), (SocialKey::Person(1), "Nova Sample".to_string()), (SocialKey::Person(2), "Pebble Comet".to_string()), (SocialKey::Person(3), "Marble Otter".to_string())];
+    let friend = SocialFacts {
+        rows: rows(SocialKey::Person(1)),
+        page: 0,
+        pages: 3,
+        open: SocialKey::Person(1),
+        head: ("Nova Sample".into(), "Rooftop Lounge".into()),
+        lines: vec![
+            line(false, orbiters_ui::icons::HAND_WAVING, "Nova Sample booped you", "", "1 d ago"),
+            line(true, orbiters_ui::icons::HAND_WAVING, "You booped Nova Sample", "", "1 d ago"),
+            SocialLine { out: false, system: true, icon: orbiters_ui::icons::BELL, words: "Nova is online".into(), quote: String::new(), when: "5 h ago".into() },
+            line(true, orbiters_ui::icons::ENVELOPE_SIMPLE, "You asked Nova Sample for an invite", "Room for one more?", "4 h ago"),
+            line(false, orbiters_ui::icons::PAPER_PLANE_TILT, "Nova Sample invited you to Rooftop Lounge", "Come, sunset in 5", "4 h ago"),
+            line(false, orbiters_ui::icons::ENVELOPE_SIMPLE, "Nova Sample asked you for an invite", "Can I join you?", "40 min ago"),
+        ],
+        friend: true,
+        can_boop: true,
+        can_invite: true,
+        can_request: true,
+        can_write: true,
+        wing: wing.clone(),
+        ..Default::default()
+    };
+    let sheet = |social: SocialFacts| Facts { sheet: Some(Sheet::Social), sheet_title: "Social".into(), social, ..idle.clone() };
+    qm_scene("orbit-sheet-social-friend", out, client, &sheet(friend.clone()), None, Some(Sheet::Social))?;
+    qm_scene("orbit-sheet-social-sent", out, client, &sheet(SocialFacts { said: Some((true, "Sent".into())), ..friend.clone() }), None, Some(Sheet::Social))?;
+    let visits = vec![
+        ("Rooftop Lounge".to_string(), "3 h ago · Public · with you".to_string(), true),
+        ("Chill House".to_string(), "1 d ago · Friends".to_string(), false),
+        ("Midnight Arcade".to_string(), "3 d ago · Public".to_string(), false),
+    ];
+    qm_scene("orbit-sheet-social-instances", out, client, &sheet(SocialFacts { instances: true, visits, visits_note: "The newest. The window's Social tab has them all.".into(), ..friend.clone() }), None, Some(Sheet::Social))?;
+    let n4n0 = SocialFacts {
+        rows: rows(SocialKey::N4n0),
+        pages: 3,
+        open: SocialKey::N4n0,
+        head: ("N4N0".into(), "Ask anything, or hold Talk and speak".into()),
+        lines: vec![line(true, orbiters_ui::icons::USER, "who's online?", "", "2 min ago"), line(false, orbiters_ui::icons::N4N0, "Nova, Pebble and Marble are in game. Nova's at Rooftop Lounge.", "", "2 min ago")],
+        can_write: true,
+        wing: wing.clone(),
+        ..Default::default()
+    };
+    qm_scene("orbit-sheet-social-n4n0", out, client, &sheet(n4n0), None, Some(Sheet::Social))?;
+    let room = SocialFacts {
+        rows: rows(SocialKey::Room),
+        pages: 3,
+        open: SocialKey::Room,
+        head: ("Pixel Plaza".into(), "4 people".into()),
+        people: vec![(2, "Pebble Comet".into(), true), (6, "Mochi Byte".into(), true), (9, "Velvet Moth".into(), false)],
+        wing: wing.clone(),
+        ..Default::default()
+    };
+    qm_scene("orbit-sheet-social-room", out, client, &sheet(room), None, Some(Sheet::Social))?;
+    // The quick menu itself: its row over Now playing.
+    qm_scene("orbit-qm-social", out, client, &Facts { social: SocialFacts { wing, ..Default::default() }, ..idle.clone() }, None, None)?;
     Ok(())
 }

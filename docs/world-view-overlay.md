@@ -139,6 +139,48 @@ it loads, Close after an error). With no capture the pill shows as before. `--sc
 draws the bar alone (`bar-*.png`) and under the panel with a capture's page open and closed (`with-bar-detail.png`,
 `with-bar-browse.png`). Like the menu, the bar goes when the menu closes: the capture stays around you.
 
+## With no menu up: the pane beside a small view (batch 2026-12-01 B)
+
+Enzo: "When the 3D picture is in small mode with the menu overlay closed: for world 3D: show a pane next to it to join the
+world or open back the menu; for 3D picture: show a 'share to..' button. And for both, add a 'close' button to dismiss the
+3D capture without needing a menu overlay opened." A column of buttons (`overlay/worlds/small_pane.rs`, `{key}.small-pane`,
+15 cm wide, buttons 3.5 cm high) stands right of a small view that is out of the panel's hole while no menu is up, its top
+at the view's top, facing the eyes, carried with the view by the hand holding it. It took the place of the X over the view
+(request 32): Close is the same press, now in words.
+- A world's capture (Orbiters' listing): **Join** (N4N0's menu opens on that world's Join page and reads its instances; only
+  with the member's own VRChat session in Orbiters, as Join everywhere), **Open menu** (N4N0's menu on the world's page;
+  its Back comes back to the 3D worlds as they were), **Close**.
+- A 3D picture of this computer: **Share to …** (N4N0's menu opens on History, then that picture's friends to choose as soon
+  as History lists it, `Menu::share_folder`; nothing goes before the person's own Share), **Close**.
+- A friend's view: **Close** (it leaves their view, as the X did).
+
+No frame: pills on nothing, with a dark edge on their words. A press acts when let go on the same button, never with the
+hand holding the view. A laser on the pane takes that hand's trigger from VRChat while it stays there, by the panels' own
+rules (`orbit::block`: before any press, never in the middle of one; free at once off it with the trigger up, or when the
+pane goes), with the same watch should the loop hang with it taken; a laser anywhere else takes nothing. `small-pane-*.png`
+in `--only worlds-overlay`.
+
+## Join, and Invite me (batch 2026-12-01 B)
+
+Enzo: "In the 3D world menu, add 'join' / 'create instance' -> 'invite me' buttons". A world's page has **Join** (it was "Go
+there"); its page has two halves, **Join an instance** (the instances now) and **Create an instance** (where, then which
+kind). Each instance that can be joined and each kind has **Invite me**: an invite to oneself in VRChat to that instance, or
+to a new one of that kind made for the press (`Action::InviteMe`, `Action::NewInstanceInvite`, through the member's own
+VRChat session as the rest of the page: `DataRequest::InviteSelf`, `CreateInstance`). A press on the row itself still goes
+there directly, as before (L-go-direct). While it is sent the page's foot says so and the buttons wait; the card after
+says "Invite sent" and what to do in VRChat, or the page says why not (VRChat's own reason, put in words by `go_words`).
+
+## A 3D picture's buttons on its tile (batch 2026-12-01 B)
+
+Enzo: "In the 3D pictures menu, when hovering a 3D picture thumbnail, show buttons 'Around me', 'small view', 'Share to ..' and
+when it's showing, 'Hide' buttons. Also, when one is showing make it obvious which one it is by showing it selected." In a
+headset, the Pictures sheet's tile a laser is on gets those buttons over its picture, two a row above its words (one row of
+round ones on a low tile, named by the caption): Around me and Small view show it that way (the way first, then the capture,
+as the 3D worlds' page asks), Share to … opens N4N0's History on the sheet then its friends to choose, Hide on the one
+showing. The tile of the picture showing has a thick ring in the accent and, at its top right, "Showing small" or "Showing
+around you", from the 3D view's own status (`Status::current_local`). Not on a screen (a capture turns on the sheet there),
+nor on recordings with no 3D, VRChat's pictures or a tile of several captures. `orbit-pictures-tile-*.png` in `--only orbit`.
+
 ## Captures kept for showing again
 
 `overlay/worlds/cache.rs`. **In memory**, the ready captures (splats ordered for the reveal, sky map): about 60 bytes a

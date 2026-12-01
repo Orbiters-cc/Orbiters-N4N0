@@ -229,6 +229,34 @@ pub(crate) async fn collection(root: &Path, refresh: bool) -> anyhow::Result<(Se
     };
     Ok((settings, EnabledCollection { inner, hidden }))
 }
+/// Whether `url` is a listing Orbiters itself serves (`/vpm/<slug>/index.json` on orbiters.cc, or on either server's API).
+pub fn is_orbiters_listing(url: &url::Url) -> bool {
+    use orbiters_core::account::Server;
+    let at = |base: &str| url::Url::parse(base).is_ok_and(|b| b.host_str() == url.host_str() && b.port_or_known_default() == url.port_or_known_default());
+    url.path().starts_with("/vpm/") && (url.host_str() == Some("orbiters.cc") || at(Server::Production.api()) || at(Server::Development.api()))
+}
+/// Asks Orbiters' own listings again ([`is_orbiters_listing`]), and no other: cheap enough to do every minute while the Unity
+/// projects tab is shown (a conditional request each; the server answers "not modified" until a version is published).
+/// Whether one changed.
+pub async fn refresh_orbiters(root: &Path) -> anyhow::Result<bool> {
+    refresh_listings(root, is_orbiters_listing).await
+}
+/// Asks again the person's repositories `wanted` names, and no other; whether a listing of theirs changed (its cache was written).
+pub async fn refresh_listings(root: &Path, wanted: impl Fn(&url::Url) -> bool + Sync) -> anyhow::Result<bool> {
+    let (io, settings) = environment(root).await?;
+    let repos = crate::repos::dir(root);
+    let files: Vec<PathBuf> = settings.get_user_repos().iter().filter(|r| r.url().is_some_and(&wanted)).map(|r| repos.join(r.local_path())).collect();
+    if files.is_empty() {
+        return Ok(false);
+    }
+    let stamps = || files.iter().map(|p| crate::listings::stamp(p)).collect::<Vec<_>>();
+    let before = stamps();
+    let usable = usable_caches(&repos, &settings);
+    let client = crate::vpm_http::Client::new(http()?, &settings)?;
+    PackageCollection::load(&settings, &io, Some(&crate::vpm_http::Only { client: &client, wanted })).await?;
+    restore_usable(&usable);
+    Ok(stamps() != before)
+}
 /// Whether `action` in the project at `path` needs the repositories downloaded first (PRJ-21): not what removes, nor what asks for
 /// exact versions the listings here have. The rest may take a version that came out since.
 async fn wants_download(root: &Path, path: &Path, action: &Change) -> anyhow::Result<bool> {
@@ -412,6 +440,11 @@ pub async fn change(root: &Path, path: &Path, action: Change) -> anyhow::Result<
     may_change(path)?;
     // Before anything is made, here or in Orbiters' own folder.
     crate::disk::staging(path)?;
+    // The project's gate (`starting`): no start of Unity by this app until the change ended. Then, never while Unity is opening
+    // the project: replaced under an editor loading their assemblies, its packages left it stuck on its splash (2026-12-01).
+    let openings = crate::starting::here();
+    let _gate = openings.gate_for_change(root, path, crate::starting::WAIT_LIMIT).await?;
+    openings.clear_of_opening(&crate::starting::Here, path, crate::starting::WAIT_LIMIT).await?;
     // Serialize mutations across this app's windows. VCC's database has its own upstream shared LiteDB mutex.
     let (io, _) = environment(root).await?;
     let mut lock = named_lock(&io, &crate::repos::dir(root), PACKAGES_LOCK).await?;
@@ -430,6 +463,8 @@ pub async fn change(root: &Path, path: &Path, action: Change) -> anyhow::Result<
         collection(root, false).await?
     };
     let _lock = lock;
+    // Unity started on it by another program (Unity Hub, Creator Companion) while this downloaded: waited for again.
+    openings.clear_of_opening(&crate::starting::Here, path, crate::starting::WAIT_LIMIT).await?;
     // A private repository's headers go to its own origin only, not to wherever its listing puts an archive (AS-11).
     let client = crate::vpm_http::Client::new(http()?, &settings)?;
     let mut project = UnityProject::load(crate::disk::project_io(path)?).await?;

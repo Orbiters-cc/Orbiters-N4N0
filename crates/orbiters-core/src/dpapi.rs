@@ -541,6 +541,8 @@ mod mac {
             let file = folder.join(KEY_FILE);
             assert!(matches!(migration_file(&file), Ok(None)));
             std::fs::write(&file, [5u8; KEY_LEN]).unwrap();
+            // As an unsigned build makes it: only this user may read it (one others can read is never used, review H K03).
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
             assert!(matches!(migration_file(&file), Ok(Some(k)) if k == [5u8; KEY_LEN]));
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
             let unreadable = migration_file(&file);

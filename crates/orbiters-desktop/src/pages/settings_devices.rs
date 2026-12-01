@@ -7,7 +7,7 @@
 use super::{section, Cx};
 use crate::devices::{name_of, platform_name, spaced, Action, CodeOp, Command, Request, Shown, State, Status};
 use egui::Ui;
-use orbiters_i18n::{fill, mark, tr};
+use orbiters_i18n::{fill, mark, tr, tr_n};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
@@ -137,7 +137,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
             // Not offered (or not known): asked again on a press, the cached answer dropped (B5).
             State::Unavailable(_) | State::Absent => {
                 widgets::separator(ui);
-                widgets::field(ui, tr("Try again"), None, 110.0, |ui| {
+                widgets::field(ui, tr("Ask Orbiters again"), None, 110.0, |ui| {
                     if Button::new(tr("Try again")).icon(icons::ARROW_CLOCKWISE).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
                         send(Action::Retry);
                     }
@@ -164,9 +164,9 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
             note(ui, tr("Orbiters does not offer My devices to your account right now. Nothing of it is kept on this computer; you can turn it off."), theme::fg_3());
         }
         if status.checking {
-            ui.add_space(4.0);
-            note(ui, tr("Checking that Orbiters still offers My devices: nothing new is applied here until it answers."), theme::fg_3());
-            widgets::field(ui, tr("Try again"), None, 110.0, |ui| {
+            // One row: what is happening, and the press that asks again (it also recovers by itself).
+            widgets::separator(ui);
+            widgets::field(ui, tr("Checking with Orbiters"), Some(tr("Checking that Orbiters still offers My devices: nothing new is applied here until it answers.")), 110.0, |ui| {
                 if Button::new(tr("Try again")).icon(icons::ARROW_CLOCKWISE).variant(Variant::Secondary).size(Size::Sm).id_salt("devices-checking-retry").show(ui).clicked() {
                     send(Action::Retry);
                 }
@@ -178,7 +178,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
         }
         if status.not_synced > 0 {
             ui.add_space(4.0);
-            note(ui, &fill(&tr("Not synced yet: {count} changes wait to reach your other devices."), &[("count", &status.not_synced.to_string())]), theme::fg_3());
+            note(ui, &tr_n("Not synced yet: {count} change waits to reach your other devices.", "Not synced yet: {count} changes wait to reach your other devices.", status.not_synced as u64), theme::fg_3());
         }
         // What Orbiters refused, each said with what it is (B8): a few lines, then how many more (no list of its own to scroll).
         for p in status.parked.iter().take(PARKED_SHOWN) {
@@ -194,7 +194,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
         }
         if status.held_back > 0 {
             ui.add_space(4.0);
-            note(ui, &fill(&tr("{count} changes from your other devices wait to be applied here."), &[("count", &status.held_back.to_string())]), theme::fg_3());
+            note(ui, &tr_n("{count} change from your other devices waits to be applied here.", "{count} changes from your other devices wait to be applied here.", status.held_back as u64), theme::fg_3());
         }
         ui.add_space(8.0);
     });

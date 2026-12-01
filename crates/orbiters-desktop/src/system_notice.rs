@@ -1,7 +1,9 @@
 //! The system's own notifications (batch 1130 K: a friend alert reaches the person with the window closed): on Windows a
 //! toast under the app's own name, an AppUserModelID registered for this user as unpackaged apps register theirs
 //! (`HKCU\Software\Classes\AppUserModelId\<id>`, its name and icon: no shortcut, no package). Where the system gives none
-//! to this app yet (`orbiters_core::here::Here::system_notifications`), nothing is shown here and the caller says so.
+//! to this app yet (`orbiters_core::here::Here::system_notifications`), nothing is shown here and the caller says so. A Mac
+//! shows them in its Notification Center (AppleScript's `display notification`), Linux through `notify-send` where it is
+//! installed (batch 1201 C); a failure there falls back to the window's own notice, as everywhere.
 //! Tests never reach the system: what would be shown is kept for them to read.
 
 /// This app's id for Windows' notifications.
@@ -32,7 +34,24 @@ pub fn show(title: &str, body: &str) -> Result<(), String> {
     {
         win::show(title, body)
     }
-    #[cfg(all(not(windows), not(test)))]
+    // macOS: Notification Center through AppleScript's `display notification` (batch 1201 C), the words passed as arguments, never inside the script.
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        let script = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"]; // i18n: not shown (a script)
+        let mut command = std::process::Command::new("osascript");
+        for line in script {
+            command.arg("-e").arg(line);
+        }
+        let status = command.arg("--").arg(title).arg(body).status().map_err(|e| e.to_string())?;
+        if status.success() { Ok(()) } else { Err(format!("osascript ended with {status}")) } // i18n: not shown (the log)
+    }
+    // Linux: the desktop's notifications through `notify-send` (libnotify), where it is installed; else the window's.
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        let status = std::process::Command::new("notify-send").arg("--app-name=Orbiters - N4N0").arg("--").arg(title).arg(body).status().map_err(|e| e.to_string())?; // i18n: not shown (a command)
+        if status.success() { Ok(()) } else { Err(format!("notify-send ended with {status}")) } // i18n: not shown (the log)
+    }
+    #[cfg(all(not(any(windows, target_os = "macos", target_os = "linux")), not(test)))]
     {
         let _ = (title, body);
         Err("This system shows no notifications of Orbiters - N4N0 yet.".into()) // i18n: not shown (the log)

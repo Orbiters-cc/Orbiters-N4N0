@@ -743,6 +743,8 @@ impl Service {
             ToService::Explorer { command, epoch } => ctl.explorer_command(command, epoch),
             ToService::AvatarGun { command } => ctl.avatar_gun_command(command),
             ToService::FriendWatch { command } => ctl.friend_watch_command(command),
+            ToService::VrchatCache { ask } => ctl.vrchat_cache(ask),
+            ToService::QuitEverything => ctl.quit_everything(),
             ToService::Devices { command } => ctl.devices_command(command),
             ToService::OscReconnect => ctl.osc_rediscover(),
             ToService::Updates { action } => ctl.update_action(action),

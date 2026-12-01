@@ -619,6 +619,9 @@ mod world_anchor;
 mod world_captures;
 mod world_feedback;
 pub mod world_favorites;
+pub mod vrchat_service;
+pub mod vrchat_cache;
+pub mod quit_all;
 pub mod notice_switch;
 pub use account::open_url;
 pub(crate) use maps::{prepare as prepare_upload, Prepared};
@@ -836,6 +839,7 @@ impl Controller {
         self.start_vrchat_diagnostics();
         self.start_shared_view();
         self.start_updates();
+        self.start_vrchat_service();
     }
 
     /// The interface's context, repainted on every change.

@@ -837,6 +837,26 @@ impl App {
             AccountState::SignedOut | AccountState::Unknown => (tr("Not signed in").into(), widgets::Tone::Off),
         };
         side_status(ui, pos2(inner.left(), bottom - 34.0 - 132.0), "Orbiters", &account_text, account_tone, inner.width());
+        // VRChat's servers as status.vrchat.com says (batch 1201 C), over the rest: a press opens that page. Only where the window is tall enough to leave
+        // it clear of the navigation.
+        let service_row = Rect::from_min_size(pos2(inner.left(), bottom - 34.0 - 176.0), vec2(inner.width(), 40.0));
+        let nav_bottom = nav_top + 8.0 * 48.0;
+        if service_row.top() > nav_bottom + 8.0 {
+            let service = &snap.vrchat_service;
+            let resp = ui.interact(service_row, Id::unique("side-vrchat-service"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let resp = if service.incidents.is_empty() { resp.on_hover_text(crate::controller::vrchat_service::PAGE) } else { resp.on_hover_text(service.incidents.join("\n")) };
+            if resp.hovered() {
+                ui.painter().rect_filled(service_row.shrink2(vec2(4.0, 0.0)), theme::radius(10.0), theme::white(0.04));
+            }
+            if widgets::pressed(&resp) {
+                let _ = crate::controller::open_url(crate::controller::vrchat_service::PAGE);
+            }
+            let text = match service.incidents.first() {
+                Some(first) if service.health.troubled() => format!("{} · {first}", service.health.says()),
+                _ => service.health.says().to_string(),
+            };
+            side_status(ui, service_row.min, tr("VRChat servers"), &text, service_tone(service.health), inner.width());
+        }
     }
 
     /// The Update button beside the name (its right edge at `right_center`), as soon as a newer version is found: a
@@ -1007,6 +1027,17 @@ fn nav_entrance(ui: &Ui, id: Id, since: f64, i: usize) -> (f32, f32) {
     }
     let v = anim::spring_from(ctx, id, [0.0], [if elapsed >= delay { 1.0 } else { 0.0 }], Spring::SOFT)[0];
     (v.clamp(0.0, 1.0), -12.0 * (1.0 - v))
+}
+
+/// The dot of VRChat's servers' state (status.vrchat.com).
+pub fn service_tone(health: crate::controller::vrchat_service::Health) -> widgets::Tone {
+    use crate::controller::vrchat_service::Health;
+    match health {
+        Health::Unknown => widgets::Tone::Off,
+        Health::Operational => widgets::Tone::Ok,
+        Health::Maintenance | Health::Minor => widgets::Tone::Warn,
+        Health::Major | Health::Critical => widgets::Tone::Danger,
+    }
 }
 
 fn side_status(ui: &Ui, top_left: egui::Pos2, label: &str, text: &str, tone: widgets::Tone, width: f32) {

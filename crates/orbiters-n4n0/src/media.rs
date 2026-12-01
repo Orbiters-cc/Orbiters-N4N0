@@ -132,8 +132,12 @@ impl Links {
     }
 
     /// Sets `media`'s video (its id) when it is found, or asks for it.
+    ///
+    /// A video the backend already read from the browser itself (its address bar, on Windows) is kept: no search.
     pub fn fill(&self, media: &mut Media) {
-        media.video = None;
+        if media.video.is_some() {
+            return;
+        }
         if !youtube::worth_looking_up(&media.app, &media.title, &media.artist, &media.album) {
             return;
         }

@@ -353,6 +353,11 @@ impl Person {
     /// Points at what does `action`, presses and lets go, with turns between as a hand takes them.
     fn press(&mut self, action: Action) -> super::Pressed {
         if self.panels.stage.async_pages { self.turns_until("the displayed control", |p| p.find(action).is_some()); }
+        // In a headset the wing's Ask N4N0 is Fast walk since batch 1201 C: Ask N4N0 is reached from All tools, as a person does.
+        if action == Action::Talk && self.find(action).is_none() && self.find(Action::All).is_some() {
+            self.press(Action::All);
+            self.turns(2);
+        }
         let (part, at) = self.find(action).unwrap_or_else(|| panic!("nothing does {action:?}"));
         self.panels.hover(Some((part, at)));
         self.turn();
@@ -2867,7 +2872,9 @@ fn the_side_tiles_stay_while_a_page_is_up() {
     let wing = |person: &Person| person.panels.all().filter(|p| (Zone::WING.contains(&p.zone) || p.zone == Zone::QmCaption) && p.shown).count();
     let at_first = wing(&person);
     assert!(at_first >= 7, "the wing at first: {at_first}");
-    for tile in [Action::Worlds, Action::Page(Target::YouTube), Action::Page(Target::Instances), Action::Pictures, Action::Talk, Action::All] {
+    // In a headset the wing's fifth tile is Fast walk, which opens no page (batch 1201 C); Ask N4N0's page is checked below, opened from All tools.
+    let fifth = if person.panels.facts.desktop { vec![Action::Talk] } else { Vec::new() };
+    for tile in [Action::Worlds, Action::Page(Target::YouTube), Action::Page(Target::Instances), Action::Pictures].into_iter().chain(fifth).chain([Action::All]) {
         person.press(tile);
         person.turns(2);
         assert!(person.panels.sheet_open(), "{tile:?} opens its sheet");
@@ -2897,6 +2904,13 @@ fn the_side_tiles_stay_while_a_page_is_up() {
     person.turns(2);
     assert_eq!(person.panels.facts.sheet, Some(Sheet::Settings));
     assert_eq!(wing(&person), at_first, "Settings: the wing beside it");
+    // Ask N4N0's page, from All tools: the wing beside it as well.
+    person.press(Action::All);
+    person.turns(2);
+    person.press(Action::Talk);
+    person.turns(2);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Talk));
+    assert_eq!(wing(&person), at_first, "Ask N4N0: the wing beside it");
 }
 
 /// Whether `action`'s tool has its page up.

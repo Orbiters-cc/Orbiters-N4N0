@@ -306,6 +306,39 @@ pub fn worth_looking_up(app: &str, title: &str, artist: &str, album: &str) -> bo
     app.to_ascii_lowercase().contains("youtube") || (!artist.trim().is_empty() && album.trim().is_empty())
 }
 
+/// The video an address shows, as a browser's address bar has it (with or without its scheme and `www.`): a watch page
+/// (YouTube's or YouTube Music's), a short, a live, an embed or a `youtu.be` link. None for any other address.
+pub fn video_in_address(address: &str) -> Option<String> {
+    let address = address.trim();
+    let rest = address.strip_prefix("https://").or_else(|| address.strip_prefix("http://")).unwrap_or(address);
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").or_else(|| host.strip_prefix("m.")).or_else(|| host.strip_prefix("music.")).unwrap_or(&host);
+    let id = |text: &str| {
+        let id: String = text.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+        (id.len() == 11).then_some(id)
+    };
+    match host {
+        "youtu.be" => id(path),
+        "youtube.com" => {
+            if let Some(query) = path.strip_prefix("watch").and_then(|q| q.strip_prefix('?')) {
+                query.split(['&', '#']).find_map(|pair| pair.strip_prefix("v=")).and_then(id)
+            } else {
+                ["shorts/", "live/", "embed/"].iter().find_map(|kind| path.strip_prefix(kind)).and_then(id)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether a browser's window titled `window` shows the YouTube page of a video titled `title` in its tab in front: a
+/// browser's window is named after that tab, and YouTube's tabs after the video, then YouTube ("(3) Title - YouTube -
+/// Google Chrome").
+pub fn window_shows_video(window: &str, title: &str) -> bool {
+    let (window, title) = (plain(window), plain(title));
+    !title.is_empty() && window.contains(&title) && window.contains("youtube")
+}
+
 /// The search that finds a playing video: its title, then its channel.
 pub fn playing_query(title: &str, channel: &str) -> String {
     let query = format!("{} {}", title.trim(), channel.trim());
@@ -368,8 +401,17 @@ pub fn find_playing<'a>(results: &'a [Video], title: &str, channel: &str, durati
 }
 
 /// The playing video's YouTube results (see [`find_playing`] for which is it). Blocking, 8 s at most.
+///
+/// When none of them has the video's title (a channel's name that YouTube's search weighs above the title: news and
+/// debate clips, 2026-12-01), the title alone is searched as well and its results follow.
 pub fn search_playing(title: &str, channel: &str) -> anyhow::Result<Vec<Video>> {
-    Ok(search(&playing_query(title, channel), "")?.videos)
+    let mut videos = search(&playing_query(title, channel), "")?.videos;
+    if !channel.trim().is_empty() && !videos.iter().any(|v| plain(&v.title) == plain(title)) {
+        if let Ok(more) = search(&playing_query(title, ""), "") {
+            videos.extend(more.videos);
+        }
+    }
+    Ok(videos)
 }
 
 /// One agent for every request (the menu's suggestions, searches and thumbnails): its connections stay open from one
@@ -469,6 +511,34 @@ pub fn thumbnail(id: &str) -> anyhow::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_video_s_id_is_read_from_an_address_bar() {
+        for address in [
+            "youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s",
+            "www.youtube.com/watch?list=PL1&v=dQw4w9WgXcQ#comments",
+            "m.youtube.com/watch?v=dQw4w9WgXcQ",
+            "music.youtube.com/watch?v=dQw4w9WgXcQ&list=RD",
+            "youtu.be/dQw4w9WgXcQ?si=abc",
+            "https://youtube.com/shorts/dQw4w9WgXcQ",
+            "youtube.com/live/dQw4w9WgXcQ?feature=share",
+        ] {
+            assert_eq!(video_in_address(address).as_deref(), Some("dQw4w9WgXcQ"), "{address}");
+        }
+        for other in ["youtube.com", "youtube.com/@channel", "youtube.com/watch?v=short", "example.com/watch?v=dQw4w9WgXcQ", "", "google.com/search?q=youtube.com/watch?v=dQw4w9WgXcQ"] {
+            assert_eq!(video_in_address(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_browser_window_shows_the_video_by_its_title() {
+        assert!(window_shows_video("(3) Débat \u{2013} Les invités - YouTube - Google Chrome", "Débat - Les invités"));
+        assert!(window_shows_video("Never Gonna Give You Up - YouTube \u{2014} Mozilla Firefox", "never gonna give you up"));
+        assert!(!window_shows_video("Never Gonna Give You Up - Vimeo - Google Chrome", "Never Gonna Give You Up"), "not YouTube");
+        assert!(!window_shows_video("Inbox - Google Chrome", "Never Gonna Give You Up"), "another tab in front");
+        assert!(!window_shows_video("YouTube - Google Chrome", ""));
+    }
 
     #[test]
     fn reads_suggestions() {

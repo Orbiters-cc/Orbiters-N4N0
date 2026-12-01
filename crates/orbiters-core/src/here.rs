@@ -124,7 +124,7 @@ impl Here {
         updates: true,
         bridge: true,
         // Not yet: macOS asks the person first (UserNotifications), and the app has no such request yet.
-        system_notifications: false,
+        system_notifications: true, // Notification Center (batch 1201 C)
         // Not yet: the Keychain-backed store of signed builds.
         devices: false,
     };
@@ -156,7 +156,7 @@ impl Here {
         performance: false,      // L11
         updates: false,          // L12
         bridge: false,           // after its move
-        system_notifications: false, // L2
+        system_notifications: true, // notify-send where installed, else the window's (batch 1201 C)
         devices: false,              // L2, the secret service
     };
 

@@ -60,6 +60,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use zones::{Around, Group, Placed, Zone};
 
+/// How long a tile pressed once waits for the second press that confirms it (Clean VRChat cache, Quit everything).
+const ARM_FOR: Duration = Duration::from_secs(6);
+
 /// Fixed navigation belongs to the displayed row, not every unrelated field in the menu.
 /// Indexed actions retain whole-menu validation so replacement data cannot inherit a press.
 fn menu_press_compatible(shown: &orbiters_n4n0_core::menu::Menu, live: &orbiters_n4n0_core::menu::Menu, element: usize) -> bool {
@@ -1019,6 +1022,8 @@ pub struct Panels {
     trace_scrolls: bool,
     /// The invite asked for last, and when; the result whose link was copied, and when.
     invited: Option<(String, Instant)>,
+    /// All tools' Clean VRChat cache or Quit everything pressed once, and when: a second press within [`ARM_FOR`] does it (batch 1201 C).
+    armed: Option<(Action, Instant)>,
     copied: Option<(usize, Instant)>,
     /// YouTube's History (REQUEST19 2): the window's Videos tab's store, read while its page shows; the row whose link was
     /// copied, and when; the rows whose pictures were asked for last.
@@ -1220,6 +1225,7 @@ impl Panels {
             trackpad_sheet: None,
             trace_scrolls: false,
             invited: None,
+            armed: None,
             copied: None,
             drag: None,
             sheet_pointer: None,
@@ -2838,6 +2844,19 @@ impl Panels {
             None => (None, None),
         };
         Facts {
+            corner: panels::Corner {
+                service: snap.vrchat_service.health,
+                incident: snap.vrchat_service.incidents.first().cloned(),
+                // The first row is Orbiters - N4N0 as a whole (controller/n4n0.rs, `footprint`).
+                memory_mb: snap.n4n0.resources.first().filter(|r| !r.part && r.memory_mb > 0.0).map(|r| r.memory_mb),
+                cache_total: (!snap.vrchat_cache.sizes.is_empty()).then(|| snap.vrchat_cache.total()),
+                cache_busy: matches!(snap.vrchat_cache.state, crate::controller::vrchat_cache::State::Measuring | crate::controller::vrchat_cache::State::Cleaning),
+                cache_said: snap.vrchat_cache.said.clone(),
+                vrchat_running: snap.vrchat.running || !snap.vrchat.runs.is_empty(),
+                quit: snap.quit_all.state,
+                quit_said: snap.quit_all.said.clone(),
+                armed: self.armed.filter(|(_, at)| at.elapsed() < ARM_FOR).map(|(a, _)| a),
+            },
             recording,
             rec_starting: live && snap.capture.state == CaptureState::Starting,
             rec_stopping: live && (snap.capture.state == CaptureState::Stopping || (self.stop_asked.is_some_and(|at| at.elapsed() < STOP_SAID_FOR) && snap.capture.state != CaptureState::Idle)),
@@ -3566,6 +3585,10 @@ impl Panels {
     /// What a press on `action` does.
     fn act(&mut self, action: Action, snap: &Snapshot, out: &mut Pressed) {
         out.clicked = action != Action::Idle;
+        // A tile pressed once waits for its own second press: anything else pressed lets it go.
+        if !matches!(action, Action::CleanCache | Action::QuitAll | Action::Idle) {
+            self.armed = None;
+        }
         // Whatever it sends is for the member the picture pressed showed.
         self.backend.shown(self.action_facts().talk_epoch, orbiters_n4n0::Surface::Overlay);
         // Going to another screen: the one that was is on the way back.
@@ -3618,7 +3641,35 @@ impl Panels {
                     out.worlds = true;
                 }
             }
-            Action::All => self.open_sheet(Sheet::All, mark("All tools"), snap),
+            Action::All => {
+                // Its VRChat cache tile says the size: measured once when it first opens.
+                if orbiters_core::osc::VRCHAT_RUNS_HERE && snap.vrchat_cache.state == crate::controller::vrchat_cache::State::Unknown {
+                    self.backend.vrchat_cache(crate::controller::vrchat_cache::Ask::Measure);
+                }
+                self.open_sheet(Sheet::All, mark("All tools"), snap)
+            }
+            Action::CleanCache | Action::QuitAll => {
+                let second = self.armed.take().is_some_and(|(a, at)| a == action && at.elapsed() < ARM_FOR);
+                let running = snap.vrchat.running || !snap.vrchat.runs.is_empty();
+                match action {
+                    Action::CleanCache if second => self.backend.vrchat_cache(crate::controller::vrchat_cache::Ask::Clean),
+                    // While VRChat runs nothing is cleaned: the tile says why, and the sizes are measured again.
+                    Action::CleanCache => {
+                        self.backend.vrchat_cache(crate::controller::vrchat_cache::Ask::Measure);
+                        if !running {
+                            self.armed = Some((action, Instant::now()));
+                        }
+                    }
+                    _ if second => self.backend.quit_everything(),
+                    _ => {
+                        if !matches!(snap.quit_all.state, crate::controller::quit_all::State::ClosingVrchat | crate::controller::quit_all::State::ClosingSteamVr) {
+                            self.armed = Some((action, Instant::now()));
+                        }
+                    }
+                }
+            }
+            Action::ServiceStatus => self.open_in_browser(crate::controller::vrchat_service::PAGE),
+            Action::Footprint => {}
             Action::Pictures => self.open_sheet(Sheet::Pictures, mark("Pictures"), snap),
             Action::Capture(n) => {
                 // A tile standing for several captures of one place opens to them; Back shows the whole gallery again.

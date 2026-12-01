@@ -915,6 +915,49 @@ pub(super) fn mismatch_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `--only b1201-c` (batch 2026-12-01, stream C): in a headset, the wing with Fast walk where Ask N4N0 was (off, on, pointed) and its Now playing with a YouTube
+/// link's chip (at rest, pointed); the strip; All tools with its corner (VRChat's servers, Orbiters' memory) and its two tiles (VRChat's cache, Quit everything)
+/// at rest, pressed once, and under way; the desktop's All tools. Made-up titles and sizes.
+pub(super) fn b1201c_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::controller::quit_all::State as Quit;
+    use crate::controller::vrchat_service::Health;
+    use panels::{Action, Corner, Sheet};
+    let hd = vec2(1280.0, 720.0);
+    let corner = Corner { service: Health::Operational, memory_mb: Some(184.0), cache_total: Some(32_950_000_000), vrchat_running: true, ..Default::default() };
+    let desk = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, music: Some(("Debate night - the full panel".into(), false)), can_copy_playing: true, corner: corner.clone(), ..Default::default() };
+    let vr = Facts { desktop: false, vr_close: true, can_call: true, can_states: true, can_light: true, ..desk.clone() };
+    let strip = |f: &Facts| Facts { orbit: orbiters_core::settings::OrbitSettings { layout: orbiters_core::settings::OrbitLayout::Strip, ..f.orbit }, ..f.clone() };
+    let walking = Facts { fast_walk: true, ..vr.clone() };
+    qm_scene("b1201c-vr-qm", out, hd, &vr, None, None)?;
+    qm_scene("b1201c-vr-qm-walking", out, hd, &walking, None, None)?;
+    qm_scene("b1201c-vr-qm-strip", out, hd, &strip(&vr), None, None)?;
+    let all = |f: &Facts| Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), beside_wing: true, ..f.clone() };
+    let with = |c: Corner| Facts { corner: c, ..vr.clone() };
+    qm_scene("b1201c-vr-all", out, hd, &all(&vr), None, Some(Sheet::All))?;
+    qm_scene("b1201c-vr-all-incident", out, hd, &all(&with(Corner { service: Health::Major, incident: Some("Login issues".into()), ..corner.clone() })), None, Some(Sheet::All))?;
+    qm_scene("b1201c-vr-all-clean-armed", out, hd, &all(&with(Corner { vrchat_running: false, armed: Some(Action::CleanCache), ..corner.clone() })), None, Some(Sheet::All))?;
+    qm_scene("b1201c-vr-all-quit-armed", out, hd, &all(&with(Corner { armed: Some(Action::QuitAll), ..corner.clone() })), None, Some(Sheet::All))?;
+    qm_scene("b1201c-vr-all-quitting", out, hd, &all(&with(Corner { quit: Quit::ClosingVrchat, ..corner.clone() })), None, Some(Sheet::All))?;
+    qm_scene("b1201c-desk-all", out, hd, &all(&desk), None, Some(Sheet::All))?;
+    // Large: the wing's tiles alone, as SteamVR gets them.
+    let big = vec2(3840.0, 2160.0);
+    for (zone, name, facts, hover) in [
+        (Zone::WingTalk, "walk-off", vr.clone(), None),
+        (Zone::WingTalk, "walk-on", walking.clone(), None),
+        (Zone::WingTalk, "walk-pointed", vr.clone(), Some(0)),
+        (Zone::WingPlaying, "playing-link", vr.clone(), None),
+        (Zone::WingPlaying, "playing-link-pointed", vr.clone(), Some(1)),
+        (Zone::WingPlaying, "playing-no-link", Facts { can_copy_playing: false, ..vr.clone() }, None),
+    ] {
+        let placed = zones::place(zone, big).expect("it fits");
+        let (pixels, px) = picture(&placed, &facts, hover, None);
+        let path = out.join(format!("b1201c-tile-{name}.png"));
+        save_png(&path, &over_ground(&pixels, px[0], px[1]))?;
+        println!("{}", path.display());
+    }
+    Ok(())
+}
+
 /// `--only asktoggle`: the assistant's switch on Ask N4N0's corner (Enzo, 2026-11-16), on and off: the Quick Menu with the wing and with the strip, All tools
 /// and Ask N4N0's page, on the desktop and with a headset's facts; and the wing's and the strip's Ask N4N0 large, at rest, its switch pointed at, the tile
 /// pointed at, as SteamVR gets their pictures.
@@ -936,7 +979,8 @@ pub(super) fn asktoggle_shots(out: &Path) -> anyhow::Result<()> {
     }
     // Large: the tiles alone. Their parts: the tile 0, the band round the switch, the switch last.
     let big = vec2(3840.0, 2160.0);
-    for (zone, name, facts) in [(Zone::WingTalk, "wing", vr.clone()), (Zone::QmStrip, "strip", strip(&vr))] {
+    // The wing's and the strip's Ask N4N0 is the desktop's (a headset has Fast walk there, batch 1201 C).
+    for (zone, name, facts) in [(Zone::WingTalk, "wing", desk.clone()), (Zone::QmStrip, "strip", strip(&desk))] {
         let placed = zones::place(zone, big).expect("it fits");
         let items = panels::items(zone, placed.logical(), &facts);
         let talk = items.iter().position(|i| i.action == panels::Action::Talk);

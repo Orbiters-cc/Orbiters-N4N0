@@ -310,6 +310,12 @@ pub enum ToService {
     FriendWatch {
         command: crate::controller::friend_watch::Command,
     },
+    /// VRChat's caches: measured, or cleaned while VRChat is closed (batch 1201 C).
+    VrchatCache {
+        ask: crate::controller::vrchat_cache::Ask,
+    },
+    /// All tools' Quit everything, confirmed: VRChat, then SteamVR (batch 1201 C).
+    QuitEverything,
     /// My devices: a press (the code, joining, adding, removing, leaving, answering a start over), on the view of its generation.
     Devices {
         command: crate::devices::Command,

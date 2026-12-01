@@ -203,6 +203,10 @@ pub trait Backend: Send + Sync {
     fn avatar_gun(&self, _command: controller::avatar_gun::Command) {}
     /// Friend alerts: a Stop on the list, the band's cross or its being held back (controller/friend_watch.rs).
     fn friend_watch(&self, _command: controller::friend_watch::Command) {}
+    /// VRChat's caches measured, or cleaned while VRChat is closed (Home, All tools: controller/vrchat_cache.rs).
+    fn vrchat_cache(&self, _ask: controller::vrchat_cache::Ask) {}
+    /// All tools' Quit everything, confirmed: VRChat, then SteamVR (controller/quit_all.rs).
+    fn quit_everything(&self) {}
     /// My devices: rename, approve, remove, start over (controller/devices.rs).
     fn devices(&self, _command: crate::devices::Command) {}
     /// VRChat's frames the overlay saw, for world performance statistics.
@@ -522,6 +526,12 @@ impl Backend for Remote {
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.0.send(&ToService::FriendWatch { command });
     }
+    fn vrchat_cache(&self, ask: controller::vrchat_cache::Ask) {
+        self.0.send(&ToService::VrchatCache { ask });
+    }
+    fn quit_everything(&self) {
+        self.0.send(&ToService::QuitEverything);
+    }
     fn devices(&self, command: crate::devices::Command) {
         self.0.send(&ToService::Devices { command });
     }
@@ -782,6 +792,12 @@ impl Backend for Local {
         self.ctl.explorer_command(command, self.shown_epoch());
     }
 
+    fn vrchat_cache(&self, ask: controller::vrchat_cache::Ask) {
+        self.ctl.vrchat_cache(ask);
+    }
+    fn quit_everything(&self) {
+        self.ctl.quit_everything();
+    }
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.ctl.friend_watch_command(command);
     }

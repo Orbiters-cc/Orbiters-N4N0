@@ -303,6 +303,8 @@ pub enum Why {
     Clicked,
     /// The menu button was pressed: is what the buttons say what shows.
     Pressed,
+    /// Nobody touched anything for [`super::vr::IDLE_OPEN`] while the Quick Menu is taken as open: is it still there (batch 1201 C).
+    Idle,
 }
 
 /// What the looks say to do.
@@ -315,6 +317,8 @@ pub enum Verdict {
     /// It was taken as opened by the menu button and no look found it, while looks found it at earlier openings this session (round 2 of batch 1130 L): VRChat
     /// did not open it, ours and VRChat's were out of step. Orbiters' parts go.
     NeverOpened,
+    /// Looked at after a while with nothing touched, by looks that see it at other openings: VRChat's Quick Menu is not there any more. Orbiters' parts go.
+    IdleGone,
 }
 
 /// Openings at which a look found VRChat's Quick Menu before a look that finds nothing after an opening is believed: on a headset where its row is never
@@ -324,6 +328,8 @@ pub const TRUSTED_AFTER: u8 = 2;
 /// After a click or a press, looks at these moments: VRChat's menus take about 0.2 to 0.3 s to come or go.
 const LOOKS_AFTER: [u64; 4] = [300, 550, 850, 1300];
 const LOOKS_AFTER_OPENING: [u64; 2] = [500, 900];
+/// While nothing is touched: two looks in a row, so that one picture taken mid-blink of the menu does not decide.
+const LOOKS_WHEN_IDLE: [u64; 2] = [0, 400];
 
 /// Decides from looks whether VRChat's Quick Menu is there, against what the buttons say.
 #[derive(Debug, Default)]
@@ -376,6 +382,11 @@ impl QmCheck {
         self.plan(Why::Clicked, now, &LOOKS_AFTER);
     }
 
+    /// Nothing touched for a while with the Quick Menu taken as open: is it still there ([`Why::Idle`]).
+    pub fn idle(&mut self, now: Instant) {
+        self.plan(Why::Idle, now, &LOOKS_WHEN_IDLE);
+    }
+
     /// Whether a look is due now.
     pub fn look_now(&mut self, now: Instant) -> bool {
         let due = self.due.first().is_some_and(|at| *at <= now);
@@ -402,6 +413,12 @@ impl QmCheck {
         } else if found <= GONE_AT_MOST {
             self.there = 0;
             self.gone = self.gone.saturating_add(1);
+            // Idle: believed only from looks that have seen it at other openings (a headset where the row is never found keeps the parts until IDLE_UNSEEN).
+            if open && self.why == Some(Why::Idle) && self.trusted >= TRUSTED_AFTER && self.gone >= 2 {
+                self.due.clear();
+                self.seen = false;
+                return Some(Verdict::IdleGone);
+            }
             if open && self.seen && self.gone >= 2 {
                 self.due.clear();
                 self.seen = false;
@@ -444,6 +461,33 @@ mod tests {
     }
 
     use super::*;
+
+    /// Batch 1201 C (Enzo: "I've let the quick menu open for a while and suddenly the quick menu overlay disappeared"): looks asked because nothing was
+    /// touched for a while decide only by looks that see VRChat's tabs at other openings; seen, nothing goes; not seen twice, the parts go; never trusted, nothing.
+    #[test]
+    fn idle_looks_let_the_parts_go_only_when_the_menu_is_seen_gone() {
+        let t0 = Instant::now();
+        let mut check = QmCheck::default();
+        // Not trusted yet (no opening seen): nothing found decides nothing.
+        check.idle(t0);
+        assert!(check.look_now(t0));
+        assert_eq!((check.found(Some(0), true), check.found(Some(0), true)), (None, None));
+        // Two openings seen.
+        for _ in 0..TRUSTED_AFTER {
+            check.taken(true, t0);
+            check.found(Some(4), true);
+        }
+        // Idle, and VRChat's tabs still there: nothing goes.
+        check.idle(t0);
+        assert_eq!((check.found(Some(5), true), check.found(Some(4), true)), (None, None));
+        // Idle, out of view or half seen: nothing goes.
+        check.idle(t0);
+        assert_eq!((check.found(None, true), check.found(Some(2), true)), (None, None));
+        // Idle, and gone in two looks in a row: the parts go.
+        check.idle(t0);
+        assert_eq!(check.found(Some(0), true), None);
+        assert_eq!(check.found(Some(1), true), Some(Verdict::IdleGone));
+    }
 
     /// Round 2 of batch 1130 L: once ours and VRChat's disagree (our app started while VRChat's wheel was open, a press VRChat did not see), every tap kept
     /// them opposite (the soak: 13 of 24 bursts ended out of step). Looks that found VRChat's tabs at two openings this session are believed when they find

@@ -206,6 +206,38 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             library: None,
         });
     }
+    // Batch 1201 C: the side's VRChat servers row (an incident, made up), Home's VRChat cache card (sizes made up; VRChat closed,
+    // then running), and a friend row's right-press menu (`-right-click`: a right press where the pointer is).
+    {
+        use crate::controller::vrchat_cache::{Kind, State, Status as Cache};
+        use crate::controller::vrchat_service::{Health, Status as Service};
+        let sizes = vec![(Kind::WorldsAndAvatars, 31_800_000_000), (Kind::Pictures, 1_150_000_000), (Kind::Web, 4_000_000)];
+        let mut closed = base.clone();
+        closed.vrchat_service = Service { health: Health::Major, incidents: vec!["Login issues".into()] };
+        closed.vrchat_cache = Cache { state: State::Measured, sizes: sizes.clone(), said: None, cleaned: false };
+        closed.vrchat.running = false;
+        let mut running = base.clone();
+        running.vrchat_service = Service { health: Health::Operational, incidents: vec![] };
+        running.vrchat_cache = Cache { state: State::Measured, sizes, said: None, cleaned: false };
+        running.vrchat.running = true;
+        let mut cleaned = closed.clone();
+        cleaned.vrchat_service = Service { health: Health::Maintenance, incidents: vec!["Database Maintenance".into()] };
+        cleaned.vrchat_cache = Cache { state: State::Measured, sizes: vec![(Kind::WorldsAndAvatars, 0), (Kind::Pictures, 0), (Kind::Web, 0)], said: Some("32.9 GB freed. VRChat downloads again what it needs.".into()), cleaned: true };
+        for (name, snapshot, pointer, scroll) in [
+            ("launcher-b1201c-service", closed.clone(), None, 0.0),
+            ("launcher-b1201c-cache", closed.clone(), Some(pos2(560.0, 520.0)), 3000.0),
+            ("launcher-b1201c-cache-running", running.clone(), Some(pos2(560.0, 520.0)), 3000.0),
+            ("launcher-b1201c-cache-cleaned", cleaned, Some(pos2(560.0, 520.0)), 3000.0),
+            ("launcher-b1201c-right-click", running.clone(), Some(pos2(1100.0, 436.0)), 0.0),
+            ("launcher-b1201c-signed-right-click", {
+                let mut s = running;
+                s.launcher.source = orbiters_core::launcher::Source::SignedIn { user_id: "usr_sample".into(), name: "Sample Me".into() };
+                s
+            }, Some(pos2(1100.0, 436.0)), 0.0),
+        ] {
+            scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
+        }
+    }
     // REQUEST17: the list's pictures are VRChat addresses (made up) kept on this computer from an earlier run: read from
     // that cache by the loader, no network, on screen within frames of being asked (the frames are printed).
     scenarios.push(Scenario {

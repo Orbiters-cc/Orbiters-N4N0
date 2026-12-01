@@ -348,6 +348,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         orbit::asktoggle_shots(&out)?;
         return crate::overlay::menu_pages::asktoggle_pictures(&out);
     }
+    if only.as_deref() == Some("b1201-c") {
+        return orbit::b1201c_shots(&out);
+    }
     if only.as_deref() == Some("worlds-overlay") {
         return worlds_overlay::shots(&out);
     }
@@ -2847,6 +2850,12 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         // again each frame, egui takes it for a move and never opens the tooltip.
         if let Some(p) = sc.pointer.filter(|_| f == 0 || !sc.name.ends_with("-tooltip")) {
             input.events.push(Event::PointerMoved(p));
+        }
+        // A scene named `-right-click`: a right press where its pointer is, half a second before the capture (batch 1201 C: a friend row's menu).
+        if let (true, Some(p)) = (sc.name.ends_with("-right-click"), sc.pointer) {
+            if f + 30 == sc.frames || f + 29 == sc.frames {
+                input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: f + 30 == sc.frames, modifiers: egui::Modifiers::NONE });
+            }
         }
         // `ORBITERS_SCREENSHOT_SCROLL`: any scene, further down.
         let wanted = std::env::var("ORBITERS_SCREENSHOT_SCROLL").ok().and_then(|s| s.parse::<f32>().ok());

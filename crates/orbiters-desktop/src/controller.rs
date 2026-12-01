@@ -503,6 +503,24 @@ fn wrist_said(s: &mut Snapshot, hand: usize, pose: [f32; 6], now: u64) -> bool {
     true
 }
 
+/// When the service last handed out VRChat's pose of its camera ([`camera_pose_said`]).
+static CAMERA_POSE_HANDED: AtomicU64 = AtomicU64::new(0);
+
+/// VRChat's pose of its camera panel (it sends it each frame the camera moves, `/usercamera/Pose`): kept in the state always, handed out at most
+/// 25 times a second and only as the wrists are (its camera said open in VR): the overlay's copy of the panel is put back on VRChat's with it
+/// whenever they part (`camera_reckon::Resync`, batch 1201 G).
+fn camera_pose_said(s: &mut Snapshot, pose: [f32; 6], smooth: Option<bool>, now: u64) -> bool {
+    s.vrchat_camera_pose = Some(pose);
+    s.vrchat_camera_pose_ns = now;
+    s.vrchat_camera_smooth = smooth;
+    let wanted = (s.camera_open_said == Some(true) && s.steamvr.running) || crate::perf::old_publishing();
+    if !wanted || now.saturating_sub(CAMERA_POSE_HANDED.load(Ordering::Relaxed)) < 40_000_000 {
+        return false;
+    }
+    CAMERA_POSE_HANDED.store(now, Ordering::Relaxed);
+    true
+}
+
 /// How often the service publishes its state, for `logs/publishes.log`: a real session's answer to what the
 /// architecture review could only estimate (DRT-1). Counts only, one line a minute at most.
 #[derive(Default)]
@@ -2103,6 +2121,15 @@ impl Controller {
                         // Not /tracking/vrsystem/*: VRChat sends those every frame, and they grew the sandbox's app-err.log by 2.7 MB a minute (227 MB in one session).
                         && (address=="/usercamera/Pose" || address=="/usercamera/Flying") {
                         log_info!("sandbox camera OSC {at_ns} {address} {values:?}", at_ns = at_ns, address = address, values = values); // i18n: not shown (developer diagnostics)
+                    }
+                    // Where VRChat's camera panel is, by VRChat: the overlay's copy of it is kept on it (`camera_reckon::Resync`).
+                    if address == CAMERA_POSE && values.len() == 6 {
+                        let floats: Vec<f32> = values.iter().filter_map(|v| if let OscValue::Float(f) = v { Some(*f) } else { None }).collect();
+                        if let Ok(pose) = <[f32; 6]>::try_from(floats.as_slice()) {
+                            let smooth = self.osc_values.locked().latest.get(burst::SMOOTH).and_then(|(v, _)| v.first().map(OscValue::truthy));
+                            let now = orbiters_core::clock::now_ns();
+                            self.update_if(|s| camera_pose_said(s, pose, smooth, now));
+                        }
                     }
                     // Where VRChat's avatar's hands are: its camera panel opens by the left, and is grabbed from either (`camera_reckon`).
                     let wrist = match address.as_str() { "/tracking/vrsystem/leftwrist/pose" => Some(0), "/tracking/vrsystem/rightwrist/pose" => Some(1), _ => None };

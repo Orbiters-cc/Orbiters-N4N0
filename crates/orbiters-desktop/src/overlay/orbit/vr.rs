@@ -1340,6 +1340,7 @@ impl OrbitVr {
         let triggers = if input_read { actions.orbit_triggers(steamvr, self.block.blocked()) } else { [false; 2] };
         self.camera_measure();
         let (frame, happened) = self.camera_reckon.step(hands, grips, triggers);
+        let frame = if self.camera_lining { frame } else { self.camera_resync_turn(frame, hands, grips, &happened) };
         if happened != Default::default() {
             super::super::vr_log::line(&format!("camera reckon: {happened:?}, grips {grips:?}, pulls {pulls:?}, triggers {triggers:?}, predicted {:.1} ms", prediction * 1000.0)); // i18n: not shown (diagnostics)
             if sandbox {
@@ -1378,6 +1379,51 @@ impl OrbitVr {
         self.camera_measured_width = Some(unit * camera_track::PANEL_SIZE[0]);
         let _ = PANEL_WIDTH_M;
         Some(Plane { frame, unit })
+    }
+
+    /// After each step of the copy: VRChat's own pose of its panel, whenever one came, puts the copy back on it (`camera_reckon::Resync`).
+    /// VRChat's world learnt with an offset of the copy's own (where we laid it at the opening, carried since): moved by it and kept for the
+    /// avatar, as a sighting would be, unless the person lined the tools up by hand (theirs wins: that offset is kept instead).
+    fn camera_resync_turn(&mut self, frame: Option<Matrix34>, hands: [Option<Matrix34>; 2], grips: [bool; 2], happened: &super::camera_reckon::Happened) -> Option<Matrix34> {
+        use super::camera_reckon::{camera_pose_since, Resynced};
+        let now = Instant::now();
+        self.camera_resync.turn(now, frame, hands, grips, happened);
+        let mut done = Vec::new();
+        if let Some((ns, pose, smooth)) = camera_pose_since(self.camera_pose_seen_ns) {
+            self.camera_pose_seen_ns = ns;
+            let received = now.checked_sub(Duration::from_nanos(orbiters_core::clock::now_ns().saturating_sub(ns))).unwrap_or(now);
+            done.extend(self.camera_resync.heard(received, pose, smooth, &mut self.camera_reckon));
+        }
+        done.extend(self.camera_resync.settle(now, &mut self.camera_reckon));
+        let mut moved = false;
+        for what in done {
+            match what {
+                Resynced::Agreed => {}
+                Resynced::Learnt { offset, residual_m } => {
+                    let by = (offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]).sqrt();
+                    super::super::vr_log::line(&format!("camera resync: VRChat's world learnt ({:.1} mm residual); the copy is {:?} mm from VRChat's panel in its frame", residual_m * 1000.0, offset.map(|v| (v * 1000.0).round()))); // i18n: not shown (diagnostics)
+                    if by >= super::camera_reckon::CORRECTION_DEADBAND_M {
+                        if self.camera_measuring.by_person {
+                            self.camera_resync.keep_offset(offset);
+                        } else {
+                            self.camera_reckon.shift(offset, None);
+                            self.camera_resync.shifted();
+                            self.keep_camera_fit(false);
+                            moved = true;
+                        }
+                    }
+                }
+                Resynced::Put { held, by_m } => {
+                    super::super::vr_log::line(&format!("camera resync: put on VRChat's panel, {:.0} mm away, {}", by_m * 1000.0, match held { Some(0) => "in the left hand", Some(_) => "in the right hand", None => "lying" })); // i18n: not shown (diagnostics)
+                    moved = true;
+                }
+                Resynced::Silence => {
+                    super::super::vr_log::line("camera resync: carried, and VRChat said nothing: its panel lies where it last said"); // i18n: not shown (diagnostics)
+                    moved = true;
+                }
+            }
+        }
+        if moved { self.camera_reckon.where_now(hands) } else { frame }
     }
 
     /// Each new sighting with both eyes measures how far VRChat's panel is from where the reckoning has it, lying or held (batch 1129 J); two that
@@ -2130,6 +2176,9 @@ pub struct OrbitVr {
     camera_reopen: camera_track::Reopen,
     /// VRChat's camera panel by VRChat's own rules, with no picture read (the default; `OrbitSettings::camera_pattern` off).
     camera_reckon: super::camera_reckon::Reckon,
+    /// Keeps `camera_reckon` on VRChat's own pose of its panel (batch 1201 G), and the newest pose of it already used (the shared clock's ns).
+    camera_resync: super::camera_reckon::Resync,
+    camera_pose_seen_ns: u64,
     /// VRChat's grab on each hand's grip pull, as its binding has it (read when the camera opens), and each grip as it decides it.
     camera_grab_clicks: Option<[Option<super::vrchat_grip::Click>; 2]>,
     camera_grips: super::vrchat_grip::Grips,
@@ -2241,6 +2290,8 @@ impl OrbitVr {
             camera_follow: Default::default(),
             camera_reopen: Default::default(),
             camera_reckon: Default::default(),
+            camera_resync: Default::default(),
+            camera_pose_seen_ns: 0,
             camera_grab_clicks: None,
             camera_grips: Default::default(),
             camera_reckon_logged: Default::default(),
@@ -2532,8 +2583,19 @@ impl OrbitVr {
                 super::camera_reckon::wrist_said(hand, pose);
             }
         }
+        // VRChat's pose of its camera, from the controller's process (`camera_reckon::Resync`).
+        super::camera_reckon::camera_pose_said(cx.snap.vrchat_camera_pose, cx.snap.vrchat_camera_pose_ns, cx.snap.vrchat_camera_smooth);
+        if camera_wanted && self.camera_reckon.opened() && cx.input_read {
+            // A stick pushed may move VRChat's world under the room (walking, turning): what was learnt of how it lies is no longer sure.
+            let pushed = cx.pads.get_or_insert_with(|| cx.actions.pads(cx.steamvr)).is_some_and(|pads| pads.sticks.iter().any(|s| s.x.hypot(s.y) > 0.2));
+            if pushed && self.camera_resync.world.is_some() {
+                self.camera_resync.moving();
+                super::super::vr_log::line("camera resync: a stick moved: VRChat's world is learnt again"); // i18n: not shown (diagnostics)
+            }
+        }
         if !camera_wanted || camera_just_opened {
             self.camera_reckon.clear();
+            self.camera_resync = Default::default();
             // A sighting from before this opening says nothing of this panel (camera4/m2 compared against one 2 minutes old).
             self.camera_sighting = None;
         }

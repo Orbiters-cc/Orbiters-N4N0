@@ -282,7 +282,7 @@ impl Machine {
             return;
         };
         if !mark_works(&self.scope) {
-            self.closed(Trouble::Marks, "a mark cannot be written");
+            self.closed(Trouble::Marks, "a mark cannot be written"); // i18n: not shown (the log)
             return;
         }
         let pending: Vec<String> = self.pending.iter().cloned().collect();
@@ -541,8 +541,4 @@ impl Machine {
         self.kept().is_some_and(|k| !k.no_asking)
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_tests(scope: Scope) -> Machine {
-        Machine::start(scope)
-    }
 }

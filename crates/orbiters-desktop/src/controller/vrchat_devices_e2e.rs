@@ -1297,7 +1297,7 @@ fn a_session_taken_while_the_taker_s_share_is_made_again_is_not_kept() {
 }
 
 /// Blocker 4: a give whose look and roster read are done, paused before its step while the actor asks Orbiters about the
-/// capability again (no answer), gives nothing.
+/// capability again (the hourly ask), never hands off under the generation it started in, whatever the answer.
 #[test]
 fn a_give_paused_while_the_capability_is_asked_again_gives_nothing() {
     let srv = MemServer::default();
@@ -1306,25 +1306,26 @@ fn a_give_paused_while_the_capability_is_asked_again_gives_nothing() {
     signed_in(&a, &who);
     signed_out(&b, VRCHAT, &who);
     let me = a.actor.engine.id();
-    let paused = Arc::new(AtomicBool::new(false));
-    let flag = paused.clone();
+    let paused: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+    let (flag, share) = (paused.clone(), Arc::downgrade(&a.ctl.devices_share().unwrap()));
     *crate::controller::vrchat_devices::BEFORE_STEP.lock().unwrap() = Some(Arc::new(move |giver: &orbiters_sync::DeviceId| {
-        if *giver == me && !flag.swap(true, Ordering::SeqCst) {
+        if *giver == me && flag.lock().unwrap().is_none() {
+            *flag.lock().unwrap() = share.upgrade().map(|s| s.share_generation());
             std::thread::sleep(Duration::from_millis(2000));
         }
     }));
     let b_id = b.actor.engine.id().to_string();
     until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
     answer(&mut a, Consent::Always);
-    until(&mut a, &mut b, "a give paused before its step", |_, _| paused.load(Ordering::SeqCst));
-    // The hourly ask comes now, and Orbiters does not answer it.
+    until(&mut a, &mut b, "a give paused before its step", |_, _| paused.lock().unwrap().is_some());
+    let started = paused.lock().unwrap().unwrap();
+    // The hourly ask comes now (Orbiters answers yes, later).
     a.actor.capable_at = 0;
-    a.cap_down.store(true, Ordering::SeqCst);
     a.pump();
-    never(&mut a, &mut b, Duration::from_secs(4), "given while the capability was being asked again", |_, b| user_of(b).is_some());
+    pump_all(&mut [&mut a, &mut b], Duration::from_millis(2500));
+    assert!(!crate::controller::vrchat_devices::SENT.lock().unwrap().contains(&(me, started)), "handed off under the generation before the capability was asked again");
     *crate::controller::vrchat_devices::BEFORE_STEP.lock().unwrap() = None;
-    a.cap_down.store(false, Ordering::SeqCst);
-    until(&mut a, &mut b, "given once Orbiters said yes again", |_, b| user_of(b).is_some());
+    until(&mut a, &mut b, "given by a later give", |_, b| user_of(b).is_some());
 }
 
 /// Blocker 5: "Ask each time" (Always taken back), then "This time" on the next question: the other PC signs in.

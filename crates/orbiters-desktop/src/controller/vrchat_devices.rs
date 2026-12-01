@@ -924,6 +924,8 @@ impl Share {
         let body = serde_json::to_vec(&Give { v: 1, request: ask.request.clone(), user: user.clone(), sealed: b64(&sealed) }).unwrap_or_default();
         drop(sealed);
         let Some(link) = self.link.locked().upgrade() else { return };
+        #[cfg(test)]
+        SENT.lock().unwrap().push((self.me, generation));
         // A request on a direct path only (the link binds it to that path before its first byte); its reply a small ack.
         let sent = link.block_on(|l| async move { tokio::time::timeout(Duration::from_secs(5), l.call(to, wire::SESSION_GIVE, &body)).await });
         drop(link);
@@ -1233,6 +1235,10 @@ impl Drop for Share {
 pub(super) static REFUSE_FOLLOW: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
 #[cfg(test)]
 pub(super) static LOSE_ACK: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
+/// Tests: every hand-off made (the giver, the share generation it started in).
+#[cfg(test)]
+pub(super) static SENT: Mutex<Vec<(DeviceId, u64)>> = Mutex::new(Vec::new());
 
 /// Tests: run in a give after its look and roster read, before its step (nothing locked).
 #[cfg(test)]

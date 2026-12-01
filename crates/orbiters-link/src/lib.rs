@@ -1050,6 +1050,8 @@ fn private(ip: std::net::IpAddr) -> bool {
 /// /64 as one of this computer's own (a home network's IPv6 is global: before, two machines on the same Wi-Fi showed
 /// "over the internet", batch 1201 H).
 fn same_network(ip: std::net::IpAddr, own: &[std::net::IpAddr]) -> bool {
+    // A dual-stack socket gives an IPv4 peer as `::ffff:a.b.c.d` (seen on the Mac, batch 1201 H round 2): judged as the IPv4 it is.
+    let ip = ip.to_canonical();
     if private(ip) {
         return true;
     }
@@ -1118,6 +1120,8 @@ mod network_tests {
         assert!(!same_network(ip("2001:db8:ffff::5"), &own));
         assert!(same_network(ip("192.168.1.180"), &own) && same_network(ip("fd00::5"), &own));
         assert!(!same_network(ip("203.0.113.9"), &own));
+        assert!(same_network(ip("::ffff:192.168.1.180"), &own), "an IPv4 peer seen through a dual-stack socket");
+        assert!(!same_network(ip("::ffff:203.0.113.9"), &own));
         assert!(!same_network(ip("2001:db8:916:3da0::9"), &[ip("fe80::1"), ip("::1")]), "only global own addresses count");
     }
 }

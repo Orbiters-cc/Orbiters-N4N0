@@ -2658,10 +2658,10 @@ impl Controller {
     /// The pipeline `from` is up, or down (only while it is still the launcher's). Up after it was down a while: what came
     /// meanwhile was missed, so the list is read in full (at once after failed reads: VRChat is reachable again, unless it
     /// asked to wait). The same path the pipeline's thread takes; tests call it for a made-up connection.
-    pub(super) fn launcher_pipeline_says(&self, from: &Arc<AtomicBool>, up: bool) {
+    pub(super) fn launcher_pipeline_says(&self, from: &Arc<AtomicBool>, up: bool) -> bool {
         let mut rt = self.launcher.locked();
         if !rt.pipeline.as_ref().is_some_and(|p| Arc::ptr_eq(p, from)) || from.load(Ordering::Acquire) {
-            return;
+            return false;
         }
         let was_down = rt.following.pipeline_down.map(|t| t.elapsed());
         rt.following.pipeline_up = up;
@@ -2671,7 +2671,7 @@ impl Controller {
             rt.following.pipeline_down.get_or_insert_with(Instant::now);
             drop(rt);
             self.vrchat_forward_up(&whose, false, false);
-            return;
+            return true;
         }
         rt.following.pipeline_down = None;
         rt.following.live_at = Some(now());
@@ -2688,6 +2688,7 @@ impl Controller {
         if read_now || was_down.is_some_and(|d| d > MISSED_AFTER) {
             self.rests.wake("launcher");
         }
+        true
     }
 
     /// Tests: the pipeline the next look would open for the session there is (sync 1130 S: the event host's stand-in when
@@ -2699,14 +2700,16 @@ impl Controller {
     }
 
     /// The event host's pipeline missed messages (sync 1130 S): this device, following it, reads the list again.
-    pub(super) fn launcher_resync_from_host(&self, from: &Arc<AtomicBool>) {
+    /// Whether the live pipeline took it (sync 1130 S, round 6: a follower acknowledges a batch only once taken).
+    pub(super) fn launcher_resync_from_host(&self, from: &Arc<AtomicBool>) -> bool {
         let rt = self.launcher.locked();
         if !rt.pipeline.as_ref().is_some_and(|p| Arc::ptr_eq(p, from)) || from.load(Ordering::Acquire) {
-            return;
+            return false;
         }
         rt.resync.store(true, Ordering::Release);
         drop(rt);
         self.rests.wake("launcher");
+        true
     }
 
     /// Who holds this account's events changed (sync 1130 S): the pipeline there is stops, and the next look opens the right
@@ -2779,24 +2782,25 @@ impl Controller {
 
     /// One message of the pipeline `from`: applied only while it is still the launcher's pipeline (an old connection
     /// of an account, or of a sign-in, that was replaced never writes into the list on show).
-    pub(super) fn launcher_message_of(&self, from: &Arc<AtomicBool>, message: &str) {
-        self.launcher_apply(Some(from), message);
+    /// Whether the live pipeline took it (sync 1130 S, round 6: a follower acknowledges a batch only once taken).
+    pub(super) fn launcher_message_of(&self, from: &Arc<AtomicBool>, message: &str) -> bool {
+        self.launcher_apply(Some(from), message)
     }
 
     /// One pipeline message applied to the list.
     #[cfg(test)]
     pub(super) fn launcher_message(&self, message: &str) {
-        self.launcher_apply(None, message);
+        let _ = self.launcher_apply(None, message);
     }
 
     /// Applies `message`; with `from`, only while that is still the launcher's pipeline. The check and the write happen
     /// under the launcher's lock held throughout, so a pipeline replaced meanwhile (another account, a new sign-in)
     /// cannot write into the new list between the two.
-    fn launcher_apply(&self, from: Option<&Arc<AtomicBool>>, message: &str) {
+    fn launcher_apply(&self, from: Option<&Arc<AtomicBool>>, message: &str) -> bool {
         let mut rt = self.launcher.locked();
         if let Some(from) = from {
             if !rt.pipeline.as_ref().is_some_and(|p| Arc::ptr_eq(p, from)) || from.load(Ordering::Acquire) {
-                return;
+                return false;
             }
         }
         // Whose connection it came on.
@@ -2805,9 +2809,9 @@ impl Controller {
             // Tests hand a message in for the session there is.
             (None, _) => match self.vrchat_session() {
                 Some(session) => session.by,
-                None => return,
+                None => return false,
             },
-            _ => return,
+            _ => return false,
         };
         let dismissed: Vec<String> = rt.dismissed.get_or_insert_with(load_dismissed).keys().cloned().collect();
         // A clear or hide from VRChat (another device) also ends an accepted invite waiting here: its card never comes
@@ -2835,6 +2839,7 @@ impl Controller {
         if !unnamed_worlds(&self.view().launcher).is_empty() || !rt.wanted_pictures().is_empty() {
             self.rests.wake("launcher");
         }
+        true
     }
 
     /// Decorations' pictures, a few per look (each one a call, paced), then written into the friends that wear them.

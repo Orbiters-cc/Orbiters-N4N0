@@ -11,8 +11,8 @@ fn ctx() -> Ctx {
 }
 
 /// A scope of its own (a new device key): its store in memory, its marks in this test process's folders.
-fn scope() -> Scope {
-    Scope { account: "test/unit".into(), device: format!("key-{}", random_hex()), genesis: "g-1".into() }
+fn scope() -> StoreKey {
+    StoreKey { account: "test/unit".into(), device: format!("key-{}", random_hex()), genesis: "g-1".into() }
 }
 
 fn machine() -> Machine {
@@ -165,7 +165,7 @@ fn a_revocation_s_marks_outlive_every_start_until_it_reads_back() {
     assert!(answer(&mut m, "studio", Consent::Always));
     FAIL_KEPT.lock().unwrap().insert(s.device.clone());
     assert!(!m.revoke("laptop"));
-    assert_eq!(marked(&s), Ok(true));
+    assert_eq!(marked(&s).map(|ids| !ids.is_empty()), Ok(true));
     for dir in mark_dirs(&s) {
         assert!(dir.join("revoking").is_file(), "both places: {dir:?}");
     }
@@ -173,7 +173,7 @@ fn a_revocation_s_marks_outlive_every_start_until_it_reads_back() {
     // The app starts again while the store still refuses: nothing held, the marks stay.
     let again = Machine::start(s.clone());
     assert!(again.kept().is_none());
-    assert_eq!(marked(&s), Ok(true));
+    assert_eq!(marked(&s).map(|ids| !ids.is_empty()), Ok(true));
     drop(again);
     // The store works again: every Always is taken back, and only then the marks go.
     FAIL_KEPT.lock().unwrap().remove(&s.device);
@@ -181,18 +181,18 @@ fn a_revocation_s_marks_outlive_every_start_until_it_reads_back() {
     assert!(back.kept().is_some());
     assert!(matches!(entry(&back, "laptop", "usr_a"), Some(Entry::Revoked { .. })));
     assert!(matches!(entry(&back, "studio", "usr_a"), Some(Entry::Revoked { .. })), "every Always");
-    assert_eq!(marked(&s), Ok(false));
+    assert_eq!(marked(&s).map(|ids| !ids.is_empty()), Ok(false));
 }
 
 /// Round 5, blocker 1: the marks of two keys never share a file, however alike their names; a mark's place that cannot be
 /// read is unknown, and unknown holds nothing.
 #[test]
 fn marks_are_one_scope_s_and_an_unreadable_place_holds_nothing() {
-    let a = Scope { account: "test/unit".into(), device: format!("{}{}", "A".repeat(30), random_hex()), genesis: "g".into() };
-    let b = Scope { device: format!("{}probe", a.device), ..a.clone() };
+    let a = StoreKey { account: "test/unit".into(), device: format!("{}{}", "A".repeat(30), random_hex()), genesis: "g".into() };
+    let b = StoreKey { device: format!("{}probe", a.device), ..a.clone() };
     assert_ne!(mark_dirs(&a), mark_dirs(&b));
-    assert!(mark_set(&b));
-    assert_eq!(marked(&a), Ok(false), "another key's mark is not this one's");
+    assert!(mark_set(&b).is_some());
+    assert_eq!(marked(&a), Ok(vec![]), "another key's mark is not this one's");
     mark_clear(&b).unwrap();
     // The place of a's marks is a file: whether a mark is there cannot be read.
     let [dir, _] = mark_dirs(&a);
@@ -242,8 +242,8 @@ fn the_store_keeps_every_change_and_revocations_as_tombstones() {
     assert!(back.no_asking, "the refusal held through the later write");
     assert_eq!(back.entries.get(&grant_key("laptop", "usr_a")), Some(&Entry::Revoked { gen: 3 }), "a tombstone with its generation");
     assert_eq!(back.version, 3);
-    assert!(load(&Scope { genesis: "g-2".into(), ..s.clone() }).unwrap().entries.is_empty(), "a start over");
-    assert!(load(&Scope { device: "another key".into(), ..s.clone() }).unwrap().entries.is_empty(), "a new key");
+    assert!(load(&StoreKey { genesis: "g-2".into(), ..s.clone() }).unwrap().entries.is_empty(), "a start over");
+    assert!(load(&StoreKey { device: "another key".into(), ..s.clone() }).unwrap().entries.is_empty(), "a new key");
     FAIL_KEPT.lock().unwrap().insert(s.device.clone());
     assert!(mutate(&s, |k| k.no_asking = false).is_err());
     FAIL_KEPT.lock().unwrap().remove(&s.device);
@@ -340,7 +340,7 @@ fn the_lease_goes_to_one_device_and_prefers_a_fresh_one_running_vrchat() {
     let (me, other, gone) = (DeviceKey::generate().id(), DeviceKey::generate().id(), DeviceKey::generate().id());
     let roster: BTreeSet<DeviceId> = [other].into();
     let view = |holder: Option<DeviceId>| lease::LeaseView { holder, expires_at: 0, version: 1, mine: holder == Some(me) };
-    let none = Preference { candidate: false, yielded_lately: false, holding_back: false };
+    let none = Preference { candidate: false, yielded_lately: false, holding_back: false, feed_down: false };
     let fresh = Preference { candidate: true, ..none };
     assert_eq!(lease_step(&view(None), 0, false, none, &roster), LeaseStep::Claim);
     assert_eq!(lease_step(&view(Some(other)), LEASE_TTL_MS, false, none, &roster), LeaseStep::Follow(other));
@@ -353,6 +353,10 @@ fn the_lease_goes_to_one_device_and_prefers_a_fresh_one_running_vrchat() {
     assert_eq!(lease_step(&view(Some(me)), LEASE_TTL_MS, false, Preference { yielded_lately: true, ..fresh }, &roster), LeaseStep::Hold { renew: false }, "not again so soon");
     assert_eq!(lease_step(&view(None), 0, false, Preference { holding_back: true, ..fresh }, &roster), LeaseStep::Wait, "the candidate's chance");
     assert_eq!(lease_step(&view(None), 0, false, Preference { holding_back: true, ..none }, &roster), LeaseStep::Claim, "no candidate left");
+    // Round 6: a host whose own VRChat feed is down gives the lease up, and does not take it while down.
+    let down = Preference { feed_down: true, ..none };
+    assert_eq!(lease_step(&view(Some(me)), LEASE_TTL_MS, true, down, &roster), LeaseStep::Yield);
+    assert_eq!(lease_step(&view(None), 0, true, down, &roster), LeaseStep::Wait);
 }
 
 /// Round 5, blocker 6: a batch's identity and content are fixed once made: sent again unchanged until that very batch is
@@ -361,16 +365,16 @@ fn the_lease_goes_to_one_device_and_prefers_a_fresh_one_running_vrchat() {
 fn a_batch_is_sent_again_unchanged_until_its_own_acknowledgement() {
     let mut f = Follower::new(Instant::now(), 1);
     f.push(Forward::Message("first".into()));
-    let one = f.next_batch("usr_a", 7).unwrap();
+    let one = f.next_batch("usr_a", 7, false).unwrap();
     assert!(one.resync, "a new follower reads its list once");
     // The acknowledgement is lost; new messages arrive meanwhile.
     f.push(Forward::Message("second".into()));
-    let again = f.next_batch("usr_a", 7).unwrap();
+    let again = f.next_batch("usr_a", 7, false).unwrap();
     assert_eq!(again, one, "the same batch, unchanged");
     assert!(!f.acknowledged(one.delivery, one.seq + 1), "an acknowledgement of another batch clears nothing");
     assert!(!f.acknowledged(one.delivery ^ 1, one.seq), "nor one of another subscription");
     assert!(f.acknowledged(one.delivery, one.seq));
-    let two = f.next_batch("usr_a", 7).unwrap();
+    let two = f.next_batch("usr_a", 7, false).unwrap();
     assert_eq!((two.seq, two.m.clone(), two.resync), (one.seq + 1, vec!["second".to_string()], false));
     // The follower's side: the batch it applied, sent again, is stale (acknowledged again, not applied).
     let (what, p) = batch(None, 7, one.delivery, one.seq, one.resync);
@@ -404,11 +408,11 @@ fn stale_batches_are_not_applied_and_gaps_read_the_list_again() {
 #[test]
 fn a_late_acknowledgement_never_erases_a_newer_loss() {
     let mut f = Follower::new(Instant::now(), 1);
-    let one = f.next_batch("usr_a", 1).unwrap();
+    let one = f.next_batch("usr_a", 1, false).unwrap();
     assert!(f.acknowledged(one.delivery, one.seq));
     assert!(!f.owes());
     f.push(Forward::Message("x".into()));
-    let two = f.next_batch("usr_a", 1).unwrap();
+    let two = f.next_batch("usr_a", 1, false).unwrap();
     // While it is in flight, an overflow is counted.
     f.lost += 1;
     assert!(f.acknowledged(two.delivery, two.seq));
@@ -462,7 +466,7 @@ fn batches_are_capped_by_their_serialized_size() {
         items.push_back(Forward::Message("\"".repeat(1000)));
     }
     let (m, _, dropped) = take_batch(&mut items);
-    let size = serde_json::to_vec(&Events { v: 1, user: "usr_a".into(), term: u64::MAX, delivery: u64::MAX, seq: u64::MAX, m: m.clone(), up: Some(true), resync: true }).unwrap().len();
+    let size = serde_json::to_vec(&Events { v: 1, user: "usr_a".into(), term: u64::MAX, delivery: u64::MAX, seq: u64::MAX, m: m.clone(), up: Some(true), resync: true, feed_down: true }).unwrap().len();
     assert!(size <= EVENT_MOST, "{size}");
     assert!(!m.is_empty() && !items.is_empty() && !dropped);
     let mut big: VecDeque<Forward> = [Forward::Message("x".repeat(EVENT_MOST)), Forward::Message("small".into())].into();
@@ -513,4 +517,55 @@ fn a_session_s_end_is_recorded_with_what_this_device_knows_and_nothing_personal(
     let ends = ENDS.lock().unwrap();
     let line = ends.iter().rev().find(|l| l["origin"] == "device" && l["devices"]["role"] == "follower").expect("recorded").to_string();
     assert!(line.contains("\"others_signed_in\":1") && !line.contains("usr_secret"));
+}
+
+/// Round 6: a host sends each follower a heartbeat when it has nothing else, at least every HEARTBEAT; it says when its own
+/// VRChat feed is down.
+#[test]
+fn a_host_heartbeats_and_says_when_its_feed_is_down() {
+    let mut f = Follower::new(Instant::now(), 1);
+    let first = f.next_batch("usr_a", 1, false).unwrap();
+    assert!(f.acknowledged(first.delivery, first.seq));
+    assert!(f.next_batch("usr_a", 1, false).is_none(), "nothing due yet");
+    std::thread::sleep(HEARTBEAT + Duration::from_millis(50));
+    let beat = f.next_batch("usr_a", 1, false).expect("a heartbeat");
+    assert!(beat.m.is_empty() && beat.seq == first.seq + 1 && !beat.feed_down);
+    assert!(f.acknowledged(beat.delivery, beat.seq));
+    let down = f.next_batch("usr_a", 1, true).expect("said at once");
+    assert!(down.feed_down);
+}
+
+/// Round 6 (F): a mark whose revocation the store read back no longer counts, even when it cannot be deleted; the probe
+/// never leaves more than one file of its own.
+#[cfg(windows)]
+#[test]
+fn a_handled_mark_that_cannot_be_deleted_no_longer_counts() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let s = scope();
+    let mut m = Machine::start(s.clone());
+    m.decide("laptop", "r1", "usr_a", "Alice", "C", false, false, Instant::now());
+    assert!(answer(&mut m, "laptop", Consent::Always));
+    m.decide("studio", "r1", "usr_a", "Alice", "C", false, false, Instant::now());
+    assert!(answer(&mut m, "studio", Consent::Always));
+    FAIL_KEPT.lock().unwrap().insert(s.device.clone());
+    assert!(!m.revoke("laptop"));
+    // Both marks held open (no one may delete them), then the store works again and the revocation reads back.
+    let held: Vec<std::fs::File> = mark_dirs(&s).iter().map(|d| std::fs::OpenOptions::new().read(true).share_mode(1).open(d.join("revoking")).unwrap()).collect();
+    FAIL_KEPT.lock().unwrap().remove(&s.device);
+    assert!(m.set_no_asking(false));
+    assert!(m.kept().is_some(), "an undeletable handled mark does not close the machine");
+    drop(m);
+    // A start with the marks still there (undeletable): handled, so not taken for a lost revocation.
+    for _ in 0..20 {
+        let again = Machine::start(s.clone());
+        assert!(again.kept().is_some_and(|k| k.always("studio", "usr_a")), "Always of another device taken back by an obsolete mark");
+    }
+    for d in mark_dirs(&s) {
+        let files = std::fs::read_dir(&d).unwrap().count();
+        assert!(files <= 2, "files accumulate in {d:?}: {files}");
+    }
+    drop(held);
+    let last = Machine::start(s.clone());
+    assert!(last.kept().is_some());
+    assert_eq!(marked(&s), Ok(vec![]), "deleted once it can be");
 }

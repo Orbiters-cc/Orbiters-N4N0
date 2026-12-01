@@ -658,13 +658,17 @@ impl Actor {
         let on = self.ctl.view().settings.experimental.device_link && self.granted() && self.engine.ready() && self.current();
         // A new key, or a new devices log under the same key (a start over): a new link and a new VRChat share (S06).
         let genesis = self.engine.st.chain.as_ref().map(|c| orbiters_sync::ids::b64u(&c.genesis)).unwrap_or_default();
-        if !on || self.direct.as_ref().is_some_and(|l| l.id() != self.engine.id()) || self.share.as_ref().is_some_and(|s| s.scope.genesis != genesis) {
+        if !on || self.direct.as_ref().is_some_and(|l| l.id() != self.engine.id()) || self.share.as_ref().is_some_and(|s| s.key.genesis != genesis) {
             self.direct = None;
         }
         if !on {
             return;
         }
         if self.direct.is_none() {
+            // The share this replaces is retired for good BEFORE the registry changes (round 6, blocker B).
+            if let Some(old) = self.share.take() {
+                old.retire();
+            }
             let tx = self.ctl.devices.locked().actor.as_ref().filter(|h| h.generation == self.generation).map(|h| h.tx.clone());
             let Some(tx) = tx else { return };
             // VRChat across the member's devices (sync 1130 S): its handlers answer only while its own switch is on.
@@ -682,7 +686,7 @@ impl Actor {
             });
             // A share made after Orbiters said yes (and nothing in doubt since) starts with that yes (round 5).
             if self.capable == Some(true) && !self.doubt {
-                share.capable_now();
+                share.capable_now(share.share_generation());
             }
             self.direct = crate::device_link::AccountLink::start(&self.engine, wake, share.handlers());
             if let Some(direct) = &self.direct {
@@ -691,8 +695,14 @@ impl Actor {
                 let mut rt = self.ctl.devices.locked();
                 let before = rt.actor.as_ref().is_some_and(|h| h.generation == self.generation).then(|| rt.share.replace(share)).flatten();
                 drop(rt);
-                // One left by this actor before a restart ends outside the lock.
+                // One left by this actor before a restart ends outside the lock (retired first).
+                if let Some(before) = &before {
+                    before.retire();
+                }
                 drop(before);
+            } else {
+                // A start that failed: its share is retired too (anything that got hold of it decides nothing).
+                share.retire();
             }
         }
         if let Some(direct) = &mut self.direct {
@@ -849,17 +859,15 @@ impl Actor {
         }
         // The capability is in doubt from here until Orbiters answers: the VRChat share's authorization ends first (round 5,
         // blocker 4: every transition to an unknown capability).
-        if let Some(share) = &self.share {
-            share.deauthorize();
-        }
+        let asked = self.share.as_ref().map(|share| share.deauthorize());
         match self.link.capable() {
             Ok(false) => {
                 self.withdraw();
                 true
             }
             Ok(true) => {
-                if let Some(share) = &self.share {
-                    share.capable_now();
+                if let (Some(share), Some(asked)) = (&self.share, asked) {
+                    share.capable_now(asked);
                 }
                 false
             }
@@ -901,19 +909,20 @@ impl Actor {
         }
         let now = self.now();
         // Asked at the start, hourly, after every reconnect, and at every turn while in doubt (B5).
-        if self.capable.is_none() || self.doubt || now.saturating_sub(self.capable_at) > CAPABILITY_EVERY_MS {
+        // ...and whenever the VRChat share lost its clearance elsewhere (the supervisor's own ask): it is reopened only by a yes
+        // to an ask begun after that (round 6).
+        let share_unsure = self.share.as_ref().is_some_and(|s| s.needs_capability());
+        if self.capable.is_none() || self.doubt || share_unsure || now.saturating_sub(self.capable_at) > CAPABILITY_EVERY_MS {
             // Asked again (at the start, hourly, after a reconnect, in doubt): the VRChat share's authorization ends until the
             // yes (round 5, blocker 4).
-            if let Some(share) = &self.share {
-                share.deauthorize();
-            }
+            let asked = self.share.as_ref().map(|share| share.deauthorize());
             match self.link.capable() {
                 Ok(true) => {
                     self.capable = Some(true);
                     self.capable_at = now;
                     self.doubt = false;
-                    if let Some(share) = &self.share {
-                        share.capable_now();
+                    if let (Some(share), Some(asked)) = (&self.share, asked) {
+                        share.capable_now(asked);
                     }
                 }
                 Ok(false) => {
@@ -1254,6 +1263,16 @@ impl Actor {
         let id = |text: &str| text.parse::<DeviceId>().map_err(|_| Fail::Refused("bad_request".into()));
         let sid = |text: &str| sid_of(text).ok_or(Fail::Refused("bad_request".into()));
         let mut code_for = self.code_for;
+        // Sync 1130 S, round 6: the press's scope, captured now (root cause A); a removal, leaving, starting over or forgetting
+        // fences the VRChat share BEFORE the server is asked (blocker A): no hand-off to that device, or to anyone.
+        let scope = self.share.as_ref().map(|s| s.scope_now());
+        if let Some(share) = &self.share {
+            match &action {
+                Action::Remove(d) => share.removing(d),
+                Action::Leave | Action::AnswerReset { .. } | Action::EnterCode(..) | Action::Forget => share.fence_all(),
+                _ => {}
+            }
+        }
         let result = {
             let link = &mut *self.link;
             let e = &mut self.engine;
@@ -1270,20 +1289,20 @@ impl Actor {
                 Action::AnswerReset { accept, genesis } => hash_of(genesis).ok_or(Fail::Refused("bad_request".into())).and_then(|g| e.answer_reset(link, *accept, &g)),
                 Action::Forget | Action::Rename(_) | Action::Retry | Action::Pictures(_) => Ok(()),
                 Action::VrchatAnswer { question, code, account, consent } => {
-                    if let Some(share) = &self.share {
-                        share.answer(question, code, account, *consent);
+                    if let (Some(share), Some(scope)) = (&self.share, &scope) {
+                        share.answer(scope, question, code, account, *consent);
                     }
                     Ok(())
                 }
                 Action::VrchatReset => {
-                    if let Some(share) = &self.share {
-                        share.reset_store();
+                    if let (Some(share), Some(scope)) = (&self.share, &scope) {
+                        share.reset_store(scope);
                     }
                     Ok(())
                 }
                 Action::VrchatStop(device) => {
-                    if let Some(share) = &self.share {
-                        share.revoke(device);
+                    if let (Some(share), Some(scope)) = (&self.share, &scope) {
+                        share.revoke(scope, device);
                     }
                     Ok(())
                 }
@@ -1296,6 +1315,10 @@ impl Actor {
                 self.engine.resync();
                 self.capable = None;
                 self.failures = 0;
+                // Asked again from here: the VRChat share's clearance ends now (round 6, blocker D).
+                if let Some(share) = &self.share {
+                    share.deauthorize();
+                }
             }
             _ => {}
         }
@@ -1614,6 +1637,10 @@ impl Controller {
                 return Some(offered);
             }
         }
+        // Asked now (the cache ran out): the VRChat share's clearance ends first, in its lock; a yes for that very ask reopens
+        // it (round 6, blocker D).
+        let share = self.devices_share();
+        let asked = share.as_ref().map(|s| s.deauthorize());
         #[cfg(test)]
         let offered = match self.devices.locked().test_server.clone() {
             Some(t) => {
@@ -1631,6 +1658,9 @@ impl Controller {
         };
         let _ = (api, token);
         self.devices.locked().offered = Some((account.to_string(), offered, now));
+        if let (true, Some(share), Some(asked)) = (offered, &share, asked) {
+            share.capable_now(asked);
+        }
         Some(offered)
     }
 
@@ -1727,6 +1757,10 @@ impl Controller {
     /// Retires the actor: its connection fenced (every call fails at once), told to stop, and its thread waited for — so nothing
     /// of it can run once this returns (B1). Not from the actor's own thread.
     fn devices_retire(&self) {
+        // The share retired first, under its own lock, then taken out (round 6, blocker B).
+        if let Some(s) = self.devices_share() {
+            s.retire();
+        }
         let (handle, thread, share) = {
             let mut rt = self.devices.locked();
             (rt.actor.take(), rt.retiring.take(), rt.share.take())
@@ -1758,6 +1792,9 @@ impl Controller {
     /// The actor of `generation` no longer registered (its VRChat share ending with it, outside the lock: sync 1130 S);
     /// whether it was.
     fn devices_drop_handle(&self, generation: u64) -> bool {
+        if let Some(s) = self.devices_share().filter(|s| s.generation() == generation) {
+            s.retire();
+        }
         let (mine, share) = {
             let mut rt = self.devices.locked();
             let mine = rt.actor.as_ref().is_some_and(|h| h.generation == generation);
@@ -1804,6 +1841,9 @@ impl Controller {
 
     /// The VRChat share of the actor of `generation` ends (its link ended, or the actor did).
     pub(super) fn devices_drop_share(&self, generation: u64) {
+        if let Some(s) = self.devices_share().filter(|s| s.generation() == generation) {
+            s.retire();
+        }
         let share = {
             let mut rt = self.devices.locked();
             if rt.share.as_ref().is_some_and(|s| s.generation() == generation) { rt.share.take() } else { None }
@@ -1821,6 +1861,11 @@ impl Controller {
         let Some(key) = key_of(&file.key) else { return Err("the devices' file holds no key".into()) }; // i18n: not shown (the log)
         let genesis = file.state.chain.as_ref().map(|c| b64(&c.genesis)).unwrap_or_default();
         Ok(Some((account, key.id().to_string(), genesis)))
+    }
+
+    /// The environment and member of the sign-in now (a press's scope is made from it, once, at the press: sync 1130 S).
+    pub(super) fn devices_identity_now(&self) -> Option<(String, u64)> {
+        self.devices_identity().map(|(_, _, ctx, _, _)| (ctx.env, ctx.member))
     }
 
     /// The current actor's VRChat share (sync 1130 S), while its link runs.
@@ -1929,6 +1974,9 @@ impl Controller {
 
     /// The current actor is asked to stop (the service quits): fenced and told, not waited for.
     fn devices_stop_actor(&self) {
+        if let Some(s) = self.devices_share() {
+            s.retire();
+        }
         let mut rt = self.devices.locked();
         let share = rt.share.take();
         if let Some(h) = rt.actor.take() {

@@ -13,9 +13,9 @@
 
 use super::*;
 
-/// Whose store this is: the Orbiters account, this device's key, the devices' log (its genesis).
+/// Whose store this is: the Orbiters account, this device's key, the devices' log (its genesis). One file each (round 6).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Scope {
+pub(crate) struct StoreKey {
     pub account: String,
     pub device: String,
     pub genesis: String,
@@ -37,7 +37,7 @@ pub(crate) enum Entry {
 /// The store: versioned, written whole and atomically by one writer at a time, read back after every write.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Kept {
-    pub scope: Scope,
+    pub scope: StoreKey,
     pub version: u64,
     /// `"<device>|<vrchat account>"` → its state (none: absent).
     #[serde(default)]
@@ -45,6 +45,10 @@ pub(crate) struct Kept {
     /// This device does not take the others' sessions (the person signed out here, or reset the store).
     #[serde(default)]
     pub no_asking: bool,
+    /// The marks whose revocations this store read back (their ids, the newest few): a mark still on disk with one of these
+    /// is obsolete and ignored, even when it cannot be deleted (round 6).
+    #[serde(default)]
+    pub handled: BTreeSet<String>,
 }
 
 impl Kept {
@@ -66,10 +70,18 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 #[cfg_attr(test, allow(dead_code))]
 const KEPT_ENTROPY: &[u8] = b"Orbiters.N4N0 VRChat across devices";
 
+/// One file per store key (account, key, log): a store of another log never shares this one's file (round 6).
 #[cfg_attr(test, allow(dead_code))]
-fn kept_file(account: &str) -> PathBuf {
-    let safe: String = account.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-    orbiters_core::paths::local_data_root().join(format!("vrchat-devices-{safe}.bin"))
+fn kept_file(scope: &StoreKey) -> PathBuf {
+    let [dir, _] = mark_dirs(scope);
+    dir.join("consent.bin")
+}
+
+/// Tests: the in-memory files, named as the production ones are (one per store key).
+#[cfg(test)]
+fn fake_name(scope: &StoreKey) -> String {
+    let [dir, _] = mark_dirs(scope);
+    dir.to_string_lossy().into_owned()
 }
 
 /// Tests: the store in memory, devices whose writes fail and whose reads fail.
@@ -80,16 +92,20 @@ pub(crate) static FAIL_KEPT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new(
 #[cfg(test)]
 pub(crate) static UNREADABLE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-fn read_raw(scope: &Scope) -> Result<Option<Kept>, String> {
+fn read_raw(scope: &StoreKey) -> Result<Option<Kept>, String> {
     #[cfg(test)]
     {
         if UNREADABLE.lock().unwrap().contains(&scope.device) {
             return Err("unreadable".into()); // i18n: not shown (tests)
         }
-        Ok(KEPT.lock().unwrap().get(&format!("{}/{}", scope.account, scope.device)).cloned())
+        Ok(KEPT.lock().unwrap().get(&fake_name(scope)).cloned())
     }
     #[cfg(not(test))]
-    orbiters_core::sealed::read::<Kept>(&kept_file(&scope.account), KEPT_ENTROPY).map_err(|e| format!("{e:#}"))
+    {
+        let f = kept_file(scope);
+        let _ = f.parent().map(std::fs::create_dir_all);
+        orbiters_core::sealed::read::<Kept>(&f, KEPT_ENTROPY).map_err(|e| format!("{e:#}"))
+    }
 }
 
 fn write_raw(kept: &Kept) -> Result<(), String> {
@@ -98,24 +114,42 @@ fn write_raw(kept: &Kept) -> Result<(), String> {
         if FAIL_KEPT.lock().unwrap().contains(&kept.scope.device) {
             return Err("the disk refused".into()); // i18n: not shown (tests)
         }
-        KEPT.lock().unwrap().insert(format!("{}/{}", kept.scope.account, kept.scope.device), kept.clone());
+        KEPT.lock().unwrap().insert(fake_name(&kept.scope), kept.clone());
         // A whole new file replaces one that could not be read.
         UNREADABLE.lock().unwrap().remove(&kept.scope.device);
         Ok(())
     }
     #[cfg(not(test))]
-    orbiters_core::sealed::write(&kept_file(&kept.scope.account), kept, KEPT_ENTROPY).map_err(|e| format!("{e:#}"))
+    {
+        let f = kept_file(&kept.scope);
+        let _ = f.parent().map(std::fs::create_dir_all);
+        orbiters_core::sealed::write(&f, kept, KEPT_ENTROPY).map_err(|e| format!("{e:#}"))
+    }
 }
 
 /// The store for `scope`: nothing there is an empty store; another key's or log's is not this one's; unreadable is an error.
-pub(crate) fn load(scope: &Scope) -> Result<Kept, String> {
+pub(crate) fn load(scope: &StoreKey) -> Result<Kept, String> {
     let empty = Kept { scope: scope.clone(), ..Kept::default() };
     Ok(read_raw(scope)?.filter(|k| k.scope == *scope).unwrap_or(empty))
 }
 
 /// One change: under the one writer, the newest store re-read, changed, its version raised, written and read back.
-pub(crate) fn mutate(scope: &Scope, change: impl FnOnce(&mut Kept)) -> Result<Kept, String> {
+pub(crate) fn mutate(scope: &StoreKey, change: impl FnOnce(&mut Kept)) -> Result<Kept, String> {
     let _one = STORE_LOCK.locked();
+    mutate_locked(scope, change)
+}
+
+/// [`mutate`], only while `current` holds, checked under the one writer (a write with no machine: a sign-out's or a sign-in's
+/// preference when no share of that sign-in runs; round 6).
+pub(crate) fn mutate_if(scope: &StoreKey, current: impl FnOnce() -> bool, change: impl FnOnce(&mut Kept)) -> Result<Kept, String> {
+    let _one = STORE_LOCK.locked();
+    if !current() {
+        return Err("no longer the sign-in it was pressed for".into()); // i18n: not shown (the log)
+    }
+    mutate_locked(scope, change)
+}
+
+fn mutate_locked(scope: &StoreKey, change: impl FnOnce(&mut Kept)) -> Result<Kept, String> {
     let mut kept = load(scope)?;
     let next = kept.version + 1;
     change(&mut kept);
@@ -138,10 +172,11 @@ pub(crate) fn mutate(scope: &Scope, change: impl FnOnce(&mut Kept)) -> Result<Ke
 pub(crate) const NEW: u64 = u64::MAX;
 
 /// Every grant gone; this device takes nothing until a sign-in here. Written whole, read back.
-pub(crate) fn reset(scope: &Scope) -> Result<Kept, String> {
+pub(crate) fn reset(scope: &StoreKey) -> Result<Kept, String> {
     let _one = STORE_LOCK.locked();
     let version = load(scope).map(|k| k.version).unwrap_or(0) + 1;
-    let kept = Kept { scope: scope.clone(), version, entries: BTreeMap::new(), no_asking: true };
+    let handled = load(scope).map(|k| k.handled).unwrap_or_default();
+    let kept = Kept { scope: scope.clone(), version, entries: BTreeMap::new(), no_asking: true, handled };
     write_raw(&kept)?;
     match read_raw(scope)? {
         Some(back) if back == kept => Ok(kept),
@@ -152,7 +187,7 @@ pub(crate) fn reset(scope: &Scope) -> Result<Kept, String> {
 // ---- A revocation's intent (round 5: real files, full-scope names, read before anything) ------------------------------------
 
 /// The folder of this scope's marks in one of the two places, named by a digest of the whole scope.
-pub(crate) fn mark_dirs(scope: &Scope) -> [PathBuf; 2] {
+pub(crate) fn mark_dirs(scope: &StoreKey) -> [PathBuf; 2] {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(format!("{}\n{}\n{}", scope.account, scope.device, scope.genesis).as_bytes());
     let name: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
@@ -160,62 +195,85 @@ pub(crate) fn mark_dirs(scope: &Scope) -> [PathBuf; 2] {
 }
 
 const MARK: &str = "revoking";
+const PROBE: &str = "probe";
+/// How many handled mark ids a store keeps.
+const HANDLED_MOST: usize = 16;
 
-/// What the marks say: `Ok(true)` one is there, `Ok(false)` none, `Err` one place cannot be read (unknown).
-pub(crate) fn marked(scope: &Scope) -> Result<bool, String> {
-    let mut any = false;
+/// What the marks say: the ids of the marks there (none: empty), or `Err` when a place cannot be read (unknown).
+pub(crate) fn marked(scope: &StoreKey) -> Result<Vec<String>, String> {
+    let mut ids = Vec::new();
     for dir in mark_dirs(scope) {
-        match std::fs::metadata(dir.join(MARK)) {
-            Ok(m) if m.is_file() => any = true,
-            Ok(_) => return Err("a mark that is not a file".into()), // i18n: not shown (the log)
+        let f = dir.join(MARK);
+        match std::fs::metadata(&f) {
+            // A mark whose words cannot be read is still a mark (its id: what could be read of it, maybe nothing).
+            Ok(m) if m.is_file() => ids.push(std::fs::read_to_string(&f).map(|t| t.trim().to_string()).unwrap_or_default()),
+            Ok(_) => return Err(format!("a mark that is not a file: {}", f.display())), // i18n: not shown (the log)
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // Its folder must be a folder or absent: anything else hides whether a mark is there.
                 match std::fs::metadata(&dir) {
-                    Ok(m) if !m.is_dir() => return Err("a mark's folder that is not a folder".into()), // i18n: not shown (the log)
+                    Ok(m) if !m.is_dir() => return Err(format!("a mark's folder that is not a folder: {}", dir.display())), // i18n: not shown (the log)
                     Ok(_) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(format!("{e}")),
+                    Err(e) => return Err(format!("{}: {e}", dir.display())),
                 }
             }
-            Err(e) => return Err(format!("{e}")),
+            Err(e) => return Err(format!("{}: {e}", f.display())),
         }
     }
-    Ok(any)
+    Ok(ids)
 }
 
-/// Marks the intent in both places: whether at least one was written.
-pub(crate) fn mark_set(scope: &Scope) -> bool {
+/// Marks the intent in both places with a new id: the id, when at least one was written.
+pub(crate) fn mark_set(scope: &StoreKey) -> Option<String> {
+    let id = random_hex();
     let mut any = false;
     for dir in mark_dirs(scope) {
         let f = dir.join(MARK);
-        any |= std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&f, scope.genesis.as_bytes()).is_ok() && f.is_file();
+        any |= std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&f, id.as_bytes()).is_ok() && f.is_file();
     }
-    any
+    any.then_some(id)
 }
 
-/// The marks removed: only after a revocation read back. `Err` when one stays (said, and the store stays closed).
-pub(crate) fn mark_clear(scope: &Scope) -> Result<(), String> {
+/// The marks removed (once the store says they are handled). A mark that stays is said, with where, and tried again later;
+/// being handled, it no longer counts.
+pub(crate) fn mark_clear(scope: &StoreKey) -> Result<(), String> {
+    let mut failed = Vec::new();
     for dir in mark_dirs(scope) {
-        match std::fs::remove_file(dir.join(MARK)) {
+        let f = dir.join(MARK);
+        match std::fs::remove_file(&f) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{e}")),
+            Err(e) => failed.push(format!("{}: {e}", f.display())),
         }
     }
-    Ok(())
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("; "))
+    }
 }
 
-/// Whether a mark can be written here now: a file of its own, disjoint from the marks, written and removed. Never touches
-/// the marks themselves.
-pub(crate) fn mark_works(scope: &Scope) -> bool {
+/// Whether a mark can be written here now: one file of its own per place (always the same name, overwritten: nothing
+/// accumulates), never the marks themselves.
+pub(crate) fn mark_works(scope: &StoreKey) -> bool {
     let mut any = false;
     for dir in mark_dirs(scope) {
-        let probe = dir.join(format!("probe-{}", random_hex()));
+        let probe = dir.join(PROBE);
         let ok = std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&probe, b"probe").is_ok();
         let _ = std::fs::remove_file(&probe);
         any |= ok;
     }
     any
+}
+
+fn handle(k: &mut Kept, ids: &[String]) {
+    for id in ids {
+        k.handled.insert(id.clone());
+    }
+    while k.handled.len() > HANDLED_MOST {
+        let Some(first) = k.handled.iter().next().cloned() else { break };
+        k.handled.remove(&first);
+    }
 }
 
 // ---- The machine ----------------------------------------------------------------------------------------------------------
@@ -251,7 +309,9 @@ pub(crate) enum Trouble {
 }
 
 pub(crate) struct Machine {
-    pub(crate) scope: Scope,
+    pub(crate) scope: StoreKey,
+    /// Retired (its share replaced or ended): nothing more is decided, given or taken here, ever (round 6).
+    retired: bool,
     /// The store as last read back (none: not known, nothing given or taken).
     kept: Option<Kept>,
     /// Revocations (device prefixes) not kept yet: applied again in every write until one reads back.
@@ -266,8 +326,8 @@ pub(crate) struct Machine {
 impl Machine {
     /// The start: the marks are read before anything else; a mark found takes every Always back (cleared only once that
     /// reads back); marks that cannot be read, or a way to mark that does not work, hold nothing.
-    pub(crate) fn start(scope: Scope) -> Machine {
-        let mut m = Machine { scope, kept: None, pending: BTreeSet::new(), trouble: None, asks: VecDeque::new(), no: VecDeque::new() };
+    pub(crate) fn start(scope: StoreKey) -> Machine {
+        let mut m = Machine { scope, retired: false, kept: None, pending: BTreeSet::new(), trouble: None, asks: VecDeque::new(), no: VecDeque::new() };
         m.recover();
         m
     }
@@ -277,7 +337,7 @@ impl Machine {
     pub(crate) fn recover(&mut self) {
         let was_trouble = self.trouble.is_some();
         let marks = marked(&self.scope);
-        let Ok(present) = marks else {
+        let Ok(ids) = marks else {
             self.closed(Trouble::Marks, &format!("{marks:?}"));
             return;
         };
@@ -285,8 +345,17 @@ impl Machine {
             self.closed(Trouble::Marks, "a mark cannot be written"); // i18n: not shown (the log)
             return;
         }
+        // A mark whose revocation the store already read back is obsolete (it could not be deleted): ignored.
+        let handled = match load(&self.scope) {
+            Ok(k) => k.handled,
+            Err(e) => {
+                self.closed(Trouble::Store, &e);
+                return;
+            }
+        };
+        let live_marks = ids.iter().any(|id| !handled.contains(id));
         let pending: Vec<String> = self.pending.iter().cloned().collect();
-        let take_back = present || was_trouble;
+        let take_back = live_marks || was_trouble;
         let written = mutate(&self.scope, |k| {
             for (key, e) in k.entries.iter_mut() {
                 let revoked = take_back && matches!(e, Entry::Always { .. } | Entry::ThisTime { .. }) || pending.iter().any(|p| key.starts_with(p));
@@ -294,13 +363,13 @@ impl Machine {
                     *e = Entry::Revoked { gen: NEW };
                 }
             }
+            handle(k, &ids);
         });
         match written {
             Ok(back) => {
-                if present || !self.pending.is_empty() {
+                if !ids.is_empty() {
                     if let Err(e) = mark_clear(&self.scope) {
-                        self.closed(Trouble::Marks, &e);
-                        return;
+                        orbiters_core::log_warn!("VRChat: a handled revocation mark could not be removed (tried again later): {e}", e = e); // i18n: not shown (the log)
                     }
                 }
                 self.pending.clear();
@@ -327,7 +396,8 @@ impl Machine {
             }
         }
         let pending: Vec<String> = self.pending.iter().cloned().collect();
-        if !pending.is_empty() && !mark_set(&self.scope) {
+        let mark = if pending.is_empty() { None } else { mark_set(&self.scope) };
+        if !pending.is_empty() && mark.is_none() {
             orbiters_core::log_warn!("VRChat: a revocation's intent could not be marked"); // i18n: not shown (the log)
         }
         let written = mutate(&self.scope, |k| {
@@ -336,14 +406,20 @@ impl Machine {
                     *e = Entry::Revoked { gen: NEW };
                 }
             }
+            // Every mark on disk now is one of these revocations' (or was handled already): all handled by this write.
+            if !pending.is_empty() {
+                let mut ids = marked(&self.scope).unwrap_or_default();
+                ids.extend(mark.clone());
+                handle(k, &ids);
+            }
             change(k);
         });
         match written {
             Ok(back) => {
                 if !pending.is_empty() {
+                    // Handled now (its id is in the store): a mark that cannot be removed no longer counts.
                     if let Err(e) = mark_clear(&self.scope) {
-                        self.closed(Trouble::Marks, &e);
-                        return false;
+                        orbiters_core::log_warn!("VRChat: a handled revocation mark could not be removed (tried again later): {e}", e = e); // i18n: not shown (the log)
                     }
                     self.pending.clear();
                 }
@@ -364,17 +440,33 @@ impl Machine {
         self.asks.retain(|q| q.device != device);
         self.kept = None;
         self.trouble.get_or_insert(Trouble::Store);
-        mark_set(&self.scope);
         self.step(|_| {})
+    }
+
+    /// Retired: its share was replaced or ended. Done under this machine's own lock, before the share leaves the registry, so
+    /// anything holding the old share decides nothing more with it (round 6, blocker B).
+    pub(crate) fn retire(&mut self) {
+        self.retired = true;
+        self.asks.clear();
+    }
+
+    /// The store as it is on disk now, taken as held when it changed (a writer of the same key elsewhere): read only.
+    pub(crate) fn refresh(&mut self) {
+        if self.kept.is_some() && self.pending.is_empty() {
+            match load(&self.scope) {
+                Ok(back) => self.kept = Some(back),
+                Err(e) => self.closed(Trouble::Store, &e),
+            }
+        }
     }
 
     pub(crate) fn pending(&self) -> bool {
         !self.pending.is_empty()
     }
 
-    /// The store as held (read back), when known and nothing waits.
+    /// The store as held (read back), when known, nothing waits and the machine is not retired.
     pub(crate) fn kept(&self) -> Option<&Kept> {
-        self.kept.as_ref().filter(|_| self.pending.is_empty())
+        self.kept.as_ref().filter(|_| self.pending.is_empty() && !self.retired)
     }
 
     #[cfg(test)]
@@ -500,7 +592,6 @@ impl Machine {
         }
         self.kept = None;
         self.trouble.get_or_insert(Trouble::Store);
-        mark_set(&self.scope);
         self.step(|_| {});
     }
 
@@ -509,8 +600,7 @@ impl Machine {
         match reset(&self.scope) {
             Ok(back) => {
                 if let Err(e) = mark_clear(&self.scope) {
-                    self.closed(Trouble::Marks, &e);
-                    return false;
+                    orbiters_core::log_warn!("VRChat: a revocation mark could not be removed (tried again later): {e}", e = e); // i18n: not shown (the log)
                 }
                 self.pending.clear();
                 self.asks.clear();
@@ -539,6 +629,12 @@ impl Machine {
 
     pub(crate) fn takes(&self) -> bool {
         self.kept().is_some_and(|k| !k.no_asking)
+    }
+
+    /// Whether this device takes the others' sessions, by the store as it is on disk NOW (the commit of a taking: a refusal
+    /// written by a sign-out elsewhere is seen even before this machine read it).
+    pub(crate) fn takes_now(&self) -> bool {
+        self.kept().is_some_and(|k| load(&self.scope).is_ok_and(|back| back.version == k.version && !back.no_asking))
     }
 
 }

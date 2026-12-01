@@ -207,6 +207,8 @@ pub trait Backend: Send + Sync {
     fn vrchat_cache(&self, _ask: controller::vrchat_cache::Ask) {}
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR (controller/quit_all.rs).
     fn quit_everything(&self) {}
+    /// Social: an instances history asked for, or put away (controller/social.rs).
+    fn social(&self, _command: controller::social::Command) {}
     /// My devices: rename, approve, remove, start over (controller/devices.rs).
     fn devices(&self, _command: crate::devices::Command) {}
     /// VRChat's frames the overlay saw, for world performance statistics.
@@ -532,6 +534,9 @@ impl Backend for Remote {
     fn quit_everything(&self) {
         self.0.send(&ToService::QuitEverything);
     }
+    fn social(&self, command: controller::social::Command) {
+        self.0.send(&ToService::Social { command });
+    }
     fn devices(&self, command: crate::devices::Command) {
         self.0.send(&ToService::Devices { command });
     }
@@ -800,6 +805,10 @@ impl Backend for Local {
     }
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.ctl.friend_watch_command(command);
+    }
+
+    fn social(&self, command: controller::social::Command) {
+        self.ctl.social_command(command);
     }
 
     fn devices(&self, command: crate::devices::Command) {

@@ -2108,6 +2108,8 @@ pub fn text_for(menu: &Menu, content: Content, public: bool) -> String {
             Typing::StateName => tr("Name the new state").into(),
             Typing::Suggestion => tr("Your idea for N4N0").into(),
             Typing::Friend => tr("Find a friend by name").into(),
+            Typing::Ask => tr("Ask N4N0").into(),
+            Typing::Message => tr!("Message {name}", name = menu.message_to),
             Typing::Comment => match menu.shown_subject() {
                 Some(s) if !s.name.is_empty() => tr!("Comment on {name}", name = s.name),
                 _ => tr("Your comment").into(),
@@ -2766,7 +2768,7 @@ mod tests {
     #[test]
     fn everyone_s_screen_never_shows_what_the_owner_is_typing() {
         use crate::menu::{Menu, Page, Pages, Typing};
-        for typing in [Typing::StateName, Typing::Suggestion, Typing::Friend, Typing::Comment, Typing::Justification] {
+        for typing in [Typing::StateName, Typing::Suggestion, Typing::Friend, Typing::Comment, Typing::Justification, Typing::Ask, Typing::Message] {
             let mut menu = Menu { pages: Pages::Mirror, ..Default::default() };
             menu.open();
             menu.page = Page::Type;

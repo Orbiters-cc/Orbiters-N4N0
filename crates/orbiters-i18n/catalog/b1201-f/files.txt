@@ -1,0 +1,5 @@
+# Batch 1201 stream F: Unity projects' updates seen at once (Orbiters' listings every minute and on a push, Check now) and
+# avatar asset updates from My Avatar's gallery with Update & upload. Its texts in pages/projects/dialogs.rs, packages_card.rs
+# and ui.rs are translated here too.
+crates/orbiters-desktop/src/pages/projects/gallery_card.rs
+crates/orbiters-projects/src/gallery_updates.rs

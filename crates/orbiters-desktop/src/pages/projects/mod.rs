@@ -5,6 +5,7 @@ mod builds;
 mod conflict;
 mod dialogs;
 mod duplicate;
+mod gallery_card;
 mod menus;
 mod missing_card;
 mod opening;

@@ -822,6 +822,10 @@ pub struct Snapshot {
     /// looks again.
     #[serde(default)]
     pub projects_changed: u64,
+    /// Bumped each time Orbiters' event stream says a VPM listing changed (`vpm_listing_changed`, batch 1201 F): the Unity
+    /// projects tab asks Orbiters' own listings again at once.
+    #[serde(default)]
+    pub listings_changed: u64,
     /// The performance self-check's hint and the last Performance report (`perf`).
     #[serde(default)]
     pub perf: Slice<crate::perf::PerfView>,
@@ -847,6 +851,10 @@ pub struct Snapshot {
     /// headset's band).
     #[serde(default)]
     pub friend_watch: crate::controller::friend_watch::Status,
+    /// Social (controller/social.rs, batch 1201 D): each friend's conversation kept on this computer, the instances history
+    /// asked for.
+    #[serde(default)]
+    pub social: Slice<crate::controller::social::Status>,
     /// My devices: this app among the member's other Orbiters apps (Settings, My devices).
     #[serde(default)]
     pub devices: crate::devices::Status,
@@ -986,8 +994,8 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, camera_tools, explorer, shared_inbox, projects_changed, window_rest, avatar_gun, world_favorites, friend_watch, devices, vrchat_service, vrchat_cache, quit_all],
-    slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, world_favorites, friend_watch, devices, vrchat_service, vrchat_cache, quit_all],
+    slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
 });
@@ -1033,6 +1041,7 @@ impl Snapshot {
             explorer: Default::default(),
             shared_inbox: Default::default(),
             projects_changed: 0,
+            listings_changed: 0,
             perf: Default::default(),
             launcher: Default::default(),
             window_rest: Default::default(),
@@ -1040,6 +1049,7 @@ impl Snapshot {
             avatar_gun: Default::default(),
             world_favorites: Default::default(),
             friend_watch: Default::default(),
+            social: Default::default(),
             devices: Default::default(),
             vrchat_service: Default::default(),
             vrchat_cache: Default::default(),

@@ -163,6 +163,34 @@ mod win {
         }
         out
     }
+    /// Every visible top-level window of `pid` with some size, owned ones (a dialog over the splash) included: (class, title).
+    pub(super) fn windows_of(pid: u32) -> Vec<(String, String)> {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowRect};
+        struct Find {
+            pid: u32,
+            out: Vec<(String, String)>,
+        }
+        unsafe extern "system" fn each(hwnd: HWND, find: LPARAM) -> BOOL {
+            let find = &mut *(find.0 as *mut Find);
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let mut rect = RECT::default();
+            if pid == find.pid && IsWindowVisible(hwnd).as_bool() && GetWindowRect(hwnd, &mut rect).is_ok() && rect.right > rect.left && rect.bottom > rect.top {
+                let mut class = [0u16; 256];
+                let n = GetClassNameW(hwnd, &mut class).max(0) as usize;
+                let mut title = [0u16; 512];
+                let t = GetWindowTextW(hwnd, &mut title).max(0) as usize;
+                find.out.push((String::from_utf16_lossy(&class[..n]), String::from_utf16_lossy(&title[..t])));
+            }
+            BOOL(1)
+        }
+        let mut find = Find { pid, out: vec![] };
+        unsafe {
+            let _ = EnumWindows(Some(each), LPARAM(&mut find as *mut _ as isize));
+        }
+        find.out
+    }
     pub(super) fn waits(hwnd: isize) -> bool {
         unsafe { !IsWindowEnabled(HWND(hwnd as *mut _)).as_bool() }
     }
@@ -323,6 +351,105 @@ pub fn kill(pid: u32, project: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(process.kill(), "{}", tr("Unity could not be ended (it may run as another user)."));
     for w in workers {
         if let Some(p) = system.process(sysinfo::Pid::from_u32(w)) {
+            p.kill();
+        }
+    }
+    Ok(())
+}
+
+/// The class of the window Unity shows while it opens a project ("Compiling Scripts", "Importing"…), seen on the owner's
+/// computer on 2026-12-01 with Unity 2022.3.22f1.
+const SPLASH: &str = "UnitySplashWindow";
+/// The class of Unity's editor window, there once the project is open.
+const MAIN: &str = "UnityContainerWndClass";
+
+/// What the windows of an editor show, from their (class, title): its editor window (by class, or a title Unity gives
+/// it, "<project> - <scene> - <platform> - Unity <version>"), else a window of its own other than the splash (a question
+/// to the person: Safe Mode, another version, a licence), else only the splash or nothing yet.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn face_of_windows(windows: &[(String, String)]) -> crate::starting::Face {
+    use crate::starting::Face;
+    // Windows' own helpers, which a process can show without asking anything.
+    let helper = |class: &str| matches!(class, "tooltips_class32" | "IME" | "MSCTFIME UI" | "#32768"); // i18n: not shown (Windows window classes)
+    if windows.iter().any(|(class, title)| class == MAIN || title.contains(" - Unity ")) {
+        Face::Open
+    } else if windows.iter().any(|(class, _)| class != SPLASH && !helper(class)) {
+        Face::Asking
+    } else {
+        Face::Splash
+    }
+}
+
+/// What the windows of the editor `pid` show. Only Windows says: elsewhere nothing is ever taken for "still opening".
+pub(crate) fn face(pid: u32) -> crate::starting::Face {
+    #[cfg(windows)]
+    return face_of_windows(&win::windows_of(pid));
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        crate::starting::Face::Unknown
+    }
+}
+
+/// The process `pid` and every process under it, by parent, each started no earlier than its parent (a process number
+/// reused by a later process is not a child).
+fn tree(system: &sysinfo::System, pid: u32) -> Vec<u32> {
+    let mut found = vec![pid];
+    let mut i = 0;
+    while i < found.len() {
+        let parent = found[i];
+        let born = system.process(sysinfo::Pid::from_u32(parent)).map_or(0, |p| p.start_time());
+        for (child, p) in system.processes() {
+            let child = child.as_u32();
+            if p.parent().is_some_and(|q| q.as_u32() == parent) && p.start_time() >= born && !found.contains(&child) {
+                found.push(child);
+            }
+        }
+        i += 1;
+    }
+    found.retain(|p| system.process(sysinfo::Pid::from_u32(*p)).is_some());
+    found
+}
+
+/// What the editor `pid` and the processes under it (the script compiler, import workers, the shader compiler, the
+/// package manager) have done since they started: CPU time in milliseconds, bytes read and written; and the editor's own
+/// arguments. None when the editor is gone.
+pub(crate) fn work_of(pid: u32) -> Option<(u64, u64, Vec<String>)> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+    let mut system = sysinfo::System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().without_tasks().with_cpu().with_disk_usage());
+    let me = sysinfo::Pid::from_u32(pid);
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[me]), false, ProcessRefreshKind::nothing().without_tasks().with_cpu().with_disk_usage().with_cmd(UpdateKind::Always));
+    let args = system.process(me)?.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    let (mut cpu, mut io) = (0u64, 0u64);
+    for p in tree(&system, pid) {
+        if let Some(p) = system.process(sysinfo::Pid::from_u32(p)) {
+            let d = p.disk_usage();
+            cpu = cpu.saturating_add(p.accumulated_cpu_time());
+            io = io.saturating_add(d.total_read_bytes).saturating_add(d.total_written_bytes);
+        }
+    }
+    Some((cpu, io, args))
+}
+
+/// The log an editor was told to write (`-logFile <path>`); none for its standard output (`-`) or a path not whole.
+pub(crate) fn own_log(args: &[String]) -> Option<PathBuf> {
+    let i = args.iter().position(|a| a.trim().eq_ignore_ascii_case("-logFile"))?;
+    let path = PathBuf::from(args.get(i + 1)?.trim().trim_matches('"'));
+    (path.is_absolute()).then_some(path)
+}
+
+/// Ends the process `pid` and every process under it, by number and never by name. Only for an editor that never showed
+/// its window ([`crate::starting`]): it has nothing unsaved.
+pub(crate) fn end_tree(pid: u32) -> anyhow::Result<()> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
+    let mut system = sysinfo::System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().without_tasks());
+    let all = tree(&system, pid);
+    let editor = system.process(sysinfo::Pid::from_u32(pid)).ok_or_else(|| anyhow::anyhow!("{}", tr("Unity already quit.")))?;
+    anyhow::ensure!(editor.kill(), "{}", tr("Unity could not be ended (it may run as another user)."));
+    for p in all.into_iter().filter(|p| *p != pid) {
+        if let Some(p) = system.process(sysinfo::Pid::from_u32(p)) {
             p.kill();
         }
     }

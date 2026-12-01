@@ -1,0 +1,4 @@
+# Unity stuck while opening a project (2026-12-01): the gate between package changes and Open in Unity, the stuck editor and
+# its fix. Its other texts (orbiters-projects/src/editor.rs, lib.rs, vpm.rs; pages/projects/unity_session.rs, menus.rs, ui.rs)
+# are translated here too.
+crates/orbiters-projects/src/starting.rs

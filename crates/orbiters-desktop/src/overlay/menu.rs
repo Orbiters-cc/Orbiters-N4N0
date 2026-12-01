@@ -305,6 +305,27 @@ impl MenuOverlay {
             self.canvas.invalidate();
             self.last_activity = Instant::now();
         }
+        // The pane beside a small view, with no menu up (batch 1201 B): N4N0's menu opens where its button said.
+        match self.worlds.take_pane_ask() {
+            Some(super::worlds::PaneAsk::World { join }) => {
+                self.open_worlds(overlay, steamvr, snap);
+                self.worlds.show_current_world(join);
+                clicked = true;
+            }
+            Some(super::worlds::PaneAsk::Share(dir)) => {
+                if !self.host.menu.open {
+                    self.open(overlay, steamvr, snap);
+                }
+                self.worlds.open = false;
+                let effects = self.host.menu.share_folder(&dir.to_string_lossy());
+                self.host.effects(effects, snap, backend);
+                self.canvas.invalidate();
+                self.host.dirty = true;
+                self.last_activity = Instant::now();
+                clicked = true;
+            }
+            None => {}
+        }
         // What the service reads: open, and whether a sentence is for the search field (the 3D worlds panel types only).
         let worlds = self.worlds.open;
         let state = (self.host.menu.open, self.host.menu.takes_speech() && !worlds, if worlds { self.worlds.typing() } else { self.host.menu.shows_keyboard() });

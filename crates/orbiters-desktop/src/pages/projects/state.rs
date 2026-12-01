@@ -68,6 +68,8 @@ pub(super) struct Flow {
     /// What the person is told before uploading from this project.
     pub warning: Option<String>,
     pub acknowledged: bool,
+    /// Update & upload of a gallery asset the avatar carries (batch 1201 F), rather than adding N4N0.
+    pub update: Option<super::gallery_card::ItemUpdate>,
 }
 pub(super) enum Outcome {
     Changed(String),
@@ -294,6 +296,20 @@ pub struct State {
     pub(super) vrchat_pictures: super::vrchat_picture::Pictures,
     /// The selected project's package updates (for releases and with pre-releases) and the check running.
     pub(super) updates: Option<(PathBuf, updates::Check)>,
+    /// Orbiters' own listings asked again (every minute while a project is shown, and at once when Orbiters' event stream says
+    /// one changed): when last, and the look running (`vpm::refresh_orbiters`).
+    pub(super) ours_checked: Option<Instant>,
+    pub(super) ours_job: Job<Result<bool, String>>,
+    /// The count of changed listings the event stream brought, last seen (`Snapshot::listings_changed`).
+    pub(super) listings_seen: Option<u64>,
+    /// Gallery assets on the selected project's avatars with a newer release, the look for them, and when it was taken.
+    pub(super) gallery: Option<super::gallery_card::Look>,
+    pub(super) gallery_job: Job<(PathBuf, Result<super::gallery_card::Look, String>)>,
+    pub(super) gallery_checked: Option<(PathBuf, Instant)>,
+    /// The asset (avatar, asset) whose release notes are shown whole.
+    pub(super) gallery_unfolded: Option<(String, u64)>,
+    /// Update & upload under way, before its flow exists.
+    pub(super) pending_update: Option<super::gallery_card::ItemUpdate>,
     pub(super) updates_job: Job<(PathBuf, Result<updates::Check, String>)>,
     /// The repositories last downloaded again for the update check (once a window, then every half hour).
     pub(super) repos_checked: Option<Instant>,
@@ -309,7 +325,14 @@ pub struct State {
     pub(super) sessions: HashMap<PathBuf, (editor::Session, Option<Instant>)>,
     /// The editors as a look at the processes sees them, by project, taken on a thread while the page shows; and when
     /// a look was last taken in.
-    pub(super) editors: crate::pages::Watch<u64, HashMap<PathBuf, Option<(u32, bool)>>>,
+    pub(super) editors: crate::pages::Watch<u64, super::unity_session::Looks>,
+    /// What each project's editor is doing as it opens: still opening, or stuck there (`orbiters_projects::starting`).
+    pub(super) verdicts: HashMap<PathBuf, orbiters_projects::starting::Verdict>,
+    /// Close Unity and open again, for an editor stuck while opening (not the page's one action: a package change may be waiting
+    /// for that very editor).
+    pub(super) stuck_fix: Job<(PathBuf, Result<(), String>)>,
+    /// Screenshots: a wait as a package change or Open in Unity has it.
+    pub(super) fixture_waiting: Option<orbiters_projects::starting::Waiting>,
     pub(super) editors_at: Option<Instant>,
     /// Show, Save & Exit or Kill running (not the page's one action: Unity may be asked while packages change).
     pub(super) editor_action: Job<Result<(), String>>,
@@ -466,6 +489,14 @@ impl Default for State {
             scroll_gallery: None,
             vrchat_pictures: Default::default(),
             updates: None,
+            ours_checked: None,
+            ours_job: Job::default(),
+            listings_seen: None,
+            gallery: None,
+            gallery_job: Job::default(),
+            gallery_checked: None,
+            gallery_unfolded: None,
+            pending_update: None,
             updates_job: Job::default(),
             repos_checked: None,
             view_quiet: false,
@@ -474,6 +505,9 @@ impl Default for State {
             missing: None,
             sessions: HashMap::new(),
             editors: Default::default(),
+            verdicts: HashMap::new(),
+            stuck_fix: Job::default(),
+            fixture_waiting: None,
             editors_at: None,
             editor_action: Job::default(),
             kill_confirm: None,
@@ -764,6 +798,7 @@ impl State {
         }
         self.poll_thumbs(ctx);
         self.poll_unity6(ctx, cx);
+        self.poll_listings(ctx, cx);
         let environment = crate::controller::vrchat_data::Scope::of(cx.snap);
         // Another account or VRChat session: every picture is asked for again, the ones shown staying until their
         // replacements arrive (a sign-in must not blank the page's covers first).
@@ -879,8 +914,18 @@ impl State {
                     self.open_modal(ctx, Modal::Conflict, origin);
                 }
                 Ok(Outcome::Setup(flow)) => {
+                    // Update & upload opens the project itself: My Avatar runs the update there, then the SDK panel opens.
+                    let open = flow.update.is_some() && !flow.unity_open;
+                    let project = flow.project.clone();
                     self.flow = Some(flow);
                     self.pending = None;
+                    self.pending_update = None;
+                    if open {
+                        self.open_unity(ctx, &project, true);
+                        if let Some(f) = self.flow.as_mut() {
+                            f.unity_open = true;
+                        }
+                    }
                     self.open_modal(ctx, Modal::Setup, Rect::NOTHING);
                     self.result_at = None;
                     self.load_view(ctx, false);
@@ -1338,6 +1383,7 @@ impl State {
         }
         self.open_modal(ctx, Modal::Setup, origin);
         self.flow = None;
+        self.pending_update = None;
         self.pending = Some((project.name.clone(), avatar.name.clone(), nano));
         self.task(ctx, if nano { tr("Installing My Avatar and preparing N4N0…") } else { tr("Installing My Avatar…") }, move || {
             // It ends in an upload of the avatar: leave for that first, from the project as it is now.
@@ -1355,7 +1401,7 @@ impl State {
                 None
             };
             let unity_open = orbiters_projects::unity_open(&project.path);
-            Ok(Outcome::Setup(Flow { project, avatar, request, unity_open, result: None, packages_only: !nano, acknowledged: false, warning: leave.warning }))
+            Ok(Outcome::Setup(Flow { project, avatar, request, unity_open, result: None, packages_only: !nano, acknowledged: false, warning: leave.warning, update: None }))
         });
     }
     /// The registered projects' copies of the avatar `id`, with their projects.
@@ -1587,6 +1633,7 @@ impl State {
             packages_only,
             warning: None,
             acknowledged: true,
+            update: None,
         };
         let now = discovery::now();
         let commit = |short: &str, author: &str, ago: u64, subject: &str, body: &str| git::Commit {
@@ -1656,6 +1703,18 @@ impl State {
                 self.selected = Some(first.path.clone());
                 self.scroll_to_packages = matches!(name, "projects-packages" | "projects-dropdown");
             }
+            // The Packages card whole, its Check now row in sight (batch 1201 F).
+            "projects-packages-check" => {
+                self.selected = Some(first.path.clone());
+                self.scroll_to_packages = true;
+                let mut kept = 0;
+                for p in self.view.packages.iter_mut().filter(|p| p.installed.is_some()) {
+                    kept += 1;
+                    if kept > 2 {
+                        p.installed = None;
+                    }
+                }
+            }
             // Duplicated, created or added here, and not in Creator Companion's list.
             "projects-only-here" => {
                 self.scan.companion = true;
@@ -1675,6 +1734,49 @@ impl State {
                 self.view.packages.clear();
                 self.git = None;
                 self.fixture_view_loading = true;
+            }
+            name if name.starts_with("projects-asset-") => {
+                use orbiters_projects::gallery_updates::{Carried, Release, Update};
+                self.selected = Some(first.path.clone());
+                let carried = Carried {
+                    avatar_id: "avtr_00000000-0000-4000-8000-000000000001".into(),
+                    avatar_name: first.avatars.first().map(|a| a.name.clone()).unwrap_or_default(),
+                    scene: "Assets/Avatar.unity".into(),
+                    asset_id: 30,
+                    name: "N4N0".into(),
+                    version: "1.0.23".into(),
+                };
+                let release = |version: &str, changelog: &str| Release { version: version.into(), title: "N4N0".into(), changelog: changelog.into() };
+                let notes = vec![
+                    release("1.0.25", "The world anchor: with Orbiters - N4N0, a 3D picture shown in VR stays where it is in VRChat's world as you walk, turn, jump or fall.\nNo synced bits; its contacts are local and don't count in VRChat's performance rank."), // i18n: not shown (sample data of the screenshot scenes)
+                    release("1.0.24", "Carries the avatar gun's receiver: another player's avatar gun can change your avatar, as your settings allow."), // i18n: not shown (sample data of the screenshot scenes)
+                ];
+                let update = Update { carried: carried.clone(), latest: "1.0.25".into(), notes };
+                let in_place = name != "projects-asset-update-old";
+                self.gallery = Some(super::gallery_card::Look { path: first.path.clone(), updates: vec![update], in_place });
+                if name == "projects-asset-updating" {
+                    let avatar = Avatar { id: carried.avatar_id.clone(), name: carried.avatar_name.clone(), scene: carried.scene.clone(), ..Avatar::default() };
+                    let item = super::gallery_card::ItemUpdate { name: "N4N0".into(), from: "1.0.23".into(), to: "1.0.25".into() };
+                    self.flow = Some(Flow { project: first.clone(), avatar, request: Some("00000000-0000-4000-8000-000000000002".into()), unity_open: true, result: None, packages_only: false, acknowledged: false, warning: None, update: Some(item) });
+                    self.modal = Some(Modal::Setup);
+                }
+            }
+            name if name.starts_with("projects-unity-") => {
+                use orbiters_projects::starting::{Verdict, Waiting};
+                self.selected = Some(first.path.clone());
+                let pid = 4242;
+                self.sessions.insert(first.path.clone(), (editor::Session::Open { pid }, None));
+                let log = Some(PathBuf::from(r"C:\Users\Avatar\AppData\Local\Unity\Editor\Editor.log")); // i18n: not shown (sample data of the screenshot scenes)
+                match name {
+                    "projects-unity-stuck" => _ = self.verdicts.insert(first.path.clone(), Verdict::Stuck { pid, again: false, log }),
+                    "projects-unity-stuck-again" => _ = self.verdicts.insert(first.path.clone(), Verdict::Stuck { pid, again: true, log }),
+                    "projects-unity-waiting" => {
+                        self.verdicts.insert(first.path.clone(), Verdict::Opening { pid, asking: false });
+                        self.fixture_waiting = Some(Waiting::ForUnity);
+                        self.fixture_action = Some(tr!("Updating {n} packages…", n = 3));
+                    }
+                    _ => {}
+                }
             }
             name if name.starts_with("projects-opening-") => {
                 use orbiters_projects::unity_install::{End, Step, Wanted};

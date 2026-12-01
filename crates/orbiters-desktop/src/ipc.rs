@@ -316,6 +316,10 @@ pub enum ToService {
     },
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR (batch 1201 C).
     QuitEverything,
+    /// Social: an instances history asked for, or put away.
+    Social {
+        command: crate::controller::social::Command,
+    },
     /// My devices: a press (the code, joining, adding, removing, leaving, answering a start over), on the view of its generation.
     Devices {
         command: crate::devices::Command,
@@ -1466,6 +1470,7 @@ pub(crate) mod tests {
         s.explorer.points = Some(orbiters_core::explorer::Explorer { points: 12.5, half_points: Some(25), ..Default::default() });
         s.shared_inbox = crate::controller::shared_inbox::Status { linked: Some(true), unseen: 2, latest: 41, vrchat_user_ids: vec!["usr_a".into()], latest_item: Some((orbiters_core::shares::Kind::Capture, 12)) };
         s.projects_changed = 5;
+        s.listings_changed = 3;
         s.translate.set(crate::state::TranslateStatus { lines: 3, ..Default::default() });
         s.perf.set(crate::perf::PerfView { hint: Some(crate::perf::Hint { key: "overlay_cpu".into(), part: None }), report: None });
         s.launcher.set(orbiters_core::launcher::sample());
@@ -1522,6 +1527,8 @@ pub(crate) mod tests {
         s.avatar_gun = crate::controller::avatar_gun::Status { gun: true, loaded: true, choose: 1, ..Default::default() };
         s.devices = crate::devices::Status { state: crate::devices::State::Member, generation: 3, this_name: "Desk PC".into(), ..Default::default() };
         s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text: "Pebble is in blue".into(), until_ms: 2, for_ms: 1 });
+        // Social (batch 1201 D): a conversation with one boop.
+        s.social.set(crate::controller::social::Status { account: Some("usr_me".into()), recent: vec![("usr_x".into(), 5)], ..Default::default() });
         s
     }
 

@@ -1,4 +1,4 @@
-//! `avatar-gun-*` scenes: the avatar gun on N4N0's page (its card, its picker grown out of Choose avatar, in each of the
+//! `avatar-gun-*` scenes: the avatar gun in Settings › N4N0 companion (the N4N0 page's card until batch 1201 D) (its card, its picker grown out of Choose avatar, in each of the
 //! picker's states) and the hit player's card in the window's corner. Made-up lists, avatars, pictures and names only.
 
 use super::{Page, Scenario};
@@ -38,6 +38,8 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
         return;
     }
     let Some((stage, groups, open)) = staged(name) else { return };
+    // The gun's card is in Settings › N4N0 companion since the N4N0 tab became Social (batch 1201 D).
+    app.open_settings("n4n0", orbiters_ui::anim::time(ctx));
     let origin = open.then(|| egui::Rect::from_min_size(ctx.content_rect().right_top() + egui::vec2(-260.0, 360.0), egui::vec2(140.0, 32.0)));
     app.n4n0_mut().gun_mut().stage(ctx, stage, groups, &super::orbit::avatar_portrait, origin);
 }
@@ -54,7 +56,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     snapshot.avatar_gun.stream = true;
     let scene = |name: &'static str, snapshot: crate::state::Snapshot, scroll: f32| Scenario {
         name,
-        page: Page::N4n0,
+        page: Page::Settings,
         snapshot,
         frames: 90,
         splash: false,

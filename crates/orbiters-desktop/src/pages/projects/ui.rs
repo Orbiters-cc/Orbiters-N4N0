@@ -76,7 +76,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         busy: state.scanning(),
         search: Some(("project-search", tr("Find a project"))),
         actions: vec![
-            Action::new("refresh", tr("Look for projects again"), icons::ARROW_COUNTER_CLOCKWISE).icon_only().spinning(state.scanning()),
+            Action::new("refresh", tr("Look for projects and package updates again"), icons::ARROW_COUNTER_CLOCKWISE).icon_only().spinning(state.scanning()),
             Action::new("repos", tr("Package repos"), icons::STACK),
             Action::new("add", tr("Add existing"), icons::FOLDER_OPEN).enabled(!state.running()),
             Action::new("new", tr("New project"), icons::PLUS).primary(),
@@ -656,7 +656,10 @@ fn found_row(ui: &mut Ui, state: &State, p: &Project, rect: Rect) -> (Option<boo
 /// progress and its Cancel.
 fn activity(ui: &mut Ui, state: &mut State, area: Rect) {
     let shown_in_dialog = matches!(state.modal, Some(Modal::New | Modal::Setup | Modal::Repos | Modal::Duplicate(_) | Modal::Conflict));
+    // A package change waiting for Unity to finish opening the project says so, and can be cancelled from here too.
+    let waits = state.selected.clone().filter(|p| state.acting().is_some() && state.waiting(p) == Some(orbiters_projects::starting::Waiting::ForUnity));
     let label = state.acting().map(str::to_string).filter(|_| !shown_in_dialog);
+    let label = if waits.is_some() { label.map(|_| tr("Waiting for Unity to finish opening this project").to_string()) } else { label };
     let p = state.copy_progress.locked().clone();
     let copying = p.total > 0 && label.is_some();
     let detail = copying.then(|| tr!("{copied} of {total} files · {file}", copied = format::integer(p.copied as f64), total = format::integer(p.total as f64), file = p.file));
@@ -664,7 +667,7 @@ fn activity(ui: &mut Ui, state: &mut State, area: Rect) {
         label: l,
         detail: detail.as_deref(),
         fraction: copying.then(|| p.copied as f32 / p.total.max(1) as f32),
-        cancel: copying && p.phase == mark("Copying project"),
+        cancel: waits.is_some() || copying && p.phase == mark("Copying project"),
     });
     // A Library move elsewhere than the panel on screen: an action of the page has the capsule while it runs, a moment.
     let repair = if a.is_none() && !shown_in_dialog { state.repair_capsule() } else { None };
@@ -678,7 +681,9 @@ fn activity(ui: &mut Ui, state: &mut State, area: Rect) {
     });
     let c = install.as_ref().map(|(label, fraction)| feedback::Activity { label, detail: None, fraction: *fraction, cancel: true });
     if feedback::activity(ui, Id::unique("projects-activity"), area, a.as_ref().or(b.as_ref()).or(c.as_ref())) {
-        if install.is_some() {
+        if let (Some(path), true) = (&waits, a.is_some()) {
+            state.cancel_wait(path);
+        } else if install.is_some() {
             state.cancel_install();
         } else if repair.is_some() {
             state.cancel_repair();

@@ -1,5 +1,5 @@
 //! My devices (stream F of 2026-11-30, protocol v2, contracts `Docs/n4n0-devices.md`): this app among the member's other
-//! Orbiters apps. Shown only where this computer can keep the key safely ([`HERE`]`.devices`) and Orbiters offers it to the
+//! Orbiters apps. Shown only where this computer can keep the key safely (`orbiters_core::keystore::devices_here`) and Orbiters offers it to the
 //! member (its capability, asked whatever the switch says) — or where the switch is on, so it can always be turned off (F14).
 //! While Orbiters does not offer it, nothing is kept on this computer.
 //!
@@ -23,7 +23,6 @@
 use super::{Controller, NoticeKind, Shared};
 use crate::state::Snapshot;
 use orbiters_core::app_log::OrLog as _;
-use orbiters_core::here::HERE;
 use orbiters_core::launcher::{Invite, Source};
 use orbiters_core::locks::*;
 use orbiters_i18n::{fill, tr};
@@ -304,6 +303,23 @@ fn https(api: &orbiters_core::account::Api, token: &str) -> Https {
 
 // ---- The sealed file of one account ---------------------------------------------------------------------------------------
 
+/// The devices' files are sealed by this computer's store for My devices (`orbiters_core::keystore`): Windows' DPAPI as before,
+/// a Mac's keychain, Linux' Secret Service or its 0600 key file. A store that cannot be reached is an error, never "none".
+fn sealed_read<T: serde::de::DeserializeOwned>(path: &std::path::Path, label: &[u8]) -> anyhow::Result<Option<T>> {
+    orbiters_core::keystore::read(&*orbiters_core::keystore::devices()?, path, label)
+}
+
+fn sealed_write<T: Serialize>(path: &std::path::Path, value: &T, label: &[u8]) -> anyhow::Result<()> {
+    orbiters_core::keystore::write(&*orbiters_core::keystore::devices()?, path, value, label)
+}
+
+fn sealed_remove(path: &std::path::Path) -> std::io::Result<()> {
+    match orbiters_core::keystore::devices() {
+        Ok(store) => orbiters_core::keystore::remove(&*store, path),
+        Err(_) => orbiters_core::sealed::remove(path),
+    }
+}
+
 const STATE_ENTROPY: &[u8] = b"orbiters-devices-v2"; // i18n: not shown (a seal's label)
 
 /// One account's file: its device key (a key per account and environment: a removed or forgotten one is never used again),
@@ -341,7 +357,7 @@ fn file_of(account: &str) -> Option<PathBuf> {
 /// existing identity would lose it.
 fn read_file(account: &str) -> Result<Option<File>, String> {
     let Some(path) = file_of(account) else { return Ok(None) };
-    match orbiters_core::sealed::read::<File>(&path, STATE_ENTROPY) {
+    match sealed_read::<File>(&path, STATE_ENTROPY) {
         Ok(f) => Ok(f.filter(|f| f.account == account)),
         Err(e) => Err(format!("{e:#}")),
     }
@@ -351,7 +367,7 @@ fn write_file(account: &str, key: &DeviceKey, state: &Kept, intents: &[Intent]) 
     let Some(path) = file_of(account) else { return Ok(()) };
     let mut key_text = b64(key.to_bytes().as_ref());
     let file = File { account: account.to_string(), key: key_text.clone(), state: state.clone(), intents: intents.to_vec() };
-    let written = orbiters_core::sealed::write(&path, &file, STATE_ENTROPY).map_err(|e| format!("{e:#}"));
+    let written = sealed_write(&path, &file, STATE_ENTROPY).map_err(|e| format!("{e:#}"));
     zeroize::Zeroize::zeroize(&mut key_text);
     drop(file);
     written
@@ -1335,7 +1351,7 @@ impl Actor {
     /// Out of a stopped or removed state, by the person's choice: a new key, nothing kept of this account here.
     fn forget(&mut self) {
         if let Some(path) = file_of(&self.account) {
-            orbiters_core::sealed::remove(&path).or_log("the devices' file could not be removed");
+            sealed_remove(&path).or_log("the devices' file could not be removed");
         }
         let key = DeviceKey::generate();
         self.link = (self.make_link)(&DeviceKey::from_bytes(&key.to_bytes()));
@@ -1685,7 +1701,7 @@ impl Controller {
             });
         };
         self.devices_keep_unkept_then(true);
-        if !HERE.devices {
+        if !orbiters_core::keystore::devices_here() {
             self.devices_retire();
             publish(State::Absent, Some(false));
             return None;
@@ -2125,7 +2141,7 @@ impl Controller {
                 #[cfg(not(test))]
                 Ok(Vec::new())
             }
-            Some(path) => match orbiters_core::sealed::read::<NotesFile>(&path, NOTES_ENTROPY) {
+            Some(path) => match sealed_read::<NotesFile>(&path, NOTES_ENTROPY) {
                 Ok(f) => Ok(f.filter(|f| f.account == account).map(|f| f.notes).unwrap_or_default()),
                 Err(e) => Err(format!("{e:#}")),
             },
@@ -2147,7 +2163,7 @@ impl Controller {
             }
             Some(path) => {
                 let file = NotesFile { account: account.to_string(), notes };
-                orbiters_core::sealed::write(&path, &file, NOTES_ENTROPY).map_err(|e| {
+                sealed_write(&path, &file, NOTES_ENTROPY).map_err(|e| {
                     orbiters_core::log_warn!("devices: the notes file could not be written ({e:#})", e = e); // i18n: not shown (the log)
                     Fail::Stopped
                 })
@@ -2179,7 +2195,7 @@ impl Controller {
         let _one = NOTES_LOCK.locked();
         self.devices.locked().unkept.retain(|(a, _, _)| a != account);
         match self.devices_notes_path(account) {
-            Some(path) => orbiters_core::sealed::remove(&path).or_log("the devices' notes could not be removed"),
+            Some(path) => sealed_remove(&path).or_log("the devices' notes could not be removed"),
             None => {
                 #[cfg(test)]
                 self.devices.locked().notes_mem.remove(account);

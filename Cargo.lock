@@ -5466,6 +5466,8 @@ dependencies = [
  "uuid",
  "webpki-roots 1.0.10",
  "windows 0.62.2",
+ "zbus",
+ "zeroize",
 ]
 
 [[package]]
@@ -5531,6 +5533,23 @@ dependencies = [
  "windows 0.62.2",
  "winit",
  "winresource",
+ "zeroize",
+]
+
+[[package]]
+name = "orbiters-devices-peer"
+version = "0.3.12"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "orbiters-core",
+ "orbiters-link",
+ "orbiters-pictures",
+ "orbiters-sync",
+ "orbiters-version",
+ "serde",
+ "serde_json",
+ "ureq 3.4.2",
  "zeroize",
 ]
 

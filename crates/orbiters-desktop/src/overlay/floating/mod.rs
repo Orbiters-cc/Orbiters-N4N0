@@ -207,6 +207,8 @@ pub struct Floating {
     rest_said: Option<u64>,
     /// When the world notice was last said to be held back behind a menu (once a second at most).
     notice_held: Option<Instant>,
+    /// When the service last heard that a laser is on the world notice (batch 1201 B: its time starts again).
+    notice_pointed: Option<Instant>,
     /// The world notice whose "Take a 3D picture" a trigger pulled: it acts when let go on it ([`notice_release`]).
     notice_down: Option<u64>,
     /// When the friend alert was last said to be held back behind a menu (once a second at most).
@@ -231,6 +233,7 @@ impl Floating {
             prompt: prompt::Prompt::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
             rest_said: None,
             notice_held: None,
+            notice_pointed: None,
             notice_down: None,
             watch_held: None,
             lasers: laser::Lasers::new(overlay, key)?,
@@ -470,6 +473,11 @@ impl Floating {
         // on the band, and a band gone or changed under the held trigger does nothing (verify-vr: presses on release).
         let held = cx.actions.triggers().iter().any(|t| *t);
         let shown = notice.as_ref().map(|n| n.id);
+        // A laser on it: its time starts again, so that it does not go while a press is coming (batch 1201 B).
+        let pointed = shown.is_some() && outcome.prompt_hover && self.prompt.as_ref().is_some_and(|p| shown.is_some_and(|id| p.showing(BandOffer::Notice(id).id())));
+        if let (Some(id), true) = (shown, crate::world_notice::pointed_due(&mut self.notice_pointed, pointed, now)) {
+            cx.backend.explorer(crate::controller::explorer::Command::NoticePointed { id });
+        }
         if let Some(id) = notice_release(&mut self.notice_down, shown, outcome.prompt_press, held, outcome.prompt_hover, cx.input_read) {
             clicked = true;
             if let Some(command) = notice.as_ref().filter(|n| n.id == id).and_then(|n| notice_command(n, outcome.prompt_at)) {

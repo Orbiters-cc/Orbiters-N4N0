@@ -16,6 +16,8 @@ crates/orbiters-desktop/src/link_between.rs
 crates/orbiters-link
 # Stream P's crate (sync 1130): its texts are errors mapped to the app's own words, and logs.
 crates/orbiters-pictures
+# The headless test device of My devices (batch 1201 H): a developer's tool, never in the installer; its console output only.
+crates/orbiters-devices-peer
 # Recording how the player moves in VRChat, for measuring (batch 1130 M); its one log line is marked.
 crates/orbiters-desktop/src/overlay/world_motion.rs
 # The test of Quit over the built programs (batch 1129 A).

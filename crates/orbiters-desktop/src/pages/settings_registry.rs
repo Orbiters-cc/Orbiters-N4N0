@@ -195,7 +195,7 @@ impl Open {
             Gate::GpuChoice => self.gpu_choice,
             Gate::GpuSplit => self.gpu_split,
             Gate::AvatarGunChanged => HERE.vrchat_runs && self.avatar_gun,
-            Gate::Devices => HERE.devices && self.devices,
+            Gate::Devices => orbiters_core::keystore::devices_here() && self.devices,
         }
     }
 

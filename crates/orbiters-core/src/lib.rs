@@ -21,6 +21,7 @@ pub mod group_events;
 pub mod groups;
 pub mod here;
 pub mod keyframes;
+pub mod keystore;
 pub mod lan;
 pub mod launcher;
 pub mod launcher_feed;

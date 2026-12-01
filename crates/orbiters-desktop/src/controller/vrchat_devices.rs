@@ -285,7 +285,7 @@ fn unb64(text: &str) -> Option<Vec<u8>> {
 /// Who an action is for, captured where the person pressed or the request arrived, and passed BY VALUE down to the effect.
 /// Only [`still_current`] compares it with what is current, inside the effect's own critical section.
 #[derive(Clone, Debug)]
-pub(super) struct Scope {
+pub(crate) struct Scope {
     pub env: String,
     pub member: u64,
     /// The devices account ("production/42").

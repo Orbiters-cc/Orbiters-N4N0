@@ -62,6 +62,9 @@ pub struct Status {
     /// A change of what other devices may use could not be kept: none gets this device's VRChat sign-in until it is.
     #[serde(default)]
     pub vrchat_blocked: bool,
+    /// What other devices may use could not be read: why, in plain words (nothing is given or taken meanwhile).
+    #[serde(default)]
+    pub vrchat_trouble: Option<String>,
     /// Whether Orbiters still offers My devices is being asked again (a refusal not confirmed, a check that failed): nothing
     /// new is applied, and nothing is done outside this app, until it answers (B5).
     #[serde(default)]
@@ -119,6 +122,9 @@ pub struct Shown {
     /// Another of the member's devices has a name that looks the same.
     #[serde(default)]
     pub look_alike: bool,
+    /// Another of the member's devices shows the same code (round 3 S03).
+    #[serde(default)]
+    pub conflict: bool,
 }
 
 /// This device's own pairing, as the new device.
@@ -207,9 +213,13 @@ pub enum Action {
     Retry,
     /// The person's answer to the question shown (sync 1130 S): its id (one device's one request, for one VRChat account), and
     /// the answer. A press made on an older question answers nothing.
-    VrchatAnswer { question: String, consent: Consent },
+    /// It names the question's id AND the code and account the question showed: a press made on anything else answers nothing.
+    VrchatAnswer { question: String, code: String, account: String, consent: Consent },
     /// "Always" taken back for a device: it is asked again next time.
     VrchatStop(String),
+    /// The store of what other devices may use could not be read: start it again (every grant gone; this device takes no
+    /// session from the others until the person signs in here).
+    VrchatReset,
 }
 
 /// The person's answer to "Let <device> use your VRChat sign-in?" (sync 1130 S).
@@ -235,6 +245,12 @@ pub struct VrchatAsk {
     pub look_alike: bool,
     /// The VRChat account it would get (its display name).
     pub account: String,
+    /// Another of the member's devices shows the same code: it cannot be approved (round 3 S03).
+    #[serde(default)]
+    pub conflict: bool,
+    /// The session is VRCX's: Sign out everywhere does not end it.
+    #[serde(default)]
+    pub borrowed: bool,
 }
 
 /// This computer's kind, as the API names it.

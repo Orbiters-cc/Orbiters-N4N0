@@ -43,6 +43,8 @@ pub struct Gate {
     /// The Orbiters member (a digest of environment and id) this grant is for, when known: a session another device gave is
     /// usable under that member only (sync 1130 S, S04).
     owner: Mutex<Option<String>>,
+    /// Its client's session is another app's (VRCX's), read without the client (round 3: the consent says so).
+    borrowed: AtomicBool,
     /// Its client's session's version: changes whenever who is signed in changes (a sign-in, a sign-out, an end, a session
     /// taken): a session from another device is taken only over the version it was asked for (S04).
     version: AtomicU64,
@@ -54,7 +56,7 @@ impl Default for Gate {
 }
 impl Gate {
     pub fn for_duration(lifetime: Duration) -> Self {
-        let gate = Self { revoked: AtomicBool::new(false), base: Instant::now(), expires: AtomicU64::new(0), operations: AtomicU64::new(0), user: Mutex::new(None), shared: AtomicBool::new(false), owner: Mutex::new(None), version: AtomicU64::new(0) };
+        let gate = Self { revoked: AtomicBool::new(false), base: Instant::now(), expires: AtomicU64::new(0), operations: AtomicU64::new(0), user: Mutex::new(None), shared: AtomicBool::new(false), owner: Mutex::new(None), borrowed: AtomicBool::new(false), version: AtomicU64::new(0) };
         gate.extend(lifetime);
         gate
     }
@@ -74,6 +76,10 @@ impl Gate {
     /// The Orbiters member it is for, when known.
     pub fn owner(&self) -> Option<String> {
         self.owner.locked().clone()
+    }
+    /// Whether its client's session is another app's (VRCX's).
+    pub fn borrowed(&self) -> bool {
+        self.borrowed.load(Ordering::Acquire)
     }
     /// Its client's session's version ([`Gate::version`]), read without the client.
     pub fn session_version(&self) -> u64 {
@@ -326,7 +332,9 @@ pub fn call_shape(method: &str, url: &str) -> String {
     let path = url.split_once("/api/1").map(|(_, p)| p).or_else(|| url.split_once("://").map(|(_, r)| r.split_once('/').map_or("", |(_, p)| p))).unwrap_or("");
     let path = path.split(['?', '#']).next().unwrap_or("");
     // Another host than VRChat's API (a picture's storage): one fixed category, nothing of its path (S18).
-    if !url.contains("/api/1") {
+    // Only VRChat's API host is an API route (a picture's address may hold "/api/1" in its path: round 3 S18).
+    let host = url.split_once("://").map(|(_, r)| r.split(['/', '?', '#']).next().unwrap_or("")).unwrap_or("");
+    if !host.eq_ignore_ascii_case("api.vrchat.cloud") || !url.contains("/api/1") {
         return format!("{method} (external)");
     }
     // Only words of VRChat's own routes are kept; every other segment is put away.
@@ -371,8 +379,12 @@ fn process_limiter() -> Arc<Mutex<Limiter>> {
 const FAMILIES: &[&str] = &["auth", "avatars", "favorites", "files", "friends", "group-writes", "groups", "images", "instances", "inventory", "invites", "notifications", "uploads", "users", "worlds", "other"];
 /// The event host's answer to another device asking a turn of `family` (sync 1130 S): taken from this process's own limiter
 /// (zero: taken), or how long to wait; a wait VRChat asked for counts for everyone.
+/// A family name another device sent, as this client's limiter knows it (`other` for any other).
+pub fn family_of(name: &str) -> &'static str {
+    FAMILIES.iter().copied().find(|f| *f == name).unwrap_or("other")
+}
 pub fn host_turn(family: &str) -> Duration {
-    let family = FAMILIES.iter().copied().find(|f| *f == family).unwrap_or("other");
+    let family = family_of(family);
     let limiter = process_limiter();
     let mut limiter = limiter.locked();
     let now = Instant::now();
@@ -1317,11 +1329,14 @@ impl Client {
         *self.allowed.user.locked() = user.as_ref().map(|u| u.id.clone());
         // A session of another app's (VRCX's) is only ever forgotten here at a sign-out: no choice to offer.
         self.allowed.shared.store(user.is_some() && self.cookies.shared && !self.cookies.borrowed, Ordering::Release);
+        self.allowed.borrowed.store(user.is_some() && self.cookies.borrowed, Ordering::Release);
         std::mem::replace(&mut self.user, user)
     }
-    /// Who is signed in, or the session, changed: a new version (S04).
+    /// Who is signed in, or the session, changed: a new version (S04), unique in the process (round 3 S08: a client made again
+    /// never repeats a version an older one showed, so a press made on the older one never matches the newer).
     fn changed(&mut self) {
-        self.version += 1;
+        static VERSIONS: AtomicU64 = AtomicU64::new(0);
+        self.version = VERSIONS.fetch_add(1, Ordering::AcqRel) + 1;
         self.allowed.version.store(self.version, Ordering::Release);
     }
     fn authenticated(&self) -> Result<()> {
@@ -1825,6 +1840,10 @@ impl Client {
             }
         }
     }
+    /// The session's version ([`Gate::session_version`]).
+    pub fn session_version(&self) -> u64 {
+        self.version
+    }
     /// Whether the session is another app's, taken here ([`Self::adopt`]).
     pub fn borrowed(&self) -> bool {
         self.cookies.borrowed
@@ -1836,9 +1855,11 @@ impl Client {
     /// This device's session for another of the member's devices that asked for it (sync 1130 S), with the account it is
     /// of: only a session VRChat confirms now (one look at who is signed in; a session it ended is not given, and is ended
     /// here too). From then on it is shared: kept so in the sealed store.
-    pub fn hand_out(&mut self) -> Result<(Handed, User)> {
+    /// `look`: ask VRChat now (`GET /auth/user`); without it, the session as last confirmed (the giver coalesces its looks: one
+    /// per session version and minute, round 3 S10).
+    pub fn hand_out(&mut self, look: bool) -> Result<(Handed, User)> {
         self.authenticated()?;
-        let user = self.current_user()?;
+        let user = if look { self.current_user()? } else { self.user.clone().ok_or(Error::Unauthorized)? };
         if !self.cookies.shared {
             self.cookies.shared = true;
             self.save()?;
@@ -1852,7 +1873,9 @@ impl Client {
     /// in this app's own sealed session store as a sign-in would be, and marked shared. A session VRChat refuses, that asks for
     /// a code or that is another account's is not taken: nothing is saved, and the session in memory before stays.
     /// `version`: the session's version the asking device saw when it asked; anything signed in (or out) since wins (S04).
-    pub fn adopt_handed(&mut self, handed: Handed, expect: Option<&str>, version: u64) -> Result<Login> {
+    /// `still`: asked again after VRChat's answer, right before the session is kept (the asking device may have stopped taking
+    /// sessions meanwhile: round 3 S04): false, nothing is kept.
+    pub fn adopt_handed(&mut self, handed: Handed, expect: Option<&str>, version: u64, still: &dyn Fn() -> bool) -> Result<Login> {
         self.permitted()?;
         // Under a known Orbiters member only, and only over the session state the question was asked from.
         let Some(owner) = self.allowed.owner() else { return Err(Error::Disabled) };
@@ -1882,6 +1905,9 @@ impl Client {
             500..=599 => return Err(Error::Unavailable),
             status => return Err(Error::Refused(status, error_message(&r.body))),
         };
+        if !still() {
+            return Err(Error::Disabled);
+        }
         let before = std::mem::replace(&mut self.cookies, cookies);
         if let Err(e) = self.save() {
             self.cookies = before;
@@ -3178,7 +3204,7 @@ pub(crate) mod tests {
         // The giver: one look that VRChat confirms, then the session as bytes; from then on it is shared.
         let (mut giver, seen) = mock(vec![response(200, me, &[])]);
         giver.cookies.two_factor_auth = "tfa".into();
-        let (handed, user) = giver.hand_out().unwrap();
+        let (handed, user) = giver.hand_out(true).unwrap();
         assert_eq!(user.id, "usr_test");
         assert!(giver.shared() && seen.lock().unwrap().len() == 1);
         assert_eq!(format!("{handed:?}"), "Handed(hidden)");
@@ -3190,7 +3216,7 @@ pub(crate) mod tests {
         asker.user = None;
         *asker.allowed.owner.lock().unwrap() = Some("member-a".into());
         let v = asker.version;
-        assert!(matches!(asker.adopt_handed(back, Some("usr_test"), v), Ok(Login::SignedIn(_))));
+        assert!(matches!(asker.adopt_handed(back, Some("usr_test"), v, &|| true), Ok(Login::SignedIn(_))));
         assert_eq!(asker.cookies.owner.as_deref(), Some("member-a"), "kept for that Orbiters member");
         assert_ne!(asker.version, v, "a new version");
         assert!(asker.signed_in() && asker.shared() && !asker.borrowed());
@@ -3200,13 +3226,13 @@ pub(crate) mod tests {
         let (mut other, _) = mock(vec![response(200, r#"{"id":"usr_other","displayName":"Other"}"#, &[])]);
         *other.allowed.owner.lock().unwrap() = Some("member-a".into());
         let v = other.version;
-        assert_eq!(other.adopt_handed(Handed::of("x", ""), Some("usr_test"), v).map(|_| ()), Err(Error::NotYours));
+        assert_eq!(other.adopt_handed(Handed::of("x", ""), Some("usr_test"), v, &|| true).map(|_| ()), Err(Error::NotYours));
         assert!(other.signed_in() && other.cookies.auth == "mock-session" && !other.shared());
         // A session VRChat ended, or one asking a code: not taken.
         let (mut ended, _) = mock(vec![response(401, "", &[])]);
         *ended.allowed.owner.lock().unwrap() = Some("member-a".into());
         let v = ended.version;
-        assert_eq!(ended.adopt_handed(Handed::of("x", ""), None, v).map(|_| ()), Err(Error::Unauthorized));
+        assert_eq!(ended.adopt_handed(Handed::of("x", ""), None, v, &|| true).map(|_| ()), Err(Error::Unauthorized));
         assert_eq!(ended.cookies.auth, "mock-session");
         // Garbage, another version, a header in a value: not a session.
         assert!(Handed::from_bytes(&[]).is_none() && Handed::from_bytes(&[2, 0, 0, 1, b'a', 0, 0]).is_none());
@@ -3226,21 +3252,33 @@ pub(crate) mod tests {
         *asker.allowed.owner.lock().unwrap() = Some("member-a".into());
         let asked_at = asker.version;
         asker.changed();
-        assert_eq!(asker.adopt_handed(Handed::of("x", ""), Some("usr_test"), asked_at).map(|_| ()), Err(Error::Disabled));
+        assert_eq!(asker.adopt_handed(Handed::of("x", ""), Some("usr_test"), asked_at, &|| true).map(|_| ()), Err(Error::Disabled));
         assert!(seen.lock().unwrap().is_empty() && asker.cookies.auth == "mock-session");
         let (mut nobody, _) = mock(vec![response(200, me, &[])]);
         let v = nobody.version;
-        assert_eq!(nobody.adopt_handed(Handed::of("x", ""), None, v).map(|_| ()), Err(Error::Disabled));
+        assert_eq!(nobody.adopt_handed(Handed::of("x", ""), None, v, &|| true).map(|_| ()), Err(Error::Disabled));
         let (mut a, _) = mock(vec![response(200, me, &[])]);
         *a.allowed.owner.lock().unwrap() = Some("member-a".into());
         a.cookies = Cookies::default();
         a.user = None;
         let v = a.version;
-        a.adopt_handed(Handed::of("given", ""), None, v).unwrap();
+        a.adopt_handed(Handed::of("given", ""), None, v, &|| true).unwrap();
         let mut next = a.hand_over(Arc::new(Gate::for_owner(Duration::from_secs(60), Some("member-a".into()))));
         assert!(next.holds_session() && next.signed_in_user_id().is_some(), "the same member's next grant keeps it");
         let other = next.hand_over(Arc::new(Gate::for_owner(Duration::from_secs(60), Some("member-b".into()))));
         assert!(!other.holds_session() && other.signed_in_user().is_none(), "member B inherits nothing");
+    }
+    /// Round 3 S04: a session given is not kept when the asking device stopped taking sessions while VRChat answered.
+    #[test]
+    fn a_session_from_another_device_is_not_kept_when_its_taking_ended_meanwhile() {
+        let (mut c, _) = mock(vec![response(200, r#"{"id":"usr_test","displayName":"Tester"}"#, &[])]);
+        *c.allowed.owner.lock().unwrap() = Some("member-a".into());
+        c.cookies = Cookies::default();
+        c.user = None;
+        let v = c.version;
+        assert_eq!(c.adopt_handed(Handed::of("given", ""), None, v, &|| false).map(|_| ()), Err(Error::Disabled));
+        assert!(c.cookies.auth.is_empty() && !c.signed_in());
+        assert_eq!(call_shape("GET", "https://images.example.com/api/1/users/usr_x"), "GET (external)");
     }
     /// S18: a wrong password ends no session; S19: an error's class carries none of VRChat's text; external paths say nothing.
     #[test]
@@ -3262,11 +3300,11 @@ pub(crate) mod tests {
     #[test]
     fn a_device_whose_session_ended_gives_nothing() {
         let (mut giver, _) = mock(vec![response(401, "", &[]), response(401, "", &[])]);
-        assert_eq!(giver.hand_out().map(|_| ()), Err(Error::Unauthorized));
+        assert_eq!(giver.hand_out(true).map(|_| ()), Err(Error::Unauthorized));
         assert!(!giver.signed_in() && !giver.shared());
         let (mut none, seen) = mock(vec![]);
         none.user = None;
-        assert_eq!(none.hand_out().map(|_| ()), Err(Error::Unauthorized));
+        assert_eq!(none.hand_out(true).map(|_| ()), Err(Error::Unauthorized));
         assert!(seen.lock().unwrap().is_empty());
     }
     /// Sync 1130 S: signing out on this device only forgets it here and never tells VRChat (the other devices stay signed in);

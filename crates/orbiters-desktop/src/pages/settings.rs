@@ -1895,11 +1895,11 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
                     300.0,
                     |ui| {
                         if Button::new(if busy { tr("Signing out…") } else { tr("Sign out everywhere") }).variant(Variant::Danger).size(Size::Sm).id_salt("vrchat-out-everywhere").enabled(!busy).confirm(ui) {
-                            command = Some(Command::SignOutEverywhere);
+                            command = Some(Command::SignOutEverywhere { version: status.session });
                         }
                         ui.add_space(8.0);
                         if Button::new(tr("Sign out here only")).icon(icons::SIGN_OUT).variant(Variant::Secondary).size(Size::Sm).id_salt("vrchat-out-here").enabled(!busy).confirm(ui) {
-                            command = Some(Command::SignOutHere);
+                            command = Some(Command::SignOutHere { version: status.session });
                         }
                     },
                 );

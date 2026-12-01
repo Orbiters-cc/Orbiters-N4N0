@@ -25,6 +25,8 @@ zeroize = "1"
 tracing = "0.1"
 # Stream helpers (iroh's own async toolkit, already under iroh).
 n0-future = "0.3"
+# This computer's own addresses, to tell a same-network IPv6 path (the version orbiters-core uses).
+if-addrs = "0.15"
 
 [target.'cfg(unix)'.dependencies]
 # O_NOFOLLOW for the blob folder's files (store.rs).

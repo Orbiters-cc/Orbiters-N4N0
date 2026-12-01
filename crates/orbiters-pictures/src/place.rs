@@ -101,8 +101,9 @@ pub fn link_or_copy_new(src: &Path, dst: &Path) -> io::Result<()> {
 /// name made from `name`, never a partial file under a final name (review B02): the complete file is first made in a
 /// staging folder of its own on `dir`'s volume (a hard link, or a copy looking at `stop` every chunk), its bytes checked
 /// against `id`, then `commit()` is asked (the account still current, the supplying device still a member) and the file
-/// appears by one link to a new name (fails when the name exists), or where the disk has no links one rename to a name
-/// checked free right before. The staging folder goes whatever happens; the source is left where it is.
+/// appears by one link to a new name, or where the disk has no links by one rename that the system refuses over an existing
+/// name ([`fsx::rename_new`], review B02): nothing there is ever replaced. The staging folder goes whatever happens; the source
+/// is left where it is.
 #[allow(clippy::too_many_arguments)]
 pub fn publish_file(db: &Arc<Db>, src: &Path, staging_parent: &Path, dir: &Path, name: &str, id: &Id, stop: &dyn Fn() -> bool, commit: &dyn Fn() -> bool) -> io::Result<PathBuf> {
     let staging = Staging::new(db, staging_parent)?;
@@ -124,19 +125,23 @@ pub fn publish_file(db: &Arc<Db>, src: &Path, staging_parent: &Path, dir: &Path,
         match std::fs::hard_link(&staged, &to) {
             Ok(()) => return Ok(to),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(_) => {
-                if std::fs::symlink_metadata(&to).is_ok() {
-                    continue;
-                }
-                std::fs::rename(&staged, &to)?;
-                return Ok(to);
-            }
+            Err(_) => match fsx::rename_new(&staged, &to) {
+                Ok(()) => return Ok(to),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            },
         }
     }
     Err(io::Error::other("no free name"))
 }
 
 const STAGING_MARK: &str = ".orbiters-staging";
+/// The staging table's key of a stage's recorded destination: this prefix and its token.
+const PUBLISHED: &[u8] = b"published:";
+
+fn published_key(token: &str) -> Vec<u8> {
+    [PUBLISHED, token.as_bytes()].concat()
+}
 
 /// A staging folder made for one transfer: `<parent>/.incoming/<random>`, created exclusively, its token in the store and
 /// in a mark file inside; removed when dropped (it is the app's, made by this run).
@@ -170,44 +175,79 @@ impl Staging {
     /// Publishes this staging folder, complete, as a new folder of `dir` under a free name made from `name`: ONE rename of the
     /// whole folder (review B02/B07), `commit()` asked right before it; nothing of it is ever visible in `dir` before, and
     /// nothing in `dir` is ever removed (on a failure the staging folder is what goes, when this value is dropped).
+    ///
+    /// The rename refuses an existing name ([`fsx::rename_new`], review B02: an empty folder or a file put there meanwhile is
+    /// never replaced). The folder keeps its mark through the rename, and where it is going is recorded first, so a crash at any
+    /// point leaves either a marked stage (removed at the next start) or a published folder whose mark the next start removes.
     pub fn publish(self, dir: &Path, name: &str, commit: &dyn Fn() -> bool) -> io::Result<PathBuf> {
-        let _ = std::fs::remove_file(self.path.join(STAGING_MARK));
-        let done = (|| {
-            for n in 1..10_000 {
-                let to = dir.join(candidate(name, n));
-                if std::fs::symlink_metadata(&to).is_ok() {
-                    continue;
-                }
-                if !commit() {
-                    return Err(io::Error::other("no longer current"));
-                }
-                match std::fs::rename(&self.path, &to) {
-                    Ok(()) => return Ok(to),
-                    Err(_) if std::fs::symlink_metadata(&to).is_ok() => continue,
-                    Err(e) => return Err(e),
-                }
+        for n in 1..10_000 {
+            let to = dir.join(candidate(name, n));
+            if std::fs::symlink_metadata(&to).is_ok() {
+                continue;
             }
-            Err(io::Error::other("no free name"))
-        })();
-        if done.is_err() {
-            // Still the app's: marked again, so that dropping it removes it.
-            let _ = std::fs::write(self.path.join(STAGING_MARK), self.token.as_bytes());
+            if !commit() {
+                return Err(io::Error::other("no longer current"));
+            }
+            self.record_destination(&to)?;
+            match fsx::rename_new(&self.path, &to) {
+                Ok(()) => {
+                    // Published: its mark out of it, then nothing recorded (a crash between: the next start removes the mark).
+                    let _ = std::fs::remove_file(to.join(STAGING_MARK));
+                    let _ = self.db.lock().execute("DELETE FROM staging WHERE token=?1", [published_key(&self.token)]);
+                    return Ok(to);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
         }
-        done
+        Err(io::Error::other("no free name"))
     }
 
-    /// Staging folders a crash left: removed when the store recorded them and their mark says the same token.
+    /// Where this stage is about to be published, kept before the rename (its own row of the staging table).
+    fn record_destination(&self, to: &Path) -> io::Result<()> {
+        let key = published_key(&self.token);
+        let data = self.db.seal("staging", &key, to.to_string_lossy().as_bytes());
+        self.db.lock().execute("INSERT OR REPLACE INTO staging(token, data) VALUES(?1, ?2)", params![key, data]).map_err(err)?;
+        Ok(())
+    }
+
+    /// What a crash left: a stage the store recorded and whose mark says the same token is removed; a stage already published
+    /// (its recorded destination holds the mark) only loses its mark. A row is forgotten only once its folder is dealt with: a
+    /// removal that failed is tried again at the next start.
     pub fn clean_abandoned(db: &Db) -> usize {
         let rows: Vec<(Vec<u8>, Vec<u8>)> = db.lock().prepare("SELECT token, data FROM staging").and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).unwrap_or_default();
+        let path_of = |key: &[u8], data: &[u8]| db.unseal("staging", key, data).and_then(|p| String::from_utf8(p).ok()).map(PathBuf::from);
         let mut removed = 0;
-        for (token, data) in rows {
-            if let Some(path) = db.unseal("staging", &token, &data).and_then(|p| String::from_utf8(p).ok()).map(PathBuf::from) {
-                let marked = std::fs::read(path.join(STAGING_MARK)).is_ok_and(|m| m == token);
-                if marked && !fsx::is_link(&path) && std::fs::remove_dir_all(&path).is_ok() {
-                    removed += 1;
-                }
+        for (token, data) in &rows {
+            if token.starts_with(PUBLISHED) {
+                continue;
             }
-            let _ = db.lock().execute("DELETE FROM staging WHERE token=?1", [token]);
+            let dealt = match path_of(token, data) {
+                Some(path) if std::fs::symlink_metadata(&path).is_ok() => {
+                    let marked = std::fs::read(path.join(STAGING_MARK)).is_ok_and(|m| &m == token);
+                    if marked && !fsx::is_link(&path) {
+                        let ok = std::fs::remove_dir_all(&path).is_ok();
+                        removed += usize::from(ok);
+                        ok
+                    } else {
+                        true // not ours (its mark differs): never touched
+                    }
+                }
+                // Gone: it may have been published just before the crash; its destination loses the mark.
+                _ => {
+                    let key = [PUBLISHED, token.as_slice()].concat();
+                    if let Some(to) = rows.iter().find(|(k, _)| *k == key).and_then(|(k, d)| path_of(k, d)) {
+                        if std::fs::read(to.join(STAGING_MARK)).is_ok_and(|m| &m == token) && !fsx::is_link(&to) {
+                            let _ = std::fs::remove_file(to.join(STAGING_MARK));
+                        }
+                    }
+                    true
+                }
+            };
+            if dealt {
+                let _ = db.lock().execute("DELETE FROM staging WHERE token=?1", [token]);
+                let _ = db.lock().execute("DELETE FROM staging WHERE token=?1", [[PUBLISHED, token.as_slice()].concat()]);
+            }
         }
         removed
     }
@@ -220,6 +260,7 @@ impl Drop for Staging {
             let _ = std::fs::remove_dir_all(&self.path);
         }
         let _ = self.db.lock().execute("DELETE FROM staging WHERE token=?1", [self.token.as_bytes()]);
+        let _ = self.db.lock().execute("DELETE FROM staging WHERE token=?1", [published_key(&self.token)]);
     }
 }
 
@@ -491,6 +532,49 @@ mod tests {
         std::fs::create_dir_all(&stranger).unwrap();
         assert_eq!(Staging::clean_abandoned(&db), 1);
         assert!(!left_path.exists() && stranger.exists());
+    }
+
+    /// Review B02: the one publishing rename refuses a name that appeared after the free-name check (a file or an empty folder
+    /// a sync client made there): it is never replaced, the next free name is taken. And a crash between the rename and the
+    /// removal of the stage's mark is finished at the next start (the mark goes, the folder stays).
+    #[test]
+    fn a_name_that_appears_at_the_last_moment_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        // The primitive: a file and an empty folder in the way, for a file and for a folder.
+        std::fs::write(dir.path().join("a"), b"moving").unwrap();
+        std::fs::write(dir.path().join("b"), b"the person's").unwrap();
+        assert_eq!(fsx::rename_new(&dir.path().join("a"), &dir.path().join("b")).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(dir.path().join("b")).unwrap(), b"the person's");
+        std::fs::create_dir(dir.path().join("d")).unwrap();
+        std::fs::create_dir(dir.path().join("e")).unwrap();
+        assert_eq!(fsx::rename_new(&dir.path().join("d"), &dir.path().join("e")).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert!(dir.path().join("d").is_dir() && dir.path().join("e").is_dir());
+        fsx::rename_new(&dir.path().join("a"), &dir.path().join("c")).unwrap();
+        assert_eq!(std::fs::read(dir.path().join("c")).unwrap(), b"moving");
+        // A capture's publication: the empty folder appears between the check and the rename (`commit` runs right there).
+        let db = Arc::new(Db::in_memory(&[1; 32]));
+        let dest = safe_dir(dir.path(), &["Laptop"]).unwrap();
+        let staging = Staging::new(&db, &dest).unwrap();
+        std::fs::write(staging.path.join("manifest.json"), b"{}").unwrap();
+        let raced = dest.join("session");
+        let done = staging.publish(&dest, "session", &|| {
+            let _ = std::fs::create_dir(&raced);
+            true
+        }).unwrap();
+        assert_eq!(done, dest.join("session (2)"));
+        assert!(raced.is_dir() && std::fs::read_dir(&raced).unwrap().next().is_none(), "the folder that appeared stays as it was");
+        assert!(done.join("manifest.json").is_file() && !done.join(STAGING_MARK).exists());
+        // A crash right after the rename: the published folder still holds the mark and the rows are there.
+        let crashed = Staging::new(&db, &dest).unwrap();
+        std::fs::write(crashed.path.join("manifest.json"), b"{}").unwrap();
+        let to = dest.join("crashed");
+        crashed.record_destination(&to).unwrap();
+        fsx::rename_new(&crashed.path, &to).unwrap();
+        std::mem::forget(crashed);
+        assert!(to.join(STAGING_MARK).exists());
+        assert_eq!(Staging::clean_abandoned(&db), 0, "nothing removed");
+        assert!(to.join("manifest.json").is_file() && !to.join(STAGING_MARK).exists(), "published, its mark gone");
+        assert_eq!(db.lock().query_row("SELECT COUNT(*) FROM staging", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 
     /// B03: an opened copy the person replaced (same length, same time) is never deleted: only bytes that are still the

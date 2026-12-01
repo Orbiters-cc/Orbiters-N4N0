@@ -1046,6 +1046,23 @@ fn private(ip: std::net::IpAddr) -> bool {
     }
 }
 
+/// Whether the other device at `ip` is on this computer's network: a private address, or a global IPv6 address in the same
+/// /64 as one of this computer's own (a home network's IPv6 is global: before, two machines on the same Wi-Fi showed
+/// "over the internet", batch 1201 H).
+fn same_network(ip: std::net::IpAddr, own: &[std::net::IpAddr]) -> bool {
+    if private(ip) {
+        return true;
+    }
+    let std::net::IpAddr::V6(v6) = ip else { return false };
+    let prefix = |a: &std::net::Ipv6Addr| u128::from(*a) >> 64;
+    own.iter().any(|o| matches!(o, std::net::IpAddr::V6(m) if !m.is_loopback() && !m.is_unicast_link_local() && prefix(m) == prefix(&v6)))
+}
+
+/// This computer's own addresses (asked when a path changes; none when the system does not say).
+fn own_addresses() -> Vec<std::net::IpAddr> {
+    if_addrs::get_if_addrs().map(|l| l.into_iter().map(|i| i.ip()).collect()).unwrap_or_default()
+}
+
 /// Up to `max`, from `seed` and the time: spreads the devices' refreshes.
 fn jitter(max: Duration, seed: &[u8]) -> Duration {
     let mut h = blake3::Hasher::new();
@@ -1065,7 +1082,7 @@ async fn follow_paths(inner: std::sync::Weak<Inner>, conn: Connection) {
             let rtt_ms = p.rtt().as_millis().min(u32::MAX as u128) as u32;
             if p.is_ip() {
                 let lan = match p.remote_addr() {
-                    TransportAddr::Ip(a) => private(a.ip()),
+                    TransportAddr::Ip(a) => same_network(a.ip(), &own_addresses()),
                     _ => false,
                 };
                 PeerPath::Direct { rtt_ms, lan }
@@ -1082,5 +1099,25 @@ async fn follow_paths(inner: std::sync::Weak<Inner>, conn: Connection) {
         if !other {
             i.set_path(peer, PeerPath::Offline);
         }
+    }
+}
+
+#[cfg(test)]
+mod network_tests {
+    use super::same_network;
+    use std::net::IpAddr;
+
+    /// A home's IPv6 is global: a device in this computer's own /64 is on the same network (batch 1201 H saw a Mac and a Pi on
+    /// one Wi-Fi labelled "over the internet"); another /64 is not, and private addresses still are.
+    #[test]
+    fn a_global_ipv6_peer_in_this_computer_s_own_prefix_is_on_the_same_network() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let own = [ip("192.168.1.10"), ip("2001:db8:916:3da0:1c2b:3d4e:5f60:7182"), ip("fe80::1"), ip("::1")];
+        assert!(same_network(ip("2001:db8:916:3da0:aaaa:bbbb:cccc:dddd"), &own), "same /64");
+        assert!(!same_network(ip("2001:db8:916:3da1::5"), &own), "a neighbouring /64");
+        assert!(!same_network(ip("2001:db8:ffff::5"), &own));
+        assert!(same_network(ip("192.168.1.180"), &own) && same_network(ip("fd00::5"), &own));
+        assert!(!same_network(ip("203.0.113.9"), &own));
+        assert!(!same_network(ip("2001:db8:916:3da0::9"), &[ip("fe80::1"), ip("::1")]), "only global own addresses count");
     }
 }

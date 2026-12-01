@@ -124,6 +124,11 @@ impl Cited {
 /// An item's field for the window alone (a picture's address): never sent to the model ([`for_model`]).
 pub const PICTURE: &str = "_picture";
 
+/// An item's thing on this computer (a picture's file, a project's folder, a 3D capture's session): for this computer
+/// alone, never sent to Orbiters ([`for_model`]). The model gets an opaque `ref` for it instead, the same for the same
+/// thing within one conversation (the runtime's `LocalRefs`); the window's card and what an index acts on read this.
+pub const LOCAL: &str = "_local";
+
 /// `value` as the model gets it: without the fields for the window alone (those whose name starts with `_`).
 pub(crate) fn for_model(value: &Value) -> Value {
     match value {
@@ -198,7 +203,7 @@ fn one(kind: &str, item: &Value) -> Option<Cited> {
             _ => return None,
         },
         "friends" => Cited::User { id: reference, name: text(item, "name")?.to_string() },
-        "captures" => Cited::Capture { key: reference, world: text(item, "world")?.to_string(), taken: item.get("taken_unix").and_then(Value::as_u64).unwrap_or_default() },
+        "captures" => Cited::Capture { key: text(item, LOCAL)?.to_string(), world: text(item, "world")?.to_string(), taken: item.get("taken_unix").and_then(Value::as_u64).unwrap_or_default() },
         "video_history" | "youtube" => Cited::Video { url: reference, title: text(item, "title")?.to_string(), channel: text(item, "channel").map(str::to_string) },
         "avatars" => Cited::Avatar {
             id: reference,
@@ -206,9 +211,9 @@ fn one(kind: &str, item: &Value) -> Option<Cited> {
             picture: text(item, PICTURE).map(str::to_string),
             from: text(item, "from").map(str::to_string),
         },
-        "photos" => Cited::Picture { path: reference, world: text(item, "world")?.to_string(), taken: item.get("taken_unix").and_then(Value::as_u64).unwrap_or_default() },
+        "photos" => Cited::Picture { path: text(item, LOCAL)?.to_string(), world: text(item, "world")?.to_string(), taken: item.get("taken_unix").and_then(Value::as_u64).unwrap_or_default() },
         "projects" => Cited::Project {
-            path: reference,
+            path: text(item, LOCAL)?.to_string(),
             name: text(item, "name")?.to_string(),
             unity: text(item, "unity").unwrap_or_default().to_string(),
             category: text(item, "kind").unwrap_or_default().to_string(),
@@ -385,8 +390,10 @@ mod tests {
         );
         let friends = json!({ "friends": [{ "ref": U1, "name": "Pebble", "where": "a private instance" }, { "name": "No id" }], "offline_count": 3 });
         assert_eq!(of_result(&Intent::FriendsOnline, &friends), vec![Cited::User { id: U1.into(), name: "Pebble".into() }]);
-        let captures = orbiters_n4n0_core::intents::untrusted(json!({ "captures": [{ "ref": "2026-11-28_21-00-00", "world": "Rooftop Bar", "taken_unix": 1_764_000_000 }], "listed": true }));
-        assert_eq!(of_result(&Intent::Captures, &captures), vec![Cited::Capture { key: "2026-11-28_21-00-00".into(), world: "Rooftop Bar".into(), taken: 1_764_000_000 }]);
+        let session = "D:/Captures/2026-11-28_21-00-00";
+        let captures = orbiters_n4n0_core::intents::untrusted(json!({ "captures": [{ "ref": "local-1", "_local": session, "world": "Rooftop Bar", "taken_unix": 1_764_000_000 }], "listed": true }));
+        assert_eq!(of_result(&Intent::Captures, &captures), vec![Cited::Capture { key: session.into(), world: "Rooftop Bar".into(), taken: 1_764_000_000 }]);
+        assert!(!for_model(&captures).to_string().contains("Captures"), "the session's folder stays here");
         let videos = json!({ "items": [{ "ref": "https://www.youtube.com/watch?v=abc", "title": "Lo-fi beats", "channel": "Chill" }, { "ref": "javascript:alert(1)", "title": "Bad" }] });
         assert_eq!(
             of_result(&Intent::VideoHistory, &videos),
@@ -468,11 +475,19 @@ mod tests {
         assert!(sent["untrusted_text_from_others"]["avatars"][0].get(PICTURE).is_none());
         assert_eq!(sent["untrusted_text_from_others"]["avatars"][0]["name"], "Fox Hoodie");
         let shot = if cfg!(windows) { r"C:\Pictures\VRChat\VRChat_2026-11-28_21-04-10.png" } else { "/pictures/VRChat_2026-11-28_21-04-10.png" };
-        let photos = json!({ "photos": [{ "ref": shot, "world": "Rooftop Bar", "taken_unix": 5 }, { "ref": "relative.png", "world": "Nowhere" }, { "ref": format!("{shot}.exe"), "world": "Not a picture" }] });
+        // Files of this computer: the card reads the file here; the model has an opaque ref (`_local` never leaves).
+        let photos = json!({ "photos": [
+            { "ref": "local-1", "_local": shot, "world": "Rooftop Bar", "taken_unix": 5 },
+            { "ref": "local-2", "_local": "relative.png", "world": "Nowhere" },
+            { "ref": "local-3", "_local": format!("{shot}.exe"), "world": "Not a picture" },
+            { "ref": shot, "world": "A path given as a ref is no card" },
+        ] });
         assert_eq!(of_result(&Intent::Photos, &photos), vec![Cited::Picture { path: shot.into(), world: "Rooftop Bar".into(), taken: 5 }]);
+        assert!(!for_model(&photos)["photos"][0].to_string().contains("VRChat_2026"), "{}", for_model(&photos));
         let dir = if cfg!(windows) { r"D:\Unity\My Avatar" } else { "/unity/My Avatar" };
-        let projects = json!({ "projects": [{ "ref": dir, "name": "My Avatar", "unity": "2022.3.22f1", "kind": "Avatars" }] });
+        let projects = json!({ "projects": [{ "ref": "local-4", "_local": dir, "name": "My Avatar", "unity": "2022.3.22f1", "kind": "Avatars" }] });
         assert_eq!(of_result(&Intent::UnityProjects, &projects), vec![Cited::Project { path: dir.into(), name: "My Avatar".into(), unity: "2022.3.22f1".into(), category: "Avatars".into() }]);
+        assert!(for_model(&projects)["projects"][0].get(LOCAL).is_none());
         // A picture's card is named by its world: "your picture from Rooftop Bar" cites it.
         assert_eq!(cite("Your last picture is from Rooftop Bar.", &of_result(&Intent::Photos, &photos), &[]).len(), 1);
     }

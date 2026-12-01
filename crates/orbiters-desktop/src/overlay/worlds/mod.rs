@@ -2636,11 +2636,13 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             };
             let unexpected = || (tr("VRChat answered something unexpected.").to_string(), false);
             let sent = match (target, listed) {
-                (GoTarget::Invite(instance), _) => match ask(DataRequest::InviteSelf { world: world.clone(), instance: instance.id.clone() }) {
+                (GoTarget::Invite(instance), _) => match backend.vrchat_data(scope.clone(), DataRequest::InviteSelf { world: world.clone(), instance: instance.id.clone() }) {
                     // Only an explicit Invited is an invite sent.
                     Ok(DataResponse::Invited) => Ok((instance, crate::controller::travel::Went::Invited(crate::controller::travel::Detour::Asked))),
+                    // What went wrong and what to do (batch 1201 A).
+                    Ok(DataResponse::WorldError(e)) => Err((crate::invite_me::failure_words(&e), go_list_changed(&e))),
                     Ok(_) => Err(unexpected()),
-                    Err((e, changed)) => Err((tr!("The invite could not be sent: {e}", e = e), changed)),
+                    Err(e) => Err((tr!("The invite could not be sent: {e}", e = e), false)),
                 },
                 (GoTarget::Listed(_), None) => Err((go_words(&crate::controller::vrchat_data::WorldError::NotListed), true)),
                 (target, listed) => {

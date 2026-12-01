@@ -2889,8 +2889,17 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         }
         Action::Invite(group, visit) => {
             let place = facts.worlds_visited.get(group);
+            let location = place.and_then(|v| if visit == 0 { Some(v.location.as_str()) } else { v.earlier.get(visit - 1).map(|e| e.0.as_str()) });
             let when = place.and_then(|v| if visit == 0 { None } else { v.earlier.get(visit - 1).map(|e| e.1.clone()) });
-            (tr("Invite me").into(), when.map_or_else(|| tr("An invite to the instance you were last in here.").to_string(), |w| tr!("To the instance you were in {when}.", when = w)))
+            // This very one was asked: how that goes, and what to do when it did not go (batch 1201 A).
+            match facts.invite_chip.as_ref().filter(|(at, _)| Some(at.as_str()) == location).map(|(_, state)| *state) {
+                Some(InviteChip::Asking) => (tr("Sending your invite…").into(), tr("VRChat is asked now: it shows in your notifications once sent.").into()),
+                Some(state @ (InviteChip::Sent | InviteChip::Failed)) => {
+                    let title = if state == InviteChip::Sent { tr("Invite sent") } else { tr("Invite not sent") };
+                    (title.into(), facts.invite_said.clone().unwrap_or_default())
+                }
+                None => (tr("Invite me").into(), when.map_or_else(|| tr("An invite to the instance you were last in here.").to_string(), |w| tr!("To the instance you were in {when}.", when = w))),
+            }
         }
         Action::Favorite(group) => match facts.worlds_visited.get(group).map(|v| &v.star) {
             Some(VisitStar::On(list)) => (tr!("In your favorites: {list}", list = list), tr("Press to take it out of your VRChat favorites.").into()),
@@ -2969,6 +2978,14 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::AskAnswer(true) => (tr("Yes, do it").into(), tr("N4N0 does what it asked, this once.").into()),
         Action::AskAnswer(false) => (tr("No, leave it").into(), tr("Nothing is done.").into()),
         Action::TalkCard(i, j) => match facts.talk_refs.get(i).and_then(|r| r.get(j)).and_then(|c| talk_card_act(c, facts)) {
+            // An invite asked from this card: how it goes, and what to do when it did not (batch 1201 A).
+            Some(_) if matches!(facts.talk_refs.get(i).and_then(|r| r.get(j)), Some(orbiters_n4n0::cited::Cited::Instance { location, .. }) if facts.invite_chip.as_ref().is_some_and(|(at, _)| at == location)) => {
+                match facts.invite_chip.as_ref().map(|(_, state)| *state) {
+                    Some(InviteChip::Asking) => (tr("Sending your invite…").into(), tr("VRChat is asked now: it shows in your notifications once sent.").into()),
+                    Some(InviteChip::Sent) => (tr("Invite sent").into(), facts.invite_said.clone().unwrap_or_default()),
+                    _ => (tr("Invite not sent").into(), facts.invite_said.clone().unwrap_or_default()),
+                }
+            }
             Some((label, _, true)) => (label.into(), tr("Done for the account on show, as its own page does it.").into()),
             Some((label, _, false)) => (label.into(), tr("Not from here now: sign in to VRChat in Orbiters, or open Worlds in 3D.").into()),
             None => (String::new(), String::new()),
@@ -4517,14 +4534,31 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             p.text(pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, fit(p, tr("Drop in world: a card anyone can grab"), &font, room), font, look::label());
         }
         Look::TalkCard(i, j) => {
-            let Some((label, glyph, can)) = facts.talk_refs.get(i).and_then(|r| r.get(j)).and_then(|c| talk_card_act(c, facts)) else { return };
-            let fill = if !can { look::TILE } else if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else if hovered { look::TILE_HOVER } else { theme::mix(look::TILE, look::accent(), 0.35) };
+            let cited = facts.talk_refs.get(i).and_then(|r| r.get(j));
+            let Some((label, glyph, can)) = cited.and_then(|c| talk_card_act(c, facts)) else { return };
+            // An Invite me pressed here or on the instances' chips: how it goes, on it (batch 1201 A).
+            let invite = match cited {
+                Some(orbiters_n4n0::cited::Cited::Instance { location, .. }) => facts.invite_chip.as_ref().filter(|(at, _)| at == location).map(|(_, state)| *state),
+                _ => None,
+            };
+            let (label, glyph, fill, ink) = match invite {
+                Some(InviteChip::Asking) => (tr("Sending…"), icons::PAPER_PLANE_TILT, theme::mix(look::OPAQUE, look::accent(), 0.3), look::label()),
+                Some(InviteChip::Sent) => (tr("Invited"), icons::CHECK_CIRCLE, look::accent(), look::on_accent()),
+                Some(InviteChip::Failed) => (tr("Not sent"), icons::WARNING_CIRCLE, theme::mix(look::OPAQUE, theme::DANGER, 0.3), look::label()),
+                None => {
+                    let fill = if !can { look::TILE } else if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else if hovered { look::TILE_HOVER } else { theme::mix(look::TILE, look::accent(), 0.35) };
+                    (label, glyph, fill, if can { look::label() } else { look::muted() })
+                }
+            };
             p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
-            let ink = if can { look::label() } else { look::muted() };
             let (words, font) = fitted(p, label, 17.0, weight::SEMIBOLD, rect.width() - 56.0, 13.0);
             let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
             let left = rect.center().x - (wide + 28.0) / 2.0;
-            widgets::icon(p, pos2(left + 9.0, rect.center().y), glyph, 18.0, ink);
+            if invite == Some(InviteChip::Asking) {
+                orbiters_ui::feedback::spinner(p, pos2(left + 9.0, rect.center().y), 7.5, 2.2, look::accent());
+            } else {
+                widgets::icon(p, pos2(left + 9.0, rect.center().y), glyph, 18.0, ink);
+            }
             p.text(pos2(left + 28.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
         }
         Look::NewTalk => {
@@ -4785,9 +4819,9 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let state = facts.invite_chip.as_ref().filter(|(at, _)| Some(at.as_str()) == visit_place).map(|(_, state)| *state);
             let radius = look::radius(rect.height() / 2.0);
             let (fill, ink, edge, words): (Color32, Color32, Color32, String) = match state {
-                Some(InviteChip::Asking) => (theme::mix(look::OPAQUE, look::accent(), 0.3), look::label(), look::accent(), tr("Asking…").to_string()),
+                Some(InviteChip::Asking) => (theme::mix(look::OPAQUE, look::accent(), 0.3), look::label(), look::accent(), tr("Sending…").to_string()),
                 Some(InviteChip::Sent) => (look::accent(), look::on_accent(), look::accent(), tr("Invited").to_string()),
-                Some(InviteChip::Failed) => (theme::mix(look::OPAQUE, theme::DANGER, 0.3), look::label(), theme::DANGER, tr("Failed").to_string()),
+                Some(InviteChip::Failed) => (theme::mix(look::OPAQUE, theme::DANGER, 0.3), look::label(), theme::DANGER, tr("Not sent").to_string()),
                 // Only the first on offer is solid: a list of them would shout. Invited, solid, then says at once what it did.
                 // Round 8's judges: a first one solid said something nobody could read. All rest alike; what is pointed at lights.
                 None if false => (if pressed { theme::mix(look::accent(), Color32::BLACK, 0.25) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.15) } else { look::accent() }, look::on_accent(), look::accent(), words),
@@ -4801,7 +4835,15 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 p.text(pos2(rect.center().x, rect.top() - 9.0), Align2::CENTER_CENTER, tr("Last visit"), look::font(17.5, weight::SEMIBOLD), theme::mix(look::muted(), Color32::WHITE, 0.35));
             }
             let font = look::font(if primary { 18.0 } else { 16.5 }, if primary { weight::BOLD } else { weight::SEMIBOLD });
-            p.text(rect.center(), Align2::CENTER_CENTER, fit(p, &words, &font, rect.width() - 12.0), font, ink);
+            if state == Some(InviteChip::Asking) {
+                // Busy until VRChat answers (batch 1201 A): a turning spinner before the words.
+                let r = (rect.height() * 0.2).clamp(6.0, 9.0);
+                orbiters_ui::feedback::spinner(p, pos2(rect.left() + 12.0 + r, rect.center().y), r, 2.2, look::accent());
+                let text_left = rect.left() + 12.0 + 2.0 * r + 8.0;
+                p.text(pos2((text_left + rect.right() - 6.0) * 0.5, rect.center().y), Align2::CENTER_CENTER, fit(p, &words, &font, rect.right() - 6.0 - text_left), font, ink);
+            } else {
+                p.text(rect.center(), Align2::CENTER_CENTER, fit(p, &words, &font, rect.width() - 12.0), font, ink);
+            }
             // A time says what it does, on it.
             if hovered && !primary && state.is_none() {
                 let said = tr!("Invite to {time}", time = words);

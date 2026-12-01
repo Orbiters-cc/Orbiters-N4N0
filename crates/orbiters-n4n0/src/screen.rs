@@ -20,7 +20,7 @@ use crate::platform::{CallRequest, Locale, Mouse, NoMouse};
 use crate::command::Surface;
 use crate::fence::Fence;
 use crate::runtime::{N4n0, N4n0Runtime, Shared, Source};
-use crate::status::{CallsStatus, CardView, NoticeKind};
+use crate::status::{CallsStatus, CardView, N4n0Who, NoticeKind};
 use orbiters_contracts::n4n0::{self, params, thumbnail};
 use rosc::OscType;
 use orbiters_core::account::{Api, Server};
@@ -1541,6 +1541,8 @@ impl N4n0 {
             }
         };
         if listen {
+            // N4N0's menu opened in VR: whoever opens it may talk next, the recogniser loads now (batch 1201 A).
+            self.voice_warm();
             self.menu_listen();
         }
         self.publish();
@@ -1903,7 +1905,7 @@ impl N4n0 {
                         n.publish();
                     });
                 }
-                Effect::InviteMe { location } => self.as_now(Surface::Avatar, |fence| fence.invite_send(location, true)),
+                Effect::InviteMe { location } => self.as_now(Surface::Avatar, |fence| fence.invite_send(location, true, false)),
                 Effect::QrScan(on) => {
                     let n = self.clone();
                     std::thread::spawn(move || n.qr_scan(on, crate::MenuHolder::Screen));
@@ -2381,7 +2383,9 @@ impl Fence<'_> {
     /// in the status' `invite`); a toast says how it went. The person's own VRChat account sends it when one is
     /// connected in the app (REQUEST20 4: Orbiters' account "always fails"); else Orbiters' VRChat account is asked,
     /// and what it could not do says to connect one ([`invite_route`]).
-    pub(crate) fn invite_send(&self, location: String, screen: bool) {
+    /// `said`: asked of the assistant, whose conversation then says how it went (batch 1201 A: the model is told only that it
+    /// was asked; the answer comes later).
+    pub(crate) fn invite_send(&self, location: String, screen: bool, said: bool) {
         use orbiters_n4n0_core::menu::InviteAnswer;
         let later = self.later();
         // The VRChat account it is for, as it is accepted: the one connected when it goes must still be that one.
@@ -2399,6 +2403,14 @@ impl Fence<'_> {
                     let number = rt.invite.as_ref().map_or(1, |(k, _)| k.wrapping_add(1));
                     rt.invite = Some((number, answer.clone()));
                 }
+            }
+            if said {
+                let (who, words) = match &answer {
+                    InviteAnswer::Sent => (N4n0Who::Note, tr("Invite sent: look at your VRChat notifications").to_string()),
+                    InviteAnswer::NeedsFriend { account, .. } => (N4n0Who::Error, tr!("Invite not sent: add {name} as a friend on VRChat, then ask again.", name = account.name)),
+                    InviteAnswer::Failed { message } | InviteAnswer::NeedsVrchat { message } => (N4n0Who::Error, tr!("Invite not sent: {message}", message = message)),
+                };
+                n.n4n0.locked().line(who, words);
             }
             match &answer {
                 InviteAnswer::Sent => n.notify(NoticeKind::Success, tr("Invite sent: look at your VRChat notifications")),

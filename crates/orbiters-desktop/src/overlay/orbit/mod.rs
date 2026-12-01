@@ -2923,7 +2923,8 @@ impl Panels {
             bloomed: self.facts.bloomed,
             hint: self.facts.hint,
             view_showing: self.facts.view_showing,
-            invite_chip: self.invited.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(6)).map(|(place, _)| {
+            // Busy until the answer comes, however long it takes; what it said a while after (batch 1201 A).
+            invite_chip: self.invited.as_ref().filter(|(_, at)| menu.invite_waiting || at.elapsed() < Duration::from_secs(12)).map(|(place, _)| {
                 let state = if menu.invite_waiting {
                     panels::InviteChip::Asking
                 } else {
@@ -3034,7 +3035,16 @@ impl Panels {
             digits: self.open == Some(Around::Wheel) && self.takeover.is_none() && (snap.n4n0.desktop_mode || !snap.steamvr.running),
             beside_wing: self.open == Some(Around::QuickMenu) && self.list.iter().any(|p| Zone::WING.contains(&p.zone) || p.zone == Zone::QmStrip),
             worlds_visited: visited,
-            invite_said: matches!(self.facts.sheet, Some(Sheet::Instances | Sheet::Results | Sheet::VideoHistory)).then(|| menu.notice.as_deref().map(|said| tr(said).to_string())).flatten(),
+            // The invite's whole answer while it is the latest (batch 1201 A: what to do was cut off), else the menu's notice.
+            invite_said: {
+                let answer = menu.invite_said.clone().filter(|_| !menu.invite_waiting && self.invited.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(12)));
+                match self.facts.sheet {
+                    Some(Sheet::Instances | Sheet::Results | Sheet::VideoHistory) => answer.or_else(|| menu.notice.as_deref().map(|said| tr(said).to_string())),
+                    // The answers' cards' Invite me: its answer only.
+                    Some(Sheet::Talk) => answer,
+                    _ => None,
+                }
+            },
             note: self.facts.note.clone(),
             picture_wait: snap.n4n0.photo_wait,
             pointed: self.facts.pointed,

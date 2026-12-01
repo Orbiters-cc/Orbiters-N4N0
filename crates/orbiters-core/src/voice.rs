@@ -95,6 +95,9 @@ pub enum VoiceCommand {
     },
     /// The held sentence is complete: transcribe it.
     Finish,
+    /// Someone is about to talk (an assistant surface opened: batch 1201 A): the recogniser loads now unless it is there, so
+    /// the first sentence does not wait for it. Nothing is listened to.
+    Warm,
     /// Forget the sentence being listened to: no [`VoiceEvent::Heard`] answers it.
     Cancel,
     /// Transcribe every sentence heard (the service looks for the wake word, `words`), or stop.

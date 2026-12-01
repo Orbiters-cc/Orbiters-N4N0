@@ -356,7 +356,16 @@ fn the_event_host_comes_back_after_a_crash_and_is_replaced_when_removed() {
     } else {
         a.press(Action::Remove(b.actor.engine.id().to_string()));
     }
-    // The removed device's lease is never taken over while it lives (round 4, the foundation's lease): its life ends first.
+    // The removed device's lease is never taken over while it lives (round 4, the foundation's lease: a claim over it is
+    // refused, and a refused claim makes no host); its life ends first.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        a.pump();
+        b.pump();
+        let follower = if a_hosts { &b } else { &a };
+        assert!(!matches!(role_of(follower), Some(Role::Host { .. })), "a host over another device's live lease");
+        std::thread::sleep(Duration::from_millis(30));
+    }
     later(&srv, LEASE_LAPSED_MS);
     until(&mut a, &mut b, "the follower hosts, the removed device does not", |a, b| {
         let (follower, removed) = if a_hosts { (b, a) } else { (a, b) };
@@ -1226,7 +1235,8 @@ fn a_device_that_cannot_mark_a_revocation_gives_nothing() {
     crate::controller::vrchat_devices::FAIL_MARK.lock().unwrap().remove(&a_key);
 }
 
-/// Another copy of this computer writes (its key cloned): nothing is given or taken while that shows.
+/// Another copy of this computer writes (its key cloned): nothing is given or taken while that shows. (A cloned giver is
+/// also stopped by its roster: its sync fails. The taker here is the cloned one: only its own refusal stands.)
 #[test]
 fn another_copy_of_this_computer_gives_and_takes_nothing() {
     let srv = MemServer::default();
@@ -1234,9 +1244,9 @@ fn another_copy_of_this_computer_gives_and_takes_nothing() {
     let who = Arc::new(Mutex::new(Some(VRCHAT)));
     signed_in(&a, &who);
     signed_out(&b, VRCHAT, &who);
-    always_then(&mut a, &mut b, &who, |a, _| {
-        a.actor.engine.st.cloned = true;
-        a.pump();
+    always_then(&mut a, &mut b, &who, |_, b| {
+        b.actor.engine.st.cloned = true;
+        b.pump();
     });
     never(&mut a, &mut b, Duration::from_secs(4), "a session given by a computer whose key another copy uses", |_, b| user_of(b).is_some());
 }

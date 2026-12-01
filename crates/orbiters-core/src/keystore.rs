@@ -515,7 +515,7 @@ mod linux {
                 let created: u64 = p.get_property("Created").unwrap_or(u64::MAX);
                 dated.push((created, item.to_string(), item));
             }
-            dated.sort();
+            dated.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
             Ok(dated.into_iter().next().map(|d| d.2))
         }
     }

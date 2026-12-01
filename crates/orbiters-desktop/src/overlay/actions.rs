@@ -473,8 +473,11 @@ pub struct Actions {
     orbit: Option<Orbit>,
     /// Each hand's grip pull (left, right).
     grip: Option<[ActionHandle; 2]>,
-    /// Hands whose trigger is taken from VRChat from the next read on.
+    /// Hands whose trigger is taken from VRChat from the next read on: the panels' around VRChat's menus, and the pane beside a small 3D
+    /// view's (batch 1201 B); and those taken at the last read (what a read now goes through).
     blocked: [bool; 2],
+    pane_blocked: [bool; 2],
+    blocked_active: std::cell::Cell<[bool; 2]>,
     /// The set that takes a stick from VRChat, and each hand's stick in it.
     small_view: Option<(ActionSetHandle, [ActionHandle; 2])>,
     /// Hands whose stick is taken from VRChat from the next read on.
@@ -584,6 +587,8 @@ impl Actions {
                 orbit: Some(orbit),
                 grip: Some(grip),
                 blocked: [false; 2],
+                pane_blocked: [false; 2],
+                blocked_active: Default::default(),
                 small_view: Some(small_view),
                 sticks_taken: [false; 2],
                 sets: vec![walk.set, menu.0, avatar, panel, orbit_set, grip_set],
@@ -593,7 +598,7 @@ impl Actions {
             },
             Err(e) => {
                 log_warn!("SteamVR actions unavailable: {e}", e = e);
-                Self { walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], small_view: None, sticks_taken: [false; 2], sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
+                Self { walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
             }
         }
     }
@@ -613,18 +618,33 @@ impl Actions {
         let mut active = [ActiveSet::default(); MOST_SETS];
         let mut count = 0;
         let own = self.sets.iter().map(|&set| ActiveSet { set, ..Default::default() });
-        let blocking = self.orbit.into_iter().flat_map(|orbit| blocked_sets(orbit.block, orbit.hands, self.blocked));
+        let taken = [self.blocked[0] || self.pane_blocked[0], self.blocked[1] || self.pane_blocked[1]];
+        let blocking = self.orbit.into_iter().flat_map(|orbit| blocked_sets(orbit.block, orbit.hands, taken));
         let sticks = self.orbit.zip(self.small_view).into_iter().flat_map(|(orbit, (set, _))| blocked_sets(set, orbit.hands, self.sticks_taken));
         for (slot, set) in active.iter_mut().zip(own.chain(blocking).chain(sticks)) {
             *slot = set;
             count += 1;
         }
-        input.update_active(&active[..count]).is_ok()
+        let ok = input.update_active(&active[..count]).is_ok();
+        self.blocked_active.set(if ok && self.orbit.is_some() { taken } else { [false; 2] });
+        ok
     }
 
     /// Which hands' triggers VRChat does not get from the next read on (`overlay::orbit::block`). Said anew at each read: it ends by not being said.
     pub fn set_block(&mut self, blocked: [bool; 2]) {
         self.blocked = blocked;
+    }
+
+    /// Which hands' triggers the pane beside a small 3D view takes from VRChat from the next read on (batch 1201 B), beside the panels'
+    /// ([`Actions::set_block`]). Said anew every turn, as that.
+    pub fn set_pane_block(&mut self, blocked: [bool; 2]) {
+        self.pane_blocked = blocked;
+    }
+
+    /// The hands whose trigger was taken from VRChat at the last read, whoever took it: a read of the trigger now goes through those
+    /// ([`Actions::orbit_triggers`]).
+    pub fn blocked_active(&self) -> [bool; 2] {
+        self.blocked_active.get()
     }
 
     /// Which hands' sticks VRChat does not get from the next read on ([`StickTake`]). Said anew at each read, as [`Actions::set_block`].

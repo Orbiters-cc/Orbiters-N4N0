@@ -198,6 +198,10 @@ pub enum Target {
     GoInstance(usize),
     /// A new instance of this kind ([`go::NEW_KINDS`]), then there.
     NewInstance(u8),
+    /// Invite me (batch 1201 B, Enzo: "'join' / 'create instance' -> 'invite me'"): an invite to oneself in VRChat to an instance of
+    /// the list (its place), or to a new one of this kind made for the press.
+    GoInviteMe(usize),
+    NewInviteMe(u8),
     /// On the card of a direct trip: an invite to it instead.
     GoInvite,
     /// The region a new instance is made in: the next one.
@@ -245,6 +249,10 @@ pub enum Action {
     NewInstance { world: String, access: orbiters_core::vrchat_api::CreateAccess, region: orbiters_core::vrchat_api::InstanceRegion },
     /// An invite to oneself to this instance, instead of the direct trip.
     InviteInstead { world: String, instance: String },
+    /// Invite me: an invite to oneself to an instance of the list (batch 1201 B).
+    InviteMe { world: String, instance: String },
+    /// A new instance made for the press, then an invite to oneself to it (batch 1201 B).
+    NewInstanceInvite { world: String, access: orbiters_core::vrchat_api::CreateAccess, region: orbiters_core::vrchat_api::InstanceRegion },
 }
 
 /// What a stick does where a laser is on a capture's side panel in a headset (K-small-stick, K-carousel): elsewhere it is VRChat's.
@@ -261,6 +269,8 @@ pub enum StickSpot {
 pub struct Status {
     /// The capture shown or on its way (its listing id).
     pub current: Option<u64>,
+    /// When it is a 3D picture of this computer: its session folder (the Pictures sheet lights its tile, batch 1201 B).
+    pub current_local: Option<std::path::PathBuf>,
     /// 0 to 1 while it downloads; `None` once it is past that.
     pub download: Option<f32>,
     /// What happens now ("Downloading 12 of 33 MB", "Getting your graphics card ready", "Appearing").
@@ -1894,6 +1904,21 @@ impl Panel {
                 let Some(access) = go::NEW_KINDS.get(k as usize).copied().filter(|_| go.busy.is_none() && !go.world.is_empty()) else { return Vec::new() };
                 vec![Action::NewInstance { world: go.world.clone(), access, region: self.go_region_now(go) }]
             }
+            Target::GoInviteMe(i) => {
+                let go = &status.go;
+                if go.busy.is_some() {
+                    return Vec::new();
+                }
+                match go.list.as_ref().and_then(|l| l.items.get(i)).filter(|x| x.can_join) {
+                    Some(x) => vec![Action::InviteMe { world: go.world.clone(), instance: x.id.clone() }],
+                    None => Vec::new(),
+                }
+            }
+            Target::NewInviteMe(k) => {
+                let go = &status.go;
+                let Some(access) = go::NEW_KINDS.get(k as usize).copied().filter(|_| go.busy.is_none() && !go.world.is_empty()) else { return Vec::new() };
+                vec![Action::NewInstanceInvite { world: go.world.clone(), access, region: self.go_region_now(go) }]
+            }
             Target::GoRegion => {
                 let now = self.go_region_now(&status.go);
                 let at = go::REGIONS.iter().position(|r| *r == now).unwrap_or(0);
@@ -2050,6 +2075,12 @@ impl Panel {
     }
 
     /// The page of the world `id` (picked by the caller), opened from elsewhere: no list press brought it.
+    /// The Join page of the world whose page shows, from its first page of instances (the pane beside a small view, batch 1201 B).
+    pub fn show_join(&mut self, time: f64) {
+        self.go_page = 0;
+        self.go(Page::Go, time);
+    }
+
     pub fn show_detail(&mut self, id: u64, time: f64) {
         self.select(id);
         self.note = None;
@@ -2707,7 +2738,8 @@ impl Panel {
                 }
                 Target::SmallBack => pill_button(p, *rect, Some(icons::ARROW_U_UP_LEFT), tr("Back here"), orbit_look::accent(), orbit_look::on_accent(), h, pr, rest),
                 Target::Join => {
-                    let (glyph, label) = (if status.list.vrchat { icons::SIGN_IN } else { icons::PLAY }, tr("Go there"));
+                    // Its page: join an instance or create one, directly or by Invite me (batch 1201 B).
+                    let (glyph, label) = (if status.list.vrchat { icons::SIGN_IN } else { icons::PLAY }, tr("Join"));
                     if entry.capture && vr {
                         pill_button(p, *rect, Some(glyph), label, RAISED2, theme::fg(), h, pr, rest);
                     } else if entry.capture {
@@ -3965,6 +3997,21 @@ mod tests {
         assert_eq!(panel.press(Target::GoInstance(0), &d, 2.0), [Action::GoTo { world: HOME.into(), instance: "48213~hidden(usr_a)~region(eu)~nonce(x)".into() }]);
         assert!(panel.press(Target::GoInstance(1), &d, 2.0).is_empty());
         assert_eq!(panel.press(Target::NewInstance(1), &d, 3.0), [Action::NewInstance { world: HOME.into(), access: CreateAccess::FriendsPlus, region: InstanceRegion::Eu }]);
+        // Batch 1201 B: Invite me on each instance that can be joined (over its row, pressed before it) and on each kind of new one; an
+        // invite to oneself by the exact id, or a new instance of that kind and then the invite to it.
+        let placed = panel.targets(&d);
+        let rect_of = |t: Target| placed.iter().find(|(x, _)| *x == t).map(|(_, r)| *r);
+        let (row, pill) = (rect_of(Target::GoInstance(0)).unwrap(), rect_of(Target::GoInviteMe(0)).unwrap());
+        assert!(row.contains_rect(pill), "{pill:?} on {row:?}");
+        assert_eq!(panel.hit(&d, pill.center().x, pill.center().y), Some(Target::GoInviteMe(0)));
+        assert_eq!(panel.hit(&d, row.min.x + 30.0, row.center().y), Some(Target::GoInstance(0)), "the row still goes there directly");
+        assert!(rect_of(Target::GoInviteMe(1)).is_none(), "a full one: no Invite me");
+        assert_eq!(panel.press(Target::GoInviteMe(0), &d, 2.0), [Action::InviteMe { world: HOME.into(), instance: "48213~hidden(usr_a)~region(eu)~nonce(x)".into() }]);
+        assert!(panel.press(Target::GoInviteMe(1), &d, 2.0).is_empty());
+        let (kind, kind_pill) = (rect_of(Target::NewInstance(4)).unwrap(), rect_of(Target::NewInviteMe(4)).unwrap());
+        assert!(kind.contains_rect(kind_pill));
+        assert_eq!(panel.hit(&d, kind_pill.center().x, kind_pill.center().y), Some(Target::NewInviteMe(4)));
+        assert_eq!(panel.press(Target::NewInviteMe(4), &d, 3.0), [Action::NewInstanceInvite { world: HOME.into(), access: CreateAccess::Invite, region: InstanceRegion::Eu }]);
         assert!(panel.press(Target::GoRegion, &d, 3.0).is_empty());
         assert_eq!(panel.press(Target::NewInstance(4), &d, 3.0), [Action::NewInstance { world: HOME.into(), access: CreateAccess::Invite, region: InstanceRegion::Us }], "the region picked");
         // One on its way: nothing more is sent.

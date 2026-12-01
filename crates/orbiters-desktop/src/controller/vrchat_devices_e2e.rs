@@ -872,9 +872,12 @@ fn taking_always_back_waits_for_a_hand_off_in_progress_and_then_nothing_leaves()
         }
     }));
     until(&mut a, &mut b, "a hand-off in its section", |_, _| inside.load(Ordering::SeqCst));
+    // The revocation itself (what the press does, without the actor's turn, which takes the section too).
+    let share = a.ctl.devices_share().unwrap();
     let pressed = Instant::now();
-    a.press(Action::VrchatStop(b.actor.engine.id().to_string()));
+    share.revoke(&b.actor.engine.id().to_string());
     let waited = pressed.elapsed();
+    drop(share);
     *crate::controller::vrchat_devices::GIVE_HOOK.lock().unwrap() = None;
     assert!(waited >= Duration::from_millis(700), "the revocation returned while a hand-off was still before the transport ({waited:?})");
     // The one decided before the revocation arrives; the next is asked of the person.

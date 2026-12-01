@@ -819,7 +819,7 @@ mod tests {
         let sealed = store.seal(b"kept", b"l").unwrap();
         // A fresh run (nothing kept in memory) with the store locked.
         let holder = MemoryHolder::default();
-        holder.add(&*store.key(false).unwrap()).unwrap();
+        holder.add(&store.key(false).unwrap()).unwrap();
         let fresh = Keyed::new(holder);
         fresh.holder().locked.store(true, SeqCst);
         assert!(matches!(fresh.open(&sealed, b"l"), Err(StoreError::Locked(_))));
@@ -906,7 +906,9 @@ mod tests {
         let dir = temp("here");
         match for_devices(&dir) {
             Ok(store) => round_trip(&*store).unwrap(),
-            Err(e) => assert!(cfg!(target_os = "macos") || cfg!(target_os = "linux"), "{e}"),
+            // A Mac build that is not team-signed has none (My devices is absent there); everywhere else there is one.
+            Err(e) if cfg!(target_os = "macos") => eprintln!("no store here: {e}"),
+            Err(e) => panic!("{e}"),
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -241,6 +241,9 @@ fn http(server: &str, token: &str) -> Http {
 
 // ---- The link ---------------------------------------------------------------------------------------------------------------
 
+/// The others' link records, as the mailbox last gave them.
+type Records = Arc<Mutex<Vec<(orbiters_link::DeviceId, Vec<u8>, u64)>>>;
+
 struct Roster {
     ids: RwLock<Vec<orbiters_link::DeviceId>>,
     lan_key: RwLock<Option<[u8; 32]>>,
@@ -261,7 +264,7 @@ enum Ask {
 }
 
 struct Mail {
-    records: Arc<Mutex<Vec<(orbiters_link::DeviceId, Vec<u8>, u64)>>>,
+    records: Records,
     asks: Arc<Mutex<Vec<Ask>>>,
 }
 
@@ -308,7 +311,7 @@ fn link_id(d: &DeviceId) -> Option<orbiters_link::DeviceId> {
 struct LinkSide {
     bg: Arc<Background>,
     roster: Arc<Roster>,
-    records: Arc<Mutex<Vec<(orbiters_link::DeviceId, Vec<u8>, u64)>>>,
+    records: Records,
     asks: Arc<Mutex<Vec<Ask>>>,
     slot: Slot,
     epoch: Option<u32>,
@@ -716,8 +719,8 @@ impl Peer {
         let names = {
             let mut n = HashMap::new();
             for (k, s) in &engine.st.slots {
-                if let (Some(id), Some(r)) = (k.strip_prefix("device/"), s.record.as_ref()) {
-                    n.insert(id.to_string(), r.body["name"].as_str().unwrap_or("").to_string());
+                if let (true, Some(r)) = (k.starts_with("device/"), s.record.as_ref()) {
+                    n.insert(r.source.clone(), r.body["name"].as_str().unwrap_or("").to_string());
                 }
             }
             n
@@ -828,7 +831,9 @@ impl Peer {
             if id == me {
                 continue;
             }
-            let Some(slot) = self.engine.st.slots.get(&format!("{}/{id}", orbiters_pictures::wire::POINTER_KIND)) else { continue };
+            // Slots are keyed by the item's keyed id, not by what it is about: the pointer this device published about itself.
+            let prefix = format!("{}/", orbiters_pictures::wire::POINTER_KIND);
+            let Some(slot) = self.engine.st.slots.iter().filter(|(k, _)| k.starts_with(&prefix)).map(|(_, s)| s).find(|s| s.record.as_ref().is_some_and(|r| r.source == id)) else { continue };
             let Some(r) = slot.record.as_ref().filter(|r| !r.deleted && slot.writer == Some(peer)) else { continue };
             let (Some(g), Some(n)) = (r.body["g"].as_u64(), r.body["n"].as_u64()) else { continue };
             if !p.remote.lock().unwrap().behind(peer.as_bytes(), g, n) {

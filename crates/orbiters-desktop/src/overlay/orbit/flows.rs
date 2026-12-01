@@ -352,12 +352,20 @@ impl Person {
 
     /// Points at what does `action`, presses and lets go, with turns between as a hand takes them.
     fn press(&mut self, action: Action) -> super::Pressed {
-        if self.panels.stage.async_pages { self.turns_until("the displayed control", |p| p.find(action).is_some()); }
-        // In a headset the wing's Ask N4N0 is Fast walk since batch 1201 C: Ask N4N0 is reached from All tools, as a person does.
-        if action == Action::Talk && self.find(action).is_none() && self.find(Action::All).is_some() {
+        // In a headset the wing's Ask N4N0 is Fast walk since batch 1201 C: Ask N4N0 is All tools' tile or the head's tab there, whose press is
+        // this same one (the press a test meant from the wing); its switch is reached on All tools, as a person does.
+        if action == Action::Talk && self.find(action).is_none() {
+            let mut out = super::Pressed::default();
+            let snap = self.snap.clone();
+            self.panels.act(action, &snap, &mut out);
+            self.turn();
+            return out;
+        }
+        if action == Action::AssistantSwitch && self.find(action).is_none() && self.find(Action::All).is_some() {
             self.press(Action::All);
             self.turns(2);
         }
+        if self.panels.stage.async_pages { self.turns_until("the displayed control", |p| p.find(action).is_some()); }
         let (part, at) = self.find(action).unwrap_or_else(|| panic!("nothing does {action:?}"));
         self.panels.hover(Some((part, at)));
         self.turn();
@@ -3854,7 +3862,8 @@ fn ask_n4n0_s_switch_turns_the_assistant_off_and_its_page_on_again() {
     person.press(Action::AssistantSwitch);
     assert!(heard.said().iter().any(|c| c.contains("Assistant") && c.contains("false")), "asked of N4N0: {:?}", heard.said());
     assert!(person.panels.facts.assistant_off, "off at once, before the settings say it");
-    assert_eq!(person.panels.facts.sheet, None, "the switch opens nothing");
+    // (In a headset the switch is All tools' since batch 1201 C: what is open stays, Ask N4N0's page does not open.)
+    assert_ne!(person.panels.facts.sheet, Some(Sheet::Talk), "the switch opens nothing");
     // N4N0 saved it: still off, and it stays so.
     set(&mut person, false);
     assert!(person.panels.facts.assistant_off);

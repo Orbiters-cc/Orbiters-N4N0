@@ -221,27 +221,76 @@ pub mod files {
         let _ = o;
     }
 
-    /// An exclusive lock on `path` (made private if missing, never truncated, never through a link), held while the file is.
+    /// How long a writer waits for the lock of a file another one holds (review H2-L): then a clear, retryable error.
+    pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// An exclusive lock on `path`, held while the file is: [`lock_within`] [`LOCK_WAIT`].
     pub fn lock(path: &Path) -> io::Result<File> {
+        lock_within(path, LOCK_WAIT)
+    }
+
+    /// An exclusive lock on `path` (review H2-L): the lock file made private if missing, never truncated, opened without
+    /// following a link and without waiting for anything (a FIFO there is refused, not waited on), checked to be a regular file;
+    /// the lock taken without blocking, tried again until `wait` has passed, then `WouldBlock` ("busy: try again"). On Unix the
+    /// name must still be that very file once locked (a lock file replaced meanwhile would let a second writer in): checked.
+    pub fn lock_within(path: &Path, wait: std::time::Duration) -> io::Result<File> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let mut o = OpenOptions::new();
-        o.create(true).truncate(false).write(true);
-        private(&mut o);
-        let f = o.open(path)?;
-        f.lock()?;
-        Ok(f)
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            let mut o = OpenOptions::new();
+            o.create(true).truncate(false).write(true);
+            private(&mut o);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+            let f = o.open(path).map_err(|e| match e.raw_os_error() {
+                #[cfg(unix)]
+                Some(libc::ENXIO) | Some(libc::ELOOP) => io::Error::new(io::ErrorKind::InvalidData, "the lock file is not a regular file"), // i18n: not shown (the log)
+                _ => e,
+            })?;
+            if !f.metadata()?.is_file() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "the lock file is not a regular file")); // i18n: not shown (the log)
+            }
+            match f.try_lock() {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt as _;
+                        let (held, named) = (f.metadata()?, std::fs::symlink_metadata(path));
+                        if !named.is_ok_and(|n| n.dev() == held.dev() && n.ino() == held.ino()) {
+                            // Replaced while it was being locked: taken again by its name.
+                            if std::time::Instant::now() >= deadline {
+                                return Err(io::Error::new(io::ErrorKind::WouldBlock, "the lock file keeps changing: try again")); // i18n: not shown (the log)
+                            }
+                            continue;
+                        }
+                    }
+                    return Ok(f);
+                }
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(25)),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock, format!("{} is held by another program: try again", path.display()))); // i18n: not shown (the log)
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(e),
+            }
+        }
+    }
+
+    /// A random name beside `path` (`.<name>.<tag>.<random>`), for a temporary file or an earlier version kept aside.
+    pub(crate) fn beside(path: &Path, tag: &str) -> io::Result<PathBuf> {
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let mut r = [0u8; 8];
+        super::random(&mut r).map_err(|e| io::Error::other(e.to_string()))?;
+        Ok(path.with_file_name(format!(".{name}.{tag}.{:016x}", u64::from_le_bytes(r))))
     }
 
     /// A temporary file of this call's own beside `path`: created new and private under a random name (another one on a
     /// collision), so it is never someone else's file and never reached through a link planted there.
+    #[cfg(not(unix))]
     fn own_temp(path: &Path) -> io::Result<(PathBuf, File)> {
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         for _ in 0..32 {
-            let mut r = [0u8; 8];
-            super::random(&mut r).map_err(|e| io::Error::other(e.to_string()))?;
-            let tmp = path.with_file_name(format!(".{name}.{:016x}.tmp", u64::from_le_bytes(r)));
+            let tmp = beside(path, "tmp")?;
             let mut o = OpenOptions::new();
             o.write(true).create_new(true);
             private(&mut o);
@@ -254,6 +303,7 @@ pub mod files {
         Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free temporary name")) // i18n: not shown (the log)
     }
 
+    #[cfg(not(unix))]
     fn fill(tmp: &Path, mut f: File, bytes: &[u8]) -> io::Result<()> {
         let written = f.write_all(bytes).and_then(|()| f.sync_all());
         drop(f);
@@ -264,36 +314,125 @@ pub mod files {
     }
 
     /// The folder of `path` synced, so that a name just published survives a power cut (Unix; Windows' rename is durable).
-    fn sync_dir(path: &Path) -> io::Result<()> {
+    /// Best effort AFTER a publication: the name is there whatever it says (review H2-R: never reported as not written).
+    #[cfg(not(unix))]
+    fn sync_dir(path: &Path) {
         #[cfg(unix)]
         if let Some(dir) = path.parent() {
-            File::open(dir)?.sync_all()?;
+            let _ = File::open(dir).and_then(|d| d.sync_all());
         }
         let _ = path;
-        Ok(())
     }
 
     /// Publishes `bytes` at `path` only where nothing is (a hard link of a whole private file): `AlreadyExists` when anything is
-    /// there, which is never replaced. A filesystem without hard links refuses (no weaker fallback).
+    /// there, which is never replaced. A filesystem without hard links refuses (no weaker fallback). On Unix the temporary file
+    /// and the link are made relative to the folder opened once (review H2 K03: no name resolved again in between).
     pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let (tmp, f) = own_temp(path)?;
-        fill(&tmp, f, bytes)?;
-        let published = std::fs::hard_link(&tmp, path);
-        let _ = std::fs::remove_file(&tmp);
-        published?;
-        sync_dir(path)
+        #[cfg(unix)]
+        {
+            write_new_at(path, bytes)
+        }
+        #[cfg(not(unix))]
+        {
+            let (tmp, f) = own_temp(path)?;
+            fill(&tmp, f, bytes)?;
+            let published = std::fs::hard_link(&tmp, path);
+            let _ = std::fs::remove_file(&tmp);
+            published?;
+            sync_dir(path);
+            Ok(())
+        }
     }
 
-    /// Replaces `path` with `bytes` whole: a crash leaves the old file or the new one.
-    pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let (tmp, f) = own_temp(path)?;
-        fill(&tmp, f, bytes)?;
-        if let Err(e) = std::fs::rename(&tmp, path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
+    #[cfg(unix)]
+    fn write_new_at(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        use std::os::unix::io::{AsRawFd as _, FromRawFd as _};
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let d = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC).open(dir)?;
+        let c = |p: &Path| std::ffi::CString::new(p.file_name().unwrap_or_default().as_bytes()).map_err(|_| io::Error::other("a name with NUL")); // i18n: not shown (the log)
+        let name = c(path)?;
+        for _ in 0..32 {
+            let tmp = c(&beside(path, "tmp")?)?;
+            // SAFETY: a valid folder descriptor and a NUL-terminated name; the descriptor returned is owned by the File below.
+            let fd = unsafe { libc::openat(d.as_raw_fd(), tmp.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600 as libc::c_uint) };
+            if fd < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    continue;
+                }
+                return Err(e);
+            }
+            // SAFETY: just opened, owned by nothing else.
+            let mut f = unsafe { File::from_raw_fd(fd) };
+            // SAFETY: the same folder descriptor and two NUL-terminated names (the temporary file is this call's own).
+            let unlink = || unsafe { libc::unlinkat(d.as_raw_fd(), tmp.as_ptr(), 0) };
+            if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+                unlink();
+                return Err(e);
+            }
+            drop(f);
+            // SAFETY: as above.
+            let linked = unsafe { libc::linkat(d.as_raw_fd(), tmp.as_ptr(), d.as_raw_fd(), name.as_ptr(), 0) };
+            let linked = if linked == 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
+            unlink();
+            linked?;
+            let _ = d.sync_all();
+            return Ok(());
         }
-        sync_dir(path)
+        Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free temporary name")) // i18n: not shown (the log)
     }
+
+    /// Moves `from` to `to` only where nothing is (one system operation that refuses an existing name: Linux
+    /// `renameat2(RENAME_NOREPLACE)`, macOS `renamex_np(RENAME_EXCL)`, Windows `MoveFileExW` without replacing). No fallback.
+    pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::other("a path with NUL")); // i18n: not shown (the log)
+            let (f, t) = (c(from)?, c(to)?);
+            #[cfg(target_os = "linux")]
+            // SAFETY: two NUL-terminated paths.
+            let r = unsafe { libc::renameat2(libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) };
+            #[cfg(target_os = "macos")]
+            // SAFETY: two NUL-terminated paths.
+            let r = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
+            if r == 0 {
+                return Ok(());
+            }
+            Err(io::Error::last_os_error())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt as _;
+            let w = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+            let (f, t) = (w(from), w(to));
+            // SAFETY: two NUL-terminated wide paths that live for the call; no flag: an existing `to` is refused.
+            unsafe { windows::Win32::Storage::FileSystem::MoveFileExW(windows::core::PCWSTR(f.as_ptr()), windows::core::PCWSTR(t.as_ptr()), windows::Win32::Storage::FileSystem::MOVE_FILE_FLAGS(0)) }
+                .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            let _ = (from, to);
+            Err(io::Error::new(io::ErrorKind::Unsupported, "no rename that refuses an existing name here")) // i18n: not shown (the log)
+        }
+    }
+
+    /// Tests: called between the moment a writer judged the version it took out of place and its publication — where another
+    /// program (one that does not take the lock) can put something at the name.
+    #[cfg(test)]
+    pub(crate) static AT_COMMIT: std::sync::Mutex<Option<Box<dyn Fn(&Path) + Send>>> = std::sync::Mutex::new(None);
+
+    #[cfg(test)]
+    pub(crate) fn at_commit(path: &Path) {
+        if let Some(hook) = AT_COMMIT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            hook(path);
+        }
+    }
+
+    #[cfg(not(test))]
+    pub(crate) fn at_commit(_: &Path) {}
 
     /// The bytes of the regular file `path`: `None` only when there is nothing at that name; a link (even a dangling one), a
     /// folder or a special file is an error, never "none".
@@ -343,7 +482,8 @@ pub mod files {
         use std::os::unix::ffi::OsStrExt as _;
         use std::os::unix::fs::MetadataExt as _;
         use std::os::unix::io::{AsRawFd as _, FromRawFd as _};
-        let denied = |why: &str| io::Error::new(io::ErrorKind::PermissionDenied, why.to_string());
+        // Refused by the rules (`InvalidInput`), told apart from the system refusing to open it (`PermissionDenied`: asked again).
+        let denied = |why: &str| io::Error::new(io::ErrorKind::InvalidInput, why.to_string());
         // SAFETY: geteuid has no preconditions.
         let me = unsafe { libc::geteuid() };
         let d = match open_private_dir(path) {
@@ -384,7 +524,7 @@ pub mod files {
         let d = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC).open(dir)?;
         let dm = d.metadata()?;
         if (dm.uid() != me && dm.uid() != 0) || dm.mode() & 0o022 != 0 {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the key's folder can be changed by other users")); // i18n: not shown (the log)
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "the key's folder can be changed by other users")); // i18n: not shown (the log)
         }
         Ok(d)
     }
@@ -476,7 +616,7 @@ impl KeyHolder for FileHolder {
     fn get(&self) -> Result<Option<Zeroizing<[u8; 32]>>, StoreError> {
         match files::read_private_key(&self.path) {
             Ok(key) => Ok(key),
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(StoreError::Refused(format!("{}: {e}", self.path.display()))), // i18n: not shown (the log)
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => Err(StoreError::Refused(format!("{}: {e}", self.path.display()))), // i18n: not shown (the log)
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Err(StoreError::Damaged(format!("{}: {e}", self.path.display()))), // i18n: not shown (the log)
             Err(e) => Err(StoreError::Locked(format!("{}: {e}", self.path.display()))), // i18n: not shown (the log)
         }
@@ -487,6 +627,9 @@ impl KeyHolder for FileHolder {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
+        // A key is made only in a folder no one else can change (review H2 K03).
+        #[cfg(unix)]
+        files::private_dir(&self.path).map_err(|e| StoreError::Refused(format!("{}: {e}", self.path.display())))?; // i18n: not shown (the log)
         match files::write_new(&self.path, key) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
@@ -816,7 +959,7 @@ pub enum Choice {
 /// The Linux choice (review K04): what was chosen stays, and must agree with the store the devices' files there name; with
 /// nothing remembered, those files decide; on a fresh install, the Secret Service when it can keep a key now, the file when
 /// there is none or it cannot ask anyone (headless) — never the file because the person said no to the keyring.
-pub fn choose(remembered: Option<Kind>, files: &[Kind], secret_service: Result<(), StoreError>) -> Choice {
+pub fn choose(remembered: Option<Kind>, files: &[Kind], secret_service: Result<(), StoreError>, headless: bool) -> Choice {
     let linux = |k: Kind| matches!(k, Kind::SecretService | Kind::File);
     if let Some(bad) = remembered.into_iter().chain(files.iter().copied()).find(|k| !linux(*k)) {
         return Choice::Refuse(format!("{} is not a store of this system", bad.name())); // i18n: not shown (the log)
@@ -833,6 +976,9 @@ pub fn choose(remembered: Option<Kind>, files: &[Kind], secret_service: Result<(
         (Some(kind), _) => Choice::Use(kind, remember),
         (None, Ok(())) => Choice::Use(Kind::SecretService, true),
         (None, Err(StoreError::Refused(why))) => Choice::Refuse(format!("the keyring was declined: {why}")), // i18n: not shown (the log)
+        (None, Err(StoreError::Damaged(why))) => Choice::Refuse(format!("the keyring holds something unusable: {why}")), // i18n: not shown (the log)
+        // A locked keyring on a desktop (its question unanswered, timed out): not a reason to choose the file (review H2 K04).
+        (None, Err(StoreError::Locked(_))) if !headless => Choice::Wait(Kind::SecretService),
         // No keyring here, or one that cannot ask anybody (a headless computer): the file, remembered from then on.
         (None, Err(_)) => Choice::Use(Kind::File, true),
     }
@@ -840,24 +986,57 @@ pub fn choose(remembered: Option<Kind>, files: &[Kind], secret_service: Result<(
 
 /// The stores the devices' files in `dir` name on their first line.
 #[cfg(any(test, target_os = "linux"))]
-fn kinds_of_files(dir: &Path) -> Vec<Kind> {
+fn kinds_of_files(dir: &Path) -> Result<Vec<Kind>, String> {
+    // Every devices file's first line, read whole through a regular file opened without following a link or waiting (a FIFO
+    // there is refused, not waited on). The folder that cannot be listed, a file that cannot be read whole, or a first line that
+    // names no store: indeterminate, an error — never "no evidence" (review H2 K04).
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    let mut kinds = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        if !entry.file_name().to_str().is_some_and(|n| n.starts_with("devices-v2-") && n.ends_with(".bin")) {
+            continue;
+        }
+        let kind = first_line_kind(&entry.path()).map_err(|e| format!("{}: {e}", entry.path().display()))?;
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    Ok(kinds)
+}
+
+/// The store a sealed file's first line names (`Orbiters keystore 1 <store>`), read whole, at most 64 bytes.
+#[cfg(any(test, target_os = "linux"))]
+fn first_line_kind(path: &Path) -> std::io::Result<Kind> {
     use std::io::Read as _;
-    let mut kinds: Vec<Kind> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("devices-v2-") && n.ends_with(".bin")))
-        .filter_map(|e| {
-            let mut head = [0u8; 64];
-            let n = std::fs::File::open(e.path()).and_then(|mut f| f.read(&mut head)).ok()?;
-            // Only the first line is text: the sealed bytes after it are not (a Pi run found the whole read refused as UTF-8).
-            let line = head[..n].split(|b| *b == b'\n').next()?;
-            let line = std::str::from_utf8(line).ok()?.to_string();
-            Kind::from_name(line.strip_prefix("Orbiters keystore 1 ")?)
-        })
-        .collect();
-    kinds.dedup();
-    kinds
+    let bad = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_string());
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    let mut f = o.open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(bad("not a regular file")); // i18n: not shown (the log)
+    }
+    let mut head = [0u8; 64];
+    let mut n = 0;
+    loop {
+        if let Some(end) = head[..n].iter().position(|b| *b == b'\n') {
+            let line = std::str::from_utf8(&head[..end]).map_err(|_| bad("a first line that is not text"))?; // i18n: not shown (the log)
+            return line.strip_prefix("Orbiters keystore 1 ").and_then(Kind::from_name).ok_or_else(|| bad("a first line that names no store")); // i18n: not shown (the log)
+        }
+        if n == head.len() {
+            return Err(bad("no first line")); // i18n: not shown (the log)
+        }
+        match f.read(&mut head[n..])? {
+            0 => return Err(bad("cut short before its first line ends")), // i18n: not shown (the log)
+            k => n += k,
+        }
+    }
 }
 
 /// A short tag of a settings folder (the Secret Service item's attribute): a test's folder never meets the app's.
@@ -903,11 +1082,12 @@ pub fn for_devices(dir: &Path) -> Result<Arc<dyn KeyStore>, StoreError> {
             Err(e) => return Err(StoreError::Locked(format!("{}: {e}", marker.display()))), // i18n: not shown (the log)
         };
         let holder = secret_service();
-        let evidence = kinds_of_files(dir);
+        // Evidence that cannot be read whole is no evidence to choose by (review H2 K04): asked again later.
+        let evidence = kinds_of_files(dir).map_err(|why| StoreError::Locked(format!("the devices' files here cannot be judged now: {why}")))?; // i18n: not shown (the log)
         let known = remembered.or(evidence.first().copied());
         // Whether the Secret Service can keep a key now (a locked one is asked only on a desktop).
         let probe = if known.is_none() || known == Some(Kind::SecretService) { holder.usable() } else { Ok(()) };
-        match choose(remembered, &evidence, probe) {
+        match choose(remembered, &evidence, probe, !holder.may_prompt) {
             Choice::Wait(kind) => Err(StoreError::Locked(format!("the store chosen here ({}) does not answer now", kind.name()))), // i18n: not shown (the log)
             Choice::Refuse(why) => Err(StoreError::Refused(why)),
             Choice::Use(kind, remember) => {
@@ -997,17 +1177,65 @@ fn lock_of(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.lock"))
 }
 
-/// What the file `path` sealed through `store` holds, and the version read: `Ok(None)` only when there is no file at all; `Err`
-/// when anything is there that cannot be authenticated (locked, another store or key, a link, damaged) — never "none".
+/// The earlier versions of `path` kept aside by a replacement or a removal that did not finish (a crash in its middle).
+fn kept_aside(path: &Path) -> Vec<PathBuf> {
+    let Some((dir, name)) = path.parent().zip(path.file_name()) else { return Vec::new() };
+    let prefix = format!(".{}.prev.", name.to_string_lossy());
+    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix))).collect()
+}
+
+/// What the file `path` sealed through `store` holds, and the version read: `Ok(None)` only when there is no file at all and
+/// nothing kept aside; `Err` when anything is there that cannot be authenticated (locked, another store or key, a link,
+/// damaged) — never "none". A replacement a crash cut after it took the file out of place is finished first: the one version
+/// kept aside goes back to its name (several: an error naming them).
 pub fn read<T: serde::de::DeserializeOwned>(store: &dyn KeyStore, path: &Path, label: &[u8]) -> anyhow::Result<Option<(T, Seen)>> {
-    let Some(bytes) = files::read_regular(path)? else { return Ok(None) };
+    let bytes = match files::read_regular(path)? {
+        Some(bytes) => bytes,
+        None => {
+            if kept_aside(path).is_empty() {
+                return Ok(None);
+            }
+            let _held = files::lock(&lock_of(path))?;
+            match (files::read_regular(path)?, kept_aside(path).as_slice()) {
+                (Some(bytes), _) => bytes,
+                (None, []) => return Ok(None),
+                (None, [one]) => {
+                    files::rename_new(one, path)?;
+                    files::read_regular(path)?.ok_or_else(|| anyhow::anyhow!("{} went away again", path.display()))? // i18n: not shown (the log)
+                }
+                (None, several) => anyhow::bail!("{} is missing and {} earlier versions are kept beside it: left as they are", path.display(), several.len()), // i18n: not shown (the log)
+            }
+        }
+    };
     let plain = decode(store, path, &bytes, label)?;
     Ok(Some((serde_json::from_slice(&plain)?, seen_of(&bytes))))
 }
 
+/// Takes the file at `path` out of place (one rename to a name of its own), then judges THAT file — whatever another program
+/// does at `path` from then on cannot be mixed up with it (review H2 K01). `Ok(Some(aside))`: it was the version `seen`;
+/// `Ok(None)`: nothing was there. Otherwise it is put back where it was (never over anything newer: then it stays kept aside,
+/// and the error names it) and an error says the file changed.
+fn take_out(path: &Path, seen: Seen) -> anyhow::Result<Option<PathBuf>> {
+    let aside = files::beside(path, "prev")?;
+    match files::rename_new(path, &aside) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    let judged = files::read_regular(&aside).ok().flatten().map(|b| seen_of(&b));
+    if judged == Some(seen) {
+        return Ok(Some(aside));
+    }
+    match files::rename_new(&aside, path) {
+        Ok(()) => anyhow::bail!("{} changed since it was read (restored or replaced): left as it is", path.display()), // i18n: not shown (the log)
+        Err(_) => anyhow::bail!("{} changed since it was read; the version found is kept at {}", path.display(), aside.display()), // i18n: not shown (the log)
+    }
+}
+
 /// Writes `value` sealed through `store`, whole or not at all, and returns the version written. `seen` is the version this
 /// writer authenticated: `None` creates the file and fails if anything is there; `Some` replaces it only while it is still that
-/// version. Under a lock every writer of the file takes, so the check and the replacement are one step for them.
+/// version — taken out of place first and judged there, the new one published only where nothing is (whatever another program
+/// put at the name meanwhile stays, and so does the version taken out, kept aside). Under a lock cooperating writers take.
 pub fn write<T: serde::Serialize>(store: &dyn KeyStore, path: &Path, value: &T, label: &[u8], seen: Option<Seen>) -> anyhow::Result<Seen> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -1015,25 +1243,41 @@ pub fn write<T: serde::Serialize>(store: &dyn KeyStore, path: &Path, value: &T, 
     let plain = Zeroizing::new(serde_json::to_vec(value)?);
     let bytes = encode(store, &plain, label)?;
     let _held = files::lock(&lock_of(path))?;
-    let now = files::read_regular(path)?.map(|b| seen_of(&b));
-    match (seen, now) {
-        (None, None) => files::write_new(path, &bytes)?,
-        (Some(s), Some(n)) if s == n => files::replace(path, &bytes)?,
-        (None, Some(_)) => anyhow::bail!("{} exists and was not read by this writer: left as it is", path.display()), // i18n: not shown (the log)
-        (Some(_), None) => anyhow::bail!("{} went away since it was read: not made again", path.display()), // i18n: not shown (the log)
-        (Some(_), Some(_)) => anyhow::bail!("{} changed since it was read (restored or replaced): left as it is", path.display()), // i18n: not shown (the log)
+    anyhow::ensure!(kept_aside(path).is_empty() || files::read_regular(path)?.is_some(), "{} is missing and earlier versions are kept beside it: read it again first", path.display()); // i18n: not shown (the log)
+    let Some(seen) = seen else {
+        return match files::write_new(path, &bytes) {
+            Ok(()) => Ok(seen_of(&bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => anyhow::bail!("{} exists and was not read by this writer: left as it is", path.display()), // i18n: not shown (the log)
+            Err(e) => Err(e.into()),
+        };
+    };
+    let Some(aside) = take_out(path, seen)? else { anyhow::bail!("{} went away since it was read: not made again", path.display()) }; // i18n: not shown (the log)
+    files::at_commit(path);
+    match files::write_new(path, &bytes) {
+        Ok(()) => {
+            // The version replaced was verified ours: it goes.
+            let _ = std::fs::remove_file(&aside);
+            Ok(seen_of(&bytes))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            anyhow::bail!("{} was put back by another program while it was being written: left as it is; this writer's previous version is kept at {}", path.display(), aside.display()) // i18n: not shown (the log)
+        }
+        Err(e) => {
+            // Not written: the version taken out goes back (where nothing is).
+            let _ = files::rename_new(&aside, path);
+            Err(e.into())
+        }
     }
-    Ok(seen_of(&bytes))
 }
 
-/// Removes `path` only while it is still the version `seen` (review K09): a file swapped in meanwhile is left as it is.
+/// Removes `path` only while it is still the version `seen` (review K09, H2 K01): taken out of place and judged there first; a
+/// file swapped in meanwhile is put back (or kept aside, never deleted).
 pub fn remove(path: &Path, seen: Seen) -> anyhow::Result<()> {
     let _held = files::lock(&lock_of(path))?;
-    match files::read_regular(path)? {
-        None => Ok(()),
-        Some(b) if seen_of(&b) == seen => Ok(std::fs::remove_file(path)?),
-        Some(_) => anyhow::bail!("{} changed since it was read: not removed", path.display()), // i18n: not shown (the log)
+    if let Some(aside) = take_out(path, seen)? {
+        std::fs::remove_file(aside)?;
     }
+    Ok(())
 }
 
 /// One real round trip through `store`: seal, open, a wrong label refused, a tampered text refused. What the test peer's
@@ -1316,19 +1560,20 @@ mod tests {
     fn the_linux_choice_stays_with_what_was_chosen() {
         let no = || Err(StoreError::Unavailable("no bus".into()));
         let (ss, file) = (Kind::SecretService, Kind::File);
-        assert_eq!(choose(None, &[], Ok(())), Choice::Use(ss, true));
-        assert_eq!(choose(None, &[], no()), Choice::Use(file, true));
-        assert_eq!(choose(None, &[], Err(StoreError::Locked("x".into()))), Choice::Use(file, true), "headless: the file");
-        assert!(matches!(choose(None, &[], Err(StoreError::Refused("no".into()))), Choice::Refuse(_)), "declined: never the file");
-        assert_eq!(choose(Some(ss), &[], Ok(())), Choice::Use(ss, false));
-        assert_eq!(choose(Some(ss), &[], no()), Choice::Wait(ss), "never the file instead");
-        assert_eq!(choose(Some(file), &[], Ok(())), Choice::Use(file, false), "a Secret Service appearing later changes nothing");
+        let h = true; // headless
+        assert_eq!(choose(None, &[], Ok(()), h), Choice::Use(ss, true));
+        assert_eq!(choose(None, &[], no(), h), Choice::Use(file, true));
+        assert_eq!(choose(None, &[], Err(StoreError::Locked("x".into())), h), Choice::Use(file, true), "headless: the file");
+        assert!(matches!(choose(None, &[], Err(StoreError::Refused("no".into())), h), Choice::Refuse(_)), "declined: never the file");
+        assert_eq!(choose(Some(ss), &[], Ok(()), h), Choice::Use(ss, false));
+        assert_eq!(choose(Some(ss), &[], no(), h), Choice::Wait(ss), "never the file instead");
+        assert_eq!(choose(Some(file), &[], Ok(()), h), Choice::Use(file, false), "a Secret Service appearing later changes nothing");
         // The marker lost (a restore without it) during a keyring outage: the files say which, and it waits.
-        assert_eq!(choose(None, &[ss], no()), Choice::Wait(ss));
-        assert_eq!(choose(None, &[file], Ok(())), Choice::Use(file, true));
-        assert!(matches!(choose(None, &[ss, file], Ok(())), Choice::Refuse(_)), "files of two stores");
-        assert!(matches!(choose(Some(file), &[ss], Ok(())), Choice::Refuse(_)), "a marker the files contradict");
-        assert!(matches!(choose(Some(Kind::Keychain), &[], Ok(())), Choice::Refuse(_)), "not a Linux store");
+        assert_eq!(choose(None, &[ss], no(), h), Choice::Wait(ss));
+        assert_eq!(choose(None, &[file], Ok(()), h), Choice::Use(file, true));
+        assert!(matches!(choose(None, &[ss, file], Ok(()), h), Choice::Refuse(_)), "files of two stores");
+        assert!(matches!(choose(Some(file), &[ss], Ok(()), h), Choice::Refuse(_)), "a marker the files contradict");
+        assert!(matches!(choose(Some(Kind::Keychain), &[], Ok(()), h), Choice::Refuse(_)), "not a Linux store");
         assert_eq!(Kind::from_name("secret-service\n"), Some(ss));
         assert_ne!(folder_tag(Path::new("/a")), folder_tag(Path::new("/b")));
         let dir = temp("kinds");
@@ -1336,7 +1581,86 @@ mod tests {
         std::fs::write(dir.join("devices-v2-production-1.bin"), [b"Orbiters keystore 1 file\n".as_slice(), &[0xff, 0xfe, 0x80, 0x00, 0xc3]].concat()).unwrap();
         std::fs::write(dir.join("devices-v2-notes-production-1.bin"), [b"Orbiters keystore 1 file\n".as_slice(), &[0x9f; 40]].concat()).unwrap();
         std::fs::write(dir.join("unrelated.bin"), b"Orbiters keystore 1 secret-service\n").unwrap();
-        assert_eq!(kinds_of_files(&dir), vec![file]);
+        assert_eq!(kinds_of_files(&dir).unwrap(), vec![file]);
+        // Review H2 K04: indeterminate evidence is an error, never "none" — a first line naming no store, a file cut short, a
+        // FIFO where a devices file should be (refused at once, not waited on).
+        std::fs::write(dir.join("devices-v2-production-2.bin"), [b"something else".as_slice(), &[10]].concat()).unwrap();
+        assert!(kinds_of_files(&dir).is_err(), "a first line naming no store");
+        std::fs::write(dir.join("devices-v2-production-2.bin"), b"Orbiters keystore 1 secret-ser").unwrap();
+        assert!(kinds_of_files(&dir).is_err(), "cut short");
+        std::fs::remove_file(dir.join("devices-v2-production-2.bin")).unwrap();
+        #[cfg(unix)]
+        {
+            let fifo = std::ffi::CString::new(dir.join("devices-v2-production-3.bin").to_string_lossy().as_bytes()).unwrap();
+            // SAFETY: a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            assert!(kinds_of_files(&dir).is_err(), "a FIFO");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        // A locked keyring on a desktop (its question unanswered) or a damaged one: never the file.
+        assert_eq!(choose(None, &[], Err(StoreError::Locked("x".into())), false), Choice::Wait(ss), "desktop, locked: wait");
+        assert!(matches!(choose(None, &[], Err(StoreError::Damaged("x".into())), true), Choice::Refuse(_)), "damaged: refused");
+    }
+
+    /// Review H2 K01: a program that does not take the lock puts a version back at the name right at the commit boundary (after
+    /// the writer judged what it found, before it publishes). Nothing is written over it, and the writer's previous version is
+    /// kept aside, never deleted. A crash between taking the file out of place and publishing is finished at the next read.
+    #[test]
+    fn a_version_put_back_at_the_moment_of_commit_is_never_written_over() {
+        let dir = temp("commit");
+        let path = dir.join("devices-v2-test.bin");
+        let store = Keyed::new(MemoryHolder::default());
+        let first = write(&store, &path, &serde_json::json!({ "n": 1 }), b"l", None).unwrap();
+        let ours = std::fs::read(&path).unwrap();
+        let p = path.clone();
+        *files::AT_COMMIT.lock().unwrap() = Some(Box::new(move |_| std::fs::write(&p, b"restored by another program").unwrap()));
+        let written = write(&store, &path, &serde_json::json!({ "n": 2 }), b"l", Some(first));
+        *files::AT_COMMIT.lock().unwrap() = None;
+        assert!(written.is_err(), "not published over what appeared");
+        assert_eq!(std::fs::read(&path).unwrap(), b"restored by another program", "left exactly as put back");
+        let aside = kept_aside(&path);
+        assert_eq!(aside.len(), 1);
+        assert_eq!(std::fs::read(&aside[0]).unwrap(), ours, "the writer's previous version kept aside");
+        // A crash right after the version was taken out of place: the name is empty, one version kept aside. Read finishes it.
+        std::fs::remove_file(&path).unwrap();
+        let (value, seen) = read::<serde_json::Value>(&store, &path, b"l").unwrap().expect("put back, not \"none\"");
+        assert_eq!((value["n"].as_i64(), seen), (Some(1), first));
+        assert!(kept_aside(&path).is_empty());
+        // Removal judges the very file it took out of place.
+        remove(&path, first).unwrap();
+        assert!(!path.exists() && kept_aside(&path).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review H2-L: a lock another holder keeps, or a damaged lock entry, never stops a writer for ever: a bounded wait, then a
+    /// clear error ("try again"); never a lock taken anyway.
+    #[test]
+    fn a_held_or_damaged_lock_gives_a_clear_error_in_bounded_time() {
+        let dir = temp("lock");
+        let path = dir.join(".x.lock");
+        let held = files::lock(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = path.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(files::lock_within(&p, std::time::Duration::from_millis(300)).map(|_| ()));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("an answer in bounded time");
+        assert_eq!(got.unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "busy: try again");
+        drop(held);
+        assert!(files::lock_within(&path, std::time::Duration::from_millis(300)).is_ok(), "free again");
+        #[cfg(unix)]
+        {
+            let fifo_path = dir.join(".fifo.lock");
+            let fifo = std::ffi::CString::new(fifo_path.to_string_lossy().as_bytes()).unwrap();
+            // SAFETY: a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(files::lock_within(&fifo_path, std::time::Duration::from_millis(300)).map(|_| ()));
+            });
+            let got = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("a FIFO is not waited on");
+            assert!(got.is_err(), "a FIFO is no lock");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

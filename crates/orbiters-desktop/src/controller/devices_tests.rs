@@ -1121,3 +1121,22 @@ fn another_account_s_file_or_a_broken_key_is_an_error_not_a_new_identity() {
     assert!(usable(file("production/42", "not-base64!"), "production/42").is_err(), "a key that does not decode");
     assert!(usable(file("production/42", &b64(&[1u8; 31])), "production/42").is_err(), "a key of another length");
 }
+
+/// Review H2-N: "Start again on this device" removes the earlier key's notes BEFORE a new key exists; when they cannot be
+/// removed, nothing is reset (the same key, the notes still there) and the person is told — never a new key with old notes.
+#[test]
+fn start_again_never_leaves_old_notes_for_the_new_key() {
+    let srv = MemServer::default();
+    let (mut a, _b) = two(&srv);
+    let account = format!("production/{MEMBER}");
+    assert!(a.ctl.devices_dismissed("bp_n1", a.ctl.devices_stamp()));
+    let before = a.actor.engine.id();
+    FAIL_NOTES.with(|f| f.set(true));
+    a.actor.act(Action::Forget);
+    FAIL_NOTES.with(|f| f.set(false));
+    assert_eq!(a.actor.engine.id(), before, "nothing reset while the old notes could not be removed");
+    assert_eq!(a.ctl.devices_notes_of(&account).unwrap().len(), 1, "the notes still there, for the same key");
+    a.actor.act(Action::Forget);
+    assert_ne!(a.actor.engine.id(), before, "reset once they could be removed");
+    assert!(a.ctl.devices_notes_of(&account).unwrap().is_empty());
+}

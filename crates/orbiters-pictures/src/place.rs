@@ -57,26 +57,173 @@ fn candidate(name: &str, n: u32) -> String {
     }
 }
 
+/// A destination folder, checked once by [`safe_dir`] and HELD from then on (review H2 B02): what is published goes into that
+/// very folder, whatever is done to the names on the way to it meanwhile. On Unix the folder is held open (reached component by
+/// component without following a link) and publication is relative to it; on Windows every folder from `base` down is held open
+/// without delete sharing, so none of them can be renamed, replaced or turned into a junction while it is held.
+pub struct Dest {
+    path: PathBuf,
+    #[cfg(unix)]
+    dir: std::fs::File,
+    #[cfg(windows)]
+    _chain: Vec<std::fs::File>,
+}
+
+impl std::ops::Deref for Dest {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for Dest {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
 /// `base`/`parts…`, each made if missing and checked: a real folder, not a link or a reparse point (a junction planted on
-/// the way would send what follows elsewhere). `base` itself must be a folder that is not a link.
-pub fn safe_dir(base: &Path, parts: &[&str]) -> io::Result<PathBuf> {
+/// the way would send what follows elsewhere). `base` itself must be a folder that is not a link. The result is held ([`Dest`]).
+pub fn safe_dir(base: &Path, parts: &[&str]) -> io::Result<Dest> {
     std::fs::create_dir_all(base)?;
     if fsx::is_link(base) || !base.is_dir() {
         return Err(io::Error::other("the destination is a link"));
     }
-    let mut at = base.to_path_buf();
-    for p in parts {
-        at.push(p);
-        match std::fs::create_dir(&at) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        use std::os::unix::io::{AsRawFd as _, FromRawFd as _};
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let mut dir = std::fs::OpenOptions::new().read(true).custom_flags(flags).open(base)?;
+        let mut at = base.to_path_buf();
+        for p in parts {
+            let name = std::ffi::CString::new(Path::new(p).as_os_str().as_bytes()).map_err(|_| io::Error::other("a name with NUL"))?;
+            // SAFETY: a valid folder descriptor and a NUL-terminated name.
+            if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o755) } != 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(e);
+                }
+            }
+            // SAFETY: as above; the descriptor returned is owned by the File below.
+            let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_RDONLY) };
+            if fd < 0 {
+                let e = io::Error::last_os_error();
+                return Err(if e.raw_os_error() == Some(libc::ELOOP) || e.raw_os_error() == Some(libc::ENOTDIR) { io::Error::other("a link on the way to the destination") } else { e });
+            }
+            // SAFETY: just opened, owned by nothing else.
+            dir = unsafe { std::fs::File::from_raw_fd(fd) };
+            at.push(p);
         }
-        if fsx::is_link(&at) || !std::fs::symlink_metadata(&at)?.is_dir() {
-            return Err(io::Error::other("a link on the way to the destination"));
+        Ok(Dest { path: at, dir })
+    }
+    #[cfg(not(unix))]
+    {
+        let mut chain = vec![hold(base)?];
+        let mut at = base.to_path_buf();
+        for p in parts {
+            at.push(p);
+            match std::fs::create_dir(&at) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+            if fsx::is_link(&at) || !std::fs::symlink_metadata(&at)?.is_dir() {
+                return Err(io::Error::other("a link on the way to the destination"));
+            }
+            chain.push(hold(&at)?);
+        }
+        #[cfg(windows)]
+        return Ok(Dest { path: at, _chain: chain });
+        #[cfg(not(windows))]
+        {
+            drop(chain);
+            Ok(Dest { path: at })
         }
     }
-    Ok(at)
+}
+
+/// A folder held open so that it cannot be renamed, deleted or replaced while it is (no delete sharing), refused when it is a
+/// reparse point (a junction or a link).
+#[cfg(windows)]
+fn hold(dir: &Path) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir)?;
+    let m = f.metadata()?;
+    if !m.is_dir() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::other("a link on the way to the destination"));
+    }
+    Ok(f)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn hold(_dir: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+impl Dest {
+    /// Its path (as it was when checked).
+    pub fn as_path(&self) -> &Path {
+        &self.path
+    }
+
+    /// A hard link of `src` as `name` in this very folder, only where nothing is (`AlreadyExists` otherwise).
+    pub fn link_new(&self, src: &Path, name: &str) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            let (s, n) = (cstr(src)?, cstr(Path::new(name))?);
+            use std::os::unix::io::AsRawFd as _;
+            // SAFETY: a NUL-terminated source path, this folder's descriptor and a NUL-terminated name.
+            if unsafe { libc::linkat(libc::AT_FDCWD, s.as_ptr(), self.dir.as_raw_fd(), n.as_ptr(), 0) } == 0 {
+                return Ok(());
+            }
+            Err(io::Error::last_os_error())
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::hard_link(src, self.path.join(name))
+        }
+    }
+
+    /// Moves `src` (a file or a folder) to `name` in this very folder, only where nothing is (one system operation that refuses
+    /// an existing name; no fallback).
+    pub fn rename_new(&self, src: &Path, name: &str) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use std::os::unix::io::AsRawFd as _;
+            let (s, n) = (cstr(src)?, cstr(Path::new(name))?);
+            #[cfg(target_os = "linux")]
+            // SAFETY: a NUL-terminated source path, this folder's descriptor and a NUL-terminated name.
+            let r = unsafe { libc::renameat2(libc::AT_FDCWD, s.as_ptr(), self.dir.as_raw_fd(), n.as_ptr(), libc::RENAME_NOREPLACE) };
+            #[cfg(target_os = "macos")]
+            // SAFETY: as above.
+            let r = unsafe { libc::renameatx_np(libc::AT_FDCWD, s.as_ptr(), self.dir.as_raw_fd(), n.as_ptr(), libc::RENAME_EXCL) };
+            if r == 0 {
+                return Ok(());
+            }
+            Err(io::Error::last_os_error())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            fsx::rename_new(src, &self.path.join(name))
+        }
+    }
+}
+
+#[cfg(unix)]
+fn cstr(p: &Path) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt as _;
+    std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::other("a path with NUL"))
 }
 
 /// Makes `dst` hold `src`'s bytes: a hard link where the disk allows, else a copy into a file made new. Never replaces
@@ -105,7 +252,7 @@ pub fn link_or_copy_new(src: &Path, dst: &Path) -> io::Result<()> {
 /// name ([`fsx::rename_new`], review B02): nothing there is ever replaced. The staging folder goes whatever happens; the source
 /// is left where it is.
 #[allow(clippy::too_many_arguments)]
-pub fn publish_file(db: &Arc<Db>, src: &Path, staging_parent: &Path, dir: &Path, name: &str, id: &Id, stop: &dyn Fn() -> bool, commit: &dyn Fn() -> bool) -> io::Result<PathBuf> {
+pub fn publish_file(db: &Arc<Db>, src: &Path, staging_parent: &Path, dir: &Dest, name: &str, id: &Id, stop: &dyn Fn() -> bool, commit: &dyn Fn() -> bool) -> io::Result<PathBuf> {
     let staging = Staging::new(db, staging_parent)?;
     let staged = staging.path.join("file");
     if std::fs::hard_link(src, &staged).is_err() && !fsx::copy_new_stop(src, &staged, stop)? {
@@ -118,14 +265,16 @@ pub fn publish_file(db: &Arc<Db>, src: &Path, staging_parent: &Path, dir: &Path,
         if stop() || !commit() {
             return Err(io::Error::other("no longer current"));
         }
-        let to = dir.join(candidate(name, n));
+        let leaf = candidate(name, n);
+        let to = dir.join(&leaf);
         if std::fs::symlink_metadata(&to).is_ok() {
             continue;
         }
-        match std::fs::hard_link(&staged, &to) {
+        // Into the folder held since it was checked (review H2 B02), never over anything.
+        match dir.link_new(&staged, &leaf) {
             Ok(()) => return Ok(to),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(_) => match fsx::rename_new(&staged, &to) {
+            Err(_) => match dir.rename_new(&staged, &leaf) {
                 Ok(()) => return Ok(to),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
@@ -149,6 +298,8 @@ pub struct Staging {
     pub path: PathBuf,
     token: String,
     db: Arc<Db>,
+    /// Its rows stay (the next start finishes what is left: review H2-R).
+    keep_rows: bool,
 }
 
 impl Staging {
@@ -167,7 +318,7 @@ impl Staging {
             std::fs::write(path.join(STAGING_MARK), token.as_bytes())?;
             let data = db.seal("staging", token.as_bytes(), path.to_string_lossy().as_bytes());
             db.lock().execute("INSERT OR REPLACE INTO staging(token, data) VALUES(?1, ?2)", params![token.as_bytes(), data]).map_err(err)?;
-            return Ok(Staging { path, token, db: db.clone() });
+            return Ok(Staging { path, token, db: db.clone(), keep_rows: false });
         }
         Err(io::Error::other("no staging folder"))
     }
@@ -179,9 +330,10 @@ impl Staging {
     /// The rename refuses an existing name ([`fsx::rename_new`], review B02: an empty folder or a file put there meanwhile is
     /// never replaced). The folder keeps its mark through the rename, and where it is going is recorded first, so a crash at any
     /// point leaves either a marked stage (removed at the next start) or a published folder whose mark the next start removes.
-    pub fn publish(self, dir: &Path, name: &str, commit: &dyn Fn() -> bool) -> io::Result<PathBuf> {
+    pub fn publish(mut self, dir: &Dest, name: &str, commit: &dyn Fn() -> bool) -> io::Result<PathBuf> {
         for n in 1..10_000 {
-            let to = dir.join(candidate(name, n));
+            let leaf = candidate(name, n);
+            let to = dir.join(&leaf);
             if std::fs::symlink_metadata(&to).is_ok() {
                 continue;
             }
@@ -189,11 +341,15 @@ impl Staging {
                 return Err(io::Error::other("no longer current"));
             }
             self.record_destination(&to)?;
-            match fsx::rename_new(&self.path, &to) {
+            match dir.rename_new(&self.path, &leaf) {
                 Ok(()) => {
-                    // Published: its mark out of it, then nothing recorded (a crash between: the next start removes the mark).
-                    let _ = std::fs::remove_file(to.join(STAGING_MARK));
-                    let _ = self.db.lock().execute("DELETE FROM staging WHERE token=?1", [published_key(&self.token)]);
+                    // Published: its mark out of it, then nothing recorded. A mark that could not be removed keeps its rows: the next
+                    // start removes it (review H2-R).
+                    if std::fs::remove_file(to.join(STAGING_MARK)).is_ok() {
+                        let _ = self.db.lock().execute("DELETE FROM staging WHERE token=?1", [published_key(&self.token)]);
+                    } else {
+                        self.keep_rows = true;
+                    }
                     return Ok(to);
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -256,11 +412,12 @@ impl Staging {
 impl Drop for Staging {
     fn drop(&mut self) {
         let marked = std::fs::read(self.path.join(STAGING_MARK)).is_ok_and(|m| m == self.token.as_bytes());
-        if marked && !fsx::is_link(&self.path) {
-            let _ = std::fs::remove_dir_all(&self.path);
+        // Its rows are forgotten only once it is dealt with: a stage that could not be removed is removed at the next start.
+        let removed = !marked || fsx::is_link(&self.path) || std::fs::remove_dir_all(&self.path).is_ok();
+        if removed && !self.keep_rows {
+            let _ = self.db.lock().execute("DELETE FROM staging WHERE token=?1", [self.token.as_bytes()]);
+            let _ = self.db.lock().execute("DELETE FROM staging WHERE token=?1", [published_key(&self.token)]);
         }
-        let _ = self.db.lock().execute("DELETE FROM staging WHERE token=?1", [self.token.as_bytes()]);
-        let _ = self.db.lock().execute("DELETE FROM staging WHERE token=?1", [published_key(&self.token)]);
     }
 }
 
@@ -575,6 +732,41 @@ mod tests {
         assert_eq!(Staging::clean_abandoned(&db), 0, "nothing removed");
         assert!(to.join("manifest.json").is_file() && !to.join(STAGING_MARK).exists(), "published, its mark gone");
         assert_eq!(db.lock().query_row("SELECT COUNT(*) FROM staging", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    /// Review H2 B02: the destination folder checked by `safe_dir` is the one published into, whatever happens to the names on
+    /// the way to it meanwhile. Unix: a folder on the way renamed and a link to a shared folder put in its place — the picture
+    /// still lands in the checked folder, nothing in the shared one. Windows: the folders on the way cannot be renamed while
+    /// the destination is held.
+    #[test]
+    fn a_destination_replaced_on_the_way_never_receives_the_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("blob");
+        std::fs::write(&src, b"a private picture").unwrap();
+        let id = fsx::hash_file(&src).unwrap();
+        let db = Arc::new(Db::in_memory(&[1; 32]));
+        let base = dir.path().join("Documents");
+        let dest = safe_dir(&base, &["From my devices", "Laptop"]).unwrap();
+        let root = dir.path().join("staging");
+        std::fs::create_dir_all(&root).unwrap();
+        #[cfg(unix)]
+        {
+            let shared = dir.path().join("shared");
+            std::fs::create_dir_all(shared.join("Laptop")).unwrap();
+            std::fs::rename(base.join("From my devices"), base.join("moved")).unwrap();
+            std::os::unix::fs::symlink(&shared, base.join("From my devices")).unwrap();
+            publish_file(&db, &src, &root, &dest, "p.png", &id, &|| false, &|| true).unwrap();
+            assert!(std::fs::read_dir(shared.join("Laptop")).unwrap().next().is_none(), "nothing in the substituted folder");
+            assert_eq!(std::fs::read(base.join("moved").join("Laptop").join("p.png")).unwrap(), b"a private picture", "in the folder checked");
+        }
+        #[cfg(windows)]
+        {
+            assert!(std::fs::rename(base.join("From my devices"), base.join("moved")).is_err(), "held: not renamed");
+            publish_file(&db, &src, &root, &dest, "p.png", &id, &|| false, &|| true).unwrap();
+            assert!(base.join("From my devices").join("Laptop").join("p.png").is_file());
+            drop(dest);
+            std::fs::rename(base.join("From my devices"), base.join("moved")).unwrap();
+        }
     }
 
     /// B03: an opened copy the person replaced (same length, same time) is never deleted: only bytes that are still the

@@ -332,7 +332,7 @@ pub async fn original(
 /// free name, `commit()` asked right before (never a partial file under a final name: [`place::publish_file`]); the blob is
 /// then removed from the link's folder.
 #[allow(clippy::too_many_arguments)]
-pub fn place_picture(db: &Arc<Db>, blob: &Path, id: &Id, staging_parent: &Path, dir: &Path, name: &str, stop: &dyn Fn() -> bool, commit: &dyn Fn() -> bool) -> std::io::Result<PathBuf> {
+pub fn place_picture(db: &Arc<Db>, blob: &Path, id: &Id, staging_parent: &Path, dir: &place::Dest, name: &str, stop: &dyn Fn() -> bool, commit: &dyn Fn() -> bool) -> std::io::Result<PathBuf> {
     let done = place::publish_file(db, blob, staging_parent, dir, name, id, stop, commit)?;
     let _ = std::fs::remove_file(blob);
     Ok(done)
@@ -343,7 +343,7 @@ pub fn place_picture(db: &Arc<Db>, blob: &Path, id: &Id, staging_parent: &Path, 
 /// that complete folder to a new name in `dir`, `commit()` asked right before (B02, B07); its blobs are then removed from
 /// the link's folder. On any failure the staging folder is what goes; nothing in `dir` is touched.
 #[allow(clippy::too_many_arguments)]
-pub fn place_capture(db: &Arc<Db>, manifest: &Manifest, blob_dir: &Path, staging_parent: &Path, dir: &Path, name: &str, valid: &dyn Fn(&Path) -> bool, stop: &dyn Fn() -> bool, commit: &dyn Fn() -> bool) -> std::io::Result<PathBuf> {
+pub fn place_capture(db: &Arc<Db>, manifest: &Manifest, blob_dir: &Path, staging_parent: &Path, dir: &place::Dest, name: &str, valid: &dyn Fn(&Path) -> bool, stop: &dyn Fn() -> bool, commit: &dyn Fn() -> bool) -> std::io::Result<PathBuf> {
     let staging = Staging::new(db, staging_parent)?;
     crate::capture::assemble(manifest, &|h| Some(blob_dir.join(hex(h))), &staging.path, valid, stop)?;
     let done = staging.publish(dir, name, commit)?;

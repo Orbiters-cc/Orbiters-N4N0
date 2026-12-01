@@ -1292,14 +1292,16 @@ fn a_session_taken_while_the_taker_s_share_is_made_again_is_not_kept() {
     // The giver gives nothing more from now on (so only the session already under way could sign b in).
     a.ctl.update(|s| s.settings.experimental.vrchat_devices = false);
     a.pump();
-    // b's share is made again while its look runs (its link goes and comes back).
-    let before = b.ctl.devices_share().unwrap().share_generation();
+    // b's share is made again while its look runs (its link goes and comes back); the taking under way holds the old one.
+    let held = b.ctl.devices_share().unwrap();
+    let before = held.share_generation();
     b.ctl.update(|s| s.settings.experimental.device_link = false);
     b.pump();
     switches_on(&b);
     until(&mut a, &mut b, "b's share made again", |_, b| b.ctl.devices_share().is_some_and(|s| s.share_generation() != before));
     slow.store(false, Ordering::SeqCst);
     never(&mut a, &mut b, Duration::from_secs(5), "a session kept under a share made again", |_, b| user_of(b).is_some());
+    drop(held);
 }
 
 /// Blocker 4: a give whose look and roster read are done, paused before its step while the actor asks Orbiters about the
@@ -1619,8 +1621,9 @@ fn the_supervisor_s_capability_ask_and_retry_end_the_clearance() {
     assert!(!handed_off(me, started), "handed off after Retry");
 }
 
-/// Root cause A, giver: another Orbiters account signs in on the same Windows user while a give waits for its step: nothing
-/// leaves under the first account's scope.
+/// Root cause A, giver: the Orbiters sign-in changes on the same Windows user while a give waits for its step (another
+/// member; here the hardest case: the same member signing out and back in, so the VRChat sign-in and its version stay the
+/// same and only the sign-in epoch moves): nothing leaves under the first sign-in's scope.
 #[test]
 fn a_give_under_one_member_stops_when_another_signs_in() {
     let srv = MemServer::default();
@@ -1630,7 +1633,7 @@ fn a_give_under_one_member_stops_when_another_signs_in() {
     signed_out(&b, VRCHAT, &who);
     let (paused, me) = a_give_paused(&mut a, &mut b, &who, Duration::from_millis(1500));
     let started = paused.lock().unwrap().unwrap();
-    a.ctl.sign_in_for_test("77");
+    a.ctl.sign_in_for_test(&MEMBER.to_string());
     std::thread::sleep(Duration::from_millis(1800));
     crate::controller::vrchat_devices::BEFORE_STEP.lock().unwrap().remove(&me);
     assert!(!handed_off(me, started), "handed off under a member no longer signed in");

@@ -1104,7 +1104,7 @@ impl Share {
         if give.v != 1 || give.request != pending.request || !pending.asked.contains(&giver) || pending.at.elapsed() > PROMPT_LIFE {
             return;
         }
-        if pending.last.as_ref().is_some_and(|l| *l != give.user) || ctl.identity_epoch() != pending.epoch {
+        if pending.last.as_ref().is_some_and(|l| *l != give.user) || !still_current(&ctl, &pending.scope) {
             return;
         }
         let Some(plain) = unb64(&give.sealed).and_then(|s| keys::open_payload(&self.device_key, SEAL_DOMAIN, &binding(&self.ctx, &giver, &self.me, &pending.request), &s).ok()) else { return };
@@ -1881,7 +1881,7 @@ impl Share {
         let started = Instant::now();
         let mut waiting = false;
         for peer in peers {
-            if self.on().is_none() || ctl.vrchat_signed_in_now().is_some() || ctl.identity_epoch() != pending.epoch {
+            if !still_current(ctl, &pending.scope) || ctl.vrchat_signed_in_now().is_some() {
                 break;
             }
             if say && started.elapsed() < ASK_SHOWN && self.line.load(Ordering::SeqCst) == line {
@@ -1965,12 +1965,11 @@ impl Share {
     /// "Always" taken back for a device (every account): in the machine's lock (after any hand-off in progress), authoritative
     /// at once, marked, written; retried in the background until it reads back.
     pub(super) fn revoke(self: &Arc<Self>, scope: &Scope, device: &str) {
-        let Some(ctl) = self.ctl() else { return };
         let kept = {
             let mut machine = self.machine.locked();
             // A revocation is kept whatever happened since the press (taking back is always allowed); its scope's own store
             // only: another sign-in's share writes nothing for this press.
-            if scope.share_ref.upgrade().is_none_or(|s| !Arc::ptr_eq(&s, self)) || ctl.identity_epoch() != scope.epoch {
+            if scope.share_ref.upgrade().is_none_or(|s| !Arc::ptr_eq(&s, self)) {
                 return;
             }
             machine.revoke(device)

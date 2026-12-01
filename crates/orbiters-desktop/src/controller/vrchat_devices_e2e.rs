@@ -1633,6 +1633,8 @@ fn a_give_under_one_member_stops_when_another_signs_in() {
     signed_out(&b, VRCHAT, &who);
     let (paused, me) = a_give_paused(&mut a, &mut b, &who, Duration::from_millis(1500));
     let started = paused.lock().unwrap().unwrap();
+    // Another member, then the first again: the same VRChat sign-in and version, only the sign-in epoch moved.
+    a.ctl.sign_in_for_test(&(MEMBER + 1).to_string());
     a.ctl.sign_in_for_test(&MEMBER.to_string());
     std::thread::sleep(Duration::from_millis(1800));
     crate::controller::vrchat_devices::BEFORE_STEP.lock().unwrap().remove(&me);
@@ -1711,7 +1713,9 @@ fn a_batch_the_launcher_did_not_take_is_sent_again_and_taken() {
     });
     follower.ctl.launcher_open_pipeline_for_tests();
     let presence = || follower.ctl.view().launcher.friend(friend).map(|f| f.presence);
-    // The pipeline ends (a wake, a restart of its source) and is not yet replaced when the batch comes.
+    // Settled (its first batches taken: nothing owed, no list to read again)...
+    std::thread::sleep(Duration::from_millis(2500));
+    // ...then the pipeline ends (a wake, a restart of its source) and is not yet replaced when the batch comes.
     follower.ctl.devices_share().unwrap().stop_token_for_tests();
     let online = json!({"type": "friend-online", "content": json!({"userId": friend, "location": "private", "platform": "standalonewindows", "user": {"id": friend, "displayName": "Nova", "status": "active"}}).to_string()}).to_string();
     host.ctl.vrchat_forward(VRCHAT, &online);
@@ -1793,4 +1797,30 @@ fn a_host_whose_feed_is_down_gives_the_events_up() {
     let (host, other) = if a_hosts { (&a, &b) } else { (&b, &a) };
     assert!(!matches!(role_of(host), Some(Role::Host { .. })), "a host whose feed is down still holds the events");
     assert!(!matches!(role_of(other), Some(Role::Follow { .. })), "its follower still follows it");
+}
+
+/// Blocker B: the taker's share ends (its actor drops it, as on a lost link) while a taking under way still holds it, and no
+/// new share is made meanwhile: the taking keeps nothing.
+#[test]
+fn a_session_taken_while_the_taker_s_share_ends_is_not_kept() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    let (slow, began) = (Arc::new(AtomicBool::new(false)), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+    signed_out_with(&b, VRCHAT, vrchat_slow_for(who.clone(), slow.clone(), began.clone(), Duration::from_millis(2500)));
+    let b_id = b.actor.engine.id().to_string();
+    until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
+    slow.store(true, Ordering::SeqCst);
+    answer(&mut a, Consent::Always);
+    until(&mut a, &mut b, "b's look at the session under way", |_, _| began.load(Ordering::SeqCst) > 0);
+    a.ctl.update(|s| s.settings.experimental.vrchat_devices = false);
+    a.pump();
+    // b's share ends while its look runs; the taking holds the share; b's actor makes no new one (no turn).
+    let held = b.ctl.devices_share().unwrap();
+    b.ctl.devices_drop_share(held.generation());
+    slow.store(false, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(user_of(&b).is_none(), "a session kept under a share that ended");
+    drop(held);
 }

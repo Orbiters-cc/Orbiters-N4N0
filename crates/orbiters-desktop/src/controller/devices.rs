@@ -1315,10 +1315,7 @@ impl Actor {
                 self.engine.resync();
                 self.capable = None;
                 self.failures = 0;
-                // Asked again from here: the VRChat share's clearance ends now (round 6, blocker D).
-                if let Some(share) = &self.share {
-                    share.deauthorize();
-                }
+                // (The turn this press ends with asks Orbiters again, and that ask ends the VRChat share's clearance first.)
             }
             _ => {}
         }

@@ -26,6 +26,9 @@ pub type EventHandler = Arc<dyn Fn(DeviceId, Bytes) -> BoxFuture<()> + Send + Sy
 pub struct Handlers {
     requests: HashMap<u16, RequestHandler>,
     events: HashMap<u16, EventHandler>,
+    /// Asked right before a reply of that kind is written to the wire: `false`, and only "not ready" is written (stream P's
+    /// authorization: a reply prepared while serving was allowed is not sent once it no longer is).
+    guards: HashMap<u16, Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Handlers {
@@ -40,6 +43,12 @@ impl Handlers {
         Fut: Future<Output = Result<Bytes, String>> + Send + 'static,
     {
         self.requests.insert(kind.id, Arc::new(move |from, body| Box::pin(f(from, body))));
+        self
+    }
+
+    /// Guards the replies of `kind` (see the field).
+    pub fn guard<F: Fn() -> bool + Send + Sync + 'static>(mut self, kind: Kind, f: F) -> Handlers {
+        self.guards.insert(kind.id, Arc::new(f));
         self
     }
 
@@ -191,6 +200,10 @@ async fn answer(inner: Arc<Inner>, conn: Connection, send: SendStream, mut recv:
             Some(path) if send.set_affinity(StreamAffinity::Sticky(path)).is_ok() => {}
             _ => return reply(&inner, send, Status::Failed, NOT_DIRECT).await,
         }
+    }
+    // The guard of its kind, at the moment the reply is written.
+    if answer.is_ok() && inner.handlers.guards.get(&kind).is_some_and(|g| !g()) {
+        return reply(&inner, send, Status::Failed, b"not ready").await;
     }
     match answer {
         Ok(b) if b.len() as u64 <= spec.max_reply as u64 => reply(&inner, send, Status::Ok, &b).await,

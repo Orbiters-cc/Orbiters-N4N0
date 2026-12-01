@@ -20,6 +20,13 @@ chacha20poly1305 = "0.10"
 rand_core = { version = "0.6", features = ["getrandom"] }
 zeroize = "1"
 
+[target.'cfg(windows)'.dependencies]
+# Verify a file and delete that very file through one handle (review B03): already in the lock (0.61).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 orbiters-link = { workspace = true, features = ["test-utils"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }

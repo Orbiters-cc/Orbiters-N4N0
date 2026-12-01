@@ -201,7 +201,7 @@ pub fn partial_of(blob_dir: &Path, hash: &Id) -> PathBuf {
 }
 
 /// One blob of a known size from the first holder that gives it, with `progress(bytes done)` every 200 ms meanwhile.
-async fn blob(link: &Link, holders: &[DeviceId], hash: Id, size: Size, why: FetchReason, blob_dir: &Path, progress: &(dyn Fn(u64) + Sync)) -> Result<PathBuf, ClientError> {
+async fn blob(link: &Link, holders: &[DeviceId], hash: Id, size: Size, why: FetchReason, blob_dir: &Path, progress: &(dyn Fn(u64) + Sync)) -> Result<(PathBuf, DeviceId), ClientError> {
     let mut failed = None;
     for holder in holders {
         let fetch = link.fetch_blob_sized(*holder, hash, why, size);
@@ -214,7 +214,7 @@ async fn blob(link: &Link, holders: &[DeviceId], hash: Id, size: Size, why: Fetc
             }
         };
         match got {
-            Ok(path) => return Ok(path),
+            Ok(path) => return Ok((path, *holder)),
             // Something the person must act on: no use asking another device.
             Err(BlobError::NoSpace { needed }) => return Err(ClientError::NoSpace { needed }),
             Err(BlobError::Metered) => return Err(ClientError::Metered),
@@ -225,10 +225,10 @@ async fn blob(link: &Link, holders: &[DeviceId], hash: Id, size: Size, why: Fetc
 }
 
 /// What an original arrived as, in the blob folder: a picture's file, or a capture's checked file list (its files' blobs
-/// are there too).
+/// are there too); and the devices whose bytes it is made of (each must still be a member when it is published: B07).
 pub enum Arrived {
-    Picture(PathBuf),
-    Capture(Manifest),
+    Picture(PathBuf, Vec<DeviceKey>),
+    Capture(Manifest, Vec<DeviceKey>),
 }
 
 /// Fetches `entry` whole from its holders into the blob folder, with `progress(done, total)`. A capture: its file list
@@ -255,9 +255,9 @@ pub async fn original(
         if free(dest).is_none_or(|f| f < total.saturating_add(orbiters_link::DISK_MARGIN)) {
             return Err(ClientError::NoSpace { needed: total });
         }
-        let path = blob(link, &order, entry.id, Size::Exactly(total), why, blob_dir, &|d| progress(d, total)).await?;
+        let (path, from) = blob(link, &order, entry.id, Size::Exactly(total), why, blob_dir, &|d| progress(d, total)).await?;
         progress(total, total);
-        return Ok(Arrived::Picture(path));
+        return Ok(Arrived::Picture(path, vec![*from.as_bytes()]));
     }
     // A capture: its file list first.
     let mut failed = None;
@@ -268,7 +268,7 @@ pub async fn original(
                 Ok(r) => match r.captures.first().map(|c| c.1) {
                     Some(Ready::Blob(h, _)) => {
                         match blob(link, &[*holder], h, Size::AtMost(MAX_MANIFEST_BYTES), why, blob_dir, &|_| {}).await {
-                            Ok(p) => {
+                            Ok((p, _)) => {
                                 let small = std::fs::metadata(&p).is_ok_and(|m| m.len() <= MAX_MANIFEST_BYTES);
                                 let m = small.then(|| std::fs::read(&p).ok()).flatten().and_then(|b| Manifest::from_bytes(&b)).filter(|m| m.id() == entry.id);
                                 let _ = std::fs::remove_file(&p);
@@ -305,37 +305,48 @@ pub async fn original(
     let Some((manifest, holder)) = manifest else { return Err(failed.unwrap_or(ClientError::Gone)) };
     // AGENTS.md's preflight: the whole size (checked sum) on the destination's volume, before the first byte.
     let total = manifest.bytes().ok_or_else(|| ClientError::Malformed("sizes that do not add up".into()))?;
+    // Its whole size is the one its index said (what space was reserved for): another is not this capture's list (B05).
+    if total != entry.bytes {
+        return Err(ClientError::Malformed("a file list of another size than its index says".into()));
+    }
     let needed = total.saturating_add(orbiters_link::DISK_MARGIN);
     if free(dest).is_none_or(|f| f < needed) || free(blob_dir).is_none_or(|f| f < needed) {
         return Err(ClientError::NoSpace { needed: total });
     }
     let mut done = 0u64;
     let first: Vec<DeviceId> = std::iter::once(holder).chain(order.iter().copied().filter(|h| *h != holder)).collect();
+    let mut from: Vec<DeviceKey> = vec![*holder.as_bytes()];
     for f in &manifest.files {
         let base = done;
-        blob(link, &first, f.hash, Size::Exactly(f.size), why, blob_dir, &|d| progress(base.saturating_add(d), total)).await?;
+        let (_, by) = blob(link, &first, f.hash, Size::Exactly(f.size), why, blob_dir, &|d| progress(base.saturating_add(d), total)).await?;
+        if !from.contains(by.as_bytes()) {
+            from.push(*by.as_bytes());
+        }
         done = done.saturating_add(f.size);
         progress(done, total);
     }
-    Ok(Arrived::Capture(manifest))
+    Ok(Arrived::Capture(manifest, from))
 }
 
-/// Places a fetched picture: its blob linked or copied into `dir` under a free name (never over a file), `commit()` asked
-/// right before; the blob is then removed from the link's folder.
-pub fn place_picture(blob: &Path, dir: &Path, name: &str, commit: &dyn Fn() -> bool) -> std::io::Result<PathBuf> {
-    let done = place::publish_file(blob, dir, name, commit)?;
+/// Places a fetched picture: complete and checked in a staging folder of its own on `dir`'s volume, then published under a
+/// free name, `commit()` asked right before (never a partial file under a final name: [`place::publish_file`]); the blob is
+/// then removed from the link's folder.
+#[allow(clippy::too_many_arguments)]
+pub fn place_picture(db: &Arc<Db>, blob: &Path, id: &Id, staging_parent: &Path, dir: &Path, name: &str, stop: &dyn Fn() -> bool, commit: &dyn Fn() -> bool) -> std::io::Result<PathBuf> {
+    let done = place::publish_file(db, blob, staging_parent, dir, name, id, stop, commit)?;
     let _ = std::fs::remove_file(blob);
     Ok(done)
 }
 
-/// Places a fetched capture: put together in a staging folder of its own under `staging_parent` (the destination's volume),
-/// every file's size and hash checked and the capture's format (`valid`), then published as a new folder in `dir`, `commit()`
-/// asked right before; its blobs are then removed from the link's folder. The staging folder goes whatever happens.
+/// Places a fetched capture: put together and checked whole in a staging folder of its own under `staging_parent` (the
+/// destination's volume: every file's size and hash, and the capture's format, `valid`), then published by ONE rename of
+/// that complete folder to a new name in `dir`, `commit()` asked right before (B02, B07); its blobs are then removed from
+/// the link's folder. On any failure the staging folder is what goes; nothing in `dir` is touched.
 #[allow(clippy::too_many_arguments)]
-pub fn place_capture(db: &Arc<Db>, manifest: &Manifest, blob_dir: &Path, staging_parent: &Path, dir: &Path, name: &str, valid: &dyn Fn(&Path) -> bool, commit: &dyn Fn() -> bool) -> std::io::Result<PathBuf> {
+pub fn place_capture(db: &Arc<Db>, manifest: &Manifest, blob_dir: &Path, staging_parent: &Path, dir: &Path, name: &str, valid: &dyn Fn(&Path) -> bool, stop: &dyn Fn() -> bool, commit: &dyn Fn() -> bool) -> std::io::Result<PathBuf> {
     let staging = Staging::new(db, staging_parent)?;
-    crate::capture::assemble(manifest, &|h| Some(blob_dir.join(hex(h))), &staging.path, valid)?;
-    let done = place::publish_dir(&staging, dir, name, commit)?;
+    crate::capture::assemble(manifest, &|h| Some(blob_dir.join(hex(h))), &staging.path, valid, stop)?;
+    let done = staging.publish(dir, name, commit)?;
     for f in &manifest.files {
         let _ = std::fs::remove_file(blob_dir.join(hex(&f.hash)));
     }

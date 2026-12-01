@@ -240,3 +240,27 @@ fn only_reads_are_asked_again() {
         assert_eq!(k.idempotent, read, "{}", k.name);
     }
 }
+
+/// A reply whose guard turned off while it was being prepared is not written: only "not ready" goes (stream P, B10).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_guarded_reply_is_not_written_once_its_guard_turns_off() {
+    let board = MemoryBoard::new();
+    let allowed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let g = allowed.clone();
+    let handlers = Handlers::new()
+        .on_request(wire::PICTURE_INDEX, |_, _| async {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            Ok(bytes::Bytes::from_static(b"names of pictures"))
+        })
+        .guard(wire::PICTURE_INDEX, move || g.load(std::sync::atomic::Ordering::SeqCst));
+    let a = device(1, &board, &[2], Handlers::new(), Setup::default()).await;
+    let b = device(2, &board, &[1], handlers, Setup::default()).await;
+    a.link.add_address(b.link.addr());
+    let call = a.link.call(b.id(), wire::PICTURE_INDEX, &[1]);
+    let flip = async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        allowed.store(false, std::sync::atomic::Ordering::SeqCst);
+    };
+    let (reply, ()) = tokio::join!(call, flip);
+    assert_eq!(reply.unwrap(), Reply::Failed("not ready".into()));
+}

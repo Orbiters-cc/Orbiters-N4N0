@@ -69,8 +69,30 @@ impl Manifest {
             && m.bytes().is_some_and(|t| t <= MAX_BYTES)
             && m.files.iter().all(|f| valid_rel(&f.rel))
             && m.files.iter().any(|f| f.rel == MANIFEST_FILE);
-        ok.then_some(m)
+        (ok && no_collisions(&m.files)).then_some(m)
     }
+}
+
+/// No two paths that are one on Windows (case), no file where another path needs a folder, nothing named like the staging
+/// folder's mark: refused before anything is fetched, not found late during assembly (review B06).
+fn no_collisions(files: &[FileRef]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut dirs = std::collections::HashSet::new();
+    for f in files {
+        let lower = f.rel.to_lowercase();
+        if !seen.insert(lower.clone()) || f.rel.split('/').any(|p| p.eq_ignore_ascii_case(".orbiters-staging")) {
+            return false;
+        }
+        let mut at = String::new();
+        for part in lower.split('/').collect::<Vec<_>>().split_last().map(|(_, d)| d.to_vec()).unwrap_or_default() {
+            if !at.is_empty() {
+                at.push('/');
+            }
+            at.push_str(part);
+            dirs.insert(at.clone());
+        }
+    }
+    seen.iter().all(|f| !dirs.contains(f))
 }
 
 /// A capture's id from its manifest's bytes.
@@ -87,8 +109,10 @@ pub fn valid_rel(rel: &str) -> bool {
         return false;
     }
     rel.split('/').all(|part| {
-        let upper = part.split('.').next().unwrap_or("").to_ascii_uppercase();
-        let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") || ((upper.starts_with("COM") || upper.starts_with("LPT")) && upper.len() == 4);
+        let upper = part.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        let rest: Vec<char> = upper.chars().skip(3).collect();
+        let numbered = (upper.starts_with("COM") || upper.starts_with("LPT")) && rest.len() == 1 && (rest[0].is_ascii_digit() || "¹²³".contains(rest[0]));
+        let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || numbered;
         !part.is_empty() && part != "." && part != ".." && !reserved && !part.ends_with(' ') && !part.ends_with('.') && part.chars().all(|c| c >= ' ' && !"<>\"|?*".contains(c))
     }) && Path::new(rel).components().all(|c| matches!(c, Component::Normal(_)))
 }
@@ -127,9 +151,10 @@ pub fn build(dir: &Path, hash_of: &mut dyn FnMut(&Path, &std::fs::Metadata) -> s
 }
 
 /// Puts the blobs of `manifest` (`blob_of(hash)`: where each one is here) into `staging` (a folder of the caller's, made
-/// for this transfer and empty), checks every file's size and hash, then the capture's own format (`valid`). Nothing is
-/// published here ([`crate::place::publish_dir`] does, under the account's fence).
-pub fn assemble(manifest: &Manifest, blob_of: &dyn Fn(&Id) -> Option<PathBuf>, staging: &Path, valid: &dyn Fn(&Path) -> bool) -> std::io::Result<()> {
+/// for this transfer and empty), checks every file's size and hash, then the capture's own format (`valid`); copies and
+/// hashes look at `stop` every chunk (review B09). Nothing is published here ([`crate::place::Staging::publish`] does,
+/// under the account's fence).
+pub fn assemble(manifest: &Manifest, blob_of: &dyn Fn(&Id) -> Option<PathBuf>, staging: &Path, valid: &dyn Fn(&Path) -> bool, stop: &dyn Fn() -> bool) -> std::io::Result<()> {
     if fsx::is_link(staging) || !staging.is_dir() {
         return Err(std::io::Error::other("the staging folder is not the app's"));
     }
@@ -145,10 +170,17 @@ pub fn assemble(manifest: &Manifest, blob_of: &dyn Fn(&Id) -> Option<PathBuf>, s
                 return Err(std::io::Error::other("a link inside the staging folder"));
             }
         }
-        crate::place::link_or_copy_new(&src, &dst)?;
+        if std::fs::hard_link(&src, &dst).is_err() && !fsx::copy_new_stop(&src, &dst, stop)? {
+            return Err(std::io::Error::other("stopped"));
+        }
         let len = std::fs::symlink_metadata(&dst)?.len();
-        if len != f.size || fsx::hash_file(&dst)? != f.hash {
+        if len != f.size {
             return Err(std::io::Error::other("a file of the capture arrived damaged"));
+        }
+        match fsx::hash_file_stop(&dst, stop)? {
+            Some(h) if h == f.hash => {}
+            Some(_) => return Err(std::io::Error::other("a file of the capture arrived damaged")),
+            None => return Err(std::io::Error::other("stopped")),
         }
     }
     if !valid(staging) {
@@ -200,6 +232,13 @@ mod tests {
         let mut huge = m.clone();
         huge.files[0].size = u64::MAX;
         assert_eq!(Manifest::from_bytes(&huge.to_bytes()), None, "sizes that do not add up");
+        // B06: paths that are one on Windows, a file where a folder is needed, a device name, the staging mark: refused
+        // before anything is fetched.
+        let with = |rels: &[&str]| Manifest::of(rels.iter().map(|r| FileRef { rel: (*r).into(), size: 1, hash: [1; 32] }).collect()).to_bytes();
+        assert!(Manifest::from_bytes(&with(&["manifest.json", "frames/a.qoi"])).is_some());
+        for bad in [&["manifest.json", "A.qoi", "a.qoi"][..], &["manifest.json", "frames", "frames/a.qoi"], &["manifest.json", "COM¹.txt"], &["manifest.json", ".orbiters-staging"]] {
+            assert!(Manifest::from_bytes(&with(bad)).is_none(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -218,13 +257,13 @@ mod tests {
         let blob_of = |h: &Id| Some(blobs.join(crate::hex(h)));
         let stage = dir.path().join("stage1");
         std::fs::create_dir_all(&stage).unwrap();
-        assemble(&m, &blob_of, &stage, &|_| true).unwrap();
+        assemble(&m, &blob_of, &stage, &|_| true, &|| false).unwrap();
         let stage2 = dir.path().join("stage2");
         std::fs::create_dir_all(&stage2).unwrap();
-        assert!(assemble(&m, &blob_of, &stage2, &|_| false).is_err(), "the format check refuses it");
+        assert!(assemble(&m, &blob_of, &stage2, &|_| false, &|| false).is_err(), "the format check refuses it");
         std::fs::write(blobs.join(crate::hex(&m.files[1].hash)), b"not it").unwrap();
         let stage3 = dir.path().join("stage3");
         std::fs::create_dir_all(&stage3).unwrap();
-        assert!(assemble(&m, &blob_of, &stage3, &|_| true).is_err());
+        assert!(assemble(&m, &blob_of, &stage3, &|_| true, &|| false).is_err());
     }
 }

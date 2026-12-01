@@ -294,6 +294,11 @@ impl LocalIndex {
                 break;
             }
         }
+        // Read to the end: the cursor is the index's head (review B11). What lies between the last change sent and the head
+        // is only removals a whole read does not need, so the next look is incremental, never another whole read.
+        if !page.more {
+            page.next = page.next.max(self.seq);
+        }
         page
     }
 }
@@ -421,6 +426,10 @@ mod tests {
             }
         }
         assert_eq!(got.len(), 5_000);
+        // The cursor it ends with is the head: the next look is incremental and finds nothing (B11).
+        assert_eq!(after, index.head());
+        let next = index.page(&IndexAsk { v: VERSION, generation, after, max_bytes: 16 * 1024, fresh: false, start: 0 });
+        assert!(!next.reset && next.entries.is_empty() && next.removed.is_empty() && !next.more);
     }
 
     #[test]

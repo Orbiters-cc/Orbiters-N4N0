@@ -180,8 +180,9 @@ async fn pictures_thumbnails_originals_and_a_whole_capture_go_directly_between_t
     std::fs::write(device.join(&pic.name), b"a file of the person's").unwrap();
     let progress = Mutex::new(Vec::new());
     let arrived = client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &a.blobs(), &device, FREE, &|d, t| progress.lock().unwrap().push((d, t))).await.unwrap();
-    let Arrived::Picture(blob) = arrived else { panic!() };
-    let placed = client::place_picture(&blob, &device, &pic.name, &|| true).unwrap();
+    let Arrived::Picture(blob, from) = arrived else { panic!() };
+    assert_eq!(from, holders.to_vec(), "the device it came from");
+    let placed = client::place_picture(&sdb, &blob, &pic.id, &root, &device, &pic.name, &|| false, &|| true).unwrap();
     assert_ne!(placed, device.join(&pic.name));
     assert_eq!(std::fs::read(device.join(&pic.name)).unwrap(), b"a file of the person's");
     assert_eq!(*blake3::hash(&std::fs::read(&placed).unwrap()).as_bytes(), pic.id);
@@ -191,8 +192,8 @@ async fn pictures_thumbnails_originals_and_a_whole_capture_go_directly_between_t
     // The 3D capture: its file list made on b, every file verified, the folder appearing only whole.
     let cap = on_b.iter().find(|e| e.kind == Kind::Capture).unwrap().clone();
     let arrived = client::original(&a.link, &holders, &cap, orbiters_link::FetchReason::Asked, &a.blobs(), &device, FREE, &|_, _| {}).await.unwrap();
-    let Arrived::Capture(manifest) = arrived else { panic!() };
-    let folder = client::place_capture(&sdb, &manifest, &a.blobs(), &root, &device, &cap.name, &|p| p.join(capture::MANIFEST_FILE).is_file(), &|| true).unwrap();
+    let Arrived::Capture(manifest, _) = arrived else { panic!() };
+    let folder = client::place_capture(&sdb, &manifest, &a.blobs(), &root, &device, &cap.name, &|p| p.join(capture::MANIFEST_FILE).is_file(), &|| false, &|| true).unwrap();
     let rebuilt = capture::build(&folder, &mut |p, _| orbiters_pictures::fsx::hash_file(p)).unwrap();
     assert_eq!(rebuilt.id(), cap.id, "the copy is the capture, every file");
     assert_eq!(std::fs::read(folder.join("frames/0001.qoi")).unwrap().len(), 300_000);
@@ -365,7 +366,7 @@ async fn an_interrupted_original_resumes_and_a_cancel_places_nothing() {
     let arrived = client::original(&a.link, &holders, &pic, orbiters_link::FetchReason::Asked, &a.blobs(), &a.blobs(), FREE, &|_, _| {}).await.unwrap();
     let resent = b.link.counters().blob_bytes_sent.load(Ordering::Relaxed) - before;
     assert!(resent <= pic.bytes - kept + (1 << 20), "resent {resent} of {} with {kept} kept", pic.bytes);
-    let Arrived::Picture(p) = arrived else { panic!() };
+    let Arrived::Picture(p, _) = arrived else { panic!() };
     assert_eq!(*blake3::hash(&std::fs::read(p).unwrap()).as_bytes(), pic.id);
 }
 

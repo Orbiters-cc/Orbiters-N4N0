@@ -334,10 +334,20 @@ impl Slot {
         self.holder.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    /// Serving is authorized for `grace` from now (the roster was just verified).
+    /// Serving is authorized for `grace` from now (tests).
     pub fn authorize_for(&self, grace: Duration) {
-        let until = (self.base.elapsed() + grace).as_millis() as u64;
-        self.until.store(until, Ordering::SeqCst);
+        self.authorize_from(Instant::now(), grace);
+    }
+
+    /// Serving is authorized until `grace` after `obtained`, the moment the verified roster was obtained (this device's
+    /// monotonic clock, review B10): work done after it (a slow turn) never extends the lease, and a renewal that has
+    /// already run out changes nothing.
+    pub fn authorize_from(&self, obtained: Instant, grace: Duration) {
+        let Some(at) = obtained.checked_duration_since(self.base) else { return };
+        let until = (at + grace).as_millis() as u64;
+        if until > self.base.elapsed().as_millis() as u64 {
+            self.until.fetch_max(until, Ordering::SeqCst);
+        }
     }
 
     /// No serving from now (a removal learned, an account ended).
@@ -354,8 +364,11 @@ impl Slot {
     }
 
     pub fn handlers(&self, handlers: orbiters_link::Handlers) -> orbiters_link::Handlers {
-        let (a, b) = (self.clone(), self.clone());
+        let (a, b, ga, gb) = (self.clone(), self.clone(), self.clone(), self.clone());
         handlers
+            // Asked again at the moment each reply is written (B10).
+            .guard(orbiters_link::wire::PICTURE_INDEX, move || ga.authorized())
+            .guard(orbiters_link::wire::PICTURE_PREPARE, move || gb.authorized())
             .on_request(orbiters_link::wire::PICTURE_INDEX, move |_from, body| {
                 let h = a.serving();
                 async move {
@@ -382,5 +395,27 @@ impl orbiters_link::BlobSource for Slot {
 
     fn still(&self, _hash: &[u8; 32]) -> bool {
         self.serving().is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// B10: the lease runs from when the roster was obtained, not from when it was recorded: a slow turn cannot extend it,
+    /// and one obtained longer ago than the grace authorizes nothing.
+    #[test]
+    fn the_lease_runs_from_when_the_roster_was_obtained() {
+        let slot = Slot::default();
+        std::thread::sleep(Duration::from_millis(50));
+        let obtained = Instant::now() - Duration::from_millis(40);
+        slot.authorize_from(obtained, Duration::from_millis(60));
+        assert!(slot.authorized());
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(!slot.authorized(), "60 ms after it was obtained, not after it was recorded");
+        let slot = Slot::default();
+        std::thread::sleep(Duration::from_millis(30));
+        slot.authorize_from(Instant::now() - Duration::from_millis(20), Duration::from_millis(10));
+        assert!(!slot.authorized(), "a renewal already run out authorizes nothing");
     }
 }

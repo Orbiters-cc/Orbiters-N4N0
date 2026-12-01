@@ -5625,6 +5625,7 @@ dependencies = [
  "bytes",
  "chacha20poly1305",
  "iroh",
+ "libc",
  "orbiters-link",
  "postcard",
  "rand_core 0.6.4",
@@ -5633,6 +5634,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

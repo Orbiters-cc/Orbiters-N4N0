@@ -97,59 +97,41 @@ pub fn link_or_copy_new(src: &Path, dst: &Path) -> io::Result<()> {
     }
 }
 
-/// Publishes the finished file `src` (the app's) into `dir` (checked by [`safe_dir`]) under a free name made from `name`:
-/// linked or copied into a name made new, never over one; `commit()` is asked right before (the account's fence). The
-/// source is left where it is.
-pub fn publish_file(src: &Path, dir: &Path, name: &str, commit: &dyn Fn() -> bool) -> io::Result<PathBuf> {
+/// Publishes `src` (a verified blob of the app's, or a copy in its cache) into `dir` (checked by [`safe_dir`]) under a free
+/// name made from `name`, never a partial file under a final name (review B02): the complete file is first made in a
+/// staging folder of its own on `dir`'s volume (a hard link, or a copy looking at `stop` every chunk), its bytes checked
+/// against `id`, then `commit()` is asked (the account still current, the supplying device still a member) and the file
+/// appears by one link to a new name (fails when the name exists), or where the disk has no links one rename to a name
+/// checked free right before. The staging folder goes whatever happens; the source is left where it is.
+#[allow(clippy::too_many_arguments)]
+pub fn publish_file(db: &Arc<Db>, src: &Path, staging_parent: &Path, dir: &Path, name: &str, id: &Id, stop: &dyn Fn() -> bool, commit: &dyn Fn() -> bool) -> io::Result<PathBuf> {
+    let staging = Staging::new(db, staging_parent)?;
+    let staged = staging.path.join("file");
+    if std::fs::hard_link(src, &staged).is_err() && !fsx::copy_new_stop(src, &staged, stop)? {
+        return Err(io::Error::other("stopped"));
+    }
+    if fsx::hash_file_stop(&staged, stop)? != Some(*id) {
+        return Err(io::Error::other("not the picture's bytes"));
+    }
     for n in 1..10_000 {
-        if !commit() {
+        if stop() || !commit() {
             return Err(io::Error::other("no longer current"));
         }
         let to = dir.join(candidate(name, n));
         if std::fs::symlink_metadata(&to).is_ok() {
             continue;
         }
-        match link_or_copy_new(src, &to) {
+        match std::fs::hard_link(&staged, &to) {
             Ok(()) => return Ok(to),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Err(io::Error::other("no free name"))
-}
-
-/// Publishes the staging folder's contents as a new folder in `dir` under a free name made from `name`: the name is claimed
-/// by creating the folder (fails when it exists: nothing is ever replaced), then what the staging holds is moved in (same
-/// volume: renames). `commit()` is asked right before the claim. On a failure the claimed folder (made by this call) goes and
-/// the staging stays.
-pub fn publish_dir(staging: &Staging, dir: &Path, name: &str, commit: &dyn Fn() -> bool) -> io::Result<PathBuf> {
-    for n in 1..10_000 {
-        if !commit() {
-            return Err(io::Error::other("no longer current"));
-        }
-        let to = dir.join(candidate(name, n));
-        match std::fs::create_dir(&to) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-        let moved = (|| -> io::Result<()> {
-            for item in std::fs::read_dir(&staging.path)? {
-                let item = item?;
-                if item.file_name() == STAGING_MARK {
+            Err(_) => {
+                if std::fs::symlink_metadata(&to).is_ok() {
                     continue;
                 }
-                std::fs::rename(item.path(), to.join(item.file_name()))?;
+                std::fs::rename(&staged, &to)?;
+                return Ok(to);
             }
-            Ok(())
-        })();
-        return match moved {
-            Ok(()) => Ok(to),
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&to);
-                Err(e)
-            }
-        };
+        }
     }
     Err(io::Error::other("no free name"))
 }
@@ -183,6 +165,35 @@ impl Staging {
             return Ok(Staging { path, token, db: db.clone() });
         }
         Err(io::Error::other("no staging folder"))
+    }
+
+    /// Publishes this staging folder, complete, as a new folder of `dir` under a free name made from `name`: ONE rename of the
+    /// whole folder (review B02/B07), `commit()` asked right before it; nothing of it is ever visible in `dir` before, and
+    /// nothing in `dir` is ever removed (on a failure the staging folder is what goes, when this value is dropped).
+    pub fn publish(self, dir: &Path, name: &str, commit: &dyn Fn() -> bool) -> io::Result<PathBuf> {
+        let _ = std::fs::remove_file(self.path.join(STAGING_MARK));
+        let done = (|| {
+            for n in 1..10_000 {
+                let to = dir.join(candidate(name, n));
+                if std::fs::symlink_metadata(&to).is_ok() {
+                    continue;
+                }
+                if !commit() {
+                    return Err(io::Error::other("no longer current"));
+                }
+                match std::fs::rename(&self.path, &to) {
+                    Ok(()) => return Ok(to),
+                    Err(_) if std::fs::symlink_metadata(&to).is_ok() => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(io::Error::other("no free name"))
+        })();
+        if done.is_err() {
+            // Still the app's: marked again, so that dropping it removes it.
+            let _ = std::fs::write(self.path.join(STAGING_MARK), self.token.as_bytes());
+        }
+        done
     }
 
     /// Staging folders a crash left: removed when the store recorded them and their mark says the same token.
@@ -297,32 +308,50 @@ impl Copies {
         }
     }
 
-    /// Copies opened and not kept (in the app's cache only), the least recently seen first, until those left are under
-    /// `cap` bytes. A file is removed only when its bytes are still the picture's (its id): nothing else is ever deleted.
-    /// What was removed.
-    pub fn trim_cache(&self, cap: u64) -> Vec<PathBuf> {
-        let rows: Vec<(Vec<u8>, i64)> = self
-            .db
-            .lock()
-            .prepare("SELECT id, bytes FROM copies WHERE place=0 ORDER BY seen")
-            .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
-            .unwrap_or_default();
-        let mut total: u64 = rows.iter().map(|r| r.1.max(0) as u64).sum();
+    /// Copies opened and not kept (in the app's cache only), the least recently seen first (never `except`, the one just
+    /// placed), until those left are under `cap` bytes. A file is removed only when its bytes are still the picture's, checked
+    /// and deleted through one open handle (review B03); one that cannot be removed keeps its place in the ledger, and the
+    /// bytes are counted from the disk, not from the ledger. What was removed.
+    pub fn trim_cache(&self, cap: u64, except: &Id) -> Vec<PathBuf> {
+        let rows: Vec<Vec<u8>> = self.db.lock().prepare("SELECT id FROM copies WHERE place=0 ORDER BY seen").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).unwrap_or_default();
+        let ids: Vec<Id> = rows.iter().filter_map(|v| <Id>::try_from(v.as_slice()).ok()).collect();
+        let on_disk = |c: &Copy| std::fs::symlink_metadata(&c.path).map_or(0, |m| if m.is_file() { m.len() } else { 0 });
+        let mut total: u64 = ids.iter().filter_map(|id| self.read(id)).map(|c| on_disk(&c)).sum();
         let mut removed = Vec::new();
-        for (id, bytes) in rows {
+        for id in ids {
             if total <= cap {
                 break;
             }
-            total = total.saturating_sub(bytes.max(0) as u64);
-            let Ok(id) = <Id>::try_from(id.as_slice()) else { continue };
+            if id == *except {
+                continue;
+            }
             let Some(c) = self.read(&id) else { continue };
-            let _ = self.db.lock().execute("DELETE FROM copies WHERE id=?1", [id.as_slice()]);
-            let ours = c.place == Place::Cache && c.entry.kind == Kind::Picture && !fsx::is_link(&c.path) && fsx::hash_file(&c.path).is_ok_and(|h| h == id);
-            if ours && std::fs::remove_file(&c.path).is_ok() {
-                removed.push(c.path);
+            if c.place != Place::Cache || c.entry.kind != Kind::Picture {
+                continue;
+            }
+            let size = on_disk(&c);
+            match fsx::delete_if_hash(&c.path, &id) {
+                Ok(true) => {
+                    let _ = self.db.lock().execute("DELETE FROM copies WHERE id=?1", [id.as_slice()]);
+                    total = total.saturating_sub(size);
+                    removed.push(c.path);
+                }
+                // Not the picture's bytes any more (the person's now): forgotten, never deleted, no longer counted.
+                Ok(false) => {
+                    let _ = self.db.lock().execute("DELETE FROM copies WHERE id=?1", [id.as_slice()]);
+                    total = total.saturating_sub(size);
+                }
+                // Could not be removed (held open): it stays in the ledger and in the count.
+                Err(_) => {}
             }
         }
         removed
+    }
+
+    /// The bytes of the cache's copies as they are on the disk now.
+    pub fn cache_bytes(&self) -> u64 {
+        let rows: Vec<Vec<u8>> = self.db.lock().prepare("SELECT id FROM copies WHERE place=0").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).unwrap_or_default();
+        rows.iter().filter_map(|v| <Id>::try_from(v.as_slice()).ok()).filter_map(|id| self.read(&id)).map(|c| std::fs::symlink_metadata(&c.path).map_or(0, |m| m.len())).sum()
     }
 }
 
@@ -406,11 +435,17 @@ mod tests {
         std::fs::write(dest.join("p.png"), b"the person's own").unwrap();
         let src = dir.path().join("blob");
         std::fs::write(&src, b"from the laptop").unwrap();
-        let to = publish_file(&src, &dest, "p.png", &|| true).unwrap();
+        let id = fsx::hash_file(&src).unwrap();
+        let db = Arc::new(Db::in_memory(&[1; 32]));
+        let root = dir.path().join("From my devices");
+        let to = publish_file(&db, &src, &root, &dest, "p.png", &id, &|| false, &|| true).unwrap();
         assert_eq!(to, dest.join("p (2).png"));
         assert_eq!(std::fs::read(dest.join("p.png")).unwrap(), b"the person's own");
-        assert!(publish_file(&src, &dest, "q.png", &|| false).is_err(), "not current: nothing published");
+        assert!(publish_file(&db, &src, &root, &dest, "q.png", &id, &|| false, &|| false).is_err(), "not current: nothing published");
         assert!(!dest.join("q.png").exists());
+        assert!(publish_file(&db, &src, &root, &dest, "r.png", &[9; 32], &|| false, &|| true).is_err(), "other bytes: nothing published");
+        assert!(!dest.join("r.png").exists());
+        assert!(std::fs::read_dir(root.join(".incoming")).unwrap().next().is_none(), "its staging went each time");
         #[cfg(windows)]
         {
             // A junction where the device's folder goes: refused, nothing written through it.
@@ -430,15 +465,24 @@ mod tests {
         let dest = safe_dir(dir.path(), &["Laptop"]).unwrap();
         std::fs::create_dir_all(dest.join("session")).unwrap();
         std::fs::write(dest.join("session").join("mine.txt"), b"the person's").unwrap();
+        // B02/B07: not current at the last look: nothing appears in the destination, nothing there is touched, and the
+        // staging copy (the app's) is what goes.
+        let refused = Staging::new(&db, &dest).unwrap();
+        std::fs::create_dir_all(refused.path.join("frames")).unwrap();
+        std::fs::write(refused.path.join("frames").join("1.qoi"), b"x").unwrap();
+        let refused_path = refused.path.clone();
+        assert!(refused.publish(&dest, "session", &|| false).is_err());
+        assert!(!refused_path.exists(), "the staging copy went");
+        let names: Vec<String> = std::fs::read_dir(&dest).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names.iter().filter(|n| !n.starts_with('.')).count(), 1, "only the person's folder: {names:?}");
         let staging = Staging::new(&db, &dest).unwrap();
         std::fs::write(staging.path.join("manifest.json"), b"{}").unwrap();
-        let done = publish_dir(&staging, &dest, "session", &|| true).unwrap();
+        let path = staging.path.clone();
+        let done = staging.publish(&dest, "session", &|| true).unwrap();
         assert_eq!(done, dest.join("session (2)"));
         assert!(done.join("manifest.json").is_file() && !done.join(STAGING_MARK).exists());
         assert_eq!(std::fs::read(dest.join("session").join("mine.txt")).unwrap(), b"the person's");
-        let path = staging.path.clone();
-        drop(staging);
-        assert!(!path.exists());
+        assert!(!path.exists(), "one rename: the staging folder is the published one");
         // A crash leaves one: removed at the next start, and only it.
         let left = Staging::new(&db, &dest).unwrap();
         let left_path = left.path.clone();
@@ -470,7 +514,7 @@ mod tests {
         std::fs::write(&p1, vec![9u8; 100]).unwrap();
         std::fs::File::options().write(true).open(&p1).unwrap().set_modified(t).unwrap();
         copies.touch(&ids[3]);
-        let removed = copies.trim_cache(100);
+        let removed = copies.trim_cache(100, &[0xEE; 32]);
         assert_eq!(removed, vec![dir.path().join("2.png")]);
         assert!(dir.path().join("0.png").exists(), "kept");
         assert!(p1.exists(), "replaced by the person: never deleted");
@@ -478,6 +522,30 @@ mod tests {
         std::fs::remove_file(dir.path().join("3.png")).unwrap();
         assert!(copies.here(&ids[3]).is_none(), "deleted by the person: forgotten");
         assert_eq!(copies.kept_ids().len(), 1);
+    }
+
+    /// B03: a cache copy that cannot be removed (held open by another program) keeps its place in the ledger and its bytes
+    /// count; the one just placed is never evicted.
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_that_cannot_be_removed_stays_counted() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let copies = Copies::new(Arc::new(Db::in_memory(&[1; 32])));
+        let mut ids = Vec::new();
+        for n in 0..2u8 {
+            let p = dir.path().join(format!("{n}.png"));
+            std::fs::write(&p, vec![n; 100]).unwrap();
+            let id = fsx::hash_file(&p).unwrap();
+            copies.add(&Entry { id, bytes: 100, ..entry(1) }, p, Place::Cache).unwrap();
+            ids.push(id);
+        }
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.path().join("0.png")).unwrap();
+        assert!(copies.trim_cache(0, &ids[1]).is_empty(), "held open: not removed; the one just placed: never");
+        assert!(copies.here(&ids[0]).is_some(), "still in the ledger");
+        assert_eq!(copies.cache_bytes(), 200, "counted from the disk");
+        drop(held);
+        assert_eq!(copies.trim_cache(0, &ids[1]), vec![dir.path().join("0.png")]);
     }
 
     #[test]

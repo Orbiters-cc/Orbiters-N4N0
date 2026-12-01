@@ -30,7 +30,6 @@ struct Staging {
     generation: u64,
     next: u64,
     start: u64,
-    pages: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,7 +42,14 @@ struct Cursor {
     /// Entries left out by the caps.
     truncated: bool,
     staging: Option<Staging>,
+    /// Pages and restarts since the last time a read reached the head: a peer that never lets a read end (pages that go on,
+    /// restart after restart) is refused at the bound, whatever the calls and resets in between (review B08).
+    pages: u32,
+    resets: u32,
 }
+
+/// Restarts of a whole read (a reset, a new generation) taken before one reaches the head.
+pub const MAX_RESETS: u32 = 4;
 
 /// Why a page was not taken.
 #[derive(Debug, PartialEq, Eq)]
@@ -56,6 +62,9 @@ pub enum Refused {
 
 pub struct RemoteStore {
     db: Arc<Db>,
+    /// Entries and sealed bytes one side of one device's index may hold ([`MAX_ENTRIES`], [`MAX_BYTES`]; tests lower them).
+    max_entries: u64,
+    max_bytes: u64,
     /// Another number each time what shows changed.
     pub revision: u64,
 }
@@ -70,7 +79,7 @@ pub struct Tile {
 impl RemoteStore {
     /// The store in `db`, with the devices `roster` holds: devices not in it are forgotten.
     pub fn open(db: Arc<Db>, roster: &[DeviceKey]) -> RemoteStore {
-        let mut store = RemoteStore { db, revision: 1 };
+        let mut store = RemoteStore { db, revision: 1, max_entries: MAX_ENTRIES as u64, max_bytes: MAX_BYTES };
         store.forget_others(roster);
         store
     }
@@ -97,6 +106,13 @@ impl RemoteStore {
         }
     }
 
+    /// Lower bounds (tests: a capacity reached without 200 000 entries).
+    pub fn with_limits(mut self, entries: u64, bytes: u64) -> RemoteStore {
+        self.max_entries = entries;
+        self.max_bytes = bytes;
+        self
+    }
+
     /// What to ask `peer` next.
     pub fn ask_for(&self, peer: &DeviceKey) -> IndexAsk {
         let c = self.cursor(peer);
@@ -112,7 +128,8 @@ impl RemoteStore {
         c.staging.is_some() || c.generation != generation || c.next < head || !c.complete
     }
 
-    /// Takes one page `peer` answered to [`RemoteStore::ask_for`]. Whether more is to be asked.
+    /// Takes one page `peer` answered to [`RemoteStore::ask_for`]. Whether more is to be asked. A page is taken whole or
+    /// not at all (one transaction; a failed write acknowledges nothing).
     pub fn apply(&mut self, peer: &DeviceKey, page: IndexPage) -> Result<bool, Refused> {
         if page.v != VERSION || page.next < page.from || page.entries.len() + page.removed.len() > MAX_ENTRIES {
             return Err(Refused::Malformed);
@@ -131,49 +148,60 @@ impl RemoteStore {
             if page.from != 0 {
                 return Err(Refused::Malformed);
             }
-            c.staging = Some(Staging { generation: page.generation, next: 0, start: page.start, pages: 0 });
+            c.resets += 1;
+            if c.resets > MAX_RESETS {
+                return Err(Refused::Malformed);
+            }
+            c.staging = Some(Staging { generation: page.generation, next: 0, start: page.start });
         } else if page.from != asked.after {
             return Err(Refused::Stale);
         }
+        c.pages += 1;
+        if c.pages > MAX_PAGES {
+            return Err(Refused::Malformed);
+        }
+        let (max_entries, max_bytes) = (self.max_entries, self.max_bytes);
         let db = self.db.clone();
         let conn = db.lock();
         let Ok(tx) = conn.unchecked_transaction() else { return Err(Refused::Stale) };
         let staged = c.staging.is_some() as i64;
+        let fail = |_: rusqlite::Error| Refused::Stale;
         if starts_over {
-            let _ = tx.execute("DELETE FROM remote WHERE dev=?1 AND staged=1", [peer.as_slice()]);
-        }
-        if let Some(s) = c.staging.as_mut() {
-            s.pages += 1;
-            if s.pages > MAX_PAGES {
-                return Err(Refused::Malformed);
-            }
+            tx.execute("DELETE FROM remote WHERE dev=?1 AND staged=1", [peer.as_slice()]).map_err(fail)?;
         }
         for id in &page.removed {
-            let _ = tx.execute("DELETE FROM remote WHERE dev=?1 AND staged=?2 AND id=?3", params![peer.as_slice(), staged, id.as_slice()]);
+            tx.execute("DELETE FROM remote WHERE dev=?1 AND staged=?2 AND id=?3", params![peer.as_slice(), staged, id.as_slice()]).map_err(fail)?;
         }
-        let count = |sql: &str| -> u64 { tx.query_row(sql, [peer.as_slice()], |r| r.get::<_, i64>(0)).unwrap_or(0) as u64 };
-        let mut mine = count("SELECT COUNT(*) FROM remote WHERE dev=?1 AND staged=0") + count("SELECT COUNT(*) FROM remote WHERE dev=?1 AND staged=1");
-        let mut bytes = count("SELECT COALESCE(SUM(LENGTH(data)),0) FROM remote WHERE dev=?1");
-        let mut total = tx.query_row("SELECT COUNT(*) FROM remote", [], |r| r.get::<_, i64>(0)).unwrap_or(0) as u64;
+        // The side being written has its own quota (a whole re-read beside the old set never competes with it, B08); the
+        // total counts the other devices and this side.
+        let side = |sql: &str| -> Result<u64, Refused> { Ok(tx.query_row(sql, params![peer.as_slice(), staged], |r| r.get::<_, i64>(0)).map_err(fail)? as u64) };
+        let mut mine = side("SELECT COUNT(*) FROM remote WHERE dev=?1 AND staged=?2")?;
+        let mut bytes = side("SELECT COALESCE(SUM(LENGTH(data)),0) FROM remote WHERE dev=?1 AND staged=?2")?;
+        let other = side("SELECT COUNT(*) FROM remote WHERE dev=?1 AND staged<>?2")?;
+        let all = tx.query_row("SELECT COUNT(*) FROM remote", [], |r| r.get::<_, i64>(0)).map_err(fail)? as u64;
+        let mut total = all.saturating_sub(other);
         for e in page.entries {
             let id = e.id;
-            let there = tx.query_row("SELECT 1 FROM remote WHERE dev=?1 AND staged=?2 AND id=?3", params![peer.as_slice(), staged, id.as_slice()], |_| Ok(())).optional().ok().flatten().is_some();
+            let old: Option<i64> = tx.query_row("SELECT LENGTH(data) FROM remote WHERE dev=?1 AND staged=?2 AND id=?3", params![peer.as_slice(), staged, id.as_slice()], |r| r.get(0)).optional().map_err(fail)?;
             let Ok(plain) = postcard::to_stdvec(&e) else { continue };
             let data = db.seal("remote", &[peer.as_slice(), id.as_slice()].concat(), &plain);
-            if !there && (mine >= MAX_ENTRIES as u64 || total >= MAX_TOTAL as u64 || bytes + data.len() as u64 > MAX_BYTES) {
+            // A replacement counts its net bytes (B08).
+            let after = bytes.saturating_sub(old.unwrap_or(0).max(0) as u64).saturating_add(data.len() as u64);
+            if (old.is_none() && (mine >= max_entries || total >= MAX_TOTAL as u64)) || after > max_bytes {
                 c.truncated = true;
                 continue;
             }
-            if !there {
+            if old.is_none() {
                 mine += 1;
                 total += 1;
             }
-            bytes += data.len() as u64;
+            bytes = after;
             let kind = (e.kind == crate::Kind::Capture) as i64;
-            let _ = tx.execute(
+            tx.execute(
                 "INSERT OR REPLACE INTO remote(dev, staged, id, taken, bytes, kind, data) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![peer.as_slice(), staged, id.as_slice(), e.taken.min(i64::MAX as u64) as i64, e.bytes.min(i64::MAX as u64) as i64, kind, data],
-            );
+            )
+            .map_err(fail)?;
         }
         match c.staging.as_mut() {
             Some(s) => s.next = page.next,
@@ -184,17 +212,18 @@ impl RemoteStore {
         let mut shows = c.staging.is_none();
         if !page.more {
             if let Some(s) = c.staging.take() {
-                let _ = tx.execute("DELETE FROM remote WHERE dev=?1 AND staged=0", [peer.as_slice()]);
-                let _ = tx.execute("UPDATE remote SET staged=0 WHERE dev=?1 AND staged=1", [peer.as_slice()]);
+                tx.execute("DELETE FROM remote WHERE dev=?1 AND staged=0", [peer.as_slice()]).map_err(fail)?;
+                tx.execute("UPDATE remote SET staged=0 WHERE dev=?1 AND staged=1", [peer.as_slice()]).map_err(fail)?;
                 c.generation = s.generation;
                 c.next = s.next;
                 shows = true;
             }
+            c.pages = 0;
+            c.resets = 0;
         }
         let Ok(cursor) = postcard::to_stdvec(&c) else { return Err(Refused::Stale) };
-        if tx.execute("INSERT OR REPLACE INTO cursor(dev, data) VALUES(?1, ?2)", params![peer.as_slice(), cursor]).is_err() || tx.commit().is_err() {
-            return Err(Refused::Stale);
-        }
+        tx.execute("INSERT OR REPLACE INTO cursor(dev, data) VALUES(?1, ?2)", params![peer.as_slice(), cursor]).map_err(fail)?;
+        tx.commit().map_err(fail)?;
         drop(conn);
         if shows {
             self.revision += 1;
@@ -266,6 +295,15 @@ impl RemoteStore {
             }
         }
         Some(total)
+    }
+
+    /// Every picture of the other devices not `here`, once (a picture on two devices once), oldest first, with its size:
+    /// "keep a copy of everything"'s whole plan in one pass over the index (review S03).
+    pub fn missing(&self, here: &dyn Fn(&Id) -> bool) -> Vec<(Id, u64)> {
+        let conn = self.db.lock();
+        let Ok(mut stmt) = conn.prepare("SELECT id, MIN(taken) AS t, MAX(bytes) FROM remote WHERE staged=0 GROUP BY id ORDER BY t, id") else { return Vec::new() };
+        let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(2)?))) else { return Vec::new() };
+        rows.flatten().filter_map(|(id, b)| Some((<Id>::try_from(id.as_slice()).ok()?, b.max(0) as u64))).filter(|(id, _)| !here(id)).collect()
     }
 
     /// One device's entries as shown now.
@@ -414,6 +452,60 @@ mod tests {
         assert_eq!(store.apply(&peer, page(vec![entry(1)], 0, 1, true, true)), Ok(true));
         assert_eq!(store.apply(&peer, page(vec![entry(2)], 1, 1, true, false)), Err(Refused::Malformed));
         assert_eq!(store.apply(&peer, page(vec![], 1, 5, true, false)), Err(Refused::Malformed));
+    }
+
+    /// B11: a whole read leaves the cursor at the holder's head: its pointer is then quiet, and the next read is incremental
+    /// (no second whole read), also after a restart.
+    #[test]
+    fn after_a_whole_read_the_pointer_is_quiet_and_the_next_read_incremental() {
+        let peer = [7u8; 32];
+        let mut index = holder(0..30_000);
+        index.update(found(0..5_000)).unwrap(); // 25 000 removed
+        let (mut store, db) = store(&[peer]);
+        pull(&mut store, &peer, &index, 100_000);
+        assert_eq!(store.entries_of(&peer), 5_000);
+        assert!(!store.behind(&peer, index.generation(), index.head()), "quiet on the same pointer");
+        let again = RemoteStore::open(db, &[peer]);
+        assert!(!again.behind(&peer, index.generation(), index.head()), "after a restart too");
+        let ask = again.ask_for(&peer);
+        assert!(!ask.fresh && ask.after == index.head());
+        let p = index.page(&ask);
+        assert!(!p.reset && p.entries.is_empty());
+    }
+
+    /// B08: a replacement counts its net bytes; a peer that restarts its read again and again is refused; a whole re-read
+    /// at full capacity replaces the old set instead of emptying it.
+    #[test]
+    fn replacements_restarts_and_a_full_re_read_stay_within_bounds() {
+        let peer = [9u8; 32];
+        let (fresh, _) = store(&[peer]);
+        let mut s1 = fresh.with_limits(100, 16 * 1024);
+        let page = |entries: Vec<Entry>, gen: u64, from: u64, next: u64, more: bool, reset: bool| IndexPage { v: VERSION, generation: gen, reset, from, start: 50, next, head: 50, more, entries, removed: vec![] };
+        // 10 entries, then the same ids again with large fields: the bytes they would take are refused.
+        let small: Vec<Entry> = (0..10).map(entry).collect();
+        assert_eq!(s1.apply(&peer, page(small, 1, 0, 10, false, true)), Ok(false));
+        let big: Vec<Entry> = (0..10).map(|n| Entry { people: vec!["p".repeat(64); 80], ..entry(n) }).collect();
+        s1.apply(&peer, page(big, 1, 10, 20, false, false)).unwrap();
+        assert!(s1.truncated(), "replacements over the byte quota are refused");
+        // Restart after restart without ever reaching the end: refused at the bound.
+        let mut refused = false;
+        for g in 2..20 {
+            if s1.apply(&peer, page(vec![entry(1)], g, 0, 1, true, true)).is_err() {
+                refused = true;
+                break;
+            }
+        }
+        assert!(refused, "a read that restarts for ever is refused");
+        // At capacity (100 entries shown), a whole re-read of 100 other entries replaces them: never an empty gallery.
+        let (fresh, _) = store(&[peer]);
+        let mut store = fresh.with_limits(100, 1 << 30);
+        let full = holder(0..100);
+        pull(&mut store, &peer, &full, 1000);
+        assert_eq!(store.entries_of(&peer), 100);
+        let other = holder(1000..1100);
+        pull(&mut store, &peer, &other, 1000);
+        assert_eq!(store.entries_of(&peer), 100, "the new set, whole");
+        assert!(store.entry(&entry(1050).id).is_some());
     }
 
     #[test]

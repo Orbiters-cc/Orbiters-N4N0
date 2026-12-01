@@ -55,6 +55,12 @@ pub fn request(avatar: Avatar, asset_id: u64, server: &str, app_version: &str) -
     if asset_id == 0 {
         bail!("{}", tr("N4N0 is not published in this environment yet."));
     }
+    request_item(avatar, Item { kind: "gallery".into(), asset_id, version: None, name: "N4N0".into() }, server, app_version)
+}
+/// A request for one gallery item on `avatar`, ending in the SDK's build panel: an item the avatar carries already is updated in
+/// place by My Avatar 0.10.2 and later ([`crate::gallery_updates`]).
+pub fn request_item(avatar: Avatar, item: Item, server: &str, app_version: &str) -> anyhow::Result<Request> {
+    uuid::Uuid::parse_str(avatar.id.strip_prefix("avtr_").with_context(|| tr("Only uploaded avatars can receive N4N0"))?)?;
     Ok(Request {
         schema: 1,
         id: uuid::Uuid::new_v4().to_string(),
@@ -62,7 +68,7 @@ pub fn request(avatar: Avatar, asset_id: u64, server: &str, app_version: &str) -
         from: format!("Orbiters - N4N0 {app_version}"),
         server: server.to_string(),
         avatar,
-        items: vec![Item { kind: "gallery".into(), asset_id, version: None, name: "N4N0".into() }],
+        items: vec![item],
         then: vec!["save-scene".into(), "open-build-panel".into()],
     })
 }

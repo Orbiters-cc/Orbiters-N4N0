@@ -44,6 +44,12 @@ pub fn modals(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             };
             (icons::N4N0_MARK, tr("Which copy gets N4N0?").into(), subtitle, 620.0)
         }
+        Modal::Setup if updating(state).is_some() => (
+            icons::CLOUD_ARROW_UP,
+            updating(state).map(|u| tr!("Update {asset} on your avatar", asset = u.name)).unwrap_or_default(),
+            names.map(|(a, p)| tr!("{avatar} in {project}", avatar = a, project = p)).unwrap_or_default(),
+            580.0,
+        ),
         Modal::Setup => (
             if nano { icons::N4N0_MARK } else { icons::PERSON },
             if nano { tr("Add N4N0 to your avatar").into() } else { tr("Add My Avatar").into() },
@@ -781,6 +787,11 @@ enum Stage {
     Failed,
 }
 
+/// Update & upload of an avatar asset (batch 1201 F), when that is what the set-up dialog does.
+fn updating(state: &State) -> Option<&super::gallery_card::ItemUpdate> {
+    state.flow.as_ref().map_or(state.pending_update.as_ref(), |f| f.update.as_ref())
+}
+
 fn stage(state: &State) -> Stage {
     match state.flow.as_ref() {
         None => Stage::Installing,
@@ -815,7 +826,34 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let s = stage(state);
     let nano = state.flow.as_ref().map(|f| !f.packages_only).or(state.pending.as_ref().map(|p| p.2)).unwrap_or(true);
     let result = state.flow.as_ref().and_then(|f| f.result.as_ref()).map(|r| r.message.clone()).unwrap_or_default();
-    let (tone, icon, headline, message) = match s {
+    let update = updating(state).cloned();
+    let (tone, icon, headline, message) = match (s, &update) {
+        (Stage::Installing, Some(_)) => (
+            Tone::Info,
+            None,
+            tr("Updating My Avatar and Toolkit").to_string(),
+            tr("Orbiters brings them up to date in the project itself, then opens it in Unity.").to_string(),
+        ),
+        (Stage::OpenUnity, Some(u)) => (
+            Tone::Warn,
+            Some(icons::CUBE),
+            tr("Open the project to continue").to_string(),
+            tr!("My Avatar and Toolkit are ready. Open the project in Unity: it asks you to confirm updating {asset} on the avatar.", asset = u.name),
+        ),
+        (Stage::Confirm, Some(u)) => (
+            Tone::Info,
+            Some(icons::CLOUD_ARROW_UP),
+            tr("Confirm in Unity").to_string(),
+            tr!("Unity opens this project: accept updating {asset} there. My Avatar replaces {from} with {to}, then the VRChat SDK's panel opens. This page follows along.", asset = u.name, from = u.from, to = u.to),
+        ),
+        (Stage::Done, Some(u)) => (
+            Tone::Ok,
+            Some(icons::CHECK),
+            tr!("{asset} {version} is on your avatar in Unity", asset = u.name, version = u.to),
+            tr!("{result} Upload the avatar again from the VRChat SDK panel that opened.", result = result).trim().to_string(),
+        ),
+        (s, _) => {
+            let (tone, icon, headline, message) = match s {
         Stage::Installing => (
             Tone::Info,
             None,
@@ -847,6 +885,9 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             (Tone::Warn, Some(icons::X), tr("You said not now in Unity"), if result.is_empty() { tr("Nothing was changed.").into() } else { result.clone() })
         }
         Stage::Failed => (Tone::Danger, Some(icons::WARNING), tr("The setup needs a look"), result.clone()),
+            };
+            (tone, icon, headline.to_string(), message)
+        }
     };
     // The state at the top: a big tinted disc whose icon pops in when the state changes.
     let w = ui.available_width();
@@ -875,11 +916,24 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         inline_warning(ui, &warning);
     }
     // The steps, on a thread.
-    let mut steps: Vec<(&str, Step)> =
-        vec![(if nano { tr("Install My Avatar and Toolkit") } else { tr("Install My Avatar") }, if s == Stage::Installing { Step::Now } else { Step::Done })];
-    if nano {
+    let mut steps: Vec<(String, Step)> = vec![(
+        if update.is_some() { tr("Update My Avatar and Toolkit") } else if nano { tr("Install My Avatar and Toolkit") } else { tr("Install My Avatar") }.to_string(),
+        if s == Stage::Installing { Step::Now } else { Step::Done },
+    )];
+    if let Some(u) = &update {
+        let confirm = match s {
+            Stage::Installing | Stage::OpenUnity => Step::Later,
+            Stage::Confirm => Step::Waiting,
+            Stage::Declined => Step::Stopped(Tone::Warn),
+            Stage::Failed => Step::Stopped(Tone::Danger),
+            Stage::Done | Stage::Installed => Step::Done,
+        };
+        steps.push((tr("Open the project in Unity").into(), if s == Stage::Installing { Step::Later } else if s == Stage::OpenUnity { Step::Now } else { Step::Done }));
+        steps.push((tr!("Confirm updating {asset} in Unity", asset = u.name), confirm));
+        steps.push((tr("Upload the avatar again from the VRChat SDK panel").into(), if s == Stage::Done { Step::Now } else { Step::Later }));
+    } else if nano {
         steps.push((
-            tr("Open the project in Unity"),
+            tr("Open the project in Unity").into(),
             match s {
                 Stage::Installing => Step::Later,
                 Stage::OpenUnity => Step::Now,
@@ -887,7 +941,7 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             },
         ));
         steps.push((
-            tr("Confirm adding N4N0 in Unity"),
+            tr("Confirm adding N4N0 in Unity").into(),
             match s {
                 Stage::Installing | Stage::OpenUnity => Step::Later,
                 Stage::Confirm => Step::Waiting,
@@ -897,9 +951,9 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 Stage::Installed => Step::Done,
             },
         ));
-        steps.push((tr("Upload the avatar and wear it in VRChat"), if s == Stage::Done { Step::Now } else { Step::Later }));
+        steps.push((tr("Upload the avatar and wear it in VRChat").into(), if s == Stage::Done { Step::Now } else { Step::Later }));
     } else {
-        steps.push((tr("Open the project and My Avatar's window"), if s == Stage::Installed { Step::Now } else { Step::Later }));
+        steps.push((tr("Open the project and My Avatar's window").into(), if s == Stage::Installed { Step::Now } else { Step::Later }));
     }
     ui.add_space(4.0);
     let (area, _) = ui.allocate_exact_size(vec2(w, steps.len() as f32 * 40.0), Sense::hover());
@@ -985,7 +1039,15 @@ fn setup_footer(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             let again =
                 Button::new(tr("Try again")).icon(icons::ARROW_COUNTER_CLOCKWISE).variant(Variant::Primary).enabled(!state.running()).id_salt("setup-again");
             if widgets::activated(&again.show(ui)) {
-                if let Some((project, avatar)) = state.flow.as_ref().map(|f| (f.project.clone(), f.avatar.clone())) {
+                // Update & upload again, the same asset on the same avatar, as the gallery offers it now.
+                let again = state.flow.as_ref().filter(|f| f.update.is_some()).and_then(|f| {
+                    let look = state.gallery_of(&f.project.path)?;
+                    let u = look.updates.iter().find(|u| u.carried.avatar_id == f.avatar.id && Some(&u.carried.name) == f.update.as_ref().map(|i| &i.name))?;
+                    Some((f.project.clone(), u.clone()))
+                });
+                if let Some((project, update)) = again {
+                    state.update_item(&ctx, &project, &update, server(cx), Rect::NOTHING);
+                } else if let Some((project, avatar)) = state.flow.as_ref().filter(|f| f.update.is_none()).map(|f| (f.project.clone(), f.avatar.clone())) {
                     state.install(&ctx, project, avatar, true, server(cx), Rect::NOTHING);
                 }
             }

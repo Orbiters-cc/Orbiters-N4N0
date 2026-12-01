@@ -1191,6 +1191,11 @@ impl super::Controller {
             self.calls_access_denied(token);
             return;
         }
+        // A VPM listing of Orbiters changed (a release published): the Unity projects tab looks at Orbiters' listings again now.
+        if event == "vpm_listing_changed" {
+            self.update(|s| s.listings_changed = s.listings_changed.wrapping_add(1));
+            return;
+        }
         // Something shared with the member (a 3D picture, a picture): read at once (controller/shared_inbox.rs).
         if event == "capture_shared" {
             self.shared_inbox_told();

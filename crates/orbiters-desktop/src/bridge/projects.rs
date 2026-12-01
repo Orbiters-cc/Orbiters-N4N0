@@ -923,6 +923,12 @@ impl Projects {
             return Ok(json!({ "job": id, "cancelled": false, "note": "It had already ended.", "status": job.json() }));
         }
         if !job.cancellable {
+            // A package change still waiting for Unity to finish opening the project has changed nothing yet: it can stop.
+            let starting = orbiters_projects::starting::here();
+            if let Some(project) = job.project.as_deref().filter(|p| starting.waiting(p) == Some(orbiters_projects::starting::Waiting::ForUnity)) {
+                starting.cancel(project);
+                return Ok(json!({ "job": id, "cancelled": true, "next": "It was waiting for Unity to finish opening the project and changed nothing: call unity_get_job with wait_s to see it end." }));
+            }
             return Err(Failure::new(
                 "not_cancellable",
                 "A package or repository change cannot be stopped half way: it would leave the project between two states.",

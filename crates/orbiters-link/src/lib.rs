@@ -1052,7 +1052,9 @@ fn private(ip: std::net::IpAddr) -> bool {
 fn same_network(ip: std::net::IpAddr, own: &[std::net::IpAddr]) -> bool {
     // A dual-stack socket gives an IPv4 peer as `::ffff:a.b.c.d` (seen on the Mac, batch 1201 H round 2): judged as the IPv4 it is.
     let ip = ip.to_canonical();
-    if private(ip) {
+    // A private address; or this computer's own public address as the others see it: the peer is behind the same router (a
+    // path "hairpinned" through it: seen between the Mac and the Pi, batch 1201 H round 2).
+    if private(ip) || own.contains(&ip) {
         return true;
     }
     let std::net::IpAddr::V6(v6) = ip else { return false };
@@ -1060,9 +1062,14 @@ fn same_network(ip: std::net::IpAddr, own: &[std::net::IpAddr]) -> bool {
     own.iter().any(|o| matches!(o, std::net::IpAddr::V6(m) if !m.is_loopback() && !m.is_unicast_link_local() && prefix(m) == prefix(&v6)))
 }
 
-/// This computer's own addresses (asked when a path changes; none when the system does not say).
-fn own_addresses() -> Vec<std::net::IpAddr> {
-    if_addrs::get_if_addrs().map(|l| l.into_iter().map(|i| i.ip()).collect()).unwrap_or_default()
+/// This computer's own addresses (asked when a path changes; none when the system does not say), and those the endpoint knows
+/// itself by (its public address as the others see it among them).
+fn own_addresses(inner: Option<&Inner>) -> Vec<std::net::IpAddr> {
+    let mut own: Vec<std::net::IpAddr> = if_addrs::get_if_addrs().map(|l| l.into_iter().map(|i| i.ip()).collect()).unwrap_or_default();
+    if let Some(i) = inner {
+        own.extend(i.endpoint.addr().ip_addrs().map(|a| a.ip().to_canonical()));
+    }
+    own
 }
 
 /// Up to `max`, from `seed` and the time: spreads the devices' refreshes.
@@ -1084,7 +1091,7 @@ async fn follow_paths(inner: std::sync::Weak<Inner>, conn: Connection) {
             let rtt_ms = p.rtt().as_millis().min(u32::MAX as u128) as u32;
             if p.is_ip() {
                 let lan = match p.remote_addr() {
-                    TransportAddr::Ip(a) => same_network(a.ip(), &own_addresses()),
+                    TransportAddr::Ip(a) => same_network(a.ip(), &own_addresses(inner.upgrade().as_deref())),
                     _ => false,
                 };
                 PeerPath::Direct { rtt_ms, lan }
@@ -1122,6 +1129,10 @@ mod network_tests {
         assert!(!same_network(ip("203.0.113.9"), &own));
         assert!(same_network(ip("::ffff:192.168.1.180"), &own), "an IPv4 peer seen through a dual-stack socket");
         assert!(!same_network(ip("::ffff:203.0.113.9"), &own));
+        // The other device at this computer's own public address: both behind the same router.
+        let behind = [own.as_slice(), &[ip("198.51.100.7")]].concat();
+        assert!(same_network(ip("198.51.100.7"), &behind) && same_network(ip("::ffff:198.51.100.7"), &behind));
+        assert!(!same_network(ip("198.51.100.8"), &behind));
         assert!(!same_network(ip("2001:db8:916:3da0::9"), &[ip("fe80::1"), ip("::1")]), "only global own addresses count");
     }
 }

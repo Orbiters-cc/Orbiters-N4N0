@@ -379,4 +379,11 @@ fn a_lease_write_on_a_stale_view_is_lost_never_written() {
     assert!(!written, "lost");
     assert_eq!(srv.0.lock().unwrap().accepted.len(), before, "nothing written");
     assert_eq!(lease::observe(&b.engine, KIND, SOURCE, now).holder, Some(a.engine.id()), "what is stored is now known");
+    // This device has now read the newer version; a caller still conditioning on the older one (its own stale view) is
+    // refused here too — the engine never swaps in the version it happens to hold.
+    let body = serde_json::json!({ "holder": b.engine.id().to_string() });
+    let written = { let mut c = b.conn(&srv); b.engine.put_if(&mut c, KIND, SOURCE, body, false, TTL, stale, now) }.unwrap();
+    assert!(!written, "lost: the version given is not the one read");
+    assert_eq!(srv.0.lock().unwrap().accepted.len(), before, "nothing written");
+    assert_eq!(lease::observe(&a.engine, KIND, SOURCE, now).holder, Some(a.engine.id()));
 }

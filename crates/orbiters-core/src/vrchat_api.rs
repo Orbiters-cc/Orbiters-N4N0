@@ -1875,7 +1875,9 @@ impl Client {
     /// `version`: the session's version the asking device saw when it asked; anything signed in (or out) since wins (S04).
     /// `still`: asked again after VRChat's answer, right before the session is kept (the asking device may have stopped taking
     /// sessions meanwhile: round 3 S04): false, nothing is kept.
-    pub fn adopt_handed(&mut self, handed: Handed, expect: Option<&str>, version: u64, still: &dyn Fn() -> bool) -> Result<Login> {
+    /// `commit`: the caller's guard around the commit (round 5): it runs the closure it is given (the cookie replaced and
+    /// saved) only while the taking is still allowed, holding what every invalidation of it takes; false: nothing kept.
+    pub fn adopt_handed(&mut self, handed: Handed, expect: Option<&str>, version: u64, commit: &dyn Fn(&mut dyn FnMut() -> bool) -> bool) -> Result<Login> {
         self.permitted()?;
         // Under a known Orbiters member only, and only over the session state the question was asked from.
         let Some(owner) = self.allowed.owner() else { return Err(Error::Disabled) };
@@ -1905,13 +1907,26 @@ impl Client {
             500..=599 => return Err(Error::Unavailable),
             status => return Err(Error::Refused(status, error_message(&r.body))),
         };
-        if !still() {
-            return Err(Error::Disabled);
-        }
-        let before = std::mem::replace(&mut self.cookies, cookies);
-        if let Err(e) = self.save() {
-            self.cookies = before;
+        // The replacement and its save happen inside the caller's guard, after its last check (no interval between them).
+        let mut cookies = Some(cookies);
+        let mut failed = None;
+        let kept = commit(&mut || {
+            let Some(cookies) = cookies.take() else { return false };
+            let before = std::mem::replace(&mut self.cookies, cookies);
+            match self.save() {
+                Ok(()) => true,
+                Err(e) => {
+                    self.cookies = before;
+                    failed = Some(e);
+                    false
+                }
+            }
+        });
+        if let Some(e) = failed {
             return Err(e);
+        }
+        if !kept {
+            return Err(Error::Disabled);
         }
         self.clear_reads();
         self.pending_methods.clear();
@@ -3216,7 +3231,7 @@ pub(crate) mod tests {
         asker.user = None;
         *asker.allowed.owner.lock().unwrap() = Some("member-a".into());
         let v = asker.version;
-        assert!(matches!(asker.adopt_handed(back, Some("usr_test"), v, &|| true), Ok(Login::SignedIn(_))));
+        assert!(matches!(asker.adopt_handed(back, Some("usr_test"), v, &|f: &mut dyn FnMut() -> bool| f()), Ok(Login::SignedIn(_))));
         assert_eq!(asker.cookies.owner.as_deref(), Some("member-a"), "kept for that Orbiters member");
         assert_ne!(asker.version, v, "a new version");
         assert!(asker.signed_in() && asker.shared() && !asker.borrowed());
@@ -3226,13 +3241,13 @@ pub(crate) mod tests {
         let (mut other, _) = mock(vec![response(200, r#"{"id":"usr_other","displayName":"Other"}"#, &[])]);
         *other.allowed.owner.lock().unwrap() = Some("member-a".into());
         let v = other.version;
-        assert_eq!(other.adopt_handed(Handed::of("x", ""), Some("usr_test"), v, &|| true).map(|_| ()), Err(Error::NotYours));
+        assert_eq!(other.adopt_handed(Handed::of("x", ""), Some("usr_test"), v, &|f: &mut dyn FnMut() -> bool| f()).map(|_| ()), Err(Error::NotYours));
         assert!(other.signed_in() && other.cookies.auth == "mock-session" && !other.shared());
         // A session VRChat ended, or one asking a code: not taken.
         let (mut ended, _) = mock(vec![response(401, "", &[])]);
         *ended.allowed.owner.lock().unwrap() = Some("member-a".into());
         let v = ended.version;
-        assert_eq!(ended.adopt_handed(Handed::of("x", ""), None, v, &|| true).map(|_| ()), Err(Error::Unauthorized));
+        assert_eq!(ended.adopt_handed(Handed::of("x", ""), None, v, &|f: &mut dyn FnMut() -> bool| f()).map(|_| ()), Err(Error::Unauthorized));
         assert_eq!(ended.cookies.auth, "mock-session");
         // Garbage, another version, a header in a value: not a session.
         assert!(Handed::from_bytes(&[]).is_none() && Handed::from_bytes(&[2, 0, 0, 1, b'a', 0, 0]).is_none());
@@ -3252,17 +3267,17 @@ pub(crate) mod tests {
         *asker.allowed.owner.lock().unwrap() = Some("member-a".into());
         let asked_at = asker.version;
         asker.changed();
-        assert_eq!(asker.adopt_handed(Handed::of("x", ""), Some("usr_test"), asked_at, &|| true).map(|_| ()), Err(Error::Disabled));
+        assert_eq!(asker.adopt_handed(Handed::of("x", ""), Some("usr_test"), asked_at, &|f: &mut dyn FnMut() -> bool| f()).map(|_| ()), Err(Error::Disabled));
         assert!(seen.lock().unwrap().is_empty() && asker.cookies.auth == "mock-session");
         let (mut nobody, _) = mock(vec![response(200, me, &[])]);
         let v = nobody.version;
-        assert_eq!(nobody.adopt_handed(Handed::of("x", ""), None, v, &|| true).map(|_| ()), Err(Error::Disabled));
+        assert_eq!(nobody.adopt_handed(Handed::of("x", ""), None, v, &|f: &mut dyn FnMut() -> bool| f()).map(|_| ()), Err(Error::Disabled));
         let (mut a, _) = mock(vec![response(200, me, &[])]);
         *a.allowed.owner.lock().unwrap() = Some("member-a".into());
         a.cookies = Cookies::default();
         a.user = None;
         let v = a.version;
-        a.adopt_handed(Handed::of("given", ""), None, v, &|| true).unwrap();
+        a.adopt_handed(Handed::of("given", ""), None, v, &|f: &mut dyn FnMut() -> bool| f()).unwrap();
         let mut next = a.hand_over(Arc::new(Gate::for_owner(Duration::from_secs(60), Some("member-a".into()))));
         assert!(next.holds_session() && next.signed_in_user_id().is_some(), "the same member's next grant keeps it");
         let other = next.hand_over(Arc::new(Gate::for_owner(Duration::from_secs(60), Some("member-b".into()))));
@@ -3276,7 +3291,7 @@ pub(crate) mod tests {
         c.cookies = Cookies::default();
         c.user = None;
         let v = c.version;
-        assert_eq!(c.adopt_handed(Handed::of("given", ""), None, v, &|| false).map(|_| ()), Err(Error::Disabled));
+        assert_eq!(c.adopt_handed(Handed::of("given", ""), None, v, &|_: &mut dyn FnMut() -> bool| false).map(|_| ()), Err(Error::Disabled));
         assert!(c.cookies.auth.is_empty() && !c.signed_in());
         assert_eq!(call_shape("GET", "https://images.example.com/api/1/users/usr_x"), "GET (external)");
     }

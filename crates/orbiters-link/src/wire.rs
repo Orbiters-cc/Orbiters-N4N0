@@ -65,7 +65,7 @@ pub const SESSION_ASK: Kind = Kind { id: 0x0100, name: "vrchat.session.ask", max
 /// a request whose body is bound to a direct path before its first byte; its reply is a small acknowledgement.
 pub const SESSION_GIVE: Kind = Kind { id: 0x0103, name: "vrchat.session.give", max_request: 8192, max_reply: 64, owner: "S", idempotent: false, direct_only: true };
 /// Reserved for stream S: the event host forwards VRChat's pipeline events (one-way).
-pub const HOST_EVENTS: Kind = Kind { id: 0x0101, name: "vrchat.host.events", max_request: 64 * 1024, max_reply: 64, owner: "S", idempotent: false, direct_only: false };
+pub const HOST_EVENTS: Kind = Kind { id: 0x0101, name: "vrchat.host.events", max_request: 64 * 1024, max_reply: 256, owner: "S", idempotent: false, direct_only: false };
 /// Reserved for stream S: the shared rate budget (a device asks the host for a slot).
 pub const RATE_SLOT: Kind = Kind { id: 0x0102, name: "vrchat.rate.slot", max_request: 256, max_reply: 256, owner: "S", idempotent: false, direct_only: false };
 /// Stream P: a page of a device's picture index (no picture bytes: those are blobs). Its body format is

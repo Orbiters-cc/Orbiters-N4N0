@@ -77,7 +77,9 @@ const NO_LIFE: Duration = Duration::from_secs(60 * 60);
 /// At most this many questions up, "This time" grants and "No"s held (the oldest go first).
 pub(super) const QUESTIONS_MOST: usize = 32;
 /// A follower not renewed for this long is dropped (checked at each use).
-const FOLLOW_LIFE: Duration = Duration::from_secs(3 * 60);
+const FOLLOW_LIFE: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 3 * 60 });
+/// A follower counts its subscription as lapsed this much before the host would (its own clock, measured from the yes).
+const FOLLOW_MARGIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
 const SLOT_WAIT: Duration = Duration::from_millis(1500);
 const HOST_QUIET: Duration = Duration::from_secs(30);
 /// A wait a device reports lengthens its own next turn at most this long.
@@ -217,6 +219,9 @@ pub(super) struct Events {
     pub v: u8,
     pub user: String,
     pub term: u64,
+    /// The subscription this batch belongs to (new for every new subscription: round 5).
+    #[serde(default)]
+    pub delivery: u64,
     pub seq: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub m: Vec<String>,
@@ -264,317 +269,22 @@ fn unb64(text: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(text).ok()
 }
 
-// ---- The store: grants and refusals (round 3 S06/S07) --------------------------------------------------------------------------
+// ---- Consent: one state machine (round 5) ----------------------------------------------------------------------------------
 
-/// Whose store this is: the Orbiters account, this device's key, the devices' log (its genesis).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Scope {
-    pub account: String,
-    pub device: String,
-    pub genesis: String,
-}
+#[path = "vrchat_consent.rs"]
+mod consent;
+pub(super) use consent::*;
 
-/// A grant for (device key, VRChat account): allowed always, or taken back (a tombstone, kept: never mere absence).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum Grant {
-    Always,
-    Revoked,
-}
+/// Share generations, unique in the process: a new one whenever a share is made, the capability is asked again, the
+/// account's actor changes or a removal is learned (round 5). What started under one never completes under another.
+static GENERATIONS: AtomicU64 = AtomicU64::new(0);
 
-/// What is kept: versioned, written whole and atomically by one writer at a time, read back after every write.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(super) struct Kept {
-    pub scope: Scope,
-    pub version: u64,
-    /// `"<device>|<vrchat account>"` → grant.
-    #[serde(default)]
-    pub grants: BTreeMap<String, Grant>,
-    /// This device does not take the others' sessions (the person signed out here, or reset the store).
-    #[serde(default)]
-    pub no_asking: bool,
-}
-
-impl Kept {
-    pub(super) fn always(&self, device: &str, user: &str) -> bool {
-        self.grants.get(&grant_key(device, user)) == Some(&Grant::Always)
-    }
-}
-
-pub(super) fn grant_key(device: &str, user: &str) -> String {
-    format!("{device}|{user}")
-}
-
-/// One writer at a time for every store of this process.
-static STORE_LOCK: Mutex<()> = Mutex::new(());
-
-#[cfg_attr(test, allow(dead_code))]
-const KEPT_ENTROPY: &[u8] = b"Orbiters.N4N0 VRChat across devices";
-
-#[cfg_attr(test, allow(dead_code))]
-fn kept_file(account: &str) -> PathBuf {
-    let safe: String = account.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-    orbiters_core::paths::local_data_root().join(format!("vrchat-devices-{safe}.bin"))
-}
-
-/// Tests: the store in memory (never the person's folders), devices whose writes fail and whose reads fail.
-#[cfg(test)]
-pub(super) static KEPT: Mutex<BTreeMap<String, Kept>> = Mutex::new(BTreeMap::new());
-#[cfg(test)]
-pub(super) static FAIL_KEPT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-#[cfg(test)]
-pub(super) static UNREADABLE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
-/// The raw read: `Ok(None)` nothing there yet, `Err` unreadable.
-fn read_raw(scope: &Scope) -> Result<Option<Kept>, String> {
-    #[cfg(test)]
-    {
-        if UNREADABLE.lock().unwrap().contains(&scope.device) {
-            return Err("unreadable".into()); // i18n: not shown (tests)
-        }
-        Ok(KEPT.lock().unwrap().get(&format!("{}/{}", scope.account, scope.device)).cloned())
-    }
-    #[cfg(not(test))]
-    orbiters_core::sealed::read::<Kept>(&kept_file(&scope.account), KEPT_ENTROPY).map_err(|e| format!("{e:#}"))
-}
-
-fn write_raw(kept: &Kept) -> Result<(), String> {
-    #[cfg(test)]
-    {
-        if FAIL_KEPT.lock().unwrap().contains(&kept.scope.device) {
-            return Err("the disk refused".into()); // i18n: not shown (tests)
-        }
-        KEPT.lock().unwrap().insert(format!("{}/{}", kept.scope.account, kept.scope.device), kept.clone());
-        // A whole new file replaces one that could not be read.
-        UNREADABLE.lock().unwrap().remove(&kept.scope.device);
-        Ok(())
-    }
-    #[cfg(not(test))]
-    orbiters_core::sealed::write(&kept_file(&kept.scope.account), kept, KEPT_ENTROPY).map_err(|e| format!("{e:#}"))
-}
-
-/// The store for `scope`: nothing there is an empty store; another key's or log's is not this one's (empty: its grants are
-/// not ours); unreadable is an error (fail closed).
-pub(super) fn load(scope: &Scope) -> Result<Kept, String> {
-    let empty = Kept { scope: scope.clone(), ..Kept::default() };
-    Ok(read_raw(scope)?.filter(|k| k.scope == *scope).unwrap_or(empty))
-}
-
-/// One change of the store: under the one writer, the newest store re-read, the change applied, the version raised, written
-/// atomically and read back; anything else is an error and nothing is assumed changed.
-pub(super) fn mutate(scope: &Scope, change: impl FnOnce(&mut Kept)) -> Result<Kept, String> {
-    let _one = STORE_LOCK.locked();
-    let mut kept = load(scope)?;
-    change(&mut kept);
-    kept.version += 1;
-    write_raw(&kept)?;
-    match read_raw(scope)? {
-        Some(back) if back == kept => Ok(kept),
-        _ => Err("what was written does not read back".into()), // i18n: not shown (the log)
-    }
-}
-
-/// The store reset by the person (it could not be read): every grant gone, and this device takes nothing until a sign-in here.
-pub(super) fn reset(scope: &Scope) -> Result<Kept, String> {
-    let _one = STORE_LOCK.locked();
-    let kept = Kept { scope: scope.clone(), version: 1, grants: BTreeMap::new(), no_asking: true };
-    write_raw(&kept)?;
-    match read_raw(scope)? {
-        Some(back) if back == kept => Ok(kept),
-        _ => Err("what was written does not read back".into()), // i18n: not shown (the log)
-    }
-}
-
-// ---- A revocation's intent (round 4) ------------------------------------------------------------------------------------------
-
-/// Before a revocation is written, its intent is marked by another means than the store (plain files, two places: beside the
-/// store in the local folder, and in the roaming settings folder), and the mark is removed only once the store reads the revocation back. A start that
-/// finds a mark knows a revocation may have been lost: every Always is taken back and the person is asked again.
-#[cfg(test)]
-pub(super) static MARKS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-/// Tests: devices whose marks cannot be written.
-#[cfg(test)]
-pub(super) static FAIL_MARK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
-#[cfg_attr(test, allow(dead_code))]
-fn mark_files(scope: &Scope) -> [PathBuf; 2] {
-    let safe = |t: &str| -> String { t.chars().filter(|c| c.is_ascii_alphanumeric()).take(24).collect() };
-    let name = format!("vrchat-devices-{}-{}.revoking", safe(&scope.account), safe(&scope.device));
-    [orbiters_core::paths::local_data_root().join(&name), orbiters_core::paths::config_dir().join(&name)]
-}
-
-/// Marks the intent: whether at least one mark was written.
-fn mark_set(scope: &Scope) -> bool {
-    #[cfg(test)]
-    {
-        if FAIL_MARK.lock().unwrap().contains(&scope.device) {
-            return false;
-        }
-        MARKS.lock().unwrap().insert(format!("{}/{}", scope.account, scope.device));
-        true
-    }
-    #[cfg(not(test))]
-    {
-        let mut any = false;
-        for f in mark_files(scope) {
-            let _ = f.parent().map(std::fs::create_dir_all);
-            any |= std::fs::write(&f, scope.genesis.as_bytes()).is_ok() && f.is_file();
-        }
-        any
-    }
-}
-
-fn mark_clear(scope: &Scope) {
-    #[cfg(test)]
-    MARKS.lock().unwrap().remove(&format!("{}/{}", scope.account, scope.device));
-    #[cfg(not(test))]
-    for f in mark_files(scope) {
-        let _ = std::fs::remove_file(f);
-    }
-}
-
-fn marked(scope: &Scope) -> bool {
-    #[cfg(test)]
-    {
-        MARKS.lock().unwrap().contains(&format!("{}/{}", scope.account, scope.device))
-    }
-    #[cfg(not(test))]
-    mark_files(scope).iter().any(|f| f.exists())
-}
-
-/// Whether a mark can be written here now (written and removed): without it a revocation could not be kept safe across a
-/// restart, so nothing is given or taken.
-fn mark_works(scope: &Scope) -> bool {
-    #[cfg(test)]
-    {
-        !FAIL_MARK.lock().unwrap().contains(&scope.device)
-    }
-    #[cfg(not(test))]
-    {
-        let probe = Scope { device: format!("{}probe", scope.device), ..scope.clone() };
-        let ok = mark_set(&probe);
-        mark_clear(&probe);
-        ok
-    }
-}
-
-/// Every Always taken back (the person is asked again).
-fn revoke_all(k: &mut Kept) {
-    k.grants.values_mut().for_each(|g| *g = Grant::Revoked);
+fn next_generation() -> u64 {
+    GENERATIONS.fetch_add(1, Ordering::SeqCst) + 1
 }
 
 /// How long the background waits between tries of a revocation not kept yet.
 const KEEP_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 2_000 });
-
-// ---- Consent (pure) -------------------------------------------------------------------------------------------------------
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Decision {
-    Always,
-    Once,
-    AskThePerson,
-    Refuse,
-}
-
-/// A question up for the person: one device's one request, for one VRChat account; its id is random.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Question {
-    pub id: String,
-    pub device: String,
-    pub request: String,
-    pub user: String,
-    pub user_name: String,
-    pub code: String,
-    /// The session is another app's (VRCX's): Sign out everywhere does not end it.
-    pub borrowed: bool,
-    pub at: Instant,
-}
-
-/// The consent of one account: the store as last read (none: unreadable, fail closed), and what holds in this run only.
-#[derive(Debug, Default)]
-pub(super) struct Consents {
-    pub kept: Option<Kept>,
-    once: VecDeque<(String, String, String, Instant)>,
-    no: VecDeque<(String, Instant)>,
-    pub asks: VecDeque<Question>,
-}
-
-impl Consents {
-    fn prune(&mut self, now: Instant) {
-        self.asks.retain(|q| now.duration_since(q.at) < PROMPT_LIFE);
-        self.once.retain(|(.., at)| now.duration_since(*at) < PROMPT_LIFE);
-        self.no.retain(|(_, at)| now.duration_since(*at) < NO_LIFE);
-        while self.asks.len() > QUESTIONS_MOST {
-            self.asks.pop_front();
-        }
-        while self.once.len() > QUESTIONS_MOST {
-            self.once.pop_front();
-        }
-        while self.no.len() > QUESTIONS_MOST {
-            self.no.pop_front();
-        }
-    }
-
-    /// What `device`'s `request` for `user`'s session gets now; one not yet answered is put to the person (once a request).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn decide(&mut self, device: &str, request: &str, user: &str, user_name: &str, code: &str, borrowed: bool, conflict: bool, now: Instant) -> Decision {
-        self.prune(now);
-        let Some(kept) = &self.kept else { return Decision::Refuse };
-        if conflict {
-            return Decision::Refuse;
-        }
-        if kept.always(device, user) {
-            return Decision::Always;
-        }
-        if let Some(i) = self.once.iter().position(|(d, r, u, _)| d == device && r == request && u == user) {
-            self.once.remove(i);
-            return Decision::Once;
-        }
-        if self.no.iter().any(|(d, _)| d == device) {
-            return Decision::Refuse;
-        }
-        if !self.asks.iter().any(|q| q.device == device && q.request == request && q.user == user) {
-            self.asks.retain(|q| q.device != device);
-            self.asks.push_back(Question { id: random_hex(), device: device.into(), request: request.into(), user: user.into(), user_name: user_name.into(), code: code.into(), borrowed, at: now });
-        }
-        self.prune(now);
-        Decision::AskThePerson
-    }
-
-    /// Whether what was decided still holds (in the giving section).
-    pub(super) fn still(&self, device: &str, user: &str, decision: Decision) -> bool {
-        let Some(kept) = &self.kept else { return false };
-        match decision {
-            Decision::Always => kept.always(device, user),
-            Decision::Once => !self.no.iter().any(|(d, _)| d == device) && kept.grants.get(&grant_key(device, user)) != Some(&Grant::Revoked),
-            _ => false,
-        }
-    }
-
-    /// The question pressed: only when its id, the code and the account shown are all the live question's.
-    pub(super) fn take(&mut self, id: &str, code: &str, account: &str, now: Instant) -> Option<Question> {
-        self.prune(now);
-        let at = self.asks.iter().position(|q| q.id == id && q.code == code && clean_name(&q.user_name) == account)?;
-        self.asks.remove(at)
-    }
-
-    pub(super) fn once(&mut self, q: &Question, now: Instant) {
-        self.once.push_back((q.device.clone(), q.request.clone(), q.user.clone(), now));
-        self.prune(now);
-    }
-
-    pub(super) fn refuse(&mut self, device: &str, now: Instant) {
-        self.no.push_back((device.to_string(), now));
-        self.once.retain(|(d, ..)| d != device);
-        self.prune(now);
-    }
-
-    /// Devices that left the roster lose what holds in this run (their grants become tombstones in the store).
-    pub(super) fn keep_only(&mut self, roster: &BTreeSet<String>) {
-        self.asks.retain(|q| roster.contains(&q.device));
-        self.once.retain(|(d, ..)| roster.contains(d));
-        self.no.retain(|(d, _)| roster.contains(d));
-    }
-}
 
 // ---- The lease ----------------------------------------------------------------------------------------------------------------
 
@@ -591,18 +301,39 @@ pub(super) enum LeaseStep {
     Claim,
     /// A member device holds it: follow it.
     Follow(DeviceId),
+    /// Nobody holds it, and this device just gave it up for a device that runs VRChat: that one's chance first.
+    Wait,
 }
 
-/// `left_ms`: what is left of the lease's life by the server's clock as estimated here; `running_elsewhere`: another member
-/// device signed in to that account says it runs VRChat.
-pub(super) fn lease_step(view: &lease::LeaseView, left_ms: u64, vrchat_here: bool, running_elsewhere: bool, roster: &BTreeSet<DeviceId>) -> LeaseStep {
+/// Round 5 (blocker 7): who runs VRChat, and when this device last gave the lease up for that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Preference {
+    /// Another member device signed in to that account says it runs VRChat, in a record written recently by the SERVER's
+    /// clock (a sleeping PC's record goes stale by itself).
+    pub candidate: bool,
+    /// This device gave the lease up within [`YIELD_EVERY`]: it does not give it up again yet...
+    pub yielded_lately: bool,
+    /// ...and within [`CANDIDATE_WAIT`] of that it does not take it back while the candidate is fresh (its chance to take it).
+    pub holding_back: bool,
+}
+
+/// `left_ms`: what is left of the lease's life by the server's clock as estimated here.
+pub(super) fn lease_step(view: &lease::LeaseView, left_ms: u64, vrchat_here: bool, preference: Preference, roster: &BTreeSet<DeviceId>) -> LeaseStep {
     match view.holder {
-        Some(_) if view.mine && !vrchat_here && running_elsewhere => LeaseStep::Yield,
+        Some(_) if view.mine && !vrchat_here && preference.candidate && !preference.yielded_lately => LeaseStep::Yield,
         Some(_) if view.mine => LeaseStep::Hold { renew: left_ms < LEASE_RENEW_LEFT },
         Some(holder) if roster.contains(&holder) => LeaseStep::Follow(holder),
+        None if preference.holding_back && preference.candidate => LeaseStep::Wait,
         _ => LeaseStep::Claim,
     }
 }
+
+/// A "VRChat runs here" record counts while written this recently by the server's clock.
+const RUNNING_FRESH_MS: u64 = if cfg!(test) { 20_000 } else { 3 * 60 * 1000 };
+/// A host gives the lease up at most once in this long.
+const YIELD_EVERY: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 10 * 60 });
+/// After giving it up, the candidate's chance to take it before this device takes it back.
+const CANDIDATE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 2 * 60 });
 
 fn lease_source(user: &str) -> String {
     format!("vrchat:{user}")
@@ -655,34 +386,39 @@ impl Notified {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Position {
     pub term: u64,
+    pub delivery: u64,
     pub seq: u64,
 }
 
 /// What a follower does with a batch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Batch {
-    /// Applied; the list read again first when `resync` (a new term, a gap, or the host says so).
+    /// Applied; the list read again first when `resync` (a new term or subscription, a gap, or the host says so).
     Apply { resync: bool },
-    /// A batch already applied (or older): not applied again.
+    /// A batch already applied (sent again because its acknowledgement was lost): not applied again, acknowledged again.
     Stale,
 }
 
-pub(super) fn batch(at: Option<Position>, term: u64, seq: u64, resync: bool) -> (Batch, Position) {
+pub(super) fn batch(at: Option<Position>, term: u64, delivery: u64, seq: u64, resync: bool) -> (Batch, Position) {
     match at {
-        Some(p) if p.term == term && seq <= p.seq => (Batch::Stale, p),
-        Some(p) if p.term == term => (Batch::Apply { resync: resync || seq != p.seq + 1 }, Position { term, seq }),
-        _ => (Batch::Apply { resync: true }, Position { term, seq }),
+        Some(p) if p.term == term && p.delivery == delivery && seq <= p.seq => (Batch::Stale, p),
+        Some(p) if p.term == term && p.delivery == delivery => (Batch::Apply { resync: resync || seq != p.seq + 1 }, Position { term, delivery, seq }),
+        _ => (Batch::Apply { resync: true }, Position { term, delivery, seq }),
     }
 }
 
-/// A follower, as its host's queue keeps it.
+/// A follower, as its host's queue keeps it: its own items, and the one batch in flight, whose identity (term, delivery,
+/// sequence) and content are fixed once made and sent again as they are until that very batch is acknowledged (round 5).
 #[derive(Clone, Debug)]
 pub(super) struct Follower {
     renewed: Instant,
     evidence: u64,
+    /// This subscription's delivery epoch: random, new for every new subscription.
+    pub(super) delivery: u64,
     seq: u64,
-    /// Losses (an overflow, a failed delivery) counted, and the ones a delivered batch covered: a later acknowledgement only
-    /// acknowledges the losses its batch carried (round 3 S12).
+    items: VecDeque<Forward>,
+    inflight: Option<(Events, u64)>,
+    /// Losses (an overflow, a message too large) counted, and the ones an acknowledged batch covered.
     pub(super) lost: u64,
     covered: u64,
 }
@@ -690,26 +426,59 @@ pub(super) struct Follower {
 impl Follower {
     pub(super) fn new(now: Instant, evidence: u64) -> Self {
         // A new follower reads its list once (what it missed before following).
-        Follower { renewed: now, evidence, seq: 0, lost: 1, covered: 0 }
+        Follower { renewed: now, evidence, delivery: random_u64(), seq: 0, items: VecDeque::new(), inflight: None, lost: 1, covered: 0 }
     }
 
     pub(super) fn owes(&self) -> bool {
         self.lost > self.covered
     }
 
-    /// A batch was taken: it covered the losses counted when it was made.
-    pub(super) fn acknowledged(&mut self, seq: u64, lost_at_snapshot: u64) {
-        self.seq = self.seq.max(seq);
-        self.covered = self.covered.max(lost_at_snapshot);
+    pub(super) fn push(&mut self, item: Forward) {
+        if self.items.len() >= FORWARD_MOST {
+            self.items.pop_front();
+            self.lost += 1;
+        }
+        self.items.push_back(item);
+    }
+
+    /// The batch to send: the one in flight, again, unchanged; else a new one from this follower's items (none: nothing).
+    pub(super) fn next_batch(&mut self, user: &str, term: u64) -> Option<Events> {
+        if let Some((events, _)) = &self.inflight {
+            return Some(events.clone());
+        }
+        let (m, up, dropped) = take_batch(&mut self.items);
+        if dropped {
+            self.lost += 1;
+        }
+        if m.is_empty() && up.is_none() && !self.owes() {
+            return None;
+        }
+        let events = Events { v: 1, user: user.to_string(), term, delivery: self.delivery, seq: self.seq + 1, m, up, resync: self.owes() };
+        self.inflight = Some((events.clone(), self.lost));
+        Some(events)
+    }
+
+    /// An acknowledgement: clears only the batch it names (and the losses that batch carried).
+    pub(super) fn acknowledged(&mut self, delivery: u64, seq: u64) -> bool {
+        match &self.inflight {
+            Some((events, lost_at)) if events.delivery == delivery && events.seq == seq => {
+                self.seq = seq;
+                self.covered = self.covered.max(*lost_at);
+                self.inflight = None;
+                true
+            }
+            _ => false,
+        }
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Forward {
     Message(String),
     Up(bool),
 }
 
-/// The host's queue and followers for one (VRChat account, host session): made with the role, dropped with it, never reused.
+/// The host's followers for one (VRChat account, host session): made with the role, dropped with it, never reused.
 pub(super) struct HostQueue {
     pub user: String,
     pub term: u64,
@@ -719,7 +488,6 @@ pub(super) struct HostQueue {
 
 #[derive(Default)]
 struct QueueInner {
-    items: VecDeque<Forward>,
     followers: BTreeMap<DeviceId, Follower>,
     closed: bool,
     kick: bool,
@@ -730,18 +498,14 @@ impl HostQueue {
         Arc::new(HostQueue { user: user.to_string(), term, inner: Mutex::new(QueueInner::default()), cv: Condvar::new() })
     }
 
-    /// A message of this queue's account, appended atomically with its overflow (the oldest dropped and every follower owing a
-    /// read): nothing appended once the queue was closed.
+    /// A message of this queue's account, to every follower's own items (each bounded, its overflow counted): nothing once
+    /// the queue was closed.
     pub(super) fn push(&self, item: Forward) {
         let mut q = self.inner.locked();
         if q.closed || q.followers.is_empty() {
             return;
         }
-        if q.items.len() >= FORWARD_MOST {
-            q.items.pop_front();
-            q.followers.values_mut().for_each(|f| f.lost += 1);
-        }
-        q.items.push_back(item);
+        q.followers.values_mut().for_each(|f| f.push(item.clone()));
         drop(q);
         self.cv.notify_all();
     }
@@ -749,7 +513,6 @@ impl HostQueue {
     pub(super) fn close(&self) {
         let mut q = self.inner.locked();
         q.closed = true;
-        q.items.clear();
         q.followers.clear();
         drop(q);
         self.cv.notify_all();
@@ -762,7 +525,7 @@ impl HostQueue {
 
     #[cfg(test)]
     pub(super) fn items(&self) -> usize {
-        self.inner.locked().items.len()
+        self.inner.locked().followers.values().map(|f| f.items.len()).max().unwrap_or(0)
     }
 
     #[cfg(test)]
@@ -828,7 +591,8 @@ struct Pending {
     last: Option<String>,
     epoch: u64,
     version: u64,
-    intake: u64,
+    /// The share generation this question started under: what it brings is kept only under the same one.
+    generation: u64,
     asked: BTreeSet<DeviceId>,
     at: Instant,
 }
@@ -847,12 +611,13 @@ pub(super) struct Share {
     running: Mutex<BTreeMap<DeviceId, String>>,
     ctx: Ctx,
     pub(super) scope: Scope,
-    pub(super) consents: Mutex<Consents>,
-    /// The store could not be read or written: the plain words for the person (none: fine).
-    store_trouble: Mutex<Option<String>>,
-    /// Revocations not kept yet (device prefixes): while any waits, nothing is given or taken; tried again in the background
-    /// and at each turn.
-    unkept: Mutex<Vec<String>>,
+    /// What the others may use, and every decision about it: one machine, one lock. A give's last check and its hand-off to
+    /// the transport happen holding it, and every invalidation and revocation takes it.
+    pub(super) machine: Mutex<Machine>,
+    /// The share generation now ([`next_generation`]).
+    share_generation: AtomicU64,
+    /// Orbiters said yes to the capability, and nothing has put that in doubt since.
+    capable: AtomicBool,
     keeping: AtomicBool,
     pub(super) roster: Mutex<BTreeMap<DeviceId, Peer>>,
     /// When the last successful read of the log BEGAN (the observation's own time), and a waiter for the next one.
@@ -867,14 +632,16 @@ pub(super) struct Share {
     turns: Mutex<HashMap<(DeviceId, &'static str), Instant>>,
     host_up: AtomicBool,
     follow_stop: Mutex<Option<(Arc<AtomicBool>, String)>>,
+    /// Until when this device counts its subscription as holding (its own clock, from the host's last yes).
+    follow_until: Mutex<Option<Instant>>,
+    /// When this device last gave the event lease up for a device running VRChat.
+    yielded: Mutex<Option<Instant>>,
     position: Mutex<Option<Position>>,
     notified: Mutex<Notified>,
     ask_after: Mutex<Option<Instant>>,
     asking: AtomicBool,
     shown: AtomicBool,
     pending: Mutex<Option<Pending>>,
-    /// Bumped whenever taking a session from another device stops being allowed (a switch off, doubt, a refusal, a reset).
-    intake: AtomicU64,
     line: AtomicU64,
     pub(super) others: Mutex<BTreeMap<DeviceId, (bool, Option<String>, u64)>>,
     /// The others' evidence: (signed in, account, session version, the item's server counter, written at by the server's clock).
@@ -885,33 +652,14 @@ pub(super) struct Share {
     told: Mutex<BTreeSet<String>>,
     looked: Mutex<Option<(u64, Instant)>>,
     gave: Mutex<HashMap<DeviceId, Instant>>,
-    /// The section in which the last check and the hand-off to the transport happen, which every cancellation takes.
-    give_lock: Mutex<()>,
-    cancel: AtomicU64,
 }
 
 impl Share {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(ctl: &Shared, account: &str, generation: u64, fence: Arc<AtomicBool>, epoch: u64, me: DeviceId, secret: zeroize::Zeroizing<[u8; 32]>, ctx: Ctx, genesis: Option<[u8; 32]>, wake: Box<dyn Fn() + Send + Sync>) -> Arc<Share> {
         let scope = Scope { account: account.to_string(), device: me.to_string(), genesis: genesis.map(|g| orbiters_sync::ids::b64u(&g)).unwrap_or_default() };
-        // A write and its read-back at the start: a store that cannot be written now gives and takes nothing (a revocation that
-        // could not be kept before the app ended must not come back as a grant while writes still fail).
-        // A mark left by a revocation not kept (the app ended meanwhile): every Always taken back. No way to mark: nothing
-        // given or taken.
-        let start = if !mark_works(&scope) {
-            Err("a revocation's intent cannot be marked".to_string()) // i18n: not shown (the log)
-        } else if marked(&scope) {
-            mutate(&scope, revoke_all).inspect(|_| mark_clear(&scope))
-        } else {
-            mutate(&scope, |_| {})
-        };
-        let (kept, trouble) = match start {
-            Ok(k) => (Some(k), None),
-            Err(e) => {
-                orbiters_core::log_warn!("VRChat: what your devices may use could not be read ({e})", e = e); // i18n: not shown (the log)
-                (None, Some(unreadable_text()))
-            }
-        };
+        // The machine starts by reading the marks of a revocation not kept, then the store (round 5).
+        let machine = Machine::start(scope.clone());
         Arc::new(Share {
             ctl: Arc::downgrade(ctl),
             generation,
@@ -923,9 +671,9 @@ impl Share {
             running: Mutex::new(BTreeMap::new()),
             ctx,
             scope,
-            consents: Mutex::new(Consents { kept, ..Consents::default() }),
-            store_trouble: Mutex::new(trouble),
-            unkept: Mutex::new(Vec::new()),
+            machine: Mutex::new(machine),
+            share_generation: AtomicU64::new(next_generation()),
+            capable: AtomicBool::new(false),
             keeping: AtomicBool::new(false),
             roster: Mutex::new(BTreeMap::new()),
             verified: Mutex::new(None),
@@ -938,13 +686,14 @@ impl Share {
             turns: Mutex::new(HashMap::new()),
             host_up: AtomicBool::new(false),
             follow_stop: Mutex::new(None),
+            follow_until: Mutex::new(None),
+            yielded: Mutex::new(None),
             position: Mutex::new(None),
             notified: Mutex::new(Notified::default()),
             ask_after: Mutex::new(None),
             asking: AtomicBool::new(false),
             shown: AtomicBool::new(false),
             pending: Mutex::new(None),
-            intake: AtomicU64::new(1),
             line: AtomicU64::new(0),
             others: Mutex::new(BTreeMap::new()),
             evidence: Mutex::new(BTreeMap::new()),
@@ -954,8 +703,6 @@ impl Share {
             told: Mutex::new(BTreeSet::new()),
             looked: Mutex::new(None),
             gave: Mutex::new(HashMap::new()),
-            give_lock: Mutex::new(()),
-            cancel: AtomicU64::new(0),
         })
     }
 
@@ -1037,11 +784,27 @@ impl Share {
         colliding(&all).contains(peer)
     }
 
-    /// The capability is being asked again, or in doubt: what was verified before counts for nothing (round 3 S01).
+    /// The capability is being asked again, or in doubt (every such moment: reconnect, the hourly ask, a refusal's recheck):
+    /// what was verified before counts for nothing, and a new share generation begins (round 5, blocker 4).
     pub(super) fn deauthorize(&self) {
+        self.capable.store(false, Ordering::SeqCst);
         *self.verified.locked() = None;
-        self.intake.fetch_add(1, Ordering::SeqCst);
-        self.cancel_transfers();
+        self.invalidate();
+    }
+
+    /// Orbiters answered yes to the capability.
+    pub(super) fn capable_now(&self) {
+        self.capable.store(true, Ordering::SeqCst);
+    }
+
+    /// A new share generation, taken in the machine's lock: a give or a taking in progress under the old one never completes.
+    pub(super) fn invalidate(&self) {
+        let _m = self.machine.locked();
+        self.share_generation.store(next_generation(), Ordering::SeqCst);
+    }
+
+    pub(super) fn share_generation(&self) -> u64 {
+        self.share_generation.load(Ordering::SeqCst)
     }
 
     /// A roster read from Orbiters that BEGAN after `since`: asked for, waited for at most [`FRESH_WAIT`] (unknown is false).
@@ -1055,11 +818,10 @@ impl Share {
         verified.is_some_and(|t| t >= since)
     }
 
-    /// Whatever is being given waits for, or never reaches, the transport: taking the section orders every cancellation after
-    /// any hand-off in progress and before any later check.
+    /// Whatever is being given or taken stops: a new generation, taken in the machine's lock (so after any hand-off in progress
+    /// and before any later check).
     pub(super) fn cancel_transfers(&self) {
-        let _section = self.give_lock.locked();
-        self.cancel.fetch_add(1, Ordering::SeqCst);
+        self.invalidate();
     }
 
     /// The answer to a question (on a blocking thread of the link's runtime): never the session. When it is to be given, a
@@ -1085,7 +847,8 @@ impl Share {
         let login = ctl.view().vrchat_login.clone();
         let user_name = login.user.as_ref().filter(|u| u.id == user).map(|u| u.display_name.clone()).unwrap_or_default();
         let device = asker.to_string();
-        let decision = self.consents.locked().decide(&device, &ask.request, &user, &user_name, &code_of(&asker), ctl.vrchat_borrowed_now(), self.conflict(&asker), Instant::now());
+        let generation = self.share_generation();
+        let decision = self.machine.locked().decide(&device, &ask.request, &user, &user_name, &code_of(&asker), ctl.vrchat_borrowed_now(), self.conflict(&asker), Instant::now());
         match decision {
             Decision::Always | Decision::Once => {}
             Decision::Refuse => return Answer::No,
@@ -1096,8 +859,7 @@ impl Share {
         }
         self.gave.locked().insert(asker, Instant::now());
         let share = self.clone();
-        let cancel = self.cancel.load(Ordering::SeqCst);
-        let spawned = std::thread::Builder::new().name("vrchat-give".into()).spawn(move || share.give(asker, ask, user, decision, cancel, asked_at));
+        let spawned = std::thread::Builder::new().name("vrchat-give".into()).spawn(move || share.give(asker, ask, user, decision, generation, asked_at));
         if spawned.is_err() {
             return Answer::Off;
         }
@@ -1106,7 +868,7 @@ impl Share {
 
     /// Validates the session (one look per session version and minute), waits for a roster read begun after the question, then
     /// in the section: everything again, and the hand-off to the transport.
-    fn give(&self, asker: DeviceId, ask: Ask, user: String, decision: Decision, cancel: u64, asked_at: Instant) {
+    fn give(&self, asker: DeviceId, ask: Ask, user: String, decision: Decision, generation: u64, asked_at: Instant) {
         let Some(ctl) = self.ctl() else { return };
         let Some(session) = ctl.vrchat_session() else { return };
         let version = ctl.vrchat_session_version();
@@ -1127,17 +889,29 @@ impl Share {
         }
         let device = asker.to_string();
         let Some(to) = link_id(&asker) else { return };
-        let _section = self.give_lock.locked();
+        // Tests: whatever can happen after the look and the roster read, before the step.
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_STEP.lock().unwrap().clone() {
+            hook(&self.me);
+        }
+        // One step: every input checked in the machine's lock, with the state just read back from the store, and the hand-off
+        // to the transport made before it is let go. Anything changed since the give started: nothing leaves.
+        let mut machine = self.machine.locked();
         let still = self.on().is_some()
-            && self.cancel.load(Ordering::SeqCst) == cancel
+            && self.share_generation() == generation
+            && self.capable.load(Ordering::SeqCst)
             && self.verified.locked().is_some_and(|t| t >= checked_from)
             && self.roster.locked().contains_key(&asker)
             && self.direct(&asker)
             && self.relays_off.load(Ordering::SeqCst)
-            && self.consents.locked().still(&device, &user, decision)
+            && machine.still(&device, &user, &ask.request, decision)
             && ctl.vrchat_signed_in_now().as_deref() == Some(user.as_str())
             && ctl.vrchat_session_version() == version;
         if !still {
+            return;
+        }
+        // A This time is consumed (written, read back) before anything leaves.
+        if decision == Decision::Once && !machine.consume(&device, &user, &ask.request) {
             return;
         }
         #[cfg(test)]
@@ -1153,6 +927,7 @@ impl Share {
         // A request on a direct path only (the link binds it to that path before its first byte); its reply a small ack.
         let sent = link.block_on(|l| async move { tokio::time::timeout(Duration::from_secs(5), l.call(to, wire::SESSION_GIVE, &body)).await });
         drop(link);
+        drop(machine);
         if matches!(sent, Ok(Ok(_))) {
             orbiters_core::log_info!("VRChat: this device's sign-in was given to another of your devices ({code})", code = code_of(&asker)); // i18n: not shown (the log)
             ctl.vrchat_shared_now();
@@ -1177,13 +952,19 @@ impl Share {
         drop(plain);
         *self.pending.locked() = None;
         std::thread::spawn(move || {
-            ctl.vrchat_command_handed(handed, give.user, pending.version, pending.epoch, pending.intake);
+            ctl.vrchat_command_handed(handed, give.user, pending.version, pending.epoch, pending.generation);
         });
     }
 
-    /// Whether taking a session started with `intake` may still be kept (asked right before it is kept).
-    pub(super) fn intake_holds(&self, intake: u64) -> bool {
-        self.on().is_some() && self.intake.load(Ordering::SeqCst) == intake && self.consents.locked().kept.as_ref().is_some_and(|k| !k.no_asking)
+    /// The commit of a session taken from another device: `install` (the cookie replaced and saved) runs only if this very
+    /// share is still in the generation the question started under and still takes, inside the machine's lock that every
+    /// invalidation takes (round 5, blocker 3). Whether it ran and succeeded.
+    pub(super) fn commit_taking(&self, generation: u64, install: &mut dyn FnMut() -> bool) -> bool {
+        let machine = self.machine.locked();
+        if self.on().is_none() || self.share_generation() != generation || !machine.takes() {
+            return false;
+        }
+        install()
     }
 
     fn host_request(&self, from: &orbiters_link::DeviceId, body: &[u8]) -> Vec<u8> {
@@ -1192,7 +973,10 @@ impl Share {
             self.subscribe(from, &v)
         } else {
             match serde_json::from_value::<Events>(v) {
-                Ok(events) if self.received(from, &events) => OK.to_vec(),
+                Ok(events) => match self.received(from, &events) {
+                    Some((delivery, seq)) => json!({ "ok": true, "delivery": delivery, "ack": seq }).to_string().into_bytes(),
+                    None => NO.to_vec(),
+                },
                 _ => NO.to_vec(),
             }
         }
@@ -1213,6 +997,10 @@ impl Share {
         if self.on().is_none() {
             return NO.to_vec();
         }
+        #[cfg(test)]
+        if REFUSE_FOLLOW.lock().unwrap().contains(&self.me) {
+            return NO.to_vec();
+        }
         let Some(device) = self.known(from) else { return NO.to_vec() };
         let user = asked["follow"].as_str().unwrap_or_default().to_string();
         let presented = asked["evidence"].as_u64().unwrap_or(0);
@@ -1226,43 +1014,57 @@ impl Share {
             return NO.to_vec();
         }
         let now = Instant::now();
-        {
+        let delivery = {
             let mut q = queue.inner.locked();
             if q.closed {
                 return NO.to_vec();
+            }
+            // A subscription that lapsed here is a new one: a new delivery epoch (the follower reads its list again).
+            let lapsed = q.followers.get(&device).is_some_and(|f| now.duration_since(f.renewed) >= FOLLOW_LIFE);
+            if lapsed {
+                q.followers.remove(&device);
             }
             match q.followers.get_mut(&device) {
                 Some(f) if counter > f.evidence => {
                     f.renewed = now;
                     f.evidence = counter;
+                    f.delivery
                 }
                 Some(_) => return NO.to_vec(),
                 None => {
-                    q.followers.insert(device, Follower::new(now, counter));
+                    let f = Follower::new(now, counter);
+                    let delivery = f.delivery;
+                    q.followers.insert(device, f);
                     q.kick = true;
+                    delivery
                 }
             }
-        }
+        };
         queue.cv.notify_all();
         let up = self.host_up.load(Ordering::SeqCst);
-        format!(r#"{{"ok":true,"up":{up}}}"#).into_bytes()
+        json!({ "ok": true, "up": up, "delivery": delivery }).to_string().into_bytes()
     }
 
     /// A batch from the host this device follows: stale batches ignored; a new term, a gap or the host's word reads the list
     /// again from VRChat itself; notifications once each by VRChat's id.
-    fn received(&self, from: &orbiters_link::DeviceId, events: &Events) -> bool {
-        let Some(ctl) = self.on() else { return false };
-        let Some(device) = self.known(from) else { return false };
+    /// The acknowledgement names that very batch (its delivery epoch and sequence): an applied batch sent again (its
+    /// acknowledgement was lost) is acknowledged again without being applied twice.
+    fn received(&self, from: &orbiters_link::DeviceId, events: &Events) -> Option<(u64, u64)> {
+        let ctl = self.on()?;
+        let device = self.known(from)?;
         let following = matches!(&*self.role.locked(), Role::Follow { host, user } if *host == device && *user == events.user);
         let stop = self.follow_stop.locked().clone().filter(|(_, user)| *user == events.user).map(|(s, _)| s);
-        let (true, Some(stop)) = (following, stop) else { return false };
+        let (true, Some(stop)) = (following, stop) else { return None };
+        let ack = Some((events.delivery, events.seq));
         let what = {
             let mut p = self.position.locked();
-            let (what, next) = batch(*p, events.term, events.seq, events.resync);
+            let (what, next) = batch(*p, events.term, events.delivery, events.seq, events.resync);
             *p = Some(next);
             what
         };
-        let Batch::Apply { resync } = what else { return true };
+        #[cfg(test)]
+        let lose = LOSE_ACK.lock().unwrap().remove(&self.me);
+        let Batch::Apply { resync } = what else { return ack };
         for message in events.m.iter().take(1024) {
             if notification_id(message).is_none_or(|id| self.notified.locked().first(id)) {
                 ctl.launcher_message_of(&stop, message);
@@ -1275,7 +1077,12 @@ impl Share {
             orbiters_core::log_info!("VRChat events: messages from the event host may be missing; the list is read again from VRChat"); // i18n: not shown (the log)
             ctl.launcher_resync_from_host(&stop);
         }
-        true
+        // Tests: the acknowledgement of a batch applied here lost on its way back.
+        #[cfg(test)]
+        if lose {
+            return None;
+        }
+        ack
     }
 
     /// A follower asks a turn (`{"f": family}`) or reports a wait (`{"wait": ms}`). A reported wait lengthens only that
@@ -1328,27 +1135,22 @@ impl Share {
     fn start_forwarding(self: &Arc<Self>, queue: Arc<HostQueue>) {
         let share = Arc::downgrade(self);
         let _ = std::thread::Builder::new().name("vrchat-host-events".into()).spawn(move || loop {
-            let (m, up, dropped, followers) = {
+            let work: Vec<(DeviceId, Events)> = {
                 let q = queue.inner.locked();
-                let (mut q, _) = queue.cv.wait_timeout_while_locked(q, Duration::from_secs(1), |q| !q.closed && q.items.is_empty() && !q.kick);
+                let idle = |q: &QueueInner| !q.closed && !q.kick && q.followers.values().all(|f| f.items.is_empty() && f.inflight.is_none() && !f.owes());
+                let (mut q, _) = queue.cv.wait_timeout_while_locked(q, Duration::from_secs(1), |q| idle(q));
                 if q.closed {
                     return;
                 }
                 q.kick = false;
-                let (m, up, dropped) = take_batch(&mut q.items);
-                if dropped {
-                    q.followers.values_mut().for_each(|f| f.lost += 1);
-                }
                 let now = Instant::now();
                 q.followers.retain(|_, f| now.duration_since(f.renewed) < FOLLOW_LIFE);
-                let followers: Vec<(DeviceId, u64, u64, bool)> = q.followers.iter().map(|(d, f)| (*d, f.seq, f.lost, f.owes())).collect();
-                (m, up, dropped, followers)
+                let (user, term) = (queue.user.clone(), queue.term);
+                q.followers.iter_mut().filter_map(|(d, f)| f.next_batch(&user, term).map(|e| (*d, e))).collect()
             };
             let Some(share) = share.upgrade() else { return };
-            for (device, seq, lost, owes) in followers {
-                if m.is_empty() && up.is_none() && !dropped && !owes {
-                    continue;
-                }
+            let mut missed = false;
+            for (device, events) in work {
                 if !matches!(&*share.role.locked(), Role::Host { user, term } if *user == queue.user && *term == queue.term) {
                     return;
                 }
@@ -1357,17 +1159,21 @@ impl Share {
                     queue.inner.locked().followers.remove(&device);
                     continue;
                 }
-                let batch = Events { v: 1, user: queue.user.clone(), term: queue.term, seq: seq + 1, m: m.clone(), up, resync: owes };
-                let Ok(body) = serde_json::to_vec(&batch) else { continue };
-                let taken = matches!(share.call(&device, wire::HOST_EVENTS, &body, Duration::from_secs(5)), Some(Reply::Ok(b)) if b.as_ref() == OK);
+                let Ok(body) = serde_json::to_vec(&events) else { continue };
+                let ack = match share.call(&device, wire::HOST_EVENTS, &body, Duration::from_secs(5)) {
+                    Some(Reply::Ok(b)) => serde_json::from_slice::<Value>(&b).ok().filter(|v| v["ok"] == true).and_then(|v| Some((v["delivery"].as_u64()?, v["ack"].as_u64()?))),
+                    _ => None,
+                };
                 let mut q = queue.inner.locked();
-                if let Some(f) = q.followers.get_mut(&device) {
-                    if taken {
-                        f.acknowledged(seq + 1, lost);
-                    } else {
-                        f.lost += 1;
-                    }
-                }
+                let cleared = match (q.followers.get_mut(&device), ack) {
+                    (Some(f), Some((delivery, seq))) => f.acknowledged(delivery, seq),
+                    _ => false,
+                };
+                missed |= !cleared;
+            }
+            // Not acknowledged: the same batch again shortly (never a busy loop).
+            if missed {
+                std::thread::sleep(Duration::from_millis(200));
             }
         });
     }
@@ -1401,9 +1207,11 @@ fn switched(ctl: &Shared) -> bool {
 impl Drop for Share {
     fn drop(&mut self) {
         // Ending with a revocation not kept: one last try; else it is said, and the mark makes the next start ask again.
-        if !self.unkept.locked().is_empty() && !self.keep_revocations() {
+        let mut machine = self.machine.locked();
+        if machine.pending() && !machine.step(|_| {}) {
             orbiters_core::log_warn!("VRChat: a revocation was not kept when the devices' share ended; the next start takes every Always back"); // i18n: not shown (the log)
         }
+        drop(machine);
         if let Some(q) = self.host_queue.locked().take() {
             q.close();
         }
@@ -1419,6 +1227,16 @@ impl Drop for Share {
         }
     }
 }
+
+/// Tests: hosts that refuse every subscription; followers whose next acknowledgement is lost.
+#[cfg(test)]
+pub(super) static REFUSE_FOLLOW: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+#[cfg(test)]
+pub(super) static LOSE_ACK: Mutex<BTreeSet<DeviceId>> = Mutex::new(BTreeSet::new());
+
+/// Tests: run in a give after its look and roster read, before its step (nothing locked).
+#[cfg(test)]
+pub(super) static BEFORE_STEP: Mutex<Option<Arc<dyn Fn(&DeviceId) + Send + Sync>>> = Mutex::new(None);
 
 /// Tests: run inside the giving section, after the last check and before the hand-off to the transport.
 #[cfg(test)]
@@ -1477,59 +1295,54 @@ impl Share {
     pub(super) fn turn(self: &Arc<Self>, t: TurnOf<'_>) {
         let Some(ctl) = self.ctl() else { return };
         if !ctl.devices_current(self.generation, &self.fence, self.epoch) {
-            self.cancel_transfers();
+            self.invalidate();
             return;
         }
         *self.server_now.locked() = (t.engine.time(t.now), Instant::now());
         // Another copy of this computer writes (A33): nothing given or taken while that shows; what was under way is cut.
         let cloned = t.engine.cloned();
         if cloned && !self.cloned.swap(true, Ordering::SeqCst) {
-            self.intake.fetch_add(1, Ordering::SeqCst);
-            self.cancel_transfers();
+            self.invalidate();
         } else if !cloned {
             self.cloned.store(false, Ordering::SeqCst);
         }
         // The roster and its verification change in the section: a give checks one state or the next, never half of each.
-        let departed: Vec<DeviceId> = {
-            let _section = self.give_lock.locked();
+        // The roster and its verification change in the machine's lock: a give checks one state or the next, never half of
+        // each. A removal learned: a new generation, and its states become tombstones.
+        {
+            let mut machine = self.machine.locked();
             let mut roster = self.roster.locked();
-            let departed: Vec<DeviceId> = roster.keys().filter(|d| !t.roster.contains_key(d)).copied().collect();
+            let departed: Vec<String> = roster.keys().filter(|d| !t.roster.contains_key(d)).map(|d| d.to_string()).collect();
             *roster = t.roster.clone();
+            drop(roster);
             *self.verified.locked() = t.verified;
             if !departed.is_empty() {
-                self.cancel.fetch_add(1, Ordering::SeqCst);
+                self.share_generation.store(next_generation(), Ordering::SeqCst);
+                machine.departed(&departed);
             }
-            departed
-        };
-        self.verified_cv.notify_all();
-        if !departed.is_empty() {
-            let ids: BTreeSet<String> = t.roster.keys().map(|d| d.to_string()).collect();
-            self.consents.locked().keep_only(&ids);
-            self.unkept.locked().extend(departed.iter().map(|d| format!("{d}|")));
-        }
-        // Revocations waiting are tried again each turn; a store that could not be read or kept is tried again, and once it
-        // works every Always is taken back (a revocation may have been lost with it: the person is asked again, round 3 S06).
-        if !self.unkept.locked().is_empty() {
-            if !self.keep_revocations() {
+            // Revocations waiting are tried again each turn (and in the background); a machine holding nothing recovers.
+            if machine.pending() {
+                machine.step(|_| {});
+            } else if machine.kept().is_none() {
+                machine.recover();
+            }
+            if machine.pending() {
+                drop(machine);
                 self.keep_in_background();
             }
-        } else if self.consents.locked().kept.is_none() && self.store_trouble.locked().is_some() && mark_works(&self.scope) {
-            if let Ok(kept) = mutate(&self.scope, revoke_all) {
-                mark_clear(&self.scope);
-                self.consents.locked().kept = Some(kept);
-                *self.store_trouble.locked() = None;
-            }
         }
+        self.verified_cv.notify_all();
         let user = ctl.vrchat_signed_in_now();
         let on = switched(&ctl);
         if !on {
-            self.intake.fetch_add(1, Ordering::SeqCst);
-            self.cancel_transfers();
+            self.invalidate();
         }
         self.read_states(t.engine);
         let version = ctl.vrchat_session_version();
         if on {
-            self.publish_state(t.engine, user.as_deref(), version, vrchat_running(&ctl), t.now, false);
+            // While VRChat runs here the record is written again on time: its freshness is what the others go by.
+            let running = vrchat_running(&ctl);
+            self.publish_state(t.engine, user.as_deref(), version, running, t.now, running);
         }
         let vrchat_here = vrchat_running(&ctl);
         let role = match (&user, on && !cloned && t.link_runs && t.engine.ready()) {
@@ -1552,38 +1365,11 @@ impl Share {
         }
     }
 
-    /// A change of the store (one writer, read back); its result replaces what is held here. A failure holds nothing new and
-    /// says so: an unreadable store gives and takes nothing until it reads again or is reset.
-    pub(super) fn store_change(&self, change: impl FnOnce(&mut Kept)) -> bool {
-        match mutate(&self.scope, change) {
-            Ok(kept) => {
-                self.consents.locked().kept = Some(kept);
-                *self.store_trouble.locked() = None;
-                true
-            }
-            Err(e) => {
-                orbiters_core::log_warn!("VRChat: what your devices may use could not be kept ({e})", e = e); // i18n: not shown (the log)
-                // Not known what holds: nothing in or out until a change is kept again (or the person resets it).
-                self.consents.locked().kept = None;
-                *self.store_trouble.locked() = Some(unreadable_text());
-                false
-            }
-        }
-    }
-
-    /// The person's Reset of a store that could not be read: every grant gone, this device takes nothing until a sign-in here.
+    /// The person's Reset of a store that could not be read: every state gone, this device takes nothing until a sign-in here.
     pub(super) fn reset_store(&self) {
-        self.cancel_transfers();
-        self.unkept.locked().clear();
-        self.intake.fetch_add(1, Ordering::SeqCst);
-        match reset(&self.scope) {
-            Ok(kept) => {
-                mark_clear(&self.scope);
-                self.consents.locked().kept = Some(kept);
-                *self.store_trouble.locked() = None;
-            }
-            Err(e) => orbiters_core::log_warn!("VRChat: what your devices may use could not be reset ({e})", e = e), // i18n: not shown (the log)
-        }
+        let mut machine = self.machine.locked();
+        self.share_generation.store(next_generation(), Ordering::SeqCst);
+        machine.reset();
     }
 
     /// This device's `vrcstate`: when what it says changed, when its evidence is due again while it wants to follow, or before
@@ -1625,7 +1411,8 @@ impl Share {
                 continue;
             }
             let (signed_in, user) = (r.body["in"].as_bool().unwrap_or(false), r.body["user"].as_str().map(str::to_string));
-            if let (true, Some(u), Some(true)) = (signed_in, &user, r.body["vrchat"].as_bool()) {
+            let written = s.expires_at.saturating_sub(STATE_TTL_MS);
+            if let (true, Some(u), Some(true), true) = (signed_in, &user, r.body["vrchat"].as_bool(), t.saturating_sub(written) < RUNNING_FRESH_MS) {
                 running.insert(writer, u.clone());
             }
             others.insert(writer, (signed_in, user.clone(), r.body["since"].as_u64().unwrap_or(0)));
@@ -1650,13 +1437,18 @@ impl Share {
         let source = lease_source(user);
         let view = lease::observe(engine, LEASE_KIND, &source, now);
         let left = view.expires_at.saturating_sub(engine.time(now));
-        let running_elsewhere = self.running.locked().iter().any(|(d, u)| u == user && roster.contains(d));
+        let yielded = *self.yielded.locked();
+        let preference = Preference {
+            candidate: self.running.locked().iter().any(|(d, u)| u == user && roster.contains(d) && self.direct(d)),
+            yielded_lately: yielded.is_some_and(|t| t.elapsed() < YIELD_EVERY),
+            holding_back: yielded.is_some_and(|t| t.elapsed() < CANDIDATE_WAIT),
+        };
         let current = self.role.locked().clone();
         let hosting = |role: &Role| match role {
             Role::Host { user: u, term } if u == user => Role::Host { user: user.to_string(), term: *term },
             _ => Role::Host { user: user.to_string(), term: random_u64() },
         };
-        match lease_step(&view, left, vrchat_here, running_elsewhere, &roster) {
+        match lease_step(&view, left, vrchat_here, preference, &roster) {
             LeaseStep::Hold { renew: false } => hosting(&current),
             LeaseStep::Hold { renew: true } => match lease::renew(engine, server, LEASE_KIND, &source, LEASE_TTL_MS, now) {
                 Ok(lease::Outcome::Done(v)) if v.mine => hosting(&current),
@@ -1668,9 +1460,13 @@ impl Share {
                 _ => Role::Alone,
             },
             LeaseStep::Yield => {
-                let _ = lease::release(engine, server, LEASE_KIND, &source, LEASE_TTL_MS, now);
+                if matches!(lease::release(engine, server, LEASE_KIND, &source, LEASE_TTL_MS, now), Ok(lease::Outcome::Done(_))) {
+                    orbiters_core::log_info!("VRChat events: the event lease given up for the device running VRChat"); // i18n: not shown (the log)
+                    *self.yielded.locked() = Some(Instant::now());
+                }
                 Role::Alone
             }
+            LeaseStep::Wait => Role::Alone,
             LeaseStep::Claim => match lease::claim(engine, server, LEASE_KIND, &source, LEASE_TTL_MS, now) {
                 Ok(lease::Outcome::Done(v)) if v.mine => hosting(&current),
                 Ok(lease::Outcome::Held(v)) => match v.holder.filter(|h| roster.contains(h) && *h != self.me) {
@@ -1694,7 +1490,7 @@ impl Share {
         self.publish_state(engine, Some(user), version, vrchat_here, now, true);
         let _ = engine.flush(server, now);
         let _ = engine.sync(server, now);
-        let Some(evidence) = Self::own_evidence(engine, &self.me) else { return current_or_alone(current, &host) };
+        let Some(evidence) = Self::own_evidence(engine, &self.me) else { return self.follow_lapsed(current, &host) };
         let body = json!({ "follow": user, "evidence": evidence }).to_string();
         let said = match self.call(&host, wire::HOST_EVENTS, body.as_bytes(), Duration::from_secs(3)) {
             Some(Reply::Ok(b)) => serde_json::from_slice::<Value>(&b).ok(),
@@ -1702,6 +1498,7 @@ impl Share {
         };
         match said {
             Some(v) if v["ok"] == true => {
+                *self.follow_until.locked() = Some(Instant::now() + FOLLOW_LIFE.saturating_sub(FOLLOW_MARGIN));
                 if let (Some(up), Some((stop, _))) = (v["up"].as_bool(), self.follow_stop.locked().clone()) {
                     if let Some(ctl) = self.ctl() {
                         ctl.launcher_pipeline_says(&stop, up);
@@ -1709,9 +1506,24 @@ impl Share {
                 }
                 Role::Follow { host, user: user.to_string() }
             }
-            // The host has not read the new evidence yet: what holds stays until its subscription lapses there.
-            _ => current_or_alone(current, &host),
+            // Not renewed: what holds stays only while the last yes lasts by this device's own count; past it, this device's
+            // own pipeline at once (round 5, blocker 6).
+            _ => self.follow_lapsed(current, &host),
         }
+    }
+
+    /// Following without a renewal: kept while the last yes lasts (counted here, ahead of the host), else this device reads
+    /// VRChat itself again: its list is read again from VRChat, so nothing is lost.
+    fn follow_lapsed(&self, current: &Role, host: &DeviceId) -> Role {
+        let kept = current_or_alone(current, host);
+        if kept != Role::Alone && self.follow_until.locked().is_some_and(|t| Instant::now() < t) {
+            return kept;
+        }
+        if kept != Role::Alone {
+            orbiters_core::log_info!("VRChat events: following lapsed; this device reads VRChat itself again (its list read again: nothing lost)"); // i18n: not shown (the log)
+        }
+        *self.follow_until.locked() = None;
+        Role::Alone
     }
 
     /// The role changes: the old queue is closed and dropped (its followers with it) before anything else.
@@ -1760,7 +1572,7 @@ impl Share {
 
     fn maybe_ask(self: &Arc<Self>, ctl: &Shared, engine: &Engine) {
         let login = ctl.view().vrchat_login.clone();
-        let takes = self.consents.locked().kept.as_ref().is_some_and(|k| !k.no_asking);
+        let takes = self.machine.locked().takes();
         if !takes || !login.allowed || login.busy || !login.methods.is_empty() || login.user.is_some() || login.restoring || login.waiting {
             return;
         }
@@ -1779,10 +1591,10 @@ impl Share {
         *self.ask_after.locked() = Some(Instant::now() + ASK_AGAIN);
         let pending = {
             let mut p = self.pending.locked();
-            let intake = self.intake.load(Ordering::SeqCst);
-            let fresh = p.as_ref().is_none_or(|p| p.at.elapsed() >= PROMPT_LIFE || p.epoch != ctl.identity_epoch() || p.last != last || p.intake != intake);
+            let generation = self.share_generation();
+            let fresh = p.as_ref().is_none_or(|p| p.at.elapsed() >= PROMPT_LIFE || p.epoch != ctl.identity_epoch() || p.last != last || p.generation != generation);
             if fresh {
-                *p = Some(Pending { request: random_hex(), last: last.clone(), epoch: ctl.identity_epoch(), version: ctl.vrchat_session_version(), intake, asked: BTreeSet::new(), at: Instant::now() });
+                *p = Some(Pending { request: random_hex(), last: last.clone(), epoch: ctl.identity_epoch(), version: ctl.vrchat_session_version(), generation, asked: BTreeSet::new(), at: Instant::now() });
             }
             p.clone()
         };
@@ -1863,31 +1675,24 @@ impl Share {
     }
 
     /// The person's answer to the question shown: only when the question's id, the code and the account shown are all the live
-    /// question's; an Always is kept before it holds.
+    /// question's (and the store still says it is asked); written and read back before it holds.
     pub(super) fn answer(self: &Arc<Self>, id: &str, code: &str, account: &str, consent: Consent) {
         let Some(ctl) = self.on() else { return };
-        let taken = self.consents.locked().take(id, code, account, Instant::now());
-        let Some(question) = taken else {
+        let mut machine = self.machine.locked();
+        let Some(question) = machine.take(id, code, account, Instant::now()) else {
+            drop(machine);
             ctl.notify(NoticeKind::Warning, tr("That question was no longer the one shown: nothing was answered."));
             return;
         };
         self.told.locked().remove(&question.id);
-        match consent {
-            Consent::Always => {
-                let key = grant_key(&question.device, &question.user);
-                if !self.store_change(|k| {
-                    k.grants.insert(key, Grant::Always);
-                }) {
-                    ctl.notify(NoticeKind::Warning, tr("N4N0 could not keep this answer, so nothing was given: the device asks again."));
-                    return;
-                }
-            }
-            Consent::ThisTime => self.consents.locked().once(&question, Instant::now()),
-            Consent::No => {
-                self.cancel_transfers();
-                self.consents.locked().refuse(&question.device, Instant::now());
-                return;
-            }
+        let kept = machine.answer(&question, consent, Instant::now());
+        drop(machine);
+        if !kept {
+            ctl.notify(NoticeKind::Warning, tr("N4N0 could not keep this answer, so nothing was given: the device asks again."));
+            return;
+        }
+        if consent == Consent::No {
+            return;
         }
         if let Ok(id) = question.device.parse::<DeviceId>() {
             let share = self.clone();
@@ -1899,11 +1704,11 @@ impl Share {
         }
     }
 
-    /// "Always" taken back for a device (every account): cut first (the section), then a tombstone kept in the store.
+    /// "Always" taken back for a device (every account): in the machine's lock (after any hand-off in progress), authoritative
+    /// at once, marked, written; retried in the background until it reads back.
     pub(super) fn revoke(self: &Arc<Self>, device: &str) {
-        self.cancel_transfers();
-        self.unkept.locked().push(format!("{device}|"));
-        if !self.keep_revocations() {
+        let kept = self.machine.locked().revoke(device);
+        if !kept {
             self.keep_in_background();
             if let Some(ctl) = self.ctl() {
                 ctl.notify(NoticeKind::Warning, tr("N4N0 could not keep that change: no device gets your VRChat sign-in until it can."));
@@ -1911,34 +1716,7 @@ impl Share {
         }
     }
 
-    /// The revocations waiting, kept as tombstones (one write); until then nothing is given or taken (fail closed).
-    fn keep_revocations(&self) -> bool {
-        let prefixes = self.unkept.locked().clone();
-        if prefixes.is_empty() {
-            return true;
-        }
-        self.consents.locked().kept = None;
-        // The intent first, by another means; then the store; the mark goes once the store reads it back.
-        let mark = mark_set(&self.scope);
-        let ok = self.store_change(|k| {
-            for (key, grant) in k.grants.iter_mut() {
-                if prefixes.iter().any(|p| key.starts_with(p)) {
-                    *grant = Grant::Revoked;
-                }
-            }
-        });
-        if ok {
-            self.unkept.locked().retain(|p| !prefixes.contains(p));
-            if self.unkept.locked().is_empty() {
-                mark_clear(&self.scope);
-            }
-        } else if !mark {
-            orbiters_core::log_warn!("VRChat: a revocation could be neither kept nor marked; nothing is given or taken until it is"); // i18n: not shown (the log)
-        }
-        ok
-    }
-
-    /// Tries the revocations not kept yet again in the background (not only at the actor's turns) until they are kept or the
+    /// Tries the revocations not kept yet again in the background (not only at the actor's turns) until they read back or the
     /// share ends; nothing is given or taken meanwhile.
     fn keep_in_background(self: &Arc<Self>) {
         if self.keeping.swap(true, Ordering::SeqCst) {
@@ -1948,7 +1726,9 @@ impl Share {
         let spawned = std::thread::Builder::new().name("vrchat-keep".into()).spawn(move || loop {
             std::thread::sleep(KEEP_AGAIN);
             let Some(share) = share.upgrade() else { return };
-            if share.unkept.locked().is_empty() || share.keep_revocations() {
+            let mut machine = share.machine.locked();
+            if !machine.pending() || machine.step(|_| {}) {
+                drop(machine);
                 share.keeping.store(false, Ordering::SeqCst);
                 return;
             }
@@ -1958,12 +1738,10 @@ impl Share {
         }
     }
 
-    /// For the view: the questions up, the devices allowed always, and the store's trouble.
+    /// For the view: the questions up, the devices allowed always, and why nothing is held (plain words).
     pub(super) fn view(&self) -> (Vec<Question>, BTreeSet<String>, Option<String>) {
-        let mut c = self.consents.locked();
-        c.prune(Instant::now());
-        let always = c.kept.as_ref().map(|k| k.grants.iter().filter(|(_, g)| **g == Grant::Always).filter_map(|(key, _)| key.split('|').next().map(str::to_string)).collect()).unwrap_or_default();
-        (c.asks.iter().cloned().collect(), always, self.store_trouble.locked().clone())
+        let (asks, always, trouble) = self.machine.locked().view(Instant::now());
+        (asks, always, trouble.map(|_| unreadable_text()))
     }
 
     /// Each new question told once; what is told is forgotten with its question (bounded).
@@ -2100,9 +1878,9 @@ impl Controller {
         }
     }
 
-    /// Whether a session taken with `intake` may still be kept.
-    pub(super) fn vrchat_intake_holds(&self, intake: u64) -> bool {
-        self.devices_share().is_some_and(|s| s.intake_holds(intake))
+    /// The commit of a session taken from another device, under the share generation its question started in (round 5).
+    pub(super) fn vrchat_commit_taking(&self, generation: u64, install: &mut dyn FnMut() -> bool) -> bool {
+        self.devices_share().is_some_and(|s| s.commit_taking(generation, install))
     }
 
     /// Whose devices' store a sign-in or sign-out here changes, taken when it is pressed; only with the switch on. `Err`: the
@@ -2122,9 +1900,11 @@ impl Controller {
     /// forgotten.
     pub(super) fn vrchat_refuse_asks(&self, scope: Option<&Scope>) -> Result<(), String> {
         let Some(scope) = scope else { return Ok(()) };
+        // The share of that very scope writes it (in its machine, a new generation first); with none, that scope's store.
         if let Some(share) = self.devices_share().filter(|s| s.scope == *scope) {
-            share.intake.fetch_add(1, Ordering::SeqCst);
-            return if share.store_change(|k| k.no_asking = true) { Ok(()) } else { Err("not kept".into()) }; // i18n: not shown (the log)
+            let mut machine = share.machine.locked();
+            share.share_generation.store(next_generation(), Ordering::SeqCst);
+            return if machine.set_no_asking(true) { Ok(()) } else { Err("not kept".into()) }; // i18n: not shown (the log)
         }
         mutate(scope, |k| k.no_asking = true).map(|_| ())
     }
@@ -2132,7 +1912,7 @@ impl Controller {
     pub(super) fn vrchat_allow_asks(&self, scope: Option<&Scope>) {
         let Some(scope) = scope else { return };
         if let Some(share) = self.devices_share().filter(|s| s.scope == *scope) {
-            share.store_change(|k| k.no_asking = false);
+            share.machine.locked().set_no_asking(false);
         } else {
             let _ = mutate(scope, |k| k.no_asking = false);
         }
@@ -2140,7 +1920,11 @@ impl Controller {
 
     /// Whether this device takes no session from the others now: refused, or the store unreadable (fail closed).
     pub(super) fn vrchat_asks_refused(&self, scope: Option<&Scope>) -> bool {
-        scope.is_some_and(|s| load(s).map_or(true, |k| k.no_asking))
+        let Some(scope) = scope else { return false };
+        if let Some(share) = self.devices_share().filter(|s| s.scope == *scope) {
+            return !share.machine.locked().takes();
+        }
+        load(scope).map_or(true, |k| k.no_asking)
     }
 
     /// Windows' notification of an invite, a request or a boop, once per device and VRChat id; those on show when the run

@@ -6,7 +6,7 @@
 //! can drive it over SSH.
 //!
 //! ```text
-//! n4n0-devices-peer keystore --dir D [--store auto|file|memory|keychain|secret-service|dpapi] [--keychain F --keychain-password P]
+//! n4n0-devices-peer keystore --dir D [--store auto|file|memory|keychain|secret-service|dpapi] [--keychain F --keychain-password-file P]
 //! n4n0-devices-peer run --dir D --server http://127.0.0.1:PORT --token-file T --env development --member N --name NAME
 //!                       [--store ...] [--link] [--bind network|loopback] [--inbound unknown|allowed|blocked] [--pictures FOLDER]
 //! n4n0-devices-peer ctl --dir D [--wait SECONDS] <command words>
@@ -133,7 +133,11 @@ fn keychain(opts: &Opts, tag: &str) -> keystore::KeychainHolder {
     keystore::KeychainHolder {
         service: "Orbiters - N4N0 test peer".into(),
         account: format!("devices key {tag}"),
-        file: opts.get("keychain").map(|k| (PathBuf::from(k), opts.get("keychain-password").cloned().unwrap_or_default())),
+        // The throwaway keychain's password from a file (never on the command line, which `ps` shows).
+        file: opts.get("keychain").map(|k| {
+            let password = opts.get("keychain-password-file").and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+            (PathBuf::from(k), password.trim().to_string())
+        }),
     }
 }
 
@@ -164,7 +168,10 @@ fn keystore_check(opts: &Opts) -> anyhow::Result<()> {
     let back: Value = keystore::read(&*second, &file, b"peer")?.ok_or_else(|| anyhow::anyhow!("nothing read back"))?;
     anyhow::ensure!(back["secret"] == "test", "read back something else");
     let head = std::fs::read(&file)?;
-    let first_line = String::from_utf8_lossy(&head[..head.iter().position(|b| *b == b'\n').unwrap_or(0)]).to_string();
+    let first_line = match head.iter().position(|b| *b == b'\n') {
+        Some(end) if head.starts_with(b"Orbiters") => String::from_utf8_lossy(&head[..end]).to_string(),
+        _ => "(a DPAPI blob, as the app's Windows files)".to_string(),
+    };
     keystore::remove(&*second, &file)?;
     let removed = if opts.contains_key("keep") { false } else { remove_key(opts, &dir, kind)? };
     println!("{}", json!({ "keystore": kind.name(), "round_trip": "ok", "second_run_opens": true, "file_header": first_line, "throwaway_key_removed": removed }));

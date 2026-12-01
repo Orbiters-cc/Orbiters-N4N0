@@ -589,6 +589,7 @@ pub fn choose(remembered: Option<Kind>, secret_service: Result<(), StoreError>) 
 }
 
 /// A short tag of a settings folder (the Secret Service item's attribute): a test's folder never meets the app's.
+#[cfg(any(test, target_os = "linux"))]
 fn folder_tag(dir: &Path) -> String {
     use sha2::Digest as _;
     let h = sha2::Sha256::digest(dir.to_string_lossy().as_bytes());

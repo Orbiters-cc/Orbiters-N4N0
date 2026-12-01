@@ -412,6 +412,11 @@ pub async fn change(root: &Path, path: &Path, action: Change) -> anyhow::Result<
     may_change(path)?;
     // Before anything is made, here or in Orbiters' own folder.
     crate::disk::staging(path)?;
+    // The project's gate (`starting`): no start of Unity by this app until the change ended. Then, never while Unity is opening
+    // the project: replaced under an editor loading their assemblies, its packages left it stuck on its splash (2026-12-01).
+    let openings = crate::starting::here();
+    let _gate = openings.gate_for_change(root, path, crate::starting::WAIT_LIMIT).await?;
+    openings.clear_of_opening(&crate::starting::Here, path, crate::starting::WAIT_LIMIT).await?;
     // Serialize mutations across this app's windows. VCC's database has its own upstream shared LiteDB mutex.
     let (io, _) = environment(root).await?;
     let mut lock = named_lock(&io, &crate::repos::dir(root), PACKAGES_LOCK).await?;
@@ -430,6 +435,8 @@ pub async fn change(root: &Path, path: &Path, action: Change) -> anyhow::Result<
         collection(root, false).await?
     };
     let _lock = lock;
+    // Unity started on it by another program (Unity Hub, Creator Companion) while this downloaded: waited for again.
+    openings.clear_of_opening(&crate::starting::Here, path, crate::starting::WAIT_LIMIT).await?;
     // A private repository's headers go to its own origin only, not to wherever its listing puts an archive (AS-11).
     let client = crate::vpm_http::Client::new(http()?, &settings)?;
     let mut project = UnityProject::load(crate::disk::project_io(path)?).await?;

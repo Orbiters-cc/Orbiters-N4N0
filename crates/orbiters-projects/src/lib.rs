@@ -28,6 +28,7 @@ mod programs;
 mod repos;
 pub mod scene;
 pub mod setup;
+pub mod starting;
 pub mod size;
 pub mod storage;
 pub mod suggestions;
@@ -340,10 +341,17 @@ pub fn open_project_as_is(project: &discovery::Project) -> anyhow::Result<Opened
 
 fn open_limited(project: &discovery::Project, tidy: bool, caller: unity6::authority::Caller) -> anyhow::Result<Opened> {
     let name = project.name.clone();
-    let p = project.clone();
-    within(OPEN_LIMIT, move || open_now(&p, tidy, caller)).unwrap_or_else(|| {
-        anyhow::bail!("{}", tr!("Opening {name} is taking too long: its disk or Unity's list of editors is not answering. Unity may still open by itself.", name = name))
-    })
+    loop {
+        // A package change of the project running: Unity opens once it ended, never on packages being moved (2026-12-01).
+        starting::here().wait_for_change(&vcc_dir(), &project.path, starting::WAIT_LIMIT, std::time::Duration::from_millis(500))?;
+        let p = project.clone();
+        match within(OPEN_LIMIT, move || open_now(&p, tidy, caller)) {
+            // Another change took the gate between the two: waited for in turn.
+            Some(Err(e)) if e.is::<starting::ChangeRunning>() => continue,
+            Some(opened) => return opened,
+            None => anyhow::bail!("{}", tr!("Opening {name} is taking too long: its disk or Unity's list of editors is not answering. Unity may still open by itself.", name = name)),
+        }
+    }
 }
 
 fn open_now(project: &discovery::Project, tidy: bool, caller: unity6::authority::Caller) -> anyhow::Result<Opened> {
@@ -357,6 +365,17 @@ fn open_now(project: &discovery::Project, tidy: bool, caller: unity6::authority:
     let ask = || unity6::authority::allow(&data_dir(), &project.path, unity6::authority::Action::Open(caller)).map_err(|why| anyhow::anyhow!("{why}"));
     let way = ask()?;
     let folder = owned::id_of(&project.path)?;
+    // No package change of the project from here until Unity has started ([`starting`]).
+    let gate = starting::try_gate(&vcc_dir(), &project.path)?;
+    if gate.is_none() {
+        // One runs: an editor already there is only brought forward; else Unity waits for the change ([`open_limited`]).
+        let locked = unity_open(&project.path);
+        if let Some(open) = editor::of(&editor::running(), &project.path, locked) {
+            let _ = editor::show(open.pid, &project.path);
+            return Ok(Opened { already_open: true, moved: None });
+        }
+        return Err(starting::ChangeRunning.into());
+    }
     // A package change that ended halfway is put back first: Unity empties the folder what it moved away is in.
     installs::recover(&vcc_dir(), &project.path)?;
     let locked = unity_open(&project.path);
@@ -401,12 +420,28 @@ fn open_now(project: &discovery::Project, tidy: bool, caller: unity6::authority:
     let started = {
         let mut command = hidden_command(&editor);
         command.arg("-projectPath").arg(&project.path);
-        start_watched(command, START_WATCH, Starting { unity: &project.unity, editor: &editor })
+        start_watched_id(command, START_WATCH, Starting { unity: &project.unity, editor: &editor })
     };
     #[cfg(target_os = "macos")]
-    let started = start_on_mac(&editor, &project.path, START_WATCH, &project.unity);
-    started?;
+    let started = start_on_mac(&editor, &project.path, START_WATCH, &project.unity).map(|()| None);
+    // Watched until open: stuck on its splash the first time, closed and opened again by itself, once.
+    if let Some(pid) = started? {
+        let again = project.clone();
+        starting::watch_launch(project.path.clone(), project.name.clone(), pid, move || {
+            if let Err(e) = open_limited(&again, tidy, caller) {
+                eprintln!("{} did not open again: {e:#}", again.name);
+            }
+        });
+    }
+    drop(gate);
     Ok(Opened { already_open: false, moved })
+}
+
+/// Closes the editor of `project`, stuck while opening it ([`starting`]: on its splash, its window never shown, so with nothing
+/// unsaved), by its process number, and opens the project again: a change cut halfway is repaired first, as by every Open.
+pub fn close_and_reopen(project: &discovery::Project, pid: u32) -> anyhow::Result<Opened> {
+    starting::here().end_stuck(&starting::Here, &project.path, pid, std::time::Duration::from_secs(30), &std::thread::sleep)?;
+    open_project(project)
 }
 
 /// Whether the project at `path` is still the folder `id`, stamped as `stamp`.
@@ -542,6 +577,7 @@ pub fn start_logged(editor: &Path, project: &Path, log: &Path, unity: &str) -> a
 /// Starts `command` and watches it for `watch`: a program that could not start, or that quit at once with a failure, is an
 /// error rather than a success said too soon. One still running, or ended well (it handed over to another process), is
 /// started.
+#[cfg(any(test, target_os = "macos"))]
 fn start_watched(command: std::process::Command, watch: std::time::Duration, who: Starting) -> anyhow::Result<()> {
     start_watched_id(command, watch, who).map(|_| ())
 }

@@ -309,7 +309,14 @@ pub struct State {
     pub(super) sessions: HashMap<PathBuf, (editor::Session, Option<Instant>)>,
     /// The editors as a look at the processes sees them, by project, taken on a thread while the page shows; and when
     /// a look was last taken in.
-    pub(super) editors: crate::pages::Watch<u64, HashMap<PathBuf, Option<(u32, bool)>>>,
+    pub(super) editors: crate::pages::Watch<u64, super::unity_session::Looks>,
+    /// What each project's editor is doing as it opens: still opening, or stuck there (`orbiters_projects::starting`).
+    pub(super) verdicts: HashMap<PathBuf, orbiters_projects::starting::Verdict>,
+    /// Close Unity and open again, for an editor stuck while opening (not the page's one action: a package change may be waiting
+    /// for that very editor).
+    pub(super) stuck_fix: Job<(PathBuf, Result<(), String>)>,
+    /// Screenshots: a wait as a package change or Open in Unity has it.
+    pub(super) fixture_waiting: Option<orbiters_projects::starting::Waiting>,
     pub(super) editors_at: Option<Instant>,
     /// Show, Save & Exit or Kill running (not the page's one action: Unity may be asked while packages change).
     pub(super) editor_action: Job<Result<(), String>>,
@@ -474,6 +481,9 @@ impl Default for State {
             missing: None,
             sessions: HashMap::new(),
             editors: Default::default(),
+            verdicts: HashMap::new(),
+            stuck_fix: Job::default(),
+            fixture_waiting: None,
             editors_at: None,
             editor_action: Job::default(),
             kill_confirm: None,
@@ -1675,6 +1685,23 @@ impl State {
                 self.view.packages.clear();
                 self.git = None;
                 self.fixture_view_loading = true;
+            }
+            name if name.starts_with("projects-unity-") => {
+                use orbiters_projects::starting::{Verdict, Waiting};
+                self.selected = Some(first.path.clone());
+                let pid = 4242;
+                self.sessions.insert(first.path.clone(), (editor::Session::Open { pid }, None));
+                let log = Some(PathBuf::from(r"C:\Users\Avatar\AppData\Local\Unity\Editor\Editor.log")); // i18n: not shown (sample data of the screenshot scenes)
+                match name {
+                    "projects-unity-stuck" => _ = self.verdicts.insert(first.path.clone(), Verdict::Stuck { pid, again: false, log }),
+                    "projects-unity-stuck-again" => _ = self.verdicts.insert(first.path.clone(), Verdict::Stuck { pid, again: true, log }),
+                    "projects-unity-waiting" => {
+                        self.verdicts.insert(first.path.clone(), Verdict::Opening { pid, asking: false });
+                        self.fixture_waiting = Some(Waiting::ForUnity);
+                        self.fixture_action = Some(tr!("Updating {n} packages…", n = 3));
+                    }
+                    _ => {}
+                }
             }
             name if name.starts_with("projects-opening-") => {
                 use orbiters_projects::unity_install::{End, Step, Wanted};

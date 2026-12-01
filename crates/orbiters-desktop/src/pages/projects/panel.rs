@@ -104,6 +104,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cont
             ui.spacing_mut().item_spacing = vec2(0.0, 10.0);
             let top = ui.cursor().top();
             hero(ui, cx, state, project, !split.docked);
+            // Unity stuck while opening it, or a package change and Open waiting for each other.
+            super::unity_session::opening_card(ui, state, project, "panel");
             // What Open in Unity came to, right under it.
             super::opening::card(ui, cx, state, &project.path, "panel");
             only_here(ui, cx, state, project);

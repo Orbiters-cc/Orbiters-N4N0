@@ -1,0 +1,34 @@
+[package]
+name = "orbiters-pictures"
+description = "Pictures and 3D pictures across one member's own devices: each device's index, exchanged device to device over the direct link, thumbnails and originals as verified blobs, 3D captures as whole units (stream P)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiters-link = { workspace = true }
+blake3 = "1"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+bytes = "1"
+# The store on disk (one file per account link), as orbiters-core's: bundled SQLite, nothing new linked.
+rusqlite = { version = "0.40", features = ["bundled"] }
+# Every personal row sealed at rest (names of files, worlds, people): XChaCha20-Poly1305, as orbiters-sync's items.
+chacha20poly1305 = "0.10"
+rand_core = { version = "0.6", features = ["getrandom"] }
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+# Verify a file and delete that very file through one handle (review B03): already in the lock (0.61).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+orbiters-link = { workspace = true, features = ["test-utils"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tempfile = "3"
+iroh = { version = "=1.5.0", default-features = false, features = ["tls-ring", "test-utils"] }

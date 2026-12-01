@@ -106,6 +106,8 @@ pub(super) fn sign_in_note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: R
         let text = match (vrchat, name) {
             (crate::controller::vrchat_login::Presence::SignedIn, _) => tr("Reading your friends from VRChat…").to_string(),
             _ if cx.snap.account.unreadable => cx.snap.account.connecting().to_string(),
+            // Sync 1130 S: another of the member's devices gives its sign-in.
+            _ if cx.snap.vrchat_login.connecting_from().is_some() => cx.snap.vrchat_login.connecting_from().unwrap_or_default(),
             (_, Some(name)) => orbiters_i18n::tr!("Connecting to VRChat as {name}…", name = name),
             (_, None) => tr("Connecting to VRChat…").to_string(),
         };

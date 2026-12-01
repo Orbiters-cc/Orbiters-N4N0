@@ -1100,3 +1100,10 @@ fn with_the_switch_on_a_hide_is_sent_once_and_what_waits_goes_with_consent_or_th
 /// The direct link (stream L) on these devices: `devices_link_tests.rs`.
 #[path = "devices_link_tests.rs"]
 mod link;
+
+/// The other devices' pictures (stream P) on these devices: `devices_pictures_tests.rs`.
+#[path = "devices_pictures_tests.rs"]
+mod pictures;
+/// VRChat across these devices (sync 1130 S): `vrchat_devices_e2e.rs`.
+#[path = "vrchat_devices_e2e.rs"]
+mod vrchat_e2e;

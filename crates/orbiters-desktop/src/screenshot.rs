@@ -37,6 +37,7 @@ mod devices;
 mod floating;
 mod orbit;
 mod gallery_layouts;
+mod device_pictures;
 mod gallery_folders;
 mod gallery_assets;
 mod gallery_talk;
@@ -2606,6 +2607,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     editor::append(&mut scenarios);
     projects_panel::append(&mut scenarios);
     gallery_layouts::append(&mut scenarios);
+    device_pictures::append(&mut scenarios);
     photos_capture::append(&mut scenarios);
     gallery_assets::append(&mut scenarios);
     gallery_talk::append(&mut scenarios);
@@ -2971,6 +2973,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
             // The layouts and a multi-layer picture, on made-up pictures.
             gallery_layouts::stage(&ctx, gallery, sc.name, f);
+            // The other devices' pictures (stream P), on made-up devices.
+            device_pictures::stage(&ctx, gallery, sc.name, f);
             // REQUEST21 5: the capture element over made-up pictures.
             photos_capture::stage(&ctx, &mut app, sc.name, f, t);
             let gallery = app.sessions_mut().gallery_mut();

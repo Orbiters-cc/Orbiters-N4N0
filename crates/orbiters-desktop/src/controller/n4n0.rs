@@ -105,7 +105,7 @@ impl Host for Link {
     }
 
     fn account(&self) -> Option<(Api, String)> {
-        self.with(|c| c.account_api()).flatten()
+        self.with(|c| c.account_api().map(|(api, token)| (c.n4n0_api(api), token))).flatten()
     }
 
     fn identity_epoch(&self) -> u64 {
@@ -117,7 +117,7 @@ impl Host for Link {
     }
 
     fn account_for(&self, epoch: u64) -> Option<(Api, String)> {
-        self.with(|c| c.account_api_of(epoch)).flatten()
+        self.with(|c| c.account_api_of(epoch).map(|(api, token)| (c.n4n0_api(api), token))).flatten()
     }
 
     /// With the VRChat account connected in Settings, when there is one (REQUEST20 4).
@@ -417,6 +417,15 @@ fn motion_news(before: Option<crate::state::AvatarMotion>, now: crate::state::Av
 const PERFORMANCE_EVERY: Duration = Duration::from_secs(60);
 
 impl Controller {
+    /// The Orbiters N4N0's requests go to: the account's environment (`api`), or in a test the stand-in it named.
+    fn n4n0_api(&self, api: Api) -> Api {
+        #[cfg(test)]
+        if let Some(base) = self.n4n0_orbiters.lock().unwrap().clone() {
+            return Api::at(&base);
+        }
+        api
+    }
+
     /// N4N0 starts, with the service's own watch beside it: the footprint of Orbiters' processes and VRChat's (the N4N0
     /// page's), the world performance summaries still waiting (VRChat closed before they were sent), and the 3D captures
     /// its menu shows.

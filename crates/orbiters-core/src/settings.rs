@@ -127,6 +127,10 @@ pub struct DevicesSettings {
     pub sync: bool,
     /// This device's name as the member chose it (empty: the computer's name).
     pub name: String,
+    /// "Keep a copy of everything from my other devices here" (stream P; shown only while `experimental.device_pictures`
+    /// is on): off until chosen, a setting of each device.
+    #[serde(default)]
+    pub keep_copies: bool,
     /// What the person dismissed on another of their devices is hidden AT VRCHAT by this one too (round 6 of stream F: off by
     /// default; off, it is hidden in Orbiters on every device and nothing is sent to VRChat by a device where nobody acted).
     #[serde(default)]
@@ -265,6 +269,13 @@ pub struct ExperimentalSettings {
     /// The direct link between this member's own devices (crate `orbiters-link`, its `LINK.md`): off, and not shown in
     /// Settings, until the device list and its approval (sync stream F) are wired to it. Until then it admits nobody.
     pub device_link: bool,
+    /// Pictures and 3D pictures of the member's other devices in Photos & captures, over the direct link only (stream P,
+    /// crate `orbiters-pictures`): off, and not shown in Settings. Needs `device_link` on too.
+    pub device_pictures: bool,
+    /// VRChat across the member's own devices (sync 1130 S): a device without a VRChat session gets one from another of them
+    /// (with the person's consent there), and one of them holds VRChat's events for the others. Needs `device_link`; off, and
+    /// not shown in Settings, until it was reviewed.
+    pub vrchat_devices: bool,
 }
 
 /// The sound devices Windows uses by default while SteamVR runs: set for all three of Windows' roles (console,

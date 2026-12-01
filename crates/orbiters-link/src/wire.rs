@@ -27,15 +27,18 @@ pub struct Kind {
     /// Asking twice does what asking once does (a read): a request lost with a connection that lost to another is asked
     /// again. Any other kind is never repeated by the link (VERIFY-F-L, "Link").
     pub idempotent: bool,
+    /// Personal content (a picture index: file names, worlds, people): asked and answered only on a connection with a direct
+    /// path, and the reply is bound to that path before its first byte, as blobs are (stream P: "never through a relay").
+    pub direct_only: bool,
 }
 
 /// Liveness and round-trip time: an empty body each way.
-pub const PING: Kind = Kind { id: 0x0001, name: "ping", max_request: 64, max_reply: 64, owner: "L", idempotent: true };
+pub const PING: Kind = Kind { id: 0x0001, name: "ping", max_request: 64, max_reply: 64, owner: "L", idempotent: true, direct_only: false };
 /// What each side speaks: [`Hello`] both ways, asked once per connection by whoever needs it.
-pub const HELLO: Kind = Kind { id: 0x0002, name: "hello", max_request: 1024, max_reply: 1024, owner: "L", idempotent: true };
+pub const HELLO: Kind = Kind { id: 0x0002, name: "hello", max_request: 1024, max_reply: 1024, owner: "L", idempotent: true, direct_only: false };
 /// "Call me back on this protocol" (body: one byte, [`ALPN_CODE_RPC`] or [`ALPN_CODE_BLOBS`]): asked of a device that can only
 /// call out, over the connection it opened, when another protocol is needed (its firewall would refuse that dial).
-pub const DIAL: Kind = Kind { id: 0x0003, name: "dial", max_request: 8, max_reply: 8, owner: "L", idempotent: true };
+pub const DIAL: Kind = Kind { id: 0x0003, name: "dial", max_request: 8, max_reply: 8, owner: "L", idempotent: true, direct_only: false };
 pub const ALPN_CODE_RPC: u8 = 1;
 pub const ALPN_CODE_BLOBS: u8 = 2;
 
@@ -56,17 +59,21 @@ pub fn alpn_of(code: u8) -> Option<&'static [u8]> {
 }
 
 /// Reserved for stream S: a device without a VRChat session asks for one (never stored, never in the mailbox).
-pub const SESSION_ASK: Kind = Kind { id: 0x0100, name: "vrchat.session.ask", max_request: 2048, max_reply: 8192, owner: "S", idempotent: false };
+pub const SESSION_ASK: Kind = Kind { id: 0x0100, name: "vrchat.session.ask", max_request: 2048, max_reply: 8192, owner: "S", idempotent: false, direct_only: false };
 /// Reserved for stream S: the event host forwards VRChat's pipeline events (one-way).
-pub const HOST_EVENTS: Kind = Kind { id: 0x0101, name: "vrchat.host.events", max_request: 64 * 1024, max_reply: 64, owner: "S", idempotent: false };
+pub const HOST_EVENTS: Kind = Kind { id: 0x0101, name: "vrchat.host.events", max_request: 64 * 1024, max_reply: 64, owner: "S", idempotent: false, direct_only: false };
 /// Reserved for stream S: the shared rate budget (a device asks the host for a slot).
-pub const RATE_SLOT: Kind = Kind { id: 0x0102, name: "vrchat.rate.slot", max_request: 256, max_reply: 256, owner: "S", idempotent: false };
-/// Reserved for stream P: a page of a device's picture index (no picture bytes: those are blobs).
-pub const PICTURE_INDEX: Kind = Kind { id: 0x0200, name: "pictures.index", max_request: 1024, max_reply: 512 * 1024, owner: "P", idempotent: true };
+pub const RATE_SLOT: Kind = Kind { id: 0x0102, name: "vrchat.rate.slot", max_request: 256, max_reply: 256, owner: "S", idempotent: false, direct_only: false };
+/// Stream P: a page of a device's picture index (no picture bytes: those are blobs). Its body format is
+/// `orbiters-pictures`' (`wire::IndexAsk` / `IndexPage`). Direct paths only: file names, worlds and people are personal.
+pub const PICTURE_INDEX: Kind = Kind { id: 0x0200, name: "pictures.index", max_request: 1024, max_reply: 512 * 1024, owner: "P", idempotent: true, direct_only: true };
+/// Stream P: "have these ready" — thumbnails and 3D captures' file lists made by the holder, answered with their hashes
+/// (or "not yet"); the bytes then travel as blobs. Direct paths only.
+pub const PICTURE_PREPARE: Kind = Kind { id: 0x0201, name: "pictures.prepare", max_request: 4096, max_reply: 8192, owner: "P", idempotent: true, direct_only: true };
 
 /// Every kind there is. A kind received that is not here is answered [`Status::Unknown`] (a request) or dropped (an
 /// event): never an error, so that a newer device can talk to an older one.
-pub const KINDS: &[Kind] = &[PING, HELLO, DIAL, SESSION_ASK, HOST_EVENTS, RATE_SLOT, PICTURE_INDEX];
+pub const KINDS: &[Kind] = &[PING, HELLO, DIAL, SESSION_ASK, HOST_EVENTS, RATE_SLOT, PICTURE_INDEX, PICTURE_PREPARE];
 
 pub fn kind(id: u16) -> Option<&'static Kind> {
     KINDS.iter().find(|k| k.id == id)

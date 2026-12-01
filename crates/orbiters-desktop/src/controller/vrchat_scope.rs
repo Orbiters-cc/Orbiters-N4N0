@@ -198,6 +198,12 @@ pub(super) fn enforce(s: &mut Snapshot, rt: &mut Runtime, now: Option<&Stamp>) {
     let grounds = rt.follow_account(&s.account);
     follow_orbiters(&mut s.vrchat_login, grounds);
     drop_foreign(&mut s.vrchat_login, rt, now);
+    // Sync 1130 S (S08): whether the session shown is shared is the session's own, at every publish (a grant recovered, a status
+    // settled, a restore): never a flag a waiting state reset.
+    let shared = s.vrchat_login.user.is_some() && rt.gate.shared();
+    if s.vrchat_login.shared != shared {
+        s.vrchat_login.shared = shared;
+    }
     if let Source::SignedIn { user_id, .. } = &s.launcher.source {
         let known = rt.list_for.is_some() || !cfg!(test);
         let login = &s.vrchat_login;

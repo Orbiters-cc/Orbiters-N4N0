@@ -51,6 +51,8 @@ pub(super) fn note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: Rect, y: 
         let name = login.shown_user().map(|u| u.display_name.clone()).filter(|n| !n.trim().is_empty());
         let text = match name {
             _ if login.user.is_some() => tr("Reading your friends from VRChat…").to_string(),
+            // Sync 1130 S: another of the member's devices gives its sign-in.
+            _ if login.connecting_from().is_some() => login.connecting_from().unwrap_or_default(),
             Some(name) => orbiters_i18n::tr!("Connecting to VRChat as {name}…", name = name),
             None => tr("Connecting to VRChat…").to_string(),
         };

@@ -48,3 +48,39 @@ async fn a_relayed_connection_carries_rpc_and_not_one_blob_byte() {
     let relayed = relay.metrics().server.bytes_sent.get() - relayed_before;
     assert!(relayed < 64 * 1024, "the relay carried {relayed} bytes for a 4 MB blob");
 }
+
+/// Stream P: a kind that carries personal content (`direct_only`: a picture index) is neither asked nor answered over a
+/// relay. The asker refuses before sending; a peer that skips its own check gets "not direct" and the handler never runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_only_kind_is_never_answered_over_a_relay() {
+    let (map, url, _relay) = iroh::test_utils::run_relay_server().await.unwrap();
+    let setup = || Setup { bind: Bind::RelayOnlyForTests, relay: RelayPolicy::Test(map.clone()), ..Setup::default() };
+    let board = MemoryBoard::new();
+    let handled = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let h = handled.clone();
+    let handlers = Handlers::new().on_request(wire::PICTURE_INDEX, move |_, _| {
+        h.fetch_add(1, Ordering::Relaxed);
+        async { Ok(Bytes::from_static(b"an index page with names in it")) }
+    });
+    let a = device(1, &board, &[2], Handlers::new(), setup()).await;
+    let b = device(2, &board, &[1], handlers, setup()).await;
+    a.link.endpoint_for_tests().online().await;
+    b.link.endpoint_for_tests().online().await;
+    a.link.add_address(EndpointAddr::from_parts(b.id(), [TransportAddr::Relay(url.clone())]));
+    assert_eq!(a.link.call(b.id(), wire::PING, &[]).await.unwrap(), Reply::Ok(Bytes::new()));
+    // The asker's own check.
+    assert!(matches!(a.link.call(b.id(), wire::PICTURE_INDEX, &[1, 2, 3]).await, Err(orbiters_link::LinkError::NotDirect)));
+    // The answerer's, asked by hand over the relayed connection.
+    let conn = a.link.endpoint_for_tests().connect(b.id(), wire::ALPN_RPC).await.unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    send.write_all(&wire::rpc_request_head(wire::PICTURE_INDEX.id, 3)).await.unwrap();
+    send.write_all(&[1, 2, 3]).await.unwrap();
+    send.finish().unwrap();
+    let all = tokio::time::timeout(Duration::from_secs(10), recv.read_to_end(1 << 20)).await.unwrap().unwrap();
+    let mut head = [0u8; wire::RPC_HEAD];
+    head.copy_from_slice(&all[..wire::RPC_HEAD]);
+    let (_, word, _) = wire::parse_head(&head);
+    assert_eq!(wire::Status::from_u8((word >> 8) as u8), Some(wire::Status::Failed));
+    assert_eq!(&all[wire::RPC_HEAD..], b"not direct");
+    assert_eq!(handled.load(Ordering::Relaxed), 0, "the handler never ran");
+}

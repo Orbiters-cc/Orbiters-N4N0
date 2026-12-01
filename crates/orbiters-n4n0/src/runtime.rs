@@ -869,6 +869,7 @@ impl N4n0Runtime {
         self.panel_question = None;
         self.screen.answer_question = None;
         self.assistant.cited.clear();
+        self.assistant.local_refs = Default::default();
         self.generation += 1;
         if let Some(sender) = self.sender.as_mut().filter(|s| s.streaming()) {
             sender.hide();
@@ -1050,6 +1051,11 @@ fn face_value(face: N4n0Face) -> i32 {
 /// Pin messages for the parameters `present` holds (all of them when it is empty: not known yet).
 fn pin_messages(pins: &[Pin], present: &HashSet<String>) -> Vec<Message> {
     pins.iter().filter(|p| present.is_empty() || present.contains(&p.parameter)).map(|p| (parameter(&p.parameter), osc_arg(&p.value))).collect()
+}
+
+/// The tools' results as they leave for Orbiters: without a path of this computer in them (an error's words included).
+fn without_local_paths(results: Vec<ToolResult>) -> Vec<ToolResult> {
+    results.into_iter().map(|r| ToolResult { content: orbiters_n4n0_core::local_paths::scrub_result(&r.content), ..r }).collect()
 }
 
 fn local_time_iso() -> String {
@@ -3000,8 +3006,10 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
         // What it is told was written by others: it changes nothing without a yes from here on.
         tools_run.taint |= told.taint;
         heard = told.notes;
+        // The last look before it leaves: no path of this computer in what the app wrote into it (the tools' results, their
+        // errors, the moment's summary), whatever wrote it (`local_paths`).
         let context = assistant::Context {
-            summary: told.text,
+            summary: orbiters_n4n0_core::local_paths::without_local_paths(&told.text).into_owned(),
             locale: fence.device.locale.locale(),
             time: local_time_iso(),
             display: display.then_some(Display { columns: contract::COLUMNS as u32, rows: contract::ROWS as u32 }),
@@ -3010,7 +3018,7 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
         // (verify4-r21 P10). Not while Orbiters takes its time, nor while the answer is read.
         let mut admitted = Some(fence);
         let request =
-            Request { client: "desktop", messages: &conversation, input: input.take(), tool_results: std::mem::take(&mut results), tools: &tools, context };
+            Request { client: "desktop", messages: &conversation, input: input.take(), tool_results: without_local_paths(std::mem::take(&mut results)), tools: &tools, context };
         let mut answer = String::new();
         let mut streamed_at = None::<Instant>;
         #[cfg(test)]
@@ -3628,10 +3636,12 @@ impl Fence<'_> {
                 // An error's words may name what others wrote (the names a list has).
                 turn.taint |= Taint::others(reads || outcome.is_err());
                 match outcome {
-                    Ok(content) => {
+                    Ok(mut content) => {
                         if changes {
                             turn.done.push(what);
                         }
+                        // Things of this computer it lists go to the model as opaque references, never as their paths.
+                        self.n4n0.locked().assistant.local_refs.give(&mut content);
                         // What it listed with ids, as the model reads it: what the answer may name.
                         if let Some(listing) = &listing {
                             turn.found.extend(crate::cited::of_result(listing, &content));

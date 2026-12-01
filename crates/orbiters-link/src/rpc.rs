@@ -7,11 +7,15 @@ use crate::wire::{self, Kind, Status, RPC_HEAD, VERSION};
 use crate::{blobs, DeviceId, Inner, LinkError, Refusal, Reply};
 use bytes::Bytes;
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
+use noq::StreamAffinity;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
+
+/// The body of a `Failed` reply to a direct-only kind asked on a connection with no direct path.
+pub(crate) const NOT_DIRECT: &[u8] = b"not direct";
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub type RequestHandler = Arc<dyn Fn(DeviceId, Bytes) -> BoxFuture<Result<Bytes, String>> + Send + Sync>;
@@ -22,6 +26,9 @@ pub type EventHandler = Arc<dyn Fn(DeviceId, Bytes) -> BoxFuture<()> + Send + Sy
 pub struct Handlers {
     requests: HashMap<u16, RequestHandler>,
     events: HashMap<u16, EventHandler>,
+    /// Asked right before a reply of that kind is written to the wire: `false`, and only "not ready" is written (stream P's
+    /// authorization: a reply prepared while serving was allowed is not sent once it no longer is).
+    guards: HashMap<u16, Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Handlers {
@@ -36,6 +43,12 @@ impl Handlers {
         Fut: Future<Output = Result<Bytes, String>> + Send + 'static,
     {
         self.requests.insert(kind.id, Arc::new(move |from, body| Box::pin(f(from, body))));
+        self
+    }
+
+    /// Guards the replies of `kind` (see the field).
+    pub fn guard<F: Fn() -> bool + Send + Sync + 'static>(mut self, kind: Kind, f: F) -> Handlers {
+        self.guards.insert(kind.id, Arc::new(f));
         self
     }
 
@@ -133,6 +146,18 @@ async fn answer(inner: Arc<Inner>, conn: Connection, send: SendStream, mut recv:
         let _ = recv.stop(VarInt::from_u32(0));
         return reply(&inner, send, Status::TooLarge, &[]).await;
     }
+    // Personal content (stream P's index): only on a direct path, the reply bound to it before its first byte.
+    let direct = if spec.direct_only {
+        match blobs::direct_path(&conn) {
+            Some(path) => Some(path),
+            None => {
+                let _ = recv.stop(VarInt::from_u32(0));
+                return reply(&inner, send, Status::Failed, NOT_DIRECT).await;
+            }
+        }
+    } else {
+        None
+    };
     let mut body = vec![0u8; len as usize];
     if !matches!(tokio::time::timeout(inner.limits.call_timeout, recv.read_exact(&mut body)).await, Ok(Ok(()))) {
         return;
@@ -168,6 +193,17 @@ async fn answer(inner: Arc<Inner>, conn: Connection, send: SendStream, mut recv:
     // Removed while it was handled: the answer (a session, an index) is not given.
     if !inner.approved(&peer) {
         return refuse_removed(&inner, &conn);
+    }
+    // The direct path it came on is still the one its reply takes; gone meanwhile, nothing personal is written.
+    if direct.is_some() {
+        match blobs::direct_path(&conn) {
+            Some(path) if send.set_affinity(StreamAffinity::Sticky(path)).is_ok() => {}
+            _ => return reply(&inner, send, Status::Failed, NOT_DIRECT).await,
+        }
+    }
+    // The guard of its kind, at the moment the reply is written.
+    if answer.is_ok() && inner.handlers.guards.get(&kind).is_some_and(|g| !g()) {
+        return reply(&inner, send, Status::Failed, b"not ready").await;
     }
     match answer {
         Ok(b) if b.len() as u64 <= spec.max_reply as u64 => reply(&inner, send, Status::Ok, &b).await,
@@ -221,6 +257,8 @@ pub(crate) async fn call(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u
     let mut retried = false;
     loop {
         let conn = inner.connection(to, wire::ALPN_RPC).await?;
+        // A direct-only kind: a connection just made may become direct a moment later; otherwise nothing is sent.
+        let direct = if kind.direct_only { Some(direct_path_soon(&conn).await.ok_or(LinkError::NotDirect)?) } else { None };
         let opened = conn.open_bi().await;
         let (mut send, mut recv) = match opened {
             Ok(s) => s,
@@ -232,6 +270,9 @@ pub(crate) async fn call(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u
             }
             Err(e) => return Err(closed(e)),
         };
+        if let Some(path) = direct {
+            send.set_affinity(StreamAffinity::Sticky(path)).map_err(|_| LinkError::NotDirect)?;
+        }
         let exchange = async {
             send.write_all(&wire::rpc_request_head(kind.id, body.len() as u32)).await.map_err(closed)?;
             send.write_all(body).await.map_err(closed)?;
@@ -252,6 +293,7 @@ pub(crate) async fn call(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u
                 Status::Ok => Reply::Ok(Bytes::from(reply)),
                 Status::Unknown => Reply::Ignored,
                 Status::Busy => Reply::Busy,
+                Status::Failed if kind.direct_only && reply == NOT_DIRECT => return Err(LinkError::NotDirect),
                 Status::Failed => Reply::Failed(String::from_utf8_lossy(&reply).into_owned()),
                 Status::Version => Reply::Version(version),
                 Status::NotApproved => Reply::NotApproved,
@@ -266,6 +308,18 @@ pub(crate) async fn call(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u
             continue;
         }
         return result;
+    }
+}
+
+/// The connection's direct path, waiting up to 3 s for one (hole punching in progress), as a blob fetch does.
+async fn direct_path_soon(conn: &Connection) -> Option<noq::PathId> {
+    if let Some(p) = blobs::direct_path(conn) {
+        return Some(p);
+    }
+    let mut paths = conn.paths_stream();
+    match tokio::time::timeout(std::time::Duration::from_secs(3), paths.wait_any(|p| p.is_ip())).await {
+        Ok(Some(p)) => Some(p.id()),
+        _ => None,
     }
 }
 
@@ -290,6 +344,10 @@ pub(crate) async fn ask_on(inner: &Arc<Inner>, conn: &Connection, kind: Kind, bo
 pub(crate) async fn notify(inner: &Arc<Inner>, to: DeviceId, kind: Kind, body: &[u8]) -> Result<(), LinkError> {
     if body.len() as u64 > kind.max_request as u64 {
         return Err(LinkError::TooLarge);
+    }
+    // Personal content goes by request and reply only, bound to a direct path (review N02): never as an event.
+    if kind.direct_only {
+        return Err(LinkError::NotDirect);
     }
     let conn = inner.connection(to, wire::ALPN_RPC).await?;
     let send = async {

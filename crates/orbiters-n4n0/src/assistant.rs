@@ -161,6 +161,44 @@ pub(crate) struct AssistantRuntime {
     /// What the app's tools gave the model with an id in this conversation's turns so far, newest last ([`crate::cited`]):
     /// an answer may name one of them again. Gone with the conversation and with the account.
     pub(crate) cited: Vec<crate::cited::Cited>,
+    /// The opaque references the model has for things of this computer (their [`crate::cited::LOCAL`]): gone with the
+    /// conversation and with the account.
+    pub(crate) local_refs: LocalRefs,
+}
+
+/// Opaque references for things of this computer (a picture's file, a project's folder, a capture's session), one
+/// conversation long: the model gets `local-<n>`, the same for the same thing, and nothing of the path; this computer
+/// keeps the path beside it in the item ([`crate::cited::LOCAL`]).
+#[derive(Default)]
+pub(crate) struct LocalRefs {
+    given: HashMap<String, String>,
+}
+
+impl LocalRefs {
+    /// The reference of `local` in this conversation.
+    pub(crate) fn of(&mut self, local: &str) -> String {
+        let next = self.given.len() + 1;
+        self.given.entry(local.to_string()).or_insert_with(|| format!("local-{next}")).clone()
+    }
+
+    /// Every item of `value` with a [`crate::cited::LOCAL`] gets its reference as its `ref` (whatever it had there).
+    pub(crate) fn give(&mut self, value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                if let Some(local) = map.get(crate::cited::LOCAL).and_then(Value::as_str).map(str::to_string) {
+                    map.insert("ref".into(), Value::String(self.of(&local)));
+                }
+                map.values_mut().for_each(|v| self.give(v));
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| self.give(v)),
+            _ => {}
+        }
+    }
+}
+
+/// What an item names on this computer when it has one ([`crate::cited::LOCAL`]), else its `ref`.
+pub(crate) fn local_or_ref(item: &Value) -> Option<&str> {
+    item.get(crate::cited::LOCAL).and_then(Value::as_str).or_else(|| item.get("ref").and_then(Value::as_str))
 }
 
 impl AssistantRuntime {
@@ -425,7 +463,7 @@ impl Fence<'_> {
                         (t.capture, t.says) = (Some(row.key.clone()), name(&row.world));
                     }
                     Which::Index(_) => {
-                        t.capture = Some(t.item.as_ref().and_then(|i| field(i, "ref")).map(str::to_string).ok_or("No such capture in the last list.")?); // i18n: not shown
+                        t.capture = Some(t.item.as_ref().and_then(local_or_ref).map(str::to_string).ok_or("No such capture in the last list.")?); // i18n: not shown
                     }
                 }
                 // The friends their names mean, in full.
@@ -533,7 +571,8 @@ impl Fence<'_> {
                 rows.extend(view.history.iter().filter(|r| view.latest.as_ref().is_none_or(|l| l.key != r.key)));
                 let items: Vec<Value> = rows
                     .iter()
-                    .map(|r| json!({ "ref": r.key, "world": context::data(&r.world, NAME_CHARS), "taken_unix": r.taken, "ready": matches!(r.phase, orbiters_n4n0_core::captures::CapturePhase::Ready), "public": r.public }))
+                    // The key is the session's folder, a path of this computer: the model gets a reference for it.
+                    .map(|r| json!({ (crate::cited::LOCAL): r.key, "world": context::data(&r.world, NAME_CHARS), "taken_unix": r.taken, "ready": matches!(r.phase, orbiters_n4n0_core::captures::CapturePhase::Ready), "public": r.public }))
                     .collect();
                 let items = self.keep_list(intent, items);
                 (intents::untrusted(json!({ "captures": items, "listed": view.listed })), None)
@@ -576,7 +615,7 @@ impl Fence<'_> {
             }
             Intent::HistoryCopy { .. } | Intent::HistoryDrop { .. } => {
                 let item = item.ok_or("No such video in the last list.")?; // i18n: not shown
-                let link = field(&item, "ref").ok_or("No link for that video.")?.to_string(); // i18n: not shown
+                let link = local_or_ref(&item).ok_or("No link for that video.")?.to_string(); // i18n: not shown
                 let title = field(&item, "title").unwrap_or_default().to_string();
                 let video = orbiters_n4n0_core::videos::youtube_id(&link);
                 let effect = if matches!(intent, Intent::HistoryCopy { .. }) { Effect::Copy { link, title } } else { Effect::Drop { link, title, video } };

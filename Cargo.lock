@@ -5477,7 +5477,9 @@ dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
  "bytemuck",
+ "crypto_box",
  "dirs 6.0.0",
+ "ed25519-dalek",
  "eframe",
  "egui",
  "flate2",
@@ -5496,6 +5498,7 @@ dependencies = [
  "orbiters-n4n0",
  "orbiters-n4n0-core",
  "orbiters-openvr",
+ "orbiters-pictures",
  "orbiters-projects",
  "orbiters-qr",
  "orbiters-reconstruct",
@@ -5510,6 +5513,7 @@ dependencies = [
  "orbiters-web",
  "png",
  "qrcode",
+ "rand_core 0.6.4",
  "raw-window-handle",
  "regex",
  "rfd",
@@ -5519,6 +5523,7 @@ dependencies = [
  "sha2 0.10.9",
  "sysinfo",
  "time",
+ "tokio",
  "trash",
  "tray-icon",
  "ureq 3.4.2",
@@ -5614,6 +5619,27 @@ dependencies = [
  "orbiters-i18n",
  "serde_json",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "orbiters-pictures"
+version = "0.3.12"
+dependencies = [
+ "blake3",
+ "bytes",
+ "chacha20poly1305",
+ "iroh",
+ "libc",
+ "orbiters-link",
+ "postcard",
+ "rand_core 0.6.4",
+ "rusqlite",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

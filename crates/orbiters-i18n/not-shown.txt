@@ -14,6 +14,8 @@ crates/orbiters-desktop/src/link_between.rs
 # The link between a member's own devices (sync 1130 L): its error texts go to logs; a page that tells a person about a
 # transfer or a device words each case itself in the catalog.
 crates/orbiters-link
+# Stream P's crate (sync 1130): its texts are errors mapped to the app's own words, and logs.
+crates/orbiters-pictures
 # Recording how the player moves in VRChat, for measuring (batch 1130 M); its one log line is marked.
 crates/orbiters-desktop/src/overlay/world_motion.rs
 # The test of Quit over the built programs (batch 1129 A).
@@ -126,3 +128,9 @@ crates/orbiters-projects/src/unity_install/tests.rs
 # the screenshot scenes' made-up devices.
 crates/orbiters-sync
 crates/orbiters-desktop/src/controller/devices_tests.rs
+crates/orbiters-desktop/src/controller/devices_pictures_tests.rs
+# VRChat across the member's devices (sync 1130 S): its tests' made-up devices and accounts.
+crates/orbiters-desktop/src/controller/vrchat_devices_tests.rs
+crates/orbiters-desktop/src/controller/vrchat_devices_e2e.rs
+# The assistant sends no path of this computer (2026-12-01): its end-to-end test, a stand-in Orbiters and made-up pictures.
+crates/orbiters-desktop/src/controller/assistant_paths_tests.rs

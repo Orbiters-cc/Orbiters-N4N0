@@ -1,0 +1,23 @@
+{
+  "Copying {done} of {total} · {size_done} of {size_total}": "Copiando {done} de {total} · {size_done} de {size_total}",
+  "Couldn't get it from {device}": "No se pudo traer desde {device}",
+  "Direct connection not possible right now": "La conexión directa no es posible ahora",
+  "Everything from your other devices is here.": "Todo lo de tus otros dispositivos está aquí.",
+  "From {device}": "De {device}",
+  "From {device} · not kept yet": "De {device} · aún no se guarda aquí",
+  "Getting it from {device}… {percent}%": "Trayéndolo desde {device}… {percent} %",
+  "It does not fit: {needed} needed, {free} free on this computer. Nothing was copied.": "No cabe: se necesitan {needed} y hay {free} libres en este ordenador. No se copió nada.",
+  "Keep a copy of everything from my other devices here": "Guardar aquí una copia de todo lo de mis otros dispositivos",
+  "Keep on this device": "Guardar en este dispositivo",
+  "Looking at what your other devices hold…": "Mirando lo que tienen tus otros dispositivos…",
+  "No device has it any more": "Ya no lo tiene ningún dispositivo",
+  "Not enough space on this computer": "No hay espacio suficiente en este ordenador",
+  "On {device}": "En {device}",
+  "On {device} — offline": "En {device}: sin conexión",
+  "Stop getting it": "Dejar de traerlo",
+  "The free space on this computer could not be read, so nothing was copied.": "No se pudo leer el espacio libre de este ordenador, así que no se copió nada.",
+  "Waiting for a network that isn't metered": "Esperando una red sin límite de datos",
+  "another device": "otro dispositivo",
+  "Pictures and 3D pictures of your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.": "Las fotos y fotos 3D de tus otros dispositivos llegan aquí, a Documentos › Orbiters › From my devices, directamente desde ellos y nunca a través de Orbiters. Nada se borra aquí cuando se borra allí. Solo empieza si todo cabe en este ordenador.",
+  "{count} wait for their device to be reachable directly.": "{count} esperan a que su dispositivo esté accesible directamente."
+}

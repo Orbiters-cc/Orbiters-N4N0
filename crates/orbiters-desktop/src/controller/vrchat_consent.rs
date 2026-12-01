@@ -48,6 +48,7 @@ pub(crate) struct Kept {
 }
 
 impl Kept {
+    #[cfg(test)]
     pub(crate) fn always(&self, device: &str, user: &str) -> bool {
         matches!(self.entries.get(&grant_key(device, user)), Some(Entry::Always { .. }))
     }
@@ -376,6 +377,7 @@ impl Machine {
         self.kept.as_ref().filter(|_| self.pending.is_empty())
     }
 
+    #[cfg(test)]
     pub(crate) fn trouble(&self) -> Option<Trouble> {
         self.trouble
     }

@@ -1925,6 +1925,7 @@ impl Controller {
     }
 
     /// Whether this device takes no session from the others now: refused, or the store unreadable (fail closed).
+    #[cfg(test)]
     pub(super) fn vrchat_asks_refused(&self, scope: Option<&Scope>) -> bool {
         let Some(scope) = scope else { return false };
         if let Some(share) = self.devices_share().filter(|s| s.scope == *scope) {

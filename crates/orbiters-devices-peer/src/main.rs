@@ -380,7 +380,8 @@ fn run(opts: &Opts) -> anyhow::Result<()> {
         for (n, words) in commands(&dir) {
             let answer = peer.command(&words).unwrap_or_else(|e| json!({ "error": format!("{e:#}") }));
             let quit = words.first().map(String::as_str) == Some("quit");
-            let _ = std::fs::write(dir.join("ctl").join(format!("{n}.out")), answer.to_string());
+            // Whole or not at all: `ctl` never reads half of a long answer.
+            let _ = orbiters_core::write_atomic(&dir.join("ctl").join(format!("{n}.out")), answer.to_string().as_bytes());
             say(&dir, "command", json!({ "words": words, "answer": answer }));
             if quit {
                 drop(peer.pictures.take());

@@ -8,6 +8,7 @@ pub mod controls;
 pub mod drops;
 pub mod feedback;
 pub mod intents;
+pub mod local_paths;
 pub mod mirror;
 pub mod names;
 pub mod invites;

@@ -53,6 +53,9 @@ pub struct Status {
     /// not be saved: B3).
     #[serde(default)]
     pub held_back: usize,
+    /// Pictures of the other devices (experimental, stream P): `None` while it does not run.
+    #[serde(default)]
+    pub pictures: Option<PicturesView>,
     /// Devices asking to use this one's VRChat sign-in, waiting for the person (sync 1130 S).
     #[serde(default)]
     pub vrchat_asks: Vec<VrchatAsk>,
@@ -66,6 +69,110 @@ pub struct Status {
     /// new is applied, and nothing is done outside this app, until it answers (B5).
     #[serde(default)]
     pub checking: bool,
+}
+
+/// What the window shows of the other devices' pictures (Photos & captures, Settings' My devices). The list itself is a
+/// file the service writes (`tiles_file`, read off the UI thread when `revision` moves); thumbnails land in `thumbs_dir`,
+/// named by the picture's id.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PicturesView {
+    pub revision: u64,
+    #[serde(default)]
+    pub thumbs_revision: u64,
+    pub tiles_file: String,
+    /// The key the list is sealed under for this run (hex): never written down, given with the revision.
+    #[serde(default)]
+    pub tiles_key: String,
+    pub thumbs_dir: String,
+    /// Originals being fetched (or that failed, with why).
+    #[serde(default)]
+    pub fetching: Vec<Fetching>,
+    /// The other devices, their names and how each is reached now.
+    #[serde(default)]
+    pub devices: Vec<PictureDevice>,
+    #[serde(default)]
+    pub mirror: MirrorView,
+    /// More pictures than this device keeps of the others (the caps): some are left out.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fetching {
+    /// The picture's id (hex).
+    pub id: String,
+    pub done: u64,
+    pub total: u64,
+    pub failed: Option<FetchFail>,
+    /// "Keep on this device" was asked (else: opened).
+    #[serde(default)]
+    pub keep: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FetchFail {
+    /// "Direct connection not possible right now".
+    NotDirect,
+    Offline,
+    NoSpace,
+    Metered,
+    /// No device has it any more.
+    Gone,
+    Failed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PictureDevice {
+    /// The device's id (hex of its key), as the tiles name their holders.
+    pub key: String,
+    pub name: String,
+    pub reach: Reach,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reach {
+    /// Reached on a direct path now: its pictures can come.
+    Direct,
+    /// Reached only through a relay: "direct connection not possible right now".
+    NotDirect,
+    #[default]
+    Offline,
+}
+
+/// "Keep a copy of everything from my other devices here".
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirrorView {
+    pub on: bool,
+    pub paused: bool,
+    pub state: MirrorState,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MirrorState {
+    #[default]
+    Idle,
+    Copying { items: u32, of: u32, bytes: u64, of_bytes: u64 },
+    /// Everything is here.
+    Done { items: u32, bytes: u64 },
+    /// What is missing waits for its device (offline, or not reachable directly): tried again every few minutes.
+    Waiting { left: u32 },
+    /// It does not fit: nothing started.
+    NoRoom { needed: u64, free: u64 },
+    /// The free space could not be known: nothing started.
+    SizeUnknown,
+    /// Waiting for a network that is not metered.
+    Metered,
+}
+
+/// What the gallery asks of the other devices' pictures (ids in hex).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PictureAction {
+    Seen(Vec<String>),
+    Open(String),
+    Keep(String),
+    Cancel(String),
+    Mirror(bool),
+    Pause(bool),
 }
 
 /// A change not sent: its kind (`dismissed`, `invite`, `alert`, `device`, `link`, `dial`) and the server's reason.
@@ -205,6 +312,8 @@ pub enum Action {
     Forget,
     Rename(String),
     Retry,
+    /// The other devices' pictures (stream P): never changes the account, never refused for an older view.
+    Pictures(PictureAction),
     /// The person's answer to the question shown (sync 1130 S): its id (one device's one request, for one VRChat account), and
     /// the answer. A press made on an older question answers nothing.
     VrchatAnswer { question: String, consent: Consent },

@@ -435,6 +435,12 @@ mod tests {
         Friend { id: "usr_kira".into(), name: "Kira".into(), status, presence: Presence::InGame, whereabouts: Whereabouts::Private, ..Default::default() }
     }
 
+    /// What this test would have had shown of its friend: the sink is the process's, and the devices' tests running beside
+    /// this one put their own notices in it (a device removed, a device asking to join), which are not this test's.
+    fn told() -> Vec<(String, String)> {
+        crate::system_notice::take_shown().into_iter().filter(|(title, _)| title.contains("Kira")).collect()
+    }
+
     fn shown(ctl: &Controller, status: Vrc) {
         ctl.update(|s| {
             s.launcher.source = Source::SignedIn { user_id: "usr_me".into(), name: String::new() };
@@ -461,19 +467,19 @@ mod tests {
         assert_eq!((already["kept"].as_bool(), already["already_true"].as_bool()), (Some(false), Some(true)), "orange now: said, not kept");
         assert!(ctl.friend_watch_add("Kria", When::JoinMe, false).unwrap_err().contains("did you mean"));
         assert_eq!(ctl.view().friend_watch.watches.len(), 1);
-        assert!(crate::system_notice::take_shown().is_empty(), "nothing told yet");
+        assert!(told().is_empty(), "nothing told yet");
         // VRChat says blue: told once, and gone.
         shown(&ctl, Vrc::JoinMe);
-        let told = crate::system_notice::take_shown();
-        assert_eq!(told.len(), 1, "{told:?}");
-        assert!(told[0].0.contains("Kira") && told[0].0.contains("blue"), "{told:?}");
+        let said = told();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].0.contains("Kira") && said[0].0.contains("blue"), "{said:?}");
         let s = ctl.view();
         assert!(s.friend_watch.watches.is_empty(), "once: gone");
         let alert = s.friend_watch.alert.clone().expect("the headset's band has it");
-        assert_eq!(alert.text, told[0].0);
+        assert_eq!(alert.text, said[0].0);
         shown(&ctl, Vrc::AskMe);
         shown(&ctl, Vrc::JoinMe);
-        assert!(crate::system_notice::take_shown().is_empty(), "not again");
+        assert!(told().is_empty(), "not again");
         // The band: held behind a menu (its time waits), put away by its cross.
         let before = ctl.view().friend_watch.alert.clone().unwrap().until_ms;
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -492,10 +498,10 @@ mod tests {
         ctl.friend_watch_load();
         assert_eq!(ctl.view().friend_watch.watches.len(), 2, "read back");
         shown(&ctl, Vrc::JoinMe);
-        assert_eq!(crate::system_notice::take_shown().len(), 1);
+        assert_eq!(told().len(), 1);
         shown(&ctl, Vrc::Active);
         shown(&ctl, Vrc::JoinMe);
-        assert_eq!(crate::system_notice::take_shown().len(), 1, "every time: again after it stopped holding");
+        assert_eq!(told().len(), 1, "every time: again after it stopped holding");
         assert_eq!(ctl.view().friend_watch.watches.len(), 2, "every time stays");
         // The assistant's list and stop, and the page's Stop.
         let listed = ctl.friend_watch_list();
@@ -517,9 +523,9 @@ mod tests {
         copy(&ctl, Vrc::AskMe, true);
         ctl.friend_watch_add("Kira", When::JoinMe, false).unwrap();
         copy(&ctl, Vrc::JoinMe, false);
-        assert!(crate::system_notice::take_shown().is_empty(), "a copy VRCX no longer writes says nothing of now");
+        assert!(told().is_empty(), "a copy VRCX no longer writes says nothing of now");
         copy(&ctl, Vrc::JoinMe, true);
-        assert_eq!(crate::system_notice::take_shown().len(), 1, "VRCX's live copy fires it");
+        assert_eq!(told().len(), 1, "VRCX's live copy fires it");
         let _ = std::fs::remove_file(file());
     }
 }

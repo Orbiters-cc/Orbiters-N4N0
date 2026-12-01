@@ -429,6 +429,7 @@ fn label(a: &Action) -> &'static str {
         Action::Forget => "forget", // i18n: not shown (the log)
         Action::Rename(_) => "rename", // i18n: not shown (the log)
         Action::Retry => "retry", // i18n: not shown (the log)
+        Action::Pictures(_) => "pictures", // i18n: not shown (the log)
         Action::VrchatAnswer { .. } => "VRChat answer", // i18n: not shown (the log)
         Action::VrchatStop(_) => "VRChat stop", // i18n: not shown (the log)
     }
@@ -497,6 +498,8 @@ pub(super) struct Actor {
     inventory: Option<Inventory>,
     /// What other devices changed that waits unapplied here (no room for more hides, or the local list not saved: B3).
     held_back: usize,
+    /// When this turn's sync that verified the member's devices began (the pictures' lease runs from it, B10).
+    verified: Option<std::time::Instant>,
     /// Whether Orbiters still offers devices here is NOT KNOWN (a gate refusal not confirmed, a capability check that failed):
     /// nothing new is applied and nothing is done outside this app until it answers yes; asked again each turn (B5).
     doubt: bool,
@@ -527,7 +530,7 @@ impl Actor {
         let unsaved = Arc::new(AtomicBool::new(false));
         let mut engine = Engine::new(ctx, DeviceKey::from_bytes(&key.to_bytes()), file.state);
         engine.set_journal(journal(account.clone(), key, intents.clone(), unsaved.clone()));
-        Self { ctl, account, generation, engine, link, make_link, intents, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, share: None, synced_at: None, fence, epoch, inventory: None, held_back: 0, doubt: false, #[cfg(test)] skew: 0 }
+        Self { ctl, account, generation, engine, link, make_link, intents, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, share: None, synced_at: None, fence, epoch, inventory: None, held_back: 0, verified: None, doubt: false, #[cfg(test)] skew: 0 }
     }
 
     /// Not retired and the identity it was selected for still signed in: two atomic reads, so it can be asked inside the
@@ -586,6 +589,14 @@ impl Actor {
             // Its own account's notes file only (each note was stamped with its account where it was made).
             Msg::Notes => self.drain_notes(),
             Msg::Inventory(inventory) => self.inventory = Some(inventory),
+            // The other devices' pictures (stream P): to the link's pictures, no request to Orbiters, nothing shown busy.
+            Msg::Act(Action::Pictures(action)) => {
+                if self.current() {
+                    if let Some(direct) = &self.direct {
+                        direct.pictures_act(action);
+                    }
+                }
+            }
             Msg::Act(action) => {
                 if self.current() {
                     self.act(action);
@@ -604,6 +615,8 @@ impl Actor {
     /// The direct link, after a turn: running while the setting is on and this device is a member, with this account's key
     /// (a new key, a new link); fed with the verified roster and the others' addresses.
     fn link_turn(&mut self, now: u64) {
+        // Whether this turn's sync verified the roster: used now or never (an older verification authorizes nothing).
+        let verified = std::mem::take(&mut self.verified);
         let on = self.ctl.view().settings.experimental.device_link && self.granted() && self.engine.ready() && self.current();
         if !on || self.direct.as_ref().is_some_and(|l| l.id() != self.engine.id()) {
             self.direct = None;
@@ -640,6 +653,21 @@ impl Actor {
         }
         if let Some(direct) = &mut self.direct {
             direct.turn(&self.engine, now);
+            let view = self.ctl.view();
+            // Picture work is bound to this actor: its fence, the identity it started under and its generation (B07).
+            let (ctl, fence, epoch, generation) = (self.ctl.clone(), self.fence.clone(), self.epoch, self.generation);
+            let current: crate::device_pictures::Current = Arc::new(move || {
+                if fence.load(Ordering::SeqCst) || ctl.identity_epoch() != epoch {
+                    return false;
+                }
+                let rt = ctl.devices.locked();
+                !rt.stop && rt.actor.as_ref().is_some_and(|h| h.generation == generation)
+            });
+            direct.pictures_turn(&self.engine, view.settings.experimental.device_pictures, view.settings.devices.keep_copies, current);
+            // Serving the pictures needs the roster verified by this turn's sync (B10).
+            if let Some(at) = verified {
+                direct.roster_verified(at);
+            }
         }
     }
 
@@ -843,6 +871,8 @@ impl Actor {
             }
         }
         let was = self.engine.st.status;
+        // The roster this sync verifies is obtained no earlier than now: the lease of the pictures runs from here (B10).
+        let syncing = std::time::Instant::now();
         let result = (|| -> Result<(), Fail> {
             self.engine.sync(&mut *self.link, now)?;
             self.engine.pair_advance(&mut *self.link, now)?;
@@ -852,6 +882,7 @@ impl Actor {
             Ok(()) => {
                 self.failures = 0;
                 self.unreachable = false;
+                self.verified = Some(syncing);
                 self.synced_at = Some(std::time::Instant::now());
             }
             Err(Fail::Unreachable) => {
@@ -1147,7 +1178,7 @@ impl Actor {
                 Action::Remove(d) => id(d).and_then(|d| e.remove(link, &d, now)),
                 Action::Leave => e.leave(link, now),
                 Action::AnswerReset { accept, genesis } => hash_of(genesis).ok_or(Fail::Refused("bad_request".into())).and_then(|g| e.answer_reset(link, *accept, &g)),
-                Action::Forget | Action::Rename(_) | Action::Retry => Ok(()),
+                Action::Forget | Action::Rename(_) | Action::Retry | Action::Pictures(_) => Ok(()),
                 Action::VrchatAnswer { question, consent } => {
                     if let (Some(share), Ok(id)) = (&self.share, question.parse::<u64>()) {
                         share.answer(id, *consent);
@@ -1336,6 +1367,7 @@ impl Actor {
             unsaved: self.unsaved.load(Ordering::SeqCst),
             parked: e.parked().iter().map(|(p, why)| crate::devices::Parked { kind: p.kind.clone(), why: why.clone() }).collect(),
             held_back: self.held_back,
+            pictures: self.direct.as_ref().and_then(|l| l.pictures_view()),
             vrchat_asks: vrchat_asks
                 .into_iter()
                 .filter_map(|q| {
@@ -2036,6 +2068,8 @@ impl Controller {
                     self.rests.wake_all();
                 }
             }
+            // The gallery's asks about the other devices' pictures are not presses: an older view's are dropped quietly.
+            Some(_) if matches!(command.action, Action::Pictures(_)) => {}
             Some(_) => {
                 drop(rt);
                 self.notify(NoticeKind::Info, tr("Your devices' view changed meanwhile. Look again, then press once more."));

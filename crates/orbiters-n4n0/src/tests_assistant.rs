@@ -790,3 +790,75 @@ fn tell_me_when_a_friend_goes_blue_is_a_friend_alert_kept_at_once() {
         assert_eq!(t.app_intents.lock().unwrap().clone(), vec![intent], "{sentence}");
     }
 }
+
+/// ASSISTANT-PATHS (2026-12-01): "list my photos" sent the pictures' full paths to Orbiters. Things of this computer an
+/// app tool lists (`cited::LOCAL`) reach the model as opaque references, the same within a conversation and begun again in
+/// the next; the answer's cards still name the files here. What else the app wrote with a path in it (a note, an error)
+/// leaves without it.
+#[test]
+fn things_of_this_computer_go_to_orbiters_as_references_only() {
+    let (t, n) = ready();
+    let pic = |name: &str| if cfg!(windows) { format!(r"C:\Users\Someone\Pictures\VRChat\{name}.png") } else { format!("/Users/someone/Pictures/VRChat/{name}.png") };
+    t.app_answers.lock().unwrap().insert(
+        "photos",
+        json!({
+            "photos": [
+                { (crate::cited::LOCAL): pic("bar"), "world": "Rooftop Bar", "taken_unix": 5 },
+                { (crate::cited::LOCAL): pic("garden"), "world": "Moon Garden", "taken_unix": 4 },
+            ],
+            "note": format!("Read from {}", pic("index")),
+        }),
+    );
+    let photos = || json!([call("p1", "orbiters_pictures", json!({ "intent": "photos" }))]);
+    let ask = |answer: &str| {
+        let (base, bodies) = orbiters(vec![done(json!([{ "role": "user", "content": "x" }]), photos()), answered(answer)]);
+        t.sign_in(base, "orbit-test");
+        n.asked("list my photos".into(), "typed");
+        turn_ended(&n, &bodies, 2);
+        let sent: Vec<String> = bodies.lock().unwrap().iter().map(Value::to_string).collect();
+        for s in &sent {
+            assert!(!s.contains("Someone") && !s.contains("/Users/someone"), "a path left: {s}");
+        }
+        let (result, _) = result_of(&bodies, 1, "p1");
+        let listed = result.get("untrusted_text_from_others").cloned().unwrap_or(result);
+        (listed, sent)
+    };
+    let (listed, sent) = ask("Rooftop Bar, then Moon Garden.");
+    let refs = |l: &Value| l["photos"].as_array().unwrap().iter().map(|p| p["ref"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(refs(&listed), ["local-1", "local-2"]);
+    assert_eq!(listed["note"], format!("Read from {}", orbiters_n4n0_core::local_paths::REPLACED), "the last look took the note's path out");
+    assert!(sent[1].contains("Rooftop Bar"), "where it was taken goes: the answer is about it");
+    let cards = |t: &TestHost| {
+        let line = t.view().lines.iter().rev().find(|l| l.who == N4n0Who::N4n0).cloned().unwrap();
+        line.refs.iter().map(|r| r.key().1.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(cards(&t), [pic("bar"), pic("garden")], "the cards open the files here");
+    // Asked again in the same conversation: the same references.
+    assert_eq!(refs(&ask("Moon Garden.").0), ["local-1", "local-2"]);
+    assert_eq!(cards(&t), [pic("garden")]);
+    // A new conversation: references begin again (nothing ties them to the last one's).
+    n.command(Command::NewConversation { conversation: Some(t.view().conversation), stamp: n.stamped() });
+    t.app_answers.lock().unwrap().insert("photos", json!({ "photos": [{ (crate::cited::LOCAL): pic("garden"), "world": "Moon Garden", "taken_unix": 4 }] }));
+    assert_eq!(refs(&ask("Moon Garden.").0), ["local-1"]);
+
+    // 3D captures: a capture's key is its session's folder. The model has a reference; the card and a share it asks for
+    // ("share the first one with Sam") name the folder here.
+    use orbiters_n4n0_core::captures::{CapturePhase, CaptureRow, CapturesView, Friend};
+    *t.friends.lock().unwrap() = Some(Ok(vec![Friend { id: "usr_b".into(), name: "Sam".into() }]));
+    let session = pic("2026-11-28_21-00-00").trim_end_matches(".png").to_string();
+    n.set_captures(CapturesView { latest: Some(CaptureRow { key: session.clone(), world: "Rainy Dock".into(), taken: 9, phase: CapturePhase::Ready, ..Default::default() }), listed: true, ..Default::default() });
+    let (base, bodies) = orbiters(vec![done(json!([{ "role": "user", "content": "x" }]), json!([call("c1", "orbiters_pictures", json!({ "intent": "captures" }))])), answered("Your 3D picture from Rainy Dock.")]);
+    t.sign_in(base, "orbit-test");
+    n.asked("my 3d pictures?".into(), "typed");
+    turn_ended(&n, &bodies, 2);
+    for s in bodies.lock().unwrap().iter().map(Value::to_string) {
+        assert!(!s.contains("Someone") && !s.contains("/Users/someone") && !s.contains(orbiters_n4n0_core::local_paths::REPLACED), "the capture's folder left: {s}");
+    }
+    let (result, _) = result_of(&bodies, 1, "c1");
+    let listed = result.get("untrusted_text_from_others").cloned().unwrap_or(result);
+    assert!(listed["captures"][0]["ref"].as_str().unwrap().starts_with("local-"), "{listed}");
+    assert_eq!(cards(&t), [session.clone()]);
+    n.acts().intent_run(&crate::fence::Permit::for_test(), Intent::ShareCapture { which: intents::Which::Index(1), public: false, friends: vec!["sam".into()] }, Via::Model).unwrap();
+    until("the share", || !t.shares.lock().unwrap().is_empty());
+    assert_eq!(t.shares.lock().unwrap()[0].key, session, "the share names the folder, resolved here");
+}

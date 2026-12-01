@@ -29,6 +29,7 @@ orbiters-translate = { workspace = true }
 orbiters-sync = { workspace = true }
 zeroize = "1"
 orbiters-link = { workspace = true }
+orbiters-pictures = { workspace = true }
 # VRChat across the member's devices (sync 1130 S, controller/vrchat_devices.rs): the session sealed to the asking device's key
 # (the same crates and features orbiters-sync seals the sync key with), and the link's runtime for its handlers.
 crypto_box = { version = "0.9", features = ["seal", "std"] }

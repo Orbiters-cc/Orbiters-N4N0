@@ -26,6 +26,8 @@ pub mod share_sheet;
 pub mod share_here;
 pub mod history_sheet;
 pub mod avatar_gun_sheet;
+pub mod social_sheet;
+pub use social_sheet::{SocialButton, SocialFacts, SocialKey, SocialState};
 pub use avatar_gun_sheet::GunFacts;
 pub mod public_avatars_sheet;
 pub use history_sheet::HistoryFacts;
@@ -363,6 +365,19 @@ pub enum Action {
     ChooserSend(u64),
     ChooserClose,
     ChooserRetry,
+    /// Social (batch 1201 D): its window (on its last conversation), a conversation opened from the quick menu's row (its
+    /// window comes too), one of its list picked, its list's page, Boop, Invite, Invite request, Write (the keyboard page),
+    /// their instances or the conversation, what a message goes with.
+    Social,
+    SocialOpen(SocialKey),
+    SocialPick(SocialKey),
+    SocialPage(bool),
+    SocialBoop,
+    SocialInvite,
+    SocialRequest,
+    SocialWrite,
+    SocialInstances(bool),
+    SocialWith(bool),
     /// Nothing: a place the pointer can be on.
     Idle,
 }
@@ -398,6 +413,8 @@ pub enum Sheet {
     AvatarGun,
     /// Public Avatars: a gallery of public avatars to wear.
     PublicAvatars,
+    /// Social (batch 1201 D): the conversations, one open, their instances.
+    Social,
 }
 
 /// What can be chosen on the sheet of settings.
@@ -769,6 +786,8 @@ pub struct Facts {
     pub history: HistoryFacts,
     /// The avatar gun's picker, made only while it shows; and whether the worn avatar has the gun (All tools offers it then).
     pub avatar_gun: GunFacts,
+    /// Social's window and the quick menu's row over Now playing (batch 1201 D).
+    pub social: SocialFacts,
     pub can_avatar_gun: bool,
     /// Public Avatars' page ([`public_avatars_sheet`]).
     pub public_avatars: public_avatars_sheet::AvatarsFacts,
@@ -1097,6 +1116,17 @@ pub enum Look {
     /// page: its way back, a video's row, its Copy link and Drop in world ([`history_sheet`]).
     HistoryButton,
     HistoryBack,
+    /// Social ([`social_sheet`]): a row of its list, a person of the room, the list's arrows, the open one's buttons, what a
+    /// message goes with; the quick menu's row: a face, More, the field, its microphone.
+    SocialRow(usize),
+    SocialPerson(usize),
+    SocialPager(bool),
+    SocialButton(SocialButton),
+    SocialWith,
+    WingSocialFace(usize),
+    WingSocialMore,
+    WingSocialField,
+    WingSocialMic,
     /// The avatar gun's picker ([`avatar_gun_sheet`]): an avatar's tile, Try again, Connect VRChat.
     AvatarGunTile(usize),
     AvatarGunRetry,
@@ -1318,6 +1348,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::WingTalk => with_assistant_switch(vec![Item { action: Action::Talk, rect: whole, look: Look::Talk }], facts),
         Zone::WingAll => tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false),
         Zone::WingPlaying => vec![Item { action: Action::PlayPause, rect: whole, look: Look::Playing }],
+        // Over Now playing (batch 1201 D): N4N0 and three people, More, "Ask N4N0 / Message friend" and its microphone.
+        Zone::WingSocial => social_sheet::wing_items(whole.width(), whole.height(), facts).into_iter().map(|i| Item { rect: i.rect.translate(whole.min.to_vec2()), ..i }).collect(),
         Zone::QmStrip => strip(w, h, facts),
         Zone::SheetHint => Vec::new(),
         Zone::SheetPeek => vec![Item { action: Action::Peek, rect: whole, look: Look::PeekWord }],
@@ -1359,6 +1391,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
 /// All tools' accessories, and only what can work here.
 fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
     let mut small: Vec<(Action, &'static str, &'static str)> = vec![(Action::Talk, icons::MICROPHONE, tr_ctx("tile", "Ask N4N0"))];
+    // Social's window (batch 1201 D): the window's Social tab, made for a laser.
+    small.push((Action::Social, icons::CHAT_CIRCLE_TEXT, tr(social_sheet::TITLE)));
     if facts.can_states {
         small.push((Action::Page(Target::States), icons::BOOKMARKS_SIMPLE, tr("Saved looks")));
     }
@@ -2003,6 +2037,7 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
         Sheet::VideoHistory => history_sheet::items(facts),
         Sheet::AvatarGun => avatar_gun_sheet::items(facts),
         Sheet::PublicAvatars => public_avatars_sheet::items(facts),
+        Sheet::Social => social_sheet::items(facts),
         Sheet::Menu | Sheet::Worlds => Vec::new(),
     }
 }
@@ -2579,6 +2614,7 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
         Action::Booster => tr("More frames, only what helps"),
         Action::AvatarGun => tr(avatar_gun_sheet::TILE_LINE),
         Action::PublicAvatars => tr(public_avatars_sheet::TILE_LINE),
+        Action::Social => tr(social_sheet::TILE_LINE),
         Action::Translate => tr("Signs and chat in your language"),
         Action::Settings => tr("These menus' look and sound"),
         Action::OpenApp => tr("The full app, on your computer."),
@@ -2873,6 +2909,7 @@ fn sheet_how(facts: &Facts) -> Option<String> {
         Sheet::VideoHistory => tr("Press a video to copy its link, for the world's player.").to_string(),
         Sheet::AvatarGun => tr(avatar_gun_sheet::HOW).to_string(),
         Sheet::PublicAvatars => tr(public_avatars_sheet::HOW).to_string(),
+        Sheet::Social => tr("Press someone on the left. Write opens the keyboard.").to_string(),
         Sheet::Talk => tr("N4N0 answers aloud and here, in the conversation.").to_string(),
         Sheet::All => tr("Point at a tile to read what it does.").to_string(),
         _ => return None,
@@ -2889,6 +2926,7 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::VideoHistory) => tr(history_sheet::OPEN_WHY),
         Some(Sheet::AvatarGun) => tr(avatar_gun_sheet::OPEN_WHY),
         Some(Sheet::PublicAvatars) => tr(public_avatars_sheet::OPEN_WHY),
+        Some(Sheet::Social) => tr(social_sheet::OPEN_WHY),
         Some(Sheet::Talk) => tr("Press the button, and ask N4N0 anything."),
         Some(Sheet::Settings) => tr("How these menus lie, move, sound and look."),
         Some(Sheet::Tracking) => tr("Less jitter, a little more lag, in milliseconds."),
@@ -2914,6 +2952,7 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
         Some(Sheet::Booster) => (icons::GAUGE, look::label()),
         Some(Sheet::AvatarGun) => (icons::CROSSHAIR, look::label()),
         Some(Sheet::PublicAvatars) => (icons::PERSON_ARMS_SPREAD, look::label()),
+        Some(Sheet::Social) => (icons::CHAT_CIRCLE_TEXT, look::label()),
         Some(Sheet::Translate) => (icons::GLOBE, look::label()),
         // A colour of its own too, as every sheet's head has (round 11's judges found it the only grey one): indigo, which no large tile of it has.
         Some(Sheet::All) => (icons::SQUARES_FOUR, theme::INDIGO),
@@ -3086,6 +3125,16 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarEquip => return public_avatars_sheet::caption(action, facts),
         // A key, a list's buttons: their words say it.
         Action::PublicAvatarMore(_) | Action::PublicAvatarRetry | Action::PublicAvatarKey(_) | Action::PublicAvatarBackspace | Action::PublicAvatarClear | Action::PublicAvatarDone => return None,
+        Action::Social
+        | Action::SocialOpen(_)
+        | Action::SocialPick(_)
+        | Action::SocialPage(_)
+        | Action::SocialBoop
+        | Action::SocialInvite
+        | Action::SocialRequest
+        | Action::SocialWrite
+        | Action::SocialInstances(_)
+        | Action::SocialWith(_) => return social_sheet::caption(if let Action::SocialOpen(key) = action { Action::SocialPick(key) } else { action }, facts),
         Action::Talk if facts.n4n0 && facts.assistant_off => (tr("Ask N4N0").into(), tr("Its assistant is off: open it to turn it back on.").into()),
         Action::Talk if facts.n4n0 => (tr("Ask N4N0").into(), tr("Your assistant in VRChat: talk to it, and see all it said.").into()),
         Action::AssistantSwitch if !facts.assistant_off => (tr("Assistant on").into(), tr("Press to turn it off: N4N0 stops listening and answering.").into()),
@@ -3476,6 +3525,9 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
     }
     if sheet == Sheet::PublicAvatars {
         public_avatars_sheet::draw_page(p, facts);
+    }
+    if sheet == Sheet::Social {
+        social_sheet::draw_page(p, facts);
     }
     if sheet == Sheet::Instances && facts.worlds_visited.is_empty() {
         widgets::icon(p, page.center() - vec2(0.0, 30.0), icons::CLOCK, 54.0, look::muted());
@@ -4587,6 +4639,8 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::HistoryButton => history_sheet::draw_round_button(p, rect, hovered, pressed),
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::PublicAvatarTile(_) | Look::PublicAvatarField | Look::PublicAvatarChip | Look::PublicAvatarKey | Look::PublicAvatarButton => public_avatars_sheet::draw_item(p, item, facts, hovered, pressed),
+        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialPager(_) | Look::SocialButton(_) | Look::SocialWith => social_sheet::draw_item(p, item, facts, hovered, pressed),
+        Look::WingSocialFace(_) | Look::WingSocialMore | Look::WingSocialField | Look::WingSocialMic => social_sheet::draw_wing(p, item, facts, hovered, pressed),
         Look::HistoryBack | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) => history_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::Back => {
             // What was searched, as a field: it can be changed from here.

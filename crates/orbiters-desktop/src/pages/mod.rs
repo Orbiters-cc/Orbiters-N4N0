@@ -22,6 +22,7 @@ pub mod launcher;
 pub mod mic;
 pub mod mic_grid;
 pub mod n4n0;
+pub mod social;
 mod perf_card;
 pub mod network;
 pub mod projects;
@@ -66,7 +67,8 @@ pub enum Page {
     /// N4N0's menu: what the app does, side by side.
     Home,
     Projects,
-    N4n0,
+    /// Social (batch 1201 D, where the N4N0 tab was): N4N0's conversation and the friends', the friends list beside them.
+    Social,
     Sessions,
     Worlds,
     /// Orbiters' events, soonest first, and their windows (Invite me).

@@ -276,6 +276,9 @@ pub fn prepare(ui: &Ui, cx: &mut Cx, state: &mut State) {
 
 /// The launcher and the menu's host, following what the service says.
 fn wired<'h>(ctx: &egui::Context, cx: &Cx, host: &'h mut Option<MenuHost>, launcher: &mut super::launcher::State, holder: Option<orbiters_n4n0::MenuHolder>) -> &'h mut MenuHost {
+    // Home's list opens profiles (Social's picks conversations).
+    launcher.picking = false;
+    launcher.selected = None;
     launcher.wire(ctx, cx);
     let host = host.get_or_insert_with(|| {
         // What it fetches (YouTube's answers, thumbnails) asks for a frame when it arrives.

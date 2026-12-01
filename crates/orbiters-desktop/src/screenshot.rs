@@ -63,6 +63,7 @@ mod settings_r21;
 mod appearance;
 mod avatar_gun;
 mod public_avatars;
+mod social;
 mod photos_capture;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
@@ -1167,7 +1168,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         },
         Scenario {
             name: "n4n0-calls",
-            page: Page::N4n0,
+            page: Page::Social,
             snapshot: with_calls(&n4n0_busy, true),
             frames: 120,
             splash: false,
@@ -1182,7 +1183,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         Scenario {
             // Request15 10: the same section for an account without N4N0 calls: "Coming soon", nothing to start.
             name: "n4n0-calls-soon",
-            page: Page::N4n0,
+            page: Page::Social,
             snapshot: without_calls(&n4n0_busy),
             frames: 120,
             splash: false,
@@ -1196,7 +1197,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         },
         Scenario {
             name: "n4n0",
-            page: Page::N4n0,
+            page: Page::Social,
             snapshot: n4n0_busy.clone(),
             frames: 90,
             splash: false,
@@ -1211,7 +1212,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         // Batch 1130 K: the friend alerts N4N0 keeps, listed with their Stop; one of them about another VRChat account.
         Scenario {
             name: "n4n0-friend-alerts",
-            page: Page::N4n0,
+            page: Page::Social,
             snapshot: with_friend_alerts(&n4n0_busy),
             frames: 90,
             splash: false,
@@ -1226,7 +1227,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         // On your avatar: the panel, the menu, the AFK message, Keep my pose and Controller input (an avatar using four).
         Scenario {
             name: "n4n0-avatar",
-            page: Page::N4n0,
+            page: Page::Social,
             snapshot: {
                 let mut s = n4n0_busy.clone();
                 s.n4n0.input_params = 4;
@@ -1246,7 +1247,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         // older N4N0 hides its screen with the bot, so the menu goes to the overlay meanwhile.
         Scenario {
             name: "n4n0-bot-hidden",
-            page: Page::N4n0,
+            page: Page::Social,
             snapshot: {
                 let mut s = n4n0_busy.clone();
                 s.n4n0.screen = true;
@@ -1266,7 +1267,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         },
         Scenario {
             name: "n4n0-bot-older-screen",
-            page: Page::N4n0,
+            page: Page::Social,
             snapshot: {
                 let mut s = n4n0_busy.clone();
                 s.n4n0.screen = true;
@@ -1286,7 +1287,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         },
         Scenario {
             name: "n4n0-testing",
-            page: Page::N4n0,
+            page: Page::Social,
             snapshot: {
                 let mut s = n4n0_busy.clone();
                 s.n4n0.test_face = Some(crate::state::N4n0Face::Happy);
@@ -1305,7 +1306,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         },
         Scenario {
             name: "n4n0-scrolled",
-            page: Page::N4n0,
+            page: Page::Social,
             snapshot: n4n0_busy.clone(),
             frames: 120,
             splash: false,
@@ -1320,7 +1321,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         // N4N0's menu settings: its keyboard and look.
         Scenario {
             name: "n4n0-menu-settings",
-            page: Page::N4n0,
+            page: Page::Social,
             snapshot: n4n0_busy,
             frames: 120,
             splash: false,
@@ -1334,7 +1335,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         },
         Scenario {
             name: "n4n0-new",
-            page: Page::N4n0,
+            page: Page::Social,
             snapshot: n4n0_new,
             frames: 90,
             splash: false,
@@ -2637,6 +2638,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     appearance::append(&mut scenarios);
     avatar_gun::append(&mut scenarios);
     public_avatars::append(&mut scenarios);
+    social::append(&mut scenarios);
     // REQUEST20 4: Previous instances' Invite me answered: sent from the person's own VRChat account, the instance closed,
     // full, VRChat's pace, its session expired (Connect VRChat), and Orbiters' account unable without one (Connect VRChat).
     for name in INVITE_SHOTS {
@@ -2903,6 +2905,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
         }
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);
+        social::stage(&mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         vrchat_kept::stage(&mut app, sc.name, f);
         launcher_real::stage(&ctx, &mut app, sc.name, f);

@@ -356,6 +356,8 @@ fn the_event_host_comes_back_after_a_crash_and_is_replaced_when_removed() {
     } else {
         a.press(Action::Remove(b.actor.engine.id().to_string()));
     }
+    // The removed device's lease is never taken over while it lives (round 4, the foundation's lease): its life ends first.
+    later(&srv, LEASE_LAPSED_MS);
     until(&mut a, &mut b, "the follower hosts, the removed device does not", |a, b| {
         let (follower, removed) = if a_hosts { (b, a) } else { (a, b) };
         matches!(role_of(follower), Some(Role::Host { .. })) && !matches!(role_of(removed), Some(Role::Host { .. }) | Some(Role::Follow { .. }))
@@ -1059,4 +1061,182 @@ fn what_this_device_knows_of_the_others_is_said_only_when_known() {
     until(&mut a, &mut b, "a knows b is signed in", |a, _| a.ctl.vrchat_around(Some(VRCHAT)).others_signed_in == Some(1));
     assert_eq!(a.ctl.vrchat_around(Some(VRCHAT)).others, Some(1));
     assert_eq!(a.ctl.vrchat_around(Some("usr_another")).others_signed_in, Some(0), "another account's");
+}
+
+// ---- Round 4: the foundation's lease (S14), a revocation's intent, another copy of this computer -------------------------------
+
+/// The reference server's clock moved on by `ms` (it does not move by itself in tests: lives end only when it is moved).
+fn later(srv: &MemServer, ms: u64) {
+    let now = srv.0.lock().unwrap().now;
+    srv.set_now(now + ms);
+}
+
+/// Past a lease's life and the foundation's margin.
+const LEASE_LAPSED_MS: u64 = 6_000 + orbiters_sync::lease::GRACE_MS + 1_000;
+
+fn hosts(devs: &[&mut Dev]) -> usize {
+    devs.iter().filter(|d| matches!(role_of(d), Some(Role::Host { .. }))).count()
+}
+
+fn lease_holder(d: &Dev) -> Option<orbiters_sync::DeviceId> {
+    orbiters_sync::lease::observe(&d.actor.engine, crate::controller::vrchat_devices::LEASE_KIND, &format!("vrchat:{VRCHAT}"), crate::controller::unix_ms()).holder
+}
+
+/// S14: two contenders, then a third, for one VRChat account's events: once they have converged there is never more than one
+/// host, through several renewals of the lease.
+#[test]
+fn the_event_lease_has_one_host_among_two_and_three_contenders() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let mut c = Dev::new(&srv);
+    join(&mut a, &mut c, false);
+    for d in [&a, &b, &c] {
+        switches_on(d);
+    }
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    signed_in(&b, &who);
+    until_all(&mut [&mut a, &mut b, &mut c], "two contenders: one host, one follower", |d| hosts(d) == 1 && d.iter().take(2).any(|x| matches!(role_of(x), Some(Role::Follow { .. }))));
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(4) {
+        for d in [&mut a, &mut b, &mut c] {
+            d.pump();
+        }
+        assert!(hosts(&[&mut a, &mut b, &mut c]) <= 1, "two hosts among two contenders");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    signed_in(&c, &who);
+    until_all(&mut [&mut a, &mut b, &mut c], "three contenders: one host, two followers", |d| hosts(d) == 1 && d.iter().filter(|x| matches!(role_of(x), Some(Role::Follow { .. }))).count() == 2);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) {
+        for d in [&mut a, &mut b, &mut c] {
+            d.pump();
+        }
+        assert!(hosts(&[&mut a, &mut b, &mut c]) <= 1, "two hosts among three contenders");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// S14: a former host (its lease lapsed while it was away, another device holds it now) that signs out says goodbye: the
+/// foundation writes nothing, and the current host keeps it.
+#[test]
+fn a_goodbye_from_a_former_host_never_evicts_the_current_one() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    signed_in(&b, &who);
+    until(&mut a, &mut b, "one host and one follower", hosting);
+    let (mut former, mut other) = if matches!(role_of(&a), Some(Role::Host { .. })) { (a, b) } else { (b, a) };
+    // The host is away (not a turn of its own) until its lease lapses and the other takes it.
+    let other_id = other.actor.engine.id();
+    later(&srv, LEASE_LAPSED_MS);
+    let start = Instant::now();
+    while !matches!(role_of(&other), Some(Role::Host { .. })) {
+        assert!(start.elapsed() < Duration::from_secs(40), "the lapsed lease taken");
+        other.pump();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(matches!(role_of(&former), Some(Role::Host { .. })), "the former host still believes it holds it");
+    // It signs out: its turn says goodbye.
+    former.ctl.test_vrchat_for_member(None, vrchat(who.clone()));
+    former.pump();
+    assert_eq!(lease_holder(&former), Some(other_id), "the goodbye evicted the current host");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        former.pump();
+        other.pump();
+        assert!(matches!(role_of(&other), Some(Role::Host { .. })) && lease_holder(&other) == Some(other_id), "the current host lost the lease");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// A revocation whose write failed, then the share ended (the app closed) before it could be kept: at the next start, with the
+/// disk working again, its mark takes every Always back and the person is asked again.
+#[test]
+fn a_revocation_whose_write_failed_is_taken_back_at_the_next_start() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    signed_out(&b, VRCHAT, &who);
+    let b_id = b.actor.engine.id().to_string();
+    let a_key = a.actor.engine.id().to_string();
+    always_then(&mut a, &mut b, &who, |a, b| {
+        crate::controller::vrchat_devices::FAIL_KEPT.lock().unwrap().insert(a_key.clone());
+        a.press(Action::VrchatStop(b.actor.engine.id().to_string()));
+        // The app closes while the disk still refuses: the share ends without it kept.
+        a.ctl.update(|s| s.settings.experimental.device_link = false);
+        a.pump();
+        assert!(a.ctl.devices_share().is_none());
+        std::thread::sleep(Duration::from_millis(500));
+        // The disk works again; the app starts again.
+        crate::controller::vrchat_devices::FAIL_KEPT.lock().unwrap().remove(&a_key);
+        switches_on(a);
+    });
+    never(&mut a, &mut b, Duration::from_secs(4), "an Always revoked before the app closed came back", |_, b| user_of(b).is_some());
+    until(&mut a, &mut b, "the person is asked again", |a, _| asks(a) == [b_id.clone()]);
+}
+
+/// A revocation the disk refused is kept in the background as soon as the disk works again, with no turn of the actor; nothing
+/// is given meanwhile.
+#[test]
+fn a_revocation_not_kept_is_kept_in_the_background() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    signed_out(&b, VRCHAT, &who);
+    always_then_signed_out_here(&mut a, &mut b, &who);
+    let (a_key, b_id) = (a.actor.engine.id().to_string(), b.actor.engine.id().to_string());
+    crate::controller::vrchat_devices::FAIL_KEPT.lock().unwrap().insert(a_key.clone());
+    let share = a.ctl.devices_share().unwrap();
+    share.revoke(&b_id);
+    assert!(share.consents.lock().unwrap().kept.is_none(), "nothing given or taken while it is not kept");
+    crate::controller::vrchat_devices::FAIL_KEPT.lock().unwrap().remove(&a_key);
+    let start = Instant::now();
+    loop {
+        let kept = crate::controller::vrchat_devices::load(&share.scope).unwrap();
+        if kept.grants.get(&crate::controller::vrchat_devices::grant_key(&b_id, VRCHAT)) == Some(&crate::controller::vrchat_devices::Grant::Revoked) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "never kept without a turn");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!crate::controller::vrchat_devices::MARKS.lock().unwrap().contains(&format!("{}/{}", share.scope.account, share.scope.device)), "the mark goes once kept");
+}
+
+/// A device that cannot mark a revocation's intent gives nothing (an Always included) and says so.
+#[test]
+fn a_device_that_cannot_mark_a_revocation_gives_nothing() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    signed_out(&b, VRCHAT, &who);
+    let a_key = a.actor.engine.id().to_string();
+    always_then(&mut a, &mut b, &who, |a, _| {
+        crate::controller::vrchat_devices::FAIL_MARK.lock().unwrap().insert(a_key.clone());
+        a.ctl.update(|s| s.settings.experimental.device_link = false);
+        a.pump();
+        switches_on(a);
+    });
+    never(&mut a, &mut b, Duration::from_secs(4), "given with no way to mark a revocation", |_, b| user_of(b).is_some());
+    assert!(a.status().vrchat_trouble.is_some());
+    crate::controller::vrchat_devices::FAIL_MARK.lock().unwrap().remove(&a_key);
+}
+
+/// Another copy of this computer writes (its key cloned): nothing is given or taken while that shows.
+#[test]
+fn another_copy_of_this_computer_gives_and_takes_nothing() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    signed_out(&b, VRCHAT, &who);
+    always_then(&mut a, &mut b, &who, |a, _| {
+        a.actor.engine.st.cloned = true;
+        a.pump();
+    });
+    never(&mut a, &mut b, Duration::from_secs(4), "a session given by a computer whose key another copy uses", |_, b| user_of(b).is_some());
 }

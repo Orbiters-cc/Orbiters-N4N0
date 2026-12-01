@@ -15,17 +15,20 @@ fn consents() -> Consents {
 
 #[test]
 fn a_session_sealed_to_a_device_opens_there_only_and_for_its_request_only() {
+    // Round 4: the foundation's sealed payloads, with this stream's domain and binding.
     let (giver, asker, other) = (DeviceKey::generate(), DeviceKey::generate(), DeviceKey::generate());
     let bound = binding(&ctx(), &giver.id(), &asker.id(), "r1");
-    let sealed = seal(&asker.id(), &bound, b"auth cookie bytes").unwrap();
-    assert_eq!(open(&asker.to_bytes(), &bound, &sealed).unwrap().as_slice(), b"auth cookie bytes");
-    assert!(open(&other.to_bytes(), &bound, &sealed).is_none());
-    assert!(open(&asker.to_bytes(), &binding(&ctx(), &giver.id(), &asker.id(), "r2"), &sealed).is_none());
-    assert!(open(&asker.to_bytes(), &binding(&Ctx { env: "development".into(), member: 5 }, &giver.id(), &asker.id(), "r1"), &sealed).is_none());
-    assert!(open(&asker.to_bytes(), &binding(&ctx(), &other.id(), &asker.id(), "r1"), &sealed).is_none());
+    let open = |key: &DeviceKey, bound: &[u8], sealed: &[u8]| keys::open_payload(key, SEAL_DOMAIN, bound, sealed).ok();
+    let sealed = keys::seal_payload(&asker.id(), SEAL_DOMAIN, &bound, b"auth cookie bytes").unwrap();
+    assert_eq!(open(&asker, &bound, &sealed).unwrap().as_slice(), b"auth cookie bytes");
+    assert!(open(&other, &bound, &sealed).is_none());
+    assert!(open(&asker, &binding(&ctx(), &giver.id(), &asker.id(), "r2"), &sealed).is_none());
+    assert!(open(&asker, &binding(&Ctx { env: "development".into(), member: 5 }, &giver.id(), &asker.id(), "r1"), &sealed).is_none());
+    assert!(open(&asker, &binding(&ctx(), &other.id(), &asker.id(), "r1"), &sealed).is_none());
+    assert!(keys::open_payload(&asker, "another-use/1", &bound, &sealed).is_err());
     let mut bad = sealed.clone();
     bad[40] ^= 1;
-    assert!(open(&asker.to_bytes(), &bound, &bad).is_none());
+    assert!(open(&asker, &bound, &bad).is_none());
     assert!(!sealed.windows(6).any(|w| w == b"cookie"));
 }
 
@@ -156,13 +159,16 @@ fn devices_are_told_apart_by_their_code_and_look_alike_names_are_said() {
 fn the_lease_goes_to_one_device_and_prefers_the_one_running_vrchat() {
     let (me, other, gone) = (DeviceKey::generate().id(), DeviceKey::generate().id(), DeviceKey::generate().id());
     let roster: BTreeSet<DeviceId> = [other].into();
-    let lease = |host: DeviceId, vrchat_running: bool, alive: bool, left_ms: u64| Lease { host, vrchat_running, alive, left_ms };
-    assert_eq!(lease_step(None, &me, false, &roster), LeaseStep::Claim);
-    assert_eq!(lease_step(Some(&lease(other, false, false, 0)), &me, false, &roster), LeaseStep::Claim);
-    assert_eq!(lease_step(Some(&lease(other, false, true, LEASE_TTL_MS)), &me, false, &roster), LeaseStep::Follow(other));
-    assert_eq!(lease_step(Some(&lease(other, false, true, LEASE_TTL_MS)), &me, true, &roster), LeaseStep::Claim);
-    assert_eq!(lease_step(Some(&lease(gone, false, true, LEASE_TTL_MS)), &me, false, &roster), LeaseStep::Claim);
-    assert_eq!(lease_step(Some(&lease(me, false, true, LEASE_RENEW_LEFT - 1)), &me, false, &roster), LeaseStep::Hold { renew: true });
+    let view = |holder: Option<DeviceId>| lease::LeaseView { holder, expires_at: 0, version: 1, mine: holder == Some(me) };
+    assert_eq!(lease_step(&view(None), 0, false, false, &roster), LeaseStep::Claim);
+    assert_eq!(lease_step(&view(Some(other)), LEASE_TTL_MS, false, false, &roster), LeaseStep::Follow(other));
+    // A live holder is followed even when VRChat runs here: the holder gives it up (Yield), never taken over.
+    assert_eq!(lease_step(&view(Some(other)), LEASE_TTL_MS, true, false, &roster), LeaseStep::Follow(other));
+    assert_eq!(lease_step(&view(Some(gone)), LEASE_TTL_MS, false, false, &roster), LeaseStep::Claim, "a device no longer a member");
+    assert_eq!(lease_step(&view(Some(me)), LEASE_RENEW_LEFT - 1, false, false, &roster), LeaseStep::Hold { renew: true });
+    assert_eq!(lease_step(&view(Some(me)), LEASE_TTL_MS, false, false, &roster), LeaseStep::Hold { renew: false });
+    assert_eq!(lease_step(&view(Some(me)), LEASE_TTL_MS, false, true, &roster), LeaseStep::Yield, "VRChat runs on another device");
+    assert_eq!(lease_step(&view(Some(me)), LEASE_TTL_MS, true, true, &roster), LeaseStep::Hold { renew: false });
 }
 
 /// Round 3 S12: a stale or repeated batch is not applied again; a gap or a new term reads the list again.

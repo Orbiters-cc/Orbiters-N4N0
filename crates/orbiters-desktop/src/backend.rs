@@ -201,6 +201,8 @@ pub trait Backend: Send + Sync {
     fn explorer(&self, _command: controller::explorer::Command) {}
     /// The avatar gun: a press on the hit player's card (Allow, Not now, Undo).
     fn avatar_gun(&self, _command: controller::avatar_gun::Command) {}
+    /// Public Avatars: Equip pressed (controller/public_avatars.rs).
+    fn public_avatars(&self, _command: controller::public_avatars::Command) {}
     /// Friend alerts: a Stop on the list, the band's cross or its being held back (controller/friend_watch.rs).
     fn friend_watch(&self, _command: controller::friend_watch::Command) {}
     /// My devices: rename, approve, remove, start over (controller/devices.rs).
@@ -519,6 +521,9 @@ impl Backend for Remote {
     fn avatar_gun(&self, command: controller::avatar_gun::Command) {
         self.0.send(&ToService::AvatarGun { command });
     }
+    fn public_avatars(&self, command: controller::public_avatars::Command) {
+        self.0.send(&ToService::PublicAvatars { command });
+    }
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.0.send(&ToService::FriendWatch { command });
     }
@@ -792,6 +797,10 @@ impl Backend for Local {
 
     fn avatar_gun(&self, command: controller::avatar_gun::Command) {
         self.ctl.avatar_gun_command(command);
+    }
+
+    fn public_avatars(&self, command: controller::public_avatars::Command) {
+        self.ctl.public_avatars_command(command);
     }
 
     fn updates(&self, action: UpdateAction) {

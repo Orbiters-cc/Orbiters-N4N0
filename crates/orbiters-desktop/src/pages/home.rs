@@ -115,6 +115,8 @@ enum Act {
     AddN4n0,
     /// Drop pressed while VRChat has not said which avatar is worn: said so.
     DropWaits,
+    /// Public Avatars opened (batch 1201 E).
+    Avatars,
 }
 
 #[derive(Default)]
@@ -149,6 +151,9 @@ pub struct State {
     groups: super::groups::State,
     /// Whose Home this is for N4N0 (MENU-13): the window's (`None`), or SteamVR's dashboard tab's ([`State::in_dashboard`]).
     holder: Option<orbiters_n4n0::MenuHolder>,
+    /// Public Avatars in Home's place while open (batch 1201 E); its lists kept while the app runs.
+    avatars: Option<Box<super::public_avatars::State>>,
+    avatars_open: bool,
 }
 
 impl State {
@@ -179,6 +184,7 @@ impl State {
     pub fn back_home(&mut self) {
         self.groups.close();
         self.all_tools = false;
+        self.avatars_open = false;
         if let Some(host) = self.host.as_mut() {
             self.pending.extend(go_home(host));
         }
@@ -200,6 +206,17 @@ impl State {
     /// All tools shows, every feature of N4N0's menu (screenshots, tests).
     pub fn open_all_tools(&mut self) {
         self.all_tools = true;
+    }
+
+    /// Public Avatars shows in Home's place (Home's button, the screenshot review).
+    pub fn open_public_avatars(&mut self) -> &mut super::public_avatars::State {
+        self.avatars_open = true;
+        self.avatars.get_or_insert_with(Default::default)
+    }
+
+    /// Public Avatars is open.
+    pub fn public_avatars_open(&self) -> bool {
+        self.avatars_open
     }
 
     /// The window leaves Home for another page (the sidebar): the QR code scanner its page holds stops, the friends its
@@ -280,9 +297,17 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if state.groups.page_open() {
         return super::groups::show_page(ui, cx, &mut state.groups);
     }
+    // So does Public Avatars (batch 1201 E).
+    if state.avatars_open {
+        let avatars = state.avatars.get_or_insert_with(Default::default);
+        if let Some(super::public_avatars::Out::Home) = super::public_avatars::show(ui, cx, avatars) {
+            state.avatars_open = false;
+        }
+        return;
+    }
     let ctx = ui.ctx().clone();
     let snap = cx.snap;
-    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder } = state;
+    let State { host, shown, since, opened, focus, copied, states, pending, network, all_tools, music: music_watch, launcher, groups, holder, avatars: _, avatars_open } = state;
     let host = wired(&ctx, cx, host, launcher, *holder);
     // The music card names what plays, and the music page shows it: read while one of them shows. The watch keeps
     // the readings coming between frames, and asks for one when what the page shows of them changed.
@@ -449,6 +474,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             Act::VrchatAccount => cx.go = Some(super::Go::VrchatAccount),
             Act::AddN4n0 => cx.go = Some(super::Go::Projects),
             Act::DropWaits => cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, DropWhy::NoAvatarYet.says()),
+            Act::Avatars => *avatars_open = true,
         }
     }
     // It stays open here (nothing closes it): a close goes back to Home. A dropped card is on the avatar's screen: the
@@ -541,6 +567,12 @@ fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, idle: &str, copied: Option<&str>,
         let mw = more.desired_width(ui);
         if more.show_at(ui, Rect::from_min_size(pos2(cap.right() - mw, cap.top() - 1.0), vec2(mw, 32.0))).clicked() {
             acts.push(Act::Tools(true));
+        }
+        // Public Avatars (batch 1201 E): a gallery of public avatars to wear, beside All tools.
+        let avatars = Button::new(tr(crate::public_avatars::TITLE)).icon(icons::PERSON_ARMS_SPREAD).variant(Variant::Ghost).size(Size::Sm).id_salt("home-public-avatars").hint(tr(crate::public_avatars::SUB));
+        let aw = avatars.desired_width(ui);
+        if avatars.show_at(ui, Rect::from_min_size(pos2(cap.right() - mw - 8.0 - aw, cap.top() - 1.0), vec2(aw, 32.0))).clicked() {
+            acts.push(Act::Avatars);
         }
         ui.add_space(-10.0);
     }

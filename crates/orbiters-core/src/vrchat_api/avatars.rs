@@ -14,6 +14,15 @@ pub fn favorite_avatars_path(tag: &str, offset: usize) -> String {
     format!("/avatars/favorites?tag={}&releaseStatus=public&n={PAGE}&offset={offset}", encode(tag))
 }
 
+/// VRChat's featured public avatars (the Public Avatars gallery), page `page` of [`FEATURED_PAGE`].
+pub fn featured_avatars_path(page: usize) -> String {
+    format!("/avatars?featured=true&releaseStatus=public&n={FEATURED_PAGE}&offset={}", page * FEATURED_PAGE)
+}
+/// Featured avatars asked for one page, the pages read at most, how long one is kept.
+pub const FEATURED_PAGE: usize = 50;
+pub const FEATURED_PAGES: usize = 6;
+const FEATURED_KEEP: Duration = Duration::from_secs(600);
+
 /// A page of VRChat's avatars: the public ones with an avatar's id (a shape it does not read is left out, never the
 /// page), and how many the page held.
 fn parse_avatars(body: &[u8]) -> Result<(Vec<Avatar>, usize)> {
@@ -38,6 +47,43 @@ impl Client {
         self.authenticated()?;
         let r = self.get("favorites", "/favorite/groups?type=avatar&n=50")?;
         parse_favorite_groups(&r.body, "avatar")
+    }
+
+    /// VRChat's featured public avatars, page `page` (at most [`FEATURED_PAGES`]), and whether a next page may hold more; kept
+    /// ten minutes. Each is kept in the day-long avatar cache too.
+    pub fn featured_avatars(asks: &mut impl Asks, page: usize) -> Result<(Vec<Avatar>, bool)> {
+        if page >= FEATURED_PAGES {
+            return Ok((Vec::new(), false));
+        }
+        let key = format!("featured:{page}");
+        let kept = asks.ask(None, |c| {
+            c.authenticated()?;
+            Ok(c.avatar_lists.get(&key).filter(|(at, _)| at.elapsed() < FEATURED_KEEP).map(|(_, avatars)| avatars.clone()))
+        })?;
+        let more = |held: usize| held >= FEATURED_PAGE && page + 1 < FEATURED_PAGES;
+        if let Some(avatars) = kept {
+            let held = avatars.len();
+            return Ok((avatars, more(held)));
+        }
+        let body = asks.ask(Some("avatars"), |c| {
+            c.authenticated()?;
+            Ok(c.get("avatars", &featured_avatars_path(page))?.body)
+        })?;
+        let (avatars, held) = parse_avatars(&body)?;
+        asks.ask(None, |c| {
+            if c.avatars.len() + avatars.len() >= 512 {
+                c.avatars.clear();
+            }
+            for a in &avatars {
+                c.avatars.insert(a.id.clone(), (Instant::now(), a.clone()));
+            }
+            if c.avatar_lists.len() >= 32 {
+                c.avatar_lists.clear();
+            }
+            c.avatar_lists.insert(key.clone(), (Instant::now(), avatars.clone()));
+            Ok(())
+        })?;
+        Ok((avatars, more(held)))
     }
 
     /// The public avatars of the avatar favourite group `tag`, in VRChat's order, every page; kept a minute. Each is kept
@@ -142,6 +188,26 @@ mod tests {
         assert_eq!(c.avatar(&id(5)).unwrap().release_status, "public");
         assert_eq!(seen.lock().unwrap().len(), 2);
         assert!(Client::favorite_avatars(&mut c, "../x").is_err(), "a tag that is not a plain word is never sent");
+    }
+
+    #[test]
+    fn featured_avatars_are_read_a_page_at_a_time_and_kept() {
+        let page: Vec<serde_json::Value> = (0..FEATURED_PAGE).map(|n| avatar(n, if n == 1 { "private" } else { "public" })).collect();
+        let (mut c, seen) = client(vec![(200, serde_json::Value::from(page).to_string()), (200, serde_json::json!([avatar(900, "public")]).to_string())]);
+        let (avatars, more) = Client::featured_avatars(&mut c, 0).unwrap();
+        assert_eq!(avatars.len(), FEATURED_PAGE - 1, "the private one left out");
+        assert!(more);
+        assert_eq!(Client::featured_avatars(&mut c, 0).unwrap().0.len(), FEATURED_PAGE - 1, "kept");
+        let (last, more) = Client::featured_avatars(&mut c, 1).unwrap();
+        assert!(last.len() == 1 && !more);
+        assert!(Client::featured_avatars(&mut c, FEATURED_PAGES).unwrap().0.is_empty(), "no page past the last asked");
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [
+                "GET https://api.vrchat.cloud/api/1/avatars?featured=true&releaseStatus=public&n=50&offset=0",
+                "GET https://api.vrchat.cloud/api/1/avatars?featured=true&releaseStatus=public&n=50&offset=50"
+            ]
+        );
     }
 
     #[test]

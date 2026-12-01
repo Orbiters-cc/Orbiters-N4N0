@@ -62,6 +62,7 @@ mod chat_bar;
 mod settings_r21;
 mod appearance;
 mod avatar_gun;
+mod public_avatars;
 mod photos_capture;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
@@ -330,6 +331,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // The avatar gun's picker sheet and the hit player's card faces (made-up lists, avatars and names).
     if only.as_deref() == Some("avatar-gun") {
         return orbit::avatar_gun_shots(&out);
+    }
+    // Public Avatars' sheet in the menus (made-up avatars and names), batch 1201 E.
+    if only.as_deref() == Some("public-avatars") {
+        return public_avatars::sheet_shots(&out);
     }
     if let Some(refs) = only.as_deref().and_then(|o| o.strip_prefix("orbit-vr=")) {
         return orbit::vr_shots(&out, std::path::Path::new(refs));
@@ -2624,6 +2629,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     devices::append(&mut scenarios);
     appearance::append(&mut scenarios);
     avatar_gun::append(&mut scenarios);
+    public_avatars::append(&mut scenarios);
     // REQUEST20 4: Previous instances' Invite me answered: sent from the person's own VRChat account, the instance closed,
     // full, VRChat's pace, its session expired (Connect VRChat), and Orbiters' account unable without one (Connect VRChat).
     for name in INVITE_SHOTS {
@@ -2875,6 +2881,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
             if sc.name.starts_with("avatar-gun") {
                 avatar_gun::stage(&ctx, &mut app, sc.name);
+            }
+            if sc.name.starts_with("public-avatars") {
+                public_avatars::stage(&ctx, &mut app, sc.name);
             }
             if sc.name.starts_with("projects-") || sc.name.starts_with("capture-toolkit") {
                 app.projects_mut().stage(&ctx, sc.name);

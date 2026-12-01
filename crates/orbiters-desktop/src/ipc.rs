@@ -306,6 +306,10 @@ pub enum ToService {
     AvatarGun {
         command: crate::controller::avatar_gun::Command,
     },
+    /// Public Avatars: Equip pressed.
+    PublicAvatars {
+        command: crate::controller::public_avatars::Command,
+    },
     /// Friend alerts: a Stop on the N4N0 page's list, the band's cross, the band held back.
     FriendWatch {
         command: crate::controller::friend_watch::Command,
@@ -1451,6 +1455,7 @@ pub(crate) mod tests {
         s.worn_kit = Some(true);
         s.n4n0.avatar_read = true;
         s.world_favorites.read = true;
+        s.public_avatars.equip = Some(crate::controller::public_avatars::Equip { id: "avtr_x".into(), name: "Paper Fox".into(), state: crate::controller::public_avatars::EquipState::Busy, serial: 2 });
         s.camera_open_said = Some(false);
         s.vrchat_wrists = [Some([0.1, 1.2, -0.3, 10.0, 20.0, 30.0]), None];
         s.vrchat_wrists_ns = [7, 0];

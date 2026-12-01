@@ -742,6 +742,7 @@ impl Service {
             ToService::N4n0 { command } => ctl.n4n0_command(command),
             ToService::Explorer { command, epoch } => ctl.explorer_command(command, epoch),
             ToService::AvatarGun { command } => ctl.avatar_gun_command(command),
+            ToService::PublicAvatars { command } => ctl.public_avatars_command(command),
             ToService::FriendWatch { command } => ctl.friend_watch_command(command),
             ToService::Devices { command } => ctl.devices_command(command),
             ToService::OscReconnect => ctl.osc_rediscover(),

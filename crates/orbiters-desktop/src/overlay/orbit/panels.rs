@@ -27,6 +27,7 @@ pub mod share_here;
 pub mod history_sheet;
 pub mod avatar_gun_sheet;
 pub use avatar_gun_sheet::GunFacts;
+pub mod public_avatars_sheet;
 pub use history_sheet::HistoryFacts;
 pub use share_sheet::{ChooserRow, ChooserView, ShareView};
 pub use booster_sheet::{booster_level_at, BoosterFacts, BoosterPick};
@@ -195,6 +196,21 @@ pub enum Action {
     AvatarGun,
     AvatarGunPick(usize),
     AvatarGunRetry,
+    /// Public Avatars ([`public_avatars_sheet`]): the sheet; an avatar pressed (its place in the page's tiles); a list's Show
+    /// more; Try again; the search field; a key of its keyboard (space included), Backspace, Search; the platform and rank
+    /// chips; Equip.
+    PublicAvatars,
+    PublicAvatarPick(usize),
+    PublicAvatarMore(crate::public_avatars::Kind),
+    PublicAvatarRetry,
+    PublicAvatarField,
+    PublicAvatarKey(char),
+    PublicAvatarBackspace,
+    PublicAvatarClear,
+    PublicAvatarDone,
+    PublicAvatarPlatform,
+    PublicAvatarRank,
+    PublicAvatarEquip,
     /// Live translation's sheet.
     Translate,
     /// The sheet of settings for these menus, and something chosen on it.
@@ -363,6 +379,8 @@ pub enum Sheet {
     VideoHistory,
     /// The avatar gun's picker: the avatars of the account's favourite lists.
     AvatarGun,
+    /// Public Avatars: a gallery of public avatars to wear.
+    PublicAvatars,
 }
 
 /// What can be chosen on the sheet of settings.
@@ -731,6 +749,8 @@ pub struct Facts {
     /// The avatar gun's picker, made only while it shows; and whether the worn avatar has the gun (All tools offers it then).
     pub avatar_gun: GunFacts,
     pub can_avatar_gun: bool,
+    /// Public Avatars' page ([`public_avatars_sheet`]).
+    pub public_avatars: public_avatars_sheet::AvatarsFacts,
     /// Talking with N4N0: where it stands, the conversation (whether the person said it, what was said), what N4N0 says right now, and how to call it by name when that is on.
     pub talk: TalkNow,
     /// Listening by itself (it hears when the person starts and stops), or by the button (F24).
@@ -1058,6 +1078,13 @@ pub enum Look {
     AvatarGunTile(usize),
     AvatarGunRetry,
     AvatarGunConnect,
+    /// Public Avatars ([`public_avatars_sheet`]): an avatar's tile, the search field, a chip, a key, a button (its action
+    /// says which).
+    PublicAvatarTile(usize),
+    PublicAvatarField,
+    PublicAvatarChip,
+    PublicAvatarKey,
+    PublicAvatarButton,
     HistoryRow(usize),
     HistoryCopy(usize),
     HistoryDrop(usize),
@@ -1336,6 +1363,7 @@ fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
     if facts.can_avatar_gun && orbiters_core::osc::VRCHAT_RUNS_HERE {
         small.push((Action::AvatarGun, icons::CROSSHAIR, tr(avatar_gun_sheet::TITLE)));
     }
+    small.push((Action::PublicAvatars, icons::PERSON_ARMS_SPREAD, tr(crate::public_avatars::TITLE)));
     small.push((Action::Settings, icons::GEAR_SIX, tr("Settings")));
     small.push((Action::OpenApp, icons::N4N0_MARK, tr("Open Orbiters")));
     small
@@ -1720,7 +1748,9 @@ fn hide_view_gap(facts: &Facts) -> f32 {
 pub fn sheet_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
     let mut items = sheet_page_items(sheet, facts);
     if let Some((top, track, _)) = scroll_bar(sheet, facts) {
-        items.push(Item { action: Action::ScrollBar, rect: r(1024.0 - SCROLL_BAR_GRAB, top, SCROLL_BAR_GRAB, track), look: Look::ScrollBar });
+        // Public Avatars' list is its left part: its bar between it and the side pane.
+        let x = if sheet == Sheet::PublicAvatars { public_avatars_sheet::BAR_X } else { 1024.0 - SCROLL_BAR_GRAB };
+        items.push(Item { action: Action::ScrollBar, rect: r(x, top, SCROLL_BAR_GRAB, track), look: Look::ScrollBar });
     }
     items
 }
@@ -1938,6 +1968,7 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
         Sheet::Translate => translate_items(facts),
         Sheet::VideoHistory => history_sheet::items(facts),
         Sheet::AvatarGun => avatar_gun_sheet::items(facts),
+        Sheet::PublicAvatars => public_avatars_sheet::items(facts),
         Sheet::Menu | Sheet::Worlds => Vec::new(),
     }
 }
@@ -2331,6 +2362,7 @@ pub fn snap_scroll(sheet: Sheet, facts: &Facts, to: f32) -> f32 {
         }
         Sheet::VideoHistory => nearest(&mut history_sheet::row_tops(facts)),
         Sheet::AvatarGun => nearest(&mut avatar_gun_sheet::row_tops(&facts.avatar_gun).into_iter()),
+        Sheet::PublicAvatars => nearest(&mut public_avatars_sheet::row_tops(&facts.public_avatars).into_iter()),
         _ => to,
     }
 }
@@ -2348,6 +2380,7 @@ pub fn max_scroll(sheet: Sheet, facts: &Facts) -> f32 {
         }
         Sheet::VideoHistory => history_sheet::max_scroll(facts),
         Sheet::AvatarGun => avatar_gun_sheet::max_scroll(&facts.avatar_gun),
+        Sheet::PublicAvatars => public_avatars_sheet::max_scroll(&facts.public_avatars),
         Sheet::Talk if facts.talk_actions => (TALK_TOP + facts.talk_log.len() as f32 * (TALK_LOG_ROW + 8.0) + 8.0 - talk_bottom(facts)).max(0.0),
         Sheet::Talk => (TALK_TOP + (0..facts.talk_lines.len()).map(|i| talk_entry_height(facts, i)).sum::<f32>() + facts.talk_heard.as_deref().map_or(0.0, talk_line_height) + 8.0 - talk_bottom(facts)).max(0.0),
         _ => 0.0,
@@ -2356,7 +2389,7 @@ pub fn max_scroll(sheet: Sheet, facts: &Facts) -> f32 {
 
 /// Whether a sheet's list scrolls by [`Facts::gallery_scroll`] (whether or not it is long enough to): what a trackpad stretches past its ends.
 pub fn scrolls(sheet: Sheet) -> bool {
-    matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::Talk)
+    matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars | Sheet::Talk)
 }
 
 /// How long a sheet's list shows, in its page's units: what its give past an end is measured against (Apple's rubber band: the view's length).
@@ -2367,6 +2400,7 @@ pub fn list_length(sheet: Sheet, facts: &Facts) -> f32 {
         Sheet::Results => RESULTS_TOP,
         Sheet::VideoHistory => history_sheet::TOP,
         Sheet::AvatarGun => avatar_gun_sheet::TOP,
+        Sheet::PublicAvatars => public_avatars_sheet::TOP,
         Sheet::Talk => TALK_TOP,
         _ => 0.0,
     };
@@ -2383,6 +2417,7 @@ pub fn scroll_bar(sheet: Sheet, facts: &Facts) -> Option<(f32, f32, f32)> {
             Sheet::Results => RESULTS_TOP,
             Sheet::VideoHistory => history_sheet::TOP,
             Sheet::AvatarGun => avatar_gun_sheet::TOP,
+            Sheet::PublicAvatars => public_avatars_sheet::TOP,
             Sheet::Talk => TALK_TOP,
             _ => 8.0,
         };
@@ -2398,8 +2433,8 @@ pub fn scroll_from_bar(sheet: Sheet, facts: &Facts, y: f32) -> f32 {
 
 /// Whether a press on this is the start of a drag as much as a press: what lies in a list that scrolls. It only acts if let go without moving.
 pub fn scrolls_with_a_drag(sheet: Sheet, look: &Look) -> bool {
-    matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun)
-        && matches!(look, Look::Capture(_) | Look::Visit(_) | Look::Chip { .. } | Look::VisitStar(_) | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::AvatarGunTile(_))
+    matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars)
+        && matches!(look, Look::Capture(_) | Look::Visit(_) | Look::Chip { .. } | Look::VisitStar(_) | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::AvatarGunTile(_) | Look::PublicAvatarTile(_))
 }
 
 /// Where what plays's timeline lies on its panel, tall enough for a laser to find.
@@ -2509,6 +2544,7 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
         Action::Page(Target::Suggest) => tr("Tell the Orbiters team"),
         Action::Booster => tr("More frames, only what helps"),
         Action::AvatarGun => tr(avatar_gun_sheet::TILE_LINE),
+        Action::PublicAvatars => tr(public_avatars_sheet::TILE_LINE),
         Action::Translate => tr("Signs and chat in your language"),
         Action::Settings => tr("These menus' look and sound"),
         Action::OpenApp => tr("The full app, on your computer."),
@@ -2802,6 +2838,7 @@ fn sheet_how(facts: &Facts) -> Option<String> {
         Sheet::Results => tr("Drop in world puts a card there that anyone can take.").to_string(),
         Sheet::VideoHistory => tr("Press a video to copy its link, for the world's player.").to_string(),
         Sheet::AvatarGun => tr(avatar_gun_sheet::HOW).to_string(),
+        Sheet::PublicAvatars => tr(public_avatars_sheet::HOW).to_string(),
         Sheet::Talk => tr("N4N0 answers aloud and here, in the conversation.").to_string(),
         Sheet::All => tr("Point at a tile to read what it does.").to_string(),
         _ => return None,
@@ -2817,6 +2854,7 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::Results) => tr("Copy a link for the world's player, or drop it in the world."),
         Some(Sheet::VideoHistory) => tr(history_sheet::OPEN_WHY),
         Some(Sheet::AvatarGun) => tr(avatar_gun_sheet::OPEN_WHY),
+        Some(Sheet::PublicAvatars) => tr(public_avatars_sheet::OPEN_WHY),
         Some(Sheet::Talk) => tr("Press the button, and ask N4N0 anything."),
         Some(Sheet::Settings) => tr("How these menus lie, move, sound and look."),
         Some(Sheet::Tracking) => tr("Less jitter, a little more lag, in milliseconds."),
@@ -2841,6 +2879,7 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
         Some(Sheet::Tracking) => (icons::VIRTUAL_REALITY, tool_tint(Action::Page(Target::Tracking))),
         Some(Sheet::Booster) => (icons::GAUGE, look::label()),
         Some(Sheet::AvatarGun) => (icons::CROSSHAIR, look::label()),
+        Some(Sheet::PublicAvatars) => (icons::PERSON_ARMS_SPREAD, look::label()),
         Some(Sheet::Translate) => (icons::GLOBE, look::label()),
         // A colour of its own too, as every sheet's head has (round 11's judges found it the only grey one): indigo, which no large tile of it has.
         Some(Sheet::All) => (icons::SQUARES_FOUR, theme::INDIGO),
@@ -3000,6 +3039,9 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::ResultsBack => (tr("Search again").into(), tr("Back to the search, to change what you looked for.").into()),
         Action::VideoHistory | Action::HistoryCopy(_) | Action::HistoryDrop(_) => return history_sheet::caption(action, facts),
         Action::AvatarGun | Action::AvatarGunPick(_) | Action::AvatarGunRetry => return avatar_gun_sheet::caption(action, facts),
+        Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarEquip => return public_avatars_sheet::caption(action, facts),
+        // A key, a list's buttons: their words say it.
+        Action::PublicAvatarMore(_) | Action::PublicAvatarRetry | Action::PublicAvatarKey(_) | Action::PublicAvatarBackspace | Action::PublicAvatarClear | Action::PublicAvatarDone => return None,
         Action::Talk if facts.n4n0 && facts.assistant_off => (tr("Ask N4N0").into(), tr("Its assistant is off: open it to turn it back on.").into()),
         Action::Talk if facts.n4n0 => (tr("Ask N4N0").into(), tr("Your assistant in VRChat: talk to it, and see all it said.").into()),
         Action::AssistantSwitch if !facts.assistant_off => (tr("Assistant on").into(), tr("Press to turn it off: N4N0 stops listening and answering.").into()),
@@ -3387,6 +3429,9 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
     }
     if sheet == Sheet::AvatarGun {
         avatar_gun_sheet::draw_page(p, facts);
+    }
+    if sheet == Sheet::PublicAvatars {
+        public_avatars_sheet::draw_page(p, facts);
     }
     if sheet == Sheet::Instances && facts.worlds_visited.is_empty() {
         widgets::icon(p, page.center() - vec2(0.0, 30.0), icons::CLOCK, 54.0, look::muted());
@@ -4497,6 +4542,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::HistoryButton => history_sheet::draw_round_button(p, rect, hovered, pressed),
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
+        Look::PublicAvatarTile(_) | Look::PublicAvatarField | Look::PublicAvatarChip | Look::PublicAvatarKey | Look::PublicAvatarButton => public_avatars_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::HistoryBack | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) => history_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::Back => {
             // What was searched, as a field: it can be changed from here.

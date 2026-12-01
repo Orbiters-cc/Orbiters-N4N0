@@ -840,6 +840,9 @@ pub struct Snapshot {
     /// picker asked for, and the hit player's card.
     #[serde(default)]
     pub avatar_gun: crate::controller::avatar_gun::Status,
+    /// Public Avatars (controller/public_avatars.rs): the last Equip and how it went.
+    #[serde(default)]
+    pub public_avatars: crate::controller::public_avatars::Status,
     /// The signed-in VRChat account's world favourites, for Previous instances' star (`crate::world_favorites`, read by controller/world_favorites.rs).
     #[serde(default)]
     pub world_favorites: crate::world_favorites::Status,
@@ -977,7 +980,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, camera_tools, explorer, shared_inbox, projects_changed, window_rest, avatar_gun, world_favorites, friend_watch, devices],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, camera_tools, explorer, shared_inbox, projects_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1029,6 +1032,7 @@ impl Snapshot {
             window_rest: Default::default(),
             shared_view: Default::default(),
             avatar_gun: Default::default(),
+            public_avatars: Default::default(),
             world_favorites: Default::default(),
             friend_watch: Default::default(),
             devices: Default::default(),

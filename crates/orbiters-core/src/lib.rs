@@ -4,6 +4,7 @@ pub mod account;
 pub mod app_log;
 pub mod appearance;
 pub mod assets;
+pub mod avatar_search;
 pub mod bundle;
 pub mod call;
 pub mod cleanup;

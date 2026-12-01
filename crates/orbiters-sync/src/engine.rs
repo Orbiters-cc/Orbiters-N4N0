@@ -638,6 +638,12 @@ impl Engine {
             log_exists: true,
             ..State::default()
         };
+        // What waited from the old log may have been taken there already, and the server may no longer know (the last device
+        // leaving wipes everything): carried into the new log, it only ASKS — never written a second time (model seed 449).
+        for p in self.st.outbox.iter_mut().chain(self.st.parked.iter_mut().filter(|(_, why)| why == "mailbox_full").map(|(p, _)| p)) {
+            p.doubtful = true;
+            p.seq = None;
+        }
         self.set_ring(ring);
         self.full_due = true;
         Ok(true)

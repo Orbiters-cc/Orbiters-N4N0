@@ -1029,6 +1029,8 @@ pub struct Panels {
     /// and when (ringed until the settings say it back); the pictures of its avatars; the `AvatarGun/Choose` press seen
     /// last, and one waiting for the panels to come up.
     gun_store: crate::avatar_gun_picker::Store,
+    /// Social's window and the quick menu's row (batch 1201 D): the conversation open, the list's page, a send under way.
+    social: panels::SocialState,
     gun_picked: Option<(String, Instant)>,
     gun_pictures: Option<crate::worlds::Pictures>,
     gun_choose_seen: Option<u64>,
@@ -1181,6 +1183,7 @@ impl Panels {
             history_copied: None,
             history_asked: None,
             gun_store: crate::avatar_gun_picker::Store::default(),
+            social: Default::default(),
             gun_picked: None,
             gun_pictures: None,
             gun_choose_seen: None,
@@ -1861,7 +1864,7 @@ impl Panels {
 
     /// What opens a screen of the sheet, for the way back. What brought them there is what brings them back: everything else about it is kept by [`Panels::keep_screen`].
     fn opens_a_screen(action: Action) -> bool {
-        matches!(action, Action::Worlds | Action::All | Action::Pictures | Action::Talk | Action::Settings | Action::Page(_) | Action::WorldInfo(_) | Action::VideoHistory | Action::AvatarGun)
+        matches!(action, Action::Worlds | Action::All | Action::Pictures | Action::Talk | Action::Settings | Action::Page(_) | Action::WorldInfo(_) | Action::VideoHistory | Action::AvatarGun | Action::Social | Action::SocialOpen(_))
     }
 
     /// Before leaving a screen, or showing another of the same name: what it has.
@@ -2975,6 +2978,7 @@ impl Panels {
             tracking: snap.n4n0.tracking.as_ref().map(|t| (snap.settings.tracking.enabled, snap.settings.tracking.ms, t.note.clone())),
             tracking_note: snap.n4n0.tracking_note.clone(),
             smoothing_held: self.smoothing_held,
+            social: panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now()),
             avatar_gun: if self.facts.sheet == Some(Sheet::AvatarGun) { panels::avatar_gun_sheet::facts(&self.gun_store, snap, self.gun_picked.as_ref().map(|(id, _)| id.as_str())) } else { Default::default() },
             can_avatar_gun: snap.avatar_gun.gun,
             booster: if self.facts.sheet == Some(Sheet::Booster) { panels::BoosterFacts::of(snap, self.booster_details, self.booster_asking, self.booster_held) } else { Default::default() },
@@ -4068,6 +4072,50 @@ impl Panels {
                 self.gun_store.again();
             }
             Action::AvatarGunRetry => self.gun_store.again(),
+            // Social (batch 1201 D).
+            Action::Social => self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap),
+            Action::SocialOpen(key) => {
+                self.social_pick(key, snap);
+                self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap);
+            }
+            Action::SocialPick(key) => self.social_pick(key, snap),
+            Action::SocialPage(next) => {
+                self.social.page = if next { self.social.page + 1 } else { self.social.page.saturating_sub(1) };
+            }
+            Action::SocialWith(invite) => self.social.with_invite = invite,
+            Action::SocialInstances(on) => {
+                self.social.instances = on;
+                if let (true, Some(id)) = (on, self.social_person(snap)) {
+                    self.backend.social(crate::controller::social::Command::History { person: id });
+                }
+            }
+            Action::SocialBoop | Action::SocialInvite | Action::SocialRequest => {
+                if let Some(to) = self.social_person(snap) {
+                    let action = match action {
+                        Action::SocialBoop => orbiters_core::launcher::Action::Boop { to: to.clone(), emoji: None },
+                        Action::SocialInvite => orbiters_core::launcher::Action::Invite { to: to.clone(), message: None },
+                        _ => orbiters_core::launcher::Action::RequestInvite { to: to.clone() },
+                    };
+                    self.social_send(snap, to, action);
+                }
+            }
+            Action::SocialWrite => {
+                // N4N0's own keyboard page, on the sheet; Done comes back here ([`Self::serve_social`]).
+                let to = match self.social.open {
+                    panels::SocialKey::Person(_) => self.action_facts().social.head.0.clone().into(),
+                    _ => None,
+                };
+                if matches!(self.social.open, panels::SocialKey::Person(_)) && to.is_none() {
+                    return;
+                }
+                self.open_sheet(Sheet::Menu, panels::social_sheet::TITLE, snap);
+                let host = &mut self.stage.host;
+                let effects = host.menu.close();
+                host.effects(effects, snap, &self.backend);
+                host.open(snap);
+                host.menu.back_on_the_sheet = true;
+                host.menu.type_message(to.as_deref());
+            }
             // Loaded at once: ringed here before the settings say it back, and the page stays.
             Action::AvatarGunPick(i) => {
                 let id = self.action_facts().avatar_gun.tiles.get(i).map(|t| t.id.clone());
@@ -4971,6 +5019,93 @@ impl Panels {
         effects.extend(host.poll());
         if host.effects(effects, snap, &self.backend) && on_sheet {
             self.close_sheet();
+        }
+        self.serve_social(snap);
+    }
+
+    /// Social (batch 1201 D): the conversation `key` opened (the list's page stays; their instances asked again if shown).
+    fn social_pick(&mut self, key: panels::SocialKey, snap: &Snapshot) {
+        if self.social.open != key {
+            self.social.instances = false;
+        }
+        self.social.open = key;
+        // Someone met who is no friend: nothing to send them, their instances at once.
+        if let Some(id) = self.social_person(snap).filter(|id| !snap.launcher.friends.iter().any(|f| f.id == *id)) {
+            self.social.instances = true;
+            self.backend.social(crate::controller::social::Command::History { person: id });
+        }
+        if let Some(panel) = self.takeover.as_mut() {
+            panel.dirty = true;
+        }
+    }
+
+    /// The VRChat id of the person whose conversation is open.
+    fn social_person(&self, snap: &Snapshot) -> Option<String> {
+        match self.social.open {
+            panels::SocialKey::Person(key) => panels::social_sheet::person_of(snap, key),
+            _ => None,
+        }
+    }
+
+    /// Sends a boop, an invite or a request through the friends list's own sends, bound to the VRChat account signed in.
+    fn social_send(&mut self, snap: &Snapshot, to: String, action: orbiters_core::launcher::Action) {
+        let orbiters_core::launcher::Source::SignedIn { user_id, .. } = &snap.launcher.source else { return };
+        let before = snap.launcher.notice.clone();
+        if self.backend.launcher(orbiters_core::launcher::Action::As { account: user_id.clone(), action: Box::new(action) }) {
+            self.social.sending = Some((to, Instant::now(), orbiters_core::launcher_seen::now(), before));
+            self.social.said = None;
+        }
+    }
+
+    /// What Social's keyboard page gave (to N4N0, or a message to the open friend), and a send under way followed to its end:
+    /// the conversation got it (VRChat took it), the list's notice says it failed, or no word after 25 s.
+    fn serve_social(&mut self, snap: &Snapshot) {
+        use orbiters_n4n0_core::menu::Typing;
+        if let Some((typing, text)) = self.stage.host.menu.take_message() {
+            match typing {
+                Typing::Ask => {
+                    self.backend.n4n0(N4n0Command::Ask { text, stamp: None });
+                    self.social.open = panels::SocialKey::N4n0;
+                }
+                _ => {
+                    if let Some(to) = self.social_person(snap) {
+                        let action = if self.social.with_invite {
+                            orbiters_core::launcher::Action::Invite { to: to.clone(), message: Some(text) }
+                        } else {
+                            orbiters_core::launcher::Action::RequestInviteSaying { to: to.clone(), message: text }
+                        };
+                        self.social_send(snap, to, action);
+                    }
+                }
+            }
+            if self.open.is_some() && self.takeover_place.is_some() {
+                self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap);
+            }
+        }
+        let Some((to, since, at, before)) = self.social.sending.clone() else { return };
+        let took = snap.social.threads.get(&to).is_some_and(|t| t.iter().any(|e| e.way == orbiters_core::social::Way::Out && e.at >= at - 2));
+        let notice = snap.launcher.notice.clone();
+        let failed = match (&notice, notice != before) {
+            (Some(orbiters_core::launcher::Notice::Failed { to: who, text, .. }), true) if *who == to => Some(text.clone()),
+            (Some(orbiters_core::launcher::Notice::CoolingDown { to: who, .. }), true) if *who == to => Some(tr("You asked a moment ago: VRChat lets you ask again in a little while.").to_string()),
+            (Some(orbiters_core::launcher::Notice::Error(text)), true) => Some(text.clone()),
+            _ => None,
+        };
+        let outcome = if took {
+            Some((true, tr("Sent").to_string()))
+        } else if let Some(text) = failed {
+            Some((false, text))
+        } else if since.elapsed() > Duration::from_secs(25) {
+            Some((false, tr("VRChat has not answered yet. Look again in a moment: what went shows in the conversation.").to_string()))
+        } else {
+            None
+        };
+        if let Some((ok, words)) = outcome {
+            self.social.sending = None;
+            self.social.said = Some((to, ok, words, Instant::now()));
+            if let Some(panel) = self.takeover.as_mut() {
+                panel.dirty = true;
+            }
         }
     }
 

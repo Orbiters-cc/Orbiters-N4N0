@@ -41,7 +41,7 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
     for language in [Language::Fr, Language::Ja, Language::Es, Language::PtBr] {
         for (page, name) in [
             (Page::Home, "home"),
-            (Page::N4n0, "n4n0"),
+            (Page::Social, "social"),
             (Page::Projects, "projects"),
             (Page::Sessions, "gallery"),
             (Page::Worlds, "worlds"),

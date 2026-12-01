@@ -44,7 +44,8 @@ pub struct App {
     events: pages::events::State,
     videos: pages::videos::State,
     settings: pages::settings::State,
-    n4n0: pages::n4n0::State,
+    /// Social (batch 1201 D): its conversation, what is typed; the friends list beside it is Home's.
+    social: pages::social::State,
     /// N4N0's bar in the title strip and the chat it grows into (REQUEST21 3).
     chat: crate::chat_bar::ChatBar,
     logo_glitch: Option<(f64, f32)>,
@@ -127,7 +128,7 @@ impl App {
             events: Default::default(),
             videos: Default::default(),
             settings: Default::default(),
-            n4n0: Default::default(),
+            social: Default::default(),
             chat: Default::default(),
             logo_glitch: None,
             logo_hovered: false,
@@ -153,8 +154,8 @@ impl App {
         if self.page == Page::Settings && page != Page::Settings {
             self.settings.stop_mic_test();
         }
-        if self.page == Page::N4n0 && page != Page::N4n0 {
-            self.n4n0.leave(&self.ctl);
+        if self.page == Page::Social && page != Page::Social {
+            self.social.leave(&self.ctl);
         }
         if self.page == Page::Home && page != Page::Home {
             self.home.left(&self.ctl);
@@ -295,8 +296,13 @@ impl App {
         &mut self.settings
     }
 
+    /// The N4N0 tab's cards, in Settings › N4N0 companion (the avatar gun's picker).
     pub fn n4n0_mut(&mut self) -> &mut pages::n4n0::State {
-        &mut self.n4n0
+        self.settings.n4n0_mut()
+    }
+
+    pub fn social_mut(&mut self) -> &mut pages::social::State {
+        &mut self.social
     }
 
     pub fn home_mut(&mut self) -> &mut pages::home::State {
@@ -706,7 +712,7 @@ impl App {
         let nav_top = logo_rect.bottom() + 28.0;
         let items = [
             (Page::Home, tr("Home"), icons::HOUSE),
-            (Page::N4n0, "N4N0", icons::N4N0),
+            (Page::Social, tr("Social"), icons::CHAT_CIRCLE_TEXT),
             (Page::Projects, tr("Unity projects"), icons::CUBE),
             (Page::Sessions, tr("Photos & captures"), icons::IMAGES),
             (Page::Worlds, tr("Visited worlds"), icons::GLOBE),
@@ -933,7 +939,7 @@ impl App {
             Page::Worlds => pages::worlds::prepare(ui, &cx, &mut self.worlds),
             Page::Events => pages::events::prepare(ui, &cx, &mut self.events),
             Page::Videos => pages::videos::prepare(ui, &cx, &mut self.videos),
-            Page::N4n0 | Page::Settings => {}
+            Page::Social | Page::Settings => {}
         }
     }
 
@@ -962,7 +968,16 @@ impl App {
         match self.page {
             Page::Home => pages::home::show(&mut child, &mut cx, &mut self.home),
             Page::Projects => pages::projects::show(&mut child, &mut cx, &mut self.projects),
-            Page::N4n0 => pages::n4n0::show(&mut child, &mut cx, &mut self.n4n0),
+            Page::Social => {
+                pages::social::show(&mut child, &mut cx, &mut self.social, self.home.launcher_mut());
+                // What was typed to N4N0 there goes to N4N0 as typed in the bar; its whole chat, when asked.
+                if let Some(text) = self.social.take_ask() {
+                    self.chat.ask(&self.ctl, snap, &text);
+                }
+                if self.social.take_open_chat() {
+                    self.chat.open();
+                }
+            }
             Page::Sessions => pages::sessions::show(&mut child, &mut cx, &mut self.sessions, &mut self.capture, &mut self.projects),
             Page::Worlds => pages::worlds::show(&mut child, &mut cx, &mut self.worlds),
             Page::Events => pages::events::show(&mut child, &mut cx, &mut self.events),
@@ -1195,7 +1210,7 @@ impl eframe::App for App {
 
     /// The window closes with Talk held: let go of it, or VRChat would stay muted and N4N0 go on listening.
     fn on_exit(&mut self) {
-        self.n4n0.leave(&self.ctl);
+        self.social.leave(&self.ctl);
         self.chat.leave(&self.ctl);
         crate::usage::flush(&self.ctl);
     }
@@ -1406,7 +1421,7 @@ fn page_named(name: &str) -> Option<Page> {
 }
 
 /// The window's pages, in the sidebar's order.
-const PAGES: [Page; 8] = [Page::Home, Page::N4n0, Page::Projects, Page::Sessions, Page::Worlds, Page::Events, Page::Videos, Page::Settings];
+const PAGES: [Page; 8] = [Page::Home, Page::Social, Page::Projects, Page::Sessions, Page::Worlds, Page::Events, Page::Videos, Page::Settings];
 
 /// Shows the window and gives it focus (a second launch or the tray asked for it).
 fn bring_to_front(ctx: &egui::Context) {

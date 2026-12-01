@@ -260,7 +260,7 @@ impl Tour {
 
     fn new(session: bool, rounds: usize, rest: f64, budget: Option<f32>) -> Self {
         use orbiters_n4n0_core::menu::Target;
-        let mut round = vec![Step::Page(Page::Projects), Step::Page(Page::N4n0), Step::Page(Page::Sessions)];
+        let mut round = vec![Step::Page(Page::Projects), Step::Page(Page::Social), Step::Page(Page::Sessions)];
         if session {
             round.extend([Step::OpenSession, Step::OpenViewer, Step::CloseViewer]);
         }
@@ -576,7 +576,7 @@ impl eframe::App for Bench {
                 }
                 if self.scenario == Scenario::Pages {
                     if now >= self.next_page {
-                        const PAGES: [Page; 5] = [Page::N4n0, Page::Sessions, Page::Worlds, Page::Settings, Page::Home];
+                        const PAGES: [Page; 5] = [Page::Social, Page::Sessions, Page::Worlds, Page::Settings, Page::Home];
                         self.app.set_page(PAGES[self.pages % PAGES.len()], orbiters_ui::anim::time(ctx));
                         self.pages += 1;
                         self.next_page += 1.0;

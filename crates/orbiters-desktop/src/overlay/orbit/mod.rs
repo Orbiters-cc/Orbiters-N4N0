@@ -40,7 +40,7 @@ use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use super::menu_ui::{self, Skin, View};
 use super::menu_retro;
-use super::elastic::{self, Moved, Trackpad};
+use super::elastic::{self, Dropped, Moved, Scroller, Span, Surface, Took};
 pub use super::elastic::Scrolled;
 use super::worlds::Worlds;
 use super::Canvas;
@@ -1012,11 +1012,10 @@ pub struct Panels {
     elastic: bool,
     /// How fast the list was thrown, in its units a second.
     throw: f32,
-    /// A trackpad's scroll under way ([`Panels::scroll_precise`]), and the sheet it is on.
-    trackpad: Trackpad,
+    /// What a trackpad does to the sheet's list ([`Panels::scroll_precise`], [`elastic::Scroller`]: the same as Worlds' own list's), and the sheet it is on. Each scroll
+    /// is told in numbers to `vr-test.log`, where a person's own hands are to be read, when a Mac's overlay asks for it.
+    scroller: Scroller,
     trackpad_sheet: Option<Sheet>,
-    /// Each scroll of a list told in numbers to `vr-test.log` ([`elastic::Trace`]), where a person's own hands are to be read (a Mac's overlay asks for it).
-    scroll_trace: elastic::Trace,
     trace_scrolls: bool,
     /// The invite asked for last, and when; the result whose link was copied, and when.
     invited: Option<(String, Instant)>,
@@ -1217,9 +1216,8 @@ impl Panels {
             local_asked: Vec::new(),
             elastic: true,
             throw: 0.0,
-            trackpad: Trackpad::default(),
+            scroller: Scroller::default(),
             trackpad_sheet: None,
-            scroll_trace: elastic::Trace::default(),
             trace_scrolls: false,
             invited: None,
             copied: None,
@@ -2020,61 +2018,68 @@ impl Panels {
     /// gives as Apple's rubber band does, and let go there, or carried into an end by the momentum, it goes past in proportion to its speed and springs back, the rest of the
     /// momentum ignored ([`elastic`]). A mouse's wheel keeps [`Panels::wheel`]'s steps; this is what a Mac's trackpad gives (Windows gives notches). No part of a page scrolls
     /// sideways: what the fingers do across is nothing.
+    /// What took it, or why nothing did ([`elastic::Intake`]).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn scroll_precise(&mut self, by: Vec2, how: Scrolled, now: Instant) {
+    pub fn scroll_precise(&mut self, by: Vec2, how: Scrolled, now: Instant) -> Took {
         if self.trackpad_sheet != self.facts.sheet {
-            self.trackpad = Trackpad::default();
+            self.scroller.forget();
             self.trackpad_sheet = self.facts.sheet;
         }
-        if self.facts.sheet == Some(Sheet::Worlds) {
-            if let Some(worlds) = self.stage.worlds.as_mut() {
-                worlds.scroll_points(by.y, how, now);
-            }
+        let Some(sheet) = self.facts.sheet else { return Took::Dropped(Dropped::NoPage) };
+        if sheet == Sheet::Worlds {
+            return self.stage.worlds.as_mut().map_or(Took::Dropped(Dropped::PageDoesNotScroll), |worlds| Took::By(worlds.scroll_points(by.y, how, now)));
         }
-        if let (Some(view), Some(_), false) = (&self.sheet_view, self.facts.opened, how == Scrolled::Over) {
-            view.zoom(by.y / PRECISE_PER_NOTCH);
+        if self.facts.opened.is_some() {
+            return match &self.sheet_view {
+                Some(view) => {
+                    if how != Scrolled::Over {
+                        view.zoom(by.y / PRECISE_PER_NOTCH);
+                    }
+                    Took::By(Surface::Picture)
+                }
+                None => Took::Dropped(Dropped::PictureShown),
+            };
         }
-        let Some(sheet) = self.facts.sheet.filter(|s| panels::scrolls(*s) && self.facts.opened.is_none()) else {
-            self.trackpad = Trackpad::default();
-            return;
+        let Some(surface) = list_surface(sheet) else {
+            self.scroller.forget();
+            return Took::Dropped(Dropped::PageDoesNotScroll);
         };
+        self.scroller.on(surface);
         // The button pressed on the list has it: the trackpad's fingers (a thumb resting on a MacBook's while its button is pressed says MayBegin, and Cancelled when it
         // lifts) neither hold it, nor stop its throw, nor take it back afterwards.
-        if self.drag.is_some() {
-            self.trackpad.taken();
-            return;
-        }
-        self.scroll_trace.heard(how, -by.y, now);
-        let (max, length) = (panels::max_scroll(sheet, &self.facts), panels::list_length(sheet, &self.facts));
-        let (to, throw) = match self.trackpad.event(self.facts.gallery_scroll, -by.y, how, max, length, self.elastic, now) {
-            Moved::Nothing => {
-                self.scroll_trace.nothing();
-                return;
-            }
+        let span = Span { max: panels::max_scroll(sheet, &self.facts), length: panels::list_length(sheet, &self.facts), elastic: self.elastic };
+        let (to, throw) = match self.scroller.event(self.facts.gallery_scroll, -by.y, how, span, self.drag.is_some(), now) {
+            Moved::Nothing if self.drag.is_some() => return Took::Dropped(Dropped::ButtonHolds),
+            Moved::Nothing => return Took::By(surface),
             Moved::To(to) => (to, 0.0),
-            Moved::Bounce(to, speed) => {
-                self.scroll_trace.let_go(to - to.clamp(0.0, max), speed, now);
-                (to, speed)
-            }
+            Moved::Bounce(to, speed) => (to, speed),
         };
         self.throw = throw;
-        self.gallery_to = to.clamp(0.0, max);
+        self.gallery_to = to.clamp(0.0, span.max);
         if to != self.facts.gallery_scroll {
             self.facts.gallery_scroll = to;
             if let Some(panel) = self.takeover.as_mut() {
                 panel.dirty = true;
             }
         }
+        Took::By(surface)
     }
 
     /// A trackpad's end (its fingers lifted, or its momentum's end) read in a turn the mouse was not ours: handed on with nothing in it all the same, so that a list past its
-    /// end is let go whatever window the gesture's last events went to.
+    /// end is let go whatever window the gesture's last events went to. What took it, or why nothing did (anything but an end: the mouse was not ours).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn scroll_ended_away(&mut self, how: Scrolled, now: Instant) {
-        if matches!(how, Scrolled::Lifted | Scrolled::Over) {
-            self.scroll_trace.unheard();
-            self.scroll_precise(Vec2::ZERO, how, now);
+    pub fn scroll_ended_away(&mut self, how: Scrolled, now: Instant) -> Took {
+        if !matches!(how, Scrolled::Lifted | Scrolled::Over) {
+            return Took::Dropped(Dropped::MouseNotOurs);
         }
+        if self.facts.sheet == Some(Sheet::Worlds) {
+            if let Some(worlds) = self.stage.worlds.as_mut() {
+                worlds.scroll_ended_away();
+            }
+        } else {
+            self.scroller.ended_away();
+        }
+        self.scroll_precise(Vec2::ZERO, how, now)
     }
 
     /// How many pixels of the game's picture one of the page's own units is: the page is [`layout::WIDTH`] of them across its place (704 of the menu's units), what a
@@ -2090,6 +2095,28 @@ impl Panels {
         self.drag.is_some()
     }
 
+    /// The sheet's list (Worlds' own on Worlds) stretched `past` its start by fingers that hold it still and are heard of no more, as a test forces it: the trackpad
+    /// still says it holds the list, nothing is thrown, nothing of the page is to paint; only the last guard can let it go.
+    #[cfg(test)]
+    pub fn held_stretched_for_test(&mut self, past: f32, now: Instant) {
+        match (self.facts.sheet, self.stage.worlds.as_mut()) {
+            (Some(Sheet::Worlds), Some(worlds)) => worlds.held_stretched_for_test(past, now),
+            (Some(sheet), _) => {
+                self.scroller.on(list_surface(sheet).expect("a list"));
+                self.trackpad_sheet = self.facts.sheet;
+                (self.facts.gallery_scroll, self.gallery_to, self.throw) = (-past, 0.0, 0.0);
+                self.scroller.held_unheard_for_test(-past, now);
+            }
+            _ => panic!("no page"),
+        }
+    }
+
+    /// The button holds a list, the sheet's or Worlds' own (a press on it that may be a drag): let go only by the button, so a button let go off our windows lets go of it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn button_holds_a_list(&self) -> bool {
+        self.drag.is_some() || (self.facts.sheet == Some(Sheet::Worlds) && self.stage.worlds.as_ref().is_some_and(|w| w.holds_list()))
+    }
+
     /// A list moves by itself or under a trackpad's fingers (a trackpad's scroll and its momentum, a throw, a bounce at its end): its page is drawn at each of the display's
     /// frames.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -2098,7 +2125,7 @@ impl Panels {
             let x = self.facts.gallery_scroll;
             x < 0.0 || x > panels::max_scroll(sheet, &self.facts)
         });
-        self.trackpad.holds() || self.throw != 0.0 || past || (self.facts.sheet == Some(Sheet::Worlds) && self.stage.worlds.as_ref().is_some_and(|w| w.gliding()))
+        self.scroller.holds() || self.throw != 0.0 || past || (self.facts.sheet == Some(Sheet::Worlds) && self.stage.worlds.as_ref().is_some_and(|w| w.gliding()))
     }
 
     /// A 3D picture waits for VRChat's camera.
@@ -3125,7 +3152,7 @@ impl Panels {
             };
             if let Some(to) = to {
                 if to != self.facts.gallery_scroll {
-                    self.scroll_trace.dragged(to - self.facts.gallery_scroll, now);
+                    self.scroller.dragged(to - self.facts.gallery_scroll, now);
                 }
                 self.gallery_to = to;
                 self.facts.gallery_scroll = to;
@@ -3245,7 +3272,7 @@ impl Panels {
         let mut out = self.press_what(snap);
         if self.drag.is_none() { self.pressed_facts = None; }
         // The button has the list now: whatever the trackpad was doing is over (a thumb resting on a MacBook's says so, and lifts seconds later).
-        if self.drag.is_some() { self.trackpad.taken(); }
+        if self.drag.is_some() { self.scroller.taken(); }
         out.clicked |= on_something;
         out
     }
@@ -4278,7 +4305,7 @@ impl Panels {
             if drag.moved {
                 let max = self.facts.sheet.map_or(0.0, |sheet| panels::max_scroll(sheet, &self.facts));
                 let x = self.facts.gallery_scroll;
-                self.scroll_trace.let_go(x - x.clamp(0.0, max), self.throw, Instant::now());
+                self.scroller.thrown(x - x.clamp(0.0, max), self.throw, Instant::now());
             }
             // Let go with no throw: to rest as well. Past an end it comes back by itself.
             if drag.moved && !drag.bar && self.throw == 0.0 {
@@ -5041,17 +5068,43 @@ impl Panels {
         for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
             panel.appear.step(dt);
         }
-        // A trackpad's scroll ends when its momentum does, when the fingers left with none to follow, or when nothing more came of it.
-        let now = Instant::now();
-        let max = self.facts.sheet.map_or(0.0, |sheet| panels::max_scroll(sheet, &self.facts));
-        let past = self.facts.gallery_scroll - self.facts.gallery_scroll.clamp(0.0, max);
-        if self.trackpad.expire(now) {
-            self.scroll_trace.expired(past, now);
+        self.step_lists(dt, Instant::now());
+    }
+
+    /// Each list's turn, whatever is painted ([`elastic::Scroller::frame`]): a trackpad's scroll ends when its momentum does, when the fingers left with none to follow,
+    /// or when nothing more came of it; a list that nothing holds goes on by itself (thrown, to where its wheel sent it, or past an end home by its spring); and each
+    /// scroll's line for `vr-test.log`. Worlds' own list too: its spring moved only when its page was painted for another reason, and a list let go past its end stood
+    /// there until something else of the page changed (Enzo, on 0.3.13-dev.13: "the scroll getting stuck at the stretch position").
+    fn step_lists(&mut self, dt: f32, now: Instant) {
+        let mut lines = Vec::new();
+        if self.facts.sheet == Some(Sheet::Worlds) {
+            if let Some(worlds) = self.stage.worlds.as_mut() {
+                lines.extend(worlds.step_list(now));
+            }
         }
+        // (a picture shown large leaves the list under it where it was: its own ends are not those of what shows)
+        let max = match self.facts.sheet {
+            Some(sheet) => {
+                let opened = self.facts.opened.take();
+                let max = panels::max_scroll(sheet, &self.facts);
+                self.facts.opened = opened;
+                max
+            }
+            None => 0.0,
+        };
+        let holder = if self.drag.is_some() {
+            elastic::Holder::Button
+        } else if self.facts.opened.is_some() {
+            elastic::Holder::Picture
+        } else {
+            elastic::Holder::Nothing
+        };
+        let span = Span { max, length: self.facts.sheet.map_or(500.0, |sheet| panels::list_length(sheet, &self.facts)), elastic: self.elastic };
+        let (free, line) = self.scroller.frame(self.facts.gallery_scroll, self.throw, span, holder, now);
+        lines.extend(line);
         // A list thrown goes on, slowing, past its end and back; or it glides to where its wheel sent it. Only its page paints.
         // A picture shown large leaves the list where it was. Under the fingers, it is where they have it.
-        if self.drag.is_none() && self.facts.opened.is_none() && !self.trackpad.holds() {
-            let max = self.facts.sheet.map_or(0.0, |sheet| panels::max_scroll(sheet, &self.facts));
+        if free {
             let was = self.facts.gallery_scroll;
             let moving = self.throw != 0.0;
             (self.facts.gallery_scroll, self.throw, self.gallery_to) = scroll_step(was, self.throw, self.gallery_to, max, dt, self.elastic);
@@ -5067,19 +5120,8 @@ impl Panels {
                 }
             }
         }
-        let x = self.facts.gallery_scroll;
-        let rests = self.drag.is_none() && !self.trackpad.holds() && self.throw == 0.0 && x == x.clamp(0.0, max);
-        let holder = if self.drag.is_some() {
-            elastic::Holder::Button
-        } else if self.trackpad.holds() {
-            elastic::Holder::Trackpad
-        } else if self.facts.opened.is_some() {
-            elastic::Holder::Picture
-        } else {
-            elastic::Holder::Nothing
-        };
-        if let Some(line) = self.scroll_trace.frame(x - x.clamp(0.0, max), rests, holder, now) {
-            if self.trace_scrolls {
+        if self.trace_scrolls {
+            for line in lines {
                 super::vr_log::line(&line);
             }
         }
@@ -5500,6 +5542,20 @@ impl Drag {
     }
 }
 
+/// The list a sheet's trackpad scrolls, by its name for `vr-test.log`: none on a page with no list.
+fn list_surface(sheet: Sheet) -> Option<Surface> {
+    let surface = match sheet {
+        Sheet::Pictures => Surface::Pictures,
+        Sheet::Instances => Surface::Instances,
+        Sheet::Results => Surface::Results,
+        Sheet::VideoHistory => Surface::VideoHistory,
+        Sheet::AvatarGun => Surface::AvatarGun,
+        Sheet::Talk => Surface::Talk,
+        _ => return None,
+    };
+    panels::scrolls(sheet).then_some(surface)
+}
+
 /// A frame of a list let go: where it is `x`, how fast it goes `v`, and where its wheel sent it `to`, from nought to `max`.
 /// Thrown, it slows, runs past its end and is pulled back, without going beyond it the other way. With no give, it stops
 /// there.
@@ -5542,18 +5598,11 @@ fn scroll_step(mut x: f32, mut v: f32, mut to: f32, max: f32, dt: f32, elastic: 
                 break;
             }
         } else {
-            let end = end_then(x);
-            let outside = x < 0.0;
-            // Apple's: a critically damped spring, past it in proportion to its speed and home in about half a second.
-            (x, v) = elastic::spring(x, v, end, h);
-            // Back at its end: it rests there. Flung back in through it (a spring from rest, or going out, never crosses its end), it goes on into the list as a throw,
-            // as on an iPhone: let go moving inwards, a list does not stop dead at its end.
-            if (x >= end) == outside {
-                x = end;
-                if v.abs() < 30.0 {
-                    v = 0.0;
-                    break;
-                }
+            // Apple's: a critically damped spring, past it in proportion to its speed and home in about half a second; flung back in through its end, on into the list
+            // as a throw (every list's spring: [`elastic::home`]).
+            (x, v) = elastic::home(x, v, max, h);
+            if within(x) && v == 0.0 {
+                break;
             }
         }
     }

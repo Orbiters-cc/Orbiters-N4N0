@@ -375,7 +375,8 @@ fn run(opts: &Opts) -> anyhow::Result<()> {
     let token = std::fs::read_to_string(opt(opts, "token-file")?)?;
     let ctx = Ctx { env: opt(opts, "env")?.to_string(), member: opt(opts, "member")?.parse()? };
     let name = opt(opts, "name")?.to_string();
-    let file = dir.join("device.bin");
+    // Named as the app's devices files (`devices-v2-*.bin`): the Linux store choice reads their first line (review K04).
+    let file = dir.join("devices-v2-peer.bin");
     let kept: Option<(Kept, keystore::Seen)> = keystore::read(&*store, &file, LABEL)?;
     let seen = Arc::new(Mutex::new(kept.as_ref().map(|k| k.1)));
     let (key, state) = match kept.map(|k| k.0) {

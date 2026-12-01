@@ -338,6 +338,9 @@ pub(crate) struct Inner {
     pub(crate) cost: Arc<dyn NetworkCost>,
     pub(crate) handlers: Handlers,
     pub(crate) lookup: MemoryLookup,
+    /// The devices this one's LAN discovery found (their tag verified), and when: announcements stay inside the local network,
+    /// so such a device is "on your network" whichever address the path took (a router can hairpin a public one).
+    pub(crate) on_lan: Mutex<HashMap<DeviceId, Instant>>,
     pub(crate) conns: Mutex<HashMap<DeviceId, Vec<Live>>>,
     usage: Mutex<HashMap<DeviceId, PeerUse>>,
     /// When `reach_all` last tried a device it could not reach.
@@ -471,6 +474,7 @@ impl Link {
             cost,
             handlers,
             lookup,
+            on_lan: Mutex::default(),
             conns: Mutex::default(),
             usage: Mutex::default(),
             tried: Mutex::default(),
@@ -1062,6 +1066,14 @@ fn same_network(ip: std::net::IpAddr, own: &[std::net::IpAddr]) -> bool {
     own.iter().any(|o| matches!(o, std::net::IpAddr::V6(m) if !m.is_loopback() && !m.is_unicast_link_local() && prefix(m) == prefix(&v6)))
 }
 
+/// A device found by LAN discovery counts as on this network this long after.
+const LAN_SEEN_FOR: Duration = Duration::from_secs(15 * 60);
+
+/// Whether a direct path to a device is "on your network": its address says so, or LAN discovery found the device.
+fn path_is_lan(ip: std::net::IpAddr, own: &[std::net::IpAddr], found_on_lan: bool) -> bool {
+    found_on_lan || same_network(ip, own)
+}
+
 /// This computer's own addresses (asked when a path changes; none when the system does not say), and those the endpoint knows
 /// itself by (its public address as the others see it among them).
 fn own_addresses(inner: Option<&Inner>) -> Vec<std::net::IpAddr> {
@@ -1091,7 +1103,11 @@ async fn follow_paths(inner: std::sync::Weak<Inner>, conn: Connection) {
             let rtt_ms = p.rtt().as_millis().min(u32::MAX as u128) as u32;
             if p.is_ip() {
                 let lan = match p.remote_addr() {
-                    TransportAddr::Ip(a) => same_network(a.ip(), &own_addresses(inner.upgrade().as_deref())),
+                    TransportAddr::Ip(a) => {
+                        let i = inner.upgrade();
+                        let found = i.as_ref().is_some_and(|i| i.on_lan.lock().unwrap_or_else(|e| e.into_inner()).get(&peer).is_some_and(|t| t.elapsed() < LAN_SEEN_FOR));
+                        path_is_lan(a.ip(), &own_addresses(i.as_deref()), found)
+                    }
                     _ => false,
                 };
                 PeerPath::Direct { rtt_ms, lan }
@@ -1133,6 +1149,8 @@ mod network_tests {
         let behind = [own.as_slice(), &[ip("198.51.100.7")]].concat();
         assert!(same_network(ip("198.51.100.7"), &behind) && same_network(ip("::ffff:198.51.100.7"), &behind));
         assert!(!same_network(ip("198.51.100.8"), &behind));
+        // Found on this network by LAN discovery: on it, whatever address the path took (a hairpinned public one).
+        assert!(super::path_is_lan(ip("198.51.100.8"), &own, true) && !super::path_is_lan(ip("198.51.100.8"), &own, false));
         assert!(!same_network(ip("2001:db8:916:3da0::9"), &[ip("fe80::1"), ip("::1")]), "only global own addresses count");
     }
 }

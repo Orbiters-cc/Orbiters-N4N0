@@ -2604,6 +2604,7 @@ impl Controller {
         }
         let weak = Arc::downgrade(self);
         let mine = stop.clone();
+        let host_user = user.clone();
         let spawned = std::thread::Builder::new().name("vrchat-pipeline".into()).spawn(move || {
             let ended = orbiters_core::pipeline::run(
                 &stop,
@@ -2614,7 +2615,7 @@ impl Controller {
                         ctl.launcher_message_of(&stop, message);
                         // The member's other devices that follow this one's events get it too (sync 1130 S).
                         if !stop.load(Ordering::Acquire) {
-                            ctl.vrchat_forward(message);
+                            ctl.vrchat_forward(&host_user, message);
                         }
                     }
                 },
@@ -2655,10 +2656,12 @@ impl Controller {
         }
         let was_down = rt.following.pipeline_down.map(|t| t.elapsed());
         rt.following.pipeline_up = up;
+        // Whose events these are (each event says its account: S11).
+        let whose = rt.pipeline_by.as_ref().map(|b| b.user.clone()).unwrap_or_default();
         if !up {
             rt.following.pipeline_down.get_or_insert_with(Instant::now);
             drop(rt);
-            self.vrchat_forward_up(false, false);
+            self.vrchat_forward_up(&whose, false, false);
             return;
         }
         rt.following.pipeline_down = None;
@@ -2672,7 +2675,7 @@ impl Controller {
         }
         drop(rt);
         // Followers of this device's events hear it too, and read again what it missed (sync 1130 S).
-        self.vrchat_forward_up(up, was_down.is_some_and(|d| d > MISSED_AFTER));
+        self.vrchat_forward_up(&whose, up, was_down.is_some_and(|d| d > MISSED_AFTER));
         if read_now || was_down.is_some_and(|d| d > MISSED_AFTER) {
             self.rests.wake("launcher");
         }

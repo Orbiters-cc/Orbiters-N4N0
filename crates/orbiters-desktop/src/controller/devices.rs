@@ -244,6 +244,8 @@ pub(super) struct Runtime {
     told: Vec<String>,
     /// The current actor's VRChat share (sync 1130 S), while its direct link runs.
     pub(super) share: Option<Arc<super::vrchat_devices::Share>>,
+    /// The VRChat notifications already told on this device (sync 1130 S, S17): the account they are of, their ids.
+    pub(super) arrivals: Option<(String, std::collections::BTreeSet<String>)>,
 }
 
 /// The service's HTTPS way to `/n4n0/devices`, with the member's credential.
@@ -469,6 +471,9 @@ pub(super) struct Actor {
     direct: Option<crate::device_link::AccountLink>,
     /// VRChat across the member's devices (sync 1130 S): made with the link, ended with it.
     share: Option<Arc<super::vrchat_devices::Share>>,
+    /// When the verified log was last read from Orbiters with success (sync 1130 S: a session leaves only to a roster this
+    /// fresh, S01).
+    synced_at: Option<std::time::Instant>,
     /// Set when this actor is retired: its connection refuses every call (shared with its handle and its connection).
     fence: Arc<AtomicBool>,
     /// The identity epoch it was started under: once the service signs in someone else, it is not current any more (B1).
@@ -505,7 +510,7 @@ impl Actor {
         let unsaved = Arc::new(AtomicBool::new(false));
         let mut engine = Engine::new(ctx, DeviceKey::from_bytes(&key.to_bytes()), file.state);
         engine.set_journal(journal(account.clone(), key, intents.clone(), unsaved.clone()));
-        Self { ctl, account, generation, engine, link, make_link, intents, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, share: None, fence, epoch, inventory: None, held_back: 0, #[cfg(test)] skew: 0 }
+        Self { ctl, account, generation, engine, link, make_link, intents, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, share: None, synced_at: None, fence, epoch, inventory: None, held_back: 0, #[cfg(test)] skew: 0 }
     }
 
     /// Whether this actor is the account's current one: not retired, the identity it started under still signed in, its
@@ -574,7 +579,8 @@ impl Actor {
                 let wake = Box::new(move || {
                     let _ = tx.locked().send(Msg::Sync);
                 });
-                super::vrchat_devices::Share::new(&self.ctl, &self.account, self.generation, self.fence.clone(), self.epoch, self.engine.id(), self.engine.ctx.clone(), wake)
+                let genesis = self.engine.st.chain.as_ref().map(|c| c.genesis);
+                super::vrchat_devices::Share::new(&self.ctl, &self.account, self.generation, self.fence.clone(), self.epoch, self.engine.id(), self.engine.ctx.clone(), genesis, wake)
             };
             let tx = Mutex::new(tx);
             let wake: crate::device_link::Wake = Arc::new(move |m| {
@@ -582,7 +588,7 @@ impl Actor {
             });
             self.direct = crate::device_link::AccountLink::start(&self.engine, wake, share.handlers());
             if let Some(direct) = &self.direct {
-                share.attach(direct.background(), direct.watch());
+                share.attach(direct.background(), direct.watch(), direct.relays_off());
                 self.share = Some(share.clone());
                 let mut rt = self.ctl.devices.locked();
                 let before = rt.actor.as_ref().is_some_and(|h| h.generation == self.generation).then(|| rt.share.replace(share)).flatten();
@@ -608,9 +614,20 @@ impl Actor {
         };
         let me = self.engine.id();
         let names = self.names();
-        let roster = self.engine.roster().into_iter().filter(|d| *d != me).map(|d| (d, names.get(&d.to_string()).map(|(n, _)| n.clone()).unwrap_or_default())).collect();
+        let roster = self
+            .engine
+            .roster()
+            .into_iter()
+            .filter(|d| *d != me)
+            .map(|d| {
+                let (name, platform) = names.get(&d.to_string()).cloned().unwrap_or_default();
+                (d, super::vrchat_devices::Peer { name: super::vrchat_devices::clean_name(&name), platform })
+            })
+            .collect();
         let link_runs = self.direct.is_some();
-        share.turn(super::vrchat_devices::TurnOf { engine: &mut self.engine, server: &mut *self.link, now, link_runs, roster });
+        // The roster counts as verified only while this device is a member that read the log this turn or lately.
+        let verified = self.synced_at.filter(|_| self.engine.ready());
+        share.turn(super::vrchat_devices::TurnOf { engine: &mut self.engine, server: &mut *self.link, now, link_runs, verified, roster });
         if !link_runs {
             self.share = None;
             self.ctl.devices_drop_share(self.generation);
@@ -788,6 +805,7 @@ impl Actor {
             Ok(()) => {
                 self.failures = 0;
                 self.unreachable = false;
+                self.synced_at = Some(std::time::Instant::now());
             }
             Err(Fail::Unreachable) => {
                 self.failures += 1;
@@ -1054,9 +1072,9 @@ impl Actor {
                 Action::Leave => e.leave(link, now),
                 Action::AnswerReset { accept, genesis } => hash_of(genesis).ok_or(Fail::Refused("bad_request".into())).and_then(|g| e.answer_reset(link, *accept, &g)),
                 Action::Forget | Action::Rename(_) | Action::Retry => Ok(()),
-                Action::VrchatAnswer { device, consent } => {
-                    if let Some(share) = &self.share {
-                        share.answer(device, *consent);
+                Action::VrchatAnswer { question, consent } => {
+                    if let (Some(share), Ok(id)) = (&self.share, question.parse::<u64>()) {
+                        share.answer(id, *consent);
                     }
                     Ok(())
                 }
@@ -1170,10 +1188,13 @@ impl Actor {
     fn status(&mut self) -> Status {
         let now = self.now();
         let names = self.names();
-        let (vrchat_asks, vrchat_always) = self.share.as_ref().map(|s| s.view()).unwrap_or_default();
+        let (vrchat_asks, vrchat_always, vrchat_blocked) = self.share.as_ref().map(|s| s.view()).unwrap_or_default();
         let e = &mut self.engine;
         let me = e.id();
-        let name_of_id = |id: &DeviceId| names.get(&id.to_string()).map(|(n, _)| n.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| id.to_string()[..6].to_string());
+        // A device's name as it chose it is its own text: cleaned, and shown with its key's code (sync 1130 S, S03).
+        let name_of_id = |id: &DeviceId| names.get(&id.to_string()).map(|(n, _)| super::vrchat_devices::clean_name(n)).filter(|n| !n.is_empty()).unwrap_or_else(|| super::vrchat_devices::code_of(id));
+        let roster_names: Vec<(DeviceId, String)> = e.roster().into_iter().map(|d| (d, if d == me { name_of(&self.ctl.view().settings.devices.name) } else { name_of_id(&d) })).collect();
+        let look_alike = |id: &DeviceId, name: &str| roster_names.iter().any(|(other, n)| other != id && super::vrchat_devices::look_alike(n, name));
         let state = if self.capable == Some(false) {
             State::Absent
         } else if self.unreachable && e.st.chain.is_none() {
@@ -1198,7 +1219,9 @@ impl Actor {
                 name: name_of_id(&d),
                 platform: names.get(&d.to_string()).map(|(_, p)| p.clone()).unwrap_or_default(),
                 link: self.direct.as_ref().and_then(|l| l.line(&d)),
-                vrchat_always: vrchat_always.contains(&d.to_string()),
+                vrchat_always: vrchat_always.iter().any(|(device, _)| *device == d.to_string()),
+                code: super::vrchat_devices::code_of(&d),
+                look_alike: look_alike(&d, &name_of_id(&d)),
             })
             .collect();
         let joining = e.st.pairings.iter().rev().find(|p| p.role == Role::New && !p.done).map(|p| Joining { sid: b64(&p.sid), approver: p.approver.map(|a| name_of_id(&a)), code: p.code(), confirmed: p.pressed, broken: p.broken });
@@ -1237,11 +1260,22 @@ impl Actor {
             held_back: self.held_back,
             vrchat_asks: vrchat_asks
                 .into_iter()
-                .filter_map(|id| {
-                    let d = id.parse::<DeviceId>().ok()?;
-                    Some(crate::devices::VrchatAsk { name: name_of_id(&d), id })
+                .filter_map(|q| {
+                    let d = q.device.parse::<DeviceId>().ok()?;
+                    let name = name_of_id(&d);
+                    Some(crate::devices::VrchatAsk {
+                        question: q.id.to_string(),
+                        id: q.device.clone(),
+                        code: super::vrchat_devices::code_of(&d),
+                        platform: names.get(&q.device).map(|(_, p)| p.clone()).unwrap_or_default(),
+                        look_alike: look_alike(&d, &name),
+                        name,
+                        account: super::vrchat_devices::clean_name(&q.user_name),
+                    })
                 })
                 .collect(),
+            this_code: super::vrchat_devices::code_of(&me),
+            vrchat_blocked,
         }
     }
 }
@@ -1480,13 +1514,6 @@ impl Controller {
         account_of(&self.view()).map(|(a, _)| a)
     }
 
-    /// The device key's id of the account signed in now, as its file keeps it (none: no file, or not read yet).
-    pub(super) fn devices_device(&self) -> Option<String> {
-        let account = self.devices_account()?;
-        let file = read_file(&account).ok()??;
-        key_of(&file.key).map(|k| k.id().to_string())
-    }
-
     /// The VRChat share of the actor of `generation` ends (its link ended, or the actor did).
     pub(super) fn devices_drop_share(&self, generation: u64) {
         let share = {
@@ -1495,6 +1522,16 @@ impl Controller {
         };
         // Dropped outside the lock (its end opens the launcher's own pipeline again).
         drop(share);
+    }
+
+    /// The Orbiters account, this device's key and the devices' log's genesis, from the account's file (a sign-out with the link
+    /// off, sync 1130 S): none when there is no file or it cannot be read.
+    pub(super) fn devices_vrchat_scope(&self) -> Option<(String, String, String)> {
+        let account = self.devices_account()?;
+        let file = read_file(&account).ok()??;
+        let key = key_of(&file.key)?;
+        let genesis = file.state.chain.as_ref().map(|c| b64(&c.genesis)).unwrap_or_default();
+        Some((account, key.id().to_string(), genesis))
     }
 
     /// The current actor's VRChat share (sync 1130 S), while its link runs.

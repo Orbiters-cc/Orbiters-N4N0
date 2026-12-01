@@ -974,6 +974,10 @@ impl Controller {
         }
         // My devices: invites that arrived here go to the member's other devices.
         self.devices_observe(&previous, &s);
+        // VRChat across devices (sync 1130 S): an invite, a request or a boop told once on this device.
+        if !orbiters_core::slice::Slice::same(&previous.launcher, &s.launcher) {
+            self.vrchat_arrivals(&s);
+        }
     }
 
     pub(crate) fn update<R>(&self, f: impl FnOnce(&mut Snapshot) -> R) -> R {

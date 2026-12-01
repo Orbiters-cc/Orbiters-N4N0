@@ -56,6 +56,12 @@ pub struct Status {
     /// Devices asking to use this one's VRChat sign-in, waiting for the person (sync 1130 S).
     #[serde(default)]
     pub vrchat_asks: Vec<VrchatAsk>,
+    /// This device's key's code, as the others show it (sync 1130 S).
+    #[serde(default)]
+    pub this_code: String,
+    /// A change of what other devices may use could not be kept: none gets this device's VRChat sign-in until it is.
+    #[serde(default)]
+    pub vrchat_blocked: bool,
 }
 
 /// A change not sent: its kind (`dismissed`, `invite`, `alert`, `device`, `link`, `dial`) and the server's reason.
@@ -103,6 +109,12 @@ pub struct Shown {
     /// It may use this device's VRChat sign-in without asking ("Always", sync 1130 S).
     #[serde(default)]
     pub vrchat_always: bool,
+    /// The code of its key (sync 1130 S): shown beside its name, and on that device as its own.
+    #[serde(default)]
+    pub code: String,
+    /// Another of the member's devices has a name that looks the same.
+    #[serde(default)]
+    pub look_alike: bool,
 }
 
 /// This device's own pairing, as the new device.
@@ -189,8 +201,9 @@ pub enum Action {
     Forget,
     Rename(String),
     Retry,
-    /// The person's answer to a device asking to use this one's VRChat sign-in (sync 1130 S): its id and the answer.
-    VrchatAnswer { device: String, consent: Consent },
+    /// The person's answer to the question shown (sync 1130 S): its id (one device's one request, for one VRChat account), and
+    /// the answer. A press made on an older question answers nothing.
+    VrchatAnswer { question: String, consent: Consent },
     /// "Always" taken back for a device: it is asked again next time.
     VrchatStop(String),
 }
@@ -206,8 +219,18 @@ pub enum Consent {
 /// A device asking to use this one's VRChat sign-in, waiting for the person (sync 1130 S).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VrchatAsk {
+    /// The question's id: what the answer names.
+    pub question: String,
+    /// The asking device's id.
     pub id: String,
+    /// Its name (its own text, cleaned), platform and the code of its key (shown on that device too).
     pub name: String,
+    pub platform: String,
+    pub code: String,
+    /// Another of the member's devices has a name that looks the same.
+    pub look_alike: bool,
+    /// The VRChat account it would get (its display name).
+    pub account: String,
 }
 
 /// This computer's kind, as the API names it.

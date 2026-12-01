@@ -61,6 +61,12 @@ fn asks(d: &Dev) -> Vec<String> {
     d.status().vrchat_asks.iter().map(|a| a.id.clone()).collect()
 }
 
+/// The person on `d` answers the question shown (the first one).
+fn answer(d: &mut Dev, consent: Consent) {
+    let question = d.status().vrchat_asks.first().expect("a question is up").question.clone();
+    d.press(Action::VrchatAnswer { question, consent });
+}
+
 fn hand_outs(sent: &Arc<Mutex<Vec<Sent>>>) -> usize {
     sent.lock().unwrap().iter().filter(|s| s.url.ends_with("/auth/user")).count()
 }
@@ -126,7 +132,7 @@ fn a_device_without_a_session_gets_the_other_s_once_the_person_there_allows_it()
     let told = crate::system_notice::take_shown();
     assert!(told.iter().any(|(title, _)| title.starts_with("Let ") && title.ends_with("use your VRChat sign-in?")), "{told:?}");
     // Always: b gets a's session (the account it last had), shared on both; a remembers b.
-    a.press(Action::VrchatAnswer { device: b_id.clone(), consent: Consent::Always });
+    answer(&mut a, Consent::Always);
     until(&mut a, &mut b, "b signed in with a's session", |_, b| user_of(b).is_some());
     assert_eq!(user_of(&b).as_deref(), Some(VRCHAT));
     until(&mut a, &mut b, "both say the session is shared", |a, b| a.ctl.view().vrchat_login.shared && b.ctl.view().vrchat_login.shared);
@@ -157,7 +163,7 @@ fn the_account_asked_for_and_a_giver_whose_session_ended_give_nothing() {
     let b_id = b.actor.engine.id().to_string();
     until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
     *who.lock().unwrap() = None;
-    a.press(Action::VrchatAnswer { device: b_id, consent: Consent::Always });
+    answer(&mut a, Consent::Always);
     never(&mut a, &mut b, Duration::from_secs(4), "a session VRChat ended is given", |_, b| user_of(b).is_some());
     assert!(hand_outs(&a_sent) >= 1, "a looked before giving");
     assert!(a.ctl.vrchat_session().is_none(), "and its own session ended with it");
@@ -175,7 +181,7 @@ fn signing_out_here_only_keeps_the_others_signed_in_and_stops_asking() {
     let b_sent = signed_out(&b, VRCHAT, &who);
     let b_id = b.actor.engine.id().to_string();
     until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
-    a.press(Action::VrchatAnswer { device: b_id, consent: Consent::Always });
+    answer(&mut a, Consent::Always);
     until(&mut a, &mut b, "b signed in", |_, b| user_of(b).is_some() && b.ctl.view().vrchat_login.shared);
     // Here only: b forgets it, VRChat is not told, a stays signed in, and b does not take it back by itself.
     b.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOutHere);
@@ -186,7 +192,7 @@ fn signing_out_here_only_keeps_the_others_signed_in_and_stops_asking() {
     never(&mut a, &mut b, Duration::from_secs(3), "b takes the session back after signing out here", |_, b| user_of(b).is_some());
     assert_eq!(hand_outs(&a_sent), given, "b did not even ask");
     // Everywhere, from a: VRChat is told (it ends the session on every device holding it).
-    a.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOut);
+    a.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOutEverywhere);
     until(&mut a, &mut b, "a signed out", |a, _| user_of(a).is_none() && !a.ctl.view().vrchat_login.busy);
     assert!(a_sent.lock().unwrap().iter().any(|s| s.url.ends_with("/logout") && s.method == "PUT"), "VRChat told");
 }
@@ -216,11 +222,12 @@ fn one_device_holds_the_events_and_the_other_gets_them_once() {
     assert!(follower.ctl.vrchat_following(VRCHAT));
     // The host's pipeline says the friend came online: the follower's list follows it.
     let message = json!({"type": "friend-online", "content": json!({"userId": friend, "location": "private", "platform": "standalonewindows", "user": {"id": friend, "displayName": "Nova", "status": "active"}}).to_string()}).to_string();
+    // Sent once: delivered (acknowledged), not repeated until it shows (S12).
+    host.ctl.vrchat_forward(VRCHAT, &message);
     let start = Instant::now();
     while follower.ctl.view().launcher.friend(friend).map(|f| f.presence) != Some(orbiters_core::launcher::Presence::InGame) {
-        assert!(start.elapsed() < Duration::from_secs(10), "the follower never got the host's message");
-        host.ctl.vrchat_forward(&message);
-        std::thread::sleep(Duration::from_millis(100));
+        assert!(start.elapsed() < Duration::from_secs(10), "the follower never got the host's one message");
+        std::thread::sleep(Duration::from_millis(50));
     }
     // A turn before each call goes through the host (its limiter); the follower's own is not the only one.
     let share = follower.ctl.devices_share().unwrap();
@@ -241,7 +248,7 @@ fn an_account_switch_in_the_middle_takes_nothing_under_the_new_account() {
     until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
     // b's Orbiters account changes before a's person answers: b's actor is not current any more.
     b.ctl.sign_in_for_test("77");
-    a.press(Action::VrchatAnswer { device: b_id, consent: Consent::Always });
+    answer(&mut a, Consent::Always);
     never(&mut a, &mut b, Duration::from_secs(4), "a session taken under another Orbiters account", |_, b| user_of(b).is_some());
     assert_eq!(hand_outs(&a_sent), 0, "nothing given to a device whose account changed");
 }
@@ -255,10 +262,12 @@ fn a_device_removed_in_the_middle_loses_its_question_and_gets_nothing() {
     signed_out(&b, VRCHAT, &who);
     let b_id = b.actor.engine.id().to_string();
     until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
+    let question = a.status().vrchat_asks[0].question.clone();
     a.press(Action::Remove(b_id.clone()));
     a.pump();
     assert!(asks(&a).is_empty(), "the question of a removed device goes");
-    a.press(Action::VrchatAnswer { device: b_id, consent: Consent::Always });
+    // A press made on the question shown before answers nothing.
+    a.press(Action::VrchatAnswer { question, consent: Consent::Always });
     never(&mut a, &mut b, Duration::from_secs(3), "a removed device gets the session", |_, b| user_of(b).is_some());
     assert_eq!(hand_outs(&a_sent), 0);
     assert!(a.status().devices.iter().all(|d| !d.vrchat_always));
@@ -281,12 +290,12 @@ fn always_holds_through_a_crash_and_a_link_that_went_away() {
     switches_on(&a);
     until(&mut a, &mut b, "a's link back", |a, _| a.ctl.devices_share().is_some());
     until(&mut a, &mut b, "a asks its person again", |a, _| asks(a) == [b_id.clone()]);
-    a.press(Action::VrchatAnswer { device: b_id.clone(), consent: Consent::Always });
+    answer(&mut a, Consent::Always);
     until(&mut a, &mut b, "b signed in", |_, b| user_of(b).is_some());
     // The session ends on b; asked again, a gives it without asking its person (Always is kept), after a's link came back again.
     b.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOutHere);
     until(&mut a, &mut b, "b signed out", |_, b| user_of(b).is_none() && !b.ctl.view().vrchat_login.busy);
-    b.ctl.vrchat_asks_others(true);
+    b.ctl.vrchat_allow_asks(b.ctl.vrchat_devices_scope().as_ref());
     a.ctl.update(|s| s.settings.experimental.device_link = false);
     a.pump();
     switches_on(&a);
@@ -348,8 +357,379 @@ fn a_follower_whose_account_changed_applies_nothing_of_the_host() {
     follower.ctl.sign_in_for_test("77");
     let message = json!({"type": "friend-online", "content": json!({"userId": "usr_x", "location": "private"}).to_string()}).to_string();
     for _ in 0..20 {
-        host.ctl.vrchat_forward(&message);
+        host.ctl.vrchat_forward(VRCHAT, &message);
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert_eq!(share.seen_for_tests(), 0, "a message applied under another account");
+    assert_eq!(share.position_for_tests(), None, "a batch taken under another account");
+}
+
+// ---- Review round (REVIEW-S.md): each scenario, end to end -------------------------------------------------------------------
+
+/// A made-up VRChat whose look at who is signed in takes 1.5 s while `slow` is set (and counts how often it began).
+fn vrchat_slow(who: Arc<Mutex<Option<&'static str>>>, slow: Arc<AtomicBool>, began: Arc<std::sync::atomic::AtomicUsize>) -> Arc<dyn Fn(&Sent) -> Routed + Send + Sync> {
+    let inner = vrchat(who);
+    Arc::new(move |s: &Sent| {
+        if s.url.ends_with("/auth/user") && slow.load(Ordering::SeqCst) {
+            began.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        inner(s)
+    })
+}
+
+/// b holds a's session (Always), then signs out here and asks again (as after its session ended).
+fn always_then_signed_out_here(a: &mut Dev, b: &mut Dev, who: &Arc<Mutex<Option<&'static str>>>) {
+    always_then(a, b, who, |_, _| {});
+}
+
+/// [`always_then_signed_out_here`], with `meanwhile` done before b asks again.
+fn always_then(a: &mut Dev, b: &mut Dev, who: &Arc<Mutex<Option<&'static str>>>, meanwhile: impl FnOnce(&mut Dev, &mut Dev)) {
+    let b_id = b.actor.engine.id().to_string();
+    until(a, b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
+    answer(a, Consent::Always);
+    until(a, b, "b signed in", |_, b| user_of(b).is_some());
+    b.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOutHere);
+    until(a, b, "b signed out", |_, b| user_of(b).is_none() && !b.ctl.view().vrchat_login.busy);
+    meanwhile(a, b);
+    signed_out(b, VRCHAT, who);
+    b.ctl.vrchat_allow_asks(b.ctl.vrchat_devices_scope().as_ref());
+}
+
+/// S01: a giver that cannot verify its devices with Orbiters right now gives nothing, Always or not; once it can, it gives.
+#[test]
+fn a_giver_that_cannot_verify_its_devices_with_orbiters_gives_nothing() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    signed_out(&b, VRCHAT, &who);
+    // Orbiters out of reach for a, and its last verification grown old, before b asks again: fail closed.
+    always_then(&mut a, &mut b, &who, |a, b| {
+        a.down.store(true, Ordering::SeqCst);
+        never(a, b, Duration::from_secs(3), "-", |_, _| false);
+    });
+    never(&mut a, &mut b, Duration::from_secs(6), "a session given on a roster not verified with Orbiters", |_, b| user_of(b).is_some());
+    a.down.store(false, Ordering::SeqCst);
+    until(&mut a, &mut b, "given once a's devices are verified again", |_, b| user_of(b).is_some());
+}
+
+/// S02: "This time" answered for one VRChat account gives nothing of another the giver switched to meanwhile; the device is
+/// asked again for that one.
+#[test]
+fn this_time_is_for_that_request_and_that_vrchat_account_only() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    let other = Arc::new(Mutex::new(Some("usr_other")));
+    signed_in(&a, &who);
+    // b had no account before: the giver's is fine, but only the one the person was asked about.
+    b.ctl.test_vrchat_for_member(None, vrchat(who.clone()));
+    let b_id = b.actor.engine.id().to_string();
+    until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
+    assert!(a.status().vrchat_asks[0].account == "Pebble");
+    // a switches to another VRChat account, then its person answers the question shown (about the first one).
+    let a_sent = a.ctl.test_vrchat_for_member(Some("usr_other"), vrchat(other.clone()));
+    answer(&mut a, Consent::ThisTime);
+    never(&mut a, &mut b, Duration::from_secs(4), "another account's session given on a This time", |_, b| user_of(b).is_some());
+    assert_eq!(hand_outs(&a_sent), 0, "not even looked at");
+    until(&mut a, &mut b, "asked again, for the other account", |a, _| asks(a) == [b_id.clone()]);
+}
+
+/// S03: two devices with the same name: each question and row carries the code of its key, which each device shows as its
+/// own, and the look-alike is said; answering one device's question gives nothing to the other.
+#[test]
+fn two_devices_with_the_same_name_are_told_apart_by_their_codes() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let mut c = Dev::new(&srv);
+    join(&mut a, &mut c, false);
+    for d in [&a, &b, &c] {
+        switches_on(d);
+        d.ctl.update(|s| s.settings.devices.name = "Desk PC".into());
+    }
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    signed_out(&b, VRCHAT, &who);
+    signed_out(&c, VRCHAT, &who);
+    let start = Instant::now();
+    while a.status().vrchat_asks.len() < 2 {
+        assert!(start.elapsed() < Duration::from_secs(30), "both ask: {:?}", a.status().vrchat_asks);
+        for d in [&mut a, &mut b, &mut c] {
+            d.pump();
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let status = a.status();
+    let (b_code, c_code) = (b.status().this_code, c.status().this_code);
+    assert_ne!(b_code, c_code);
+    assert!(status.vrchat_asks.iter().all(|q| q.look_alike && (q.code == b_code || q.code == c_code)));
+    assert!(status.devices.iter().all(|d| d.look_alike && !d.code.is_empty()));
+    // The person answers b's question (found by its code), not c's.
+    let question = status.vrchat_asks.iter().find(|q| q.code == b_code).unwrap().question.clone();
+    a.press(Action::VrchatAnswer { question, consent: Consent::Always });
+    let start = Instant::now();
+    while user_of(&b).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(30), "b signed in");
+        for d in [&mut a, &mut b, &mut c] {
+            d.pump();
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert!(user_of(&c).is_none(), "c got nothing of b's answer");
+}
+
+/// S05: taking Always back while the giver's VRChat look is under way gives nothing.
+#[test]
+fn taking_always_back_during_validation_gives_nothing() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    let (slow, began) = (Arc::new(AtomicBool::new(false)), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+    a.ctl.test_vrchat_for_member(Some(VRCHAT), vrchat_slow(who.clone(), slow.clone(), began.clone()));
+    signed_out(&b, VRCHAT, &who);
+    always_then_signed_out_here(&mut a, &mut b, &who);
+    slow.store(true, Ordering::SeqCst);
+    let b_id = b.actor.engine.id().to_string();
+    until(&mut a, &mut b, "a's look under way", |_, _| began.load(Ordering::SeqCst) > 0);
+    a.press(Action::VrchatStop(b_id));
+    slow.store(false, Ordering::SeqCst);
+    never(&mut a, &mut b, Duration::from_secs(4), "a session given after Always was taken back", |_, b| user_of(b).is_some());
+}
+
+/// Rule 3: the giver's Orbiters account changes while its VRChat look is under way: nothing leaves.
+#[test]
+fn a_giver_whose_account_changes_during_validation_gives_nothing() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    let (slow, began) = (Arc::new(AtomicBool::new(false)), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+    a.ctl.test_vrchat_for_member(Some(VRCHAT), vrchat_slow(who.clone(), slow.clone(), began.clone()));
+    signed_out(&b, VRCHAT, &who);
+    always_then_signed_out_here(&mut a, &mut b, &who);
+    slow.store(true, Ordering::SeqCst);
+    until(&mut a, &mut b, "a's look under way", |_, _| began.load(Ordering::SeqCst) > 0);
+    a.ctl.sign_in_for_test("78");
+    never(&mut a, &mut b, Duration::from_secs(4), "a session given under an account that changed", |_, b| user_of(b).is_some());
+}
+
+/// S06: a revocation the disk refuses still holds at once, and nothing is given to anyone until it is kept.
+#[test]
+fn a_revocation_that_cannot_be_kept_blocks_every_hand_over() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    let a_sent = signed_in(&a, &who);
+    signed_out(&b, VRCHAT, &who);
+    always_then_signed_out_here(&mut a, &mut b, &who);
+    let a_key = a.actor.engine.id().to_string();
+    crate::controller::vrchat_devices::FAIL_KEPT.lock().unwrap().insert(a_key.clone());
+    let given = hand_outs(&a_sent);
+    a.press(Action::VrchatStop(b.actor.engine.id().to_string()));
+    assert!(a.status().vrchat_blocked && a.status().devices.iter().all(|d| !d.vrchat_always));
+    never(&mut a, &mut b, Duration::from_secs(3), "a session given while a revocation is not kept", |_, b| user_of(b).is_some());
+    assert_eq!(hand_outs(&a_sent), given);
+    crate::controller::vrchat_devices::FAIL_KEPT.lock().unwrap().remove(&a_key);
+    until(&mut a, &mut b, "kept at last, and the device is asked about again", |a, _| !a.status().vrchat_blocked && !asks(a).is_empty());
+}
+
+/// S06: an Always the disk refuses gives nothing.
+#[test]
+fn an_always_that_cannot_be_kept_gives_nothing() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    let a_sent = signed_in(&a, &who);
+    signed_out(&b, VRCHAT, &who);
+    let b_id = b.actor.engine.id().to_string();
+    until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
+    let a_key = a.actor.engine.id().to_string();
+    crate::controller::vrchat_devices::FAIL_KEPT.lock().unwrap().insert(a_key.clone());
+    answer(&mut a, Consent::Always);
+    never(&mut a, &mut b, Duration::from_secs(3), "a session given on an Always that was not kept", |_, b| user_of(b).is_some());
+    assert_eq!(hand_outs(&a_sent), 0);
+    crate::controller::vrchat_devices::FAIL_KEPT.lock().unwrap().remove(&a_key);
+}
+
+/// S07: with the switch off a sign-out writes nothing of this feature; with it on, "Sign out here only" keeps the refusal
+/// first, and when it cannot, nothing is signed out and the person is told.
+#[test]
+fn a_sign_out_keeps_its_refusal_first_and_writes_nothing_with_the_switch_off() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    signed_out(&b, VRCHAT, &who);
+    let b_id = b.actor.engine.id().to_string();
+    until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
+    answer(&mut a, Consent::Always);
+    until(&mut a, &mut b, "b signed in", |_, b| user_of(b).is_some() && b.ctl.view().vrchat_login.shared);
+    // The disk refuses: not signed out, said.
+    crate::controller::vrchat_devices::FAIL_KEPT.lock().unwrap().insert(b_id.clone());
+    b.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOutHere);
+    until(&mut a, &mut b, "the sign-out refused", |_, b| !b.ctl.view().vrchat_login.busy);
+    assert!(user_of(&b).is_some() && b.ctl.view().vrchat_login.error.is_some());
+    crate::controller::vrchat_devices::FAIL_KEPT.lock().unwrap().remove(&b_id);
+    b.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOutHere);
+    until(&mut a, &mut b, "b signed out", |_, b| user_of(b).is_none() && !b.ctl.view().vrchat_login.busy);
+    assert!(b.ctl.vrchat_asks_refused(b.ctl.vrchat_devices_scope().as_ref()), "kept");
+    // The switch off: a sign-out of a's own writes nothing of this feature.
+    a.ctl.update(|s| s.settings.experimental.vrchat_devices = false);
+    let key = format!("{}/{}", a.actor.account, a.actor.engine.id());
+    let before = crate::controller::vrchat_devices::KEPT.lock().unwrap().get(&key).cloned();
+    a.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOutEverywhere);
+    until(&mut a, &mut b, "a signed out", |a, _| user_of(a).is_none() && !a.ctl.view().vrchat_login.busy);
+    assert_eq!(crate::controller::vrchat_devices::KEPT.lock().unwrap().get(&key).cloned(), before, "nothing written with the switch off");
+}
+
+/// S08: a shared session's status says so at every publish (a waiting state that reset it is put right), and a plain Sign out
+/// of it is refused with what to choose.
+#[test]
+fn a_shared_session_never_offers_a_plain_sign_out() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    signed_out(&b, VRCHAT, &who);
+    let b_id = b.actor.engine.id().to_string();
+    until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
+    answer(&mut a, Consent::Always);
+    until(&mut a, &mut b, "b signed in, shared", |_, b| user_of(b).is_some() && b.ctl.view().vrchat_login.shared);
+    let stamp = b.ctl.vrchat_now().unwrap();
+    b.ctl.publish_login(&stamp, |st, _| st.shared = false);
+    assert!(b.ctl.view().vrchat_login.shared, "the session's own state, not a reset flag");
+    b.ctl.vrchat_command(crate::controller::vrchat_login::Command::SignOut);
+    until(&mut a, &mut b, "the plain sign-out answered", |_, b| !b.ctl.view().vrchat_login.busy);
+    assert!(user_of(&b).is_some(), "still signed in");
+    assert!(b.ctl.view().vrchat_login.error.as_deref().is_some_and(|e| e.contains("Sign out here only")));
+}
+
+/// S10: an approved device not signed in to that VRChat account gets no events and no turns; a follower's reported waits are
+/// capped and rationed, and its turns are its share.
+#[test]
+fn a_hostile_approved_device_gets_no_events_and_cannot_stall_the_host() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    until(&mut a, &mut b, "a hosts its account", |a, _| matches!(role_of(a), Some(Role::Host { .. })));
+    let a_id = a.actor.engine.id();
+    let share = b.ctl.devices_share().unwrap();
+    let call = |kind, body: serde_json::Value| match share.call_for_tests(&a_id, kind, body.to_string().as_bytes()) {
+        Some(orbiters_link::Reply::Ok(b)) => serde_json::from_slice::<serde_json::Value>(&b).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(call(orbiters_link::wire::HOST_EVENTS, json!({ "follow": VRCHAT }))["ok"], false, "not signed in to that account");
+    assert!(call(orbiters_link::wire::RATE_SLOT, json!({ "wait": 3_600_000u64 }))["w"].is_null(), "no follower, no say");
+    // Signed in, it follows; its waits count once a minute and at most a minute; its turns are its share.
+    signed_in(&b, &who);
+    until(&mut a, &mut b, "b follows a", |_, b| matches!(role_of(b), Some(Role::Follow { .. })));
+    call(orbiters_link::wire::RATE_SLOT, json!({ "wait": 3_600_000u64 }));
+    call(orbiters_link::wire::RATE_SLOT, json!({ "wait": 3_600_000u64 }));
+    let wait = orbiters_core::vrchat_api::host_turn("users");
+    assert!(wait <= Duration::from_secs(61), "{wait:?}");
+    let first = call(orbiters_link::wire::RATE_SLOT, json!({ "f": "worlds" }))["w"].as_u64().unwrap();
+    let second = call(orbiters_link::wire::RATE_SLOT, json!({ "f": "worlds" }))["w"].as_u64().unwrap();
+    assert!(second > 0 && second >= first, "{first} then {second}");
+}
+
+/// S11: a host that switches VRChat account ends its subscriptions first: nothing of the new account reaches the old follower.
+#[test]
+fn a_host_that_switches_account_ends_its_subscriptions_first() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    signed_in(&b, &who);
+    for d in [&a, &b] {
+        d.ctl.update(|s| s.launcher.source = Source::SignedIn { user_id: VRCHAT.into(), name: "Pebble".into() });
+    }
+    until(&mut a, &mut b, "one host and one follower", hosting);
+    let (mut host, mut follower) = if matches!(role_of(&a), Some(Role::Host { .. })) { (a, b) } else { (b, a) };
+    follower.ctl.launcher_open_pipeline_for_tests();
+    let other = Arc::new(Mutex::new(Some("usr_other")));
+    host.ctl.test_vrchat_for_member(Some("usr_other"), vrchat(other));
+    until(&mut host, &mut follower, "the host's role for the old account ended", |h, _| !matches!(role_of(h), Some(Role::Host { user, .. }) if user == VRCHAT));
+    assert_eq!(host.ctl.devices_share().unwrap().followers_for_tests(), 0);
+    let at = follower.ctl.devices_share().unwrap().position_for_tests();
+    host.ctl.vrchat_forward("usr_other", &json!({"type": "friend-online", "content": "{}"}).to_string());
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(follower.ctl.devices_share().unwrap().position_for_tests(), at, "nothing of the other account delivered");
+}
+
+/// S12: offline, online and offline again with the same text inside a minute all reach the follower (no payload dedupe), each
+/// delivered once.
+#[test]
+fn successive_presence_changes_all_reach_the_follower() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a, &who);
+    signed_in(&b, &who);
+    for d in [&a, &b] {
+        d.ctl.update(|s| s.launcher.source = Source::SignedIn { user_id: VRCHAT.into(), name: "Pebble".into() });
+    }
+    until(&mut a, &mut b, "one host and one follower", hosting);
+    let (host, follower) = if matches!(role_of(&a), Some(Role::Host { .. })) { (&a, &b) } else { (&b, &a) };
+    let friend = "usr_00000000-0000-4000-8000-0000000000aa";
+    follower.ctl.test_list(orbiters_core::launcher::LauncherState {
+        source: Source::SignedIn { user_id: VRCHAT.into(), name: "Pebble".into() },
+        friends: vec![orbiters_core::launcher_feed::friend(&json!({"id": friend, "displayName": "Nova", "location": "offline"}), false).unwrap()],
+        ..Default::default()
+    });
+    follower.ctl.launcher_open_pipeline_for_tests();
+    let online = json!({"type": "friend-online", "content": json!({"userId": friend, "location": "private", "platform": "standalonewindows", "user": {"id": friend, "displayName": "Nova", "status": "active"}}).to_string()}).to_string();
+    let offline = json!({"type": "friend-offline", "content": json!({"userId": friend}).to_string()}).to_string();
+    let presence = || follower.ctl.view().launcher.friend(friend).map(|f| f.presence);
+    for (message, expect) in [(&online, orbiters_core::launcher::Presence::InGame), (&offline, orbiters_core::launcher::Presence::Offline), (&online, orbiters_core::launcher::Presence::InGame), (&offline, orbiters_core::launcher::Presence::Offline)] {
+        host.ctl.vrchat_forward(VRCHAT, message);
+        let start = Instant::now();
+        while presence() != Some(expect) {
+            assert!(start.elapsed() < Duration::from_secs(10), "{expect:?} never arrived (now {:?})", presence());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// Rule 5: what a device signed in by hand-over and its event host send VRChat is reads only.
+#[test]
+fn nothing_here_changes_vrchat_on_another_device_s_behalf() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = linked(&srv);
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    let a_sent = signed_in(&a, &who);
+    let b_sent = signed_out(&b, VRCHAT, &who);
+    let b_id = b.actor.engine.id().to_string();
+    until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
+    answer(&mut a, Consent::Always);
+    until(&mut a, &mut b, "b signed in", |_, b| user_of(b).is_some());
+    until(&mut a, &mut b, "one host and one follower", hosting);
+    for _ in 0..20 {
+        a.pump();
+        b.pump();
+    }
+    for sent in [&a_sent, &b_sent] {
+        assert!(sent.lock().unwrap().iter().all(|s| s.method == "GET"), "{:?}", sent.lock().unwrap().iter().map(|s| (s.method.clone(), s.url.clone())).collect::<Vec<_>>());
+    }
+}
+
+/// S17: an invite, a request or a boop that arrives is told once on this device (by VRChat's notification id), whatever way it
+/// came; what was on show when the run started is not told; nothing with the switch off.
+#[test]
+fn an_arrival_is_told_once_per_device() {
+    let srv = MemServer::default();
+    let d = Dev::new(&srv);
+    let invite = |id: &str, kind: InviteKind| Invite { id: id.into(), kind, from_id: "usr_friend".into(), from_name: "Moss S17\u{202E}".into(), from_icon: String::new(), place: None, message: String::new(), received_at: 1 };
+    let told = || crate::system_notice::take_shown().into_iter().filter(|(t, _)| t.starts_with("Moss S17")).count();
+    let _ = crate::system_notice::take_shown();
+    // Off: nothing.
+    d.ctl.update(|s| s.launcher.invites = vec![invite("not_off", InviteKind::Invite)]);
+    switches_on(&d);
+    d.ctl.update(|s| s.launcher.invites = vec![invite("not_off", InviteKind::Invite), invite("not_seed", InviteKind::Request)]);
+    assert_eq!(told(), 0, "what is on show when it starts is not told");
+    d.ctl.update(|s| s.launcher.invites.push(invite("not_new", InviteKind::Invite)));
+    d.ctl.update(|s| s.launcher.boops.push(Boop { id: "not_boop".into(), from_id: "usr_friend".into(), from_name: "Moss S17".into(), from_icon: String::new(), emoji: None, received_at: 1 }));
+    // The same notification again (from the host, the mailbox): not told again.
+    d.ctl.update(|s| s.launcher.invites.retain(|i| i.id != "not_new"));
+    d.ctl.update(|s| s.launcher.invites.push(invite("not_new", InviteKind::Invite)));
+    assert_eq!(told(), 2, "one invite, one boop, once each");
 }

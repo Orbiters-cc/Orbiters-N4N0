@@ -10,7 +10,7 @@
 
 use crate::device_link_view::LinkLine;
 use orbiters_core::locks::*;
-use orbiters_link::{Background, Bind, BlobSource, Config, Handlers, Inbound, LinkStatus, NetworkCost, PeerPath, Peers, Signalling};
+use orbiters_link::{Background, Bind, BlobSource, Config, Handlers, Inbound, LinkStatus, NetworkCost, PeerPath, Peers, RelayPolicy, Signalling};
 use orbiters_sync::engine::Engine;
 use orbiters_sync::DeviceId;
 use serde_json::json;
@@ -99,6 +99,8 @@ pub struct AccountLink {
     /// `dial` items acted on (source → the server's change counter of the version acted on: a new request is a new version).
     dials_done: HashMap<String, u64>,
     reached_at: Option<Instant>,
+    /// Its endpoint has no relay at all: every connection is a direct path, for as long as it lives (sync 1130 S, S15).
+    relays_off: bool,
 }
 
 impl AccountLink {
@@ -117,6 +119,7 @@ impl AccountLink {
         config.free_space = Arc::new(orbiters_core::disk::free_space);
         // The firewall does not filter loopback: an endpoint on loopback only is always reachable from this computer.
         config.inbound = if bind == Bind::Loopback { Arc::new(|_| Inbound::Allowed) } else { Arc::new(inbound) };
+        let relays_off = matches!(config.relay, RelayPolicy::Off);
         let roster = Arc::new(Roster { ids: RwLock::new(Vec::new()), lan_key: RwLock::new(None) });
         let records = Arc::new(Mutex::new(Vec::new()));
         let mailbox = Arc::new(Mailbox { wake: wake.clone(), records: records.clone() });
@@ -140,7 +143,7 @@ impl AccountLink {
             }
         });
         orbiters_core::log_info!("the device link runs"); // i18n: not shown (the log)
-        let mut link = AccountLink { running, served, id, roster, records, epoch: None, dials_done: HashMap::new(), reached_at: None };
+        let mut link = AccountLink { running, served, id, roster, records, epoch: None, dials_done: HashMap::new(), reached_at: None, relays_off };
         link.turn(engine, 0);
         Some(link)
     }
@@ -158,6 +161,11 @@ impl AccountLink {
     /// The running link, for a thread that calls the other devices (it ends when the actor drops this link).
     pub fn background(&self) -> Weak<Background> {
         Arc::downgrade(&self.running)
+    }
+
+    /// Whether this endpoint can use no relay at all (what a VRChat session may leave by, S15).
+    pub fn relays_off(&self) -> bool {
+        self.relays_off
     }
 
     /// How each device is reached, as it changes.

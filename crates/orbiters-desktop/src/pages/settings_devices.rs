@@ -301,15 +301,23 @@ fn member(ui: &mut Ui, cx: &Cx, status: &Status, ui_state: &mut DevicesUi, send:
         widgets::separator(ui);
         vrchat_ask_row(ui, status, ask, send);
     }
+    if status.vrchat_blocked {
+        ui.add_space(4.0);
+        note(ui, tr("N4N0 could not keep that change: no device gets your VRChat sign-in until it can."), theme::WARN);
+    }
     // This device's name.
     widgets::separator(ui);
     let saved = if status.this_name.is_empty() { name_of(&cx.snap.settings.devices.name) } else { status.this_name.clone() };
     let typed = ui_state.name.get_or_insert_with(|| saved.clone());
+    // This device's code, which the others show beside its name (sync 1130 S).
+    let about_code = if status.this_code.is_empty() { String::new() } else { format!("
+{}", fill(&tr("This device's code: {code}"), &[("code", &status.this_code)])) };
     let about = match status.this_link {
         Some(line) => format!("{}
 {}", tr("How your other devices call this one."), line.text()),
         None => tr("How your other devices call this one.").to_string(),
     };
+    let about = format!("{about}{about_code}");
     widgets::field(ui, tr("This device's name"), Some(&about), 300.0, |ui| {
         let changed = !typed.trim().is_empty() && typed.trim() != saved;
         if Button::new(tr("Save")).variant(Variant::Secondary).size(Size::Sm).enabled(changed && !status.busy).show(ui).clicked() {
@@ -379,19 +387,26 @@ fn request_row(ui: &mut Ui, status: &Status, r: &Request, send: &dyn Fn(Action))
 /// "Let <device> use your VRChat sign-in?" (sync 1130 S): No, This time or Always.
 fn vrchat_ask_row(ui: &mut Ui, status: &Status, ask: &crate::devices::VrchatAsk, send: &dyn Fn(Action)) {
     use crate::devices::Consent;
+    // Which device, beyond its name (its own text): its platform and its key's code, which that device shows as its own (S03).
     let label = fill(&tr("Let {device} use your VRChat sign-in?"), &[("device", &ask.name)]);
-    let desc = tr("It has no VRChat session and asks for the one this device is signed in with, so you need not sign in there. It goes to that device alone, directly and encrypted for it. Always: it no longer asks.");
-    widgets::field(ui, &label, Some(desc), 300.0, |ui| {
+    let mut desc = fill(&tr("{platform} · code {code} · VRChat account {account}"), &[("platform", &platform_name(&ask.platform)), ("code", &ask.code), ("account", &ask.account)]);
+    if ask.look_alike {
+        desc.push('\n');
+        desc.push_str(tr("Another of your devices has a similar name: check this code on the device that asks."));
+    }
+    desc.push('\n');
+    desc.push_str(tr("It has no VRChat session and asks for this device's, so you need not sign in there. It goes to that device alone, directly and encrypted for it. A sign-in given cannot be taken back, except by Sign out everywhere. Always: for this device and this VRChat account, it no longer asks."));
+    widgets::field(ui, &label, Some(&desc), 300.0, |ui| {
         if Button::new(tr("Always")).icon(icons::CHECK).variant(Variant::Primary).size(Size::Sm).id_salt(("vrchat-always", &ask.id)).enabled(!status.busy).confirm(ui) {
-            send(Action::VrchatAnswer { device: ask.id.clone(), consent: Consent::Always });
+            send(Action::VrchatAnswer { question: ask.question.clone(), consent: Consent::Always });
         }
         ui.add_space(8.0);
         if Button::new(tr("This time")).variant(Variant::Secondary).size(Size::Sm).id_salt(("vrchat-once", &ask.id)).enabled(!status.busy).confirm(ui) {
-            send(Action::VrchatAnswer { device: ask.id.clone(), consent: Consent::ThisTime });
+            send(Action::VrchatAnswer { question: ask.question.clone(), consent: Consent::ThisTime });
         }
         ui.add_space(8.0);
         if Button::new(tr("No")).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-no", &ask.id)).enabled(!status.busy).confirm(ui) {
-            send(Action::VrchatAnswer { device: ask.id.clone(), consent: Consent::No });
+            send(Action::VrchatAnswer { question: ask.question.clone(), consent: Consent::No });
         }
     });
 }
@@ -405,7 +420,11 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
 {}", line.text()),
         None => desc,
     };
-    // It may use this device's VRChat sign-in without asking (sync 1130 S): said, and taken back with Ask each time.
+    // Its key's code beside its name (S03); a look-alike name said; and whether it may use this device's VRChat sign-in without
+    // asking (taken back with Ask each time).
+    let desc = if device.code.is_empty() { desc } else { format!("{desc} · {}", fill(&tr("code {code}"), &[("code", &device.code)])) };
+    let desc = if device.look_alike { format!("{desc}
+{}", tr("Another of your devices has a similar name: tell them apart by their codes.")) } else { desc };
     let desc = if device.vrchat_always { format!("{desc}
 {}", tr("Uses your VRChat sign-in without asking")) } else { desc };
     widgets::field(ui, &label, Some(&desc), 250.0, |ui| {

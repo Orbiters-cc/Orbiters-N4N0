@@ -79,6 +79,7 @@ mod usage;
 mod views;
 mod shared_view_ui;
 mod avatar_gun_picker;
+mod public_avatars;
 mod avatar_gun_ui;
 mod wake_offer;
 mod world_notice;

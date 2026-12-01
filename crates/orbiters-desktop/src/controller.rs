@@ -623,6 +623,7 @@ mod world_captures;
 mod world_feedback;
 pub mod world_favorites;
 pub mod notice_switch;
+pub mod public_avatars;
 pub use account::open_url;
 pub(crate) use maps::{prepare as prepare_upload, Prepared};
 

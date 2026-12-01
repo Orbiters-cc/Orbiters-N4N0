@@ -496,6 +496,24 @@ pub struct Avatar {
     /// `public` or `private`; empty when the answer did not say (Orbiters' fallback says nothing of it).
     #[serde(default)]
     pub release_status: String,
+    /// Who uploaded it, its description (the Public Avatars gallery shows them).
+    #[serde(default)]
+    pub author_name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Its builds: each one's platform (`standalonewindows`, `android`, `ios`) and, where VRChat says it, its rank.
+    #[serde(default)]
+    pub unity_packages: Vec<UnityPackage>,
+    /// Its rank on each platform, as VRChat's newer answers give it (`{"standalonewindows": "Good"}`).
+    #[serde(default)]
+    pub performance: std::collections::BTreeMap<String, serde_json::Value>,
+}
+/// One build of an avatar.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UnityPackage {
+    pub platform: String,
+    pub performance_rating: Option<String>,
 }
 impl Avatar {
     /// VRChat says anybody may wear it.

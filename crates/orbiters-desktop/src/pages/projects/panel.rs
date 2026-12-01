@@ -104,8 +104,14 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cont
             ui.spacing_mut().item_spacing = vec2(0.0, 10.0);
             let top = ui.cursor().top();
             hero(ui, cx, state, project, !split.docked);
+            // Unity stuck while opening it, or a package change and Open waiting for each other.
+            super::unity_session::opening_card(ui, state, project, "panel");
             // What Open in Unity came to, right under it.
             super::opening::card(ui, cx, state, &project.path, "panel");
+            // A newer release of what the avatars carry from My Avatar's gallery, with Update & upload: in sight at once.
+            if !state.u6.waiting(&project.path) {
+                super::gallery_card::card(ui, cx, state, project);
+            }
             only_here(ui, cx, state, project);
             super::storage_card::card(ui, state, project);
             ctx.data_mut(|d| d.insert_temp(unity6_y, ui.cursor().top() - top));

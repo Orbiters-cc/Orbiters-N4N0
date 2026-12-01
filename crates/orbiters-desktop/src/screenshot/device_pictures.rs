@@ -29,6 +29,7 @@ fn view(mirror: MirrorView) -> PicturesView {
         revision: 1,
         thumbs_revision: 1,
         tiles_file: dir.join("tiles.bin").to_string_lossy().into(),
+        tiles_key: String::new(),
         thumbs_dir: dir.to_string_lossy().into(),
         fetching: vec![Fetching { id: hex(&[12; 32]), done: 2_600_000, total: 6_100_000, failed: None, keep: false }],
         devices: devices(),
@@ -116,10 +117,13 @@ pub(super) fn stage(gallery: &mut crate::pages::gallery::State, name: &str, f: u
         tile(14, 3, "VRChat_2026-10-29_19-35-07.006_1920x1080.png", base - 290, None, false, [800, 600]),
         tile(15, 1, "VRChat_2026-10-29_19-33-44.730_1920x1080.png", base - 380, kept_copy.as_deref(), true, [900, 600]),
     ];
+    // The thumbnails as the sending device makes them (JPEG, by the app's own thumbnail maker), decoded by the gallery's own
+    // reader: the real path of a remote thumbnail (review S01).
     let mut thumbs = HashSet::new();
     for (t, src) in tiles.iter().zip(shots.iter()) {
         let to = thumbs_dir.join(hex(&t.entry.id));
-        if to.is_file() || std::fs::copy(src, &to).is_ok() {
+        let made = orbiters_pictures::holder::Thumbnailer::thumbnail(&crate::device_pictures::AppThumbs, src, Kind::Picture);
+        if made.is_some_and(|jpeg| std::fs::write(&to, jpeg).is_ok()) {
             thumbs.insert(hex(&t.entry.id));
         }
     }

@@ -38,6 +38,12 @@ pub type Id = [u8; 32];
 pub use index::{Entry, Kind, LocalIndex};
 pub use wire::Pointer;
 
+/// The key an account link's store is sealed under, from that account's device key (itself kept sealed by the system):
+/// "Start again" (a new device key) makes the old store unreadable, and it is emptied.
+pub fn at_rest_key(device_secret: &[u8; 32]) -> [u8; 32] {
+    blake3::derive_key("orbiters-pictures 2026-12-01 store key", device_secret)
+}
+
 /// Lower-case hex of a hash (file names, logs of counts; never a picture's own name in a log).
 pub fn hex(id: &Id) -> String {
     id.iter().map(|b| format!("{b:02x}")).collect()

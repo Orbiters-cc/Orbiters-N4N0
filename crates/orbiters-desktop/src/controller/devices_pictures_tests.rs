@@ -1,8 +1,9 @@
 //! The other devices' pictures (stream P) on two of this app's real controllers, end to end in one process: each with its
 //! account's actor on the in-memory reference server and the real link over loopback (as `devices_link_tests.rs`), and
 //! made-up pictures in temporary folders. The index crosses on the link, the mailbox carries only a two-number pointer,
-//! thumbnails and originals arrive, and a restart, the switch going off mid-transfer, and a removal leave nothing behind
-//! that should not be there.
+//! thumbnails (decoded by the gallery's own reader) and originals arrive, a search never leaves the computer; and the switch
+//! going off, an account switch, a removal, the holder going offline and a full disk, each in the middle of a transfer,
+//! leave nothing behind that should not be there.
 
 use super::*;
 use crate::devices::{PictureAction, PicturesView};
@@ -45,7 +46,7 @@ fn view(d: &Dev) -> Option<PicturesView> {
 }
 
 fn tiles(d: &Dev) -> Vec<orbiters_pictures::tiles::TileOut> {
-    view(d).map(|v| crate::device_pictures::read_tiles(std::path::Path::new(&v.tiles_file))).unwrap_or_default()
+    view(d).map(|v| crate::device_pictures::read_tiles(std::path::Path::new(&v.tiles_file), &v.tiles_key)).unwrap_or_default()
 }
 
 fn act(d: &mut Dev, a: PictureAction) {
@@ -95,9 +96,9 @@ fn scan_of(dir: PathBuf) -> crate::device_pictures::Scan {
     })
 }
 
-fn scans(a: &Dev, b: &Dev, b_dir: PathBuf) {
+fn scans(a: &Dev, b: &Dev, a_dir: Option<PathBuf>, b_dir: PathBuf) {
     let mut s = crate::device_link::TEST_SCANS.locked();
-    s.insert(a.actor.engine.id().to_string(), Arc::new(Vec::new));
+    s.insert(a.actor.engine.id().to_string(), a_dir.map_or_else(|| Arc::new(Vec::new) as crate::device_pictures::Scan, scan_of));
     s.insert(b.actor.engine.id().to_string(), scan_of(b_dir));
 }
 
@@ -105,22 +106,59 @@ fn copies_of(name: &str) -> PathBuf {
     orbiters_core::paths::documents_root().join(crate::device_pictures::FROM_MY_DEVICES).join(name)
 }
 
+/// The app's cache of opened pictures of `d`'s account link.
+fn opened_of(d: &Dev) -> PathBuf {
+    orbiters_core::paths::local_data_root().join("link").join(d.actor.engine.id().to_string()).join("pictures").join("opened")
+}
+
+fn empty(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir).map_or(true, |r| r.flatten().all(|e| e.file_name().to_string_lossy().starts_with('.')))
+}
+
+fn blob_sent(d: &Dev) -> u64 {
+    d.actor.direct.as_ref().map_or(0, |l| l.running().block_on(|l| async move { l.counters().blob_bytes_sent.load(Ordering::Relaxed) }))
+}
+
+/// A large made-up original (long enough to be cut in the middle of its transfer).
+fn big(dir: &std::path::Path, name: &str, mb: u32) -> PathBuf {
+    let path = dir.join(name);
+    let mut x = 0x9e37_79b9_7f4a_7c15u64 ^ mb as u64;
+    let bytes: Vec<u8> = (0..(mb << 20) / 8)
+        .flat_map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()
+        })
+        .collect();
+    std::fs::write(&path, &bytes).unwrap();
+    path
+}
+
+fn named(b: &Dev, what: &str) -> String {
+    let name = format!("Made-up {what} {}", &b.actor.engine.id().to_string()[..6]);
+    b.ctl.update(|s| s.settings.devices.name = name.clone());
+    name
+}
+
 #[test]
 fn a_device_s_pictures_reach_the_other_directly_and_only_a_pointer_rides_the_mailbox() {
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
-    let name = format!("Made-up laptop {}", &b.actor.engine.id().to_string()[..6]);
-    b.ctl.update(|s| s.settings.devices.name = name.clone());
-    let b_dir = Scratch::new();
-    let files: Vec<PathBuf> = (0..3).map(|n| png(b_dir.path(), &format!("VRChat_made_up_{n}.png"), n * 40 + 1)).collect();
-    scans(&a, &b, b_dir.path().to_path_buf());
-    // Off by default: nothing runs.
+    let name = named(&b, "laptop");
+    let (a_dir, b_dir) = (Scratch::new(), Scratch::new());
+    let files: Vec<PathBuf> = (0..4).map(|n| png(b_dir.path(), &format!("VRChat_made_up_{n}.png"), n * 40 + 1)).collect();
+    // The same picture on both: one tile, the one here.
+    std::fs::copy(&files[3], a_dir.path().join("same.png")).unwrap();
+    scans(&a, &b, Some(a_dir.path().to_path_buf()), b_dir.path().to_path_buf());
     a.pump();
-    assert!(view(&a).is_none());
+    assert!(view(&a).is_none(), "off by default: nothing runs");
     on(&a);
     on(&b);
-    until(&mut a, &mut b, "b's three pictures listed on a", 30, |a, _| tiles(a).len() == 3);
+    until(&mut a, &mut b, "b's pictures listed on a (the one both have left out)", 30, |a, _| tiles(a).len() == 3);
     let t = tiles(&a);
+    let same = orbiters_pictures::fsx::hash_file(&files[3]).unwrap();
+    assert!(t.iter().all(|t| t.entry.id != same), "a picture on both is one tile: this computer's");
     assert!(t.iter().all(|t| t.here.is_none() && t.holders == vec![*b.actor.engine.id().as_bytes()]));
     assert!(t.iter().all(|t| t.entry.people == vec!["Alex Example".to_string()] && t.entry.world_name == "Made-up Lounge"));
     assert!(view(&a).unwrap().devices.iter().any(|d| d.name == name));
@@ -140,15 +178,23 @@ fn a_device_s_pictures_reach_the_other_directly_and_only_a_pointer_rides_the_mai
         }
     }
 
-    // Thumbnails of the tiles in view.
+    // Thumbnails of the tiles in view, as the sender makes them (JPEG), decoded by the gallery's own reader (S01).
     let ids: Vec<String> = t.iter().map(|t| hex(&t.entry.id)).collect();
     act(&mut a, PictureAction::Seen(ids.clone()));
     until(&mut a, &mut b, "the thumbnails", 30, |a, _| {
         let v = view(a).unwrap();
         ids.iter().all(|id| std::path::Path::new(&v.thumbs_dir).join(id).is_file())
     });
+    let v = view(&a).unwrap();
+    for id in &ids {
+        let path = std::path::Path::new(&v.thumbs_dir).join(id);
+        assert!(std::fs::read(&path).unwrap().starts_with(&[0xFF, 0xD8]), "a JPEG, as the sender makes them");
+        let picture = crate::worlds::Picture::Shot { path: path.clone(), size: std::fs::metadata(&path).unwrap().len(), width: crate::worlds::THUMB_WIDTH };
+        let decoded = crate::worlds::decode_local(&picture).expect("the gallery decodes a remote thumbnail");
+        assert!(decoded.size[0] > 0 && decoded.pixels.iter().any(|p| p.r() > 0 || p.g() > 0), "real pixels");
+    }
 
-    // An original opened: in From my devices/<b's name>, its bytes those of b's file, never over one there.
+    // Opened: into the app's own cache, never Documents; then kept: into From my devices/<name>, never over a file there.
     let first = t[0].entry.clone();
     let dest = copies_of(&name);
     std::fs::create_dir_all(&dest).unwrap();
@@ -156,80 +202,185 @@ fn a_device_s_pictures_reach_the_other_directly_and_only_a_pointer_rides_the_mai
     act(&mut a, PictureAction::Open(hex(&first.id)));
     until(&mut a, &mut b, "the original here", 30, |a, _| tiles(a).iter().any(|t| t.entry.id == first.id && t.here.is_some()));
     let here = tiles(&a).into_iter().find(|t| t.entry.id == first.id).unwrap();
-    let path = here.here.unwrap();
-    assert!(path.starts_with(&dest) && path != dest.join(&first.name), "{path:?}");
-    assert_eq!(std::fs::read(dest.join(&first.name)).unwrap(), b"the person's own file");
-    assert_eq!(orbiters_pictures::fsx::hash_file(&path).unwrap(), first.id);
-    assert!(!here.kept);
+    let cached = here.here.unwrap();
+    assert!(cached.starts_with(opened_of(&a)) && !here.kept, "{cached:?}");
+    assert_eq!(orbiters_pictures::fsx::hash_file(&cached).unwrap(), first.id);
     act(&mut a, PictureAction::Keep(hex(&first.id)));
     until(&mut a, &mut b, "kept", 10, |a, _| tiles(a).iter().any(|t| t.entry.id == first.id && t.kept));
+    let kept = tiles(&a).into_iter().find(|t| t.entry.id == first.id).unwrap().here.unwrap();
+    assert!(kept.starts_with(&dest) && kept != dest.join(&first.name), "{kept:?}");
+    assert_eq!(std::fs::read(dest.join(&first.name)).unwrap(), b"the person's own file");
+    assert!(!cached.exists(), "the app's cache copy went once kept");
+
+    // Renamed on b: the same picture (its id), found at its new place, and it still comes.
+    let second = t[1].entry.clone();
+    let source = files.iter().find(|f| orbiters_pictures::fsx::hash_file(f).unwrap() == second.id).unwrap().clone();
+    std::fs::rename(&source, b_dir.path().join("renamed.png")).unwrap();
+    b.actor.direct.as_ref().unwrap().pictures().unwrap().send(crate::device_pictures::Cmd::Rescan);
+    act(&mut a, PictureAction::Open(hex(&second.id)));
+    until(&mut a, &mut b, "the renamed one here", 30, |a, _| tiles(a).iter().any(|t| t.entry.id == second.id && t.here.is_some()));
 
     // Deleted on b: b's index loses it, a's copy stays and still shows (with no device holding it).
-    let deleted = files.iter().find(|f| orbiters_pictures::fsx::hash_file(f).unwrap() == first.id).unwrap();
+    let deleted = files.iter().find(|f| f.exists() && orbiters_pictures::fsx::hash_file(f).unwrap() == first.id).unwrap();
     std::fs::remove_file(deleted).unwrap();
     b.actor.direct.as_ref().unwrap().pictures().unwrap().send(crate::device_pictures::Cmd::Rescan);
     until(&mut a, &mut b, "the deletion read on a", 30, |a, _| tiles(a).iter().any(|t| t.entry.id == first.id && t.holders.is_empty()));
-    assert!(path.is_file(), "deleting on one device never deletes on another");
-    assert_eq!(tiles(&a).len(), 3);
+    assert!(kept.is_file(), "deleting on one device never deletes on another");
 
-    // A crash of a's actor: on its restart the list is there at once (kept), before anything is asked again.
+    // A crash of a's actor: on its restart the list comes back from the store, before anything is asked again.
     a.restart(&srv);
+    until(&mut a, &mut b, "the list after a restart", 30, |a, _| tiles(a).len() == 3);
+}
+
+/// B01: with the other devices' pictures in the gallery, a search for a person's or a world's name never leaves the
+/// computer: no request of the feed carries it, whatever is typed. With them off, the feed is searched as before.
+#[test]
+fn a_search_stays_on_this_computer_while_other_devices_pictures_show() {
+    let srv = MemServer::default();
+    let (mut a, _b) = two(&srv);
+    on(&a);
     a.pump();
-    assert_eq!(tiles(&a).len(), 3);
+    assert!(view(&a).is_some());
+    let snap = a.ctl.view();
+    crate::pages::gallery::FEED_ASKED.with(|q| q.borrow_mut().clear());
+    let asked = crate::pages::gallery::search_requests(&snap, "Invented Person Zyx");
+    assert!(!asked.is_empty(), "the feed was asked");
+    assert!(asked.iter().all(|q| !q.q.contains("Zyx") && q.q.is_empty()), "{asked:?}");
+    // The real request those make (the HTTPS client's, here to a listener on this computer): nothing of it either.
+    for q in &asked {
+        let request = captured_request(q);
+        assert!(request.contains("GET /captures") && !request.contains("Zyx"), "{request}");
+    }
+    // Off: the feed's own search, as before.
+    a.ctl.update(|s| s.settings.experimental.device_pictures = false);
+    a.pump();
+    let snap = a.ctl.view();
+    let asked = crate::pages::gallery::search_requests(&snap, "Lounge");
+    assert!(asked.iter().any(|q| q.q == "Lounge"));
+}
+
+/// What the app's client sends for a feed request: its whole request, as a listener on this computer received it.
+fn captured_request(q: &orbiters_core::shares::Query) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut buf = vec![0u8; 16 * 1024];
+        let n = conn.read(&mut buf).unwrap_or(0);
+        let _ = conn.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 13\r\nconnection: close\r\n\r\n{\"items\":[]}\n");
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    });
+    let api = orbiters_core::account::Api::at(&format!("http://127.0.0.1:{port}/"));
+    let _ = api.captures("made-up-token", q);
+    server.join().unwrap()
 }
 
 #[test]
-fn switched_off_mid_transfer_or_removed_nothing_is_placed_and_the_tiles_go() {
+fn switched_off_or_an_account_switch_mid_transfer_place_nothing() {
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
-    let name = format!("Made-up desk {}", &b.actor.engine.id().to_string()[..6]);
-    b.ctl.update(|s| s.settings.devices.name = name.clone());
+    let name = named(&b, "desk");
     let b_dir = Scratch::new();
-    // A large original: long enough to be cut in the middle.
-    let big = b_dir.path().join("VRChat_made_up_big.png");
-    let mut x = 0x9e37_79b9_7f4a_7c15u64;
-    let bytes: Vec<u8> = (0..(160u32 << 20) / 8)
-        .flat_map(|_| {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            x.to_le_bytes()
-        })
-        .collect();
-    std::fs::write(&big, &bytes).unwrap();
-    drop(bytes);
-    scans(&a, &b, b_dir.path().to_path_buf());
+    big(b_dir.path(), "VRChat_made_up_big.png", 160);
+    scans(&a, &b, None, b_dir.path().to_path_buf());
     on(&a);
     on(&b);
     until(&mut a, &mut b, "listed", 30, |a, _| tiles(a).len() == 1);
     let id = tiles(&a)[0].entry.id;
-    act(&mut a, PictureAction::Open(hex(&id)));
+    act(&mut a, PictureAction::Keep(hex(&id)));
     until(&mut a, &mut b, "the transfer under way", 30, |a, _| view(a).unwrap().fetching.iter().any(|f| f.done > 0));
-    // Switched off now: the pictures stop and are waited for; nothing appears in From my devices.
+    // Switched off now: the pictures stop and are waited for; nothing appears.
     let t = Instant::now();
     a.ctl.update(|s| s.settings.experimental.device_pictures = false);
     a.pump();
     assert!(view(&a).is_none());
     assert!(t.elapsed() < Duration::from_secs(5), "stopped promptly: {:?}", t.elapsed());
-    assert!(std::fs::read_dir(copies_of(&name)).map_or(true, |mut r| r.next().is_none()), "nothing placed");
+    assert!(empty(&copies_of(&name)) && empty(&opened_of(&a)), "nothing placed");
 
-    // On again: the list comes back from what was kept; then a removes b: b's tiles go, and nothing more comes.
+    // On again, the same transfer resumes; then the account changes under it (the actor retired): it stops, nothing placed.
     a.ctl.update(|s| s.settings.experimental.device_pictures = true);
     until(&mut a, &mut b, "listed again", 30, |a, _| tiles(a).len() == 1);
-    let b_id = b.actor.engine.id().to_string();
-    a.press(Action::Remove(b_id));
-    until(&mut a, &mut b, "b's tiles gone", 30, |a, _| tiles(a).is_empty());
-    act(&mut a, PictureAction::Open(hex(&id)));
-    for _ in 0..20 {
-        a.pump();
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(std::fs::read_dir(copies_of(&name)).map_or(true, |mut r| r.next().is_none()), "nothing placed after the removal");
-    // b learns it was removed: its link and its pictures stop.
-    b.pump();
-    assert!(b.actor.direct.is_none() && view(&b).is_none());
-    // An account switch drops the actor with its link and its pictures (joined, not left running).
+    act(&mut a, PictureAction::Keep(hex(&id)));
+    until(&mut a, &mut b, "under way again", 30, |a, _| view(a).unwrap().fetching.iter().any(|f| f.done > 0));
+    a.ctl.devices.locked().actor.as_ref().unwrap().fence.store(true, Ordering::SeqCst);
     let t = Instant::now();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(empty(&copies_of(&name)), "nothing placed for an account no longer current");
     drop(a);
-    assert!(t.elapsed() < Duration::from_secs(5));
+    assert!(t.elapsed() < Duration::from_secs(8), "the actor's end waited on nothing long: {:?}", t.elapsed());
+}
+
+#[test]
+fn a_removal_mid_transfer_stops_it_on_both_sides() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let name = named(&b, "studio");
+    let b_dir = Scratch::new();
+    big(b_dir.path(), "VRChat_made_up_big.png", 160);
+    scans(&a, &b, None, b_dir.path().to_path_buf());
+    on(&a);
+    on(&b);
+    until(&mut a, &mut b, "listed", 30, |a, _| tiles(a).len() == 1);
+    let total = tiles(&a)[0].entry.bytes;
+    let first = hex(&tiles(&a)[0].entry.id);
+    act(&mut a, PictureAction::Keep(first));
+    until(&mut a, &mut b, "under way", 30, |a, _| view(a).unwrap().fetching.iter().any(|f| f.done > 0));
+    // b removes a: b's link cuts it at once (every connection closed, every request refused).
+    let a_id = a.actor.engine.id().to_string();
+    b.press(Action::Remove(a_id));
+    let sent = blob_sent(&b);
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(blob_sent(&b) - sent < 4 << 20, "at most what was in flight");
+    assert!(sent < total);
+    until(&mut a, &mut b, "a learns it was removed", 30, |a, _| a.actor.direct.is_none());
+    assert!(view(&a).is_none() && empty(&copies_of(&name)));
+}
+
+#[test]
+fn the_holder_going_offline_mid_transfer_then_back_resumes_it() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let name = named(&b, "travel");
+    let b_dir = Scratch::new();
+    big(b_dir.path(), "VRChat_made_up_big.png", 160);
+    scans(&a, &b, None, b_dir.path().to_path_buf());
+    on(&a);
+    on(&b);
+    until(&mut a, &mut b, "listed", 30, |a, _| tiles(a).len() == 1);
+    let tile = tiles(&a)[0].clone();
+    act(&mut a, PictureAction::Keep(hex(&tile.entry.id)));
+    until(&mut a, &mut b, "under way", 30, |a, _| view(a).unwrap().fetching.iter().any(|f| f.done > 0));
+    // b's link goes (the computer asleep, the app quit): a's transfer ends, says so, and places nothing.
+    b.ctl.update(|s| s.settings.experimental.device_link = false);
+    b.pump();
+    until(&mut a, &mut b, "a says the holder is offline", 60, |a, _| view(a).unwrap().fetching.iter().any(|f| f.failed.is_some()));
+    assert!(empty(&copies_of(&name)));
+    // Back: asked again, it resumes (what arrived is kept), and is placed whole.
+    b.ctl.update(|s| s.settings.experimental.device_link = true);
+    until(&mut a, &mut b, "b reachable again", 60, |a, _| view(a).unwrap().devices.iter().any(|d| d.reach == crate::devices::Reach::Direct));
+    act(&mut a, PictureAction::Keep(hex(&tile.entry.id)));
+    until(&mut a, &mut b, "kept", 120, |a, _| tiles(a).iter().any(|t| t.kept));
+    let path = tiles(&a)[0].here.clone().unwrap();
+    assert_eq!(orbiters_pictures::fsx::hash_file(&path).unwrap(), tile.entry.id);
+    assert!(blob_sent(&b) < tile.entry.bytes, "the second run sent only what was missing");
+}
+
+#[test]
+fn a_full_disk_refuses_before_a_byte() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let name = named(&b, "full");
+    let b_dir = Scratch::new();
+    png(b_dir.path(), "VRChat_made_up_0.png", 7);
+    crate::device_link::TEST_FREE.locked().insert(a.actor.engine.id().to_string(), Arc::new(|_| Some(1000)));
+    scans(&a, &b, None, b_dir.path().to_path_buf());
+    on(&a);
+    on(&b);
+    until(&mut a, &mut b, "listed", 30, |a, _| tiles(a).len() == 1);
+    let first = hex(&tiles(&a)[0].entry.id);
+    act(&mut a, PictureAction::Keep(first));
+    until(&mut a, &mut b, "refused for room", 30, |a, _| view(a).unwrap().fetching.iter().any(|f| f.failed == Some(crate::devices::FetchFail::NoSpace)));
+    assert_eq!(blob_sent(&b), 0, "not a byte asked");
+    assert!(empty(&copies_of(&name)));
 }

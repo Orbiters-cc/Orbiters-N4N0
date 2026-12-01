@@ -39,6 +39,26 @@ use orbiters_ui::{
 };
 use std::collections::HashMap;
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: every request of the feed the page built on this thread (review B01: what a search sends).
+    pub(crate) static FEED_ASKED: std::cell::RefCell<Vec<Query>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Tests (review B01): the requests of the feed the gallery's own search path builds when `typed` is searched, with `snap`
+/// (whether the other devices' pictures show).
+#[cfg(test)]
+pub(crate) fn search_requests(snap: &crate::state::Snapshot, typed: &str) -> Vec<Query> {
+    FEED_ASKED.with(|q| q.borrow_mut().clear());
+    let ctx = egui::Context::default();
+    let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+    let mut toasts = orbiters_ui::toast::Toasts::default();
+    let cx = Cx { ctl: &ctl, snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+    let mut state = State { query: typed.into(), query_changed: -10.0, ..Default::default() };
+    follow_lists(&mut state, &ctx, &cx, Server::Development);
+    FEED_ASKED.with(|q| q.borrow().clone())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Filter {
     Mine,
@@ -162,6 +182,9 @@ pub struct State {
     assets: assets::State,
     /// The pictures of the member's other devices (stream P, experimental): [`devices`].
     devices: devices::State,
+    /// Searches stay on this computer: what is typed is never sent to Orbiters' feed (the other devices' pictures can show,
+    /// whose worlds and people are personal: review B01). The feed's pages are then filtered here.
+    local_search: bool,
     /// A picture from Orbiters saved from a card's menu (Download).
     download_job: Job<anyhow::Result<std::path::PathBuf>>,
     /// How the groups are laid out: chosen here at once, saved in the settings (`photos_layout`), followed when the
@@ -233,6 +256,15 @@ fn server_only_feed(template: &orbiters_core::shares::Item) -> Vec<orbiters_core
 }
 
 impl State {
+    /// What a request of the feed carries of the search: nothing while searches stay on this computer.
+    fn sent_query(&self) -> String {
+        if self.local_search {
+            String::new()
+        } else {
+            self.query.trim().to_owned()
+        }
+    }
+
     pub fn stage_folders(&mut self) { self.folders.stage(); }
     /// The folders' fixture with the popover closed, for a scenario that opens it with a click.
     pub fn stage_folders_closed(&mut self) { self.folders.stage_closed(); }
@@ -648,6 +680,7 @@ impl State {
         self.assets.forget_account();
         self.select.forget_account();
         self.instance = None;
+        self.devices.clear();
     }
 
     fn observe_context(&mut self, key: (u64, u64, std::path::PathBuf, bool, String, u64)) {
@@ -668,12 +701,14 @@ impl State {
         let announced = announced.filter(|_| !more && self.filter != Filter::Mine);
         let q = Query {
             filter: self.filter.value().into(),
-            q: self.query.trim().into(),
+            q: self.sent_query(),
             cursor: if more { self.feed.next.clone() } else { None },
             limit: 24,
             ..Default::default()
         };
         self.error = None;
+        #[cfg(test)]
+        FEED_ASKED.with(|a| a.borrow_mut().push(q.clone()));
         let owner = self.account.owner().cloned().unwrap_or_default();
         let member = crate::member::reading(server);
         self.feed_job = super::job_for(ctx, &owner, move || {
@@ -798,13 +833,15 @@ fn follow_lists(state: &mut State, ctx: &egui::Context, cx: &Cx, server: Server)
     if state.assets.poll(ctx, cx, state.filter.assets() && !state.fixture) {
         state.shown_key = None;
     }
+    // The other devices' pictures can show: what is typed stays on this computer (review B01).
+    state.local_search = cx.snap.devices.pictures.is_some();
     if state.fixture || !state.filter.own() || anim::time(ctx) - state.query_changed <= 0.3 {
         return;
     }
-    let query = state.query.trim();
+    let query = state.sent_query();
     let (latest, announced) = (cx.snap.shared_inbox.latest, cx.snap.shared_inbox.latest_item);
-    if state.asked.as_ref().is_none_or(|(filter, asked)| *filter != state.filter || asked != query) {
-        state.asked = Some((state.filter, query.to_owned()));
+    if state.asked.as_ref().is_none_or(|(filter, asked)| *filter != state.filter || *asked != query) {
+        state.asked = Some((state.filter, query.clone()));
         state.feed = Feed::default();
         state.shown_key = None;
         state.refreshing = None;
@@ -1027,7 +1064,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
             Err(e) => state.select.say(&ctx, &tr!("The picture could not be saved: {e}", e = e)),
         }
     }
-    if state.filter.own() && state.asked.as_ref().is_some_and(|(_, q)| q != state.query.trim()) {
+    if state.filter.own() && state.asked.as_ref().is_some_and(|(_, q)| *q != state.sent_query()) {
         super::frame_in(&ctx, 0.3 - (now - state.query_changed));
     }
     let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, 72.0));
@@ -1561,7 +1598,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     // A tile of another device pressed is fetched first (and opens once here, below); its window opens only then.
     let clicked = clicked.filter(|(e, _)| !state.devices.clicked(cx, e));
     let arrived = if state.dialog.is_none() && clicked.is_none() { state.devices.take_open(&entries) } else { None };
-    let clicked = clicked.or_else(|| arrived.map(|e| {
+    let share_to = arrived.as_ref().is_some_and(|a| a.1);
+    let clicked = clicked.or_else(|| arrived.map(|(e, _)| {
         let thumb = state.cards.get(&e.key).copied().unwrap_or(Rect::from_center_size(page.center(), vec2(80.0, 80.0)));
         (e, thumb)
     }));
@@ -1572,13 +1610,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                 e.picture = controller::remote_picture(item, development, false);
             }
         }
-        state.dialog = Some(Dialog::new(&ctx, e, false).from(thumb, picture_radius(layout)));
+        state.dialog = Some(Dialog::new(&ctx, e, share_to).from(thumb, picture_radius(layout)));
         state.from_card = true;
     }
     if let Some(d) = state.dialog.as_mut() {
         // The items before and after it in the gallery: arrows and ←/→ go through them (not through the communities' and
         // the assets' pictures, which have a window of their own).
-        let own = |e: &&Entry| !super::community::owns(&e.key) && !assets::owns(&e.key);
+        // Nor through another device's picture not here yet: it opens only once fetched, from its card (review S05).
+        let own = |e: &&Entry| !super::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none());
         let card = d.layers.card_key(&d.entry);
         if entries.get(state.dialog_at).is_none_or(|e| e.key != card) {
             state.dialog_at = entries.iter().position(|e| e.key == card && own(&e)).unwrap_or(usize::MAX);
@@ -1940,6 +1979,10 @@ fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entries: &[Entr
         Menu::Open if assets::owns(&e.key) => *opened.asset = Some((e.key.clone(), thumb)),
         Menu::Open => *opened.clicked = Some((e, thumb)),
         Menu::KeepHere => state.devices.keep(cx, &e.key),
+        // Another device's picture not here: fetched first, then its window opens on sharing (S05).
+        Menu::ShareTo | Menu::SharePublicly if devices::owns(&e.key) && e.local.is_none() => {
+            state.devices.share(cx, &e);
+        }
         Menu::StopFetch => state.devices.stop(cx, &e.key),
         // A picture from Orbiters: the editor at once (what was already fetched for a drag or a copy is not fetched again).
         Menu::Edit if e.local.is_none() => {

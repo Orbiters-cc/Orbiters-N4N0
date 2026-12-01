@@ -472,6 +472,8 @@ pub(super) struct Actor {
     inventory: Option<Inventory>,
     /// What other devices changed that waits unapplied here (no room for more hides, or the local list not saved: B3).
     held_back: usize,
+    /// This turn's sync verified the member's devices (the pictures may be served a little longer).
+    verified: bool,
     /// Tests: how far this device's clock is off.
     #[cfg(test)]
     pub(super) skew: i64,
@@ -500,7 +502,7 @@ impl Actor {
         let unsaved = Arc::new(AtomicBool::new(false));
         let mut engine = Engine::new(ctx, DeviceKey::from_bytes(&key.to_bytes()), file.state);
         engine.set_journal(journal(account.clone(), key, intents.clone(), unsaved.clone()));
-        Self { ctl, account, generation, engine, link, make_link, intents, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, fence, epoch, inventory: None, held_back: 0, #[cfg(test)] skew: 0 }
+        Self { ctl, account, generation, engine, link, make_link, intents, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, fence, epoch, inventory: None, held_back: 0, verified: false, #[cfg(test)] skew: 0 }
     }
 
     /// Whether this actor is the account's current one: not retired, the identity it started under still signed in, its
@@ -561,6 +563,8 @@ impl Actor {
     /// The direct link, after a turn: running while the setting is on and this device is a member, with this account's key
     /// (a new key, a new link); fed with the verified roster and the others' addresses.
     fn link_turn(&mut self, now: u64) {
+        // Whether this turn's sync verified the roster: used now or never (an older verification authorizes nothing).
+        let verified = std::mem::take(&mut self.verified);
         let on = self.ctl.view().settings.experimental.device_link && self.capable != Some(false) && self.engine.ready() && self.current();
         if !on || self.direct.as_ref().is_some_and(|l| l.id() != self.engine.id()) {
             self.direct = None;
@@ -580,7 +584,20 @@ impl Actor {
         if let Some(direct) = &mut self.direct {
             direct.turn(&self.engine, now);
             let view = self.ctl.view();
-            direct.pictures_turn(&self.engine, view.settings.experimental.device_pictures, view.settings.devices.keep_copies);
+            // Picture work is bound to this actor: its fence, the identity it started under and its generation (B07).
+            let (ctl, fence, epoch, generation) = (self.ctl.clone(), self.fence.clone(), self.epoch, self.generation);
+            let current: crate::device_pictures::Current = Arc::new(move || {
+                if fence.load(Ordering::SeqCst) || ctl.identity_epoch() != epoch {
+                    return false;
+                }
+                let rt = ctl.devices.locked();
+                !rt.stop && rt.actor.as_ref().is_some_and(|h| h.generation == generation)
+            });
+            direct.pictures_turn(&self.engine, view.settings.experimental.device_pictures, view.settings.devices.keep_copies, current);
+            // Serving the pictures needs the roster verified by this turn's sync (B10).
+            if verified {
+                direct.roster_verified();
+            }
         }
     }
 
@@ -739,6 +756,7 @@ impl Actor {
             Ok(()) => {
                 self.failures = 0;
                 self.unreachable = false;
+                self.verified = true;
             }
             Err(Fail::Unreachable) => {
                 self.failures += 1;

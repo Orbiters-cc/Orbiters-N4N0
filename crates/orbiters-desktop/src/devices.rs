@@ -67,6 +67,9 @@ pub struct PicturesView {
     #[serde(default)]
     pub thumbs_revision: u64,
     pub tiles_file: String,
+    /// The key the list is sealed under for this run (hex): never written down, given with the revision.
+    #[serde(default)]
+    pub tiles_key: String,
     pub thumbs_dir: String,
     /// Originals being fetched (or that failed, with why).
     #[serde(default)]
@@ -138,6 +141,8 @@ pub enum MirrorState {
     Copying { items: u32, of: u32, bytes: u64, of_bytes: u64 },
     /// Everything is here.
     Done { items: u32, bytes: u64 },
+    /// What is missing waits for its device (offline, or not reachable directly): tried again every few minutes.
+    Waiting { left: u32 },
     /// It does not fit: nothing started.
     NoRoom { needed: u64, free: u64 },
     /// The free space could not be known: nothing started.

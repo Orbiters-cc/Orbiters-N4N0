@@ -172,6 +172,14 @@ impl LocalIndex {
         self.row(id).map(|r| PathBuf::from(r.path))
     }
 
+    /// Every id of the index (for a list made while the store is busy: never asked of the store from inside one of its own
+    /// reads, which would wait on itself).
+    pub fn ids(&self) -> std::collections::HashSet<Id> {
+        let conn = self.db.lock();
+        let rows: Vec<Vec<u8>> = conn.prepare("SELECT id FROM local").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).unwrap_or_default();
+        rows.into_iter().filter_map(|v| <Id>::try_from(v.as_slice()).ok()).collect()
+    }
+
     /// The kind of an entry, without unsealing it.
     pub fn kind_of(&self, id: &Id) -> Option<Kind> {
         let k: i64 = self.db.lock().query_row("SELECT kind FROM local WHERE id=?1", [id.as_slice()], |r| r.get(0)).ok()?;

@@ -91,6 +91,7 @@ impl Holder {
     pub fn update(&self, scanned: Scanned) -> std::io::Result<bool> {
         let changed = self.index.write().unwrap_or_else(|p| p.into_inner()).update(scanned.entries)?;
         let current: HashSet<Id> = scanned.captures.iter().map(|c| c.0).collect();
+        let live = self.index().ids();
         {
             let conn = self.db.lock();
             let tx = conn.unchecked_transaction().map_err(err)?;
@@ -117,14 +118,13 @@ impl Holder {
             }
             // Thumbnails of pictures no longer in the index.
             let made: Vec<Vec<u8>> = tx.prepare("SELECT id FROM made").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).map_err(err)?;
-            let index = self.index();
             for id in made {
-                if <Id>::try_from(id.as_slice()).is_ok_and(|i| !index.contains(&i)) {
+                let Ok(i) = <Id>::try_from(id.as_slice()) else { continue };
+                if !live.contains(&i) {
                     tx.execute("DELETE FROM made WHERE id=?1", [id.as_slice()]).map_err(err)?;
-                    let _ = std::fs::remove_file(self.dir.join("thumbs").join(hex(&id.as_slice().try_into().unwrap_or([0; 32]))));
+                    let _ = std::fs::remove_file(self.dir.join("thumbs").join(hex(&i)));
                 }
             }
-            drop(index);
             tx.commit().map_err(err)?;
         }
         // List files written for others: only the current captures'.

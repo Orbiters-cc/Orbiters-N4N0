@@ -37,6 +37,7 @@ pub fn state_line(state: MirrorState, paused: bool) -> String {
             &[("done", &items.to_string()), ("total", &of.to_string()), ("size_done", &bytes(done)), ("size_total", &bytes(of_bytes))],
         ),
         MirrorState::Done { .. } => tr("Everything from your other devices is here.").to_string(),
+        MirrorState::Waiting { left } => fill(tr("{count} wait for their device to be reachable directly."), &[("count", &left.to_string())]),
         MirrorState::NoRoom { needed, free } => fill(tr("It does not fit: {needed} needed, {free} free on this computer. Nothing was copied."), &[("needed", &bytes(needed)), ("free", &bytes(free))]),
         MirrorState::SizeUnknown => tr("The free space on this computer could not be read, so nothing was copied.").to_string(),
         MirrorState::Metered => tr("Waiting for a network that isn't metered").to_string(),
@@ -61,7 +62,7 @@ pub fn rows(ui: &mut Ui, cx: &Cx, status: &Status, send: &dyn Fn(Action)) {
         line(ui, &state_line(mirror.state, mirror.paused));
     });
     // Pause only while something runs or waits for a network; nothing to pause when it does not fit or is done.
-    let can_pause = mirror.paused || matches!(mirror.state, MirrorState::Idle | MirrorState::Copying { .. } | MirrorState::Metered);
+    let can_pause = mirror.paused || matches!(mirror.state, MirrorState::Idle | MirrorState::Copying { .. } | MirrorState::Metered | MirrorState::Waiting { .. });
     if !can_pause {
         return;
     }

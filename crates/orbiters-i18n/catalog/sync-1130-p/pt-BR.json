@@ -18,5 +18,6 @@
   "The free space on this computer could not be read, so nothing was copied.": "Não foi possível ler o espaço livre deste computador, então nada foi copiado.",
   "Waiting for a network that isn't metered": "Aguardando uma rede sem cobrança por uso",
   "another device": "outro dispositivo",
-  "Pictures and 3D pictures of your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.": "As fotos e fotos 3D dos seus outros dispositivos chegam aqui, em Documentos › Orbiters › From my devices, direto deles e nunca pelo Orbiters. Nada é apagado aqui quando é apagado lá. Só começa se tudo couber neste computador."
+  "Pictures and 3D pictures of your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.": "As fotos e fotos 3D dos seus outros dispositivos chegam aqui, em Documentos › Orbiters › From my devices, direto deles e nunca pelo Orbiters. Nada é apagado aqui quando é apagado lá. Só começa se tudo couber neste computador.",
+  "{count} wait for their device to be reachable directly.": "{count} aguardam o dispositivo delas ficar acessível diretamente."
 }

@@ -18,6 +18,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+/// How long the pictures may be served after the last time the actor verified the member's devices (it does every minute,
+/// longer after failures, at most every five): past it, nothing is served until it verifies again.
+pub const SERVE_GRACE: Duration = Duration::from_secs(360);
+
 /// A request to call back lives this long in the mailbox (and is acted on only while this fresh).
 const DIAL_TTL_MS: u64 = 10 * 60 * 1000;
 /// A device that could not be reached is tried again at most this often (besides every change of the roster or addresses).
@@ -88,6 +92,10 @@ impl BlobSource for Served {
         let set = self.0.read_locked().clone();
         set.and_then(|s| s.path_of(hash)).or_else(|| self.1.path_of(hash))
     }
+
+    fn still(&self, hash: &[u8; 32]) -> bool {
+        self.0.read_locked().is_some() || self.1.still(hash)
+    }
 }
 
 /// The link of one account's actor.
@@ -117,6 +125,10 @@ impl Drop for AccountLink {
 }
 
 /// Tests: what each device's pictures scan finds (by device id), so that two devices in one process have their own.
+/// Tests: the free space each device's disks report (by device id): a test makes one "full".
+#[cfg(test)]
+pub(crate) static TEST_FREE: std::sync::LazyLock<Mutex<HashMap<String, crate::device_pictures::Free>>> = std::sync::LazyLock::new(Mutex::default);
+
 #[cfg(test)]
 pub(crate) static TEST_SCANS: std::sync::LazyLock<Mutex<HashMap<String, crate::device_pictures::Scan>>> = std::sync::LazyLock::new(Mutex::default);
 
@@ -175,7 +187,7 @@ impl AccountLink {
 
     /// The other devices' pictures (stream P), after each turn: running while `on` (the setting), fed with the members, their
     /// names and the pointers each published about itself (a pointer about another device is not believed).
-    pub fn pictures_turn(&mut self, engine: &Engine, on: bool, keep_copies: bool) {
+    pub fn pictures_turn(&mut self, engine: &Engine, on: bool, keep_copies: bool, current: crate::device_pictures::Current) {
         if !on {
             self.pictures = None;
             self.mirror_sent = None;
@@ -219,18 +231,31 @@ impl AccountLink {
             let scan = TEST_SCANS.locked().get(&me.to_string()).cloned().unwrap_or_else(|| Arc::new(Vec::new));
             #[cfg(not(test))]
             let scan = crate::device_pictures::app_scan();
-            self.pictures = Some(crate::device_pictures::Pictures::start(
-                self.running.clone(),
-                self.served.1.clone(),
-                &me.to_string(),
-                &self.data,
-                &orbiters_core::paths::documents_root(),
+            let started = crate::device_pictures::Pictures::start(crate::device_pictures::Setup {
+                link: self.running.clone(),
+                slot: self.served.1.clone(),
+                device: me.to_string(),
+                data: self.data.clone(),
+                documents: orbiters_core::paths::documents_root(),
                 scan,
-                Arc::new(crate::device_pictures::AppThumbs),
+                thumbnailer: Arc::new(crate::device_pictures::AppThumbs),
+                key: orbiters_pictures::at_rest_key(&engine.key().to_bytes()),
                 pointer,
                 show,
-                &keys,
-            ));
+                current,
+                roster: keys,
+                #[cfg(test)]
+                free: TEST_FREE.locked().get(&me.to_string()).cloned().unwrap_or_else(|| Arc::new(orbiters_core::disk::free_space)),
+                #[cfg(not(test))]
+                free: Arc::new(orbiters_core::disk::free_space),
+            });
+            match started {
+                Ok(p) => self.pictures = Some(p),
+                Err(e) => {
+                    orbiters_core::log_warn!("pictures: the store could not be opened ({e})", e = e); // i18n: not shown (the log)
+                    return;
+                }
+            }
         }
         if let Some(p) = &self.pictures {
             p.send(crate::device_pictures::Cmd::Peers(peers));
@@ -239,6 +264,12 @@ impl AccountLink {
                 p.send(crate::device_pictures::Cmd::Mirror(keep_copies));
             }
         }
+    }
+
+    /// The actor has just verified who the member's devices are (a sync of the log): the pictures may be served for
+    /// [`SERVE_GRACE`] from now. Without another verification within it, nothing is served (fail closed, review B10).
+    pub fn roster_verified(&self) {
+        self.served.1.authorize_for(SERVE_GRACE);
     }
 
     /// What the window shows of the other devices' pictures.

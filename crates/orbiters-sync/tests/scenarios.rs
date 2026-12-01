@@ -587,7 +587,11 @@ fn a_second_copy_of_a_device_key_is_told_and_writes_nothing_more() {
     let r = copy.e.flush(&mut copy.conn(&srv), now);
     assert!(matches!(r, Err(orbiters_sync::server::Fail::Refused(ref c)) if c == "key_cloned"), "{r:?}");
     assert!(copy.e.cloned());
+    // A NEW change of this copy would take a fresh sequence: nothing more from it, nothing reaches the server.
+    let before = srv.0.lock().unwrap().accepted.len();
+    copy.e.write("op-test-c3", "alert", "s3", json!({ "n": 3 }), false, 3_600_000, now).unwrap();
     assert!(copy.e.flush(&mut copy.conn(&srv), now).is_err(), "nothing more from this copy");
+    assert_eq!(srv.0.lock().unwrap().accepted.len(), before);
     b.sync(&srv, now + 1);
     assert_eq!(b.e.record("alert", "s1").unwrap().body["n"], 1, "the original's change arrived");
 }

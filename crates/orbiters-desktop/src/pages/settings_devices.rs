@@ -27,6 +27,8 @@ pub struct DevicesUi {
 pub const TITLE: &str = mark("My devices");
 pub const WHAT_SERVER_READS: &str = mark("What one device puts away or receives shows on your others. Orbiters passes it along encrypted with keys only your devices have: it sees which devices you have, never what they send each other. Your pictures never go through Orbiters.");
 const NO_RECOVERY: &str = mark("Start over when you no longer have any of your other devices: this one makes new keys, what your devices kept at Orbiters is dropped, and each other device must be added again. Your devices are told and can say it was not you; unless one of them accepts it, it takes effect after 24 hours.");
+/// The switch for hiding at VRChat what was dismissed on another device (round 6: off by default).
+pub const HIDE_AT_VRCHAT: &str = mark("Off: what you dismiss on another of your devices is hidden in Orbiters here, and nothing is sent to VRChat from this computer. On: this computer also hides it at VRChat, once, for the VRChat account it was shown under.");
 const FIRST: &str = mark("Make this computer your first device: it holds the keys your other devices will use. A code is sent to your account's email to confirm it is you.");
 const JOIN: &str = mark("Ask to join from here, then open Settings, My devices on one of your devices: it shows this one and compares a code with it.");
 const MISMATCH: &str = mark("Your devices' history on Orbiters does not match this device's, so it stopped syncing. Nothing was lost here. If you did not change your devices, someone may have; leave and start again on this device, then add it from one of your devices.");
@@ -54,6 +56,7 @@ fn parked_why(why: &str) -> String {
     match why {
         "mailbox_full" => tr("Your devices' mailbox on Orbiters is full: it is sent as soon as there is room."),
         "item_too_large" => tr("It is too large to send."),
+        "restored" => tr("This computer's copy of your devices was restored from an earlier one: this change may already have been made. Make it again if it is missing."),
         _ => tr("Orbiters refused it."),
     }
     .to_string()
@@ -128,7 +131,8 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
         }
         let send = |action: Action| cx.ctl.devices(Command { generation: status.generation, action });
         match &status.state {
-            State::Unavailable(_) => {
+            // Not offered (or not known): asked again on a press, the cached answer dropped (B5).
+            State::Unavailable(_) | State::Absent => {
                 widgets::separator(ui);
                 widgets::field(ui, tr("Try again"), None, 110.0, |ui| {
                     if Button::new(tr("Try again")).icon(icons::ARROW_CLOCKWISE).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
@@ -149,11 +153,15 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
             State::Removed => stopped(ui, status, ui_state, tr("No longer among your devices"), tr(REMOVED), &send),
             State::Mismatch => stopped(ui, status, ui_state, tr("The history does not match"), tr(MISMATCH), &send),
             State::Replaced => stopped(ui, status, ui_state, tr("Your devices were reset"), tr(REPLACED), &send),
-            State::Off | State::Absent | State::SignedOut | State::Connecting => {}
+            State::Off | State::SignedOut | State::Connecting => {}
         }
         if status.state == State::Absent {
             widgets::separator(ui);
             note(ui, tr("Orbiters does not offer My devices to your account right now. Nothing of it is kept on this computer; you can turn it off."), theme::fg_3());
+        }
+        if status.checking {
+            ui.add_space(4.0);
+            note(ui, tr("Checking that Orbiters still offers My devices: nothing new is applied here until it answers."), theme::fg_3());
         }
         if status.unsaved {
             ui.add_space(4.0);
@@ -314,6 +322,15 @@ fn member(ui: &mut Ui, cx: &Cx, status: &Status, ui_state: &mut DevicesUi, send:
         }
         ui.add_space(8.0);
         widgets::text_field(ui, "devices-name", typed, &saved, 200.0, false);
+    });
+    // Hiding at VRChat what was dismissed on another device: the person's choice, off by default (nothing is sent to VRChat
+    // from a computer where nobody acted unless they say so).
+    widgets::separator(ui);
+    let mut hide = cx.snap.settings.devices.hide_at_vrchat;
+    widgets::field(ui, tr("Also hide at VRChat what I dismiss on my other devices"), Some(tr(HIDE_AT_VRCHAT)), 48.0, |ui| {
+        if widgets::toggle(ui, "devices-hide-at-vrchat", &mut hide) {
+            cx.ctl.patch_settings(serde_json::json!({ "devices": { "hide_at_vrchat": hide } }));
+        }
     });
     for request in &status.requests {
         widgets::separator(ui);

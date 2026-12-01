@@ -53,6 +53,10 @@ pub struct Status {
     /// not be saved: B3).
     #[serde(default)]
     pub held_back: usize,
+    /// Whether Orbiters still offers My devices is being asked again (a refusal not confirmed, a check that failed): nothing
+    /// new is applied, and nothing is done outside this app, until it answers (B5).
+    #[serde(default)]
+    pub checking: bool,
 }
 
 /// A change not sent: its kind (`dismissed`, `invite`, `alert`, `device`, `link`, `dial`) and the server's reason.

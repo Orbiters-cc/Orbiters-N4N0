@@ -35,7 +35,8 @@ pub(super) fn packages(ui: &mut Ui, state: &mut State, project: &Project) {
         count,
         |ui, slot| {
             let enabled = !busy && !project.missing;
-            let b = Button::new(tr("Restore")).icon(icons::ARROW_COUNTER_CLOCKWISE).variant(Variant::Ghost).size(Size::Sm).enabled(enabled).id_salt("restore");
+            // A download, which it is: the round arrow said "refresh" (the owner, 2026-12-01).
+            let b = Button::new(tr("Restore")).icon(icons::DOWNLOAD_SIMPLE).variant(Variant::Ghost).size(Size::Sm).enabled(enabled).id_salt("restore");
             let restore_hint = tr("Downloads the packages the project lists but does not have (VCC's Resolve)");
             // Update all and Restore in what the title leaves: Update all's count, then Restore's word go first.
             let full = tr!("Update all · {count}", count = all_n);
@@ -54,7 +55,7 @@ pub(super) fn packages(ui: &mut Ui, state: &mut State, project: &Project) {
             };
             let r = if restore_icon {
                 let r = Rect::from_min_size(pos2(slot.right() - 32.0, slot.center().y - 16.0), vec2(32.0, 32.0));
-                let ib = IconButton::new(icons::ARROW_COUNTER_CLOCKWISE, restore_hint).size(32.0, 15.0).id_salt("restore-icon");
+                let ib = IconButton::new(icons::DOWNLOAD_SIMPLE, restore_hint).size(32.0, 15.0).id_salt("restore-icon");
                 restore = enabled && widgets::activated(&ib.show_at(ui, r));
                 r
             } else {
@@ -99,6 +100,8 @@ pub(super) fn packages(ui: &mut Ui, state: &mut State, project: &Project) {
             widgets::field(ui, tr("Pre-release versions"), Some(tr("Beta versions in the version lists and updates")), 48.0, |ui| {
                 widgets::toggle(ui, "prerelease", &mut state.prerelease);
             });
+            widgets::separator(ui);
+            super::gallery_card::check_row(ui, state);
         },
     );
     if restore {

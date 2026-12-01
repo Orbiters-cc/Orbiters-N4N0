@@ -271,6 +271,12 @@ mod sealing {
     }
 }
 
+/// Whether this build is signed by its team: the keychain knows it again after an update (`mac::signed`).
+#[cfg(target_os = "macos")]
+pub(crate) fn team_signed() -> bool {
+    mac::signed()
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use super::sealing::{file_key, read_whole, KEY_FILE, KEY_LEN};
@@ -340,7 +346,7 @@ mod mac {
     }
 
     /// [`signed_by_a_team`], asked once per run.
-    fn signed() -> bool {
+    pub(super) fn signed() -> bool {
         static SIGNED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *SIGNED.get_or_init(signed_by_a_team)
     }

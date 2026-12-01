@@ -46,10 +46,10 @@ free=$(df -BG --output=avail "$T0" | tail -1 | tr -dc 0-9)
 # One at a time: several worktrees share the target.
 until mkdir "$T0/lock" 2>/dev/null; do
   # A holder touches it every 30 s; two minutes without means it died.
-  at=$(stat -c %Y "$T0/lock" 2>/dev/null) && (( $(date +%s) - at > 120 )) && rmdir "$T0/lock" 2>/dev/null
+  at=$(stat -c %Y "$T0/lock" 2>/dev/null) && (( $(date +%s) - at > 120 )) && { rmdir "$T0/lock" 2>/dev/null || { [[ -f $T0/lock ]] && rm -f "$T0/lock"; }; }
   sleep 2
 done
-( while [[ -d $T0/lock ]]; do touch "$T0/lock"; sleep 30; done ) & beat=$!
+( while [[ -d $T0/lock ]]; do touch -c "$T0/lock"; sleep 30; done ) & beat=$!
 trap 'kill $beat 2>/dev/null; rmdir "$T0/lock" 2>/dev/null' EXIT
 trap 'exit 130' INT TERM
 

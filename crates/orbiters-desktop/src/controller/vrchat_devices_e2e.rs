@@ -1621,9 +1621,9 @@ fn the_supervisor_s_capability_ask_and_retry_end_the_clearance() {
     assert!(!handed_off(me, started), "handed off after Retry");
 }
 
-/// Root cause A, giver: the Orbiters sign-in changes on the same Windows user while a give waits for its step (another
-/// member; here the hardest case: the same member signing out and back in, so the VRChat sign-in and its version stay the
-/// same and only the sign-in epoch moves): nothing leaves under the first sign-in's scope.
+/// Root cause A, giver: what a give was for changes while it waits for its step: another Orbiters member (then the same one
+/// again) on the same Windows user, or VRChat sharing switched off and on again (the same member, VRChat sign-in and capability:
+/// only the share's generation moved, which only the scope's check sees). Nothing leaves under the scope it started in.
 #[test]
 fn a_give_under_one_member_stops_when_another_signs_in() {
     let srv = MemServer::default();
@@ -1633,7 +1633,16 @@ fn a_give_under_one_member_stops_when_another_signs_in() {
     signed_out(&b, VRCHAT, &who);
     let (paused, me) = a_give_paused(&mut a, &mut b, &who, Duration::from_millis(1500));
     let started = paused.lock().unwrap().unwrap();
-    // Another member, then the first again: the same VRChat sign-in and version, only the sign-in epoch moved.
+    a.ctl.update(|s| s.settings.experimental.vrchat_devices = false);
+    a.pump();
+    switches_on(&a);
+    std::thread::sleep(Duration::from_millis(1800));
+    crate::controller::vrchat_devices::BEFORE_STEP.lock().unwrap().remove(&me);
+    assert!(!handed_off(me, started), "handed off under a scope that changed (sharing off and on)");
+    // Another member, then the first again.
+    let paused = pause_next_give(&a, Duration::from_millis(1500));
+    until(&mut a, &mut b, "another give paused", |_, _| paused.lock().unwrap().is_some());
+    let started = paused.lock().unwrap().unwrap();
     a.ctl.sign_in_for_test(&(MEMBER + 1).to_string());
     a.ctl.sign_in_for_test(&MEMBER.to_string());
     std::thread::sleep(Duration::from_millis(1800));

@@ -421,9 +421,11 @@ impl Controller {
 
     /// Invites another of the member's devices received for `account` (My devices, controller/devices.rs): added to Home's list
     /// only while the list on show is that very account's, signed in here; one already there is left as it is.
-    pub(super) fn publish_invites_from_devices(&self, account: &str, invites: &[orbiters_core::launcher::Invite]) -> bool {
+    /// `still`: asked inside this update, where the list changes (My devices: the actor that read them is still the current
+    /// one of the Orbiters sign-in on show, VERIFY5 B1).
+    pub(super) fn publish_invites_from_devices(&self, account: &str, invites: &[orbiters_core::launcher::Invite], still: &dyn Fn() -> bool) -> bool {
         self.update_if(|s| {
-            if !matches!(&s.launcher.source, Source::SignedIn { user_id, .. } if user_id == account) {
+            if !still() || !matches!(&s.launcher.source, Source::SignedIn { user_id, .. } if user_id == account) {
                 return false;
             }
             let fresh: Vec<_> = invites.iter().filter(|i| !s.launcher.invites.iter().any(|j| j.id == i.id)).cloned().collect();

@@ -180,6 +180,9 @@ pub enum PictureAction {
 pub struct Parked {
     pub kind: String,
     pub why: String,
+    /// What it is about, for the person: the friend of an alert, who sent an invite (empty when nothing to say).
+    #[serde(default)]
+    pub about: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +209,8 @@ pub enum State {
     Replaced,
     /// Orbiters could not be reached, or refused: why, in plain words.
     Unavailable(String),
+    /// Another copy of this computer (the same device key) writes too: this one writes nothing more; set it up again.
+    Cloned,
 }
 
 /// Another device of the member.

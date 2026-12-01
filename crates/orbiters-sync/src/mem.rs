@@ -40,9 +40,24 @@ struct Member {
     reset: Option<Pending>,
     codes: BTreeMap<(GrantOp, DeviceId), String>,
     /// Operation id → the counter its write got, in order of arrival (bounded).
-    receipts: Vec<(String, u64)>,
+    receipts: Vec<Receipt>,
     /// Per device, the highest write sequence applied (A20): a sequence at or below it is a replay, however old.
-    applied: BTreeMap<DeviceId, u64>,
+    /// With the operation that took it (A33: the same sequence again under another operation is another copy of the key).
+    applied: BTreeMap<DeviceId, (u64, String)>,
+    /// Per device, the highest file mark it told (A32).
+    marks: BTreeMap<DeviceId, u64>,
+    /// Test counter: writes refused because another copy of the same key used their sequence (A33).
+    clones: usize,
+}
+
+/// A write taken: its operation id, its counter, and the device and sequence it was taken at (A33: a sequence belongs to the
+/// first operation that used it).
+#[derive(Clone, Debug)]
+struct Receipt {
+    op: String,
+    counter: u64,
+    device: DeviceId,
+    seq: u64,
 }
 
 #[derive(Default)]
@@ -53,6 +68,8 @@ pub struct State {
     /// Every item version ever accepted, by member, with its counter, operation id and the log's genesis then: the model
     /// test's ground truth.
     pub accepted: Vec<(Ctx, u64, String, Item, Hash)>,
+    /// The server's time when each of `accepted` was taken (the lease test judges lapses by it).
+    pub accepted_at: Vec<u64>,
     /// Test knobs (0: the protocol's numbers): how many receipts a member keeps, how many live items its mailbox takes.
     pub receipts_most: usize,
     pub items_most: usize,
@@ -73,6 +90,11 @@ impl MemServer {
 
     pub fn set_now(&self, now: u64) {
         self.0.lock().unwrap().now = now;
+    }
+
+    /// Writes refused because another copy of the same key used their sequence (tests).
+    pub fn clones(&self) -> usize {
+        self.0.lock().unwrap().members.values().map(|m| m.clones).sum()
     }
 
     /// Smaller limits than the protocol's, for tests: receipts kept per member, live items per mailbox (0: the protocol's).
@@ -153,24 +175,32 @@ fn install(m: &mut Member, ctx: &Ctx, entry: Entry, envelope: Envelope) {
     let chain = Chain::start(ctx, &entry).expect("checked before");
     // A new log: of the sequences applied, only the installing device's stays (every other key of the old log can no longer
     // write here, so its entry can go: the map is bounded by the log; A26).
-    let applied = m.applied.get(&entry.subject).map(|s| (entry.subject, *s)).into_iter().collect();
-    *m = Member { codes: std::mem::take(&mut m.codes), counter: m.counter, receipts: std::mem::take(&mut m.receipts), applied, ..Member::default() };
+    let applied = m.applied.get(&entry.subject).map(|s| (entry.subject, s.clone())).into_iter().collect();
+    let marks = m.marks.get(&entry.subject).map(|s| (entry.subject, *s)).into_iter().collect();
+    *m = Member { codes: std::mem::take(&mut m.codes), counter: m.counter, receipts: std::mem::take(&mut m.receipts), applied, marks, clones: m.clones, ..Member::default() };
     m.entries = vec![entry];
     m.chain = Some(chain);
     m.envelopes = vec![envelope];
 }
 
 impl Server for Conn {
-    fn log(&mut self, after: Option<u64>) -> Result<LogView, Fail> {
+    fn log(&mut self, after: Option<u64>, mark: u64) -> Result<LogView, Fail> {
         let mut s = self.srv.0.lock().unwrap();
         s.settle(&self.ctx);
         let now = s.now;
         let m = s.member(&self.ctx);
         let from = after.map_or(0, |a| a + 1) as usize;
-        let floor = Some(m.applied.get(&self.device).copied().unwrap_or(0));
+        let floor = Some(m.applied.get(&self.device).map_or(0, |a| a.0));
+        // The highest mark told before, then this one (A32).
+        let told = m.marks.get(&self.device).copied().unwrap_or(0);
+        if mark > told {
+            m.marks.insert(self.device, mark);
+        }
+        let mark = Some(told);
         Ok(LogView {
             now,
             floor,
+            mark,
             genesis: m.chain.as_ref().map(|c| c.genesis),
             entries: m.entries.iter().skip(from).cloned().collect(),
             pending_reset: m.reset.as_ref().map(|p| PendingReset { by: p.entry.by, name: String::new(), genesis: p.entry.hash(&self.ctx), effective_at: p.effective_at }),
@@ -327,11 +357,12 @@ impl Server for Conn {
         }
         let m = s.member(&ctx);
         // The same operation again: its first receipt, nothing written.
-        if let Some((_, c)) = m.receipts.iter().find(|(o, _)| o == op) {
-            return Ok(Put { counter: *c, replay: true, floor: m.applied.get(&me).copied().unwrap_or(0) });
+        if let Some(c) = m.receipts.iter().find(|r| r.op == op).map(|r| r.counter) {
+            return Ok(Put { counter: c, replay: true, floor: m.applied.get(&me).map_or(0, |a| a.0) });
         }
+        // Sequence 0 only ASKS (A33): its receipt if it was taken, else nothing written (a restored file's doubtful change).
         if seq == 0 {
-            return Err(refused("bad_request"));
+            return Ok(Put { counter: 0, replay: true, floor: m.applied.get(&me).map_or(0, |a| a.0) });
         }
         let Some(chain) = m.chain.as_ref() else { return Err(refused("not_member")) };
         let h = &item.header;
@@ -360,7 +391,13 @@ impl Server for Conn {
         // An older write of this device, its receipt long gone: applied once already (or overtaken by a later one of the same
         // device, which sends one at a time): never applied again over what came since (A20, B4). After the compare-and-set,
         // as on the production route.
-        if let Some(floor) = m.applied.get(&me).copied().filter(|a| seq <= *a) {
+        if let Some((floor, last)) = m.applied.get(&me).cloned().filter(|a| seq <= a.0) {
+            // That sequence was taken by ANOTHER operation of this key: a second copy of this device writes (A33). Known from the
+            // latest applied sequence whatever the receipts, and from the receipts for earlier ones.
+            if (seq == floor && last != op) || m.receipts.iter().any(|r| r.device == me && r.seq == seq && r.op != op) {
+                m.clones += 1;
+                return Err(refused("key_cloned"));
+            }
             s.seq_replays += 1;
             return Ok(Put { counter: 0, replay: true, floor });
         }
@@ -376,12 +413,13 @@ impl Server for Conn {
         m.counter += 1;
         let c = m.counter;
         m.items.insert(key, (c, item.clone()));
-        m.receipts.push((op.to_string(), c));
-        m.applied.insert(me, seq);
+        m.receipts.push(Receipt { op: op.to_string(), counter: c, device: me, seq });
+        m.applied.insert(me, (seq, op.to_string()));
         if m.receipts.len() > receipts_most {
             m.receipts.remove(0);
         }
         s.accepted.push((ctx, c, op.to_string(), item.clone(), genesis));
+        s.accepted_at.push(now);
         Ok(Put { counter: c, replay: false, floor: seq })
     }
 

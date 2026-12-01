@@ -63,6 +63,9 @@ pub struct LogView {
     /// fewer was restored from an earlier copy. `None` from a server that does not say.
     #[serde(default)]
     pub floor: Option<u64>,
+    /// The highest file mark this device told before this request (A32).
+    #[serde(default)]
+    pub mark: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,7 +110,9 @@ pub enum Step {
 
 pub trait Server {
     /// The log after `after` (`None`: all of it), its genesis, and a start over waiting.
-    fn log(&mut self, after: Option<u64>) -> Result<LogView, Fail>;
+    /// `mark`: the last state this device's file kept (A32): the server remembers the highest it was told; a device whose
+    /// file is below it was restored from an earlier copy.
+    fn log(&mut self, after: Option<u64>, mark: u64) -> Result<LogView, Fail>;
     /// Appends entries made at the server's head (compare-and-set), with the envelopes they bring, in one transaction; an
     /// `add` also names its pairing session.
     fn append(&mut self, entries: &[Entry], envelopes: &[Envelope], pairing: Option<&[u8; 16]>) -> Result<(), Fail>;

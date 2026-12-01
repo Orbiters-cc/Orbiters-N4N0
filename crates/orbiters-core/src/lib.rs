@@ -4,6 +4,7 @@ pub mod account;
 pub mod app_log;
 pub mod appearance;
 pub mod assets;
+pub mod avatar_search;
 pub mod bundle;
 pub mod call;
 pub mod cleanup;
@@ -53,6 +54,7 @@ pub mod settings;
 pub mod shared_view;
 pub mod shares;
 pub mod slice;
+pub mod social;
 /// The app's own sources, for the tests that read them.
 #[cfg(any(test, feature = "test-support"))]
 pub mod source;

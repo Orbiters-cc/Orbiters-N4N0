@@ -265,6 +265,8 @@ pub struct Controller {
     avatar_gun: Mutex<avatar_gun::Runtime>,
     /// Friend alerts (controller/friend_watch.rs): read once, the alerts' numbers, the one held back.
     friend_watch: Mutex<friend_watch::Runtime>,
+    /// Social (controller/social.rs): the account's conversations and places, the friend alert written last.
+    social: Mutex<social::Runtime>,
     /// My devices (controller/devices.rs): the replica of this device, what waits to be written, the stream's number.
     devices: Mutex<devices::Runtime>,
     world_favorites: Mutex<world_favorites::Runtime>,
@@ -570,6 +572,7 @@ mod event_stream;
 mod cleanup;
 mod dolly;
 pub mod friend_watch;
+pub mod social;
 pub mod devices;
 pub mod groups;
 mod groups_ledger;
@@ -620,6 +623,7 @@ mod world_captures;
 mod world_feedback;
 pub mod world_favorites;
 pub mod notice_switch;
+pub mod public_avatars;
 pub use account::open_url;
 pub(crate) use maps::{prepare as prepare_upload, Prepared};
 
@@ -721,6 +725,7 @@ impl Controller {
             calls: Mutex::new(calls::CallsRuntime::from(if cfg!(test) { 0 } else { orbiters_n4n0::unix_ms() })),
             avatar_gun: Mutex::new(avatar_gun::Runtime::default()),
             friend_watch: Mutex::new(friend_watch::Runtime::default()),
+            social: Mutex::new(social::Runtime::default()),
             devices: Mutex::new(devices::Runtime::default()),
             world_favorites: Mutex::new(world_favorites::Runtime::default()),
             shared_view: Mutex::new(shared_view::SharedRuntime::default()),
@@ -976,6 +981,12 @@ impl Controller {
         // Friend alerts (batch 1130 K): looked at when the friends list or the owner's place changed, from what was published.
         if !(orbiters_core::slice::Slice::same(&previous.launcher, &s.launcher) && orbiters_core::slice::Slice::same(&previous.vrchat.world, &s.vrchat.world)) {
             self.friend_watch_observe(&s);
+        }
+        // Social (batch 1201 D): what came in, where friends are, who is in the room, an alert that fired.
+        if !(orbiters_core::slice::Slice::same(&previous.launcher, &s.launcher) && orbiters_core::slice::Slice::same(&previous.vrchat.world, &s.vrchat.world))
+            || previous.friend_watch.alert != s.friend_watch.alert
+        {
+            self.social_observe(&s);
         }
         // My devices: invites that arrived here go to the member's other devices.
         self.devices_observe(&previous, &s);

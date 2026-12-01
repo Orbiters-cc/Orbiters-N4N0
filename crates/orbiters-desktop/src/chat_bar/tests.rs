@@ -395,7 +395,7 @@ impl Window {
         let ctl: Ctl = backend.clone();
         let mut app = App::offline(ctl);
         app.skip_splash();
-        app.set_page(Page::N4n0, 0.0);
+        app.set_page(Page::Social, 0.0);
         if let Some(gpu) = &gpu {
             app.set_gpu(crate::gpu::Handles::of_offscreen(gpu));
         }
@@ -567,7 +567,7 @@ fn esc_and_a_press_beside_the_chat_shrink_it_back_and_keep_what_was_typed() {
     w.settle();
     assert!(!w.chat().shows() && !w.focused());
     assert_eq!(w.chat().draft(), "half a thought", "kept for later");
-    assert_eq!(w.app.shown_page(), Page::N4n0, "Esc was the chat's, not the page's");
+    assert_eq!(w.app.shown_page(), Page::Social, "Esc was the chat's, not the page's");
     // Back, then a press on the page beside it.
     w.press(w.bar().center());
     w.type_text("!");
@@ -1184,7 +1184,7 @@ impl Real {
         let backend: Ctl = Arc::new(crate::backend::Local::new(ctl.clone()));
         let mut app = App::offline(backend);
         app.skip_splash();
-        app.set_page(Page::N4n0, 0.0);
+        app.set_page(Page::Social, 0.0);
         let mut r = Self { ctx, app, ctl, time: 0.0 };
         r.settle();
         r

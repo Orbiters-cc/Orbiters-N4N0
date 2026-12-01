@@ -201,8 +201,12 @@ pub trait Backend: Send + Sync {
     fn explorer(&self, _command: controller::explorer::Command) {}
     /// The avatar gun: a press on the hit player's card (Allow, Not now, Undo).
     fn avatar_gun(&self, _command: controller::avatar_gun::Command) {}
+    /// Public Avatars: Equip pressed (controller/public_avatars.rs).
+    fn public_avatars(&self, _command: controller::public_avatars::Command) {}
     /// Friend alerts: a Stop on the list, the band's cross or its being held back (controller/friend_watch.rs).
     fn friend_watch(&self, _command: controller::friend_watch::Command) {}
+    /// Social: an instances history asked for, or put away (controller/social.rs).
+    fn social(&self, _command: controller::social::Command) {}
     /// My devices: rename, approve, remove, start over (controller/devices.rs).
     fn devices(&self, _command: crate::devices::Command) {}
     /// VRChat's frames the overlay saw, for world performance statistics.
@@ -519,8 +523,14 @@ impl Backend for Remote {
     fn avatar_gun(&self, command: controller::avatar_gun::Command) {
         self.0.send(&ToService::AvatarGun { command });
     }
+    fn public_avatars(&self, command: controller::public_avatars::Command) {
+        self.0.send(&ToService::PublicAvatars { command });
+    }
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.0.send(&ToService::FriendWatch { command });
+    }
+    fn social(&self, command: controller::social::Command) {
+        self.0.send(&ToService::Social { command });
     }
     fn devices(&self, command: crate::devices::Command) {
         self.0.send(&ToService::Devices { command });
@@ -786,12 +796,20 @@ impl Backend for Local {
         self.ctl.friend_watch_command(command);
     }
 
+    fn social(&self, command: controller::social::Command) {
+        self.ctl.social_command(command);
+    }
+
     fn devices(&self, command: crate::devices::Command) {
         self.ctl.devices_command(command);
     }
 
     fn avatar_gun(&self, command: controller::avatar_gun::Command) {
         self.ctl.avatar_gun_command(command);
+    }
+
+    fn public_avatars(&self, command: controller::public_avatars::Command) {
+        self.ctl.public_avatars_command(command);
     }
 
     fn updates(&self, action: UpdateAction) {

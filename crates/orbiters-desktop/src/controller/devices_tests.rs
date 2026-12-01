@@ -910,3 +910,7 @@ fn an_unreadable_notes_file_is_never_written_over() {
 /// The direct link (stream L) on these devices: `devices_link_tests.rs`.
 #[path = "devices_link_tests.rs"]
 mod link;
+
+/// VRChat across these devices (sync 1130 S): `vrchat_devices_e2e.rs`.
+#[path = "vrchat_devices_e2e.rs"]
+mod vrchat_e2e;

@@ -265,6 +265,10 @@ pub struct ExperimentalSettings {
     /// The direct link between this member's own devices (crate `orbiters-link`, its `LINK.md`): off, and not shown in
     /// Settings, until the device list and its approval (sync stream F) are wired to it. Until then it admits nobody.
     pub device_link: bool,
+    /// VRChat across the member's own devices (sync 1130 S): a device without a VRChat session gets one from another of them
+    /// (with the person's consent there), and one of them holds VRChat's events for the others. Needs `device_link`; off, and
+    /// not shown in Settings, until it was reviewed.
+    pub vrchat_devices: bool,
 }
 
 /// The sound devices Windows uses by default while SteamVR runs: set for all three of Windows' roles (console,

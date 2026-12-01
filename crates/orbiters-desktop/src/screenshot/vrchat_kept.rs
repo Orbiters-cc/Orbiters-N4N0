@@ -209,7 +209,7 @@ pub(super) fn prepare(sc: &mut Scenario) {
 
 /// Who is signed in to Orbiters on the scenario's computer.
 pub(super) fn member(ctl: &crate::controller::Controller, sc: &Scenario) {
-    if let Some(v) = (NAMES.contains(&sc.name) || super::launcher::BEHIND.contains(&sc.name) || super::launcher::CONNECTED.contains(&sc.name)).then(|| sc.snapshot.vrchat_login.verified_for.clone()).flatten() {
+    if let Some(v) = (NAMES.contains(&sc.name) || super::launcher::BEHIND.contains(&sc.name) || super::launcher::CONNECTED.contains(&sc.name) || super::vrchat_login::SYNC_S.contains(&sc.name)).then(|| sc.snapshot.vrchat_login.verified_for.clone()).flatten() {
         ctl.stand_in_vrchat_member(&v.member);
     }
 }

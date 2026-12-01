@@ -1520,6 +1520,8 @@ pub(crate) mod tests {
         s.avatar_gun = crate::controller::avatar_gun::Status { gun: true, loaded: true, choose: 1, ..Default::default() };
         s.devices = crate::devices::Status { state: crate::devices::State::Member, generation: 3, this_name: "Desk PC".into(), ..Default::default() };
         s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text: "Pebble is in blue".into(), until_ms: 2, for_ms: 1 });
+        // Social (batch 1201 D): a conversation with one boop.
+        s.social.set(crate::controller::social::Status { account: Some("usr_me".into()), recent: vec![("usr_x".into(), 5)], ..Default::default() });
         s
     }
 

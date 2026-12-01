@@ -742,7 +742,7 @@ fn fetch_inner(s: &Arc<Shared>, id: Id, intent: Intent) -> Result<(), ClientErro
         let commit = || !s.cancelled(&id) && (s.current)();
         let to = place::publish_file(&c.path, &dir, &place::file_name(&entry.name, &id, entry.kind), &commit).map_err(io)?;
         if orbiters_pictures::fsx::hash_file(&to).map_err(io)? != id {
-            return Err(ClientError::Malformed("the copy changed".into()));
+            return Err(ClientError::Malformed("the copy changed".into())); // i18n: not shown (shown as "Couldn't get it")
         }
         s.copies.add(&entry, to, Place::Kept).map_err(io)?;
         if orbiters_pictures::fsx::hash_file(&c.path).is_ok_and(|h| h == id) {

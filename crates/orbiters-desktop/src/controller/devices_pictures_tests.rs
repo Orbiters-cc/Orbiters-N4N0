@@ -513,6 +513,12 @@ fn pause_stops_a_mirror_transfer_under_way() {
     let t = Instant::now();
     until(&mut a, &mut b, "the transfer stopped", 5, |a, _| view(a).unwrap().fetching.is_empty());
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    // Not one more byte asked: what b sends stops growing, well short of the whole picture.
+    std::thread::sleep(Duration::from_millis(500));
+    let sent = blob_sent(&b);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(blob_sent(&b), sent, "the transfer stopped at Pause, it did not run on");
+    assert!(sent < 160 << 20, "{sent}");
     assert!(empty(&copies_of(&name)));
     a.ctl.update(|s| s.settings.devices.keep_copies = false);
     let t = Instant::now();

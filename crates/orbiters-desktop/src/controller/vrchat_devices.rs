@@ -387,7 +387,7 @@ pub(super) fn reset(scope: &Scope) -> Result<Kept, String> {
 // ---- A revocation's intent (round 4) ------------------------------------------------------------------------------------------
 
 /// Before a revocation is written, its intent is marked by another means than the store (plain files, two places: beside the
-/// store and in the temporary folder), and the mark is removed only once the store reads the revocation back. A start that
+/// store in the local folder, and in the roaming settings folder), and the mark is removed only once the store reads the revocation back. A start that
 /// finds a mark knows a revocation may have been lost: every Always is taken back and the person is asked again.
 #[cfg(test)]
 pub(super) static MARKS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -399,7 +399,7 @@ pub(super) static FAIL_MARK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new(
 fn mark_files(scope: &Scope) -> [PathBuf; 2] {
     let safe = |t: &str| -> String { t.chars().filter(|c| c.is_ascii_alphanumeric()).take(24).collect() };
     let name = format!("vrchat-devices-{}-{}.revoking", safe(&scope.account), safe(&scope.device));
-    [orbiters_core::paths::local_data_root().join(&name), std::env::temp_dir().join("Orbiters").join(&name)]
+    [orbiters_core::paths::local_data_root().join(&name), orbiters_core::paths::config_dir().join(&name)]
 }
 
 /// Marks the intent: whether at least one mark was written.
@@ -646,6 +646,7 @@ impl Notified {
         true
     }
 
+    #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.order.len()
     }
@@ -754,10 +755,12 @@ impl HostQueue {
         self.cv.notify_all();
     }
 
+    #[cfg(test)]
     pub(super) fn followers(&self) -> usize {
         self.inner.locked().followers.len()
     }
 
+    #[cfg(test)]
     pub(super) fn items(&self) -> usize {
         self.inner.locked().items.len()
     }

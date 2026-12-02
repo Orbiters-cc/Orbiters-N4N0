@@ -336,9 +336,9 @@ pub fn apply_notes(state: &mut LauncherState, notes: &[Note], as_of: i64, follow
         match kind.as_str() {
             "invite" => {
                 let Some(place) = launcher_feed::place(location, world) else { continue };
-                invites.push(Invite { id: id.clone(), kind: InviteKind::Invite, from_id: from.clone(), from_name: name, from_icon: icon(from), place: Some(place), message: message.clone(), received_at: *at });
+                invites.push(Invite { id: id.clone(), kind: InviteKind::Invite, from_id: from.clone(), from_name: name, from_icon: icon(from), place: Some(place), message: message.clone(), received_at: *at, photo: None });
             }
-            "requestInvite" => invites.push(Invite { id: id.clone(), kind: InviteKind::Request, from_id: from.clone(), from_name: name, from_icon: icon(from), place: None, message: message.clone(), received_at: *at }),
+            "requestInvite" => invites.push(Invite { id: id.clone(), kind: InviteKind::Request, from_id: from.clone(), from_name: name, from_icon: icon(from), place: None, message: message.clone(), received_at: *at, photo: None }),
             "boop" => boops.push(Boop { id: id.clone(), from_id: from.clone(), from_name: name, from_icon: icon(from), emoji: None, received_at: *at }),
             _ => {}
         }

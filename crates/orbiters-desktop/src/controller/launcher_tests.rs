@@ -204,7 +204,7 @@ fn accepting_an_invite_starts_in_its_instance() {
     signed_in_list(&c);
     let place = launcher_feed::place(&format!("{W}:777~friends({A})~region(jp)"), "Café").unwrap();
     c.update(|s| {
-        s.launcher.invites = vec![Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place), message: String::new(), received_at: 0 }];
+        s.launcher.invites = vec![Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place), message: String::new(), received_at: 0, photo: None }];
     });
     c.launcher_do(mine(Action::AcceptInvite { invite: "not_1".into(), mode: LaunchMode::Vr }));
     let args = machine.started.lock().unwrap()[0].clone();
@@ -223,7 +223,7 @@ fn an_invite_from_vrcxs_copy_is_joined_by_its_link_without_a_session() {
     let c = controller(machine.clone());
     let place = launcher_feed::place(&format!("{W}:5~hidden({A})~region(eu)"), "Sky").unwrap();
     let copy = |following: bool| Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, read_at: 0, following, account: "usr_copy".into() };
-    let invite = Invite { id: "not_9".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place), message: String::new(), received_at: 0 };
+    let invite = Invite { id: "not_9".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place), message: String::new(), received_at: 0, photo: None };
     c.update(|s| {
         s.launcher.source = copy(false);
         s.launcher.invites = vec![invite.clone()];
@@ -254,7 +254,7 @@ fn dismissing_an_invite_hides_it_at_vrchat_and_a_boop_only_here() {
     let (_, calls) = c.test_vrchat(vec![(200, json!({}))]);
     c.update(|s| {
         s.launcher.source = Source::SignedIn { user_id: "usr_test".into(), name: String::new() };
-        s.launcher.invites = vec![Invite { id: "not_1".into(), kind: InviteKind::Request, from_id: A.into(), from_name: String::new(), from_icon: String::new(), place: None, message: String::new(), received_at: 0 }];
+        s.launcher.invites = vec![Invite { id: "not_1".into(), kind: InviteKind::Request, from_id: A.into(), from_name: String::new(), from_icon: String::new(), place: None, message: String::new(), received_at: 0, photo: None }];
         s.launcher.boops = vec![orbiters_core::launcher::Boop { id: "not_2".into(), from_id: A.into(), from_name: String::new(), from_icon: String::new(), emoji: None, received_at: 0 }];
     });
     c.launcher_do(mine(Action::Dismiss { id: "not_1".into() }));
@@ -421,7 +421,7 @@ fn an_accepted_invite_is_hidden_at_vrchat_only_once_the_account_got_there() {
     let (client, calls) = c.test_vrchat(vec![(200, json!({}))]);
     c.update(|s| s.launcher.source = Source::SignedIn { user_id: "usr_test".into(), name: String::new() });
     let place = launcher_feed::place(&format!("{W}:777~friends({A})~region(jp)"), "Café").unwrap();
-    let invite = |id: &str| Invite { id: id.into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place.clone()), message: String::new(), received_at: 0 };
+    let invite = |id: &str| Invite { id: id.into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place.clone()), message: String::new(), received_at: 0, photo: None };
     c.update(|s| s.launcher.invites = vec![invite("not_1")]);
     c.launcher_do(mine(Action::AcceptInvite { invite: "not_1".into(), mode: LaunchMode::Vr }));
     assert!(c.view().launcher.invites.is_empty(), "the card goes at once");
@@ -448,7 +448,7 @@ fn a_press_on_another_accounts_list_sends_nothing() {
     c.update(|s| {
         s.launcher.source = Source::SignedIn { user_id: B.into(), name: String::new() };
         s.launcher.friends = vec![orbiters_core::launcher::Friend { id: A.into(), ..Default::default() }];
-        s.launcher.invites = vec![Invite { id: "not_1".into(), kind: InviteKind::Request, from_id: A.into(), from_name: String::new(), from_icon: String::new(), place: None, message: String::new(), received_at: 0 }];
+        s.launcher.invites = vec![Invite { id: "not_1".into(), kind: InviteKind::Request, from_id: A.into(), from_name: String::new(), from_icon: String::new(), place: None, message: String::new(), received_at: 0, photo: None }];
     });
     assert!(matches!(c.launcher_do(Action::Boop { to: A.into(), emoji: None }), Some(Notice::Failed { .. })));
     assert!(matches!(c.launcher_do(Action::RequestInvite { to: A.into() }), Some(Notice::Failed { .. })));
@@ -896,7 +896,7 @@ fn an_accepted_invite_of_another_account_is_neither_hidden_nor_shown_and_a_faile
     let (client, calls) = c.test_vrchat(vec![(503, json!({})), (200, json!({}))]);
     signed_in_list(&c);
     let place = launcher_feed::place(&format!("{W}:777~friends({A})~region(jp)"), "Café").unwrap();
-    let invite = |id: &str| Invite { id: id.into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place.clone()), message: String::new(), received_at: 0 };
+    let invite = |id: &str| Invite { id: id.into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place.clone()), message: String::new(), received_at: 0, photo: None };
     c.update(|s| s.launcher.me = Some(orbiters_core::launcher::Friend { id: "usr_test".into(), whereabouts: Whereabouts::World(place.clone()), ..Default::default() }));
     // A's invite, ten minutes on, while B's list is on show: B's list does not get A's card; B's session hides nothing.
     c.launcher.lock().unwrap().accepted.push(accepted(invite("not_a"), "usr_aaaa", ARRIVE_WITHIN + Duration::from_secs(1)));
@@ -926,7 +926,7 @@ fn being_in_the_instance_already_is_no_arrival_and_a_second_accept_is_refused() 
     let (client, calls) = c.test_vrchat(vec![]);
     signed_in_list(&c);
     let place = launcher_feed::place(&format!("{W}:777~friends({A})~region(jp)"), "Café").unwrap();
-    let invite = Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place.clone()), message: String::new(), received_at: 0 };
+    let invite = Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place.clone()), message: String::new(), received_at: 0, photo: None };
     // The cached location of the account is that instance already (an old visit).
     c.update(|s| {
         s.launcher.invites = vec![invite.clone()];
@@ -1039,7 +1039,7 @@ fn as_list_of_a(c: &Shared) {
     c.update(|s| {
         s.launcher.source = Source::SignedIn { user_id: "usr_aaaa".into(), name: String::new() };
         s.launcher.friends = vec![orbiters_core::launcher::Friend { id: A.into(), note: "A's private note".into(), ..Default::default() }];
-        s.launcher.invites = vec![Invite { id: "not_a".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place), message: "A's message".into(), received_at: 0 }];
+        s.launcher.invites = vec![Invite { id: "not_a".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place), message: "A's message".into(), received_at: 0, photo: None }];
     });
     c.launcher.lock().unwrap().loaded_for = Some(Some("usr_aaaa".into()));
 }
@@ -1106,7 +1106,7 @@ fn an_invite_cleared_elsewhere_does_not_come_back_and_coming_back_to_the_room_co
     let (client, calls) = c.test_vrchat(vec![(200, json!({}))]);
     signed_in_list(&c);
     let place = launcher_feed::place(&format!("{W}:777~friends({A})~region(jp)"), "Café").unwrap();
-    let invite = |id: &str| Invite { id: id.into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place.clone()), message: String::new(), received_at: 0 };
+    let invite = |id: &str| Invite { id: id.into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place.clone()), message: String::new(), received_at: 0, photo: None };
     // Cleared on another device while accepted here: VRChat's pipeline says so.
     c.launcher.lock().unwrap().accepted.push(accepted(invite("not_1"), "usr_test", ARRIVE_WITHIN + Duration::from_secs(1)));
     c.launcher_message(&json!({"type": "hide-notification", "content": "not_1"}).to_string());
@@ -1838,7 +1838,7 @@ fn where_accepts_an_invite_on_the_chosen_profile() {
     signed_in_list(&c);
     let place = launcher_feed::place(&format!("{W}:777~friends({A})~region(jp)"), "Café").unwrap();
     c.update(|s| {
-        s.launcher.invites = vec![Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place), message: String::new(), received_at: 0 }];
+        s.launcher.invites = vec![Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place), message: String::new(), received_at: 0, photo: None }];
     });
     assert!(matches!(c.launcher_do(mine(Action::AcceptInviteOn { invite: "not_1".into(), mode: LaunchMode::Desktop, profile: 3 })), Some(Notice::Sent { .. })));
     let args = machine.started.lock().unwrap()[0].clone();
@@ -2627,7 +2627,7 @@ fn every_start_on_a_mac_is_on_the_profile_chosen() {
         let args = started(&|_, c| {
             let (_, _) = c.test_vrchat(vec![(200, json!({}))]);
             signed_in_list(c);
-            c.update(|s| s.launcher.invites = vec![Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Sample".into(), from_icon: String::new(), place: Some(place()), message: String::new(), received_at: 1 }]);
+            c.update(|s| s.launcher.invites = vec![Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Sample".into(), from_icon: String::new(), place: Some(place()), message: String::new(), received_at: 1, photo: None }]);
             assert!(matches!(c.launcher_do(mine(Action::AcceptInviteOn { invite: "not_1".into(), mode: LaunchMode::Desktop, profile })), Some(Notice::Sent { .. })));
         });
         assert_eq!(args[4..], [own.clone(), link(place())].concat());
@@ -2834,7 +2834,7 @@ fn private_place(of: &str) -> Place {
 }
 
 fn invited_to(c: &Shared, place: Place) {
-    c.update(|s| s.launcher.invites = vec![Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place.clone()), message: String::new(), received_at: 0 }]);
+    c.update(|s| s.launcher.invites = vec![Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place.clone()), message: String::new(), received_at: 0, photo: None }]);
 }
 
 /// A PC or a Mac that can start VRChat, signed in as `usr_test` with VRChat answering `replies`.
@@ -3465,7 +3465,7 @@ fn a_join_for_a_game_that_is_gone_starts_nothing() {
         let to = if private { place() } else { open_place() };
         let join = Action::JoinRunning { mode: LaunchMode::Desktop, destination: to.clone() };
         let gone = Some(no_longer_running());
-        let invited = |c: &Shared| c.update(|s| s.launcher.invites = vec![Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(to.clone()), message: String::new(), received_at: 0 }]);
+        let invited = |c: &Shared| c.update(|s| s.launcher.invites = vec![Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(to.clone()), message: String::new(), received_at: 0, photo: None }]);
         let accept = Action::AcceptInviteRunning { invite: "not_1".into(), mode: LaunchMode::Desktop };
         // A PC.
         let pc = Arc::new(Pretend { installed: true, ..Default::default() });
@@ -4422,4 +4422,194 @@ fn what_keeps_a_list_from_following_vrchat() {
     assert_eq!(behind_why(&Grounds { read: false, ..read.clone() }), Some(BehindWhy::Connecting));
     assert_eq!(behind_why(&Grounds { pipeline_up: false, down_for: Some(Duration::from_secs(30)), ..read.clone() }), None);
     assert_eq!(behind_why(&Grounds { pipeline_up: false, down_for: Some(LIVE_GRACE * 2), ..read }), Some(BehindWhy::Live));
+}
+
+/// Round 3 (owner: "add a picture button ... possible to join a picture on an invite and request when the user has a premium
+/// account"): a picture goes in VRChat's photo request only with VRChat Plus, made ready here first; what fails says whether
+/// the picture reached VRChat. Recorded answers, a made-up picture in a temporary folder.
+#[test]
+fn a_picture_goes_with_an_invite_request_only_with_vrchat_plus_and_says_where_it_failed() {
+    let dir = std::env::temp_dir().join(format!("orbiters-photo-invite-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let picture = dir.join("sunset.png");
+    image::RgbImage::from_pixel(64, 36, image::Rgb([230, 140, 90])).save(&picture).unwrap();
+    let not_picture = dir.join("notes.png");
+    std::fs::write(&not_picture, b"no picture here").unwrap();
+    let ask = |p: &std::path::Path| mine(Action::InviteWithPicture { to: B.into(), invite: false, message: None, picture: p.to_path_buf() });
+    let failed = |n: Option<Notice>| match n {
+        Some(Notice::Failed { action: SentKind::RequestInvite, text, .. }) => text,
+        other => panic!("{other:?}"),
+    };
+
+    let c = controller(Arc::new(Pretend::default()));
+    let (_, calls) = c.test_vrchat(vec![
+        (200, json!({"success": {"message": "ok"}})),
+        (400, json!({"error": {"message": "That picture is too large", "status_code": 400}})),
+        (502, json!({})),
+        (403, json!({"error": {"message": "Forbidden", "status_code": 403}})),
+    ]);
+    c.update(|s| {
+        s.launcher.friends = vec![orbiters_core::launcher::Friend { id: B.into(), ..Default::default() }];
+        s.launcher.source = Source::SignedIn { user_id: "usr_test".into(), name: String::new() };
+        s.launcher.me = Some(orbiters_core::launcher::Friend { id: "usr_test".into(), ..Default::default() });
+    });
+
+    // No VRChat Plus: said at once, nothing read or sent.
+    assert!(failed(c.launcher_do(ask(&picture))).contains("VRChat Plus"));
+    c.update(|s| s.launcher.me.as_mut().unwrap().look.supporter = true);
+    // What is no picture, or is gone: nothing reaches VRChat.
+    assert!(failed(c.launcher_do(ask(&not_picture))).starts_with("Nothing was sent"));
+    assert!(failed(c.launcher_do(ask(&dir.join("gone.png")))).starts_with("Nothing was sent"));
+    assert!(calls.lock().unwrap().is_empty(), "nothing asked of VRChat before a picture is ready");
+
+    // Sent: the conversation keeps the copy sent, and the file chosen is untouched.
+    let before = std::fs::read(&picture).unwrap();
+    assert_eq!(c.launcher_do(ask(&picture)), Some(Notice::Sent { to: B.into(), action: SentKind::RequestInvite }));
+    assert_eq!(std::fs::read(&picture).unwrap(), before);
+    let thread = c.view().social.threads.get(B).cloned().unwrap_or_default();
+    let kept = thread.iter().rev().find_map(|e| match &e.kind {
+        orbiters_core::social::Kind::Request { photo: Some(p), .. } => Some(std::path::PathBuf::from(p)),
+        _ => None,
+    });
+    let kept = kept.expect("the copy sent is in the conversation");
+    assert!(kept.is_file() && kept != picture, "a copy of its own, beside the conversations");
+    c.launcher.lock().unwrap().cooldowns.release(false, B);
+
+    // VRChat refused it: the picture did not reach VRChat.
+    assert!(failed(c.launcher_do(ask(&picture))).contains("did not reach VRChat"));
+    c.launcher.lock().unwrap().cooldowns.release(false, B);
+    // No answer that says: it may have.
+    assert!(failed(c.launcher_do(ask(&picture))).contains("may have received it"));
+    c.launcher.lock().unwrap().cooldowns.release(false, B);
+    // Refused as forbidden (no VRChat Plus after all, or no longer friends): said as such.
+    assert!(failed(c.launcher_do(ask(&picture))).contains("VRChat Plus"));
+
+    let calls: Vec<String> = calls.lock().unwrap().iter().map(|(m, u)| format!("{m} {}", u.trim_start_matches("https://api.vrchat.cloud/api/1"))).collect();
+    assert_eq!(calls, vec![format!("POST /requestInvite/{B}/photo"); 4]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// --- 2026-12-02 (b1202/launch): Home's Where landed home. VRChat ignores a link that comes while it is not in a room; the place
+// waited only for the account's proof and was written while VRChat still entered its home world. Now it waits for the first
+// world, and every place handed over is followed by that VRChat's own log until it is there, or Home says why not. ---
+
+/// What a VRChat's log says of where it is: `joins` joins, the last to `at`, entered or not.
+fn travels(joins: u32, at: &str, entered: bool) -> orbiters_core::vrchat_log::Travels {
+    orbiters_core::vrchat_log::Travels { read: true, joins, at: Some(at.into()), name: Some("Sample Home".into()), entered, ..Default::default() }
+}
+
+const HOME: &str = "wrld_00000000-0000-4000-8000-0000000000bb:15641~private(usr_test)~canRequestInvite~region(eu)";
+
+impl Computer {
+    /// These VRChats run on a PC, each with what its own log says of where it is; links written into the pipe go to `written`.
+    fn runs_where(&self, runs: &[(u32, u32, Option<&str>, orbiters_core::vrchat_log::Travels)], written: &Arc<Mutex<Vec<String>>>) {
+        self.runs(&runs.iter().map(|r| (r.0, r.1, r.2, true)).collect::<Vec<_>>());
+        self.c.update(|s| s.vrchat.runs.iter_mut().zip(runs).for_each(|(run, r)| run.travels = r.3.clone()));
+        let pids: Vec<u32> = runs.iter().map(|r| r.0).collect();
+        let fake = super::super::travel::tests::Fake { running: pids.clone(), server: pids.last().copied(), written: written.clone(), ..Default::default() };
+        *self.c.travel.lock().unwrap() = Some(Arc::new(fake) as Arc<dyn super::super::travel::Travel>);
+    }
+
+    fn arriving(&self) -> Option<Arriving> {
+        self.c.launcher.lock().unwrap().arriving.clone()
+    }
+}
+
+/// The owner's case: several profiles, a private place chosen in Where, Play. The proven VRChat still entering its home world
+/// gets nothing (Home says it waits for the first world); once in, the link goes, Home says it is joining, and once its log shows
+/// it there, nothing more is said.
+#[test]
+fn a_private_place_waits_for_the_first_world_and_is_followed_there() {
+    let on = Computer::new(false);
+    on.remembers(&[0, 2]);
+    let place = private_place("hidden(usr_x)");
+    let asked = format!("{}:{}", place.world_id, place.instance_id);
+    let link = orbiters_core::vrchat_launch::link(&place.world_id, &place.instance_id);
+    assert!(matches!(on.at(2, place), Some(Notice::Sent { .. })));
+    assert!(!on.starts()[0].iter().any(|a| a.contains("vrchat://")), "no start carries it");
+    let written = Arc::new(Mutex::new(Vec::new()));
+    on.runs_where(&[(42, 2, Some("usr_test"), travels(1, HOME, false))], &written);
+    on.look();
+    assert_eq!(on.step(), Some(JoinStep::Entering), "proven, still entering its home world");
+    on.look();
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(written.lock().unwrap().is_empty(), "nothing is written while VRChat would ignore it");
+    on.runs_where(&[(42, 2, Some("usr_test"), travels(1, HOME, true))], &written);
+    on.look();
+    eventually_so(|| *written.lock().unwrap() == [link.clone()]);
+    eventually_so(|| on.step() == Some(JoinStep::Arriving));
+    assert_eq!(on.arriving().and_then(|a| a.pid), Some(42));
+    // Still home a moment: nothing said yet. Then its log shows the join of the place asked: there.
+    on.look();
+    assert_eq!(on.step(), Some(JoinStep::Arriving));
+    on.runs_where(&[(42, 2, Some("usr_test"), travels(2, &asked, false))], &written);
+    on.look();
+    assert!(on.joining().is_none() && on.arriving().is_none());
+    assert_eq!(written.lock().unwrap().len(), 1, "written once");
+}
+
+/// A link VRChat ignored (it was in no room at that moment) is written once more when it is in one; ignored again, Home says so
+/// and keeps the place for Try again. A start that carried the place but opened elsewhere, an instance VRChat could not open, and
+/// one that never shows: each said, with VRChat's own reason where its log gives one.
+#[test]
+fn a_place_that_does_not_arrive_is_handed_again_once_then_said() {
+    let on = Computer::new(false);
+    on.remembers(&[0, 2]);
+    let place = private_place("hidden(usr_x)");
+    let asked = format!("{}:{}", place.world_id, place.instance_id);
+    on.at(2, place);
+    let written = Arc::new(Mutex::new(Vec::new()));
+    on.runs_where(&[(42, 2, Some("usr_test"), travels(1, HOME, true))], &written);
+    on.look();
+    eventually_so(|| written.lock().unwrap().len() == 1 && on.arriving().is_some());
+    let ignored = |n: u32| orbiters_core::vrchat_log::Travels { ignored: n, ignored_at: Some(asked.clone()), ..travels(1, HOME, true) };
+    on.runs_where(&[(42, 2, Some("usr_test"), ignored(1))], &written);
+    on.look();
+    eventually_so(|| written.lock().unwrap().len() == 2);
+    assert!(on.arriving().is_some_and(|a| a.again));
+    on.runs_where(&[(42, 2, Some("usr_test"), ignored(2))], &written);
+    on.look();
+    assert_eq!(on.step(), Some(JoinStep::Failed(JoinFailure::Ignored)));
+    assert!(on.c.launcher.lock().unwrap().kept.is_some(), "kept for Try again");
+    assert_eq!(written.lock().unwrap().len(), 2, "never a third time on its own");
+
+    // One profile: the place goes with the start. VRChat opens its home world instead: said, with the world it went to.
+    let start = |log: orbiters_core::vrchat_log::Travels| {
+        let on = Computer::new(false);
+        let place = Place { world_name: "Sample Garden".into(), ..private_place("hidden(usr_x)") };
+        assert!(matches!(on.at(0, place.clone()), Some(Notice::Sent { .. })));
+        assert!(on.starts()[0].last().is_some_and(|a| *a == orbiters_core::vrchat_launch::link(&place.world_id, &place.instance_id)), "{:?}", on.starts());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        on.runs_where(&[(50, 0, Some("usr_test"), orbiters_core::vrchat_log::Travels { read: true, ..Default::default() })], &written);
+        on.look();
+        assert_eq!(on.step(), Some(JoinStep::Arriving), "its log is read: Home says it is on its way");
+        on.runs_where(&[(50, 0, Some("usr_test"), log)], &written);
+        on.look();
+        assert!(written.lock().unwrap().is_empty(), "nothing goes through the pipe for a start");
+        on
+    };
+    let on = start(travels(1, HOME, true));
+    assert_eq!(on.joining(), Some(Joining { world: "Sample Garden".into(), step: JoinStep::Failed(JoinFailure::WentElsewhere("Sample Home".into())) }));
+    let refused = orbiters_core::vrchat_log::Travels { read: true, refused: 1, refused_at: Some((asked.clone(), "Bad response data.".into())), ..Default::default() };
+    assert_eq!(start(refused).step(), Some(JoinStep::Failed(JoinFailure::Refused("Bad response data.".into()))));
+    let on = start(travels(1, &asked, false));
+    assert!(on.joining().is_none(), "there: nothing more is said");
+    let on = start(orbiters_core::vrchat_log::Travels { read: true, ..Default::default() });
+    assert_eq!(on.step(), Some(JoinStep::Arriving));
+    on.c.launcher.lock().unwrap().arriving.as_mut().unwrap().since = Instant::now().checked_sub(STARTED_WITHIN + Duration::from_secs(1)).unwrap();
+    on.look();
+    assert_eq!(on.step(), Some(JoinStep::Failed(JoinFailure::NotArrived)));
+    // A VRChat whose log is not read is followed without a word, and given up without one: nothing is claimed without evidence.
+    let on = Computer::new(false);
+    on.at(0, place_named());
+    on.runs(&[(51, 0, Some("usr_test"), true)]);
+    on.look();
+    assert!(on.joining().is_none());
+    on.c.launcher.lock().unwrap().arriving.as_mut().unwrap().since = Instant::now().checked_sub(STARTED_WITHIN + Duration::from_secs(1)).unwrap();
+    on.look();
+    assert!(on.joining().is_none() && on.arriving().is_none());
+}
+
+fn place_named() -> Place {
+    Place { world_name: "Sample Garden".into(), ..private_place("hidden(usr_x)") }
 }

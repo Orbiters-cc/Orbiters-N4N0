@@ -241,6 +241,10 @@ pub struct Invite {
     pub place: Option<Place>,
     pub message: String,
     pub received_at: i64,
+    /// The picture VRChat carried with it (a VRChat Plus photo invite, `details.imageUrl`): an address on VRChat's own
+    /// servers ([`crate::launcher_feed::vrchat_picture`]), someone else's picture, shown small and never opened on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -460,6 +464,10 @@ pub enum Action {
     Invite { to: String, message: Option<String> },
     /// An invite request carrying `message`, in one of VRChat's saved request messages as for [`Action::Invite`].
     RequestInviteSaying { to: String, message: String },
+    /// An invite (`invite`) or an invite request with a picture (VRChat Plus): the file at `picture`, on this computer, is
+    /// read, made a PNG of at most VRChat's size without its metadata (the file itself untouched), and sent to VRChat with
+    /// the request on this press only (Social, batch 1201 D round 3). `message` as for [`Action::Invite`].
+    InviteWithPicture { to: String, invite: bool, message: Option<String>, picture: std::path::PathBuf },
     /// Try again to go to the place that was not delivered ([`Joining`]).
     JoinAgain,
     /// Give that place up.
@@ -634,6 +642,10 @@ pub enum JoinStep {
     Starting,
     /// VRChat is up: until its log says who is signed in.
     SigningIn,
+    /// VRChat is entering its first world: it takes no place before it is in one.
+    Entering,
+    /// Handed to VRChat: until its log shows it there.
+    Arriving,
     /// It was not delivered. The place is kept: [`Action::JoinAgain`].
     Failed(JoinFailure),
 }
@@ -653,6 +665,14 @@ pub enum JoinFailure {
     Elsewhere,
     /// It did not go, in the person's words.
     NotSent(String),
+    /// VRChat went to another world instead (its name, else its id), its log giving no reason.
+    WentElsewhere(String),
+    /// VRChat ignored it twice, being in no world at those moments.
+    Ignored,
+    /// VRChat could not open the instance, in its own words.
+    Refused(String),
+    /// VRChat's log did not show it there in time.
+    NotArrived,
 }
 
 impl JoinFailure {
@@ -830,6 +850,7 @@ pub fn sample() -> LauncherState {
             place: Some(cafe),
             message: "come to the café!".into(),
             received_at: NOW - 30,
+            photo: None,
         },
         Invite {
             id: "not_00000000-0000-4000-8000-000000000002".into(),
@@ -840,6 +861,7 @@ pub fn sample() -> LauncherState {
             place: None,
             message: String::new(),
             received_at: NOW - 300,
+            photo: None,
         },
     ];
     let boops = vec![Boop {

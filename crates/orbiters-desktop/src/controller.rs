@@ -606,6 +606,7 @@ mod cleanup;
 mod dolly;
 pub mod friend_watch;
 pub mod social;
+pub mod invite_picture;
 pub mod devices;
 pub mod groups;
 mod groups_ledger;
@@ -4580,6 +4581,7 @@ mod tests {
             signed_out: false,
             one_profile: true,
             world: Some(world.to_string()),
+            travels: Default::default(),
             desktop: Some(true),
             camera: None,
             driver,

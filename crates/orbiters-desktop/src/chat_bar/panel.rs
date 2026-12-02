@@ -10,7 +10,7 @@ use crate::backend::Ctl;
 use crate::ipc::N4n0Command;
 use crate::overlay::orbit::panels::{TalkLogRow, TalkTone};
 use crate::state::{AccountState, N4n0Confirmation, N4n0Line, N4n0Status, N4n0Who, Snapshot};
-use egui::{pos2, vec2, Align2, CornerRadius, Id, Painter, Pos2, Rect, Sense, Ui};
+use egui::{pos2, vec2, Align2, CornerRadius, Id, Pos2, Rect, Sense, Ui};
 use orbiters_i18n::{mark, tr};
 use orbiters_n4n0::Stamp;
 use orbiters_ui::theme::{self, weight, Txt};
@@ -233,6 +233,8 @@ fn gated(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, thread: Rect, g: Gate) {
 
 /// The conversation: the column of messages, in the chat's one scroll region.
 fn conversation(bar: &mut ChatBar, ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, thread: Rect, now_ms: u64) {
+    // Report… on N4N0's answers, where Orbiters takes reports (`pages::message_actions`).
+    crate::pages::message_actions::ask_open(ui.ctx(), ctl);
     let all = items(&snap.n4n0);
     if all.is_empty() {
         empty(ui, thread);
@@ -304,7 +306,8 @@ fn item_ui(bar: &mut ChatBar, ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, item: &It
             let max = (width * 0.85).min(520.0);
             let g = ui.painter().layout_job(Txt::new(&line.text, 14.0).color(theme::fg()).line_height(20.0).job(max - 28.0));
             let size = g.size() + vec2(28.0, 20.0);
-            let (row, _) = ui.allocate_exact_size(vec2(width, size.y), Sense::hover());
+            let (row, row_resp) = ui.allocate_exact_size(vec2(width, size.y), Sense::hover());
+            message_menu(ui, &row_resp, snap, line, true);
             let bubble = Rect::from_min_size(pos2(row.right() - size.x, row.top()), size);
             ui.painter().rect_filled(bubble, CornerRadius { nw: 18, ne: 18, sw: 18, se: 6 }, theme::white(0.075));
             ui.painter().galley(bubble.min + vec2(14.0, 10.0), g, theme::fg());
@@ -322,6 +325,7 @@ fn item_ui(bar: &mut ChatBar, ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, item: &It
             let shown = bar.revealed(ui.ctx(), line);
             let g = ui.painter().layout_job(Txt::new(&shown, 14.0).color(theme::fg()).line_height(21.0).job(width));
             let (r, resp) = ui.allocate_exact_size(vec2(width, g.size().y.max(21.0)), Sense::hover());
+            message_menu(ui, &resp, snap, line, false);
             let end = r.min + g.rows.last().map(|row| vec2(row.rect().right(), row.rect().center().y)).unwrap_or(vec2(0.0, 10.5));
             ui.painter().galley(r.min, g, theme::fg());
             if line.streaming || shown.len() < line.text.len() {
@@ -486,25 +490,27 @@ fn retry_button(bar: &mut ChatBar, ui: &mut Ui, ctl: &Ctl, f: &orbiters_n4n0::Tu
 
 /// A message's copy button at `at` (shown on the last answer and the message pointed at); a check for a moment once
 /// copied, as the website's.
-fn copy_button(bar: &mut ChatBar, ui: &mut Ui, text: &str, key: (usize, u64), at: Rect, shown: bool, now: f64) {
-    let id = Id::unique(("chat-copy", key));
-    let k = anim::toggle(ui.ctx(), id.with("shown"), shown || ui.rect_contains_pointer(at), anim::Spring::SNAPPY);
-    if k < 0.01 {
-        return;
-    }
-    let mark_key = key.1 ^ ((key.0 as u64) << 48);
-    let done = bar.copied.is_some_and(|(k, when)| k == mark_key && now - when < 1.6);
-    let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(at));
-    cu.multiply_opacity(k);
-    let glyph = if done { icons::CHECK } else { icons::COPY };
-    if IconButton::new(glyph, mark("Copy")).size(26.0, 13.0).id_salt(id).show_at(&mut cu, at).clicked() {
-        ui.ctx().copy_text(text.to_string());
-        bar.copied = Some((mark_key, now));
+fn copy_button(bar: &mut ChatBar, ui: &mut Ui, text: &str, key: (usize, u64), at: Rect, shown: bool, _now: f64) {
+    // Every conversation's copy button (`pages::message_actions`); the keyboard comes back to the composer after it.
+    let number = key.1 ^ ((key.0 as u64) << 48);
+    if crate::pages::message_actions::copy_button(ui, number, text, at, shown) {
         bar.focus = true;
     }
-    if done {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(400));
-    }
+}
+
+/// A right press on one of the chat's messages: Copy, and Report… for N4N0's answers (`pages::message_actions`).
+fn message_menu(ui: &Ui, response: &egui::Response, snap: &Snapshot, line: &N4n0Line, own: bool) {
+    let m = crate::pages::message_actions::Message {
+        key: crate::pages::message_actions::answer_id(line.at_ms),
+        kind: crate::parts::social::ReportKind::Answer,
+        from: crate::pages::message_actions::answer_id(line.at_ms),
+        from_name: "N4N0".into(),
+        text: line.text.clone(),
+        at: (line.at_ms / 1000) as i64,
+        around: Vec::new(),
+        own,
+    };
+    crate::pages::message_actions::menu(ui, response, snap, &m);
 }
 
 /// What N4N0 did (the assistant's action log, as the Ask page lists it), the newest first.

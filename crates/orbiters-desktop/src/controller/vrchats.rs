@@ -40,6 +40,8 @@ pub(crate) struct LogFacts {
     pub query: Option<u16>,
     pub osc_in: Option<u16>,
     pub vr_disabled: bool,
+    /// Where it is, and what became of the places handed to it.
+    pub travels: orbiters_core::vrchat_log::Travels,
     /// It could not be read at the last look: read anew at the next.
     pub unread: bool,
     /// More of it is there than a look reads, or it is in the middle of a line too long to keep: what it says last is not known
@@ -87,6 +89,7 @@ impl LogFacts {
             self.args = sessions::complete_args(text);
         }
         self.account.read(text);
+        self.travels.read(text);
         if let Some(world) = text.lines().rev().find_map(|l| l.split_once("[Behaviour] Entering Room: ").map(|(_, w)| w.trim().to_string())) {
             self.world = Some(world);
         }
@@ -309,6 +312,7 @@ pub(crate) fn run_of(pid: u32, started_ns: u64, log: Option<&Path>, facts: Optio
         signed_out: facts.account.signed_out,
         one_profile: facts.args.as_deref().is_some_and(|args| orbiters_core::vrchat_launch::profile_told(args) == Some(profile)),
         world: facts.world.clone(),
+        travels: facts.travels.clone(),
         desktop: facts.desktop(),
         camera: None,
         driver: if bridge { Driver::Bridge } else { Driver::Person },
@@ -523,6 +527,7 @@ pub(crate) fn shown(run: &VrchatRun, target: Option<u32>, chosen: Option<u32>) -
         logged: run.profile_known && run.log_sure,
         signed_out: run.signed_out && run.profile_known && run.one_profile,
         world: run.world.clone(),
+        travels: run.travels.clone(),
         desktop: run.desktop,
         camera: run.camera,
         driver: match &run.driver {

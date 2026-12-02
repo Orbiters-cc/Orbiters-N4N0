@@ -3056,6 +3056,7 @@ mod tests {
             kind: InviteKind::Invite,
             from_icon: String::new(),
             received_at: 0,
+            photo: None,
             message: String::new(),
             place: Some(Place {
                 world_id: "wrld_00000000-0000-4000-8000-000000000801".into(),
@@ -3140,12 +3141,18 @@ mod tests {
         let joining = |step: JoinStep| Joining { world: "Sample private room".into(), step };
         assert!(joining_line(&joining(JoinStep::Starting)).starts_with("Starting VRChat, then joining Sample private room"));
         assert!(joining_line(&joining(JoinStep::SigningIn)).contains("who is signed in"));
+        assert!(joining_line(&joining(JoinStep::Entering)).contains("first world"));
+        assert_eq!(joining_line(&joining(JoinStep::Arriving)), "Joining Sample private room…");
         for (why, says) in [
             (JoinFailure::OtherAccount, "another account"),
             (JoinFailure::NoProof, "did not say in time"),
             (JoinFailure::Gone, "closed too soon"),
             (JoinFailure::Log(LogTrouble::NotWritten), "Logging"),
             (JoinFailure::NotSent("no network".into()), "no network"),
+            (JoinFailure::WentElsewhere("Sample Home".into()), "went to Sample Home instead"),
+            (JoinFailure::Ignored, "while it was loading a world"),
+            (JoinFailure::Refused("Bad response data.".into()), "(Bad response data.)"),
+            (JoinFailure::NotArrived, "did not go there"),
         ] {
             let line = joining_line(&joining(JoinStep::Failed(why)));
             assert!(line.starts_with("Sample private room was not joined") && line.contains(says), "{line}");

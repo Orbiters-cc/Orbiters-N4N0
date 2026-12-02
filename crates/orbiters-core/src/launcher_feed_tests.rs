@@ -120,6 +120,17 @@ fn invites_requests_and_boops_from_notifications() {
 }
 
 #[test]
+fn a_photo_invite_keeps_its_picture_only_from_vrchats_own_servers() {
+    let with = |url: &str| json!({"id": "not_6", "type": "requestInvite", "senderUserId": A, "senderUsername": "Nova", "details": {"requestMessage": "hi", "imageUrl": url}, "created_at": "2026-11-18T09:00:00Z"});
+    let vrchat = "https://api.vrchat.cloud/api/1/file/file_00000000-0000-4000-8000-0000000000aa/1/file";
+    assert_eq!(invite(&with(vrchat)).unwrap().photo.as_deref(), Some(vrchat));
+    for elsewhere in ["https://example.com/a.png", "http://api.vrchat.cloud/api/1/file/x", "https://api.vrchat.cloud/api/1/file/../../steal", "https://api.vrchat.cloud.example.com/x", "file:///C:/x.png", ""] {
+        assert_eq!(invite(&with(elsewhere)).unwrap().photo, None, "{elsewhere}");
+    }
+    assert_eq!(invite(&json!({"id": "not_7", "type": "requestInvite", "senderUserId": A, "details": {}})).unwrap().photo, None);
+}
+
+#[test]
 fn the_pipeline_keeps_the_list_live() {
     let mut state = LauncherState::default();
     let groups = vec![("group_0".to_string(), "best".to_string())];

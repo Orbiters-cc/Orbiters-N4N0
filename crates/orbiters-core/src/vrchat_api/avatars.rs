@@ -18,6 +18,16 @@ pub fn favorite_avatars_path(tag: &str, offset: usize) -> String {
 pub fn featured_avatars_path(page: usize) -> String {
     format!("/avatars?featured=true&releaseStatus=public&n={FEATURED_PAGE}&offset={}", page * FEATURED_PAGE)
 }
+/// The signed-in account's own public avatars (VRChat lets an account list its own avatars and the featured ones, and no
+/// one else's: community spec `searchAvatars`), page `page`.
+pub fn own_avatars_path(page: usize) -> String {
+    format!("/avatars?user=me&releaseStatus=public&n={FEATURED_PAGE}&offset={}", page * FEATURED_PAGE)
+}
+/// What VRChat measured of an avatar file's version (`getFileAnalysis`).
+pub fn analysis_path(file: &str, version: u64) -> String {
+    format!("/analysis/{}/{version}", encode(file))
+}
+
 /// Featured avatars asked for one page, the pages read at most, how long one is kept.
 pub const FEATURED_PAGE: usize = 50;
 pub const FEATURED_PAGES: usize = 6;
@@ -52,10 +62,40 @@ impl Client {
     /// VRChat's featured public avatars, page `page` (at most [`FEATURED_PAGES`]), and whether a next page may hold more; kept
     /// ten minutes. Each is kept in the day-long avatar cache too.
     pub fn featured_avatars(asks: &mut impl Asks, page: usize) -> Result<(Vec<Avatar>, bool)> {
+        Self::listed_avatars(asks, format!("featured:{page}"), featured_avatars_path(page), page)
+    }
+
+    /// The signed-in account's own public avatars, page `page`, as [`Client::featured_avatars`] reads its pages.
+    pub fn own_avatars(asks: &mut impl Asks, page: usize) -> Result<(Vec<Avatar>, bool)> {
+        Self::listed_avatars(asks, format!("own:{page}"), own_avatars_path(page), page)
+    }
+
+    /// The avatar `id` as VRChat says it now (`/avatars/{id}`, never from what lists kept: only this answer has each build's
+    /// file); kept in the day-long avatar cache too.
+    pub fn avatar_now(&mut self, id: &str) -> Result<Avatar> {
+        self.authenticated()?;
+        let r = self.get("avatars", &format!("/avatars/{}", encode(id)))?;
+        self.keep_avatar(id, &r.body)
+    }
+
+    /// What VRChat measured of version `version` of the avatar file `file` (`file_…`): its sizes and counts; none while
+    /// VRChat has not measured it yet (202) or does not say (404).
+    pub fn file_analysis(&mut self, file: &str, version: u64) -> Result<Option<crate::vrchat_api::FileAnalysis>> {
+        self.authenticated()?;
+        if !(file.starts_with("file_") && file.len() <= 64) {
+            return Err(Error::InvalidResponse);
+        }
+        match self.get("files", &analysis_path(file, version)) {
+            Ok(r) if r.status == 200 => Ok(serde_json::from_slice(&r.body).ok()),
+            Ok(_) | Err(Error::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn listed_avatars(asks: &mut impl Asks, key: String, path: String, page: usize) -> Result<(Vec<Avatar>, bool)> {
         if page >= FEATURED_PAGES {
             return Ok((Vec::new(), false));
         }
-        let key = format!("featured:{page}");
         let kept = asks.ask(None, |c| {
             c.authenticated()?;
             Ok(c.avatar_lists.get(&key).filter(|(at, _)| at.elapsed() < FEATURED_KEEP).map(|(_, avatars)| avatars.clone()))
@@ -67,7 +107,7 @@ impl Client {
         }
         let body = asks.ask(Some("avatars"), |c| {
             c.authenticated()?;
-            Ok(c.get("avatars", &featured_avatars_path(page))?.body)
+            Ok(c.get("avatars", &path)?.body)
         })?;
         let (avatars, held) = parse_avatars(&body)?;
         asks.ask(None, |c| {
@@ -206,6 +246,27 @@ mod tests {
             [
                 "GET https://api.vrchat.cloud/api/1/avatars?featured=true&releaseStatus=public&n=50&offset=0",
                 "GET https://api.vrchat.cloud/api/1/avatars?featured=true&releaseStatus=public&n=50&offset=50"
+            ]
+        );
+    }
+
+    #[test]
+    fn own_avatars_and_a_files_measures_are_asked_as_the_spec_says() {
+        let analysis = serde_json::json!({"fileSize": 12400000, "uncompressedSize": 40000000, "success": true, "avatarStats": {"totalPolygons": 69000, "materialCount": 8, "physBoneComponentCount": 12, "boneCount": 90}});
+        let (mut c, seen) = client(vec![(200, serde_json::json!([avatar(1, "public")]).to_string()), (200, analysis.to_string()), (202, "{}".into()), (404, "{}".into())]);
+        assert_eq!(Client::own_avatars(&mut c, 0).unwrap().0.len(), 1);
+        let a = c.file_analysis("file_aaaa", 7).unwrap().unwrap();
+        assert_eq!((a.file_size, a.avatar_stats.total_polygons, a.avatar_stats.phys_bone_component_count), (12_400_000, 69_000, 12));
+        assert_eq!(c.file_analysis("file_aaaa", 8).unwrap(), None, "not measured yet");
+        assert_eq!(c.file_analysis("file_aaaa", 9).unwrap(), None, "not said");
+        assert!(c.file_analysis("../x", 1).is_err(), "only a file's id is sent");
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [
+                "GET https://api.vrchat.cloud/api/1/avatars?user=me&releaseStatus=public&n=50&offset=0",
+                "GET https://api.vrchat.cloud/api/1/analysis/file_aaaa/7",
+                "GET https://api.vrchat.cloud/api/1/analysis/file_aaaa/8",
+                "GET https://api.vrchat.cloud/api/1/analysis/file_aaaa/9"
             ]
         );
     }

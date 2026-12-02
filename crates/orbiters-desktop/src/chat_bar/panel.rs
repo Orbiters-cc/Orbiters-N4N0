@@ -584,14 +584,8 @@ fn dock(bar: &mut ChatBar, ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, composer: Re
     widgets::text(&p, pos2(composer.center().x, composer.bottom() + HINT_H / 2.0 + 1.0), Align2::CENTER_CENTER, &Txt::new(hint, 11.0).color(theme::fg_4()));
 }
 
-/// N4N0's little face: a green disc with two eyes.
-pub fn n4n0_face(p: &Painter, center: Pos2, radius: f32) {
-    p.circle_filled(center, radius, theme::accent());
-    let k = radius / 11.0;
-    for dx in [-3.6f32, 3.6] {
-        p.rect_filled(Rect::from_center_size(center + vec2(dx * k, -0.5 * k), vec2(2.4 * k, 5.0 * k)), theme::radius(1.2 * k), theme::on_accent());
-    }
-}
+/// N4N0's little face (drawn the same way by the overlay's panels: below both, `layers`).
+pub use crate::shared_marks::n4n0_face;
 
 impl ChatBar {
     /// A streamed answer as far as it is shown: it flows in at a speed that grows with what is still to show (the

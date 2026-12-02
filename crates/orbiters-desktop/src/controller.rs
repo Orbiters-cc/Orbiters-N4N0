@@ -365,6 +365,8 @@ const CAMERA_MODE: &str = "/usercamera/Mode";
 /// VRChat's camera while it is out (`/usercamera/Pose`, six values, forwarded as `<address>.0` to `.5`; `/usercamera/Mode`):
 /// where it is in the world says how the play space moves through it (`orbiters_translate::replay`).
 const CAMERA_POSE: &str = "/usercamera/Pose";
+/// VRChat's camera Auto Level options, read with its pose (`camera_reckon::PoseOptions`).
+const AUTO_LEVEL: [&str; 2] = ["/usercamera/AutoLevelRoll", "/usercamera/AutoLevelPitch"]; // i18n: not shown (VRChat's OSC addresses)
 /// VRChat's avatar parameters that say how the player moves, forwarded to the overlay for live translation and the 3D
 /// view that stays in VRChat's world ([`ToClient::Locomotion`]): the avatar's velocity in its own axes, world metres a
 /// second; whether it stands on something, sits, is in a station (a bool as 0 or 1).
@@ -503,16 +505,28 @@ fn wrist_said(s: &mut Snapshot, hand: usize, pose: [f32; 6], now: u64) -> bool {
     true
 }
 
+/// VRChat's player moving (`VelocityX/Y/Z` over 0.05 m/s, or `AngularY` not still), told to the overlay at most 10 times a second and only
+/// while its camera is open in VR: the camera's re-sync then reads VRChat's world anew (batch 1201 G round 2).
+fn world_moved_said(s: &mut Snapshot, name: &str, value: f32, now: u64) -> bool {
+    let moving = match name { "VelocityX" | "VelocityY" | "VelocityZ" => value.abs() > 0.05, "AngularY" => value.abs() > 0.01, _ => false }; // i18n: not shown (VRChat's parameter names)
+    if !moving || s.camera_open_said != Some(true) || !s.steamvr.running || now.saturating_sub(s.vrchat_world_moved_ns) < 100_000_000 {
+        return false;
+    }
+    s.vrchat_world_moved_ns = now;
+    true
+}
+
 /// When the service last handed out VRChat's pose of its camera ([`camera_pose_said`]).
 static CAMERA_POSE_HANDED: AtomicU64 = AtomicU64::new(0);
 
 /// VRChat's pose of its camera panel (it sends it each frame the camera moves, `/usercamera/Pose`): kept in the state always, handed out at most
 /// 25 times a second and only as the wrists are (its camera said open in VR): the overlay's copy of the panel is put back on VRChat's with it
 /// whenever they part (`camera_reckon::Resync`, batch 1201 G).
-fn camera_pose_said(s: &mut Snapshot, pose: [f32; 6], smooth: Option<bool>, now: u64) -> bool {
+fn camera_pose_said(s: &mut Snapshot, pose: [f32; 6], smooth: Option<bool>, level: Option<bool>, now: u64) -> bool {
     s.vrchat_camera_pose = Some(pose);
     s.vrchat_camera_pose_ns = now;
     s.vrchat_camera_smooth = smooth;
+    s.vrchat_camera_level = level;
     let wanted = (s.camera_open_said == Some(true) && s.steamvr.running) || crate::perf::old_publishing();
     if !wanted || now.saturating_sub(CAMERA_POSE_HANDED.load(Ordering::Relaxed)) < 40_000_000 {
         return false;
@@ -1352,6 +1366,20 @@ impl Controller {
                         tr!("No 3D capture: {frames} frames came, none with the capture strip, so there are no keyframes. {reason}", frames = manifest.stats.frames, reason = why.message()),
                     );
                 }
+                if !restarting {
+                    let stats = &manifest.stats;
+                    use orbiters_core::diagnostics::Fact;
+                    let what = if picture.is_some() { "3D picture" } else if was_scan { "scan" } else { "capture" }; // i18n: not shown (a diagnostics event)
+                    let ended = if nothing { "recording saved without keyframes (no capture strip)" } else { "recording saved" }; // i18n: not shown (a diagnostics event)
+                    let facts = [
+                        Fact::word("kind", what),
+                        Fact::count("frames", stats.frames),
+                        Fact::count("keyframes", stats.keyframes),
+                        Fact::count("depth frames", stats.depth_frames), // i18n: not shown (a diagnostics event)
+                        Fact::seconds("length", stats.duration_s),
+                    ];
+                    orbiters_core::diagnostics::event(ended, &facts);
+                }
                 self.push_notice(Notice::SessionSaved {
                     reason: if nothing { "restarted".into() } else { reason },
                     frames: manifest.stats.frames,
@@ -1376,6 +1404,7 @@ impl Controller {
                 }
             }
             WorkerEvent::StartFailed { message } => {
+                orbiters_core::diagnostics::event("capture: the recording could not start", &[]); // i18n: not shown (a diagnostics event)
                 // Nothing records: VRChat's camera and the kit were switched on for nothing. A stop that came
                 // meanwhile finds nothing to stop either.
                 self.put_vrchat_back();
@@ -2096,6 +2125,12 @@ impl Controller {
             }
             match event {
                 OscEvent::Parameter { name, value } => {
+                    if let OscValue::Float(v) = value {
+                        if matches!(name.as_str(), "VelocityX" | "VelocityY" | "VelocityZ" | "AngularY") { // i18n: not shown (VRChat's parameter names)
+                            let now = orbiters_core::clock::now_ns();
+                            self.update_if(|s| world_moved_said(s, &name, v, now));
+                        }
+                    }
                     // Face tracking's flood skips N4N0's buttons (none is one of its parameters).
                     if !face_tracking(&name) {
                         self.n4n0.on_parameter(&name, &value);
@@ -2107,6 +2142,8 @@ impl Controller {
                     messages.push((format!("{PARAMETERS_PREFIX}{name}"), vec![value]));
                 }
                 OscEvent::AvatarChanged { id } => {
+                    // Public Avatars' "You wore": N4N0's own record of the avatars worn (batch 1201 E).
+                    public_avatars::remember_worn(&id);
                     self.world_anchor_avatar_changed();
                     self.invalidate_kit(Some(id.clone()));
                     invalidated = Some(id.clone());
@@ -2126,9 +2163,14 @@ impl Controller {
                     if address == CAMERA_POSE && values.len() == 6 {
                         let floats: Vec<f32> = values.iter().filter_map(|v| if let OscValue::Float(f) = v { Some(*f) } else { None }).collect();
                         if let Ok(pose) = <[f32; 6]>::try_from(floats.as_slice()) {
-                            let smooth = self.osc_values.locked().latest.get(burst::SMOOTH).and_then(|(v, _)| v.first().map(OscValue::truthy));
+                            let (smooth, level) = {
+                                let osc = self.osc_values.locked();
+                                let said = |address: &str| osc.latest.get(address).and_then(|(v, _)| v.first().map(OscValue::truthy));
+                                let level = match (said(AUTO_LEVEL[0]), said(AUTO_LEVEL[1])) { (Some(a), Some(b)) => Some(a || b), (Some(true), _) | (_, Some(true)) => Some(true), _ => None };
+                                (said(burst::SMOOTH), level)
+                            };
                             let now = orbiters_core::clock::now_ns();
-                            self.update_if(|s| camera_pose_said(s, pose, smooth, now));
+                            self.update_if(|s| camera_pose_said(s, pose, smooth, level, now));
                         }
                     }
                     // Where VRChat's avatar's hands are: its camera panel opens by the left, and is grabbed from either (`camera_reckon`).
@@ -2437,6 +2479,11 @@ impl Controller {
                 return;
             }
             s.settings = next;
+            // Diagnostics reports follow the person's choice at once, in every process, before anything else is sent or kept
+            // (orbiters_core::diagnostics::spool's consent; a turn off or on starts a new generation).
+            if previous.diagnostics != s.settings.diagnostics {
+                orbiters_core::diagnostics::setting_applied(s.settings.diagnostics.enabled, s.settings.diagnostics.told);
+            }
             if previous.booster.level != s.settings.booster.level && s.settings.booster.level == orbiters_booster::Level::Off {
                 self.booster.cancel_work();
             }
@@ -3232,6 +3279,13 @@ impl Controller {
                     shares::reconstructed(&dir);
                     crate::upload_prep::queue(dir);
                 }
+                let seconds = self.snapshot.locked().reconstruction.as_ref().map_or(0.0, |j| j.seconds);
+                {
+                    use orbiters_core::diagnostics::Fact;
+                    let mut facts = vec![Fact::count("splats", report.gaussians as u64), Fact::seconds("took", seconds as f64)];
+                    facts.extend(report.psnr_held_out.map(|p| Fact::number("dB held out", p as f64))); // i18n: not shown (a diagnostics event)
+                    orbiters_core::diagnostics::event("reconstruction finished", &facts); // i18n: not shown (a diagnostics event)
+                } // i18n: not shown (a diagnostics event)
                 let splats = orbiters_ui::format::integer(report.gaussians as f64);
                 let text = match report.psnr_held_out {
                     Some(p) => tr!("Reconstruction finished: {splats} splats, {quality} dB on views it never saw.", splats = splats, quality = format!("{p:.1}")),
@@ -3246,6 +3300,8 @@ impl Controller {
                     self.reconstruction_failures.locked().insert(session, message.clone());
                 }
                 self.mark_reconstruction_over();
+                // A closed list of reasons: the worker's message itself may name folders, worlds and captures.
+                orbiters_core::diagnostics::event("reconstruction failed", &[orbiters_core::diagnostics::Fact::word("reason", orbiters_core::diagnostics::reconstruction_reason(&message))]); // i18n: not shown (a diagnostics event, masked)
                 self.notify(NoticeKind::Error, tr!("Reconstruction failed: {message}", message = message));
             }
         }
@@ -3302,6 +3358,7 @@ impl Controller {
         let mut keep_on_show = false;
         if let Some(r) = ended {
             if !r.told {
+                orbiters_core::diagnostics::event("reconstruction: the worker stopped unexpectedly", &[]); // i18n: not shown (a diagnostics event)
                 self.notify(NoticeKind::Error, tr("The reconstruction worker stopped unexpectedly."));
             }
             // Stopped, or crashed (what it would go on from may be why): the next run starts over.
@@ -3701,6 +3758,7 @@ fn spawn_watchers(ctl: Shared) {
                         let _ = ctl.send_if_running(&WorkerCommand::GameAudio { pid });
                     }
                     if was != running && !remote {
+                        orbiters_core::diagnostics::event(if running { "VRChat: started" } else { "VRChat: closed" }, &[]); // i18n: not shown (a diagnostics event)
                         ctl.vrchat_changed(running);
                         if !running {
                             history_flush = true;
@@ -3815,13 +3873,22 @@ fn spawn_watchers(ctl: Shared) {
                     let (found, received) = ctl.osc.locked().as_ref().map_or((false, None), |o| (o.vrchat_query().is_some(), o.last_received_ns()));
                     let quiet = received.map_or(u64::MAX, |t| orbiters_core::clock::now_ns().saturating_sub(t));
                     let receiving = quiet < OSC_QUIET.as_nanos() as u64;
+                    let mut before = (found, receiving);
                     ctl.update_if(|s| {
+                        before = (s.osc.vrchat_found, s.osc.receiving);
                         let changed = s.osc.values != values || s.osc.vrchat_found != found || s.osc.receiving != receiving;
                         s.osc.values = values;
                         s.osc.vrchat_found = found;
                         s.osc.receiving = receiving;
                         changed
                     });
+                    // What a member notices of OSC: VRChat found or lost, its values arriving or not while it runs.
+                    if before.0 != found {
+                        orbiters_core::diagnostics::event(if found { "VRChat OSC: VRChat's OSCQuery service found" } else { "VRChat OSC: VRChat's OSCQuery service lost" }, &[]); // i18n: not shown (a diagnostics event)
+                    }
+                    if before.1 != receiving && (receiving || running) {
+                        orbiters_core::diagnostics::event(if receiving { "VRChat OSC: avatar parameters arriving" } else { "VRChat OSC: nothing received for a while although VRChat runs" }, &[]); // i18n: not shown (a diagnostics event)
+                    }
                     // VRChat sends avatar parameters only to the OSC services it found, and it finds one only from an
                     // answer it hears (the OSC service makes one when it starts and whenever a VRChat starts). Quiet a
                     // while with VRChat running: maybe it missed both, ask again (a VRChat that knows us ignores it).

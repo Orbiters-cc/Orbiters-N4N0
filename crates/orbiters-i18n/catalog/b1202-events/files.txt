@@ -1,0 +1,3 @@
+# Batch 1202, Events: VRChat's calendar and VRC Search beside Orbiters' events (their filter row, the source on every
+# event, an event's sources); the texts it adds to pages/events.rs are here too.
+crates/orbiters-desktop/src/pages/event_sources.rs

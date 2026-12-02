@@ -400,7 +400,7 @@ impl Controller {
                 })
             }
             // Friend alerts (batch 1130 K, controller/friend_watch.rs).
-            Intent::WatchFriend { friend, when, every } => self.friend_watch_add(friend, *when, *every),
+            Intent::WatchFriend { friend, when, every, contains } => self.friend_watch_add(friend, *when, *every, contains.clone()),
             Intent::Watches => Ok(self.friend_watch_list()),
             Intent::StopWatching { friend } => self.friend_watch_stop(friend.as_deref()),
             // The last VRChat run, start to close (batch 1130 K: "in which world was I this session?").

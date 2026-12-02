@@ -56,6 +56,8 @@ pub struct App {
     usage_here: Option<(Page, Option<orbiters_n4n0_core::menu::Page>)>,
     /// The usage statistics' notice was closed here (the service's settings say so a moment later).
     usage_told: bool,
+    /// The diagnostics reports' notice was answered here (the service's settings say so a moment later).
+    diagnostics_told: bool,
     /// Minimised for long while VRChat runs: the countdown to closing to the tray (`crate::window_rest`), on its clock.
     #[cfg(target_os = "macos")]
     cover: crate::mac_cover::Cover,
@@ -135,6 +137,7 @@ impl App {
             wallpaper: Default::default(),
             usage_here: None,
             usage_told: false,
+            diagnostics_told: false,
             #[cfg(target_os = "macos")]
             cover: Default::default(),
             #[cfg(target_os = "macos")]
@@ -457,6 +460,17 @@ impl App {
                 self.ctl.patch_settings(serde_json::json!({ "usage": { "told": true, "told_perf": true, "told_account": true } }));
                 if answer == pages::usage_notice::Answer::Settings {
                     self.open_settings("privacy.usage", now);
+                }
+            }
+            // Diagnostics reports: their notice once the usage statistics' one is closed, never both at once; nothing is sent
+            // before it is answered (or the switch moved in Settings).
+            let diagnostics = &snap.settings.diagnostics;
+            let diagnostics_told = self.diagnostics_told || diagnostics.told || !diagnostics.enabled;
+            if told {
+                if let Some(answer) = pages::diagnostics_notice::show(ui, page_rect, diagnostics_told) {
+                    self.diagnostics_told = true;
+                    let enabled = answer == pages::diagnostics_notice::Answer::Understood;
+                    self.ctl.patch_settings(serde_json::json!({ "diagnostics": { "told": true, "enabled": enabled } }));
                 }
             }
         }
@@ -861,7 +875,7 @@ impl App {
                 Some(first) if service.health.troubled() => format!("{} · {first}", service.health.says()),
                 _ => service.health.says().to_string(),
             };
-            side_status(ui, service_row.min, tr("VRChat servers"), &text, service_tone(service.health), inner.width());
+            side_status(ui, service_row.min, tr("VRChat servers"), &text, crate::appearance::service_tone(service.health), inner.width());
         }
     }
 
@@ -1042,17 +1056,6 @@ fn nav_entrance(ui: &Ui, id: Id, since: f64, i: usize) -> (f32, f32) {
     }
     let v = anim::spring_from(ctx, id, [0.0], [if elapsed >= delay { 1.0 } else { 0.0 }], Spring::SOFT)[0];
     (v.clamp(0.0, 1.0), -12.0 * (1.0 - v))
-}
-
-/// The dot of VRChat's servers' state (status.vrchat.com).
-pub fn service_tone(health: crate::controller::vrchat_service::Health) -> widgets::Tone {
-    use crate::controller::vrchat_service::Health;
-    match health {
-        Health::Unknown => widgets::Tone::Off,
-        Health::Operational => widgets::Tone::Ok,
-        Health::Maintenance | Health::Minor => widgets::Tone::Warn,
-        Health::Major | Health::Critical => widgets::Tone::Danger,
-    }
 }
 
 fn side_status(ui: &Ui, top_left: egui::Pos2, label: &str, text: &str, tone: widgets::Tone, width: f32) {

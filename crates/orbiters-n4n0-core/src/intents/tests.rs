@@ -787,11 +787,16 @@ fn the_owner_s_three_questions_reach_the_tools_that_answer_them() {
 #[test]
 fn a_friend_alert_is_kept_at_once_and_read_from_the_model_s_words() {
     let call = |input: Value| parse("orbiters_friends", &input).unwrap();
-    assert_eq!(call(json!({ "intent": "watch_friend", "friend": "Kira", "when": "blue" })), Ok(Intent::WatchFriend { friend: "Kira".into(), when: crate::watches::When::JoinMe, every: false }));
-    assert_eq!(call(json!({ "intent": "watch_friend", "friend": "Kira", "when": "ask_me", "every": true })), Ok(Intent::WatchFriend { friend: "Kira".into(), when: crate::watches::When::AskMe, every: true }));
+    assert_eq!(call(json!({ "intent": "watch_friend", "friend": "Kira", "when": "blue" })), Ok(Intent::WatchFriend { friend: "Kira".into(), when: crate::watches::When::JoinMe, every: false, contains: None }));
+    assert_eq!(call(json!({ "intent": "watch_friend", "friend": "Kira", "when": "ask_me", "every": true })), Ok(Intent::WatchFriend { friend: "Kira".into(), when: crate::watches::When::AskMe, every: true, contains: None }));
     assert!(call(json!({ "intent": "watch_friend", "friend": "Kira", "when": "purple" })).unwrap_err().contains("join_me"));
     assert_eq!(call(json!({ "intent": "stop_watching" })), Ok(Intent::StopWatching { friend: None }));
-    let watch = Intent::WatchFriend { friend: "Kira".into(), when: crate::watches::When::Online, every: false };
+    // Round 3: words the status text must contain, with a state or alone; neither is asked again.
+    assert_eq!(call(json!({ "intent": "watch_friend", "friend": "Kira", "status_contains": "  gaming " })), Ok(Intent::WatchFriend { friend: "Kira".into(), when: crate::watches::When::Any, every: false, contains: Some("gaming".into()) }));
+    assert_eq!(call(json!({ "intent": "watch_friend", "friend": "Kira", "when": "blue", "status_contains": "gaming" })), Ok(Intent::WatchFriend { friend: "Kira".into(), when: crate::watches::When::JoinMe, every: false, contains: Some("gaming".into()) }));
+    assert!(call(json!({ "intent": "watch_friend", "friend": "Kira" })).unwrap_err().contains("status_contains"));
+    assert!(call(json!({ "intent": "watch_friend", "friend": "Kira", "when": "any" })).is_err(), "nothing to wait for");
+    let watch = Intent::WatchFriend { friend: "Kira".into(), when: crate::watches::When::Online, every: false, contains: None };
     assert_eq!(gate(&watch, &all(), true), Gate::Run, "after reading a friend's status: still at once");
     assert_eq!(gate(&Intent::StopWatching { friend: None }, &all(), true), Gate::Run);
     assert_eq!(gate(&Intent::SetStatus { status: StatusKind::JoinMe }, &all(), true), Gate::Confirm, "the rest of the gate as it was");

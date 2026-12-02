@@ -229,6 +229,11 @@ pub enum Action {
     PublicAvatarDone,
     PublicAvatarPlatform,
     PublicAvatarRank,
+    /// The last-upload chip, the order chip, the maker in the pane (their avatars), the maker's chip (taken off).
+    PublicAvatarWithin,
+    PublicAvatarSort,
+    PublicAvatarMaker,
+    PublicAvatarMakerClear,
     PublicAvatarEquip,
     /// Live translation's sheet.
     Translate,
@@ -3282,7 +3287,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::ResultsBack => (tr("Search again").into(), tr("Back to the search, to change what you looked for.").into()),
         Action::VideoHistory | Action::HistoryCopy(_) | Action::HistoryDrop(_) => return history_sheet::caption(action, facts),
         Action::AvatarGun | Action::AvatarGunPick(_) | Action::AvatarGunRetry => return avatar_gun_sheet::caption(action, facts),
-        Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarEquip => return public_avatars_sheet::caption(action, facts),
+        Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarWithin | Action::PublicAvatarSort | Action::PublicAvatarMaker | Action::PublicAvatarMakerClear | Action::PublicAvatarEquip => return public_avatars_sheet::caption(action, facts),
         // A key, a list's buttons: their words say it.
         Action::PublicAvatarMore(_) | Action::PublicAvatarRetry | Action::PublicAvatarKey(_) | Action::PublicAvatarBackspace | Action::PublicAvatarClear | Action::PublicAvatarDone => return None,
         Action::Social
@@ -5238,7 +5243,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let font = head_pill_font(facts);
             let lead = pos2(rect.left() + HEAD_PILL_PAD + 8.0, rect.center().y);
             let words = if matches!(item.look, Look::ServicePill) {
-                let tone = crate::app::service_tone(facts.corner.service);
+                let tone = crate::appearance::service_tone(facts.corner.service);
                 p.circle_filled(lead, 4.5, tone.color());
                 facts.corner.service.says().to_string()
             } else {

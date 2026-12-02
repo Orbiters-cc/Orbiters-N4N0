@@ -44,7 +44,7 @@ fn about(name: &str) -> &'static str {
         "go_to_instance" => "go_to_instance(index): takes the owner's VRChat to a previous instance. Waits for the owner's yes.", // i18n: not shown
         "friends_online" => "friends_online: the owner's VRChat friends by section as Home lists them (in the game, on the website), with where they are, and how many are offline.", // i18n: not shown
         "find_friend" => "find_friend(friend): one friend by name among all of them, online or not (case, symbols, look-alike letters and slips forgiven): status colour, where, and what helps now; or the close names.", // i18n: not shown
-        "watch_friend" => "watch_friend(friend, when, every?): a friend alert, a notification when it comes true. when: join_me (blue), active (green), ask_me (orange), busy (red), online (in the game), offline, in_world (a world they can be joined in or asked about), public, with_me (the owner's instance). every: only if the owner said every time. Already true: it says so, keeps nothing.", // i18n: not shown
+        "watch_friend" => "watch_friend(friend, when?, status_contains?, every?): a friend alert, a notification when it comes true. when: join_me (blue), active (green), ask_me (orange), busy (red), online (in the game), offline, in_world (a world they can be joined in or asked about), public, with_me (the owner's instance). status_contains: words the friend's status text must contain (the owner's words, case-insensitive); with when, both must hold; alone, when may be left out. every: only if the owner said every time. Already true: it says so, keeps nothing.", // i18n: not shown
         "watches" => "watches: the friend alerts kept.", // i18n: not shown
         "stop_watching" => "stop_watching(friend?): removes the alerts about a friend, or all.", // i18n: not shown
         "boop" => "boop(friend?): boops a friend by name; no friend: boops back whoever booped last. Waits for the owner's yes.", // i18n: not shown
@@ -121,6 +121,7 @@ fn parameter(name: &str) -> Value {
         "status" => json!({ "enum": ["join_me", "online", "ask_me", "busy"] }),
         "when" => json!({ "enum": crate::watches::When::ALL.iter().map(|w| w.key()).collect::<Vec<_>>() }),
         "every" => json!({ "type": "boolean" }),
+        "status_contains" => json!({ "type": "string", "maxLength": crate::watches::CONTAINS_MOST, "description": "words the friend's status text must contain" }), // i18n: not shown
         "language" => json!({ "enum": TRANSLATE_TARGETS }),
         "name" => json!({ "type": "string", "maxLength": 40 }),
         "page" => json!({ "enum": Page::ALL.iter().map(|p| p.key()).collect::<Vec<_>>() }),
@@ -146,7 +147,7 @@ pub fn parameters(name: &str) -> &'static [&'static str] {
         "world_comment" | "set_status_text" | "set_bio" | "suggest" => &["text"],
         "world_label" => &["label", "on"],
         "boop" | "request_invite" | "friend_profile" | "call" | "find_friend" | "stop_watching" => &["friend"],
-        "watch_friend" => &["friend", "when", "every"],
+        "watch_friend" => &["friend", "when", "status_contains", "every"],
         "set_status" => &["status"],
         "translate_into" => &["language"],
         "n4n0_menu" => &["open"],

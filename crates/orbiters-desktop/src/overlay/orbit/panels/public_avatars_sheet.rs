@@ -27,10 +27,15 @@ const NAME_H: f32 = 46.0;
 const PANE: Rect = Rect { min: Pos2 { x: 652.0, y: TOP }, max: Pos2 { x: 1000.0, y: 568.0 } };
 pub const BAR_X: f32 = X + GRID_W + 4.0;
 /// The head: the field, the two chips; while typing, Search in the chips' place.
-const FIELD: Rect = Rect { min: Pos2 { x: X, y: 10.0 }, max: Pos2 { x: 580.0, y: 58.0 } };
-const PLATFORM: Rect = Rect { min: Pos2 { x: 592.0, y: 10.0 }, max: Pos2 { x: 788.0, y: 58.0 } };
-const RANK: Rect = Rect { min: Pos2 { x: 800.0, y: 10.0 }, max: Pos2 { x: 1000.0, y: 58.0 } };
-const DONE: Rect = Rect { min: Pos2 { x: 592.0, y: 10.0 }, max: Pos2 { x: 1000.0, y: 58.0 } };
+const FIELD: Rect = Rect { min: Pos2 { x: X, y: 10.0 }, max: Pos2 { x: 392.0, y: 58.0 } };
+/// With a maker picked: the field shorter, the maker's chip (× takes it off) beside it.
+const FIELD_SHORT: Rect = Rect { min: Pos2 { x: X, y: 10.0 }, max: Pos2 { x: 200.0, y: 58.0 } };
+const MAKER: Rect = Rect { min: Pos2 { x: 208.0, y: 10.0 }, max: Pos2 { x: 392.0, y: 58.0 } };
+const PLATFORM: Rect = Rect { min: Pos2 { x: 404.0, y: 10.0 }, max: Pos2 { x: 550.0, y: 58.0 } };
+const RANK: Rect = Rect { min: Pos2 { x: 558.0, y: 10.0 }, max: Pos2 { x: 704.0, y: 58.0 } };
+const WITHIN: Rect = Rect { min: Pos2 { x: 712.0, y: 10.0 }, max: Pos2 { x: 852.0, y: 58.0 } };
+const SORT: Rect = Rect { min: Pos2 { x: 860.0, y: 10.0 }, max: Pos2 { x: 1000.0, y: 58.0 } };
+const DONE: Rect = Rect { min: Pos2 { x: 404.0, y: 10.0 }, max: Pos2 { x: 1000.0, y: 58.0 } };
 
 pub const OPEN_WHY: &str = mark("Find a public avatar and wear it in VRChat.");
 pub const TILE_LINE: &str = mark("Find an avatar and wear it");
@@ -73,6 +78,8 @@ pub struct AvatarsFacts {
     pub typing: bool,
     pub keyboard: KeyboardLayout,
     pub filters: Filters,
+    /// The maker picked, if any (their list alone shows).
+    pub author: Option<orbiters_core::avatar_search::Author>,
     pub sections: Vec<SheetSection>,
     pub tiles: Vec<AvatarTile>,
     /// The avatar picked, as VRChat said it, its picture, and Equip.
@@ -96,7 +103,7 @@ pub fn facts(g: &gallery::Gallery, snap: &Snapshot, typing: bool, keyboard: Keyb
         .collect();
     let selected = g.selected().map(|(a, c)| (a, c, None));
     let equip = selected.as_ref().map(|(a, c, _)| gallery::equip_view(snap, &a.id, c, worn));
-    AvatarsFacts { query: g.query().to_string(), typing, keyboard, filters: g.filters, sections, tiles, selected, equip, scope: Some(Scope::of(snap)) }
+    AvatarsFacts { query: g.query().to_string(), typing, keyboard, filters: g.filters.clone(), author: g.by_author().cloned(), sections, tiles, selected, equip, scope: Some(Scope::of(snap)) }
 }
 
 /// What a list lays, from the list's top (unscrolled).
@@ -222,14 +229,19 @@ fn keys(layout: KeyboardLayout) -> Vec<(Action, Rect)> {
 /// What can be pressed.
 pub fn items(facts: &Facts) -> Vec<Item> {
     let f = &facts.public_avatars;
-    let mut out = vec![Item { action: Action::PublicAvatarField, rect: FIELD, look: Look::PublicAvatarField }];
+    let mut out = vec![Item { action: Action::PublicAvatarField, rect: if f.author.is_some() && !f.typing { FIELD_SHORT } else { FIELD }, look: Look::PublicAvatarField }];
     if f.typing {
         out.push(Item { action: Action::PublicAvatarDone, rect: DONE, look: Look::PublicAvatarButton });
         out.extend(keys(f.keyboard).into_iter().map(|(action, rect)| Item { action, rect, look: Look::PublicAvatarKey }));
         return out;
     }
+    if f.author.is_some() {
+        out.push(Item { action: Action::PublicAvatarMakerClear, rect: MAKER, look: Look::PublicAvatarChip });
+    }
     out.push(Item { action: Action::PublicAvatarPlatform, rect: PLATFORM, look: Look::PublicAvatarChip });
     out.push(Item { action: Action::PublicAvatarRank, rect: RANK, look: Look::PublicAvatarChip });
+    out.push(Item { action: Action::PublicAvatarWithin, rect: WITHIN, look: Look::PublicAvatarChip });
+    out.push(Item { action: Action::PublicAvatarSort, rect: SORT, look: Look::PublicAvatarChip });
     let scroll = facts.gallery_scroll;
     for laid in layout(f).0 {
         let (action, rect, look) = match laid {
@@ -243,9 +255,12 @@ pub fn items(facts: &Facts) -> Vec<Item> {
             out.push(Item { action, rect, look });
         }
     }
-    // The side pane: Equip, and Sign in to VRChat when that is what to do.
-    if let (Some(_), Some(view)) = (&f.selected, &f.equip) {
+    // The side pane: the maker (their avatars), Equip, and Sign in to VRChat when that is what to do.
+    if let (Some((a, _, _)), Some(view)) = (&f.selected, &f.equip) {
         let (equip, sign_in) = pane_buttons(f);
+        if !a.author.is_empty() {
+            out.push(Item { action: Action::PublicAvatarMaker, rect: pane_maker(), look: Look::PublicAvatarButton });
+        }
         if !view.hidden {
             out.push(Item { action: Action::PublicAvatarEquip, rect: equip, look: Look::PublicAvatarButton });
         }
@@ -258,29 +273,68 @@ pub fn items(facts: &Facts) -> Vec<Item> {
     out
 }
 
-/// Where the side pane's picture, Equip and Sign in lie.
+/// Where the side pane's picture (beside its name and maker), the maker's button, Equip and Sign in lie.
 fn pane_picture() -> Rect {
-    Rect::from_min_size(PANE.min, vec2(PANE.width(), (PANE.width() * 0.68).round()))
+    Rect::from_min_size(PANE.min, vec2(150.0, 112.0))
+}
+fn pane_maker() -> Rect {
+    let pic = pane_picture();
+    Rect::from_min_max(pos2(pic.right() + 12.0, pic.top() + 56.0), pos2(PANE.right(), pic.top() + 92.0))
 }
 fn pane_buttons(f: &AvatarsFacts) -> (Rect, Rect) {
-    let known = f.selected.as_ref().is_some_and(|(a, _, _)| a.platforms.known());
-    let top = pane_picture().bottom() + 70.0 + if known { 34.0 } else { 0.0 };
-    let equip = r(PANE.left(), top, PANE.width(), 52.0);
-    let lines = f.equip.as_ref().and_then(|v| v.line.as_ref()).map_or(0.0, |_| 50.0);
+    let equip = r(PANE.left(), pane_picture().bottom() + 12.0, PANE.width(), 52.0);
+    let lines = f.equip.as_ref().and_then(|v| v.line.as_ref()).map_or(0.0, |_| 46.0);
     (equip, r(PANE.left(), equip.bottom() + 8.0 + lines, PANE.width(), 44.0))
 }
+/// Where the details start under Equip, its line and Sign in.
+fn pane_details_top(f: &AvatarsFacts) -> f32 {
+    let (equip, sign_in) = pane_buttons(f);
+    let view = f.equip.as_ref();
+    if view.is_some_and(|v| v.sign_in) {
+        sign_in.bottom() + 12.0
+    } else if view.is_some_and(|v| v.line.is_some()) {
+        equip.bottom() + 8.0 + 46.0
+    } else {
+        equip.bottom() + 14.0
+    }
+}
 
-/// A platform's words on a chip.
-fn platform_words(p: Option<Platform>) -> String {
-    match p {
-        None => tr(gallery::ANY_PLATFORM).to_string(),
-        Some(p) => crate::pages::public_avatars::platform_name(p).to_string(),
+/// The one platform chosen, if one alone is (the menus' chip chooses one at a time; the window's, several).
+pub fn single(p: orbiters_core::avatar_search::Platforms) -> Option<Platform> {
+    let chosen: Vec<Platform> = Platform::ALL.into_iter().filter(|q| p.has(*q)).collect();
+    (chosen.len() == 1).then(|| chosen[0])
+}
+/// Only `p` chosen (none: any).
+pub fn only(p: Option<Platform>) -> orbiters_core::avatar_search::Platforms {
+    let mut out = orbiters_core::avatar_search::Platforms::default();
+    if let Some(p) = p {
+        out.add(p);
+    }
+    out
+}
+/// The next last-upload choice, and the next order.
+pub fn next_within(w: Option<u32>) -> Option<u32> {
+    let all = crate::public_avatars::WITHIN;
+    all[(all.iter().position(|x| *x == w).unwrap_or(0) + 1) % all.len()]
+}
+pub fn next_sort(s: orbiters_core::avatar_search::Sort) -> orbiters_core::avatar_search::Sort {
+    let all = orbiters_core::avatar_search::Sort::ALL;
+    all[(all.iter().position(|x| *x == s).unwrap_or(0) + 1) % all.len()]
+}
+
+/// The platforms chosen, in words on a chip.
+fn platforms_words(p: orbiters_core::avatar_search::Platforms) -> String {
+    let chosen: Vec<&str> = Platform::ALL.into_iter().filter(|q| p.has(*q)).map(crate::public_avatars::platform_name).collect();
+    if chosen.is_empty() {
+        tr(gallery::ANY_PLATFORM).to_string()
+    } else {
+        chosen.join(" + ")
     }
 }
 fn rank_words(r: Option<Rank>) -> String {
     match r {
         None => tr(gallery::ANY_RANK).to_string(),
-        Some(r) => orbiters_i18n::fill(tr(mark("{rank} or better")), &[("rank", &crate::pages::public_avatars::rank_name(r))]),
+        Some(r) => orbiters_i18n::fill(tr(mark("{rank} or better")), &[("rank", &crate::public_avatars::rank_name(r))]),
     }
 }
 
@@ -327,7 +381,10 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
                 let Some(section) = f.sections.get(s) else { continue };
                 let y = at(y) + SECTION_H / 2.0 - 2.0;
                 let font = look::font(18.0, weight::BOLD);
-                let name = section.kind.title().to_string();
+                let name = match (section.kind, &f.author) {
+                    (Kind::Author, Some(a)) => orbiters_i18n::fill(tr(gallery::BY_MAKER), &[("author", &a.name)]),
+                    _ => section.kind.title().to_string(),
+                };
                 let wide = list.layout_no_wrap(name.clone(), font.clone(), look::label()).size().x;
                 list.text(pos2(X, y), Align2::LEFT_CENTER, name, font, look::label());
                 let count = match section.load {
@@ -361,9 +418,12 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
     draw_pane(p, f);
 }
 
-/// The side pane: the avatar picked (its picture, name, maker, platforms and ranks, what Equip says), or how to pick one.
+/// The side pane: the avatar picked (its picture beside its name, maker and upload, Equip and what it says, then each build
+/// with its rank and download size, its styles, content warnings and description), or how to pick one.
 fn draw_pane(p: &Painter, f: &AvatarsFacts) {
-    let Some((a, _, picture)) = &f.selected else {
+    use crate::public_avatars::{platform_name, rank_colour, rank_name, when};
+    use crate::public_avatars::Checked;
+    let Some((a, checked, picture)) = &f.selected else {
         let c = PANE.center() - vec2(0.0, 40.0);
         widgets::icon(p, c - vec2(0.0, 30.0), icons::PERSON_ARMS_SPREAD, 50.0, look::muted());
         let mut job = egui::text::LayoutJob::simple(tr(gallery::PICK_ONE).to_string(), look::font(16.0, weight::MEDIUM), look::muted(), PANE.width() - 40.0);
@@ -372,55 +432,90 @@ fn draw_pane(p: &Painter, f: &AvatarsFacts) {
         return;
     };
     let pic = pane_picture();
-    let radii = [theme::squircle(14.0); 4];
+    let radii = [theme::squircle(12.0); 4];
     match picture {
         Some(id) => squircle_picture(p, pic, radii, *id, cover_uv_of(pic.size(), 4.0 / 3.0), Color32::WHITE),
         None => {
             orbiters_ui::paint::fill_convex(p, &orbiters_ui::paint::squircle_points_corners(pic, radii), |_| look::TILE);
-            widgets::icon(p, pic.center(), icons::USER, 48.0, look::muted());
+            widgets::icon(p, pic.center(), icons::USER, 40.0, look::muted());
         }
     }
-    let mut y = pic.bottom() + 22.0;
-    let font = look::font(21.0, weight::BOLD);
-    p.text(pos2(PANE.left(), y), Align2::LEFT_CENTER, fit(p, &a.name, &font, PANE.width()), font, look::label());
-    y += 28.0;
-    if !a.author.is_empty() {
-        let font = look::font(15.0, weight::MEDIUM);
-        p.text(pos2(PANE.left(), y), Align2::LEFT_CENTER, fit(p, &orbiters_i18n::fill(tr(gallery::BY), &[("author", &a.author)]), &font, PANE.width()), font, look::muted());
-    }
-    y += 20.0;
-    if a.platforms.known() {
-        let mut x = PANE.left();
-        for platform in Platform::ALL.into_iter().filter(|q| a.platforms.has(*q)) {
-            let rank = a.performance.of(platform);
-            let words = match rank {
-                Some(rank) => format!("{} · {}", crate::pages::public_avatars::platform_name(platform), crate::pages::public_avatars::rank_name(rank)),
-                None => crate::pages::public_avatars::platform_name(platform).to_string(),
-            };
-            let font = look::font(13.5, weight::SEMIBOLD);
-            let w = p.layout_no_wrap(words.clone(), font.clone(), look::label()).size().x + if rank.is_some() { 30.0 } else { 20.0 };
-            if x + w > PANE.right() {
-                break;
-            }
-            let chip = r(x, y + 4.0, w, 26.0);
-            p.rect_filled(chip, look::radius(13.0), look::TILE);
-            let mut tx = chip.left() + 10.0;
-            if let Some(rank) = rank {
-                p.circle_filled(pos2(chip.left() + 13.0, chip.center().y), 4.5, crate::pages::public_avatars::rank_colour(rank));
-                tx += 11.0;
-            }
-            p.text(pos2(tx, chip.center().y), Align2::LEFT_CENTER, words, font, look::label());
-            x += w + 6.0;
-        }
-    }
+    let x = pic.right() + 12.0;
+    let room = PANE.right() - x;
+    let mut job = egui::text::LayoutJob::simple(a.name.clone(), look::font(19.0, weight::BOLD), look::label(), room);
+    job.wrap.max_rows = 2;
+    p.galley(pos2(x, pic.top() + 2.0), p.layout_job(job), look::label());
+    let details = match checked {
+        Checked::Public(d) => Some(d.as_ref()),
+        _ => None,
+    };
+    let upload = match details {
+        Some(d) => [when(&a.updated), orbiters_i18n::fill(tr(mark("version {n}")), &[("n", &d.version)])].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
+        None => when(&a.updated),
+    };
+    let font = look::font(13.0, weight::MEDIUM);
+    p.text(pos2(x, pic.bottom() - 8.0), Align2::LEFT_CENTER, fit(p, &upload, &font, room), font, look::muted());
     let (equip, _) = pane_buttons(f);
     if let Some((words, warn)) = f.equip.as_ref().and_then(|v| v.line.clone()) {
-        let top = if f.equip.as_ref().is_some_and(|v| v.hidden) { equip.top() } else { equip.bottom() + 8.0 };
+        let top = if f.equip.as_ref().is_some_and(|v| v.hidden) { equip.top() } else { equip.bottom() + 6.0 };
         let colour = if warn { theme::WARN } else { look::muted() };
-        let mut job = egui::text::LayoutJob::simple(words, look::font(14.0, weight::MEDIUM), colour, PANE.width());
-        job.wrap.max_rows = 3;
+        let mut job = egui::text::LayoutJob::simple(words, look::font(13.5, weight::MEDIUM), colour, PANE.width());
+        job.wrap.max_rows = 2;
         p.galley(pos2(PANE.left(), top), p.layout_job(job), colour);
     }
+    // The details, as many lines as the pane has room for.
+    let mut y = pane_details_top(f);
+    let bottom = PANE.bottom();
+    let line = |p: &Painter, y: &mut f32, words: String, colour: Color32, rows: usize| {
+        if words.trim().is_empty() || *y + 18.0 > bottom {
+            return;
+        }
+        let mut job = egui::text::LayoutJob::simple(words, look::font(13.5, weight::MEDIUM), colour, PANE.width());
+        job.wrap.max_rows = rows.min(((bottom - *y) / 19.0).floor().max(1.0) as usize);
+        let g = p.layout_job(job);
+        let h = g.size().y;
+        p.galley(pos2(PANE.left(), *y), g, colour);
+        *y += h + 6.0;
+    };
+    // Each build: its rank, its download size.
+    let builds: Vec<(Option<Platform>, Option<Rank>, Option<u64>, bool)> = match details {
+        Some(d) => d.current().into_iter().map(|b| (b.platform, b.rank, b.size, b.impostor)).collect(),
+        None => Platform::ALL.into_iter().filter(|q| a.platforms.has(*q)).map(|q| (Some(q), a.performance.of(q), None, false)).collect(),
+    };
+    for (platform, rank, size, impostor) in builds.into_iter().take(4) {
+        if y + 26.0 > bottom {
+            break;
+        }
+        let chip = r(PANE.left(), y, PANE.width(), 26.0);
+        p.rect_filled(chip, look::radius(13.0), look::TILE);
+        let mut tx = chip.left() + 12.0;
+        if let Some(rank) = rank.filter(|_| !impostor) {
+            p.circle_filled(pos2(tx + 2.0, chip.center().y), 4.5, rank_colour(rank));
+            tx += 13.0;
+        }
+        let name = platform.map_or("?", platform_name);
+        let head = match (rank, impostor) {
+            (_, true) => format!("{name} · {}", tr(mark("Impostor"))),
+            (Some(r), _) => format!("{name} · {}", rank_name(r)),
+            (None, _) => name.to_string(),
+        };
+        let font = look::font(13.5, weight::SEMIBOLD);
+        p.text(pos2(tx, chip.center().y), Align2::LEFT_CENTER, head, font, look::label());
+        if let Some(n) = size {
+            p.text(pos2(chip.right() - 12.0, chip.center().y), Align2::RIGHT_CENTER, orbiters_ui::format::bytes(n as f64), look::font(13.0, weight::MEDIUM), look::muted());
+        }
+        y += 32.0;
+    }
+    if let Some(d) = details {
+        if !d.content_tags.is_empty() {
+            let warnings = d.content_tags.iter().map(|t| t.trim_start_matches("content_").replace('_', " ")).collect::<Vec<_>>().join(", ");
+            line(p, &mut y, orbiters_i18n::fill(tr(mark("Content: {tags}")), &[("tags", &warnings)]), theme::WARN, 1);
+        }
+        if !d.styles.is_empty() {
+            line(p, &mut y, d.styles.join(" · "), look::muted(), 1);
+        }
+    }
+    line(p, &mut y, a.description.clone(), look::muted(), 4);
 }
 
 /// One of the page's items.
@@ -469,7 +564,8 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let font = look::font(18.0, weight::MEDIUM);
             let room = rect.width() - 64.0;
             if f.query.is_empty() {
-                p.text(pos2(rect.left() + 48.0, rect.center().y), Align2::LEFT_CENTER, tr(gallery::SEARCH_HINT), font, look::muted());
+                let hint = fit(p, tr(gallery::SEARCH_HINT), &font, room);
+                p.text(pos2(rect.left() + 48.0, rect.center().y), Align2::LEFT_CENTER, hint, font, look::muted());
             } else {
                 // Its end in view while typing (the caret's side).
                 let mut shown = f.query.clone();
@@ -485,8 +581,11 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         Look::PublicAvatarChip => {
             let radius = look::radius(rect.height() / 2.0);
             let set = match item.action {
-                Action::PublicAvatarPlatform => f.filters.platform.is_some(),
-                _ => f.filters.at_least.is_some(),
+                Action::PublicAvatarPlatform => f.filters.platforms.known(),
+                Action::PublicAvatarRank => f.filters.at_least.is_some(),
+                Action::PublicAvatarWithin => f.filters.updated_within.is_some(),
+                Action::PublicAvatarSort => f.filters.sort != orbiters_core::avatar_search::Sort::Listed,
+                _ => true,
             };
             let fill = if pressed { theme::mix(look::TILE_HOVER, Color32::BLACK, 0.2) } else if hovered { look::TILE_HOVER } else { look::TILE };
             p.rect_filled(rect, radius, fill);
@@ -494,8 +593,11 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                 p.rect_stroke(rect, radius, Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
             }
             let (icon, words) = match item.action {
-                Action::PublicAvatarPlatform => (icons::DESKTOP, platform_words(f.filters.platform)),
-                _ => (icons::GAUGE, rank_words(f.filters.at_least)),
+                Action::PublicAvatarPlatform => (icons::DESKTOP, platforms_words(f.filters.platforms)),
+                Action::PublicAvatarRank => (icons::GAUGE, rank_words(f.filters.at_least)),
+                Action::PublicAvatarWithin => (icons::CLOCK, crate::public_avatars::within_name(f.filters.updated_within).to_string()),
+                Action::PublicAvatarSort => (icons::LIST, crate::public_avatars::sort_name(f.filters.sort).to_string()),
+                _ => (icons::X, f.author.as_ref().map(|a| a.name.clone()).unwrap_or_default()),
             };
             let (words, font) = fitted(p, &words, 16.0, weight::SEMIBOLD, rect.width() - 56.0, 12.5);
             widgets::icon(p, pos2(rect.left() + 22.0, rect.center().y), icon, 18.0, if set { look::accent() } else { look::muted() });
@@ -528,6 +630,10 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                 Action::PublicAvatarMore(_) => (icons::PLUS, tr(gallery::MORE).to_string(), false, true),
                 Action::PublicAvatarRetry => (icons::ARROW_CLOCKWISE, tr(gallery::RETRY).to_string(), false, true),
                 Action::ConnectVrchat => (icons::SIGN_IN, tr("Sign in to VRChat").to_string(), false, true),
+                Action::PublicAvatarMaker => {
+                    let name = f.selected.as_ref().map(|(a, _, _)| a.author.clone()).unwrap_or_default();
+                    (icons::USER_CIRCLE, orbiters_i18n::fill(tr(gallery::BY), &[("author", &name)]), false, true)
+                }
                 Action::PublicAvatarEquip => match &f.equip {
                     Some(v) => (v.glyph, v.label.to_string(), true, v.enabled),
                     None => return,
@@ -567,7 +673,14 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             (tile.avatar.name.clone(), by)
         }
         Action::PublicAvatarField => (tr(gallery::SEARCH_HINT).into(), tr(mark("Press to type a name.")).into()),
-        Action::PublicAvatarPlatform => (platform_words(f.filters.platform), tr(mark("Press for the next platform: only avatars made for it show.")).into()),
+        Action::PublicAvatarPlatform => (platforms_words(f.filters.platforms), tr(mark("Press for the next platform: only avatars made for it show.")).into()),
+        Action::PublicAvatarWithin => (crate::public_avatars::within_name(f.filters.updated_within).into(), tr(mark("Press for the next choice: only avatars updated since then show.")).into()),
+        Action::PublicAvatarSort => (crate::public_avatars::sort_name(f.filters.sort).into(), tr(mark("Press for the next order of every list.")).into()),
+        Action::PublicAvatarMaker => {
+            let (a, _, _) = f.selected.as_ref()?;
+            (a.author.clone(), tr(crate::public_avatars::MAKER_HINT).into())
+        }
+        Action::PublicAvatarMakerClear => (f.author.as_ref().map(|a| a.name.clone()).unwrap_or_default(), tr(mark("Press to see every list again.")).into()),
         Action::PublicAvatarRank => (rank_words(f.filters.at_least), tr(mark("Press for the next rank: only avatars ranked this well or better show.")).into()),
         Action::PublicAvatarEquip => {
             let (a, _, _) = f.selected.as_ref()?;
@@ -580,7 +693,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::public_avatars::{sample, Gallery, Section};
+    use crate::public_avatars::{sample, Gallery, Section, Staged};
 
     fn facts_of(g: &Gallery, typing: bool) -> Facts {
         let snap = Snapshot::new(Default::default());
@@ -591,13 +704,11 @@ mod tests {
         let names: Vec<String> = (0..featured).map(|n| format!("Avatar {n}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut g = Gallery::default();
-        g.stand_in(
-            "",
-            None,
-            Section { kind: Kind::Featured, avatars: sample(&names, 0), load: Load::Ready { more: true }, note: None },
-            Section { kind: Kind::Favorites, avatars: sample(&["Glass Cat", "Paper Robot"], 100), load: Load::Ready { more: false }, note: None },
-            None,
-        );
+        g.stand_in(Staged {
+            featured: Some(Section { kind: Kind::Featured, avatars: sample(&names, 0), load: Load::Ready { more: true }, note: None }),
+            favorites: Some(Section { kind: Kind::Favorites, avatars: sample(&["Glass Cat", "Paper Robot"], 100), load: Load::Ready { more: false }, note: None }),
+            ..Staged::default()
+        });
         g
     }
 
@@ -641,13 +752,11 @@ mod tests {
     fn the_pane_offers_equip_or_says_what_to_do() {
         let mut g = gallery(4);
         let id = sample(&["x"], 0)[0].id.clone();
-        g.stand_in(
-            "",
-            None,
-            Section { kind: Kind::Featured, avatars: sample(&["A", "B", "C", "D"], 0), load: Load::Ready { more: false }, note: None },
-            Section { kind: Kind::Favorites, avatars: Vec::new(), load: Load::Ready { more: false }, note: None },
-            Some((&id, Checked::Unknown)),
-        );
+        g.stand_in(Staged {
+            featured: Some(Section { kind: Kind::Featured, avatars: sample(&["A", "B", "C", "D"], 0), load: Load::Ready { more: false }, note: None }),
+            selected: Some((id.clone(), Checked::Unknown)),
+            ..Staged::default()
+        });
         let mut snap = Snapshot::new(Default::default());
         snap.vrchat_login.allowed = true;
         let f = Facts { sheet: Some(Sheet::PublicAvatars), public_avatars: super::facts(&g, &snap, false, KeyboardLayout::Qwerty), ..Facts::default() };
@@ -656,6 +765,33 @@ mod tests {
         assert!(laid.iter().any(|i| i.action == Action::ConnectVrchat), "signed out: Sign in to VRChat beside what it says");
         assert!(!f.public_avatars.equip.as_ref().unwrap().enabled);
         assert!(f.public_avatars.tiles[0].selected);
+        assert!(laid.iter().any(|i| i.action == Action::PublicAvatarMaker && i.rect.left() >= PANE.left()), "the maker: their avatars");
+        for chip in [Action::PublicAvatarPlatform, Action::PublicAvatarRank, Action::PublicAvatarWithin, Action::PublicAvatarSort] {
+            assert!(laid.iter().any(|i| i.action == chip), "{chip:?}");
+        }
+        let heads: Vec<Rect> = laid.iter().filter(|i| i.rect.top() < TOP).map(|i| i.rect).collect();
+        for (n, a) in heads.iter().enumerate() {
+            for b in &heads[n + 1..] {
+                assert!(!a.intersects(*b), "the head's parts never overlap: {a:?} {b:?}");
+            }
+        }
+    }
+
+    /// A maker picked: the field shorter, the maker's chip beside it (pressed: every list again), their list titled.
+    #[test]
+    fn a_maker_picked_shows_their_chip() {
+        let mut g = gallery(4);
+        let maker = orbiters_core::avatar_search::Author { id: "usr_00000000-0000-4000-8000-000000000900".into(), name: "Maker Of Foxes".into() };
+        g.stand_in(Staged { author: Some((maker, Section::new(Kind::Author, Load::Ready { more: false }))), featured: Some(Section { kind: Kind::Featured, avatars: sample(&["A", "B", "C", "D", "E"], 0), load: Load::Ready { more: false }, note: None }), ..Staged::default() });
+        let f = facts_of(&g, false);
+        let laid = items(&f);
+        assert!(laid.iter().any(|i| i.action == Action::PublicAvatarMakerClear));
+        assert_eq!(f.public_avatars.sections.len(), 1);
+        assert_eq!(f.public_avatars.sections[0].kind, Kind::Author);
+        assert_eq!(f.public_avatars.tiles.len(), 2, "theirs among the lists read here");
+        let field = laid.iter().find(|i| i.action == Action::PublicAvatarField).unwrap().rect;
+        let chip = laid.iter().find(|i| i.action == Action::PublicAvatarMakerClear).unwrap().rect;
+        assert!(field.right() < chip.left());
     }
 
     #[test]
@@ -668,6 +804,11 @@ mod tests {
         }
         assert_eq!(seen, [Some(Platform::Pc), Some(Platform::Android), Some(Platform::Ios), None]);
         assert_eq!(next_rank(next_rank(next_rank(None))), None);
+        assert_eq!(single(only(Some(Platform::Ios))), Some(Platform::Ios));
+        assert_eq!(single(orbiters_core::avatar_search::Platforms { pc: true, ios: true, ..Default::default() }), None);
+        assert_eq!(next_within(next_within(next_within(None))), None);
+        let s = orbiters_core::avatar_search::Sort::Listed;
+        assert_eq!(next_sort(next_sort(next_sort(next_sort(s)))), s);
     }
 
     #[test]

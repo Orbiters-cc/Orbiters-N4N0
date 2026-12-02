@@ -693,26 +693,8 @@ fn save_folded(folded: &HashSet<String>) {
 
 // --- What every part draws the same way ---
 
-/// A status's colour (VRChat's meaning, Orbiters' shades).
-pub fn status_color(status: Status) -> Color32 {
-    match status {
-        Status::JoinMe => theme::BLUE,
-        Status::Active => theme::accent(),
-        Status::AskMe => theme::WARN,
-        Status::Busy => theme::DANGER,
-        Status::Offline => theme::fg_4(),
-    }
-}
-
-pub fn status_name(status: Status) -> &'static str {
-    match status {
-        Status::JoinMe => tr_ctx("vrchat status", "Join me"),
-        Status::Active => tr_ctx("vrchat status", "Online"),
-        Status::AskMe => tr_ctx("vrchat status", "Ask me"),
-        Status::Busy => tr_ctx("vrchat status", "Busy"),
-        Status::Offline => tr_ctx("vrchat status", "Offline"),
-    }
-}
+// Drawn the same way by the overlay's panels too: below both (`layers`).
+pub use crate::shared_marks::{access_name, status_color, status_name};
 
 /// A trust rank's colour on the name, softened to sit with the rest.
 pub fn rank_color(rank: Rank) -> Color32 {
@@ -736,20 +718,6 @@ pub fn rank_name(rank: Rank) -> &'static str {
     }
 }
 
-/// An instance's kind, as VRChat names them.
-pub fn access_name(access: InstanceAccess) -> &'static str {
-    match access {
-        InstanceAccess::Public => tr_ctx("instance", "Public"),
-        InstanceAccess::FriendsPlus => tr_ctx("instance", "Friends+"),
-        InstanceAccess::Friends => tr_ctx("instance", "Friends"),
-        InstanceAccess::InvitePlus => tr_ctx("instance", "Invite+"),
-        InstanceAccess::Invite => tr_ctx("instance", "Invite"),
-        InstanceAccess::GroupPublic => tr_ctx("instance", "Group public"),
-        InstanceAccess::GroupPlus => tr_ctx("instance", "Group+"),
-        InstanceAccess::Group => tr_ctx("instance", "Group"),
-        InstanceAccess::Unknown => "",
-    }
-}
 
 pub fn access_icon(access: InstanceAccess) -> &'static str {
     match access {

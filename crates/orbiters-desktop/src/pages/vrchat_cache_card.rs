@@ -55,7 +55,8 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
             let words = tr!("Clean {size}", size = bytes_said(total));
             let yes = Button::new(&words).icon(icons::TRASH).variant(Variant::Danger).size(Size::Sm).id_salt("home-vrchat-cache-yes");
             let w = yes.desired_width(ui);
-            if yes.show_at(ui, Rect::from_min_size(pos2(row.right() - w, row.top()), vec2(w, 32.0))).clicked() {
+            // A press of its own (the one that showed it never cleans: a double click on Clean VRChat's cache stays a single ask).
+            if widgets::activated_fresh(&yes.show_at(ui, Rect::from_min_size(pos2(row.right() - w, row.top()), vec2(w, 32.0)))) {
                 cx.ctl.vrchat_cache(Ask::Clean { plan: status.plan });
                 confirm = false;
             }

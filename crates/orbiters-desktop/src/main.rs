@@ -79,7 +79,9 @@ mod usage;
 mod views;
 mod shared_view_ui;
 mod avatar_gun_picker;
+mod parts;
 mod public_avatars;
+mod shared_marks;
 mod avatar_gun_ui;
 mod wake_offer;
 mod world_notice;
@@ -156,6 +158,10 @@ fn main() -> anyhow::Result<()> {
     // Which process of the app this is, in its log (`orbiters_core::app_log`).
     let role = args.first().and_then(|a| a.strip_prefix("--")).filter(|a| *a != "hidden").unwrap_or("service");
     orbiters_core::app_log::open(&orbiters_core::paths::logs_dir(), role);
+    // Its warnings, errors and panics reported to Orbiters (the app's own processes, in a release build), masked; sent by the
+    // service once the person was told (`orbiters_core::diagnostics`, docs/diagnostics.md).
+    orbiters_core::diagnostics::start(&orbiters_core::paths::logs_dir(), role);
+    orbiters_core::diagnostics::bridge_logs();
     let result = match args.first().map(String::as_str) {
         Some("--screenshot") => {
             // On a thread of its own: its table of scenarios and a page's frames outgrow the main thread's 1 MB stack in

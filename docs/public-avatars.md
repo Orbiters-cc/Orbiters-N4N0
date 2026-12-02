@@ -65,3 +65,21 @@ platform, PC when none).
 
 - Turning the databases on needs the owner's decision on a contact address (and avtrDB's operator's agreement).
 - Nothing here was seen in a headset; the menus' sheet is checked with `--only public-avatars` screenshots and tests.
+
+## Round 4 (2026-12-02): details, filters, makers, avatars worn
+
+- **Details** of the avatar picked: VRChat's `GET /avatars/{id}` (fresh: only it carries each build's file) and, per
+  current build, `GET /analysis/{file}/{version}` (download and unpacked sizes, polygons, materials, PhysBones); kept 30
+  min (`controller/public_avatars.rs::details`). Window: picture, maker, Equip on top, the rest in the pane's own column
+  (it scrolls beside the grid, never inside it). Menus: a condensed pane.
+- **Filters and order** (`avatar_search::Filters`): platforms, rank on each platform chosen, last upload, style, impostor,
+  maker; as listed / name / last updated / newest. No size filter (one request per build per avatar) and no status filter
+  (public only).
+- **Makers**: a maker's name opens "By {maker}". VRChat lists only the account's own avatars (`/avatars?user=me`) and
+  featured ones (community spec `searchAvatars`); someone else's come from the lists read here, and from the databases'
+  `authorId` search once a database is switched on.
+- **You wore** (`orbiters_core::avatar_history`): VRCX's `<prefix>_avatar_history` + `cache_avatar`, N4N0's own record
+  (`avatars-worn-history.json`, from OSC `/avatar/change`, this version on), completed by VRCNext's `avatar_tracking`
+  (VRCNext keeps no history of avatars worn). Read only, on this computer; the search covers these names too.
+- The grid runs to the window's foot (the "blank cutout" under its last row, round 4); a list read empty with nothing to
+  say takes no room.

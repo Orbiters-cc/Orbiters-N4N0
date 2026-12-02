@@ -30,6 +30,9 @@ sha2 = "0.10"
 base64 = "0.22"
 rusqlite = { version = "0.40", features = ["bundled"] }
 ureq = { version = "3", default-features = false, features = ["json", "gzip", "multipart"] }
+# Diagnostics reports (`diagnostics`): the masking rules, and the graphics crates' errors through the `log` facade.
+regex = "1.13"
+log = "0.4"
 # The keys of My devices' store (`keystore`): AES-256-GCM, secrets wiped from memory.
 ring = "0.17"
 zeroize = "1"
@@ -63,6 +66,6 @@ webpki-roots = "1"
 # The session store's AES-GCM and its key (`dpapi`).
 ring = "0.17"
 
-# A disk's free space (`disk`), the clock ticks of `/proc` (`processes`).
-[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+# A disk's free space (`disk`), the clock ticks of `/proc` (`processes`), the key store's private files (`keystore`).
+[target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))'.dependencies]
 libc = "0.2"

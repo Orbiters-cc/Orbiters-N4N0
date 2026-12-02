@@ -21,6 +21,30 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Public Avatars: a press of the gallery (`controller::public_avatars::Command`, batch 1201 E).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PublicAvatarsCommand {
+    /// Equip pressed on this avatar (its name, for what the page says).
+    Equip { id: String, name: String },
+}
+
+/// VRChat's caches: what a surface asks (`controller::vrchat_cache::Ask`, batch 1201 C).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VrchatCacheAsk {
+    Measure,
+    /// Clean what the measure `plan` found (its sizes were shown).
+    Clean { plan: u64 },
+}
+
+/// Social: a press of the Social tab or of its window in the overlay (`controller::social::Command`, batch 1201 D).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SocialCommand {
+    /// The instances history of a person (a friend, someone in the room).
+    History { person: String },
+    /// The history put away.
+    CloseHistory,
+}
+
 /// Which kind of process is talking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -308,7 +332,7 @@ pub enum ToService {
     },
     /// Public Avatars: Equip pressed.
     PublicAvatars {
-        command: crate::controller::public_avatars::Command,
+        command: PublicAvatarsCommand,
     },
     /// Friend alerts: a Stop on the N4N0 page's list, the band's cross, the band held back.
     FriendWatch {
@@ -316,13 +340,13 @@ pub enum ToService {
     },
     /// VRChat's caches: measured, or cleaned while VRChat is closed (batch 1201 C).
     VrchatCache {
-        ask: crate::controller::vrchat_cache::Ask,
+        ask: VrchatCacheAsk,
     },
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR (batch 1201 C).
     QuitEverything,
     /// Social: an instances history asked for, or put away.
     Social {
-        command: crate::controller::social::Command,
+        command: SocialCommand,
     },
     /// My devices: a press (the code, joining, adding, removing, leaving, answering a start over), on the view of its generation.
     Devices {
@@ -1472,6 +1496,8 @@ pub(crate) mod tests {
         s.vrchat_camera_pose = Some([-8.5, 0.9, 6.9, 60.0, 68.0, 0.0]);
         s.vrchat_camera_pose_ns = 9;
         s.vrchat_camera_smooth = Some(true);
+        s.vrchat_camera_level = Some(false);
+        s.vrchat_world_moved_ns = 11;
         s.camera_tools.qr = crate::controller::camera_tools::Qr::Found { url: "https://orbiters.cc".into() };
         s.camera_tools.demo = crate::controller::camera_tools::Demo::Busy;
         s.camera_tools.qr_generation = 3;

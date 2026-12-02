@@ -13,90 +13,11 @@ use orbiters_i18n::{mark, tr};
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
 
-/// A press of the gallery.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Command {
-    /// Equip pressed on this avatar (its name, for what the page says).
-    Equip { id: String, name: String },
-}
+/// A press of the gallery (defined beside the link that carries it: `layers`).
+pub use crate::ipc::PublicAvatarsCommand as Command;
 
-/// What the gallery shows of the last Equip.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Status {
-    pub equip: Option<Equip>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Equip {
-    pub id: String,
-    pub name: String,
-    pub state: EquipState,
-    /// Bumped at each press: a late answer to an older one changes nothing.
-    pub serial: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum EquipState {
-    Busy,
-    Worn,
-    Failed(Why),
-}
-
-/// Why an avatar could not be put on, each with what to do about it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Why {
-    /// The server does not offer VRChat's sign-in to this Orbiters account now.
-    Gated,
-    /// Not signed in to VRChat in the app.
-    SignIn,
-    /// VRChat is not running on this computer.
-    NotRunning,
-    /// VRChat has not said yet who plays (it is still loading).
-    NotLoaded,
-    /// VRChat plays with another account than the one signed in here.
-    OtherAccount,
-    /// A 3D picture is being taken.
-    Capturing,
-    /// VRChat says it is not public, or no longer there.
-    NotPublic,
-    /// VRChat did not switch to it.
-    DidNotFollow,
-    /// VRChat asks to slow down.
-    RateLimited { seconds: u64 },
-    /// Anything else, in its words.
-    Failed(String),
-}
-
-pub const SIGN_IN: &str = mark("Sign in to VRChat in Orbiters - N4N0 to equip avatars: Settings, VRChat account.");
-pub const GATED: &str = mark("VRChat sign-in isn't available for your Orbiters account right now, and equipping needs it.");
-pub const NOT_RUNNING: &str = mark("Start VRChat first, then press Equip.");
-pub const NOT_LOADED: &str = mark("VRChat hasn't said who's playing yet. Wait until you're in a world, then press Equip again.");
-pub const OTHER_ACCOUNT: &str = mark("VRChat is playing with another account than the one signed in here. Sign in here with the account you play with.");
-pub const CAPTURING: &str = mark("A 3D picture is being taken. Equip once it's done.");
-pub const NOT_PUBLIC: &str = mark("VRChat says this avatar isn't public anymore, so it can't be worn. It's hidden from your searches now.");
-pub const DID_NOT_FOLLOW: &str = mark("VRChat didn't switch to it. Try again, or pick it in VRChat's own menu.");
-
-impl Why {
-    pub fn says(&self) -> String {
-        match self {
-            Why::Gated => tr(GATED).into(),
-            Why::SignIn => tr(SIGN_IN).into(),
-            Why::NotRunning => tr(NOT_RUNNING).into(),
-            Why::NotLoaded => tr(NOT_LOADED).into(),
-            Why::OtherAccount => tr(OTHER_ACCOUNT).into(),
-            Why::Capturing => tr(CAPTURING).into(),
-            Why::NotPublic => tr(NOT_PUBLIC).into(),
-            Why::DidNotFollow => tr(DID_NOT_FOLLOW).into(),
-            Why::RateLimited { seconds } => orbiters_i18n::fill(tr(mark("VRChat asks to slow down. Try again in {seconds} s.")), &[("seconds", seconds)]),
-            Why::Failed(why) => orbiters_i18n::fill(tr(mark("Couldn't equip it: {why}")), &[("why", why)]),
-        }
-    }
-
-    /// Settings' VRChat account is where it is put right.
-    pub fn signs_in(&self) -> bool {
-        matches!(self, Why::SignIn | Why::OtherAccount)
-    }
-}
+/// What the state carries of it, defined below the service (`layers`), the same here.
+pub use crate::parts::public_avatars::{Status, Equip, EquipState, Why, SIGN_IN, GATED, NOT_RUNNING, NOT_LOADED, OTHER_ACCOUNT, CAPTURING, NOT_PUBLIC, DID_NOT_FOLLOW};
 
 /// Whether Equip can be pressed now, else why not: VRChat's sign-in here, VRChat running with that very account (its own
 /// log says who plays), no 3D picture being taken.
@@ -133,6 +54,75 @@ pub(crate) fn searcher() -> &'static Mutex<Searcher> {
             Mutex::new(Searcher::default())
         }
     })
+}
+
+/// How long an avatar's details are kept (its record, its builds' sizes).
+const DETAILS_KEEP: std::time::Duration = std::time::Duration::from_secs(1800);
+
+/// One avatar's details: VRChat's record now (`/avatars/{id}`), and what VRChat measured of each current build's file
+/// (`/analysis/{file}/{version}`: sizes, counts), each asked at the client's pace; kept half an hour. None: not public, or
+/// gone. A build whose measure cannot be had keeps its sizes unknown.
+pub(super) fn details(source: &orbiters_core::vrchat_source::Source, id: &str) -> anyhow::Result<Option<orbiters_core::avatar_search::Details>> {
+    use orbiters_core::avatar_search::Details;
+    type Kept = std::collections::HashMap<String, (std::time::Instant, Option<Details>)>;
+    static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
+    let kept = KEPT.get_or_init(Default::default);
+    if let Some((at, d)) = kept.locked().get(id) {
+        if at.elapsed() < DETAILS_KEEP {
+            return Ok(d.clone());
+        }
+    }
+    let details = match source.avatar_now(id)? {
+        Some(a) => Details::from_vrchat(&a),
+        None => None,
+    };
+    let details = details.map(|mut d| {
+        let current: Vec<usize> = d.builds.iter().enumerate().filter(|(_, b)| b.variant != "security").map(|(i, _)| i).collect();
+        let mut seen = Vec::new();
+        for i in current {
+            let b = &d.builds[i];
+            if seen.contains(&(b.platform, b.variant.clone())) {
+                continue;
+            }
+            seen.push((b.platform, b.variant.clone()));
+            let Some((file, version)) = b.file.clone() else { continue };
+            match source.file_analysis(&file, version) {
+                Ok(Some(a)) => d.measured(i, &a),
+                Ok(None) => {}
+                // A rate limit: the rest stay unknown for now.
+                Err(e) if matches!(e.downcast_ref::<orbiters_core::vrchat_api::Error>(), Some(orbiters_core::vrchat_api::Error::RateLimited(_))) => break,
+                Err(_) => {}
+            }
+        }
+        d
+    });
+    let mut kept = kept.locked();
+    if kept.len() >= 256 {
+        kept.clear();
+    }
+    kept.insert(id.to_string(), (std::time::Instant::now(), details.clone()));
+    Ok(details)
+}
+
+/// VRChat said over OSC that `id` is worn now: N4N0's own record of the avatars worn (Public Avatars' "You wore"), on
+/// this computer only. Written only when another avatar is worn.
+pub(crate) fn remember_worn(id: &str) {
+    static LAST: Mutex<Option<String>> = Mutex::new(None);
+    {
+        let mut last = LAST.locked();
+        if last.as_deref() == Some(id) {
+            return;
+        }
+        *last = Some(id.to_string());
+    }
+    if cfg!(test) {
+        return;
+    }
+    let (id, now) = (id.to_string(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+    std::thread::Builder::new()
+        .name("avatars-worn".into())
+        .spawn(move || orbiters_core::avatar_history::remember(&orbiters_core::avatar_history::record_path(), &id, None, now))
+        .ok();
 }
 
 #[cfg(test)]

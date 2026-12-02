@@ -438,6 +438,8 @@ impl Service {
         if self.quitting.swap(true, Ordering::Relaxed) {
             return;
         }
+        // A run that quits on purpose is no run that "ended without quitting" at the next start.
+        orbiters_core::diagnostics::closing();
         let the_app = self.the_app.load(Ordering::Relaxed);
         if the_app {
             // No keeper, sibling, worker's end or timer starts a program of the app from now on.
@@ -1319,6 +1321,24 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
             known.then(|| (crate::usage::perf::agent_driving(&snap), who.usage_account()))
         },
     );
+    // Diagnostics reports (docs/diagnostics.md): a run of before that ended without quitting is reported now, and what every
+    // process queued goes to Orbiters while the setting is on and once the person was told.
+    let consent = service.ctl.view().settings.diagnostics;
+    orbiters_core::diagnostics::setting_applied(consent.enabled, consent.told);
+    orbiters_core::diagnostics::service_started(&orbiters_core::paths::logs_dir());
+    orbiters_core::diagnostics::send::run(orbiters_core::diagnostics::spool_dir(&orbiters_core::paths::logs_dir()));
+    // The people this app knows by name now (the VRChat account, its friends): masked by name in this process's reports.
+    if orbiters_core::diagnostics::reporting_build() {
+        let known = service.ctl.clone();
+        std::thread::Builder::new().name("diagnostics-names".into()).spawn(move || loop {
+            let snap = known.view();
+            let launcher = &snap.launcher;
+            let names = launcher.me.iter().chain(launcher.friends.iter()).map(|f| f.name.clone());
+            orbiters_core::diagnostics::set_names("vrchat", names.collect::<Vec<_>>());
+            drop(snap);
+            std::thread::sleep(Duration::from_secs(60));
+        }).or_log("a thread could not be started");
+    }
     service.accept(listener)?;
 
     if !hidden {

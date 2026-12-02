@@ -18,6 +18,7 @@ use orbiters_ui::{icons, widgets};
 
 pub const SHARE_3D_CAPTURE: &str = mark("Share 3D capture");
 pub const NOT_SHARED: &str = mark("Not shared: try again");
+pub const PUT_AWAY: &str = mark("Put away");
 
 /// What the tile shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,22 +64,33 @@ pub fn tile(status: &Status, asking: Option<u64>) -> Option<ShareTile> {
     Some(ShareTile { id, state, picture: None })
 }
 
-/// The zone's items, `w` x `h`: the tile, or the question with its two buttons (on top: the last is found first).
+/// The row's cross: a laser's size, at its right end.
+const CLOSE: f32 = 36.0;
+const PAD: f32 = 3.0;
+
+/// The zone's items, `w` x `h` (one compact row, batch 1201 B round 2, Enzo: "make the 'share 3D capture' card smaller ... so it takes
+/// less vertical space"): its thumbnail and short words, the press that shares, then its cross; while the first time's question is up,
+/// Cancel and "Yes, share publicly" in the same row (the wing's caption says what it means). The last is found first.
 pub fn items(w: f32, h: f32, tile: &ShareTile) -> Vec<Item> {
     let whole = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h));
+    let side = (h - PAD * 2.0).min(CLOSE);
+    let close = Rect::from_min_size(pos2(w - PAD - side, (h - side) / 2.0), vec2(side, side));
     match tile.state {
-        TileState::Asking => {
-            let pad = 6.0;
-            let tall = 40.0;
-            vec![
-                Item { action: Action::Idle, rect: whole, look: Look::ShareHereAsk },
-                Item { action: Action::ShareHereNo, rect: Rect::from_min_size(pos2(pad, h - pad - tall), vec2(tall, tall)), look: Look::ShareHereNo },
-                Item { action: Action::ShareHereYes(tile.id), rect: Rect::from_min_max(pos2(pad + tall + pad, h - pad - tall), pos2(w - pad, h - pad)), look: Look::ShareHereYes },
-            ]
-        }
-        // Pressed: shared (or asked first); after a failure, again.
-        TileState::Ready | TileState::Failed(_) => vec![Item { action: Action::ShareHere(tile.id), rect: whole, look: Look::ShareHere }],
-        TileState::Busy { .. } | TileState::Limited | TileState::Explicit => vec![Item { action: Action::Idle, rect: whole, look: Look::ShareHere }],
+        TileState::Asking => vec![
+            Item { action: Action::Idle, rect: whole, look: Look::ShareHereAsk },
+            Item { action: Action::ShareHereNo, rect: Rect::from_min_size(pos2(PAD, (h - side) / 2.0), vec2(side, side)), look: Look::ShareHereNo },
+            Item { action: Action::ShareHereYes(tile.id), rect: Rect::from_min_max(pos2(PAD + side + PAD, PAD), pos2(w - PAD, h - PAD)), look: Look::ShareHereYes },
+        ],
+        // Pressed: shared (or asked first); after a failure, again. Its cross puts it away; not while its share runs.
+        TileState::Ready | TileState::Failed(_) => vec![
+            Item { action: Action::ShareHere(tile.id), rect: Rect::from_min_max(whole.min, pos2(close.left() - PAD, h)), look: Look::ShareHere },
+            Item { action: Action::ShareHereClose(tile.id), rect: close, look: Look::ShareHereClose },
+        ],
+        TileState::Busy { .. } => vec![Item { action: Action::Idle, rect: whole, look: Look::ShareHere }],
+        TileState::Limited | TileState::Explicit => vec![
+            Item { action: Action::Idle, rect: Rect::from_min_max(whole.min, pos2(close.left() - PAD, h)), look: Look::ShareHere },
+            Item { action: Action::ShareHereClose(tile.id), rect: close, look: Look::ShareHereClose },
+        ],
     }
 }
 
@@ -129,56 +141,51 @@ pub fn draw(p: &Painter, item: &Item, tile: &ShareTile, hovered: bool, pressed: 
                 p.rect_filled(rect, look::radius(look::TILE_RADIUS), theme::alpha(ink, if pressed { 0.26 } else { 0.16 }));
                 p.rect_stroke(rect.shrink(0.75), look::radius(look::TILE_RADIUS), Stroke::new(2.0, ink), egui::StrokeKind::Middle);
             }
-            // Its picture, small, over its words.
-            let picture = Rect::from_min_max(rect.min + vec2(6.0, 6.0), pos2(rect.right() - 6.0, rect.bottom() - 32.0));
+            // Its thumbnail at the row's start, as tall as the row.
+            let high = rect.height() - 8.0;
+            let picture = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(high * 1.35, high));
             match tile.picture {
                 Some(id) => {
                     keep_colour(p, picture);
-                    p.add(RectShape::filled(picture, look::radius(6.0), Color32::WHITE).with_texture(id, cover_uv(picture.size())));
+                    p.add(RectShape::filled(picture, look::radius(5.0), Color32::WHITE).with_texture(id, cover_uv(picture.size())));
                 }
                 None => {
-                    p.rect_filled(picture, look::radius(6.0), look::HEADER);
-                    widgets::icon(p, picture.center(), icons::CUBE, 22.0, look::muted());
+                    p.rect_filled(picture, look::radius(5.0), look::HEADER);
+                    widgets::icon(p, picture.center(), icons::CUBE, 15.0, look::muted());
                 }
             }
-            // A capture in 3D, said as the gallery's tiles say it (not under the words of a share that stopped).
             if reason(&tile.state).is_none() {
-                let chip = Rect::from_min_size(picture.min + vec2(5.0, 5.0), vec2(22.0, 14.0));
-                p.rect_filled(chip, look::radius(7.0), look::accent());
-                p.text(chip.center(), Align2::CENTER_CENTER, "3D", look::font(9.0, weight::BOLD), look::on_accent());
+                let chip = Rect::from_min_size(picture.min + vec2(2.0, 2.0), vec2(17.0, 11.0));
+                p.rect_filled(chip, look::radius(5.5), look::accent());
+                p.text(chip.center(), Align2::CENTER_CENTER, "3D", look::font(7.5, weight::BOLD), look::on_accent());
             }
-            // While it goes: the picture dimmed, its files' share along its foot.
+            // While it goes: the picture dimmed, its files' share along the row's foot.
             if let TileState::Busy { sent, .. } = tile.state {
-                p.rect_filled(picture, look::radius(6.0), Color32::from_black_alpha(120));
-                let bar = Rect::from_min_max(pos2(picture.left() + 8.0, picture.bottom() - 9.0), pos2(picture.right() - 8.0, picture.bottom() - 5.0));
-                p.rect_filled(bar, look::radius(2.0), Color32::from_white_alpha(40));
+                p.rect_filled(picture, look::radius(5.0), Color32::from_black_alpha(120));
+                let bar = Rect::from_min_max(pos2(picture.right() + 6.0, rect.bottom() - 5.0), pos2(rect.right() - 6.0, rect.bottom() - 3.0));
+                p.rect_filled(bar, look::radius(1.0), Color32::from_white_alpha(40));
                 let done = sent.unwrap_or(0.0).clamp(0.0, 1.0);
                 if done > 0.0 {
-                    p.rect_filled(Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * done, bar.bottom())), look::radius(2.0), theme::INDIGO);
+                    p.rect_filled(Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * done, bar.bottom())), look::radius(1.0), theme::INDIGO);
                 }
             }
-            // Stopped: why, over its picture.
-            if let Some(why) = reason(&tile.state) {
-                p.rect_filled(picture, look::radius(6.0), Color32::from_black_alpha(185));
-                let galley = wrapped(p, &why, 10.5, weight::MEDIUM, picture.width() - 14.0, picture.height() - 8.0, 8.5, look::label());
-                let at = pos2(picture.left() + 7.0, picture.center().y - galley.size().y / 2.0);
-                p.with_clip_rect(picture).galley(at, galley, look::label());
-            }
+            // Its words beside it, on two lines at most (why it stopped, when it did, in the wing's caption).
             let (glyph, tint, words) = label(&tile.state);
-            let row = Rect::from_min_max(pos2(rect.left() + 8.0, picture.bottom() + 2.0), pos2(rect.right() - 8.0, rect.bottom() - 2.0));
-            let (shown, font) = fitted(p, &words, 11.5, weight::SEMIBOLD, row.width() - 20.0, 9.0);
-            let wide = p.layout_no_wrap(shown.clone(), font.clone(), Color32::WHITE).size().x + 20.0;
-            let x = row.center().x - wide / 2.0;
-            widgets::icon(p, pos2(x + 7.0, row.center().y), glyph, 14.0, tint);
-            p.text(pos2(x + 20.0, row.center().y), Align2::LEFT_CENTER, shown, font, if live || matches!(tile.state, TileState::Busy { .. }) { look::label() } else { look::muted() });
+            let room = Rect::from_min_max(pos2(picture.right() + 5.0, rect.top() + 3.0), pos2(rect.right() - 4.0, rect.bottom() - 3.0));
+            widgets::icon(p, pos2(room.left() + 6.0, room.center().y), glyph, 12.0, tint);
+            let text_room = room.width() - 15.0;
+            let galley = wrapped(p, &words, 10.5, weight::SEMIBOLD, text_room, room.height(), 8.0, if live || matches!(tile.state, TileState::Busy { .. }) { look::label() } else { look::muted() });
+            let at = pos2(room.left() + 15.0, room.center().y - galley.size().y / 2.0);
+            p.with_clip_rect(room).galley(at, galley, look::label());
         }
         Look::ShareHereAsk => {
-            // The first time only, as beside the camera: what sharing publicly means, then Cancel and Yes.
+            // The first time only, as beside the camera: Cancel and Yes in the row; the wing's caption says what sharing publicly means.
             p.rect_filled(rect, look::radius(look::TILE_RADIUS), look::PANEL);
             p.rect_stroke(rect.shrink(0.75), look::radius(look::TILE_RADIUS), Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
-            let room = Rect::from_min_max(rect.min + vec2(8.0, 7.0), pos2(rect.right() - 8.0, rect.bottom() - 6.0 - 40.0 - 6.0));
-            let galley = wrapped(p, tr(ASK_PUBLIC), 11.0, weight::MEDIUM, room.width(), room.height(), 8.5, look::label());
-            p.with_clip_rect(room).galley(pos2(room.left(), room.center().y - galley.size().y / 2.0), galley, look::label());
+        }
+        Look::ShareHereClose => {
+            p.circle_filled(rect.center(), rect.width() / 2.0 - 1.0, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            widgets::icon(p, rect.center(), icons::X, 14.0, if hovered { look::label() } else { look::muted() });
         }
         Look::ShareHereNo => {
             p.rect_filled(rect, look::radius(10.0), if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
@@ -198,8 +205,12 @@ pub fn draw(p: &Painter, item: &Item, tile: &ShareTile, hovered: bool, pressed: 
 /// What the wing's caption says while one of its items is pointed at.
 pub fn caption(action: Action, tile: Option<&ShareTile>) -> Option<(String, String)> {
     match action {
+        // The question's whole words, which the row has no room for.
+        Action::ShareHereYes(_) => Some((tr(YES_PUBLIC).into(), tr(ASK_PUBLIC).into())),
+        Action::ShareHereClose(_) => Some((tr(PUT_AWAY).into(), tr("Not offered again for this capture. It stays in Photos & captures.").into())),
         Action::ShareHere(_) => Some(match tile.map(|t| &t.state) {
             Some(TileState::Failed(why)) => (tr(NOT_SHARED).into(), why.clone()),
+            Some(state @ (TileState::Limited | TileState::Explicit)) => (label(state).2, reason(state).unwrap_or_default()),
             // What sharing publicly means, in the words "Share publicly" has beside the camera: whole in the wing's caption.
             _ => (tr(SHARE_3D_CAPTURE).into(), tr(SHARE_PUBLICLY_WHY).into()),
         }),
@@ -216,7 +227,7 @@ mod tests {
         let key = "C:/Sessions/2026-11-20_10-00-00".to_string();
         Status {
             share_here: Some(ShareHere { key: key.clone(), world_id: "wrld_sample".into(), world_name: "Sample world".into(), last }),
-            offer: offer.map(|public| Offer { id: ex::offer_id(&key), key, world_id: "wrld_sample".into(), would_earn: None, until_ms: u64::MAX, public, people: Step::Idle }),
+            offer: offer.map(|public| Offer { id: ex::offer_id(&key), key, world_id: "wrld_sample".into(), would_earn: None, until_ms: u64::MAX, public, people: Step::Idle, stage: Default::default(), fresh: false }),
             ..Default::default()
         }
     }
@@ -227,23 +238,44 @@ mod tests {
         assert_eq!(tile(&Status::default(), None), None, "no capture offered: no tile");
         let ready = tile(&status(None, None), None).expect("a tile");
         assert_eq!(ready.state, TileState::Ready);
-        assert_eq!(items(162.0, 102.0, &ready).iter().map(|i| i.action).collect::<Vec<_>>(), [Action::ShareHere(ready.id)]);
+        assert_eq!(items(162.0, 42.0, &ready).iter().map(|i| i.action).collect::<Vec<_>>(), [Action::ShareHere(ready.id), Action::ShareHereClose(ready.id)]);
         // Asked first: the question and its two buttons; nothing shares from the tile itself.
         let asking = tile(&status(None, None), Some(ready.id)).unwrap();
         assert_eq!(asking.state, TileState::Asking);
-        assert_eq!(items(162.0, 102.0, &asking).iter().map(|i| i.action).collect::<Vec<_>>(), [Action::Idle, Action::ShareHereNo, Action::ShareHereYes(ready.id)]);
+        assert_eq!(items(162.0, 42.0, &asking).iter().map(|i| i.action).collect::<Vec<_>>(), [Action::Idle, Action::ShareHereNo, Action::ShareHereYes(ready.id)]);
         // Another capture's question does not show on this one.
         assert_eq!(tile(&status(None, None), Some(ready.id ^ 2)).unwrap().state, TileState::Ready);
         // On its way: said, and a press does nothing.
         let busy = tile(&status(Some(Step::Busy { making: false, sent: Some(0.4) }), None), None).unwrap();
         assert_eq!(busy.state, TileState::Busy { making: false, sent: Some(0.4) });
-        assert_eq!(items(162.0, 102.0, &busy)[0].action, Action::Idle);
+        assert_eq!(items(162.0, 42.0, &busy).iter().map(|i| i.action).collect::<Vec<_>>(), [Action::Idle], "no cross while it goes");
         // Confirmed public: gone.
         assert_eq!(tile(&status(Some(Step::Done(Done { people: 0, earned: Some(1.0), nothing: None, after: None, reached: None })), None), None), None);
         // It did not go: why, and a press tries again; also once the offer has gone (what the service kept).
         let failed = tile(&status(None, Some(Step::Failed("Sign in to Orbiters in Settings first.".into()))), None).unwrap();
         assert_eq!(failed.state, TileState::Failed("Sign in to Orbiters in Settings first.".into()));
-        assert_eq!(items(162.0, 102.0, &failed)[0].action, Action::ShareHere(failed.id));
+        assert_eq!(items(162.0, 42.0, &failed)[0].action, Action::ShareHere(failed.id));
         assert_eq!(tile(&status(Some(Step::Limited), None), None).unwrap().state, TileState::Limited);
+    }
+
+    /// Batch 1201 B round 2: one compact row, 42 units tall where it was 102; every press a laser's size (as the wing's Stop, 36), side
+    /// by side and none over another; the question's meaning in the wing's caption.
+    #[test]
+    fn the_row_is_compact_and_its_presses_are_a_laser_s_size() {
+        let size = super::super::Zone::QmShare.units().size();
+        assert_eq!(size.y, 42.0);
+        let ready = tile(&status(None, None), None).unwrap();
+        let asking = ShareTile { state: TileState::Asking, ..ready.clone() };
+        for t in [&ready, &asking] {
+            let pressable: Vec<Item> = items(size.x, size.y, t).into_iter().filter(|i| i.action != Action::Idle).collect();
+            for i in &pressable {
+                assert!(i.rect.height() >= 36.0 && i.rect.width() >= 36.0, "{:?} {:?}", i.action, i.rect);
+                assert!(Rect::from_min_size(pos2(0.0, 0.0), size).contains_rect(i.rect));
+            }
+            for (a, b) in pressable.iter().zip(pressable.iter().skip(1)) {
+                assert!(!a.rect.intersects(b.rect), "{:?} over {:?}", a.action, b.action);
+            }
+        }
+        assert_eq!(caption(Action::ShareHereYes(ready.id), Some(&asking)).map(|c| c.1), Some(tr(ASK_PUBLIC).to_string()));
     }
 }

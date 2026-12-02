@@ -1,0 +1,380 @@
+//! A 3D picture just taken, and its shares (batch 1201 B round 2, Enzo after testing in VR: "When taking a world 3D picture, it would be
+//! nice if there was a button appearing right after the picture is taken to share it publicly or with friends").
+//!
+//! Right after a 3D picture, the service offers it for sharing ([`crate::controller::explorer::Offer`]). With VRChat's camera open,
+//! the camera's own tools say so in their share row (`overlay/orbit/panels/share_sheet.rs`). This card says the same where those
+//! tools are not: on the band before the eyes in a headset (where "No 3D picture of this world yet" shows,
+//! [`crate::overlay::floating`]) and in the bottom right corner of VRChat's window in desktop mode ([`crate::overlay::orbit::desk_notice`]),
+//! never over a menu. It is one card, the same face everywhere:
+//! - its first line: where the picture stands (saved, its 3D view being made and how far, ready), and its cross (put away);
+//! - two buttons: **Share with friends…** (in a headset N4N0's menu opens on its friends to choose; on a screen the window's own
+//!   share dialog) and **Share publicly** (the world's public 3D picture: the same Photos & captures job, the same first time's
+//!   question, the same rules as beside the camera);
+//! - under them, what sharing publicly means, in one line.
+//!
+//! Nothing is published without the press on Share publicly (and, the first time, on its Yes). A share pressed before the picture's 3D
+//! view is made waits for it, and the card says so ("Shares when ready"), with Cancel on that very button. It stays
+//! while it is pointed at ([`crate::controller::explorer::Command::OfferPointed`]) and while a share runs.
+
+use crate::controller::explorer::{self as ex, Command, Offer, Step};
+use crate::overlay::orbit::panels::share_sheet::{ASK_PUBLIC, CANCEL, EXPLICIT, SHARE_PUBLICLY, SHARE_PUBLICLY_WHY, SHARING, YES_PUBLIC};
+use egui::{pos2, vec2, Align2, Color32, Painter, Pos2, Rect, Vec2};
+use orbiters_i18n::{mark, tr};
+use orbiters_ui::theme::{self, weight, Txt};
+use orbiters_ui::{icons, widgets};
+
+pub const SHARE_WITH_FRIENDS: &str = mark("Share with friends…");
+/// A share pressed before the 3D view was made, on its button (N4N0's menu says it so too).
+pub const WHEN_READY: &str = mark("Shares when ready");
+pub const NOT_SHARED: &str = mark("Not shared: try again");
+pub const SHARED_PUBLICLY: &str = mark("Shared publicly");
+
+/// What the card shows: the offer, and whether the first time's question is up on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OfferCard {
+    pub offer: Offer,
+    /// Sharing publicly asks first (the settings say it was never confirmed).
+    pub asks_first: bool,
+    /// That question is up now.
+    pub confirming: bool,
+}
+
+/// Its parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Part {
+    Friends,
+    Public,
+    /// The cross: put away.
+    Close,
+    /// The question's two buttons.
+    No,
+    Yes,
+}
+
+/// Its size in its units (points on a screen, scaled in a headset and over VRChat's window).
+pub const CARD: Vec2 = vec2(340.0, 126.0);
+const RADIUS: f32 = 16.0;
+const PAD: f32 = 14.0;
+const CLOSE_W: f32 = 48.0;
+const ROW_TOP: f32 = 46.0;
+const ROW_H: f32 = 50.0;
+const GAP: f32 = 8.0;
+
+/// What a press asks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Press {
+    /// A command for the service.
+    Explorer(Command),
+    /// The first time's question comes up, or goes.
+    Ask(bool),
+    /// Its friends to choose (where that is: N4N0's menu in a headset, the window's dialog on a screen), for the picture of this folder.
+    Friends(String),
+}
+
+/// The picture whose first time's question is up on the desktop's corner card (its one card, on the desktop's own thread): none is 0.
+static DESK_ASKING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The desktop's corner card: the question up for picture `offer`, or none.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn desk_ask(offer: Option<u64>) {
+    DESK_ASKING.store(offer.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The picture whose question is up on the desktop's corner card.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn desk_asking() -> Option<u64> {
+    Some(DESK_ASKING.load(std::sync::atomic::Ordering::Relaxed)).filter(|id| *id != 0)
+}
+
+/// Whether VRChat's camera has its share row up, in which case this card does not show: its tools are on and the camera is open.
+pub fn camera_row_up(snap: &crate::state::Snapshot) -> bool {
+    snap.settings.orbit.camera_tiles && snap.camera_open_said == Some(true)
+}
+
+/// The card wanted now, from what the service says: a picture just taken, not shown by the camera's row.
+pub fn wanted(snap: &crate::state::Snapshot, confirming: Option<u64>) -> Option<OfferCard> {
+    let offer = snap.explorer.offer.clone().filter(|o| o.fresh && o.until_ms > ex::now_ms())?;
+    if camera_row_up(snap) {
+        return None;
+    }
+    let asks_first = !snap.settings.explorer.public_confirmed;
+    Some(OfferCard { confirming: confirming == Some(offer.id) && asks_first, asks_first, offer })
+}
+
+/// Its parts' places, in its units from its top left, the last found first.
+pub fn parts(card: &OfferCard) -> Vec<(Part, Rect)> {
+    let close = Rect::from_min_size(pos2(CARD.x - CLOSE_W, 0.0), vec2(CLOSE_W, ROW_TOP - 2.0));
+    let half = (CARD.x - PAD * 2.0 - GAP) / 2.0;
+    let left = Rect::from_min_size(pos2(PAD, ROW_TOP), vec2(half, ROW_H));
+    let right = Rect::from_min_size(pos2(PAD + half + GAP, ROW_TOP), vec2(half, ROW_H));
+    let mut out = Vec::new();
+    if card.confirming {
+        let no = Rect::from_min_size(pos2(PAD, ROW_TOP), vec2(110.0, ROW_H));
+        out.push((Part::No, no));
+        out.push((Part::Yes, Rect::from_min_max(pos2(no.right() + GAP, ROW_TOP), pos2(CARD.x - PAD, ROW_TOP + ROW_H))));
+    } else {
+        if pressable(&card.offer.people) {
+            out.push((Part::Friends, left));
+        }
+        if pressable(&card.offer.public) {
+            out.push((Part::Public, right));
+        }
+    }
+    // Put away while nothing runs (a share on its way finishes, and says how it went).
+    if !card.offer.busy() || matches!((&card.offer.public, &card.offer.people), (Step::Busy { making: true, .. }, _) | (_, Step::Busy { making: true, .. })) {
+        out.push((Part::Close, close));
+    }
+    out
+}
+
+/// A slot takes a press: to share, to try again, or to call off a share that waits for the 3D view.
+fn pressable(step: &Step) -> bool {
+    matches!(step, Step::Idle | Step::Failed(_) | Step::Busy { making: true, .. })
+}
+
+/// The part at `p`, in its units.
+pub fn part_at(card: &OfferCard, p: Pos2) -> Option<Part> {
+    parts(card).into_iter().rev().find(|(_, r)| r.contains(p)).map(|(part, _)| part)
+}
+
+/// The part at `uv` (0 to 1 over the card's picture).
+pub fn part_at_uv(card: &OfferCard, uv: [f32; 2]) -> Option<Part> {
+    part_at(card, pos2(uv[0] * CARD.x, uv[1] * CARD.y))
+}
+
+/// What a press on `part` asks. Share publicly asks first the first time (its Yes is the press that shares); a slot waiting for the
+/// 3D view calls it off; a failed one tries again.
+pub fn press(card: &OfferCard, part: Part) -> Option<Press> {
+    let o = &card.offer;
+    Some(match part {
+        Part::Close => Press::Explorer(Command::OfferDismiss { offer: o.id }),
+        Part::Friends => match o.people {
+            Step::Busy { making: true, .. } => Press::Explorer(Command::ShareCancel { offer: o.id, public: false }),
+            _ => Press::Friends(o.key.clone()),
+        },
+        Part::Public => match o.public {
+            Step::Busy { making: true, .. } => Press::Explorer(Command::ShareCancel { offer: o.id, public: true }),
+            _ if card.asks_first => Press::Ask(true),
+            _ => Press::Explorer(Command::SharePublic { offer: o.id, confirmed: false }),
+        },
+        Part::No => Press::Ask(false),
+        Part::Yes => Press::Explorer(Command::SharePublic { offer: o.id, confirmed: true }),
+    })
+}
+
+/// How far a share has gone, in words, while it is not a button.
+fn step_words(step: &Step, public: bool) -> Option<(&'static str, String, Color32)> {
+    Some(match step {
+        Step::Idle => return None,
+        Step::Busy { making: true, .. } => (icons::HOURGLASS_MEDIUM, tr(WHEN_READY).into(), theme::INDIGO),
+        Step::Busy { sent: Some(k), .. } => (icons::CIRCLE_NOTCH, orbiters_i18n::tr!("Sending {percent}", percent = orbiters_ui::format::percent(*k as f64, 1.0)), theme::INDIGO),
+        Step::Busy { .. } => (icons::CIRCLE_NOTCH, tr(SHARING).into(), theme::INDIGO),
+        Step::Done(_) if public => (icons::CHECK_CIRCLE, tr(SHARED_PUBLICLY).into(), theme::mix(theme::accent(), theme::fg(), 0.2)),
+        Step::Done(done) => (icons::CHECK_CIRCLE, orbiters_i18n::tr_n("Shared with {count} friend", "Shared with {count} friends", done.people as u64), theme::mix(theme::accent(), theme::fg(), 0.2)),
+        Step::Failed(_) => (icons::WARNING, tr(NOT_SHARED).into(), theme::WARN),
+        Step::Limited => (icons::WARNING, tr(ex::LIMIT_TITLE).into(), theme::WARN),
+        Step::Explicit => (icons::WARNING, tr(EXPLICIT).into(), theme::WARN),
+    })
+}
+
+/// Words at the largest of `sizes` that fits `room`, else the smallest cut.
+fn sized(p: &Painter, words: &str, sizes: &[f32], room: f32) -> f32 {
+    crate::mismatch::fitting(p, words, sizes, room)
+}
+
+/// The card at `at` (its top left), `s` pixels a unit: a see-through dark ground with no frame (nothing floating has one), its line,
+/// its cross, its two buttons, the line under them. `ground`: how dark its ground is; `hover`: the part a laser or the pointer is on.
+pub fn paint(p: &Painter, at: Pos2, s: f32, ground: f32, card: &OfferCard, hover: Option<Part>) {
+    let u = |x: f32, y: f32| at + vec2(x, y) * s;
+    let ur = |r: Rect| Rect::from_min_max(u(r.min.x, r.min.y), u(r.max.x, r.max.y));
+    let whole = Rect::from_min_size(at, CARD * s);
+    p.rect_filled(whole, RADIUS * s, theme::alpha(theme::ink_950(), if hover.is_some() { (ground + 0.14).min(0.96) } else { ground }));
+    let placed = parts(card);
+    let rect_of = |part: Part| placed.iter().find(|(p, _)| *p == part).map(|(_, r)| ur(*r));
+    // Its first line: where the picture stands, or the first time's question.
+    let line_room = (CARD.x - CLOSE_W - PAD - 4.0) * s;
+    if card.confirming {
+        let job = Txt::new(tr(ASK_PUBLIC), 12.0 * s).weight(weight::SEMIBOLD).color(theme::fg()).line_height(15.0 * s).job(line_room);
+        let galley = p.layout_job(job);
+        p.with_clip_rect(Rect::from_min_size(u(PAD, 6.0), vec2(line_room, 34.0 * s))).galley(u(PAD, 6.0), galley, theme::fg());
+    } else {
+        let words = ex::stage_words(card.offer.stage);
+        widgets::icon(p, u(PAD + 8.0, 22.0), icons::CUBE, 16.0 * s, theme::accent());
+        let size = sized(p, &words, &[15.0 * s, 14.0 * s, 13.0 * s, 12.0 * s], line_room - 24.0 * s);
+        widgets::text_truncated(p, u(PAD + 22.0, 22.0), Align2::LEFT_CENTER, &Txt::new(&words, size).weight(weight::SEMIBOLD).color(theme::fg()), line_room - 22.0 * s);
+        if let ex::OfferStage::Reconstructing(Some(k)) = card.offer.stage {
+            let track = Rect::from_min_max(u(PAD + 22.0, 34.0), u(CARD.x - CLOSE_W - 4.0, 37.0));
+            p.rect_filled(track, 1.5 * s, theme::white(0.12));
+            p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * k.clamp(0.0, 1.0), track.height())), 1.5 * s, theme::INDIGO);
+        }
+    }
+    if let Some(close) = rect_of(Part::Close) {
+        let on = hover == Some(Part::Close);
+        if on {
+            p.circle_filled(close.center(), 15.0 * s, theme::white(0.16));
+        }
+        widgets::icon(p, close.center(), icons::X, 15.0 * s, if on { theme::fg() } else { theme::fg_2() });
+    }
+    let half = (CARD.x - PAD * 2.0 - GAP) / 2.0;
+    let slot_rect = |public: bool| ur(Rect::from_min_size(pos2(PAD + if public { half + GAP } else { 0.0 }, ROW_TOP), vec2(half, ROW_H)));
+    // Both buttons' words at one size: the largest at which every one of them fits.
+    let button_room = (CARD.x - PAD * 2.0 - GAP) / 2.0 * s - 46.0 * s;
+    let words_size = [SHARE_WITH_FRIENDS, SHARE_PUBLICLY, CANCEL, YES_PUBLIC]
+        .iter()
+        .map(|w| sized(p, tr(w), &[14.0 * s, 13.0 * s, 12.0 * s, 11.0 * s], if *w == YES_PUBLIC { button_room * 1.6 } else { button_room }))
+        .fold(14.0 * s, f32::min);
+    let button = |rect: Rect, glyph: &str, words: &str, under: Option<&str>, primary: bool, lit: bool| {
+        let fill = match (primary, lit) {
+            (true, true) => theme::mix(theme::accent(), theme::fg(), 0.25),
+            (true, false) => theme::accent(),
+            (false, true) => theme::white(0.22),
+            (false, false) => theme::white(0.10),
+        };
+        p.rect_filled(rect, rect.height() / 2.0, fill);
+        if !primary {
+            p.rect_stroke(rect, rect.height() / 2.0, egui::Stroke::new(1.0 * s, theme::white(if lit { 0.4 } else { 0.18 })), egui::StrokeKind::Inside);
+        }
+        let ink = if primary { theme::ink_950() } else { theme::fg() };
+        let room = rect.width() - 46.0 * s;
+        let size = words_size;
+        let wide = p.layout_no_wrap(words.to_string(), egui::FontId::proportional(size), ink).size().x.min(room);
+        let left = rect.center().x - (wide + 22.0 * s) / 2.0;
+        let y = if under.is_some() { rect.center().y - 7.0 * s } else { rect.center().y };
+        widgets::icon(p, pos2(left + 8.0 * s, y), glyph, 15.0 * s, ink);
+        widgets::text_truncated(p, pos2(left + 22.0 * s, y), Align2::LEFT_CENTER, &Txt::new(words, size).weight(weight::SEMIBOLD).color(ink), room + 2.0 * s);
+        // What it would earn, under its words.
+        if let Some(under) = under {
+            let small = sized(p, under, &[11.0 * s, 10.0 * s], rect.width() - 20.0 * s);
+            widgets::text_truncated(p, pos2(rect.center().x, rect.center().y + 10.0 * s), Align2::CENTER_CENTER, &Txt::new(under, small).weight(weight::SEMIBOLD).color(theme::alpha(ink, 0.8)), rect.width() - 20.0 * s);
+        }
+    };
+    let state = |rect: Rect, glyph: &str, words: &str, tint: Color32, cancel: bool, lit: bool| {
+        p.rect_filled(rect, rect.height() / 2.0, theme::white(if lit { 0.16 } else { 0.06 }));
+        let room = rect.width() - 34.0 * s;
+        let size = sized(p, words, &[12.5 * s, 12.0 * s, 11.0 * s, 10.5 * s], room);
+        let y = if cancel { rect.center().y - 7.0 * s } else { rect.center().y };
+        widgets::icon(p, pos2(rect.left() + 16.0 * s, y), glyph, 14.0 * s, tint);
+        widgets::text_truncated(p, pos2(rect.left() + 28.0 * s, y), Align2::LEFT_CENTER, &Txt::new(words, size).weight(weight::SEMIBOLD).color(theme::fg()), room);
+        if cancel {
+            let ink = if lit { theme::fg() } else { theme::fg_2() };
+            widgets::text_truncated(p, pos2(rect.left() + 28.0 * s, rect.center().y + 9.0 * s), Align2::LEFT_CENTER, &Txt::new(tr(CANCEL), 11.0 * s).weight(weight::SEMIBOLD).color(ink), room);
+        }
+    };
+    if card.confirming {
+        if let Some(no) = rect_of(Part::No) {
+            button(no, icons::X, tr(CANCEL), None, false, hover == Some(Part::No));
+        }
+        if let Some(yes) = rect_of(Part::Yes) {
+            button(yes, icons::GLOBE, tr(YES_PUBLIC), None, true, hover == Some(Part::Yes));
+        }
+    } else {
+        for public in [false, true] {
+            let step = if public { &card.offer.public } else { &card.offer.people };
+            let rect = slot_rect(public);
+            let lit = hover == Some(if public { Part::Public } else { Part::Friends });
+            match step_words(step, public) {
+                None if public => button(rect, icons::GLOBE, tr(SHARE_PUBLICLY), crate::overlay::orbit::panels::share_sheet::would_earn_words(&card.offer).as_deref(), true, lit),
+                None => button(rect, icons::USERS, tr(SHARE_WITH_FRIENDS), None, false, lit),
+                Some((glyph, words, tint)) => state(rect, glyph, &words, tint, matches!(step, Step::Busy { making: true, .. }), lit),
+            }
+        }
+    }
+    // Under the buttons, what sharing publicly means, in one line (and what it would earn, when the world's lookup said).
+    if !card.confirming {
+        let words = tr(SHARE_PUBLICLY_WHY).to_string();
+        let room = (CARD.x - PAD * 2.0) * s;
+        let size = sized(p, &words, &[11.5 * s, 11.0 * s, 10.5 * s, 10.0 * s], room);
+        widgets::text_truncated(p, u(PAD, ROW_TOP + ROW_H + 15.0), Align2::LEFT_CENTER, &Txt::new(words, size).color(theme::fg_2()), room);
+    }
+}
+
+/// A digest of what its picture shows besides the part under the pointer and the language.
+pub fn look(card: &OfferCard) -> u64 {
+    crate::overlay::floating::prompt::look_of((card.offer.id, format!("{:?}{:?}{:?}{:?}", card.offer.public, card.offer.people, card.offer.stage, card.offer.would_earn), card.confirming, card.asks_first))
+}
+
+/// In a headset: pixels a unit, its picture, its width in the play space (a button 4 cm high there), where it goes: the world
+/// notice's place, low and to the right of where the eyes look.
+pub const VR_S: f32 = 2.2;
+pub const VR_PX: [u32; 2] = [748, 278];
+pub const VR_WIDTH_M: f32 = 0.27;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller::explorer::OfferStage;
+
+    fn card(public: Step, people: Step, asks_first: bool, confirming: bool) -> OfferCard {
+        OfferCard {
+            offer: Offer { id: 7, key: "C:/Sessions/2026-12-02_10-00-00".into(), world_id: "wrld_x".into(), would_earn: Some(1.0), until_ms: u64::MAX, public, people, stage: OfferStage::Saved, fresh: true },
+            asks_first,
+            confirming,
+        }
+    }
+
+    /// Batch 1201 B round 2: its two shares and its cross; Share publicly asks first the first time, its Yes shares; nothing shares
+    /// without one of those presses; with friends opens their list for that picture.
+    #[test]
+    fn its_presses_share_only_when_asked_and_ask_first_the_first_time() {
+        let fresh = card(Step::Idle, Step::Idle, true, false);
+        let found: Vec<Part> = parts(&fresh).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(found, [Part::Friends, Part::Public, Part::Close]);
+        assert_eq!(press(&fresh, Part::Public), Some(Press::Ask(true)), "the first time: the question, nothing shared");
+        assert_eq!(press(&fresh, Part::Friends), Some(Press::Friends(fresh.offer.key.clone())));
+        assert_eq!(press(&fresh, Part::Close), Some(Press::Explorer(Command::OfferDismiss { offer: 7 })));
+        let asking = card(Step::Idle, Step::Idle, true, true);
+        assert_eq!(parts(&asking).into_iter().map(|(p, _)| p).collect::<Vec<_>>(), [Part::No, Part::Yes, Part::Close]);
+        assert_eq!(press(&asking, Part::Yes), Some(Press::Explorer(Command::SharePublic { offer: 7, confirmed: true })));
+        assert_eq!(press(&asking, Part::No), Some(Press::Ask(false)));
+        let confirmed = card(Step::Idle, Step::Idle, false, false);
+        assert_eq!(press(&confirmed, Part::Public), Some(Press::Explorer(Command::SharePublic { offer: 7, confirmed: false })));
+    }
+
+    /// A share waiting for the 3D view says so on its own button, which calls it off; one on its way takes no press and keeps the card
+    /// (no cross until it ends); one that failed tries again.
+    #[test]
+    fn a_waiting_share_is_said_and_can_be_called_off() {
+        let waiting = card(Step::Busy { making: true, sent: None }, Step::Idle, false, false);
+        assert!(parts(&waiting).iter().any(|(p, _)| *p == Part::Public));
+        assert_eq!(press(&waiting, Part::Public), Some(Press::Explorer(Command::ShareCancel { offer: 7, public: true })));
+        assert!(parts(&waiting).iter().any(|(p, _)| *p == Part::Close), "waiting is no upload: it may be put away");
+        let sending = card(Step::Busy { making: false, sent: Some(0.3) }, Step::Idle, false, false);
+        let found: Vec<Part> = parts(&sending).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(found, [Part::Friends], "nothing to press on the share on its way, and no cross");
+        let failed = card(Step::Failed("No network".into()), Step::Idle, false, false);
+        assert_eq!(press(&failed, Part::Public), Some(Press::Explorer(Command::SharePublic { offer: 7, confirmed: false })));
+    }
+
+    /// Its parts are a laser's size in a headset and lie whole on the card; the hit order finds the cross over nothing else.
+    #[test]
+    fn its_parts_fit_and_are_a_laser_s_size() {
+        assert!((VR_PX[0] as f32 - CARD.x * VR_S).abs() < 1.0 && (VR_PX[1] as f32 - CARD.y * VR_S).abs() < 1.0);
+        let metres = VR_WIDTH_M / CARD.x;
+        for c in [card(Step::Idle, Step::Idle, true, false), card(Step::Idle, Step::Idle, true, true)] {
+            for (part, rect) in parts(&c) {
+                assert!(Rect::from_min_size(Pos2::ZERO, CARD).contains_rect(rect), "{part:?}");
+                assert!(rect.height() * metres >= 0.033, "{part:?}: {} m", rect.height() * metres);
+                assert_eq!(part_at(&c, rect.center()), Some(part));
+            }
+        }
+        assert_eq!(part_at_uv(&card(Step::Idle, Step::Idle, false, false), [0.99, 0.05]), Some(Part::Close));
+    }
+
+    #[test]
+    fn it_paints_in_every_language() {
+        for language in orbiters_i18n::Language::TRANSLATED {
+            orbiters_i18n::in_language(language, || {
+                for c in [card(Step::Idle, Step::Idle, true, false), card(Step::Idle, Step::Idle, true, true), card(Step::Busy { making: true, sent: None }, Step::Done(ex::Done { people: 2, earned: None, nothing: None, after: None, reached: None }), false, false)] {
+                    for word in [SHARE_WITH_FRIENDS, WHEN_READY, NOT_SHARED, SHARED_PUBLICLY] {
+                        assert_ne!(tr(word), word, "{language:?}");
+                    }
+                    let mut canvas = crate::overlay::Canvas::new(VR_PX[0], VR_PX[1]);
+                    for _ in 0..2 {
+                        canvas.paint(0.0, |p| paint(p, Pos2::ZERO, VR_S, 0.66, &c, Some(Part::Public)));
+                    }
+                    assert!(canvas.pixels().iter().any(|&b| b != 0));
+                }
+            });
+        }
+    }
+}

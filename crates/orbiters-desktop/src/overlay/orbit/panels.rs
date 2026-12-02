@@ -364,11 +364,15 @@ pub enum Action {
     ShareConfirm(u64),
     ShareCancelConfirm,
     ShareDismiss(u64),
+    /// A share of that picture still waiting for its 3D view, called off (`true`: the public one): nothing is sent (batch 1201 B round 2).
+    ShareWaitCancel(u64, bool),
     /// "Share 3D capture" under the wing (REQUEST18 3) for the capture whose id it names, the first time's question answered
     /// yes for it, or put away.
     ShareHere(u64),
     ShareHereYes(u64),
     ShareHereNo,
+    /// Its cross: put away for that capture (batch 1201 B round 2).
+    ShareHereClose(u64),
     /// The friends' chooser: a friend (by their identity, `share_sheet::person_key`), a page on, Send for the picture, its
     /// close, its loading again.
     ChooserPerson(u64),
@@ -1271,6 +1275,8 @@ pub enum Look {
     ShareHereAsk,
     ShareHereNo,
     ShareHereYes,
+    /// Its cross (batch 1201 B round 2).
+    ShareHereClose,
     ShareCancel,
     ShareYes,
     ChooserBack,
@@ -3132,9 +3138,10 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Settings => return None,
         Action::ShareTo(_) => (tr(share_sheet::SHARE_TO).into(), tr(share_sheet::SHARE_TO_WHY).into()),
         Action::SharePublic(_) => (tr(share_sheet::SHARE_PUBLICLY).into(), tr(share_sheet::SHARE_PUBLICLY_WHY).into()),
+        Action::ShareWaitCancel(..) => (tr(share_sheet::CANCEL).into(), tr("It waits for its 3D view: press to call it off, nothing is sent.").into()),
         // Its question says it already.
-        Action::ShareHere(_) => return share_here::caption(action, facts.share_here.as_ref()),
-        Action::ShareConfirm(_) | Action::ShareCancelConfirm | Action::ShareDismiss(_) | Action::ShareHereYes(_) | Action::ShareHereNo | Action::ChooserPerson(_) | Action::ChooserPage(_) | Action::ChooserSend(_) | Action::ChooserClose | Action::ChooserRetry => return None,
+        Action::ShareHere(_) | Action::ShareHereYes(_) | Action::ShareHereClose(_) => return share_here::caption(action, facts.share_here.as_ref()),
+        Action::ShareConfirm(_) | Action::ShareCancelConfirm | Action::ShareDismiss(_) | Action::ShareHereNo | Action::ChooserPerson(_) | Action::ChooserPage(_) | Action::ChooserSend(_) | Action::ChooserClose | Action::ChooserRetry => return None,
         Action::Peek => (tr("Hide Orbiters").into(), tr("Reach VRChat's own menus. Nothing here closes.").into()),
         Action::Worlds => (tr("Worlds in 3D").into(), tr("Search any world. See the ones captured in 3D.").into()),
         Action::Picture(mode) if facts.no_kit => (
@@ -4121,7 +4128,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
     match item.look {
         Look::Blank => {}
         // Drawn above ([`share_sheet::draw`]).
-        Look::ShareSlot(_) | Look::ShareDismiss | Look::ShareQuestion | Look::ShareCancel | Look::ShareYes | Look::ShareHere | Look::ShareHereAsk | Look::ShareHereNo | Look::ShareHereYes | Look::ChooserBack | Look::ChooserRow(_) | Look::ChooserArrow(_) | Look::ChooserSend => {}
+        Look::ShareSlot(_) | Look::ShareDismiss | Look::ShareQuestion | Look::ShareCancel | Look::ShareYes | Look::ShareHere | Look::ShareHereAsk | Look::ShareHereNo | Look::ShareHereYes | Look::ShareHereClose | Look::ChooserBack | Look::ChooserRow(_) | Look::ChooserArrow(_) | Look::ChooserSend => {}
         Look::Cell { icon, label, badge: has_badge } => {
             let (ring, center) = shape.ring.expect("a cell is on a ring");
             let waiting = zone == Zone::WheelPictures && facts.picture_wait.is_some();

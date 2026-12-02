@@ -1707,6 +1707,12 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         })
     }
 
+    /// Share to … for the 3D picture of folder `dir`, asked from elsewhere (the card of a picture just taken, batch 1201 B round 2): N4N0's
+    /// menu opens on its friends to choose, as the pane's Share to … does.
+    pub fn ask_share(&mut self, dir: std::path::PathBuf) {
+        self.pane_ask = Some(PaneAsk::Share(dir));
+    }
+
     /// What the pane beside what shows small asked of N4N0's menu since last asked (the menu overlay opens it).
     pub fn take_pane_ask(&mut self) -> Option<PaneAsk> {
         self.pane_ask.take()

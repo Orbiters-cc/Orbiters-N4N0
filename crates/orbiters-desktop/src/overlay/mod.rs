@@ -26,6 +26,7 @@ pub mod menu_pages;
 pub mod menu_retro;
 pub mod menu_ui;
 pub mod elastic;
+pub mod offer_card;
 pub mod orbit;
 pub mod tab;
 pub mod translate;
@@ -1080,6 +1081,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             }
             watch = turn.toggle_menu;
             mismatch_pressed = turn.mismatch;
+            // "Share with friends…" on a 3D picture's card: N4N0's menu opens on its friends to choose (batch 1201 B round 2).
+            if let Some(key) = turn.share_friends.clone() {
+                t.menu.worlds.ask_share(std::path::PathBuf::from(key));
+            }
             if turn.menu_moved.is_some() || turn.menu_released {
                 let mut head = [Pose::default(); MAX_DEVICES];
                 steamvr.poses(vr::Universe::Standing, &mut head);

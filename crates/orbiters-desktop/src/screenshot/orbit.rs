@@ -1930,7 +1930,7 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
     let title = |key: &str, points: f64| Title { key: key.into(), points, name: key.into() };
     let next = |key: &str, points: f64, now: f64| Next { key: key.into(), points, name: key.into(), remaining: points - now };
     let at = |points: f64, t: Option<Title>, n: Option<Next>| Explorer { points, half_points: Some((points * 2.0) as i64), title: t, next: n, titles: Vec::new() };
-    let offer = |would: Option<f64>, public: Step, people: Step| Offer { id: 7, key: "C:/Sessions/2026-11-19_21-04-10".into(), world_id: "wrld_sample".into(), would_earn: would, until_ms: u64::MAX, public, people };
+    let offer = |would: Option<f64>, public: Step, people: Step| Offer { id: 7, key: "C:/Sessions/2026-11-19_21-04-10".into(), world_id: "wrld_sample".into(), would_earn: would, until_ms: u64::MAX, public, people, stage: Default::default(), fresh: false };
     let share = |offer: Offer, confirming: bool, chooser: Option<ChooserView>| ShareView { offer, confirming, asks_first: true, chooser };
     let done = |earned: Option<f64>, nothing: Option<Nothing>, after: Option<Explorer>, reached: Option<Title>| Step::Done(Done { people: 0, earned, nothing, after, reached });
     let names = ["Nova Fox", "Pixel Moth", "Sora Lantern", "Kite Runner", "Juniper", "Echo Vale", "Mika Drift", "Orbit Cat"];
@@ -2015,6 +2015,34 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
         let path = out.join(format!("explorer-band-{lang}-{state}.png"));
         save_png(&path, &over_ground(canvas.pixels(), bw, bh))?;
         println!("{}", path.display());
+    }
+    // Batch 1201 B round 2: the card of a 3D picture just taken, where VRChat's camera does not have its row (the band before the eyes, the
+    // corner of VRChat's window, the same picture): saved, its 3D view being made with Share publicly pointed, the first time's question,
+    // a public share waiting for the 3D view (Cancel on it), sending, ready and shared publicly (`explorer-capture-<state>-<lang>.png`).
+    {
+        use crate::controller::explorer::OfferStage;
+        use crate::overlay::offer_card::{OfferCard, Part};
+        let fresh = |public: Step, people: Step, stage: OfferStage| Offer { stage, fresh: true, ..offer(Some(1.0), public, people) };
+        let card = |offer: Offer, asks_first: bool, confirming: bool| OfferCard { offer, asks_first, confirming };
+        let waiting = Step::Busy { making: true, sent: None };
+        let cases = [
+            ("saved", card(fresh(Step::Idle, Step::Idle, OfferStage::Saved), true, false), None),
+            ("making-public-pointed", card(fresh(Step::Idle, Step::Idle, OfferStage::Reconstructing(Some(0.42))), false, false), Some(Part::Public)),
+            ("ask", card(fresh(Step::Idle, Step::Idle, OfferStage::Reconstructing(Some(0.42))), true, true), Some(Part::Yes)),
+            ("waiting", card(fresh(waiting.clone(), Step::Idle, OfferStage::Reconstructing(None)), false, false), Some(Part::Public)),
+            ("sending", card(fresh(Step::Busy { making: false, sent: Some(0.6) }, Step::Idle, OfferStage::Ready), false, false), None),
+            ("shared", card(fresh(done(Some(1.0), None, None, None), Step::Idle, OfferStage::Ready), false, false), Some(Part::Close)),
+        ];
+        let [cw, ch] = crate::overlay::offer_card::VR_PX;
+        for (state, c, hover) in cases {
+            let mut canvas = Canvas::new(cw, ch);
+            for _ in 0..2 {
+                canvas.paint(0.0, |p| crate::overlay::offer_card::paint(p, egui::Pos2::ZERO, crate::overlay::offer_card::VR_S, crate::world_notice::GROUND, &c, hover));
+            }
+            let path = out.join(format!("explorer-capture-{state}-{lang}.png"));
+            save_png(&path, &over_ground(canvas.pixels(), cw, ch))?;
+            println!("{}", path.display());
+        }
     }
     // Batch 1129 D: the band with its avatar switch (the taller picture): offered, pointed at by a laser, under way, failed.
     {

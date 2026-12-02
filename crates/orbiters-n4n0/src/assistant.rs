@@ -164,6 +164,9 @@ pub(crate) struct AssistantRuntime {
     /// The opaque references the model has for things of this computer (their [`crate::cited::LOCAL`]): gone with the
     /// conversation and with the account.
     pub(crate) local_refs: LocalRefs,
+    /// This conversation named something of the owner's alone (A01): its answers stay off the avatar's panel and screen
+    /// until it is started over ([`crate::runtime::Audience`]). Gone with the conversation and with the account.
+    pub(crate) private_said: bool,
 }
 
 /// Opaque references for things of this computer (a picture's file, a project's folder, a capture's session), one
@@ -1015,13 +1018,18 @@ impl Fence<'_> {
                 let world = self.host.world();
                 let name = world.world_name.as_deref().filter(|n| world.in_world && !n.trim().is_empty()).map(|n| context::data(n, NAME_CHARS));
                 let others = world.others();
+                // Only what VRChat's log confirmed (A02): a join under way has no roster yet, and a new world's name may come
+                // only on arrival.
                 let words = |latin: bool| -> String {
-                    let say = || match (&name, running) {
-                        (_, false) => tr("VRChat is not running.").to_string(),
-                        (None, true) => tr("You're not in a world yet.").to_string(),
-                        (Some(n), true) if others == 0 => tr!("You're in {world}, with nobody else.", world = n),
-                        (Some(n), true) if others == 1 => tr!("You're in {world}, with 1 other person.", world = n),
-                        (Some(n), true) => tr!("You're in {world}, with {count} other people.", world = n, count = others),
+                    let say = || match (&name, running, world.in_world, world.arrived) {
+                        (_, false, _, _) => tr("VRChat is not running.").to_string(),
+                        (_, true, false, _) => tr("You're not in a world yet.").to_string(),
+                        (Some(n), true, true, false) => tr!("You're joining {world}: VRChat has not said who is there yet.", world = n),
+                        (None, true, true, false) => tr("You're joining a world: VRChat has not named it yet.").to_string(),
+                        (None, true, true, true) => tr("You're in a world VRChat's log has not named.").to_string(),
+                        (Some(n), true, true, true) if others == 0 => tr!("You're in {world}, with nobody else.", world = n),
+                        (Some(n), true, true, true) if others == 1 => tr!("You're in {world}, with 1 other person.", world = n),
+                        (Some(n), true, true, true) => tr!("You're in {world}, with {count} other people.", world = n, count = others),
                     };
                     if latin { orbiters_n4n0_core::text::latin(say) } else { say() }
                 };
@@ -1038,9 +1046,19 @@ impl Fence<'_> {
                 (words(false), words(true), note, refs, if name.is_some() { context::Taint::Others } else { context::Taint::None })
             }
         };
+        // Who may read it (A01): the friends list is the owner's alone, whatever the avatar's panel would show of it.
+        let audience = match question {
+            Question::WhoIsOnline => crate::runtime::Audience::Owner,
+            Question::WhereAmI => crate::runtime::Audience::Anyone,
+        };
         let mut rt = self.n4n0.locked();
+        // A conversation that already named something of the owner's keeps its answers off the avatar (A01).
+        let audience = if rt.assistant.private_said { crate::runtime::Audience::Owner } else { audience };
         rt.answer_line(answer, refs);
-        rt.show(&panel);
+        rt.show_answer(&panel, audience);
+        if audience == crate::runtime::Audience::Owner {
+            rt.assistant.private_said = true;
+        }
         rt.notes.push(context::Note::new(&note, taint));
         drop(rt);
         self.log_line(
@@ -1183,16 +1201,17 @@ pub(crate) fn who_is_online_words(value: &Value) -> (String, String, String) {
     };
     let say = |each: &dyn Fn(&Value) -> String| -> String {
         let mut parts = Vec::new();
+        // What the list shows, and first whether it may be behind (A02).
+        if behind {
+            parts.push(tr("This list may be out of date.").to_string());
+        }
         if n_game > 0 {
             parts.push(tr!("In the game ({count}): {names}.", count = n_game, names = list(&in_game, n_game, each)));
         } else {
-            parts.push(tr("Nobody is in the game right now.").to_string());
+            parts.push(tr("Your friends list shows nobody in the game.").to_string());
         }
         if n_web > 0 {
             parts.push(tr!("On the website ({count}): {names}.", count = n_web, names = list(&website, n_web, &|f: &Value| name(f))));
-        }
-        if behind {
-            parts.push(tr("This list may be out of date.").to_string());
         }
         parts.join(" ")
     };
@@ -1201,7 +1220,7 @@ pub(crate) fn who_is_online_words(value: &Value) -> (String, String, String) {
     let panel = orbiters_n4n0_core::text::latin(|| {
         let names: Vec<String> = in_game.iter().take(5).map(|f| name(f)).collect();
         match n_game {
-            0 => tr("Nobody is in the game right now.").to_string(),
+            0 => tr("Your friends list shows nobody in the game.").to_string(),
             _ => tr!("In the game ({count}): {names}", count = n_game, names = names.join(", ")),
         }
     });
@@ -1232,11 +1251,11 @@ mod local_answer_tests {
             ],
         });
         let (answer, panel, english) = orbiters_i18n::in_language(orbiters_i18n::Language::En, || who_is_online_words(&value));
-        assert_eq!(answer, "In the game (3): Kira in Midnight Rooftop, Moth (private), Juni. On the website (1): Pebble. This list may be out of date.");
+        assert_eq!(answer, "This list may be out of date. In the game (3): Kira in Midnight Rooftop, Moth (private), Juni. On the website (1): Pebble.");
         assert!(panel.starts_with("In the game (3): Kira, Moth, Juni"), "{panel}");
         assert_eq!(english, answer);
         let nobody = json!({ "in_game_count": 0, "on_website_count": 0, "offline_count": 193, "friends": [] });
         let (answer, _, _) = orbiters_i18n::in_language(orbiters_i18n::Language::En, || who_is_online_words(&nobody));
-        assert_eq!(answer, "Nobody is in the game right now.");
+        assert_eq!(answer, "Your friends list shows nobody in the game.");
     }
 }

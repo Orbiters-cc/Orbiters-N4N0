@@ -23,7 +23,8 @@ pub fn sending_words(join: bool) -> &'static str {
 /// Why an invite to oneself (through the person's own VRChat account) did not go, and what to do about it.
 pub fn failure_words(e: &WorldError) -> String {
     match e {
-        WorldError::AccountChanged => tr("Nothing was sent: your VRChat account changed meanwhile. Press Invite me again.").into(),
+        // Checked again after the request too: VRChat may have taken it (A03).
+        WorldError::AccountChanged => tr("Your VRChat account changed while this was asked: it may have been sent. Look at your VRChat notifications before pressing again.").into(),
         WorldError::SignInRequired => {
             tr("Nothing was sent: you are not signed in to VRChat in Orbiters - N4N0. Sign in from Settings › VRChat, then press Invite me again.").into()
         }
@@ -38,12 +39,21 @@ pub fn failure_words(e: &WorldError) -> String {
     }
 }
 
+/// Whether nothing went for certain (VRChat refused it, or it never left): then pressing again is safe, and offered. When
+/// the outcome is not known (the account changed after the request, an answer lost), no second press is offered: it could
+/// send a second invite (A03).
+pub fn not_sent(e: &WorldError) -> bool {
+    !matches!(e, WorldError::AccountChanged | WorldError::Api(Api::Unavailable | Api::OutcomeUnknown))
+}
+
 /// A VRChat refusal of an invite, and what to do about it.
 pub fn api_words(e: &Api) -> String {
     match e {
         Api::Unauthorized => tr("Nothing was sent: your VRChat session expired. Sign in again from Settings › VRChat.").into(),
         Api::RateLimited(wait) => orbiters_i18n::tr!("Nothing was sent: VRChat asks to wait {seconds} s. Press Invite me again then.", seconds = wait.as_secs().max(1)),
-        Api::Unavailable | Api::DeadlineExceeded => tr("Nothing was sent: VRChat could not be reached. Check your connection, then press Invite me again.").into(),
+        // A request that left may have been taken before its answer was lost (A03).
+        Api::Unavailable => tr("VRChat's answer did not come back: it may have been sent. Look at your VRChat notifications before pressing again.").into(),
+        Api::DeadlineExceeded => tr("Nothing was sent: the request expired before it went. Press Invite me again.").into(),
         Api::OutcomeUnknown => tr("VRChat may have sent it: look at your VRChat notifications before pressing again.").into(),
         Api::NotFound => tr("Nothing was sent: VRChat no longer knows that instance. Pick another one.").into(),
         Api::Refused(403, _) => tr("Nothing was sent: VRChat does not let you into that instance. Pick another one.").into(),
@@ -104,9 +114,15 @@ mod tests {
         ];
         for e in all {
             let words = failure_words(&e);
-            assert!(words.starts_with("Nothing was sent"), "{e:?}: {words}");
+            // Never "nothing was sent" when it may have gone (A03): then the words send to the notifications first.
+            if not_sent(&e) {
+                assert!(words.starts_with("Nothing was sent"), "{e:?}: {words}");
+            } else {
+                assert!(!words.contains("Nothing was sent") && words.contains("notifications"), "{e:?}: {words}");
+            }
             assert!(words.len() > 40, "{e:?}: a reason and what to do: {words}");
         }
+        assert!(!not_sent(&WorldError::AccountChanged) && !not_sent(&WorldError::Api(Api::Unavailable)) && not_sent(&WorldError::Full));
         assert!(failure_words(&WorldError::Api(Api::RateLimited(std::time::Duration::from_secs(20)))).contains("20 s"));
         assert!(api_words(&Api::OutcomeUnknown).contains("notifications"), "may have gone: look before pressing again");
     }

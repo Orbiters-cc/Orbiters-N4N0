@@ -35,5 +35,14 @@
   "Nobody is in the game right now.": "Ahora mismo no hay nadie en el juego.",
   "On the website ({count}): {names}.": "En la web ({count}): {names}.",
   "This list may be out of date.": "Puede que esta lista no esté al día.",
-  "In the game ({count}): {names}": "En el juego ({count}): {names}"
+  "In the game ({count}): {names}": "En el juego ({count}): {names}",
+  "I answered in Orbiters - N4N0.": "Respondi en Orbiters - N4N0.",
+  "You're joining {world}: VRChat has not said who is there yet.": "Estás entrando en {world}: VRChat aún no ha dicho quién está allí.",
+  "You're joining a world: VRChat has not named it yet.": "Estás entrando en un mundo: VRChat aún no lo ha nombrado.",
+  "You're in a world VRChat's log has not named.": "Estás en un mundo que el registro de VRChat no ha nombrado.",
+  "Your friends list shows nobody in the game.": "Tu lista de amigos no muestra a nadie en el juego.",
+  "Your VRChat account changed while this was asked: it may have been sent. Look at your VRChat notifications before pressing again.": "Tu cuenta de VRChat cambió mientras se pedía: puede que se haya enviado. Mira tus notificaciones de VRChat antes de volver a pulsar.",
+  "VRChat's answer did not come back: it may have been sent. Look at your VRChat notifications before pressing again.": "La respuesta de VRChat no llegó: puede que se haya enviado. Mira tus notificaciones de VRChat antes de volver a pulsar.",
+  "Nothing was sent: the request expired before it went. Press Invite me again.": "No se envió nada: la solicitud caducó antes de salir. Pulsa Invitarme otra vez.",
+  "Orbiters - N4N0 lost the answer: it may have been sent. Look at your VRChat notifications before pressing again.": "Orbiters - N4N0 perdió la respuesta: puede que se haya enviado. Mira tus notificaciones de VRChat antes de volver a pulsar."
 }

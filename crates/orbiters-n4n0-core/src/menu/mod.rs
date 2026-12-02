@@ -1202,6 +1202,8 @@ pub struct Menu {
     /// What the last invite's answer said, whole, in the person's language (the window's and the overlay's rows show it beside
     /// the button pressed, with what to do when it did not go: batch 1201 A); `notice` is its short form for the avatar.
     pub invite_said: Option<String>,
+    /// When that answer came (batch 1201 A2, A04: what shows it is timed from the answer, not from the press).
+    pub invite_answered_at: Option<Instant>,
     pub instances_note: String,
     pub instance_page: usize,
     /// The location an Invite me was asked for (Try again on Add Orbiters as a friend asks it again), and whether
@@ -3067,6 +3069,7 @@ impl Menu {
     fn ask_invite(&mut self, location: String) -> Vec<Effect> {
         self.invite_went = None;
         self.invite_said = None;
+        self.invite_answered_at = None;
         self.inviting = Some(location.clone());
         self.invite_waiting = true;
         vec![Effect::InviteMe { location }]
@@ -3076,6 +3079,7 @@ impl Menu {
     /// friend shows; failed, why.
     pub fn invite_answered(&mut self, answer: InviteAnswer) {
         self.invite_went = Some(matches!(answer, InviteAnswer::Sent));
+        self.invite_answered_at = Some(Instant::now());
         self.invite_waiting = false;
         self.invite_vrchat = None;
         self.invite_said = Some(match &answer {

@@ -2718,10 +2718,10 @@ pub(super) fn social_snap(w: &SocialWorld) -> crate::state::Snapshot {
                 entry(0, 90_000, Way::In, Kind::Boop { emoji: None }),
                 entry(1, 86_000, Way::Out, Kind::Boop { emoji: None }),
                 entry(2, 18_000, Way::In, Kind::Alert { text: "Nova is online".into() }),
-                entry(3, 14_400, Way::Out, Kind::Request { message: "Room for one more?".into() }),
-                entry(4, 14_000, Way::In, Kind::Invite { world: "Rooftop Lounge".into(), location: String::new(), message: "Come, sunset in 5".into() }),
-                entry(5, 2_400, Way::In, Kind::Request { message: "Can I join you?".into() }),
-                entry(6, 300, Way::Out, Kind::Invite { world: "Sample Plaza".into(), location: String::new(), message: "Sure, see you there!".into() }),
+                entry(3, 14_400, Way::Out, Kind::Request { message: "Room for one more?".into(), photo: None }),
+                entry(4, 14_000, Way::In, Kind::Invite { world: "Rooftop Lounge".into(), location: String::new(), message: "Come, sunset in 5".into(), photo: None }),
+                entry(5, 2_400, Way::In, Kind::Request { message: "Can I join you?".into(), photo: None }),
+                entry(6, 300, Way::Out, Kind::Invite { world: "Sample Plaza".into(), location: String::new(), message: "Sure, see you there!".into(), photo: None }),
             ],
         );
         social.recent = vec![(a.clone(), now - 300)];

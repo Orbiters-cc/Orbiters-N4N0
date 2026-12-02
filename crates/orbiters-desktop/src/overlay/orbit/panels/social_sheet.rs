@@ -844,7 +844,8 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
             (tr("Listening…").to_string(), look::accent())
         } else if f.typing && facts.desktop {
             (tr("Type on your keyboard · Enter sends · Esc stops").to_string(), look::muted())
-        } else if f.open == SocialKey::N4n0 {
+        } else if f.open == SocialKey::N4n0 && super::talk_bottom(facts) >= super::TALK_FOOT {
+            // (Under a question, Doing or Retry the line is theirs.)
             (super::talk_hint(facts), look::muted())
         } else {
             (String::new(), look::muted())
@@ -1166,9 +1167,10 @@ pub fn wing_items(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
     // N4N0 at the left, More at the right, the friends spread evenly between them: no hole before More (Enzo marked one).
     let people = facts.social.wing.len().saturating_sub(1).min(fits);
     let (from, to) = (d + 9.0, w - d - gap);
-    let step = if people > 0 { ((to - from - d) / (people.max(2) - 1) as f32).max(d + gap) } else { 0.0 };
+    // Even air round each (as many gaps as faces and one): no hole, whatever fits.
+    let air = if people > 0 { ((to - from - people as f32 * d) / (people + 1) as f32).max(0.0) } else { 0.0 };
     for (i, (key, ..)) in facts.social.wing.iter().enumerate().take(1 + people) {
-        let x = if i == 0 { 0.0 } else if people == 1 { from } else { from + (i - 1) as f32 * step };
+        let x = if i == 0 { 0.0 } else { from + air + (i - 1) as f32 * (d + air) };
         out.push(Item { action: Action::SocialOpen(*key), rect: r(x, 0.0, d, d), look: Look::WingSocialFace(i) });
     }
     out.push(Item { action: Action::Social, rect: r(w - d, 0.0, d, d), look: Look::WingSocialMore });

@@ -3873,10 +3873,11 @@ fn ask_n4n0_s_switch_turns_the_assistant_off_and_its_page_on_again() {
     // N4N0 saved it: still off, and it stays so.
     set(&mut person, false);
     assert!(person.panels.facts.assistant_off);
-    // The tile itself: Ask N4N0, which says the assistant is off and how to have it back.
-    person.press(Action::Talk);
+    // Ask N4N0 is that very conversation (batch 1202; its lit tab pressed again would close it, as every tab does): it says the
+    // assistant is off and how to have it back.
     person.turns(2);
     assert_eq!(person.panels.facts.sheet, Some(Sheet::Social));
+    assert!(super::panels::tool_is_open(&person.panels.facts, Action::Talk), "the Ask tab is lit on it");
     assert_eq!(person.panels.facts.talk, TalkNow::AssistantOff);
     let before = heard.said().len();
     person.press(Action::TalkToggle);

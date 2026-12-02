@@ -53,6 +53,7 @@ pub mod videos;
 pub mod vrchat_cache_card;
 pub mod vr_audio;
 pub mod watch;
+pub mod world_vrc_search;
 pub mod worlds;
 
 use orbiters_core::locks::*;

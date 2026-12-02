@@ -165,7 +165,7 @@ fn unwrapped(value: &Value) -> &Value {
 /// things the window can show.
 pub(crate) fn kind_of(intent: &Intent) -> Option<&'static str> {
     Some(match intent {
-        Intent::WorldSearch { .. } => "worlds",
+        Intent::WorldSearch { .. } | Intent::WorldsLike { .. } => "worlds",
         Intent::Instances | Intent::LastSession => "instances",
         Intent::Places => "places",
         Intent::FriendsOnline | Intent::FindFriend { .. } => "friends",

@@ -79,6 +79,8 @@ pub struct Entry {
     pub visited: Option<(u64, usize)>,
     /// The search (lower case) that found it: it stays a result of that search whatever its name.
     pub found_by: Option<String>,
+    /// What VRC Search adds (its themes, languages, numbers), through Orbiters, when it was had (batch 1202 round 2).
+    pub vrc_search: Option<orbiters_core::vrc_search::WorldData>,
     /// Lower-case text a search looks in: the world, its author and the sharer.
     search: String,
     /// A capture on this computer: its session, read from there and not downloaded.
@@ -116,7 +118,9 @@ impl Entry {
     /// Orbiters says of it for everyone (`feedback`).
     pub fn world(found: &orbiters_core::maps::FoundWorld, found_by: Option<&str>, feedback: Aggregate) -> Self {
         let w = &found.world;
-        let search = format!("{}\n{}", w.name, w.author_name.as_deref().unwrap_or("")).to_lowercase();
+        // VRC Search's themes are looked in too: "rain" finds a world of rain among those listed.
+        let themes = found.vrc_search.as_ref().map(|v| v.themes.join(" ")).unwrap_or_default();
+        let search = format!("{}\n{}\n{}", w.name, w.author_name.as_deref().unwrap_or(""), themes).to_lowercase();
         Self {
             capture: false,
             slot: None,
@@ -145,6 +149,7 @@ impl Entry {
             preview: found.preview,
             visited: None,
             found_by: found_by.map(|q| q.trim().to_lowercase()),
+            vrc_search: found.vrc_search.clone(),
             search,
             local: None,
         }
@@ -183,6 +188,7 @@ impl Entry {
             preview: false,
             visited: None,
             found_by: None,
+            vrc_search: None,
             local: Some(dir),
         }
     }
@@ -342,6 +348,7 @@ pub fn parse(json: &str) -> anyhow::Result<Vec<Entry>> {
                 preview: true,
                 visited: None,
                 found_by: None,
+                vrc_search: None,
                 search,
                 local: None,
             })

@@ -92,6 +92,13 @@ enum Pick {
     Copy,
     Report,
     Reported,
+    /// Orbiters does not take reports yet (its route is off or not there): said, never offered.
+    Unavailable,
+}
+
+/// What the menu and the dialog say while Orbiters takes no reports from this member.
+pub fn unavailable_text() -> &'static str {
+    crate::controller::social::reports_closed_text()
 }
 
 /// Report is offered: Orbiters takes reports from this member, it is not the person's own message, and not reported yet.
@@ -108,6 +115,8 @@ pub fn menu(ui: &Ui, response: &Response, snap: &crate::state::Snapshot, m: &Mes
             out.push(Pick::Report);
         } else if reported {
             out.push(Pick::Reported);
+        } else if !m.own && snap.social.reports_open != Some(true) {
+            out.push(Pick::Unavailable);
         }
         out
     };
@@ -116,6 +125,7 @@ pub fn menu(ui: &Ui, response: &Response, snap: &crate::state::Snapshot, m: &Mes
             Pick::Copy => popup::Item::new(tr("Copy")).icon(icons::COPY),
             Pick::Report => popup::Item::new(tr("Report…")).icon(icons::SHIELD_WARNING).danger(),
             Pick::Reported => popup::Item::new(tr("Reported")).icon(icons::CHECK).disabled(),
+            Pick::Unavailable => popup::Item::new(tr("Report…")).icon(icons::SHIELD_WARNING).detail(unavailable_text()).disabled(),
         }
     }
     match popup::context_menu(ui, response, ("message-menu", m.key.as_str()), rows, item) {
@@ -212,13 +222,20 @@ pub fn show(ctx: &egui::Context, ctl: &crate::backend::Ctl, snap: &crate::state:
     let Some(mut open) = ctx.data(|d| d.get_temp::<Option<Open>>(open_id())).flatten() else { return };
     let vrchat = open.message.kind.vrchat();
     let mut send = false;
+    let closed = snap.social.reports_open != Some(true);
     let id = open.id;
     let title = tr("Report this message");
     let sub = if vrchat { tr("To Orbiters' trust and safety team") } else { tr("Feedback on N4N0's assistant, to Orbiters' team") };
     let response = Dialog::new(id, open.origin, title).glyph(icons::SHIELD_WARNING).subtitle(sub).width(560.0).footer(true).show(ctx, |ui, part| match part {
-        Part::Body => body(ui, &mut open),
+        Part::Body => {
+            // Reporting closed while the dialog was up (the gate turned off): said at its top, Send off.
+            if closed {
+                note(ui, unavailable_text(), theme::WARN);
+            }
+            body(ui, &mut open)
+        }
         Part::Footer => {
-            let ready = open.reason.is_some();
+            let ready = open.reason.is_some() && !closed;
             send |= widgets::activated(&Button::new(tr("Send report")).icon(icons::PAPER_PLANE_TILT).variant(Variant::Warn).enabled(ready).id_salt("report-send").show(ui));
             if widgets::activated(&Button::new(tr("Cancel")).variant(Variant::Ghost).id_salt("report-cancel").show(ui)) {
                 dialog::close(ctx, id);
@@ -231,7 +248,6 @@ pub fn show(ctx: &egui::Context, ctl: &crate::backend::Ctl, snap: &crate::state:
         }
         dialog::close(ctx, id);
     }
-    let _ = snap;
     if response.closed {
         ctx.data_mut(|d| d.insert_temp::<Option<Open>>(open_id(), None));
     } else {

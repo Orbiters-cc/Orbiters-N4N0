@@ -78,6 +78,7 @@
   "Report not sent: {why}": "報告を送れませんでした：{why}",
   "Report this message": "このメッセージを報告",
   "Reported to Orbiters": "Orbitersに報告済み",
+  "Reporting isn't open yet: nothing is sent.": "報告はまだ受け付けていません。何も送信されません。",
   "Reporting…": "報告中…",
   "Report…": "報告…",
   "Scam": "詐欺",

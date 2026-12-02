@@ -42,6 +42,11 @@ pub(super) struct Runtime {
     reports_checked: Option<Instant>,
 }
 
+/// What a report says when Orbiters takes none from this member (no such route, or its gate off): nothing was filed.
+pub fn reports_closed_text() -> &'static str {
+    orbiters_i18n::tr("Reporting isn't open yet: nothing is sent.")
+}
+
 /// How often the app asks again whether reporting is open to the member.
 const REPORTS_EVERY: Duration = Duration::from_secs(600);
 
@@ -350,12 +355,22 @@ impl Controller {
             let state = match answer.map_err(anyhow::Error::from).and_then(orbiters_core::account::Api::json::<serde_json::Value>) {
                 Ok(v) if v["duplicate"] == serde_json::json!(true) => ReportState::AlreadySent,
                 Ok(_) => ReportState::Sent,
+                // No such route, or its gate off: reporting is not open, and nothing was filed.
+                Err(e) if e.downcast_ref::<orbiters_core::account::ApiError>().is_some_and(|err| err.status == 404) => ReportState::Failed(reports_closed_text().to_string()),
                 Err(e) => {
                     let said = e.downcast_ref::<orbiters_core::account::ApiError>().map(|err| err.message.clone()).filter(|m| !m.is_empty());
                     ReportState::Failed(said.unwrap_or_else(|| orbiters_i18n::tr("The report could not reach Orbiters. Try again in a moment.").to_string()))
                 }
             };
+            let closed = matches!(&state, ReportState::Failed(t) if t == reports_closed_text());
             if let Some(ctl) = weak.upgrade() {
+                if closed {
+                    ctl.update(|s| {
+                        let mut status = (*s.social).clone();
+                        status.reports_open = Some(false);
+                        s.social.set(status);
+                    });
+                }
                 ctl.social_report_state(&report.key, Some(state));
             }
         });

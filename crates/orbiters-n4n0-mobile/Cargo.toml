@@ -14,3 +14,22 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 rosc = { workspace = true }
 time = { workspace = true }
+# My devices (`devices`): the sync engine, HTTPS as orbiters-core's, secrets wiped from memory.
+orbiters-sync = { workspace = true, optional = true }
+ureq = { version = "3", default-features = false, features = ["json"], optional = true }
+zeroize = { version = "1", optional = true }
+# The direct link and the other devices' pictures (`link`). Not through the workspace's entry: a phone leaves the router's
+# port mapping out (orbiters-link's default feature; LINK.md, "Cost").
+orbiters-link = { path = "../orbiters-link", default-features = false, optional = true }
+orbiters-pictures = { workspace = true, optional = true }
+blake3 = { version = "1", optional = true }
+
+[features]
+# My devices on a phone: pairing, the device list, what the other devices received. Off for an app that does not have it yet.
+devices = ["dep:orbiters-sync", "dep:ureq", "dep:zeroize"]
+# The direct link between the member's devices and their pictures over it (experimental, off in the app until switched on).
+link = ["devices", "dep:orbiters-link", "dep:orbiters-pictures", "dep:blake3"]
+
+[dev-dependencies]
+# The two-device tests use the in-memory reference server.
+orbiters-sync = { workspace = true, features = ["fake"] }

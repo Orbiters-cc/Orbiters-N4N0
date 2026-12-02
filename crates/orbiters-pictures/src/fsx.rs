@@ -122,7 +122,7 @@ pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
         }
         Err(std::io::Error::last_os_error())
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         use std::os::unix::ffi::OsStrExt as _;
         let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::other("a path with NUL"));
@@ -146,7 +146,7 @@ pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
         }
         Err(std::io::Error::last_os_error())
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios", windows)))]
     {
         let _ = (from, to);
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no rename that refuses an existing name here"))

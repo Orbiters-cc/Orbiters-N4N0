@@ -198,14 +198,14 @@ impl Dest {
     /// Moves `src` (a file or a folder) to `name` in this very folder, only where nothing is (one system operation that refuses
     /// an existing name; no fallback).
     pub fn rename_new(&self, src: &Path, name: &str) -> io::Result<()> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
         {
             use std::os::unix::io::AsRawFd as _;
             let (s, n) = (cstr(src)?, cstr(Path::new(name))?);
             #[cfg(target_os = "linux")]
             // SAFETY: a NUL-terminated source path, this folder's descriptor and a NUL-terminated name.
             let r = unsafe { libc::renameat2(libc::AT_FDCWD, s.as_ptr(), self.dir.as_raw_fd(), n.as_ptr(), libc::RENAME_NOREPLACE) };
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             // SAFETY: as above.
             let r = unsafe { libc::renameatx_np(libc::AT_FDCWD, s.as_ptr(), self.dir.as_raw_fd(), n.as_ptr(), libc::RENAME_EXCL) };
             if r == 0 {
@@ -213,7 +213,7 @@ impl Dest {
             }
             Err(io::Error::last_os_error())
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios")))]
         {
             fsx::rename_new(src, &self.path.join(name))
         }

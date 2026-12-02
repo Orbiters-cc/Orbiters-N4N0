@@ -5622,13 +5622,19 @@ name = "orbiters-n4n0-mobile"
 version = "0.3.12"
 dependencies = [
  "anyhow",
+ "blake3",
  "orbiters-core",
+ "orbiters-link",
  "orbiters-n4n0",
  "orbiters-n4n0-core",
+ "orbiters-pictures",
+ "orbiters-sync",
  "rosc",
  "serde",
  "serde_json",
  "time",
+ "ureq 3.4.2",
+ "zeroize",
 ]
 
 [[package]]

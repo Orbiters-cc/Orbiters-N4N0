@@ -1051,6 +1051,8 @@ pub struct Panels {
     social_to_end: bool,
     social_talk_max: f32,
     social_picking: bool,
+    /// The service was told N4N0's conversation (the old Ask page) is open.
+    ask_open: bool,
     gun_picked: Option<(String, Instant)>,
     gun_pictures: Option<crate::worlds::Pictures>,
     gun_choose_seen: Option<u64>,
@@ -1216,6 +1218,7 @@ impl Panels {
             social_to_end: false,
             social_talk_max: 0.0,
             social_picking: false,
+            ask_open: false,
             gun_picked: None,
             gun_pictures: None,
             gun_choose_seen: None,
@@ -1569,7 +1572,7 @@ impl Panels {
     pub fn held_bytes(&self) -> Vec<(&'static str, u64)> {
         let pages: usize = self.stage.cache.iter().chain(&self.stage.retired).map(|f| f.bytes()).sum();
         let up: usize = self.list.iter().chain(&self.takeover).map(Panel::bytes).sum();
-        vec![("pages", pages as u64), ("resting parts", self.resting().1 as u64), ("parts up", up as u64), ("page textures", super::texture_bytes(&self.stage.painter.ctx))] // i18n: not shown (names in a log)
+        vec![("pages", pages as u64), ("resting parts", self.resting().1 as u64), ("parts up", up as u64), ("page textures", super::texture_bytes(&self.stage.painter.ctx)), ("faces", self.faces.as_ref().map_or(0, |f| f.bytes()) as u64)] // i18n: not shown (names in a log)
     }
 
     /// How many parts are kept from menus that closed, and the bytes they hold.
@@ -1739,8 +1742,9 @@ impl Panels {
 
     fn open_sheet(&mut self, sheet: Sheet, title: &str, snap: &Snapshot) {
         let Some(place) = self.takeover_place else { return };
-        let ask_enter = sheet == Sheet::Talk && self.facts.sheet != Some(Sheet::Talk);
-        if self.facts.sheet == Some(Sheet::Talk) && sheet != Sheet::Talk { self.stop_talking(); }
+        // N4N0's conversation in Social is the old Ask page (batch 1202): the service hears it open and close.
+        let ask_enter = sheet == Sheet::Social && self.social.open == panels::SocialKey::N4n0 && !self.ask_open;
+        if self.ask_open && !(sheet == Sheet::Social && self.social.open == panels::SocialKey::N4n0) { self.stop_talking(); }
         self.keep_screen();
         self.size_stage(&place);
         if self.worlds_here && self.stage.worlds.is_none() {
@@ -1753,7 +1757,10 @@ impl Panels {
         self.stage.navigation = None;
         self.stage.restore = true;
         self.facts.sheet = Some(sheet);
-        if ask_enter { self.backend.n4n0(N4n0Command::AskPage { open: true }); }
+        if ask_enter {
+            self.backend.n4n0(N4n0Command::AskPage { open: true });
+            self.ask_open = true;
+        }
         self.facts.sheet_title = title.to_string();
         // As it was left, whichever way this comes back to it.
         let kept = self.kept.get(&(sheet, title.to_string())).copied().unwrap_or_default();
@@ -1851,7 +1858,7 @@ impl Panels {
 
     /// What is being said ends with its page: nobody should be listened to with no sign of it.
     fn stop_talking(&mut self) {
-        if self.facts.sheet == Some(Sheet::Talk) { self.backend.n4n0(N4n0Command::AskPage { open: false }); }
+        if std::mem::take(&mut self.ask_open) { self.backend.n4n0(N4n0Command::AskPage { open: false }); }
         if std::mem::take(&mut self.talking) {
             // The press held as the person saw it: another one's sentence goes on (verify4-r21 P9).
             let press = self.ask_press.take().or(self.facts.talk_press);
@@ -2832,8 +2839,8 @@ impl Panels {
         }
         // The conversation keeps its newest in view as it grows: at each new line, and as an answer arrives, unless the
         // person scrolled up to read.
-        if self.facts.sheet == Some(Sheet::Talk) {
-            let foot = panels::max_scroll(Sheet::Talk, &self.facts);
+        if self.n4n0_open() && self.social.scroll_on == panels::SocialList::Talk {
+            let foot = panels::social_sheet::talk_max(&self.facts);
             let lines = self.facts.talk_lines.len();
             if self.talk_had != lines || (foot > self.talk_foot && self.gallery_to >= self.talk_foot - 1.0) {
                 self.gallery_to = foot;
@@ -2902,7 +2909,7 @@ impl Panels {
         } else { Vec::new() };
         let live = !snap.capture.photo_3d;
         // What N4N0 asks, where it shows whole; elsewhere it is answered (verify4-r21 P6).
-        let asked = snap.n4n0.confirmations.iter().rev().find(|c| c.is_local()).filter(|_| self.facts.sheet == Some(Sheet::Talk));
+        let asked = snap.n4n0.confirmations.iter().rev().find(|c| c.is_local()).filter(|_| self.n4n0_open());
         let (talk_question, talk_question_id) = match asked {
             Some(c) => {
                 let words = c.summary.trim_end_matches(orbiters_i18n::tr("(or say yes or no)")).trim();
@@ -3045,7 +3052,7 @@ impl Panels {
             // Switched off by the person: what Ask N4N0 shows is how to turn it on again, whatever else would stop it.
             talk: if self.assistant_now(snap) { talk_now(snap) } else { panels::TalkNow::AssistantOff },
             talk_auto: snap.n4n0.voice.automatic,
-            talk_heard: snap.n4n0.voice.provisional.as_ref().filter(|_| self.facts.sheet == Some(Sheet::Talk)).map(|p| p.text.clone()),
+            talk_heard: snap.n4n0.voice.provisional.as_ref().filter(|_| self.n4n0_open()).map(|p| p.text.clone()),
             talk_signing_in: snap.account.state == crate::state::AccountState::SigningIn,
             tracking: snap.n4n0.tracking.as_ref().map(|t| (snap.settings.tracking.enabled, snap.settings.tracking.ms, t.note.clone())),
             tracking_note: snap.n4n0.tracking_note.clone(),
@@ -3065,13 +3072,13 @@ impl Panels {
                 agreed: if self.facts.desktop { snap.settings.translate.orbiters_agreed_window } else { snap.settings.translate.orbiters_agreed },
                 status: (*snap.translate).clone(),
             },
-            talk_lines: if self.facts.sheet == Some(Sheet::Talk) {
+            talk_lines: if self.n4n0_open() {
                 snap.n4n0.lines.iter().map(|l| (l.who == orbiters_n4n0::status::N4n0Who::You, l.text.clone())).collect()
             } else {
                 Vec::new()
             },
             // What the answers name, under them as cards (batch 1129 I), with what their buttons go by.
-            talk_refs: if self.facts.sheet == Some(Sheet::Talk) { snap.n4n0.lines.iter().map(|l| if l.streaming { Vec::new() } else { l.refs.clone() }).collect() } else { Vec::new() },
+            talk_refs: if self.n4n0_open() { snap.n4n0.lines.iter().map(|l| if l.streaming { Vec::new() } else { l.refs.clone() }).collect() } else { Vec::new() },
             talk_account: match &snap.launcher.source {
                 orbiters_core::launcher::Source::SignedIn { user_id, .. } if !user_id.is_empty() => Some(user_id.clone()),
                 _ => None,
@@ -3084,15 +3091,15 @@ impl Panels {
             talk_epoch: snap.n4n0.account_epoch,
             talk_press: snap.n4n0.voice.press,
             talk_conversation: snap.n4n0.conversation,
-            talk_retry: snap.n4n0.assistant.failure.as_ref().filter(|f| f.retry && !snap.n4n0.thinking && self.facts.sheet == Some(Sheet::Talk)).map(|f| {
+            talk_retry: snap.n4n0.assistant.failure.as_ref().filter(|f| f.retry && !snap.n4n0.thinking && self.n4n0_open()).map(|f| {
                 let now = orbiters_n4n0::unix_ms();
                 (f.id, f.label(now), f.waits(now) == 0)
             }),
-            talk_doing: snap.n4n0.assistant.doing.clone().filter(|_| self.facts.sheet == Some(Sheet::Talk)),
-            talk_log: if self.facts.sheet == Some(Sheet::Talk) { talk_log_rows(&snap.n4n0.assistant.log, orbiters_n4n0::unix_ms()) } else { Vec::new() },
+            talk_doing: snap.n4n0.assistant.doing.clone().filter(|_| self.n4n0_open()),
+            talk_log: if self.n4n0_open() { talk_log_rows(&snap.n4n0.assistant.log, orbiters_n4n0::unix_ms()) } else { Vec::new() },
             talk_actions: self.facts.talk_actions,
             // On its own page it is all there already.
-            n4n0_says: snap.n4n0.panel.clone().filter(|_| self.facts.sheet != Some(Sheet::Talk)),
+            n4n0_says: snap.n4n0.panel.clone().filter(|_| !self.n4n0_open()),
             wake_word: snap.settings.n4n0.wake_words.first().filter(|_| snap.settings.n4n0.wake_word).cloned(),
             gallery_scroll: self.facts.gallery_scroll,
             gallery_layout: snap.settings.photos_layout,
@@ -3130,8 +3137,8 @@ impl Panels {
                 let answer = menu.invite_said.clone().filter(|_| !menu.invite_waiting && self.invited.is_some() && menu.invite_answered_at.is_some_and(|at| at.elapsed() < INVITE_SAID_FOR));
                 match self.facts.sheet {
                     Some(Sheet::Instances | Sheet::Results | Sheet::VideoHistory) => answer.or_else(|| menu.notice.as_deref().map(|said| tr(said).to_string())),
-                    // The answers' cards' Invite me: its answer only.
-                    Some(Sheet::Talk) => answer,
+                    // The answers' cards' Invite me (N4N0's conversation in Social): its answer only.
+                    Some(Sheet::Social) => answer,
                     _ => None,
                 }
             },
@@ -3401,9 +3408,9 @@ impl Panels {
 
     /// The question on the Ask page's picture that shows, and whose it is.
     fn ask_presented(&self) -> Option<(u64, u64)> {
-        let page = self.takeover.as_ref().filter(|p| p.shown && self.facts.sheet == Some(Sheet::Talk))?;
+        let page = self.takeover.as_ref().filter(|p| p.shown && self.n4n0_open())?;
         let facts = page.displayed.as_ref().or_else(|| self.stage.presented.as_ref().map(|(_, f, _)| f))?;
-        (facts.sheet == Some(Sheet::Talk)).then_some(facts.talk_question_id.map(|q| (facts.talk_epoch, q)))?
+        (facts.sheet == Some(Sheet::Social) && facts.social.open == panels::SocialKey::N4n0).then_some(facts.talk_question_id.map(|q| (facts.talk_epoch, q)))?
     }
 
     /// N4N0 is told, once, of a question whose card is on the picture the last turn showed: from here on what is said or
@@ -3508,7 +3515,7 @@ impl Panels {
             return out;
         }
         // A list's own empty space can be dragged too.
-        if look.is_none() && self.facts.opened.is_none() && self.sheet_pointer.is_some() && matches!(self.facts.sheet, Some(Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::Talk | Sheet::VideoHistory | Sheet::Social)) {
+        if look.is_none() && self.facts.opened.is_none() && self.sheet_pointer.is_some() && matches!(self.facts.sheet, Some(Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::Social)) {
             self.throw = 0.0;
             self.drag = Some(Drag::new(self.facts.gallery_scroll, None, false));
             return out;
@@ -3993,9 +4000,11 @@ impl Panels {
                 host.effects(effects, snap, &self.backend);
             }
             Action::Timeline | Action::VolumeBar => {}
+            // Ask N4N0 (its tab, the quick menu's row): N4N0's conversation in Social, the one place to talk to it (batch 1202).
             Action::Talk => {
                 if self.facts.n4n0 {
-                    self.open_sheet(Sheet::Talk, mark("Ask N4N0"), snap);
+                    self.social_pick(panels::SocialKey::N4n0, snap);
+                    self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap);
                 }
             }
             Action::AssistantSwitch => {
@@ -5247,7 +5256,7 @@ impl Panels {
                         stage.canvas.paint(time, |p| panels::paint_sheet(p, sheet, &facts, hover, pressed));
                         stage.canvas_to(panel, &mut show);
                         // What a press on the Ask page answers: the picture's, as the worker's pages have it.
-                        panel.displayed = (sheet == Sheet::Talk).then_some(facts);
+                        panel.displayed = (sheet == Sheet::Social).then_some(facts);
                         panel.dirty = first;
                     }
                 }
@@ -5294,7 +5303,15 @@ impl Panels {
         if self.social.open != key {
             self.social.instances = false;
         }
+        let on_page = self.facts.sheet == Some(Sheet::Social);
+        if self.social.open == panels::SocialKey::N4n0 && key != panels::SocialKey::N4n0 && self.ask_open {
+            self.stop_talking();
+        }
         self.social.open = key;
+        if on_page && key == panels::SocialKey::N4n0 && !self.ask_open {
+            self.backend.n4n0(N4n0Command::AskPage { open: true });
+            self.ask_open = true;
+        }
         // Someone met who is no friend: nothing to send them, their instances at once.
         if let Some(id) = self.social_person(snap).filter(|id| !snap.launcher.friends.iter().any(|f| f.id == *id)) {
             self.social.instances = true;
@@ -5423,7 +5440,7 @@ impl Panels {
             }
         }
         // The conversation from its newest when opened, and kept there as lines come (unless scrolled up to read).
-        let max = panels::social_sheet::talk_max(&self.facts.social);
+        let max = panels::social_sheet::talk_max(&self.facts);
         if self.facts.social.scroll_on == panels::social_sheet::SocialList::Talk {
             if std::mem::take(&mut self.social_to_end) || (max != self.social_talk_max && self.facts.gallery_scroll >= self.social_talk_max - 2.0) {
                 (self.facts.gallery_scroll, self.gallery_to, self.throw) = (max, max, 0.0);
@@ -5443,15 +5460,15 @@ impl Panels {
         if to == self.social.scroll_on || self.drag.is_some() || self.throw != 0.0 || (self.gallery_to - self.facts.gallery_scroll).abs() > 0.5 {
             return;
         }
-        let f = &self.facts.social;
+        let (f, all) = (&self.facts.social, &self.facts);
         let now = self.facts.gallery_scroll;
         let next = match to {
             SocialList::Talk => {
                 self.social.list_scroll = now.clamp(0.0, list_max(f));
-                (talk_max(f) - self.social.talk_from_end).clamp(0.0, talk_max(f))
+                (talk_max(all) - self.social.talk_from_end).clamp(0.0, talk_max(all))
             }
             SocialList::People => {
-                self.social.talk_from_end = (talk_max(f) - now).max(0.0);
+                self.social.talk_from_end = (talk_max(all) - now).max(0.0);
                 self.social.list_scroll.clamp(0.0, list_max(f))
             }
         };
@@ -5460,8 +5477,13 @@ impl Panels {
         self.facts.social.list_scroll = self.social.list_scroll;
         self.facts.social.talk_from_end = self.social.talk_from_end;
         (self.facts.gallery_scroll, self.gallery_to) = (next, next);
-        self.social_talk_max = talk_max(&self.facts.social);
+        self.social_talk_max = talk_max(&self.facts);
         self.dirty_takeover();
+    }
+
+    /// N4N0's conversation shows in Social: the old Ask page, merged into it (batch 1202).
+    fn n4n0_open(&self) -> bool {
+        self.facts.sheet == Some(Sheet::Social) && self.social.open == panels::SocialKey::N4n0
     }
 
     /// The VRChat id of the person whose conversation is open.
@@ -6166,7 +6188,7 @@ fn list_surface(sheet: Sheet) -> Option<Surface> {
         Sheet::VideoHistory => Surface::VideoHistory,
         Sheet::AvatarGun => Surface::AvatarGun,
         Sheet::PublicAvatars => Surface::PublicAvatars,
-        Sheet::Talk => Surface::Talk,
+        Sheet::Social => Surface::Talk,
         _ => return None,
     };
     panels::scrolls(sheet).then_some(surface)

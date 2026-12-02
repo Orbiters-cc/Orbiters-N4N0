@@ -1,11 +1,9 @@
 {
-  "Ask N4N0 anything: type below, or press the microphone and speak.": "Pregúntale lo que quieras a N4N0: escribe abajo, o pulsa el micrófono y habla.",
   "For VRChat Plus members, with an invite or an invite request.": "Para miembros de VRChat Plus, con una invitación o una petición de invitación.",
   "Join a picture": "Adjuntar una imagen",
   "Join an instance to invite them": "Únete a una instancia para invitarle",
   "Message {name}…": "Mensaje para {name}…",
   "N4N0 listens and writes what you say in the field.": "N4N0 escucha y escribe en el campo lo que dices.",
-  "N4N0's assistant is off. Ask N4N0's page turns it on.": "El asistente de N4N0 está desactivado. La página Preguntar a N4N0 lo activa.",
   "No friend is online right now.": "Ningún amigo está conectado ahora mismo.",
   "No friend online right now: message N4N0, or see where people were": "Ningún amigo conectado ahora: escribe a N4N0, o mira dónde estuvo la gente",
   "Not available yet: pictures in messages come in a next version.": "Aún no disponible: las imágenes en los mensajes llegarán en una próxima versión.",
@@ -18,6 +16,7 @@
   "Speak your message": "Dicta tu mensaje",
   "Spend what helps your frames": "Gasta en lo que ayuda a tus FPS",
   "Take the picture off": "Quitar la imagen",
+  "Turn it on with the microphone, or Assistant off at the top.": "Actívalo con el micrófono, o con Asistente desactivado arriba.",
   "Type here: what you write goes with an invite or an invite request (64 characters), or to N4N0.": "Escribe aquí: lo que escribas va con una invitación o una petición de invitación (64 caracteres), o a N4N0.",
   "Type on your keyboard · Enter sends · Esc stops": "Escribe con tu teclado · Intro envía · Esc termina",
   "{n} in joinable instances": "{n} en instancias a las que unirse"

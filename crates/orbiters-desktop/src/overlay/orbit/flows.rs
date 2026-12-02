@@ -1228,7 +1228,7 @@ fn a_trackpad_s_list_stretches_and_bounces_as_apple_s_does() {
     assert!(PAST_SPEED / (RETURN * std::f32::consts::E) < 0.2 * length, "however fast, never far past");
 
     // Every list that scrolls gives past its ends and comes back, a short one too.
-    for sheet in [Sheet::Pictures, Sheet::Instances, Sheet::Results, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::Talk] {
+    for sheet in [Sheet::Pictures, Sheet::Instances, Sheet::Results, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::Social] {
         assert!(super::panels::scrolls(sheet));
         person.panels.open_sheet(sheet, "", &person.snap);
         if sheet == Sheet::Results {
@@ -1457,7 +1457,7 @@ fn a_trackpad_s_real_order_of_events_leaves_no_list_stretched() {
 }
 
 /// Every list a trackpad scrolls on a Mac's overlay, each as its tile opens it: the sheets' lists, and Worlds' own (the first tile of the wing, and the one Enzo opens most).
-const SCROLLED_BY_A_TRACKPAD: [Sheet; 7] = [Sheet::Worlds, Sheet::Instances, Sheet::Pictures, Sheet::Results, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::Talk];
+const SCROLLED_BY_A_TRACKPAD: [Sheet; 7] = [Sheet::Worlds, Sheet::Instances, Sheet::Pictures, Sheet::Results, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::Social];
 
 /// `sheet` up beside VRChat's Quick Menu, its list long where it can be, at rest at its start, and nothing of its opening still moving (a page that fades in is drawn at each
 /// frame meanwhile, which once hid a list that nothing else drew).
@@ -2443,7 +2443,7 @@ fn ask_streamed_snapshot_marks_the_page_for_repaint() {
     let mut person = Person::new();
     person.around = Some(Around::QuickMenu);
     person.turns(40);
-    person.panels.facts.sheet = Some(Sheet::Talk);
+    person.panels.facts.sheet = Some(Sheet::Social);
     for words in ["It is", "It is sunny", "It is sunny and warm."] {
         let snap = Arc::make_mut(&mut person.snap);
         snap.n4n0.lines = vec![N4n0Line { who: N4n0Who::N4n0, text: words.into(), at_ms: 0, streaming: true, refs: Vec::new() }].into();
@@ -2631,7 +2631,7 @@ fn ask_listens_by_itself_says_what_it_hears_and_asks_for_a_sign_in_first() {
     person.turns(3);
     person.press(Action::Talk);
     person.turns(2);
-    assert_eq!(person.panels.facts.sheet, Some(Sheet::Talk));
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Social));
     assert!(heard.said().iter().any(|c| c.contains("AskPage") && c.contains("true")), "entering asks for the page's listening: {:?}", heard.said());
     // Signed out: said before a word, and the press is the way to sign in.
     assert_eq!(person.panels.facts.talk, TalkNow::SignIn);
@@ -2923,7 +2923,7 @@ fn the_side_tiles_stay_while_a_page_is_up() {
     person.turns(2);
     person.press(Action::Talk);
     person.turns(2);
-    assert_eq!(person.panels.facts.sheet, Some(Sheet::Talk));
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Social));
     assert_eq!(wing(&person), at_first, "Ask N4N0: the wing beside it");
 }
 
@@ -3278,7 +3278,7 @@ fn review_shell_pictures_are_rendered_off_the_overlay_thread() {
 fn review_streamed_ask_words_and_answers_reach_the_published_picture() {
     use orbiters_n4n0::status::{N4n0Line, N4n0Who, ProvisionalSpeech, VoiceReadiness};
     let mut person = Person::new(); person.panels.stage.async_pages = true; person.around = Some(Around::QuickMenu); person.turns(4);
-    person.panels.open_sheet(Sheet::Talk, "Ask", &person.snap);
+    person.panels.open_sheet(Sheet::Social, "Ask", &person.snap);
     for words in ["what", "what is", "what is new"] {
         let s = Arc::make_mut(&mut person.snap); s.settings.n4n0.enabled = true; s.n4n0.voice.readiness = VoiceReadiness::Ready; s.n4n0.voice.speech = true; s.n4n0.voice.automatic = true; s.n4n0.voice.provisional = Some(ProvisionalSpeech { listen: 3, text: words.into() });
         person.turn();
@@ -3488,7 +3488,7 @@ fn pages_lately_seen_are_kept_within_their_bytes() {
     person.panels.stage.async_pages = true;
     person.around = Some(Around::QuickMenu);
     person.turns(3);
-    for (n, sheet) in [Sheet::Settings, Sheet::Tracking, Sheet::Mics, Sheet::Booster, Sheet::All, Sheet::Talk, Sheet::Translate, Sheet::Pictures, Sheet::Results, Sheet::Instances, Sheet::Settings, Sheet::Tracking].into_iter().enumerate() {
+    for (n, sheet) in [Sheet::Settings, Sheet::Tracking, Sheet::Mics, Sheet::Booster, Sheet::All, Sheet::Social, Sheet::Translate, Sheet::Pictures, Sheet::Results, Sheet::Instances, Sheet::Settings, Sheet::Tracking].into_iter().enumerate() {
         person.panels.open_sheet(sheet, "", &person.snap);
         person.turns_until(&format!("{sheet:?}'s picture"), |p| p.panels.takeover.as_ref().is_some_and(|p| p.painted && !p.dirty) && !p.panels.stage.painter.busy());
         let held: usize = person.panels.stage.cache.iter().map(|f| f.bytes()).sum();
@@ -3869,14 +3869,14 @@ fn ask_n4n0_s_switch_turns_the_assistant_off_and_its_page_on_again() {
     assert!(heard.said().iter().any(|c| c.contains("Assistant") && c.contains("false")), "asked of N4N0: {:?}", heard.said());
     assert!(person.panels.facts.assistant_off, "off at once, before the settings say it");
     // (In a headset the switch is on N4N0's conversation in Social since batch 1202: what is open stays, Ask N4N0's page does not open.)
-    assert_ne!(person.panels.facts.sheet, Some(Sheet::Talk), "the switch opens nothing");
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Social), "the switch opens nothing else: N4N0's conversation stays");
     // N4N0 saved it: still off, and it stays so.
     set(&mut person, false);
     assert!(person.panels.facts.assistant_off);
     // The tile itself: Ask N4N0, which says the assistant is off and how to have it back.
     person.press(Action::Talk);
     person.turns(2);
-    assert_eq!(person.panels.facts.sheet, Some(Sheet::Talk));
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Social));
     assert_eq!(person.panels.facts.talk, TalkNow::AssistantOff);
     let before = heard.said().len();
     person.press(Action::TalkToggle);

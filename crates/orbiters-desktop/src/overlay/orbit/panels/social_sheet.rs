@@ -377,19 +377,6 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
             f.head = ("N4N0".into(), tr("Ask anything, or hold Talk and speak").into());
             f.can_write = assistant;
             f.can_dictate = assistant;
-            f.lines = snap
-                .n4n0
-                .lines
-                .iter()
-                .rev()
-                .take(60)
-                .rev()
-                .map(|l| {
-                    let you = l.who == orbiters_n4n0::status::N4n0Who::You;
-                    let system = matches!(l.who, orbiters_n4n0::status::N4n0Who::Note | orbiters_n4n0::status::N4n0Who::Error);
-                    SocialLine { out: you, system, icon: if you { icons::USER } else { icons::N4N0 }, words: l.text.clone(), quote: String::new(), when: ago((l.at_ms / 1000) as i64, now) }
-                })
-                .collect();
         }
         SocialKey::Room => {
             let world = snap.vrchat.world.world_name.clone().unwrap_or_default();
@@ -537,8 +524,12 @@ fn talk_height(f: &SocialFacts) -> f32 {
     }
 }
 
-/// How far the conversation scrolls.
-pub fn talk_max(f: &SocialFacts) -> f32 {
+/// How far the conversation scrolls: N4N0's is the old Ask page's conversation (or its log of what it did).
+pub fn talk_max(facts: &Facts) -> f32 {
+    let f = &facts.social;
+    if f.open == SocialKey::N4n0 {
+        return super::n4n0_talk_max(facts);
+    }
     (talk_height(f) - (talk_bottom(f) - TALK_TOP)).max(0.0)
 }
 
@@ -563,7 +554,7 @@ pub fn talk_offset(facts: &Facts) -> f32 {
     if f.scroll_on == SocialList::Talk {
         facts.gallery_scroll
     } else {
-        (talk_max(f) - f.talk_from_end).clamp(0.0, talk_max(f))
+        (talk_max(facts) - f.talk_from_end).clamp(0.0, talk_max(facts))
     }
 }
 
@@ -577,10 +568,12 @@ pub fn list_at(p: Pos2) -> SocialList {
 }
 
 /// The sheet's scroll for the list that has it: how far it goes, where its view starts and how long it is, where its bar is.
-pub fn scroll_span(f: &SocialFacts) -> (f32, f32, f32, f32) {
+pub fn scroll_span(facts: &Facts) -> (f32, f32, f32, f32) {
+    let f = &facts.social;
+    let bottom = if f.open == SocialKey::N4n0 { super::talk_bottom(facts).min(talk_bottom(f)) } else { talk_bottom(f) };
     match f.scroll_on {
         SocialList::People => (list_max(f), LIST_TOP, LIST_BOTTOM - LIST_TOP, LIST_BAR_X),
-        SocialList::Talk => (talk_max(f), TALK_TOP, talk_bottom(f) - TALK_TOP, 1024.0 - 34.0),
+        SocialList::Talk => (talk_max(facts), TALK_TOP, bottom - TALK_TOP, 1024.0 - 34.0),
     }
 }
 
@@ -606,33 +599,48 @@ pub enum SocialButton {
     Request,
     Instances,
     Conversation,
-    /// N4N0's own page (Ask N4N0).
-    AskPage,
     /// N4N0's assistant's switch, on or off now.
     Assistant(bool),
+    /// N4N0's: what it did (its log, with how many) or the conversation again; a new conversation.
+    Log(bool, usize),
+    NewTalk,
 }
 
 impl SocialButton {
-    fn words(self) -> (&'static str, &'static str) {
-        match self {
+    fn words(self) -> (&'static str, String) {
+        let (icon, words): (&'static str, &str) = match self {
+            SocialButton::Log(true, _) => (icons::CHAT_TEARDROP_TEXT, tr("Conversation")),
+            SocialButton::Log(false, n) => return (icons::LIST, tr!("Actions ({count})", count = n)),
+            SocialButton::NewTalk => (icons::PLUS, tr("New conversation")),
             SocialButton::Boop => (icons::HAND_WAVING, tr("Boop")),
             SocialButton::Invite => (icons::PAPER_PLANE_TILT, tr("Invite")),
             SocialButton::Request => (icons::ENVELOPE_SIMPLE, tr_ctx("request invite, short", "Request")),
             SocialButton::Instances => (icons::CLOCK_COUNTER_CLOCKWISE, tr("Instances")),
             SocialButton::Conversation => (icons::CHAT_CIRCLE_TEXT, tr_ctx("social", "Conversation")),
-            SocialButton::AskPage => (icons::MICROPHONE, tr_ctx("tile", "Ask N4N0")),
             SocialButton::Assistant(true) => (icons::POWER, tr("Assistant on")),
             SocialButton::Assistant(false) => (icons::POWER, tr("Assistant off")),
-        }
+        };
+        (icon, words.to_string())
     }
 }
 
 /// The head's buttons, from its right end: as pills with their words, or as round icons where the words do not leave the name room.
-fn head_buttons(f: &SocialFacts) -> Vec<(Action, SocialButton, Rect)> {
+fn head_buttons(facts: &Facts) -> Vec<(Action, SocialButton, Rect)> {
+    let f = &facts.social;
     let busy = f.busy;
     let on = |can: bool, a: Action| if can && !busy { a } else { Action::Idle };
     let list: Vec<(Action, SocialButton)> = match f.open {
-        SocialKey::N4n0 => f.assistant.map(|on| (Action::AssistantSwitch, SocialButton::Assistant(on))).into_iter().chain([(Action::Talk, SocialButton::AskPage)]).collect(),
+        SocialKey::N4n0 => {
+            let mut out: Vec<(Action, SocialButton)> = f.assistant.map(|on| (Action::AssistantSwitch, SocialButton::Assistant(on))).into_iter().collect();
+            // What N4N0 did, a press away from the conversation (REQUEST20 6), and starting over: the old Ask page's.
+            if !facts.talk_log.is_empty() {
+                out.push((Action::TalkActions, SocialButton::Log(facts.talk_actions, facts.talk_log.len())));
+            }
+            if !facts.talk_lines.is_empty() {
+                out.push((Action::NewConversation, SocialButton::NewTalk));
+            }
+            out
+        }
         SocialKey::Person(_) if f.friend => vec![
             (on(f.can_boop, Action::SocialBoop), SocialButton::Boop),
             (on(f.can_invite, Action::SocialInvite), SocialButton::Invite),
@@ -643,7 +651,7 @@ fn head_buttons(f: &SocialFacts) -> Vec<(Action, SocialButton, Rect)> {
     };
     let font = look::font(14.0, weight::SEMIBOLD);
     let gap = 6.0;
-    let worded: f32 = list.iter().map(|(_, b)| measure(b.words().1, &font) + 50.0).sum::<f32>() + gap * list.len().saturating_sub(1) as f32;
+    let worded: f32 = list.iter().map(|(_, b)| measure(&b.words().1, &font) + 50.0).sum::<f32>() + gap * list.len().saturating_sub(1) as f32;
     // With their words where the name keeps at least this much (the window's Social has them so); round icons otherwise.
     let words = worded <= (PANE_R - PANE_X) - 236.0;
     let mut x = PANE_R;
@@ -651,7 +659,7 @@ fn head_buttons(f: &SocialFacts) -> Vec<(Action, SocialButton, Rect)> {
         .into_iter()
         .rev()
         .map(|(a, b)| {
-            let w = if words { (measure(b.words().1, &font) + 50.0).ceil() } else { BUTTON_H };
+            let w = if words { (measure(&b.words().1, &font) + 50.0).ceil() } else { BUTTON_H };
             x -= w;
             let rect = r(x, HEAD_TOP + (HEAD_H - BUTTON_H) / 2.0, w, BUTTON_H);
             x -= gap;
@@ -663,15 +671,16 @@ fn head_buttons(f: &SocialFacts) -> Vec<(Action, SocialButton, Rect)> {
 }
 
 /// Where the head's name may run to.
-fn head_name_end(f: &SocialFacts) -> f32 {
-    head_buttons(f).first().map_or(PANE_R, |(_, _, r)| r.left() - 12.0)
+fn head_name_end(facts: &Facts) -> f32 {
+    head_buttons(facts).first().map_or(PANE_R, |(_, _, r)| r.left() - 12.0)
 }
 
 /// The composer's parts: what a message goes with and a picture (a friend's), the field, the microphone, Send.
 fn composer_rects(f: &SocialFacts) -> (Option<[Rect; 3]>, Rect, Rect, Rect) {
     let y = BAR_TOP + (BAR_H - BUTTON_H) / 2.0;
     let send = r(PANE_R - 7.0 - 116.0, y, 116.0, BUTTON_H);
-    let mic = r(send.left() - 6.0 - BUTTON_H, y, BUTTON_H, BUTTON_H);
+    // N4N0's: the old Ask page's large microphone, first and wide (a laser finds it at once); a friend's: dictation, beside Send.
+    let mic = if f.open == SocialKey::N4n0 { r(PANE_X + 7.0, y - 2.0, 236.0, BUTTON_H + 4.0) } else { r(send.left() - 6.0 - BUTTON_H, y, BUTTON_H, BUTTON_H) };
     let kind = matches!(f.open, SocialKey::Person(_)).then(|| {
         let font = look::font(14.0, weight::SEMIBOLD);
         let a = (measure(tr_ctx("request invite, short", "Request"), &font) + 52.0).clamp(96.0, 150.0);
@@ -679,8 +688,12 @@ fn composer_rects(f: &SocialFacts) -> (Option<[Rect; 3]>, Rect, Rect, Rect) {
         let invite = r(PANE_X + 7.0 + a + 4.0, y, b, BUTTON_H);
         [r(PANE_X + 7.0, y, a, BUTTON_H), invite, r(invite.right() + 6.0, y, BUTTON_H, BUTTON_H)]
     });
-    let field_left = kind.map_or(PANE_X + 7.0, |k| k[2].right() + 4.0);
-    let field = Rect::from_min_max(pos2(field_left, y), pos2(mic.left() - 4.0, y + BUTTON_H));
+    let (field_left, field_right) = match kind {
+        Some(k) => (k[2].right() + 4.0, mic.left() - 4.0),
+        None if f.open == SocialKey::N4n0 => (mic.right() + 8.0, send.left() - 8.0),
+        None => (PANE_X + 7.0, mic.left() - 4.0),
+    };
+    let field = Rect::from_min_max(pos2(field_left, y), pos2(field_right, y + BUTTON_H));
     (kind, field, mic, send)
 }
 
@@ -724,8 +737,12 @@ pub fn items(facts: &Facts) -> Vec<Item> {
             out.push(Item { action: Action::SocialPick(f.rows[i].key), rect, look: Look::SocialRow(i) });
         }
     }
-    for (action, button, rect) in head_buttons(f) {
+    for (action, button, rect) in head_buttons(facts) {
         out.push(Item { action, rect, look: Look::SocialButton(button) });
+    }
+    // N4N0's conversation: the old Ask page's question, Retry and the cards' buttons.
+    if f.open == SocialKey::N4n0 {
+        out.extend(super::talk_items(facts));
     }
     if f.open == SocialKey::Room {
         let offset = talk_offset(facts);
@@ -748,12 +765,12 @@ pub fn items(facts: &Facts) -> Vec<Item> {
             }
         }
         out.push(Item { action: if f.can_write || f.typing { Action::SocialWrite } else { Action::Idle }, rect: field, look: Look::SocialField });
-        let mic_action = match f.open {
-            SocialKey::N4n0 if f.can_dictate => Action::TalkToggle,
-            _ if f.can_dictate && !f.busy => Action::SocialMic,
-            _ => Action::Idle,
-        };
-        out.push(Item { action: mic_action, rect: mic, look: Look::SocialMic });
+        // N4N0's: the old page's button, whatever its state (it turns the assistant on, signs in, tries again: `Panels::act`).
+        if f.open == SocialKey::N4n0 {
+            out.push(Item { action: Action::TalkToggle, rect: mic, look: Look::TalkButton });
+        } else {
+            out.push(Item { action: if f.can_dictate && !f.busy { Action::SocialMic } else { Action::Idle }, rect: mic, look: Look::SocialMic });
+        }
         let can_send = f.can_write && !f.busy && !f.draft.trim().is_empty();
         out.push(Item { action: if can_send { Action::SocialSend } else { Action::Idle }, rect: send, look: Look::SocialSend });
         if f.keys {
@@ -809,7 +826,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
     let (name, line) = &f.head;
     face(p, pos2(PANE_X + 26.0, HEAD_TOP + HEAD_H / 2.0), 25.0, f.open, name, &f.pictures);
     let x = PANE_X + 62.0;
-    let end = head_name_end(f);
+    let end = head_name_end(facts);
     let font = look::font(22.0, weight::BOLD);
     p.text(pos2(x, HEAD_TOP + 15.0), Align2::LEFT_CENTER, fit(p, name, &font, end - x), font, look::label());
     let font = look::font(14.5, weight::MEDIUM);
@@ -830,6 +847,8 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
             (tr("Listening…").to_string(), look::accent())
         } else if f.typing && facts.desktop {
             (tr("Type on your keyboard · Enter sends · Esc stops").to_string(), look::muted())
+        } else if f.open == SocialKey::N4n0 {
+            (super::talk_hint(facts), look::muted())
         } else {
             (String::new(), look::muted())
         };
@@ -838,6 +857,10 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
             let count = format!("{}/{}", f.draft.chars().count(), most_typed(f));
             p.text(pos2(PANE_R - 16.0, STATUS_Y), Align2::RIGHT_CENTER, count, font, look::muted());
         }
+    }
+    if f.open == SocialKey::N4n0 {
+        super::draw_conversation(p, facts);
+        return;
     }
     if f.open == SocialKey::Room {
         if f.people.is_empty() {
@@ -879,11 +902,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         return;
     }
     if f.lines.is_empty() {
-        let words = match f.open {
-            SocialKey::N4n0 if !f.can_write => tr("N4N0's assistant is off. Ask N4N0's page turns it on."),
-            SocialKey::N4n0 => tr("Ask N4N0 anything: type below, or press the microphone and speak."),
-            _ => tr("Nothing yet. Boop them, or write a message below: it goes with an invite request, or an invite into your instance."),
-        };
+        let words = tr("Nothing yet. Boop them, or write a message below: it goes with an invite request, or an invite into your instance.");
         let mut job = egui::text::LayoutJob::simple(words.to_string(), look::font(16.0, weight::MEDIUM), look::muted(), 520.0);
         job.halign = egui::Align::Center;
         let galley = p.layout_job(job);
@@ -971,7 +990,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         Look::SocialButton(which) => {
             let rect = item.rect;
             let (icon, words) = which.words();
-            let lit = matches!(which, SocialButton::Conversation | SocialButton::Assistant(true));
+            let lit = matches!(which, SocialButton::Conversation | SocialButton::Assistant(true) | SocialButton::Log(true, _));
             let ink = if idle { theme::alpha(look::muted(), 0.45) } else { look::label() };
             p.rect_filled(rect, look::radius(rect.height() / 2.0), if idle { look::TILE } else { fill(lit) });
             if rect.width() <= BUTTON_H + 1.0 {
@@ -979,7 +998,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                 return;
             }
             let font = look::font(14.0, weight::SEMIBOLD);
-            let words = fit(p, words, &font, rect.width() - 44.0);
+            let words = fit(p, &words, &font, rect.width() - 44.0);
             let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
             let start = rect.center().x - (wide + 26.0) / 2.0;
             widgets::icon(p, pos2(start + 9.0, rect.center().y), icon, 18.0, ink);
@@ -1148,13 +1167,13 @@ pub fn wing_items(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
     let d = (h * 0.44).floor();
     let gap = 3.0;
     let fits = (((w - d * 2.0 - 9.0 + gap) / (d + gap)).floor().max(0.0)) as usize;
-    let mut x = 0.0;
-    for (i, (key, ..)) in facts.social.wing.iter().enumerate().take(1 + fits) {
-        if i == 1 {
-            x += 9.0;
-        }
+    // N4N0 at the left, More at the right, the friends spread evenly between them: no hole before More (Enzo marked one).
+    let people = facts.social.wing.len().saturating_sub(1).min(fits);
+    let (from, to) = (d + 9.0, w - d - gap);
+    let step = if people > 0 { ((to - from - d) / (people.max(2) - 1) as f32).max(d + gap) } else { 0.0 };
+    for (i, (key, ..)) in facts.social.wing.iter().enumerate().take(1 + people) {
+        let x = if i == 0 { 0.0 } else if people == 1 { from } else { from + (i - 1) as f32 * step };
         out.push(Item { action: Action::SocialOpen(*key), rect: r(x, 0.0, d, d), look: Look::WingSocialFace(i) });
-        x += d + gap;
     }
     out.push(Item { action: Action::Social, rect: r(w - d, 0.0, d, d), look: Look::WingSocialMore });
     let top = d + 2.0;
@@ -1361,8 +1380,8 @@ mod tests {
         let key = SocialKey::Person(share_sheet::person_key(&id));
         let state = SocialState { open: key, ..Default::default() };
         let f = of(&s, &state);
-        assert!(talk_max(&f.social) > 0.0, "thirty boops do not fit");
-        assert_eq!(talk_offset(&f), talk_max(&f.social), "it opens on the newest");
+        assert!(talk_max(&f) > 0.0, "thirty boops do not fit");
+        assert_eq!(talk_offset(&f), talk_max(&f), "it opens on the newest");
         assert_eq!(list_offset(&Facts { gallery_scroll: 120.0, ..f.clone() }), 120.0, "the sheet's scroll is the people's");
         let talking = of(&s, &SocialState { scroll_on: SocialList::Talk, list_scroll: 40.0, ..state.clone() });
         assert_eq!(list_offset(&Facts { gallery_scroll: 7.0, ..talking.clone() }), 0.0, "the people's own place, clamped to what scrolls");

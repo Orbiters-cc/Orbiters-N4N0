@@ -453,7 +453,7 @@ pub(super) fn vr_shots(out: &Path, refs: &Path) -> anyhow::Result<()> {
         qm_scene(&youtube, None, Some(Sheet::Results), &format!("vr-sheet-{world}-youtube"))?;
         let tracking = Facts { sheet: Some(Sheet::Tracking), sheet_title: "Smooth tracking".into(), tracking: Some((true, [0, 35, 78], "Smoothing your devices now".to_string())), ..facts.clone() };
         qm_scene(&tracking, None, Some(Sheet::Tracking), &format!("vr-sheet-{world}-tracking"))?;
-        qm_scene(&Facts { sheet: Some(Sheet::Talk), sheet_title: "Ask N4N0".into(), ..facts.clone() }, None, Some(Sheet::Talk), &format!("vr-sheet-{world}-talk"))?;
+        qm_scene(&Facts { sheet: Some(Sheet::Social), sheet_title: "Ask N4N0".into(), ..facts.clone() }, None, Some(Sheet::Social), &format!("vr-sheet-{world}-talk"))?;
         qm_scene(&Facts { sheet: Some(Sheet::Worlds), sheet_title: "Worlds".into(), ..facts.clone() }, None, Some(Sheet::Worlds), &format!("vr-sheet-{world}-worlds"))?;
         qm_scene(&Facts { sheet: Some(Sheet::Instances), sheet_title: "Instances".into(), ..facts.clone() }, None, Some(Sheet::Instances), &format!("vr-sheet-{world}-instances"))?;
         qm_scene(&Facts { sheet: Some(Sheet::Pictures), sheet_title: "Pictures".into(), recording: true, recording_seconds: Some(42), ..facts.clone() }, None, Some(Sheet::Pictures), &format!("vr-sheet-{world}-pictures-recording"))?;
@@ -821,20 +821,20 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     // An answer on its way: the words so far, and no second copy when it is whole.
     let mut arriving = lines.clone();
     arriving.push((false, "Thirteen people are in this world right now, and two of your".to_string()));
-    qm_scene("orbit-sheet-talk-arriving", out, hd, &Facts { sheet: Some(Sheet::Talk), sheet_title: "Ask N4N0".into(), talk_lines: arriving, talk: crate::overlay::orbit::panels::TalkNow::Thinking, beside_wing: true, ..idle.clone() }, None, Some(Sheet::Talk))?;
+    qm_scene("orbit-sheet-talk-arriving", out, hd, &Facts { sheet: Some(Sheet::Social), sheet_title: "Ask N4N0".into(), talk_lines: arriving, talk: crate::overlay::orbit::panels::TalkNow::Thinking, beside_wing: true, ..idle.clone() }, None, Some(Sheet::Social))?;
     // The FPS booster's states. The figures are sample data for the picture, not measured.
     booster_scenes(out, hd, &idle)?;
     translate_scenes(out, hd, &idle)?;
     qm_scene("orbit-sheet-tracking", out, hd, &Facts { sheet: Some(Sheet::Tracking), sheet_title: orbiters_i18n::tr("Smooth tracking").into(), tracking: Some((true, [0, 35, 78], "Smoothing your devices now".to_string())), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Tracking))?;
-    qm_scene("orbit-sheet-talk", out, hd, &Facts { sheet: Some(Sheet::Talk), sheet_title: "Ask N4N0".into(), talk_lines: lines.clone(), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Talk))?;
-    qm_scene("orbit-sheet-talk-listening", out, hd, &Facts { sheet: Some(Sheet::Talk), sheet_title: "Ask N4N0".into(), talk_lines: lines.clone(), talk: crate::overlay::orbit::panels::TalkNow::Listening(0.6), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Talk))?;
+    qm_scene("orbit-sheet-talk", out, hd, &Facts { sheet: Some(Sheet::Social), sheet_title: "Ask N4N0".into(), talk_lines: lines.clone(), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Social))?;
+    qm_scene("orbit-sheet-talk-listening", out, hd, &Facts { sheet: Some(Sheet::Social), sheet_title: "Ask N4N0".into(), talk_lines: lines.clone(), talk: crate::overlay::orbit::panels::TalkNow::Listening(0.6), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Social))?;
     // VR feedback F23/F24: Ask signed out (said before a word), hands-free waiting, hearing with the words so far, making them out, by the button, and the
     // microphone stopped.
     {
         use crate::overlay::orbit::panels::TalkNow;
         let ask = |name: &str, talk: TalkNow, auto: bool, heard: Option<&str>, said: Vec<(bool, String)>| {
-            let facts = Facts { sheet: Some(Sheet::Talk), sheet_title: "Ask N4N0".into(), talk, talk_auto: auto, talk_heard: heard.map(String::from), talk_lines: said, beside_wing: true, ..idle.clone() };
-            qm_scene(name, out, hd, &facts, None, Some(Sheet::Talk))
+            let facts = Facts { sheet: Some(Sheet::Social), sheet_title: "Ask N4N0".into(), talk, talk_auto: auto, talk_heard: heard.map(String::from), talk_lines: said, beside_wing: true, ..idle.clone() };
+            qm_scene(name, out, hd, &facts, None, Some(Sheet::Social))
         };
         ask("orbit-ask-sign-in", TalkNow::SignIn, true, None, Vec::new())?;
         ask("orbit-ask-waiting", TalkNow::Waiting, true, None, Vec::new())?;
@@ -995,8 +995,8 @@ pub(super) fn asktoggle_shots(out: &Path) -> anyhow::Result<()> {
             qm_scene(&format!("asktoggle-{place}-qm-strip-{state}"), out, hd, &strip(&facts), None, None)?;
             qm_scene(&format!("asktoggle-{place}-all-{state}"), out, hd, &Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), beside_wing: true, ..facts.clone() }, None, Some(Sheet::All))?;
         }
-        let talk = Facts { sheet: Some(Sheet::Talk), sheet_title: "Ask N4N0".into(), talk: TalkNow::AssistantOff, beside_wing: true, ..off(base) };
-        qm_scene(&format!("asktoggle-{place}-talk-off"), out, hd, &talk, None, Some(Sheet::Talk))?;
+        let talk = Facts { sheet: Some(Sheet::Social), sheet_title: "Ask N4N0".into(), talk: TalkNow::AssistantOff, beside_wing: true, ..off(base) };
+        qm_scene(&format!("asktoggle-{place}-talk-off"), out, hd, &talk, None, Some(Sheet::Social))?;
     }
     // Large: the tiles alone. Their parts: the tile 0, the band round the switch, the switch last.
     let big = vec2(3840.0, 2160.0);
@@ -1687,7 +1687,7 @@ pub fn r20_ask_shots(out: &Path) -> anyhow::Result<()> {
     let hd = vec2(1280.0, 720.0);
     for (language, tag) in [(Language::En, "en"), (Language::Fr, "fr"), (Language::Ja, "ja")] {
         orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
-            let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, beside_wing: true, sheet: Some(Sheet::Talk), sheet_title: "Ask N4N0".into(), ..Default::default() };
+            let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, beside_wing: true, sheet: Some(Sheet::Social), sheet_title: "Ask N4N0".into(), ..Default::default() };
             let said = |en: &str, fr: &str, ja: &str| match language {
                 Language::Fr => fr.to_string(),
                 Language::Ja => ja.to_string(),
@@ -1711,7 +1711,7 @@ pub fn r20_ask_shots(out: &Path) -> anyhow::Result<()> {
                 talk_log: rows(&[entry(&walk, Outcome::Done, Via::Quick, 0, None)]),
                 ..idle.clone()
             };
-            qm_scene(&format!("r20-ask-quick-{tag}"), out, hd, &quick, None, Some(Sheet::Talk))?;
+            qm_scene(&format!("r20-ask-quick-{tag}"), out, hd, &quick, None, Some(Sheet::Social))?;
             // 2. Outward actions: asked, each time, with Yes and No.
             let boop = intents::Intent::Boop { friend: Some("Sam".into()) };
             let busy = intents::Intent::SetStatus { status: StatusKind::Busy };
@@ -1730,7 +1730,7 @@ pub fn r20_ask_shots(out: &Path) -> anyhow::Result<()> {
                 talk: TalkNow::Paused,
                 ..idle.clone()
             };
-            qm_scene(&format!("r20-ask-question-{tag}"), out, hd, &asking, None, Some(Sheet::Talk))?;
+            qm_scene(&format!("r20-ask-question-{tag}"), out, hd, &asking, None, Some(Sheet::Social))?;
             // 3. Doing: a 3D picture on its timer.
             let picture = intents::Intent::Picture3d { of: None, seconds: 10 };
             let doing = Facts {
@@ -1739,7 +1739,7 @@ pub fn r20_ask_shots(out: &Path) -> anyhow::Result<()> {
                 talk: TalkNow::Thinking,
                 ..idle.clone()
             };
-            qm_scene(&format!("r20-ask-doing-{tag}"), out, hd, &doing, None, Some(Sheet::Talk))?;
+            qm_scene(&format!("r20-ask-doing-{tag}"), out, hd, &doing, None, Some(Sheet::Social))?;
             // 4. What N4N0 did: the log, newest first.
             let share = intents::Intent::ShareCapture { which: intents::Which::Next, public: false, friends: vec!["Kira".into()] };
             let call = intents::Intent::Call { friend: "Alex".into() };
@@ -1754,7 +1754,7 @@ pub fn r20_ask_shots(out: &Path) -> anyhow::Result<()> {
                 entry(&boop, Outcome::Asked, Via::Model, 0, None),
             ];
             let actions = Facts { talk_lines: asking.talk_lines.clone(), talk_log: rows(&log), talk_actions: true, ..idle.clone() };
-            qm_scene(&format!("r20-ask-actions-{tag}"), out, hd, &actions, None, Some(Sheet::Talk))?;
+            qm_scene(&format!("r20-ask-actions-{tag}"), out, hd, &actions, None, Some(Sheet::Social))?;
             // 5. A world named like a command: its name is data; even a harmless change then waits for the person's yes.
             let injected = Facts {
                 talk_lines: vec![
@@ -1772,7 +1772,7 @@ pub fn r20_ask_shots(out: &Path) -> anyhow::Result<()> {
                 talk_log: rows(&[entry(&intents::Intent::WhereAmI, Outcome::Done, Via::Model, 0, None), entry(&intents::Intent::FastWalk { on: false }, Outcome::Asked, Via::Model, 0, None)]),
                 ..idle.clone()
             };
-            qm_scene(&format!("r20-ask-injection-{tag}"), out, hd, &injected, None, Some(Sheet::Talk))?;
+            qm_scene(&format!("r20-ask-injection-{tag}"), out, hd, &injected, None, Some(Sheet::Social))?;
             // 6. A turn that failed (Request23): Retry, waiting for the moment the service named, then ready.
             let failure = orbiters_n4n0::TurnFailure { id: 1, at_ms: now, retry: true, retry_at_ms: now + 25_000, automatic: true, admin_detail: None };
             let failed = |at: u64| Facts {
@@ -1790,8 +1790,8 @@ pub fn r20_ask_shots(out: &Path) -> anyhow::Result<()> {
                 talk_retry: Some((1, failure.label(at), failure.waits(at) == 0)),
                 ..idle.clone()
             };
-            qm_scene(&format!("r23-ask-retry-wait-{tag}"), out, hd, &failed(now), None, Some(Sheet::Talk))?;
-            qm_scene(&format!("r23-ask-retry-{tag}"), out, hd, &failed(now + 25_000), None, Some(Sheet::Talk))?;
+            qm_scene(&format!("r23-ask-retry-wait-{tag}"), out, hd, &failed(now), None, Some(Sheet::Social))?;
+            qm_scene(&format!("r23-ask-retry-{tag}"), out, hd, &failed(now + 25_000), None, Some(Sheet::Social))?;
             // 7. Batch 1129 I: what an answer names, as cards under it, with their VR buttons (made-up worlds and people).
             {
                 use orbiters_n4n0::cited::Cited;
@@ -1813,9 +1813,9 @@ pub fn r20_ask_shots(out: &Path) -> anyhow::Result<()> {
                     talk_account: Some("usr_0a1b2c3d-0000-4000-8000-0000000000ff".into()),
                     ..idle.clone()
                 };
-                qm_scene(&format!("b1129-ask-cards-{tag}"), out, hd, &cards, None, Some(Sheet::Talk))?;
+                qm_scene(&format!("b1129-ask-cards-{tag}"), out, hd, &cards, None, Some(Sheet::Social))?;
                 // Signed out of VRChat: Profile is greyed.
-                qm_scene(&format!("b1129-ask-cards-signed-out-{tag}"), out, hd, &Facts { talk_account: None, ..cards }, None, Some(Sheet::Talk))?;
+                qm_scene(&format!("b1129-ask-cards-signed-out-{tag}"), out, hd, &Facts { talk_account: None, ..cards }, None, Some(Sheet::Social))?;
             }
             Ok(())
         })?;
@@ -2766,7 +2766,11 @@ pub(super) fn social_snap(w: &SocialWorld) -> crate::state::Snapshot {
 pub(super) fn social_facts(snap: &crate::state::Snapshot, state: &panels::SocialState, desktop: bool, idle: &Facts) -> Facts {
     let mut social = panels::social_sheet::facts(snap, state, orbiters_core::launcher_seen::now(), desktop, orbiters_n4n0_core::menu::KeyboardLayout::Qwerty, true);
     social.pictures = vec![(panels::SocialKey::N4n0, egui::TextureId::default(), [1, 1])];
-    Facts { desktop, social, ..idle.clone() }
+    // N4N0's conversation is the old Ask page's (batch 1202): its lines as the overlay gives them there.
+    let n4n0 = state.open == panels::SocialKey::N4n0;
+    let talk_lines = if n4n0 { snap.n4n0.lines.iter().map(|l| (l.who == orbiters_n4n0::status::N4n0Who::You, l.text.clone())).collect() } else { Vec::new() };
+    let talk_refs = if n4n0 { snap.n4n0.lines.iter().map(|l| l.refs.clone()).collect() } else { Vec::new() };
+    Facts { desktop, social, talk_lines, talk_refs, talk: panels::TalkNow::Ready, wake_word: Some("Hey N4N0".into()), ..idle.clone() }
 }
 
 /// Stand-in pictures for the faces the facts would show, made in `ctx`, when the facts ask for them ([`social_facts`]).
@@ -2853,6 +2857,18 @@ pub(super) fn b1202_overlay_shots(out: &Path) -> anyhow::Result<()> {
         let f = social(Facts { gallery_scroll: scroll, ..social_facts(snap, &state, desktop, &idle) });
         qm_scene(name, out, client, &f, None, Some(Sheet::Social))?;
     }
+    // N4N0's conversation with the old Ask page's states: listening (its large microphone green), a question to answer, a card's Invite me.
+    let n4n0 = |f: Facts| social(Facts { ..f });
+    let base = social_facts(&many, &SocialState::default(), false, &idle);
+    qm_scene("social-n4n0-listening-headset", out, hd, &n4n0(Facts { talk: panels::TalkNow::Listening(0.6), talk_heard: Some("is anyone at the rooftop".into()), ..base.clone() }), None, Some(Sheet::Social))?;
+    qm_scene("social-n4n0-question-headset", out, hd, &n4n0(Facts { talk_question: Some("N4N0 will do this if you say yes: Boop \"Nova Sample\". Say yes to do it.".into()), talk_question_id: Some(1), ..base.clone() }), None, Some(Sheet::Social))?;
+    let card = orbiters_n4n0::cited::Cited::Instance { location: "wrld_0b120200-1:222~region(eu)".into(), world: "Rooftop Lounge".into() };
+    let mut with_card = base.clone();
+    with_card.talk_lines.push((false, "Nova is at Rooftop Lounge.".into()));
+    with_card.talk_refs.resize(with_card.talk_lines.len(), Vec::new());
+    *with_card.talk_refs.last_mut().unwrap() = vec![card];
+    qm_scene("social-n4n0-card-screen", out, hd, &n4n0(Facts { desktop: true, talk_log: vec![panels::TalkLogRow { said: "Asked Nova for an invite".into(), ..Default::default() }], ..with_card }), None, Some(Sheet::Social))?;
+    qm_scene("social-n4n0-off-screen", out, hd, &n4n0(Facts { talk: panels::TalkNow::AssistantOff, desktop: true, ..social_facts(&few, &SocialState::default(), true, &idle) }), None, Some(Sheet::Social))?;
     // The quick menu's row over Now playing.
     for (name, snap, desktop, client, pictures) in [
         ("qm-row-screen", &many, true, hd, true),

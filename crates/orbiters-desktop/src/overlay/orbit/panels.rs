@@ -414,8 +414,6 @@ pub enum Sheet {
     Instances,
     /// YouTube's results, all in one list.
     Results,
-    /// Talking with N4N0: one button, and the conversation.
-    Talk,
     /// How these menus lie, move, sound and look.
     Settings,
     /// Tracking smoothing, in milliseconds.
@@ -1197,14 +1195,12 @@ pub enum Look {
     /// The one button that talks to N4N0.
     TalkButton,
     /// Starting the conversation over.
-    NewTalk,
     /// Yes, or No, to what N4N0 asks (REQUEST20 6).
     AskAnswer(bool),
     RetryTurn,
     /// A card's button under an answer.
     TalkCard(usize, usize),
     /// Actions, or Conversation: what Ask N4N0's page shows.
-    TalkActions,
     /// A world the person was in: its picture, name and last time.
     Visit(usize),
     /// Takes everything away for a moment, or brings it back.
@@ -1695,7 +1691,9 @@ const HEAD_TOOLS: [(Action, &str, &str); 6] = [
 /// its tab pressed again closes.
 pub fn tool_is_open(facts: &Facts, action: Action) -> bool {
     match (facts.sheet, action) {
-        (Some(Sheet::Worlds), Action::Worlds) | (Some(Sheet::All), Action::All) | (Some(Sheet::Pictures), Action::Pictures) | (Some(Sheet::Talk), Action::Talk) => true,
+        (Some(Sheet::Worlds), Action::Worlds) | (Some(Sheet::All), Action::All) | (Some(Sheet::Pictures), Action::Pictures) => true,
+        // Ask N4N0 is N4N0's conversation in Social since batch 1202.
+        (Some(Sheet::Social), Action::Talk) => facts.social.open == SocialKey::N4n0,
         (Some(Sheet::Instances), Action::Page(Target::Instances)) | (Some(Sheet::Results | Sheet::VideoHistory), Action::Page(Target::YouTube)) => true,
         (Some(Sheet::Menu), Action::Page(Target::YouTube)) => facts.sheet_title == "YouTube",
         _ => false,
@@ -1918,7 +1916,7 @@ pub fn sheet_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
         // Public Avatars' list is its left part: its bar between it and the side pane.
         let x = match sheet {
             Sheet::PublicAvatars => public_avatars_sheet::BAR_X,
-            Sheet::Social => social_sheet::scroll_span(&facts.social).3,
+            Sheet::Social => social_sheet::scroll_span(facts).3,
             _ => 1024.0 - SCROLL_BAR_GRAB,
         };
         items.push(Item { action: Action::ScrollBar, rect: r(x, top, SCROLL_BAR_GRAB, track), look: Look::ScrollBar });
@@ -1999,42 +1997,6 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             // History before what was searched, where YouTube's search has it beside its field (REQUEST19 2).
             out.push(Item { action: Action::VideoHistory, rect: history_sheet::RESULTS_BUTTON, look: Look::HistoryButton });
             out.push(Item { action: Action::ResultsBack, rect: r(history_sheet::RESULTS_BUTTON.right() + 8.0, 8.0, 448.0, 44.0), look: Look::Back });
-            out
-        }
-        Sheet::Talk => {
-            let mut out = vec![Item { action: Action::TalkToggle, rect: r(24.0, 60.0, 320.0, 460.0), look: Look::TalkButton }];
-            if !facts.talk_lines.is_empty() {
-                out.push(Item { action: Action::NewConversation, rect: r(1024.0 - 24.0 - 170.0, 10.0, 170.0, 40.0), look: Look::NewTalk });
-            }
-            // What N4N0 did, a press away from the conversation (REQUEST20 6).
-            if !facts.talk_log.is_empty() {
-                let right = if facts.talk_lines.is_empty() { 1024.0 - 24.0 } else { 1024.0 - 24.0 - 170.0 - 10.0 };
-                out.push(Item { action: Action::TalkActions, rect: r(right - 160.0, 10.0, 160.0, 40.0), look: Look::TalkActions });
-            }
-            // Its question, answered with a press as well as by voice.
-            if facts.talk_question.is_some() && facts.talk_question_id.is_some() {
-                let card = talk_question_card(facts);
-                out.push(Item { action: Action::AskAnswer(true), rect: r(card.right() - 16.0 - 170.0, card.bottom() - 14.0 - 44.0, 170.0, 44.0), look: Look::AskAnswer(true) });
-                out.push(Item { action: Action::AskAnswer(false), rect: r(card.right() - 16.0 - 170.0 - 12.0 - 170.0, card.bottom() - 14.0 - 44.0, 170.0, 44.0), look: Look::AskAnswer(false) });
-            }
-            if let Some((_, _, can)) = talk_retry(facts) {
-                let action = if *can { Action::RetryTurn } else { Action::Idle };
-                out.push(Item { action, rect: talk_retry_rect(facts), look: Look::RetryTurn });
-            }
-            // The buttons of the cards under the answers, where they show (the conversation scrolls; the log has none).
-            if !facts.talk_actions {
-                let mut y = TALK_TOP - facts.gallery_scroll;
-                for i in 0..facts.talk_lines.len() {
-                    for (j, cited) in talk_cards(facts, i).iter().enumerate() {
-                        let card = talk_card_rect(facts, i, j, y);
-                        let button = Rect::from_center_size(pos2(card.right() - 12.0 - TALK_CARD_BUTTON.x / 2.0, card.center().y), TALK_CARD_BUTTON);
-                        if talk_card_act(cited, facts).is_some() && button.top() >= TALK_TOP && button.bottom() <= talk_bottom(facts) {
-                            out.push(Item { action: Action::TalkCard(i, j), rect: button, look: Look::TalkCard(i, j) });
-                        }
-                    }
-                    y += talk_entry_height(facts, i);
-                }
-            }
             out
         }
         Sheet::Instances => {
@@ -2376,16 +2338,19 @@ pub fn videos_shown(scroll: f32) -> std::ops::Range<usize> {
 }
 
 /// Where the conversation is on the talking sheet, and how wide.
-const TALK_LEFT: f32 = 368.0;
-const TALK_TOP: f32 = 60.0;
-const TALK_WIDTH: f32 = 1024.0 - TALK_LEFT - 24.0;
+// N4N0's conversation in Social's right pane (batch 1202), above its composer.
+const TALK_LEFT: f32 = 344.0;
+const TALK_TOP: f32 = 74.0;
+const TALK_WIDTH: f32 = 1012.0 - TALK_LEFT - 26.0;
+/// Where it ends: the composer's bar is under it.
+pub(super) const TALK_FOOT: f32 = 498.0;
 /// The "doing" line above where Ask N4N0's page ends (REQUEST20 6).
 const TALK_DOING_HEIGHT: f32 = 40.0;
 /// A row of the action log.
 const TALK_LOG_ROW: f32 = 64.0;
 
 /// The most room the words of a question have on Ask N4N0's page, its head (48) and its foot with Yes and No (72) aside.
-const TALK_QUESTION_ROOM: f32 = 576.0 - 12.0 - TALK_TOP - 48.0 - 72.0;
+const TALK_QUESTION_ROOM: f32 = TALK_FOOT - 4.0 - TALK_TOP - 48.0 - 72.0;
 /// The fonts a question is written in, and a line's height in each: the first it fits in.
 const TALK_QUESTION_FONTS: [(f32, f32); 3] = [(17.0, 23.0), (14.0, 19.0), (12.0, 16.5)];
 
@@ -2446,7 +2411,7 @@ pub fn talk_question_fits(question: &str) -> bool {
 fn talk_question_card(facts: &Facts) -> Rect {
     let words = facts.talk_question.as_deref().map_or(23.0, |q| talk_question_font(q).map_or(TALK_QUESTION_ROOM, |(_, h)| h));
     let height = 48.0 + words + 72.0;
-    Rect::from_min_size(pos2(TALK_LEFT, 576.0 - 12.0 - height), vec2(TALK_WIDTH, height))
+    Rect::from_min_size(pos2(TALK_LEFT, TALK_FOOT - 4.0 - height), vec2(TALK_WIDTH, height))
 }
 
 /// Retry at the foot of Ask N4N0's page: its failure has its line above.
@@ -2459,19 +2424,60 @@ fn talk_retry(facts: &Facts) -> Option<&(u64, String, bool)> {
 }
 
 fn talk_retry_rect(_facts: &Facts) -> Rect {
-    Rect::from_min_size(pos2(TALK_LEFT, 576.0 - 8.0 - TALK_RETRY_HEIGHT), vec2(TALK_RETRY_WIDTH, TALK_RETRY_HEIGHT))
+    Rect::from_min_size(pos2(TALK_LEFT, TALK_FOOT - TALK_RETRY_HEIGHT), vec2(TALK_RETRY_WIDTH, TALK_RETRY_HEIGHT))
 }
 
-/// Where the conversation (or the log) ends: above the question, or the line of what is being done.
-fn talk_bottom(facts: &Facts) -> f32 {
+/// Where the conversation (or the log) ends: above the question, or the line of what is being done, over the composer.
+pub(super) fn talk_bottom(facts: &Facts) -> f32 {
     if facts.talk_question.is_some() {
         talk_question_card(facts).top() - 8.0
     } else if facts.talk_doing.is_some() {
-        576.0 - 8.0 - TALK_DOING_HEIGHT
+        TALK_FOOT - TALK_DOING_HEIGHT - 8.0
     } else if talk_retry(facts).is_some() {
         talk_retry_rect(facts).top() - 8.0
     } else {
-        576.0
+        TALK_FOOT
+    }
+}
+
+/// What N4N0's conversation in Social lays of the old Ask page (batch 1202: Enzo, "Merge the old assistant chat page of the overlay with
+/// the new assistant chat section in the socials page"): its question's Yes and No, Retry for a failed turn, and the buttons of the cards
+/// under the answers where they show (the conversation scrolls with [`social_sheet::talk_offset`]; the log has none). Its large
+/// microphone is the composer's, New conversation and Actions are in the conversation's head ([`social_sheet`]).
+pub(super) fn talk_items(facts: &Facts) -> Vec<Item> {
+    let mut out = Vec::new();
+    // Its question, answered with a press as well as by voice.
+    if facts.talk_question.is_some() && facts.talk_question_id.is_some() {
+        let card = talk_question_card(facts);
+        out.push(Item { action: Action::AskAnswer(true), rect: r(card.right() - 16.0 - 170.0, card.bottom() - 14.0 - 44.0, 170.0, 44.0), look: Look::AskAnswer(true) });
+        out.push(Item { action: Action::AskAnswer(false), rect: r(card.right() - 16.0 - 170.0 - 12.0 - 170.0, card.bottom() - 14.0 - 44.0, 170.0, 44.0), look: Look::AskAnswer(false) });
+    }
+    if let Some((_, _, can)) = talk_retry(facts) {
+        let action = if *can { Action::RetryTurn } else { Action::Idle };
+        out.push(Item { action, rect: talk_retry_rect(facts), look: Look::RetryTurn });
+    }
+    if !facts.talk_actions {
+        let mut y = TALK_TOP - social_sheet::talk_offset(facts);
+        for i in 0..facts.talk_lines.len() {
+            for (j, cited) in talk_cards(facts, i).iter().enumerate() {
+                let card = talk_card_rect(facts, i, j, y);
+                let button = Rect::from_center_size(pos2(card.right() - 12.0 - TALK_CARD_BUTTON.x / 2.0, card.center().y), TALK_CARD_BUTTON);
+                if talk_card_act(cited, facts).is_some() && button.top() >= TALK_TOP && button.bottom() <= talk_bottom(facts) {
+                    out.push(Item { action: Action::TalkCard(i, j), rect: button, look: Look::TalkCard(i, j) });
+                }
+            }
+            y += talk_entry_height(facts, i);
+        }
+    }
+    out
+}
+
+/// How far N4N0's conversation scrolls: the conversation with its cards and what is being heard, or the log of what it did.
+pub(super) fn n4n0_talk_max(facts: &Facts) -> f32 {
+    if facts.talk_actions {
+        (TALK_TOP + facts.talk_log.len() as f32 * (TALK_LOG_ROW + 8.0) + 8.0 - talk_bottom(facts)).max(0.0)
+    } else {
+        (TALK_TOP + (0..facts.talk_lines.len()).map(|i| talk_entry_height(facts, i)).sum::<f32>() + facts.talk_heard.as_deref().map_or(0.0, talk_line_height) + 8.0 - talk_bottom(facts)).max(0.0)
     }
 }
 
@@ -2569,16 +2575,14 @@ pub fn max_scroll(sheet: Sheet, facts: &Facts) -> f32 {
         Sheet::VideoHistory => history_sheet::max_scroll(facts),
         Sheet::AvatarGun => avatar_gun_sheet::max_scroll(&facts.avatar_gun),
         Sheet::PublicAvatars => public_avatars_sheet::max_scroll(&facts.public_avatars),
-        Sheet::Talk if facts.talk_actions => (TALK_TOP + facts.talk_log.len() as f32 * (TALK_LOG_ROW + 8.0) + 8.0 - talk_bottom(facts)).max(0.0),
-        Sheet::Talk => (TALK_TOP + (0..facts.talk_lines.len()).map(|i| talk_entry_height(facts, i)).sum::<f32>() + facts.talk_heard.as_deref().map_or(0.0, talk_line_height) + 8.0 - talk_bottom(facts)).max(0.0),
-        Sheet::Social => social_sheet::scroll_span(&facts.social).0,
+        Sheet::Social => social_sheet::scroll_span(facts).0,
         _ => 0.0,
     }
 }
 
 /// Whether a sheet's list scrolls by [`Facts::gallery_scroll`] (whether or not it is long enough to): what a trackpad stretches past its ends.
 pub fn scrolls(sheet: Sheet) -> bool {
-    matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars | Sheet::Talk | Sheet::Social)
+    matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars | Sheet::Social)
 }
 
 /// How long a sheet's list shows, in its page's units: what its give past an end is measured against (Apple's rubber band: the view's length).
@@ -2590,19 +2594,17 @@ pub fn list_length(sheet: Sheet, facts: &Facts) -> f32 {
         Sheet::VideoHistory => history_sheet::TOP,
         Sheet::AvatarGun => avatar_gun_sheet::TOP,
         Sheet::PublicAvatars => public_avatars_sheet::TOP,
-        Sheet::Talk => TALK_TOP,
-        Sheet::Social => return social_sheet::scroll_span(&facts.social).2.max(100.0),
+        Sheet::Social => return social_sheet::scroll_span(facts).2.max(100.0),
         _ => 0.0,
     };
-    let bottom = if sheet == Sheet::Talk { talk_bottom(facts) } else { 576.0 };
-    (bottom - top).max(100.0)
+    (576.0 - top).max(100.0)
 }
 
 /// The scroll bar of a sheet's list, when it has one: where its track starts, how long it is, how long its knob is.
 pub fn scroll_bar(sheet: Sheet, facts: &Facts) -> Option<(f32, f32, f32)> {
     let max = max_scroll(sheet, facts);
     if sheet == Sheet::Social {
-        let (_, top, track, _) = social_sheet::scroll_span(&facts.social);
+        let (_, top, track, _) = social_sheet::scroll_span(facts);
         return (max > 0.0).then(|| (top, track, (track * track / (track + max)).max(48.0)));
     }
     (max > 0.0).then(|| {
@@ -2612,7 +2614,6 @@ pub fn scroll_bar(sheet: Sheet, facts: &Facts) -> Option<(f32, f32, f32)> {
             Sheet::VideoHistory => history_sheet::TOP,
             Sheet::AvatarGun => avatar_gun_sheet::TOP,
             Sheet::PublicAvatars => public_avatars_sheet::TOP,
-            Sheet::Talk => TALK_TOP,
             _ => 8.0,
         };
         let track = 576.0 - top - 8.0;
@@ -3066,7 +3067,6 @@ fn sheet_how(facts: &Facts) -> Option<String> {
         Sheet::AvatarGun => tr(avatar_gun_sheet::HOW).to_string(),
         Sheet::PublicAvatars => tr(public_avatars_sheet::HOW).to_string(),
         Sheet::Social => tr("Press someone on the left, then write at the foot.").to_string(),
-        Sheet::Talk => tr("N4N0 answers aloud and here, in the conversation.").to_string(),
         Sheet::All => tr("Point at a tile to read what it does.").to_string(),
         _ => return None,
     })
@@ -3083,7 +3083,6 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::AvatarGun) => tr(avatar_gun_sheet::OPEN_WHY),
         Some(Sheet::PublicAvatars) => tr(public_avatars_sheet::OPEN_WHY),
         Some(Sheet::Social) => tr(social_sheet::OPEN_WHY),
-        Some(Sheet::Talk) => tr("Press the button, and ask N4N0 anything."),
         Some(Sheet::Settings) => tr("How these menus lie, move, sound and look."),
         Some(Sheet::Tracking) => tr("Less jitter, a little more lag, in milliseconds."),
         Some(Sheet::Mics) => tr("Speak: the one that moves is the one hearing you."),
@@ -3101,7 +3100,6 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
         Some(Sheet::Pictures) => (icons::IMAGES, tool_tint(Action::Pictures)),
         Some(Sheet::Instances) => (icons::CLOCK, tool_tint(Action::Page(Target::Instances))),
         Some(Sheet::Results | Sheet::VideoHistory) => (icons::YOUTUBE_LOGO, tool_tint(Action::Page(Target::YouTube))),
-        Some(Sheet::Talk) => (icons::MICROPHONE, look::label()),
         Some(Sheet::Settings) => (icons::GEAR_SIX, look::label()),
         Some(Sheet::Mics) => (icons::MICROPHONE, look::label()),
         Some(Sheet::Tracking) => (icons::VIRTUAL_REALITY, tool_tint(Action::Page(Target::Tracking))),
@@ -3688,9 +3686,6 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
         let line = track.left() - 62.0;
         p.line_segment([pos2(line, track.top() + 6.0), pos2(line, track.bottom() - 6.0)], Stroke::new(1.5, Color32::from_white_alpha(44)));
     }
-    if sheet == Sheet::Talk {
-        draw_conversation(p, facts);
-    }
     if sheet == Sheet::Settings {
         draw_settings(p, facts);
     }
@@ -3760,7 +3755,7 @@ fn draw_talk_foot(p: &Painter, facts: &Facts) {
         let words = if facts.talk_question_id.is_some() { tr("Or say yes or no") } else { "" };
         p.text(pos2(card.left() + 18.0, card.bottom() - 36.0), Align2::LEFT_CENTER, fit(p, words, &hint, card.width() - 36.0 - 2.0 * 170.0 - 12.0 - 12.0), hint, look::muted());
     } else if let Some(doing) = &facts.talk_doing {
-        let strip = Rect::from_min_size(pos2(TALK_LEFT, 576.0 - 8.0 - TALK_DOING_HEIGHT), vec2(TALK_WIDTH, TALK_DOING_HEIGHT));
+        let strip = Rect::from_min_size(pos2(TALK_LEFT, TALK_FOOT - TALK_DOING_HEIGHT), vec2(TALK_WIDTH, TALK_DOING_HEIGHT));
         p.rect_filled(strip, look::radius(strip.height() / 2.0), look::TILE);
         p.circle_filled(pos2(strip.left() + 22.0, strip.center().y), 6.0, look::accent());
         let font = look::font(16.5, weight::SEMIBOLD);
@@ -3771,9 +3766,9 @@ fn draw_talk_foot(p: &Painter, facts: &Facts) {
 
 /// What N4N0 did (REQUEST20 6): a row a line of the log, newest first, each with how it went.
 fn draw_talk_log(p: &Painter, facts: &Facts) {
-    let area = Rect::from_min_max(pos2(TALK_LEFT, TALK_TOP), pos2(1024.0 - 20.0, talk_bottom(facts)));
+    let area = Rect::from_min_max(pos2(TALK_LEFT, TALK_TOP), pos2(TALK_LEFT + TALK_WIDTH + 4.0, talk_bottom(facts)));
     let clip = p.with_clip_rect(area);
-    let mut y = TALK_TOP - facts.gallery_scroll;
+    let mut y = TALK_TOP - social_sheet::talk_offset(facts);
     for row in &facts.talk_log {
         if y + TALK_LOG_ROW >= TALK_TOP && y <= area.bottom() {
             let rect = Rect::from_min_size(pos2(TALK_LEFT, y), vec2(TALK_WIDTH, TALK_LOG_ROW));
@@ -3800,21 +3795,23 @@ fn draw_talk_log(p: &Painter, facts: &Facts) {
     }
 }
 
-/// The conversation with N4N0, newest at the foot, the person's lines to the right.
-fn draw_conversation(p: &Painter, facts: &Facts) {
-    text(p, pos2(TALK_LEFT + 2.0, 30.0), Align2::LEFT_CENTER, if facts.talk_actions { tr("What N4N0 did") } else { tr("Conversation") }, 20.0, weight::BOLD, look::label());
+/// The conversation with N4N0, newest at the foot, the person's lines to the right: in Social's right pane since batch 1202.
+pub(super) fn draw_conversation(p: &Painter, facts: &Facts) {
+    if facts.talk_actions {
+        text(p, pos2(TALK_LEFT + 2.0, TALK_TOP + 12.0), Align2::LEFT_CENTER, tr("What N4N0 did"), 17.0, weight::BOLD, look::muted());
+    }
     draw_talk_foot(p, facts);
     if facts.talk_actions {
         draw_talk_log(p, facts);
         return;
     }
-    let area = Rect::from_min_max(pos2(TALK_LEFT, TALK_TOP), pos2(1024.0 - 20.0, talk_bottom(facts)));
+    let area = Rect::from_min_max(pos2(TALK_LEFT, TALK_TOP), pos2(TALK_LEFT + TALK_WIDTH + 4.0, talk_bottom(facts)));
     if facts.talk_lines.is_empty() && facts.talk_heard.is_none() && facts.talk_question.is_none() {
         let (first, second) = match facts.talk {
             TalkNow::SignIn => (tr("Sign in first"), tr("N4N0 answers as your Orbiters account: sign in, then talk.")),
             TalkNow::Waiting | TalkNow::Listening(_) if facts.talk_auto => (tr("Go ahead"), tr("N4N0 hears when you start talking, and when you stop.")),
             TalkNow::Listening(_) => (tr("Go ahead"), tr("N4N0 is listening. Press the button again when you are done.")),
-            TalkNow::AssistantOff => (tr("The assistant is off"), tr("Turn it on with the button, or the switch on Ask N4N0's tile.")),
+            TalkNow::AssistantOff => (tr("The assistant is off"), tr("Turn it on with the microphone, or Assistant off at the top.")),
             _ => (tr("Nothing said yet"), tr("Press the button, and ask N4N0 anything.")),
         };
         text(p, pos2(TALK_LEFT + 2.0, TALK_TOP + 22.0), Align2::LEFT_CENTER, first, 27.0, weight::BOLD, look::label());
@@ -3832,10 +3829,10 @@ fn draw_conversation(p: &Painter, facts: &Facts) {
         return;
     }
     let clip = p.with_clip_rect(area);
-    let mut y = TALK_TOP - facts.gallery_scroll;
+    let mut y = TALK_TOP - social_sheet::talk_offset(facts);
     for (i, (person, line)) in facts.talk_lines.iter().enumerate() {
         let height = talk_entry_height(facts, i);
-        if y + height >= TALK_TOP && y <= 576.0 {
+        if y + height >= TALK_TOP && y <= area.bottom() {
             let wide = TALK_WIDTH * 0.86;
             let galley = clip.layout(line.clone(), look::font(17.0, weight::MEDIUM), look::label(), wide - 28.0);
             let size = galley.size() + vec2(28.0, 20.0);
@@ -4890,19 +4887,6 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             }
             p.text(pos2(left + 28.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
         }
-        Look::NewTalk => {
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), if hovered { look::TILE_HOVER } else { look::TILE });
-            let (words, font) = fitted(p, tr("New conversation"), 15.0, weight::SEMIBOLD, rect.width() - 24.0, 13.0);
-            p.text(rect.center(), Align2::CENTER_CENTER, words, font, look::label());
-        }
-        Look::TalkActions => {
-            let on = facts.talk_actions;
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), if on { theme::alpha(look::accent(), 0.2) } else if hovered { look::TILE_HOVER } else { look::TILE });
-            let words = if on { tr("Conversation").to_string() } else { tr!("Actions ({count})", count = facts.talk_log.len()) };
-            widgets::icon(p, pos2(rect.left() + 22.0, rect.center().y), if on { icons::CHAT_TEARDROP_TEXT } else { icons::LIST }, 18.0, if on { look::accent() } else { look::muted() });
-            let (words, font) = fitted(p, &words, 15.0, weight::SEMIBOLD, rect.width() - 50.0, 13.0);
-            p.text(pos2(rect.left() + 38.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
-        }
         Look::RetryTurn => {
             let (label, can) = facts.talk_retry.as_ref().map(|(_, l, c)| (l.as_str(), *c)).unwrap_or(("", false));
             let fill = if !can { look::TILE } else if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else { look::accent() };
@@ -4931,13 +4915,11 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             p.text(pos2(left + 26.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
         }
         Look::TalkButton => {
-            // Clear as day: the one thing on this page that changes with whether N4N0 hears you.
-            let center = pos2(rect.center().x, rect.top() + 170.0);
-            let radius = 118.0;
+            // Ask N4N0's page's large microphone (batch 1202: the composer's prominent control on N4N0's conversation in Social): its
+            // state in words beside it, green while it hears you, a press or a hold as before ([`Action::TalkToggle`]).
             let rest = if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE };
             let (fill, ink, first, second): (Color32, Color32, &str, &str) = match facts.talk {
-                // Green is for when it hears you, and for nothing else on this page.
-                TalkNow::Ready => (rest, look::label(), tr("Press to talk"), tr("Press again when you are done")),
+                TalkNow::Ready => (theme::mix(rest, look::accent(), 0.16), look::label(), tr("Press to talk"), tr("Press again when you are done")),
                 TalkNow::Waiting => (rest, look::accent(), tr("Listening for you"), tr("Just start talking")),
                 TalkNow::Listening(_) if facts.talk_auto => (look::accent(), look::on_accent(), tr("I hear you"), tr("It stops when you do")),
                 TalkNow::Listening(_) => (look::accent(), look::on_accent(), tr("Listening"), tr("Press when you are done")),
@@ -4947,30 +4929,19 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 TalkNow::SignIn => (rest, look::label(), tr("Sign in to Orbiters"), tr("N4N0 answers as your account")),
                 TalkNow::Failed => (rest, theme::WARN, tr("The microphone stopped"), tr("Press to try again")),
                 TalkNow::Off(why) => (look::TILE, theme::fg_4(), tr("Not available"), tr(why)),
-                // Switched off by the person: one press turns it on again, said plainly (never a button that does nothing).
                 TalkNow::AssistantOff => (rest, look::muted(), tr("Assistant off"), tr("Press to turn it on")),
             };
-            // How it listens, always in sight, over the button: by itself, or by the button (F24).
-            if !matches!(facts.talk, TalkNow::SignIn | TalkNow::Off(_) | TalkNow::AssistantOff) {
-                let (glyph, words) = if facts.talk_auto { (icons::WAVEFORM, tr("Hands-free")) } else { (icons::CIRCLE, tr("By the button")) };
-                let font = look::font(16.0, weight::SEMIBOLD);
-                let wide = p.layout_no_wrap(words.to_string(), font.clone(), look::label()).size().x.min(rect.width() - 70.0);
-                let chip = Rect::from_center_size(pos2(rect.center().x, rect.top() + 18.0), vec2(wide + 52.0, 34.0));
-                p.rect_filled(chip, look::radius(17.0), if facts.talk_auto { theme::alpha(look::accent(), 0.18) } else { look::TILE });
-                widgets::icon(p, pos2(chip.left() + 20.0, chip.center().y), glyph, 18.0, if facts.talk_auto { look::accent() } else { look::muted() });
-                p.text(pos2(chip.left() + 36.0, chip.center().y), Align2::LEFT_CENTER, fit(p, words, &font, wide), font, look::label());
-            }
+            let radius = look::radius(rect.height() / 2.0);
             if let TalkNow::Listening(level) = facts.talk {
-                p.circle_filled(center, radius + 12.0 + level.clamp(0.0, 1.0) * 28.0, theme::alpha(look::accent(), 0.22));
+                p.rect_filled(rect.expand(3.0 + level.clamp(0.0, 1.0) * 6.0), look::radius(rect.height() / 2.0 + 6.0), theme::alpha(look::accent(), 0.22));
             }
-            p.circle_filled(center, radius, fill);
+            p.rect_filled(rect, radius, fill);
             match facts.talk {
                 TalkNow::Ready | TalkNow::SignIn | TalkNow::Failed | TalkNow::AssistantOff => {
-                    p.circle_stroke(center, radius, Stroke::new(3.0, Color32::from_white_alpha(if hovered { 110 } else { 54 })));
+                    p.rect_stroke(rect, radius, Stroke::new(2.0, Color32::from_white_alpha(if hovered { 110 } else { 54 })), egui::StrokeKind::Inside);
                 }
-                // Hands-free and waiting: a green ring, the microphone open.
                 TalkNow::Waiting => {
-                    p.circle_stroke(center, radius, Stroke::new(4.0, look::accent()));
+                    p.rect_stroke(rect, radius, Stroke::new(2.5, look::accent()), egui::StrokeKind::Inside);
                 }
                 _ => {}
             }
@@ -4980,30 +4951,18 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 TalkNow::Failed => icons::WARNING,
                 _ => icons::MICROPHONE,
             };
-            widgets::icon(p, center, glyph, 96.0, ink);
+            let c = pos2(rect.left() + rect.height() / 2.0 + 2.0, rect.center().y);
+            widgets::icon(p, c, glyph, rect.height() * 0.5, ink);
             if facts.talk == TalkNow::AssistantOff {
-                p.line_segment([center + vec2(-40.0, -40.0), center + vec2(40.0, 40.0)], Stroke::new(7.0, ink));
+                p.line_segment([c + vec2(-9.0, -9.0), c + vec2(9.0, 9.0)], Stroke::new(2.5, ink));
             }
-            let y = center.y + radius + 48.0;
-            let color = if matches!(facts.talk, TalkNow::Listening(_) | TalkNow::Waiting) { look::accent() } else { look::label() };
-            let big = look::font(30.0, weight::BOLD);
-            p.text(pos2(rect.center().x, y), Align2::CENTER_CENTER, fit(p, first, &big, rect.width() - 8.0), big, color);
-            let font = look::font(17.5, weight::MEDIUM);
-            p.text(pos2(rect.center().x, y + 34.0), Align2::CENTER_CENTER, fit(p, second, &font, rect.width() - 8.0), font.clone(), look::muted());
-            // What a press does here, when it is not plain: the way out of signed out, back to by the button, again after a failure.
-            let third = match facts.talk {
-                TalkNow::SignIn if facts.talk_signing_in => Some(tr("Finish in your browser, on your computer")),
-                TalkNow::SignIn => Some(tr("Press: your browser opens on your computer")),
-                TalkNow::Waiting => Some(tr("Or press to talk with the button")),
-                TalkNow::AssistantOff => Some(tr("Nothing listens, nothing is sent")),
-                _ => None,
-            };
-            if let Some(third) = third {
-                p.text(pos2(rect.center().x, y + 62.0), Align2::CENTER_CENTER, fit(p, third, &font, rect.width() - 8.0), font.clone(), if matches!(facts.talk, TalkNow::SignIn) { look::accent() } else { look::muted() });
-            } else if let Some(word) = &facts.wake_word {
-                let font = look::font(17.5, weight::MEDIUM);
-                p.text(pos2(rect.center().x, y + 62.0), Align2::CENTER_CENTER, fit(p, &tr!("You can also say \u{201c}{word}\u{201d}", word = word), &font, rect.width() - 8.0), font, look::muted());
-            }
+            let x = rect.left() + rect.height() + 6.0;
+            let room = rect.right() - x - 12.0;
+            let big = look::font(15.5, weight::BOLD);
+            p.text(pos2(x, rect.center().y - 8.0), Align2::LEFT_CENTER, fit(p, first, &big, room), big, ink);
+            let small = look::font(12.0, weight::MEDIUM);
+            let quiet = if matches!(facts.talk, TalkNow::Listening(_)) { ink } else { look::muted() };
+            p.text(pos2(x, rect.center().y + 10.0), Align2::LEFT_CENTER, fit(p, second, &small, room), small, quiet);
         }
         Look::Heading(name) => {
             text(p, pos2(rect.left() + 2.0, rect.center().y), Align2::LEFT_CENTER, name, 16.0, weight::BOLD, look::label());
@@ -6490,6 +6449,24 @@ pub fn apply_mask(rgba: &mut [u8], mask: &[u8], size: [u32; 2], within: [u32; 4]
     }
 }
 
+/// Under N4N0's conversation, over its composer (batch 1202, from the old Ask page's button): how it listens, and what a press does
+/// when it is not plain, or the word that wakes it.
+pub(super) fn talk_hint(facts: &Facts) -> String {
+    let third = match facts.talk {
+        TalkNow::SignIn if facts.talk_signing_in => Some(tr("Finish in your browser, on your computer").to_string()),
+        TalkNow::SignIn => Some(tr("Press: your browser opens on your computer").to_string()),
+        TalkNow::Waiting => Some(tr("Or press to talk with the button").to_string()),
+        TalkNow::AssistantOff => Some(tr("Nothing listens, nothing is sent").to_string()),
+        _ => facts.wake_word.as_ref().map(|word| tr!("You can also say \u{201c}{word}\u{201d}", word = word)),
+    };
+    let how = if matches!(facts.talk, TalkNow::SignIn | TalkNow::Off(_) | TalkNow::AssistantOff) { None } else if facts.talk_auto { Some(tr("Hands-free")) } else { Some(tr("By the button")) };
+    match (how, third) {
+        (Some(how), Some(third)) => format!("{how} \u{b7} {third}"),
+        (Some(how), None) => how.to_string(),
+        (None, Some(third)) => third,
+        (None, None) => String::new(),
+    }
+}
 #[cfg(test)]
 mod tests {
     /// Round 17's judges: an opaque black box round the desktop wheel's rounded caption. What is painted for the caption is the rounded pill and nothing else: its
@@ -6955,7 +6932,7 @@ mod tests {
         use orbiters_i18n::{in_language, Language};
         let pages: Vec<(Sheet, &str)> = vec![
             (Sheet::Worlds, "Worlds"), (Sheet::Results, "YouTube"), (Sheet::Menu, "YouTube"), (Sheet::Instances, "Instances"), (Sheet::Pictures, "Pictures"),
-            (Sheet::Talk, "Ask N4N0"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "Smooth tracking"), (Sheet::Mics, "Microphones"), (Sheet::Booster, "Boost FPS"),
+            (Sheet::Social, "Ask N4N0"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "Smooth tracking"), (Sheet::Mics, "Microphones"), (Sheet::Booster, "Boost FPS"),
             (Sheet::Menu, "Saved looks"), (Sheet::Menu, "QR code"), (Sheet::VideoHistory, "Video history"), (Sheet::AvatarGun, "Avatar gun"),
         ];
         let size = Zone::SheetBack.units().size();
@@ -7220,7 +7197,7 @@ mod tests {
             (Sheet::Pictures, vr.clone()),
             (Sheet::Instances, Facts { worlds_visited: visits, ..vr.clone() }),
             (Sheet::Results, Facts { videos, ..vr.clone() }),
-            (Sheet::Talk, vr.clone()),
+            (Sheet::Social, vr.clone()),
         ];
         for (sheet, facts) in sheets {
             let mut smallest = (f32::MAX, String::new());
@@ -7345,13 +7322,13 @@ mod tests {
             Cited::Picture { path: "C:/Pictures/VRChat_1.png".into(), world: "Rooftop Bar".into(), taken: 1 },
         ];
         let base = Facts {
-            sheet: Some(Sheet::Talk),
+            sheet: Some(Sheet::Social),
             talk_lines: vec![(true, "good map".into()), (false, "Try Sunset Chill House.".into())],
             talk_refs: vec![Vec::new(), refs],
             talk_worlds: true,
             ..facts()
         };
-        let cards = |f: &Facts| sheet_items(Sheet::Talk, f).into_iter().filter(|i| matches!(i.action, Action::TalkCard(..))).collect::<Vec<_>>();
+        let cards = |f: &Facts| sheet_items(Sheet::Social, f).into_iter().filter(|i| matches!(i.action, Action::TalkCard(..))).collect::<Vec<_>>();
         let shown = cards(&base);
         assert_eq!(shown.iter().map(|i| i.action).collect::<Vec<_>>(), [Action::TalkCard(1, 0), Action::TalkCard(1, 1), Action::TalkCard(1, 2)], "no button for the picture");
         for i in &shown {
@@ -7364,7 +7341,7 @@ mod tests {
         assert!(!card(&signed, 0) && card(&signed, 2));
         // The cards make the conversation longer: it scrolls, and what scrolled away has no button.
         let long = Facts { talk_lines: [base.talk_lines.clone(), (0..10).map(|i| (i % 2 == 0, "A sentence of a fair length said here. ".repeat(3))).collect()].concat(), ..base.clone() };
-        assert!(max_scroll(Sheet::Talk, &long) > max_scroll(Sheet::Talk, &Facts { talk_refs: Vec::new(), ..long.clone() }));
+        assert!(social_sheet::talk_max(&long) > social_sheet::talk_max(&Facts { talk_refs: Vec::new(), ..long.clone() }));
         assert!(cards(&Facts { gallery_scroll: 2000.0, ..long }).is_empty());
         // The log shows no cards.
         assert!(cards(&Facts { talk_actions: true, ..base }).is_empty());
@@ -7372,23 +7349,23 @@ mod tests {
 
     #[test]
     fn the_talking_page_has_one_button_says_where_it_stands_and_scrolls_its_conversation() {
-        let items = sheet_items(Sheet::Talk, &facts());
+        let items = sheet_items(Sheet::Social, &facts());
         assert_eq!(items.iter().filter(|i| i.action == Action::TalkToggle).count(), 1);
         assert!(!items.iter().any(|i| i.action == Action::NewConversation), "nothing to start over yet");
         let listening = Facts { talk: TalkNow::Listening(0.5), ..facts() };
         assert_eq!(caption(Action::TalkToggle, &listening).unwrap().0, "Listening");
         assert_ne!(caption(Action::TalkToggle, &facts()).unwrap().0, "Listening");
         let talked = Facts { talk_lines: (0..40).map(|i| (i % 2 == 0, "A sentence of a fair length said here. ".repeat(3))).collect(), ..facts() };
-        assert!(sheet_items(Sheet::Talk, &talked).iter().any(|i| i.action == Action::NewConversation));
-        assert!(max_scroll(Sheet::Talk, &talked) > 1000.0);
-        assert_eq!(max_scroll(Sheet::Talk, &Facts { talk_lines: vec![(true, "Hello".into())], ..facts() }), 0.0);
+        assert!(sheet_items(Sheet::Social, &talked).iter().any(|i| i.action == Action::NewConversation));
+        assert!(social_sheet::talk_max(&talked) > 1000.0);
+        assert_eq!(social_sheet::talk_max(&Facts { talk_lines: vec![(true, "Hello".into())], ..facts() }), 0.0);
     }
 
     /// Request23: Retry at the foot of the page for a failed turn, disabled while it waits, giving way to a question.
     #[test]
     fn the_ask_page_retries_a_failed_turn() {
         let failed = |can: bool| Facts { talk_retry: Some((9, if can { "Retry".into() } else { "Retry in 25 s".into() }, can)), talk_lines: vec![(true, "put me in orange".into())], ..facts() };
-        let item = |f: &Facts| sheet_items(Sheet::Talk, f).into_iter().find(|i| i.look == Look::RetryTurn);
+        let item = |f: &Facts| sheet_items(Sheet::Social, f).into_iter().find(|i| i.look == Look::RetryTurn);
         assert!(item(&facts()).is_none());
         let shown = item(&failed(true)).unwrap();
         assert_eq!(shown.action, Action::RetryTurn);
@@ -7405,7 +7382,7 @@ mod tests {
     #[test]
     fn the_ask_page_answers_and_lists_what_n4n0_did() {
         let asked = Facts { talk_question: Some("N4N0 will do this if you say yes: Boop \"Sam\". Say yes to do it.".into()), talk_question_id: Some(1), ..facts() };
-        let items = sheet_items(Sheet::Talk, &asked);
+        let items = sheet_items(Sheet::Social, &asked);
         let rect = |a: Action| items.iter().find(|i| i.action == a).map(|i| i.rect).unwrap_or_else(|| panic!("{a:?}"));
         let (yes, no) = (rect(Action::AskAnswer(true)), rect(Action::AskAnswer(false)));
         assert!(!yes.intersects(no) && no.right() < yes.left(), "No, then Yes, apart");
@@ -7414,14 +7391,14 @@ mod tests {
         assert!(talk_question_card(&asked).contains_rect(yes) && talk_question_card(&asked).contains_rect(no));
         // Verify4-r21 P6: what does not fit whole is not answered there; a bio does, in any of its letters.
         let unanswered = Facts { talk_question_id: None, ..asked.clone() };
-        assert!(!sheet_items(Sheet::Talk, &unanswered).iter().any(|i| matches!(i.action, Action::AskAnswer(_))));
+        assert!(!sheet_items(Sheet::Social, &unanswered).iter().any(|i| matches!(i.action, Action::AskAnswer(_))));
         for bio in ["word ".repeat(102), "W".repeat(512), "字".repeat(512), "é".repeat(512)] {
             assert!(talk_question_fits(&format!("N4N0 will do this if you say yes: Set your VRChat bio to \"{bio}\". Say yes to do it.")), "{bio}");
         }
         assert!(!talk_question_fits(&"many words ".repeat(400)));
         // And all of it is painted inside its card.
         for question in ["W".repeat(512), "wide WORDS and narrow ones ".repeat(22), "字".repeat(512), "a-b ".repeat(128)] {
-            let facts = Facts { sheet: Some(Sheet::Talk), talk_question: Some(question.clone()), talk_question_id: Some(1), ..facts() };
+            let facts = Facts { sheet: Some(Sheet::Social), talk_question: Some(question.clone()), talk_question_id: Some(1), ..facts() };
             let card = talk_question_card(&facts);
             let (_, height) = talk_question_font(&question).unwrap();
             assert!(card.top() >= TALK_TOP - 0.5 && height <= TALK_QUESTION_ROOM, "{question}");
@@ -7429,23 +7406,23 @@ mod tests {
         // A long question has room: its card grows, its buttons stay on the page.
         let long = Facts { talk_question: Some("N4N0 will do this if you say yes: Boop \"Sam\"; Set your VRChat status to Busy; Set your VRChat status text to \"brb, food\". Say yes to do them.".into()), ..facts() };
         assert!(talk_question_card(&long).height() > talk_question_card(&asked).height());
-        assert!(sheet_items(Sheet::Talk, &long).iter().all(|i| i.rect.top() >= 0.0 && i.rect.bottom() <= 576.0));
+        assert!(sheet_items(Sheet::Social, &long).iter().all(|i| i.rect.top() >= 0.0 && i.rect.bottom() <= 576.0));
         assert!(caption(Action::AskAnswer(true), &asked).is_some() && caption(Action::AskAnswer(false), &asked).is_some());
         // Nothing asked: no buttons; nothing done: no Actions.
-        assert!(!sheet_items(Sheet::Talk, &facts()).iter().any(|i| matches!(i.action, Action::AskAnswer(_) | Action::TalkActions)));
+        assert!(!sheet_items(Sheet::Social, &facts()).iter().any(|i| matches!(i.action, Action::AskAnswer(_) | Action::TalkActions)));
         let logged = Facts { talk_log: (0..20).map(|i| TalkLogRow { said: format!("Action {i}"), ..Default::default() }).collect(), ..facts() };
-        let chip = sheet_items(Sheet::Talk, &logged).into_iter().find(|i| i.action == Action::TalkActions).expect("Actions").rect;
+        let chip = sheet_items(Sheet::Social, &logged).into_iter().find(|i| i.action == Action::TalkActions).expect("Actions").rect;
         assert!(chip.top() >= 0.0 && chip.right() <= 1024.0);
         // With a conversation too, Actions sits beside New conversation, never over it.
         let both = Facts { talk_lines: vec![(true, "Hi".into())], ..logged.clone() };
-        let items = sheet_items(Sheet::Talk, &both);
+        let items = sheet_items(Sheet::Social, &both);
         let new = items.iter().find(|i| i.action == Action::NewConversation).unwrap().rect;
         let actions = items.iter().find(|i| i.action == Action::TalkActions).unwrap().rect;
         assert!(!new.intersects(actions));
-        assert!(max_scroll(Sheet::Talk, &Facts { talk_actions: true, ..logged.clone() }) > 500.0, "the log scrolls");
+        assert!(social_sheet::talk_max(&Facts { talk_actions: true, ..logged.clone() }) > 500.0, "the log scrolls");
         // The question leaves the conversation less room, never under it.
         let long = Facts { talk_lines: (0..40).map(|i| (i % 2 == 0, "A sentence of a fair length said here. ".repeat(3))).collect(), ..facts() };
-        assert!(max_scroll(Sheet::Talk, &Facts { talk_question: asked.talk_question.clone(), ..long.clone() }) > max_scroll(Sheet::Talk, &long));
+        assert!(social_sheet::talk_max(&Facts { talk_question: asked.talk_question.clone(), ..long.clone() }) > social_sheet::talk_max(&long));
     }
 
     /// When N4N0 speaks it shows, wherever the person is in these menus.
@@ -7581,7 +7558,7 @@ mod tests {
         let idle = facts();
         let recording = Facts { recording: true, recording_seconds: Some(42), capture_busy: true, ..facts() };
         let stopping = Facts { rec_stopping: true, capture_busy: true, ..facts() };
-        let sheets = [Sheet::All, Sheet::Pictures, Sheet::Menu, Sheet::Worlds, Sheet::Instances, Sheet::Results, Sheet::Talk, Sheet::Settings, Sheet::Tracking, Sheet::Mics, Sheet::Booster, Sheet::Translate];
+        let sheets = [Sheet::All, Sheet::Pictures, Sheet::Menu, Sheet::Worlds, Sheet::Instances, Sheet::Results, Sheet::Social, Sheet::Settings, Sheet::Tracking, Sheet::Mics, Sheet::Booster, Sheet::Translate];
         let every = |facts: &Facts| -> Vec<(String, Action)> {
             let mut out = Vec::new();
             let zones = Zone::WHEEL.iter().chain(&Zone::QUICK_MENU).chain(&Zone::CAMERA).chain(&[Zone::QmStrip, Zone::WheelHide]);
@@ -7764,7 +7741,7 @@ mod tests {
                             (Sheet::Worlds, "Worlds in 3D"),
                             (Sheet::Pictures, "Pictures"),
                             (Sheet::Instances, "Instances"),
-                            (Sheet::Talk, "Ask N4N0"),
+                            (Sheet::Social, "Ask N4N0"),
                             (Sheet::Results, "YouTube"),
                             (Sheet::Menu, "Saved looks"),
                             (Sheet::Menu, "World feedback"),
@@ -7835,7 +7812,7 @@ mod tests {
                 match home {
                     Some(item) if !item.rect.expand(SLACK).contains_rect(ink) => failures.push(format!("{scene}: {text:?} at {ink:?} out of its {:?} {:?}", item.look, item.rect)),
                     // A control's words are whole: it is as wide as they are, or they are said shorter.
-                    Some(item) if text.ends_with('\u{2026}') && matches!(item.look, Look::HeadTab { .. } | Look::HideView | Look::SmallView | Look::PeekWord | Look::PlayingLink { .. } | Look::VideoCopy(_) | Look::VideoDrop | Look::Small { .. } | Look::NewTalk | Look::Heading(_)) => {
+                    Some(item) if text.ends_with('\u{2026}') && matches!(item.look, Look::HeadTab { .. } | Look::HideView | Look::SmallView | Look::PeekWord | Look::PlayingLink { .. } | Look::VideoCopy(_) | Look::VideoDrop | Look::Small { .. } | Look::SocialButton(_) | Look::Heading(_)) => {
                         failures.push(format!("{scene}: {text:?} cut on its {:?}", item.look))
                     }
                     Some(_) => {}

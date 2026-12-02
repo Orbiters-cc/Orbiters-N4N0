@@ -3546,7 +3546,7 @@ mod tests {
             Up::Page(Sheet::Pictures),
             Up::Page(Sheet::Instances),
             Up::Page(Sheet::Menu),
-            Up::Page(Sheet::Talk),
+            Up::Page(Sheet::Social),
             Up::Page(Sheet::Settings),
             Up::Wheel,
             Up::WheelPage,

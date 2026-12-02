@@ -30,11 +30,6 @@ pub const MESSAGE_MOST: usize = 64;
 /// What N4N0 is asked in one go, at most.
 pub const ASK_MOST: usize = 500;
 
-/// Pictures joined to an invite or a request (Enzo, 2026-12-02; VRChat carries one with them for VRChat Plus members). The picking, the
-/// VRChat Plus check, the resize and the upload on Send are the window's composer's shared piece (stream `b1201/d3`), not landed when this
-/// was made: until it is, the button shows and says so, and nothing is picked. Wiring it: set this from that piece's "can attach" (VRChat
-/// Plus known and on), and in `Panels::social_send_draft` hand [`SocialState::attached`]'s file to its send with the message.
-pub const PICTURES_IN_MESSAGES: bool = false;
 
 const LIST_X: f32 = 12.0;
 const LIST_W: f32 = 290.0;
@@ -195,7 +190,7 @@ pub struct SocialState {
     pub scroll_on: SocialList,
     pub list_scroll: f32,
     pub talk_from_end: f32,
-    /// The picture joined to the message: its file and name ([`PICTURES_IN_MESSAGES`]).
+    /// The picture joined to the message (VRChat Plus): its file and name.
     pub attached: Option<(std::path::PathBuf, String)>,
 }
 
@@ -395,7 +390,9 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
             f.can_invite = f.friend && signed && inside;
             f.can_write = f.friend && signed && (!state.with_invite || inside);
             f.can_dictate = f.friend && assistant;
-            f.can_attach = PICTURES_IN_MESSAGES && f.can_write;
+            // A picture with an invite or a request (Enzo, 2026-12-02): VRChat carries one for VRChat Plus members; the window's
+            // composer's sending (`Action::InviteWithPicture`, `controller::invite_picture`) makes it ready and sends it on Send only.
+            f.can_attach = f.friend && signed && snap.launcher.me.as_ref().is_some_and(|me| me.look.supporter);
             f.busy = state.sending.as_ref().is_some_and(|s| s.0 == id);
             f.said = state.said.as_ref().filter(|s| s.0 == id && s.3.elapsed() < std::time::Duration::from_secs(8)).map(|s| (s.1, s.2.clone()));
             let thread = snap.social.threads.get(&id).cloned().unwrap_or_default();
@@ -771,7 +768,7 @@ pub fn items(facts: &Facts) -> Vec<Item> {
         } else {
             out.push(Item { action: if f.can_dictate && !f.busy { Action::SocialMic } else { Action::Idle }, rect: mic, look: Look::SocialMic });
         }
-        let can_send = f.can_write && !f.busy && !f.draft.trim().is_empty();
+        let can_send = f.can_write && !f.busy && (!f.draft.trim().is_empty() || (f.attached.is_some() && f.open != SocialKey::N4n0));
         out.push(Item { action: if can_send { Action::SocialSend } else { Action::Idle }, rect: send, look: Look::SocialSend });
         if f.keys {
             out.extend(keys(f.keyboard).into_iter().map(|(action, rect, look)| Item { action, rect, look }));
@@ -1151,7 +1148,6 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::SocialMic => (tr("Speak your message").into(), tr("N4N0 listens and writes what you say in the field.").into()),
         Action::SocialInstances(_) => (tr("Instances").into(), tr!("Where {name} was, from what this computer saw.", name = name)),
         Action::SocialWith(_) => (tr("What a message goes with").into(), tr("An invite request, or an invite into your instance.").into()),
-        Action::SocialAttach if !PICTURES_IN_MESSAGES => (tr("Join a picture").into(), tr("Not available yet: pictures in messages come in a next version.").into()),
         Action::SocialAttach if !f.can_attach => (tr("Join a picture").into(), tr("For VRChat Plus members, with an invite or an invite request.").into()),
         Action::SocialAttach => (tr("Join a picture").into(), tr("One of your pictures goes with the invite or the request.").into()),
         Action::SocialDetach => (tr("Take the picture off").into(), String::new()),

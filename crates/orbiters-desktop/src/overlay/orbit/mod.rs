@@ -4344,7 +4344,7 @@ impl Panels {
                 }
                 self.dirty_takeover();
             }
-            // A picture for the message: the Pictures sheet to pick one, while pictures can go with messages ([`panels::social_sheet::PICTURES_IN_MESSAGES`]).
+            // A picture for the message (VRChat Plus): the Pictures sheet to pick one; pressed without VRChat Plus it does nothing (its caption says why).
             Action::SocialAttach => {
                 if self.action_facts().social.can_attach {
                     self.social_picking = true;
@@ -5328,7 +5328,8 @@ impl Panels {
     /// VRChat took it ([`Self::serve_social`]), so that nothing typed is lost to a refusal.
     fn social_send_draft(&mut self, snap: &Snapshot) {
         let text = self.social.draft.trim().to_string();
-        if text.is_empty() {
+        let picture = self.social.attached.as_ref().map(|(path, _)| path.clone()).filter(|_| matches!(self.social.open, panels::SocialKey::Person(_)));
+        if text.is_empty() && picture.is_none() {
             return;
         }
         match self.social.open {
@@ -5340,8 +5341,10 @@ impl Panels {
             panels::SocialKey::Person(_) => {
                 let Some(to) = self.social_person(snap) else { return };
                 let text: String = text.chars().take(panels::social_sheet::MESSAGE_MOST).collect();
-                // (A picture joined goes with it once the window's composer's sending is here: `PICTURES_IN_MESSAGES`.)
-                let action = if self.social.with_invite {
+                // A picture joined goes with it (VRChat Plus): made ready and sent on this press only, as the window's composer does.
+                let action = if let Some(picture) = picture {
+                    orbiters_core::launcher::Action::InviteWithPicture { to: to.clone(), invite: self.social.with_invite, message: (!text.is_empty()).then_some(text), picture }
+                } else if self.social.with_invite {
                     orbiters_core::launcher::Action::Invite { to: to.clone(), message: Some(text) }
                 } else {
                     orbiters_core::launcher::Action::RequestInviteSaying { to: to.clone(), message: text }

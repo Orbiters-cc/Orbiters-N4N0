@@ -49,6 +49,8 @@ struct Open {
     tiles: HashMap<usize, Rect>,
     /// Reconstruct again's question, over the page ([`super::reconstruct_again`]).
     again: Option<super::reconstruct_again::Ask>,
+    /// What VRC Search knows of it, and worlds like it (batch 1202 round 2).
+    vrc: super::world_vrc_search::VrcWorld,
 }
 
 #[derive(Default)]
@@ -218,7 +220,24 @@ impl State {
             viewer_serial: 0,
             tiles: HashMap::new(),
             again: None,
+            vrc: Default::default(),
         });
+    }
+
+    /// Screenshots: VRC Search's part of the open world's page, invented; with no visited world on this computer, an
+    /// invented one opened first.
+    pub fn stage_vrc_search(&mut self, ctx: &egui::Context) {
+        if self.open.is_none() {
+            let id = "wrld_00000000-0000-4000-8000-0000000000aa".to_string();
+            let made_up = VisitedWorld { id: id.clone(), name: "Rainy Window Café".into(), last: now_secs(), visits: 4, shots: Vec::new(), layers: HashMap::new(), sessions: Vec::new() }; // i18n: not shown (screenshots' made-up world)
+            self.worlds.get_or_insert_with(Vec::new).push(Arc::new(made_up));
+            self.shown = None;
+            self.open(ctx, id, Rect::from_min_size(pos2(264.0, 152.0), vec2(300.0, 169.0)));
+        }
+        if let Some(o) = self.open.as_mut() {
+            let id = o.id.clone();
+            o.vrc.stage(&id);
+        }
     }
 }
 
@@ -914,6 +933,20 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
                 }
                 ui.add_space(32.0);
 
+                // What VRC Search knows of it, and worlds like it: a public world only.
+                if (!matches!(info, Some(Info::Unlisted)) || o.vrc.staged()) && orbiters_core::vrc_search::is_world_id(&world.id) {
+                    let mut vu = ui.new_child(UiBuilder::new().max_rect(ui.available_rect_before_wrap().translate(vec2(0.0, dy))).id_salt("world-vrc-search"));
+                    vu.multiply_opacity(content);
+                    vu.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    if let Some(super::world_vrc_search::Act::Url(url)) = o.vrc.show(&mut vu, &world.id, server(cx), w, state.pictures.as_mut()) {
+                        let r = crate::controller::open_url(&url);
+                        cx.run(&ctx, r);
+                    }
+                    let used = vu.min_rect().height();
+                    ui.allocate_exact_size(vec2(w, used), Sense::hover());
+                    ui.add_space(32.0);
+                }
+
                 // 3D preview: the sessions recorded here.
                 let (title_r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
                 let preview_sub = match sharing.mine.and_then(|m| m.preview.as_ref()) {
@@ -1120,7 +1153,7 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
 }
 
 /// 1 234 → "1.2K", 668 000 000 → "668M".
-fn compact(n: u64) -> String {
+pub(super) fn compact(n: u64) -> String {
     let f = n as f64;
     match n {
         0..1_000 => n.to_string(),

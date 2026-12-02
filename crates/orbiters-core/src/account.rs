@@ -795,7 +795,7 @@ fn error(status: u16, body: &str) -> ApiError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// CORE-19: a file that arrives slowly but steadily is not cut by the time every API call has (here 1 s for the
@@ -854,7 +854,7 @@ mod tests {
     }
 
     /// One answer each from a server on this computer, and what was asked of it.
-    fn serve(answers: Vec<(&'static str, &'static str)>) -> (Api, std::thread::JoinHandle<Vec<String>>) {
+    pub(crate) fn serve(answers: Vec<(&'static str, &'static str)>) -> (Api, std::thread::JoinHandle<Vec<String>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}/", listener.local_addr().unwrap());

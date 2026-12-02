@@ -233,7 +233,7 @@ fn list_of(intent: &Intent) -> Option<&'static str> {
     Some(match intent {
         Intent::YoutubeSearch { .. } | Intent::YoutubeWatch { .. } | Intent::YoutubeCopy { .. } | Intent::YoutubeDrop { .. } => "youtube",
         Intent::VideoHistory | Intent::HistoryCopy { .. } | Intent::HistoryDrop { .. } => "video_history",
-        Intent::WorldSearch { .. } | Intent::WorldPage { index: Some(_) } | Intent::GoToWorld { .. } | Intent::CopyWorldName { index: Some(_) } => "worlds",
+        Intent::WorldSearch { .. } | Intent::WorldsLike { .. } | Intent::WorldPage { index: Some(_) } | Intent::GoToWorld { .. } | Intent::CopyWorldName { index: Some(_) } => "worlds",
         Intent::Places | Intent::Play { index: Some(_), .. } => "places",
         // The last session's instances are a list of instances too ("go back to the second one").
         Intent::Instances | Intent::LastSession | Intent::InviteMe { .. } | Intent::GoToInstance { .. } => "instances",
@@ -254,6 +254,7 @@ fn index_of(intent: &Intent) -> Option<usize> {
         | Intent::GoToInstance { index }
         | Intent::AcceptInvite { index }
         | Intent::WorldPage { index: Some(index) }
+        | Intent::WorldsLike { index: Some(index), .. }
         | Intent::GoToWorld { index }
         | Intent::CopyWorldName { index: Some(index) }
         | Intent::Play { index: Some(index), .. }
@@ -479,6 +480,8 @@ impl Fence<'_> {
             }
             // Sent from the VRChat account connected now, or not at all.
             Intent::InviteMe { .. } => t.app = json!({ "vrchat": self.host.invite_account() }),
+            // Worlds like the one the owner is in, when no world of a list is named.
+            Intent::WorldsLike { index: None, .. } => t.app = json!({ "world": self.host.world().world_id }),
             Intent::Call { friend } => {
                 let calls = self.host.calls();
                 let (id, full) = pick_person(friend, calls.contacts.iter().map(|c| (c.id.as_str(), c.name.as_str())))?;

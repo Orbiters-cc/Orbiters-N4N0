@@ -624,6 +624,9 @@ pub enum Intent {
     // Worlds.
     WhereAmI,
     WorldSearch { query: String },
+    /// Worlds like the `index`-th of the last search, or (`None`) the world the person is in, leaning toward `themes`
+    /// ("cozy, rain"); themes alone without a world (VRC Search's VibeDive through Orbiters, batch 1202 round 2). Read only.
+    WorldsLike { index: Option<usize>, themes: String },
     /// A world's page: the `index`-th of the last search, or (`None`) the world the person is in.
     WorldPage { index: Option<usize> },
     WorldLike { on: bool },
@@ -747,6 +750,7 @@ pub const CATALOGUE: &[Spec] = &[
     // With VRChat closed it says the last session (batch 1130 K): nothing it needs is missing then.
     spec("where_am_i", G::Worlds, R::Act, &[], true, false),
     spec("world_search", G::Worlds, R::Act, &[N::Computer], true, false),
+    spec("worlds_like", G::Worlds, R::Act, &[N::SignedIn], true, false),
     spec("world_page", G::Worlds, R::Act, &[N::Computer], false, false),
     spec("world_like", G::Worlds, R::Confirm, &[N::Computer, N::SignedIn, N::Vrchat], false, true),
     spec("world_comment", G::Worlds, R::Confirm, &[N::Computer, N::SignedIn, N::Vrchat], false, true),
@@ -835,6 +839,7 @@ impl Intent {
             Intent::TakeBackCard => "take_back_card",
             Intent::WhereAmI => "where_am_i",
             Intent::WorldSearch { .. } => "world_search",
+            Intent::WorldsLike { .. } => "worlds_like",
             Intent::WorldPage { .. } => "world_page",
             Intent::WorldLike { .. } => "world_like",
             Intent::WorldComment { .. } => "world_comment",
@@ -999,6 +1004,9 @@ impl Intent {
             Intent::TakeBackCard => tr("Take the link card back").into(),
             Intent::WhereAmI => tr("Say where you are").into(),
             Intent::WorldSearch { query } => tr!("Search worlds for {query}", query = q(query)),
+            Intent::WorldsLike { index: Some(i), .. } => tr!("Find worlds like world {n}", n = n(i)),
+            Intent::WorldsLike { index: None, themes } if !themes.trim().is_empty() => tr!("Find worlds of {themes}", themes = q(themes)),
+            Intent::WorldsLike { index: None, .. } => tr("Find worlds like this one").into(),
             Intent::WorldPage { index: Some(i) } => tr!("Open the page of world {n}", n = n(i)),
             Intent::WorldPage { index: None } => tr("Open this world's page").into(),
             Intent::WorldLike { on: true } => tr("Like this world").into(),
@@ -1236,6 +1244,10 @@ fn parse_in(group: Group, input: &Value) -> Result<Intent, String> {
         "take_back_card" => Intent::TakeBackCard,
         "where_am_i" => Intent::WhereAmI,
         "world_search" => Intent::WorldSearch { query: said(input, "query", 100)? },
+        "worlds_like" => Intent::WorldsLike {
+            index: if input.get("index").is_some() { Some(index(input, "index")?) } else { None },
+            themes: crate::context::exact(&text(input, "themes").unwrap_or_default(), 100),
+        },
         "world_page" => Intent::WorldPage { index: if input.get("index").is_some() { Some(index(input, "index")?) } else { None } },
         "world_like" => Intent::WorldLike { on: on(Some(true))? },
         "world_comment" => Intent::WorldComment { text: said(input, "text", 500)? },

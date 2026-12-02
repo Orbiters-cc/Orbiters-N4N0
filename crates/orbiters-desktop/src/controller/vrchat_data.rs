@@ -125,6 +125,11 @@ pub enum Request {
         list: orbiters_core::maps::WorldList,
         page: usize,
     },
+    /// Worlds like these, or of these themes (VRC Search's VibeDive through Orbiters, batch 1202 round 2), answered as
+    /// [`Response::Worlds`]. Needs Orbiters' sign-in.
+    WorldsLike {
+        like: orbiters_core::vrc_search::Like,
+    },
     /// Invite to an exact destination listed or created in this scope within five minutes.
     /// A fresh lookup checks capacity/closure before sending. Answer: Invited or WorldError.
     InviteSelf {
@@ -162,6 +167,16 @@ pub enum Request {
     /// search from then on) or [`Response::ListError`].
     PublicAvatar {
         id: String,
+    },
+    /// Public Avatars: the public avatars of every favourite list of the account, each once, in VRChat's order:
+    /// [`Response::PublicAvatarPage`] or [`Response::ListError`]. (One request to the service for all the lists: it is one
+    /// entry of the cache.)
+    FavoriteAvatars,
+    /// Public Avatars: `inner` answered from the shared cache when it holds it (`controller/avatar_cache.rs`), with whether
+    /// it is stale (the page shows it and asks `inner` itself again behind it); else asked as `inner`, and kept:
+    /// [`Response::Cached`].
+    Cached {
+        inner: Box<Request>,
     },
     /// Public Avatars: the signed-in account's own public avatars, page `page` (VRChat lists no one else's):
     /// [`Response::PublicAvatarPage`] or [`Response::ListError`].
@@ -222,9 +237,28 @@ pub enum Response {
     PublicAvatars(orbiters_core::avatar_search::Found),
     /// A page of VRChat's featured public avatars, and whether a next may hold more.
     PublicAvatarPage { avatars: Vec<orbiters_core::avatar_search::PublicAvatar>, more: bool },
+    /// An answer from the shared cache (or asked now and kept), and whether it is stale.
+    Cached { response: Box<Response>, stale: bool },
     /// One avatar's details, when VRChat says it is public.
     PublicAvatar(Option<Box<orbiters_core::avatar_search::Details>>),
     ListError(ListError),
+}
+
+/// Where Public Avatars' answer to `request` is kept in the shared cache: by the VRChat account for what is the account's
+/// (its featured, favourite, own, worn lists, a maker's: their own when it is theirs), by what was asked for the rest.
+/// None for what is not kept.
+pub(crate) fn cache_key(request: &Request, s: &Snapshot) -> Option<String> {
+    let account = scope_user(s).unwrap_or_else(|| "-".into());
+    Some(match request {
+        Request::FeaturedAvatars { page } => format!("{account}|featured|{page}"),
+        Request::FavoriteAvatars => format!("{account}|favorites"),
+        Request::OwnAvatars { page } => format!("{account}|own|{page}"),
+        Request::WornAvatars => format!("{account}|worn"),
+        Request::AuthorAvatars { author, page } => format!("{account}|author|{author}|{page}"),
+        Request::PublicAvatarSearch { query, page } => format!("-|search|{}|{page}", orbiters_core::avatar_search::Searcher::query(query).to_lowercase()),
+        Request::PublicAvatar { id } => format!("-|details|{id}"),
+        _ => return None,
+    })
 }
 
 /// The VRChat account signed in here, if any.
@@ -344,6 +378,28 @@ impl Controller {
         if scope != Scope::of(&self.view()) {
             return Err(tr("The account changed. Please try again.").into());
         }
+        // Public Avatars' shared cache: an answer kept is given at once (stale or not: the page asks again behind it).
+        if let Request::Cached { inner } = request {
+            let key = cache_key(&inner, &self.view());
+            if let Some(answer) = key.as_ref().and_then(|k| self.avatar_cache.locked().get::<Response>(k)) {
+                return Ok(Response::Cached { response: Box::new(answer.0), stale: answer.1 });
+            }
+            let response = self.vrchat_data_until(scope, *inner, deadline)?;
+            return Ok(Response::Cached { response: Box::new(response), stale: false });
+        }
+        // One asker at a time per entry: a second one (the window and the menus at once, a neighbour prefetched twice) gets
+        // what the first just kept instead of asking VRChat again.
+        let key = cache_key(&request, &self.view());
+        let lock = key.as_ref().map(|k| picture_lock(&std::path::PathBuf::from(format!("public-avatars:{k}"))));
+        let _one = lock.as_ref().map(|l| l.locked());
+        if let Some(k) = &key {
+            let mut cache = self.avatar_cache.locked();
+            if cache.written_within(k, 5) {
+                if let Some((answer, _)) = cache.get::<Response>(k) {
+                    return Ok(answer);
+                }
+            }
+        }
         let source = self.vrchat_source();
         let result = (|| -> anyhow::Result<Response> {
             Ok(match request {
@@ -443,6 +499,10 @@ impl Controller {
                     }
                     Response::Worlds(source.worlds(&list, page)?)
                 }
+                Request::WorldsLike { like } => {
+                    anyhow::ensure!(!like.worlds.is_empty() || !like.themes.is_empty(), "{}", tr("Pick a world or a theme to start from."));
+                    Response::Worlds(source.worlds_like(&like)?)
+                }
                 Request::AvatarFavoriteGroups => match source.favorite_avatar_groups() {
                     Ok(groups) => Response::AvatarGroups(groups),
                     Err(e) => Response::ListError(ListError::of(&e)),
@@ -474,6 +534,29 @@ impl Controller {
                         Err(e) => Response::ListError(ListError::of(&e)),
                     }
                 }
+                Request::FavoriteAvatars => match source.favorite_avatar_groups() {
+                    Ok(groups) => {
+                        let mut out: Vec<orbiters_core::avatar_search::PublicAvatar> = Vec::new();
+                        for (tag, _) in groups {
+                            match source.favorite_avatars(&tag) {
+                                Ok(list) => {
+                                    for a in list.iter().filter_map(orbiters_core::avatar_search::PublicAvatar::from_vrchat) {
+                                        if !out.iter().any(|b| b.id == a.id) {
+                                            out.push(a);
+                                        }
+                                    }
+                                }
+                                // A rate limit holds the rest: what was read is the answer.
+                                Err(e) if matches!(ListError::of(&e), ListError::RateLimited { .. }) => break,
+                                Err(e) if out.is_empty() => return Ok(Response::ListError(ListError::of(&e))),
+                                Err(_) => {}
+                            }
+                        }
+                        Response::PublicAvatarPage { avatars: out, more: false }
+                    }
+                    Err(e) => Response::ListError(ListError::of(&e)),
+                },
+                Request::Cached { .. } => unreachable!(),
                 Request::OwnAvatars { page } => match source.own_avatars(page) {
                     Ok((avatars, more)) => Response::PublicAvatarPage { avatars: avatars.iter().filter_map(orbiters_core::avatar_search::PublicAvatar::from_vrchat).collect(), more },
                     Err(e) => Response::ListError(ListError::of(&e)),
@@ -501,6 +584,12 @@ impl Controller {
         .map_err(|e| e.to_string());
         if scope != Scope::of(&self.view()) {
             return Err(tr("The account changed. Please try again.").into());
+        }
+        // Kept for the next asker (the window, the menus, the next start): never a failure.
+        if let (Some(k), Ok(answer)) = (&key, &result) {
+            if !matches!(answer, Response::ListError(_)) {
+                self.avatar_cache.locked().put(k, answer);
+            }
         }
         result
     }

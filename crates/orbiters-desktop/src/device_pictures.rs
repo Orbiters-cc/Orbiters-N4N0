@@ -646,7 +646,18 @@ impl Worker {
             let id = self.queued.remove(0);
             let s = self.s.clone();
             let spawned = std::thread::Builder::new().name("pictures-fetch".into()).spawn(move || {
-                let _ = fetch_one(&s, id);
+                // A Keep that arrived after the operation last looked at its intent is never lost (review S02): the record goes
+                // only once what it asks for is done; else the operation runs again, from the copy now here (a promotion).
+                for _ in 0..3 {
+                    let done = fetch_one(&s, id).is_ok();
+                    let kept = s.copies.here(&id).is_some_and(|c| c.place == Place::Kept);
+                    let mut ops = s.in_flight.locked();
+                    if done && !kept && ops.get(&id) == Some(&Intent::Keep) && !s.cancelled(&id) {
+                        continue;
+                    }
+                    ops.remove(&id);
+                    return;
+                }
                 s.in_flight.locked().remove(&id);
             });
             match spawned {
@@ -854,9 +865,12 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
     if holders.is_empty() {
         return Err(ClientError::Gone);
     }
-    let dest = if keeps() { kept_dir()? } else { place::safe_dir(&s.dirs.opened(), &[]).map_err(io)? };
+    // Where the copy goes is decided ONCE, and the ledger says what was actually done there (review S02): a Keep pressed after
+    // this point is a promotion afterwards (`fetch_queued` runs the operation again from the copy here).
+    let keeping = keeps();
+    let dest = if keeping { kept_dir()? } else { place::safe_dir(&s.dirs.opened(), &[]).map_err(io)? };
     // Twice its size: the blob, and its copy where the disk cannot link one to the other; both disks must hold it.
-    let _space = s.reserve(entry.bytes.saturating_mul(2), &[&dest, &s.dirs.blobs])?;
+    let _space = s.reserve(entry.bytes.saturating_mul(2), &[dest.as_path(), s.dirs.blobs.as_path()])?;
     let why = if intent() == Intent::Mirror { FetchReason::Background } else { FetchReason::Asked };
     let blobs = s.dirs.blobs.clone();
     let progress = |done: u64, total: u64| {
@@ -869,7 +883,7 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
     // The space was reserved above, in the one ledger: the transfer's own check is that reservation.
     let reserved = |_: &Path| Some(u64::MAX);
     let s2 = s.clone();
-    let (e2, h2, d2) = (entry.clone(), holders.clone(), dest.clone());
+    let (e2, h2, d2) = (entry.clone(), holders.clone(), dest.to_path_buf());
     let stop2 = move || s2.cancelled(&id) || (s2.in_flight.locked().get(&id) == Some(&Intent::Mirror) && (!s2.mirror_on.load(Ordering::SeqCst) || s2.paused.load(Ordering::SeqCst)));
     let got = s.link.block_on(|l| async move { orbiters_pictures::tiles::until(&stop2, client::original(l, &h2, &e2, why, &blobs, &d2, &reserved, &progress)).await });
     let arrived = got.ok_or(ClientError::Offline)?;
@@ -895,7 +909,7 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
     let fenced = |from: &[DeviceKey]| !stop() && (s.current)() && from.iter().all(|k| (s.member)(k));
     let placed = match &arrived {
         Arrived::Picture(blob, from) => {
-            let (staging_parent, name) = if keeps() { (root()?, name.clone()) } else { (dest.clone(), format!("{}.{}", hex(&id), ext_of(&entry.name))) };
+            let (staging_parent, name) = if keeping { (root()?.to_path_buf(), name.clone()) } else { (dest.to_path_buf(), format!("{}.{}", hex(&id), ext_of(&entry.name))) };
             client::place_picture(&s.db, blob, &id, &staging_parent, &dest, &name, &stop, &|| fenced(from))
         }
         Arrived::Capture(manifest, from) => client::place_capture(&s.db, manifest, &s.dirs.blobs, &root()?, &dest, &name, &valid_capture, &stop, &|| fenced(from)),
@@ -912,8 +926,7 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
             return Err(io(e));
         }
     };
-    let kept = keeps();
-    s.copies.add(&entry, path, if kept { Place::Kept } else { Place::Cache }).map_err(io)?;
+    s.copies.add(&entry, path, if keeping { Place::Kept } else { Place::Cache }).map_err(io)?;
     s.copies.trim_cache(COPIES_CAP, &id);
     s.copies_rev.fetch_add(1, Ordering::SeqCst);
     Ok(())

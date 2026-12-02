@@ -208,7 +208,7 @@ impl Dev {
         let generation = self.actor.generation;
         let fence = self.ctl.devices.locked().actor.as_ref().unwrap().fence.clone();
         let epoch = self.ctl.identity_epoch();
-        self.actor = Actor::new(self.ctl.clone(), self.actor.account.clone(), ctx(), generation, epoch, fence, make, Some(file), Arc::new(Mutex::new(None)));
+        self.actor = Actor::new(self.ctl.clone(), self.actor.account.clone(), ctx(), generation, epoch, fence, make, Some(file), None, Arc::new(Mutex::new(None)));
     }
 
     /// What was sent to the actor, then one turn.
@@ -893,7 +893,8 @@ fn an_unreadable_notes_file_is_never_written_over() {
     let boops = ["bp_r1", "bp_r2"].map(|id| Boop { id: id.into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 });
     b.ctl.update(|s| s.launcher.boops = boops.to_vec());
     assert!(a.ctl.devices_dismissed("bp_r1", a.ctl.devices_stamp()));
-    let path = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    // The notes file itself (its writers' lock file lies beside it since review K01).
+    let path = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| !n.to_string_lossy().starts_with('.'))).unwrap();
     let good = std::fs::read(&path).unwrap();
     std::fs::write(&path, b"not a sealed file").unwrap();
     assert!(!a.ctl.devices_dismissed("bp_r2", a.ctl.devices_stamp()), "not kept: said");
@@ -1107,3 +1108,35 @@ mod pictures;
 /// VRChat across these devices (sync 1130 S): `vrchat_devices_e2e.rs`.
 #[path = "vrchat_devices_e2e.rs"]
 mod vrchat_e2e;
+
+/// Review K02: a file that opens but is another account's (restored into this one's name), or holds no whole device key, is an
+/// error — never "none", which would make a new identity and write it over the file.
+#[test]
+fn another_account_s_file_or_a_broken_key_is_an_error_not_a_new_identity() {
+    let key = b64(DeviceKey::generate().to_bytes().as_ref());
+    let file = |account: &str, key: &str| File { account: account.into(), key: key.into(), state: Kept::default(), intents: Vec::new() };
+    assert!(usable(file("production/42", &key), "production/42").is_ok());
+    assert!(usable(file("production/43", &key), "production/42").is_err(), "another account's");
+    assert!(usable(file("development/42", &key), "production/42").is_err(), "another environment's");
+    assert!(usable(file("production/42", "not-base64!"), "production/42").is_err(), "a key that does not decode");
+    assert!(usable(file("production/42", &b64(&[1u8; 31])), "production/42").is_err(), "a key of another length");
+}
+
+/// Review H2-N: "Start again on this device" removes the earlier key's notes BEFORE a new key exists; when they cannot be
+/// removed, nothing is reset (the same key, the notes still there) and the person is told — never a new key with old notes.
+#[test]
+fn start_again_never_leaves_old_notes_for_the_new_key() {
+    let srv = MemServer::default();
+    let (mut a, _b) = two(&srv);
+    let account = format!("production/{MEMBER}");
+    assert!(a.ctl.devices_dismissed("bp_n1", a.ctl.devices_stamp()));
+    let before = a.actor.engine.id();
+    FAIL_NOTES.with(|f| f.set(true));
+    a.actor.act(Action::Forget);
+    FAIL_NOTES.with(|f| f.set(false));
+    assert_eq!(a.actor.engine.id(), before, "nothing reset while the old notes could not be removed");
+    assert_eq!(a.ctl.devices_notes_of(&account).unwrap().len(), 1, "the notes still there, for the same key");
+    a.actor.act(Action::Forget);
+    assert_ne!(a.actor.engine.id(), before, "reset once they could be removed");
+    assert!(a.ctl.devices_notes_of(&account).unwrap().is_empty());
+}

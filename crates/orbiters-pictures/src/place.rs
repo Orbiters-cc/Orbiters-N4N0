@@ -57,26 +57,173 @@ fn candidate(name: &str, n: u32) -> String {
     }
 }
 
+/// A destination folder, checked once by [`safe_dir`] and HELD from then on (review H2 B02): what is published goes into that
+/// very folder, whatever is done to the names on the way to it meanwhile. On Unix the folder is held open (reached component by
+/// component without following a link) and publication is relative to it; on Windows every folder from `base` down is held open
+/// without delete sharing, so none of them can be renamed, replaced or turned into a junction while it is held.
+pub struct Dest {
+    path: PathBuf,
+    #[cfg(unix)]
+    dir: std::fs::File,
+    #[cfg(windows)]
+    _chain: Vec<std::fs::File>,
+}
+
+impl std::ops::Deref for Dest {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for Dest {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
 /// `base`/`parts…`, each made if missing and checked: a real folder, not a link or a reparse point (a junction planted on
-/// the way would send what follows elsewhere). `base` itself must be a folder that is not a link.
-pub fn safe_dir(base: &Path, parts: &[&str]) -> io::Result<PathBuf> {
+/// the way would send what follows elsewhere). `base` itself must be a folder that is not a link. The result is held ([`Dest`]).
+pub fn safe_dir(base: &Path, parts: &[&str]) -> io::Result<Dest> {
     std::fs::create_dir_all(base)?;
     if fsx::is_link(base) || !base.is_dir() {
         return Err(io::Error::other("the destination is a link"));
     }
-    let mut at = base.to_path_buf();
-    for p in parts {
-        at.push(p);
-        match std::fs::create_dir(&at) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        use std::os::unix::io::{AsRawFd as _, FromRawFd as _};
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let mut dir = std::fs::OpenOptions::new().read(true).custom_flags(flags).open(base)?;
+        let mut at = base.to_path_buf();
+        for p in parts {
+            let name = std::ffi::CString::new(Path::new(p).as_os_str().as_bytes()).map_err(|_| io::Error::other("a name with NUL"))?;
+            // SAFETY: a valid folder descriptor and a NUL-terminated name.
+            if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o755) } != 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(e);
+                }
+            }
+            // SAFETY: as above; the descriptor returned is owned by the File below.
+            let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_RDONLY) };
+            if fd < 0 {
+                let e = io::Error::last_os_error();
+                return Err(if e.raw_os_error() == Some(libc::ELOOP) || e.raw_os_error() == Some(libc::ENOTDIR) { io::Error::other("a link on the way to the destination") } else { e });
+            }
+            // SAFETY: just opened, owned by nothing else.
+            dir = unsafe { std::fs::File::from_raw_fd(fd) };
+            at.push(p);
         }
-        if fsx::is_link(&at) || !std::fs::symlink_metadata(&at)?.is_dir() {
-            return Err(io::Error::other("a link on the way to the destination"));
+        Ok(Dest { path: at, dir })
+    }
+    #[cfg(not(unix))]
+    {
+        let mut chain = vec![hold(base)?];
+        let mut at = base.to_path_buf();
+        for p in parts {
+            at.push(p);
+            match std::fs::create_dir(&at) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+            if fsx::is_link(&at) || !std::fs::symlink_metadata(&at)?.is_dir() {
+                return Err(io::Error::other("a link on the way to the destination"));
+            }
+            chain.push(hold(&at)?);
+        }
+        #[cfg(windows)]
+        return Ok(Dest { path: at, _chain: chain });
+        #[cfg(not(windows))]
+        {
+            drop(chain);
+            Ok(Dest { path: at })
         }
     }
-    Ok(at)
+}
+
+/// A folder held open so that it cannot be renamed, deleted or replaced while it is (no delete sharing), refused when it is a
+/// reparse point (a junction or a link).
+#[cfg(windows)]
+fn hold(dir: &Path) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir)?;
+    let m = f.metadata()?;
+    if !m.is_dir() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::other("a link on the way to the destination"));
+    }
+    Ok(f)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn hold(_dir: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+impl Dest {
+    /// Its path (as it was when checked).
+    pub fn as_path(&self) -> &Path {
+        &self.path
+    }
+
+    /// A hard link of `src` as `name` in this very folder, only where nothing is (`AlreadyExists` otherwise).
+    pub fn link_new(&self, src: &Path, name: &str) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            let (s, n) = (cstr(src)?, cstr(Path::new(name))?);
+            use std::os::unix::io::AsRawFd as _;
+            // SAFETY: a NUL-terminated source path, this folder's descriptor and a NUL-terminated name.
+            if unsafe { libc::linkat(libc::AT_FDCWD, s.as_ptr(), self.dir.as_raw_fd(), n.as_ptr(), 0) } == 0 {
+                return Ok(());
+            }
+            Err(io::Error::last_os_error())
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::hard_link(src, self.path.join(name))
+        }
+    }
+
+    /// Moves `src` (a file or a folder) to `name` in this very folder, only where nothing is (one system operation that refuses
+    /// an existing name; no fallback).
+    pub fn rename_new(&self, src: &Path, name: &str) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use std::os::unix::io::AsRawFd as _;
+            let (s, n) = (cstr(src)?, cstr(Path::new(name))?);
+            #[cfg(target_os = "linux")]
+            // SAFETY: a NUL-terminated source path, this folder's descriptor and a NUL-terminated name.
+            let r = unsafe { libc::renameat2(libc::AT_FDCWD, s.as_ptr(), self.dir.as_raw_fd(), n.as_ptr(), libc::RENAME_NOREPLACE) };
+            #[cfg(target_os = "macos")]
+            // SAFETY: as above.
+            let r = unsafe { libc::renameatx_np(libc::AT_FDCWD, s.as_ptr(), self.dir.as_raw_fd(), n.as_ptr(), libc::RENAME_EXCL) };
+            if r == 0 {
+                return Ok(());
+            }
+            Err(io::Error::last_os_error())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            fsx::rename_new(src, &self.path.join(name))
+        }
+    }
+}
+
+#[cfg(unix)]
+fn cstr(p: &Path) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt as _;
+    std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::other("a path with NUL"))
 }
 
 /// Makes `dst` hold `src`'s bytes: a hard link where the disk allows, else a copy into a file made new. Never replaces
@@ -101,10 +248,11 @@ pub fn link_or_copy_new(src: &Path, dst: &Path) -> io::Result<()> {
 /// name made from `name`, never a partial file under a final name (review B02): the complete file is first made in a
 /// staging folder of its own on `dir`'s volume (a hard link, or a copy looking at `stop` every chunk), its bytes checked
 /// against `id`, then `commit()` is asked (the account still current, the supplying device still a member) and the file
-/// appears by one link to a new name (fails when the name exists), or where the disk has no links one rename to a name
-/// checked free right before. The staging folder goes whatever happens; the source is left where it is.
+/// appears by one link to a new name, or where the disk has no links by one rename that the system refuses over an existing
+/// name ([`fsx::rename_new`], review B02): nothing there is ever replaced. The staging folder goes whatever happens; the source
+/// is left where it is.
 #[allow(clippy::too_many_arguments)]
-pub fn publish_file(db: &Arc<Db>, src: &Path, staging_parent: &Path, dir: &Path, name: &str, id: &Id, stop: &dyn Fn() -> bool, commit: &dyn Fn() -> bool) -> io::Result<PathBuf> {
+pub fn publish_file(db: &Arc<Db>, src: &Path, staging_parent: &Path, dir: &Dest, name: &str, id: &Id, stop: &dyn Fn() -> bool, commit: &dyn Fn() -> bool) -> io::Result<PathBuf> {
     let staging = Staging::new(db, staging_parent)?;
     let staged = staging.path.join("file");
     if std::fs::hard_link(src, &staged).is_err() && !fsx::copy_new_stop(src, &staged, stop)? {
@@ -117,26 +265,32 @@ pub fn publish_file(db: &Arc<Db>, src: &Path, staging_parent: &Path, dir: &Path,
         if stop() || !commit() {
             return Err(io::Error::other("no longer current"));
         }
-        let to = dir.join(candidate(name, n));
+        let leaf = candidate(name, n);
+        let to = dir.join(&leaf);
         if std::fs::symlink_metadata(&to).is_ok() {
             continue;
         }
-        match std::fs::hard_link(&staged, &to) {
+        // Into the folder held since it was checked (review H2 B02), never over anything.
+        match dir.link_new(&staged, &leaf) {
             Ok(()) => return Ok(to),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(_) => {
-                if std::fs::symlink_metadata(&to).is_ok() {
-                    continue;
-                }
-                std::fs::rename(&staged, &to)?;
-                return Ok(to);
-            }
+            Err(_) => match dir.rename_new(&staged, &leaf) {
+                Ok(()) => return Ok(to),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            },
         }
     }
     Err(io::Error::other("no free name"))
 }
 
 const STAGING_MARK: &str = ".orbiters-staging";
+/// The staging table's key of a stage's recorded destination: this prefix and its token.
+const PUBLISHED: &[u8] = b"published:";
+
+fn published_key(token: &str) -> Vec<u8> {
+    [PUBLISHED, token.as_bytes()].concat()
+}
 
 /// A staging folder made for one transfer: `<parent>/.incoming/<random>`, created exclusively, its token in the store and
 /// in a mark file inside; removed when dropped (it is the app's, made by this run).
@@ -144,6 +298,8 @@ pub struct Staging {
     pub path: PathBuf,
     token: String,
     db: Arc<Db>,
+    /// Its rows stay (the next start finishes what is left: review H2-R).
+    keep_rows: bool,
 }
 
 impl Staging {
@@ -162,7 +318,7 @@ impl Staging {
             std::fs::write(path.join(STAGING_MARK), token.as_bytes())?;
             let data = db.seal("staging", token.as_bytes(), path.to_string_lossy().as_bytes());
             db.lock().execute("INSERT OR REPLACE INTO staging(token, data) VALUES(?1, ?2)", params![token.as_bytes(), data]).map_err(err)?;
-            return Ok(Staging { path, token, db: db.clone() });
+            return Ok(Staging { path, token, db: db.clone(), keep_rows: false });
         }
         Err(io::Error::other("no staging folder"))
     }
@@ -170,44 +326,84 @@ impl Staging {
     /// Publishes this staging folder, complete, as a new folder of `dir` under a free name made from `name`: ONE rename of the
     /// whole folder (review B02/B07), `commit()` asked right before it; nothing of it is ever visible in `dir` before, and
     /// nothing in `dir` is ever removed (on a failure the staging folder is what goes, when this value is dropped).
-    pub fn publish(self, dir: &Path, name: &str, commit: &dyn Fn() -> bool) -> io::Result<PathBuf> {
-        let _ = std::fs::remove_file(self.path.join(STAGING_MARK));
-        let done = (|| {
-            for n in 1..10_000 {
-                let to = dir.join(candidate(name, n));
-                if std::fs::symlink_metadata(&to).is_ok() {
-                    continue;
-                }
-                if !commit() {
-                    return Err(io::Error::other("no longer current"));
-                }
-                match std::fs::rename(&self.path, &to) {
-                    Ok(()) => return Ok(to),
-                    Err(_) if std::fs::symlink_metadata(&to).is_ok() => continue,
-                    Err(e) => return Err(e),
-                }
+    ///
+    /// The rename refuses an existing name ([`fsx::rename_new`], review B02: an empty folder or a file put there meanwhile is
+    /// never replaced). The folder keeps its mark through the rename, and where it is going is recorded first, so a crash at any
+    /// point leaves either a marked stage (removed at the next start) or a published folder whose mark the next start removes.
+    pub fn publish(mut self, dir: &Dest, name: &str, commit: &dyn Fn() -> bool) -> io::Result<PathBuf> {
+        for n in 1..10_000 {
+            let leaf = candidate(name, n);
+            let to = dir.join(&leaf);
+            if std::fs::symlink_metadata(&to).is_ok() {
+                continue;
             }
-            Err(io::Error::other("no free name"))
-        })();
-        if done.is_err() {
-            // Still the app's: marked again, so that dropping it removes it.
-            let _ = std::fs::write(self.path.join(STAGING_MARK), self.token.as_bytes());
+            if !commit() {
+                return Err(io::Error::other("no longer current"));
+            }
+            self.record_destination(&to)?;
+            match dir.rename_new(&self.path, &leaf) {
+                Ok(()) => {
+                    // Published: its mark out of it, then nothing recorded. A mark that could not be removed keeps its rows: the next
+                    // start removes it (review H2-R).
+                    if std::fs::remove_file(to.join(STAGING_MARK)).is_ok() {
+                        let _ = self.db.lock().execute("DELETE FROM staging WHERE token=?1", [published_key(&self.token)]);
+                    } else {
+                        self.keep_rows = true;
+                    }
+                    return Ok(to);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
         }
-        done
+        Err(io::Error::other("no free name"))
     }
 
-    /// Staging folders a crash left: removed when the store recorded them and their mark says the same token.
+    /// Where this stage is about to be published, kept before the rename (its own row of the staging table).
+    fn record_destination(&self, to: &Path) -> io::Result<()> {
+        let key = published_key(&self.token);
+        let data = self.db.seal("staging", &key, to.to_string_lossy().as_bytes());
+        self.db.lock().execute("INSERT OR REPLACE INTO staging(token, data) VALUES(?1, ?2)", params![key, data]).map_err(err)?;
+        Ok(())
+    }
+
+    /// What a crash left: a stage the store recorded and whose mark says the same token is removed; a stage already published
+    /// (its recorded destination holds the mark) only loses its mark. A row is forgotten only once its folder is dealt with: a
+    /// removal that failed is tried again at the next start.
     pub fn clean_abandoned(db: &Db) -> usize {
         let rows: Vec<(Vec<u8>, Vec<u8>)> = db.lock().prepare("SELECT token, data FROM staging").and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).unwrap_or_default();
+        let path_of = |key: &[u8], data: &[u8]| db.unseal("staging", key, data).and_then(|p| String::from_utf8(p).ok()).map(PathBuf::from);
         let mut removed = 0;
-        for (token, data) in rows {
-            if let Some(path) = db.unseal("staging", &token, &data).and_then(|p| String::from_utf8(p).ok()).map(PathBuf::from) {
-                let marked = std::fs::read(path.join(STAGING_MARK)).is_ok_and(|m| m == token);
-                if marked && !fsx::is_link(&path) && std::fs::remove_dir_all(&path).is_ok() {
-                    removed += 1;
-                }
+        for (token, data) in &rows {
+            if token.starts_with(PUBLISHED) {
+                continue;
             }
-            let _ = db.lock().execute("DELETE FROM staging WHERE token=?1", [token]);
+            let dealt = match path_of(token, data) {
+                Some(path) if std::fs::symlink_metadata(&path).is_ok() => {
+                    let marked = std::fs::read(path.join(STAGING_MARK)).is_ok_and(|m| &m == token);
+                    if marked && !fsx::is_link(&path) {
+                        let ok = std::fs::remove_dir_all(&path).is_ok();
+                        removed += usize::from(ok);
+                        ok
+                    } else {
+                        true // not ours (its mark differs): never touched
+                    }
+                }
+                // Gone: it may have been published just before the crash; its destination loses the mark.
+                _ => {
+                    let key = [PUBLISHED, token.as_slice()].concat();
+                    if let Some(to) = rows.iter().find(|(k, _)| *k == key).and_then(|(k, d)| path_of(k, d)) {
+                        if std::fs::read(to.join(STAGING_MARK)).is_ok_and(|m| &m == token) && !fsx::is_link(&to) {
+                            let _ = std::fs::remove_file(to.join(STAGING_MARK));
+                        }
+                    }
+                    true
+                }
+            };
+            if dealt {
+                let _ = db.lock().execute("DELETE FROM staging WHERE token=?1", [token]);
+                let _ = db.lock().execute("DELETE FROM staging WHERE token=?1", [[PUBLISHED, token.as_slice()].concat()]);
+            }
         }
         removed
     }
@@ -216,10 +412,12 @@ impl Staging {
 impl Drop for Staging {
     fn drop(&mut self) {
         let marked = std::fs::read(self.path.join(STAGING_MARK)).is_ok_and(|m| m == self.token.as_bytes());
-        if marked && !fsx::is_link(&self.path) {
-            let _ = std::fs::remove_dir_all(&self.path);
+        // Its rows are forgotten only once it is dealt with: a stage that could not be removed is removed at the next start.
+        let removed = !marked || fsx::is_link(&self.path) || std::fs::remove_dir_all(&self.path).is_ok();
+        if removed && !self.keep_rows {
+            let _ = self.db.lock().execute("DELETE FROM staging WHERE token=?1", [self.token.as_bytes()]);
+            let _ = self.db.lock().execute("DELETE FROM staging WHERE token=?1", [published_key(&self.token)]);
         }
-        let _ = self.db.lock().execute("DELETE FROM staging WHERE token=?1", [self.token.as_bytes()]);
     }
 }
 
@@ -491,6 +689,84 @@ mod tests {
         std::fs::create_dir_all(&stranger).unwrap();
         assert_eq!(Staging::clean_abandoned(&db), 1);
         assert!(!left_path.exists() && stranger.exists());
+    }
+
+    /// Review B02: the one publishing rename refuses a name that appeared after the free-name check (a file or an empty folder
+    /// a sync client made there): it is never replaced, the next free name is taken. And a crash between the rename and the
+    /// removal of the stage's mark is finished at the next start (the mark goes, the folder stays).
+    #[test]
+    fn a_name_that_appears_at_the_last_moment_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        // The primitive: a file and an empty folder in the way, for a file and for a folder.
+        std::fs::write(dir.path().join("a"), b"moving").unwrap();
+        std::fs::write(dir.path().join("b"), b"the person's").unwrap();
+        assert_eq!(fsx::rename_new(&dir.path().join("a"), &dir.path().join("b")).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(dir.path().join("b")).unwrap(), b"the person's");
+        std::fs::create_dir(dir.path().join("d")).unwrap();
+        std::fs::create_dir(dir.path().join("e")).unwrap();
+        assert_eq!(fsx::rename_new(&dir.path().join("d"), &dir.path().join("e")).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert!(dir.path().join("d").is_dir() && dir.path().join("e").is_dir());
+        fsx::rename_new(&dir.path().join("a"), &dir.path().join("c")).unwrap();
+        assert_eq!(std::fs::read(dir.path().join("c")).unwrap(), b"moving");
+        // A capture's publication: the empty folder appears between the check and the rename (`commit` runs right there).
+        let db = Arc::new(Db::in_memory(&[1; 32]));
+        let dest = safe_dir(dir.path(), &["Laptop"]).unwrap();
+        let staging = Staging::new(&db, &dest).unwrap();
+        std::fs::write(staging.path.join("manifest.json"), b"{}").unwrap();
+        let raced = dest.join("session");
+        let done = staging.publish(&dest, "session", &|| {
+            let _ = std::fs::create_dir(&raced);
+            true
+        }).unwrap();
+        assert_eq!(done, dest.join("session (2)"));
+        assert!(raced.is_dir() && std::fs::read_dir(&raced).unwrap().next().is_none(), "the folder that appeared stays as it was");
+        assert!(done.join("manifest.json").is_file() && !done.join(STAGING_MARK).exists());
+        // A crash right after the rename: the published folder still holds the mark and the rows are there.
+        let crashed = Staging::new(&db, &dest).unwrap();
+        std::fs::write(crashed.path.join("manifest.json"), b"{}").unwrap();
+        let to = dest.join("crashed");
+        crashed.record_destination(&to).unwrap();
+        fsx::rename_new(&crashed.path, &to).unwrap();
+        std::mem::forget(crashed);
+        assert!(to.join(STAGING_MARK).exists());
+        assert_eq!(Staging::clean_abandoned(&db), 0, "nothing removed");
+        assert!(to.join("manifest.json").is_file() && !to.join(STAGING_MARK).exists(), "published, its mark gone");
+        assert_eq!(db.lock().query_row("SELECT COUNT(*) FROM staging", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    /// Review H2 B02: the destination folder checked by `safe_dir` is the one published into, whatever happens to the names on
+    /// the way to it meanwhile. Unix: a folder on the way renamed and a link to a shared folder put in its place — the picture
+    /// still lands in the checked folder, nothing in the shared one. Windows: the folders on the way cannot be renamed while
+    /// the destination is held.
+    #[test]
+    fn a_destination_replaced_on_the_way_never_receives_the_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("blob");
+        std::fs::write(&src, b"a private picture").unwrap();
+        let id = fsx::hash_file(&src).unwrap();
+        let db = Arc::new(Db::in_memory(&[1; 32]));
+        let base = dir.path().join("Documents");
+        let dest = safe_dir(&base, &["From my devices", "Laptop"]).unwrap();
+        let root = dir.path().join("staging");
+        std::fs::create_dir_all(&root).unwrap();
+        #[cfg(unix)]
+        {
+            let shared = dir.path().join("shared");
+            std::fs::create_dir_all(shared.join("Laptop")).unwrap();
+            std::fs::rename(base.join("From my devices"), base.join("moved")).unwrap();
+            std::os::unix::fs::symlink(&shared, base.join("From my devices")).unwrap();
+            publish_file(&db, &src, &root, &dest, "p.png", &id, &|| false, &|| true).unwrap();
+            assert!(std::fs::read_dir(shared.join("Laptop")).unwrap().next().is_none(), "nothing in the substituted folder");
+            assert_eq!(std::fs::read(base.join("moved").join("Laptop").join("p.png")).unwrap(), b"a private picture", "in the folder checked");
+        }
+        #[cfg(windows)]
+        {
+            assert!(std::fs::rename(base.join("From my devices"), base.join("moved")).is_err(), "held: not renamed");
+            publish_file(&db, &src, &root, &dest, "p.png", &id, &|| false, &|| true).unwrap();
+            assert!(base.join("From my devices").join("Laptop").join("p.png").is_file());
+            drop(dest);
+            std::fs::rename(base.join("From my devices"), base.join("moved")).unwrap();
+        }
     }
 
     /// B03: an opened copy the person replaced (same length, same time) is never deleted: only bytes that are still the

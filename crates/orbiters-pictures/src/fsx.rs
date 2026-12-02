@@ -104,6 +104,55 @@ pub(crate) static BETWEEN: std::sync::Mutex<Option<Box<dyn Fn(&Path) + Send>>> =
 
 /// Deletes the file at `path` only if its bytes hash to `id`, the check and the deletion made on ONE open handle (review
 /// B03): a file put there meanwhile by someone else is never the one deleted. Whether it was deleted.
+/// Moves `from` (a file or a folder) to `to` only where nothing is there (review B02): ONE operation of the system that
+/// refuses an existing name (`AlreadyExists`), so a file or folder the person, a sync client or another program put there in
+/// the meantime is never replaced — Linux `renameat2(RENAME_NOREPLACE)`, macOS `renamex_np(RENAME_EXCL)`, Windows
+/// `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`. Where the system has none (or the disk refuses it) it fails; there is no
+/// check-then-rename fallback.
+pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::other("a path with NUL"));
+        let (f, t) = (c(from)?, c(to)?);
+        // SAFETY: two NUL-terminated paths, relative to the working folder.
+        let r = unsafe { libc::renameat2(libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) };
+        if r == 0 {
+            return Ok(());
+        }
+        Err(std::io::Error::last_os_error())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::other("a path with NUL"));
+        let (f, t) = (c(from)?, c(to)?);
+        // SAFETY: two NUL-terminated paths.
+        let r = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
+        if r == 0 {
+            return Ok(());
+        }
+        Err(std::io::Error::last_os_error())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        let w = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let (f, t) = (w(from), w(to));
+        // SAFETY: two NUL-terminated wide paths; no flag: an existing `to` is refused (files and folders alike).
+        let ok = unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(f.as_ptr(), t.as_ptr(), 0) };
+        if ok != 0 {
+            return Ok(());
+        }
+        Err(std::io::Error::last_os_error())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = (from, to);
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no rename that refuses an existing name here"))
+    }
+}
+
 #[cfg(windows)]
 pub fn delete_if_hash(path: &Path, id: &crate::Id) -> std::io::Result<bool> {
     use std::os::windows::fs::OpenOptionsExt;

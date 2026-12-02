@@ -39,6 +39,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 const DAY_MS: u64 = 24 * 3600 * 1000;
+/// The commands `ctl` knows (only these names are ever written to the events).
+const VERBS: [&str; 24] = ["status", "devices", "first", "genesis", "reset-code", "reset", "answer-reset", "join", "offers", "compare", "pairings", "same", "add", "dismiss", "alert", "alert-stop", "items", "remove", "leave", "pictures", "thumb", "keep", "link", "quit"];
 const LONG_TTL: u64 = 29 * DAY_MS;
 const DIAL_TTL_MS: u64 = 10 * 60 * 1000;
 const POINTER_TTL_MS: u64 = 7 * DAY_MS;
@@ -103,7 +105,12 @@ fn say(dir: &Path, what: &str, mut v: Value) {
     let line = v.to_string();
     println!("{line}");
     let _ = std::io::stdout().flush();
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("events.jsonl")) {
+    // Only this user reads it (review K07); and nothing secret is ever said (proofs, codes, bodies: see the callers).
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    if let Ok(mut f) = o.open(dir.join("events.jsonl")) {
         let _ = writeln!(f, "{line}");
     }
 }
@@ -116,14 +123,15 @@ fn store_of(opts: &Opts, dir: &Path) -> anyhow::Result<Arc<dyn KeyStore>> {
     let _ = &tag;
     Ok(match opts.get("store").map(String::as_str).unwrap_or("auto") {
         "auto" => keystore::for_devices(dir)?,
-        "file" => Arc::new(Keyed::new(FileHolder { path: dir.join(keystore::KEY_FILE) })),
+        // The same first-key lock as the app's stores (review H2 K05).
+        "file" => Arc::new(Keyed::new(FileHolder { path: dir.join(keystore::KEY_FILE) }).locked_by(dir.join(".devices-key.lock"))),
         "memory" => Arc::new(Keyed::new(MemoryHolder::default())),
         #[cfg(windows)]
         "dpapi" => Arc::new(keystore::Dpapi),
         #[cfg(target_os = "macos")]
-        "keychain" => Arc::new(Keyed::new(keychain(opts, &tag))),
+        "keychain" => Arc::new(Keyed::new(keychain(opts, &tag)).locked_by(dir.join(".devices-key.lock"))),
         #[cfg(target_os = "linux")]
-        "secret-service" => Arc::new(Keyed::new(secret_service(&tag))),
+        "secret-service" => Arc::new(Keyed::new(secret_service(&tag)).locked_by(dir.join(".devices-key.lock"))),
         other => anyhow::bail!("no store {other} here"),
     })
 }
@@ -151,10 +159,14 @@ fn secret_service(tag: &str) -> keystore::SecretServiceHolder {
 }
 
 /// One real round trip through the chosen store, then a second instance (a new run) opening what the first sealed, then the
-/// throwaway key removed (unless `--keep`).
+/// throwaway key removed (unless `--keep`). Always in a NEW folder of its own under `--dir` (review K08): it never uses, nor
+/// removes, a key that was there before it.
 fn keystore_check(opts: &Opts) -> anyhow::Result<()> {
-    let dir = PathBuf::from(opt(opts, "dir")?);
-    std::fs::create_dir_all(&dir)?;
+    let parent = PathBuf::from(opt(opts, "dir")?);
+    std::fs::create_dir_all(&parent)?;
+    let dir = parent.join(format!("check-{}", &blake3::hash(format!("{}-{}", unix_ms(), std::process::id()).as_bytes()).to_hex()[..12]));
+    // Fails if it is there: never someone else's. Its random name is also the tag of a Keychain or Secret Service test item.
+    std::fs::create_dir(&dir)?;
     let first = store_of(opts, &dir)?;
     let kind = first.kind();
     keystore::round_trip(&*first).map_err(anyhow::Error::msg)?;
@@ -164,16 +176,20 @@ fn keystore_check(opts: &Opts) -> anyhow::Result<()> {
     anyhow::ensure!(second.open(&sealed, b"peer")? == b"kept across runs", "a second run opened something else");
     // The sealed file path: the format the app's files use.
     let file = dir.join("round-trip.bin");
-    keystore::write(&*second, &file, &json!({ "secret": "test" }), b"peer")?;
-    let back: Value = keystore::read(&*second, &file, b"peer")?.ok_or_else(|| anyhow::anyhow!("nothing read back"))?;
+    let written = keystore::write(&*second, &file, &json!({ "secret": "test" }), b"peer", None)?;
+    let (back, seen): (Value, _) = keystore::read(&*second, &file, b"peer")?.ok_or_else(|| anyhow::anyhow!("nothing read back"))?;
+    anyhow::ensure!(seen == written, "read back another version");
     anyhow::ensure!(back["secret"] == "test", "read back something else");
     let head = std::fs::read(&file)?;
     let first_line = match head.iter().position(|b| *b == b'\n') {
         Some(end) if head.starts_with(b"Orbiters") => String::from_utf8_lossy(&head[..end]).to_string(),
         _ => "(a DPAPI blob, as the app's Windows files)".to_string(),
     };
-    keystore::remove(&*second, &file)?;
+    keystore::remove(&file, seen)?;
     let removed = if opts.contains_key("keep") { false } else { remove_key(opts, &dir, kind)? };
+    if removed {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     println!("{}", json!({ "keystore": kind.name(), "round_trip": "ok", "second_run_opens": true, "file_header": first_line, "throwaway_key_removed": removed }));
     Ok(())
 }
@@ -204,9 +220,12 @@ struct Kept {
     state: State,
 }
 
-fn write_kept(store: &dyn KeyStore, path: &Path, key: &DeviceKey, ctx: &Ctx, st: &State) -> anyhow::Result<()> {
+/// Written only over the version this peer read or wrote (as the app's own files).
+fn write_kept(store: &dyn KeyStore, path: &Path, key: &DeviceKey, ctx: &Ctx, st: &State, seen: &Mutex<Option<keystore::Seen>>) -> anyhow::Result<()> {
     let kept = Kept { key: orbiters_sync::ids::b64u(key.to_bytes().as_ref()), env: ctx.env.clone(), member: ctx.member, state: st.clone() };
-    keystore::write(store, path, &kept, LABEL)
+    let mut version = seen.lock().unwrap();
+    *version = Some(keystore::write(store, path, &kept, LABEL, *version)?);
+    Ok(())
 }
 
 // ---- HTTP to the test server ----------------------------------------------------------------------------------------------
@@ -350,13 +369,20 @@ struct Peer {
 fn run(opts: &Opts) -> anyhow::Result<()> {
     let dir = PathBuf::from(opt(opts, "dir")?);
     std::fs::create_dir_all(dir.join("ctl"))?;
+    // The folder holds the answers to `ctl` (comparison codes among them): this user's only.
+    #[cfg(unix)]
+    for d in [dir.clone(), dir.join("ctl")] {
+        std::fs::set_permissions(&d, <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700))?;
+    }
     let store = store_of(opts, &dir)?;
     let token = std::fs::read_to_string(opt(opts, "token-file")?)?;
     let ctx = Ctx { env: opt(opts, "env")?.to_string(), member: opt(opts, "member")?.parse()? };
     let name = opt(opts, "name")?.to_string();
-    let file = dir.join("device.bin");
-    let kept: Option<Kept> = keystore::read(&*store, &file, LABEL)?;
-    let (key, state) = match kept {
+    // Named as the app's devices files (`devices-v2-*.bin`): the Linux store choice reads their first line (review K04).
+    let file = dir.join("devices-v2-peer.bin");
+    let kept: Option<(Kept, keystore::Seen)> = keystore::read(&*store, &file, LABEL)?;
+    let seen = Arc::new(Mutex::new(kept.as_ref().map(|k| k.1)));
+    let (key, state) = match kept.map(|k| k.0) {
         Some(k) => {
             anyhow::ensure!(k.env == ctx.env && k.member == ctx.member, "this folder is another account's");
             let bytes = zeroize::Zeroizing::new(orbiters_sync::ids::from_b64u(&k.key).map_err(|_| anyhow::anyhow!("no key"))?);
@@ -366,13 +392,13 @@ fn run(opts: &Opts) -> anyhow::Result<()> {
         None => (DeviceKey::generate(), State::default()),
     };
     // Kept at once: the key exists before anything is sent with it.
-    write_kept(&*store, &file, &key, &ctx, &state)?;
+    write_kept(&*store, &file, &key, &ctx, &state, &seen)?;
     say(&dir, "started", json!({ "device": key.id().to_string(), "name": name, "store": store.kind().name(), "version": orbiters_version::get() }));
     let remote = Remote::new(http(opt(opts, "server")?, &token), DeviceKey::from_bytes(&key.to_bytes())).named(&name);
     let mut engine = Engine::new(ctx.clone(), DeviceKey::from_bytes(&key.to_bytes()), state);
     {
         let (store, file, key, ctx) = (store.clone(), file.clone(), DeviceKey::from_bytes(&key.to_bytes()), ctx.clone());
-        engine.set_journal(move |st: &State| write_kept(&*store, &file, &key, &ctx, st).map_err(|_| Fail::Stopped));
+        engine.set_journal(move |st: &State| write_kept(&*store, &file, &key, &ctx, st, &seen).map_err(|_| Fail::Stopped));
     }
     let mut peer = Peer { dir: dir.clone(), name, engine, remote, opts: opts.clone(), link: None, pictures: None, verified: None, last: BTreeMap::new(), offers: Vec::new() };
     let mut next_turn = Instant::now();
@@ -381,8 +407,12 @@ fn run(opts: &Opts) -> anyhow::Result<()> {
             let answer = peer.command(&words).unwrap_or_else(|e| json!({ "error": format!("{e:#}") }));
             let quit = words.first().map(String::as_str) == Some("quit");
             // Whole or not at all: `ctl` never reads half of a long answer.
-            let _ = orbiters_core::write_atomic(&dir.join("ctl").join(format!("{n}.out")), answer.to_string().as_bytes());
-            say(&dir, "command", json!({ "words": words, "answer": answer }));
+            // Made new, never through a link or over anything (review H2 K06).
+            let _ = orbiters_core::keystore::files::write_new(&dir.join("ctl").join(format!("{n}.out")), answer.to_string().as_bytes());
+            // The command's name and whether it worked, nothing more (review K07): no emailed proof, no comparison code, no body.
+            // Only a known command's name (review H2 K07): anything else typed there is never kept.
+            let verb = words.first().map(String::as_str).filter(|w| VERBS.contains(w)).unwrap_or("unknown");
+            say(&dir, "command", json!({ "command": verb, "ok": answer.get("error").is_none() }));
             if quit {
                 drop(peer.pictures.take());
                 drop(peer.link.take());
@@ -428,8 +458,8 @@ fn ctl(opts: &Opts, words: &[String]) -> anyhow::Result<()> {
     let n = format!("{:015}-{}", unix_ms(), std::process::id());
     let ctl = dir.join("ctl");
     let tmp = ctl.join(format!("{n}.tmp"));
-    std::fs::write(&tmp, words.join(" "))?;
-    std::fs::rename(&tmp, ctl.join(format!("{n}.cmd")))?;
+    orbiters_core::keystore::files::write_new(&tmp, words.join(" ").as_bytes())?;
+    orbiters_core::keystore::files::rename_new(&tmp, &ctl.join(format!("{n}.cmd")))?;
     let wait: u64 = opts.get("wait").and_then(|w| w.parse().ok()).unwrap_or(120);
     let out = ctl.join(format!("{n}.out"));
     let until = Instant::now() + Duration::from_secs(wait);
@@ -630,12 +660,19 @@ impl Peer {
         // What the other devices changed: shown, then acknowledged.
         let effects = self.engine.effects().to_vec();
         for c in &effects {
-            say(&self.dir, "change", json!({ "kind": c.kind, "record": c.record.as_ref().map(|r| json!({ "source": r.source, "deleted": r.deleted, "body": r.body })) }));
+            say(&self.dir, "change", json!({ "kind": c.kind, "record": c.record.as_ref().map(|r| json!({ "source": r.source, "deleted": r.deleted })) }));
         }
         if !effects.is_empty() {
             let _ = self.engine.ack_effects(effects.len());
         }
         let shown = self.status();
+        // Without the comparison codes (they are for the person to compare, and answered to `ctl` only).
+        let mut shown = shown;
+        if let Some(p) = shown.get_mut("pairings").and_then(Value::as_array_mut) {
+            p.iter_mut().filter_map(Value::as_object_mut).for_each(|o| {
+                o.remove("code");
+            });
+        }
         self.tell("state", shown);
         self.link_turn(now);
         self.pictures_turn(now);

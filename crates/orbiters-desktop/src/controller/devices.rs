@@ -305,20 +305,17 @@ fn https(api: &orbiters_core::account::Api, token: &str) -> Https {
 
 /// The devices' files are sealed by this computer's store for My devices (`orbiters_core::keystore`): Windows' DPAPI as before,
 /// a Mac's keychain, Linux' Secret Service or its 0600 key file. A store that cannot be reached is an error, never "none".
-fn sealed_read<T: serde::de::DeserializeOwned>(path: &std::path::Path, label: &[u8]) -> anyhow::Result<Option<T>> {
+/// Each read gives the version it authenticated (`Seen`), and a write or a removal happens only while the file is still that
+/// version (review K01, K09): a file restored, swapped or made by another installation meanwhile is never written over.
+fn sealed_read<T: serde::de::DeserializeOwned>(path: &std::path::Path, label: &[u8]) -> anyhow::Result<Option<(T, Seen)>> {
     orbiters_core::keystore::read(&*orbiters_core::keystore::devices()?, path, label)
 }
 
-fn sealed_write<T: Serialize>(path: &std::path::Path, value: &T, label: &[u8]) -> anyhow::Result<()> {
-    orbiters_core::keystore::write(&*orbiters_core::keystore::devices()?, path, value, label)
+fn sealed_write<T: Serialize>(path: &std::path::Path, value: &T, label: &[u8], seen: Option<Seen>) -> anyhow::Result<Seen> {
+    orbiters_core::keystore::write(&*orbiters_core::keystore::devices()?, path, value, label, seen)
 }
 
-fn sealed_remove(path: &std::path::Path) -> std::io::Result<()> {
-    match orbiters_core::keystore::devices() {
-        Ok(store) => orbiters_core::keystore::remove(&*store, path),
-        Err(_) => orbiters_core::sealed::remove(path),
-    }
-}
+use orbiters_core::keystore::Seen;
 
 const STATE_ENTROPY: &[u8] = b"orbiters-devices-v2"; // i18n: not shown (a seal's label)
 
@@ -353,21 +350,37 @@ fn file_of(account: &str) -> Option<PathBuf> {
     Some(orbiters_core::paths::config_dir().join(format!("devices-v2-{name}.bin"))) // i18n: not shown (a file name)
 }
 
-/// An account's file: none (never made), or what it holds. Unreadable is an error, never "none" (S08): a new key over an
-/// existing identity would lose it.
-fn read_file(account: &str) -> Result<Option<File>, String> {
+/// An account's file: none (never made), or what it holds and the version read. Unreadable is an error, never "none" (S08): a
+/// new key over an existing identity would lose it.
+fn read_file(account: &str) -> Result<Option<(File, Seen)>, String> {
     let Some(path) = file_of(account) else { return Ok(None) };
     match sealed_read::<File>(&path, STATE_ENTROPY) {
-        Ok(f) => Ok(f.filter(|f| f.account == account)),
+        Ok(Some((f, seen))) => Ok(Some((usable(f, account)?, seen))),
+        Ok(None) => Ok(None),
         Err(e) => Err(format!("{e:#}")),
     }
 }
 
-fn write_file(account: &str, key: &DeviceKey, state: &Kept, intents: &[Intent]) -> Result<(), String> {
+/// A file that opened is used only when it is this account's and holds a whole device key (review K02): another account's
+/// file restored into this one's name, or a key that does not decode, is an error — never "none", which would make a new
+/// identity and then write it over the file.
+fn usable(f: File, account: &str) -> Result<File, String> {
+    if f.account != account {
+        return Err("the devices' file here is another account's: left as it is".into()); // i18n: not shown (the log)
+    }
+    if key_of(&f.key).is_none() {
+        return Err("the devices' file holds no usable device key: left as it is".into()); // i18n: not shown (the log)
+    }
+    Ok(f)
+}
+
+/// Writes the account's file over the version `seen` (none: it is made, and only where nothing is), and keeps the new version.
+fn write_file(account: &str, key: &DeviceKey, state: &Kept, intents: &[Intent], seen: &Mutex<Option<Seen>>) -> Result<(), String> {
     let Some(path) = file_of(account) else { return Ok(()) };
     let mut key_text = b64(key.to_bytes().as_ref());
     let file = File { account: account.to_string(), key: key_text.clone(), state: state.clone(), intents: intents.to_vec() };
-    let written = sealed_write(&path, &file, STATE_ENTROPY).map_err(|e| format!("{e:#}"));
+    let mut version = seen.locked();
+    let written = sealed_write(&path, &file, STATE_ENTROPY, *version).map(|v| *version = Some(v)).map_err(|e| format!("{e:#}"));
     zeroize::Zeroize::zeroize(&mut key_text);
     drop(file);
     written
@@ -520,6 +533,8 @@ pub(super) struct Actor {
     make_link: MakeLink,
     /// Shared with the journal, which keeps them with the engine's state.
     intents: Arc<Mutex<Vec<Intent>>>,
+    /// The version of the account's file this actor authenticated or wrote (review K01): written over only while it is that.
+    seen: Arc<Mutex<Option<Seen>>>,
     code_for: Option<CodeOp>,
     offers: Vec<Session>,
     /// Whether Orbiters offers devices here, and when it was last asked.
@@ -567,7 +582,8 @@ impl Actor {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn new(ctl: Shared, account: String, ctx: Ctx, generation: u64, epoch: u64, fence: Arc<AtomicBool>, make_link: MakeLink, file: Option<File>, session: Arc<Mutex<Option<String>>>) -> Self {
+    fn new(ctl: Shared, account: String, ctx: Ctx, generation: u64, epoch: u64, fence: Arc<AtomicBool>, make_link: MakeLink, file: Option<File>, seen: Option<Seen>, session: Arc<Mutex<Option<String>>>) -> Self {
+        let seen = Arc::new(Mutex::new(seen));
         let file = file.unwrap_or_default();
         let key = key_of(&file.key).unwrap_or_else(DeviceKey::generate);
         let make_link: MakeLink = {
@@ -579,8 +595,8 @@ impl Actor {
         let intents = Arc::new(Mutex::new(file.intents.into_iter().filter(|i| i.tried).collect::<Vec<_>>()));
         let unsaved = Arc::new(AtomicBool::new(false));
         let mut engine = Engine::new(ctx, DeviceKey::from_bytes(&key.to_bytes()), file.state);
-        engine.set_journal(journal(account.clone(), key, intents.clone(), unsaved.clone()));
-        Self { ctl, account, generation, engine, link, make_link, intents, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, share: None, synced_at: None, fence, epoch, inventory: None, held_back: 0, verified: None, doubt: false, #[cfg(test)] skew: 0 }
+        engine.set_journal(journal(account.clone(), key, intents.clone(), unsaved.clone(), seen.clone()));
+        Self { ctl, account, generation, engine, link, make_link, intents, seen, code_for: None, offers: Vec::new(), capable: None, capable_at: 0, failures: 0, unreachable: false, busy: false, unsaved, session, direct: None, share: None, synced_at: None, fence, epoch, inventory: None, held_back: 0, verified: None, doubt: false, #[cfg(test)] skew: 0 }
     }
 
     /// Not retired and the identity it was selected for still signed in: two atomic reads, so it can be asked inside the
@@ -616,7 +632,7 @@ impl Actor {
     /// The file, now (the hides at VRChat changed): whether it was kept.
     fn save(&mut self) -> bool {
         let intents = self.intents.locked().clone();
-        match write_file(&self.account, self.engine.key(), &self.engine.st, &intents) {
+        match write_file(&self.account, self.engine.key(), &self.engine.st, &intents, &self.seen) {
             Ok(()) => true,
             Err(e) => {
                 orbiters_core::log_warn!("devices: the devices' file could not be kept ({e})", e = e); // i18n: not shown (the log)
@@ -1348,21 +1364,35 @@ impl Actor {
         self.turn();
     }
 
-    /// Out of a stopped or removed state, by the person's choice: a new key, nothing kept of this account here.
+    /// Out of a stopped or removed state, by the person's choice: a new key, nothing kept of this account here. Only the file
+    /// this actor read or wrote is removed (review K09); when it cannot be, nothing is reset and the person is told.
     fn forget(&mut self) {
-        if let Some(path) = file_of(&self.account) {
-            sealed_remove(&path).or_log("the devices' file could not be removed");
+        let refused = |actor: &Self, what: String| {
+            orbiters_core::log_warn!("devices: {what}; nothing was reset", what = what); // i18n: not shown (the log)
+            if actor.current() {
+                actor.ctl.notify(NoticeKind::Error, fail_text(&Fail::Stopped));
+            }
+        };
+        // The earlier key's notes go FIRST, before any new key exists (review H2-N): none of them can be read and queued under the
+        // new one; when they cannot be removed, nothing is reset and the person is told.
+        if let Err(e) = self.ctl.devices_clear_notes(&self.account) {
+            return refused(self, format!("the notes could not be removed ({e})")); // i18n: not shown (the log)
         }
+        let seen = *self.seen.locked();
+        if let (Some(path), Some(seen)) = (file_of(&self.account), seen) {
+            if let Err(e) = orbiters_core::keystore::remove(&path, seen) {
+                return refused(self, format!("the devices' file could not be removed ({e:#})")); // i18n: not shown (the log)
+            }
+        }
+        *self.seen.locked() = None;
         let key = DeviceKey::generate();
         self.link = (self.make_link)(&DeviceKey::from_bytes(&key.to_bytes()));
         self.intents.locked().clear();
         let mut engine = Engine::new(self.engine.ctx.clone(), DeviceKey::from_bytes(&key.to_bytes()), Kept::default());
-        engine.set_journal(journal(self.account.clone(), key, self.intents.clone(), self.unsaved.clone()));
+        engine.set_journal(journal(self.account.clone(), key, self.intents.clone(), self.unsaved.clone(), self.seen.clone()));
         self.engine = engine;
         self.code_for = None;
         self.ctl.devices.locked().told.clear();
-        // Nothing of this account's earlier key is kept for later either: its notes go too (B3).
-        self.ctl.devices_clear_notes(&self.account);
     }
 
     /// Said once each, by the current actor only: a device asking to join, a start over waiting, this device removed, stopped
@@ -1565,10 +1595,10 @@ fn note_into(e: &mut Engine, op: &str, note: Note, now: u64) -> Result<(), Fail>
 
 /// The journal of an account's engine: its sealed file, written whole (atomically) at every point the engine asks. A failed
 /// write is said (the engine sends nothing it could not keep).
-fn journal(account: String, key: DeviceKey, intents: Arc<Mutex<Vec<Intent>>>, unsaved: Arc<AtomicBool>) -> impl FnMut(&Kept) -> Result<(), Fail> + Send + 'static {
+fn journal(account: String, key: DeviceKey, intents: Arc<Mutex<Vec<Intent>>>, unsaved: Arc<AtomicBool>, seen: Arc<Mutex<Option<Seen>>>) -> impl FnMut(&Kept) -> Result<(), Fail> + Send + 'static {
     move |st: &Kept| {
         let i = intents.locked().clone();
-        match write_file(&account, &key, st, &i) {
+        match write_file(&account, &key, st, &i, &seen) {
             Ok(()) => {
                 unsaved.store(false, Ordering::SeqCst);
                 Ok(())
@@ -1870,7 +1900,7 @@ impl Controller {
     /// `Err` when the file is there and cannot be read (fail closed: a sign-out is not done blind, round 3 S07).
     pub(super) fn devices_vrchat_scope(&self) -> Result<Option<(String, String, String)>, String> {
         let Some(account) = self.devices_account() else { return Ok(None) };
-        let Some(file) = read_file(&account)? else { return Ok(None) };
+        let Some((file, _)) = read_file(&account)? else { return Ok(None) };
         let Some(key) = key_of(&file.key) else { return Err("the devices' file holds no key".into()) }; // i18n: not shown (the log)
         let genesis = file.state.chain.as_ref().map(|c| b64(&c.genesis)).unwrap_or_default();
         Ok(Some((account, key.id().to_string(), genesis)))
@@ -1925,8 +1955,9 @@ impl Controller {
                 #[cfg(not(test))]
                 let unreadable = false;
                 let read = if unreadable { Err("locked by another program (test)".to_string()) } else { read_file(&account) }; // i18n: not shown (the log)
-                let file = match read {
-                    Ok(file) => file,
+                let (file, seen) = match read {
+                    Ok(Some((file, seen))) => (Some(file), Some(seen)),
+                    Ok(None) => (None, None),
                     Err(e) => {
                         orbiters_core::log_warn!("devices: this account's devices file could not be read ({e})", e = e); // i18n: not shown (the log)
                         // Deregistered WITHOUT waking every loop, and read again after a back-off (VERIFY5: no busy loop).
@@ -1942,7 +1973,7 @@ impl Controller {
                     }
                 };
                 ctl.devices.locked().read_failed.remove(&account);
-                run(Actor::new(ctl.clone(), account, ctx, generation, epoch, fence, make, file, thread_session), rx);
+                run(Actor::new(ctl.clone(), account, ctx, generation, epoch, fence, make, file, seen, thread_session), rx);
                 ctl.devices_deregister(generation);
             });
         match thread {
@@ -2116,7 +2147,7 @@ impl Controller {
     /// never written over (what it holds would be lost): an error, tried again later (B3).
     fn devices_keep_note(&self, account: &str, op: &str, note: &Note) -> Result<(), Fail> {
         let _one = NOTES_LOCK.locked();
-        let mut notes = self.devices_notes_of(account).map_err(|_| Fail::Stopped)?;
+        let (mut notes, seen) = self.devices_notes_read(account).map_err(|_| Fail::Stopped)?;
         if notes.iter().any(|(o, _)| o == op) {
             return Ok(());
         }
@@ -2124,11 +2155,17 @@ impl Controller {
             return Err(Fail::Refused("outbox_full".into()));
         }
         notes.push((op.to_string(), note.clone()));
-        self.devices_write_notes(account, notes)
+        self.devices_write_notes(account, notes, seen)
     }
 
     /// The notes kept for `account`; an error when the file is there but cannot be read (B3: never taken for "none").
     fn devices_notes_of(&self, account: &str) -> Result<Vec<(String, Note)>, String> {
+        self.devices_notes_read(account).map(|(notes, _)| notes)
+    }
+
+    /// The notes and the version of the file read (written over only while it is that, review K01). Another account's notes
+    /// file under this account's name is an error, never "no notes" (review K02).
+    fn devices_notes_read(&self, account: &str) -> Result<(Vec<(String, Note)>, Option<Seen>), String> {
         match self.devices_notes_path(account) {
             None => {
                 #[cfg(test)]
@@ -2136,19 +2173,21 @@ impl Controller {
                     if tests::FAIL_NOTES.with(|f| f.get()) {
                         return Err("refused (test)".into()); // i18n: not shown (the log)
                     }
-                    return Ok(self.devices.locked().notes_mem.get(account).cloned().unwrap_or_default());
+                    return Ok((self.devices.locked().notes_mem.get(account).cloned().unwrap_or_default(), None));
                 }
                 #[cfg(not(test))]
-                Ok(Vec::new())
+                Ok((Vec::new(), None))
             }
             Some(path) => match sealed_read::<NotesFile>(&path, NOTES_ENTROPY) {
-                Ok(f) => Ok(f.filter(|f| f.account == account).map(|f| f.notes).unwrap_or_default()),
+                Ok(Some((f, _))) if f.account != account => Err("the notes file here is another account's: left as it is".into()), // i18n: not shown (the log)
+                Ok(Some((f, seen))) => Ok((f.notes, Some(seen))),
+                Ok(None) => Ok((Vec::new(), None)),
                 Err(e) => Err(format!("{e:#}")),
             },
         }
     }
 
-    fn devices_write_notes(&self, account: &str, notes: Vec<(String, Note)>) -> Result<(), Fail> {
+    fn devices_write_notes(&self, account: &str, notes: Vec<(String, Note)>, seen: Option<Seen>) -> Result<(), Fail> {
         match self.devices_notes_path(account) {
             None => {
                 #[cfg(test)]
@@ -2163,7 +2202,7 @@ impl Controller {
             }
             Some(path) => {
                 let file = NotesFile { account: account.to_string(), notes };
-                sealed_write(&path, &file, NOTES_ENTROPY).map_err(|e| {
+                sealed_write(&path, &file, NOTES_ENTROPY, seen).map(|_| ()).map_err(|e| {
                     orbiters_core::log_warn!("devices: the notes file could not be written ({e:#})", e = e); // i18n: not shown (the log)
                     Fail::Stopped
                 })
@@ -2178,27 +2217,38 @@ impl Controller {
             return;
         }
         let _one = NOTES_LOCK.locked();
-        let notes = match self.devices_notes_of(account) {
-            Ok(notes) => notes.into_iter().filter(|(o, _)| !done.contains(o)).collect(),
+        let (notes, seen) = match self.devices_notes_read(account) {
+            Ok((notes, seen)) => (notes.into_iter().filter(|(o, _)| !done.contains(o)).collect(), seen),
             Err(e) => {
                 orbiters_core::log_warn!("devices: the notes file could not be read to trim it ({e})", e = e); // i18n: not shown (the log)
                 return;
             }
         };
-        if let Err(f) = self.devices_write_notes(account, notes) {
+        if let Err(f) = self.devices_write_notes(account, notes, seen) {
             orbiters_core::log_warn!("devices: the notes file could not be trimmed ({f})", f = f); // i18n: not shown (the log)
         }
     }
 
     /// "Start again on this device": the account's notes go with its key (nothing of it re-enters a new pairing: B3).
-    fn devices_clear_notes(&self, account: &str) {
+    /// Only the notes file read now, as it is (review K09): one changed meanwhile, or unreadable, is an error (never left
+    /// silently for a new key to pick up: review H2-N).
+    fn devices_clear_notes(&self, account: &str) -> Result<(), String> {
         let _one = NOTES_LOCK.locked();
         self.devices.locked().unkept.retain(|(a, _, _)| a != account);
         match self.devices_notes_path(account) {
-            Some(path) => sealed_remove(&path).or_log("the devices' notes could not be removed"),
+            Some(path) => match self.devices_notes_read(account)? {
+                (_, Some(seen)) => orbiters_core::keystore::remove(&path, seen).map_err(|e| format!("{e:#}")),
+                (_, None) => Ok(()),
+            },
             None => {
                 #[cfg(test)]
-                self.devices.locked().notes_mem.remove(account);
+                {
+                    if tests::FAIL_NOTES.with(|f| f.get()) {
+                        return Err("refused (test)".into()); // i18n: not shown (the log)
+                    }
+                    self.devices.locked().notes_mem.remove(account);
+                }
+                Ok(())
             }
         }
     }
@@ -2353,7 +2403,7 @@ impl Controller {
             rt.generation
         };
         let epoch = self.identity_epoch();
-        (Actor::new(self.clone(), account, ctx, generation, epoch, fence, make, None, Arc::new(Mutex::new(None))), rx)
+        (Actor::new(self.clone(), account, ctx, generation, epoch, fence, make, None, None, Arc::new(Mutex::new(None))), rx)
     }
 }
 

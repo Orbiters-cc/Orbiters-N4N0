@@ -179,29 +179,23 @@ impl State {
         starting::here().cancel(path);
     }
 
-    /// Closes the editor of `project`, stuck while opening it, and opens the project again.
-    pub(super) fn reopen_stuck(&mut self, ctx: &egui::Context, project: &Project, pid: u32) {
+    /// The person's Close Unity and open again: closes `who`, the editor of `project` that looks stuck, if it still is that process
+    /// and still silent (checked at that moment), and opens the project again.
+    pub(super) fn reopen_stuck(&mut self, ctx: &egui::Context, project: &Project, who: starting::Identity) {
         if self.stuck_fix.running() || self.fixture {
             return;
         }
         let p = project.clone();
-        self.stuck_fix = Job::spawn(ctx, move || (p.path.clone(), orbiters_projects::close_and_reopen(&p, pid).map(|_| ()).map_err(|e| format!("{e:#}"))));
+        self.stuck_fix = Job::spawn(ctx, move || (p.path.clone(), orbiters_projects::close_and_reopen(&p, &who).map(|_| ()).map_err(|e| format!("{e:#}"))));
     }
 
-    /// Takes in Close Unity and open again when it ended, and what was done by itself.
+    /// Takes in Close Unity and open again when it ended.
     fn poll_stuck(&mut self, ctx: &egui::Context, cx: &mut Cx) {
         if let Some((path, done)) = self.stuck_fix.take() {
             match done {
                 Ok(()) => cx.toasts.push(ctx, orbiters_ui::toast::Kind::Success, tr("Project sent to Unity")),
                 Err(e) => self.not_opened(ctx, super::opening::Note::said(&path, e)),
             }
-            self.editors.look_now();
-        }
-        if self.fixture {
-            return;
-        }
-        for notice in starting::here().notices() {
-            cx.toasts.push(ctx, orbiters_ui::toast::Kind::Info, notice.words);
             self.editors.look_now();
         }
     }
@@ -334,7 +328,7 @@ pub(super) fn opening_card(ui: &mut Ui, state: &mut State, project: &Project, sa
     let ctx = ui.ctx().clone();
     #[derive(Clone, Copy, PartialEq)]
     enum Act {
-        Reopen(u32),
+        Reopen,
         Log,
         Cancel,
     }
@@ -343,25 +337,21 @@ pub(super) fn opening_card(ui: &mut Ui, state: &mut State, project: &Project, sa
     /// Its tint, icon, title, words and buttons.
     type Said = (egui::Color32, &'static str, String, String, Vec<(String, &'static str, Act)>);
     let (tint, icon, title, words, buttons): Said = match (state.waiting(&project.path), &verdict) {
-        (_, Verdict::Stuck { pid, again, log }) => {
+        (_, Verdict::Stuck { log, .. }) => {
             let mut buttons = vec![];
             if !fixing {
-                buttons.push((tr("Close Unity and open again").to_string(), icons::ARROW_COUNTER_CLOCKWISE, Act::Reopen(*pid)));
+                buttons.push((tr("Close Unity and open again").to_string(), icons::ARROW_COUNTER_CLOCKWISE, Act::Reopen));
             }
             if log.is_some() {
                 buttons.push((tr("Show Unity's log").to_string(), icons::FOLDER_OPEN, Act::Log));
             }
             let (title, words) = if fixing {
                 (tr("Closing Unity and opening the project again…"), tr("Unity never showed its window, so nothing is lost."))
-            } else if *again {
-                (
-                    tr("Unity got stuck again while opening this project"),
-                    tr("Orbiters already closed it once and opened the project again. Its log may say why: the last lines are where it stopped. You can leave it, or close it and try once more."),
-                )
             } else {
+                // Only said: a slow server can look the same, so nothing is closed until the person asks (REVIEW-2 F01).
                 (
-                    tr("Unity stopped responding while opening this project"),
-                    tr("It has shown only its splash for minutes without working or writing to its log. Closing it loses nothing: it never opened the project."),
+                    tr("Unity looks stuck while opening this project"),
+                    tr("It has shown only its splash for minutes without working or writing to its log. It may still be waiting on something slow; if it stays so, close it and open the project again. It never opened the project, so nothing is lost."),
                 )
             };
             (theme::WARN, icons::WARNING, title.to_string(), words.to_string(), buttons)
@@ -406,7 +396,7 @@ pub(super) fn opening_card(ui: &mut Ui, state: &mut State, project: &Project, sa
             let rect = Rect::from_min_size(r.min + at, vec2(widths[i], 32.0));
             let variant = if i == 0 && *act != Act::Cancel { Variant::Primary } else { Variant::Secondary };
             let name = match act {
-                Act::Reopen(_) => "reopen",
+                Act::Reopen => "reopen",
                 Act::Log => "log",
                 Act::Cancel => "cancel",
             };
@@ -430,7 +420,11 @@ pub(super) fn opening_card(ui: &mut Ui, state: &mut State, project: &Project, sa
     ui.allocate_exact_size(vec2(w, h), egui::Sense::hover());
     ui.add_space(2.0);
     match pressed {
-        Some(Act::Reopen(pid)) => state.reopen_stuck(&ctx, project, pid),
+        Some(Act::Reopen) => {
+            if let Verdict::Stuck { who, .. } = &verdict {
+                state.reopen_stuck(&ctx, project, who.clone());
+            }
+        }
         Some(Act::Log) => {
             if let (Verdict::Stuck { log: Some(log), .. }, false) = (&verdict, state.fixture) {
                 let log = log.clone();
@@ -511,7 +505,7 @@ mod tests {
     #[test]
     fn a_stuck_editor_and_a_waiting_change_are_said_in_the_panel() {
         let view = Rect::from_min_max(pos2(230.0, 60.0), pos2(1260.0, 800.0));
-        for (scene, buttons) in [("projects-unity-stuck", &["-reopen", "-log"][..]), ("projects-unity-stuck-again", &["-reopen", "-log"][..]), ("projects-unity-waiting", &["-cancel"][..])] {
+        for (scene, buttons) in [("projects-unity-stuck", &["-reopen", "-log"][..]), ("projects-unity-waiting", &["-cancel"][..])] {
             let h = Harness::new(scene);
             let card = h.at("").unwrap_or_else(|| panic!("{scene}: no card"));
             assert!(view.contains_rect(card), "{scene}: {card:?}");

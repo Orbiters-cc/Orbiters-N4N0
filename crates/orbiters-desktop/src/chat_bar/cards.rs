@@ -91,7 +91,10 @@ pub struct Instances {
     asked: Option<std::sync::mpsc::Receiver<Result<Vec<orbiters_core::vrchat_api::WorldInstance>, String>>>,
     pub list: Option<Result<Vec<orbiters_core::vrchat_api::WorldInstance>, String>>,
     /// Join or Invite me pressed on an instance: its answer coming, then what it said (and whether it went).
-    going: Option<std::sync::mpsc::Receiver<(String, Result<String, String>)>>,
+    going: Option<std::sync::mpsc::Receiver<(String, Result<String, String>, bool)>>,
+    /// The instances whose last press certainly sent nothing, and which it was (Join or not): Try again is offered there
+    /// (A04); never where it may have gone (A03).
+    again: std::collections::HashMap<String, bool>,
     /// Which instance, and whether Join (else Invite me), the answer coming is for: its button turns busy (batch 1201 A).
     pressed: Option<(String, bool)>,
     said: std::collections::HashMap<String, Result<String, String>>,
@@ -359,16 +362,23 @@ impl ChatBar {
             }
             if let Some(rx) = &view.going {
                 match rx.try_recv() {
-                    Ok((instance, said)) => {
+                    Ok((instance, said, safe)) => {
+                        match view.pressed.take() {
+                            Some((_, join)) if safe && said.is_err() => {
+                                view.again.insert(instance.clone(), join);
+                            }
+                            _ => {
+                                view.again.remove(&instance);
+                            }
+                        }
                         view.said.insert(instance, said);
                         view.going = None;
-                        view.pressed = None;
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => waiting = true,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                         view.going = None;
                         if let Some((instance, _)) = view.pressed.take() {
-                            view.said.insert(instance, Err(tr("Nothing was sent: Orbiters - N4N0 lost the answer. Look at your VRChat notifications, then try again.").to_string()));
+                            view.said.insert(instance, Err(tr("Orbiters - N4N0 lost the answer: it may have been sent. Look at your VRChat notifications before pressing again.").to_string()));
                         }
                     }
                 }
@@ -390,22 +400,33 @@ impl ChatBar {
         view.going = Some(rx);
         view.pressed = Some((instance.to_string(), join));
         view.said.remove(instance);
+        view.again.remove(instance);
         let (ctl, scope, world, instance) = (ctl.clone(), crate::controller::vrchat_data::Scope::of(snap), world.to_string(), instance.to_string());
         let _ = std::thread::Builder::new().name("chat-go".into()).spawn(move || {
             use crate::controller::travel::Went;
             use crate::controller::vrchat_data::{Request, Response};
             let request = if join { Request::GoThere { world, instance: instance.clone() } } else { Request::InviteSelf { world, instance: instance.clone() } };
+            // Whether a failure certainly sent nothing (VRChat refused, or nothing left): only then is Try again offered (A03).
+            let mut safe = true;
             let said = match ctl.vrchat_data(scope, request) {
                 Ok(Response::Went(Went::Direct)) => Ok(tr("Taking you there").to_string()),
                 Ok(Response::Went(Went::Started)) => Ok(tr("Starting VRChat").to_string()),
                 Ok(Response::Went(Went::Invited(_))) | Ok(Response::Invited) => Ok(tr("Invite sent: look at your VRChat notifications").to_string()),
                 // What went wrong and what to do (batch 1201 A).
-                Ok(Response::WorldError(e)) if !join => Err(crate::invite_me::failure_words(&e)),
-                Ok(Response::WorldError(e)) => Err(e.words()),
-                Ok(_) => Err(tr("VRChat answered something unexpected.").to_string()),
-                Err(e) => Err(e),
+                Ok(Response::WorldError(e)) => {
+                    safe = crate::invite_me::not_sent(&e);
+                    Err(if join { e.words() } else { crate::invite_me::failure_words(&e) })
+                }
+                Ok(_) => {
+                    safe = false;
+                    Err(tr("VRChat answered something unexpected.").to_string())
+                }
+                Err(e) => {
+                    safe = false;
+                    Err(e)
+                }
             };
-            let _ = tx.send((instance, said));
+            let _ = tx.send((instance, said, safe));
         });
     }
 
@@ -415,6 +436,10 @@ impl ChatBar {
         let Some(view) = self.instances.get_mut(world) else { return };
         match said {
             Some(said) => {
+                // A refusal (nothing sent): Try again beside it.
+                if said.is_err() {
+                    view.again.insert(instance.to_string(), join);
+                }
                 view.said.insert(instance.to_string(), said);
             }
             None => {
@@ -483,6 +508,17 @@ impl ChatBar {
                     Ok(w) => (true, w),
                     Err(e) => (false, e),
                 };
+                // Nothing went for certain: the same press again, beside why (A04).
+                let again = self.instances.get(world).and_then(|v| v.again.get(&inst.id).copied()).filter(|_| !ok && inst.can_join && !inst.full && !inst.closed && !going);
+                if let Some(join) = again {
+                    let b = Button::new(tr("Try again")).icon(icons::ARROW_CLOCKWISE).variant(Variant::Ghost).size(Size::Sm).id_salt(Id::unique(("chat-instance-again", line, world, i)));
+                    let w = b.desired_width(ui);
+                    let at = Rect::from_min_size(pos2(right - w, row.center().y - 16.0), vec2(w, 32.0));
+                    right = at.left() - 8.0;
+                    if widgets::activated_fresh(&b.show_at(ui, at)) {
+                        self.go(ctl, snap, world, &inst.id, join);
+                    }
+                }
                 let room = Rect::from_min_max(pos2(row.left() + 230.0, row.top()), pos2(right, row.bottom()));
                 let shown = crate::invite_me::said(&p, room, ok, &words, 11.5);
                 // Cut to two lines: all of it on hover.

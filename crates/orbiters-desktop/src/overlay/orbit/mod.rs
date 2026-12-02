@@ -365,6 +365,8 @@ struct Rested {
 /// How long a part of a menu that closed is kept. A person opens these menus every few minutes while they use them; past this, the memory goes back and the next opening
 /// makes its parts as a first one does.
 const RESTS_FOR: Duration = Duration::from_secs(600);
+/// What an Invite me's answer said stays on its button this long after it came (A04: from the answer, not the press).
+const INVITE_SAID_FOR: Duration = Duration::from_secs(12);
 /// How much the pictures of pages lately seen may hold together, in bytes, kept for Back and for a tab pressed again to show at once: about nine pages in a headset, each one
 /// picture of 5 MB. One further back is painted again, a frame or two later (the owner's answer, review 1124).
 const PAGES_HOLD: usize = 48 << 20;
@@ -2974,7 +2976,7 @@ impl Panels {
             view_dir: self.facts.view_dir.clone(),
             gallery_pointed: self.facts.gallery_pointed,
             // Busy until the answer comes, however long it takes; what it said a while after (batch 1201 A).
-            invite_chip: self.invited.as_ref().filter(|(_, at)| menu.invite_waiting || at.elapsed() < Duration::from_secs(12)).map(|(place, _)| {
+            invite_chip: self.invited.as_ref().filter(|_| menu.invite_waiting || menu.invite_answered_at.is_some_and(|at| at.elapsed() < INVITE_SAID_FOR)).map(|(place, _)| {
                 let state = if menu.invite_waiting {
                     panels::InviteChip::Asking
                 } else {
@@ -3089,7 +3091,7 @@ impl Panels {
             worlds_visited: visited,
             // The invite's whole answer while it is the latest (batch 1201 A: what to do was cut off), else the menu's notice.
             invite_said: {
-                let answer = menu.invite_said.clone().filter(|_| !menu.invite_waiting && self.invited.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(12)));
+                let answer = menu.invite_said.clone().filter(|_| !menu.invite_waiting && self.invited.is_some() && menu.invite_answered_at.is_some_and(|at| at.elapsed() < INVITE_SAID_FOR));
                 match self.facts.sheet {
                     Some(Sheet::Instances | Sheet::Results | Sheet::VideoHistory) => answer.or_else(|| menu.notice.as_deref().map(|said| tr(said).to_string())),
                     // The answers' cards' Invite me: its answer only.
@@ -3893,9 +3895,12 @@ impl Panels {
                     location.map(|l| (l, w.name.clone()))
                 });
                 if let Some((location, name)) = asked {
-                    self.invited = Some((location.clone(), Instant::now()));
                     let host = &mut self.stage.host;
-                    let effects = host.menu.invite_to(location, &name);
+                    let effects = host.menu.invite_to(location.clone(), &name);
+                    // Only a send the menu took is the chip's (A04: one refused while another waits keeps the first's).
+                    if !effects.is_empty() {
+                        self.invited = Some((location, Instant::now()));
+                    }
                     host.effects(effects, snap, &self.backend);
                 }
             }
@@ -3999,9 +4004,12 @@ impl Panels {
                     }
                     // An invite to it, as a previous instance's chip sends one.
                     Cited::Instance { location, world } => {
-                        self.invited = Some((location.clone(), Instant::now()));
                         let host = &mut self.stage.host;
-                        let effects = host.menu.invite_to(location, &world);
+                        let effects = host.menu.invite_to(location.clone(), &world);
+                        // Only a send the menu took is the card's (A04).
+                        if !effects.is_empty() {
+                            self.invited = Some((location, Instant::now()));
+                        }
                         host.effects(effects, snap, &self.backend);
                     }
                     // Their profile over Home in the window, for the account on show (as the assistant opens it).

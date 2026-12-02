@@ -869,6 +869,45 @@ impl Intent {
         matches!(self, Intent::WatchFriend { .. } | Intent::StopWatching { .. })
     }
 
+    /// What it reads or names is the owner's alone (batch 1201 A2, blocker A01): their friends and where they are, invites,
+    /// boops, calls' contacts, the places and instances they were in, their pictures, captures, avatars, projects and video
+    /// history. An answer that used one never goes on a surface other people see (the avatar's panel, its screen): those
+    /// show a neutral line, and the owner reads the answer in Orbiters - N4N0. Public things (a world search, YouTube, the
+    /// app's own switches) are not.
+    pub fn private_list(&self) -> bool {
+        matches!(
+            self,
+            Intent::Captures
+                | Intent::ShareCapture { .. }
+                | Intent::Photos
+                | Intent::VideoHistory
+                | Intent::HistoryCopy { .. }
+                | Intent::HistoryDrop { .. }
+                | Intent::WhereAmI
+                | Intent::Places
+                | Intent::LastSession
+                | Intent::Instances
+                | Intent::InviteMe { .. }
+                | Intent::GoToInstance { .. }
+                | Intent::FriendsOnline
+                | Intent::FindFriend { .. }
+                | Intent::WatchFriend { .. }
+                | Intent::Watches
+                | Intent::StopWatching { .. }
+                | Intent::Boop { .. }
+                | Intent::RequestInvite { .. }
+                | Intent::FriendProfile { .. }
+                | Intent::Invites
+                | Intent::AcceptInvite { .. }
+                | Intent::MyAvatars
+                | Intent::Call { .. }
+                | Intent::AnswerCall
+                | Intent::EndCall
+                | Intent::MuteCall { .. }
+                | Intent::UnityProjects
+        )
+    }
+
     /// It replaces what the clipboard holds.
     pub fn copies(&self) -> bool {
         matches!(self, Intent::YoutubeCopy { .. } | Intent::HistoryCopy { .. } | Intent::CopyWorldName { .. })

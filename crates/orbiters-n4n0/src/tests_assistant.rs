@@ -885,3 +885,69 @@ fn who_is_online_and_where_am_i_are_answered_here_with_no_request() {
     assert_eq!(last.who, N4n0Who::N4n0, "{}", last.text);
     assert!(log(&t).contains(&("where_am_i".to_string(), Outcome::Done)));
 }
+
+/// A friend's name made up for these tests: it must never reach a surface other people see.
+const SECRET_FRIEND: &str = "Zephyrine Quill";
+
+fn roster() -> Value {
+    json!({ "in_game_count": 1, "on_website_count": 0, "offline_count": 4,
+            "friends": [{ "ref": "usr_00000000-1201-4a00-8000-00000000000a", "name": SECRET_FRIEND, "section": "in the game", "_where": "world", "_world": "Midnight Rooftop" }] })
+}
+
+/// Batch 1201 A2, blocker A01: "who is online?" answered by the app names friends, which the conversation shows; the
+/// avatar's panel, whose text VRChat syncs to everyone around, shows a neutral line. Over OSC, as VRChat receives it.
+#[test]
+fn a_roster_answer_never_reaches_the_avatars_panel() {
+    let (t, n, vrchat) = n4n0_with_vrchat();
+    t.app_answers.lock().unwrap().insert("friends_online", roster());
+    n.asked("who's online ?".into(), "voice");
+    let mut cells: contract::Page = [0; TEXT_LENGTH];
+    panel_after(&vrchat, Duration::from_millis(2700), &mut cells);
+    let panel = contract::page_text(&cells);
+    assert!(!panel.contains("Zephyrine"), "the panel: {panel:?}");
+    assert!(panel.contains("Orbiters"), "a neutral line instead: {panel:?}");
+    assert!(t.view().lines.iter().any(|l| l.text.contains(SECRET_FRIEND)), "the owner reads it in the conversation");
+    t.shutdown(&n);
+}
+
+/// A01, the other avatar surface: with N4N0's menu open on the avatar's screen, the screen takes the answer from the panel's
+/// sender (`screen::tick`): what it would take is the neutral line too. And a later answer of the same conversation, which
+/// may name them again, stays off as well, until it is started over.
+#[test]
+fn a_roster_answer_never_reaches_the_avatars_screen() {
+    let (t, n) = on_screen_of(contract::SCREEN_WITHOUT_BOT);
+    n.n4n0.lock().unwrap().sender = Some(TextSender::new(8, Duration::from_millis(100)));
+    n.menu_open(false);
+    t.app_answers.lock().unwrap().insert("friends_online", roster());
+    n.asked("who's online ?".into(), "voice");
+    let taken = n.n4n0.lock().unwrap().sender.as_mut().and_then(TextSender::take_text).unwrap_or_default();
+    assert!(!taken.contains("Zephyrine") && taken.contains("Orbiters"), "what the screen would show: {taken:?}");
+    assert!(n.n4n0.lock().unwrap().assistant.private_said, "the conversation named a friend");
+    // "Where am I?" is no private list, but the conversation is: off the avatar too until it starts over.
+    n.asked("where am I?".into(), "voice");
+    let taken = n.n4n0.lock().unwrap().sender.as_mut().and_then(TextSender::take_text).unwrap_or_default();
+    assert!(taken.contains("Orbiters") || taken.is_empty(), "{taken:?}");
+}
+
+/// A01 for the model's answers (the leak was there before batch 1201 A too: a model answer after friends_online streamed
+/// onto the panel): a turn that read the friends list puts only the neutral line on the avatar.
+#[test]
+fn a_model_answer_naming_friends_stays_off_the_avatar() {
+    let (t, n) = on_screen_of(contract::SCREEN_WITHOUT_BOT);
+    n.n4n0.lock().unwrap().sender = Some(TextSender::new(8, Duration::from_millis(100)));
+    *t.app_facts.lock().unwrap() = Some(full());
+    t.scene(|s| s.vrchat = true);
+    t.app_answers.lock().unwrap().insert("friends_online", roster());
+    let answer = format!("{SECRET_FRIEND} is in Midnight Rooftop.");
+    let first = done(json!([{ "role": "user", "content": "x" }]), json!([call("c1", "orbiters_friends", json!({ "intent": "friends_online" }))]));
+    let second = format!("event: text\ndata: {}\n\n{}", json!({ "delta": answer }), done(json!([{ "role": "user", "content": "x" }, { "role": "assistant", "content": answer }]), json!([])));
+    let (base, bodies) = orbiters(vec![first, second]);
+    t.sign_in(base, "orbit-test");
+    // Words the quick path does not know: the model answers.
+    n.asked("is Zephyrine around somewhere tonight".into(), "typed");
+    turn_ended(&n, &bodies, 2);
+    assert!(t.view().lines.iter().any(|l| l.text.contains(SECRET_FRIEND)), "the conversation has the answer");
+    let rt = n.n4n0.lock().unwrap();
+    let shown = rt.sender.as_ref().and_then(TextSender::current_text).unwrap_or_default();
+    assert!(!shown.contains("Zephyrine"), "the panel: {shown:?}");
+}

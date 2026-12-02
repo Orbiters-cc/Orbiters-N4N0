@@ -2,7 +2,10 @@
 //! it to text and then dozens of seconds to request the server"). One record per request, from the Talk button let go (or
 //! the typed sentence sent) to the answer shown: each step's time in milliseconds from the first, the transcription's own
 //! numbers, how many requests the turn took. Written as one JSON line to `<logs>/assistant-timing.jsonl` (cut at 1 MB, the
-//! older half kept as `.1`): durations only, never what was said, heard or answered. Tests keep the last record in memory.
+//! older half kept as `.1`). A line holds: when it was written (Unix seconds), whether it was spoken or typed, how it ended
+//! ([`Outcome`], a fixed word), each step's milliseconds, the number of requests, the sentence's audio seconds and its
+//! decoding milliseconds. Never what was said, heard or answered, nor a name, an id or an error's words. Tests keep the
+//! last record in memory.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -43,6 +46,30 @@ impl Stage {
     }
 }
 
+/// How a request ended: the only words a line has besides its keys (batch 1201 A2, A05).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The model answered.
+    Answered,
+    /// The turn failed (refused, unreachable, stopped).
+    Failed,
+    /// A known short command, done with no model.
+    Quick,
+    /// A question the app answered itself.
+    Local,
+}
+
+impl Outcome {
+    fn key(self) -> &'static str {
+        match self {
+            Outcome::Answered => "answered",
+            Outcome::Failed => "failed",
+            Outcome::Quick => "quick",
+            Outcome::Local => "local",
+        }
+    }
+}
+
 /// A record left unfinished this long is forgotten (a Talk let go with nothing said).
 const STALE: Duration = Duration::from_secs(120);
 /// The file is cut beyond this.
@@ -63,11 +90,11 @@ impl Record {
         self.marks.iter().find(|(s, _)| *s == stage).map(|(_, ms)| *ms)
     }
 
-    fn line(&self, outcome: &str) -> serde_json::Value {
+    fn line(&self, outcome: Outcome) -> serde_json::Value {
         let steps: serde_json::Map<String, serde_json::Value> = self.marks.iter().map(|(s, ms)| (s.key().to_string(), (*ms).into())).collect();
         serde_json::json!({
             "at": orbiters_core::visited::now(),
-            "outcome": outcome,
+            "outcome": outcome.key(),
             "via": if self.at(Stage::Released).is_some() || self.audio_seconds.is_some() { "voice" } else { "typed" },
             "ms": steps,
             "requests": self.requests,
@@ -79,7 +106,7 @@ impl Record {
 
 static CURRENT: Mutex<Option<Record>> = Mutex::new(None);
 #[cfg(test)]
-static LAST: Mutex<Option<(Record, String)>> = Mutex::new(None);
+static LAST: Mutex<Option<(Record, Outcome)>> = Mutex::new(None);
 
 fn with(f: impl FnOnce(&mut Record)) {
     let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
@@ -127,18 +154,18 @@ pub fn transcribed(seconds: f32, decode_ms: u32) {
 /// A question N4N0 answered by itself in `took` (no request).
 pub fn local_answer(_took: Duration) {
     mark(Stage::Shown);
-    finish("local");
+    finish(Outcome::Local);
 }
 
 /// The request is over (`answered`, `failed`, `quick`, `local`): its record is written and forgotten.
-pub fn finish(outcome: &str) {
+pub fn finish(outcome: Outcome) {
     let Some(record) = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
     if record.marks.is_empty() {
         return;
     }
     #[cfg(test)]
     {
-        *LAST.lock().unwrap() = Some((record, outcome.to_string()));
+        *LAST.lock().unwrap() = Some((record, outcome));
     }
     #[cfg(not(test))]
     write(&record.line(outcome));
@@ -146,7 +173,7 @@ pub fn finish(outcome: &str) {
 
 /// The last record finished in this process (tests).
 #[cfg(test)]
-pub fn last() -> Option<(Record, String)> {
+pub fn last() -> Option<(Record, Outcome)> {
     LAST.lock().unwrap().clone()
 }
 
@@ -177,7 +204,7 @@ mod tests {
         }
         r.audio_seconds = Some(2.4);
         r.decode_ms = Some(180);
-        let line = r.line("answered");
+        let line = r.line(Outcome::Answered);
         assert_eq!(line["via"], "voice");
         assert_eq!(line["requests"], 2);
         assert_eq!(line["decode_ms"], 180);

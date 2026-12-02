@@ -266,7 +266,24 @@ struct TurnTools {
     own_groups: std::collections::BTreeSet<orbiters_n4n0_core::intents::route::ToolGroup>,
     /// What the app's tools of this turn gave the model with an id ([`crate::cited`]): what its answer may cite.
     found: Vec<crate::cited::Cited>,
+    /// Who may read this turn's answer (A01): the owner alone once it read or named any of their private lists, or the
+    /// conversation already did.
+    audience: Audience,
 }
+
+/// Who may read an answer (batch 1201 A2, blocker A01). [`N4n0Runtime::panel_words`] is the one place it is decided.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Audience {
+    /// Anyone around: it goes on the avatar's panel and N4N0's screen as it is.
+    #[default]
+    Anyone,
+    /// The owner alone (friends, their places, invites, calls' contacts, places and pictures of theirs…): the panel and the
+    /// screen show [`NEUTRAL_ANSWER`] instead.
+    Owner,
+}
+
+/// What the avatar shows in place of an answer that is for the owner alone.
+pub(crate) const NEUTRAL_ANSWER: &str = orbiters_i18n::mark("I answered in Orbiters - N4N0.");
 
 #[derive(Default)]
 pub(crate) struct N4n0Runtime {
@@ -869,6 +886,7 @@ impl N4n0Runtime {
         self.panel_question = None;
         self.screen.answer_question = None;
         self.assistant.cited.clear();
+        self.assistant.private_said = false;
         self.assistant.local_refs = Default::default();
         self.generation += 1;
         if let Some(sender) = self.sender.as_mut().filter(|s| s.streaming()) {
@@ -939,12 +957,34 @@ impl N4n0Runtime {
         self.wake();
     }
 
+    /// An answer as the avatar may show it (batch 1201 A2, blocker A01): the one place where what N4N0 answered is let onto
+    /// the panel, whose text VRChat syncs to everyone around, late arrivals too, and onto N4N0's screen, which takes its text
+    /// from the panel's sender. An answer for the owner alone ([`Audience::Owner`]: it named friends, their places, or
+    /// any private list, whoever wrote it, the app or the model) is a neutral line there; the owner reads it in
+    /// Orbiters - N4N0.
+    pub(crate) fn panel_words(text: &str, audience: Audience) -> std::borrow::Cow<'_, str> {
+        match audience {
+            Audience::Anyone => std::borrow::Cow::Borrowed(text),
+            Audience::Owner if text.trim().is_empty() => std::borrow::Cow::Borrowed(""),
+            Audience::Owner => std::borrow::Cow::Owned(tr_latin(NEUTRAL_ANSWER).to_string()),
+        }
+    }
+
+    /// An answer on the panel, whole, as [`N4n0Runtime::panel_words`] lets it.
+    pub(crate) fn show_answer(&mut self, text: &str, audience: Audience) {
+        let shown = Self::panel_words(text, audience);
+        if !shown.is_empty() {
+            self.show(&shown);
+        }
+    }
+
     /// The answer so far goes on the panel, at the panel's own pace ([`TextSender::stream`]). Not while N4N0's screen is open:
     /// it stands where the panel would show, and has the answer whole at the end, a line at a time (each piece would start
-    /// its lines again). Not once something else took the panel in this turn.
-    pub(crate) fn stream_panel(&mut self, so_far: &str) {
+    /// its lines again). Not once something else took the panel in this turn. Not at all for the owner alone: the neutral
+    /// line comes at the end ([`N4n0Runtime::stream_panel_end`]).
+    pub(crate) fn stream_panel(&mut self, so_far: &str, audience: Audience) {
         self.panel_question = None;
-        if self.panel_taken || (self.screen.available && self.screen.menu.open) {
+        if audience == Audience::Owner || self.panel_taken || (self.screen.available && self.screen.menu.open) {
             return;
         }
         if let Some(sender) = self.sender.as_mut() {
@@ -954,9 +994,11 @@ impl N4n0Runtime {
         self.wake();
     }
 
-    /// The turn's own text, whole, on the panel: over what arrived, exactly, or as any text when nothing did.
-    pub(crate) fn stream_panel_end(&mut self, text: &str) {
+    /// The turn's own text, whole, on the panel: over what arrived, exactly, or as any text when nothing did; for the owner
+    /// alone, the neutral line ([`N4n0Runtime::panel_words`]).
+    pub(crate) fn stream_panel_end(&mut self, text: &str, audience: Audience) {
         self.panel_question = None;
+        let text: &str = &Self::panel_words(text, audience);
         let streaming = self.sender.as_ref().is_some_and(TextSender::streaming);
         if !streaming {
             if !text.is_empty() {
@@ -2975,6 +3017,13 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
         needs.earlier |= again;
         tools_run.groups = tools_run.own_groups.clone();
         tools_run.groups.extend(rt.assistant.last_groups.iter().copied());
+        // For the owner alone from the start (A01): the conversation already named something of theirs, or the request is
+        // about their friends, instances, calls or pictures. Nothing of it is streamed onto the avatar then.
+        use route::ToolGroup as G;
+        let about_private = [G::Friends, G::Instances, G::Calls, G::Pictures].into_iter().any(|g| tools_run.own_groups.contains(&g));
+        if rt.assistant.private_said || about_private {
+            tools_run.audience = Audience::Owner;
+        }
     }
     tools_run.text = text.clone();
     // What was said where others' text was read goes only with what points back at it.
@@ -3026,6 +3075,8 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
             before();
         }
         let read_there = std::cell::Cell::new(false);
+        // Orbiters' own tools read the member's things on the server (drafts, servers, events): for the owner alone too.
+        let private_now = std::cell::Cell::new(tools_run.audience == Audience::Owner);
         let done = assistant::send(&api, &token, &request, &cancel, || {
             drop(admitted.take());
             crate::timing::mark(crate::timing::Stage::Sent);
@@ -3039,11 +3090,12 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
                 Event::Text(t) => {
                     crate::timing::mark(crate::timing::Stage::FirstText);
                     answer.push_str(&t);
-                    fence.stream_answer(&answer, &mut streamed_at);
+                    fence.stream_answer(&answer, &mut streamed_at, if private_now.get() { Audience::Owner } else { Audience::Anyone });
                 }
                 Event::Tool { name, phase } => {
-                    // Orbiters' own tool read something for it: others' text.
+                    // Orbiters' own tool read something for it: others' text, and the member's own.
                     read_there.set(true);
+                    private_now.set(true);
                     if phase == "running" {
                         fence.add_line(N4n0Who::Note, format!("N4N0: {}…", tool_words(&name)));
                     }
@@ -3052,6 +3104,9 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
             }
         });
         tools_run.taint |= Taint::others(read_there.get());
+        if private_now.get() {
+            tools_run.audience = Audience::Owner;
+        }
         match done {
             Err(e) => break Err(e),
             Ok(done) => {
@@ -3093,7 +3148,7 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
     rt.end_stream();
     let mut asked = None;
     let mut automatic_at = None;
-    let timed = if outcome.is_ok() { "answered" } else { "failed" };
+    let timed = if outcome.is_ok() { crate::timing::Outcome::Answered } else { crate::timing::Outcome::Failed };
     match outcome {
         Ok(()) => {
             rt.assistant.last_groups = std::mem::take(&mut tools_run.own_groups);
@@ -3120,6 +3175,16 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
                 rt.note("The owner's avatar changed before they answered: Orbiters - N4N0 did not", &what, ", nor ", others); // i18n: not shown
             }
             let (question, on_panel) = questions(&tools_run.waiting);
+            // What the answer cites of the owner's own (a friend, a capture, an avatar, an instance they were in) is for them
+            // alone, whichever tool gave it (A01).
+            if tools_run.found.iter().chain(rt.assistant.cited.iter()).any(|c| c.private() && crate::cited::said_in(&shown, c)) {
+                tools_run.audience = Audience::Owner;
+            }
+            let audience = tools_run.audience;
+            if audience == Audience::Owner {
+                // What follows in this conversation may name it again.
+                rt.assistant.private_said = true;
+            }
             if !shown.is_empty() {
                 // What it names that the app's tools gave with an id goes with it, as cards in the window.
                 let refs = crate::cited::cite(&shown, &tools_run.found, &rt.assistant.cited);
@@ -3139,9 +3204,9 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
                 asked = Some(n);
             }
             let panel = [shown.as_str(), on_panel.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
-            rt.stream_panel_end(&panel);
-            // Its question ends what the panel shows.
-            rt.panel_question = asked.filter(|_| rt.sender.is_some() && orbiters_n4n0_core::text::shown_as_is(&on_panel));
+            rt.stream_panel_end(&panel, audience);
+            // Its question ends what the panel shows (not when the panel had the neutral line instead).
+            rt.panel_question = asked.filter(|_| audience == Audience::Anyone && rt.sender.is_some() && orbiters_n4n0_core::text::shown_as_is(&on_panel));
         }
         Err(e) => {
             // Nothing of the turn stays in the conversation (calls without results would refuse every next turn),
@@ -3234,7 +3299,7 @@ impl Fence<'_> {
         // The common short commands, from the person's own sentence alone: at once, with no network (REQUEST20 6).
         if let Some(actions) = intents::quick::understand(&text) {
             self.quick(&text, actions);
-            crate::timing::finish("quick");
+            crate::timing::finish(crate::timing::Outcome::Quick);
             return;
         }
         // Who is online, where am I: answered from what the app knows, at once (batch 1201 A).
@@ -3357,7 +3422,7 @@ impl Fence<'_> {
 
     /// What has arrived of the turn's answer goes to the conversation, every [`STREAM_EVERY`] at most: every window and
     /// sheet is sent the whole status each time.
-    fn stream_answer(&self, so_far: &str, streamed_at: &mut Option<Instant>) {
+    fn stream_answer(&self, so_far: &str, streamed_at: &mut Option<Instant>, audience: Audience) {
         let words = so_far.trim();
         if words.is_empty() || streamed_at.is_some_and(|t| t.elapsed() < STREAM_EVERY) {
             return;
@@ -3366,7 +3431,7 @@ impl Fence<'_> {
             let mut rt = self.n4n0.locked();
             rt.stream_line(words);
             // As it came: a space at its end says its last word is whole.
-            rt.stream_panel(so_far.trim_start());
+            rt.stream_panel(so_far.trim_start(), audience);
         }
         *streamed_at = Some(Instant::now());
         self.publish();
@@ -3589,6 +3654,10 @@ impl Fence<'_> {
             content: assistant::utf16_prefix(content, assistant::RESULT_UNITS).to_string(),
             is_error,
         };
+        // Read or named one of the owner's private lists (A01): the answer is for them alone.
+        if intent.private_list() {
+            turn.audience = Audience::Owner;
+        }
         let mut facts = self.assistant_facts();
         self.see_clipboard(&intent, &mut facts);
         let gate = intents::gate(&intent, &facts, turn.taint.any());

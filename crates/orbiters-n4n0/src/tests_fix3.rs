@@ -83,25 +83,41 @@ fn the_avatars_talk_answers_only_what_the_avatar_has_shown() {
 }
 
 /// The avatar's panel presents a question once its words stand there whole, not as they begin; a newer question is presented
-/// nowhere, however long the one before was.
+/// nowhere, however long the one before was. (Questions that name nobody: one naming a friend never goes on the avatar, A01.)
 #[test]
 fn the_panel_presents_a_question_once_it_stands_whole() {
     let (t, n, _vrchat) = n4n0_with_vrchat();
     *t.app_facts.lock().unwrap() = Some(full());
     n.publish();
-    model_asks(&t, &n, "Sam", "orbit-a");
+    model_asks_status(&t, &n, "ask_me", "orbit-a");
     let a = question_shown(&t).unwrap();
     assert_eq!(n.own_stamp(Surface::Avatar).question, None, "its words are on their way");
     until("the panel shows it whole", || n.own_stamp(Surface::Avatar).question == Some(a));
     assert_eq!(n.own_stamp(Surface::Window).question, None, "nothing said of the window");
     press_answer(&n, false, Some(a), shown_epoch(&t));
-    model_asks(&t, &n, "Mira", "orbit-a");
+    model_asks_status(&t, &n, "busy", "orbit-a");
     let b = question_shown(&t).unwrap();
     assert_eq!(n.own_stamp(Surface::Avatar).question, None);
     // A mark that comes late, for the one before, presents nothing of this one.
     present(&n, a, Surface::Avatar);
     assert_eq!(n.own_stamp(Surface::Avatar).question, None);
     until("the panel shows the next one whole", || n.own_stamp(Surface::Avatar).question == Some(b));
+    t.shutdown(&n);
+}
+
+/// A01: a question naming a friend ("boop Sam?") is for the owner alone: the avatar shows the neutral line, never the
+/// name, and the question is answered where the owner reads it, never presented on the avatar.
+#[test]
+fn a_question_naming_a_friend_stays_off_the_avatar() {
+    let (t, n, _vrchat) = n4n0_with_vrchat();
+    *t.app_facts.lock().unwrap() = Some(full());
+    n.publish();
+    model_asks(&t, &n, "Sammy Quillfeather", "orbit-a");
+    assert!(question_shown(&t).is_some(), "the owner is asked");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(n.own_stamp(Surface::Avatar).question, None, "never presented on the avatar");
+    let shown = n.n4n0.lock().unwrap().sender.as_ref().and_then(TextSender::current_text).unwrap_or_default();
+    assert!(!shown.contains("Quillfeather"), "the panel: {shown:?}");
     t.shutdown(&n);
 }
 

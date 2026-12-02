@@ -121,6 +121,19 @@ impl Cited {
     }
 }
 
+impl Cited {
+    /// It is the owner's alone (batch 1201 A2, A01): a friend, an instance they were in, a capture, a picture, an avatar of
+    /// theirs, a project. A world, a video are public.
+    pub fn private(&self) -> bool {
+        !matches!(self, Cited::World { .. } | Cited::Video { .. })
+    }
+}
+
+/// Whether `answer` names `cited` (as [`cite`] finds names).
+pub(crate) fn said_in(answer: &str, cited: &Cited) -> bool {
+    said_at(&fold(answer), cited.name()).is_some()
+}
+
 /// An item's field for the window alone (a picture's address): never sent to the model ([`for_model`]).
 pub const PICTURE: &str = "_picture";
 

@@ -35,5 +35,14 @@
   "Nobody is in the game right now.": "今ゲーム内には誰もいません。",
   "On the website ({count}): {names}.": "ウェブサイト（{count}人）：{names}。",
   "This list may be out of date.": "このリストは最新ではない可能性があります。",
-  "In the game ({count}): {names}": "ゲーム内（{count}人）：{names}"
+  "In the game ({count}): {names}": "ゲーム内（{count}人）：{names}",
+  "I answered in Orbiters - N4N0.": "I answered in Orbiters - N4N0.",
+  "You're joining {world}: VRChat has not said who is there yet.": "{world}に参加中です。誰がいるかはまだVRChatから伝えられていません。",
+  "You're joining a world: VRChat has not named it yet.": "ワールドに参加中です。VRChatはまだその名前を伝えていません。",
+  "You're in a world VRChat's log has not named.": "VRChatのログに名前が出ていないワールドにいます。",
+  "Your friends list shows nobody in the game.": "フレンドリストでは、ゲーム内に誰もいません。",
+  "Your VRChat account changed while this was asked: it may have been sent. Look at your VRChat notifications before pressing again.": "依頼中にVRChatアカウントが変わりました。送信された可能性があります。もう一度押す前にVRChatの通知を確認してください。",
+  "VRChat's answer did not come back: it may have been sent. Look at your VRChat notifications before pressing again.": "VRChatからの応答が戻りませんでした。送信された可能性があります。もう一度押す前にVRChatの通知を確認してください。",
+  "Nothing was sent: the request expired before it went. Press Invite me again.": "何も送信されていません：送信前に依頼の期限が切れました。もう一度「自分を招待」を押してください。",
+  "Orbiters - N4N0 lost the answer: it may have been sent. Look at your VRChat notifications before pressing again.": "Orbiters - N4N0が応答を受け取れませんでした。送信された可能性があります。もう一度押す前にVRChatの通知を確認してください。"
 }

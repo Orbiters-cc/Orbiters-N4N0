@@ -131,6 +131,6 @@
   "Move": "Mover",
   "Choose where first": "Elige primero el destino",
   "Avatar search (Orbiters)": "Búsqueda de avatares (Orbiters)",
-  "Not emptied: {error}": "No se vació: {error}",
-  "cache\u0004Empty": "Vaciar"
+  "cache\u0004Empty": "Vaciar",
+  "{size} freed; {count} could not be removed (in use).": "{size} liberados; {count} no se pudieron quitar (en uso)."
 }

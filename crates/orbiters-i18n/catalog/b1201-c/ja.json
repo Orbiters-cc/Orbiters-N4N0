@@ -131,6 +131,6 @@
   "Move": "移動",
   "Choose where first": "先に移動先を選んでください",
   "Avatar search (Orbiters)": "アバター検索（Orbiters）",
-  "Not emptied: {error}": "空にできませんでした：{error}",
-  "cache\u0004Empty": "空にする"
+  "cache\u0004Empty": "空にする",
+  "{size} freed; {count} could not be removed (in use).": "{size}を解放しました。{count}件は使用中のため削除できませんでした。"
 }

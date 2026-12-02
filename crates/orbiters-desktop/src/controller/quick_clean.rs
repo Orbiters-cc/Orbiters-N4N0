@@ -132,7 +132,7 @@ impl Controller {
             let ctl = self.clone();
             let asked = id.clone();
             let spawned = std::thread::Builder::new().name("empty-cache".into()).spawn(move || {
-                let row = super::cleanable::empty(super::cleanable::PARTS, &asked);
+                let row = super::cleanable::empty(super::cleanable::PARTS, &*ctl, &asked);
                 ctl.update(|s| {
                     if let Some(p) = s.quick_clean.parts.iter_mut().find(|p| p.id == asked) {
                         match row {
@@ -200,7 +200,7 @@ impl Controller {
                 None => (0, 0, false),
             };
             let captures = captures(&ctl.quick_clean_sessions(), &blocked, &shared);
-            let parts = super::cleanable::measure(super::cleanable::PARTS);
+            let parts = super::cleanable::measure(super::cleanable::PARTS, &*ctl);
             ctl.update(|s| {
                 // A part being emptied keeps its row: its own press answers it.
                 let parts = parts.into_iter().map(|p| s.quick_clean.parts.iter().find(|o| o.id == p.id && o.busy).cloned().unwrap_or(p)).collect();

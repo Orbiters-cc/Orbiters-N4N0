@@ -39,6 +39,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 const DAY_MS: u64 = 24 * 3600 * 1000;
+/// The commands `ctl` knows (only these names are ever written to the events).
+const VERBS: [&str; 24] = ["status", "devices", "first", "genesis", "reset-code", "reset", "answer-reset", "join", "offers", "compare", "pairings", "same", "add", "dismiss", "alert", "alert-stop", "items", "remove", "leave", "pictures", "thumb", "keep", "link", "quit"];
 const LONG_TTL: u64 = 29 * DAY_MS;
 const DIAL_TTL_MS: u64 = 10 * 60 * 1000;
 const POINTER_TTL_MS: u64 = 7 * DAY_MS;
@@ -121,14 +123,15 @@ fn store_of(opts: &Opts, dir: &Path) -> anyhow::Result<Arc<dyn KeyStore>> {
     let _ = &tag;
     Ok(match opts.get("store").map(String::as_str).unwrap_or("auto") {
         "auto" => keystore::for_devices(dir)?,
-        "file" => Arc::new(Keyed::new(FileHolder { path: dir.join(keystore::KEY_FILE) })),
+        // The same first-key lock as the app's stores (review H2 K05).
+        "file" => Arc::new(Keyed::new(FileHolder { path: dir.join(keystore::KEY_FILE) }).locked_by(dir.join(".devices-key.lock"))),
         "memory" => Arc::new(Keyed::new(MemoryHolder::default())),
         #[cfg(windows)]
         "dpapi" => Arc::new(keystore::Dpapi),
         #[cfg(target_os = "macos")]
-        "keychain" => Arc::new(Keyed::new(keychain(opts, &tag))),
+        "keychain" => Arc::new(Keyed::new(keychain(opts, &tag)).locked_by(dir.join(".devices-key.lock"))),
         #[cfg(target_os = "linux")]
-        "secret-service" => Arc::new(Keyed::new(secret_service(&tag))),
+        "secret-service" => Arc::new(Keyed::new(secret_service(&tag)).locked_by(dir.join(".devices-key.lock"))),
         other => anyhow::bail!("no store {other} here"),
     })
 }
@@ -404,9 +407,12 @@ fn run(opts: &Opts) -> anyhow::Result<()> {
             let answer = peer.command(&words).unwrap_or_else(|e| json!({ "error": format!("{e:#}") }));
             let quit = words.first().map(String::as_str) == Some("quit");
             // Whole or not at all: `ctl` never reads half of a long answer.
-            let _ = orbiters_core::write_atomic_private(&dir.join("ctl").join(format!("{n}.out")), answer.to_string().as_bytes());
+            // Made new, never through a link or over anything (review H2 K06).
+            let _ = orbiters_core::keystore::files::write_new(&dir.join("ctl").join(format!("{n}.out")), answer.to_string().as_bytes());
             // The command's name and whether it worked, nothing more (review K07): no emailed proof, no comparison code, no body.
-            say(&dir, "command", json!({ "command": words.first(), "ok": answer.get("error").is_none() }));
+            // Only a known command's name (review H2 K07): anything else typed there is never kept.
+            let verb = words.first().map(String::as_str).filter(|w| VERBS.contains(w)).unwrap_or("unknown");
+            say(&dir, "command", json!({ "command": verb, "ok": answer.get("error").is_none() }));
             if quit {
                 drop(peer.pictures.take());
                 drop(peer.link.take());
@@ -452,8 +458,8 @@ fn ctl(opts: &Opts, words: &[String]) -> anyhow::Result<()> {
     let n = format!("{:015}-{}", unix_ms(), std::process::id());
     let ctl = dir.join("ctl");
     let tmp = ctl.join(format!("{n}.tmp"));
-    std::fs::write(&tmp, words.join(" "))?;
-    std::fs::rename(&tmp, ctl.join(format!("{n}.cmd")))?;
+    orbiters_core::keystore::files::write_new(&tmp, words.join(" ").as_bytes())?;
+    orbiters_core::keystore::files::rename_new(&tmp, &ctl.join(format!("{n}.cmd")))?;
     let wait: u64 = opts.get("wait").and_then(|w| w.parse().ok()).unwrap_or(120);
     let out = ctl.join(format!("{n}.out"));
     let until = Instant::now() + Duration::from_secs(wait);

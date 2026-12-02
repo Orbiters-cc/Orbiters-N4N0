@@ -134,7 +134,7 @@ fn store_of(dir: &Path, peers: &[&Dev]) -> Mutex<RemoteStore> {
 }
 
 /// The two folders a receiving test places into, and its store for staging.
-fn dests(dir: &Path) -> (PathBuf, PathBuf, Arc<Db>) {
+fn dests(dir: &Path) -> (orbiters_pictures::place::Dest, orbiters_pictures::place::Dest, Arc<Db>) {
     let root = orbiters_pictures::place::safe_dir(dir, &["From my devices"]).unwrap();
     let device = orbiters_pictures::place::safe_dir(&root, &["Desk PC"]).unwrap();
     (root, device, Arc::new(Db::in_memory(&[43; 32])))

@@ -1367,14 +1367,21 @@ impl Actor {
     /// Out of a stopped or removed state, by the person's choice: a new key, nothing kept of this account here. Only the file
     /// this actor read or wrote is removed (review K09); when it cannot be, nothing is reset and the person is told.
     fn forget(&mut self) {
+        let refused = |actor: &Self, what: String| {
+            orbiters_core::log_warn!("devices: {what}; nothing was reset", what = what); // i18n: not shown (the log)
+            if actor.current() {
+                actor.ctl.notify(NoticeKind::Error, fail_text(&Fail::Stopped));
+            }
+        };
+        // The earlier key's notes go FIRST, before any new key exists (review H2-N): none of them can be read and queued under the
+        // new one; when they cannot be removed, nothing is reset and the person is told.
+        if let Err(e) = self.ctl.devices_clear_notes(&self.account) {
+            return refused(self, format!("the notes could not be removed ({e})")); // i18n: not shown (the log)
+        }
         let seen = *self.seen.locked();
         if let (Some(path), Some(seen)) = (file_of(&self.account), seen) {
             if let Err(e) = orbiters_core::keystore::remove(&path, seen) {
-                orbiters_core::log_warn!("devices: the devices' file could not be removed; nothing was reset ({e:#})", e = e); // i18n: not shown (the log)
-                if self.current() {
-                    self.ctl.notify(NoticeKind::Error, fail_text(&Fail::Stopped));
-                }
-                return;
+                return refused(self, format!("the devices' file could not be removed ({e:#})")); // i18n: not shown (the log)
             }
         }
         *self.seen.locked() = None;
@@ -1386,8 +1393,6 @@ impl Actor {
         self.engine = engine;
         self.code_for = None;
         self.ctl.devices.locked().told.clear();
-        // Nothing of this account's earlier key is kept for later either: its notes go too (B3).
-        self.ctl.devices_clear_notes(&self.account);
     }
 
     /// Said once each, by the current actor only: a device asking to join, a start over waiting, this device removed, stopped
@@ -2225,23 +2230,25 @@ impl Controller {
     }
 
     /// "Start again on this device": the account's notes go with its key (nothing of it re-enters a new pairing: B3).
-    fn devices_clear_notes(&self, account: &str) {
+    /// Only the notes file read now, as it is (review K09): one changed meanwhile, or unreadable, is an error (never left
+    /// silently for a new key to pick up: review H2-N).
+    fn devices_clear_notes(&self, account: &str) -> Result<(), String> {
         let _one = NOTES_LOCK.locked();
         self.devices.locked().unkept.retain(|(a, _, _)| a != account);
         match self.devices_notes_path(account) {
-            // Only the notes file read now, as it is (review K09): one changed meanwhile, or unreadable, is left.
-            Some(path) => match self.devices_notes_read(account) {
-                Ok((_, Some(seen))) => {
-                    if let Err(e) = orbiters_core::keystore::remove(&path, seen) {
-                        orbiters_core::log_warn!("devices: the notes file could not be removed ({e:#})", e = e); // i18n: not shown (the log)
-                    }
-                }
-                Ok((_, None)) => {}
-                Err(e) => orbiters_core::log_warn!("devices: the notes file could not be read to remove it ({e})", e = e), // i18n: not shown (the log)
+            Some(path) => match self.devices_notes_read(account)? {
+                (_, Some(seen)) => orbiters_core::keystore::remove(&path, seen).map_err(|e| format!("{e:#}")),
+                (_, None) => Ok(()),
             },
             None => {
                 #[cfg(test)]
-                self.devices.locked().notes_mem.remove(account);
+                {
+                    if tests::FAIL_NOTES.with(|f| f.get()) {
+                        return Err("refused (test)".into()); // i18n: not shown (the log)
+                    }
+                    self.devices.locked().notes_mem.remove(account);
+                }
+                Ok(())
             }
         }
     }

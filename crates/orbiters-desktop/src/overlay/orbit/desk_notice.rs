@@ -63,6 +63,11 @@ pub(crate) trait Shown {
     fn held(&self, _backend: &Ctl) {}
     /// The mouse is on it: the service starts its time again (batch 1201 B), at most every [`world_notice::POINTED_EVERY`].
     fn pointed(&self, _backend: &Ctl) {}
+    /// Whether a press on `part` puts it away at once (before the service's word): yes for a notice; the card of a 3D picture just
+    /// taken stays for what its share does next, and goes only by its cross.
+    fn goes_on_press(&self, _part: Self::Part) -> bool {
+        true
+    }
     fn opacity(&self, now_ms: u64) -> f32;
 }
 
@@ -100,6 +105,50 @@ impl Shown for WorldNotice {
     }
     fn opacity(&self, now_ms: u64) -> f32 {
         world_notice::opacity(self, now_ms)
+    }
+}
+
+/// The card of a 3D picture just taken (batch 1201 B round 2, [`crate::overlay::offer_card`]), in the same corner.
+impl Shown for crate::overlay::offer_card::OfferCard {
+    type Part = crate::overlay::offer_card::Part;
+    fn id(&self) -> u64 {
+        self.offer.id
+    }
+    fn up(&self, now_ms: u64) -> bool {
+        self.offer.until_ms > now_ms
+    }
+    fn size(&self) -> Vec2 {
+        crate::overlay::offer_card::CARD
+    }
+    fn part_at(&self, p: Pos2) -> Option<Self::Part> {
+        crate::overlay::offer_card::part_at(self, p)
+    }
+    fn look(&self, _now_ms: u64) -> u64 {
+        crate::overlay::offer_card::look(self)
+    }
+    fn paint(&self, p: &egui::Painter, zoom: f32, hover: Option<Self::Part>, _now_ms: u64) {
+        crate::overlay::offer_card::paint(p, Pos2::ZERO, zoom, world_notice::GROUND, self, hover);
+    }
+    fn press(&self, backend: &Ctl, part: Self::Part) {
+        match crate::overlay::offer_card::press(self, part) {
+            Some(crate::overlay::offer_card::Press::Explorer(command)) => {
+                crate::overlay::offer_card::desk_ask(None);
+                backend.explorer(command);
+            }
+            Some(crate::overlay::offer_card::Press::Ask(on)) => crate::overlay::offer_card::desk_ask(on.then_some(self.offer.id)),
+            // On a screen, the window's own share dialog on its friends, as "Share to …" beside the camera does there.
+            Some(crate::overlay::offer_card::Press::Friends(key)) => backend.show_page(&format!("share-to:{key}")), // i18n: not shown (a page's name for the app)
+            None => {}
+        }
+    }
+    fn pointed(&self, backend: &Ctl) {
+        backend.explorer(Command::OfferPointed { offer: self.offer.id });
+    }
+    fn goes_on_press(&self, part: Self::Part) -> bool {
+        part == crate::overlay::offer_card::Part::Close
+    }
+    fn opacity(&self, _now_ms: u64) -> f32 {
+        1.0
     }
 }
 
@@ -212,8 +261,14 @@ impl<T: Shown> Card<T> {
             } else if let Some((id, part)) = self.down.take() {
                 if id == n.id() && over == Some(part) {
                     n.press(backend, part);
-                    self.gone = Some(id);
-                    acted = true;
+                    if n.goes_on_press(part) {
+                        self.gone = Some(id);
+                        acted = true;
+                    } else {
+                        // Drawn again at once as it is now (a question up, a share on its way).
+                        self.drawn = None;
+                        return true;
+                    }
                 }
             }
         }

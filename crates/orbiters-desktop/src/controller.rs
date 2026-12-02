@@ -4580,6 +4580,7 @@ mod tests {
             signed_out: false,
             one_profile: true,
             world: Some(world.to_string()),
+            travels: Default::default(),
             desktop: Some(true),
             camera: None,
             driver,

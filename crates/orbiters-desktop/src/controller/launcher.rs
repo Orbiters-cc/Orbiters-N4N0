@@ -78,6 +78,12 @@ const PENDING_FOR: Duration = Duration::from_secs(10 * 60);
 /// How long a VRChat that is up may take to say who is signed in (a person may have to sign in there) before a place that
 /// waits for it is given up.
 const PROOF_WITHIN: Duration = Duration::from_secs(5 * 60);
+/// How long a VRChat that is up may take to enter its first world before a place that waits for it is handed over all the same.
+const ENTER_WITHIN: Duration = Duration::from_secs(5 * 60);
+/// How long a place handed to a VRChat that is in a world may take to show in its log; one that came with a start, the start
+/// and sign-in too.
+const HANDED_WITHIN: Duration = Duration::from_secs(2 * 60);
+const STARTED_WITHIN: Duration = Duration::from_secs(6 * 60);
 /// A VRChat that goes this soon after it came may be followed by the one that stays (VRChat's launcher, Easy Anti-Cheat).
 const AGAIN_WITHIN: Duration = Duration::from_secs(60);
 /// A VRChat that has run this long without a log to read is not going to have one (it makes it within seconds).
@@ -1023,6 +1029,10 @@ impl Pending {
         let since = self.seen.get_or_insert((pid, Instant::now())).1;
         let said = roster.iter().find(|r| r.pid == pid && r.profile_known && Some(r.profile) == self.errand.profile);
         match orbiters_core::vrchat_launch::way(true, self.errand.owner(), To::Running { several: true, proven: said.and_then(|r| r.account_id.as_deref()) }) {
+            // Proven, and in no world yet: VRChat drops a link that comes before it is in one (2026-12-02, Home's Where
+            // landed home), so it waits for its log to say it entered the first (once a long load is over, it goes all the
+            // same: the arrival is checked after).
+            Way::Direct if said.is_some_and(|r| r.travels.read && !r.travels.entered) && since.elapsed() < ENTER_WITHIN => Waited::Wait(JoinStep::Entering),
             Way::Direct => Waited::Deliver,
             Way::OtherAccount => Waited::Failed(JoinFailure::OtherAccount),
             _ => match trouble {
@@ -1031,6 +1041,103 @@ impl Pending {
                 _ => Waited::Wait(JoinStep::SigningIn),
             },
         }
+    }
+}
+
+/// A place handed to a VRChat, or that went with its start, followed until that VRChat's own log shows it there or says why
+/// not: nothing is ever said to have arrived on the strength of a link written alone (2026-12-02: VRChat wrote that it ignored
+/// it, and Home had said "Sent").
+#[derive(Clone, Debug)]
+struct Arriving {
+    errand: Errand,
+    /// The VRChat it went to; `None`: a start carried it, and it is the first VRChat to come up after `before` (on the errand's
+    /// profile, where one was asked for).
+    pid: Option<u32>,
+    before: Vec<u32>,
+    /// What that VRChat's log had said when it was handed over: only what comes after counts.
+    seen: orbiters_core::vrchat_log::Travels,
+    since: Instant,
+    /// It went with a start: the start and a sign-in come first.
+    started: bool,
+    /// Handed again once already, after VRChat ignored it.
+    again: bool,
+    /// Home is to say it is on its way, once that VRChat's log is read (where none is, nothing could ever be told).
+    show: bool,
+    /// Home says so.
+    shown: bool,
+}
+
+/// What a look at the VRChats says of an [`Arriving`].
+#[derive(Clone, Debug, PartialEq)]
+enum Arrival {
+    Wait,
+    /// Its log shows it there.
+    There,
+    /// VRChat ignored it, and is in a world now: handed again, once.
+    Again(u32),
+    Failed(JoinFailure),
+    /// Nothing can be told (that VRChat closed, its log is not read): given up without a word.
+    Unknown,
+}
+
+impl Arriving {
+    fn new(errand: Errand, pid: Option<u32>, before: Vec<u32>, roster: &[crate::state::VrchatRunShown]) -> Self {
+        let seen = pid.and_then(|pid| roster.iter().find(|r| r.pid == pid)).map(|r| r.travels.clone()).unwrap_or_default();
+        Arriving { errand, started: pid.is_none(), pid, before, seen, since: Instant::now(), again: false, show: false, shown: false }
+    }
+
+    fn place(&self) -> Option<String> {
+        self.errand.destination.as_ref().map(|p| format!("{}:{}", p.world_id, p.instance_id))
+    }
+
+    fn look(&mut self, runs: &[(u32, bool, Option<u32>)], roster: &[crate::state::VrchatRunShown]) -> Arrival {
+        let Some(place) = self.place() else { return Arrival::Unknown };
+        let within = if self.started && !self.again { STARTED_WITHIN } else { HANDED_WITHIN };
+        let late = self.since.elapsed() > within;
+        if self.pid.is_none() {
+            let profile = self.errand.profile;
+            self.pid = roster
+                .iter()
+                .filter(|r| !self.before.contains(&r.pid) && runs.iter().any(|run| run.0 == r.pid))
+                .find(|r| profile.is_none_or(|p| r.profile_known && r.profile == p))
+                .map(|r| r.pid);
+        }
+        let Some(pid) = self.pid else { return if late { Arrival::Unknown } else { Arrival::Wait } };
+        if !runs.iter().any(|run| run.0 == pid) {
+            return Arrival::Unknown;
+        }
+        let Some(now) = roster.iter().find(|r| r.pid == pid).map(|r| &r.travels).filter(|t| t.read) else {
+            return if late { Arrival::Unknown } else { Arrival::Wait };
+        };
+        if now.joins > self.seen.joins && now.at.as_deref() == Some(place.as_str()) {
+            return Arrival::There;
+        }
+        if now.refused > self.seen.refused {
+            if let Some((_, words)) = now.refused_at.as_ref().filter(|(at, _)| *at == place) {
+                return Arrival::Failed(JoinFailure::Refused(words.clone()));
+            }
+        }
+        if now.ignored > self.seen.ignored && now.ignored_at.as_deref() == Some(place.as_str()) {
+            if self.again {
+                return Arrival::Failed(JoinFailure::Ignored);
+            }
+            if !now.entered {
+                return if late { Arrival::Failed(JoinFailure::Ignored) } else { Arrival::Wait };
+            }
+            self.again = true;
+            self.seen = now.clone();
+            self.since = Instant::now();
+            return Arrival::Again(pid);
+        }
+        // In another world than the one asked, and nothing of this place since: VRChat went there instead.
+        if now.joins > self.seen.joins && now.entered {
+            let other = now.name.clone().or_else(|| now.at.as_deref().and_then(|at| at.split_once(':')).map(|(world, _)| world.to_string())).unwrap_or_default();
+            return Arrival::Failed(JoinFailure::WentElsewhere(other));
+        }
+        if late {
+            return Arrival::Failed(JoinFailure::NotArrived);
+        }
+        Arrival::Wait
     }
 }
 
@@ -1261,6 +1368,8 @@ pub(super) struct Runtime {
     machine: Arc<dyn Machine>,
     /// Where to go once the VRChat that is coming up is there, as it was asked for (it goes to that account only).
     pending: Option<Pending>,
+    /// A place handed over, until its VRChat's log shows it there ([`Arriving`]).
+    arriving: Option<Arriving>,
     /// A place that was not delivered, as it was asked for: kept to try again.
     kept: Option<Errand>,
     /// The VRChats that run without a log of their own to read, since when; and why none can be read here.
@@ -1409,6 +1518,7 @@ impl Default for Runtime {
             game_checked: None,
             machine: real_machine(),
             pending: None,
+            arriving: None,
             kept: None,
             unlogged: HashMap::new(),
             log_trouble: None,
@@ -2111,6 +2221,7 @@ impl Controller {
     /// shows once the person is in), or, for a private one where there are several profiles, once that very VRChat's own log
     /// proves its account; else Home says why not, and it is kept.
     fn launcher_go_pending(self: &Shared, machine: &dyn Machine, runs: &[(u32, bool, Option<u32>)], roster: &[crate::state::VrchatRunShown]) {
+        self.launcher_arrivals(runs, roster);
         let newest = machine.newest_launch();
         let starting = machine.starting();
         let (waited, pending) = {
@@ -2138,6 +2249,8 @@ impl Controller {
                     let notice = ctl.launcher_deliver(&errand, seen.map(|(pid, _)| pid));
                     match &notice {
                         Notice::Error(words) if proof => ctl.launcher_join_failed(errand, JoinFailure::NotSent(words.clone())),
+                        // Followed by its own log until it is there ([`Arriving`]), where it went by the link.
+                        _ if proof && ctl.launcher_shows_arriving(&errand) => ctl.joining_goes(Some(JoinStep::Arriving)),
                         _ if proof => ctl.joining_goes(None),
                         _ => {}
                     }
@@ -2294,8 +2407,110 @@ impl Controller {
         if chosen == super::travel::Route::Start {
             return no_longer_running();
         }
+        let roster = machine.roster_now().unwrap_or_else(|| self.view().vrchat.runs.clone());
         let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &bridge, errand, to);
+        match &went {
+            Ok(super::travel::Went::Direct) => self.launcher_follow_arrival(errand, to.or_else(|| super::travel::the_persons(&processes, &bridge, travel.as_ref())), Vec::new(), &roster, false),
+            Ok(super::travel::Went::Started) => self.launcher_follow_arrival(errand, None, processes.clone(), &roster, true),
+            _ => {}
+        }
         self.launcher_handed(errand, went)
+    }
+
+    /// Follows the place of `errand`, handed to the VRChat `pid` (or, `None`, gone with a start made beside `before`), until its
+    /// log shows it there; `show`: Home says it is on its way meanwhile.
+    pub(super) fn launcher_follow_arrival(&self, errand: &Errand, pid: Option<u32>, before: Vec<u32>, roster: &[crate::state::VrchatRunShown], show: bool) {
+        if errand.destination.is_none() {
+            return;
+        }
+        let arriving = Arriving { show, ..Arriving::new(errand.clone(), pid, before, roster) };
+        self.launcher.locked().arriving = Some(arriving);
+    }
+
+    /// Whether the place of `errand`, just handed over, is followed by a log that is read: Home then says it is on its way.
+    fn launcher_shows_arriving(&self, errand: &Errand) -> bool {
+        let mut rt = self.launcher.locked();
+        let Some(a) = rt.arriving.as_mut().filter(|a| a.errand == *errand && a.seen.read) else { return false };
+        a.shown = true;
+        true
+    }
+
+    /// Go there's place (Worlds, 3D worlds, events, the assistant, the overlay), handed to the person's VRChat or gone with a
+    /// start: followed as Home's are ([`Arriving`]), and said on Home when it does not arrive.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn launcher_follow_go(&self, world: &str, instance: &str, bound: bool, account: &str, went: &super::travel::Went, processes: &[u32], bridge: &super::travel::Bridge, travel: &dyn super::travel::Travel, roster: &[crate::state::VrchatRunShown]) {
+        let name = self.launcher.locked().worlds.get(world).cloned().flatten().map(|(name, _)| name).unwrap_or_default();
+        let Some(place) = launcher_feed::place(&format!("{world}:{instance}"), &name) else { return };
+        let errand = Errand { bound, asked: self.vrchat_now(), ..Errand::plain(self.view().settings.launch.last_mode, Some(0)).to(Some(place), Some(account)) };
+        match went {
+            super::travel::Went::Direct => self.launcher_follow_arrival(&errand, super::travel::the_persons(processes, bridge, travel), Vec::new(), roster, false),
+            super::travel::Went::Started => self.launcher_follow_arrival(&errand, None, processes.to_vec(), &[], true),
+            super::travel::Went::Invited(_) => {}
+        }
+    }
+
+    /// The place handed over, as its VRChat's log says now: there (nothing more is said), handed again once where VRChat
+    /// ignored it, or why it is not there, with Try again.
+    fn launcher_arrivals(self: &Shared, runs: &[(u32, bool, Option<u32>)], roster: &[crate::state::VrchatRunShown]) {
+        let (arrival, arriving) = {
+            let mut rt = self.launcher.locked();
+            let Some(arriving) = rt.arriving.as_mut() else { return };
+            let arrival = arriving.look(runs, roster);
+            let copy = arriving.clone();
+            if !matches!(arrival, Arrival::Wait | Arrival::Again(_)) {
+                rt.arriving = None;
+            }
+            (arrival, copy)
+        };
+        let joining = self.view().launcher.joining.clone();
+        let on_show = joining.as_ref().is_some_and(|j| j.step == JoinStep::Arriving);
+        match arrival {
+            Arrival::Wait => {
+                let read = arriving.pid.is_some_and(|pid| roster.iter().any(|r| r.pid == pid && r.travels.read));
+                if arriving.show && !arriving.shown && read {
+                    let world = arriving.errand.destination.as_ref().map(|place| place.world_name.clone()).unwrap_or_default();
+                    if arriving.errand.by().is_ok_and(|by| self.publish_joining(by.as_ref(), Joining { world, step: JoinStep::Arriving })) {
+                        if let Some(a) = self.launcher.locked().arriving.as_mut().filter(|a| a.errand == arriving.errand) {
+                            a.shown = true;
+                        }
+                    }
+                }
+            }
+            Arrival::There => {
+                let mut rt = self.launcher.locked();
+                if rt.kept.as_ref() == Some(&arriving.errand) {
+                    rt.kept = None;
+                }
+                drop(rt);
+                if on_show {
+                    self.joining_goes(None);
+                }
+            }
+            Arrival::Unknown => {
+                if on_show {
+                    self.joining_goes(None);
+                }
+            }
+            Arrival::Failed(why) => {
+                log_info!("launcher: a place handed to VRChat did not arrive: {why:?}", why = why); // i18n: not shown (a log line)
+                self.launcher_join_failed(arriving.errand, why);
+            }
+            Arrival::Again(pid) => {
+                let ctl = self.clone();
+                std::thread::Builder::new().name("launcher-again".into()).spawn(move || {
+                    // Once more, now that VRChat is in a world: the very game it went to, and only while it may have it.
+                    let machine = ctl.launcher.locked().machine.clone();
+                    let travel: Arc<dyn super::travel::Travel> = ctl.travel.locked().clone().unwrap_or_else(|| Arc::new(super::travel::Real));
+                    let bridge = ctl.launcher_bridges(machine.as_ref());
+                    let processes = travel.running();
+                    let went = ctl.launcher_hand(machine.as_ref(), travel.as_ref(), super::travel::Route::Pipe, &processes, &bridge, &arriving.errand, Some(pid));
+                    if went.is_err() {
+                        ctl.launcher.locked().arriving = None;
+                        ctl.launcher_join_failed(arriving.errand, JoinFailure::Ignored);
+                    }
+                }).or_log("a thread could not be started");
+            }
+        }
     }
 
     /// The VRChats the bridge runs, and whether this computer uses several profiles, for [`super::travel`].
@@ -2996,6 +3211,7 @@ impl Controller {
                 {
                     let mut rt = self.launcher.locked();
                     rt.kept = None;
+                    rt.arriving = None;
                     rt.pending = rt.pending.take().filter(|pending| !pending.proof);
                 }
                 self.joining_goes(None);
@@ -3287,7 +3503,14 @@ impl Controller {
             // To the game that runs: nothing is started, and nothing is held while VRChat answers.
             let held = (chosen == super::travel::Route::Start).then_some(started);
             let errand = Errand { destination: Some(place), ..errand };
+            let roster = machine.roster_now().unwrap_or_else(|| self.view().vrchat.runs.clone());
             let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &bridge, &errand, None);
+            // Followed by its VRChat's own log until it is there ([`Arriving`]).
+            match &went {
+                Ok(super::travel::Went::Direct) => self.launcher_follow_arrival(&errand, super::travel::the_persons(&processes, &bridge, travel.as_ref()), Vec::new(), &roster, false),
+                Ok(super::travel::Went::Started) => self.launcher_follow_arrival(&errand, None, processes.clone(), &[], true),
+                _ => {}
+            }
             if let Some(mut started) = held {
                 if matches!(went, Ok(super::travel::Went::Started)) {
                     *started = Some(Instant::now());
@@ -3338,10 +3561,15 @@ impl Controller {
             Ok(id) => id,
             Err(notice) => return notice,
         };
+        // The VRChats there before the start (a bridge's session may run): the one it opens is none of them.
+        let before: Vec<u32> = machine.running().into_iter().map(|(pid, _)| pid).collect();
         match machine.start(&args) {
             Ok(()) => {
                 if way == Way::AfterProof {
                     self.launcher_join_after(machine.as_ref(), errand, Vec::new());
+                } else if with_it.is_some() {
+                    // Gone with the start: its log says whether VRChat opened there ([`Arriving`]).
+                    self.launcher_follow_arrival(&errand, None, before, &[], true);
                 }
                 *started = Some(Instant::now());
                 drop(started);
@@ -3574,6 +3802,9 @@ impl Controller {
             Ok(()) => {
                 if way == Way::AfterProof {
                     self.launcher_join_after(machine.as_ref(), errand, runs.iter().map(|run| run.0).collect());
+                } else if with_it.is_some() {
+                    // Gone with the start: its log says whether VRChat opened there ([`Arriving`]).
+                    self.launcher_follow_arrival(&errand, None, runs.iter().map(|run| run.0).collect(), &[], true);
                 }
                 *started = Some(Instant::now());
                 drop(started);

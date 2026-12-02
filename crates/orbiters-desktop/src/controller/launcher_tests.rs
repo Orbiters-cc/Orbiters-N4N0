@@ -4488,3 +4488,128 @@ fn a_picture_goes_with_an_invite_request_only_with_vrchat_plus_and_says_where_it
     assert_eq!(calls, vec![format!("POST /requestInvite/{B}/photo"); 4]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// --- 2026-12-02 (b1202/launch): Home's Where landed home. VRChat ignores a link that comes while it is not in a room; the place
+// waited only for the account's proof and was written while VRChat still entered its home world. Now it waits for the first
+// world, and every place handed over is followed by that VRChat's own log until it is there, or Home says why not. ---
+
+/// What a VRChat's log says of where it is: `joins` joins, the last to `at`, entered or not.
+fn travels(joins: u32, at: &str, entered: bool) -> orbiters_core::vrchat_log::Travels {
+    orbiters_core::vrchat_log::Travels { read: true, joins, at: Some(at.into()), name: Some("Sample Home".into()), entered, ..Default::default() }
+}
+
+const HOME: &str = "wrld_00000000-0000-4000-8000-0000000000bb:15641~private(usr_test)~canRequestInvite~region(eu)";
+
+impl Computer {
+    /// These VRChats run on a PC, each with what its own log says of where it is; links written into the pipe go to `written`.
+    fn runs_where(&self, runs: &[(u32, u32, Option<&str>, orbiters_core::vrchat_log::Travels)], written: &Arc<Mutex<Vec<String>>>) {
+        self.runs(&runs.iter().map(|r| (r.0, r.1, r.2, true)).collect::<Vec<_>>());
+        self.c.update(|s| s.vrchat.runs.iter_mut().zip(runs).for_each(|(run, r)| run.travels = r.3.clone()));
+        let pids: Vec<u32> = runs.iter().map(|r| r.0).collect();
+        let fake = super::super::travel::tests::Fake { running: pids.clone(), server: pids.last().copied(), written: written.clone(), ..Default::default() };
+        *self.c.travel.lock().unwrap() = Some(Arc::new(fake) as Arc<dyn super::super::travel::Travel>);
+    }
+
+    fn arriving(&self) -> Option<Arriving> {
+        self.c.launcher.lock().unwrap().arriving.clone()
+    }
+}
+
+/// The owner's case: several profiles, a private place chosen in Where, Play. The proven VRChat still entering its home world
+/// gets nothing (Home says it waits for the first world); once in, the link goes, Home says it is joining, and once its log shows
+/// it there, nothing more is said.
+#[test]
+fn a_private_place_waits_for_the_first_world_and_is_followed_there() {
+    let on = Computer::new(false);
+    on.remembers(&[0, 2]);
+    let place = private_place("hidden(usr_x)");
+    let asked = format!("{}:{}", place.world_id, place.instance_id);
+    let link = orbiters_core::vrchat_launch::link(&place.world_id, &place.instance_id);
+    assert!(matches!(on.at(2, place), Some(Notice::Sent { .. })));
+    assert!(!on.starts()[0].iter().any(|a| a.contains("vrchat://")), "no start carries it");
+    let written = Arc::new(Mutex::new(Vec::new()));
+    on.runs_where(&[(42, 2, Some("usr_test"), travels(1, HOME, false))], &written);
+    on.look();
+    assert_eq!(on.step(), Some(JoinStep::Entering), "proven, still entering its home world");
+    on.look();
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(written.lock().unwrap().is_empty(), "nothing is written while VRChat would ignore it");
+    on.runs_where(&[(42, 2, Some("usr_test"), travels(1, HOME, true))], &written);
+    on.look();
+    eventually_so(|| *written.lock().unwrap() == [link.clone()]);
+    eventually_so(|| on.step() == Some(JoinStep::Arriving));
+    assert_eq!(on.arriving().and_then(|a| a.pid), Some(42));
+    // Still home a moment: nothing said yet. Then its log shows the join of the place asked: there.
+    on.look();
+    assert_eq!(on.step(), Some(JoinStep::Arriving));
+    on.runs_where(&[(42, 2, Some("usr_test"), travels(2, &asked, false))], &written);
+    on.look();
+    assert!(on.joining().is_none() && on.arriving().is_none());
+    assert_eq!(written.lock().unwrap().len(), 1, "written once");
+}
+
+/// A link VRChat ignored (it was in no room at that moment) is written once more when it is in one; ignored again, Home says so
+/// and keeps the place for Try again. A start that carried the place but opened elsewhere, an instance VRChat could not open, and
+/// one that never shows: each said, with VRChat's own reason where its log gives one.
+#[test]
+fn a_place_that_does_not_arrive_is_handed_again_once_then_said() {
+    let on = Computer::new(false);
+    on.remembers(&[0, 2]);
+    let place = private_place("hidden(usr_x)");
+    let asked = format!("{}:{}", place.world_id, place.instance_id);
+    on.at(2, place);
+    let written = Arc::new(Mutex::new(Vec::new()));
+    on.runs_where(&[(42, 2, Some("usr_test"), travels(1, HOME, true))], &written);
+    on.look();
+    eventually_so(|| written.lock().unwrap().len() == 1 && on.arriving().is_some());
+    let ignored = |n: u32| orbiters_core::vrchat_log::Travels { ignored: n, ignored_at: Some(asked.clone()), ..travels(1, HOME, true) };
+    on.runs_where(&[(42, 2, Some("usr_test"), ignored(1))], &written);
+    on.look();
+    eventually_so(|| written.lock().unwrap().len() == 2);
+    assert!(on.arriving().is_some_and(|a| a.again));
+    on.runs_where(&[(42, 2, Some("usr_test"), ignored(2))], &written);
+    on.look();
+    assert_eq!(on.step(), Some(JoinStep::Failed(JoinFailure::Ignored)));
+    assert!(on.c.launcher.lock().unwrap().kept.is_some(), "kept for Try again");
+    assert_eq!(written.lock().unwrap().len(), 2, "never a third time on its own");
+
+    // One profile: the place goes with the start. VRChat opens its home world instead: said, with the world it went to.
+    let start = |log: orbiters_core::vrchat_log::Travels| {
+        let on = Computer::new(false);
+        let place = Place { world_name: "Sample Garden".into(), ..private_place("hidden(usr_x)") };
+        assert!(matches!(on.at(0, place.clone()), Some(Notice::Sent { .. })));
+        assert!(on.starts()[0].last().is_some_and(|a| *a == orbiters_core::vrchat_launch::link(&place.world_id, &place.instance_id)), "{:?}", on.starts());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        on.runs_where(&[(50, 0, Some("usr_test"), orbiters_core::vrchat_log::Travels { read: true, ..Default::default() })], &written);
+        on.look();
+        assert_eq!(on.step(), Some(JoinStep::Arriving), "its log is read: Home says it is on its way");
+        on.runs_where(&[(50, 0, Some("usr_test"), log)], &written);
+        on.look();
+        assert!(written.lock().unwrap().is_empty(), "nothing goes through the pipe for a start");
+        on
+    };
+    let on = start(travels(1, HOME, true));
+    assert_eq!(on.joining(), Some(Joining { world: "Sample Garden".into(), step: JoinStep::Failed(JoinFailure::WentElsewhere("Sample Home".into())) }));
+    let refused = orbiters_core::vrchat_log::Travels { read: true, refused: 1, refused_at: Some((asked.clone(), "Bad response data.".into())), ..Default::default() };
+    assert_eq!(start(refused).step(), Some(JoinStep::Failed(JoinFailure::Refused("Bad response data.".into()))));
+    let on = start(travels(1, &asked, false));
+    assert!(on.joining().is_none(), "there: nothing more is said");
+    let on = start(orbiters_core::vrchat_log::Travels { read: true, ..Default::default() });
+    assert_eq!(on.step(), Some(JoinStep::Arriving));
+    on.c.launcher.lock().unwrap().arriving.as_mut().unwrap().since = Instant::now().checked_sub(STARTED_WITHIN + Duration::from_secs(1)).unwrap();
+    on.look();
+    assert_eq!(on.step(), Some(JoinStep::Failed(JoinFailure::NotArrived)));
+    // A VRChat whose log is not read is followed without a word, and given up without one: nothing is claimed without evidence.
+    let on = Computer::new(false);
+    on.at(0, place_named());
+    on.runs(&[(51, 0, Some("usr_test"), true)]);
+    on.look();
+    assert!(on.joining().is_none());
+    on.c.launcher.lock().unwrap().arriving.as_mut().unwrap().since = Instant::now().checked_sub(STARTED_WITHIN + Duration::from_secs(1)).unwrap();
+    on.look();
+    assert!(on.joining().is_none() && on.arriving().is_none());
+}
+
+fn place_named() -> Place {
+    Place { world_name: "Sample Garden".into(), ..private_place("hidden(usr_x)") }
+}

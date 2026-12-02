@@ -642,6 +642,10 @@ pub enum JoinStep {
     Starting,
     /// VRChat is up: until its log says who is signed in.
     SigningIn,
+    /// VRChat is entering its first world: it takes no place before it is in one.
+    Entering,
+    /// Handed to VRChat: until its log shows it there.
+    Arriving,
     /// It was not delivered. The place is kept: [`Action::JoinAgain`].
     Failed(JoinFailure),
 }
@@ -661,6 +665,14 @@ pub enum JoinFailure {
     Elsewhere,
     /// It did not go, in the person's words.
     NotSent(String),
+    /// VRChat went to another world instead (its name, else its id), its log giving no reason.
+    WentElsewhere(String),
+    /// VRChat ignored it twice, being in no world at those moments.
+    Ignored,
+    /// VRChat could not open the instance, in its own words.
+    Refused(String),
+    /// VRChat's log did not show it there in time.
+    NotArrived,
 }
 
 impl JoinFailure {

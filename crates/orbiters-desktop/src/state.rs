@@ -176,6 +176,9 @@ pub struct VrchatRunShown {
     #[serde(default)]
     pub logged: bool,
     pub world: Option<String>,
+    /// Where its own log says it is, and what became of the places handed to it (a launch's arrival is told by it).
+    #[serde(default)]
+    pub travels: orbiters_core::vrchat_log::Travels,
     /// Desktop or VR, once known.
     pub desktop: Option<bool>,
     /// Whether its camera is open (its own OSCQuery tree), when it could be asked.

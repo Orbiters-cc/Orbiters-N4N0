@@ -365,6 +365,8 @@ const CAMERA_MODE: &str = "/usercamera/Mode";
 /// VRChat's camera while it is out (`/usercamera/Pose`, six values, forwarded as `<address>.0` to `.5`; `/usercamera/Mode`):
 /// where it is in the world says how the play space moves through it (`orbiters_translate::replay`).
 const CAMERA_POSE: &str = "/usercamera/Pose";
+/// VRChat's camera Auto Level options, read with its pose (`camera_reckon::PoseOptions`).
+const AUTO_LEVEL: [&str; 2] = ["/usercamera/AutoLevelRoll", "/usercamera/AutoLevelPitch"]; // i18n: not shown (VRChat's OSC addresses)
 /// VRChat's avatar parameters that say how the player moves, forwarded to the overlay for live translation and the 3D
 /// view that stays in VRChat's world ([`ToClient::Locomotion`]): the avatar's velocity in its own axes, world metres a
 /// second; whether it stands on something, sits, is in a station (a bool as 0 or 1).
@@ -503,16 +505,28 @@ fn wrist_said(s: &mut Snapshot, hand: usize, pose: [f32; 6], now: u64) -> bool {
     true
 }
 
+/// VRChat's player moving (`VelocityX/Y/Z` over 0.05 m/s, or `AngularY` not still), told to the overlay at most 10 times a second and only
+/// while its camera is open in VR: the camera's re-sync then reads VRChat's world anew (batch 1201 G round 2).
+fn world_moved_said(s: &mut Snapshot, name: &str, value: f32, now: u64) -> bool {
+    let moving = match name { "VelocityX" | "VelocityY" | "VelocityZ" => value.abs() > 0.05, "AngularY" => value.abs() > 0.01, _ => false }; // i18n: not shown (VRChat's parameter names)
+    if !moving || s.camera_open_said != Some(true) || !s.steamvr.running || now.saturating_sub(s.vrchat_world_moved_ns) < 100_000_000 {
+        return false;
+    }
+    s.vrchat_world_moved_ns = now;
+    true
+}
+
 /// When the service last handed out VRChat's pose of its camera ([`camera_pose_said`]).
 static CAMERA_POSE_HANDED: AtomicU64 = AtomicU64::new(0);
 
 /// VRChat's pose of its camera panel (it sends it each frame the camera moves, `/usercamera/Pose`): kept in the state always, handed out at most
 /// 25 times a second and only as the wrists are (its camera said open in VR): the overlay's copy of the panel is put back on VRChat's with it
 /// whenever they part (`camera_reckon::Resync`, batch 1201 G).
-fn camera_pose_said(s: &mut Snapshot, pose: [f32; 6], smooth: Option<bool>, now: u64) -> bool {
+fn camera_pose_said(s: &mut Snapshot, pose: [f32; 6], smooth: Option<bool>, level: Option<bool>, now: u64) -> bool {
     s.vrchat_camera_pose = Some(pose);
     s.vrchat_camera_pose_ns = now;
     s.vrchat_camera_smooth = smooth;
+    s.vrchat_camera_level = level;
     let wanted = (s.camera_open_said == Some(true) && s.steamvr.running) || crate::perf::old_publishing();
     if !wanted || now.saturating_sub(CAMERA_POSE_HANDED.load(Ordering::Relaxed)) < 40_000_000 {
         return false;
@@ -2096,6 +2110,12 @@ impl Controller {
             }
             match event {
                 OscEvent::Parameter { name, value } => {
+                    if let OscValue::Float(v) = value {
+                        if matches!(name.as_str(), "VelocityX" | "VelocityY" | "VelocityZ" | "AngularY") { // i18n: not shown (VRChat's parameter names)
+                            let now = orbiters_core::clock::now_ns();
+                            self.update_if(|s| world_moved_said(s, &name, v, now));
+                        }
+                    }
                     // Face tracking's flood skips N4N0's buttons (none is one of its parameters).
                     if !face_tracking(&name) {
                         self.n4n0.on_parameter(&name, &value);
@@ -2126,9 +2146,14 @@ impl Controller {
                     if address == CAMERA_POSE && values.len() == 6 {
                         let floats: Vec<f32> = values.iter().filter_map(|v| if let OscValue::Float(f) = v { Some(*f) } else { None }).collect();
                         if let Ok(pose) = <[f32; 6]>::try_from(floats.as_slice()) {
-                            let smooth = self.osc_values.locked().latest.get(burst::SMOOTH).and_then(|(v, _)| v.first().map(OscValue::truthy));
+                            let (smooth, level) = {
+                                let osc = self.osc_values.locked();
+                                let said = |address: &str| osc.latest.get(address).and_then(|(v, _)| v.first().map(OscValue::truthy));
+                                let level = match (said(AUTO_LEVEL[0]), said(AUTO_LEVEL[1])) { (Some(a), Some(b)) => Some(a || b), (Some(true), _) | (_, Some(true)) => Some(true), _ => None };
+                                (said(burst::SMOOTH), level)
+                            };
                             let now = orbiters_core::clock::now_ns();
-                            self.update_if(|s| camera_pose_said(s, pose, smooth, now));
+                            self.update_if(|s| camera_pose_said(s, pose, smooth, level, now));
                         }
                     }
                     // Where VRChat's avatar's hands are: its camera panel opens by the left, and is grabbed from either (`camera_reckon`).

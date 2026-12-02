@@ -818,6 +818,13 @@ pub struct Snapshot {
     pub vrchat_camera_pose_ns: u64,
     #[serde(default)]
     pub vrchat_camera_smooth: Option<bool>,
+    /// VRChat's camera Auto Level (`/usercamera/AutoLevelRoll` or `AutoLevelPitch`; None: not said): its pose then stays level, its place does not.
+    #[serde(default)]
+    pub vrchat_camera_level: Option<bool>,
+    /// When VRChat last said its player moves (`VelocityX/Y/Z`, `AngularY` over OSC; the shared clock's ns): the camera's re-sync then reads
+    /// VRChat's world anew rather than moving its copy.
+    #[serde(default)]
+    pub vrchat_world_moved_ns: u64,
     pub camera_tools: crate::controller::camera_tools::Status,
     /// Explorer points: the notice on arriving in a world with no public 3D picture, the share buttons after a 3D
     /// picture, the member's points (controller/explorer.rs).
@@ -1005,7 +1012,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices, vrchat_service, vrchat_cache, quit_all],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices, vrchat_service, vrchat_cache, quit_all],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1051,6 +1058,8 @@ impl Snapshot {
             vrchat_camera_pose: None,
             vrchat_camera_pose_ns: 0,
             vrchat_camera_smooth: None,
+            vrchat_camera_level: None,
+            vrchat_world_moved_ns: 0,
             camera_tools: Default::default(),
             explorer: Default::default(),
             shared_inbox: Default::default(),

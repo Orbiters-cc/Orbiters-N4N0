@@ -1389,10 +1389,10 @@ impl OrbitVr {
         let now = Instant::now();
         self.camera_resync.turn(now, frame, hands, grips, happened);
         let mut done = Vec::new();
-        if let Some((ns, pose, smooth)) = camera_pose_since(self.camera_pose_seen_ns) {
+        if let Some((ns, pose, options)) = camera_pose_since(self.camera_pose_seen_ns) {
             self.camera_pose_seen_ns = ns;
             let received = now.checked_sub(Duration::from_nanos(orbiters_core::clock::now_ns().saturating_sub(ns))).unwrap_or(now);
-            done.extend(self.camera_resync.heard(received, pose, smooth, &mut self.camera_reckon));
+            done.extend(self.camera_resync.heard(received, pose, options, &mut self.camera_reckon));
         }
         done.extend(self.camera_resync.settle(now, &mut self.camera_reckon));
         let mut moved = false;
@@ -1417,6 +1417,13 @@ impl OrbitVr {
                     super::super::vr_log::line(&format!("camera resync: put on VRChat's panel, {:.0} mm away, {}", by_m * 1000.0, match held { Some(0) => "in the left hand", Some(_) => "in the right hand", None => "lying" })); // i18n: not shown (diagnostics)
                     moved = true;
                 }
+                Resynced::Settled { by_m } => {
+                    if by_m > 0.003 {
+                        super::super::vr_log::line(&format!("camera resync: settled on VRChat's panel, {:.1} mm away", by_m * 1000.0)); // i18n: not shown (diagnostics)
+                    }
+                    moved = true;
+                }
+                Resynced::WorldMoved => {}
                 Resynced::Silence => {
                     super::super::vr_log::line("camera resync: carried, and VRChat said nothing: its panel lies where it last said"); // i18n: not shown (diagnostics)
                     moved = true;
@@ -2179,6 +2186,8 @@ pub struct OrbitVr {
     /// Keeps `camera_reckon` on VRChat's own pose of its panel (batch 1201 G), and the newest pose of it already used (the shared clock's ns).
     camera_resync: super::camera_reckon::Resync,
     camera_pose_seen_ns: u64,
+    /// The newest `vrchat_world_moved_ns` already told to `camera_resync`.
+    camera_world_moved_seen_ns: u64,
     /// VRChat's grab on each hand's grip pull, as its binding has it (read when the camera opens), and each grip as it decides it.
     camera_grab_clicks: Option<[Option<super::vrchat_grip::Click>; 2]>,
     camera_grips: super::vrchat_grip::Grips,
@@ -2292,6 +2301,7 @@ impl OrbitVr {
             camera_reckon: Default::default(),
             camera_resync: Default::default(),
             camera_pose_seen_ns: 0,
+            camera_world_moved_seen_ns: 0,
             camera_grab_clicks: None,
             camera_grips: Default::default(),
             camera_reckon_logged: Default::default(),
@@ -2584,13 +2594,15 @@ impl OrbitVr {
             }
         }
         // VRChat's pose of its camera, from the controller's process (`camera_reckon::Resync`).
-        super::camera_reckon::camera_pose_said(cx.snap.vrchat_camera_pose, cx.snap.vrchat_camera_pose_ns, cx.snap.vrchat_camera_smooth);
+        super::camera_reckon::camera_pose_said(cx.snap.vrchat_camera_pose, cx.snap.vrchat_camera_pose_ns, super::camera_reckon::PoseOptions { smooth: cx.snap.vrchat_camera_smooth, level: cx.snap.vrchat_camera_level });
         if camera_wanted && self.camera_reckon.opened() && cx.input_read {
             // A stick pushed may move VRChat's world under the room (walking, turning): what was learnt of how it lies is no longer sure.
             let pushed = cx.pads.get_or_insert_with(|| cx.actions.pads(cx.steamvr)).is_some_and(|pads| pads.sticks.iter().any(|s| s.x.hypot(s.y) > 0.2));
-            if pushed && self.camera_resync.world.is_some() {
-                self.camera_resync.moving();
-                super::super::vr_log::line("camera resync: a stick moved: VRChat's world is learnt again"); // i18n: not shown (diagnostics)
+            // VRChat's own word that its player moves (`Velocity*`, `AngularY`), from the controller's process.
+            let said = cx.snap.vrchat_world_moved_ns > self.camera_world_moved_seen_ns && orbiters_core::clock::now_ns().saturating_sub(cx.snap.vrchat_world_moved_ns) < 500_000_000;
+            self.camera_world_moved_seen_ns = self.camera_world_moved_seen_ns.max(cx.snap.vrchat_world_moved_ns);
+            if pushed || said {
+                self.camera_resync.world_moving(Instant::now() + Duration::from_millis(400));
             }
         }
         if !camera_wanted || camera_just_opened {

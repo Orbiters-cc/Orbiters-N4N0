@@ -3743,9 +3743,11 @@ impl Panels {
                             self.backend.vrchat_cache(crate::controller::vrchat_cache::Ask::Measure);
                         }
                     }
+                    // Under way and still cancellable: this press cancels it (batch 1202).
+                    _ if snap.quit_all.state.can_cancel() => self.backend.cancel_quit(),
                     _ if second => self.backend.quit_everything(),
                     _ => {
-                        if !matches!(snap.quit_all.state, crate::controller::quit_all::State::ClosingVrchat | crate::controller::quit_all::State::ClosingSteamVr) {
+                        if !snap.quit_all.state.under_way() {
                             self.armed = Some((action, Instant::now()));
                         }
                     }

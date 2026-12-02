@@ -144,3 +144,5 @@ crates/orbiters-projects/src/starting/fake.rs
 crates/orbiters-projects/tests/listing_refresh.rs
 # Diagnostics reports (2026-12-02): what goes to the Issues page for the Orbiters team, never shown in the app.
 crates/orbiters-core/src/diagnostics
+crates/orbiters-core/src/my_history.rs
+crates/orbiters-desktop/src/controller/assistant_history.rs

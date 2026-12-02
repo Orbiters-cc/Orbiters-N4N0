@@ -207,6 +207,8 @@ pub(super) fn sample(name: &str) -> Value {
             "every" => json!(false),
             "friend" => json!("Kira"),
             "name" => json!("Party"),
+            "ask" => json!("top_worlds"),
+            "days" => json!(30),
             _ => json!("Some text"),
         };
         input.insert(p.to_string(), v);
@@ -950,4 +952,24 @@ fn a_model_answer_naming_friends_stays_off_the_avatar() {
     let rt = n.n4n0.lock().unwrap();
     let shown = rt.sender.as_ref().and_then(TextSender::current_text).unwrap_or_default();
     assert!(!shown.contains("Zephyrine"), "the panel: {shown:?}");
+}
+
+/// Batch 1201 A3, the owner's "what's my favorite map?" ("I don't have that logged"): answered at once from the history on
+/// this computer (the app's my_history, never the model), in the conversation; the avatar shows only the neutral line.
+#[test]
+fn the_favourite_map_is_answered_here_from_the_history() {
+    let (t, n) = on_screen_of(contract::SCREEN_WITHOUT_BOT);
+    n.n4n0.lock().unwrap().sender = Some(TextSender::new(8, Duration::from_millis(100)));
+    t.app_answers.lock().unwrap().insert(
+        "my_history",
+        json!({ "worlds": [{ "ref": "wrld_00000000-1201-4a00-8000-000000000001", "world": "Midnight Rooftop", "hours": 14.0, "visits": 9 }],
+                "sources": [{ "source": "vrcnext", "from": "2026-05-01", "to": "2026-12-01" }] }),
+    );
+    n.asked("what's my favorite map ?".into(), "voice");
+    assert!(matches!(t.app_intents.lock().unwrap().as_slice(), [Intent::MyHistory { ask: intents::HistoryAsk::TopWorlds, days: Some(90), .. }]));
+    let last = t.view().lines.last().cloned().unwrap();
+    assert_eq!(last.who, N4n0Who::N4n0);
+    assert!(last.text.contains("Midnight Rooftop") && last.text.contains("14") && last.text.contains("2026-05-01") && last.text.contains("VRCNext"), "{}", last.text);
+    let taken = n.n4n0.lock().unwrap().sender.as_mut().and_then(TextSender::take_text).unwrap_or_default();
+    assert!(!taken.contains("Rooftop") && taken.contains("Orbiters"), "the avatar: {taken:?}");
 }

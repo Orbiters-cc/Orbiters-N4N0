@@ -13,6 +13,7 @@
 //!
 //! Exactly one scroll region per column: the conversation's, and the friends list's own.
 
+use orbiters_core::locks::Locked as _;
 use super::launcher::{self, Side};
 use super::Cx;
 use crate::controller::social::{Command, History};
@@ -816,7 +817,7 @@ impl Picker {
                 let mut shots: Vec<(std::path::PathBuf, u64, u64)> = crate::worlds::load_gallery(&sessions, &folders).into_iter().flat_map(|w| w.shots).map(|s| (s.path, s.size, s.info.taken)).collect();
                 shots.sort_by_key(|s| std::cmp::Reverse(s.2));
                 shots.truncate(PICKER_MOST);
-                *fill.lock().unwrap_or_else(|e| e.into_inner()) = Some(shots.into_iter().map(|(p, size, _)| (p, size)).collect());
+                *fill.locked() = Some(shots.into_iter().map(|(p, size, _)| (p, size)).collect());
                 ctx.request_repaint();
             })
             .ok();
@@ -828,7 +829,7 @@ impl Picker {
 fn picker(ctx: &egui::Context, state: &mut State, launcher: &mut launcher::State, to: &str) -> Option<std::path::PathBuf> {
     use orbiters_ui::dialog::{self, Dialog, Part};
     let p = state.picker.as_ref().filter(|p| p.to == to)?;
-    let list = p.list.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let list = p.list.locked().clone();
     let id = Id::unique(("social-picker", to));
     let mut chosen = None;
     let response = Dialog::new(id, p.origin, tr("Choose a picture")).glyph(icons::IMAGES).subtitle(tr("Your newest VRChat pictures, from Photos & captures")).width(660.0).show(ctx, |ui, part| {

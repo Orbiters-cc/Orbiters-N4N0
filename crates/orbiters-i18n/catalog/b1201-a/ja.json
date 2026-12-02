@@ -44,5 +44,18 @@
   "Your VRChat account changed while this was asked: it may have been sent. Look at your VRChat notifications before pressing again.": "依頼中にVRChatアカウントが変わりました。送信された可能性があります。もう一度押す前にVRChatの通知を確認してください。",
   "VRChat's answer did not come back: it may have been sent. Look at your VRChat notifications before pressing again.": "VRChatからの応答が戻りませんでした。送信された可能性があります。もう一度押す前にVRChatの通知を確認してください。",
   "Nothing was sent: the request expired before it went. Press Invite me again.": "何も送信されていません：送信前に依頼の期限が切れました。もう一度「自分を招待」を押してください。",
-  "Orbiters - N4N0 lost the answer: it may have been sent. Look at your VRChat notifications before pressing again.": "Orbiters - N4N0が応答を受け取れませんでした。送信された可能性があります。もう一度押す前にVRChatの通知を確認してください。"
+  "Orbiters - N4N0 lost the answer: it may have been sent. Look at your VRChat notifications before pressing again.": "Orbiters - N4N0が応答を受け取れませんでした。送信された可能性があります。もう一度押す前にVRChatの通知を確認してください。",
+  "Read your VRChat history": "VRChatの履歴を読む",
+  "This history goes back to {date} ({sources}).": "この履歴は{date}からのものです（{sources}）。",
+  "Over the last 3 months, the world you spent the most time in is {world}: {hours} h over {visits} visits.": "この3か月で一番長くいたワールドは{world}です：{visits}回の訪問で{hours}時間。",
+  "Over the last 3 months, the world you visited most is {world} ({visits} visits).": "この3か月で一番よく訪れたワールドは{world}です（{visits}回）。",
+  "Nothing is logged on this computer for the last 3 months yet.": "このパソコンには、この3か月の記録がまだありません。",
+  "The one you visited most is {world} ({visits} visits).": "一番よく訪れたのは{world}です（{visits}回）。",
+  "In your favourites: {worlds}.": "お気に入り：{worlds}。",
+  "No VRChat visit is logged on this computer for the last 7 days.": "このパソコンには、この7日間のVRChatの訪問記録がありません。",
+  "In the last 7 days you played {hours} h, over {visits} visits.": "この7日間で{visits}回の訪問、{hours}時間プレイしました。",
+  "{count} of them have no known length and are not counted.": "そのうち{count}回は長さが分からないため数えていません。",
+  "No time with other people is logged on this computer for the last 3 months.": "このパソコンには、この3か月で他の人と過ごした記録がありません。",
+  "{name} ({hours} h)": "{name}（{hours}時間）",
+  "Over the last 3 months you spent the most time with: {people}.": "この3か月で一番長く一緒にいたのは：{people}。"
 }

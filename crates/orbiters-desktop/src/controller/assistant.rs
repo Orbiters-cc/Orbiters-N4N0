@@ -442,6 +442,8 @@ impl Controller {
             Intent::WatchFriend { friend, when, every, contains } => self.friend_watch_add(friend, *when, *every, contains.clone()),
             Intent::Watches => Ok(self.friend_watch_list()),
             Intent::StopWatching { friend } => self.friend_watch_stop(friend.as_deref()),
+            // The owner's own history on this computer (batch 1201 A3: "what's my favourite map?").
+            Intent::MyHistory { ask, days, subject } => Ok(self.assistant_history(*ask, *days, subject.as_deref())),
             // The last VRChat run, start to close (batch 1130 K: "in which world was I this session?").
             Intent::LastSession => {
                 let history = orbiters_core::visited::History::load(&orbiters_core::visited::history_file());

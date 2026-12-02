@@ -615,7 +615,13 @@ impl Controller {
                                 // A start is Home's Play in the mode last played, with the default profile's Options.
                                 let launch = self.view().settings.launch.clone();
                                 let options = orbiters_core::vrchat_launch::arguments(launch.last_mode, &launch, None);
-                                super::travel::go_on(travel.as_ref(), chosen, &processes, &bridge, &world, &instance, &options, &may)
+                                let roster = machine.roster_now().unwrap_or_else(|| self.view().vrchat.runs.clone());
+                                let went = super::travel::go_on(travel.as_ref(), chosen, &processes, &bridge, &world, &instance, &options, &may);
+                                // Followed by its VRChat's own log until it is there, as Home's are.
+                                if let Ok(went) = &went {
+                                    self.launcher_follow_go(&world, &instance, bound, user, went, &processes, &bridge, travel.as_ref(), &roster);
+                                }
+                                went
                             }
                         };
                         match held {

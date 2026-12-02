@@ -317,11 +317,8 @@ mod imp {
                 "Ask the person to start VRChat once, so that it registers itself.", // i18n: not shown (an AI client reads it in the tool's answer)
             ));
         };
-        let mut command = std::process::Command::new(launcher);
         // As the registered link: the link first (as measured), then the options.
-        let (links, options): (Vec<&String>, Vec<&String>) = args.iter().partition(|a| a.starts_with("vrchat://"));
-        command.args(links).args(options).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        command.spawn().map(drop).map_err(|e| Failure::new("start_failed", format!("VRChat did not start: {e}"), "Ask the person to look at the computer.")) // i18n: not shown
+        spawn(&launcher, &launcher_order(args)).map_err(|e| Failure::new("start_failed", format!("VRChat did not start: {e}"), "Ask the person to look at the computer.")) // i18n: not shown
     }
 
     /// Which process owns each IPv4 UDP port on this computer (`GetExtendedUdpTable`, what `netstat -ano` reads): a plain
@@ -394,15 +391,12 @@ mod imp {
     /// a `steam://` link asks nothing and passes the arguments on), else through the launcher VRChat registers for its
     /// links. Never `VRChat.exe` itself.
     pub fn start_vrchat(args: &[String]) -> Result<(), Failure> {
-        let mut command = if let Some(steam) = steam_exe() {
-            let mut command = std::process::Command::new(steam);
-            command.args(["-applaunch", "438100"]).args(args);
-            command
+        let (program, args) = if let Some(steam) = steam_exe() {
+            (steam, steam_order(args))
         } else if let Some(launcher) = vrchat_launcher() {
-            let mut command = std::process::Command::new(launcher);
-            // As the registered link: the link first.
-            command.args(args.iter().rev().take(1)).args(&args[..args.len().saturating_sub(1)]);
-            command
+            // As the registered link: the link first. (It took the last argument for the link, whatever it was: a start
+            // without one began with its last option, `-screen-fullscreen 0` lost its value.)
+            (launcher, launcher_order(args))
         } else {
             return Err(Failure::new(
                 "vrchat_not_installed",
@@ -410,9 +404,29 @@ mod imp {
                 "Ask the person to install VRChat, or to start it once so that it registers itself.", // i18n: not shown (an AI client reads it in the tool's answer)
             ));
         };
-        command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        command.spawn().map(drop).map_err(|e| Failure::new("start_failed", format!("VRChat did not start: {e}"), "Ask the person to look at the computer.")) // i18n: not shown
+        spawn(&program, &args).map_err(|e| Failure::new("start_failed", format!("VRChat did not start: {e}"), "Ask the person to look at the computer.")) // i18n: not shown
     }
+}
+
+/// What Steam is given to start VRChat: `-applaunch 438100`, then the arguments as they are (Steam adds the person's own launch
+/// options after them).
+pub fn steam_order(args: &[String]) -> Vec<String> {
+    ["-applaunch", orbiters_core::vrchat_launch::STEAM_APP].iter().map(|a| a.to_string()).chain(args.iter().cloned()).collect()
+}
+
+/// What VRChat's own launcher (`launch.exe`, as its link is registered: `"%1" %*`) is given: the link first, then every
+/// other argument in its order (a pair such as `-screen-fullscreen 0` stays a pair).
+pub fn launcher_order(args: &[String]) -> Vec<String> {
+    let (links, options): (Vec<&String>, Vec<&String>) = args.iter().partition(|a| a.starts_with("vrchat://"));
+    links.into_iter().chain(options).cloned().collect()
+}
+
+/// Starts `program` with `args`, each one argument of its command line as Windows' C runtime reads it (no shell between:
+/// `&`, `~`, `(` and `)` reach it as they are), nothing of its output kept.
+pub fn spawn(program: &std::path::Path, args: &[String]) -> std::io::Result<()> {
+    let mut command = std::process::Command::new(program);
+    command.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    command.spawn().map(drop)
 }
 
 /// The program in a registered command line: `"C:\…\launch.exe" "%1" %*`.
@@ -428,6 +442,80 @@ pub fn launcher_of(command: &str) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const W: &str = "wrld_00000000-0000-4000-8000-0000000000aa";
+
+    /// Every kind of instance Home's Where, an invite or Go there hands over, each made of every character VRChat's ids have.
+    fn every_kind() -> Vec<String> {
+        [
+            "77505~region(eu)",
+            "53787~hidden(usr_00000000-0000-4000-8000-000000000001)~region(eu)",
+            "48213~hidden(usr_00000000-0000-4000-8000-000000000001)~region(eu)~nonce(0a1b2c3d-0000-4000-8000-000000000000)",
+            "1~friends(usr_00000000-0000-4000-8000-000000000001)~region(us)~nonce(x.y_z-1)",
+            "19621~private(usr_00000000-0000-4000-8000-000000000001)~canRequestInvite~region(use)~nonce(0a1b2c3d-0000-4000-8000-000000000000)",
+            "8~group(grp_00000000-0000-4000-8000-000000000001)~groupAccessType(plus)~canRequestInvite~region(jp)~ageGate",
+            "MyRoom~private(usr_00000000-0000-4000-8000-000000000001)",
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
+    /// The start of every kind of place, as Home makes it, put in the order each starter takes: Steam keeps it whole; VRChat's
+    /// launcher has the link first and every other argument after it in its order, with or without a link (it took the last
+    /// argument for the link: a start without one began with `0`, the value of `-screen-fullscreen`).
+    #[test]
+    fn each_starter_gets_every_argument_in_its_order() {
+        use orbiters_core::vrchat_launch::{arguments_on, LaunchMode, LaunchSettings};
+        let off = LaunchSettings { performance: false, ..Default::default() };
+        let window = || ["-screen-width", "1280", "-screen-height", "720", "-screen-fullscreen", "0"].map(String::from).to_vec();
+        for instance in every_kind() {
+            let args = arguments_on(LaunchMode::Desktop, &off, window(), 2, Some((W, &instance)));
+            let link = format!("vrchat://launch?ref=orbiters.cc&id={W}:{instance}");
+            assert_eq!(args.last(), Some(&link), "{instance}");
+            assert_eq!(steam_order(&args)[..2], ["-applaunch".to_string(), "438100".into()]);
+            assert_eq!(steam_order(&args)[2..], args[..]);
+            let mut expected = vec![link];
+            expected.extend(args[..args.len() - 1].iter().cloned());
+            assert_eq!(launcher_order(&args), expected, "{instance}");
+        }
+        let plain = arguments_on(LaunchMode::Desktop, &off, window(), 2, None);
+        assert_eq!(launcher_order(&plain), plain, "nothing moves without a link");
+        assert_eq!(plain.last().map(String::as_str), Some("--profile=2"));
+    }
+
+    /// End to end without VRChat: a stand-in for its launcher, built for the test in a folder of its own, is started as a start
+    /// is (no shell, no Steam) and writes what it was given. Every argument arrives whole: the link with its `&`, `~`, `(`, `)`,
+    /// `:` and `=` as one argument, the options after it.
+    #[test]
+    fn a_stand_in_vrchat_gets_each_link_whole() {
+        let dir = std::env::temp_dir().join(format!("orbiters-stand-in-vrchat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("stand_in.rs");
+        std::fs::write(&source, "fn main() { let me = std::env::current_exe().unwrap(); let args: Vec<String> = std::env::args().skip(1).collect(); std::fs::write(me.with_extension(\"part\"), args.join(\"\\n\")).unwrap(); std::fs::rename(me.with_extension(\"part\"), me.with_extension(\"argv\")).unwrap(); }").unwrap();
+        let exe = dir.join(if cfg!(windows) { "launch.exe" } else { "launch" });
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        match std::process::Command::new(rustc).arg("--edition=2021").arg(&source).arg("-o").arg(&exe).current_dir(&dir).status() {
+            Ok(status) => assert!(status.success(), "the stand-in did not build"),
+            // (No compiler where the tests run: nothing to start.)
+            Err(_) => return,
+        }
+        use orbiters_core::vrchat_launch::{arguments_on, LaunchMode, LaunchSettings};
+        let off = LaunchSettings { performance: false, ..Default::default() };
+        for instance in every_kind() {
+            let args = launcher_order(&arguments_on(LaunchMode::Desktop, &off, vec!["-screen-fullscreen".into(), "0".into()], 3, Some((W, &instance))));
+            let argv = exe.with_extension("argv");
+            let _ = std::fs::remove_file(&argv);
+            spawn(&exe, &args).unwrap();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !argv.exists() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let got = std::fs::read_to_string(&argv).expect("the stand-in wrote what it was given");
+            assert_eq!(got.split('\n').collect::<Vec<_>>(), args.iter().map(String::as_str).collect::<Vec<_>>(), "{instance}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn absolute_positions_land_on_their_pixels() {

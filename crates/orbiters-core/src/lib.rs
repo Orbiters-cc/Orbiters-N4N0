@@ -21,6 +21,7 @@ pub mod picture;
 pub mod features;
 pub mod gallery_talk;
 pub mod event_sources;
+pub mod vrc_search;
 pub mod group_events;
 pub mod groups;
 pub mod here;
@@ -57,6 +58,7 @@ pub mod settings;
 pub mod shared_view;
 pub mod shares;
 pub mod slice;
+pub mod my_history;
 pub mod social;
 /// The app's own sources, for the tests that read them.
 #[cfg(any(test, feature = "test-support"))]

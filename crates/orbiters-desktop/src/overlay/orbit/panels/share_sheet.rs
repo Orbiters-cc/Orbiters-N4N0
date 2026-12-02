@@ -118,8 +118,8 @@ pub fn share_items(w: f32, _h: f32, view: &ShareView) -> Vec<Item> {
         }
         let first = tall(&view.offer.people);
         let mut out = vec![
-            Item { action: slot_action(&view.offer.people, Action::ShareTo(id)), rect: r(0.0, 0.0, w, first), look: Look::ShareSlot(false) },
-            Item { action: slot_action(&view.offer.public, Action::SharePublic(id)), rect: r(0.0, first + 8.0, w, tall(&view.offer.public)), look: Look::ShareSlot(true) },
+            Item { action: slot_action(&view.offer.people, Action::ShareTo(id), Action::ShareWaitCancel(id, false)), rect: r(0.0, 0.0, w, first), look: Look::ShareSlot(false) },
+            Item { action: slot_action(&view.offer.public, Action::SharePublic(id), Action::ShareWaitCancel(id, true)), rect: r(0.0, first + 8.0, w, tall(&view.offer.public)), look: Look::ShareSlot(true) },
         ];
         if !view.offer.busy() {
             let y = first + 8.0 + tall(&view.offer.public) + 8.0;
@@ -128,8 +128,8 @@ pub fn share_items(w: f32, _h: f32, view: &ShareView) -> Vec<Item> {
         return out;
     }
     let half = (w - PUT_AWAY_W - 16.0) / 2.0;
-    let people = slot_action(&view.offer.people, Action::ShareTo(id));
-    let public = slot_action(&view.offer.public, Action::SharePublic(id));
+    let people = slot_action(&view.offer.people, Action::ShareTo(id), Action::ShareWaitCancel(id, false));
+    let public = slot_action(&view.offer.public, Action::SharePublic(id), Action::ShareWaitCancel(id, true));
     let mut out = vec![
         Item { action: people, rect: r(0.0, 0.0, half, tall(&view.offer.people)), look: Look::ShareSlot(false) },
         Item { action: public, rect: r(half + 8.0, 0.0, half, tall(&view.offer.public)), look: Look::ShareSlot(true) },
@@ -140,12 +140,13 @@ pub fn share_items(w: f32, _h: f32, view: &ShareView) -> Vec<Item> {
     out
 }
 
-/// What a slot presses: its button while nothing runs or after a failure (it tries again), nothing otherwise.
-fn slot_action(step: &Step, press: Action) -> Action {
-    if matches!(step, Step::Idle | Step::Failed(_)) {
-        press
-    } else {
-        Action::Idle
+/// What a slot presses: its button while nothing runs or after a failure (it tries again); while its share waits for the 3D view,
+/// `cancel` (batch 1201 B round 2); nothing otherwise.
+fn slot_action(step: &Step, press: Action, cancel: Action) -> Action {
+    match step {
+        Step::Idle | Step::Failed(_) => press,
+        Step::Busy { making: true, .. } => cancel,
+        _ => Action::Idle,
     }
 }
 
@@ -315,6 +316,11 @@ fn slot(p: &Painter, rect: Rect, view: &ShareView, public: bool, hovered: bool, 
                 face(p, rect, icons::USERS, tr(SHARE_TO), None, ink, ink);
             }
         }
+        Step::Busy { making: true, .. } => {
+            // Pressed before its 3D view was made: it goes once that is, and this very button calls it off (batch 1201 B round 2).
+            let tint = if hovered { theme::mix(theme::INDIGO, Color32::WHITE, 0.3) } else { theme::INDIGO };
+            card(p, rect, icons::HOURGLASS_MEDIUM, tint, tr(crate::overlay::offer_card::WHEN_READY), Some(tr(CANCEL)), None, None);
+        }
         Step::Busy { making, sent } => {
             let words = if *making {
                 tr(MAKING).to_string()
@@ -477,7 +483,7 @@ mod tests {
     use super::*;
 
     fn offer() -> Offer {
-        Offer { id: 7, key: "C:/S/a".into(), world_id: "wrld_x".into(), would_earn: Some(0.5), until_ms: u64::MAX, public: Step::Idle, people: Step::Idle }
+        Offer { id: 7, key: "C:/S/a".into(), world_id: "wrld_x".into(), would_earn: Some(0.5), until_ms: u64::MAX, public: Step::Idle, people: Step::Idle, stage: Default::default(), fresh: false }
     }
 
     fn view() -> ShareView {
@@ -494,7 +500,9 @@ mod tests {
         let mut v = view();
         assert_eq!(actions(&share_items(520.0, 84.0, &v)), [Action::ShareTo(7), Action::SharePublic(7), Action::ShareDismiss(7)]);
         v.offer.public = Step::Busy { making: true, sent: None };
-        assert_eq!(actions(&share_items(520.0, 84.0, &v)), [Action::ShareTo(7), Action::Idle], "nothing put away while a share runs");
+        assert_eq!(actions(&share_items(520.0, 84.0, &v)), [Action::ShareTo(7), Action::ShareWaitCancel(7, true)], "nothing put away while a share runs; one waiting for its 3D view can be called off");
+        v.offer.public = Step::Busy { making: false, sent: Some(0.3) };
+        assert_eq!(actions(&share_items(520.0, 84.0, &v)), [Action::ShareTo(7), Action::Idle], "on its way: no press");
         v.offer.public = Step::Failed("No".into());
         v.offer.people = Step::Done(Done { people: 2, earned: None, nothing: None, after: None, reached: None });
         assert_eq!(actions(&share_items(520.0, 84.0, &v)), [Action::Idle, Action::SharePublic(7), Action::ShareDismiss(7)]);

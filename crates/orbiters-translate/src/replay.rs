@@ -150,6 +150,7 @@ pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
                 steps = *s;
                 if *desktop {
                     l.anchor.scale = Some(1.0);
+                    l.desktop = true;
                 }
             }
             Record::Osc { t, n, v } => {
@@ -184,9 +185,10 @@ const YAW_FROM_SAMPLES: usize = 8;
 /// The recording with N4N0's world anchor readings added as the avatar would have sent them (SIMULATED: a measure of the fusion's
 /// mechanics on real motion, not of VRChat): the two points dropped at the head at the first camera sample, carried with the world
 /// by the camera's truth, read from the head `late` seconds before each reading comes (VRChat's frame and OSC). Room metres an
-/// N4N0 unit `unit`.
+/// N4N0 unit `unit`. Its receivers are the headset's (at the eyes, turned like the head): the second anchor's
+/// ([`crate::motion::AnchorFrame::Eyes`]).
 pub fn with_simulated_anchor(records: &[Record], truth: &Truth, late: f64, unit: f32) -> Vec<Record> {
-    use crate::motion::{ANCHOR_PREFIX, ANCHOR_SPACING, ANCHOR_BASELINE};
+    use crate::motion::{anchor_name, AnchorFrame, ANCHOR_BASELINE, ANCHOR_SPACING};
     let heads: Vec<(f64, M34)> = records.iter().filter_map(|r| if let Record::Turn { t, head, .. } = r { Some((*t, *head)) } else { None }).collect();
     let head_at = |t: f64| heads[heads.partition_point(|(at, _)| *at <= t).saturating_sub(1)].1;
     if truth.samples.is_empty() {
@@ -224,7 +226,7 @@ pub fn with_simulated_anchor(records: &[Record], truth: &Truth, late: f64, unit:
             }
         }
         for (n, v) in values.iter().enumerate() {
-            out.push(Record::Osc { t: *t, n: format!("{ANCHOR_PREFIX}{}{}", if n < 4 { "A" } else { "B" }, n % 4), v: *v });
+            out.push(Record::Osc { t: *t, n: anchor_name(AnchorFrame::Eyes, n), v: *v });
         }
         if values.iter().any(|v| *v < crate::motion::ANCHOR_EDGE) {
             // As the service does: let go, held 60 ms later where the head is then (marked when it comes: see below).

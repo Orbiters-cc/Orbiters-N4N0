@@ -208,8 +208,6 @@ pub fn category_label(id: &str) -> String {
 pub enum CoverSize {
     Card,
     Large,
-    /// A few pixels: drawn large and soft as the event's light.
-    Glow,
 }
 
 /// Where events' covers come from: Orbiters (`Picture::EventCover`), the main world's picture for events without one,
@@ -236,7 +234,7 @@ impl Covers {
             let url = world_image.filter(|u| u.starts_with("https://"))?;
             Picture::Remote { world_id: format!("event-world-{id}"), url: url.to_string(), large: size == CoverSize::Large }
         };
-        Some(if size == CoverSize::Glow { Picture::Glow(Box::new(picture)) } else { picture })
+        Some(picture)
     }
 
     pub fn card(&self, c: &Card, size: CoverSize) -> Option<Picture> {
@@ -284,55 +282,6 @@ pub fn paint_cover_at(p: &Painter, rect: Rect, radii: [f32; 4], tex: Option<&Tex
             widgets::icon(p, pos2(rect.left() + rect.width() * icon_x, rect.center().y), icons::CALENDAR_DOTS, s, theme::white(0.5 * alpha));
         }
     }
-}
-
-/// The event's light: its cover a few pixels wide (so already soft), spread around `rect` (corners `radius`) and fading
-/// out over `spread` (a ring of the picture's own colours, as the website's blurred cover behind an event).
-pub fn paint_glow(p: &Painter, rect: Rect, radius: f32, spread: egui::Vec2, tex: Option<&TextureHandle>, strength: f32) {
-    let Some(t) = tex else { return };
-    if strength <= 0.001 {
-        return;
-    }
-    let outer = rect.expand2(spread);
-    let uv = |q: Pos2| pos2((q.x - outer.left()) / outer.width(), (q.y - outer.top()) / outer.height());
-    // Three rounded outlines with the same points: the shape, halfway out, the outer edge; the light fades along them.
-    let grow = spread.x.max(spread.y);
-    let rings = [(0.0, 0.62), (0.4, 0.22), (1.0, 0.0)].map(|(k, a)| (glow_outline(rect.expand2(spread * k), radius + grow * k, 10), a * strength));
-    let mut mesh = egui::Mesh::with_texture(t.id());
-    for (points, a) in &rings {
-        for q in points {
-            mesh.vertices.push(egui::epaint::Vertex { pos: *q, uv: uv(*q), color: Color32::WHITE.gamma_multiply(*a) });
-        }
-    }
-    let n = rings[0].0.len() as u32;
-    for ring in 0..2u32 {
-        for i in 0..n {
-            let j = (i + 1) % n;
-            let (a, b, c, d) = (ring * n + i, ring * n + j, (ring + 1) * n + j, (ring + 1) * n + i);
-            mesh.indices.extend_from_slice(&[a, b, c, a, c, d]);
-        }
-    }
-    p.add(egui::Shape::mesh(mesh));
-}
-
-/// A rounded rect's outline, `per_corner` + 1 points a corner (the same count whatever its size, so outlines of
-/// several sizes pair up).
-fn glow_outline(rect: Rect, radius: f32, per_corner: usize) -> Vec<Pos2> {
-    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
-    let corners = [
-        (pos2(rect.right() - r, rect.top() + r), -std::f32::consts::FRAC_PI_2),
-        (pos2(rect.right() - r, rect.bottom() - r), 0.0),
-        (pos2(rect.left() + r, rect.bottom() - r), std::f32::consts::FRAC_PI_2),
-        (pos2(rect.left() + r, rect.top() + r), std::f32::consts::PI),
-    ];
-    let mut out = Vec::with_capacity(4 * (per_corner + 1));
-    for (c, start) in corners {
-        for k in 0..=per_corner {
-            let a = start + std::f32::consts::FRAC_PI_2 * k as f32 / per_corner as f32;
-            out.push(pos2(c.x + r * a.cos(), c.y + r * a.sin()));
-        }
-    }
-    out
 }
 
 /// A status over a cover: a countdown with a green dot, Happening now in red with a pulse, the rest quiet.
@@ -1012,7 +961,6 @@ impl Window {
         let now = now();
         let large = covers.card(&self.card, CoverSize::Large).and_then(|p| pictures.get(&ctx, &p));
         let small = covers.card(&self.card, CoverSize::Card).and_then(|p| pictures.get(&ctx, &p));
-        let glow = covers.card(&self.card, CoverSize::Glow).and_then(|p| pictures.get(&ctx, &p));
         let window = ctx.content_rect();
         let catcher = Rect::from_min_max(pos2(window.left(), window.top() + crate::app::TITLE_H), window.max);
         let mut acts: Vec<Act> = Vec::new();
@@ -1029,8 +977,7 @@ impl Window {
             if widgets::pressed(&ui.interact(f.rect, wid.with("surface"), Sense::click())) && closing {
                 reopen = true;
             }
-            // The event's light around the window, its cover's colours on the dimmed page.
-            paint_glow(&ui.painter().with_clip_rect(window), f.rect, f.radius, vec2(90.0, 80.0), glow.as_ref(), 0.85 * f.content * f.shape);
+            // No light of the cover's colours round it (batch 1202 round 2: a pale cover made a grey halo): the dimmed page alone.
             let p = ui.painter().clone();
             viewer::paint_surface(&p, &f);
             ui.multiply_opacity(f.shape);
@@ -1793,6 +1740,13 @@ impl State {
         }
         self.covers = Covers { development: false, fixture: Covers::stand_ins(sessions_dir), order: page.items.iter().map(|c| c.id.clone()).collect() };
         self.covers.order.extend(["vrchat-cal_s2", "vrchat-cal_s4", "vrcsearch-cal_s5", "vrchat-cal_s3"].map(str::to_string));
+        // A pale cover (batch 1202 round 2: the owner saw a grey shadow round the hero of a light picture): an invented
+        // grey-and-gold picture, in the temporary folder.
+        if name == "events-cover-light" {
+            if let Some(p) = light_cover() {
+                self.covers.fixture = vec![p];
+            }
+        }
         if self.covers.fixture.is_empty() {
             // No VRChat pictures here: the events' own colours.
             for c in &mut page.items {
@@ -1874,6 +1828,22 @@ impl State {
             self.next = None;
         }
     }
+}
+
+/// Screenshots: a light grey picture with a gold ring, as a pale event cover (written once to the temporary folder).
+fn light_cover() -> Option<Picture> {
+    let path = std::env::temp_dir().join("orbiters-screenshots").join("event-cover-light.png");
+    if !path.exists() {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        let img = image::RgbImage::from_fn(1280, 720, |x, y| {
+            let (dx, dy) = (x as f32 - 560.0, y as f32 - 360.0);
+            let d = (dx * dx + dy * dy).sqrt();
+            if (150.0..230.0).contains(&d) { image::Rgb([196, 160, 40]) } else { let g = (205.0 - y as f32 * 0.05) as u8; image::Rgb([g, g, g]) }
+        });
+        img.save(&path).ok()?;
+    }
+    let size = std::fs::metadata(&path).ok()?.len();
+    Some(Picture::Shot { path, size, width: 1280 })
 }
 
 /// The fixture's times, moved: the first event started 35 minutes ago, the second starts in 2 h 14 min, the others on
@@ -2094,13 +2064,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 let card_alpha = open_id.as_ref().filter(|(id, _)| *id == hero.card.id).map_or(1.0, |(_, a)| *a);
                 let cover = state.covers.card(&hero.card, CoverSize::Large).and_then(|p| pictures.get(&ctx, &p));
                 let small = state.covers.card(&hero.card, CoverSize::Card).and_then(|p| pictures.get(&ctx, &p));
-                let glow = state.covers.card(&hero.card, CoverSize::Glow).and_then(|p| pictures.get(&ctx, &p));
                 place(&mut state.cover_rects, &hero.card.id, hr);
                 let mut hu = ui.new_child(UiBuilder::new().max_rect(hr.expand(90.0)).id_salt("events-hero"));
                 hu.set_clip_rect(ui.clip_rect());
                 hu.multiply_opacity(ha * card_alpha);
                 let signed = state.signed_up.get(&hero.card.id).copied().unwrap_or(false);
-                if hero_card(&mut hu, cx, hero, hr, cover.as_ref().or(small.as_ref()), glow.as_ref(), !modal, signed, now) {
+                if hero_card(&mut hu, cx, hero, hr, cover.as_ref().or(small.as_ref()), !modal, signed, now) {
                     clicked = Some((hero.clone(), hr, 26.0));
                 }
                 ui.add_space(36.0);
@@ -2264,7 +2233,6 @@ fn hero_card(
     l: &Listed,
     rect: Rect,
     tex: Option<&TextureHandle>,
-    glow: Option<&TextureHandle>,
     interactive: bool,
     signed: bool,
     now: i64,
@@ -2279,7 +2247,7 @@ fn hero_card(
     let landing = morph::bounce(&ctx, rect);
     let r = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.012 * press) * landing);
     let p = ui.painter().clone();
-    paint_glow(&p, r, 28.0, vec2(26.0, 30.0), glow, 0.75 + 0.25 * hover);
+    // A transparent black shadow only: a light of the cover's own colours went grey round a pale picture (batch 1202 round 2).
     paint::shadow(&p, r, 28.0, vec2(0.0, 20.0), 50.0, -10.0, theme::black(0.45));
     paint_cover_at(&p, r, [28.0; 4], tex, &c.id, 1.0 + 0.035 * ease::out_cubic(hover), 1.0, 0.8);
     // A dark side for the words, the picture free on the other.

@@ -2358,6 +2358,7 @@ impl Panel {
             let from = match d.status.list.source {
                 Some(FoundBy::Vrchat) => tr("Every VRChat world, from your VRChat account"),
                 Some(FoundBy::Orbiters) => tr("Every public VRChat world, from Orbiters"),
+                Some(FoundBy::VrcSearch) => tr("Worlds like it, from VRC Search"),
                 None => tr("Every VRChat world"),
             };
             text_cut(p, pos2(ONLY_3D.max.x + 14.0, 106.0), (if side { SIDE_SORT.min.x } else { SORT.min.x }) - ONLY_3D.max.x - 24.0, orbit_look::txt(from, 15.0).color(theme::fg_3()));
@@ -2788,6 +2789,8 @@ impl Panel {
                     p.galley(pos2(x, 510.0), p.layout_job(job), theme::fg());
                 }
             } else if self.note(time).is_none() && wf.error.is_none() && (current || status.error.is_none()) {
+                // VRC Search's themes of it first (batch 1202 round 2), credited, on one line.
+                let says = SIDE_SAYS + vrc_themes(p, entry, x, width, rest);
                 // On a screen: as many whole lines as end over the panel's foot, by what they measure, and its last one cut with an ellipsis.
                 let lines = |rows: usize| {
                     let mut job = orbit_look::txt(said.clone(), 17.5).color(fade(theme::fg_2(), rest)).job(width);
@@ -2795,8 +2798,8 @@ impl Panel {
                     job.wrap.overflow_character = Some('\u{2026}');
                     p.layout_job(job)
                 };
-                let galley = (1..=3).rev().map(&lines).find(|g| SIDE_SAYS + g.size().y <= SIDE_FOOT).unwrap_or_else(|| lines(1));
-                p.galley(pos2(x, SIDE_SAYS), galley, theme::fg_2());
+                let galley = (1..=3).rev().map(&lines).find(|g| says + g.size().y <= SIDE_FOOT).unwrap_or_else(|| lines(1));
+                p.galley(pos2(x, says), galley, theme::fg_2());
             }
         }
         if vr {
@@ -2874,6 +2877,17 @@ impl Panel {
             x += icon_w + wide + 8.0;
         }
     }
+}
+
+/// VRC Search's themes of a world, on one line where the side panel's words start, with its credit; the height it took
+/// (none without themes).
+fn vrc_themes(p: &Painter, entry: &Entry, x: f32, width: f32, rest: f32) -> f32 {
+    let Some(themes) = entry.vrc_search.as_ref().map(|v| &v.themes).filter(|t| !t.is_empty()) else { return 0.0 };
+    let y = SIDE_SAYS + 10.0;
+    widgets::icon(p, pos2(x + 8.0, y), icons::TAG, 15.0, fade(theme::fg_3(), rest));
+    let label = tr!("{themes} · VRC Search", themes = themes.iter().take(4).cloned().collect::<Vec<_>>().join(" · "));
+    text_cut(p, pos2(x + 24.0, y - 10.0), width - 24.0, orbit_look::txt(label, 16.0).weight(weight::MEDIUM).color(fade(theme::fg_3(), rest)));
+    26.0
 }
 
 /// A neighbour peeking out of the carousel's gutter: the edge of its picture nearest the one shown (`right_edge`: its right one), as if the row of them went on

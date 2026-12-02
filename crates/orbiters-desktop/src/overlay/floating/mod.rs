@@ -62,7 +62,7 @@ pub struct Pointable {
 }
 
 /// What a turn did beyond its pictures.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Turn {
     /// A press happened (for the click sound).
     pub clicked: bool,
@@ -73,6 +73,9 @@ pub struct Turn {
     pub menu_released: bool,
     /// A row of the menu mismatch strip was pressed: what it says is to be reported ([`crate::mismatch`]).
     pub mismatch: Option<crate::mismatch::Kind>,
+    /// "Share with friends…" on the card of a 3D picture just taken (`crate::overlay::offer_card`): N4N0's menu opens on its friends to
+    /// choose, for the picture of this folder.
+    pub share_friends: Option<String>,
 }
 
 /// The mouse events the lasers make for N4N0's menu's overlays (surfaces [`MENU`] onwards): moves, the button down and
@@ -154,6 +157,13 @@ const NOTICE_BIT: u64 = 1 << 60;
 const GUN_BIT: u64 = 1 << 59;
 /// And the friend alerts (`crate::friend_watch_ui`, batch 1130 K), after the world notice.
 const WATCH_BIT: u64 = 1 << 58;
+/// And the card of a 3D picture just taken (`crate::overlay::offer_card`, batch 1201 B round 2): its picture's id, cut under the bits.
+const CAPTURE_BIT: u64 = 1 << 57;
+
+/// The band's id for the card of the picture `offer` ([`crate::controller::explorer::Offer::id`], a hash: cut under the kinds' bits).
+fn capture_band_id(offer: u64) -> u64 {
+    (offer & (CAPTURE_BIT - 1)) | CAPTURE_BIT
+}
 
 /// What has the band, one at a time, in this order when several are up: "Talk with N4N0?", a friend's offer to look at a
 /// 3D picture together, the share chip's friend picker, Keep open (the window's countdown), then the world notice.
@@ -209,6 +219,10 @@ pub struct Floating {
     notice_held: Option<Instant>,
     /// When the service last heard that a laser is on the world notice (batch 1201 B: its time starts again).
     notice_pointed: Option<Instant>,
+    /// The card of a 3D picture just taken: the picture whose first time's question is up on it; when the service last heard
+    /// that a laser is on it (batch 1201 B round 2).
+    capture_asking: Option<u64>,
+    capture_pointed: Option<Instant>,
     /// The world notice whose "Take a 3D picture" a trigger pulled: it acts when let go on it ([`notice_release`]).
     notice_down: Option<u64>,
     /// When the friend alert was last said to be held back behind a menu (once a second at most).
@@ -234,6 +248,8 @@ impl Floating {
             rest_said: None,
             notice_held: None,
             notice_pointed: None,
+            capture_asking: None,
+            capture_pointed: None,
             notice_down: None,
             watch_held: None,
             lasers: laser::Lasers::new(overlay, key)?,
@@ -297,10 +313,17 @@ impl Floating {
         let rest = cx.snap.window_rest.offer.filter(|o| offer.is_none() && share_offer.is_none() && pick.is_none() && gun.is_none() && self.prompt.is_some() && cx.snap.window_rest.kept != Some(o.id));
         // The band's ids: a wake offer's, a share offer's, a picker's, the gun's card, or a rest offer's, each kind with its top bit (all count from 1).
         let band = BandOffer::first(offer.map(|o| o.id), share_offer.as_ref().map(|o| o.id), pick.map(|p| p.id), rest.map(|o| o.id), None).or(gun.as_ref().map(|c| BandOffer::Gun(crate::avatar_gun_ui::shown_id(c)))).map(BandOffer::id);
+        let in_the_way = cx.menu_open || !cx.menu.is_empty() || cx.dashboard;
+        // Or, the band free, the card of a 3D picture just taken, with its shares (batch 1201 B round 2), where VRChat's camera
+        // does not have them: never over a menu, our panel or SteamVR's dashboard (it waits: its time is minutes).
+        let capture = crate::overlay::offer_card::wanted(cx.snap, self.capture_asking).filter(|_| band.is_none() && self.prompt.is_some() && !in_the_way);
+        if capture.is_none() {
+            self.capture_asking = None;
+        }
+        let band = band.or(capture.as_ref().map(|c| capture_band_id(c.offer.id)));
         // Or, the band still free, "No 3D picture of this world yet" (REQUEST13), never over a menu, our panel or SteamVR's
         // dashboard: held back while one is up (its time waits, a little).
         let notice = cx.snap.explorer.notice.clone().filter(|n| n.up(crate::controller::explorer::now_ms()) && band.is_none() && self.prompt.is_some());
-        let in_the_way = cx.menu_open || !cx.menu.is_empty() || cx.dashboard;
         if let Some(n) = notice.as_ref().filter(|_| in_the_way) {
             if self.notice_held.is_none_or(|at| now.duration_since(at).as_secs_f32() >= 1.0) {
                 self.notice_held = Some(now);
@@ -320,7 +343,9 @@ impl Floating {
         let alert = alert.filter(|_| !in_the_way);
         let band = band.or(alert.as_ref().map(|a| BandOffer::Watch(a.id).id()));
         // The band at the size of what it shows: the world notice is taller; every other face is "Talk with N4N0?"'s size.
-        if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {
+        if let (Some(p), Some(_)) = (self.prompt.as_mut(), capture.as_ref()) {
+            p.fit(cx.overlay, prompt::Face::Capture);
+        } else if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {
             p.fit(cx.overlay, prompt::Face::World { earns_one: n.earns == Some(1.0), on: None, tall: n.switch.is_some() });
         } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), gun.as_ref()) {
             p.fit(cx.overlay, prompt::Face::Gun { ask: c.kind == crate::controller::avatar_gun::CardKind::Ask, tall: c.hinted() });
@@ -488,6 +513,32 @@ impl Floating {
             }
         }
         clicked |= outcome.prompt_press && shown.is_some();
+        // The card of a 3D picture just taken: its shares, its question, its cross, on the release on them; a laser on it keeps it.
+        if let Some(c) = capture.as_ref() {
+            let on = outcome.prompt_hover && self.prompt.as_ref().is_some_and(|p| p.showing(capture_band_id(c.offer.id)));
+            if crate::world_notice::pointed_due(&mut self.capture_pointed, on, now) {
+                cx.backend.explorer(crate::controller::explorer::Command::OfferPointed { offer: c.offer.id });
+            }
+            if let Some(part) = outcome.prompt_release.and_then(|uv| crate::overlay::offer_card::part_at_uv(c, uv)) {
+                clicked = true;
+                match crate::overlay::offer_card::press(c, part) {
+                    Some(crate::overlay::offer_card::Press::Explorer(command)) => {
+                        if matches!(command, crate::controller::explorer::Command::OfferDismiss { .. }) {
+                            if let Some(p) = self.prompt.as_mut() {
+                                p.pressed(cx.overlay, capture_band_id(c.offer.id));
+                            }
+                        }
+                        self.capture_asking = None;
+                        cx.backend.explorer(command);
+                    }
+                    Some(crate::overlay::offer_card::Press::Ask(on)) => self.capture_asking = on.then_some(c.offer.id),
+                    Some(crate::overlay::offer_card::Press::Friends(key)) => turn.share_friends = Some(key),
+                    None => {}
+                }
+            }
+        } else {
+            self.capture_pointed = None;
+        }
         // A friend alert: its cross, on the release.
         if let (Some(a), Some(uv)) = (alert.as_ref(), outcome.prompt_release) {
             if let Some(command) = crate::friend_watch_ui::command(a, uv) {
@@ -530,6 +581,11 @@ impl Floating {
             p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::avatar_gun_ui::paint_vr(painter, c, hover, left));
         } else if let (Some(p), Some(o)) = (self.prompt.as_mut(), rest) {
             p.paint(cx.overlay, cx.presenter, prompt::Face::KeepOpen { seconds: o.seconds(now_ms) }, outcome.prompt_hover, o.left(now_ms));
+        } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), capture.as_ref()) {
+            let hover = outcome.prompt_at.and_then(|uv| crate::overlay::offer_card::part_at_uv(c, uv));
+            let look = prompt::look_of((crate::overlay::offer_card::look(c), hover, orbiters_i18n::language()));
+            p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::overlay::offer_card::paint(painter, egui::Pos2::ZERO, crate::overlay::offer_card::VR_S, crate::world_notice::GROUND, c, hover));
+            p.fade(cx.overlay, 1.0);
         } else if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {
             // No line of time on it: its picture changes only with the laser; it fades out at SteamVR's alpha.
             let tall = n.switch.is_some();

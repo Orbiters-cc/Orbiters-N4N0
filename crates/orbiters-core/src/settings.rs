@@ -98,6 +98,9 @@ pub struct Settings {
     pub photos_layout: GalleryLayout,
     /// Additional picture folders, including archives on removable drives.
     pub picture_folders: Vec<PathBuf>,
+    /// The window's side shows VRChat's status unfolded, with all the status page gives (batch 1201 C round 4): kept between starts.
+    #[serde(default)]
+    pub status_details_open: bool,
     /// Windows' default sound output and input while SteamVR runs (`docs/vr-audio-devices.md`).
     pub vr_audio: VrAudioSettings,
     /// What this person turned on among the experimental features. A feature here only ever narrows what the server
@@ -1055,6 +1058,7 @@ impl Default for Settings {
             dolly_streams: false,
             photos_layout: GalleryLayout::default(),
             picture_folders: Vec::new(),
+            status_details_open: false,
             vr_audio: VrAudioSettings::default(),
             experimental: ExperimentalSettings::default(),
             translate: TranslateSettings::default(),

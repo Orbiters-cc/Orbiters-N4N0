@@ -114,6 +114,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut notice = super::desk_notice::Card::<crate::controller::explorer::WorldNotice>::default();
     // The avatar gun's question or notice, in the same corner (over the world notice, which waits meanwhile).
     let mut gun_card = super::desk_notice::Card::<crate::controller::avatar_gun::Card>::default();
+    // The card of a 3D picture just taken, with its shares, in the same corner while VRChat's camera does not show them (batch 1201 B round 2).
+    let mut capture_card = super::desk_notice::Card::<crate::overlay::offer_card::OfferCard>::default();
     let mut settling = crate::backend::Settling::default();
     loop {
         let turn = Instant::now();
@@ -148,6 +150,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             *m = rest;
             mine.into_iter().map(|(down, _)| down).collect()
         });
+        let capture_clicks: Vec<bool> = MOUSE.with(|m| {
+            let mut m = m.borrow_mut();
+            let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| capture_card.owns(*h));
+            *m = rest;
+            mine.into_iter().map(|(down, _)| down).collect()
+        });
         let found = game.find(&snap);
         // Exclusive full screen shows no other window: say so, and do nothing.
         if found.is_some() && exclusive_said.1.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
@@ -174,13 +182,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // Laid again, in order, when the layer changes or another window came between VRChat's and ours.
             let layer = (!keyboard).then_some(game);
             let changed = stack::set(layer);
-            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref()]))) {
+            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref()]))) {
                 // The translations lowest: they lie on VRChat's text, under anything of ours.
                 translations.raise();
                 windows.raise_all();
                 pill.raise();
                 notice.raise();
                 gun_card.raise();
+                capture_card.raise();
                 pointer.raise();
                 corner.raise();
             }
@@ -192,6 +201,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             corner.show(false, pos2(0.0, 0.0), vec2(0.0, 0.0), turn);
             notice.hide();
             gun_card.hide();
+            capture_card.hide();
             // The parts of menus that closed are kept for a while; with the game behind another window nothing else comes by to let them go.
             panels.let_go(turn);
             pill.show(None, pos2(0.0, 0.0), vec2(0.0, 0.0));
@@ -320,7 +330,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // VRChat's own frame with ours laid over it: never the screen, which may hold another program's window or a notification by then
             // (verify2-r15 blocker 2). No frame within half a second: no picture.
             let picture = if crate::mismatch::switches(&snap.settings).picture {
-                let ours: Vec<&PanelWindow> = windows.list.values().chain(corner.window.as_ref()).chain(pill.window.as_ref()).chain(notice.window.as_ref()).chain(gun_card.window.as_ref()).chain(pointer.window()).chain(translations.windows()).collect();
+                let ours: Vec<&PanelWindow> = windows.list.values().chain(corner.window.as_ref()).chain(pill.window.as_ref()).chain(notice.window.as_ref()).chain(gun_card.window.as_ref()).chain(capture_card.window.as_ref()).chain(pointer.window()).chain(translations.windows()).collect();
                 report_picture(window, origin, size, &ours)
             } else {
                 None
@@ -358,7 +368,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             if gun_card.update(&backend, gun, in_the_way, &parts, origin, size, &gun_clicks, cursor_at(), turn) {
                 clicks.play();
             }
-            if notice.update(&backend, snap.explorer.notice.as_ref().filter(|_| gun.is_none()), in_the_way, &parts, origin, size, &notice_clicks, cursor_at(), turn) {
+            let capture = crate::overlay::offer_card::wanted(&snap, crate::overlay::offer_card::desk_asking()).filter(|_| gun.is_none());
+            if capture.is_none() {
+                crate::overlay::offer_card::desk_ask(None);
+            }
+            if capture_card.update(&backend, capture.as_ref(), in_the_way, &parts, origin, size, &capture_clicks, cursor_at(), turn) {
+                clicks.play();
+            }
+            if notice.update(&backend, snap.explorer.notice.as_ref().filter(|_| gun.is_none() && capture.is_none()), in_the_way, &parts, origin, size, &notice_clicks, cursor_at(), turn) {
                 clicks.play();
             }
         }

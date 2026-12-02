@@ -13,13 +13,17 @@
 //!   cache: `orbiters_core::avatar_history`), read on this computer.
 //! - **Your favorites**: the public avatars of the account's avatar favourite lists (the avatar gun's requests).
 //!
+//! Every list and every avatar's details are asked of the service's shared cache first (`controller/avatar_cache.rs`: one
+//! for the window and the menus, kept between starts): what it holds shows at once, and when it is stale the same is asked
+//! again behind it and swapped in without moving what is shown (what stays keeps its place, what is new comes after).
+//!
 //! An avatar pressed is the one the side pane shows; VRChat is then asked for all it says of it now, sizes included
 //! (one it says is not public is taken out of every list, and the service hides it from searches). Equip is the service's
 //! (controller/public_avatars.rs). The filters and the order keep what every list shows. Nothing is asked while no page
 //! shows the gallery. Every text in these lists was written by other people: shown, never acted on.
 
 use crate::backend::Ctl;
-use crate::controller::vrchat_data::{ListError, Request, Response, Scope};
+use crate::controller::vrchat_data::{Request, Response, Scope};
 use crate::state::Snapshot;
 use orbiters_core::avatar_search::{Author, Details, Filters, Found, Platform, PublicAvatar, Rank, Said, Searcher, QUERY_MIN};
 use orbiters_i18n::{mark, tr, tr_ctx};
@@ -123,6 +127,10 @@ pub enum Checked {
 }
 
 enum Came {
+    /// A stale answer was shown: its fresh one is on its way (one more to wait for).
+    Pending,
+    /// The fresh answer behind a stale one shown: swapped in in place; a failure leaves what shows.
+    Refresh(Box<Came>),
     Found { query: String, page: usize, result: Result<Found, String> },
     Author { author: String, page: usize, result: Result<(Vec<PublicAvatar>, bool, bool), String> },
     Featured { page: usize, result: Result<(Vec<PublicAvatar>, bool), String> },
@@ -156,6 +164,8 @@ pub struct Gallery {
     rx: mpsc::Receiver<Came>,
     /// Requests on their way (the pages show a loading state, and look again).
     waiting: usize,
+    /// The avatars whose details were asked ahead (the few around the one picked): asked once.
+    prefetched: HashSet<String>,
     /// Made-up lists (tests, screenshots): nothing is asked.
     stand_in: bool,
 }
@@ -184,9 +194,26 @@ impl Default for Gallery {
             tx,
             rx,
             waiting: 0,
+            prefetched: HashSet::new(),
             stand_in: false,
         }
     }
+}
+
+/// `new` in place of `old` without moving what stays: those of `old` still in `new` keep their places (in `new`'s
+/// version), those gone leave, those new come after.
+pub fn merge_stable(old: &[PublicAvatar], new: Vec<PublicAvatar>) -> Vec<PublicAvatar> {
+    let mut fresh: HashMap<String, PublicAvatar> = HashMap::new();
+    let mut order = Vec::new();
+    for a in new {
+        if !fresh.contains_key(&a.id) {
+            order.push(a.id.clone());
+            fresh.insert(a.id.clone(), a);
+        }
+    }
+    let mut out: Vec<PublicAvatar> = old.iter().filter_map(|a| fresh.remove(&a.id)).collect();
+    out.extend(order.into_iter().filter_map(|id| fresh.remove(&id)));
+    out
 }
 
 /// A list's answer from the service, in words when it failed.
@@ -397,16 +424,28 @@ impl Gallery {
             return;
         };
         self.checked.insert(id.to_string(), Checked::Checking);
-        self.ask(backend, scope, Request::PublicAvatar { id: id.to_string() }, {
-            let id = id.to_string();
-            move |r| Came::Checked {
-                id,
-                result: match r {
-                    Ok(Response::PublicAvatar(Some(d))) => Checked::Public(d),
-                    Ok(Response::PublicAvatar(None)) => Checked::NotPublic,
-                    _ => Checked::Unknown,
-                },
+        self.ask_details(backend, scope.clone(), id);
+        // The few around it, ahead (each once; VRChat's pace holds them back behind the one picked).
+        let order: Vec<String> = self.sections().into_iter().flat_map(|s| s.avatars.into_iter().map(|a| a.id)).collect();
+        if let Some(at) = order.iter().position(|o| o == id) {
+            let around = [at + 1, at + 2, at.wrapping_sub(1)];
+            for n in around.into_iter().filter_map(|i| order.get(i)).cloned().collect::<Vec<_>>() {
+                if !self.checked.contains_key(&n) && self.prefetched.insert(n.clone()) {
+                    self.ask_details(backend, scope.clone(), &n);
+                }
             }
+        }
+    }
+
+    fn ask_details(&mut self, backend: &Ctl, scope: Scope, id: &str) {
+        let id = id.to_string();
+        self.ask(backend, scope, Request::PublicAvatar { id: id.clone() }, move |r| Came::Checked {
+            id: id.clone(),
+            result: match r {
+                Ok(Response::PublicAvatar(Some(d))) => Checked::Public(d),
+                Ok(Response::PublicAvatar(None)) => Checked::NotPublic,
+                _ => Checked::Unknown,
+            },
         });
     }
 
@@ -446,13 +485,24 @@ impl Gallery {
         }
     }
 
-    fn ask(&mut self, backend: &Ctl, scope: Scope, request: Request, came: impl FnOnce(crate::controller::vrchat_data::Result) -> Came + Send + 'static) {
+    /// `request` asked of the service's shared cache: what it holds comes at once; stale, the request is asked again
+    /// behind it and its answer comes as a [`Came::Refresh`].
+    fn ask(&mut self, backend: &Ctl, scope: Scope, request: Request, came: impl Fn(crate::controller::vrchat_data::Result) -> Came + Send + 'static) {
         self.waiting += 1;
         let (backend, tx) = (backend.clone(), self.tx.clone());
         std::thread::Builder::new()
             .name("public-avatars".into())
-            .spawn(move || {
-                let _ = tx.send(came(backend.vrchat_data(scope, request)));
+            .spawn(move || match backend.vrchat_data(scope.clone(), Request::Cached { inner: Box::new(request.clone()) }) {
+                Ok(Response::Cached { response, stale }) => {
+                    let _ = tx.send(came(Ok(*response)));
+                    if stale {
+                        let _ = tx.send(Came::Pending);
+                        let _ = tx.send(Came::Refresh(Box::new(came(backend.vrchat_data(scope, request)))));
+                    }
+                }
+                other => {
+                    let _ = tx.send(came(other));
+                }
             })
             .ok();
     }
@@ -460,7 +510,7 @@ impl Gallery {
     fn ask_found(&mut self, backend: &Ctl, scope: Scope) {
         let (query, page) = (self.searched.clone(), self.found_page);
         self.ask(backend, scope, Request::PublicAvatarSearch { query: query.clone(), page }, move |r| Came::Found {
-            query,
+            query: query.clone(),
             page,
             result: match listed(r) {
                 Ok(Response::PublicAvatars(found)) => Ok(found),
@@ -474,7 +524,7 @@ impl Gallery {
         let Some(author) = self.author_asked.clone() else { return };
         let page = self.author_page;
         self.ask(backend, scope, Request::AuthorAvatars { author: author.clone(), page }, move |r| Came::Author {
-            author,
+            author: author.clone(),
             page,
             result: match listed(r) {
                 // The person's own: all of them, VRChat's word.
@@ -516,14 +566,14 @@ impl Gallery {
     }
 
     fn ask_favorites(&mut self, backend: &Ctl, scope: Scope) {
-        self.waiting += 1;
-        let (backend, tx) = (backend.clone(), self.tx.clone());
-        std::thread::Builder::new()
-            .name("public-avatars".into())
-            .spawn(move || {
-                let _ = tx.send(Came::Favorites(read_favorites(&backend, &scope)));
+        // Every list in one request of the service: one entry of the shared cache.
+        self.ask(backend, scope, Request::FavoriteAvatars, |r| {
+            Came::Favorites(match listed(r) {
+                Ok(Response::PublicAvatarPage { avatars, .. }) => Ok(avatars),
+                Ok(_) => Err(something_else()),
+                Err(e) => Err(e),
             })
-            .ok();
+        });
     }
 
     /// While a page shows the gallery: asks for the lists of the VRChat account signed in now (again when another is), the
@@ -531,6 +581,10 @@ impl Gallery {
     pub fn follow(&mut self, backend: Option<&Ctl>, snap: &Snapshot) -> bool {
         let mut changed = false;
         while let Ok(came) = self.rx.try_recv() {
+            if let Came::Pending = came {
+                self.waiting += 1;
+                continue;
+            }
             self.waiting = self.waiting.saturating_sub(1);
             self.take(came);
             changed = true;
@@ -620,8 +674,47 @@ impl Gallery {
         self.featured.avatars.iter().chain(&self.worn.avatars).chain(&self.favorites.avatars).filter(|a| q.matches_any([a.name.as_str(), a.author.as_str()]) && seen.insert(a.id.clone())).cloned().collect()
     }
 
+    /// The fresh answer behind a stale one shown: in place, nothing shown moved; a failure leaves what shows.
+    fn refresh(&mut self, came: Came) {
+        match came {
+            Came::Found { query, page, result: Ok(found) } if query == self.searched && page == self.found_page => {
+                let mut avatars = merge_stable(&self.found.avatars, found.avatars.clone());
+                // What only the names known here matched stays at its end.
+                for a in self.matching(&query) {
+                    if !avatars.iter().any(|b| b.id == a.id) {
+                        avatars.push(a);
+                    }
+                }
+                self.found.avatars = avatars;
+                self.found.load = Load::Ready { more: found.more };
+            }
+            Came::Author { author, page: 0, result: Ok((avatars, more, complete)) } if self.author_asked.as_deref() == Some(author.as_str()) => {
+                self.author.avatars = merge_stable(&self.author.avatars, avatars);
+                self.author.load = Load::Ready { more };
+                self.author.note = (!complete).then(|| tr(AUTHOR_LIMITED).to_string());
+            }
+            Came::Featured { page: 0, result: Ok((avatars, more)) } if self.featured_page == 0 => {
+                self.featured.avatars = merge_stable(&self.featured.avatars, avatars);
+                self.featured.load = Load::Ready { more };
+            }
+            Came::Worn(Ok(avatars)) => {
+                self.worn.note = avatars.is_empty().then(|| tr(EMPTY_WORN).to_string());
+                self.worn.avatars = merge_stable(&self.worn.avatars, avatars);
+            }
+            Came::Favorites(Ok(avatars)) => {
+                self.favorites.note = avatars.is_empty().then(|| tr(EMPTY_FAVORITES).to_string());
+                self.favorites.avatars = merge_stable(&self.favorites.avatars, avatars);
+            }
+            Came::Checked { id, result } if result != Checked::Unknown => self.take(Came::Checked { id, result }),
+            // A failure, or an answer no longer wanted: what shows stays.
+            _ => {}
+        }
+    }
+
     fn take(&mut self, came: Came) {
         match came {
+            Came::Pending => {}
+            Came::Refresh(inner) => self.refresh(*inner),
             Came::Found { query, page, result } => {
                 if query != self.searched || page != self.found_page {
                     return;
@@ -750,26 +843,6 @@ pub fn equip_view(snap: &Snapshot, id: &str, checked: &Checked, worn: Option<&st
         _ => (None, false),
     };
     EquipView { label, glyph, enabled, hidden: false, line, sign_in }
-}
-
-/// On a thread: every avatar favourite list of the account, its public avatars each once, in VRChat's order.
-fn read_favorites(backend: &Ctl, scope: &Scope) -> Result<Vec<PublicAvatar>, String> {
-    let groups = match listed(backend.vrchat_data(scope.clone(), Request::AvatarFavoriteGroups))? {
-        Response::AvatarGroups(groups) => groups,
-        _ => return Err(something_else()),
-    };
-    let mut out: Vec<PublicAvatar> = Vec::new();
-    let mut seen = HashSet::new();
-    for (tag, _) in groups {
-        match backend.vrchat_data(scope.clone(), Request::AvatarFavorites { group: tag }) {
-            Ok(Response::AvatarList(list)) => out.extend(list.iter().filter_map(PublicAvatar::from_vrchat).filter(|a| seen.insert(a.id.clone()))),
-            // A rate limit holds the rest: what was read shows.
-            Ok(Response::ListError(ListError::RateLimited { .. })) => break,
-            Ok(Response::ListError(e)) if out.is_empty() => return Err(crate::avatar_gun_picker::failure(&e)),
-            _ => {}
-        }
-    }
-    Ok(out)
 }
 
 /// Made-up avatars for tests and the screenshot review (invented names, VRChat's picture addresses).
@@ -1080,6 +1153,81 @@ mod tests {
         g.filters.impostor = true;
         g.filters.style = Some("none of these".into());
         assert!(g.sections().iter().all(|s| s.avatars.is_empty()) && g.filtered(Kind::Featured), "emptied by the filters: it stays and says so");
+    }
+
+    /// A fresh answer behind a stale one shown moves nothing in view: what stays keeps its place, what is new comes after,
+    /// what is gone leaves; a failed refresh leaves what shows.
+    #[test]
+    fn a_refresh_moves_nothing_in_view() {
+        let old = sample(&["A", "B", "C"], 0);
+        let mut new = vec![old[2].clone(), sample(&["D"], 10).remove(0), old[0].clone()];
+        new[0].name = "C renamed".into();
+        let merged = merge_stable(&old, new);
+        assert_eq!(merged.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["A", "C renamed", "D"]);
+        let mut g = gallery();
+        let before: Vec<String> = g.featured.avatars.iter().map(|a| a.id.clone()).collect();
+        let mut fresh = g.featured.avatars.clone();
+        fresh.reverse();
+        fresh.push(sample(&["Late Arrival"], 70).remove(0));
+        g.take(Came::Refresh(Box::new(Came::Featured { page: 0, result: Ok((fresh, false)) })));
+        let after: Vec<String> = g.featured.avatars.iter().map(|a| a.id.clone()).collect();
+        assert_eq!(after[..before.len()], before[..], "the same places");
+        assert_eq!(after.len(), before.len() + 1);
+        g.take(Came::Refresh(Box::new(Came::Favorites(Err("offline".into())))));
+        assert_eq!(g.favorites.load, Load::Ready { more: false }, "a failed refresh leaves what shows");
+        assert_eq!(g.favorites.avatars.len(), 2);
+    }
+
+    /// The window's search, then the menus opened: the service's shared cache answers the menus' gallery at once (well
+    /// under 100 ms), no VRChat, no database asked; a stale entry shows at once too, and its fresh answer is asked behind.
+    #[test]
+    fn a_gallery_opened_after_another_shows_the_cache_at_once() {
+        use crate::controller::avatar_cache::AvatarCache;
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        // Signed in to a fake VRChat that answers nothing and records every call: none is expected.
+        let (_client, calls) = ctl.test_vrchat(Vec::new());
+        let clock = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+        let c = clock.clone();
+        *ctl.avatar_cache.lock().unwrap() = AvatarCache::load(None, Box::new(move || c.load(std::sync::atomic::Ordering::Relaxed)));
+        let snap = ctl.view();
+        let page = |avatars| Response::PublicAvatarPage { avatars, more: false };
+        let key = |r: &Request| crate::controller::vrchat_data::cache_key(r, &snap).unwrap();
+        {
+            let mut cache = ctl.avatar_cache.lock().unwrap();
+            cache.put(&key(&Request::FeaturedAvatars { page: 0 }), &page(sample(&["Neon Fox", "Paper Robot"], 0)));
+            cache.put(&key(&Request::FavoriteAvatars), &page(sample(&["Glass Cat"], 10)));
+            cache.put(&key(&Request::WornAvatars), &page(sample(&["Copper Owl"], 20)));
+            cache.put(&key(&Request::PublicAvatarSearch { query: "fox".into(), page: 0 }), &Response::PublicAvatars(Found { avatars: sample(&["Paper Fox"], 30), more: false, sources: vec![] }));
+        }
+        let backend: Ctl = std::sync::Arc::new(crate::backend::Local::new(ctl.clone()));
+        let mut g = Gallery::default();
+        let began = Instant::now();
+        let shown = |g: &Gallery| g.sections().iter().map(|s| s.avatars.len()).sum::<usize>();
+        while shown(&g) < 4 && began.elapsed() < Duration::from_secs(2) {
+            g.follow(Some(&backend), &ctl.view());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let opened = began.elapsed();
+        println!("opened from the cache in {opened:?}");
+        let loads: Vec<(Kind, Load, usize)> = g.sections().into_iter().map(|s| (s.kind, s.load, s.avatars.len())).collect();
+        assert_eq!(shown(&g), 4, "{loads:?} signed in: {}", crate::controller::vrchat_data::Scope::of(&ctl.view()).signed_in());
+        assert!(opened < Duration::from_millis(100), "{opened:?}");
+        // The search the window made: at once too.
+        g.set_query("fox");
+        g.search_now();
+        let began = Instant::now();
+        while !g.sections().first().is_some_and(|s| s.kind == Kind::Found && s.load != Load::Loading) && began.elapsed() < Duration::from_secs(2) {
+            g.follow(Some(&backend), &ctl.view());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        println!("a repeated search in {:?}", began.elapsed());
+        assert!(began.elapsed() < Duration::from_millis(100));
+        assert!(g.sections()[0].avatars.iter().any(|a| a.name == "Paper Fox"));
+        // Stale (eleven minutes on): still shown at once from the cache.
+        clock.fetch_add(11 * 60, std::sync::atomic::Ordering::Relaxed);
+        let stale = ctl.vrchat_data(crate::controller::vrchat_data::Scope::of(&ctl.view()), Request::Cached { inner: Box::new(Request::FeaturedAvatars { page: 0 }) });
+        assert!(matches!(stale, Ok(Response::Cached { stale: true, .. })));
+        assert!(calls.lock().unwrap().is_empty(), "VRChat asked: {:?}", calls.lock().unwrap());
     }
 
     #[test]

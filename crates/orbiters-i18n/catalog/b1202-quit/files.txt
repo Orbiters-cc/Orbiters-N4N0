@@ -1,0 +1,2 @@
+# Batch 1202: Quit everything's darkening and card in the headset (cancel, results, the overlay's own limit).
+crates/orbiters-desktop/src/overlay/quit_veil.rs

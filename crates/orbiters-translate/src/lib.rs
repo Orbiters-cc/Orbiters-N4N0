@@ -15,6 +15,8 @@
 //! - [`pipeline`] and [`core`]: one look from pictures to quads, and the whole of it with the translator's thread,
 //! - [`picture`]: pictures, text drawn with the interface's fonts, stand-in eyes for the tests.
 
+#[cfg(test)]
+mod anchor_sim;
 pub mod builtin;
 pub mod core;
 pub mod geometry;

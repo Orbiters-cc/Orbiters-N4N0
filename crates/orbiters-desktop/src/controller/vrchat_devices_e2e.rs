@@ -776,7 +776,7 @@ fn nothing_here_changes_vrchat_on_another_device_s_behalf() {
 fn an_arrival_is_told_once_per_device() {
     let srv = MemServer::default();
     let d = Dev::new(&srv);
-    let invite = |id: &str, kind: InviteKind| Invite { id: id.into(), kind, from_id: "usr_friend".into(), from_name: "Moss S17\u{202E}".into(), from_icon: String::new(), place: None, message: String::new(), received_at: 1 };
+    let invite = |id: &str, kind: InviteKind| Invite { id: id.into(), kind, from_id: "usr_friend".into(), from_name: "Moss S17\u{202E}".into(), from_icon: String::new(), place: None, message: String::new(), received_at: 1, photo: None };
     let told = || crate::system_notice::take_shown().into_iter().filter(|(t, _)| t.starts_with("Moss S17")).count();
     let _ = crate::system_notice::take_shown();
     // Off: nothing.

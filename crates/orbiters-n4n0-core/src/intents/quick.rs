@@ -273,6 +273,12 @@ pub enum Question {
     WhoIsOnline,
     /// Where the owner is: the world VRChat's log names, and how many are there.
     WhereAmI,
+    /// "What's my favourite map?": the world of the most time over the last months, and the favourites lists (batch 1201 A3).
+    FavoriteWorld,
+    /// "How long did I play this week?": the last seven days.
+    PlayedThisWeek,
+    /// "Who do I spend the most time with?"
+    TopPeople,
 }
 
 /// The sentences of each question, per language (en, fr, es, pt, ja), before their fillers are dropped.
@@ -313,11 +319,49 @@ const WHERE_AM_I: [&[&str]; 5] = [
     &["ここはどこ", "ここどこ", "今どこ", "どのワールド", "このワールドは何", "このワールドの名前は", "ここは何のワールド"],
 ];
 
+const FAVORITE_WORLD: [&[&str]; 5] = [
+    &[
+        "what's my favorite map", "what is my favorite map", "what's my favourite map", "what is my favourite map", "my favorite map", "my favourite map",
+        "what's my favorite world", "what is my favorite world", "what's my favourite world", "what is my favourite world", "my favorite world", "my favourite world",
+        "which world do i play the most", "which map do i play the most", "where do i spend the most time", "what world do i spend the most time in",
+        "what's my most played world", "what is my most played world", "my most played world", "my most visited world", "what's my most visited world",
+    ],
+    &[
+        "c'est quoi ma map préférée", "quelle est ma map préférée", "ma map préférée", "quel est mon monde préféré", "mon monde préféré", "c'est quoi mon monde préféré",
+        "quelle map je joue le plus", "quel monde je joue le plus", "où je passe le plus de temps", "dans quel monde je passe le plus de temps", "ma map la plus jouée",
+    ],
+    &["cuál es mi mapa favorito", "mi mapa favorito", "cuál es mi mundo favorito", "mi mundo favorito", "qué mundo juego más", "dónde paso más tiempo", "mi mundo más jugado"],
+    &["qual é o meu mapa favorito", "meu mapa favorito", "qual é o meu mundo favorito", "meu mundo favorito", "qual mundo eu mais jogo", "onde passo mais tempo", "meu mundo mais jogado"],
+    &["お気に入りのマップは", "お気に入りのワールドは", "一番遊んでるワールドは", "一番いるワールドは", "よく行くワールドは"],
+];
+
+const PLAYED_THIS_WEEK: [&[&str]; 5] = [
+    &["how long did i play this week", "how much did i play this week", "how many hours did i play this week", "how long have i played this week", "my play time this week", "playtime this week", "how much time did i spend in vrchat this week"],
+    &["combien de temps j'ai joué cette semaine", "combien j'ai joué cette semaine", "combien d'heures j'ai joué cette semaine", "mon temps de jeu cette semaine", "j'ai joué combien de temps cette semaine"],
+    &["cuánto tiempo jugué esta semana", "cuánto jugué esta semana", "cuántas horas jugué esta semana", "mi tiempo de juego esta semana"],
+    &["quanto tempo eu joguei esta semana", "quanto eu joguei esta semana", "quantas horas eu joguei esta semana", "meu tempo de jogo esta semana"],
+    &["今週どれくらい遊んだ", "今週のプレイ時間", "今週何時間遊んだ"],
+];
+
+const TOP_PEOPLE: [&[&str]; 5] = [
+    &["who do i spend the most time with", "who do i play with the most", "who do i hang out with the most", "who are my most played with friends", "who did i spend the most time with"],
+    &["avec qui je passe le plus de temps", "avec qui je joue le plus", "avec qui j'ai passé le plus de temps", "c'est qui avec qui je joue le plus"],
+    &["con quién paso más tiempo", "con quién juego más", "con quién pasé más tiempo"],
+    &["com quem eu passo mais tempo", "com quem eu jogo mais", "com quem passei mais tempo"],
+    &["誰と一番遊んでる", "誰と一番一緒にいる", "一番一緒に遊んでる人は"],
+];
+
 fn questions() -> &'static HashMap<String, Question> {
     static TABLE: OnceLock<HashMap<String, Question>> = OnceLock::new();
     TABLE.get_or_init(|| {
         let mut out = HashMap::new();
-        for (sentences, question) in [(WHO_IS_ONLINE, Question::WhoIsOnline), (WHERE_AM_I, Question::WhereAmI)] {
+        for (sentences, question) in [
+            (WHO_IS_ONLINE, Question::WhoIsOnline),
+            (WHERE_AM_I, Question::WhereAmI),
+            (FAVORITE_WORLD, Question::FavoriteWorld),
+            (PLAYED_THIS_WEEK, Question::PlayedThisWeek),
+            (TOP_PEOPLE, Question::TopPeople),
+        ] {
             for (lang, list) in sentences.iter().enumerate() {
                 for s in list.iter() {
                     let k = if lang == 4 { key_ja(s) } else { key(s) };
@@ -353,6 +397,17 @@ mod question_tests {
         for said in ["where am I?", "Où suis-je ?", "on est où", "¿Dónde estoy?", "onde estou", "ここはどこ"] {
             assert_eq!(question(said), Some(Question::WhereAmI), "{said}");
         }
+        // Batch 1201 A3: the owner's own history, in every language.
+        for said in ["what's my favorite map ?", "What is my favourite world?", "quelle est ma map préférée ?", "¿Cuál es mi mapa favorito?", "qual é o meu mapa favorito?", "お気に入りのマップは？"] {
+            assert_eq!(question(said), Some(Question::FavoriteWorld), "{said}");
+        }
+        for said in ["how long did I play this week?", "combien de temps j'ai joué cette semaine ?", "¿Cuánto tiempo jugué esta semana?", "quanto tempo eu joguei esta semana?", "今週どれくらい遊んだ？"] {
+            assert_eq!(question(said), Some(Question::PlayedThisWeek), "{said}");
+        }
+        for said in ["who do I spend the most time with?", "avec qui je passe le plus de temps ?", "¿Con quién paso más tiempo?", "com quem eu passo mais tempo?", "誰と一番遊んでる？"] {
+            assert_eq!(question(said), Some(Question::TopPeople), "{said}");
+        }
+        assert_eq!(question("what's my favorite map in Japan"), None, "more than the question: the model");
         // More than the question: the model.
         for said in ["who is online in Midnight Rooftop", "who's online and invite Kira", "turn on fast walk", "is Kira online", "where am I going tonight"] {
             assert_eq!(question(said), None, "{said}");

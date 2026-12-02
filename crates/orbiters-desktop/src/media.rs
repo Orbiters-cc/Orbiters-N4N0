@@ -431,14 +431,24 @@ mod platform {
                     for j in 0..sessions.GetCount().unwrap_or(0) {
                         let Ok(control) = sessions.GetSession(j) else { continue };
                         let Ok(state) = control.GetState() else { continue };
-                        if state == AudioSessionStateExpired {
-                            continue;
-                        }
-                        let pid = control.cast::<IAudioSessionControl2>().and_then(|c| c.GetProcessId()).unwrap_or(0);
+                        // Expired: the app closed its streams (a paused browser); Windows keeps the session and its volume for
+                        // it, and it is the app's sound while it has no live one (`app_sound`).
+                        let expired = state == AudioSessionStateExpired;
+                        let control2 = control.cast::<IAudioSessionControl2>().ok();
+                        let pid = control2.as_ref().and_then(|c| c.GetProcessId().ok()).unwrap_or(0);
+                        // Windows' own name of the session: it carries the program's path, whatever process holds it now.
+                        let program = control2.as_ref().and_then(|c| c.GetSessionIdentifier().ok()).and_then(|id| {
+                            let text = id.to_string().ok();
+                            windows::Win32::System::Com::CoTaskMemFree(Some(id.0 as _));
+                            text.and_then(|t| orbiters_n4n0::media::app_sound::program_in_identifier(&t))
+                        });
                         let Ok(volume) = control.cast::<ISimpleAudioVolume>() else { continue };
                         let (Ok(level), Ok(muted)) = (volume.GetMasterVolume(), volume.GetMute()) else { continue };
-                        self.sound_pids.push(pid);
-                        out.push(Sound { device: i.to_string(), pid, level, muted: muted.as_bool(), playing: state == AudioSessionStateActive });
+                        // Only a live session's process must still be the same one for the list of processes to stand.
+                        if !expired {
+                            self.sound_pids.push(pid);
+                        }
+                        out.push(Sound { device: i.to_string(), pid, level, muted: muted.as_bool(), playing: state == AudioSessionStateActive, expired, program });
                         self.volumes.push(volume);
                     }
                 }
@@ -699,7 +709,7 @@ mod platform {
             }
             for s in &sounds {
                 let exe = processes.iter().find(|p| p.pid == s.pid).map_or("?", |p| p.exe.as_str());
-                println!("  {} sound: device {} pid {} {exe} level {:.2} muted {} playing {}", if pids.contains(&s.pid) { "APP" } else { "   " }, s.device, s.pid, s.level, s.muted, s.playing);
+                println!("  {} sound: device {} pid {} {exe} level {:.2} muted {} playing {} expired {} program {:?}", if pids.contains(&s.pid) { "APP" } else { "   " }, s.device, s.pid, s.level, s.muted, s.playing, s.expired, s.program);
             }
             println!("the card shows: {:?}", AppVolume::new(Sessions::default()).read(&id));
         }

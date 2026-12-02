@@ -5,8 +5,8 @@
 //! Only VRChat's own cache folders, by their names, directly in VRChat's own folder, and only what is inside them (each
 //! folder stays):
 //! - `Cache-WindowsPlayer`: the worlds and avatars downloaded (Unity's asset bundle cache);
-//! - `TextureCache-WindowsPlayer`, `TextureDiskCache-WindowsPlayer`: pictures (thumbnails, world and avatar images);
-//! - `HTTPCache-WindowsPlayer`: web answers VRChat kept.
+//! (Round 1 also cleaned VRChat's picture and web caches, `TextureCache-WindowsPlayer`, `TextureDiskCache-WindowsPlayer` and
+//! `HTTPCache-WindowsPlayer`: round 4 took them out, Enzo not wanting anything of VRChat's pictures deleted from this feature.)
 //!
 //! Never its settings (`config.json`, `LocalAvatarData`, `LocalPlayerModerations`), its logs, its pictures, its `OSC`
 //! folder, its `Avatars`, `Cookies` or anything else. All of it comes back by itself: VRChat downloads again what it needs.
@@ -31,13 +31,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// The folders' names, directly in VRChat's own folder, and what each holds.
-const FOLDERS: [(&str, Kind); 4] = [
-    ("Cache-WindowsPlayer", Kind::WorldsAndAvatars),
-    ("TextureCache-WindowsPlayer", Kind::Pictures),
-    ("TextureDiskCache-WindowsPlayer", Kind::Pictures),
-    ("HTTPCache-WindowsPlayer", Kind::Web),
-];
+/// The folders' names, directly in VRChat's own folder, and what each holds. Round 4 (Enzo: "I don't want it to be possible to
+/// delete vrchat pictures from this feature"): only the worlds and avatars; VRChat's picture and web caches are never cleaned here.
+const FOLDERS: [(&str, Kind); 1] = [("Cache-WindowsPlayer", Kind::WorldsAndAvatars)];
 
 /// How often a clean asks the system again whether VRChat runs.
 const RUNNING_EVERY: Duration = Duration::from_millis(1500);
@@ -358,7 +354,7 @@ pub fn bytes_said(bytes: u64) -> String {
 }
 
 /// A measure of VRChat's folder `data`: its sizes, kept as the plan a clean may confirm.
-fn measure_into_plan(data: &Path) -> (Vec<(Kind, u64)>, u64, bool) {
+pub(super) fn measure_into_plan(data: &Path) -> (Vec<(Kind, u64)>, u64, bool) {
     let (roots, moved) = roots(data);
     let sizes = measure(&roots);
     let id = NEXT_PLAN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -367,6 +363,11 @@ fn measure_into_plan(data: &Path) -> (Vec<(Kind, u64)>, u64, bool) {
 }
 
 impl Controller {
+    /// The plan of the measure `plan`, when it is still the last one.
+    pub(super) fn vrchat_cache_plan(plan: u64) -> Option<Plan> {
+        PLAN.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|p| p.id == plan)
+    }
+
     /// Home's or All tools' button: measures VRChat's caches, or (the person's second press, naming the measure it confirms)
     /// cleans exactly what that measure found, while VRChat is closed.
     pub fn vrchat_cache(self: &Shared, ask: Ask) {
@@ -473,14 +474,15 @@ mod tests {
         let (_dir, data) = stand_in();
         let plan = plan_of(&data);
         let names: Vec<_> = plan.roots.iter().map(|r| r.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
-        assert_eq!(names, ["Cache-WindowsPlayer", "TextureCache-WindowsPlayer", "HTTPCache-WindowsPlayer"]);
-        assert_eq!(measure(&plan.roots), vec![(Kind::WorldsAndAvatars, 4100), (Kind::Pictures, 500), (Kind::Web, 50)]);
-        assert_eq!(clean(&plan, &mut never()), Cleaned { freed: 4650, ..Default::default() });
+        assert_eq!(names, ["Cache-WindowsPlayer"], "round 4: VRChat's picture and web caches are never cleaned here");
+        assert_eq!(measure(&plan.roots), vec![(Kind::WorldsAndAvatars, 4100)]);
+        assert_eq!(clean(&plan, &mut never()), Cleaned { freed: 4100, ..Default::default() });
+        assert!(data.join("TextureCache-WindowsPlayer/t1").is_file() && data.join("HTTPCache-WindowsPlayer/h1").is_file(), "pictures and web kept");
         assert_eq!(measure(&plan.roots).iter().map(|s| s.1).sum::<u64>(), 0);
         for kept in ["config.json", "LocalAvatarData/usr_x/avtr_y", "OSC/usr_x/Avatars/avtr_y.json", "output_log_2026-12-01.txt", "Avatars/kept"] {
             assert!(data.join(kept).is_file(), "{kept} kept");
         }
-        for folder in ["Cache-WindowsPlayer", "TextureCache-WindowsPlayer", "HTTPCache-WindowsPlayer"] {
+        for folder in ["Cache-WindowsPlayer"] {
             assert!(data.join(folder).is_dir(), "{folder} itself stays");
         }
     }
@@ -517,7 +519,7 @@ mod tests {
         clean(&plan, &mut never());
         assert!(elsewhere.join("Cache-WindowsPlayer/x/__data").is_file(), "the moved cache is VRChat's to clean");
         assert!(data.join("Cache-WindowsPlayer/abc/1/__data").is_file(), "nor the old one beside its config");
-        assert!(!data.join("TextureCache-WindowsPlayer/t1").exists(), "the pictures in VRChat's own folder are cleaned");
+        assert!(data.join("TextureCache-WindowsPlayer/t1").exists(), "VRChat's picture cache is never cleaned (round 4)");
     }
 
     /// Review 2, C02: VRChat running before the clean: nothing goes; VRChat appearing during it: it stops there.
@@ -528,15 +530,15 @@ mod tests {
         let result = clean(&plan, &mut || true);
         assert!(result.stopped && result.freed == 0, "{result:?}");
         assert!(data.join("Cache-WindowsPlayer/abc/1/__data").is_file());
-        // Appearing once the worlds and avatars are cleaned: asked again before the next folder, and the clean stops there.
+        // Appearing after the first look: asked again before the folder, and the clean stops there.
         let mut looks = 0;
         let mut running = || {
             looks += 1;
-            looks > 2
+            looks > 1
         };
         let result = clean(&plan, &mut running);
-        assert!(result.stopped && result.freed == 4100, "{result:?}");
-        assert!(data.join("TextureCache-WindowsPlayer/t1").is_file() && data.join("HTTPCache-WindowsPlayer/h1").is_file(), "the rest stays");
+        assert!(result.stopped && result.freed == 0, "{result:?}");
+        assert!(data.join("Cache-WindowsPlayer/abc/1/__data").is_file(), "the rest stays");
     }
 
     #[test]

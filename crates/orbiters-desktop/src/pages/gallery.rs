@@ -468,9 +468,15 @@ impl State {
         if self.fixture_locals {
             self.stage_locals();
         }
-        self.fixture_server_only = name == "gallery-server-only";
+        self.fixture_server_only = name == "gallery-server-only" || name == "gallery-unlisted-world";
         if self.fixture_server_only {
             self.feed.items = server_only_feed(&self.feed.items[0]);
+        }
+        // Mac round 2: a world Orbiters does not list comes named by its id (as production sent it): its group is not.
+        if name == "gallery-unlisted-world" {
+            for item in self.feed.items.iter_mut().filter(|i| i.world.id.starts_with("wrld_0a9d")) {
+                item.world.name = item.world.id.clone();
+            }
         }
         if name == "gallery-public" {
             self.feed.items[0].public = true;

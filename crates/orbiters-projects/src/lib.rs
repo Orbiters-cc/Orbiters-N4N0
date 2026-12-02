@@ -342,9 +342,12 @@ pub fn open_project_as_is(project: &discovery::Project) -> anyhow::Result<Opened
 
 fn open_limited(project: &discovery::Project, tidy: bool, caller: unity6::authority::Caller) -> anyhow::Result<Opened> {
     let name = project.name.clone();
+    // One request for every wait of this Open: one deadline, one cancel (REVIEW-2 F03). What Open checks (the folder, its
+    // version, what may be done with it) is checked by `open_now` itself, after any wait.
+    let request = starting::Request::new();
     loop {
         // A package change of the project running: Unity opens once it ended, never on packages being moved (2026-12-01).
-        starting::here().wait_for_change(&vcc_dir(), &project.path, starting::WAIT_LIMIT, std::time::Duration::from_millis(500))?;
+        starting::here().wait_for_change(&vcc_dir(), &project.path, &request, std::time::Duration::from_millis(500))?;
         let p = project.clone();
         match within(OPEN_LIMIT, move || open_now(&p, tidy, caller)) {
             // Another change took the gate between the two: waited for in turn.
@@ -424,24 +427,18 @@ fn open_now(project: &discovery::Project, tidy: bool, caller: unity6::authority:
         start_watched_id(command, START_WATCH, Starting { unity: &project.unity, editor: &editor })
     };
     #[cfg(target_os = "macos")]
-    let started = start_on_mac(&editor, &project.path, START_WATCH, &project.unity).map(|()| None);
-    // Watched until open: stuck on its splash the first time, closed and opened again by itself, once.
-    if let Some(pid) = started? {
-        let again = project.clone();
-        starting::watch_launch(project.path.clone(), project.name.clone(), pid, move || {
-            if let Err(e) = open_limited(&again, tidy, caller) {
-                eprintln!("{} did not open again: {e:#}", again.name);
-            }
-        });
-    }
+    let started = start_on_mac(&editor, &project.path, START_WATCH, &project.unity);
+    // Nothing watches it to end it: an editor that looks stuck is only shown, and closed by the person (REVIEW-2 F01).
+    started?;
     drop(gate);
     Ok(Opened { already_open: false, moved })
 }
 
-/// Closes the editor of `project`, stuck while opening it ([`starting`]: on its splash, its window never shown, so with nothing
-/// unsaved), by its process number, and opens the project again: a change cut halfway is repaired first, as by every Open.
-pub fn close_and_reopen(project: &discovery::Project, pid: u32) -> anyhow::Result<Opened> {
-    starting::here().end_stuck(&starting::Here, &project.path, pid, std::time::Duration::from_secs(30), &std::thread::sleep)?;
+/// The person's Close Unity and open again: closes `who`, the editor of `project` that looks stuck while opening it ([`starting`]:
+/// on its splash, its window never shown, so with nothing unsaved), if it is still that very process and still silent, and opens
+/// the project again: a change cut halfway is repaired first, as by every Open.
+pub fn close_and_reopen(project: &discovery::Project, who: &starting::Identity) -> anyhow::Result<Opened> {
+    starting::here().end_stuck(&starting::Here, &project.path, who, std::time::Instant::now(), std::time::Duration::from_secs(30), &std::thread::sleep)?;
     open_project(project)
 }
 

@@ -365,7 +365,8 @@ const MAIN: &str = "UnityContainerWndClass";
 
 /// What the windows of an editor show, from their (class, title): its editor window (by class, or a title Unity gives
 /// it, "<project> - <scene> - <platform> - Unity <version>"), else a window of its own other than the splash (a question
-/// to the person: Safe Mode, another version, a licence), else only the splash or nothing yet.
+/// to the person: Safe Mode, another version, a licence), else its splash; with no window at all, `NoWindow` (REVIEW-2 F01:
+/// what cannot be seen is never taken for a splash that went quiet).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn face_of_windows(windows: &[(String, String)]) -> crate::starting::Face {
     use crate::starting::Face;
@@ -375,8 +376,10 @@ pub(crate) fn face_of_windows(windows: &[(String, String)]) -> crate::starting::
         Face::Open
     } else if windows.iter().any(|(class, _)| class != SPLASH && !helper(class)) {
         Face::Asking
-    } else {
+    } else if windows.iter().any(|(class, _)| class == SPLASH) {
         Face::Splash
+    } else {
+        Face::NoWindow
     }
 }
 
@@ -439,14 +442,32 @@ pub(crate) fn own_log(args: &[String]) -> Option<PathBuf> {
     (path.is_absolute()).then_some(path)
 }
 
-/// Ends the process `pid` and every process under it, by number and never by name. Only for an editor that never showed
-/// its window ([`crate::starting`]): it has nothing unsaved.
-pub(crate) fn end_tree(pid: u32) -> anyhow::Result<()> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
+/// Which process `pid` is: when it started and its command line (a number is reused once its process ended). None when it is gone
+/// or cannot be read.
+pub(crate) fn identity(pid: u32) -> Option<crate::starting::Identity> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+    let mut system = sysinfo::System::new();
+    let me = sysinfo::Pid::from_u32(pid);
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[me]), true, ProcessRefreshKind::nothing().without_tasks().with_cmd(UpdateKind::Always));
+    let p = system.process(me)?;
+    let command: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    (!command.is_empty()).then(|| crate::starting::Identity { pid, started: p.start_time(), command })
+}
+
+/// Ends the editor `who` and every process under it, by number and never by name, after checking in the very snapshot it ends
+/// them from that the process under that number is still `who` (same start, same command line). Only for an editor that never
+/// showed its window ([`crate::starting`]): it has nothing unsaved.
+pub(crate) fn end_tree(who: &crate::starting::Identity) -> anyhow::Result<()> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+    let pid = who.pid;
     let mut system = sysinfo::System::new();
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().without_tasks());
+    let me = sysinfo::Pid::from_u32(pid);
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[me]), false, ProcessRefreshKind::nothing().without_tasks().with_cmd(UpdateKind::Always));
     let all = tree(&system, pid);
-    let editor = system.process(sysinfo::Pid::from_u32(pid)).ok_or_else(|| anyhow::anyhow!("{}", tr("Unity already quit.")))?;
+    let editor = system.process(me).ok_or_else(|| anyhow::anyhow!("{}", tr("Unity already quit.")))?;
+    let command: Vec<String> = editor.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    anyhow::ensure!(editor.start_time() == who.started && command == who.command, "{}", tr("Unity on this project was started again since: nothing was closed."));
     anyhow::ensure!(editor.kill(), "{}", tr("Unity could not be ended (it may run as another user)."));
     for p in all.into_iter().filter(|p| *p != pid) {
         if let Some(p) = system.process(sysinfo::Pid::from_u32(p)) {

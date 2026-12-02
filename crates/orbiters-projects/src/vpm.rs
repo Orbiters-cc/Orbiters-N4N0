@@ -435,16 +435,68 @@ pub(crate) fn may_change(path: &Path) -> anyhow::Result<()> {
 }
 
 pub async fn change(root: &Path, path: &Path, action: Change) -> anyhow::Result<()> {
+    change_with(root, path, action, &crate::starting::Request::new(), &crate::starting::Here, crate::starting::here()).await
+}
+
+/// [`change`] whose waits end when `cancel` is set (a job of the bridge: `unity_cancel_job`).
+pub async fn change_cancellable(root: &Path, path: &Path, action: Change, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> anyhow::Result<()> {
+    change_with(root, path, action, &crate::starting::Request::with_cancel(cancel), &crate::starting::Here, crate::starting::here()).await
+}
+
+/// What a change was allowed on, as it began (REVIEW-2 F02): the project's folder itself (not another one put at its path, a
+/// restore or a copy) and the packages its list names and locks. Checked again, with what may be done with the project, after
+/// every wait: a change that waited never runs on a project that changed meanwhile.
+struct Approved {
+    folder: crate::owned::FileId,
+    list: Option<serde_json::Value>,
+}
+
+impl Approved {
+    fn list(path: &Path) -> Option<serde_json::Value> {
+        let bytes = std::fs::read(path.join("Packages/vpm-manifest.json")).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+        // What it asks for and locks; how it is written (spacing, order of keys) does not matter.
+        Some(serde_json::json!({ "dependencies": v["dependencies"], "locked": v["locked"] }))
+    }
+
+    fn take(path: &Path) -> anyhow::Result<Self> {
+        Ok(Self { folder: crate::owned::id_of(path)?, list: Self::list(path) })
+    }
+
+    fn still(&self, path: &Path) -> anyhow::Result<()> {
+        may_change(path)?;
+        anyhow::ensure!(
+            crate::owned::is_same(path, self.folder) && Self::list(path) == self.list,
+            "{}",
+            tr!("{path} changed while this package change waited (another program, a restore or a copy): nothing was changed. Look at its packages again.", path = path.display())
+        );
+        Ok(())
+    }
+}
+
+/// [`change`] with its request (one cancel, one deadline for all its waits) and, for tests, the computer and the openings it looks at.
+pub(crate) async fn change_with(
+    root: &Path,
+    path: &Path,
+    action: Change,
+    request: &crate::starting::Request,
+    system: &dyn crate::starting::System,
+    openings: &crate::starting::Openings,
+) -> anyhow::Result<()> {
+    use crate::starting::Waiting;
     // A Unity 6 trial keeps its packages until Creator Companion migrated it, whoever asks (the page, the bridge, the
     // Toolkit's update).
     may_change(path)?;
     // Before anything is made, here or in Orbiters' own folder.
     crate::disk::staging(path)?;
+    let approved = Approved::take(path)?;
     // The project's gate (`starting`): no start of Unity by this app until the change ended. Then, never while Unity is opening
     // the project: replaced under an editor loading their assemblies, its packages left it stuck on its splash (2026-12-01).
-    let openings = crate::starting::here();
-    let _gate = openings.gate_for_change(root, path, crate::starting::WAIT_LIMIT).await?;
-    openings.clear_of_opening(&crate::starting::Here, path, crate::starting::WAIT_LIMIT).await?;
+    let _gate = openings.gate_for_change(root, path, request).await?;
+    openings.clear_of_opening(system, path, request).await?;
+    // The same project, still to be changed so, before anything is put back or changed (REVIEW-2 F02).
+    approved.still(path)?;
     // Serialize mutations across this app's windows. VCC's database has its own upstream shared LiteDB mutex.
     let (io, _) = environment(root).await?;
     let mut lock = named_lock(&io, &crate::repos::dir(root), PACKAGES_LOCK).await?;
@@ -463,12 +515,15 @@ pub async fn change(root: &Path, path: &Path, action: Change) -> anyhow::Result<
         collection(root, false).await?
     };
     let _lock = lock;
-    // Unity started on it by another program (Unity Hub, Creator Companion) while this downloaded: waited for again.
-    openings.clear_of_opening(&crate::starting::Here, path, crate::starting::WAIT_LIMIT).await?;
+    // Unity started on it by another program (Unity Hub, Creator Companion) while this downloaded: waited for again, and what
+    // was allowed checked again after.
+    openings.clear_of_opening(system, path, request).await?;
+    approved.still(path)?;
     // A private repository's headers go to its own origin only, not to wherever its listing puts an archive (AS-11).
     let client = crate::vpm_http::Client::new(http()?, &settings)?;
     let mut project = UnityProject::load(crate::disk::project_io(path)?).await?;
     if let Change::Plan { install, remove, prerelease } = &action {
+        request.go_on(Waiting::ForUnity)?;
         return apply_plan(root, &io, &client, &packages, path, project, install, remove, *prerelease, &plan_journals(root)).await;
     }
     let mut asked: Vec<(String, String)> = vec![];
@@ -508,6 +563,8 @@ pub async fn change(root: &Path, path: &Path, action: Change) -> anyhow::Result<
         );
     }
     ready(root, path, &changes)?;
+    // Cancelled while it was being prepared: nothing is changed (REVIEW-2 F03).
+    request.go_on(Waiting::ForUnity)?;
     let making = crate::installs::Installing::begin(root, path, changes.package_changes().keys().map(|name| name.as_ref()))?;
     let Err(e) = project.apply_pending_changes(&PackageInstaller::new(&io, Some(&client)), changes).await else {
         // apply_pending_changes has saved the manifests before reporting success.
@@ -953,6 +1010,68 @@ pub async fn install_my_avatar(root: &Path, path: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project locking `com.a` 1.0.0 (and `more`), its folder there.
+    fn locked_project(p: &Path, more: &[&str]) {
+        std::fs::create_dir_all(p.join("ProjectSettings")).unwrap();
+        std::fs::write(p.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 2022.3.22f1\n").unwrap();
+        let mut deps = serde_json::Map::new();
+        let mut locked = serde_json::Map::new();
+        for name in std::iter::once("com.a").chain(more.iter().copied()) {
+            std::fs::create_dir_all(p.join("Packages").join(name)).unwrap();
+            std::fs::write(p.join("Packages").join(name).join("package.json"), serde_json::json!({"name": name, "version": "1.0.0"}).to_string()).unwrap();
+            deps.insert(name.into(), serde_json::json!({"version": "1.0.0"}));
+            locked.insert(name.into(), serde_json::json!({"version": "1.0.0", "dependencies": {}}));
+        }
+        std::fs::write(p.join("Packages/vpm-manifest.json"), serde_json::json!({"dependencies": deps, "locked": locked}).to_string()).unwrap();
+        std::fs::write(p.join("Packages/manifest.json"), r#"{"dependencies":{}}"#).unwrap();
+    }
+
+    /// REVIEW-2 F02: a Remove waits while Unity opens the project; meanwhile the project is replaced at its path (a restore, a copy)
+    /// or its package list changes. After the wait it changes nothing, and says why. With nothing changed meanwhile the same
+    /// Remove goes through, so the refusal is the check's.
+    #[test]
+    fn a_change_that_waited_never_runs_on_a_project_that_changed_meanwhile() {
+        use crate::starting::{fake::Fake, Face, Openings, Request, Waiting};
+        use std::sync::Arc;
+        for meanwhile in ["replaced", "list changed", "nothing"] {
+            let temp = tempfile::tempdir().unwrap();
+            let (root, p) = (temp.path().join("vcc"), temp.path().join("Project"));
+            crate::write_json(&root.join("vrc-get/settings.json"), &serde_json::json!({"ignoreOfficialRepository": true, "ignoreCuratedRepository": true})).unwrap();
+            crate::write_json(&root.join("vrc-get/gui-config.json"), &serde_json::json!({"guiHiddenRepositories": []})).unwrap();
+            locked_project(&p, &[]);
+            let (fake, openings) = (Arc::new(Fake::with(10, &p, Face::Splash)), Arc::new(Openings::default()));
+            let change = {
+                let (root, p, fake, openings) = (root.clone(), p.clone(), fake.clone(), openings.clone());
+                std::thread::spawn(move || {
+                    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(change_with(&root, &p, Change::Remove("com.a".into()), &Request::new(), &*fake, &openings))
+                })
+            };
+            let began = std::time::Instant::now();
+            while openings.waiting(&p) != Some(Waiting::ForUnity) {
+                assert!(began.elapsed() < std::time::Duration::from_secs(10), "{meanwhile}: it waits");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            match meanwhile {
+                "replaced" => {
+                    std::fs::rename(&p, temp.path().join("Before")).unwrap();
+                    locked_project(&p, &[]);
+                }
+                "list changed" => locked_project(&p, &["com.b"]),
+                _ => {}
+            }
+            fake.set(10, |l| l.face = Some(Face::Open));
+            let done = change.join().unwrap();
+            if meanwhile == "nothing" {
+                done.unwrap_or_else(|e| panic!("{e:#}"));
+                assert!(!p.join("Packages/com.a").exists(), "the same Remove goes through when nothing changed");
+            } else {
+                let said = format!("{:#}", done.unwrap_err());
+                assert!(said.contains("changed while this package change waited"), "{meanwhile}: {said}");
+                assert!(p.join("Packages/com.a/package.json").is_file(), "{meanwhile}: nothing removed");
+            }
+        }
+    }
 
     fn plan_project(p: &Path) {
         std::fs::create_dir_all(p.join("Packages/com.a")).unwrap();

@@ -97,6 +97,7 @@ impl Lan {
                                 p.as_bytes() != &me && [today.wrapping_sub(1), today, today + 1].iter().any(|d| tag(&thread_key, p.as_bytes(), *d) == t)
                             });
                             if let Some(peer) = found {
+                                inner.on_lan.lock().unwrap_or_else(|e| e.into_inner()).insert(peer, std::time::Instant::now());
                                 let port = info.get_port();
                                 let addrs: Vec<TransportAddr> = info
                                     .get_addresses_v4()

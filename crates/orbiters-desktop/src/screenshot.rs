@@ -2319,7 +2319,6 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         "projects-opening-failed",
         "projects-opening-scrolled",
         "projects-unity-stuck",
-        "projects-unity-stuck-again",
         "projects-unity-waiting",
         "projects-asset-update",
         "projects-asset-update-old",

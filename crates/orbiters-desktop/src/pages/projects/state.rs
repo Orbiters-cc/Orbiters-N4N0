@@ -1756,7 +1756,7 @@ impl State {
                 self.gallery = Some(super::gallery_card::Look { path: first.path.clone(), updates: vec![update], in_place });
                 if name == "projects-asset-updating" {
                     let avatar = Avatar { id: carried.avatar_id.clone(), name: carried.avatar_name.clone(), scene: carried.scene.clone(), ..Avatar::default() };
-                    let item = super::gallery_card::ItemUpdate { name: "N4N0".into(), from: "1.0.23".into(), to: "1.0.25".into() };
+                    let item = super::gallery_card::ItemUpdate { asset_id: 30, name: "N4N0".into(), from: "1.0.23".into(), to: "1.0.25".into() };
                     self.flow = Some(Flow { project: first.clone(), avatar, request: Some("00000000-0000-4000-8000-000000000002".into()), unity_open: true, result: None, packages_only: false, acknowledged: false, warning: None, update: Some(item) });
                     self.modal = Some(Modal::Setup);
                 }
@@ -1768,8 +1768,10 @@ impl State {
                 self.sessions.insert(first.path.clone(), (editor::Session::Open { pid }, None));
                 let log = Some(PathBuf::from(r"C:\Users\Avatar\AppData\Local\Unity\Editor\Editor.log")); // i18n: not shown (sample data of the screenshot scenes)
                 match name {
-                    "projects-unity-stuck" => _ = self.verdicts.insert(first.path.clone(), Verdict::Stuck { pid, again: false, log }),
-                    "projects-unity-stuck-again" => _ = self.verdicts.insert(first.path.clone(), Verdict::Stuck { pid, again: true, log }),
+                    "projects-unity-stuck" => {
+                        let who = orbiters_projects::starting::Identity { pid, started: 1_764_600_000, command: vec!["Unity.exe".into(), "-projectPath".into(), first.path.display().to_string()] };
+                        self.verdicts.insert(first.path.clone(), Verdict::Stuck { who, log });
+                    }
                     "projects-unity-waiting" => {
                         self.verdicts.insert(first.path.clone(), Verdict::Opening { pid, asking: false });
                         self.fixture_waiting = Some(Waiting::ForUnity);

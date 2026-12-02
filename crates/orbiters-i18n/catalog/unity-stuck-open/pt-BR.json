@@ -1,8 +1,6 @@
 {
   "A package change of this project is running: Unity opens once it ends.": "Uma alteração de pacotes deste projeto está em andamento: o Unity abre assim que ela terminar.",
-  "Unity is not stuck any more: it was left open.": "O Unity não está mais travado: ele foi deixado aberto.",
   "Unity is still closing. Try again in a moment.": "O Unity ainda está fechando. Tente de novo em instantes.",
-  "Unity stopped responding while opening {name}. Orbiters closed it and is opening the project again.": "O Unity parou de responder ao abrir {name}. O Orbiters o fechou e está abrindo o projeto de novo.",
   "Cancelled: the packages were not changed.": "Cancelado: os pacotes não foram alterados.",
   "Unity is still opening this project: the packages were not changed. Try again once it is open.": "O Unity ainda está abrindo este projeto: os pacotes não foram alterados. Tente de novo quando ele estiver aberto.",
   "Cancelled: Unity was not opened.": "Cancelado: o Unity não foi aberto.",
@@ -11,12 +9,13 @@
   "Show Unity's log": "Mostrar o log do Unity",
   "Closing Unity and opening the project again…": "Fechando o Unity e abrindo o projeto de novo…",
   "Unity never showed its window, so nothing is lost.": "O Unity nunca mostrou a janela dele, então nada se perde.",
-  "Unity got stuck again while opening this project": "O Unity travou de novo ao abrir este projeto",
-  "Orbiters already closed it once and opened the project again. Its log may say why: the last lines are where it stopped. You can leave it, or close it and try once more.": "O Orbiters já o fechou uma vez e abriu o projeto de novo. O log dele pode dizer por quê: as últimas linhas mostram onde ele parou. Você pode deixá-lo assim, ou fechá-lo e tentar mais uma vez.",
-  "Unity stopped responding while opening this project": "O Unity parou de responder ao abrir este projeto",
-  "It has shown only its splash for minutes without working or writing to its log. Closing it loses nothing: it never opened the project.": "Há minutos ele mostra só a tela de abertura, sem trabalhar nem escrever no log. Fechá-lo não perde nada: ele nunca chegou a abrir o projeto.",
   "Waiting for Unity to finish opening this project": "Esperando o Unity terminar de abrir este projeto",
   "The package change runs by itself once Unity's window is up: packages changed while Unity loads them can leave it stuck.": "A alteração de pacotes acontece sozinha assim que a janela do Unity aparecer: pacotes alterados enquanto o Unity os carrega podem deixá-lo travado.",
   "Waiting for the package change to end": "Esperando a alteração de pacotes terminar",
-  "Unity opens this project by itself once the change is over.": "O Unity abre este projeto sozinho quando a alteração terminar."
+  "Unity opens this project by itself once the change is over.": "O Unity abre este projeto sozinho quando a alteração terminar.",
+  "Unity looks stuck while opening this project": "O Unity parece travado ao abrir este projeto",
+  "It has shown only its splash for minutes without working or writing to its log. It may still be waiting on something slow; if it stays so, close it and open the project again. It never opened the project, so nothing is lost.": "Há minutos ele mostra só a tela de abertura, sem trabalhar nem escrever no log. Talvez ainda esteja esperando algo lento; se continuar assim, feche-o e abra o projeto de novo. Ele nunca chegou a abrir o projeto, então nada se perde.",
+  "Unity on this project was started again since: nothing was closed.": "O Unity foi iniciado de novo neste projeto nesse meio-tempo: nada foi fechado.",
+  "Unity is working again or shows a window now: it was left open.": "O Unity voltou a trabalhar ou agora mostra uma janela: ele foi deixado aberto.",
+  "{path} changed while this package change waited (another program, a restore or a copy): nothing was changed. Look at its packages again.": "{path} mudou enquanto esta alteração de pacotes esperava (outro programa, uma restauração ou uma cópia): nada foi alterado. Olhe os pacotes dele de novo."
 }

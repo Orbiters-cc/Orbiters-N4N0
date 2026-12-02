@@ -140,4 +140,5 @@ crates/orbiters-desktop/src/controller/vrchat_devices_e2e.rs
 crates/orbiters-desktop/src/controller/assistant_paths_tests.rs
 crates/orbiters-n4n0/src/timing.rs
 crates/orbiters-projects/src/starting/tests.rs
+crates/orbiters-projects/src/starting/fake.rs
 crates/orbiters-projects/tests/listing_refresh.rs

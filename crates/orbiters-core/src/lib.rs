@@ -10,6 +10,7 @@ pub mod call;
 pub mod cleanup;
 pub mod clock;
 pub mod community;
+pub mod diagnostics;
 pub mod disk;
 mod dpapi;
 pub mod explicit;

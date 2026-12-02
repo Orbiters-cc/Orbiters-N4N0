@@ -443,12 +443,14 @@ impl Controller {
             (CardKind::Ask, true) => {
                 if let Some(hit) = hit {
                     log_info!("avatar gun: {} allowed by the person", hit.shot); // i18n: not shown (a log's line)
+                    orbiters_core::diagnostics::event("avatar gun: a change asked for was allowed by the player", &[]); // i18n: not shown (a diagnostics event)
                     self.avatar_gun_change(Hit { allowed: true, ..hit });
                 }
             }
             (CardKind::Ask, false) => {
                 if let Some(hit) = hit {
-                    log_warn!("avatar gun: {} refused by the person", hit.shot); // i18n: not shown (a log's line)
+                    log_info!("avatar gun: {} refused by the person", hit.shot); // i18n: not shown (a log's line)
+                    orbiters_core::diagnostics::event("avatar gun: a change asked for was refused by the player", &[]); // i18n: not shown (a diagnostics event)
                     self.avatar_gun_answer(&hit.to, &hit.shot, Outcome::Refused);
                 }
                 self.avatar_gun_end(card);
@@ -642,7 +644,8 @@ impl Controller {
             if card.kind == CardKind::Ask {
                 let hit = self.avatar_gun.locked().hit.clone().filter(|h| h.card == card.id);
                 if let Some(hit) = hit {
-                    log_warn!("avatar gun: {} not answered in time: refused", hit.shot); // i18n: not shown (a log's line)
+                    log_info!("avatar gun: {} not answered in time: refused", hit.shot); // i18n: not shown (a log's line)
+                    orbiters_core::diagnostics::event("avatar gun: a change asked for was not answered in time: refused", &[]); // i18n: not shown (a diagnostics event)
                     self.avatar_gun_answer(&hit.to, &hit.shot, Outcome::Refused);
                 }
             }
@@ -800,7 +803,7 @@ impl Controller {
             Event::Hit(hit) => self.avatar_gun_hit(hit, to, instance),
             Event::Landed(landed) => {
                 // What the hit player then does comes as an answer: nothing to say yet.
-                log_info!("avatar gun: shot {} landed on {}", landed.shot, landed.name); // i18n: not shown (a log's line)
+                log_info!("avatar gun: shot {} landed", landed.shot); // i18n: not shown (a log's line)
             }
             Event::Answer(answer) => {
                 log_info!("avatar gun: shot {} answered {:?}", answer.shot, answer.result); // i18n: not shown (a log's line)
@@ -850,7 +853,14 @@ impl Controller {
                 }
                 (decision, pending)
             };
-            log_info!("avatar gun: hit {} by {} ({}), {:?} in {instance}: {decision:?}", hit.shot, hit.from.name, if friend { "a friend" } else { "not a friend" }, allow, instance = instance, decision = decision); // i18n: not shown (a log's line)
+            log_info!("avatar gun: hit {} ({}), {:?} in {instance}: {decision:?}", hit.shot, if friend { "a friend" } else { "not a friend" }, allow, instance = instance, decision = decision); // i18n: not shown (a log's line)
+            let decided = match &decision {
+                Decision::Refuse(_) => "refused by the setting", // i18n: not shown (a diagnostics event)
+                Decision::Ask => "the player is asked", // i18n: not shown (a diagnostics event)
+                Decision::Change => "changing at once", // i18n: not shown (a diagnostics event)
+            };
+            let by = if friend { "a friend" } else { "someone who is not a friend" }; // i18n: not shown (a diagnostics event)
+            orbiters_core::diagnostics::event("avatar gun: a hit", &[orbiters_core::diagnostics::Fact::word("by", by), orbiters_core::diagnostics::Fact::word("decision", decided)]); // i18n: not shown (a diagnostics event)
             match decision {
                 Decision::Refuse(_) => ctl.avatar_gun_answer(&to, &hit.shot, Outcome::Refused),
                 Decision::Ask => {
@@ -987,6 +997,7 @@ impl Controller {
                     log_info!("avatar gun: {id} selected through VRChat's API; waiting for VRChat", id = id); // i18n: not shown (a log's line)
                     if self.avatar_gun_wait(id, asked) {
                         log_info!("avatar gun: {id} worn: VRChat followed its API", id = id); // i18n: not shown (a log's line)
+                        orbiters_core::diagnostics::event("avatar change: applied through VRChat's API", &[]); // i18n: not shown (a diagnostics event)
                         return true;
                     }
                     log_warn!("avatar gun: VRChat did not follow its API within {} s", gun::CHANGE_WAIT_S); // i18n: not shown (a log's line)
@@ -1008,10 +1019,12 @@ impl Controller {
             }
             None => {
                 log_info!("avatar gun: OSC is off: nothing sent"); // i18n: not shown (a log's line)
+                orbiters_core::diagnostics::event("avatar change: not applied, OSC is off", &[]); // i18n: not shown (a diagnostics event)
                 return false;
             }
         }
         let worn = self.avatar_gun_wait(id, asked);
+        orbiters_core::diagnostics::event(if worn { "avatar change: applied through OSC" } else { "avatar change: not applied, VRChat did not follow OSC" }, &[]); // i18n: not shown (a diagnostics event)
         log_warn!("avatar gun: {id} {}", if worn { "worn: VRChat followed OSC" } else { "not worn: VRChat did not follow OSC" }, id = id); // i18n: not shown (a log's line)
         worn
     }

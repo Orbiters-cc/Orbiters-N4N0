@@ -64,6 +64,8 @@ impl Level {
 /// One place in the source that writes to the log.
 pub struct Site {
     module: &'static str,
+    /// Its source file (empty when not known).
+    file: &'static str,
     line: u32,
     text: &'static str,
     /// The hour (since 1970) above, its count below.
@@ -72,7 +74,12 @@ pub struct Site {
 
 impl Site {
     pub const fn new(module: &'static str, line: u32, text: &'static str) -> Self {
-        Self { module, line, text, count: AtomicU64::new(0) }
+        Self::new_in(module, "", line, text)
+    }
+
+    /// [`Site::new`] with its source file, for what a diagnostics report says of where it is from.
+    pub const fn new_in(module: &'static str, file: &'static str, line: u32, text: &'static str) -> Self {
+        Self { module, file, line, text, count: AtomicU64::new(0) }
     }
 
     /// Whether a line is written, and what its count adds: the first [`AN_HOUR`] of an hour are, and how many more there
@@ -93,7 +100,16 @@ impl Site {
     /// What the file gets of a line: where it is from and the message as it stands in the source, its values as their
     /// types say them.
     pub fn words(&self, values: &[(&'static str, String)]) -> String {
-        let said = redacted(&filled(self.text, values)).replace(['\r', '\n'], " ");
+        self.placed(&self.said(values))
+    }
+
+    /// The message as the file has it, without where it is from.
+    fn said(&self, values: &[(&'static str, String)]) -> String {
+        redacted(&filled(self.text, values)).replace(['\r', '\n'], " ")
+    }
+
+    /// `said` after where it is from, cut to the longest line.
+    fn placed(&self, said: &str) -> String {
         let module = self.module.strip_prefix("orbiters_desktop::").or_else(|| self.module.strip_prefix("orbiters_")).unwrap_or(self.module);
         let mut out = format!("{module}:{} {said}", self.line);
         if let Some((at, _)) = out.char_indices().nth(LONGEST) {
@@ -403,7 +419,7 @@ impl<T: ?Sized> ByNothing for Arg<'_, T> {
 #[macro_export]
 macro_rules! log_line {
     (@bind $level:ident $text:literal [$(($($name:ident)? , $bound:ident))*] []) => {{
-        static SITE: $crate::app_log::Site = $crate::app_log::Site::new(module_path!(), line!(), $text);
+        static SITE: $crate::app_log::Site = $crate::app_log::Site::new_in(module_path!(), file!(), line!(), $text);
         $crate::app_log::line(&SITE, $crate::app_log::Level::$level, format_args!($text $(, $($name =)? $bound)*), &|| {
             #[allow(unused_imports)]
             use $crate::app_log::{ByError as _, ByNothing as _, ByPlain as _};
@@ -456,7 +472,10 @@ pub fn line(site: &'static Site, level: Level, whole: fmt::Arguments<'_>, values
     let Some(sink) = SINK.get() else { return };
     let hour = time::OffsetDateTime::now_utc().unix_timestamp().max(0) as u64 / 3600;
     if let Some(count) = site.often(hour) {
-        sink.send(level, &format!("{}{count}", site.words(&values())));
+        let said = format!("{}{count}", site.said(&values()));
+        // A warning or an error is a diagnostics report too (the lines before it its trail, `Sink::send`).
+        crate::diagnostics::logged(level, site.module, site.file, site.line, &said);
+        sink.send(level, &site.placed(&said));
     }
 }
 
@@ -474,6 +493,7 @@ fn failed(place: &'static std::panic::Location<'static>, what: &'static str, e: 
     let Some(count) = counted(n) else { return };
     let said = redacted(&format!("{} {what}: {reason}{count}", place.plain()));
     let _ = writeln!(std::io::stderr(), "{said}");
+    crate::diagnostics::or_logged(place.file(), place.line(), &redacted(&format!("{what}: {reason}{count}")));
     if let Some(sink) = SINK.get() {
         sink.send(Level::Warn, &said);
     }
@@ -535,6 +555,15 @@ pub fn folder(logs: &Path) -> PathBuf {
     logs.join("n4n0-app")
 }
 
+/// A milestone ([`crate::diagnostics::event`]) as a line of the log: `event: ` and its words, looked over once more.
+pub fn event_line(text: &str) {
+    let said = redacted(text).replace(['\r', '\n'], " ");
+    let _ = writeln!(std::io::stderr(), "event: {said}"); // i18n: not shown (the log)
+    if let Some(sink) = SINK.get() {
+        sink.send(Level::Info, &format!("event: {said}")); // i18n: not shown (the log)
+    }
+}
+
 /// Waits until what was said is written, for `most` at the most: before the process ends.
 pub fn flush(most: Duration) {
     if let Some(sink) = SINK.get() {
@@ -557,6 +586,7 @@ impl Sink {
     }
 
     fn send(&self, level: Level, said: &str) {
+        crate::diagnostics::trail(level, said);
         let line = |level: Level, said: &str| Msg::Line(format!("{} {} {} {said}\n", crate::now_utc_iso(), level.name(), self.role));
         let sent = self.start().is_some_and(|tx| {
             let lost = self.lost.swap(0, Ordering::Relaxed);
@@ -676,6 +706,26 @@ fn write(dir: &Path, lines: &str, now: time::OffsetDateTime) -> std::io::Result<
         }
     }
     std::fs::OpenOptions::new().create(true).append(true).open(&path)?.write_all(lines.as_bytes())
+}
+
+/// The newest `most` lines of the log in `logs` written from `since` to before `until`, the oldest of them first (a run's last
+/// lines).
+pub fn last_lines(logs: &Path, most: usize, since: time::OffsetDateTime, until: time::OffsetDateTime) -> Vec<String> {
+    let dir = folder(logs);
+    let mut out: Vec<String> = Vec::new();
+    for n in 0..FILES {
+        let text = std::fs::read(file(&dir, n)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let after = |l: &&str| {
+            let at = l.split(' ').next().unwrap_or_default();
+            time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).is_ok_and(|at| at >= since && at < until)
+        };
+        out.extend(text.lines().rev().filter(after).take(most - out.len()).map(str::to_string));
+        if out.len() >= most {
+            break;
+        }
+    }
+    out.reverse();
+    out
 }
 
 /// The newest `most` errors and warnings of the log in `logs`, the oldest of them first.

@@ -559,6 +559,7 @@ impl Controller {
         let (callback, link) = match started {
             Ok(started) => started,
             Err(e) => {
+                orbiters_core::diagnostics::event("Orbiters sign-in: could not start (no sign-in link)", &[]); // i18n: not shown (a diagnostics event)
                 // Unless a newer sign-in or a sign-out came meanwhile, the account shows what it did before.
                 let mut rt = self.account_runtime.locked();
                 if rt.generation == generation {
@@ -617,7 +618,10 @@ impl Controller {
                 });
                 let Some(saved) = saved else { return cancelled() };
                 if let Err(e) = saved {
+                    orbiters_core::diagnostics::event("Orbiters sign-in: signed in, but the account file for the Unity tools could not be written", &[]); // i18n: not shown (a diagnostics event)
                     self.notify(NoticeKind::Warning, tr!("Signed in, but the Unity tools will not share it: {error}", error = e));
+                } else {
+                    orbiters_core::diagnostics::event("Orbiters sign-in: signed in", &[]); // i18n: not shown (a diagnostics event)
                 }
                 // Calls follow the account signed in now at once.
                 self.calls_account_changed();
@@ -638,6 +642,7 @@ impl Controller {
                 // The browser can bring another (Connect clicked again): the error shows meanwhile.
                 Exchange::Retry(message) => {
                     drop(rt);
+                    orbiters_core::diagnostics::event("Orbiters sign-in: the code was refused, waiting for another", &[]); // i18n: not shown (a diagnostics event)
                     self.update_if(|s| {
                         let current = self.account_generation.load(std::sync::atomic::Ordering::SeqCst) == generation;
                         if current {
@@ -647,6 +652,7 @@ impl Controller {
                     });
                 }
                 Exchange::Ended(message) => {
+                    orbiters_core::diagnostics::event("Orbiters sign-in: failed", &[]); // i18n: not shown (a diagnostics event)
                     let before = rt.signing_in.take().map(|s| s.before.clone());
                     before.iter().for_each(|b| self.check_restored_account(&mut rt, b));
                     drop(rt);
@@ -665,6 +671,7 @@ impl Controller {
         if served == Served::TimedOut {
             let mut rt = self.account_runtime.locked();
             if rt.signing_in.as_ref().is_some_and(|s| s.generation == generation) {
+                orbiters_core::diagnostics::event("Orbiters sign-in: the link expired before the browser came back", &[]); // i18n: not shown (a diagnostics event)
                 let before = rt.signing_in.take().map(|s| s.before.clone());
                 before.iter().for_each(|b| self.check_restored_account(&mut rt, b));
                 drop(rt);

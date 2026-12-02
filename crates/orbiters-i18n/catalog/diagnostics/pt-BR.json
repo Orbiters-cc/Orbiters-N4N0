@@ -1,0 +1,8 @@
+{
+  "Error reports are on": "Os relatórios de erro estão ligados",
+  "Errors and what led to them go to the Orbiters team, without names, links or folders.": "Os erros e o que levou a eles vão para a equipe Orbiters, sem nomes, links nem pastas.",
+  "Send diagnostics to Orbiters": "Enviar diagnósticos para o Orbiters",
+  "The app's errors and warnings, crashes, the log lines just before each, a few milestones (a sign-in, an update, a capture finished or failed), the app's version and your system. People's and worlds' names, links, folders, IDs, keys and passwords are removed before anything is sent. When you are signed in, it is linked to your Orbiters account. Only the Orbiters team sees it, to fix problems. Turned off, nothing more is sent and what was waiting is deleted.": "Os erros e avisos do app, os travamentos, as linhas do registro logo antes de cada um, alguns marcos (uma entrada, uma atualização, uma captura concluída ou que falhou), a versão do app e o seu sistema. Nomes de pessoas e mundos, links, pastas, IDs, chaves e senhas são removidos antes de qualquer envio. Quando você está conectado, fica vinculado à sua conta Orbiters. Só a equipe Orbiters vê, para corrigir problemas. Desligado, nada mais é enviado e o que estava esperando é apagado.",
+  "What is sent?": "O que é enviado?",
+  "diagnostics errors crash bug report logs": "diagnósticos erros travamento bug relatório registro"
+}

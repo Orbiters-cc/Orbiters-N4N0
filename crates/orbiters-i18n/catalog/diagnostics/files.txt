@@ -1,0 +1,3 @@
+# Diagnostics reports (2026-12-02, docs/diagnostics.md): the one notice that says reporting is on, its "What is sent?", and
+# Settings' "Send diagnostics to Orbiters" (Privacy, in pages-settings' and the registry's files).
+crates/orbiters-desktop/src/pages/diagnostics_notice.rs

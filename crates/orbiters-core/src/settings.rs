@@ -107,6 +107,8 @@ pub struct Settings {
     pub translate: TranslateSettings,
     /// The beta's usage statistics (which controls and pages are used): on unless turned off, told once.
     pub usage: UsageSettings,
+    /// Diagnostics reports to Orbiters (the app's warnings, errors and crashes, masked): on unless turned off, told once.
+    pub diagnostics: DiagnosticsSettings,
     /// The beta's menu mismatch buttons (Settings, Beta feedback): off until turned on.
     pub mismatch: MismatchSettings,
     /// How Home's Play buttons start VRChat (the launcher's performance launch options).
@@ -219,6 +221,22 @@ impl UsageSettings {
     /// Every version of the notice was shown and closed: the card is not drawn any more.
     pub fn told_all(&self) -> bool {
         self.told && self.told_perf && self.told_account
+    }
+}
+
+/// Diagnostics reports (`orbiters_core::diagnostics`, `docs/diagnostics.md`): the app's warnings, errors and crashes, with the log
+/// lines before them and a few milestones, masked, sent to Orbiters' Issues page. On unless turned off (Enzo, 2026-12-02: the
+/// beta reports by default); nothing is sent before the person was told once (`told`: the notice answered, or the switch moved).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiagnosticsSettings {
+    pub enabled: bool,
+    pub told: bool,
+}
+
+impl Default for DiagnosticsSettings {
+    fn default() -> Self {
+        Self { enabled: true, told: false }
     }
 }
 
@@ -1041,6 +1059,7 @@ impl Default for Settings {
             experimental: ExperimentalSettings::default(),
             translate: TranslateSettings::default(),
             usage: UsageSettings::default(),
+            diagnostics: DiagnosticsSettings::default(),
             mismatch: MismatchSettings::default(),
             launch: crate::vrchat_launch::LaunchSettings::default(),
             avatar_gun: AvatarGunSettings::default(),
@@ -1098,6 +1117,9 @@ impl Settings {
         let (mut settings, dropped) = crate::json_lenient_value::<Self>(input);
         if dropped.iter().any(|d| d == "usage" || d == "usage.enabled" || d == "(not JSON)") {
             settings.usage.enabled = false;
+        }
+        if dropped.iter().any(|d| d == "diagnostics" || d == "diagnostics.enabled" || d == "(not JSON)") {
+            settings.diagnostics.enabled = false;
         }
         (settings, dropped, migrated)
     }
@@ -1160,6 +1182,7 @@ impl Settings {
     fn unread() -> Self {
         let mut s = Self::default();
         s.usage.enabled = false;
+        s.diagnostics.enabled = false;
         s
     }
 
@@ -1532,7 +1555,11 @@ mod tests {
         std::fs::write(&path, serde_json::to_string_pretty(&real).unwrap()).unwrap();
         let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
         let loaded = Settings::load_from(&path);
-        assert_eq!(loaded, Settings { usage: UsageSettings { enabled: false, ..Default::default() }, ..Default::default() }, "unreadable: the defaults for now, statistics off");
+        assert_eq!(
+            loaded,
+            Settings { usage: UsageSettings { enabled: false, ..Default::default() }, diagnostics: DiagnosticsSettings { enabled: false, ..Default::default() }, ..Default::default() },
+            "unreadable: the defaults for now, statistics and diagnostics reports off"
+        );
         let changed = Settings { dolly_streams: true, n4n0: N4n0Settings { wake_word: !N4n0Settings::default().wake_word, ..loaded.n4n0.clone() }, ..loaded };
         assert!(changed.save_to(&path).is_err(), "not written while it cannot be read");
         drop(lock);

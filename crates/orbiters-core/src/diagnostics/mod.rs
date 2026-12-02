@@ -1,0 +1,984 @@
+//! Diagnostics reports (Enzo, 2026-12-02: the ecosystem is in beta, so every tool reports by default, N4N0 too): the app's
+//! warnings and errors, its panics, a run that ended without quitting and a handful of milestones ([`event`]) go to Orbiters'
+//! Issues page (`POST {api}/bugs`, the contract the Unity tools and the server share), so that a member's problem comes with
+//! something to read. On unless turned off in Settings (`settings.diagnostics.enabled`); nothing is sent before the person was
+//! told once (`settings.diagnostics.told`). See `docs/diagnostics.md`.
+//!
+//! **Where it hooks**: [`crate::app_log`], the one log of every process of the app. Each line written there feeds the trail
+//! (the latest 40 lines before a report, [`TRAIL_MAX`]); each warning and error written there (after app_log's own limit of ten
+//! a place an hour) becomes a report; [`crate::panic_log`]'s hook writes a crash record; [`bridge_logs`] takes the errors of
+//! the graphics and window crates (never their warnings, never other crates').
+//!
+//! **Consent**: the service writes the person's choice to the shared state when the setting is applied ([`setting_applied`],
+//! [`spool::State`]); every process reads it before it keeps a line or a report. While off nothing is collected, not even the
+//! trail; each turn off or on starts a new generation, and nothing of another generation is ever sent.
+//!
+//! **Threads**: a line costs its caller one `try_send` into a bounded channel ([`NOTES`]; more is counted as lost, never waited
+//! for). One thread a process ("diagnostics", [`Collector`]) keeps the trail, folds a problem already queued by this process
+//! within the hour, masks ([`mask`]: before anything is queued) and adds the report to the queue on disk. A panic writes a small
+//! crash record of its own ([`panicked`]). The service alone sends ([`send`]).
+//!
+//! **Where it goes**: each report is bound to the Orbiters environment it was collected in and to an opaque key of the account
+//! signed in then ([`account_key`], never the credential): it goes to that environment alone, with the credential only of that
+//! very account, anonymously otherwise.
+//!
+//! **Never**: a debug build reports nothing unless asked (`ORBITERS_DIAGNOSTICS_DEBUG=1`: to the app's environment, from a queue
+//! of its own; `ORBITERS_DIAGNOSTICS_API=<base>`: to a server under test, from another queue, never with a credential), nor do
+//! the developer's commands (`--screenshot`, benches): only the app's own processes ([`ROLES`]).
+
+pub mod mask;
+pub mod send;
+pub mod spool;
+
+use crate::app_log::Level;
+use crate::locks::*;
+use mask::{keep, Identity, Masker};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// The tool's name on the Issues page.
+pub const TOOL: &str = "N4N0";
+pub const MESSAGE_MAX: usize = 4000;
+pub const STACK_MAX: usize = 12000;
+pub const TRAIL_MAX: usize = 40;
+pub const TRAIL_TEXT_MAX: usize = 300;
+/// What is kept of a text until it is masked (a secret cut there goes with the rest at the final cut).
+const MESSAGE_KEEP: usize = 8000;
+const STACK_KEEP: usize = 24000;
+/// The longest line a producer hands over (a graphics crate's error is cut there before it is copied).
+pub const LINE_KEEP: usize = 1000;
+/// Notes waiting for a process's thread; more are lost.
+pub const NOTES: usize = 256;
+/// The processes that report: the app's own, never a developer's command.
+pub const ROLES: &[&str] = &["service", "window", "overlay", "orbit-desktop", "prepare-upload", "apply-update", "bridge-shot", "bridge-guard"];
+/// The run's id, handed by the service to the processes it starts.
+pub const SESSION_VARIABLE: &str = "ORBITERS_DIAGNOSTICS_SESSION";
+/// A problem reported once is not again within this many seconds.
+pub const REPEAT_SECONDS: i64 = 3600;
+/// The masking (the signed-in credential, the names) is made again this often.
+const IDENTITY_EVERY: Duration = Duration::from_secs(300);
+/// A panic's frames kept, at most.
+const FRAMES_MAX: usize = 60;
+/// What a panic says when its message was made while running (it may hold anything): never sent.
+pub const PANIC_TEXT_WITHHELD: &str = "(a message made while running: not sent)";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Severity {
+    Info,
+    Warn,
+    Error,
+}
+
+impl From<Level> for Severity {
+    fn from(level: Level) -> Self {
+        match level {
+            Level::Error => Severity::Error,
+            Level::Warn => Severity::Warn,
+            Level::Info => Severity::Info,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Log,
+    Event,
+}
+
+/// One earlier line of the log, as a report carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrailLine {
+    pub at: String,
+    pub level: Severity,
+    pub text: String,
+    /// When (milliseconds since 1970), to tell its generation: never sent.
+    #[serde(skip)]
+    pub at_ms: u64,
+}
+
+/// A report as it waits on disk: masked and cut, all but what the sender adds (the system, the user agent).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Waiting {
+    pub id: String,
+    pub at: String,
+    pub message: String,
+    pub severity: Severity,
+    pub error_type: String,
+    pub stack_trace: String,
+    pub kind: Kind,
+    pub session: String,
+    pub tool_version: String,
+    #[serde(default)]
+    pub trail: Vec<TrailLine>,
+    /// The consent's generation it was collected under ([`spool::State`]).
+    #[serde(default)]
+    pub generation: u64,
+    /// The Orbiters API it was collected for: it goes there and nowhere else.
+    #[serde(default)]
+    pub env: String,
+    /// [`account_key`] of the account signed in then.
+    #[serde(default)]
+    pub account: Option<String>,
+    /// Answers 5xx so far, and when it may be tried again (seconds since 1970).
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default)]
+    pub next_at: i64,
+}
+
+/// What a report is made of before it is masked.
+#[derive(Clone, Debug)]
+pub struct Raw {
+    pub severity: Severity,
+    pub kind: Kind,
+    pub error_type: String,
+    pub message: String,
+    pub stack: String,
+    pub at: String,
+    pub at_ms: u64,
+    /// Another run's (a run that ended without quitting, reported at the next start): its session, version and trail.
+    pub session: Option<String>,
+    pub version: Option<String>,
+    pub trail: Option<Vec<TrailLine>>,
+}
+
+/// How this build reports, if at all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// A release build: to the app's environment, from the app's queue.
+    Release,
+    /// A debug build asked to (`ORBITERS_DIAGNOSTICS_DEBUG=1`): to the app's environment, from a queue of its own.
+    Debug,
+    /// A debug build pointed at a server under test (`ORBITERS_DIAGNOSTICS_API`): its own queue, never a credential.
+    Override(String),
+}
+
+/// This build's [`Mode`]; `None`: it reports nothing.
+pub fn mode() -> Option<Mode> {
+    if !cfg!(debug_assertions) {
+        return Some(Mode::Release);
+    }
+    if let Some(base) = std::env::var("ORBITERS_DIAGNOSTICS_API").ok().filter(|b| !b.is_empty()) {
+        return Some(Mode::Override(format!("{}/", base.trim_end_matches('/'))));
+    }
+    (std::env::var("ORBITERS_DIAGNOSTICS_DEBUG").as_deref() == Ok("1")).then_some(Mode::Debug)
+}
+
+/// Whether this build reports at all.
+pub fn reporting_build() -> bool {
+    mode().is_some()
+}
+
+/// The folder of the app's log, where the release queue is.
+pub fn folder(logs: &Path) -> PathBuf {
+    crate::app_log::folder(logs)
+}
+
+/// Where this build's queue and consent are: the release's beside the log, a debug build's and an override's apart from it.
+pub fn spool_dir(logs: &Path) -> PathBuf {
+    match mode() {
+        Some(Mode::Debug) => folder(logs).join("debug"),
+        Some(Mode::Override(_)) => folder(logs).join("override"),
+        _ => folder(logs),
+    }
+}
+
+/// The Orbiters API reports collected now are for: the app's environment, or the server under test.
+pub fn env_now() -> String {
+    match mode() {
+        Some(Mode::Override(base)) => base,
+        _ => crate::account::Server::current().api().to_string(),
+    }
+}
+
+/// An opaque key of an account on an environment: what a report keeps of who was signed in (never the credential).
+pub fn account_key(env: &str, user: &str) -> String {
+    let digest = Sha256::digest(format!("n4n0-diagnostics\0{env}\0{user}").as_bytes());
+    digest[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The key of the account signed in now on `env` (an override has none).
+pub fn account_now(env: &str) -> Option<String> {
+    if matches!(mode(), Some(Mode::Override(_))) {
+        return None;
+    }
+    let server = [crate::account::Server::Production, crate::account::Server::Development].into_iter().find(|s| s.api() == env)?;
+    let account = crate::account::read(server)?;
+    Some(account_key(env, account.user.as_deref().or(account.username.as_deref())?))
+}
+
+enum Note {
+    Line(TrailLine),
+    Report(Box<Raw>),
+}
+
+struct Process {
+    tx: SyncSender<Note>,
+    dir: PathBuf,
+    session: String,
+    role: String,
+    lost: AtomicU64,
+    /// The trail, shared with the panic hook.
+    trail: Arc<Mutex<VecDeque<TrailLine>>>,
+}
+
+static PROCESS: OnceLock<Process> = OnceLock::new();
+/// When this process started reporting.
+static PROCESS_STARTED: OnceLock<time::OffsetDateTime> = OnceLock::new();
+/// The account key of this process's last report, for its panic's crash record.
+static ACCOUNT: Mutex<Option<String>> = Mutex::new(None);
+/// People's names the app knows now, by where they come from, and a count of their changes.
+static NAMES: Mutex<BTreeMap<&'static str, Vec<String>>> = Mutex::new(BTreeMap::new());
+static NAMES_CHANGED: AtomicU64 = AtomicU64::new(0);
+/// At most this many names are masked by name (friends lists can be long; each is also masked by its kind of place).
+const NAMES_MAX: usize = 3000;
+
+thread_local! {
+    /// Set on the diagnostics threads, and while a panic is reported: nothing done there is reported.
+    static QUIET: Cell<bool> = const { Cell::new(false) };
+}
+
+fn quiet() -> bool {
+    QUIET.with(Cell::get)
+}
+
+pub fn now_ms() -> u64 {
+    (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).max(0) as u64
+}
+
+/// This process reports from now on, as `role`'s (one of [`ROLES`]; any other reports nothing). Once, in `main`, after
+/// [`crate::app_log::open`]; never in a test. The service's run id is handed to the processes it starts.
+pub fn start(logs: &Path, role: &str) {
+    if !reporting_build() || !ROLES.contains(&role) {
+        return;
+    }
+    let valid = |s: &String| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let session = std::env::var(SESSION_VARIABLE).ok().filter(valid).filter(|_| role != "service").unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+    if role == "service" {
+        std::env::set_var(SESSION_VARIABLE, &session);
+    }
+    let _ = PROCESS_STARTED.set(time::OffsetDateTime::now_utc());
+    let (tx, rx) = sync_channel(NOTES);
+    let dir = spool_dir(logs);
+    let trail = Arc::new(Mutex::new(VecDeque::new()));
+    let process = Process { tx, dir: dir.clone(), session: session.clone(), role: role.to_string(), lost: AtomicU64::new(0), trail: trail.clone() };
+    if PROCESS.set(process).is_err() {
+        return;
+    }
+    let mut collector = Collector::new(dir, session, role.to_string(), trail);
+    let started = std::thread::Builder::new().name("diagnostics".into()).spawn(move || {
+        QUIET.with(|q| q.set(true));
+        work(&rx, &mut collector);
+    });
+    if started.is_err() {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), "diagnostics: the thread could not be started");
+    }
+}
+
+/// This run's id, once [`start`]ed.
+pub fn session() -> Option<&'static str> {
+    PROCESS.get().map(|p| p.session.as_str())
+}
+
+impl Process {
+    fn note(&self, note: Note) {
+        if self.tx.try_send(note).is_err() {
+            self.lost.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The service applied the settings: the shared consent follows them at once (written before the next line is kept or the next
+/// report sent). Nothing in another process.
+pub fn setting_applied(enabled: bool, told: bool) {
+    if let Some(p) = PROCESS.get().filter(|p| p.role == "service") {
+        let _ = spool::apply(&p.dir, enabled, told, now_ms());
+    }
+}
+
+/// A line of the log written (every level): the trail of the next report. From [`crate::app_log`].
+pub(crate) fn trail(level: Level, text: &str) {
+    if quiet() {
+        return;
+    }
+    let Some(p) = PROCESS.get() else { return };
+    p.note(Note::Line(TrailLine { at: crate::now_utc_iso(), level: level.into(), text: keep(text, LINE_KEEP), at_ms: now_ms() }));
+}
+
+/// A warning or an error written by [`crate::log_warn!`]/[`crate::log_error!`]: `said` is the line as the log has it.
+pub(crate) fn logged(level: Level, module: &'static str, file: &'static str, line: u32, said: &str) {
+    if quiet() || level == Level::Info {
+        return;
+    }
+    let Some(p) = PROCESS.get() else { return };
+    let place = if file.is_empty() { module.to_string() } else { format!("{module} ({}:{line})", crate::app_log::source_file(file)) };
+    p.note(Note::Report(Box::new(raw(level.into(), Kind::Log, module.to_string(), said.to_string(), format!("{} · {place}", p.role)))));
+}
+
+/// A failure said by [`crate::app_log::OrLog::or_log`] at `file:line`.
+pub(crate) fn or_logged(file: &str, line: u32, said: &str) {
+    if quiet() {
+        return;
+    }
+    let Some(p) = PROCESS.get() else { return };
+    let source = crate::app_log::source_file(file);
+    p.note(Note::Report(Box::new(raw(Severity::Warn, Kind::Log, module_of(&source), said.to_string(), format!("{} · {source}:{line}", p.role)))));
+}
+
+/// `orbiters-desktop/src/controller/shares.rs` → `orbiters_desktop::controller::shares`.
+fn module_of(source: &str) -> String {
+    let path = source.trim_end_matches(".rs").replace("/src/", "/").replace('\\', "/");
+    path.split('/').filter(|p| !p.is_empty() && *p != "mod" && *p != "lib" && *p != "main").map(|p| p.replace('-', "_")).collect::<Vec<_>>().join("::")
+}
+
+pub fn raw(severity: Severity, kind: Kind, error_type: String, message: String, stack: String) -> Raw {
+    Raw { severity, kind, error_type, message, stack, at: crate::now_utc_iso(), at_ms: now_ms(), session: None, version: None, trail: None }
+}
+
+/// One fact of an [`event`]: a count, a duration, a measure, a version or a word of the app's, never free text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fact(String);
+
+impl Fact {
+    pub fn count(name: &'static str, n: u64) -> Self {
+        Self(format!("{name} {n}"))
+    }
+
+    pub fn seconds(name: &'static str, seconds: f64) -> Self {
+        Self(format!("{name} {seconds:.1} s"))
+    }
+
+    pub fn number(name: &'static str, value: f64) -> Self {
+        Self(format!("{name} {value:.1}"))
+    }
+
+    /// A version as a server or a file says it: only when it is one (`0.3.13-dev.36`), else `?`.
+    pub fn version(name: &'static str, version: &str) -> Self {
+        let fine = !version.is_empty() && version.len() <= 32 && version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'));
+        Self(format!("{name} {}", if fine { version } else { "?" }))
+    }
+
+    pub fn word(name: &'static str, word: &'static str) -> Self {
+        Self(format!("{name} {word}"))
+    }
+}
+
+/// The words of an event: `what` and its facts.
+pub fn event_text(what: &'static str, facts: &[Fact]) -> String {
+    if facts.is_empty() {
+        return what.to_string();
+    }
+    format!("{what} ({})", facts.iter().map(|f| f.0.as_str()).collect::<Vec<_>>().join(", "))
+}
+
+/// A milestone a member would notice (sign-in, an update, a capture done or failed…): `INFO`, `kind: "event"`, also a line of the
+/// app's log. Words of the app's own and [`Fact`]s: no free text can be given.
+pub fn event(what: &'static str, facts: &[Fact]) {
+    let text = event_text(what, facts);
+    if !quiet() {
+        if let Some(p) = PROCESS.get() {
+            p.note(Note::Report(Box::new(raw(Severity::Info, Kind::Event, "event".into(), text.clone(), format!("{} · event", p.role)))));
+        }
+    }
+    crate::app_log::event_line(&text);
+}
+
+/// People's names the app knows now from `source` (`"orbiters"`, `"vrchat"`, `"friends"`): masked by name in every report of
+/// this process from now on. Names of fewer than three letters are left to the other rules.
+pub fn set_names(source: &'static str, names: impl IntoIterator<Item = String>) {
+    let mut names: Vec<String> = names.into_iter().map(|n| n.trim().to_string()).filter(|n| n.chars().count() >= 3).collect();
+    names.sort();
+    names.dedup();
+    names.truncate(NAMES_MAX);
+    let mut all = NAMES.locked();
+    if all.get(source) != Some(&names) {
+        all.insert(source, names);
+        NAMES_CHANGED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// What a panicking thread writes ([`panicked`]), masked and queued by the service.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Crash {
+    pub at: String,
+    pub at_ms: u64,
+    pub role: String,
+    pub session: String,
+    pub version: String,
+    pub env: String,
+    pub account: Option<String>,
+    pub thread: String,
+    pub place: String,
+    /// The panic's own words only when they are a text of the source (`&'static str`); else [`PANIC_TEXT_WITHHELD`].
+    pub message: String,
+    pub frames: String,
+    pub trail: Vec<(String, Severity, String, u64)>,
+}
+
+/// A panic of this process, from [`crate::panic_log`]'s hook, on the thread that panicked: a small crash record of its own (no
+/// lock, no queue read, no masking here), bounded. `static_message`: the payload when it is a text of the source. One raised
+/// while reporting is not reported.
+pub(crate) fn panicked(thread: &str, static_message: Option<&'static str>, location: &str, backtrace: &str) {
+    if quiet() {
+        return;
+    }
+    let Some(p) = PROCESS.get() else { return };
+    QUIET.with(|q| q.set(true));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let at_ms = now_ms();
+        if !spool::state(&p.dir).keeps(at_ms) {
+            return;
+        }
+        let trail = p.trail.try_locked().map(|t| t.iter().map(|l| (l.at.clone(), l.level, l.text.clone(), l.at_ms)).collect()).unwrap_or_default();
+        let crash = Crash {
+            at: crate::now_utc_iso(),
+            at_ms,
+            role: p.role.clone(),
+            session: p.session.clone(),
+            version: crate::app_version().to_string(),
+            env: env_now(),
+            account: ACCOUNT.try_locked().and_then(|a| a.clone()),
+            thread: keep(thread, 64),
+            place: crate::app_log::source_file(location),
+            message: static_message.map_or_else(|| PANIC_TEXT_WITHHELD.to_string(), |m| keep(m, 500)),
+            frames: frames(backtrace),
+            trail,
+        };
+        if let Ok(bytes) = serde_json::to_vec(&crash) {
+            let _ = spool::write_crash(&p.dir, &bytes);
+        }
+    }));
+    QUIET.with(|q| q.set(false));
+}
+
+/// A backtrace's frames, each its function and its file from its crate on (`orbiters-desktop/src/x.rs:12:5`,
+/// `wgpu-core-26.0.1/src/…`, `rustc/library/std/…`); a file anywhere else is left out. At most [`FRAMES_MAX`] frames.
+pub fn frames(backtrace: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0;
+    for line in backtrace.lines() {
+        let line = line.trim();
+        if let Some(path) = line.strip_prefix("at ") {
+            if let Some(short) = short_path(path) {
+                out.push_str("      at ");
+                out.push_str(&short);
+                out.push('\n');
+            }
+            continue;
+        }
+        let Some((n, symbol)) = line.split_once(": ") else { continue };
+        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        count += 1;
+        if count > FRAMES_MAX {
+            break;
+        }
+        let symbol: String = symbol.chars().filter(|c| c.is_ascii_alphanumeric() || "_:<>{}()&,.' -#[]*".contains(*c)).take(200).collect();
+        out.push_str(&format!("{n}: {symbol}\n"));
+    }
+    out
+}
+
+/// A source file's path from its crate on, if it is in a crate (the app's, the registry's, the standard library's).
+pub fn short_path(path: &str) -> Option<String> {
+    let path = path.replace('\\', "/");
+    if let Some(at) = path.rfind("/crates/") {
+        return Some(path[at + "/crates/".len()..].to_string());
+    }
+    if let Some(at) = path.find("/registry/src/") {
+        let rest = &path[at + "/registry/src/".len()..];
+        return rest.split_once('/').map(|(_, inside)| inside.to_string());
+    }
+    if let Some(at) = path.find("rustc/") {
+        let rest = &path[at + "rustc/".len()..];
+        return rest.split_once('/').map(|(_, inside)| format!("rustc/{inside}"));
+    }
+    None
+}
+
+/// The errors of other crates that are worth a report (the graphics and window crates': a lost device, a validation error, a
+/// surface that cannot be made). Their warnings are never taken, nor any other crate's lines.
+pub fn reported_target(target: &str) -> bool {
+    let krate = target.split("::").next().unwrap_or_default();
+    matches!(krate, "wgpu" | "wgpu_core" | "wgpu_hal" | "naga" | "egui_wgpu" | "eframe" | "egui_winit" | "winit")
+        // The graphics drivers' debug layers speak through these: chatter, and only with the layers on.
+        && !target.contains("dxgi::exception")
+        && !target.starts_with("wgpu_hal::vulkan::instance")
+        && !target.starts_with("wgpu_hal::gles::egl")
+}
+
+/// A text formatted up to `max` bytes and no further (a wgpu error can be long: it is cut where it is made).
+struct Capped {
+    out: String,
+    max: usize,
+}
+
+impl std::fmt::Write for Capped {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let room = self.max.saturating_sub(self.out.len());
+        if s.len() <= room {
+            self.out.push_str(s);
+            return Ok(());
+        }
+        let mut end = room;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.out.push_str(&s[..end]);
+        Err(std::fmt::Error)
+    }
+}
+
+/// `args` formatted, at most `max` bytes of it.
+pub fn capped(args: std::fmt::Arguments<'_>, max: usize) -> String {
+    let mut capped = Capped { out: String::new(), max };
+    let _ = std::fmt::write(&mut capped, args);
+    capped.out
+}
+
+struct Bridge;
+
+impl log::Log for Bridge {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::Level::Error && reported_target(metadata.target())
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if !self.enabled(record.metadata()) || quiet() {
+            return;
+        }
+        let Some(p) = PROCESS.get() else { return };
+        let text = capped(format_args!("{}: {}", record.target(), record.args()), LINE_KEEP);
+        p.note(Note::Line(TrailLine { at: crate::now_utc_iso(), level: Severity::Error, text: text.clone(), at_ms: now_ms() }));
+        p.note(Note::Report(Box::new(raw(Severity::Error, Kind::Log, record.target().to_string(), text, format!("{} · {}", p.role, record.target())))));
+    }
+
+    fn flush(&self) {}
+}
+
+/// The other crates' lines (the `log` facade) go to [`reported_target`]'s filter from now on: errors only. Once, in `main`.
+pub fn bridge_logs() {
+    static BRIDGE: Bridge = Bridge;
+    if log::set_logger(&BRIDGE).is_ok() {
+        log::set_max_level(log::LevelFilter::Error);
+    }
+}
+
+/// The reason of a reconstruction's failure, out of a closed list, from what the worker said (its message is translated and
+/// may name folders, worlds and captures: only the kinds and codes of the errors under it are looked at).
+pub fn reconstruction_reason(message: &str) -> &'static str {
+    let m = message.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| m.contains(w));
+    if has(&["outofmemory", "out of memory", "out_of_memory", "e_outofmemory"]) {
+        "gpu out of memory" // i18n: not shown (a diagnostics event)
+    } else if has(&["device lost", "devicelost", "device_lost", "dxgi_error_device_removed", "device removed"]) {
+        "gpu device lost" // i18n: not shown (a diagnostics event)
+    } else if has(&["adapter", "no gpu", "requestadapter"]) {
+        "no usable gpu" // i18n: not shown (a diagnostics event)
+    } else if has(&["storagefull", "os error 112", "no space", "disk full", "os error 28"]) {
+        "disk full" // i18n: not shown (a diagnostics event)
+    } else if has(&["permissiondenied", "os error 5)", "os error 5 ", "access is denied", "os error 13"]) {
+        "access denied" // i18n: not shown (a diagnostics event)
+    } else if has(&["notfound", "os error 2)", "os error 3)", "os error 2 ", "os error 3 "]) {
+        "a file was missing" // i18n: not shown (a diagnostics event)
+    } else if has(&["keyframe"]) {
+        "no keyframes" // i18n: not shown (a diagnostics event)
+    } else {
+        "other" // i18n: not shown (a diagnostics event)
+    }
+}
+
+// A process's collecting.
+
+/// What a process's diagnostics thread does with what its process logs: the trail, the folds, the masking, the queue. Each line
+/// and report is kept only under the consent the shared state says now ([`spool::State::keeps`]); a new generation empties the
+/// trail.
+pub struct Collector {
+    dir: PathBuf,
+    session: String,
+    role: String,
+    trail: Arc<Mutex<VecDeque<TrailLine>>>,
+    generation: u64,
+    folds: HashMap<String, i64>,
+    masker: Option<(Arc<Masker>, Instant, u64, Option<String>)>,
+    /// A fixed masking (tests): never read again from this computer.
+    fixed: Option<Arc<Masker>>,
+}
+
+impl Collector {
+    pub fn new(dir: PathBuf, session: String, role: String, trail: Arc<Mutex<VecDeque<TrailLine>>>) -> Self {
+        Self { dir, session, role, trail, generation: 0, folds: HashMap::new(), masker: None, fixed: None }
+    }
+
+    /// With `masker` for every report (tests).
+    pub fn with_masker(mut self, masker: Masker) -> Self {
+        self.fixed = Some(Arc::new(masker));
+        self
+    }
+
+    /// The consent now; a new generation empties the trail and the folds.
+    fn consent(&mut self) -> spool::State {
+        let state = spool::state(&self.dir);
+        if state.generation != self.generation {
+            self.generation = state.generation;
+            self.trail.locked().clear();
+            self.folds.clear();
+        }
+        state
+    }
+
+    pub fn line(&mut self, line: TrailLine) {
+        if !self.consent().keeps(line.at_ms) {
+            return;
+        }
+        let mut trail = self.trail.locked();
+        if trail.len() >= TRAIL_MAX {
+            trail.pop_front();
+        }
+        trail.push_back(line);
+    }
+
+    /// `raw` masked and queued, if the consent keeps it and this process did not queue the same problem within the hour. Marked
+    /// as queued only once it is on disk.
+    pub fn report(&mut self, mut raw: Raw, lost: u64) -> std::io::Result<bool> {
+        let state = self.consent();
+        if !state.keeps(raw.at_ms) {
+            return Ok(false);
+        }
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        self.folds.retain(|_, at| now - *at < REPEAT_SECONDS && *at <= now + 60);
+        let key = signature_key(raw.severity, raw.kind, &raw.message);
+        if self.folds.contains_key(&key) {
+            return Ok(false);
+        }
+        let env = env_now();
+        let account = if self.fixed.is_some() { None } else { account_now(&env) };
+        let masker = self.masker(&account);
+        let trail: Vec<TrailLine> = self.trail.locked().iter().filter(|l| state.keeps(l.at_ms)).cloned().collect();
+        if lost > 0 {
+            raw.stack.push_str(&format!("\n({lost} lines before this one were lost)"));
+            // i18n: not shown (a report)
+        }
+        let mut report = made(&masker, raw, &self.session, &trail);
+        report.generation = state.generation;
+        report.env = env;
+        report.account = account.clone();
+        *ACCOUNT.locked() = account;
+        let kept = spool::append(&self.dir, &report, Duration::from_secs(2))?;
+        if kept {
+            if self.folds.len() >= 256 {
+                if let Some(oldest) = self.folds.iter().min_by_key(|(_, at)| **at).map(|(k, _)| k.clone()) {
+                    self.folds.remove(&oldest);
+                }
+            }
+            self.folds.insert(key, now);
+        }
+        Ok(kept)
+    }
+
+    fn masker(&mut self, account: &Option<String>) -> Arc<Masker> {
+        if let Some(fixed) = &self.fixed {
+            return fixed.clone();
+        }
+        let changed = NAMES_CHANGED.load(Ordering::Relaxed);
+        let stale = self.masker.as_ref().is_none_or(|(_, at, seen, who)| at.elapsed() >= IDENTITY_EVERY || *seen != changed || who != account);
+        if stale {
+            self.masker = Some((Arc::new(Masker::new(&identity())), Instant::now(), changed, account.clone()));
+        }
+        self.masker.as_ref().map(|m| m.0.clone()).unwrap_or_else(|| Arc::new(Masker::new(&basic_identity())))
+    }
+
+    pub fn role(&self) -> &str {
+        &self.role
+    }
+}
+
+fn work(rx: &Receiver<Note>, collector: &mut Collector) {
+    for note in rx {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match note {
+            Note::Line(line) => collector.line(line),
+            Note::Report(raw) => {
+                let lost = PROCESS.get().map_or(0, |p| p.lost.swap(0, Ordering::Relaxed));
+                let _ = collector.report(*raw, lost);
+            }
+        }));
+    }
+}
+
+/// What makes two reports the same problem: their severity and kind, and the message without what varies between two lines of
+/// one problem (numbers, ids, quoted text); an event's words as they are.
+pub fn signature_key(severity: Severity, kind: Kind, message: &str) -> String {
+    let words = if kind == Kind::Event { message.to_string() } else { signature(message) };
+    format!("{severity:?}|{kind:?}|{words}")
+}
+
+/// A message with what varies between two logs of the same problem left out: numbers, ids and quoted text (the Unity tools'
+/// `IssueReportQueue.Signature`).
+pub fn signature(message: &str) -> String {
+    static VARIABLE: OnceLock<regex::Regex> = OnceLock::new();
+    let variable = VARIABLE.get_or_init(|| {
+        regex::Regex::new("(?i)\u{201C}[^\u{201D}]*\u{201D}|\"[^\"]*\"|'[^'\\s][^']*'|\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\b[0-9a-f]{6,}\\b|\\d+(?:\\.\\d+)?").expect("the signature's rule") // i18n: not shown
+    });
+    let head = mask::cut(message, 400);
+    variable
+        .replace_all(&head, |c: &regex::Captures<'_>| {
+            let m = &c[0];
+            // A run of hex letters alone ("deadbeef", "facade") is a word, not an id.
+            let hex_word = m.len() >= 6 && m.bytes().all(|b| b.is_ascii_hexdigit()) && !m.bytes().any(|b| b.is_ascii_digit());
+            if hex_word {
+                m.to_string()
+            } else {
+                "#".to_string()
+            }
+        })
+        .into_owned()
+}
+
+/// `raw` masked and cut, as it waits to be sent (its generation, environment and account set by its collector).
+pub fn made(masker: &Masker, raw: Raw, session: &str, trail: &[TrailLine]) -> Waiting {
+    let trail = raw.trail.as_deref().unwrap_or(trail);
+    let start = trail.len().saturating_sub(TRAIL_MAX);
+    Waiting {
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        at: raw.at,
+        message: masker.redact(&keep(&raw.message, MESSAGE_KEEP), MESSAGE_MAX),
+        severity: raw.severity,
+        error_type: masker.redact(&raw.error_type, 200),
+        stack_trace: masker.redact(&keep(&short_paths(&raw.stack), STACK_KEEP), STACK_MAX),
+        kind: raw.kind,
+        session: raw.session.unwrap_or_else(|| session.to_string()),
+        tool_version: raw.version.unwrap_or_else(|| crate::app_version().to_string()),
+        trail: trail[start..]
+            .iter()
+            .map(|l| TrailLine { at: l.at.clone(), level: l.level, text: masker.redact(&keep(&l.text, LINE_KEEP), TRAIL_TEXT_MAX), at_ms: l.at_ms })
+            .collect(),
+        generation: 0,
+        env: String::new(),
+        account: None,
+        attempts: 0,
+        next_at: 0,
+    }
+}
+
+/// A text's source files from their crate on (see [`short_path`]), for the stacks the app writes itself.
+pub fn short_paths(text: &str) -> String {
+    static ROOTS: OnceLock<regex::Regex> = OnceLock::new();
+    let roots = ROOTS.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)(?:[a-z]:)?[\\/][^\r\n:]*?[\\/](?:crates|registry[\\/]src[\\/][^\\/\r\n]+|git[\\/]checkouts[\\/][^\\/\r\n]+|rustc[\\/][0-9a-f]{6,})[\\/]",
+        )
+        .expect("the backtrace's rule") // i18n: not shown
+    });
+    roots.replace_all(text, "").into_owned()
+}
+
+/// Who and where this computer's reports are made: its user's folder and names, the Orbiters server, the signed-in member's
+/// credential and name, the names the app knows now ([`set_names`]).
+pub(crate) fn identity() -> Identity {
+    let mut identity = basic_identity();
+    let server = crate::account::Server::current();
+    if let Some(account) = crate::account::read(server) {
+        identity.secrets.push(account.token);
+        identity.names.extend(account.username);
+    }
+    let names = NAMES.locked();
+    identity.names.extend(names.values().flatten().cloned());
+    identity
+}
+
+/// [`identity`] without what takes reading a file.
+pub(crate) fn basic_identity() -> Identity {
+    let host = crate::account::Server::current().api().split("://").nth(1).and_then(|r| r.split(['/', ':']).next()).map(str::to_string);
+    Identity {
+        user_folder: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()),
+        user_name: std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok(),
+        computer_name: computer_name(),
+        api_host: host,
+        secrets: Vec::new(),
+        names: Vec::new(),
+    }
+}
+
+fn computer_name() -> Option<String> {
+    if let Ok(name) = std::env::var("COMPUTERNAME") {
+        return Some(name);
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let mut buffer = [0u8; 256];
+        // SAFETY: the buffer and its length, as gethostname asks.
+        if unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } == 0 {
+            let end = buffer.iter().position(|b| *b == 0).unwrap_or(buffer.len());
+            let name = String::from_utf8_lossy(&buffer[..end]).into_owned();
+            return Some(name.trim_end_matches(".local").to_string()).filter(|n| !n.is_empty());
+        }
+    }
+    std::env::var("HOSTNAME").ok()
+}
+
+// A run that ended without quitting.
+
+const RUNNING: &str = "service-running.json";
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Running {
+    pub session: String,
+    pub version: String,
+    /// When it started, and when the computer had started (seconds since 1970): a run of another start of the computer was ended
+    /// by its shutdown, not by a crash.
+    pub started: i64,
+    pub boot: i64,
+    /// The sign-in session of the person on the computer (Windows' logon id): a run of another sign-in was ended by its sign-out.
+    #[serde(default)]
+    pub logon: Option<String>,
+}
+
+/// Whether a mark left by `before` says its run ended without quitting, seen from a start at `boot` in sign-in `logon`.
+pub(crate) fn ended_badly(before: &Running, session: &str, boot: Option<i64>, logon: Option<&str>) -> bool {
+    let same_boot = boot.is_some_and(|b| (b - before.boot).abs() < 300);
+    let same_logon = match (logon, before.logon.as_deref()) {
+        (Some(now), Some(then)) => now == then,
+        (Some(_), None) => false,
+        (None, _) => true,
+    };
+    same_boot && same_logon && before.session != session
+}
+
+/// The service is the app's (the single instance): a run of before that left its mark ended without quitting (a crash, or ended
+/// from outside) in this very start and sign-in of the computer, and is reported now, with the last lines of the app's log from
+/// that run. This run leaves its own mark until [`closing`].
+pub fn service_started(logs: &Path) {
+    let Some(p) = PROCESS.get().filter(|p| p.role == "service") else { return };
+    let path = p.dir.join(RUNNING);
+    // This run's own first lines are not the run of before's.
+    let started = PROCESS_STARTED.get().copied().unwrap_or_else(time::OffsetDateTime::now_utc);
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let boot = boot_time(now);
+    let logon = logon_session();
+    if let Some(before) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Running>(&b).ok()) {
+        if ended_badly(&before, &p.session, boot, logon.as_deref()) {
+            let since = time::OffsetDateTime::from_unix_timestamp(before.started).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+            let trail: Vec<TrailLine> = crate::app_log::last_lines(logs, TRAIL_MAX, since, started).iter().filter_map(|l| trail_line(l)).collect();
+            let mut raw = raw(
+                Severity::Warn,
+                Kind::Log,
+                "unclean-exit".into(),
+                "The previous run of the app ended without quitting: it crashed, or it was ended from outside.".into(), // i18n: not shown (a report)
+                "service · the previous run's mark was still there at this start".into(),                               // i18n: not shown (a report)
+            );
+            raw.session = Some(before.session);
+            raw.version = Some(before.version);
+            raw.trail = Some(trail);
+            p.note(Note::Report(Box::new(raw)));
+        }
+    }
+    let mark = Running { session: p.session.clone(), version: crate::app_version().to_string(), started: now, boot: boot.unwrap_or(0), logon };
+    if let Ok(bytes) = serde_json::to_vec(&mark) {
+        let _ = std::fs::create_dir_all(&p.dir);
+        let _ = crate::write_atomic(&path, &bytes);
+    }
+}
+
+/// The service quits on purpose (Quit, an update's restart): its run ended as it should.
+pub fn closing() {
+    if let Some(p) = PROCESS.get().filter(|p| p.role == "service") {
+        let _ = std::fs::remove_file(p.dir.join(RUNNING));
+    }
+}
+
+/// `<at> <level> <role> <words>`, a line of the app's log, as a trail's line.
+fn trail_line(line: &str) -> Option<TrailLine> {
+    let mut parts = line.splitn(3, ' ');
+    let at = parts.next()?.to_string();
+    let level = match parts.next()? {
+        "error" => Severity::Error,
+        "warn" => Severity::Warn,
+        _ => Severity::Info,
+    };
+    let at_ms =
+        time::OffsetDateTime::parse(&at, &time::format_description::well_known::Rfc3339).map_or(0, |t| (t.unix_timestamp_nanos() / 1_000_000).max(0) as u64);
+    Some(TrailLine { at, level, text: parts.next()?.to_string(), at_ms })
+}
+
+/// When the computer started (seconds since 1970), roughly.
+fn boot_time(now: i64) -> Option<i64> {
+    uptime().map(|up| now - up.as_secs() as i64)
+}
+
+#[cfg(windows)]
+fn uptime() -> Option<Duration> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTickCount64() -> u64;
+    }
+    // SAFETY: no arguments, no state.
+    Some(Duration::from_millis(unsafe { GetTickCount64() }))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn uptime() -> Option<Duration> {
+    #[cfg(target_os = "linux")]
+    let clock = libc::CLOCK_BOOTTIME;
+    #[cfg(target_os = "macos")]
+    let clock = libc::CLOCK_MONOTONIC;
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a timespec of ours for the clock to fill.
+    (unsafe { libc::clock_gettime(clock, &mut t) } == 0).then(|| Duration::new(t.tv_sec as u64, t.tv_nsec as u32))
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn uptime() -> Option<Duration> {
+    None
+}
+
+/// Windows' id of the person's sign-in (the logon session of this process's token, `TOKEN_STATISTICS.AuthenticationId`): a
+/// sign-out and a sign-in give another one. Elsewhere none (a run is told apart by the computer's start alone).
+#[cfg(windows)]
+pub(crate) fn logon_session() -> Option<String> {
+    use std::ffi::c_void;
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(process: isize, access: u32, token: *mut isize) -> i32;
+        fn GetTokenInformation(token: isize, class: i32, info: *mut c_void, length: u32, returned: *mut u32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_STATISTICS: i32 = 10;
+    let mut token = 0isize;
+    // SAFETY: this process's own pseudo-handle and a handle of ours, closed below.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    // TOKEN_STATISTICS is 56 bytes; AuthenticationId (a LUID) is its bytes 8 to 16.
+    let mut stats = [0u64; 8];
+    let mut returned = 0u32;
+    // SAFETY: a buffer of ours, aligned and large enough, with its size.
+    let ok = unsafe { GetTokenInformation(token, TOKEN_STATISTICS, stats.as_mut_ptr().cast(), std::mem::size_of_val(&stats) as u32, &mut returned) } != 0;
+    // SAFETY: the token opened above.
+    unsafe { CloseHandle(token) };
+    ok.then(|| format!("{:016x}", stats[1]))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn logon_session() -> Option<String> {
+    None
+}
+
+#[cfg(test)]
+mod tests;

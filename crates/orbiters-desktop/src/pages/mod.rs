@@ -47,6 +47,7 @@ pub mod splats;
 pub mod states;
 pub mod storage;
 pub mod usage_notice;
+pub mod diagnostics_notice;
 pub mod videos;
 pub mod vrchat_cache_card;
 pub mod vr_audio;

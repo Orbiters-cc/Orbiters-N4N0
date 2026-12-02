@@ -19,6 +19,7 @@ fn older(name: &str) -> Option<&'static str> {
         "settings-start" => "app.start-windows",
         "settings-watch" => "vr.watch",
         "settings-vr-audio" => "vr.audio-output",
+        "settings-diagnostics" => "privacy.diagnostics",
         // REQUEST21: the smoothing's Reset, the values moved off the measured ones (photos_capture.rs makes the scene).
         "settings-smoothing-reset" => "vr.smoothing-reset",
         // Batch 2026-11-29 C: the hold time of VRChat's menu button, at its default (photos_capture.rs makes the scene).

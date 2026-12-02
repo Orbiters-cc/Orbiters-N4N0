@@ -264,6 +264,7 @@ impl Controller {
         }
         let same = matches!(&self.view().update.state, UpdateState::Ready { version, .. } if *version == release.version);
         if !same {
+            orbiters_core::diagnostics::event("update check: a newer version found, downloading", &[orbiters_core::diagnostics::Fact::version("version", &release.version)]); // i18n: not shown (a diagnostics event)
             self.download_update(release);
         }
     }
@@ -302,6 +303,7 @@ impl Controller {
             if let Err(e) = downloaded {
                 log_warn!("updates: {e:#}", e = e);
                 if !self.quitting.load(Ordering::Relaxed) {
+                    orbiters_core::diagnostics::event("update: the download failed", &[orbiters_core::diagnostics::Fact::version("version", &version)]); // i18n: not shown (a diagnostics event)
                     let message = tr!("Version {version} could not be downloaded: {error}", version = version, error = e);
                     self.update(|s| s.update.state = UpdateState::Failed { message });
                 }
@@ -320,6 +322,7 @@ impl Controller {
             }
         }
         tidy(Some(&version));
+        orbiters_core::diagnostics::event("update: downloaded and ready", &[orbiters_core::diagnostics::Fact::version("version", &version)]); // i18n: not shown (a diagnostics event)
         self.update(|s| s.update.state = UpdateState::Ready { version: version.clone(), notes: release.notes.clone() });
         self.notify(NoticeKind::Info, tr!("Orbiters - N4N0 {version} is ready: restart it to update (Settings, About).", version = version));
     }
@@ -345,6 +348,7 @@ impl Controller {
         let Some(ready) = read_ready().filter(|r| r.version == version && verified(&setup, r)) else {
             // Gone or damaged since: it downloads again.
             tidy(None);
+            orbiters_core::diagnostics::event("update: the download was damaged, downloading again", &[orbiters_core::diagnostics::Fact::version("version", &version)]); // i18n: not shown (a diagnostics event)
             let message = tr!("The downloaded update ({version}) was damaged: it downloads again.", version = version);
             self.update(|s| s.update.state = UpdateState::Failed { message });
             self.update_action(UpdateAction::Check);
@@ -354,7 +358,10 @@ impl Controller {
         let _ = write_ready(&Ready { started: true, ..ready });
         let u = self.updates.locked();
         match (&u.restarter, &u.install) {
-            (Some(restart), Some(dir)) => restart(&setup, dir),
+            (Some(restart), Some(dir)) => {
+                orbiters_core::diagnostics::event("update: restarting to install", &[orbiters_core::diagnostics::Fact::version("version", &version)]); // i18n: not shown (a diagnostics event)
+                restart(&setup, dir)
+            }
             _ => self.notify(NoticeKind::Error, tr("This window cannot restart Orbiters - N4N0 to update.")),
         }
     }

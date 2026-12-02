@@ -191,6 +191,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     settings.usage.told = true;
     settings.usage.told_perf = true;
     settings.usage.told_account = true;
+    // The same for the diagnostics reports' notice ("diagnostics-notice").
+    settings.diagnostics.told = true;
     let mut scale = 1.0f32;
     let mut height = 820.0f32;
     let mut width = 1280.0f32;
@@ -1784,6 +1786,50 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             home: None,
             library: None,
         },
+        // The one notice about diagnostics reports, over Home (after the usage statistics' one), folded and unfolded.
+        Scenario {
+            name: "diagnostics-notice",
+            page: Page::Home,
+            snapshot: { let mut s = idle.clone(); s.settings.diagnostics.told = false; s },
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "diagnostics-notice-open",
+            page: Page::Home,
+            snapshot: { let mut s = idle.clone(); s.settings.diagnostics.told = false; s },
+            frames: 120,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        // Settings › Privacy: the diagnostics reports' switch (settings_r21 brings it into view).
+        Scenario {
+            name: "settings-diagnostics",
+            page: Page::Settings,
+            snapshot: idle.clone(),
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
         // The beta's one notice about its usage statistics, over Home, until it is closed.
         Scenario {
             name: "usage-notice",
@@ -2954,6 +3000,20 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                     release_button = egui::PointerButton::Secondary;
                 }
                 None => {}
+            }
+        }
+        // The diagnostics notice's "What is sent?" pressed where it was drawn.
+        if sc.name == "diagnostics-notice-open" {
+            if f == 0 {
+                widgets::watch_controls();
+            }
+            if f == 50 {
+                if let Some((r, _)) = widgets::control(&ctx, "What is sent?") {
+                    let p = r.center();
+                    input.events.push(Event::PointerMoved(p));
+                    input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+                    release = Some(p);
+                }
             }
         }
         // The close button's right-click menu: a right press on the button, top right of the window.

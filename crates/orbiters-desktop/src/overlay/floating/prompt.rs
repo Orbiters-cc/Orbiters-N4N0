@@ -71,6 +71,8 @@ pub enum Face {
     Gun { ask: bool, tall: bool },
     /// A friend alert (`crate::friend_watch_ui`, batch 1130 K): the world notice's card and place.
     Watch,
+    /// A 3D picture just taken, with its shares (`crate::overlay::offer_card`, batch 1201 B round 2): the world notice's place.
+    Capture,
 }
 
 impl Face {
@@ -81,6 +83,7 @@ impl Face {
             Face::World { tall: true, .. } => (crate::world_notice::VR_TALL_PX, crate::world_notice::VR_WIDTH_M),
             Face::Gun { tall: false, .. } => (crate::avatar_gun_ui::VR_PX, crate::avatar_gun_ui::VR_WIDTH_M),
             Face::Gun { tall: true, .. } => (crate::avatar_gun_ui::VR_TALL_PX, crate::avatar_gun_ui::VR_WIDTH_M),
+            Face::Capture => (crate::overlay::offer_card::VR_PX, crate::overlay::offer_card::VR_WIDTH_M),
             _ => (VR_PX, VR_WIDTH_M),
         }
     }
@@ -89,7 +92,7 @@ impl Face {
     /// head faces, in metres. The world notice low and to the right, out of the way (Request20); the rest straight ahead.
     pub fn spot(self) -> (f32, f32, f32) {
         match self {
-            Face::World { .. } | Face::Gun { ask: false, .. } | Face::Watch => {
+            Face::World { .. } | Face::Gun { ask: false, .. } | Face::Watch | Face::Capture => {
                 let s = crate::world_notice::VR_SPOT;
                 (s.distance, s.below, s.right)
             }
@@ -215,7 +218,7 @@ impl Prompt {
                 Face::KeepOpen { seconds } => crate::window_rest::paint_band(p, hover, left, seconds),
                 Face::World { earns_one, on, .. } => crate::world_notice::paint_vr(p, earns_one, on),
                 // Painted with their cards ([`Prompt::paint_with`]).
-                Face::Gun { .. } | Face::Watch => {}
+                Face::Gun { .. } | Face::Watch | Face::Capture => {}
             });
         }
         let px = self.px;

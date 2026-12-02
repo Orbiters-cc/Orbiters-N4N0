@@ -232,8 +232,9 @@ pub enum Zone {
     Takeover,
 }
 
-/// The foot of "Share 3D capture" under the wing ([`Zone::QmShare`]): as low as a 16:9 window keeps it whole.
-pub const QM_SHARE_FOOT: f32 = 315.0;
+/// The foot of "Share 3D capture" under the wing ([`Zone::QmShare`]): one compact row since batch 1201 B round 2 (Enzo: "smaller ... so
+/// it takes less vertical space"), 42 units tall where it was 102 (its foot at 315), still a laser's size.
+pub const QM_SHARE_FOOT: f32 = 255.0;
 
 /// How far above its place the wing's caption lies in a headset, where the wing's name pill (with Hide tiles) is under it.
 pub const QM_CAPTION_OVER_THE_NAME: f32 = 34.0;
@@ -419,8 +420,7 @@ impl Zone {
             Zone::WheelStop => r(-78.0, 188.0, 78.0, 228.0),
             // Under the wing's foot, as wide as it.
             Zone::QmStop => r(362.0, 213.0, 524.0, 249.0),
-            // The same place, as wide as the wing: its picture over its words, and room there for the first time's question
-            // and its two buttons; its foot over the window's at 16:9 (y 320 there).
+            // The same place, as wide as the wing: one row, its thumbnail, its words, its cross (batch 1201 B round 2).
             Zone::QmShare => r(362.0, 213.0, 524.0, QM_SHARE_FOOT),
             // N4N0's pages' own shape, 704 wide.
             Zone::Takeover => r(-352.0, -196.0, 352.0, 200.0),

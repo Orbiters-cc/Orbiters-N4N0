@@ -188,6 +188,51 @@ pub struct Offer {
     pub until_ms: u64,
     pub public: Step,
     pub people: Step,
+    /// Where the picture itself stands (batch 1201 B round 2): saved, its 3D view being made, ready.
+    #[serde(default)]
+    pub stage: OfferStage,
+    /// Offered because the picture was just taken (not by "Share 3D capture" later): the band before the eyes, or the corner of
+    /// VRChat's window, says it when VRChat's camera and its buttons are not there to.
+    #[serde(default)]
+    pub fresh: bool,
+}
+
+/// Where a picture offered for sharing stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum OfferStage {
+    /// Saved; its 3D view not begun yet.
+    #[default]
+    Saved,
+    /// Its 3D view being made (how far, when it is the one being made).
+    Reconstructing(Option<f32>),
+    /// Its 3D view is made: it shows in 3D, and a share goes at once.
+    Ready,
+}
+
+/// Where the picture in folder `key` stands now: made (its report is there), being made (how far), waiting to be, or saved.
+pub fn offer_stage(key: &str, snap: &crate::state::Snapshot) -> OfferStage {
+    let name = Path::new(key).file_name().map(|n| n.to_os_string());
+    let is = |p: &Path| name.is_some() && p.file_name().map(|n| n.to_os_string()) == name;
+    if let Some(job) = snap.reconstruction.as_ref().filter(|j| is(&j.session_dir)) {
+        return OfferStage::Reconstructing(Some(job.progress.clamp(0.0, 1.0)));
+    }
+    if snap.reconstruct_queue.iter().any(|d| is(d)) {
+        return OfferStage::Reconstructing(None);
+    }
+    if orbiters_core::reconstruction::read_report(Path::new(key)).is_some() {
+        return OfferStage::Ready;
+    }
+    OfferStage::Saved
+}
+
+/// Its stage in a few words: "Saved", "Making its 3D view 42%", "Ready in 3D".
+pub fn stage_words(stage: OfferStage) -> String {
+    match stage {
+        OfferStage::Saved => tr("3D picture saved").into(),
+        OfferStage::Reconstructing(Some(k)) => orbiters_i18n::tr!("Making its 3D view {percent}", percent = orbiters_ui::format::percent(k as f64, 1.0)),
+        OfferStage::Reconstructing(None) => tr("Its 3D view is next in line").into(),
+        OfferStage::Ready => tr("3D picture ready").into(),
+    }
 }
 
 impl Offer {
@@ -268,6 +313,14 @@ pub enum Command {
     ShareTo { offer: u64, recipients: Vec<(String, String)> },
     /// The buttons put away.
     OfferDismiss { offer: u64 },
+    /// "Share 3D capture" under the Quick Menu put away by its cross, for the capture `key` (batch 1201 B round 2): not offered again
+    /// in this run (another capture may be).
+    ShareHereDismiss { key: String },
+    /// A laser or the pointer is on its card (batch 1201 B round 2): it stays at least [`OFFER_MS`] from now.
+    OfferPointed { offer: u64 },
+    /// A share asked before its 3D view was made, still waiting for it, called off (`public`: the public one, else the friends'):
+    /// nothing is sent. Once its upload began it goes on (Photos & captures can stop it).
+    ShareCancel { offer: u64, public: bool },
     /// "Share 3D capture" on the Quick Menu's side tiles (REQUEST18 3) for the capture `key` it offers: shared publicly
     /// as "Share publicly" shares a picture, its question answered when `confirmed`.
     ShareCapture { key: String, confirmed: bool },
@@ -455,6 +508,8 @@ pub(super) struct ExplorerState {
     /// Worlds a public share was confirmed for in this run: the tile is not offered there again, whatever the records
     /// say yet.
     shared_worlds: std::collections::HashSet<String>,
+    /// Captures whose "Share 3D capture" was put away by its cross in this run (batch 1201 B round 2): not offered again.
+    share_put_away: std::collections::HashSet<u64>,
 }
 
 /// The explorer's own thread: a look once a second while there is something to follow (a world, a notice, an offer), else when
@@ -556,12 +611,24 @@ impl super::Controller {
         let status = self.explorer_status();
         if let Some(offer) = status.offer.as_ref() {
             let recording = snap.is_capturing();
-            // VRChat's camera closed: the buttons go with it (the picture is still in Photos & captures).
-            let closed = snap.camera_open_said == Some(false) && offer.until_ms.saturating_sub(OFFER_MS) + 5_000 < now_ms();
-            if ((now_ms() >= offer.until_ms || closed) && !offer.busy()) || recording {
+            // Its time over (and nothing of it running), or the next picture begun. VRChat's camera closing no longer takes the buttons
+            // away (batch 1201 B round 2, Enzo: a button "right after the picture is taken"): the band before the eyes, or the corner of
+            // VRChat's window, has them then.
+            if (now_ms() >= offer.until_ms && !offer.busy()) || recording {
                 self.update(|st| st.explorer.offer = None);
                 s.public = None;
                 s.people = None;
+            } else {
+                // Saved, its 3D view being made, ready: what its card says under its buttons.
+                let stage = offer_stage(&offer.key, &snap);
+                let id = offer.id;
+                self.update_if(|st| match st.explorer.offer.as_mut().filter(|o| o.id == id && o.stage != stage) {
+                    Some(o) => {
+                        o.stage = stage;
+                        true
+                    }
+                    None => false,
+                });
             }
         }
         // "Share 3D capture": looked for again when what it depends on changed.
@@ -634,7 +701,8 @@ impl super::Controller {
             s.people = None;
             s.lookups.get(&world_id).filter(|(_, at)| at.elapsed() < LOOKUP_KEPT).and_then(|(l, _)| l.and_then(|l| l.next_earns))
         };
-        let offer = Offer { id: offer_id(&key), key, world_id: world_id.clone(), would_earn, until_ms: now_ms() + OFFER_MS, public: Step::Idle, people: Step::Idle };
+        let stage = offer_stage(&key, &snap);
+        let offer = Offer { id: offer_id(&key), key, world_id: world_id.clone(), would_earn, until_ms: now_ms() + OFFER_MS, public: Step::Idle, people: Step::Idle, stage, fresh: true };
         self.update(|st| st.explorer.offer = Some(offer.clone()));
         if would_earn.is_none() && ex::is_world_id(&world_id) {
             self.explorer_look_up(server, world_id, false);
@@ -689,6 +757,47 @@ impl super::Controller {
                     });
                 }
             }
+            Command::ShareHereDismiss { key } => {
+                let id = offer_id(&key);
+                self.explorer.locked().share_put_away.insert(id);
+                self.update_if(|st| st.explorer.share_here.take_if(|h| offer_id(&h.key) == id).is_some());
+            }
+            Command::OfferPointed { offer } => {
+                let until = now_ms() + OFFER_MS;
+                self.update_if(|st| match st.explorer.offer.as_mut().filter(|o| o.id == offer && o.until_ms < until) {
+                    Some(o) => {
+                        o.until_ms = until;
+                        true
+                    }
+                    None => false,
+                });
+            }
+            Command::ShareCancel { offer, public } => {
+                let Some(o) = status.offer.as_ref().filter(|o| o.id == offer) else { return };
+                let step = if public { &o.public } else { &o.people };
+                if !matches!(step, Step::Busy { making: true, .. }) || !self.menu_share_cancel(&o.key) {
+                    return;
+                }
+                {
+                    let mut s = self.explorer.locked();
+                    if public {
+                        s.public = None;
+                    } else {
+                        s.people = None;
+                    }
+                }
+                self.update_if(|st| match st.explorer.offer.as_mut().filter(|o| o.id == offer) {
+                    Some(o) => {
+                        if public {
+                            o.public = Step::Idle;
+                        } else {
+                            o.people = Step::Idle;
+                        }
+                        true
+                    }
+                    None => false,
+                });
+            }
             Command::OfferDismiss { offer } => {
                 if status.offer.as_ref().is_some_and(|o| o.id == offer && !o.busy()) {
                     self.update(|st| st.explorer.offer = None);
@@ -717,7 +826,7 @@ impl super::Controller {
                     s.people = None;
                     s.lookups.get(&here.world_id).filter(|(_, at)| at.elapsed() < LOOKUP_KEPT).and_then(|(l, _)| l.and_then(|l| l.next_earns))
                 };
-                let offer = Offer { id, key: here.key.clone(), world_id: here.world_id.clone(), would_earn, until_ms: now_ms() + OFFER_MS, public: Step::Idle, people: Step::Idle };
+                let offer = Offer { id, key: here.key.clone(), world_id: here.world_id.clone(), would_earn, until_ms: now_ms() + OFFER_MS, public: Step::Idle, people: Step::Idle, stage: offer_stage(&here.key, &self.view()), fresh: false };
                 self.update(|st| st.explorer.offer = Some(offer.clone()));
             }
         }
@@ -757,8 +866,11 @@ impl super::Controller {
         std::thread::Builder::new().name("share-here".into()).spawn(move || {
             let uploads = crate::controller::shares::uploads(server);
             let found = share_here(&world, &captures_of(&sessions_dir, &world, &uploads), public_now);
-            // Still in that world: else the next look is under way.
-            let here = ctl.explorer.locked().here.as_ref().map(|h| h.0.clone());
+            // Still in that world: else the next look is under way. One put away by its cross is not offered again.
+            let (here, found) = {
+                let s = ctl.explorer.locked();
+                (s.here.as_ref().map(|h| h.0.clone()), found.filter(|f| !s.share_put_away.contains(&offer_id(&f.key))))
+            };
             if here.as_deref() != Some(world.as_str()) {
                 return;
             }

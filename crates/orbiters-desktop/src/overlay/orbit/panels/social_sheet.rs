@@ -413,8 +413,8 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
                             let world = if world.is_empty() { tr("a world").to_string() } else { world.clone() };
                             (icons::PAPER_PLANE_TILT, if out { tr!("You invited {name} to {world}", name = name, world = world) } else { tr!("{name} invited you to {world}", name = name, world = world) }, message.clone())
                         }
-                        Kind::Request { message } if out => (icons::ENVELOPE_SIMPLE, tr!("You asked {name} for an invite", name = name), message.clone()),
-                        Kind::Request { message } => (icons::ENVELOPE_SIMPLE, tr!("{name} asked you for an invite", name = name), message.clone()),
+                        Kind::Request { message, .. } if out => (icons::ENVELOPE_SIMPLE, tr!("You asked {name} for an invite", name = name), message.clone()),
+                        Kind::Request { message, .. } => (icons::ENVELOPE_SIMPLE, tr!("{name} asked you for an invite", name = name), message.clone()),
                         Kind::Alert { text } => (icons::BELL, text.clone(), String::new()),
                     };
                     SocialLine { out, system: matches!(e.kind, Kind::Alert { .. }), icon, words, quote, when: ago(e.at, now) }

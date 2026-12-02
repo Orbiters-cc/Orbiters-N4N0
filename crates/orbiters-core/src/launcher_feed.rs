@@ -366,7 +366,17 @@ pub fn invite(v: &Value) -> Option<Invite> {
         place,
         message,
         received_at: seconds(&text(v, "created_at")).unwrap_or_default(),
+        photo: vrchat_picture(&text(&details, "imageUrl")),
     })
+}
+
+/// `url` when it is a picture on VRChat's own servers (`https://api.vrchat.cloud/api/1/file/…`, `https://files.vrchat.cloud/…`,
+/// `https://assets.vrchat.com/…`): what someone else's invite carries is only ever read from there, with no other address
+/// followed.
+pub fn vrchat_picture(url: &str) -> Option<String> {
+    const HOSTS: [&str; 3] = ["https://api.vrchat.cloud/api/1/file/", "https://files.vrchat.cloud/", "https://assets.vrchat.com/"];
+    let ok = url.len() <= 512 && HOSTS.iter().any(|h| url.starts_with(h)) && !url.contains("..") && url.bytes().all(|b| b.is_ascii_graphic());
+    ok.then(|| url.to_string())
 }
 
 /// A boop from a `NotificationV2` (type `boop`), or from a v1 `Notification` of type `boop`.

@@ -3188,8 +3188,10 @@ impl Controller {
             Action::RequestInvite { to } => Some(self.launcher_send(false, &to, None, account)),
             Action::Boop { to, emoji } => Some(self.launcher_send(true, &to, emoji.as_deref(), account)),
             // Social (batch 1201 D): an invite into the instance the account is in, a request with its message.
-            Action::Invite { to, message } => Some(self.launcher_invite_with(&to, true, message.as_deref(), account)),
-            Action::RequestInviteSaying { to, message } => Some(self.launcher_invite_with(&to, false, Some(&message), account)),
+            Action::Invite { to, message } => Some(self.launcher_invite_with(&to, true, message.as_deref(), None, account)),
+            Action::RequestInviteSaying { to, message } => Some(self.launcher_invite_with(&to, false, Some(&message), None, account)),
+            // Round 3: with a picture (VRChat Plus), read and made ready here on this press only.
+            Action::InviteWithPicture { to, invite, message, picture } => Some(self.launcher_invite_with(&to, invite, message.as_deref(), Some(&picture), account)),
             Action::As { .. } => Some(changed_account()),
             Action::OpenProfile { id } => {
                 self.launcher_profile(&id, account);
@@ -4191,7 +4193,7 @@ impl Controller {
         let notice = match sent {
             Ok(()) => {
                 // Social's history of this friend (batch 1201 D).
-                let kind = if boop { orbiters_core::social::Kind::Boop { emoji: emoji.map(str::to_string) } } else { orbiters_core::social::Kind::Request { message: String::new() } };
+                let kind = if boop { orbiters_core::social::Kind::Boop { emoji: emoji.map(str::to_string) } } else { orbiters_core::social::Kind::Request { message: String::new(), photo: None } };
                 self.social_sent(account, to, kind);
                 Notice::Sent { to: to.into(), action: if boop { SentKind::Boop } else { SentKind::RequestInvite } }
             }
@@ -4212,7 +4214,9 @@ impl Controller {
     /// in one of VRChat's twelve saved messages of that kind: one that says it already, else the last VRChat lets change now
     /// (written first), else nothing is sent and the person is told how long to wait. A request keeps the request's
     /// cool-down. Only with the press's account, checked under the lock the send takes.
-    fn launcher_invite_with(&self, to: &str, invite: bool, message: Option<&str>, account: Option<&str>) -> Notice {
+    /// An invite or an invite request, with `message` in a saved message, and `picture` (a file on this computer) when one
+    /// was chosen: made ready by [`super::invite_picture::prepare`] and sent in the same request to VRChat (VRChat Plus).
+    fn launcher_invite_with(&self, to: &str, invite: bool, message: Option<&str>, picture: Option<&std::path::Path>, account: Option<&str>) -> Notice {
         use orbiters_core::vrchat_api::{choose_slot, MessageKind, Slot};
         let kind = if invite { SentKind::Invite } else { SentKind::RequestInvite };
         let failed = |text: String| Notice::Failed { to: to.into(), action: kind, text };
@@ -4231,6 +4235,18 @@ impl Controller {
             None
         };
         let message = message.map(orbiters_core::social::message).filter(|m| !m.is_empty());
+        // A picture needs VRChat Plus (said before anything is read or sent), then is made ready here: what fails says
+        // nothing reached VRChat.
+        let png = match picture {
+            None => None,
+            Some(_) if !self.view().launcher.me.as_ref().is_some_and(|me| me.look.supporter) => {
+                return failed(tr("Sending a picture with an invite needs VRChat Plus. Nothing was sent.").into());
+            }
+            Some(path) => match super::invite_picture::prepare(path) {
+                Ok(png) => Some(png),
+                Err(problem) => return failed(tr!("Nothing was sent: {why}", why = super::invite_picture::problem_text(problem))),
+            },
+        };
         let at = now();
         if !invite {
             if let Err(until) = self.launcher.locked().cooldowns.take(false, to, at) {
@@ -4265,20 +4281,24 @@ impl Controller {
                     }
                 }
             };
-            slot.and_then(|slot| match (invite, slot, &location) {
-                (true, slot, Some(location)) => c.invite(to, location, slot),
-                (false, Some(slot), _) => c.request_invite_saying(to, slot),
+            slot.and_then(|slot| match (invite, slot, &location, png.clone()) {
+                (true, slot, Some(location), Some(png)) => c.invite_with_photo(to, location, slot, png),
+                (false, slot, _, Some(png)) => c.request_invite_with_photo(to, slot, png),
+                (true, slot, Some(location), None) => c.invite(to, location, slot),
+                (false, Some(slot), _, None) => c.request_invite_saying(to, slot),
                 _ => c.request_invite(to),
             })
         };
         match sent {
             Ok(()) => {
                 let text = message.unwrap_or_default();
+                // The copy sent, kept beside the conversations for its bubble.
+                let photo = png.as_deref().and_then(|png| super::invite_picture::keep(&super::invite_picture::kept_dir(account), png)).map(|p| p.to_string_lossy().to_string());
                 let entry = if invite {
                     let world = self.view().vrchat.world.world_name.clone().unwrap_or_default();
-                    orbiters_core::social::Kind::Invite { world, location: location.unwrap_or_default(), message: text }
+                    orbiters_core::social::Kind::Invite { world, location: location.unwrap_or_default(), message: text, photo }
                 } else {
-                    orbiters_core::social::Kind::Request { message: text }
+                    orbiters_core::social::Kind::Request { message: text, photo }
                 };
                 self.social_sent(account, to, entry);
                 if !invite {
@@ -4291,7 +4311,14 @@ impl Controller {
                 if !matches!(e, Error::OutcomeUnknown) {
                     release(self);
                 }
-                failed(error_text(&e))
+                // With a picture, whether it reached VRChat: it goes in the same request, so a refusal means it did not.
+                match (&png, &e) {
+                    (None, _) => failed(error_text(&e)),
+                    (Some(_), Error::OutcomeUnknown) => failed(tr("VRChat may have received it with the picture: look in VRChat before sending it again.").into()),
+                    // VRChat answers a photo invite it will not take with a 403: no VRChat Plus (any more), or no longer friends.
+                    (Some(_), Error::NotFound) => failed(tr("VRChat refused the picture: it takes one only from VRChat Plus, and only between friends. Nothing was sent.").into()),
+                    (Some(_), e) => failed(tr!("Not sent, and the picture did not reach VRChat: {why}", why = error_text(e))),
+                }
             }
         }
     }

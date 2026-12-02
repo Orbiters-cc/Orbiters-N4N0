@@ -155,8 +155,6 @@ pub struct ChatBar {
     reveal: Option<(u64, f32)>,
     /// The latest of N4N0's answers seen with the chat open (when it was said, and its words' hash).
     seen: Option<(u64, u64)>,
-    /// A message's text copied, and when (its button shows a check for a moment).
-    copied: Option<(u64, f64)>,
     /// The thread stays at its end as it grows (until the person scrolls up).
     follow: bool,
     /// The thread's length last frame (a new message brings the end back into view).
@@ -306,7 +304,7 @@ impl ChatBar {
             if ctx.memory(|m| m.has_focus(field_id())) {
                 ctx.input_mut(|i| i.events.retain(|e| !is_key_event(e)));
             }
-            (self.reveal, self.seen, self.copied, self.answered, self.retried) = (None, None, None, None, None);
+            (self.reveal, self.seen, self.answered, self.retried) = (None, None, None, None);
             (self.presented, self.read) = (None, None);
             self.log = false;
             self.count = 0;

@@ -141,14 +141,28 @@ impl Source {
     /// Map explorer (a search, the featured worlds; the lists only VRChat has say to sign in).
     pub fn worlds(&self, list: &crate::maps::WorldList, page: usize) -> anyhow::Result<crate::maps::FoundWorlds> {
         use crate::maps::{FoundBy, FoundWorlds};
-        if let Some(r) = self.direct(|c| c.find_worlds(list, page)) {
-            return r.map(|(items, more)| FoundWorlds { items, more, source: FoundBy::Vrchat });
-        }
-        let api = match &self.orbiters {
-            Some((api, _)) => api.clone(),
-            None => Api::new(crate::account::Server::current()),
+        let mut found = match self.direct(|c| c.find_worlds(list, page)) {
+            Some(r) => r.map(|(items, more)| FoundWorlds { items, more, source: FoundBy::Vrchat })?,
+            None => {
+                let api = match &self.orbiters {
+                    Some((api, _)) => api.clone(),
+                    None => Api::new(crate::account::Server::current()),
+                };
+                api.find_worlds(list, page)?
+            }
         };
-        api.find_worlds(list, page)
+        // What VRC Search adds, by world id, through Orbiters for a member signed in there (never in place of VRChat's).
+        if let Some((api, token)) = &self.orbiters {
+            crate::vrc_search::enrich(api, token, &mut found.items);
+        }
+        Ok(found)
+    }
+
+    /// VRC Search's VibeDive through Orbiters: worlds like these, or of these themes. Needs Orbiters' sign-in.
+    pub fn worlds_like(&self, like: &crate::vrc_search::Like) -> anyhow::Result<crate::maps::FoundWorlds> {
+        let Some((api, token)) = &self.orbiters else { anyhow::bail!("{}", tr("Sign in to Orbiters to find worlds like this one.")) };
+        let items = api.vrc_search_like(token, like)?.into_iter().map(|f| crate::maps::FoundWorld { world: f.world, vrc_search: Some(f.data), ..Default::default() }).collect();
+        Ok(crate::maps::FoundWorlds { items, more: false, source: crate::maps::FoundBy::VrcSearch })
     }
     /// The signed-in VRChat account's world playlists (favourite groups): tag and name. Needs the personal session.
     pub fn favorite_world_groups(&self) -> anyhow::Result<Vec<(String, String)>> {

@@ -125,6 +125,11 @@ pub enum Request {
         list: orbiters_core::maps::WorldList,
         page: usize,
     },
+    /// Worlds like these, or of these themes (VRC Search's VibeDive through Orbiters, batch 1202 round 2), answered as
+    /// [`Response::Worlds`]. Needs Orbiters' sign-in.
+    WorldsLike {
+        like: orbiters_core::vrc_search::Like,
+    },
     /// Invite to an exact destination listed or created in this scope within five minutes.
     /// A fresh lookup checks capacity/closure before sending. Answer: Invited or WorldError.
     InviteSelf {
@@ -493,6 +498,10 @@ impl Controller {
                         anyhow::ensure!(q.trim().chars().count() >= 2, "{}", tr("Type at least two characters."));
                     }
                     Response::Worlds(source.worlds(&list, page)?)
+                }
+                Request::WorldsLike { like } => {
+                    anyhow::ensure!(!like.worlds.is_empty() || !like.themes.is_empty(), "{}", tr("Pick a world or a theme to start from."));
+                    Response::Worlds(source.worlds_like(&like)?)
                 }
                 Request::AvatarFavoriteGroups => match source.favorite_avatar_groups() {
                     Ok(groups) => Response::AvatarGroups(groups),

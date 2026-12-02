@@ -597,8 +597,9 @@ fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, idle: &str, copied: Option<&str>,
     let said_h = if compact { COMPACT_H } else { CARD_H - 24.0 };
     let (at, _) = ui.allocate_exact_size(vec2(w, said_h), Sense::hover());
     said(ui, cx, 1 + count, at, menu);
-    // VRChat's cache, cleaned from here without starting VRChat (batch 1201 C): where VRChat runs on this computer.
-    if orbiters_core::osc::VRCHAT_RUNS_HERE {
+    // VRChat's cache, cleaned from here without starting VRChat (batch 1201 C): where VRChat runs on this computer (a Mac's
+    // under the engine included).
+    if crate::controller::vrchat_cache::HERE {
         super::vrchat_cache_card::card(ui, cx, 2 + count);
     }
 }

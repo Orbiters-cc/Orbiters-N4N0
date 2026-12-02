@@ -67,6 +67,23 @@ fn follow_in(chosen: &std::sync::atomic::AtomicU8, development: bool) -> bool {
     chosen.swap(value, Ordering::Relaxed) != value
 }
 
+/// A sandboxed run's own throwaway development server (`ORBITERS_SANDBOX_API=http://127.0.0.1:<port>/`), in place of the
+/// development server on 4100: read only where the app's folders were given (a harness, a sandboxed service: `paths::roots`),
+/// so that the person's app never follows it, and only an address on this machine's loopback.
+fn sandbox_api() -> Option<&'static str> {
+    crate::paths::roots()?;
+    static API: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *API.get_or_init(|| {
+        let given = std::env::var("ORBITERS_SANDBOX_API").ok().filter(|g| on_the_loopback(g))?;
+        Some(Box::leak(given.into_boxed_str()))
+    })
+}
+
+/// `http://127.0.0.1:<port>/` and nothing else.
+fn on_the_loopback(api: &str) -> bool {
+    api.strip_prefix("http://127.0.0.1:").and_then(|rest| rest.strip_suffix('/')).is_some_and(|port| port.parse::<u16>().is_ok_and(|p| p != 0))
+}
+
 impl Server {
     /// A folder or key name for what is kept of this environment apart from the other's (a cache).
     pub fn cache_name(self) -> &'static str {
@@ -103,7 +120,7 @@ impl Server {
     pub fn api(self) -> &'static str {
         match self {
             Server::Production => "https://api.orbiters.cc/",
-            Server::Development => "http://127.0.0.1:4100/",
+            Server::Development => sandbox_api().unwrap_or("http://127.0.0.1:4100/"),
         }
     }
 
@@ -796,6 +813,15 @@ fn error(status: u16, body: &str) -> ApiError {
 
 #[cfg(test)]
 mod tests {
+    /// Mac pass (2026-12-02): a sandboxed run may name its own throwaway server, on this machine's loopback only.
+    #[test]
+    fn a_sandbox_s_own_server_is_on_the_loopback_only() {
+        assert!(super::on_the_loopback("http://127.0.0.1:4312/"));
+        for no in ["https://api.orbiters.cc/", "http://127.0.0.1:4312", "http://127.0.0.1:0/", "http://127.0.0.1:99999/", "http://192.168.1.2:4312/", "http://127.0.0.1:4312/x/", "http://127.0.0.1:4312@evil/"] {
+            assert!(!super::on_the_loopback(no), "{no}");
+        }
+    }
+
     use super::*;
 
     /// CORE-19: a file that arrives slowly but steadily is not cut by the time every API call has (here 1 s for the

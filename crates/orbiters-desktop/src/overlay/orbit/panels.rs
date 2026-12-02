@@ -1508,8 +1508,9 @@ fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
     small.push((Action::Page(Target::Suggest), icons::CHAT_TEARDROP_TEXT, tr("Suggest")));
     // Public avatars to wear (batch 1201 E).
     small.push((Action::PublicAvatars, icons::PERSON_ARMS_SPREAD, tr(crate::public_avatars::TITLE)));
-    // VRChat's cache, cleaned without starting VRChat (batch 1201 C), where VRChat runs on this computer.
-    if orbiters_core::osc::VRCHAT_RUNS_HERE {
+    // VRChat's cache, cleaned without starting VRChat (batch 1201 C), where VRChat runs on this computer (a Mac's under the
+    // engine included).
+    if crate::controller::vrchat_cache::HERE {
         small.push((Action::CleanCache, icons::BROOM, tr_ctx("tile", "VRChat cache")));
     }
     // What the headset shows, or VRChat's window on the desktop (REQUEST15 item 2), is read on this computer.

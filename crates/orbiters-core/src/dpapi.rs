@@ -338,7 +338,7 @@ mod mac {
         }
         let file = crate::paths::config_dir().join(KEY_FILE);
         // A key file that could not be read or made now (another process writing it) is asked again at the next need.
-        let found = if signed() { keychain_key_after(&file) } else { file_key(&file).map_err(|e| NoKey { message: format!("{e:#}"), again: true }) };
+        let found = if keychain_here() { keychain_key_after(&file) } else { file_key(&file).map_err(|e| NoKey { message: format!("{e:#}"), again: true }) };
         match found {
             Ok(key) => {
                 *kept = Some((Ok(key), std::time::Instant::now()));
@@ -356,11 +356,18 @@ mod mac {
     /// For a signed build, the key file an unsigned build of this computer made (a developer's run from `target`): what it
     /// sealed opens with it. Never the signed build's own key, which is the keychain's.
     pub(super) fn older_key() -> Option<[u8; KEY_LEN]> {
-        if !signed() {
+        if !keychain_here() {
             return None;
         }
         // Read as every key file is (review H2 K03): an exposed key, a link or a special file is never used.
         crate::keystore::files::read_private_key(&crate::paths::config_dir().join(KEY_FILE)).ok().flatten().map(|k| *k)
+    }
+
+    /// Whether this run's key is the keychain's: a build signed by its team, and not a harness or a sandboxed service (the app's
+    /// folders given, `paths::roots`). Those keep a key file in their own folders: a signed build run as a sandbox would else read
+    /// and use the person's own item of the login keychain, which the keychain gives it without a question (Mac pass 2026-12-02).
+    fn keychain_here() -> bool {
+        signed() && crate::paths::roots().is_none()
     }
 
     /// [`signed_by_a_team`], asked once per run.

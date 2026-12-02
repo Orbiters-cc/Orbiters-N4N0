@@ -49,6 +49,21 @@ impl Kind {
 }
 
 /// The folders' names, directly in VRChat's own folder, and what each holds.
+/// Whether VRChat's caches are on this computer: where VRChat runs here, and on a Mac, where it runs under the engine with its
+/// folder in the engine's prefix ([`data_dir`]). Home's card and All tools' tile show where this is true.
+pub const HERE: bool = orbiters_core::osc::VRCHAT_RUNS_HERE || cfg!(target_os = "macos");
+
+/// VRChat's own folder, its caches in it: on a Mac the one in the engine's prefix (`obelisk::vrchat_log_dir`), the game Home
+/// starts; elsewhere the one `paths::vrchat_log_dir` finds. A harness or a test (the app's folders given): the one under them.
+pub fn data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    if orbiters_core::paths::others_folders_in_roots().is_none() {
+        let library = orbiters_core::obelisk::library(&orbiters_core::obelisk::home());
+        return Some(orbiters_core::obelisk::vrchat_log_dir(&library)).filter(|p| p.is_dir());
+    }
+    orbiters_core::paths::vrchat_log_dir()
+}
+
 const FOLDERS: [(&str, Kind); 4] = [
     ("Cache-WindowsPlayer", Kind::WorldsAndAvatars),
     ("TextureCache-WindowsPlayer", Kind::Pictures),
@@ -435,7 +450,7 @@ impl Controller {
         }
         let ctl = self.clone();
         let spawned = std::thread::Builder::new().name("vrchat-cache".into()).spawn(move || {
-            let status = match orbiters_core::paths::vrchat_log_dir() {
+            let status = match data_dir() {
                 None => Status { state: State::Measured, said: Some(tr(NOT_FOUND).to_string()), ..Default::default() },
                 Some(data) => match ask {
                     Ask::Measure => {
@@ -515,6 +530,18 @@ mod tests {
 
     fn never() -> impl FnMut() -> bool {
         || false
+    }
+
+    /// Mac pass (2026-12-02): VRChat runs on a Mac under the engine, its caches in the engine's prefix, so Home's card and All tools'
+    /// tile are there too (they were hidden behind `VRCHAT_RUNS_HERE`, false on a Mac). A test or a harness (the app's folders
+    /// given) reads the VRChat folder under those folders, never the person's own nor the engine's.
+    #[test]
+    fn a_mac_offers_vrchat_s_cache_and_a_test_reads_only_its_own_folder() {
+        assert!(HERE, "Windows, Linux and a Mac all have VRChat's cache on the computer");
+        let roots = orbiters_core::paths::roots().expect("a test's own folders");
+        let own = roots.local_data.join("LocalLow").join("VRChat").join("VRChat");
+        std::fs::create_dir_all(&own).unwrap();
+        assert_eq!(data_dir(), Some(own), "the test's own VRChat folder, never the engine's prefix nor the person's");
     }
 
     /// Only the cache folders are found, and their sizes by kind; cleaning removes what is inside them, keeps each folder and

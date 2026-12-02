@@ -338,13 +338,13 @@ impl Trace {
             return None;
         }
         let [fingers, lifted, momentum, over] = self.phases;
-        let let_go = self.let_go.map_or_else(|| "-".to_string(), |(at, past, speed)| format!("{at:.2} s {past:.1} past at {speed:.0}/s"));
+        let let_go = self.let_go.map_or_else(|| "-".to_string(), |(at, past, speed)| format!("{at:.2} s {past:.1} past at {speed:.0}/s")); // i18n: not shown (a log's line)
         let lost = self.lost.map_or_else(|| "-".to_string(), |at| format!("{at:.2} s"));
         let by = if self.by == Some(By::Drag) { "drag" } else { "trackpad" };
-        let on = self.surface.map_or_else(|| "a list".to_string(), |s| format!("{s:?}"));
-        let home = if stuck { format!("NOT home {:.2} s after the last of it, {past:.1} past, held by {holder:?}", now.saturating_duration_since(heard).as_secs_f32()) } else { format!("home {:.2} s", self.since(now)) };
+        let on = self.surface.map_or_else(|| "a list".to_string(), |s| format!("{s:?}")); // i18n: not shown (a log's line)
+        let home = if stuck { format!("NOT home {:.2} s after the last of it, {past:.1} past, held by {holder:?}", now.saturating_duration_since(heard).as_secs_f32()) } else { format!("home {:.2} s", self.since(now)) }; // i18n: not shown (a log's line)
         let line = format!(
-            "scroll: {by} on {on}, fingers {fingers} lifted {lifted} momentum {momentum} over {over}, moved nothing {}, ends read while the mouse was not ours {}, asked {:.1} units, furthest past {:.1}, let go {let_go}, end never heard {lost}, let home by the last guard {}, {home}",
+            "scroll: {by} on {on}, fingers {fingers} lifted {lifted} momentum {momentum} over {over}, moved nothing {}, ends read while the mouse was not ours {}, asked {:.1} units, furthest past {:.1}, let go {let_go}, end never heard {lost}, let home by the last guard {}, {home}", // i18n: not shown (a log's line)
             self.nothing, self.unheard, self.asked, self.furthest, self.guarded
         ); // i18n: not shown (a log's line)
         *self = Trace { surface: self.surface, ..Trace::default() };
@@ -547,7 +547,7 @@ impl Raw {
 /// NSEventPhase's bits by name, as `vr-test.log` writes a combination: "-" for none.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn phase_name(bits: u32) -> String {
-    const NAMES: [(u32, &str); 6] = [(1, "Began"), (2, "Stationary"), (4, "Changed"), (8, "Ended"), (16, "Cancelled"), (32, "MayBegin")];
+    const NAMES: [(u32, &str); 6] = [(1, "Began"), (2, "Stationary"), (4, "Changed"), (8, "Ended"), (16, "Cancelled"), (32, "MayBegin")]; // i18n: not shown (a log's line)
     let mut named: Vec<String> = NAMES.iter().filter(|(b, _)| bits & b != 0).map(|(_, n)| n.to_string()).collect();
     let rest = bits & !63;
     if rest != 0 {
@@ -646,7 +646,7 @@ impl Intake {
             .iter()
             .map(|(t, n)| match t {
                 Took::By(s) => format!("{s:?} {n}"),
-                Took::Dropped(why) => format!("dropped ({why:?}) {n}"),
+                Took::Dropped(why) => format!("dropped ({why:?}) {n}"), // i18n: not shown (a log's line)
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -655,7 +655,7 @@ impl Intake {
         let options = self.options.iter().map(|(o, n)| format!("{o} {n}")).collect::<Vec<_>>().join(", ");
         let [ours, other, unsaid] = self.over;
         let line = format!(
-            "scroll in: {} precise events over {span:.2} s (phase/momentum: {}), nothing in {}, continuous {} of them, scroll count up to {}, momentum option phase {}, the pointer over ours {ours} another window {other} not said {unsaid}, the last {last_combo}; wheel lines {}; went to: {}; ends handed on from turns the mouse was not ours {}",
+            "scroll in: {} precise events over {span:.2} s (phase/momentum: {}), nothing in {}, continuous {} of them, scroll count up to {}, momentum option phase {}, the pointer over ours {ours} another window {other} not said {unsaid}, the last {last_combo}; wheel lines {}; went to: {}; ends handed on from turns the mouse was not ours {}", // i18n: not shown (a log's line)
             self.events,
             if combos.is_empty() { "-".into() } else { combos },
             self.empty,

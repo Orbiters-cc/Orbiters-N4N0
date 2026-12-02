@@ -857,7 +857,7 @@ impl Client {
             return Err(Failure::Invalid);
         }
         self.authenticated().map_err(|e| Failure::of(e, false))?;
-        let form = Form { fields: vec![("tag", tag.wire().to_string())], file_name: "orbiters.png", mime: "image/png", bytes: png };
+        let form = Form { fields: vec![("tag", tag.wire().to_string())], file_field: "file", file_name: "orbiters.png", mime: "image/png", bytes: png };
         let answer = self.group_call("POST", "/file/image", None, Some(form), Some(leave))?;
         // One of this account's, of the kind asked (the schema requires both): another file's answer settles nothing (J2).
         let made = body_json(&answer).as_ref().and_then(parse_file_detail).ok_or(Failure::Unknown)?;

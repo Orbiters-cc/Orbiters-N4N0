@@ -3056,6 +3056,7 @@ mod tests {
             kind: InviteKind::Invite,
             from_icon: String::new(),
             received_at: 0,
+            photo: None,
             message: String::new(),
             place: Some(Place {
                 world_id: "wrld_00000000-0000-4000-8000-000000000801".into(),

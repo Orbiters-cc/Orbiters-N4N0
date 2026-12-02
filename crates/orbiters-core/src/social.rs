@@ -38,10 +38,21 @@ pub enum Way {
 pub enum Kind {
     /// A boop, with VRChat's emoji id when it had one.
     Boop { emoji: Option<String> },
-    /// An invite to a place (its world's name, its location text `wrld_…:…`), with its message.
-    Invite { world: String, location: String, message: String },
-    /// An invite request, with its message.
-    Request { message: String },
+    /// An invite to a place (its world's name, its location text `wrld_…:…`), with its message, and its picture when it
+    /// carried one: VRChat's address of it (received), or the copy sent, kept on this computer (sent).
+    Invite {
+        world: String,
+        location: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        photo: Option<String>,
+    },
+    /// An invite request, with its message and its picture as for [`Kind::Invite`].
+    Request {
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        photo: Option<String>,
+    },
     /// A friend alert that fired (its words, as the alert said them).
     Alert { text: String },
 }
@@ -227,9 +238,9 @@ pub fn received(state: &LauncherState) -> Vec<(String, Entry)> {
         let kind = match i.kind {
             InviteKind::Invite => {
                 let (world, location) = i.place.as_ref().map_or_else(Default::default, |p| (p.world_name.clone(), format!("{}:{}", p.world_id, p.instance_id)));
-                Kind::Invite { world, location, message: i.message.clone() }
+                Kind::Invite { world, location, message: i.message.clone(), photo: i.photo.clone() }
             }
-            InviteKind::Request => Kind::Request { message: i.message.clone() },
+            InviteKind::Request => Kind::Request { message: i.message.clone(), photo: i.photo.clone() },
         };
         out.push((i.from_id.clone(), Entry { id: i.id.clone(), at: i.received_at, way: Way::In, kind }));
     }
@@ -457,14 +468,14 @@ mod tests {
     #[test]
     fn the_list_s_invites_and_boops_become_their_senders_entries() {
         let mut state = LauncherState::default();
-        state.invites.push(Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place(LOC, "Lounge")), message: "come!".into(), received_at: 5 });
-        state.invites.push(Invite { id: "not_2".into(), kind: InviteKind::Request, from_id: B.into(), from_name: "Kite".into(), from_icon: String::new(), place: None, message: "can I?".into(), received_at: 6 });
+        state.invites.push(Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place(LOC, "Lounge")), message: "come!".into(), received_at: 5, photo: None });
+        state.invites.push(Invite { id: "not_2".into(), kind: InviteKind::Request, from_id: B.into(), from_name: "Kite".into(), from_icon: String::new(), place: None, message: "can I?".into(), received_at: 6, photo: None });
         state.boops.push(Boop { id: "not_3".into(), from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), emoji: Some("default_wave".into()), received_at: 7 });
         let got = received(&state);
         assert_eq!(got.len(), 3);
-        assert!(matches!(&got[0].1.kind, Kind::Invite { world, message, location } if world == "Lounge" && message == "come!" && location.starts_with("wrld_1")));
+        assert!(matches!(&got[0].1.kind, Kind::Invite { world, message, location, .. } if world == "Lounge" && message == "come!" && location.starts_with("wrld_1")));
         assert_eq!(got[1].0, B);
-        assert!(matches!(&got[1].1.kind, Kind::Request { message } if message == "can I?"));
+        assert!(matches!(&got[1].1.kind, Kind::Request { message, photo: None } if message == "can I?"));
         assert!(matches!(&got[2].1.kind, Kind::Boop { emoji: Some(e) } if e == "default_wave"));
         state.friends.push(Friend { id: A.into(), whereabouts: Whereabouts::World(place(LOC, "Lounge")), ..Default::default() });
         state.friends.push(Friend { id: B.into(), whereabouts: Whereabouts::Private, ..Default::default() });

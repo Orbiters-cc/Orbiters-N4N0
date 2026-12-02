@@ -34,7 +34,7 @@ use super::Controller;
 pub use super::groups_ledger::{Answer, By, Closing, Entry, Evidence, Key, Kind, Ledger, Not, State, Stop, Target, Warning};
 use super::groups_ledger::{known_id, FORMAT, SETTLES_AFTER_MS};
 use orbiters_core::groups::{self as g, Action, Actor, ArtSlot, Authority, Beside, Catalogue, FileTag, Group, GroupCard, InventoryFile, Member, Membership, Missing, Part, PermissionInfo, Permit, Post, PostDraft, Role, RoleChange, RoleDraft, RoleEdit, RoleField, Why};
-use orbiters_core::group_events::{CalendarEvent, Events, Month, Told, EVENTS_KEPT};
+use orbiters_core::group_events::{CalendarEvent, Events, Feed, Month, Told, EVENTS_KEPT};
 use orbiters_core::vrchat_api::{Client, GroupFailure, GroupRefusal, GroupFile, GroupInventory, Held, Leave, Members, Posts};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -90,6 +90,9 @@ pub enum Request {
     Posts { group: String, offset: usize },
     /// A page of a group's calendar, whole or a month of it (read only).
     Events { group: String, month: Option<Month>, offset: usize },
+    /// A month of one of VRChat's calendar lists beyond one group's: the account's groups', the followed and the featured
+    /// events (the Events tab, batch 1202). Read only; nothing of it is kept.
+    Calendar { feed: Feed, month: Month, offset: usize },
     /// A group's calendar as the window has it once looked at whole, and what Orbiters says of it, to show at the next start:
     /// nothing is asked of VRChat.
     KeepEvents { group: String, events: Vec<CalendarEvent>, told: Box<Told> },
@@ -792,6 +795,7 @@ impl Controller {
             }
             Request::Posts { group, offset } => self.groups_read(&scope, |c| c.group_posts(&group, offset)).map(Reply::Posts),
             Request::Events { group, month, offset } => self.groups_read(&scope, |c| c.group_events(&group, month, offset)).map(Reply::Events),
+            Request::Calendar { feed, month, offset } => self.groups_read(&scope, |c| c.calendar_feed(feed, month, offset)).map(Reply::Events),
             Request::KeepEvents { group, events, told } => if g::is_group_id(&group) && events.len() <= EVENTS_KEPT && told.fits() { Ok(Reply::Cancelled) } else { Err(Failure::TooLarge) },
             Request::Inventory { tag, offset } => self.groups_read(&scope, |c| c.inventory(tag, offset)).map(Reply::Inventory),
             Request::Picture { url } => self

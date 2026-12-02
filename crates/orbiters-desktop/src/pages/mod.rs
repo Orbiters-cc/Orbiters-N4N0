@@ -10,6 +10,7 @@ pub mod capture;
 pub mod community;
 pub mod community_talk;
 pub mod editor;
+pub mod event_sources;
 pub mod events;
 pub mod experimental;
 pub mod form;

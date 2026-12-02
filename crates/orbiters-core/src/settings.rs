@@ -116,6 +116,16 @@ pub struct Settings {
     pub avatar_gun: AvatarGunSettings,
     /// One Orbiters account, several apps that work as one (contracts `Docs/n4n0-devices.md`, Settings, My devices).
     pub devices: DevicesSettings,
+    /// The Events tab: the sources switched off (batch 1202).
+    pub events: EventsSettings,
+}
+
+/// The Events tab (batch 1202).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EventsSettings {
+    /// The sources switched off in its filter row, by their keys (`orbiters_core::event_sources::Kind::key`).
+    pub sources_off: Vec<String>,
 }
 
 /// This app among the member's devices.
@@ -1035,6 +1045,7 @@ impl Default for Settings {
             launch: crate::vrchat_launch::LaunchSettings::default(),
             avatar_gun: AvatarGunSettings::default(),
             devices: DevicesSettings::default(),
+            events: EventsSettings::default(),
         }
     }
 }

@@ -31,6 +31,8 @@ pub enum Kind {
     SecretService,
     File,
     Memory,
+    /// Android: an AES key of the Android Keystore that never leaves it (the app's own, through JNI).
+    AndroidKeystore,
 }
 
 impl Kind {
@@ -42,11 +44,12 @@ impl Kind {
             Kind::SecretService => "secret-service",
             Kind::File => "file",
             Kind::Memory => "memory",
+            Kind::AndroidKeystore => "android-keystore",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Kind> {
-        [Kind::Dpapi, Kind::Keychain, Kind::SecretService, Kind::File, Kind::Memory].into_iter().find(|k| k.name() == name.trim())
+        [Kind::Dpapi, Kind::Keychain, Kind::SecretService, Kind::File, Kind::Memory, Kind::AndroidKeystore].into_iter().find(|k| k.name() == name.trim())
     }
 }
 
@@ -375,7 +378,12 @@ pub mod files {
             }
             drop(f);
             // SAFETY: as above.
+            #[cfg(not(target_os = "android"))]
             let linked = unsafe { libc::linkat(d.as_raw_fd(), tmp.as_ptr(), d.as_raw_fd(), name.as_ptr(), 0) };
+            // Android's SELinux refuses hard links in an app's own files (`avc: denied { link }`): the whole temporary file is
+            // moved to the name by a rename that refuses an existing one instead — the same "only where nothing is".
+            #[cfg(target_os = "android")]
+            let linked = renameat_noreplace(d.as_raw_fd(), &tmp, d.as_raw_fd(), &name);
             let linked = if linked == 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
             unlink();
             linked?;
@@ -385,14 +393,24 @@ pub mod files {
         Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free temporary name")) // i18n: not shown (the log)
     }
 
-    /// Moves `from` to `to` only where nothing is (one system operation that refuses an existing name: Linux
+    /// `renameat2(RENAME_NOREPLACE)` on Android, through the system call (bionic has the function only from API 30, the app
+    /// runs from 29; the kernel has it since 3.15).
+    #[cfg(target_os = "android")]
+    pub fn renameat_noreplace(from_dir: libc::c_int, from: &std::ffi::CStr, to_dir: libc::c_int, to: &std::ffi::CStr) -> libc::c_int {
+        // SAFETY: valid descriptors (or AT_FDCWD) and NUL-terminated names that live for the call.
+        unsafe { libc::syscall(libc::SYS_renameat2, from_dir, from.as_ptr(), to_dir, to.as_ptr(), libc::RENAME_NOREPLACE) as libc::c_int }
+    }
+
+    /// Moves `from` to `to` only where nothing is (one system operation that refuses an existing name: Linux and Android
     /// `renameat2(RENAME_NOREPLACE)`, macOS `renamex_np(RENAME_EXCL)`, Windows `MoveFileExW` without replacing). No fallback.
     pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
         {
             use std::os::unix::ffi::OsStrExt as _;
             let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::other("a path with NUL")); // i18n: not shown (the log)
             let (f, t) = (c(from)?, c(to)?);
+            #[cfg(target_os = "android")]
+            let r = renameat_noreplace(libc::AT_FDCWD, &f, libc::AT_FDCWD, &t);
             #[cfg(target_os = "linux")]
             // SAFETY: two NUL-terminated paths.
             let r = unsafe { libc::renameat2(libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) };
@@ -413,7 +431,7 @@ pub mod files {
             unsafe { windows::Win32::Storage::FileSystem::MoveFileExW(windows::core::PCWSTR(f.as_ptr()), windows::core::PCWSTR(t.as_ptr()), windows::Win32::Storage::FileSystem::MOVE_FILE_FLAGS(0)) }
                 .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android", windows)))]
         {
             let _ = (from, to);
             Err(io::Error::new(io::ErrorKind::Unsupported, "no rename that refuses an existing name here")) // i18n: not shown (the log)

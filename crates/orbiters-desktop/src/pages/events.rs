@@ -1830,9 +1830,10 @@ impl State {
     }
 }
 
-/// Screenshots: a light grey picture with a gold ring, as a pale event cover (written once to the temporary folder).
+/// Screenshots: a light grey picture with a gold ring, as a pale event cover (written once to this process's stand-ins folder:
+/// several screenshot runs at once never share one file).
 fn light_cover() -> Option<Picture> {
-    let path = std::env::temp_dir().join("orbiters-screenshots").join("event-cover-light.png");
+    let path = orbiters_core::paths::stand_ins().join("event-cover-light.png");
     if !path.exists() {
         std::fs::create_dir_all(path.parent()?).ok()?;
         let img = image::RgbImage::from_fn(1280, 720, |x, y| {

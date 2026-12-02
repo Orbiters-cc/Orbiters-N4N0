@@ -1236,32 +1236,8 @@ pub fn decode_avatar(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((image.width(), image.height(), image.into_raw()))
 }
 
-/// `dir`'s files down to `files` and `bytes`, the oldest written first out (a folder of pictures that would otherwise
-/// only grow). Returns how many went.
-pub fn trim_folder(dir: &Path, files: usize, bytes: u64) -> usize {
-    let Ok(read) = std::fs::read_dir(dir) else { return 0 };
-    let mut all: Vec<(std::time::SystemTime, u64, PathBuf)> = read
-        .flatten()
-        .filter_map(|e| {
-            let m = e.metadata().ok()?;
-            m.is_file().then(|| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), e.path()))
-        })
-        .collect();
-    all.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
-    let mut total: u64 = all.iter().map(|f| f.1).sum();
-    let (mut count, mut gone) = (all.len(), 0);
-    for (_, len, path) in all {
-        if count <= files && total <= bytes {
-            break;
-        }
-        if std::fs::remove_file(&path).is_ok() {
-            gone += 1;
-        }
-        count -= 1;
-        total = total.saturating_sub(len);
-    }
-    gone
-}
+/// (Below both the service and the surfaces, which trim their folders alike: `layers`.)
+pub use orbiters_core::trim_folder;
 
 /// Every so many avatar pictures written, their folder is trimmed (on the loader thread that wrote).
 fn trim_avatars_now_and_then() {

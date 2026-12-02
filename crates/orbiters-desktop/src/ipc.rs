@@ -43,10 +43,18 @@ pub enum SocialCommand {
     History { person: String },
     /// The history put away.
     CloseHistory,
-    /// Whether reporting messages is open to this member (asked at most every ten minutes).
-    ReportsOpen,
-    /// A report the person confirmed (batch 1201 D round 3): sent to Orbiters' moderation pipeline.
-    Report { report: crate::parts::social::MessageReport },
+    /// Whether reporting messages is open to this member (asked at most every ten minutes), for the Orbiters identity's
+    /// `epoch` the surface showed.
+    ReportsOpen {
+        #[serde(default)]
+        epoch: u64,
+    },
+    /// A report the person confirmed (batch 1201 D round 3): sent to Orbiters' moderation pipeline as the member of `epoch`.
+    Report {
+        report: crate::parts::social::MessageReport,
+        #[serde(default)]
+        epoch: u64,
+    },
 }
 
 /// Which kind of process is talking.

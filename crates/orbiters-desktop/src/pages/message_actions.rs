@@ -69,14 +69,14 @@ pub fn copy_button(ui: &mut Ui, key: u64, text: &str, at: Rect, shown: bool) -> 
 
 /// Asks the service whether Orbiters takes reports from this member, at most once a minute from this window (the service
 /// asks Orbiters at most every ten minutes).
-pub fn ask_open(ctx: &egui::Context, ctl: &crate::backend::Ctl) {
+pub fn ask_open(ctx: &egui::Context, ctl: &crate::backend::Ctl, epoch: u64) {
     let id = Id::unique("message-reports-asked");
     let now = anim::time(ctx);
     if ctx.data(|d| d.get_temp::<f64>(id)).is_some_and(|t| now - t < 60.0) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(id, now));
-    ctl.social(SocialCommand::ReportsOpen);
+    ctl.social(SocialCommand::ReportsOpen { epoch });
 }
 
 /// A stable number for a message's key (its copy button's id).
@@ -114,7 +114,8 @@ pub fn menu(ui: &Ui, response: &Response, snap: &crate::state::Snapshot, m: &Mes
     fn item(p: &Pick) -> popup::Item<'_> {
         match p {
             Pick::Copy => popup::Item::new(tr("Copy")).icon(icons::COPY),
-            Pick::Report => popup::Item::new(tr("Report…")).icon(icons::SHIELD_WARNING).danger(),
+            // Not destructive: it opens the report's dialog, whose own Send report sends (and nothing is lost by it).
+            Pick::Report => popup::Item::new(tr("Report…")).icon(icons::SHIELD_WARNING),
             Pick::Reported => popup::Item::new(tr("Reported")).icon(icons::CHECK).disabled(),
         }
     }
@@ -227,7 +228,8 @@ pub fn show(ctx: &egui::Context, ctl: &crate::backend::Ctl, snap: &crate::state:
     });
     if send {
         if let Some(reason) = open.reason {
-            ctl.social(SocialCommand::Report { report: confirmed(&open.message, reason, &open.note, open.include) });
+            // As the member this window shows (the service sends it only while that member is signed in).
+            ctl.social(SocialCommand::Report { report: confirmed(&open.message, reason, &open.note, open.include), epoch: snap.n4n0.account_epoch });
         }
         dialog::close(ctx, id);
     }

@@ -481,6 +481,8 @@ impl App {
             if let Some(handoff) = self.chat.take_handoff() {
                 self.chat_handoff(&ctx, handoff, now);
             }
+            // A message's report dialog (Social's bubbles, N4N0's chat): over everything while it is up.
+            pages::message_actions::show(&ctx, &self.ctl, &snap);
         }
         self.toasts.show(&ctx);
         // "Talk with N4N0?": the wake word heard during a call.

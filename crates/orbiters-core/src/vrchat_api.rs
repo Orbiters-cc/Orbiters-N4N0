@@ -930,6 +930,8 @@ impl<T> Held for T {}
 /// A form of text fields and one file, as `POST /file/image` takes it.
 struct Form {
     fields: Vec<(&'static str, String)>,
+    /// The file's field: `file` for `/file/image`, `image` for a photo invite.
+    file_field: &'static str,
     file_name: &'static str,
     mime: &'static str,
     bytes: Vec<u8>,
@@ -949,7 +951,7 @@ impl Form {
         for (name, value) in &self.fields {
             body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
         }
-        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n", self.file_name, self.mime).as_bytes());
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n", self.file_field, self.file_name, self.mime).as_bytes());
         body.extend_from_slice(&self.bytes);
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
         (boundary, body)

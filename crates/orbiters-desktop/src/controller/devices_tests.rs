@@ -291,7 +291,7 @@ fn two(srv: &MemServer) -> (Dev, Dev) {
 }
 
 fn invite(id: &str) -> Invite {
-    Invite { id: id.into(), kind: InviteKind::Invite, from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), place: None, message: "come".into(), received_at: 100 }
+    Invite { id: id.into(), kind: InviteKind::Invite, from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), place: None, message: "come".into(), received_at: 100, photo: None }
 }
 
 #[test]

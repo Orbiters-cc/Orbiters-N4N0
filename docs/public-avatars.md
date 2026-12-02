@@ -83,3 +83,15 @@ platform, PC when none).
   (VRCNext keeps no history of avatars worn). Read only, on this computer; the search covers these names too.
 - The grid runs to the window's foot (the "blank cutout" under its last row, round 4); a list read empty with nothing to
   say takes no room.
+
+## Round 5 (2026-12-02): shown at once, from one cache
+
+- One cache in the service (`controller/avatar_cache.rs`) answers the window and the menus alike: every list and each
+  avatar's details, one small file each in the app's cache folder (`public-avatars/`), read when first asked for.
+- Shown at once when kept; past its fresh time (lists minutes, details hours) it is still shown at once and asked again
+  behind it, swapped in without moving what is in view (`public_avatars::merge_stable`). Kept 400 days: the bound is its
+  weight, 64 MB / 20,000 files for lists and details, 500 MB / 10,000 files for the avatars' pictures (oldest written out
+  first). Details for the avatar picked, and prefetched for the two after it and the one before.
+- Cleaning surfaces measure and empty it on its own (`avatar_cache::measure`, `avatar_cache::empty`,
+  `Controller::empty_avatar_cache`); never part of a quick clean, since the next search would no longer be instant.
+- Favourites: one request of the service for all lists (`Request::FavoriteAvatars`) instead of one per list from the page.

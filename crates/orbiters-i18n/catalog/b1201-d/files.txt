@@ -4,3 +4,6 @@ crates/orbiters-core/src/social.rs
 crates/orbiters-desktop/src/controller/social.rs
 crates/orbiters-desktop/src/pages/social.rs
 crates/orbiters-desktop/src/overlay/orbit/panels/social_sheet.rs
+crates/orbiters-desktop/src/pages/message_actions.rs
+crates/orbiters-desktop/src/pages/social_composer.rs
+crates/orbiters-desktop/src/controller/invite_picture.rs

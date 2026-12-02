@@ -2440,7 +2440,7 @@ impl Controller {
         let generation = self.vrchat_login.lock().unwrap().generation;
         self.finish_vrchat(generation, &(api.url(""), token), &stamp, result, None);
     }
-    pub(super) fn test_vrchat(&self, replies: Vec<(u16, serde_json::Value)>) -> (Arc<ClientLock>, Arc<Mutex<Vec<(String, String)>>>) {
+    pub(crate) fn test_vrchat(&self, replies: Vec<(u16, serde_json::Value)>) -> (Arc<ClientLock>, Arc<Mutex<Vec<(String, String)>>>) {
         self.test_vrchat_as("usr_test", replies)
     }
     /// [`Self::test_vrchat`] signed in as `user`.

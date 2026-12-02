@@ -26,6 +26,8 @@ pub mod mic;
 pub mod mic_grid;
 pub mod n4n0;
 pub mod social;
+pub mod social_composer;
+pub mod message_actions;
 mod perf_card;
 pub mod network;
 pub mod projects;

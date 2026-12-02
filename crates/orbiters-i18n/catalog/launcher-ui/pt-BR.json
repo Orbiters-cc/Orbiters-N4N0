@@ -139,5 +139,11 @@
   "{name} was not joined: VRChat did not start, or closed too soon.": "{name} não foi acessado: o VRChat não iniciou ou fechou antes.",
   "{name} was not joined: {reason}": "{name} não foi acessado: {reason}",
   "{name} was not joined: another VRChat start came in its place.": "{name} não foi acessado: outra inicialização do VRChat veio no lugar.",
-  "× takes it off this list: VRChat keeps its sign-in.": "× tira-o desta lista: o VRChat mantém o login dele."
+  "× takes it off this list: VRChat keeps its sign-in.": "× tira-o desta lista: o VRChat mantém o login dele.",
+  "VRChat is opening its first world: joining {name} as soon as it is in…": "O VRChat está abrindo o primeiro mundo: ele entra em {name} assim que estiver dentro…",
+  "Joining {name}…": "Entrando em {name}…",
+  "{name} was not joined: VRChat went to {other} instead.": "Não deu para entrar em {name}: o VRChat foi para {other} no lugar.",
+  "{name} was not joined: VRChat ignored it while it was loading a world. Press Try again.": "Não deu para entrar em {name}: o VRChat ignorou o pedido enquanto carregava um mundo. Toque em Tentar de novo.",
+  "{name} was not joined: VRChat could not open this instance ({reason}). It may have closed, be full or need an invite.": "Não deu para entrar em {name}: o VRChat não conseguiu abrir esta instância ({reason}). Ela pode ter fechado, estar cheia ou exigir convite.",
+  "{name} was not joined: VRChat did not go there. The instance may have closed or be full, or VRChat may be asking you to confirm.": "Não deu para entrar em {name}: o VRChat não foi para lá. A instância pode ter fechado ou estar cheia, ou o VRChat pode estar pedindo sua confirmação."
 }

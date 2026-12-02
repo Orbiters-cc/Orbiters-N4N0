@@ -4,6 +4,12 @@
 //! does not hold; it fires the moment it holds while armed, once (then it is gone) or every time (armed again once the
 //! condition stops holding). Armed is kept with it, so a condition that came true while the app was closed fires when the
 //! list comes back.
+//!
+//! Batch 1201 C round 3 (Enzo: "do 'Notify when ..' and then let the user choose a status type and / or for the status text to
+//! 'contains ..' a certain string"): a watch waits for a state ([`When`], or [`When::Any`] for none), and/or for the friend's
+//! status text to contain the owner's words (case-insensitive, trimmed); both set, both must hold. A watch can be switched off
+//! without being deleted. The friend's status text is other people's words: it is only compared, never said or given to the
+//! assistant from here.
 
 use orbiters_core::launcher::{Friend, Presence, Status, Whereabouts};
 use orbiters_i18n::{tr, tr_ctx};
@@ -31,6 +37,8 @@ pub enum When {
     Public,
     /// In the owner's own instance.
     WithMe,
+    /// No state asked for: only the status text's words ([`Watch::contains`]) are.
+    Any,
 }
 
 impl When {
@@ -47,6 +55,7 @@ impl When {
             When::InWorld => "in_world",
             When::Public => "public",
             When::WithMe => "with_me",
+            When::Any => "any",
         }
     }
 
@@ -63,6 +72,7 @@ impl When {
             "in_world" | "joinable" | "in_a_world" => When::InWorld,
             "public" => When::Public,
             "with_me" | "my_instance" => When::WithMe,
+            "any" | "any_state" | "none" => When::Any,
             _ => return None,
         })
     }
@@ -84,6 +94,7 @@ impl When {
             When::InWorld => place.is_some(),
             When::Public => place.is_some_and(|p| p.access == orbiters_core::launcher::InstanceAccess::Public),
             When::WithMe => place.zip(mine).is_some_and(|(p, m)| format!("{}:{}", p.world_id, p.instance_id) == m),
+            When::Any => true,
         }
     }
 
@@ -100,6 +111,7 @@ impl When {
             When::InWorld => tr!("{name} is in a world you can join or ask about", name = name),
             When::Public => tr!("{name} is in a public instance", name = name),
             When::WithMe => tr!("{name} is in your instance", name = name),
+            When::Any => tr!("{name}'s status changed", name = name),
         }
     }
 
@@ -115,8 +127,27 @@ impl When {
             When::InWorld => tr("When in a world you can join").into(),
             When::Public => tr("When in a public instance").into(),
             When::WithMe => tr("When in your instance").into(),
+            When::Any => tr("When the status changes").into(),
         }
     }
+}
+
+/// The owner's words a status text is to contain: trimmed, inner spaces made one, at most [`CONTAINS_MOST`] characters; none
+/// when empty.
+pub fn cleaned_contains(text: &str) -> Option<String> {
+    let words: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words: String = words.chars().filter(|c| !c.is_control()).take(CONTAINS_MOST).collect();
+    (!words.is_empty()).then_some(words)
+}
+
+/// The most a status text's words to wait for may hold (VRChat's status texts hold 32).
+pub const CONTAINS_MOST: usize = 64;
+
+/// Whether the status text `status` (the friend's own, other people's words: only compared here) contains `words`, ignoring case
+/// and the spaces around.
+pub fn status_contains(status: &str, words: &str) -> bool {
+    let words = words.trim().to_lowercase();
+    !words.is_empty() && status.to_lowercase().contains(&words)
 }
 
 /// One friend alert.
@@ -138,6 +169,51 @@ pub struct Watch {
     /// Times it fired.
     #[serde(default)]
     pub fired: u32,
+    /// Words the friend's status text must contain too (none: any status text).
+    #[serde(default)]
+    pub contains: Option<String>,
+    /// Switched on: it fires. Off, it waits on the list, kept, until switched on again.
+    #[serde(default = "on")]
+    pub on: bool,
+}
+
+fn on() -> bool {
+    true
+}
+
+impl Watch {
+    /// Whether what it waits for holds for `friend`: its state, and its status text's words when it has some.
+    pub fn holds(&self, friend: &Friend, mine: Option<&str>) -> bool {
+        self.when.holds(friend, mine) && self.contains.as_deref().is_none_or(|words| status_contains(&friend.status_text, words))
+    }
+
+    /// Whether it asks for anything at all (a state, or words): a watch of [`When::Any`] with no words is never kept.
+    pub fn asks_something(&self) -> bool {
+        self.when != When::Any || self.contains.is_some()
+    }
+
+    /// The alert's words, of `name`.
+    pub fn says(&self, name: &str) -> String {
+        says(self.when, self.contains.as_deref(), name)
+    }
+
+    /// Its line on the list ("When in blue (Join me) and the status says “gaming”").
+    pub fn waits(&self) -> String {
+        match (self.when, self.contains.as_deref()) {
+            (When::Any, Some(words)) => tr!("When the status says “{words}”", words = words),
+            (when, Some(words)) => tr!("{state} and the status says “{words}”", state = when.waits(), words = words),
+            (when, None) => when.waits(),
+        }
+    }
+}
+
+/// An alert's words: of `name`, for `when` and the status text's words `contains`.
+pub fn says(when: When, contains: Option<&str>, name: &str) -> String {
+    match (when, contains) {
+        (When::Any, Some(words)) => tr!("{name}'s status says “{words}”", name = name, words = words),
+        (when, Some(words)) => tr!("{alert} · the status says “{words}”", alert = when.says(name), words = words),
+        (when, None) => when.says(name),
+    }
 }
 
 /// A watch that fired: the friend's name now, and what holds.
@@ -147,6 +223,14 @@ pub struct Fired {
     pub friend: String,
     pub name: String,
     pub when: When,
+    pub contains: Option<String>,
+}
+
+impl Fired {
+    /// What the alert says.
+    pub fn says(&self) -> String {
+        says(self.when, self.contains.as_deref(), &self.name)
+    }
 }
 
 /// Looks at `watches` against the friends list of `account` on show (`friends`), the owner at `mine`: those whose
@@ -156,12 +240,13 @@ pub fn observe(watches: &mut Vec<Watch>, account: &str, friends: &[Friend], mine
     let mut fired = Vec::new();
     let mut changed = false;
     watches.retain_mut(|w| {
-        if w.account != account {
+        // Switched off: kept as it is, and nothing fires.
+        if w.account != account || !w.on {
             return true;
         }
         // Not on the list (no longer a friend, or the list is only part-read): nothing is said of them.
         let Some(f) = friends.iter().find(|f| f.id == w.friend) else { return true };
-        let holds = w.when.holds(f, mine);
+        let holds = w.holds(f, mine);
         if !holds {
             changed |= !w.armed;
             w.armed = true;
@@ -170,7 +255,7 @@ pub fn observe(watches: &mut Vec<Watch>, account: &str, friends: &[Friend], mine
         if !w.armed {
             return true;
         }
-        fired.push(Fired { watch: w.id, friend: w.friend.clone(), name: f.name.clone(), when: w.when });
+        fired.push(Fired { watch: w.id, friend: w.friend.clone(), name: f.name.clone(), when: w.when, contains: w.contains.clone() });
         changed = true;
         w.fired += 1;
         w.armed = false;
@@ -192,7 +277,7 @@ mod tests {
     }
 
     fn watch(when: When, every: bool) -> Watch {
-        Watch { id: 1, account: "usr_me".into(), friend: "usr_kira".into(), name: "Kira".into(), when, every, made_at: 0, armed: true, fired: 0 }
+        Watch { id: 1, account: "usr_me".into(), friend: "usr_kira".into(), name: "Kira".into(), when, every, made_at: 0, armed: true, fired: 0, contains: None, on: true }
     }
 
     #[test]
@@ -203,11 +288,44 @@ mod tests {
         assert_eq!(observe(&mut watches, "usr_me", std::slice::from_ref(&orange), None), (false, vec![]));
         let (changed, fired) = observe(&mut watches, "usr_me", std::slice::from_ref(&blue), None);
         assert!(changed);
-        assert_eq!(fired, vec![Fired { watch: 1, friend: "usr_kira".into(), name: "Kira".into(), when: When::JoinMe }]);
+        assert_eq!(fired, vec![Fired { watch: 1, friend: "usr_kira".into(), name: "Kira".into(), when: When::JoinMe, contains: None }]);
         assert!(watches.is_empty(), "once: gone");
         // Another account's list says nothing of it.
         let mut watches = vec![watch(When::JoinMe, false)];
         assert!(observe(&mut watches, "usr_other", &[blue], None).1.is_empty());
+    }
+
+    /// Round 3: the status text's words, alone or with a state (both must hold), ignoring case and spaces; a watch switched off
+    /// fires nothing and stays; a file of before (no words, no switch) reads as on with no words.
+    #[test]
+    fn status_words_and_states_together_and_a_switch() {
+        let with_text = |status: Status, text: &str| Friend { status_text: text.into(), ..friend(status, Presence::InGame, Whereabouts::Private) };
+        let mut words = Watch { contains: cleaned_contains("  Gaming  "), ..watch(When::Any, true) };
+        assert_eq!(words.contains.as_deref(), Some("Gaming"));
+        assert!(!words.holds(&with_text(Status::Active, "chilling"), None));
+        assert!(words.holds(&with_text(Status::Active, "late night GAMING session"), None));
+        let both = Watch { contains: Some("gaming".into()), ..watch(When::JoinMe, true) };
+        assert!(!both.holds(&with_text(Status::AskMe, "gaming"), None), "the state too");
+        assert!(both.holds(&with_text(Status::JoinMe, "Gaming!"), None));
+        // Off: nothing fires, kept; on again, it fires.
+        words.on = false;
+        let mut list = vec![words.clone()];
+        let gaming = with_text(Status::Active, "gaming");
+        assert_eq!(observe(&mut list, "usr_me", std::slice::from_ref(&gaming), None), (false, vec![]));
+        assert_eq!(list.len(), 1);
+        list[0].on = true;
+        let fired = observe(&mut list, "usr_me", &[gaming], None).1;
+        assert_eq!(fired.len(), 1);
+        assert!(fired[0].says().contains("Gaming") && fired[0].says().contains("Kira"), "{}", fired[0].says());
+        assert!(!Watch { contains: None, ..watch(When::Any, false) }.asks_something());
+        assert_eq!(cleaned_contains("   "), None);
+        // Before round 3: no words, no switch.
+        let old: Watch = serde_json::from_str(r#"{"id":1,"account":"usr_me","friend":"usr_kira","name":"Kira","when":"join_me","every":false,"made_at":0,"armed":true}"#).unwrap();
+        assert!(old.on && old.contains.is_none());
+        for language in orbiters_i18n::Language::TRANSLATED {
+            let line = orbiters_i18n::in_language(language, || both.waits());
+            assert!(line.contains("gaming") && line != both.waits(), "{language:?}: {line}");
+        }
     }
 
     #[test]

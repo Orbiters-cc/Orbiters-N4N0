@@ -360,7 +360,7 @@ fn an_invite_received_on_one_shows_on_the_other_and_a_hide_on_either_hides_it_on
 fn the_friend_alerts_are_one_list_and_nothing_is_written_back() {
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
-    let watch = Watch { id: 7, account: ACCOUNT.into(), friend: "usr_friend".into(), name: "Moss".into(), when: When::JoinMe, every: false, made_at: 1_700_000_000, armed: true, fired: 0 };
+    let watch = Watch { id: 7, account: ACCOUNT.into(), friend: "usr_friend".into(), name: "Moss".into(), when: When::JoinMe, every: false, made_at: 1_700_000_000, armed: true, fired: 0, contains: None, on: true };
     a.ctl.update(|s| s.friend_watch.watches = vec![watch.clone()]);
     a.ctl.devices_watches(&[watch.clone()], a.ctl.devices_stamp());
     a.pump();
@@ -499,7 +499,7 @@ fn an_actor_that_is_not_the_current_one_any_more_changes_nothing_outside_itself(
 }
 
 fn watch(friend: &str, made_at: u64) -> Watch {
-    Watch { id: 7, account: ACCOUNT.into(), friend: friend.into(), name: "Moss".into(), when: When::JoinMe, every: false, made_at, armed: true, fired: 0 }
+    Watch { id: 7, account: ACCOUNT.into(), friend: friend.into(), name: "Moss".into(), when: When::JoinMe, every: false, made_at, armed: true, fired: 0, contains: None, on: true }
 }
 
 /// Waits (at most 10 s) until `done` holds.

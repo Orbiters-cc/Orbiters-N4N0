@@ -2892,6 +2892,19 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
     let ctl = Controller::new(sc.snapshot.settings.clone());
     vrchat_kept::member(&ctl, sc);
     ctl.set_snapshot(sc.snapshot.clone());
+    // Batch 1201 C round 3: the scene's alerts kept the way the friend menu keeps them (the service's own path, its file included).
+    if sc.name.starts_with("launcher-b1201c3") {
+        use crate::controller::friend_watch::Command;
+        for w in &sc.snapshot.friend_watch.watches {
+            ctl.friend_watch_command(Command::Watch { friend: w.friend.clone(), when: w.when, contains: w.contains.clone(), every: w.every });
+        }
+        let kept: Vec<(u64, bool)> = ctl.view().friend_watch.watches.iter().map(|w| (w.id, w.contains.as_deref() == Some("late"))).collect();
+        for (id, off) in kept {
+            if off {
+                ctl.friend_watch_command(Command::Switch { id, on: false });
+            }
+        }
+    }
     let backend: Ctl = std::sync::Arc::new(Local::new(ctl.clone()));
     let mut world_opened = false;
     let mut share_staged = false;
@@ -4278,7 +4291,7 @@ fn with_friend_alerts(snap: &Snapshot) -> Snapshot {
         friend("usr_0a1b2c3d-0000-4000-8000-0000000000a3", "Juniper Vale", Status::Active, Presence::Website, Whereabouts::Website),
     ]
     .into();
-    let watch = |id: u64, account: &str, friend: &str, name: &str, when, every| Watch { id, account: account.into(), friend: friend.into(), name: name.into(), when, every, made_at: 0, armed: true, fired: 0 };
+    let watch = |id: u64, account: &str, friend: &str, name: &str, when, every| Watch { id, account: account.into(), friend: friend.into(), name: name.into(), when, every, made_at: 0, armed: true, fired: 0, contains: None, on: true };
     s.friend_watch.watches = vec![
         watch(1, me, "usr_0a1b2c3d-0000-4000-8000-0000000000a1", "Pebble", When::JoinMe, false),
         watch(2, me, "usr_0a1b2c3d-0000-4000-8000-0000000000a2", "Moss", When::Online, true),

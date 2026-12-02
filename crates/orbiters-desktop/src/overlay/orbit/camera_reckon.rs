@@ -1257,7 +1257,7 @@ impl Resync {
 
     fn put(&mut self, reckon: &mut Reckon, held: Option<usize>, truth: Matrix34, hand: Option<Matrix34>, by: f32) -> Resynced {
         let at = self.turns.back().map(|t| t.at).unwrap_or_else(std::time::Instant::now);
-        self.note(at, match held { None => "put lying", Some(0) => "put left", _ => "put right" }, by);
+        self.note(at, match held { None => "put lying", Some(0) => "put left", _ => "put right" }, by); // i18n: not shown (a replay's log)
         reckon.put(held, truth, hand);
         self.bad = 0;
         self.recent.clear();

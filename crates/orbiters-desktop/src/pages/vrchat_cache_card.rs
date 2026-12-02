@@ -48,14 +48,15 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
         ui.add_space(6.0);
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
         let busy = matches!(status.state, State::Measuring | State::Cleaning);
-        let can = !busy && !running && total > 0;
+        // Only a finished measure is confirmed: what is cleaned is exactly what it found (review 2, C01).
+        let can = !busy && !running && total > 0 && status.plan != 0;
         if confirm && can {
             // The second press: what goes, said on the button itself.
             let words = tr!("Clean {size}", size = bytes_said(total));
             let yes = Button::new(&words).icon(icons::TRASH).variant(Variant::Danger).size(Size::Sm).id_salt("home-vrchat-cache-yes");
             let w = yes.desired_width(ui);
             if yes.show_at(ui, Rect::from_min_size(pos2(row.right() - w, row.top()), vec2(w, 32.0))).clicked() {
-                cx.ctl.vrchat_cache(Ask::Clean);
+                cx.ctl.vrchat_cache(Ask::Clean { plan: status.plan });
                 confirm = false;
             }
             let no = Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).id_salt("home-vrchat-cache-no");

@@ -41,5 +41,9 @@
   "Clean VRChat's cache": "VRChatのキャッシュを削除",
   "Shows what goes, then asks once more": "削除するものを表示し、もう一度確認します",
   "tile\u0004VRChat cache": "VRChatキャッシュ",
-  "tile\u0004Press again": "もう一度押す"
+  "tile\u0004Press again": "もう一度押す",
+  "VRChat started: cleaning stopped after {size}. The rest stays.": "VRChatが起動したため、{size}で削除を中止しました。残りはそのままです。",
+  "VRChat's cache folders changed since they were measured: nothing was removed. Measured again.": "測定後にVRChatのキャッシュフォルダーが変わりました。何も削除していません。もう一度測定しました。",
+  "VRChat keeps its worlds and avatars in another folder (its config.json): only VRChat's own Clear Cache empties that one.": "VRChatはワールドとアバターを別のフォルダー（config.json）に保存しています。そのフォルダーはVRChat自身のキャッシュ削除でのみ空にできます。",
+  "Quit everything could not start. Try again.": "「すべて終了」を開始できませんでした。もう一度お試しください。"
 }

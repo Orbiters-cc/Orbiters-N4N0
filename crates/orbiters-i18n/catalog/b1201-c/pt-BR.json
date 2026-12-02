@@ -41,5 +41,9 @@
   "Clean VRChat's cache": "Limpar o cache do VRChat",
   "Shows what goes, then asks once more": "Mostra o que sai e pergunta mais uma vez",
   "tile\u0004VRChat cache": "Cache do VRChat",
-  "tile\u0004Press again": "Pressione de novo"
+  "tile\u0004Press again": "Pressione de novo",
+  "VRChat started: cleaning stopped after {size}. The rest stays.": "O VRChat iniciou: limpeza parada após {size}. O resto fica.",
+  "VRChat's cache folders changed since they were measured: nothing was removed. Measured again.": "As pastas de cache do VRChat mudaram desde a medição: nada foi removido. Medido de novo.",
+  "VRChat keeps its worlds and avatars in another folder (its config.json): only VRChat's own Clear Cache empties that one.": "O VRChat guarda mundos e avatares em outra pasta (seu config.json): só o Limpar cache do próprio VRChat a esvazia.",
+  "Quit everything could not start. Try again.": "Sair de tudo não pôde começar. Tente de novo."
 }

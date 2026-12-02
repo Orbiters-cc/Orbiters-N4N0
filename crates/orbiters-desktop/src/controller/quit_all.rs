@@ -3,11 +3,19 @@
 //! way its own window's close does (Windows' close message to its windows: VRChat saves and quits as from its menu), it is
 //! waited for, then SteamVR is asked the same way (its status window's close quits SteamVR). Nothing is ever killed: a
 //! program that does not close in time is left running, and the person is told which.
+//!
+//! Every process acted on is the one identified at the confirmation (review 2, C03): its number, when it started and its
+//! program's path, all three checked again right before each close is asked; a window is asked only if that very process owns
+//! it at that moment. VRChat is `VRChat.exe` in a folder named VRChat; SteamVR's window is `vrmonitor.exe` in SteamVR's
+//! folders, and its server (`vrserver.exe`, never asked, only waited for) too. A number Windows has given to another program
+//! meanwhile is not that process: nothing is asked of it. SteamVR is not looked for again after VRChat closes: a session
+//! started meanwhile is not this one.
 
 use super::{Controller, Shared};
 use orbiters_core::app_log::OrLog as _;
 use orbiters_i18n::{mark, tr};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How long VRChat and then SteamVR are given to close.
@@ -34,6 +42,7 @@ pub const VRCHAT_STAYED: &str = mark("VRChat did not close: SteamVR was left run
 pub const STEAMVR_STAYED: &str = mark("VRChat closed, but SteamVR did not: close it from its own window.");
 pub const DONE: &str = mark("VRChat and SteamVR closed.");
 pub const NOTHING: &str = mark("Neither VRChat nor SteamVR was running.");
+pub const NOT_STARTED: &str = mark("Quit everything could not start. Try again.");
 
 /// What it came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,25 +64,65 @@ impl Outcome {
     }
 }
 
+/// A process as identified: its number, when it started (the system's seconds), its program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Proc {
+    pub pid: u32,
+    pub started: u64,
+    pub exe: PathBuf,
+}
+
+/// The processes Quit everything acts on, identified at the confirmation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Targets {
+    pub vrchat: Vec<Proc>,
+    /// SteamVR's status window's program: the one asked to close.
+    pub monitor: Vec<Proc>,
+    /// SteamVR's server: waited for, never asked.
+    pub server: Vec<Proc>,
+}
+
+fn named(exe: &Path, file: &str) -> bool {
+    exe.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(file))
+}
+
+fn under(exe: &Path, folder: &str) -> bool {
+    exe.components().any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(folder))
+}
+
+/// VRChat's and SteamVR's processes among `all`, by their programs: `VRChat.exe` in a folder named VRChat; `vrmonitor.exe`
+/// and `vrserver.exe` under a SteamVR folder. A process whose program could not be read is none of them.
+pub fn targets(all: &[Proc]) -> Targets {
+    let pick = |f: &dyn Fn(&Proc) -> bool| all.iter().filter(|p| f(p)).cloned().collect::<Vec<_>>();
+    Targets {
+        vrchat: pick(&|p| named(&p.exe, "VRChat.exe") && p.exe.parent().and_then(|d| d.file_name()).is_some_and(|d| d.to_string_lossy().eq_ignore_ascii_case("VRChat"))),
+        monitor: pick(&|p| named(&p.exe, "vrmonitor.exe") && under(&p.exe, "SteamVR")),
+        server: pick(&|p| named(&p.exe, "vrserver.exe") && under(&p.exe, "SteamVR")),
+    }
+}
+
 /// What the computer does for it (a fake in tests: nothing real is ever closed by a test).
 pub trait Machine {
-    /// VRChat's processes now.
-    fn vrchat(&self) -> Vec<u32>;
-    /// SteamVR's status window's process (`vrmonitor`), and its server's (`vrserver`) as long as it runs.
-    fn steamvr(&self) -> Vec<u32>;
-    /// Asks a process's windows to close, as their close button does; whether any took it.
-    fn ask_to_close(&self, pid: u32) -> bool;
-    fn alive(&self, pid: u32) -> bool;
+    /// Every process now, identified.
+    fn processes(&self) -> Vec<Proc>;
+    /// Asks `p`'s own visible top-level windows to close (their close button's message), each only if `p` is still that very
+    /// process and owns the window at that moment; whether any window took it.
+    fn ask_to_close(&self, p: &Proc) -> bool;
     fn sleep(&self, d: Duration);
 }
 
-/// Closes VRChat, waits for it, then SteamVR; `told` hears each step.
-pub fn run(m: &dyn Machine, told: &mut dyn FnMut(State), waits: (Duration, Duration)) -> Outcome {
+/// Whether `p` (that very process, not its number alone) still runs.
+fn alive(m: &dyn Machine, p: &Proc) -> bool {
+    m.processes().iter().any(|q| q == p)
+}
+
+/// Closes VRChat, waits for it, then SteamVR, all of them the processes of `t`; `told` hears each step.
+pub fn run(m: &dyn Machine, t: &Targets, told: &mut dyn FnMut(State), waits: (Duration, Duration)) -> Outcome {
     let step = Duration::from_millis(250);
-    let wait_for = |pids: &[u32], within: Duration| {
+    let wait_for = |pids: &[Proc], within: Duration| {
         let start = Instant::now();
         loop {
-            if pids.iter().all(|p| !m.alive(*p)) {
+            if pids.iter().all(|p| !alive(m, p)) {
                 return true;
             }
             if start.elapsed() >= within {
@@ -82,63 +131,52 @@ pub fn run(m: &dyn Machine, told: &mut dyn FnMut(State), waits: (Duration, Durat
             m.sleep(step);
         }
     };
-    let (vrchat, steamvr) = (m.vrchat(), m.steamvr());
+    let living = |list: &[Proc]| list.iter().filter(|p| alive(m, p)).cloned().collect::<Vec<_>>();
+    let vrchat = living(&t.vrchat);
+    let steamvr: Vec<Proc> = living(&t.monitor).into_iter().chain(living(&t.server)).collect();
     if vrchat.is_empty() && steamvr.is_empty() {
         return Outcome::Nothing;
     }
     if !vrchat.is_empty() {
         told(State::ClosingVrchat);
-        for pid in &vrchat {
-            m.ask_to_close(*pid);
+        for p in &vrchat {
+            m.ask_to_close(p);
         }
         if !wait_for(&vrchat, waits.0) {
             return Outcome::VrchatStayed;
         }
     }
-    let steamvr = m.steamvr();
-    if steamvr.is_empty() {
+    // The SteamVR identified at the confirmation, and none other.
+    let monitor = living(&t.monitor);
+    let server = living(&t.server);
+    if monitor.is_empty() && server.is_empty() {
         return Outcome::Done;
     }
     told(State::ClosingSteamVr);
-    for pid in &steamvr {
-        m.ask_to_close(*pid);
+    for p in &monitor {
+        m.ask_to_close(p);
     }
-    if wait_for(&steamvr, waits.1) { Outcome::Done } else { Outcome::SteamVrStayed }
+    let all: Vec<Proc> = monitor.into_iter().chain(server).collect();
+    if wait_for(&all, waits.1) { Outcome::Done } else { Outcome::SteamVrStayed }
 }
 
 /// This computer.
-struct Here {
-    vrchat: Vec<u32>,
-}
+struct Here;
 
 impl Machine for Here {
-    fn vrchat(&self) -> Vec<u32> {
-        self.vrchat.clone()
-    }
-
-    fn steamvr(&self) -> Vec<u32> {
-        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    fn processes(&self) -> Vec<Proc> {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
         let mut system = System::new();
-        system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-        // The status window is what is closed; the server is waited for as well (it goes once the monitor quits SteamVR).
-        system
-            .processes()
-            .values()
-            .filter(|p| ["vrmonitor.exe", "vrserver.exe"].iter().any(|n| p.name().eq_ignore_ascii_case(n)))
-            .map(|p| p.pid().as_u32())
-            .collect()
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_exe(UpdateKind::Always));
+        system.processes().values().filter_map(|p| Some(Proc { pid: p.pid().as_u32(), started: p.start_time(), exe: p.exe()?.to_path_buf() })).collect()
     }
 
-    fn ask_to_close(&self, pid: u32) -> bool {
-        close_windows(pid)
-    }
-
-    fn alive(&self, pid: u32) -> bool {
-        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-        let mut system = System::new();
-        let pid = Pid::from_u32(pid);
-        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing());
-        system.process(pid).is_some()
+    fn ask_to_close(&self, p: &Proc) -> bool {
+        // Still that very process, right before its windows are asked.
+        if !alive(self, p) {
+            return false;
+        }
+        close_windows(p.pid)
     }
 
     fn sleep(&self, d: Duration) {
@@ -146,7 +184,8 @@ impl Machine for Here {
     }
 }
 
-/// Posts Windows' close message to `pid`'s visible top-level windows (what their close button sends); whether there was one.
+/// Posts Windows' close message to `pid`'s visible top-level windows (what their close button sends), each owned by `pid` when
+/// it is posted; whether there was one.
 #[cfg(windows)]
 fn close_windows(pid: u32) -> bool {
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -164,12 +203,17 @@ fn close_windows(pid: u32) -> bool {
         windows::core::BOOL(1)
     }
     let mut pair: (u32, Vec<HWND>) = (pid, Vec::new());
-    // SAFETY: the callback fills `pair` during this call only; posting a message to a window gone meanwhile only fails.
+    // SAFETY: the callback fills `pair` during this call only; each window's owner is read again right before its message, and a
+    // message to a window gone meanwhile only fails.
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut pair as *mut (u32, Vec<HWND>) as isize));
         let mut any = false;
         for h in pair.1 {
-            any |= PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok();
+            let mut owner = 0;
+            GetWindowThreadProcessId(h, Some(&mut owner));
+            if owner == pid {
+                any |= PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok();
+            }
         }
         any
     }
@@ -181,7 +225,7 @@ fn close_windows(_pid: u32) -> bool {
 }
 
 impl Controller {
-    /// All tools' Quit everything, confirmed: VRChat, then SteamVR (Windows only; nothing on another system).
+    /// All tools' Quit everything, confirmed: VRChat, then SteamVR, as identified now (Windows only; nothing on another system).
     pub fn quit_everything(self: &Shared) {
         if !cfg!(windows) {
             return;
@@ -196,25 +240,23 @@ impl Controller {
         if !started {
             return;
         }
-        let vrchat: Vec<u32> = {
-            let view = self.view();
-            let mut pids: Vec<u32> = view.vrchat.runs.iter().map(|r| r.pid).collect();
-            pids.extend(view.vrchat.pid.filter(|p| !pids.contains(p)));
-            pids
-        };
         let ctl = self.clone();
-        std::thread::Builder::new()
-            .name("quit-everything".into())
-            .spawn(move || {
-                let here = Here { vrchat };
-                let mut told = |state: State| {
-                    ctl.update(|s| s.quit_all.state = state);
-                };
-                let outcome = run(&here, &mut told, (VRCHAT_WAIT, STEAMVR_WAIT));
-                orbiters_core::log_info!("quit everything: {:?}", outcome); // i18n: not shown (a log's line)
-                ctl.update(|s| s.quit_all = Status { state: State::Over, said: Some(outcome.says().to_string()) });
-            })
-            .or_log("a thread could not be started");
+        let spawned = std::thread::Builder::new().name("quit-everything".into()).spawn(move || {
+            let here = Here;
+            // Identified at the confirmation, from the system itself (never the app's view, which can be late).
+            let targets = targets(&here.processes());
+            let mut told = |state: State| {
+                ctl.update(|s| s.quit_all.state = state);
+            };
+            let outcome = run(&here, &targets, &mut told, (VRCHAT_WAIT, STEAMVR_WAIT));
+            orbiters_core::log_info!("quit everything: {:?}", outcome); // i18n: not shown (a log's line)
+            ctl.update(|s| s.quit_all = Status { state: State::Over, said: Some(outcome.says().to_string()) });
+        });
+        if let Err(e) = spawned {
+            // Never left "closing" for ever: said, and the tile can be pressed again.
+            self.update(|s| s.quit_all = Status { state: State::Over, said: Some(tr(NOT_STARTED).to_string()) });
+            Err::<(), _>(e).or_log("a thread could not be started");
+        }
     }
 }
 
@@ -223,33 +265,51 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    /// A computer of fakes: which processes run, which close when asked, after how many looks.
+    fn proc(pid: u32, started: u64, exe: &str) -> Proc {
+        Proc { pid, started, exe: PathBuf::from(exe) }
+    }
+
+    fn vrchat(pid: u32) -> Proc {
+        proc(pid, 100, r"D:\SteamLibrary\steamapps\common\VRChat\VRChat.exe")
+    }
+    fn monitor(pid: u32) -> Proc {
+        proc(pid, 50, r"C:\Program Files (x86)\Steam\steamapps\common\SteamVR\bin\win64\vrmonitor.exe")
+    }
+    fn server(pid: u32) -> Proc {
+        proc(pid, 50, r"C:\Program Files (x86)\Steam\steamapps\common\SteamVR\bin\win64\vrserver.exe")
+    }
+
+    /// A computer of fakes: which processes run; which close when asked; asks only reach the very process (as `Here` checks).
     #[derive(Default)]
     struct Fake {
-        vrchat: Vec<u32>,
-        steamvr: RefCell<Vec<u32>>,
+        running: RefCell<Vec<Proc>>,
         /// Processes that never close.
         stubborn: Vec<u32>,
-        asked: RefCell<Vec<u32>>,
-        gone: RefCell<Vec<u32>>,
+        /// When a process closes, this one takes its place (another program given the same number).
+        replaced_by: RefCell<Vec<(u32, Proc)>>,
+        /// A process that ends when another closes (SteamVR's server with its window).
+        takes_along: Vec<(u32, u32)>,
+        asked: RefCell<Vec<Proc>>,
     }
 
     impl Machine for Fake {
-        fn vrchat(&self) -> Vec<u32> {
-            self.vrchat.clone()
+        fn processes(&self) -> Vec<Proc> {
+            self.running.borrow().clone()
         }
-        fn steamvr(&self) -> Vec<u32> {
-            self.steamvr.borrow().iter().copied().filter(|p| !self.gone.borrow().contains(p)).collect()
-        }
-        fn ask_to_close(&self, pid: u32) -> bool {
-            self.asked.borrow_mut().push(pid);
-            if !self.stubborn.contains(&pid) {
-                self.gone.borrow_mut().push(pid);
+        fn ask_to_close(&self, p: &Proc) -> bool {
+            if !alive(self, p) {
+                return false;
+            }
+            self.asked.borrow_mut().push(p.clone());
+            if !self.stubborn.contains(&p.pid) {
+                let along: Vec<u32> = self.takes_along.iter().filter(|(a, _)| *a == p.pid).map(|(_, b)| *b).collect();
+                self.running.borrow_mut().retain(|q| q != p && !along.contains(&q.pid));
+                let next = self.replaced_by.borrow().iter().find(|(pid, _)| *pid == p.pid).map(|(_, q)| q.clone());
+                if let Some(q) = next {
+                    self.running.borrow_mut().push(q);
+                }
             }
             true
-        }
-        fn alive(&self, pid: u32) -> bool {
-            !self.gone.borrow().contains(&pid)
         }
         fn sleep(&self, _d: Duration) {}
     }
@@ -258,34 +318,69 @@ mod tests {
         (Duration::from_millis(30), Duration::from_millis(30))
     }
 
-    /// VRChat first, then SteamVR, each asked to close (never killed), and the steps told in order.
+    fn asked_pids(fake: &Fake) -> Vec<u32> {
+        fake.asked.borrow().iter().map(|p| p.pid).collect()
+    }
+
+    /// VRChat first, then SteamVR's window (its server waited for, never asked), each asked to close (never killed), in order.
     #[test]
     fn vrchat_closes_first_then_steamvr() {
-        let fake = Fake { vrchat: vec![10, 11], steamvr: RefCell::new(vec![20, 21]), ..Default::default() };
+        let fake = Fake { running: RefCell::new(vec![vrchat(10), monitor(20), server(21)]), takes_along: vec![(20, 21)], ..Default::default() };
+        let t = targets(&fake.processes());
         let mut steps = Vec::new();
-        assert_eq!(run(&fake, &mut |s| steps.push(s), quick()), Outcome::Done);
-        assert_eq!(*fake.asked.borrow(), vec![10, 11, 20, 21]);
+        assert_eq!(run(&fake, &t, &mut |s| steps.push(s), quick()), Outcome::Done);
+        assert_eq!(asked_pids(&fake), vec![10, 20], "the server is never asked, only waited for");
         assert_eq!(steps, vec![State::ClosingVrchat, State::ClosingSteamVr]);
+    }
+
+    /// Review 2, C03: a VRChat whose number Windows gave to another program before the confirmation's process is asked: that
+    /// program is never asked to close. And only programs that are VRChat's and SteamVR's are targets at all.
+    #[test]
+    fn a_reused_process_number_is_never_asked_to_close() {
+        let fake = Fake { running: RefCell::new(vec![vrchat(10), monitor(20)]), ..Default::default() };
+        let t = targets(&fake.processes());
+        // VRChat 10 quit, and its number went to a text editor.
+        *fake.running.borrow_mut() = vec![proc(10, 300, r"C:\Windows\notepad.exe"), monitor(20)];
+        run(&fake, &t, &mut |_| {}, quick());
+        assert!(!asked_pids(&fake).contains(&10), "{:?}", fake.asked.borrow());
+        // By program only: a "VRChat.exe" elsewhere, a "vrmonitor.exe" outside SteamVR are none of them.
+        let odd = targets(&[proc(1, 1, r"C:\Temp\VRChat.exe"), proc(2, 1, r"C:\Tools\vrmonitor.exe"), proc(3, 1, r"C:\x\VRChatHelper\VRChat.exe")]);
+        assert_eq!(odd, Targets::default());
+    }
+
+    /// Review 2, C03: SteamVR is the one identified at the confirmation: a SteamVR started again while VRChat closed is not asked.
+    #[test]
+    fn a_steamvr_started_meanwhile_is_not_this_one() {
+        let fake = Fake { running: RefCell::new(vec![vrchat(10), monitor(20)]), ..Default::default() };
+        let t = targets(&fake.processes());
+        // While VRChat closes, the first SteamVR goes and another starts with new numbers.
+        fake.replaced_by.borrow_mut().push((10, monitor(40)));
+        fake.running.borrow_mut().retain(|p| p.pid != 20);
+        assert_eq!(run(&fake, &t, &mut |_| {}, quick()), Outcome::Done);
+        assert_eq!(asked_pids(&fake), vec![10], "the new SteamVR (40) is not asked");
     }
 
     /// A VRChat that does not close: SteamVR is left alone, and the person is told what to do.
     #[test]
     fn a_vrchat_that_stays_leaves_steamvr_running() {
-        let fake = Fake { vrchat: vec![10], steamvr: RefCell::new(vec![20]), stubborn: vec![10], ..Default::default() };
-        assert_eq!(run(&fake, &mut |_| {}, quick()), Outcome::VrchatStayed);
-        assert_eq!(*fake.asked.borrow(), vec![10], "SteamVR never asked");
+        let fake = Fake { running: RefCell::new(vec![vrchat(10), monitor(20)]), stubborn: vec![10], ..Default::default() };
+        let t = targets(&fake.processes());
+        assert_eq!(run(&fake, &t, &mut |_| {}, quick()), Outcome::VrchatStayed);
+        assert_eq!(asked_pids(&fake), vec![10], "SteamVR never asked");
         assert!(Outcome::VrchatStayed.says().contains("SteamVR was left running"));
     }
 
     #[test]
     fn a_steamvr_that_stays_is_said() {
-        let fake = Fake { vrchat: vec![10], steamvr: RefCell::new(vec![20]), stubborn: vec![20], ..Default::default() };
-        assert_eq!(run(&fake, &mut |_| {}, quick()), Outcome::SteamVrStayed);
-        // SteamVR alone (VRChat already closed): only SteamVR.
-        let fake = Fake { steamvr: RefCell::new(vec![20]), ..Default::default() };
+        let fake = Fake { running: RefCell::new(vec![vrchat(10), monitor(20)]), stubborn: vec![20], ..Default::default() };
+        let t = targets(&fake.processes());
+        assert_eq!(run(&fake, &t, &mut |_| {}, quick()), Outcome::SteamVrStayed);
+        let fake = Fake { running: RefCell::new(vec![monitor(20)]), ..Default::default() };
+        let t = targets(&fake.processes());
         let mut steps = Vec::new();
-        assert_eq!(run(&fake, &mut |s| steps.push(s), quick()), Outcome::Done);
+        assert_eq!(run(&fake, &t, &mut |s| steps.push(s), quick()), Outcome::Done);
         assert_eq!(steps, vec![State::ClosingSteamVr]);
-        assert_eq!(run(&Fake::default(), &mut |_| {}, quick()), Outcome::Nothing);
+        let none = Fake::default();
+        assert_eq!(run(&none, &Targets::default(), &mut |_| {}, quick()), Outcome::Nothing);
     }
 }

@@ -1024,6 +1024,8 @@ pub struct Panels {
     invited: Option<(String, Instant)>,
     /// All tools' Clean VRChat cache or Quit everything pressed once, and when: a second press within [`ARM_FOR`] does it (batch 1201 C).
     armed: Option<(Action, Instant)>,
+    /// The measure Clean VRChat cache's first press confirmed: the second cleans exactly that (review 2, C01).
+    armed_plan: u64,
     copied: Option<(usize, Instant)>,
     /// YouTube's History (REQUEST19 2): the window's Videos tab's store, read while its page shows; the row whose link was
     /// copied, and when; the rows whose pictures were asked for last.
@@ -1237,6 +1239,7 @@ impl Panels {
             trace_scrolls: false,
             invited: None,
             armed: None,
+            armed_plan: 0,
             copied: None,
             drag: None,
             sheet_pointer: None,
@@ -3725,12 +3728,17 @@ impl Panels {
                 let second = self.armed.take().is_some_and(|(a, at)| a == action && at.elapsed() < ARM_FOR);
                 let running = snap.vrchat.running || !snap.vrchat.runs.is_empty();
                 match action {
-                    Action::CleanCache if second => self.backend.vrchat_cache(crate::controller::vrchat_cache::Ask::Clean),
-                    // While VRChat runs nothing is cleaned: the tile says why, and the sizes are measured again.
+                    Action::CleanCache if second => self.backend.vrchat_cache(crate::controller::vrchat_cache::Ask::Clean { plan: self.armed_plan }),
+                    // Armed only on a finished measure, the one whose size the tile says (review 2, C01); while VRChat runs nothing is
+                    // cleaned (the tile says why) and without a measure the sizes are measured first.
                     Action::CleanCache => {
-                        self.backend.vrchat_cache(crate::controller::vrchat_cache::Ask::Measure);
-                        if !running {
+                        let cache = &snap.vrchat_cache;
+                        let measured = cache.state == crate::controller::vrchat_cache::State::Measured && cache.plan != 0 && cache.total() > 0;
+                        if measured && !running {
                             self.armed = Some((action, Instant::now()));
+                            self.armed_plan = cache.plan;
+                        } else if !matches!(cache.state, crate::controller::vrchat_cache::State::Measuring | crate::controller::vrchat_cache::State::Cleaning) {
+                            self.backend.vrchat_cache(crate::controller::vrchat_cache::Ask::Measure);
                         }
                     }
                     _ if second => self.backend.quit_everything(),

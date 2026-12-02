@@ -214,15 +214,15 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         let sizes = vec![(Kind::WorldsAndAvatars, 31_800_000_000), (Kind::Pictures, 1_150_000_000), (Kind::Web, 4_000_000)];
         let mut closed = base.clone();
         closed.vrchat_service = Service { health: Health::Major, incidents: vec!["Login issues".into()] };
-        closed.vrchat_cache = Cache { state: State::Measured, sizes: sizes.clone(), said: None, cleaned: false };
+        closed.vrchat_cache = Cache { state: State::Measured, sizes: sizes.clone(), said: None, cleaned: false, plan: 1 };
         closed.vrchat.running = false;
         let mut running = base.clone();
         running.vrchat_service = Service { health: Health::Operational, incidents: vec![] };
-        running.vrchat_cache = Cache { state: State::Measured, sizes, said: None, cleaned: false };
+        running.vrchat_cache = Cache { state: State::Measured, sizes, said: None, cleaned: false, plan: 1 };
         running.vrchat.running = true;
         let mut cleaned = closed.clone();
         cleaned.vrchat_service = Service { health: Health::Maintenance, incidents: vec!["Database Maintenance".into()] };
-        cleaned.vrchat_cache = Cache { state: State::Measured, sizes: vec![(Kind::WorldsAndAvatars, 0), (Kind::Pictures, 0), (Kind::Web, 0)], said: Some("32.9 GB freed. VRChat downloads again what it needs.".into()), cleaned: true };
+        cleaned.vrchat_cache = Cache { state: State::Measured, sizes: vec![(Kind::WorldsAndAvatars, 0), (Kind::Pictures, 0), (Kind::Web, 0)], said: Some("32.9 GB freed. VRChat downloads again what it needs.".into()), cleaned: true, plan: 2 };
         for (name, snapshot, pointer, scroll) in [
             ("launcher-b1201c-service", closed.clone(), None, 0.0),
             ("launcher-b1201c-cache", closed.clone(), Some(pos2(560.0, 520.0)), 3000.0),

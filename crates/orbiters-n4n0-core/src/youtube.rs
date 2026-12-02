@@ -339,6 +339,52 @@ pub fn window_shows_video(window: &str, title: &str) -> bool {
     !title.is_empty() && window.contains(&title) && window.contains("youtube")
 }
 
+/// Whether YouTube's results for a video's id (`results`) show the video `id` public, with the playing `title`, and its
+/// `channel` or length: what the browser's address bar showed is then the playing video (review 2, C05). An unlisted video
+/// never shows in a search: it is never confirmed.
+pub fn confirms(results: &[Video], id: &str, title: &str, channel: &str, duration: Option<u32>) -> bool {
+    let theirs: Vec<Video> = results.iter().filter(|v| v.id == id && plain(&v.title) == plain(title)).cloned().collect();
+    find_playing(&theirs, title, channel, duration).is_some_and(|v| v.id == id)
+}
+
+/// Whether a browser's window titled `window` is a private one (Chrome's Incognito, Edge's InPrivate, Firefox's and the other
+/// browsers' private browsing, in the website's languages): its address is never read.
+pub fn private_window(window: &str) -> bool {
+    let window = window.to_lowercase();
+    ["incognito", "inprivate", "private browsing", "navigation privée", "navegación privada", "navegação privada", "incógnito", "anônima", "シークレット", "プライベート ブラウジング"] // i18n: not shown (matched, never said)
+        .iter()
+        .any(|m| window.contains(m))
+}
+
+/// The programs of the browser Windows names `app` (as `orbiters_n4n0::media::app_name` names it): its windows are the only
+/// ones whose address is read for what it plays.
+pub fn browser_programs(app: &str) -> &'static [&'static str] {
+    match app.to_ascii_lowercase().as_str() {
+        "chrome" => &["chrome.exe"],
+        "edge" => &["msedge.exe"],
+        "firefox" => &["firefox.exe"],
+        "brave" => &["brave.exe"],
+        "opera" | "opera gx" => &["opera.exe"], // i18n: not shown (a program's name)
+        "vivaldi" => &["vivaldi.exe"],
+        "arc" => &["arc.exe"],
+        "chromium" => &["chromium.exe"],
+        "zen" => &["zen.exe"],
+        _ => &[],
+    }
+}
+
+/// Among the windows on screen (`windows`: each its title and its program's file name), the one whose address may be read for
+/// the video titled `title` that `app` plays: a window of that very browser, not a private one, whose tab in front is that
+/// video's YouTube page; and only when it is the only such window (two: which one plays cannot be told, none is read).
+pub fn the_playing_window(windows: &[(String, String)], app: &str, title: &str) -> Option<usize> {
+    let programs = browser_programs(app);
+    let mut found = windows.iter().enumerate().filter(|(_, (name, program))| {
+        programs.iter().any(|p| program.eq_ignore_ascii_case(p)) && !private_window(name) && window_shows_video(name, title)
+    });
+    let first = found.next()?.0;
+    found.next().is_none().then_some(first)
+}
+
 /// The search that finds a playing video: its title, then its channel.
 pub fn playing_query(title: &str, channel: &str) -> String {
     let query = format!("{} {}", title.trim(), channel.trim());
@@ -529,6 +575,39 @@ mod tests {
         for other in ["youtube.com", "youtube.com/@channel", "youtube.com/watch?v=short", "example.com/watch?v=dQw4w9WgXcQ", "", "google.com/search?q=youtube.com/watch?v=dQw4w9WgXcQ"] {
             assert_eq!(video_in_address(other), None, "{other}");
         }
+    }
+
+    /// Review 2, C05: an id is confirmed only when YouTube shows it public with the playing title, and its channel or length.
+    #[test]
+    fn an_address_is_confirmed_only_by_youtube_s_public_results() {
+        let v = |id: &str, title: &str, channel: &str, length: &str| Video { id: id.into(), title: title.into(), channel: channel.into(), duration: Some(length.into()), live: false };
+        let public = [v("dQw4w9WgXcQ", "Never Gonna Give You Up", "Rick Astley", "3:34")];
+        assert!(confirms(&public, "dQw4w9WgXcQ", "Never Gonna Give You Up", "Rick Astley", Some(214)));
+        assert!(!confirms(&public, "unlisted001", "Never Gonna Give You Up", "Rick Astley", Some(214)), "not in YouTube's results: unlisted");
+        assert!(!confirms(&public, "dQw4w9WgXcQ", "Another title", "Rick Astley", Some(214)), "another video than the playing one");
+        assert!(!confirms(&public, "dQw4w9WgXcQ", "Never Gonna Give You Up", "Someone else", Some(500)), "neither its channel nor its length");
+        assert!(!confirms(&[], "dQw4w9WgXcQ", "Never Gonna Give You Up", "Rick Astley", None));
+    }
+
+    /// Review 2, C05: the playing browser's own window, never a private one, another browser's or one of two alike.
+    #[test]
+    fn only_the_playing_browser_s_one_window_is_read() {
+        let w = |title: &str, program: &str| (title.to_string(), program.to_string());
+        let video = "Debate night - YouTube - Google Chrome";
+        assert_eq!(the_playing_window(&[w("Inbox", "chrome.exe"), w(video, "chrome.exe")], "Chrome", "Debate night"), Some(1));
+        assert_eq!(the_playing_window(&[w(video, "msedge.exe")], "Chrome", "Debate night"), None, "another browser's window");
+        assert_eq!(the_playing_window(&[w("Debate night - YouTube - Google Chrome (Incognito)", "chrome.exe")], "Chrome", "Debate night"), None, "private");
+        assert_eq!(the_playing_window(&[w(video, "chrome.exe"), w(video, "chrome.exe")], "Chrome", "Debate night"), None, "two alike: which plays is unknown");
+        assert_eq!(the_playing_window(&[w(video, "notepad.exe")], "Chrome", "Debate night"), None);
+        assert_eq!(the_playing_window(&[w(video, "chrome.exe")], "YouTube", "Debate night"), None, "an installed app has no address bar");
+    }
+
+    #[test]
+    fn private_windows_are_told_apart() {
+        for private in ["New Tab - Google Chrome (Incognito)", "[InPrivate] Video - YouTube - Microsoft Edge", "Video - YouTube — Mozilla Firefox Private Browsing", "Vidéo - YouTube — Navigation privée de Mozilla Firefox"] {
+            assert!(private_window(private), "{private}");
+        }
+        assert!(!private_window("Never Gonna Give You Up - YouTube - Google Chrome"));
     }
 
     #[test]

@@ -1279,7 +1279,8 @@ pub enum Look {
     Transport(&'static str),
     /// The wing's Now playing's link chip: YouTube's mark, the link to the clipboard ([`playing_link_chip`]).
     PlayingChip,
-    /// All tools' corner: VRChat's servers, Orbiters' memory.
+    /// All tools' corner: VRChat's servers, Orbiters' memory, Quit everything.
+    QuitPill,
     ServicePill,
     MemoryPill,
     /// Ask N4N0.
@@ -1442,16 +1443,31 @@ pub fn corner_items(facts: &Facts, head: &Head) -> Vec<Item> {
     let (top, high) = (head.close.top(), head.close.height());
     let mut end = head.end;
     let mut out = Vec::new();
-    if let Some(mb) = facts.corner.memory_mb {
-        let wide = (measure(&memory_words(mb), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil();
-        out.push(Item { action: Action::Footprint, rect: r(end - wide, top, wide, high), look: Look::MemoryPill });
+    // Never over the page's name (its icon, its name in the language now, then air), whatever else the head holds now.
+    // (The retro look draws it in capitals.)
+    let name = if look::retro() { sheet_name(&facts.sheet_title).to_uppercase() } else { sheet_name(&facts.sheet_title).to_string() };
+    let title_end = head.title_x + 28.0 + measure(&name, &head_title_font()) + 12.0;
+    let mut lay = |action, look, wide: f32| {
+        if end - wide < title_end {
+            return false;
+        }
+        out.push(Item { action, rect: r(end - wide, top, wide, high), look });
         end -= wide + 6.0;
+        true
+    };
+    // Quit everything (batch 1201 C): in a headset, on Windows; pressed twice. Its pill as wide as its longest words; where those
+    // do not fit, its power sign alone (pointing at it says what it does).
+    if !facts.desktop && cfg!(windows) {
+        let words = [tr("Quit everything"), tr_ctx("tile", "Press again"), tr("Closing VRChat…"), tr("Closing SteamVR…")];
+        let wide = (words.iter().map(|w| measure(w, &font)).fold(0.0, f32::max) + 22.0 + HEAD_PILL_PAD * 2.0).ceil();
+        if !lay(Action::QuitAll, Look::QuitPill, wide) {
+            lay(Action::QuitAll, Look::QuitPill, high);
+        }
     }
-    let wide = (measure(facts.corner.service.says(), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil();
-    // Never over the page's name: a narrow head keeps the memory alone.
-    if end - wide > head.title_x + measure(tr("All tools"), &look::font(20.0, weight::BOLD)) + 12.0 {
-        out.push(Item { action: Action::ServiceStatus, rect: r(end - wide, top, wide, high), look: Look::ServicePill });
+    if let Some(mb) = facts.corner.memory_mb {
+        lay(Action::Footprint, Look::MemoryPill, (measure(&memory_words(mb), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
     }
+    lay(Action::ServiceStatus, Look::ServicePill, (measure(facts.corner.service.says(), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
     out
 }
 
@@ -1509,10 +1525,7 @@ fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
     }
     small.push((Action::Settings, icons::GEAR_SIX, tr("Settings")));
     small.push((Action::OpenApp, icons::N4N0_MARK, tr("Open Orbiters")));
-    // Quit everything (batch 1201 C): in a headset, on Windows, last.
-    if !facts.desktop && cfg!(windows) {
-        small.push((Action::QuitAll, icons::POWER, tr("Quit everything")));
-    }
+    // Quit everything is in the head's corner (`corner_items`): the accessories keep their room.
     small
 }
 
@@ -5200,6 +5213,23 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     }
                 }
             }
+        }
+        Look::QuitPill => {
+            let armed = facts.corner.armed == Some(Action::QuitAll);
+            let radius = look::radius(rect.height() / 2.0);
+            let red = theme::DANGER;
+            p.rect_filled(rect, radius, if armed { red } else if hovered { theme::mix(look::TILE, red, 0.3) } else { theme::mix(look::TILE, red, 0.14) });
+            p.rect_stroke(rect.shrink(0.75), radius, Stroke::new(1.5, red), egui::StrokeKind::Middle);
+            // A round button with its power sign alone where the head has no room for its words.
+            if rect.width() <= rect.height() + 1.0 {
+                widgets::icon(p, rect.center(), icons::POWER, 17.0, if armed { Color32::WHITE } else { red });
+                return;
+            }
+            let font = head_pill_font(facts);
+            let lead = pos2(rect.left() + HEAD_PILL_PAD + 8.0, rect.center().y);
+            widgets::icon(p, lead, icons::POWER, 15.0, if armed { Color32::WHITE } else { red });
+            let words = corner_tile_name(Action::QuitAll, tr("Quit everything"), facts);
+            p.text(pos2(lead.x + 14.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
         }
         Look::ServicePill | Look::MemoryPill => {
             let radius = look::radius(rect.height() / 2.0);

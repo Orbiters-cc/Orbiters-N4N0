@@ -2641,6 +2641,13 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         ("events-invite-sent", 150),
         ("events-invite-n4n0", 150),
         ("events-pictures", 150),
+        // Batch 1202: VRChat's calendar and VRC Search beside Orbiters' events.
+        ("events-sources", 140),
+        ("events-sources-cards", 140),
+        ("events-sources-down", 140),
+        ("events-signed-out", 140),
+        ("events-open-vrchat", 150),
+        ("events-open-merged", 150),
         ("gallery-community", 140),
         ("gallery-community-all", 140),
         ("gallery-community-one", 140),
@@ -2658,7 +2665,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             open_detail: false,
             toasts: vec![],
             pointer: None,
-            scroll: 0.0,
+            scroll: if name == "events-sources-cards" { 560.0 } else { 0.0 },
             world: None,
             home: None,
             library: None,
@@ -2841,7 +2848,11 @@ fn stage_events(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
                 "events-invite-n4n0" => Ask::Befriend { name: "Orbiters".into(), link: "https://vrchat.com/home/user/usr_orbiters".into() },
                 _ => Ask::Idle,
             };
-            let n = usize::from(sc.name == "events-open-card");
+            let n = match sc.name {
+                "events-open-card" | "events-open-merged" => 1,
+                "events-open-vrchat" => app.events_mut().index_of("vrchat-cal_s4").unwrap_or(0),
+                _ => 0,
+            };
             app.events_mut().open_card(ctx, n, &[("main", ask)], sc.name == "events-loading", sc.name == "events-pictures");
         }
         if sc.name == "events-close-mid" && f + 6 == sc.frames {

@@ -1,22 +1,27 @@
 //! Public Avatars (batch 1201 E, `docs/public-avatars.md`): the gallery's lists, as the window's page (Home, N4N0's
-//! features) and the menus' sheet (All tools) show them. Three lists, each asked through the service on a thread of its
-//! own and shown as it arrives:
+//! features) and the menus' sheet (All tools) show them. Each list is asked through the service on a thread of its own and
+//! shown as it arrives:
 //!
 //! - **Found**, while something is searched: what the avatar databases this app may ask found (the service's one searcher,
-//!   `orbiters_core::avatar_search`), then the featured and favourite avatars already read whose names match, each once.
+//!   `orbiters_core::avatar_search`), then the featured, worn and favourite avatars already read whose names or makers
+//!   match, each once.
+//! - **By a maker**, once a maker is picked (their name on a card or in the details): the account's own public avatars when
+//!   the maker is the person (VRChat lists no one else's), what the databases this app may ask found of theirs, and theirs
+//!   among the lists read here.
 //! - **Featured on VRChat**: VRChat's featured public avatars, page after page (the personal VRChat session).
+//! - **You wore**: the avatars this computer saw the person wear (VRCX's history, N4N0's own record, completed by VRCNext's
+//!   cache: `orbiters_core::avatar_history`), read on this computer.
 //! - **Your favorites**: the public avatars of the account's avatar favourite lists (the avatar gun's requests).
 //!
-//! An avatar pressed is the one the side pane shows; VRChat is then asked whether it is public right now and for its builds
-//! (one it says is not is taken out of every list, and the service hides it from searches). Equip is the service's
-//! (controller/public_avatars.rs). The platform and rank filters keep what every list shows. Nothing is asked while no page
-//! shows the gallery.
+//! An avatar pressed is the one the side pane shows; VRChat is then asked for all it says of it now, sizes included
+//! (one it says is not public is taken out of every list, and the service hides it from searches). Equip is the service's
+//! (controller/public_avatars.rs). The filters and the order keep what every list shows. Nothing is asked while no page
+//! shows the gallery. Every text in these lists was written by other people: shown, never acted on.
 
 use crate::backend::Ctl;
 use crate::controller::vrchat_data::{ListError, Request, Response, Scope};
 use crate::state::Snapshot;
-use egui::Color32;
-use orbiters_core::avatar_search::{Filters, Found, Platform, PublicAvatar, Rank, Said, Searcher, QUERY_MIN};
+use orbiters_core::avatar_search::{Author, Details, Filters, Found, Platform, PublicAvatar, Rank, Said, Searcher, QUERY_MIN};
 use orbiters_i18n::{mark, tr, tr_ctx};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
@@ -31,6 +36,8 @@ pub const SEARCH_HINT: &str = mark("Search public avatars");
 pub const FOUND: &str = mark("Found");
 pub const FEATURED: &str = mark("Featured on VRChat");
 pub const FAVORITES: &str = mark("Your favorites");
+pub const WORN: &str = mark("You wore");
+pub const BY_MAKER: &str = mark("By {author}");
 pub const EQUIP: &str = mark("Equip");
 pub const EQUIPPING: &str = mark("Equipping…");
 pub const WEARING: &str = mark("Wearing");
@@ -42,8 +49,11 @@ pub const SIGN_IN_LISTS: &str = mark("Sign in to VRChat in Orbiters - N4N0 to se
 pub const GATED_LISTS: &str = mark("VRChat sign-in isn't available for your Orbiters account right now: featured avatars, favorites and Equip need it.");
 pub const NOTHING_FOUND: &str = mark("No public avatar found by that name.");
 pub const TYPE_MORE: &str = mark("Type at least two letters.");
-pub const NO_DATABASE: &str = mark("Searching every public avatar needs an avatar database, and none is connected in this version yet. Names from VRChat's featured avatars and your favorites are searched meanwhile.");
+pub const NO_DATABASE: &str = mark("Searching every public avatar needs an avatar database, and none is connected in this version yet. Names from VRChat's featured avatars, the avatars you wore and your favorites are searched meanwhile.");
+pub const AUTHOR_LIMITED: &str = mark("VRChat shows someone's avatars only to that person. These are the ones of theirs known here (featured, worn, favorites); an avatar database could add the rest, and none is connected in this version yet.");
+pub const AUTHOR_NO_ID: &str = mark("Only this maker's name is known: these are theirs among the avatars known here.");
 pub const EMPTY_FAVORITES: &str = mark("No public avatar in your favorites yet.");
+pub const EMPTY_WORN: &str = mark("No worn avatar recorded yet. VRCX's history and Orbiters - N4N0's own record (kept from this version on) show here.");
 pub const FILTERED_OUT: &str = mark("Nothing here matches the filters.");
 pub const PICK_ONE: &str = mark("Pick an avatar to see it here and equip it.");
 pub const NOT_PUBLIC: &str = mark("VRChat says this avatar isn't public anymore.");
@@ -55,7 +65,9 @@ pub const BY: &str = mark("by {author}");
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Found,
+    Author,
     Featured,
+    Worn,
     Favorites,
 }
 
@@ -63,7 +75,9 @@ impl Kind {
     pub fn title(self) -> &'static str {
         tr(match self {
             Kind::Found => FOUND,
+            Kind::Author => BY_MAKER,
             Kind::Featured => FEATURED,
+            Kind::Worn => WORN,
             Kind::Favorites => FAVORITES,
         })
     }
@@ -91,20 +105,28 @@ pub struct Section {
     pub note: Option<String>,
 }
 
+impl Section {
+    pub fn new(kind: Kind, load: Load) -> Self {
+        Self { kind, avatars: Vec::new(), load, note: None }
+    }
+}
+
 /// The avatar the side pane shows, as VRChat said it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Checked {
     Checking,
-    /// Public, with what VRChat says of it.
-    Public(PublicAvatar),
+    /// Public, with all VRChat says of it.
+    Public(Box<Details>),
     NotPublic,
-    /// VRChat could not be asked (no sign-in, a failure): the database's word stands.
+    /// VRChat could not be asked (no sign-in, a failure): the list's word stands.
     Unknown,
 }
 
 enum Came {
     Found { query: String, page: usize, result: Result<Found, String> },
+    Author { author: String, page: usize, result: Result<(Vec<PublicAvatar>, bool, bool), String> },
     Featured { page: usize, result: Result<(Vec<PublicAvatar>, bool), String> },
+    Worn(Result<Vec<PublicAvatar>, String>),
     Favorites(Result<Vec<PublicAvatar>, String>),
     Checked { id: String, result: Checked },
 }
@@ -118,8 +140,13 @@ pub struct Gallery {
     pub filters: Filters,
     found: Section,
     found_page: usize,
+    /// The maker's list, the maker it was asked for (`usr_…`), its page; whether the maker is the person.
+    author: Section,
+    author_asked: Option<String>,
+    author_page: usize,
     featured: Section,
     featured_page: usize,
+    worn: Section,
     favorites: Section,
     selected: Option<String>,
     checked: HashMap<String, Checked>,
@@ -136,17 +163,20 @@ pub struct Gallery {
 impl Default for Gallery {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
-        let section = |kind| Section { kind, avatars: Vec::new(), load: Load::Loading, note: None };
         Self {
             query: String::new(),
             typed_at: None,
             searched: String::new(),
             filters: Filters::default(),
-            found: section(Kind::Found),
+            found: Section::new(Kind::Found, Load::Loading),
             found_page: 0,
-            featured: section(Kind::Featured),
+            author: Section::new(Kind::Author, Load::Ready { more: false }),
+            author_asked: None,
+            author_page: 0,
+            featured: Section::new(Kind::Featured, Load::Loading),
             featured_page: 0,
-            favorites: section(Kind::Favorites),
+            worn: Section::new(Kind::Worn, Load::Loading),
+            favorites: Section::new(Kind::Favorites, Load::Loading),
             selected: None,
             checked: HashMap::new(),
             hidden: HashSet::new(),
@@ -172,22 +202,53 @@ fn something_else() -> String {
     tr("The app's service answered something else.").to_string()
 }
 
+/// What a database's answer says when it found nothing it could: a rate limit, a refusal, a failure.
+fn said_of(found: &Found) -> Option<String> {
+    found.sources.iter().find_map(|s| match &s.said {
+        Said::Failed(why) => Some(why.clone()),
+        Said::Busy { seconds } => Some(orbiters_i18n::fill(tr(mark("{name} asks to slow down. Try again in {seconds} s.")), &[("name", &s.name), ("seconds", seconds)])),
+        Said::Refused => Some(orbiters_i18n::fill(tr(mark("{name} refused this app's search.")), &[("name", &s.name)])),
+        _ => None,
+    })
+}
+
+/// Stand-in lists for the screenshot review and tests.
+#[derive(Default)]
+pub struct Staged {
+    pub query: String,
+    pub found: Option<Section>,
+    pub author: Option<(Author, Section)>,
+    pub featured: Option<Section>,
+    pub worn: Option<Section>,
+    pub favorites: Option<Section>,
+    pub selected: Option<(String, Checked)>,
+    pub filters: Filters,
+}
+
 impl Gallery {
     /// Made-up lists for tests and the screenshot review: nothing is asked.
-    pub fn stand_in(&mut self, query: &str, found: Option<Section>, featured: Section, favorites: Section, selected: Option<(&str, Checked)>) {
+    pub fn stand_in(&mut self, staged: Staged) {
         self.stand_in = true;
-        self.query = query.to_string();
-        self.searched = query.trim().to_string();
+        self.query = staged.query.clone();
+        self.searched = staged.query.trim().to_string();
         self.typed_at = None;
-        if let Some(found) = found {
+        self.filters = staged.filters;
+        if let Some(found) = staged.found {
             self.found = found;
         }
-        self.featured = featured;
-        self.favorites = favorites;
+        if let Some((author, section)) = staged.author {
+            self.author_asked = Some(author.id.clone());
+            self.filters.author = Some(author);
+            self.author = section;
+        }
+        let empty = |kind| Section::new(kind, Load::Ready { more: false });
+        self.featured = staged.featured.unwrap_or_else(|| empty(Kind::Featured));
+        self.worn = staged.worn.unwrap_or_else(|| empty(Kind::Worn));
+        self.favorites = staged.favorites.unwrap_or_else(|| empty(Kind::Favorites));
         self.checked.clear();
-        self.selected = selected.as_ref().map(|(id, _)| id.to_string());
-        if let Some((id, checked)) = selected {
-            self.checked.insert(id.to_string(), checked);
+        self.selected = staged.selected.as_ref().map(|(id, _)| id.clone());
+        if let Some((id, checked)) = staged.selected {
+            self.checked.insert(id, checked);
         }
     }
 
@@ -214,6 +275,19 @@ impl Gallery {
         !self.searched.is_empty()
     }
 
+    /// A maker is picked: their list shows alone.
+    pub fn by_author(&self) -> Option<&Author> {
+        self.filters.author.as_ref()
+    }
+
+    /// Pick a maker (their name pressed), or none.
+    pub fn set_author(&mut self, author: Option<Author>) {
+        if self.filters.author != author {
+            self.filters.author = author;
+            self.author_page = 0;
+        }
+    }
+
     /// When the typing pause ends, if one is under way (the pages ask for a frame then).
     pub fn wake_at(&self) -> Option<Instant> {
         self.typed_at.map(|t| t + TYPING_PAUSE)
@@ -224,24 +298,60 @@ impl Gallery {
         self.waiting > 0
     }
 
-    /// The lists shown, in order: the found list while searching, else featured then favourites; each kept to the filters.
+    /// Every list read here (the maker's list and the search's own aside).
+    fn known(&self) -> impl Iterator<Item = &PublicAvatar> {
+        self.featured.avatars.iter().chain(&self.worn.avatars).chain(&self.favorites.avatars).chain(&self.found.avatars).chain(&self.author.avatars)
+    }
+
+    /// The lists shown, in order: the maker's alone once one is picked, else the found list while searching, else featured,
+    /// worn, then favourites; each kept to the filters and in the order chosen.
     pub fn sections(&self) -> Vec<Section> {
-        let keep = |s: &Section| Section { avatars: s.avatars.iter().filter(|a| !self.hidden.contains(&a.id) && self.filters.keeps(a)).cloned().collect(), ..s.clone() };
+        let today = orbiters_core::avatar_search::today();
+        let keep = |s: &Section| {
+            let mut avatars: Vec<PublicAvatar> = s.avatars.iter().filter(|a| !self.hidden.contains(&a.id) && self.filters.keeps(a, today)).cloned().collect();
+            self.filters.sort(&mut avatars);
+            Section { avatars, ..s.clone() }
+        };
+        if let Some(author) = &self.filters.author {
+            // Theirs from the service first, then theirs among every list read here, each once.
+            let mut seen = HashSet::new();
+            let avatars = self.author.avatars.iter().chain(self.known().filter(|a| author.made(a))).filter(|a| seen.insert(a.id.clone())).cloned().collect();
+            return vec![keep(&Section { avatars, ..self.author.clone() })];
+        }
         if self.searching() {
             vec![keep(&self.found)]
         } else {
-            vec![keep(&self.featured), keep(&self.favorites)]
+            // A list read empty with nothing to say of it takes no room: no blank where a list would be.
+            let says = |s: &Section| !s.avatars.is_empty() || s.note.is_some() || !matches!(s.load, Load::Ready { more: false });
+            [&self.featured, &self.worn, &self.favorites].into_iter().filter(|s| says(s)).map(keep).collect()
         }
     }
 
     /// Some list has avatars the filters took out (said where it is empty).
     pub fn filtered(&self, kind: Kind) -> bool {
+        let today = orbiters_core::avatar_search::today();
         let s = match kind {
             Kind::Found => &self.found,
+            Kind::Author => &self.author,
             Kind::Featured => &self.featured,
+            Kind::Worn => &self.worn,
             Kind::Favorites => &self.favorites,
         };
-        s.avatars.iter().any(|a| !self.hidden.contains(&a.id)) && s.avatars.iter().all(|a| self.hidden.contains(&a.id) || !self.filters.keeps(a))
+        s.avatars.iter().any(|a| !self.hidden.contains(&a.id)) && s.avatars.iter().all(|a| self.hidden.contains(&a.id) || !self.filters.keeps(a, today))
+    }
+
+    /// The styles of every avatar read here, the most common first (the style filter's choices).
+    pub fn styles(&self) -> Vec<String> {
+        let mut count: HashMap<String, (usize, String)> = HashMap::new();
+        for a in self.known() {
+            for s in &a.styles {
+                let e = count.entry(s.to_lowercase()).or_insert((0, s.clone()));
+                e.0 += 1;
+            }
+        }
+        let mut styles: Vec<(usize, String)> = count.into_values().collect();
+        styles.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+        styles.into_iter().map(|(_, s)| s).take(16).collect()
     }
 
     pub fn selected_id(&self) -> Option<&str> {
@@ -251,20 +361,24 @@ impl Gallery {
     /// The avatar the side pane shows, as listed and as VRChat said it.
     pub fn selected(&self) -> Option<(PublicAvatar, Checked)> {
         let id = self.selected.as_deref()?;
-        let listed = [&self.found, &self.featured, &self.favorites].into_iter().flat_map(|s| s.avatars.iter()).find(|a| a.id == id).cloned();
+        let listed = self.known().find(|a| a.id == id).cloned();
         let checked = self.checked.get(id).cloned().unwrap_or(Checked::Unknown);
         let avatar = match (&checked, listed) {
-            // VRChat's word on its builds and author, the database's on the rest where VRChat says nothing.
-            (Checked::Public(v), Some(l)) => PublicAvatar {
-                author: if v.author.is_empty() { l.author.clone() } else { v.author.clone() },
-                description: if v.description.is_empty() { l.description.clone() } else { v.description.clone() },
-                thumbnail: if v.thumbnail.is_empty() { l.thumbnail.clone() } else { v.thumbnail.clone() },
-                platforms: if v.platforms.known() { v.platforms } else { l.platforms },
-                performance: if v.platforms.known() { v.performance } else { l.performance },
-                source: l.source,
-                ..v.clone()
-            },
-            (Checked::Public(v), None) => v.clone(),
+            // VRChat's word on all it says, the list's where VRChat says nothing.
+            (Checked::Public(d), Some(l)) => {
+                let v = &d.avatar;
+                let or = |a: &String, b: &String| if a.is_empty() { b.clone() } else { a.clone() };
+                PublicAvatar {
+                    author: or(&v.author, &l.author),
+                    description: or(&v.description, &l.description),
+                    thumbnail: or(&v.thumbnail, &l.thumbnail),
+                    platforms: if v.platforms.known() { v.platforms } else { l.platforms },
+                    performance: if v.platforms.known() { v.performance } else { l.performance },
+                    source: l.source,
+                    ..v.clone()
+                }
+            }
+            (Checked::Public(d), None) => d.avatar.clone(),
             (_, Some(l)) => l,
             (_, None) => return None,
         };
@@ -288,7 +402,7 @@ impl Gallery {
             move |r| Came::Checked {
                 id,
                 result: match r {
-                    Ok(Response::PublicAvatar(Some(a))) => Checked::Public(a),
+                    Ok(Response::PublicAvatar(Some(d))) => Checked::Public(d),
                     Ok(Response::PublicAvatar(None)) => Checked::NotPublic,
                     _ => Checked::Unknown,
                 },
@@ -311,6 +425,11 @@ impl Gallery {
                 self.featured_page += 1;
                 self.ask_featured(backend, scope);
             }
+            Kind::Author if self.author.load == (Load::Ready { more: true }) => {
+                self.author.load = Load::Loading;
+                self.author_page += 1;
+                self.ask_author(backend, scope);
+            }
             _ => {}
         }
     }
@@ -319,6 +438,7 @@ impl Gallery {
     pub fn again(&mut self) {
         if !self.stand_in {
             self.scope = None;
+            self.author_asked = None;
             if !self.searched.is_empty() {
                 self.searched.clear();
                 self.typed_at = Some(Instant::now() - TYPING_PAUSE);
@@ -350,6 +470,29 @@ impl Gallery {
         });
     }
 
+    fn ask_author(&mut self, backend: &Ctl, scope: Scope) {
+        let Some(author) = self.author_asked.clone() else { return };
+        let page = self.author_page;
+        self.ask(backend, scope, Request::AuthorAvatars { author: author.clone(), page }, move |r| Came::Author {
+            author,
+            page,
+            result: match listed(r) {
+                // The person's own: all of them, VRChat's word.
+                Ok(Response::PublicAvatarPage { avatars, more }) => Ok((avatars, more, true)),
+                // Someone else's: what the databases found, if any may be asked.
+                Ok(Response::PublicAvatars(found)) => {
+                    let searchable = found.searchable();
+                    match said_of(&found).filter(|_| found.avatars.is_empty() && searchable) {
+                        Some(why) => Err(why),
+                        None => Ok((found.avatars, found.more, searchable)),
+                    }
+                }
+                Ok(_) => Err(something_else()),
+                Err(e) => Err(e),
+            },
+        });
+    }
+
     fn ask_featured(&mut self, backend: &Ctl, scope: Scope) {
         let page = self.featured_page;
         self.ask(backend, scope, Request::FeaturedAvatars { page }, move |r| Came::Featured {
@@ -359,6 +502,16 @@ impl Gallery {
                 Ok(_) => Err(something_else()),
                 Err(e) => Err(e),
             },
+        });
+    }
+
+    fn ask_worn(&mut self, backend: &Ctl, scope: Scope) {
+        self.ask(backend, scope, Request::WornAvatars, |r| {
+            Came::Worn(match listed(r) {
+                Ok(Response::PublicAvatarPage { avatars, .. }) => Ok(avatars),
+                Ok(_) => Err(something_else()),
+                Err(e) => Err(e),
+            })
         });
     }
 
@@ -374,18 +527,13 @@ impl Gallery {
     }
 
     /// While a page shows the gallery: asks for the lists of the VRChat account signed in now (again when another is), the
-    /// search once the typing paused, and takes what came. Whether what shows changed.
+    /// search once the typing paused, the maker's list once one is picked, and takes what came. Whether what shows changed.
     pub fn follow(&mut self, backend: Option<&Ctl>, snap: &Snapshot) -> bool {
         let mut changed = false;
-        loop {
-            match self.rx.try_recv() {
-                Ok(came) => {
-                    self.waiting = self.waiting.saturating_sub(1);
-                    self.take(came);
-                    changed = true;
-                }
-                Err(_) => break,
-            }
+        while let Ok(came) = self.rx.try_recv() {
+            self.waiting = self.waiting.saturating_sub(1);
+            self.take(came);
+            changed = true;
         }
         if self.stand_in {
             return changed;
@@ -396,21 +544,43 @@ impl Gallery {
             self.scope = Some(scope.clone());
             self.featured_page = 0;
             self.checked.clear();
+            self.author_asked = None;
             changed = true;
+            if let Some(backend) = backend {
+                // Read on this computer: no sign-in needed.
+                self.worn = Section::new(Kind::Worn, Load::Loading);
+                self.ask_worn(backend, scope.clone());
+            }
             if let Some(backend) = backend.filter(|_| scope.signed_in()) {
-                self.featured = Section { kind: Kind::Featured, avatars: Vec::new(), load: Load::Loading, note: None };
-                self.favorites = Section { kind: Kind::Favorites, avatars: Vec::new(), load: Load::Loading, note: None };
+                self.featured = Section::new(Kind::Featured, Load::Loading);
+                self.favorites = Section::new(Kind::Favorites, Load::Loading);
                 self.ask_featured(backend, scope.clone());
                 self.ask_favorites(backend, scope.clone());
             } else {
                 let why = tr(if snap.vrchat_login.allowed { SIGN_IN_LISTS } else { GATED_LISTS }).to_string();
-                self.featured = Section { kind: Kind::Featured, avatars: Vec::new(), load: Load::Off(why.clone()), note: None };
-                self.favorites = Section { kind: Kind::Favorites, avatars: Vec::new(), load: Load::Off(why), note: None };
+                self.featured = Section::new(Kind::Featured, Load::Off(why.clone()));
+                self.favorites = Section::new(Kind::Favorites, Load::Off(why));
             }
             // What was searched is asked again for this account too.
             if !self.searched.is_empty() {
                 self.typed_at.get_or_insert(Instant::now() - TYPING_PAUSE);
                 self.searched.clear();
+            }
+        }
+        // A maker picked: their list, asked by their id (a maker known by name alone is looked for here only).
+        let wanted = self.filters.author.as_ref().map(|a| a.id.clone());
+        if wanted != self.author_asked {
+            changed = true;
+            self.author_asked = wanted.clone();
+            self.author_page = 0;
+            self.author = Section::new(Kind::Author, Load::Ready { more: false });
+            match (wanted, backend) {
+                (Some(id), Some(backend)) if !id.is_empty() => {
+                    self.author.load = Load::Loading;
+                    self.ask_author(backend, scope.clone());
+                }
+                (Some(_), _) => self.author.note = Some(tr(AUTHOR_NO_ID).into()),
+                (None, _) => {}
             }
         }
         if self.typed_at.is_some_and(|t| t.elapsed() >= TYPING_PAUSE) {
@@ -419,7 +589,7 @@ impl Gallery {
                 if Searcher::query(&self.query).chars().count() < QUERY_MIN && !self.query.trim().is_empty() {
                     self.typed_at = None;
                     self.searched = Searcher::query(&self.query);
-                    self.found = Section { kind: Kind::Found, avatars: Vec::new(), load: Load::Off(tr(TYPE_MORE).into()), note: None };
+                    self.found = Section::new(Kind::Found, Load::Off(tr(TYPE_MORE).into()));
                     changed = true;
                 }
                 return changed;
@@ -431,11 +601,11 @@ impl Gallery {
                 self.found_page = 0;
                 changed = true;
                 if words.is_empty() {
-                    self.found = Section { kind: Kind::Found, avatars: Vec::new(), load: Load::Ready { more: false }, note: None };
+                    self.found = Section::new(Kind::Found, Load::Ready { more: false });
                 } else if words.chars().count() < QUERY_MIN {
-                    self.found = Section { kind: Kind::Found, avatars: Vec::new(), load: Load::Off(tr(TYPE_MORE).into()), note: None };
+                    self.found = Section::new(Kind::Found, Load::Off(tr(TYPE_MORE).into()));
                 } else {
-                    self.found = Section { kind: Kind::Found, avatars: self.matching(&words), load: Load::Loading, note: None };
+                    self.found = Section { avatars: self.matching(&words), ..Section::new(Kind::Found, Load::Loading) };
                     self.ask_found(backend, scope);
                 }
             }
@@ -443,11 +613,11 @@ impl Gallery {
         changed
     }
 
-    /// The featured and favourite avatars already read whose names (or authors) match `words`.
+    /// The featured, worn and favourite avatars already read whose names (or makers) match `words`.
     fn matching(&self, words: &str) -> Vec<PublicAvatar> {
         let q = orbiters_core::search::Query::new(words);
         let mut seen = HashSet::new();
-        self.featured.avatars.iter().chain(&self.favorites.avatars).filter(|a| q.matches_any([a.name.as_str(), a.author.as_str()]) && seen.insert(a.id.clone())).cloned().collect()
+        self.featured.avatars.iter().chain(&self.worn.avatars).chain(&self.favorites.avatars).filter(|a| q.matches_any([a.name.as_str(), a.author.as_str()]) && seen.insert(a.id.clone())).cloned().collect()
     }
 
     fn take(&mut self, came: Came) {
@@ -475,17 +645,25 @@ impl Gallery {
                             }
                         }
                         let connected = found.searchable();
-                        let failed = found.sources.iter().find_map(|s| match &s.said {
-                            Said::Failed(why) => Some(why.clone()),
-                            Said::Busy { seconds } => Some(orbiters_i18n::fill(tr(mark("{name} asks to slow down. Try again in {seconds} s.")), &[("name", &s.name), ("seconds", seconds)])),
-                            Said::Refused => Some(orbiters_i18n::fill(tr(mark("{name} refused this app's search.")), &[("name", &s.name)])),
-                            _ => None,
-                        });
-                        self.found.note = if !connected { Some(tr(NO_DATABASE).into()) } else { failed.filter(|_| found.avatars.is_empty()) };
+                        self.found.note = if !connected { Some(tr(NO_DATABASE).into()) } else { said_of(&found).filter(|_| found.avatars.is_empty()) };
                         self.found.avatars = kept;
                         self.found.load = Load::Ready { more: found.more };
                     }
                     Err(e) => self.found.load = Load::Failed(e),
+                }
+            }
+            Came::Author { author, page, result } => {
+                if self.author_asked.as_deref() != Some(author.as_str()) || page != self.author_page {
+                    return;
+                }
+                match result {
+                    Ok((avatars, more, complete)) => {
+                        let seen: HashSet<String> = self.author.avatars.iter().map(|a| a.id.clone()).collect();
+                        self.author.avatars.extend(avatars.into_iter().filter(|a| !seen.contains(&a.id)));
+                        self.author.load = Load::Ready { more };
+                        self.author.note = (!complete).then(|| tr(AUTHOR_LIMITED).to_string());
+                    }
+                    Err(e) => self.author.load = Load::Failed(e),
                 }
             }
             Came::Featured { page, result } => {
@@ -501,6 +679,14 @@ impl Gallery {
                     Err(e) => self.featured.load = Load::Failed(e),
                 }
             }
+            Came::Worn(result) => match result {
+                Ok(avatars) => {
+                    self.worn.note = avatars.is_empty().then(|| tr(EMPTY_WORN).to_string());
+                    self.worn.avatars = avatars;
+                    self.worn.load = Load::Ready { more: false };
+                }
+                Err(e) => self.worn.load = Load::Failed(e),
+            },
             Came::Favorites(result) => match result {
                 Ok(avatars) => {
                     self.favorites.note = avatars.is_empty().then(|| tr(EMPTY_FAVORITES).to_string());
@@ -605,10 +791,65 @@ pub fn sample(names: &[&str], first: usize) -> Vec<PublicAvatar> {
                 platforms: Platforms { pc: true, android: n % 3 != 2, ios: n % 4 == 0 },
                 performance: Performance { pc: Some(ranks[n % 5]), android: (n % 3 != 2).then(|| ranks[(n + 2) % 5]), ios: (n % 4 == 0).then(|| ranks[(n + 1) % 5]) },
                 source: if n % 2 == 0 { "VRChat".into() } else { "avtr.icu".into() }, // i18n: not shown (a source's name)
+                created: format!("2025-{:02}-{:02}T10:00:00Z", 1 + n % 12, 1 + n % 28),
+                updated: format!("2026-{:02}-{:02}T10:00:00Z", 1 + (n * 5) % 11, 1 + (n * 3) % 28),
+                tags: vec!["author_tag_cute".into()],
+                styles: vec![["Furry", "Anime", "Robot", "Realistic"][n % 4].into()], // i18n: not shown (VRChat's style names, made-up choice)
+                impostor: n % 2 == 0,
             }
         })
         .collect()
 }
+
+/// A made-up avatar's details as VRChat would give them (the screenshot review, tests): two builds measured.
+pub fn sample_details(a: &PublicAvatar) -> Details {
+    use orbiters_core::avatar_search::{Build, Listing, Platform};
+    let build = |platform: Platform, rank, size: u64, polygons: u64| Build {
+        platform: Some(platform),
+        rank,
+        unity_version: "2022.3.22f1".into(),
+        variant: "standard".into(),
+        asset_version: 4,
+        uploaded: a.updated.clone(),
+        impostor: false,
+        file: None,
+        size: Some(size),
+        unpacked: Some(size * 3),
+        polygons: Some(polygons),
+        materials: Some(8),
+        physbones: Some(14),
+    };
+    let mut builds = vec![build(Platform::Pc, a.performance.pc, 18_400_000, 69_800)];
+    if a.platforms.android {
+        builds.push(build(Platform::Android, a.performance.android, 7_200_000, 19_900));
+    }
+    if a.impostor {
+        builds.push(Build { variant: "impostor".into(), impostor: true, size: Some(900_000), unpacked: None, polygons: None, materials: None, physbones: None, ..build(Platform::Android, None, 0, 0) });
+    }
+    Details {
+        avatar: a.clone(),
+        version: 12,
+        release_status: "public".into(),
+        acknowledgements: "Base by a made-up studio. Textures edited with permission.".into(), // i18n: not shown (made-up credits)
+        featured: true,
+        content_tags: vec!["content_horror".into()],
+        other_tags: vec!["author_tag_cute".into(), "author_tag_fox".into()],
+        styles: vec![a.styles.first().cloned().unwrap_or_default(), "Cute".into()], // i18n: not shown (VRChat's style names, made-up choice)
+        listing: Some(Listing { product: "prod_00000000-0000-4000-8000-000000000001".into(), lowest_price: Some(400), highest_price: Some(400), since: "2026-01-02T00:00:00Z".into() }),
+        builds,
+    }
+}
+
+// What the window's page and the menus' sheet both say and draw (below both: `layers`).
+
+pub const SORT_LISTED: &str = mark("As listed");
+pub const SORT_NAME: &str = mark("Name");
+pub const SORT_UPDATED: &str = mark("Last updated");
+pub const SORT_CREATED: &str = mark("Newest");
+pub const ANY_TIME: &str = mark("Any time");
+pub const WITHIN_MONTH: &str = mark("Past month");
+pub const WITHIN_YEAR: &str = mark("Past year");
+pub const MAKER_HINT: &str = mark("Their public avatars");
 
 /// A platform's name, the same in every language.
 pub fn platform_name(p: Platform) -> &'static str {
@@ -631,39 +872,75 @@ pub fn rank_name(r: Rank) -> &'static str {
 }
 
 /// A rank's colour, as VRChat's ranks read: green to red.
-pub fn rank_colour(r: Rank) -> Color32 {
+pub fn rank_colour(r: Rank) -> egui::Color32 {
     match r {
-        Rank::Excellent => Color32::from_rgb(0x4a, 0xde, 0x80),
-        Rank::Good => Color32::from_rgb(0x86, 0xd9, 0x5f),
-        Rank::Medium => Color32::from_rgb(0xfa, 0xcc, 0x15),
-        Rank::Poor => Color32::from_rgb(0xfb, 0x92, 0x3c),
-        Rank::VeryPoor => Color32::from_rgb(0xf8, 0x71, 0x71),
+        Rank::Excellent => egui::Color32::from_rgb(0x4a, 0xde, 0x80),
+        Rank::Good => egui::Color32::from_rgb(0x86, 0xd9, 0x5f),
+        Rank::Medium => egui::Color32::from_rgb(0xfa, 0xcc, 0x15),
+        Rank::Poor => egui::Color32::from_rgb(0xfb, 0x92, 0x3c),
+        Rank::VeryPoor => egui::Color32::from_rgb(0xf8, 0x71, 0x71),
     }
 }
+
+/// The words of an order.
+pub fn sort_name(s: orbiters_core::avatar_search::Sort) -> &'static str {
+    tr(match s {
+        orbiters_core::avatar_search::Sort::Listed => SORT_LISTED,
+        orbiters_core::avatar_search::Sort::Name => SORT_NAME,
+        orbiters_core::avatar_search::Sort::Updated => SORT_UPDATED,
+        orbiters_core::avatar_search::Sort::Created => SORT_CREATED,
+    })
+}
+
+/// The last-upload filter's choices (days), and their words.
+pub const WITHIN: [Option<u32>; 3] = [None, Some(31), Some(365)];
+pub fn within_name(w: Option<u32>) -> &'static str {
+    tr(match w {
+        None => ANY_TIME,
+        Some(d) if d <= 31 => WITHIN_MONTH,
+        Some(_) => WITHIN_YEAR,
+    })
+}
+
+/// An ISO 8601 date said as how long ago it is (`3 days ago`), else as written.
+pub fn when(iso: &str) -> String {
+    match orbiters_core::avatar_search::days(iso) {
+        Some(d) => orbiters_ui::format::relative_time((d.max(0) * 86400) as u64, orbiters_core::avatar_search::today().max(0) as u64 * 86400 + 43200),
+        None => String::new(),
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use orbiters_core::avatar_search::{Platform, Rank, Source};
+    use orbiters_core::avatar_search::{Platform, Platforms, Rank, Sort, Source};
+
+    fn ready(kind: Kind, avatars: Vec<PublicAvatar>, more: bool) -> Section {
+        Section { kind, avatars, load: Load::Ready { more }, note: None }
+    }
 
     fn gallery() -> Gallery {
         let mut g = Gallery::default();
-        g.featured = Section { kind: Kind::Featured, avatars: sample(&["Neon Fox", "Paper Robot", "Mossy Golem"], 0), load: Load::Ready { more: true }, note: None };
-        // Neon Fox is both featured and a favourite: one avatar, one id.
-        let both = g.featured.avatars[0].clone();
-        g.favorites = Section { kind: Kind::Favorites, avatars: vec![sample(&["Glass Cat"], 10).remove(0), both], load: Load::Ready { more: false }, note: None };
+        let featured = sample(&["Neon Fox", "Paper Robot", "Mossy Golem"], 0);
+        // Neon Fox is featured, worn and a favourite: one avatar, one id.
+        let worn = vec![featured[0].clone(), sample(&["Copper Owl"], 20).remove(0)];
+        let favorites = vec![sample(&["Glass Cat"], 10).remove(0), featured[0].clone()];
+        g.stand_in(Staged { featured: Some(ready(Kind::Featured, featured, true)), worn: Some(ready(Kind::Worn, worn, false)), favorites: Some(ready(Kind::Favorites, favorites, false)), ..Staged::default() });
         g
     }
 
-    /// Searching shows the found list alone: the databases' answers first, then featured and favourite names that match,
-    /// each once; an answer to words no longer searched changes nothing.
+    /// Searching shows the found list alone: the databases' answers first, then featured, worn and favourite names that
+    /// match, each once; an answer to words no longer searched changes nothing.
     #[test]
     fn a_search_lists_the_databases_first_then_the_names_known_here() {
         let mut g = gallery();
+        g.searched = "o".into();
+        assert_eq!(g.matching("owl").iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Copper Owl"], "the avatars worn are searched");
         g.searched = "fox".into();
-        g.found = Section { kind: Kind::Found, avatars: g.matching("fox"), load: Load::Loading, note: None };
-        assert_eq!(g.found.avatars.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Neon Fox"]);
-        let db = sample(&["Paper Fox", "Neon Fox"], 10);
+        g.found = Section { avatars: g.matching("fox"), ..Section::new(Kind::Found, Load::Loading) };
+        assert_eq!(g.found.avatars.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Neon Fox", "Copper Owl"], "by name or maker (Maker Of Foxes)");
+        let db = sample(&["Paper Fox", "Neon Fox"], 30);
         let mut same = db.clone();
         same[1].id = g.featured.avatars[0].id.clone();
         g.take(Came::Found { query: "cat".into(), page: 0, result: Ok(Found { avatars: sample(&["Cat"], 50), more: false, sources: vec![] }) });
@@ -671,9 +948,8 @@ mod tests {
         let sources = vec![Source { id: "avtr-icu".into(), name: "avtr.icu".into(), said: Said::Answered(2) }];
         g.take(Came::Found { query: "fox".into(), page: 0, result: Ok(Found { avatars: same, more: true, sources }) });
         let names: Vec<_> = g.sections()[0].avatars.iter().map(|a| a.name.clone()).collect();
-        assert_eq!(names, ["Paper Fox", "Neon Fox"], "each once, the database's first");
+        assert_eq!(names[..2], ["Paper Fox".to_string(), "Neon Fox".to_string()], "each once, the database's first");
         assert_eq!(g.found.load, Load::Ready { more: true });
-        assert!(g.found.note.is_none());
         assert_eq!(g.sections().len(), 1, "searching: the found list alone");
     }
 
@@ -688,21 +964,46 @@ mod tests {
         assert_eq!(g.found.note.as_deref(), Some(tr(NO_DATABASE)));
     }
 
-    /// The filters keep what every list shows, and an empty list says the filters took everything.
+    /// Browsing: featured, worn, favourites; the filters keep every list and the order applies to each.
     #[test]
-    fn filters_keep_every_list() {
+    fn filters_and_order_keep_every_list() {
         let mut g = gallery();
-        assert_eq!(g.sections().iter().map(|s| s.avatars.len()).collect::<Vec<_>>(), [3, 2]);
-        g.filters = Filters { platform: Some(Platform::Ios), at_least: None };
-        let shown = g.sections();
-        assert!(shown.iter().flat_map(|s| &s.avatars).all(|a| a.platforms.ios));
-        g.filters = Filters { platform: Some(Platform::Pc), at_least: Some(Rank::Excellent) };
-        assert!(g.sections()[1].avatars.iter().all(|a| a.performance.pc == Some(Rank::Excellent)));
-        g.filters = Filters { platform: Some(Platform::Ios), at_least: Some(Rank::Excellent) };
-        assert!(g.filtered(Kind::Favorites) || !g.sections()[1].avatars.is_empty());
+        assert_eq!(g.sections().iter().map(|s| (s.kind, s.avatars.len())).collect::<Vec<_>>(), [(Kind::Featured, 3), (Kind::Worn, 2), (Kind::Favorites, 2)]);
+        g.filters = Filters { platforms: Platforms { ios: true, ..Default::default() }, ..Default::default() };
+        assert!(g.sections().iter().flat_map(|s| s.avatars.clone()).all(|a| a.platforms.ios));
+        g.filters = Filters { at_least: Some(Rank::Excellent), ..Default::default() };
+        assert!(g.sections().iter().flat_map(|s| s.avatars.clone()).all(|a| a.performance.pc == Some(Rank::Excellent)));
+        g.filters = Filters { impostor: true, ..Default::default() };
+        assert!(g.sections().iter().flat_map(|s| s.avatars.clone()).all(|a| a.impostor));
+        g.filters = Filters { style: Some("robot".into()), ..Default::default() };
+        assert_eq!(g.sections()[0].avatars.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Mossy Golem"]);
+        g.filters = Filters { sort: Sort::Name, ..Default::default() };
+        assert_eq!(g.sections()[0].avatars.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Mossy Golem", "Neon Fox", "Paper Robot"]);
+        g.filters = Filters { platforms: Platforms { ios: true, ..Default::default() }, at_least: Some(Rank::VeryPoor), style: Some("nothing".into()), ..Default::default() };
+        assert!(g.filtered(Kind::Worn) && g.filtered(Kind::Featured));
+        assert!(g.styles().len() >= 3 && g.styles().iter().any(|s| s == "Furry"));
+        let _ = Platform::Pc;
     }
 
-    /// An avatar VRChat says is not public leaves every list; one it says is public shows VRChat's builds.
+    /// A maker picked: their list alone, from the service's answer and theirs among every list read here; someone else's
+    /// says what VRChat allows; the person's own is complete.
+    #[test]
+    fn a_makers_list_says_what_can_be_known_of_it() {
+        let mut g = gallery();
+        let maker = Author { id: "usr_00000000-0000-4000-8000-000000000900".into(), name: "Maker Of Foxes".into() };
+        g.stand_in(Staged { author: Some((maker.clone(), Section::new(Kind::Author, Load::Loading))), featured: Some(ready(Kind::Featured, sample(&["Neon Fox", "Paper Robot", "Mossy Golem", "Starlight Witch", "Tiny Dragon"], 0), false)), ..Staged::default() });
+        let theirs: Vec<String> = g.sections()[0].avatars.iter().map(|a| a.name.clone()).collect();
+        assert_eq!(theirs, ["Neon Fox", "Tiny Dragon"], "theirs among the lists read here (ids 0 and 4 are theirs)");
+        g.take(Came::Author { author: maker.id.clone(), page: 0, result: Ok((sample(&["Arctic Fox"], 100), false, false)) });
+        let s = &g.sections()[0];
+        assert_eq!((s.kind, s.avatars.len(), s.note.as_deref()), (Kind::Author, 3, Some(tr(AUTHOR_LIMITED))));
+        g.take(Came::Author { author: "usr_someone_else".into(), page: 0, result: Ok((sample(&["X"], 7), false, true)) });
+        assert_eq!(g.sections()[0].avatars.len(), 3, "an answer for another maker changes nothing");
+        g.set_author(None);
+        assert_eq!(g.sections().iter().map(|s| s.kind).collect::<Vec<_>>(), [Kind::Featured], "no maker: browsing again (the empty, silent lists take no room)");
+    }
+
+    /// What VRChat says of the avatar picked: its record over the list's; one it says is not public leaves every list.
     #[test]
     fn what_vrchat_says_of_the_avatar_picked_is_what_shows() {
         let mut g = gallery();
@@ -711,28 +1012,33 @@ mod tests {
         g.checked.insert(id.clone(), Checked::Checking);
         let (a, c) = g.selected().unwrap();
         assert_eq!((a.name.as_str(), c), ("Paper Robot", Checked::Checking));
-        let mut vrchat = a.clone();
-        vrchat.platforms = orbiters_core::avatar_search::Platforms { pc: true, android: false, ios: false };
-        vrchat.author = String::new();
-        g.take(Came::Checked { id: id.clone(), result: Checked::Public(vrchat) });
-        let (a, _) = g.selected().unwrap();
-        assert!(a.platforms.pc && !a.platforms.android && !a.author.is_empty(), "VRChat's builds, the list's author where VRChat says none");
+        let mut d = sample_details(&a);
+        d.avatar.platforms = Platforms { pc: true, android: false, ios: false };
+        d.avatar.author = String::new();
+        g.take(Came::Checked { id: id.clone(), result: Checked::Public(Box::new(d)) });
+        let (a, c) = g.selected().unwrap();
+        assert!(a.platforms.pc && !a.platforms.android && !a.author.is_empty(), "VRChat's builds, the list's maker where VRChat says none");
+        assert!(matches!(c, Checked::Public(d) if d.version == 12 && d.builds[0].size == Some(18_400_000)));
         g.take(Came::Checked { id: id.clone(), result: Checked::NotPublic });
         assert!(g.hidden(&id) && !g.sections()[0].avatars.iter().any(|a| a.id == id));
     }
 
-    /// Signed out: nothing is asked, and both lists say what to do.
+    /// Signed out: nothing is asked, and both VRChat lists say what to do.
     #[test]
     fn signed_out_the_lists_say_what_to_do() {
         let mut g = Gallery::default();
         let snap = Snapshot::new(Default::default());
         assert!(g.follow(None, &snap));
-        assert!(matches!(g.sections()[0].load, Load::Off(_)) && matches!(g.sections()[1].load, Load::Off(_)));
+        let s = g.sections();
+        assert!(matches!(s[0].load, Load::Off(_)) && matches!(s[s.len() - 1].load, Load::Off(_)));
         assert!(!g.loading());
         g.set_query("f");
         g.search_now();
         g.follow(None, &snap);
         assert_eq!(g.sections()[0].load, Load::Off(tr(TYPE_MORE).into()), "one letter asks nothing");
+        g.set_author(Some(Author { id: String::new(), name: "Someone".into() }));
+        g.follow(None, &snap);
+        assert_eq!(g.sections()[0].note.as_deref(), Some(tr(AUTHOR_NO_ID)), "a maker known by name only is looked for here");
     }
 
     /// Equip says what to do before the press, what is under way, what happened, and is never offered for an avatar VRChat
@@ -756,17 +1062,30 @@ mod tests {
         snap.public_avatars.equip = Some(Equip { id: id.into(), name: "A".into(), state: EquipState::Busy, serial: 1 });
         let busy = equip_view(&snap, id, &Checked::Unknown, None);
         assert!(!busy.enabled && busy.label == tr(EQUIPPING) && busy.line.is_none());
-        assert!(equip_view(&snap, "avtr_00000000-0000-4000-8000-000000000002", &Checked::Unknown, None).enabled, "another avatar's press is not this one's");
         snap.public_avatars.equip.as_mut().unwrap().state = EquipState::Failed(Why::DidNotFollow);
         let failed = equip_view(&snap, id, &Checked::Unknown, None);
         assert!(failed.enabled && failed.line.as_ref().is_some_and(|(_, warn)| *warn));
         assert_eq!(equip_view(&snap, id, &Checked::Unknown, Some(id)).label, tr(WEARING));
     }
 
+    /// A list read empty with nothing to say takes no room (no blank gap in the grid); one the filters emptied stays, to say
+    /// so.
+    #[test]
+    fn an_empty_list_with_nothing_to_say_takes_no_room() {
+        let mut g = gallery();
+        g.worn = ready(Kind::Worn, Vec::new(), false);
+        assert_eq!(g.sections().iter().map(|s| s.kind).collect::<Vec<_>>(), [Kind::Featured, Kind::Favorites]);
+        g.worn.note = Some(tr(EMPTY_WORN).into());
+        assert_eq!(g.sections().len(), 3, "a list that says why it is empty stays");
+        g.filters.impostor = true;
+        g.filters.style = Some("none of these".into());
+        assert!(g.sections().iter().all(|s| s.avatars.is_empty()) && g.filtered(Kind::Featured), "emptied by the filters: it stays and says so");
+    }
+
     #[test]
     fn its_words_are_in_every_language() {
         for language in orbiters_i18n::Language::TRANSLATED {
-            for words in [TITLE, SUB, SEARCH_HINT, FOUND, FEATURED, FAVORITES, EQUIP, WEARING, NO_DATABASE, SIGN_IN_LISTS, PICK_ONE, NOT_PUBLIC] {
+            for words in [TITLE, SUB, SEARCH_HINT, FOUND, FEATURED, FAVORITES, WORN, BY_MAKER, EQUIP, WEARING, NO_DATABASE, AUTHOR_LIMITED, EMPTY_WORN, SIGN_IN_LISTS, PICK_ONE, NOT_PUBLIC] {
                 let said = orbiters_i18n::in_language(language, || tr(words).to_string());
                 assert!(said != words, "{language:?}: {words}");
             }

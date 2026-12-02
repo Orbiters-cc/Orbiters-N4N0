@@ -56,6 +56,75 @@ pub(crate) fn searcher() -> &'static Mutex<Searcher> {
     })
 }
 
+/// How long an avatar's details are kept (its record, its builds' sizes).
+const DETAILS_KEEP: std::time::Duration = std::time::Duration::from_secs(1800);
+
+/// One avatar's details: VRChat's record now (`/avatars/{id}`), and what VRChat measured of each current build's file
+/// (`/analysis/{file}/{version}`: sizes, counts), each asked at the client's pace; kept half an hour. None: not public, or
+/// gone. A build whose measure cannot be had keeps its sizes unknown.
+pub(super) fn details(source: &orbiters_core::vrchat_source::Source, id: &str) -> anyhow::Result<Option<orbiters_core::avatar_search::Details>> {
+    use orbiters_core::avatar_search::Details;
+    type Kept = std::collections::HashMap<String, (std::time::Instant, Option<Details>)>;
+    static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
+    let kept = KEPT.get_or_init(Default::default);
+    if let Some((at, d)) = kept.locked().get(id) {
+        if at.elapsed() < DETAILS_KEEP {
+            return Ok(d.clone());
+        }
+    }
+    let details = match source.avatar_now(id)? {
+        Some(a) => Details::from_vrchat(&a),
+        None => None,
+    };
+    let details = details.map(|mut d| {
+        let current: Vec<usize> = d.builds.iter().enumerate().filter(|(_, b)| b.variant != "security").map(|(i, _)| i).collect();
+        let mut seen = Vec::new();
+        for i in current {
+            let b = &d.builds[i];
+            if seen.contains(&(b.platform, b.variant.clone())) {
+                continue;
+            }
+            seen.push((b.platform, b.variant.clone()));
+            let Some((file, version)) = b.file.clone() else { continue };
+            match source.file_analysis(&file, version) {
+                Ok(Some(a)) => d.measured(i, &a),
+                Ok(None) => {}
+                // A rate limit: the rest stay unknown for now.
+                Err(e) if matches!(e.downcast_ref::<orbiters_core::vrchat_api::Error>(), Some(orbiters_core::vrchat_api::Error::RateLimited(_))) => break,
+                Err(_) => {}
+            }
+        }
+        d
+    });
+    let mut kept = kept.locked();
+    if kept.len() >= 256 {
+        kept.clear();
+    }
+    kept.insert(id.to_string(), (std::time::Instant::now(), details.clone()));
+    Ok(details)
+}
+
+/// VRChat said over OSC that `id` is worn now: N4N0's own record of the avatars worn (Public Avatars' "You wore"), on
+/// this computer only. Written only when another avatar is worn.
+pub(crate) fn remember_worn(id: &str) {
+    static LAST: Mutex<Option<String>> = Mutex::new(None);
+    {
+        let mut last = LAST.locked();
+        if last.as_deref() == Some(id) {
+            return;
+        }
+        *last = Some(id.to_string());
+    }
+    if cfg!(test) {
+        return;
+    }
+    let (id, now) = (id.to_string(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+    std::thread::Builder::new()
+        .name("avatars-worn".into())
+        .spawn(move || orbiters_core::avatar_history::remember(&orbiters_core::avatar_history::record_path(), &id, None, now))
+        .ok();
+}
+
 #[cfg(test)]
 struct Unreachable;
 #[cfg(test)]

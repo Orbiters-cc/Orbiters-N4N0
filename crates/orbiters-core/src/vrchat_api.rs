@@ -507,6 +507,44 @@ pub struct Avatar {
     /// Its rank on each platform, as VRChat's newer answers give it (`{"standalonewindows": "Good"}`).
     #[serde(default)]
     pub performance: std::collections::BTreeMap<String, serde_json::Value>,
+    /// The rest of VRChat's record (community spec `Avatar`), for Public Avatars' details: when it was made and last
+    /// uploaded, its upload count, its tags and styles, its credits, whether VRChat features it, its marketplace listing.
+    #[serde(default, rename = "created_at")]
+    pub created_at: String,
+    #[serde(default, rename = "updated_at")]
+    pub updated_at: String,
+    #[serde(default)]
+    pub version: u64,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub styles: AvatarStyles,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub acknowledgements: String,
+    #[serde(default)]
+    pub featured: bool,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub product_id: String,
+    #[serde(default)]
+    pub lowest_price: Option<i64>,
+    #[serde(default)]
+    pub highest_price: Option<i64>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub listing_date: String,
+}
+/// An avatar's styles (VRChat's `/avatarStyles` names).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AvatarStyles {
+    #[serde(deserialize_with = "null_as_default")]
+    pub primary: String,
+    #[serde(deserialize_with = "null_as_default")]
+    pub secondary: String,
+    pub supplementary: Vec<String>,
+}
+/// A JSON `null` read as the type's default.
+fn null_as_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> std::result::Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 /// One build of an avatar.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -514,6 +552,43 @@ pub struct Avatar {
 pub struct UnityPackage {
     pub platform: String,
     pub performance_rating: Option<String>,
+    /// Its file (`…/file/file_…/<version>/file`), only on `/avatars/{id}`; its version, Unity's version, its variant
+    /// (`standard`, `impostor`, `security`), the impostor maker's version when it has one, when it was uploaded.
+    pub asset_url: Option<String>,
+    pub asset_version: u64,
+    pub unity_version: String,
+    pub variant: Option<String>,
+    pub impostorizer_version: Option<String>,
+    #[serde(rename = "created_at")]
+    pub created_at: Option<String>,
+}
+impl UnityPackage {
+    /// Its file's id and version, from its address.
+    pub fn file(&self) -> Option<(String, u64)> {
+        // Only VRChat's own file service: an address elsewhere is never asked about.
+        let rest = self.asset_url.as_deref()?.strip_prefix("https://api.vrchat.cloud/api/1/file/")?;
+        let mut parts = rest.split('/');
+        let id = parts.next()?;
+        let version = parts.next()?.parse().ok()?;
+        (id.starts_with("file_") && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).then(|| (id.to_string(), version))
+    }
+}
+/// What VRChat measured of an uploaded avatar file (`/analysis/{fileId}/{version}`): its download and unpacked sizes, and
+/// a few of its counts.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FileAnalysis {
+    pub file_size: u64,
+    pub uncompressed_size: u64,
+    pub avatar_stats: AvatarStats,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AvatarStats {
+    pub total_polygons: u64,
+    pub material_count: u64,
+    pub phys_bone_component_count: u64,
+    pub bone_count: u64,
 }
 impl Avatar {
     /// VRChat says anybody may wear it.

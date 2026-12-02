@@ -13,6 +13,7 @@ pub mod editor;
 pub mod events;
 pub mod experimental;
 pub mod form;
+pub mod friend_alerts;
 pub mod friend_menu;
 pub mod groups;
 pub mod header;

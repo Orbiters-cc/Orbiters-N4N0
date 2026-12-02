@@ -775,7 +775,7 @@ fn tell_me_when_a_friend_goes_blue_is_a_friend_alert_kept_at_once() {
     n.asked("can you send me a notif when Kira gets in blue?".into(), "typed");
     turn_ended(&n, &bodies, 2);
     assert!(offered(&bodies.lock().unwrap()[0], "orbiters_friends").contains(&"watch_friend".to_string()), "the friends' tools come with a notif");
-    let watch = Intent::WatchFriend { friend: "Kira".into(), when: orbiters_n4n0_core::watches::When::JoinMe, every: false };
+    let watch = Intent::WatchFriend { friend: "Kira".into(), when: orbiters_n4n0_core::watches::When::JoinMe, every: false, contains: None };
     assert_eq!(t.app_intents.lock().unwrap().clone(), vec![Intent::FindFriend { friend: "Kira".into() }, watch], "kept at once, no yes asked");
     assert!(t.view().confirmations.iter().all(|c| !c.is_local()));
     assert!(log(&t).ends_with(&[("watch_friend".into(), Outcome::Done)]));

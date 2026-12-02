@@ -21,7 +21,8 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
     }
     let pic = Rect::from_min_size(pos2(rect.left() + 6.0, rect.center().y - 21.0), vec2(42.0, 42.0));
     let text_x = pic.right() + 12.0;
-    let right_room = if drawer { 76.0 } else { 42.0 };
+    // Room on the right for the drawer's close, Read again and the Notifications bell (batch 1201 C round 3).
+    let right_room = if drawer { 112.0 } else { 78.0 };
     let max_w = rect.right() - text_x - right_room;
     let p = ui.painter().clone();
     match me {
@@ -57,7 +58,12 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
             state.mine.read_again();
             state.mine_listed.clear();
         }
+        x -= 36.0;
     }
+    // Notifications: every friend alert, the assistant's and the friend menu's, to switch off or delete; how many are on.
+    let bell = Rect::from_center_size(pos2(x, rect.center().y), vec2(32.0, 32.0));
+    crate::pages::friend_alerts::bell(ui, cx, bell);
+    crate::pages::friend_alerts::show(ui, cx);
 }
 
 /// The Friends header's line while the list is VRCX's or VRCNext's copy (stream V): "Through VRCX", and how old it is only
@@ -537,6 +543,10 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     }
     let frame = state.picture(&friend.look.icon_frame);
     person_picture(&faded, pic, picture.as_ref(), frame.as_ref(), friend, fill);
+    // A friend with alerts: a small bell on their picture (batch 1201 C round 3).
+    if crate::controller::friend_watch::watched(cx.snap, &friend.id) > 0 {
+        crate::pages::friend_alerts::row_mark(&p, pic, fill);
+    }
 
     // The buttons at the end, on hover: their room comes off the text's.
     let now = state.now();

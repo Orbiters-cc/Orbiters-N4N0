@@ -238,6 +238,16 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
         }
     }
+    // Batch 1201 C round 3: three friend alerts on made-up friends (one with a state, one on status words, one with both, switched
+    // off): their rows' bells and the header's count, the Notifications list, the "Notify when…" editor; on Home and on Social.
+    for (name, page) in [
+        ("launcher-b1201c3-bells", Page::Home),
+        ("launcher-b1201c3-list", Page::Home),
+        ("launcher-b1201c3-editor", Page::Home),
+        ("launcher-b1201c3-social-list", Page::Social),
+    ] {
+        scenarios.push(Scenario { name, page, snapshot: with_alerts(&base, name), frames: 100, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
     // REQUEST17: the list's pictures are VRChat addresses (made up) kept on this computer from an earlier run: read from
     // that cache by the loader, no network, on screen within frames of being asked (the frames are printed).
     scenarios.push(Scenario {
@@ -668,6 +678,26 @@ fn more_people(state: &mut LauncherState) {
 }
 
 /// The page's data for a scenario.
+/// The list of `name`, signed in, with three alerts on its first friends (batch 1201 C round 3).
+fn with_alerts(base: &crate::state::Snapshot, name: &str) -> crate::state::Snapshot {
+    use orbiters_n4n0_core::watches::{Watch, When};
+    let mut s = base.clone();
+    *s.launcher = data(name);
+    // The list's own account (the page shows the list it stages).
+    let me = match &s.launcher.source {
+        Source::SignedIn { user_id, .. } => user_id.clone(),
+        _ => String::new(),
+    };
+    let ids: Vec<(String, String)> = s.launcher.friends.iter().take(3).map(|f| (f.id.clone(), f.name.clone())).collect();
+    let watch = |id: u64, (friend, who): &(String, String), when, contains: Option<&str>, every, on| Watch { id, account: me.clone(), friend: friend.clone(), name: who.clone(), when, every, made_at: 0, armed: true, fired: 0, contains: contains.map(str::to_string), on };
+    s.friend_watch.watches = vec![
+        watch(1, &ids[0], When::JoinMe, None, false, true),
+        watch(2, &ids[1], When::Any, Some("gaming"), true, true),
+        watch(3, &ids[2], When::Online, Some("late"), true, false),
+    ];
+    s
+}
+
 pub(super) fn data(name: &str) -> LauncherState {
     let mut s = sample();
     more_people(&mut s);
@@ -1000,6 +1030,14 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
     if name == "launcher-all-tools" && f == 0 {
         app.home_mut().open_all_tools();
     }
+    // Batch 1201 C round 3: the Notifications list under the header's bell, the editor at a row's right press.
+    if f == 3 && name.ends_with("-list") && name.starts_with("launcher-b1201c3") {
+        crate::pages::friend_alerts::open_list(ctx, Rect::from_center_size(pos2(1197.0, 88.0), egui::vec2(32.0, 32.0)));
+    }
+    if f == 3 && name == "launcher-b1201c3-editor" {
+        let first = data(name).friends.first().cloned().unwrap_or_default();
+        crate::pages::friend_alerts::open_editor(ctx, &first, pos2(1100.0, 436.0));
+    }
     let state = app.home_mut().launcher_mut();
     if name == "launcher-pictures-cached" && f > 0 {
         pictures_on_screen(state, f);
@@ -1129,3 +1167,4 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
         _ => {}
     }
 }
+

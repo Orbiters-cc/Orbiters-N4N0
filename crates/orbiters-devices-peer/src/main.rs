@@ -13,7 +13,7 @@
 //! ```
 //!
 //! Commands (`ctl`): status, devices, first, genesis CODE, reset-code, reset CODE, answer-reset yes|no, join, offers,
-//! compare SID, pairings, same SID, add SID, dismiss BOOP, alert NAME, alert-stop SOURCE, items KIND, remove DEVICE, leave,
+//! compare SID, pairings, same SID, add SID, dismiss BOOP, alert NAME, alert-stop SOURCE, invite NAME [MESSAGE], invite-hide ID, items KIND, remove DEVICE, leave,
 //! pictures, thumb ID, keep ID, link, quit. Nothing here talks to VRChat, and nothing of it is in the app.
 // i18n: not shown (a developer's tool: every text here is its console output)
 
@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 
 const DAY_MS: u64 = 24 * 3600 * 1000;
 /// The commands `ctl` knows (only these names are ever written to the events).
-const VERBS: [&str; 24] = ["status", "devices", "first", "genesis", "reset-code", "reset", "answer-reset", "join", "offers", "compare", "pairings", "same", "add", "dismiss", "alert", "alert-stop", "items", "remove", "leave", "pictures", "thumb", "keep", "link", "quit"];
+const VERBS: [&str; 26] = ["status", "invite", "invite-hide", "devices", "first", "genesis", "reset-code", "reset", "answer-reset", "join", "offers", "compare", "pairings", "same", "add", "dismiss", "alert", "alert-stop", "items", "remove", "leave", "pictures", "thumb", "keep", "link", "quit"];
 const LONG_TTL: u64 = 29 * DAY_MS;
 const DIAL_TTL_MS: u64 = 10 * 60 * 1000;
 const POINTER_TTL_MS: u64 = 7 * DAY_MS;
@@ -597,8 +597,17 @@ impl Peer {
             "alert" => {
                 let friend = arg(1)?;
                 let source = format!("usr_test|{friend}|{now}");
-                e.write(&Engine::op_id(), "alert", &source, json!({ "account": "usr_test", "friend": friend, "name": friend, "made_at": now }), false, LONG_TTL, now).map_err(fail)?
+                e.write(&Engine::op_id(), "alert", &source, json!({ "account": "usr_test", "friend": friend, "name": friend.replace('_', " "), "when": "online", "every": false, "made_at": now, "armed": true, "fired": 0 }), false, LONG_TTL, now).map_err(fail)?
             }
+            // An invite as a computer signed in to VRChat writes it (the desktop's `note_into`), from an invented person.
+            "invite" => {
+                // `Mira_Vale`: a name of two words in one word of the command.
+                let from = arg(1)?.replace('_', " ");
+                let id = format!("not_test_{now}");
+                let invite = json!({ "id": id, "kind": "Invite", "from_id": "usr_test_sender", "from_name": from, "from_icon": "", "place": { "world_id": "wrld_00000000-0000-0000-0000-000000000000", "world_name": "Test world", "world_picture": "", "instance_id": "1~private", "access": "Invite", "region": "eu" }, "message": words.get(2..).map(|w| w.join(" ")).unwrap_or_default(), "received_at": (e.time(now) / 1000) as i64 });
+                e.write(&Engine::op_id(), "invite", &id, json!({ "account": "usr_test", "invite": invite }), false, 3 * DAY_MS, now).map_err(fail)?
+            }
+            "invite-hide" => e.write(&Engine::op_id(), "invite", &arg(1)?, json!({ "at_vrchat": false, "account": "usr_test" }), true, 3 * DAY_MS, now).map_err(fail)?,
             "alert-stop" => e.write(&Engine::op_id(), "alert", &arg(1)?, json!({}), true, LONG_TTL, now).map_err(fail)?,
             "items" => {
                 let kind = arg(1)?;

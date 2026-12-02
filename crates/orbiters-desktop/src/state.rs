@@ -810,6 +810,14 @@ pub struct Snapshot {
     pub vrchat_wrists: [Option<[f32; 6]>; 2],
     #[serde(default)]
     pub vrchat_wrists_ns: [u64; 2],
+    /// VRChat's own pose of its camera panel (`/usercamera/Pose`, in its world, Unity's axes), when it came (`clock::now_ns`), and its Smooth
+    /// Movement (`/usercamera/SmoothMovement`; None: not said): the overlay keeps its copy of the panel on VRChat's with it (`camera_reckon::Resync`).
+    #[serde(default)]
+    pub vrchat_camera_pose: Option<[f32; 6]>,
+    #[serde(default)]
+    pub vrchat_camera_pose_ns: u64,
+    #[serde(default)]
+    pub vrchat_camera_smooth: Option<bool>,
     pub camera_tools: crate::controller::camera_tools::Status,
     /// Explorer points: the notice on arriving in a world with no public 3D picture, the share buttons after a 3D
     /// picture, the member's points (controller/explorer.rs).
@@ -988,7 +996,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1031,6 +1039,9 @@ impl Snapshot {
             camera_open_said: None,
             vrchat_wrists: [None; 2],
             vrchat_wrists_ns: [0; 2],
+            vrchat_camera_pose: None,
+            vrchat_camera_pose_ns: 0,
+            vrchat_camera_smooth: None,
             camera_tools: Default::default(),
             explorer: Default::default(),
             shared_inbox: Default::default(),

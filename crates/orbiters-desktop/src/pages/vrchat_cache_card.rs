@@ -158,6 +158,8 @@ fn clean_dialog(ui: &mut Ui, cx: &mut Cx, tile: Rect) {
             let list = Rect::from_min_max(pos2(inner.left(), y), pos2(inner.right(), y + rows * 40.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
             egui::ScrollArea::vertical().id_salt("quick-clean-captures").max_height(list.height()).show(&mut child, |ui| {
+                // 38 + 2 = the 40 a row is given above: up to six rows show whole, with no bar.
+                ui.spacing_mut().item_spacing.y = 2.0;
                 for c in &status.captures {
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
                     let ink = if c.kept { theme::fg_3() } else { theme::fg() };

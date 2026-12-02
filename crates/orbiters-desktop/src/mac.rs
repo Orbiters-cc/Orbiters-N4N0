@@ -38,7 +38,7 @@ define_class!(
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _: &NSNotification) {
             // Notification Center's delegate: a click on one of ours opens the window (nothing is asked of the person here).
-            crate::system_notice::mac::install();
+            crate::system_notice::mac::install(open_window);
             // A sandbox's service shows no icon (`service::run`).
             if crate::children::sandboxed_service().is_some() {
                 return;
@@ -155,7 +155,7 @@ pub fn run_service(service: Arc<Service>) -> anyhow::Result<()> {
 }
 
 /// A click on one of the app's notifications (`system_notice::mac`): the window, in front.
-pub fn open_window() {
+fn open_window() {
     if let Some(service) = SERVICE.get() {
         service.show_window(false);
     }

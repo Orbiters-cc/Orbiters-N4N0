@@ -177,7 +177,9 @@ pub mod mac {
             /// A click on one: the window, in front.
             #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
             fn did_receive(&self, _: &UNUserNotificationCenter, _: &UNNotificationResponse, done: &DynBlock<dyn Fn()>) {
-                crate::mac::open_window();
+                if let Some(open) = ON_CLICK.get() {
+                    open();
+                }
                 done.call(());
             }
         }
@@ -212,9 +214,13 @@ pub mod mac {
         Some(center)
     }
 
-    /// The service's start: the delegate, so that a click on one shown before (or while the window is in front) is heard.
-    /// Nothing is asked of the person here.
-    pub fn install() {
+    /// What a click on one does (the service's: its window, in front).
+    static ON_CLICK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+    /// The service's start: the delegate, so that a click on one shown before (or while the window is in front) is heard,
+    /// and `on_click` called. Nothing is asked of the person here.
+    pub fn install(on_click: fn()) {
+        let _ = ON_CLICK.set(on_click);
         let _ = center();
     }
 

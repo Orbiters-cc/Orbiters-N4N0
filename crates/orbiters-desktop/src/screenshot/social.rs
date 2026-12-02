@@ -8,9 +8,51 @@ use crate::app::App;
 use crate::controller::social::{History, Status};
 use crate::pages::social::Conv;
 use orbiters_core::social::{Entry, Kind, Read, SeenVideo, Seen, Visit, Way};
+use crate::pages::social_composer::Way as Way3;
 use std::collections::BTreeMap;
 
-pub(super) const NAMES: [&str; 6] = ["launcher-social-n4n0", "launcher-social-friend", "launcher-social-friend-sending", "launcher-social-instances", "launcher-social-together", "launcher-social-room"];
+pub(super) const NAMES: [&str; 16] = [
+    "launcher-social-n4n0",
+    "launcher-social-friend",
+    "launcher-social-friend-sending",
+    "launcher-social-instances",
+    "launcher-social-together",
+    "launcher-social-room",
+    // Round 3: the composer (the design kept of three), its states, a message's report and its acknowledgement; a picture
+    // chosen, the hint without VRChat Plus, the picker of the app's pictures, bubbles that carried a picture.
+    "launcher-social-composer",
+    "launcher-social-composer-boop",
+    "launcher-social-composer-limit",
+    "launcher-social-composer-failed",
+    "launcher-social-report",
+    "launcher-social-reported",
+    "launcher-social-picture",
+    "launcher-social-picture-noplus",
+    "launcher-social-picker",
+    "launcher-social-photos",
+];
+
+/// The made-up picture a received photo invite carried (an address of the form VRChat's servers give).
+const THEIR_PHOTO: &str = "https://api.vrchat.cloud/api/1/file/file_00000000-0000-4000-8000-0000000000aa/1/file";
+/// The made-up copy of a picture sent, and one chosen (never read: their pictures are painted, by these keys).
+const SENT_PHOTO: &str = "C:/sample/orbiters/sent-rooftop.png";
+const CHOSEN_PHOTO: &str = "C:/sample/pictures/VRChat_2026-11-30_21-04-11.532_1920x1080.png";
+
+/// A made-up picture: a soft sky over a horizon, its colours from `seed`.
+fn painted(ctx: &egui::Context, key: &str, seed: u8, w: usize, h: usize) -> egui::TextureHandle {
+    let top = [40 + seed / 3, 60 + seed / 2, 140u8.saturating_add(seed / 2)];
+    let low = [230u8, 140u8.saturating_add(seed / 4), 90 + seed / 5];
+    let mut pixels = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let t = y as f32 / h as f32;
+            let horizon = (h as f32 * (0.62 + 0.05 * ((x as f32 / w as f32) * 6.0 + seed as f32).sin())) as usize;
+            let c = if y > horizon { [22u8, 26, 40] } else { [0, 1, 2].map(|i| (top[i] as f32 * (1.0 - t) + low[i] as f32 * t) as u8) };
+            pixels.push(egui::Color32::from_rgb(c[0], c[1], c[2]));
+        }
+    }
+    ctx.load_texture(key, egui::ColorImage::new([w, h], pixels), egui::TextureOptions::LINEAR)
+}
 
 const NOW: i64 = 1_795_000_000;
 const ME: &str = "usr_00000000-0000-4000-8000-000000000999";
@@ -26,9 +68,19 @@ fn thread() -> Vec<Entry> {
         e("not_a", 26 * 3600, Way::In, Kind::Boop { emoji: None }),
         e("out-1", 26 * 3600 - 120, Way::Out, Kind::Boop { emoji: None }),
         e("alert-1", 5 * 3600, Way::In, Kind::Alert { text: "Nova is online".into() }), // i18n: not shown (made-up words)
-        e("out-2", 5 * 3600 - 60, Way::Out, Kind::Request { message: "Room for one more?".into() }), // i18n: not shown (made-up words)
-        e("not_b", 5 * 3600 - 300, Way::In, Kind::Invite { world: "Rooftop Lounge".into(), location: format!("wrld_00000000-0000-4000-8000-000000000101:4242~region(eu)"), message: "Come, sunset in 5".into() }), // i18n: not shown (made-up words)
-        e("not_c", 40 * 60, Way::In, Kind::Request { message: "Can I join you?".into() }), // i18n: not shown (made-up words)
+        e("out-2", 5 * 3600 - 60, Way::Out, Kind::Request { message: "Room for one more?".into(), photo: None }), // i18n: not shown (made-up words)
+        e("not_b", 5 * 3600 - 300, Way::In, Kind::Invite { world: "Rooftop Lounge".into(), location: format!("wrld_00000000-0000-4000-8000-000000000101:4242~region(eu)"), message: "Come, sunset in 5".into(), photo: None }), // i18n: not shown (made-up words)
+        e("not_c", 40 * 60, Way::In, Kind::Request { message: "Can I join you?".into(), photo: None }), // i18n: not shown (made-up words)
+    ]
+}
+
+/// The conversation of the photos scene: a picture received with a request, one sent with an invite.
+fn photo_thread() -> Vec<Entry> {
+    let e = |id: &str, ago: i64, way, kind| Entry { id: id.into(), at: NOW - ago, way, kind };
+    vec![
+        e("out-2", 5 * 3600 - 60, Way::Out, Kind::Request { message: "Room for one more?".into(), photo: None }), // i18n: not shown (made-up words)
+        e("not_p", 50 * 60, Way::In, Kind::Request { message: "Look where we are!".into(), photo: Some(THEIR_PHOTO.into()) }), // i18n: not shown (made-up words)
+        e("out-3", 30 * 60, Way::Out, Kind::Invite { world: "Pixel Plaza".into(), location: String::new(), message: "Sunset from up here".into(), photo: Some(SENT_PHOTO.into()) }), // i18n: not shown (made-up words)
     ]
 }
 
@@ -40,8 +92,12 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         let mut data = super::launcher::data(name);
         data.source = orbiters_core::launcher::Source::SignedIn { user_id: ME.into(), name: "Sample Me".into() };
         let friend = data.friends[0].clone();
+        // VRChat Plus on the made-up account, but for the scene of its hint.
+        if let Some(me) = data.me.as_mut() {
+            me.look.supporter = name != "launcher-social-picture-noplus";
+        }
         let mut threads = BTreeMap::new();
-        threads.insert(friend.id.clone(), thread());
+        threads.insert(friend.id.clone(), if name == "launcher-social-photos" { photo_thread() } else { thread() });
         // In an instance with two friends and someone met there.
         let mut world = (*snapshot.vrchat.world).clone();
         world.world_id = Some("wrld_00000000-0000-4000-8000-000000000202".into());
@@ -72,7 +128,11 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
                 SeenVideo { at: NOW - 6 * 86400 + 900, url: "https://www.youtube.com/watch?v=sample00002".into(), world: "Rooftop Lounge".into(), exact: false },
             ],
         });
-        snapshot.social.set(Status { account: Some(ME.into()), recent: vec![(friend.id.clone(), NOW - 40 * 60)], threads, names: BTreeMap::new(), history });
+        let mut reports = BTreeMap::new();
+        if name == "launcher-social-reported" {
+            reports.insert("not_c".to_string(), crate::parts::social::ReportState::Sent);
+        }
+        snapshot.social.set(Status { reports_open: Some(true), reports, account: Some(ME.into()), recent: vec![(friend.id.clone(), NOW - 40 * 60)], threads, names: BTreeMap::new(), history });
         *snapshot.launcher = data;
         scenarios.push(Scenario {
             name,
@@ -92,7 +152,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
 }
 
 /// The scene's conversation, on its first frame.
-pub(super) fn stage(app: &mut App, name: &str, f: u32) {
+pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
     if f != 0 || !NAMES.contains(&name) {
         return;
     }
@@ -112,6 +172,62 @@ pub(super) fn stage(app: &mut App, name: &str, f: u32) {
             social.stand_in_view(true);
         }
         "launcher-social-room" => social.stand_in(Conv::Room, false, ""),
+        "launcher-social-composer" => {
+            social.stand_in(Conv::Person(friend), false, "See you at the rooftop?"); // i18n: not shown (made-up words)
+            social.stand_in_composer(Way3::Request);
+        }
+        "launcher-social-composer-boop" => {
+            social.stand_in(Conv::Person(friend), false, "");
+            social.stand_in_composer(Way3::Boop);
+        }
+        "launcher-social-picture" => {
+            social.stand_in(Conv::Person(friend.clone()), false, "Sunset from up here"); // i18n: not shown (made-up words)
+            social.stand_in_picture(&friend, CHOSEN_PHOTO.into());
+            let tex = painted(ctx, "chosen", 40, 160, 90);
+            app.home_mut().launcher_mut().provide_picture(CHOSEN_PHOTO, tex);
+        }
+        "launcher-social-picture-noplus" => {
+            social.stand_in(Conv::Person(friend.clone()), false, "See you at the rooftop?"); // i18n: not shown (made-up words)
+            crate::pages::social_composer::hint(ctx, &format!("social-{friend}"), orbiters_i18n::tr("Sending a picture with an invite needs VRChat Plus."));
+        }
+        "launcher-social-picker" => {
+            social.stand_in(Conv::Person(friend.clone()), false, "");
+            let list: Vec<(std::path::PathBuf, u64)> = (0..8).map(|i| (std::path::PathBuf::from(format!("C:/sample/pictures/VRChat_2026-11-{:02}_21-04-11.532_1920x1080.png", 30 - i)), 1)).collect();
+            social.stand_in_picker(&friend, list.clone());
+            for (i, (path, _)) in list.iter().enumerate() {
+                let tex = painted(ctx, &format!("pick-{i}"), (i as u8) * 30, 320, 180);
+                app.home_mut().launcher_mut().provide_picture(&path.to_string_lossy(), tex);
+            }
+        }
+        "launcher-social-photos" => {
+            social.stand_in(Conv::Person(friend), false, "");
+            let (theirs, sent) = (painted(ctx, "theirs", 120, 480, 270), painted(ctx, "sent", 10, 480, 300));
+            let launcher = app.home_mut().launcher_mut();
+            launcher.provide_picture(THEIR_PHOTO, theirs);
+            launcher.provide_picture(SENT_PHOTO, sent);
+        }
+        "launcher-social-composer-limit" => social.stand_in(Conv::Person(friend), false, "Rooftop at nine, bring the snacks and the good camera too"), // i18n: not shown (made-up words)
+        "launcher-social-composer-failed" => {
+            social.stand_in(Conv::Person(friend.clone()), false, "");
+            social.stand_in_result(&friend, false, "VRChat lets each of your 12 saved messages change once an hour, and they all changed lately: try again in 23 min, or send it without a message."); // i18n: not shown (made-up words)
+        }
+        "launcher-social-report" | "launcher-social-reported" => {
+            social.stand_in(Conv::Person(friend.clone()), false, "");
+            if name == "launcher-social-report" {
+                use crate::parts::social::{Party, ReportKind, ReportLine};
+                let m = crate::pages::message_actions::Message {
+                    key: "not_c".into(),
+                    kind: ReportKind::Request,
+                    from: friend,
+                    from_name: "Nova Sample".into(),
+                    text: "Can I join you?".into(), // i18n: not shown (made-up words)
+                    at: NOW - 40 * 60,
+                    around: vec![ReportLine { from: Party::You, text: "Room for one more?".into(), at: NOW - 5 * 3600 + 60 }], // i18n: not shown (made-up words)
+                    own: false,
+                };
+                crate::pages::message_actions::open(ctx, m, egui::Rect::from_center_size(egui::pos2(400.0, 540.0), egui::vec2(10.0, 10.0)));
+            }
+        }
         _ => social.stand_in(Conv::N4n0, false, "who's online?"), // i18n: not shown (made-up words)
     }
 }

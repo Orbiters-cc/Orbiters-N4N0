@@ -3559,13 +3559,15 @@ impl Controller {
             Ok(id) => id,
             Err(notice) => return notice,
         };
+        // The VRChats there before the start (a bridge's session may run): the one it opens is none of them.
+        let before: Vec<u32> = machine.running().into_iter().map(|(pid, _)| pid).collect();
         match machine.start(&args) {
             Ok(()) => {
                 if way == Way::AfterProof {
                     self.launcher_join_after(machine.as_ref(), errand, Vec::new());
                 } else if with_it.is_some() {
                     // Gone with the start: its log says whether VRChat opened there ([`Arriving`]).
-                    self.launcher_follow_arrival(&errand, None, Vec::new(), &[], true);
+                    self.launcher_follow_arrival(&errand, None, before, &[], true);
                 }
                 *started = Some(Instant::now());
                 drop(started);

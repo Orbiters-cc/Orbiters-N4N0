@@ -309,12 +309,17 @@ impl NetworkCost for Unmetered {
     }
 }
 
-/// Thumbnails of the test peer: a stand-in (a JPEG's first bytes and the picture's hash), never decoded by anyone.
+/// Thumbnails of the test peer: the picture itself when it is small, else a stand-in (a JPEG's first bytes and the
+/// picture's hash) that nobody decodes.
 struct StandInThumbs;
 
 impl Thumbnailer for StandInThumbs {
     fn thumbnail(&self, path: &Path, _kind: Kind) -> Option<Vec<u8>> {
         let bytes = std::fs::read(path).ok()?;
+        // A small picture is its own thumbnail: something a phone's test can really show.
+        if bytes.len() <= 200 * 1024 {
+            return Some(bytes);
+        }
         let mut out = vec![0xFF, 0xD8, 0xFF, 0xE0];
         out.extend_from_slice(b"test-peer thumbnail of ");
         out.extend_from_slice(blake3::hash(&bytes).as_bytes());

@@ -224,7 +224,8 @@ impl Side {
         let (cache, kept) = host.pictures_dirs();
         let key = engine.key().to_bytes();
         let me = engine.id();
-        std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(cache.join("blobs")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&kept).map_err(|e| e.to_string())?;
         let open = |name: &str, label: &str| Db::open(&cache.join(name), &blake3::derive_key(label, &key[..])).map(Arc::new).map_err(|e| format!("The list of your other devices' pictures could not be opened: {e}"));
         let remote_db = open("remote.db", "orbiters-n4n0-mobile 2026-12-02 remote pictures")?;
         let staging = open("staging.db", "orbiters-n4n0-mobile 2026-12-02 staging")?;
@@ -390,8 +391,6 @@ impl Side {
                 woke();
             };
             let result = (|| -> Result<PictureState, String> {
-                let root = orbiters_pictures::place::safe_dir(&kept_dir, &["From my devices"]).map_err(|e| e.to_string())?;
-                let dest = orbiters_pictures::place::safe_dir(root.as_path(), &[&orbiters_pictures::place::device_folder(&device)]).map_err(|e| e.to_string())?;
                 let free = |d: &Path| orbiters_core::disk::free_space(d);
                 let last = Mutex::new(Instant::now());
                 let progress = |done: u64, total: u64| {
@@ -402,11 +401,21 @@ impl Side {
                         woke();
                     }
                 };
-                let arrived = bg.block_on(|l| client::original(l, &holders, &entry, FetchReason::Asked, &blobs, dest.as_path(), &free, &progress)).map_err(|e| error_words(&e).to_string())?;
+                // Looked at: it stays among the verified blobs (the cache). Kept: it goes to the person's folder.
+                let arrived = bg.block_on(|l| client::original(l, &holders, &entry, FetchReason::Asked, &blobs, if keep { &kept_dir } else { &blobs }, &free, &progress)).map_err(|e| {
+                    eprintln!("devices: a picture did not come ({e})");
+                    error_words(&e).to_string()
+                })?;
                 let Arrived::Picture(blob, _) = arrived else { return Err("It is not a picture".into()) };
                 if !keep {
                     return Ok(PictureState::Here { path: blob.display().to_string(), kept: false });
                 }
+                let folders = |e: std::io::Error| {
+                    eprintln!("devices: the folder for kept pictures could not be made ({e})");
+                    "This phone could not make the folder for it".to_string()
+                };
+                let root = orbiters_pictures::place::safe_dir(&kept_dir, &["From my devices"]).map_err(folders)?;
+                let dest = orbiters_pictures::place::safe_dir(root.as_path(), &[&orbiters_pictures::place::device_folder(&device)]).map_err(folders)?;
                 let placed = client::place_picture(&staging, &blob, &entry.id, root.as_path(), &dest, &entry.name, &|| false, &|| true).map_err(|e| format!("It could not be kept on this phone ({e})"))?;
                 Ok(PictureState::Here { path: placed.display().to_string(), kept: true })
             })();

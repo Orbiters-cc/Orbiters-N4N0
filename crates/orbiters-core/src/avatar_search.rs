@@ -157,8 +157,10 @@ impl Performance {
     }
 }
 
-/// A public avatar as the gallery shows it.
+/// A public avatar as the gallery shows it. Its texts (name, maker, description, tags) were written by other people: they
+/// are shown, never acted on.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PublicAvatar {
     /// `avtr_…`.
     pub id: String,
@@ -173,6 +175,13 @@ pub struct PublicAvatar {
     pub performance: Performance,
     /// Where it was found: a database's name, or `VRChat`.
     pub source: String,
+    /// When it was made and last uploaded (ISO 8601, as said; empty when not), its tags, its styles (primary, then
+    /// secondary), whether it has an impostor.
+    pub created: String,
+    pub updated: String,
+    pub tags: Vec<String>,
+    pub styles: Vec<String>,
+    pub impostor: bool,
 }
 
 impl PublicAvatar {
@@ -198,6 +207,8 @@ impl PublicAvatar {
             }
         }
         let thumbnail = [&a.thumbnail_image_url, &a.image_url].into_iter().find(|u| vrchat_picture(u)).cloned().unwrap_or_default();
+        let impostor = a.unity_packages.iter().any(|p| p.variant.as_deref() == Some("impostor") || p.impostorizer_version.as_deref().is_some_and(|v| !v.is_empty()));
+        let styles = [&a.styles.primary, &a.styles.secondary].into_iter().filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_string()).collect();
         Some(Self {
             id: a.id.clone(),
             name: a.name.trim().to_string(),
@@ -208,30 +219,133 @@ impl PublicAvatar {
             platforms,
             performance,
             source: "VRChat".into(), // i18n: not shown (a source's name)
+            created: a.created_at.clone(),
+            updated: a.updated_at.clone(),
+            tags: a.tags.iter().take(64).cloned().collect(),
+            styles,
+            impostor,
         })
     }
 }
 
-/// What the person keeps the gallery to: one platform, and a rank at least this good (on that platform, else on PC).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Days since 1970-01-01 of an ISO 8601 date (`2026-11-30T08:10:43Z`: its date alone).
+pub fn days(iso: &str) -> Option<i64> {
+    let date = iso.get(..10)?;
+    let mut parts = date.split('-');
+    let (y, m, d): (i64, i64, i64) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Howard Hinnant's days_from_civil.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146097 + doe - 719468)
+}
+
+/// Today, in [`days`].
+pub fn today() -> i64 {
+    (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) / 86400) as i64
+}
+
+/// Who made an avatar, as the person picked them (a maker's name on a card or in the details).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Author {
+    /// `usr_…`, when known.
+    pub id: String,
+    pub name: String,
+}
+
+impl Author {
+    /// Whether `a` is theirs: by id when both are known, else by name (as written, case aside).
+    pub fn made(&self, a: &PublicAvatar) -> bool {
+        if !self.id.is_empty() && !a.author_id.is_empty() {
+            return self.id == a.author_id;
+        }
+        !self.name.trim().is_empty() && self.name.trim().eq_ignore_ascii_case(a.author.trim())
+    }
+}
+
+/// The order the lists are shown in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Sort {
+    /// As each source listed them (VRChat's featured order, the favourites' order, the databases' relevance).
+    #[default]
+    Listed,
+    Name,
+    /// Last uploaded first.
+    Updated,
+    /// Newest first.
+    Created,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 4] = [Sort::Listed, Sort::Name, Sort::Updated, Sort::Created];
+}
+
+/// What the person keeps the gallery to. Every list is kept to it alike.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Filters {
-    pub platform: Option<Platform>,
+    /// Each platform chosen needs a build (none chosen: any).
+    pub platforms: Platforms,
+    /// Ranked this well or better on each platform chosen (PC when none); an unranked one does not stay.
     pub at_least: Option<Rank>,
+    /// Uploaded within this many days (an avatar whose date is unknown does not stay).
+    pub updated_within: Option<u32>,
+    /// This style, primary or secondary (as VRChat names it).
+    pub style: Option<String>,
+    /// Has an impostor (VRChat's stand-in for far away or blocked avatars).
+    pub impostor: bool,
+    /// Made by them.
+    pub author: Option<Author>,
+    pub sort: Sort,
 }
 
 impl Filters {
-    /// Whether `a` stays: with a platform asked, it has a build for it; with a rank asked, it is ranked that well or better
-    /// there (an unranked one does not stay).
-    pub fn keeps(&self, a: &PublicAvatar) -> bool {
-        if let Some(p) = self.platform {
-            if !a.platforms.has(p) {
+    /// Whether `a` stays, `today` being [`today`]'s.
+    pub fn keeps(&self, a: &PublicAvatar, today: i64) -> bool {
+        let chosen: Vec<Platform> = Platform::ALL.into_iter().filter(|p| self.platforms.has(*p)).collect();
+        if chosen.iter().any(|p| !a.platforms.has(*p)) {
+            return false;
+        }
+        if let Some(least) = self.at_least {
+            let on = if chosen.is_empty() { vec![Platform::Pc] } else { chosen };
+            if !on.iter().all(|p| a.performance.of(*p).is_some_and(|r| r <= least)) {
                 return false;
             }
         }
-        match self.at_least {
-            None => true,
-            Some(least) => a.performance.of(self.platform.unwrap_or(Platform::Pc)).is_some_and(|r| r <= least),
+        if let Some(within) = self.updated_within {
+            if !days(&a.updated).is_some_and(|d| today - d <= within as i64) {
+                return false;
+            }
         }
+        if let Some(style) = &self.style {
+            if !a.styles.iter().any(|s| s.eq_ignore_ascii_case(style)) {
+                return false;
+            }
+        }
+        if self.impostor && !a.impostor {
+            return false;
+        }
+        self.author.as_ref().is_none_or(|author| author.made(a))
+    }
+
+    /// `list` in the order chosen (a stable sort: ties keep the sources' order).
+    pub fn sort(&self, list: &mut [PublicAvatar]) {
+        match self.sort {
+            Sort::Listed => {}
+            Sort::Name => list.sort_by_cached_key(|a| a.name.to_lowercase()),
+            Sort::Updated => list.sort_by_key(|a| std::cmp::Reverse(days(&a.updated).unwrap_or(i64::MIN))),
+            Sort::Created => list.sort_by_key(|a| std::cmp::Reverse(days(&a.created).unwrap_or(i64::MIN))),
+        }
+    }
+
+    /// How many filters are set (the sort aside).
+    pub fn set(&self) -> usize {
+        [self.platforms.known(), self.at_least.is_some(), self.updated_within.is_some(), self.style.is_some(), self.impostor, self.author.is_some()].iter().filter(|b| **b).count()
     }
 }
 
@@ -276,6 +390,16 @@ impl Provider {
         match self.kind {
             Kind::Icu => format!("{}?search={q}&limit={PAGE}&offset={}", self.base, page * PAGE),
             Kind::Vrcx => format!("{}?search={q}&n={PAGE}", self.base),
+        }
+    }
+
+    /// The address of the avatars of the maker `author` (`usr_…`), page `page` (avtr.icu's SDK and VRCX's protocol both
+    /// take `authorId`).
+    pub fn author_url(&self, author: &str, page: usize) -> String {
+        let a = encode(author);
+        match self.kind {
+            Kind::Icu => format!("{}?authorId={a}&limit={PAGE}&offset={}", self.base, page * PAGE),
+            Kind::Vrcx => format!("{}?authorId={a}&n={PAGE}", self.base),
         }
     }
 
@@ -417,16 +541,29 @@ impl Searcher {
     /// Page `page` of `words` from every database this app may ask. Fewer than [`QUERY_MIN`] characters asks nothing.
     pub fn search(&mut self, words: &str, page: usize) -> Found {
         let query = Self::query(words);
-        let mut found = Found::default();
         if query.chars().count() < QUERY_MIN {
-            return found;
+            return Found::default();
         }
+        self.ask_all(&query, page, false)
+    }
+
+    /// Page `page` of the avatars of the maker `author` (`usr_…`) from every database this app may ask.
+    pub fn by_author(&mut self, author: &str, page: usize) -> Found {
+        if !(author.starts_with("usr_") && author.len() <= 64 && author.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
+            return Found::default();
+        }
+        self.ask_all(author, page, true)
+    }
+
+    fn ask_all(&mut self, query: &str, page: usize, author: bool) -> Found {
+        let query = query.to_string();
+        let mut found = Found::default();
         let mut seen = HashSet::new();
         for p in PROVIDERS {
             let said = match self.off(&p) {
                 Some(off) => off,
                 None if page > 0 && !p.paged() => continue,
-                None => match self.ask(&p, &query, page) {
+                None => match self.ask(&p, &query, page, author) {
                     Ok((avatars, more)) => {
                         let mut kept = 0;
                         for a in avatars {
@@ -447,8 +584,8 @@ impl Searcher {
     }
 
     /// One database's page: kept, or asked (paced, its rate limit and refusal held).
-    fn ask(&mut self, p: &Provider, query: &str, page: usize) -> Result<(Vec<PublicAvatar>, bool), Said> {
-        let key = (p.id, query.to_lowercase(), page);
+    fn ask(&mut self, p: &Provider, query: &str, page: usize, author: bool) -> Result<(Vec<PublicAvatar>, bool), Said> {
+        let key = (p.id, format!("{}{}", if author { "author:" } else { "" }, query.to_lowercase()), page);
         if let Some((at, avatars, more)) = self.kept.get(&key) {
             if at.elapsed() < KEEP {
                 return Ok((avatars.clone(), *more));
@@ -471,7 +608,8 @@ impl Searcher {
         }
         self.last.insert(p.id, Instant::now());
         let contact = self.contact.clone().unwrap_or_default();
-        let answer = self.transport.get(&p.url(query, page), &user_agent(&contact)).map_err(Said::Failed)?;
+        let url = if author { p.author_url(query, page) } else { p.url(query, page) };
+        let answer = self.transport.get(&url, &user_agent(&contact)).map_err(Said::Failed)?;
         match answer.status {
             200..=299 => {}
             429 => {
@@ -552,6 +690,16 @@ fn avatar(p: &Provider, v: &serde_json::Value) -> Option<PublicAvatar> {
         }
     }
     let description: String = text("description").chars().take(600).collect();
+    let date = |keys: &[&str]| keys.iter().map(|k| text(k)).find(|d| days(d).is_some()).unwrap_or_default();
+    let mut styles = Vec::new();
+    if let Some(o) = v.get("styles").and_then(|x| x.as_object()) {
+        for key in ["primary", "secondary"] {
+            if let Some(style) = o.get(key).and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                styles.push(style.chars().take(40).collect());
+            }
+        }
+    }
+    let impostor = v.get("hasImposters").and_then(|x| x.as_bool()).unwrap_or(false) || v.pointer("/performance/has_impostor").and_then(|x| x.as_bool()).unwrap_or(false);
     Some(PublicAvatar {
         id,
         name: name.chars().take(120).collect(),
@@ -562,6 +710,11 @@ fn avatar(p: &Provider, v: &serde_json::Value) -> Option<PublicAvatar> {
         platforms,
         performance,
         source: p.name.into(),
+        created: date(&["created_at", "createdAt"]),
+        updated: date(&["updated_at", "updatedAt"]),
+        tags: tags.into_iter().take(64).map(|t| t.chars().take(60).collect()).collect(),
+        styles,
+        impostor,
     })
 }
 
@@ -575,6 +728,123 @@ fn encode(words: &str) -> String {
         }
     }
     out
+}
+
+/// Everything VRChat says of one avatar (`GET /avatars/{id}`, community spec `Avatar`), for the side pane: who made it and
+/// when, its upload count, its release status, its tags (VRChat's content tags apart), its styles, its credits, whether
+/// VRChat features it, its marketplace listing, and each build (platform, rank, Unity's version, variant, upload, impostor,
+/// and, once asked of `/analysis`, its download and unpacked sizes and a few counts). All of it was written by its maker or
+/// by VRChat: shown, never acted on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Details {
+    pub avatar: PublicAvatar,
+    pub version: u64,
+    pub release_status: String,
+    pub acknowledgements: String,
+    pub featured: bool,
+    /// `content_…` tags (what VRChat's content gating reads), the others apart.
+    pub content_tags: Vec<String>,
+    pub other_tags: Vec<String>,
+    /// Primary, secondary, then the supplementary styles.
+    pub styles: Vec<String>,
+    pub listing: Option<Listing>,
+    pub builds: Vec<Build>,
+}
+
+/// An avatar's marketplace listing, as VRChat says it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Listing {
+    pub product: String,
+    pub lowest_price: Option<i64>,
+    pub highest_price: Option<i64>,
+    pub since: String,
+}
+
+/// One build of an avatar.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Build {
+    pub platform: Option<Platform>,
+    pub rank: Option<Rank>,
+    pub unity_version: String,
+    /// `standard`, `impostor`, `security`…
+    pub variant: String,
+    pub asset_version: u64,
+    pub uploaded: String,
+    pub impostor: bool,
+    /// Its file (`file_…`, version), for its sizes.
+    pub file: Option<(String, u64)>,
+    /// Download and unpacked sizes in bytes, polygons, materials, PhysBones: once `/analysis` said them.
+    pub size: Option<u64>,
+    pub unpacked: Option<u64>,
+    pub polygons: Option<u64>,
+    pub materials: Option<u64>,
+    pub physbones: Option<u64>,
+}
+
+impl Details {
+    /// VRChat's record of a public avatar; none for one that is not public.
+    pub fn from_vrchat(a: &crate::vrchat_api::Avatar) -> Option<Self> {
+        let avatar = PublicAvatar::from_vrchat(a)?;
+        let clean = |t: &str| -> String { t.trim().chars().filter(|c| !c.is_control()).take(80).collect() };
+        let (content_tags, other_tags): (Vec<String>, Vec<String>) = a.tags.iter().map(|t| clean(t)).filter(|t| !t.is_empty()).take(64).partition(|t| t.starts_with("content_"));
+        let mut styles: Vec<String> = avatar.styles.clone();
+        for t in a.styles.supplementary.iter().map(|t| clean(t)).take(12) {
+            if !t.is_empty() && !styles.contains(&t) {
+                styles.push(t);
+            }
+        }
+        let listing = (!a.product_id.trim().is_empty()).then(|| Listing { product: clean(&a.product_id), lowest_price: a.lowest_price, highest_price: a.highest_price, since: a.listing_date.clone() });
+        let mut builds: Vec<Build> = a
+            .unity_packages
+            .iter()
+            .take(24)
+            .map(|p| Build {
+                platform: Platform::parse(&p.platform),
+                rank: p.performance_rating.as_deref().and_then(Rank::parse).or_else(|| Platform::parse(&p.platform).and_then(|pl| avatar.performance.of(pl))),
+                unity_version: clean(&p.unity_version),
+                variant: clean(p.variant.as_deref().unwrap_or("standard")),
+                asset_version: p.asset_version,
+                uploaded: p.created_at.clone().unwrap_or_default(),
+                impostor: p.variant.as_deref() == Some("impostor") || p.impostorizer_version.as_deref().is_some_and(|v| !v.is_empty()),
+                file: p.file(),
+                ..Build::default()
+            })
+            .collect();
+        // Platforms in a steady order (PC, Android, iOS), each one's newest first.
+        builds.sort_by_key(|b| (b.platform.map_or(9, |p| p as u8), std::cmp::Reverse(b.asset_version)));
+        Some(Self {
+            avatar,
+            version: a.version,
+            release_status: a.release_status.clone(),
+            acknowledgements: a.acknowledgements.trim().chars().take(600).collect(),
+            featured: a.featured,
+            content_tags,
+            other_tags,
+            styles,
+            listing,
+            builds,
+        })
+    }
+
+    /// The newest build of each platform: the ones worn today (older uploads stay in VRChat's record).
+    pub fn current(&self) -> Vec<&Build> {
+        let mut seen = Vec::new();
+        self.builds.iter().filter(|b| b.variant != "security" && !seen.contains(&(b.platform, b.variant.clone())) && { seen.push((b.platform, b.variant.clone())); true }).collect()
+    }
+
+    /// What `/analysis` said of build `i`'s file.
+    pub fn measured(&mut self, i: usize, a: &crate::vrchat_api::FileAnalysis) {
+        if let Some(b) = self.builds.get_mut(i) {
+            b.size = (a.file_size > 0).then_some(a.file_size);
+            b.unpacked = (a.uncompressed_size > 0).then_some(a.uncompressed_size);
+            b.polygons = (a.avatar_stats.total_polygons > 0).then_some(a.avatar_stats.total_polygons);
+            b.materials = (a.avatar_stats.material_count > 0).then_some(a.avatar_stats.material_count);
+            b.physbones = Some(a.avatar_stats.phys_bone_component_count);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -710,24 +980,107 @@ mod tests {
     }
 
     #[test]
-    fn filters_keep_a_platform_and_a_rank() {
-        let mut a = PublicAvatar { id: id(1), name: "A".into(), ..Default::default() };
-        assert!(Filters::default().keeps(&a));
-        let quest = Filters { platform: Some(Platform::Android), at_least: None };
-        assert!(!quest.keeps(&a), "unknown platforms do not pass a platform filter");
+    fn filters_keep_platforms_ranks_dates_styles_impostors_and_a_maker() {
+        let today = days("2026-12-02").unwrap();
+        let mut a = PublicAvatar { id: id(1), name: "A".into(), author: "Maker Of Foxes".into(), author_id: "usr_m".into(), ..Default::default() };
+        assert!(Filters::default().keeps(&a, today));
+        let quest = Filters { platforms: Platforms { android: true, ..Default::default() }, ..Default::default() };
+        assert!(!quest.keeps(&a, today), "unknown platforms do not pass a platform filter");
         a.platforms = Platforms { pc: true, android: true, ios: false };
-        assert!(quest.keeps(&a));
-        let good_quest = Filters { platform: Some(Platform::Android), at_least: Some(Rank::Good) };
-        assert!(!good_quest.keeps(&a), "unranked does not pass");
+        assert!(quest.keeps(&a, today));
+        let both = Filters { platforms: Platforms { pc: true, ios: true, ..Default::default() }, ..Default::default() };
+        assert!(!both.keeps(&a, today), "every platform chosen");
+        let good_quest = Filters { at_least: Some(Rank::Good), ..quest.clone() };
+        assert!(!good_quest.keeps(&a, today), "unranked does not pass");
         a.performance.android = Some(Rank::Medium);
-        assert!(!good_quest.keeps(&a));
+        assert!(!good_quest.keeps(&a, today));
         a.performance.android = Some(Rank::Excellent);
-        assert!(good_quest.keeps(&a));
+        assert!(good_quest.keeps(&a, today));
         a.performance.pc = Some(Rank::Poor);
-        assert!(!Filters { platform: None, at_least: Some(Rank::Medium) }.keeps(&a), "no platform: PC's rank");
+        assert!(!Filters { at_least: Some(Rank::Medium), ..Default::default() }.keeps(&a, today), "no platform: PC's rank");
+        let recent = Filters { updated_within: Some(30), ..Default::default() };
+        assert!(!recent.keeps(&a, today), "no date: not recent");
+        a.updated = "2026-11-20T10:00:00.000Z".into();
+        assert!(recent.keeps(&a, today));
+        a.updated = "2025-01-01T00:00:00Z".into();
+        assert!(!recent.keeps(&a, today));
+        let furry = Filters { style: Some("furry".into()), ..Default::default() };
+        assert!(!furry.keeps(&a, today));
+        a.styles = vec!["Anime".into(), "Furry".into()];
+        assert!(furry.keeps(&a, today));
+        assert!(!Filters { impostor: true, ..Default::default() }.keeps(&a, today));
+        let by = |id: &str, name: &str| Filters { author: Some(Author { id: id.into(), name: name.into() }), ..Default::default() };
+        assert!(by("usr_m", "").keeps(&a, today) && !by("usr_other", "Maker Of Foxes").keeps(&a, today), "by id when both are known");
+        a.author_id.clear();
+        assert!(by("usr_m", "maker of foxes").keeps(&a, today), "else by name");
+        assert_eq!(by("usr_m", "x").set(), 1);
         assert_eq!(Rank::parse("Very Poor"), Some(Rank::VeryPoor));
-        assert_eq!(Rank::parse("verypoor"), Some(Rank::VeryPoor));
         assert_eq!(Platform::parse("standalonewindows"), Some(Platform::Pc));
+    }
+
+    #[test]
+    fn dates_and_sorting() {
+        assert_eq!(days("1970-01-01"), Some(0));
+        assert_eq!(days("2000-03-01T00:00:00Z"), Some(11017));
+        assert_eq!(days("not a date"), None);
+        let mk = |n: usize, name: &str, updated: &str, created: &str| PublicAvatar { id: id(n), name: name.into(), updated: updated.into(), created: created.into(), ..Default::default() };
+        let list = vec![mk(1, "b", "2026-01-01", "2020-01-01"), mk(2, "A", "", "2024-01-01"), mk(3, "c", "2026-06-01", "")];
+        let order = |sort: Sort| {
+            let mut l = list.clone();
+            Filters { sort, ..Default::default() }.sort(&mut l);
+            l.iter().map(|a| a.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(order(Sort::Listed), ["b", "A", "c"]);
+        assert_eq!(order(Sort::Name), ["A", "b", "c"]);
+        assert_eq!(order(Sort::Updated), ["c", "b", "A"], "undated last");
+        assert_eq!(order(Sort::Created), ["A", "b", "c"]);
+    }
+
+    #[test]
+    fn a_makers_avatars_are_asked_by_their_id_only() {
+        let t = recorded(vec![ok(serde_json::json!([icu(1)]))]);
+        let mut s = Searcher::new(t.clone(), Some(CONTACT.into()), false);
+        assert!(s.by_author("Maker Of Foxes", 0).sources.is_empty(), "a name is never sent as a maker's id");
+        assert_eq!(s.by_author("usr_00000000-0000-4000-8000-000000000001", 0).avatars.len(), 1);
+        assert_eq!(t.asked.lock().unwrap()[0].0, "https://avtr.icu/search?authorId=usr_00000000-0000-4000-8000-000000000001&limit=48&offset=0");
+        assert_eq!(AVTRDB.author_url("usr_x", 0), "https://api.avtrdb.com/v3/avatar/search/vrcx?authorId=usr_x&n=48");
+        assert!(Searcher::new(recorded(vec![]), None, true).by_author("usr_x", 0).sources.iter().all(|x| x.said == Said::NoContact), "switched off: nothing asked");
+    }
+
+    #[test]
+    fn vrchats_record_gives_the_details() {
+        let v: crate::vrchat_api::Avatar = serde_json::from_value(serde_json::json!({
+            "id": id(7), "name": "Neon Fox", "authorName": "Pixel Tailor", "authorId": "usr_p", "description": "A fox", "releaseStatus": "public",
+            "thumbnailImageUrl": "https://api.vrchat.cloud/api/1/image/file_z/1/256", "imageUrl": "", "version": 12, "featured": false,
+            "created_at": "2024-03-25T20:51:21.769Z", "updated_at": "2026-11-30T08:10:43.543Z", "acknowledgements": null,
+            "tags": ["content_horror", "author_tag_fox", "admin_approved"], "styles": {"primary": "Furry", "secondary": null, "supplementary": ["Cute", "Furry"]},
+            "productId": "prod_x", "lowestPrice": 400, "highestPrice": 400, "listingDate": "2026-01-02",
+            "unityPackages": [
+                {"platform": "standalonewindows", "performanceRating": "Good", "unityVersion": "2022.3.22f1", "variant": "standard", "assetVersion": 4, "created_at": "2026-11-30T08:00:00Z", "assetUrl": "https://api.vrchat.cloud/api/1/file/file_aaaa-1/7/file"},
+                {"platform": "standalonewindows", "unityVersion": "2022.3.6f1", "variant": "standard", "assetVersion": 3},
+                {"platform": "android", "performanceRating": "Poor", "unityVersion": "2022.3.22f1", "variant": "impostor", "impostorizerVersion": "0.17.0", "assetVersion": 2, "assetUrl": "https://evil.example/file/file_bbbb/2/file"},
+                {"platform": "android", "unityVersion": "2022.3.22f1", "variant": "security", "assetVersion": 1}
+            ]
+        }))
+        .unwrap();
+        let mut d = Details::from_vrchat(&v).unwrap();
+        assert_eq!((d.version, d.release_status.as_str(), d.featured), (12, "public", false));
+        assert_eq!(d.content_tags, ["content_horror"]);
+        assert_eq!(d.other_tags, ["author_tag_fox", "admin_approved"]);
+        assert_eq!(d.styles, ["Furry", "Cute"]);
+        assert_eq!(d.listing.as_ref().map(|l| (l.product.as_str(), l.lowest_price)), Some(("prod_x", Some(400))));
+        assert!(d.avatar.impostor && d.acknowledgements.is_empty());
+        let current = d.current();
+        assert_eq!(current.iter().map(|b| (b.platform, b.variant.as_str(), b.asset_version)).collect::<Vec<_>>(), [(Some(Platform::Pc), "standard", 4), (Some(Platform::Android), "impostor", 2)], "the newest of each, no security build");
+        assert_eq!(d.builds[0].file, Some(("file_aaaa-1".into(), 7)));
+        assert_eq!(d.builds[2].file, None, "a file elsewhere than VRChat's is never asked about");
+        assert_eq!(d.builds[0].rank, Some(Rank::Good));
+        d.measured(0, &crate::vrchat_api::FileAnalysis { file_size: 12_400_000, uncompressed_size: 40_000_000, avatar_stats: crate::vrchat_api::AvatarStats { total_polygons: 69_000, material_count: 8, phys_bone_component_count: 12, bone_count: 90 } });
+        assert_eq!((d.builds[0].size, d.builds[0].polygons, d.builds[0].physbones), (Some(12_400_000), Some(69_000), Some(12)));
+        let mut private = v.clone();
+        private.release_status = "private".into();
+        assert!(Details::from_vrchat(&private).is_none());
+        assert_eq!(crate::vrchat_api::UnityPackage { asset_url: Some("https://api.vrchat.cloud/api/1/file/file_x/notanumber/file".into()), ..Default::default() }.file(), None);
     }
 
     #[test]

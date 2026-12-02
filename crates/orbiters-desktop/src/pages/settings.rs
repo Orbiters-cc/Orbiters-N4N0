@@ -1368,6 +1368,14 @@ fn privacy_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 apply |= widgets::toggle(ui, "usage-statistics", &mut draft.usage.enabled);
             },
         );
+        widgets::separator(ui);
+        widgets::field(ui, tr(crate::pages::diagnostics_notice::SETTING), Some(tr(crate::pages::diagnostics_notice::DETAIL)), 48.0, |ui| {
+            if widgets::toggle(ui, "diagnostics-reports", &mut draft.diagnostics.enabled) {
+                // A choice made here is an answer to the notice.
+                draft.diagnostics.told = true;
+                apply = true;
+            }
+        });
     });
     apply
 }

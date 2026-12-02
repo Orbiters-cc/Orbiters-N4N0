@@ -4233,7 +4233,27 @@ impl Panels {
                 self.avatars_to_top();
             }
             Action::PublicAvatarPlatform => {
-                self.avatars.filters.platform = panels::public_avatars_sheet::next_platform(self.avatars.filters.platform);
+                let next = panels::public_avatars_sheet::next_platform(panels::public_avatars_sheet::single(self.avatars.filters.platforms));
+                self.avatars.filters.platforms = panels::public_avatars_sheet::only(next);
+                self.avatars_to_top();
+            }
+            Action::PublicAvatarWithin => {
+                self.avatars.filters.updated_within = panels::public_avatars_sheet::next_within(self.avatars.filters.updated_within);
+                self.avatars_to_top();
+            }
+            Action::PublicAvatarSort => {
+                self.avatars.filters.sort = panels::public_avatars_sheet::next_sort(self.avatars.filters.sort);
+                self.avatars_to_top();
+            }
+            Action::PublicAvatarMaker => {
+                let maker = self.action_facts().public_avatars.selected.as_ref().map(|(a, _, _)| orbiters_core::avatar_search::Author { id: a.author_id.clone(), name: a.author.clone() });
+                if let Some(maker) = maker.filter(|m| !m.name.is_empty()) {
+                    self.avatars.set_author(Some(maker));
+                    self.avatars_to_top();
+                }
+            }
+            Action::PublicAvatarMakerClear => {
+                self.avatars.set_author(None);
                 self.avatars_to_top();
             }
             Action::PublicAvatarRank => {

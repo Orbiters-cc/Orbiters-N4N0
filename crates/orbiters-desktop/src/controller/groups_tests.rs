@@ -1392,6 +1392,22 @@ fn a_groups_events_are_read_only() {
     assert!(writes(&sent).is_empty() && super::world::calls(&sent).iter().any(|c| c.contains(&format!("/calendar/{G}?n=100&offset=0&date=2026-11-15"))));
 }
 
+/// Batch 1202: the account's groups', followed and featured events are read through the service, as the account signed in,
+/// GET only; a request of the Events tab is kept nowhere.
+#[test]
+fn calendar_lists_are_read_only() {
+    let (c, w, sent) = world();
+    let event = |id: &str| json!({"id": id, "ownerId": G, "ownerName": "Made-up Makers", "title": "Showcase", "startsAt": "2026-12-05T20:00:00Z", "endsAt": "2026-12-05T22:00:00Z", "accessType": "public", "category": "arts", "description": ""});
+    w.lock().unwrap().instead = vec![("/calendar?".into(), json!({"results": [event("cal_1")], "hasNext": false})), ("/calendar/following?".into(), json!({"results": [], "hasNext": false}))];
+    let month = orbiters_core::group_events::Month { year: 2026, month: 12 };
+    let Reply::Events(page) = ask(&c, Request::Calendar { feed: orbiters_core::group_events::Feed::MyGroups, month, offset: 0 }) else { panic!() };
+    assert_eq!((page.items.len(), page.items[0].owner_name.as_str()), (1, "Made-up Makers"));
+    let Reply::Events(page) = ask(&c, Request::Calendar { feed: orbiters_core::group_events::Feed::Following, month, offset: 0 }) else { panic!() };
+    assert!(page.items.is_empty());
+    let calls = super::world::calls(&sent);
+    assert!(writes(&sent).is_empty() && calls.iter().any(|c| c.contains("/calendar?date=2026-12-15")) && calls.iter().any(|c| c.contains("/calendar/following?date=")));
+}
+
 /// verify4 F3: a role read without its name or a flag is not deleted; a list that is not the group's whole list certifies no
 /// deletion, neither as its answer nor at a check; the role still in it says it is there.
 #[test]

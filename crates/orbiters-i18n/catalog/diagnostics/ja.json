@@ -1,0 +1,8 @@
+{
+  "Error reports are on": "エラーレポートがオンです",
+  "Errors and what led to them go to the Orbiters team, without names, links or folders.": "エラーとそこに至った経緯が Orbiters チームに届きます。名前、リンク、フォルダーは含みません。",
+  "Send diagnostics to Orbiters": "診断情報を Orbiters に送る",
+  "The app's errors and warnings, crashes, the log lines just before each, a few milestones (a sign-in, an update, a capture finished or failed), the app's version and your system. People's and worlds' names, links, folders, IDs, keys and passwords are removed before anything is sent. When you are signed in, it is linked to your Orbiters account. Only the Orbiters team sees it, to fix problems. Turned off, nothing more is sent and what was waiting is deleted.": "アプリのエラーと警告、クラッシュ、それぞれの直前のログの行、いくつかの節目（ログイン、アップデート、キャプチャーの完了や失敗）、アプリのバージョン、お使いのシステムです。人やワールドの名前、リンク、フォルダー、ID、キー、パスワードは送信前に取り除かれます。ログイン中は、あなたの Orbiters アカウントに紐づけられます。見るのは問題を直すための Orbiters チームだけです。オフにすると、それ以上は送られず、送信待ちのものは削除されます。",
+  "What is sent?": "何が送られますか？",
+  "diagnostics errors crash bug report logs": "診断 エラー クラッシュ バグ レポート ログ"
+}

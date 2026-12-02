@@ -360,7 +360,27 @@ impl super::Controller {
                     None => false,
                 });
             };
+            // What the member asked, how many items and how long: a diagnostics event (no names, no ids).
+            let asked = match &request.operation {
+                Operation::Share(_) => "share", // i18n: not shown (a diagnostics event)
+                Operation::Unshare(_) => "unshare", // i18n: not shown (a diagnostics event)
+                Operation::Answer { .. } => "answer to a share request", // i18n: not shown (a diagnostics event)
+                Operation::Download => "download", // i18n: not shown (a diagnostics event)
+                Operation::Update => "update", // i18n: not shown (a diagnostics event)
+            };
+            let items = 1 + request.extra.len();
+            let started = std::time::Instant::now();
             let result = work(request, &report);
+            let ended = match &result {
+                Ok(_) => "done", // i18n: not shown (a diagnostics event)
+                Err(e) if e.downcast_ref::<shares::ExplicitAcknowledgement>().is_some() => "waits for the explicit item's confirmation", // i18n: not shown (a diagnostics event)
+                Err(_) => "failed", // i18n: not shown (a diagnostics event)
+            };
+            {
+                use orbiters_core::diagnostics::Fact;
+                let facts = [Fact::word("asked", asked), Fact::count("items", items as u64), Fact::word("ended", ended), Fact::seconds("took", started.elapsed().as_secs_f64())];
+                orbiters_core::diagnostics::event("capture sharing", &facts); // i18n: not shown (a diagnostics event)
+            } // i18n: not shown (a diagnostics event)
             let refused = result.as_ref().err().and_then(refusal);
             let outcome = result.unwrap_or_else(|e| Outcome::Failed { explicit: e.downcast_ref::<shares::ExplicitAcknowledgement>().is_some(), message: e.to_string() });
             let (kind, message) = match &outcome {

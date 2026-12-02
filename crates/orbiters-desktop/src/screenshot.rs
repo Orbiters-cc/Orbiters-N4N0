@@ -191,6 +191,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     settings.usage.told = true;
     settings.usage.told_perf = true;
     settings.usage.told_account = true;
+    // The same for the diagnostics reports' notice ("diagnostics-notice").
+    settings.diagnostics.told = true;
     let mut scale = 1.0f32;
     let mut height = 820.0f32;
     let mut width = 1280.0f32;
@@ -1784,6 +1786,50 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             home: None,
             library: None,
         },
+        // The one notice about diagnostics reports, over Home (after the usage statistics' one), folded and unfolded.
+        Scenario {
+            name: "diagnostics-notice",
+            page: Page::Home,
+            snapshot: { let mut s = idle.clone(); s.settings.diagnostics.told = false; s },
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "diagnostics-notice-open",
+            page: Page::Home,
+            snapshot: { let mut s = idle.clone(); s.settings.diagnostics.told = false; s },
+            frames: 120,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        // Settings › Privacy: the diagnostics reports' switch (settings_r21 brings it into view).
+        Scenario {
+            name: "settings-diagnostics",
+            page: Page::Settings,
+            snapshot: idle.clone(),
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
         // The beta's one notice about its usage statistics, over Home, until it is closed.
         Scenario {
             name: "usage-notice",
@@ -2595,6 +2641,13 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         ("events-invite-sent", 150),
         ("events-invite-n4n0", 150),
         ("events-pictures", 150),
+        // Batch 1202: VRChat's calendar and VRC Search beside Orbiters' events.
+        ("events-sources", 140),
+        ("events-sources-cards", 140),
+        ("events-sources-down", 140),
+        ("events-signed-out", 140),
+        ("events-open-vrchat", 150),
+        ("events-open-merged", 150),
         ("gallery-community", 140),
         ("gallery-community-all", 140),
         ("gallery-community-one", 140),
@@ -2612,7 +2665,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             open_detail: false,
             toasts: vec![],
             pointer: None,
-            scroll: 0.0,
+            scroll: if name == "events-sources-cards" { 560.0 } else { 0.0 },
             world: None,
             home: None,
             library: None,
@@ -2795,7 +2848,11 @@ fn stage_events(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
                 "events-invite-n4n0" => Ask::Befriend { name: "Orbiters".into(), link: "https://vrchat.com/home/user/usr_orbiters".into() },
                 _ => Ask::Idle,
             };
-            let n = usize::from(sc.name == "events-open-card");
+            let n = match sc.name {
+                "events-open-card" | "events-open-merged" => 1,
+                "events-open-vrchat" => app.events_mut().index_of("vrchat-cal_s4").unwrap_or(0),
+                _ => 0,
+            };
             app.events_mut().open_card(ctx, n, &[("main", ask)], sc.name == "events-loading", sc.name == "events-pictures");
         }
         if sc.name == "events-close-mid" && f + 6 == sc.frames {
@@ -2956,6 +3013,20 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                     release_button = egui::PointerButton::Secondary;
                 }
                 None => {}
+            }
+        }
+        // The diagnostics notice's "What is sent?" pressed where it was drawn.
+        if sc.name == "diagnostics-notice-open" {
+            if f == 0 {
+                widgets::watch_controls();
+            }
+            if f == 50 {
+                if let Some((r, _)) = widgets::control(&ctx, "What is sent?") {
+                    let p = r.center();
+                    input.events.push(Event::PointerMoved(p));
+                    input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+                    release = Some(p);
+                }
             }
         }
         // The close button's right-click menu: a right press on the button, top right of the window.

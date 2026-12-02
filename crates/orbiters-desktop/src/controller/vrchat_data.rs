@@ -157,10 +157,25 @@ pub enum Request {
     FeaturedAvatars {
         page: usize,
     },
-    /// Public Avatars: one avatar as VRChat says it now (its builds, its author, whether it is public):
-    /// [`Response::PublicAvatar`] (None: not public, or gone; hidden from every search from then on) or [`Response::ListError`].
+    /// Public Avatars: one avatar as VRChat says it now, with all VRChat gives of it and each current build's sizes
+    /// ([`orbiters_core::avatar_search::Details`]): [`Response::PublicAvatar`] (None: not public, or gone; hidden from every
+    /// search from then on) or [`Response::ListError`].
     PublicAvatar {
         id: String,
+    },
+    /// Public Avatars: the signed-in account's own public avatars, page `page` (VRChat lists no one else's):
+    /// [`Response::PublicAvatarPage`] or [`Response::ListError`].
+    OwnAvatars {
+        page: usize,
+    },
+    /// Public Avatars: the avatars this computer saw the person wear (VRCX, N4N0's own record, completed by VRCNext's
+    /// cache; `orbiters_core::avatar_history`), read here: [`Response::PublicAvatarPage`].
+    WornAvatars,
+    /// Public Avatars: the avatars of the maker `author` (`usr_…`), page `page`: the account's own when it is theirs
+    /// ([`Response::PublicAvatarPage`]), else what the avatar databases this app may ask found ([`Response::PublicAvatars`]).
+    AuthorAvatars {
+        author: String,
+        page: usize,
     },
 }
 
@@ -207,9 +222,14 @@ pub enum Response {
     PublicAvatars(orbiters_core::avatar_search::Found),
     /// A page of VRChat's featured public avatars, and whether a next may hold more.
     PublicAvatarPage { avatars: Vec<orbiters_core::avatar_search::PublicAvatar>, more: bool },
-    /// One avatar, when VRChat says it is public.
-    PublicAvatar(Option<orbiters_core::avatar_search::PublicAvatar>),
+    /// One avatar's details, when VRChat says it is public.
+    PublicAvatar(Option<Box<orbiters_core::avatar_search::Details>>),
     ListError(ListError),
+}
+
+/// The VRChat account signed in here, if any.
+fn scope_user(s: &Snapshot) -> Option<String> {
+    s.vrchat_login.user.as_ref().map(|u| u.id.clone())
 }
 
 /// Structured failures for WorldDetails, WorldInstances, CreateInstance and InviteSelf. No UI wording here.
@@ -445,13 +465,34 @@ impl Controller {
                 },
                 Request::PublicAvatar { id } => {
                     anyhow::ensure!(orbiters_core::contracts::avatar_gun::is_avatar_id(&id), "{}", tr("That is not an avatar."));
-                    match source.avatar_seen(&id) {
-                        Ok(Some(a)) if a.public() => Response::PublicAvatar(orbiters_core::avatar_search::PublicAvatar::from_vrchat(&a)),
-                        Ok(_) => {
+                    match super::public_avatars::details(&source, &id) {
+                        Ok(Some(d)) => Response::PublicAvatar(Some(Box::new(d))),
+                        Ok(None) => {
                             super::public_avatars::searcher().locked().hide(&id);
                             Response::PublicAvatar(None)
                         }
                         Err(e) => Response::ListError(ListError::of(&e)),
+                    }
+                }
+                Request::OwnAvatars { page } => match source.own_avatars(page) {
+                    Ok((avatars, more)) => Response::PublicAvatarPage { avatars: avatars.iter().filter_map(orbiters_core::avatar_search::PublicAvatar::from_vrchat).collect(), more },
+                    Err(e) => Response::ListError(ListError::of(&e)),
+                },
+                Request::WornAvatars => {
+                    let user = scope_user(&self.view());
+                    let searcher = super::public_avatars::searcher().locked();
+                    let avatars = orbiters_core::avatar_history::read_here(user.as_deref()).into_iter().filter(|a| !searcher.hidden(&a.id)).collect();
+                    Response::PublicAvatarPage { avatars, more: false }
+                }
+                Request::AuthorAvatars { author, page } => {
+                    anyhow::ensure!(author.starts_with("usr_") && author.len() <= 64, "{}", tr("That is not a VRChat account."));
+                    if scope_user(&self.view()).as_deref() == Some(author.as_str()) {
+                        match source.own_avatars(page) {
+                            Ok((avatars, more)) => Response::PublicAvatarPage { avatars: avatars.iter().filter_map(orbiters_core::avatar_search::PublicAvatar::from_vrchat).collect(), more },
+                            Err(e) => Response::ListError(ListError::of(&e)),
+                        }
+                    } else {
+                        Response::PublicAvatars(super::public_avatars::searcher().locked().by_author(&author, page))
                     }
                 }
                 Request::WorldDetails { .. } | Request::WorldInstances { .. } | Request::WorldInstancesNext { .. } | Request::CreateInstance { .. } | Request::InviteSelf { .. } | Request::GoThere { .. } => unreachable!(),

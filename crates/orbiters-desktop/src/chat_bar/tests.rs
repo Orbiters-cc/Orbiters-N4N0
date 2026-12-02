@@ -355,12 +355,13 @@ impl Backend for Recorder {
     fn quit(&self) {}
 }
 
-/// A signed-in member, the assistant on, the usage notice already closed.
+/// A signed-in member, the assistant on, the usage and diagnostics notices already closed.
 fn ready() -> Snapshot {
     let mut s = Snapshot::new(Settings::default());
     s.settings.usage.told = true;
     s.settings.usage.told_perf = true;
     s.settings.usage.told_account = true;
+    s.settings.diagnostics.told = true;
     s.settings.consent_acknowledged = true;
     s.settings.n4n0.enabled = true;
     s.settings.n4n0.assistant = true;

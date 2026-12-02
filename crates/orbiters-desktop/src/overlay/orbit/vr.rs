@@ -1430,7 +1430,30 @@ impl OrbitVr {
                 }
             }
         }
-        if moved { self.camera_reckon.where_now(hands) } else { frame }
+        let now_frame = if moved { self.camera_reckon.where_now(hands) } else { frame };
+        // A put of a centimetre or more slides over CAMERA_BLEND rather than jumping in one frame (batch 1201 G round 3): in a headset a
+        // single-frame jump of something held is a pop the eye catches; a 50 ms slide reads as catching up, for 25 mm·ms more error.
+        if moved {
+            if let (Some(before), Some(after)) = (frame, now_frame) {
+                let by: [f32; 3] = std::array::from_fn(|i| before.m[i][3] - after.m[i][3]);
+                if (by[0] * by[0] + by[1] * by[1] + by[2] * by[2]).sqrt() >= 0.01 {
+                    self.camera_blend = Some((now, by));
+                }
+            }
+        }
+        let left = self.camera_blend.map(|(at, by)| (1.0 - now.saturating_duration_since(at).as_secs_f32() / CAMERA_BLEND.as_secs_f32(), by));
+        match (now_frame, left) {
+            (Some(mut f), Some((share, by))) if share > 0.0 => {
+                for i in 0..3 {
+                    f.m[i][3] += by[i] * share;
+                }
+                Some(f)
+            }
+            _ => {
+                self.camera_blend = None;
+                now_frame
+            }
+        }
     }
 
     /// Each new sighting with both eyes measures how far VRChat's panel is from where the reckoning has it, lying or held (batch 1129 J); two that
@@ -1714,6 +1737,9 @@ impl OrbitVr {
         })
     }
 }
+
+/// How long a put of the copy of a centimetre or more slides in (`camera_resync_turn`).
+const CAMERA_BLEND: Duration = Duration::from_millis(50);
 
 /// What lays VRChat's panel before anything was measured: the sandbox's fit in the sandbox, a headset's ([`super::camera_reckon::HEADSET_NUDGE_M`]) elsewhere.
 fn guess_fit(sandbox: bool) -> super::camera_reckon::Fit {
@@ -2186,6 +2212,8 @@ pub struct OrbitVr {
     /// Keeps `camera_reckon` on VRChat's own pose of its panel (batch 1201 G), and the newest pose of it already used (the shared clock's ns).
     camera_resync: super::camera_reckon::Resync,
     camera_pose_seen_ns: u64,
+    /// A put of the copy being slid in: when it began, and how far it was from where it went (room metres).
+    camera_blend: Option<(Instant, [f32; 3])>,
     /// The newest `vrchat_world_moved_ns` already told to `camera_resync`.
     camera_world_moved_seen_ns: u64,
     /// VRChat's grab on each hand's grip pull, as its binding has it (read when the camera opens), and each grip as it decides it.
@@ -2301,6 +2329,7 @@ impl OrbitVr {
             camera_reckon: Default::default(),
             camera_resync: Default::default(),
             camera_pose_seen_ns: 0,
+            camera_blend: None,
             camera_world_moved_seen_ns: 0,
             camera_grab_clicks: None,
             camera_grips: Default::default(),
@@ -2603,6 +2632,9 @@ impl OrbitVr {
             self.camera_world_moved_seen_ns = self.camera_world_moved_seen_ns.max(cx.snap.vrchat_world_moved_ns);
             if pushed || said {
                 self.camera_resync.world_moving(Instant::now() + Duration::from_millis(400));
+            }
+            if let Some(height) = cx.snap.vrchat_eye_height {
+                self.camera_resync.eye_height(height, Instant::now());
             }
         }
         if !camera_wanted || camera_just_opened {

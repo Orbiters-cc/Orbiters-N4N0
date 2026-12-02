@@ -520,7 +520,7 @@ fn world_moved_said(s: &mut Snapshot, name: &str, value: f32, now: u64) -> bool 
 static CAMERA_POSE_HANDED: AtomicU64 = AtomicU64::new(0);
 
 /// VRChat's pose of its camera panel (it sends it each frame the camera moves, `/usercamera/Pose`): kept in the state always, handed out at most
-/// 25 times a second and only as the wrists are (its camera said open in VR): the overlay's copy of the panel is put back on VRChat's with it
+/// about 66 times a second (round 3: a take VRChat decided otherwise is seen at its next pose, not up to 40 ms later) and only as the wrists are (its camera said open in VR): the overlay's copy of the panel is put back on VRChat's with it
 /// whenever they part (`camera_reckon::Resync`, batch 1201 G).
 fn camera_pose_said(s: &mut Snapshot, pose: [f32; 6], smooth: Option<bool>, level: Option<bool>, now: u64) -> bool {
     s.vrchat_camera_pose = Some(pose);
@@ -528,7 +528,7 @@ fn camera_pose_said(s: &mut Snapshot, pose: [f32; 6], smooth: Option<bool>, leve
     s.vrchat_camera_smooth = smooth;
     s.vrchat_camera_level = level;
     let wanted = (s.camera_open_said == Some(true) && s.steamvr.running) || crate::perf::old_publishing();
-    if !wanted || now.saturating_sub(CAMERA_POSE_HANDED.load(Ordering::Relaxed)) < 40_000_000 {
+    if !wanted || now.saturating_sub(CAMERA_POSE_HANDED.load(Ordering::Relaxed)) < 15_000_000 {
         return false;
     }
     CAMERA_POSE_HANDED.store(now, Ordering::Relaxed);
@@ -2184,6 +2184,8 @@ impl Controller {
                     }
                     if address == orbiters_n4n0_core::states::EYE_HEIGHT {
                         if let Some(OscValue::Float(height)) = values.first() {
+                            let h = *height;
+                            self.update_if(|s| { let changed = s.vrchat_eye_height != Some(h); s.vrchat_eye_height = Some(h); changed });
                             self.n4n0.on_eye_height(*height);
                         }
                     }

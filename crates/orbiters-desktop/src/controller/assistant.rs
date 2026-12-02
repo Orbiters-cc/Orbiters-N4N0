@@ -292,7 +292,46 @@ impl Controller {
                     .iter()
                     .map(|f| json!({ "ref": f.world.world_id, "name": data(&f.world.name, NAME_CHARS), "author": f.world.author_name.as_deref().map(|a| data(a, NAME_CHARS)), "people_now": f.occupants, "has_3d_preview": f.preview }))
                     .collect();
+                // VRC Search's themes where Orbiters has them (credited), by world id.
+                let mut items = items;
+                if let Some((api, token)) = self.account_api() {
+                    let mut found = found.items.clone();
+                    orbiters_core::vrc_search::enrich(&api, &token, &mut found);
+                    for (item, f) in items.iter_mut().zip(&found) {
+                        if let Some(v) = f.vrc_search.as_ref().filter(|v| !v.themes.is_empty()) {
+                            item["themes_from_vrc_search"] = json!(data(&v.themes.join(", "), NAME_CHARS));
+                        }
+                    }
+                }
                 Ok(json!({ "items": items }))
+            }
+            // VRC Search's VibeDive through Orbiters (batch 1202 round 2): worlds like a world of the last list, or the one the
+            // owner is in, leaning toward themes. Other people's text, as data.
+            Intent::WorldsLike { index, themes } => {
+                let world = match index {
+                    Some(_) => Some(reference()?),
+                    None => target.get("world").and_then(Value::as_str).map(str::to_string),
+                };
+                let themes: Vec<String> = themes.split([',', ';']).map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).take(5).collect();
+                if world.is_none() && themes.is_empty() {
+                    return Err("No world to start from: search one first, or give themes.".into()); // i18n: not shown
+                }
+                let (api, token) = self.account_api().ok_or("Sign in to Orbiters to find worlds like this one.")?; // i18n: not shown
+                let like = orbiters_core::vrc_search::Like { worlds: world.into_iter().collect(), themes, mix: None };
+                let found = api.vrc_search_like(&token, &like).map_err(|e| match orbiters_core::vrc_search::Why::of(&e) {
+                    orbiters_core::vrc_search::Why::Off => "Orbiters' server doesn't offer VRC Search yet.".to_string(), // i18n: not shown
+                    orbiters_core::vrc_search::Why::Busy(_) => "VRC Search is busy for everyone right now: try again in a minute.".to_string(), // i18n: not shown
+                    other => format!("VRC Search could not be asked: {other:?}"), // i18n: not shown
+                })?;
+                let items: Vec<Value> = found
+                    .iter()
+                    .take(12)
+                    .map(|f| {
+                        json!({ "ref": f.world.world_id, "name": data(&f.world.name, NAME_CHARS), "author": f.world.author_name.as_deref().map(|a| data(a, NAME_CHARS)),
+                            "shares": data(&f.data.shared_themes.join(", "), NAME_CHARS), "themes": data(&f.data.themes.join(", "), NAME_CHARS), "visits": f.data.visits })
+                    })
+                    .collect();
+                Ok(json!({ "items": items, "data_from": "VRC Search (search.vrcwwt.com)" }))
             }
             // Previous instances (N4N0's menu's list, `invites::read_rows`).
             Intent::Instances => {
@@ -403,6 +442,8 @@ impl Controller {
             Intent::WatchFriend { friend, when, every, contains } => self.friend_watch_add(friend, *when, *every, contains.clone()),
             Intent::Watches => Ok(self.friend_watch_list()),
             Intent::StopWatching { friend } => self.friend_watch_stop(friend.as_deref()),
+            // The owner's own history on this computer (batch 1201 A3: "what's my favourite map?").
+            Intent::MyHistory { ask, days, subject } => Ok(self.assistant_history(*ask, *days, subject.as_deref())),
             // The last VRChat run, start to close (batch 1130 K: "in which world was I this session?").
             Intent::LastSession => {
                 let history = orbiters_core::visited::History::load(&orbiters_core::visited::history_file());

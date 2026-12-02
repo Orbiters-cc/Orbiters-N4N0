@@ -56,6 +56,13 @@ pub fn remember(path: &Path, id: &str, name: Option<&str>, now: u64) {
     }
 }
 
+/// N4N0's own record as it is: each avatar's id, when it was last put on (Unix seconds) and its name (batch 1201 A3: the
+/// assistant's history of the owner).
+pub fn own_record(path: &Path) -> Vec<(String, u64, String)> {
+    let record: Record = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    record.avatars.into_iter().map(|(id, (at, name))| (id, at, name)).collect()
+}
+
 /// An avatar worn, as read: when last (Unix seconds, 0 when not said), and what is known of it.
 struct Seen {
     at: i64,

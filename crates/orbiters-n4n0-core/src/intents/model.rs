@@ -28,7 +28,8 @@ fn about(name: &str) -> &'static str {
         "history_drop" => "history_drop(index): a played video dropped in the world as a card. Waits for the owner's yes.", // i18n: not shown
         "take_back_card" => "take_back_card: takes the link card in the world back. Waits for the owner's yes.", // i18n: not shown
         "where_am_i" => "where_am_i: the world and instance the owner is in now, how many people; with VRChat closed, their last session instead.", // i18n: not shown
-        "world_search" => "world_search(query): searches VRChat worlds (numbered results).", // i18n: not shown
+        "world_search" => "world_search(query): searches VRChat worlds (numbered results, with VRC Search's themes where known).", // i18n: not shown
+        "worlds_like" => "worlds_like(index?, themes?): VRC Search's VibeDive picks (credit: Data from VRC Search): worlds like the index-th world of the last world search, or with no index the world the owner is in, leaning toward themes (\"cozy, rain\"); themes alone for a mood without a world. Numbered results, each with the themes it shares.", // i18n: not shown
         "world_page" => "world_page(index?): opens a world's page on the Worlds sheet: index of the last world search, none for the world the owner is in.", // i18n: not shown
         "world_like" => "world_like(on): likes (or unlikes) the world the owner is in, from their Orbiters account. Waits for the owner's yes.", // i18n: not shown
         "world_comment" => "world_comment(text): comments on the world the owner is in. Waits for the owner's yes.", // i18n: not shown
@@ -43,6 +44,7 @@ fn about(name: &str) -> &'static str {
         "invite_me" => "invite_me(index): sends the owner an invite to a previous instance, from their own VRChat account when it is connected (else Orbiters' account). Waits for the owner's yes.", // i18n: not shown
         "go_to_instance" => "go_to_instance(index): takes the owner's VRChat to a previous instance. Waits for the owner's yes.", // i18n: not shown
         "friends_online" => "friends_online: the owner's VRChat friends by section as Home lists them (in the game, on the website), with where they are, and how many are offline.", // i18n: not shown
+        "my_history" => "my_history(ask, days, subject): the owner's VRChat history kept here (this app, VRCX, VRCNext, favourites) as totals and top lists; subject: a world or a person. Call it before saying anything is not logged.", // i18n: not shown
         "find_friend" => "find_friend(friend): one friend by name among all of them, online or not (case, symbols, look-alike letters and slips forgiven): status colour, where, and what helps now; or the close names.", // i18n: not shown
         "watch_friend" => "watch_friend(friend, when?, status_contains?, every?): a friend alert, a notification when it comes true. when: join_me (blue), active (green), ask_me (orange), busy (red), online (in the game), offline, in_world (a world they can be joined in or asked about), public, with_me (the owner's instance). status_contains: words the friend's status text must contain (the owner's words, case-insensitive); with when, both must hold; alone, when may be left out. every: only if the owner said every time. Already true: it says so, keeps nothing.", // i18n: not shown
         "watches" => "watches: the friend alerts kept.", // i18n: not shown
@@ -121,6 +123,9 @@ fn parameter(name: &str) -> Value {
         "status" => json!({ "enum": ["join_me", "online", "ask_me", "busy"] }),
         "when" => json!({ "enum": crate::watches::When::ALL.iter().map(|w| w.key()).collect::<Vec<_>>() }),
         "every" => json!({ "type": "boolean" }),
+        "ask" => json!({ "enum": super::HistoryAsk::ALL.iter().map(|h| h.key()).collect::<Vec<_>>() }),
+        "days" => json!({ "type": "integer" }),
+        "subject" => json!({ "type": "string", "maxLength": 100 }),
         "status_contains" => json!({ "type": "string", "maxLength": crate::watches::CONTAINS_MOST, "description": "words the friend's status text must contain" }), // i18n: not shown
         "language" => json!({ "enum": TRANSLATE_TARGETS }),
         "name" => json!({ "type": "string", "maxLength": 40 }),
@@ -142,12 +147,14 @@ pub fn parameters(name: &str) -> &'static [&'static str] {
         "picture_length" => &["length"],
         "share_capture" => &["which", "public", "friends"],
         "youtube_search" | "world_search" => &["query"],
+        "worlds_like" => &["index", "themes"],
         "youtube_watch" | "youtube_copy" | "youtube_drop" | "history_copy" | "history_drop" | "world_page" | "invite_me" | "go_to_instance" | "accept_invite" | "go_to_world" | "copy_world_name" => &["index"],
         "play" => &["mode", "index"],
         "world_comment" | "set_status_text" | "set_bio" | "suggest" => &["text"],
         "world_label" => &["label", "on"],
         "boop" | "request_invite" | "friend_profile" | "call" | "find_friend" | "stop_watching" => &["friend"],
         "watch_friend" => &["friend", "when", "status_contains", "every"],
+        "my_history" => &["ask", "days", "subject"],
         "set_status" => &["status"],
         "translate_into" => &["language"],
         "n4n0_menu" => &["open"],

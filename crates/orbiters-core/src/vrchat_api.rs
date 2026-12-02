@@ -890,7 +890,7 @@ fn parse_world_list(body: &[u8]) -> Result<(Vec<crate::maps::FoundWorld>, bool)>
                 performance: None,
                 world_id: id,
             };
-            Some(crate::maps::FoundWorld { world, occupants: whole(v, "occupants").map(|n| n.min(u32::MAX as u64) as u32), pictures: 0, preview: false })
+            Some(crate::maps::FoundWorld { world, occupants: whole(v, "occupants").map(|n| n.min(u32::MAX as u64) as u32), pictures: 0, preview: false, vrc_search: None })
         })
         .take(crate::maps::FOUND_PAGE)
         .collect();

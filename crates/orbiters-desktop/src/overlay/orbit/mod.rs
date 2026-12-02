@@ -3746,9 +3746,12 @@ impl Panels {
             Action::All => self.open_sheet(Sheet::All, mark("All tools"), snap),
             Action::QuitAll => {
                 let second = self.armed.take().is_some_and(|(a, at)| a == action && at.elapsed() < ARM_FOR);
-                if second {
+                // Under way and still cancellable: this press cancels it (batch 1202).
+                if snap.quit_all.state.can_cancel() {
+                    self.backend.cancel_quit();
+                } else if second {
                     self.backend.quit_everything();
-                } else if !matches!(snap.quit_all.state, crate::controller::quit_all::State::ClosingVrchat | crate::controller::quit_all::State::ClosingSteamVr) {
+                } else if !snap.quit_all.state.under_way() {
                     self.armed = Some((action, Instant::now()));
                 }
             }

@@ -10,15 +10,15 @@
 //! ignores the parameter: nothing else is sent, and nothing to the account.
 
 use orbiters_core::locks::*;
-use orbiters_translate::motion::{ANCHOR_EDGE, ANCHOR_HOLD};
+use orbiters_translate::motion::{anchor_value, ANCHOR_EDGE, ANCHOR_HOLD};
 use std::time::{Duration, Instant};
 
 /// How long the anchor follows the head at most before it is held again, when VRChat does not say it is back at the head
 /// (its animator sees the parameter off a frame or two later: about 20 ms at 90 Hz).
 const RELEASE_AT_MOST: Duration = Duration::from_millis(150);
-/// Point A's reading at the eyes' receiver while the anchor follows the head (1: at the receiver).
+/// Point A's reading at the receivers' middle while the anchor follows the head (1: at the receiver): `N4N0/World/A0`, or
+/// `N4N0/World/Eyes/A0` on the second anchor (`orbiters_translate::motion::AnchorFrame`).
 const A_AT_HEAD: f32 = 0.9999;
-const A0: &str = "N4N0/World/A0";
 
 #[derive(Default)]
 pub struct AnchorRuntime {
@@ -36,7 +36,7 @@ pub fn redrop_due(held: bool, dropping: bool, value: f32) -> bool {
 
 /// While it is being dropped anew: whether this reading says the anchor is back at the head (then it is held there).
 pub fn back_at_head(dropping: bool, name: &str, value: f32) -> bool {
-    dropping && name == A0 && value >= A_AT_HEAD
+    dropping && anchor_value(name).is_some_and(|(_, i)| i == 0) && value >= A_AT_HEAD
 }
 
 fn hold_message(on: bool) -> (String, Vec<rosc::OscType>) {
@@ -142,9 +142,12 @@ mod tests {
         assert!(redrop_due(true, false, 0.0), "past it: a teleport");
         assert!(!redrop_due(true, true, 0.0), "already being dropped");
         assert!(!redrop_due(false, false, 0.0), "not held: nothing follows the world");
+        const A0: &str = "N4N0/World/A0";
         assert!(back_at_head(true, A0, 1.0), "let go and back at the head: held there");
+        assert!(back_at_head(true, "N4N0/World/Eyes/A0", 1.0), "the second anchor's too");
         assert!(!back_at_head(true, A0, 0.6), "not yet back");
         assert!(!back_at_head(true, "N4N0/World/B0", 1.0), "only point A at the eyes says it");
+        assert!(!back_at_head(true, "N4N0/World/Eyes/A1", 1.0), "only point A at the eyes says it");
         assert!(!back_at_head(false, A0, 1.0), "not being dropped: nothing to do");
         assert_eq!(hold_message(true).0, "/avatar/parameters/N4N0/World/Hold");
     }

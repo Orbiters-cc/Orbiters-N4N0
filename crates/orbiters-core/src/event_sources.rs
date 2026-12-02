@@ -4,16 +4,14 @@
 //! calendar entry, else the same start, the same title and no other world), each source with its link.
 //!
 //! Which sources are used and why the others are not (their terms) is `batch-1202/EVENTS-SOURCES.md`; in short, a site is a
-//! source only when its terms allow an app to read it, through its API, politely ([`VrcSearch`]). Everything here is other
+//! source only when its terms allow an app to read it, through its API, politely (VRC Search through Orbiters' server,
+//! [`crate::vrc_search`]). Everything here is other
 //! people's text: shown, never followed.
 
-use crate::avatar_search::{Answer, Https, Transport};
 use crate::community::{Card, Host, World};
 use crate::group_events::{self, CalendarEvent, Feed};
 use crate::groups as g;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
@@ -246,44 +244,9 @@ pub fn merge(all: impl IntoIterator<Item = Listed>) -> Vec<Listed> {
 // ---------------------------------------------------------------------------------------------------------------------
 // VRC Search.
 
-/// VRC Search's site, what the app asks of its API, and the date of its terms as last read for this app
-/// (https://search.vrcwwt.com/terms, "Effective date: November 3, 2026"). A newer date in its answers pauses it here until
-/// someone of Orbiters has read them again.
-pub const VRC_SEARCH: &str = "https://search.vrcwwt.com/";
-pub const VRC_SEARCH_TERMS_READ: &str = "2026-11-03";
-/// Asked at most this often by one app (its terms: 5 requests a minute for the whole tool, every install counted).
-pub const VRC_SEARCH_EVERY: Duration = Duration::from_secs(30 * 60);
-/// Waited after an answer that is not the events (a rate limit waits at least this, or what it says).
-const VRC_SEARCH_HOLD: Duration = Duration::from_secs(10 * 60);
-/// Events asked for (the next seven days, soonest first).
-pub const VRC_SEARCH_SIZE: usize = 200;
-
-/// Why a site's events could not be shown.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SiteError {
-    /// It could not be reached (the network's words).
-    Unreachable(String),
-    /// It answered this status.
-    Refused(u16),
-    /// It asked to wait.
-    RateLimited,
-    /// Its terms changed on this date: not asked again until they are read again.
-    TermsChanged(String),
-    /// Its answer could not be read.
-    BadAnswer,
-}
-
-/// The User-Agent the site sees: this app, its version and how to reach Orbiters (its terms ask for a way to reach the tool).
-pub fn site_user_agent() -> String {
-    format!("Orbiters-N4N0/{} (+https://orbiters.cc)", crate::app_version())
-}
-
-/// The request: the next seven days in `tz` (an offset such as `+01:00`), soonest first.
-pub fn vrc_search_url(tz: &str) -> String {
-    let tz: String = tz.chars().filter(|c| c.is_ascii_digit() || *c == ':' || *c == '+' || *c == '-').take(6).collect();
-    let tz = if tz.is_empty() { "+00:00".to_string() } else { tz };
-    format!("{VRC_SEARCH}api/events/search?when=next_7_days&tz={}&sort_by=starts_at&sort_order=ASC&size={VRC_SEARCH_SIZE}&page=1", tz.replace('+', "%2B"))
-}
+/// VRC Search's site (credited "Data from VRC Search"). Its events reach the app through Orbiters' server, read once for
+/// every app within VRC Search's limit (`orbiters_core::vrc_search`, `Api::vrc_search_events`).
+pub const VRC_SEARCH: &str = crate::vrc_search::SITE;
 
 fn text_of(v: &serde_json::Value, k: &str) -> String {
     v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string()
@@ -345,87 +308,11 @@ pub fn parse_vrc_search_item(v: &serde_json::Value) -> Option<Listed> {
     })
 }
 
-/// VRC Search's answer: its events, or why not (its terms' date checked first).
-pub fn parse_vrc_search(body: &[u8]) -> Result<Vec<Listed>, SiteError> {
-    let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| SiteError::BadAnswer)?;
-    let terms = v.get("meta").and_then(|m| m.get("terms_updated")).and_then(|t| t.as_str()).unwrap_or_default();
-    // Dates as YYYY-MM-DD compare as text.
-    if terms.len() == 10 && terms > VRC_SEARCH_TERMS_READ {
-        return Err(SiteError::TermsChanged(g::label(terms, 10)));
-    }
-    let items = v.get("items").and_then(|i| i.as_array()).ok_or(SiteError::BadAnswer)?;
-    Ok(items.iter().take(VRC_SEARCH_SIZE).filter_map(parse_vrc_search_item).collect())
-}
-
-/// VRC Search asked politely: one request at a time, at most every [`VRC_SEARCH_EVERY`] (its answer kept meanwhile), a
-/// rate limit or a refusal waited out, a truthful User-Agent ([`site_user_agent`]).
-pub struct VrcSearch {
-    transport: Arc<dyn Transport>,
-    kept: Option<(Instant, String, Vec<Listed>)>,
-    held: Option<(Instant, SiteError)>,
-}
-
-impl VrcSearch {
-    pub fn new(transport: Arc<dyn Transport>) -> Self {
-        Self { transport, kept: None, held: None }
-    }
-
-    /// The one of this app (over https).
-    pub fn shared() -> &'static Mutex<VrcSearch> {
-        static ONE: OnceLock<Mutex<VrcSearch>> = OnceLock::new();
-        ONE.get_or_init(|| Mutex::new(VrcSearch::new(Arc::new(Https::default()))))
-    }
-
-    /// The next seven days' events in `tz`: as kept when asked less than [`VRC_SEARCH_EVERY`] ago, else asked (blocking).
-    /// While a refusal is waited out, what was kept, or the refusal.
-    pub fn read(&mut self, tz: &str, now: Instant) -> Result<Vec<Listed>, SiteError> {
-        if let Some((at, kept_tz, items)) = &self.kept {
-            if kept_tz == tz && now.duration_since(*at) < VRC_SEARCH_EVERY {
-                return Ok(items.clone());
-            }
-        }
-        if let Some((until, why)) = &self.held {
-            if now < *until {
-                return match (&self.kept, why) {
-                    (_, SiteError::TermsChanged(_)) => Err(why.clone()),
-                    (Some((_, _, items)), _) => Ok(items.clone()),
-                    (None, _) => Err(why.clone()),
-                };
-            }
-        }
-        // Waited out from now; meanwhile what was kept still shows (newer terms excepted).
-        let hold = |s: &mut Self, for_: Duration, why: SiteError| {
-            s.held = Some((now + for_, why.clone()));
-            match (&s.kept, &why) {
-                (Some((_, _, items)), e) if !matches!(e, SiteError::TermsChanged(_)) => Ok(items.clone()),
-                _ => Err(why),
-            }
-        };
-        let answer: Answer = match self.transport.get(&vrc_search_url(tz), &site_user_agent()) {
-            Ok(a) => a,
-            // Not reached: asked again a few minutes later.
-            Err(e) => return hold(self, Duration::from_secs(120), SiteError::Unreachable(g::label(&e, 160))),
-        };
-        match answer.status {
-            200 => match parse_vrc_search(&answer.body) {
-                Ok(items) => {
-                    self.held = None;
-                    self.kept = Some((now, tz.to_string(), items.clone()));
-                    Ok(items)
-                }
-                Err(e @ SiteError::TermsChanged(_)) => {
-                    self.kept = None;
-                    hold(self, VRC_SEARCH_EVERY, e)
-                }
-                Err(e) => hold(self, VRC_SEARCH_HOLD, e),
-            },
-            429 => {
-                let wait = Duration::from_secs(answer.retry_after.unwrap_or(0)).max(VRC_SEARCH_HOLD);
-                hold(self, wait, SiteError::RateLimited)
-            }
-            status => hold(self, VRC_SEARCH_HOLD, SiteError::Refused(status)),
-        }
-    }
+/// An answer's events (VRC Search's own shape, as Orbiters passes it on); none when it is not one.
+pub fn parse_vrc_search(body: &[u8]) -> Option<Vec<Listed>> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let items = v.get("items")?.as_array()?;
+    Some(items.iter().take(500).filter_map(parse_vrc_search_item).collect())
 }
 
 #[cfg(test)]
@@ -546,60 +433,7 @@ mod tests {
         assert_eq!((l.calendar_id.as_deref(), l.group_id.as_deref(), l.card.url.as_deref()), (None, None, None));
         assert!(l.card.world.is_none() && l.card.id.starts_with("vrcsearch-") && !l.card.id.contains(':'));
         assert_eq!(l.sources[0].url.as_deref(), Some("https://search.vrcwwt.com/events/"));
-        assert_eq!(parse_vrc_search(b"<html>"), Err(SiteError::BadAnswer));
-        assert_eq!(parse_vrc_search(br#"{"meta":{}}"#), Err(SiteError::BadAnswer));
-    }
-
-    struct Recorded {
-        answers: Mutex<Vec<Result<Answer, String>>>,
-        asked: Mutex<Vec<(String, String)>>,
-    }
-    impl Transport for Recorded {
-        fn get(&self, url: &str, user_agent: &str) -> Result<Answer, String> {
-            self.asked.lock().unwrap().push((url.to_string(), user_agent.to_string()));
-            let mut a = self.answers.lock().unwrap();
-            assert!(!a.is_empty(), "nothing more was to be asked: {url}");
-            a.remove(0)
-        }
-    }
-    fn ok(v: serde_json::Value) -> Result<Answer, String> {
-        Ok(Answer { status: 200, retry_after: None, body: v.to_string().into_bytes() })
-    }
-
-    /// Asked once per half hour at most, with a User-Agent that names the app and a way to reach Orbiters; a rate limit is
-    /// waited out (what was kept shown meanwhile), the network's failure retried after a couple of minutes, and newer
-    /// terms pause it.
-    #[test]
-    fn vrc_search_is_asked_politely() {
-        let page = json!({"meta": {"terms_updated": "2026-11-03"}, "items": [search_item("cal_a", G1, "Dance", "2026-12-06T20:00:00Z")]});
-        let rec = Arc::new(Recorded {
-            answers: Mutex::new(vec![
-                ok(page.clone()),
-                Ok(Answer { status: 429, retry_after: Some(1200), body: vec![] }),
-                ok(page.clone()),
-                Err("connection refused".into()),
-                ok(json!({"meta": {"terms_updated": "2026-12-01"}, "items": []})),
-            ]),
-            asked: Mutex::new(Vec::new()),
-        });
-        let mut s = VrcSearch::new(rec.clone());
-        let t0 = Instant::now();
-        assert_eq!(s.read("+01:00", t0).unwrap().len(), 1);
-        assert_eq!(s.read("+01:00", t0 + Duration::from_secs(29 * 60)).unwrap().len(), 1, "kept");
-        assert_eq!(rec.asked.lock().unwrap().len(), 1);
-        let t1 = t0 + VRC_SEARCH_EVERY;
-        assert_eq!(s.read("+01:00", t1).unwrap().len(), 1, "a rate limit shows what was kept");
-        assert_eq!(s.read("+01:00", t1 + Duration::from_secs(19 * 60)).unwrap().len(), 1);
-        assert_eq!(rec.asked.lock().unwrap().len(), 2, "its 20 minutes waited out");
-        let t2 = t1 + Duration::from_secs(20 * 60);
-        assert_eq!(s.read("+01:00", t2).unwrap().len(), 1);
-        let mut fresh = VrcSearch::new(rec.clone());
-        assert!(matches!(fresh.read("+01:00", t2), Err(SiteError::Unreachable(_))));
-        assert!(matches!(fresh.read("+01:00", t2 + Duration::from_secs(60)), Err(SiteError::Unreachable(_))), "not asked again at once");
-        assert_eq!(fresh.read("+01:00", t2 + Duration::from_secs(121)), Err(SiteError::TermsChanged("2026-12-01".into())));
-        assert_eq!(fresh.read("+01:00", t2 + Duration::from_secs(600)), Err(SiteError::TermsChanged("2026-12-01".into())), "paused");
-        let asked = rec.asked.lock().unwrap();
-        assert_eq!(asked.len(), 5);
-        assert!(asked.iter().all(|(url, ua)| url.starts_with("https://search.vrcwwt.com/api/events/search?when=next_7_days&tz=%2B01:00&") && url.contains("size=200") && ua.starts_with("Orbiters-N4N0/") && ua.ends_with("(+https://orbiters.cc)")));
+        assert_eq!(parse_vrc_search(b"<html>"), None);
+        assert_eq!(parse_vrc_search(br#"{"meta":{}}"#), None);
     }
 }

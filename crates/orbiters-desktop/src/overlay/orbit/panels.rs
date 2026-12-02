@@ -2756,6 +2756,7 @@ pub fn corner_tile_name(action: Action, label: &str, facts: &Facts) -> String {
     let c = &facts.corner;
     match action {
         Action::QuitAll if c.armed == Some(action) => tr_ctx("tile", "Press again").to_string(),
+        Action::QuitAll if c.quit == crate::controller::quit_all::State::Starting => tr("Quitting VR…").to_string(),
         Action::QuitAll if c.quit == crate::controller::quit_all::State::ClosingVrchat => tr("Closing VRChat…").to_string(),
         Action::QuitAll if c.quit == crate::controller::quit_all::State::ClosingSteamVr => tr("Closing SteamVR…").to_string(),
         _ => label.to_string(),
@@ -2768,6 +2769,7 @@ pub fn corner_tile_line(action: Action, facts: &Facts) -> Option<String> {
     let armed = c.armed == Some(action);
     let line = match action {
         Action::QuitAll => match c.quit {
+            crate::controller::quit_all::State::Starting => tr("Press to cancel").to_string(),
             crate::controller::quit_all::State::ClosingVrchat => tr("Closing VRChat…").to_string(),
             crate::controller::quit_all::State::ClosingSteamVr => tr("Closing SteamVR…").to_string(),
             _ if armed => tr("Press again: VRChat, then SteamVR, close").to_string(),

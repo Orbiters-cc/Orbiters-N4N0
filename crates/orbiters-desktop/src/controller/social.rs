@@ -13,9 +13,7 @@ use super::Controller;
 use crate::state::Snapshot;
 use orbiters_core::launcher::Source;
 use orbiters_core::locks::*;
-use orbiters_core::social::{self, Entry, Kind, Log, Read, SeenVideo, Visit, Way};
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use orbiters_core::social::{self, Entry, Kind, Log, Read, SeenVideo, Way};
 use std::time::{Duration, Instant};
 
 /// The entries of one conversation the state carries (the newest); the file keeps more.
@@ -40,6 +38,39 @@ pub(super) struct Runtime {
     written: Option<Instant>,
     /// The history asked last (its number): an older answer is dropped.
     asked: u64,
+    /// When Orbiters was last asked whether it takes reports of messages from this member.
+    reports_checked: Option<Instant>,
+}
+
+/// How often the app asks again whether reporting is open to the member.
+const REPORTS_EVERY: Duration = Duration::from_secs(600);
+
+/// What goes to `POST /n4n0/message-reports` for `r` (contracts `Docs/n4n0-message-reports.md`): exactly what the person
+/// confirmed, the surrounding messages only when included.
+pub fn report_body(r: &crate::parts::social::MessageReport) -> serde_json::Value {
+    use crate::parts::social::{Party, ReportKind};
+    let iso = |at: i64| {
+        time::OffsetDateTime::from_unix_timestamp(at)
+            .ok()
+            .and_then(|t| t.format(&time::format_description::well_known::Rfc3339).ok())
+            .unwrap_or_default()
+    };
+    let (kind, ty) = match r.kind {
+        ReportKind::Invite => ("invite", "n4n0_vrchat_message"),
+        ReportKind::Request => ("request", "n4n0_vrchat_message"),
+        ReportKind::Boop => ("boop", "n4n0_vrchat_message"),
+        ReportKind::Answer => ("answer", "n4n0_assistant_answer"),
+    };
+    let context: Vec<serde_json::Value> = r
+        .context
+        .iter()
+        .map(|l| serde_json::json!({ "from": match l.from { Party::Them => "them", Party::You => "you", Party::N4n0 => "n4n0" }, "text": l.text, "at": iso(l.at) }))
+        .collect();
+    serde_json::json!({
+        "type": ty, "reason": r.reason, "good_faith": true,
+        "message": { "kind": kind, "from": r.from, "text": r.text, "at": iso(r.at) },
+        "context": context, "note": r.note,
+    })
 }
 
 /// The VRChat account whose live list is on show: signed in here, or VRCX's / VRCNext's copy while that app follows VRChat.
@@ -65,11 +96,18 @@ fn now() -> i64 {
     orbiters_core::launcher_seen::now()
 }
 
+/// `status` with the reports of this run kept from `was` (they are not the log's).
+fn keep_reports(mut status: Status, was: &Status) -> Status {
+    status.reports_open = was.reports_open;
+    status.reports = was.reports.clone();
+    status
+}
+
 /// What the state carries of `log`.
 fn status_of(log: &Log, history: Option<History>) -> Status {
     let threads = log.entries.iter().map(|(p, e)| (p.clone(), e[e.len().saturating_sub(THREAD_SHOWN)..].to_vec())).collect();
     let recent = log.recent().into_iter().map(|(p, at)| (p.to_string(), at)).collect();
-    Status { account: Some(log.account.clone()), threads, recent, names: log.names.clone(), history }
+    Status { account: Some(log.account.clone()), threads, recent, names: log.names.clone(), history, ..Status::default() }
 }
 
 /// Looks at a published state: what came in, where friends are, who is in the room, an alert that fired. Returns whether
@@ -147,7 +185,7 @@ impl Controller {
             self.update(|s| {
                 // A history asked for another account's list goes with it.
                 let history = s.social.history.clone().filter(|_| s.social.account.as_deref() == Some(log.account.as_str()));
-                s.social.set(status_of(&log, history));
+                s.social.set(keep_reports(status_of(&log, history), &s.social));
             });
         }
     }
@@ -179,13 +217,15 @@ impl Controller {
         self.social_write(&path, &log);
         self.update(|s| {
             let history = s.social.history.clone();
-            s.social.set(status_of(&log, history));
+            s.social.set(keep_reports(status_of(&log, history), &s.social));
         });
     }
 
     /// A press of the Social tab or window.
     pub fn social_command(self: &super::Shared, command: Command) {
         match command {
+            Command::ReportsOpen => self.social_reports_open(),
+            Command::Report { report } => self.social_report(report),
             Command::CloseHistory => {
                 self.update(|s| {
                     let mut status = (*s.social).clone();
@@ -240,9 +280,110 @@ impl Controller {
     }
 }
 
+impl Controller {
+    fn social_report_state(&self, key: &str, state: Option<crate::parts::social::ReportState>) {
+        self.update(|s| {
+            let mut status = (*s.social).clone();
+            match state {
+                Some(state) => status.reports.insert(key.to_string(), state),
+                None => status.reports.remove(key),
+            };
+            s.social.set(status);
+        });
+    }
+
+    /// Whether Orbiters takes reports of messages from this member, asked at most every [`REPORTS_EVERY`] (the Social tab and
+    /// N4N0's chat ask when they show). Unknown (no answer): Report stays hidden.
+    fn social_reports_open(self: &super::Shared) {
+        {
+            let mut rt = self.social.locked();
+            if rt.reports_checked.is_some_and(|t| t.elapsed() < REPORTS_EVERY) {
+                return;
+            }
+            rt.reports_checked = Some(Instant::now());
+        }
+        let Some((api, token)) = self.account_api() else {
+            self.update(|s| {
+                let mut status = (*s.social).clone();
+                status.reports_open = None;
+                s.social.set(status);
+            });
+            return;
+        };
+        let weak = std::sync::Arc::downgrade(self);
+        let _ = std::thread::Builder::new().name("social-reports-open".into()).spawn(move || {
+            let answer = api.agent().get(&api.url("n4n0/message-reports")).header("Authorization", &format!("Bearer {token}")).call();
+            let open = match answer.map_err(anyhow::Error::from).and_then(orbiters_core::account::Api::json::<serde_json::Value>) {
+                Ok(v) => Some(v["open"] == serde_json::json!(true)),
+                Err(e) => match e.downcast_ref::<orbiters_core::account::ApiError>() {
+                    Some(err) if err.status == 404 => Some(false),
+                    _ => None,
+                },
+            };
+            let Some(ctl) = weak.upgrade() else { return };
+            if open.is_none() {
+                ctl.social.locked().reports_checked = None;
+            }
+            ctl.update(|s| {
+                let mut status = (*s.social).clone();
+                status.reports_open = open;
+                s.social.set(status);
+            });
+        });
+    }
+
+    /// Sends a report the person confirmed; its bubble shows Sending, then Sent (or Already sent, or why not).
+    fn social_report(self: &super::Shared, report: crate::parts::social::MessageReport) {
+        use crate::parts::social::ReportState;
+        if report.reason.is_empty() || report.from.is_empty() || matches!(self.view().social.reports.get(&report.key), Some(ReportState::Sending)) {
+            return;
+        }
+        let Some((api, token)) = self.account_api() else {
+            self.social_report_state(&report.key, Some(ReportState::Failed(orbiters_i18n::tr("Sign in to Orbiters to report a message.").to_string())));
+            return;
+        };
+        self.social_report_state(&report.key, Some(ReportState::Sending));
+        let weak = std::sync::Arc::downgrade(self);
+        let _ = std::thread::Builder::new().name("social-report".into()).spawn(move || {
+            let body = report_body(&report);
+            let answer = api.agent().post(&api.url("n4n0/message-reports")).header("Authorization", &format!("Bearer {token}")).send_json(&body);
+            let state = match answer.map_err(anyhow::Error::from).and_then(orbiters_core::account::Api::json::<serde_json::Value>) {
+                Ok(v) if v["duplicate"] == serde_json::json!(true) => ReportState::AlreadySent,
+                Ok(_) => ReportState::Sent,
+                Err(e) => {
+                    let said = e.downcast_ref::<orbiters_core::account::ApiError>().map(|err| err.message.clone()).filter(|m| !m.is_empty());
+                    ReportState::Failed(said.unwrap_or_else(|| orbiters_i18n::tr("The report could not reach Orbiters. Try again in a moment.").to_string()))
+                }
+            };
+            if let Some(ctl) = weak.upgrade() {
+                ctl.social_report_state(&report.key, Some(state));
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_sends_what_was_confirmed_and_the_context_only_when_included() {
+        use crate::parts::social::{MessageReport, Party, ReportKind, ReportLine};
+        let mut r = MessageReport { key: "not_1".into(), kind: ReportKind::Request, from: A.into(), text: "give me your address".into(), at: 1_795_000_000, context: Vec::new(), reason: "harassment".into(), note: String::new() };
+        let body = report_body(&r);
+        assert_eq!(body["type"], "n4n0_vrchat_message");
+        assert_eq!(body["message"]["kind"], "request");
+        assert_eq!(body["message"]["from"], A);
+        assert_eq!(body["good_faith"], true);
+        assert_eq!(body["context"].as_array().map(Vec::len), Some(0), "nothing else of the conversation");
+        assert!(body["message"]["at"].as_str().unwrap().starts_with("2026-"));
+        r.context.push(ReportLine { from: Party::You, text: "hi".into(), at: 1_794_999_000 });
+        r.kind = ReportKind::Answer;
+        r.from = "answer-1795000000000".into();
+        let body = report_body(&r);
+        assert_eq!(body["type"], "n4n0_assistant_answer");
+        assert_eq!(body["context"][0]["from"], "you");
+    }
     use orbiters_core::launcher::{Boop, Friend, Whereabouts};
 
     const ME: &str = "usr_cccccccc-cccc-cccc-cccc-cccccccccccc";

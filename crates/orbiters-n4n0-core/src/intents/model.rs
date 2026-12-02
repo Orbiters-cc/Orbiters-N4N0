@@ -28,7 +28,8 @@ fn about(name: &str) -> &'static str {
         "history_drop" => "history_drop(index): a played video dropped in the world as a card. Waits for the owner's yes.", // i18n: not shown
         "take_back_card" => "take_back_card: takes the link card in the world back. Waits for the owner's yes.", // i18n: not shown
         "where_am_i" => "where_am_i: the world and instance the owner is in now, how many people; with VRChat closed, their last session instead.", // i18n: not shown
-        "world_search" => "world_search(query): searches VRChat worlds (numbered results).", // i18n: not shown
+        "world_search" => "world_search(query): searches VRChat worlds (numbered results, with VRC Search's themes where known).", // i18n: not shown
+        "worlds_like" => "worlds_like(index?, themes?): VRC Search's VibeDive picks (credit: Data from VRC Search): worlds like the index-th world of the last world search, or with no index the world the owner is in, leaning toward themes (\"cozy, rain\"); themes alone for a mood without a world. Numbered results, each with the themes it shares.", // i18n: not shown
         "world_page" => "world_page(index?): opens a world's page on the Worlds sheet: index of the last world search, none for the world the owner is in.", // i18n: not shown
         "world_like" => "world_like(on): likes (or unlikes) the world the owner is in, from their Orbiters account. Waits for the owner's yes.", // i18n: not shown
         "world_comment" => "world_comment(text): comments on the world the owner is in. Waits for the owner's yes.", // i18n: not shown
@@ -142,6 +143,7 @@ pub fn parameters(name: &str) -> &'static [&'static str] {
         "picture_length" => &["length"],
         "share_capture" => &["which", "public", "friends"],
         "youtube_search" | "world_search" => &["query"],
+        "worlds_like" => &["index", "themes"],
         "youtube_watch" | "youtube_copy" | "youtube_drop" | "history_copy" | "history_drop" | "world_page" | "invite_me" | "go_to_instance" | "accept_invite" | "go_to_world" | "copy_world_name" => &["index"],
         "play" => &["mode", "index"],
         "world_comment" | "set_status_text" | "set_bio" | "suggest" => &["text"],

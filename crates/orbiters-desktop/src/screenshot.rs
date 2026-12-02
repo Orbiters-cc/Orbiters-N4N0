@@ -2116,6 +2116,21 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             home: None,
             library: None,
         },
+        // Batch 1202 round 2: VRC Search's part of a world's page, with worlds like it (invented answers).
+        Scenario {
+            name: "world-vrc-search",
+            page: Page::Worlds,
+            snapshot: signed_in.clone(),
+            frames: 170,
+            splash: false,
+            open_detail: true,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: Some(WorldShot { maps: Some(maps.clone()), ..Default::default() }),
+            home: None,
+            library: None,
+        },
         Scenario {
             name: "world-waiting",
             page: Page::Worlds,
@@ -2644,6 +2659,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         // Batch 1202: VRChat's calendar and VRC Search beside Orbiters' events.
         ("events-sources", 140),
         ("events-sources-cards", 140),
+        ("events-cover-light", 140),
+        ("events-cover-light-open", 150),
         ("events-sources-down", 140),
         ("events-signed-out", 140),
         ("events-open-vrchat", 150),
@@ -2819,7 +2836,7 @@ fn stage_events(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
         }
         let open_at = match sc.name {
             "events-open-mid" => Some(sc.frames - 6),
-            n if n.starts_with("events-open")
+            n if n.starts_with("events-open") || n == "events-cover-light-open"
                 || n.starts_with("events-invite")
                 || n == "events-loading"
                 || n == "events-close-mid"
@@ -2850,6 +2867,7 @@ fn stage_events(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
             };
             let n = match sc.name {
                 "events-open-card" | "events-open-merged" => 1,
+                "events-cover-light-open" => 0,
                 "events-open-vrchat" => app.events_mut().index_of("vrchat-cal_s4").unwrap_or(0),
                 _ => 0,
             };
@@ -2983,7 +3001,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
         }
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);
-        social::stage(&mut app, sc.name, f);
+        social::stage(&ctx, &mut app, sc.name, f);
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         vrchat_kept::stage(&mut app, sc.name, f);
         launcher_real::stage(&ctx, &mut app, sc.name, f);
@@ -3207,6 +3225,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 if let Some(w) = pick {
                     app.worlds_mut().open_world(&ctx, &w.id, Rect::from_min_size(pos2(264.0, 152.0), vec2(300.0, 169.0)));
                 }
+            }
+            if sc.name == "world-vrc-search" && f == 60 {
+                app.worlds_mut().stage_vrc_search(&ctx);
             }
             if f == 110 {
                 if ws.select > 0 {

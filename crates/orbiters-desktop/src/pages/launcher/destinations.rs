@@ -1765,6 +1765,7 @@ mod tests {
             place: orbiters_core::launcher_feed::place(&format!("{}:777~friends(usr_00000000-0000-4000-8000-000000000001)~region(jp)", world(n)), "Chill House"),
             message: String::new(),
             received_at,
+            photo: None,
         }
     }
 

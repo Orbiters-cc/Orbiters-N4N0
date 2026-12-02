@@ -146,6 +146,32 @@ impl Client {
         self.request("invites", "POST", format!("{BASE}/requestInvite/{}", encode(user)), None, Some(body)).map(drop)
     }
 
+    /// [`Client::invite`] with a picture (`inviteUserWithPhoto`, `POST /invite/{userId}/photo`, a `multipart/form-data` of
+    /// `data`: the `InviteRequest` as JSON text, and `image`: one PNG). VRChat takes one picture per invite, and only from an
+    /// account with VRChat Plus. `png` is sent as it is: the app made it (re-encoded, metadata gone) before.
+    pub fn invite_with_photo(&mut self, user: &str, location: &str, slot: Option<u8>, png: Vec<u8>) -> Result<()> {
+        self.authenticated()?;
+        if !crate::vrchat_accounts::is_user_id(user) || !png.starts_with(PNG_SIGNATURE) {
+            return Err(Error::NotFound);
+        }
+        let form = photo_form(invite_body(location, slot)?, png);
+        self.request_with("invites", "POST", format!("{BASE}/invite/{}/photo", encode(user)), None, None, Some(form), &[], None).map(drop)
+    }
+
+    /// [`Client::request_invite_saying`] (or without a message) with a picture (`requestInviteWithPhoto`, `POST
+    /// /requestInvite/{userId}/photo`, `data`: the `RequestInviteRequest`, `image`: one PNG), as [`Client::invite_with_photo`].
+    pub fn request_invite_with_photo(&mut self, user: &str, slot: Option<u8>, png: Vec<u8>) -> Result<()> {
+        self.authenticated()?;
+        if !crate::vrchat_accounts::is_user_id(user) || slot.is_some_and(|s| s >= SLOTS) || !png.starts_with(PNG_SIGNATURE) {
+            return Err(Error::NotFound);
+        }
+        let data = match slot {
+            Some(slot) => serde_json::json!({ "requestSlot": slot }).to_string(),
+            None => "{}".into(),
+        };
+        self.request_with("invites", "POST", format!("{BASE}/requestInvite/{}/photo", encode(user)), None, None, Some(photo_form(data, png)), &[], None).map(drop)
+    }
+
     /// The account's own saved messages of a kind (`getInviteMessages`, `GET /message/{userId}/{messageType}`): twelve
     /// `InviteMessage`s, each with its slot, its text and how long until it may change again.
     pub fn saved_messages(&mut self, kind: MessageKind) -> Result<Vec<SavedMessage>> {
@@ -363,6 +389,14 @@ pub fn invite_body(location: &str, slot: Option<u8>) -> Result<String> {
     Ok(body.to_string())
 }
 
+/// What every PNG starts with: a photo invite's picture is one (the app re-encodes whatever was chosen).
+pub const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// The form of a photo invite: its request as JSON text in `data`, the picture in `image` (as VRChat's own clients send it).
+fn photo_form(data: String, png: Vec<u8>) -> Form {
+    Form { fields: vec![("data", data)], file_field: "image", file_name: "image.png", mime: "image/png", bytes: png }
+}
+
 /// The boop's body: only VRChat's default emoji ids (`default_…`, `DefaultEmojiID`) are sent; no emoji, `{}`.
 pub fn boop_body(emoji: Option<&str>) -> Result<String> {
     match emoji {
@@ -383,7 +417,12 @@ mod tests {
     }
     impl Transport for Recorded {
         fn send(&self, r: Request) -> Result<Response> {
-            self.seen.lock().unwrap().push((r.method.to_string(), r.url, r.body));
+            // A form is recorded as what it holds: its text fields, and its file's field, name, type and size.
+            let form = r.form.as_ref().map(|f| {
+                let fields: Vec<String> = f.fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                format!("{} {}={} {} {} bytes", fields.join(" "), f.file_field, f.file_name, f.mime, f.bytes.len())
+            });
+            self.seen.lock().unwrap().push((r.method.to_string(), r.url, r.body.or(form)));
             let (status, body) = self.answers.lock().unwrap().pop_front().expect("unexpected HTTP request");
             Ok(Response { status, body: body.into_bytes(), cookies: vec![], retry_after: Some("7".into()), location: None })
         }
@@ -506,6 +545,39 @@ mod tests {
                 ("PUT".into(), "/message/usr_test/message/11".into(), Some(r#"{"message":"see you there"}"#.into())),
             ]
         );
+    }
+
+    #[test]
+    fn photo_invites_go_to_the_specs_paths_as_a_form_of_data_and_one_png() {
+        let place = "wrld_11111111-1111-1111-1111-111111111111:12345~hidden(usr_test)~region(eu)";
+        let png = [PNG_SIGNATURE, b"rest"].concat();
+        let (mut c, seen) = client(&[(200, "{}"), (200, "{}"), (200, "{}"), (400, r#"{"error":{"message":"That picture is too large","status_code":400}}"#)]);
+        c.invite_with_photo(A, place, Some(2), png.clone()).unwrap();
+        c.request_invite_with_photo(A, Some(11), png.clone()).unwrap();
+        c.request_invite_with_photo(A, None, png.clone()).unwrap();
+        assert!(c.request_invite_with_photo(A, Some(12), png.clone()).is_err(), "no slot past the twelfth");
+        assert!(c.invite_with_photo(A, place, None, b"GIF89a".to_vec()).is_err(), "only a PNG goes");
+        assert!(matches!(c.request_invite_with_photo(A, None, png.clone()), Err(Error::Refused(400, _))), "VRChat's refusal comes back as one");
+        let seen = seen.lock().unwrap();
+        let got: Vec<(String, String, Option<String>)> = seen.iter().map(|(m, u, b)| (m.clone(), u.trim_start_matches(BASE).to_string(), b.clone())).collect();
+        let n = png.len();
+        assert_eq!(
+            got,
+            [
+                ("POST".into(), format!("/invite/{A}/photo"), Some(format!(r#"data={{"instanceId":"{place}","messageSlot":2}} image=image.png image/png {n} bytes"#))),
+                ("POST".into(), format!("/requestInvite/{A}/photo"), Some(format!(r#"data={{"requestSlot":11}} image=image.png image/png {n} bytes"#))),
+                ("POST".into(), format!("/requestInvite/{A}/photo"), Some(format!(r#"data={{}} image=image.png image/png {n} bytes"#))),
+                ("POST".into(), format!("/requestInvite/{A}/photo"), Some(format!(r#"data={{}} image=image.png image/png {n} bytes"#))),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_form_names_its_file_field() {
+        let (_, body) = photo_form("{}".into(), [PNG_SIGNATURE, b"x"].concat()).encode();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("name=\"data\"\r\n\r\n{}\r\n"), "{text}");
+        assert!(text.contains("name=\"image\"; filename=\"image.png\"\r\nContent-Type: image/png"), "{text}");
     }
 
     #[test]

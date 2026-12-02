@@ -26,6 +26,8 @@ pub mod mic;
 pub mod mic_grid;
 pub mod n4n0;
 pub mod social;
+pub mod social_composer;
+pub mod message_actions;
 mod perf_card;
 pub mod network;
 pub mod projects;
@@ -53,6 +55,7 @@ pub mod videos;
 pub mod vrchat_cache_card;
 pub mod vr_audio;
 pub mod watch;
+pub mod world_vrc_search;
 pub mod worlds;
 
 use orbiters_core::locks::*;

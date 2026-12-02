@@ -480,6 +480,11 @@ pub fn shots(out: &std::path::Path) -> anyhow::Result<()> {
     paint("world", &rooftop_list, &page, &signed_out, &stand_in_feedback(true), 5.0)?;
     let pointed_go = Panel { hover: Some(Target::Join), ..page.clone() };
     paint("world-go", &rooftop_list, &pointed_go, &listed, &stand_in_feedback(true), 5.0)?;
+    // Batch 1202 round 2: VRC Search's themes of it, credited, beside its frame rate.
+    let mut themed = rooftop.clone();
+    themed.performance = Some(orbiters_core::maps::WorldPerformance { fps: 72, fps_low: 58, ratio: 0.8, ..Default::default() });
+    themed.vrc_search = Some(orbiters_core::vrc_search::WorldData { themes: vec!["rooftop".into(), "neon".into(), "rain".into(), "night".into()], ..Default::default() });
+    paint("world-vrc-search", &[themed], &page, &listed, &stand_in_feedback(true), 5.0)?;
     // VR feedback F5: Go there, signed in to VRChat in Orbiters: reading the list, the list (a full one greyed, some hidden), none, not read, a new one on
     // its way, the invite sent; and more than a page of them.
     {

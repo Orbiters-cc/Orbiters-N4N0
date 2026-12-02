@@ -115,6 +115,8 @@ pub struct State {
     pictures: HashMap<String, egui::TextureHandle>,
     /// People whose kept picture was looked for and is not there (looked for again with new data).
     no_kept_face: HashSet<String>,
+    /// The sizes of pictures on this computer shown here (they name their thumbnails), read once.
+    local_sizes: HashMap<std::path::PathBuf, u64>,
     wanted: Vec<String>,
     /// A fixed clock (pictures of the page).
     now_fixed: Option<i64>,
@@ -177,6 +179,7 @@ impl Default for State {
             drawer: None,
             pictures: HashMap::new(),
             no_kept_face: HashSet::new(),
+            local_sizes: HashMap::new(),
             wanted: Vec::new(),
             now_fixed: None,
             loader: None,
@@ -596,6 +599,20 @@ impl State {
             self.wanted.push(url.to_string());
         }
         None
+    }
+
+    /// A picture on this computer (one chosen to send with a message, the copy of one sent), at most `width` wide, once read
+    /// on the loader's threads; screenshots hand theirs in by its path ([`State::provide_picture`]).
+    pub(in crate::pages) fn local_picture(&mut self, path: &std::path::Path, width: u32) -> Option<egui::TextureHandle> {
+        if let Some(found) = self.pictures.get(path.to_string_lossy().as_ref()) {
+            return Some(found.clone());
+        }
+        let size = *self.local_sizes.entry(path.to_path_buf()).or_insert_with(|| std::fs::metadata(path).map_or(0, |m| m.len()));
+        if size == 0 {
+            return None;
+        }
+        let (Some(loader), Some(ctx)) = (self.loader.as_mut(), self.ctx.as_ref()) else { return None };
+        loader.get(ctx, &crate::worlds::Picture::Shot { path: path.to_path_buf(), size, width })
     }
 
     /// A person's face: the picture at `url` (live, kept, VRCX's or VRCNext's copy, asked of VRChat), and meanwhile, or

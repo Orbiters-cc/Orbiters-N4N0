@@ -1215,8 +1215,60 @@ fn kept_avatar(avatar_id: &str, url: &str) -> Option<ColorImage> {
     if !orbiters_contracts::avatar_gun::is_avatar_id(avatar_id) {
         return None;
     }
-    let (w, h, rgba) = decode_image(&std::fs::read(avatar_file(avatar_id, url)).ok()?)?;
+    let (w, h, rgba) = decode_avatar(&std::fs::read(avatar_file(avatar_id, url)).ok()?)?;
     Some(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba))
+}
+
+/// The widest an avatar's picture is decoded: a card shows it at most this wide (VRChat's full pictures are 1200 wide;
+/// a smaller texture loads and uploads faster and keeps more cards within the textures kept).
+pub const AVATAR_PICTURE_WIDTH: u32 = 512;
+/// The avatars' pictures kept on disk: at most so many files and bytes, the oldest written first out.
+/// Kept for as long as they fit (a search made months later shows its pictures at once); emptied on its own by a
+/// cleaning surface (`controller::avatar_cache::empty`).
+pub const AVATAR_FILES_KEPT: usize = 10_000;
+pub const AVATAR_BYTES_KEPT: u64 = 500 << 20;
+
+/// An avatar's picture as RGBA at the size a card shows (made smaller, never larger), on the loader thread.
+pub fn decode_avatar(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let image = image::load_from_memory(bytes).ok()?;
+    let image = if image.width() > AVATAR_PICTURE_WIDTH { image.thumbnail(AVATAR_PICTURE_WIDTH, AVATAR_PICTURE_WIDTH * 4) } else { image };
+    let image = image.to_rgba8();
+    Some((image.width(), image.height(), image.into_raw()))
+}
+
+/// `dir`'s files down to `files` and `bytes`, the oldest written first out (a folder of pictures that would otherwise
+/// only grow). Returns how many went.
+pub fn trim_folder(dir: &Path, files: usize, bytes: u64) -> usize {
+    let Ok(read) = std::fs::read_dir(dir) else { return 0 };
+    let mut all: Vec<(std::time::SystemTime, u64, PathBuf)> = read
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            m.is_file().then(|| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), e.path()))
+        })
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+    let mut total: u64 = all.iter().map(|f| f.1).sum();
+    let (mut count, mut gone) = (all.len(), 0);
+    for (_, len, path) in all {
+        if count <= files && total <= bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            gone += 1;
+        }
+        count -= 1;
+        total = total.saturating_sub(len);
+    }
+    gone
+}
+
+/// Every so many avatar pictures written, their folder is trimmed (on the loader thread that wrote).
+fn trim_avatars_now_and_then() {
+    static WRITTEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 64 == 0 {
+        trim_folder(&cache_dir().join("avatars"), AVATAR_FILES_KEPT, AVATAR_BYTES_KEPT);
+    }
 }
 
 /// [`Picture::Avatar`], on a loader thread: kept, or read through the service (VRChat's image hosts with the person's
@@ -1233,10 +1285,11 @@ fn avatar_picture(backend: Option<&crate::backend::Ctl>, scope: &crate::controll
         None if cfg!(test) => return None,
         None => public_api().0.image(url).ok()?,
     };
-    let (w, h, rgba) = decode_image(&bytes)?;
+    let (w, h, rgba) = decode_avatar(&bytes)?;
     let file = avatar_file(avatar_id, url);
     if file.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok()) {
         orbiters_core::write_atomic(&file, &bytes).or_log("a file could not be written");
+        trim_avatars_now_and_then();
     }
     Some(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba))
 }
@@ -1377,6 +1430,42 @@ pub fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Round 5 (batch 1201 E): an avatar's picture decodes at the size a card shows, quickly (timed: VRChat's thumbnail
+    /// and its full picture); the folder of kept pictures stays bounded, the oldest written going first.
+    #[test]
+    fn avatar_pictures_decode_at_the_shown_size_and_their_folder_is_bounded() {
+        let encode = |w: u32, h: u32| {
+            let img = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x % 251) as u8, (y % 241) as u8, ((x ^ y) % 239) as u8, 255]));
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        for (w, h) in [(256, 192), (1200, 900)] {
+            let bytes = encode(w, h);
+            let began = std::time::Instant::now();
+            let (dw, dh, rgba) = decode_avatar(&bytes).unwrap();
+            println!("{w}x{h} png ({} KB) decoded to {dw}x{dh} in {:?}", bytes.len() / 1024, began.elapsed());
+            assert!(dw <= AVATAR_PICTURE_WIDTH && dw == w.min(AVATAR_PICTURE_WIDTH));
+            assert_eq!(dh, h * dw / w);
+            assert_eq!(rgba.len(), (dw * dh * 4) as usize);
+        }
+        let dir = std::env::temp_dir().join(format!("orbiters-tests-avatar-pictures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in 0..12u32 {
+            let f = dir.join(format!("avtr_{n:02}.png"));
+            std::fs::write(&f, vec![0u8; 100]).unwrap();
+            let at = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 + u64::from(n));
+            std::fs::File::options().write(true).open(&f).unwrap().set_modified(at).unwrap();
+        }
+        assert_eq!(trim_folder(&dir, 10, 10_000), 2, "past the most files");
+        assert!(!dir.join("avtr_00.png").exists() && !dir.join("avtr_01.png").exists() && dir.join("avtr_02.png").exists());
+        assert_eq!(trim_folder(&dir, 10, 500), 5, "past the most bytes");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 5);
+        assert!(dir.join("avtr_11.png").exists(), "the newest stay");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Where a test holds the hash worker ([`hashed_index`]) of one index file: after it saw what to read, and after it
     /// read it; each time until the test met it twice there. Once only.

@@ -1,4 +1,5 @@
-//! Events: what Orbiters lists (the website's homepage events, and the ones under way), soonest first. The next one is
+//! Events: what Orbiters lists (the website's homepage events, and the ones under way) with what VRChat's calendar and VRC
+//! Search list (batch 1202, [`super::event_sources`]), each event once with its sources, soonest first. The next one is
 //! a hero with its cover's light behind it; the rest are cards grouped by day, each with its cover, its status (a
 //! countdown, or Happening now with a pulse), when in this computer's time zone, who hosts it and where. Join opens the
 //! event's window, grown out of its card ([`Window`], also opened from Photos & captures' event galleries): its cover,
@@ -16,6 +17,8 @@ use crate::worlds::{Picture, Pictures};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Order, Painter, Pos2, Rect, Sense, TextureHandle, Ui, UiBuilder};
 use orbiters_core::account::{Api, Server};
 use orbiters_core::community::{self, Card, Cards, Friend, Invites, Overview, Refused, Signup};
+use orbiters_core::event_sources::{Kind, Listed};
+use super::event_sources::{self as sources, Said};
 use orbiters_i18n::{mark, tr, tr_n};
 use orbiters_n4n0_core::menu::InviteAnswer;
 use orbiters_ui::anim::{self, ease, Spring};
@@ -701,6 +704,10 @@ pub struct Window {
     stand_ins: Vec<Picture>,
     /// Who its sign-ups, invites and pictures are for: another owner starts it over ([`Window::forget_account`]).
     account: super::AccountFollow,
+    /// The event as the tab listed it, with its sources (batch 1202).
+    listed: Option<Listed>,
+    /// Not one of Orbiters' events (VRChat's, VRC Search's): nothing is asked of Orbiters, its sources' words show.
+    external: bool,
 }
 
 /// Space between the window and the page's edges.
@@ -711,7 +718,17 @@ const MAX_W: f32 = 880.0;
 impl Window {
     /// The window of `card`, growing out of `origin` (its cover, corners `radius`).
     pub fn open(ctx: &egui::Context, card: Card, origin: Rect, radius: f32, server: Server) -> Self {
+        Self::open_with(ctx, card, origin, radius, server, None)
+    }
+
+    /// The window of an event of the tab's list: Orbiters' page of it for one of Orbiters' events, else what its sources said.
+    pub fn open_listed(ctx: &egui::Context, listed: Listed, origin: Rect, radius: f32, server: Server) -> Self {
+        Self::open_with(ctx, listed.card.clone(), origin, radius, server, Some(listed))
+    }
+
+    fn open_with(ctx: &egui::Context, card: Card, origin: Rect, radius: f32, server: Server, listed: Option<Listed>) -> Self {
         let serial = OPENED.fetch_add(1, Ordering::Relaxed);
+        let external = listed.as_ref().is_some_and(|l| !l.orbiters);
         let id = card.id.clone();
         let mut w = Self {
             id: id.clone(),
@@ -737,12 +754,18 @@ impl Window {
             covered: false,
             stand_ins: Vec::new(),
             account: Default::default(),
+            listed,
+            external,
         };
         w.load(ctx);
         w
     }
 
     fn load(&mut self, ctx: &egui::Context) {
+        // Nothing of Orbiters' for an event from elsewhere.
+        if self.external {
+            return;
+        }
         let (server, id) = (self.server, self.id.clone());
         self.error = None;
         // As the member on show: the whole of this visit is theirs (`crate::member`).
@@ -1153,6 +1176,10 @@ impl Window {
     fn body(&mut self, ui: &mut Ui, cx: &mut Cx, pictures: &mut Pictures, _covers: &Covers, width: f32, now: i64, acts: &mut Vec<Act>) {
         let ctx = ui.ctx().clone();
         let wid = self.morph.id();
+        if self.external {
+            self.external_body(ui, width, acts);
+            return;
+        }
         // Host and actions.
         let host = self.page.as_ref().and_then(|o| o.community.clone()).or_else(|| self.card.community.clone()).or_else(|| self.card.discord.clone());
         let narrow = width < 600.0;
@@ -1366,6 +1393,14 @@ impl Window {
             ui.painter().galley(r.min, g, theme::fg_2());
         }
 
+        // Where else it is listed.
+        if let Some(l) = self.listed.as_ref().filter(|l| l.sources.len() > 1) {
+            ui.add_space(22.0);
+            if let Some(url) = sources::sources_section(ui, wid.with("sources"), l, width) {
+                acts.push(Act::Url(url));
+            }
+        }
+
         // Program.
         ui.add_space(26.0);
         let single = o.steps.len() == 1;
@@ -1418,6 +1453,53 @@ impl Window {
                     self.picture_pressed = Some((i, tr));
                 }
             }
+        }
+    }
+
+    /// An event from elsewhere (VRChat's calendar, VRC Search): who hosts it, its page on VRChat (or its first source's), its
+    /// facts and words as its sources gave them, and where it is listed. Other people's text, shown and nothing more.
+    fn external_body(&mut self, ui: &mut Ui, width: f32, acts: &mut Vec<Act>) {
+        let Some(l) = self.listed.clone() else { return };
+        let wid = self.morph.id();
+        let narrow = width < 600.0;
+        let (row, _) = ui.allocate_exact_size(vec2(width, if narrow { 104.0 } else { 52.0 }), Sense::hover());
+        let p = ui.painter().clone();
+        if let Some(h) = &l.card.community {
+            let ar = Rect::from_min_size(pos2(row.left(), row.top() + 6.0), vec2(40.0, 40.0));
+            widgets::avatar(&p, ar, None, &h.name);
+            widgets::text(&p, pos2(ar.right() + 12.0, ar.top() + 11.0), Align2::LEFT_CENTER, &Txt::caps(tr("Hosted by")));
+            widgets::text_truncated(
+                &p,
+                pos2(ar.right() + 12.0, ar.top() + 29.0),
+                Align2::LEFT_CENTER,
+                &Txt::new(&h.name, 15.0).weight(weight::SEMIBOLD),
+                if narrow { width - 52.0 } else { width * 0.5 },
+            );
+        }
+        // The event on VRChat when known, else its first source's page.
+        let main = l.card.url.clone().map(|u| (tr("Open on VRChat").to_string(), u)).or_else(|| {
+            l.sources.iter().find_map(|s| s.url.clone().map(|u| (tr!("Open on {source}", source = sources::kind_name(s.kind)), u)))
+        });
+        if let Some((label, url)) = main {
+            let b = Button::new(&label).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).id_salt(wid.with("open"));
+            let w = b.desired_width(ui);
+            let at = if narrow { pos2(row.left(), row.top() + 52.0 + 6.0) } else { pos2(row.right() - w, row.top() + 6.0) };
+            if sharing::pressed(b.show_at(ui, Rect::from_min_size(at, vec2(w, 40.0)))) {
+                acts.push(Act::Url(url));
+            }
+        }
+        ui.add_space(20.0);
+        sources::facts(ui, &l, width);
+        let text = l.card.description.trim();
+        if !text.is_empty() {
+            ui.add_space(18.0);
+            let g = ui.painter().layout_job(Txt::new(text, 14.5).color(theme::fg_2()).line_height(23.0).job(width.min(720.0)));
+            let (r, _) = ui.allocate_exact_size(vec2(width, g.size().y), Sense::hover());
+            ui.painter().galley(r.min, g, theme::fg_2());
+        }
+        ui.add_space(24.0);
+        if let Some(url) = sources::sources_section(ui, wid.with("sources"), &l, width) {
+            acts.push(Act::Url(url));
         }
     }
 
@@ -1659,6 +1741,18 @@ pub struct State {
     /// Steps signed up for from a window (by event id): their card says so.
     signed_up: HashMap<String, bool>,
     fixture: Option<String>,
+    /// VRChat's calendar and VRC Search beside Orbiters (batch 1202).
+    sources: sources::Sources,
+    /// Every source's events as one list, rebuilt as each arrives (and each minute, as events end); when (Unix seconds).
+    listed: Vec<Listed>,
+    listed_at: Option<i64>,
+    /// Refresh was pressed: every source is asked again.
+    force: bool,
+}
+
+/// The sources the person switched off (kept in settings).
+pub fn sources_off(settings: &orbiters_core::settings::Settings) -> Vec<Kind> {
+    settings.events.sources_off.iter().filter_map(|k| Kind::of_key(k)).collect()
 }
 
 /// Cards are at least this wide (as Visited worlds').
@@ -1677,7 +1771,7 @@ impl State {
     }
 
     fn busy_now(&self) -> bool {
-        self.list.running() || self.pictures.as_ref().is_some_and(|p| p.loading()) || self.window.as_ref().is_some_and(Window::loading)
+        self.list.running() || self.sources.busy() || self.pictures.as_ref().is_some_and(|p| p.loading()) || self.window.as_ref().is_some_and(Window::loading)
     }
 
     /// Screenshots: the fixture's events, their times moved so the first is under way and the second starts soon,
@@ -1698,6 +1792,7 @@ impl State {
             self.query = "night".into();
         }
         self.covers = Covers { development: false, fixture: Covers::stand_ins(sessions_dir), order: page.items.iter().map(|c| c.id.clone()).collect() };
+        self.covers.order.extend(["vrchat-cal_s2", "vrchat-cal_s4", "vrcsearch-cal_s5", "vrchat-cal_s3"].map(str::to_string));
         if self.covers.fixture.is_empty() {
             // No VRChat pictures here: the events' own colours.
             for c in &mut page.items {
@@ -1707,15 +1802,44 @@ impl State {
         self.cards = page.items;
         self.list = Job::default();
         self.loaded = Some((false, u64::MAX, 0.0));
+        // VRChat's calendar and VRC Search: made-up answers beside them, nothing asked (batch 1202).
+        let (vrchat, site) = if name.starts_with("events-sources") || name == "events-signed-out" || name == "events-open-vrchat" || name == "events-open-merged" {
+            sources::staged(&self.cards)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let vrchat_said = |k: Kind| match name {
+            "events-signed-out" => Said::SignedOut,
+            "events-sources-down" if k == Kind::Featured => Said::Failed(tr("VRChat could not be reached").into()),
+            _ => Said::Ready,
+        };
+        let site_said = if name == "events-sources-down" { Said::Failed(tr!("could not be reached: {why}", why = refused)) } else { Said::Ready };
+        let vrchat: Vec<_> = vrchat.into_iter().filter(|(f, _)| vrchat_said(Kind::of_feed(*f)) == Said::Ready).collect();
+        let site = if site_said == Said::Ready { site } else { Vec::new() };
+        let said: Vec<(Kind, Said)> = [Kind::MyGroups, Kind::Following, Kind::Featured].into_iter().map(|k| (k, vrchat_said(k))).chain([(Kind::VrcSearch, site_said)]).collect();
+        self.sources.stage(vrchat, site, &said);
+        self.listed_at = None;
+        self.rebuild(Server::Production);
+    }
+
+    /// The list again, from what every source last gave.
+    fn rebuild(&mut self, server: Server) {
+        let now = now();
+        self.listed = self.sources.listed(&self.cards, server.website(), now);
+        self.listed_at = Some(now);
     }
 
     /// Opens the window of the `n`th card (0: the hero), as if Join was pressed (screenshots), on the fixture's page
     /// with the member's invites as `asks`.
     pub fn open_card(&mut self, ctx: &egui::Context, n: usize, asks: &[(&str, Ask)], loading: bool, with_pictures: bool) {
-        let Some(card) = shown(&self.cards, &self.query).get(n).map(|c| (*c).clone()) else { return };
+        let Some(listed) = shown(&self.listed, &self.query, &[]).get(n).map(|l| (*l).clone()) else { return };
+        let card = listed.card.clone();
         let origin = self.cover_rects.get(&card.id).copied().unwrap_or(Rect::from_min_size(pos2(300.0, 200.0), vec2(400.0, 225.0)));
-        let mut w = Window::open(ctx, card.clone(), origin, if n == 0 { 26.0 } else { 20.0 }, Server::Production);
-        if loading {
+        let external = !listed.orbiters;
+        let mut w = Window::open_listed(ctx, listed, origin, if n == 0 { 26.0 } else { 20.0 }, Server::Production);
+        if external {
+            w.fixture = true;
+        } else if loading {
             w.stage_loading();
         } else {
             let pictures = if with_pictures {
@@ -1728,6 +1852,11 @@ impl State {
             w.stand_ins = self.covers.fixture.clone();
         }
         self.window = Some(w);
+    }
+
+    /// Where an event shows in the list (screenshots).
+    pub fn index_of(&self, card_id: &str) -> Option<usize> {
+        shown(&self.listed, &self.query, &[]).iter().position(|l| l.card.id == card_id)
     }
 
     pub fn close_window(&mut self) {
@@ -1793,17 +1922,19 @@ pub fn staged_overview(card: &Card) -> Overview {
     o
 }
 
-/// The events the search shows, soonest first.
-fn shown<'c>(cards: &'c [Card], query: &str) -> Vec<&'c Card> {
+/// The events the search shows, soonest first: those with a source switched on.
+fn shown<'c>(listed: &'c [Listed], query: &str, off: &[Kind]) -> Vec<&'c Listed> {
     let q = orbiters_core::search::Query::new(query);
-    let hit = |c: &&Card| {
-        q.is_empty()
+    let hit = |l: &&Listed| {
+        let c = &l.card;
+        l.shown_with(off)
+            && (q.is_empty()
             || q.matches(&c.title)
             || q.in_text(&c.description)
             || c.community.as_ref().is_some_and(|h| q.matches(&h.name))
-            || c.world.as_ref().and_then(|w| w.name.as_ref()).is_some_and(|n| q.matches(n))
+            || c.world.as_ref().and_then(|w| w.name.as_ref()).is_some_and(|n| q.matches(n)))
     };
-    cards.iter().filter(hit).collect()
+    listed.iter().filter(hit).collect()
 }
 
 /// Keeps `rect` as `id`'s (the id copied the first time).
@@ -1855,30 +1986,46 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             }
             Err(e) => state.error = Some(e.to_string()),
         }
+        state.listed_at = None;
     }
-    let shown = shown(&state.cards, &state.query);
+    let off = sources_off(&cx.snap.settings);
+    let force = std::mem::take(&mut state.force);
+    state.sources.prepare(&ctx, cx, &off, anim::time(&ctx), force);
+    if state.sources.poll() {
+        state.listed_at = None;
+    }
+    state.sources.orbiters = match (&state.error, state.list.running() && state.cards.is_empty() && state.fixture.is_none()) {
+        (_, true) => Said::Waiting,
+        (Some(e), _) => Said::Failed(e.clone()),
+        (None, _) => Said::Ready,
+    };
+    if state.listed_at.is_none_or(|at| now() - at >= 60) {
+        state.rebuild(server);
+    }
+    let shown = shown(&state.listed, &state.query, &off);
+    let counts = sources::counts(&state.listed);
     let now = now();
     let title = tr("Events");
     let header = super::header::Header {
         caption: "Orbiters",
         title,
-        sub: &if state.list.running() && state.cards.is_empty() {
+        sub: &if (state.list.running() || state.sources.busy()) && shown.is_empty() {
             tr("Finding what's on…").to_string()
         } else {
-            let live = state.cards.iter().filter(|c| card_phase(c, now) == Phase::Live).count();
-            let mut parts = vec![tr_n("{count} event", "{count} events", state.cards.len() as u64)];
+            let live = shown.iter().filter(|l| card_phase(&l.card, now) == Phase::Live).count();
+            let mut parts = vec![tr_n("{count} event", "{count} events", shown.len() as u64)];
             if live > 0 {
                 parts.push(tr!("{count} happening now", count = live));
             }
             parts.push(tr!("times in your time zone ({zone})", zone = zone()));
             parts.join(" · ")
         },
-        busy: state.list.running(),
+        busy: state.list.running() || state.sources.busy(),
         search: Some(("events-search", tr("Search events"))),
         actions: vec![super::header::Action::new("refresh", tr("Refresh"), icons::ARROW_CLOCKWISE)
             .icon_only()
             .enabled(!state.list.running())
-            .spinning(state.list.running())],
+            .spinning(state.list.running() || state.sources.busy())],
     };
     let placed = header.place(ui, page, cx);
     let top = placed.content_top;
@@ -1888,9 +2035,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let modal = state.window.is_some() || state.picture.is_some();
     let from = orbiters_ui::blur::next_shape(ui);
     let mut gu = ui.new_child(UiBuilder::new().max_rect(page).id_salt("events-grid"));
-    let mut clicked: Option<(Card, Rect, f32)> = None;
+    let mut clicked: Option<(Listed, Rect, f32)> = None;
     let mut more = false;
     let mut retry = false;
+    let mut row_act: Option<sources::RowAct> = None;
     let pictures = state.pictures.as_mut().unwrap();
     let mut scroll = egui::ScrollArea::vertical().id_salt("events");
     if super::new_search(&mut state.searched, &state.query.to_lowercase()) {
@@ -1902,8 +2050,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: 32, top: 0, bottom: 40 }).show(ui, |ui| {
                 ui.add_space(top - page.top());
                 let width = ui.available_width();
+                // Where the events come from, each switched on or off, with what it gave or why it gave nothing.
+                row_act = sources::filter_row(ui, &state.sources, &counts, &off, width);
+                ui.add_space(20.0);
                 if shown.is_empty() {
-                    if state.list.running() {
+                    if state.list.running() || state.sources.busy() {
                         let (area, _) = ui.allocate_exact_size(vec2(width, 320.0 + 40.0 + 300.0), Sense::hover());
                         feedback::shimmer(ui.painter(), Rect::from_min_size(area.min, vec2(width, 320.0)), 28.0);
                         let (cols, w) = orbiters_ui::layout::columns(width, CARD_MIN, 16.0);
@@ -1924,7 +2075,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                             retry = true;
                         }
                     } else {
-                        empty_state(ui, cx, !state.query.trim().is_empty(), (page.bottom() - top) * 0.6);
+                        let why = if !state.query.trim().is_empty() {
+                            Empty::Search
+                        } else if Kind::ALL.iter().all(|k| off.contains(k)) {
+                            Empty::AllOff
+                        } else {
+                            Empty::Nothing
+                        };
+                        empty_state(ui, cx, why, (page.bottom() - top) * 0.6);
                     }
                     return;
                 }
@@ -1933,23 +2091,24 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 let hero_h = (width * 0.36).clamp(260.0, 360.0);
                 let (hr, _) = ui.allocate_exact_size(vec2(width, hero_h), Sense::hover());
                 let (hr, ha) = super::entering(ui, cx, 1, hr);
-                let card_alpha = open_id.as_ref().filter(|(id, _)| *id == hero.id).map_or(1.0, |(_, a)| *a);
-                let cover = state.covers.card(hero, CoverSize::Large).and_then(|p| pictures.get(&ctx, &p));
-                let small = state.covers.card(hero, CoverSize::Card).and_then(|p| pictures.get(&ctx, &p));
-                let glow = state.covers.card(hero, CoverSize::Glow).and_then(|p| pictures.get(&ctx, &p));
-                place(&mut state.cover_rects, &hero.id, hr);
+                let card_alpha = open_id.as_ref().filter(|(id, _)| *id == hero.card.id).map_or(1.0, |(_, a)| *a);
+                let cover = state.covers.card(&hero.card, CoverSize::Large).and_then(|p| pictures.get(&ctx, &p));
+                let small = state.covers.card(&hero.card, CoverSize::Card).and_then(|p| pictures.get(&ctx, &p));
+                let glow = state.covers.card(&hero.card, CoverSize::Glow).and_then(|p| pictures.get(&ctx, &p));
+                place(&mut state.cover_rects, &hero.card.id, hr);
                 let mut hu = ui.new_child(UiBuilder::new().max_rect(hr.expand(90.0)).id_salt("events-hero"));
                 hu.set_clip_rect(ui.clip_rect());
                 hu.multiply_opacity(ha * card_alpha);
-                let signed = state.signed_up.get(&hero.id).copied().unwrap_or(false);
+                let signed = state.signed_up.get(&hero.card.id).copied().unwrap_or(false);
                 if hero_card(&mut hu, cx, hero, hr, cover.as_ref().or(small.as_ref()), glow.as_ref(), !modal, signed, now) {
                     clicked = Some((hero.clone(), hr, 26.0));
                 }
                 ui.add_space(36.0);
                 // The rest, by day.
                 let rest = &shown[1..];
+                let rest_cards: Vec<&Card> = rest.iter().map(|l| &l.card).collect();
                 let mut index = 2usize;
-                for (period, group) in period_groups(rest, now) {
+                for (period, group) in period_groups(&rest_cards, now) {
                     let label = tr(period.label());
                     let (r, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
                     let (r, a) = super::entering(ui, cx, index.min(8), r);
@@ -1964,7 +2123,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     let rows = group.len().div_ceil(cols);
                     let (area, _) = ui.allocate_exact_size(vec2(width, rows as f32 * (h + 16.0) - 16.0), Sense::hover());
                     for (n, i) in group.iter().enumerate() {
-                        let c = rest[*i];
+                        let l = rest[*i];
+                        let c = &l.card;
                         let r =
                             Rect::from_min_size(pos2(area.left() + (n % cols) as f32 * (w + 16.0), area.top() + (n / cols) as f32 * (h + 16.0)), vec2(w, h));
                         index += 1;
@@ -1976,8 +2136,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                         let tex = state.covers.card(c, CoverSize::Card).and_then(|p| pictures.get(&ctx, &p));
                         let shown = open_id.as_ref().filter(|(id, _)| *id == c.id).map_or(1.0, |(_, a)| *a);
                         let signed = state.signed_up.get(&c.id).copied().unwrap_or(false);
-                        if let Some(thumb) = event_card(ui, cx, index, c, r, tex.as_ref(), shown, !modal, signed, now) {
-                            clicked = Some((c.clone(), thumb, 20.0));
+                        if let Some(thumb) = event_card(ui, cx, index, l, r, tex.as_ref(), shown, !modal, signed, now) {
+                            clicked = Some((l.clone(), thumb, 20.0));
                         }
                     }
                     ui.add_space(32.0);
@@ -1996,6 +2156,25 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     super::under_top(&gu, cx, "events", from, placed.band_bottom);
     if header.show(ui, cx, &placed, Some(&mut state.query)) == Some("refresh") && state.fixture.is_none() {
         state.fetch(&ctx, server, false);
+        state.force = true;
+    }
+    match row_act {
+        Some(sources::RowAct::Toggle(kind)) if state.fixture.is_none() => {
+            let base = cx.snap.settings.clone();
+            let mut draft = base.clone();
+            let key = kind.key().to_string();
+            if draft.events.sources_off.contains(&key) {
+                draft.events.sources_off.retain(|k| *k != key);
+            } else {
+                draft.events.sources_off.push(key);
+            }
+            super::form::save(cx.ctl, &base, &draft);
+        }
+        Some(sources::RowAct::Url(url)) => {
+            let r = crate::controller::open_url(&url);
+            cx.run(&ctx, r);
+        }
+        _ => {}
     }
     if retry && state.fixture.is_none() {
         state.fetch(&ctx, server, false);
@@ -2003,8 +2182,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if more && state.fixture.is_none() {
         state.fetch(&ctx, server, true);
     }
-    if let Some((card, origin, radius)) = clicked {
-        state.window = Some(Window::open(&ctx, card, origin, radius, server));
+    if let Some((listed, origin, radius)) = clicked {
+        state.window = Some(Window::open_listed(&ctx, listed, origin, radius, server));
     }
     if let Some(w) = state.window.as_mut() {
         let covers = &state.covers;
@@ -2082,7 +2261,7 @@ fn period_groups(cards: &[&Card], now: i64) -> Vec<(Period, Vec<usize>)> {
 fn hero_card(
     ui: &mut Ui,
     cx: &Cx,
-    c: &Card,
+    l: &Listed,
     rect: Rect,
     tex: Option<&TextureHandle>,
     glow: Option<&TextureHandle>,
@@ -2091,6 +2270,7 @@ fn hero_card(
     now: i64,
 ) -> bool {
     let ctx = ui.ctx().clone();
+    let c = &l.card;
     let id = Id::unique(("event-hero", &c.id));
     let resp = ui.interact(rect, id, if interactive { Sense::click() } else { Sense::hover() });
     let resp = if interactive { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
@@ -2109,7 +2289,12 @@ fn hero_card(
     let x = r.left() + 36.0;
     let text_w = (r.width() * 0.6).max(320.0).min(r.width() - 72.0);
     let ph = card_phase(c, now);
-    let eyebrow = if ph == Phase::Live { tr("Happening now on Orbiters") } else { tr("Next on Orbiters") };
+    let eyebrow: String = match (l.orbiters, ph == Phase::Live) {
+        (true, true) => tr("Happening now on Orbiters").into(),
+        (true, false) => tr("Next on Orbiters").into(),
+        (false, true) => tr!("Happening now · {source}", source = sources::badge(l)),
+        (false, false) => tr!("Next · {source}", source = sources::badge(l)),
+    };
     widgets::text(&p, pos2(x, r.top() + 36.0), Align2::LEFT_CENTER, &Txt::caps(eyebrow).color(theme::white(0.7)));
     let g = p.layout_job({
         let mut job = Txt::new(&c.title, if r.width() < 700.0 { 28.0 } else { 36.0 })
@@ -2149,7 +2334,7 @@ fn hero_card(
         widgets::text_truncated(&p, pos2(fx + 21.0, y), Align2::LEFT_CENTER, &Txt::new(w, 13.0).color(theme::white(0.8)), (x + text_w - fx - 21.0).max(40.0));
     }
     // Join, bottom left (the whole hero opens the event too).
-    let b = Button::new(if signed { tr("On the invite list") } else { tr("Join") })
+    let b = Button::new(if signed { tr("On the invite list") } else if l.orbiters { tr("Join") } else { tr("Details") })
         .icon(if signed { icons::CHECK } else { icons::ARROW_RIGHT })
         .variant(if signed { Variant::Glass } else { Variant::Primary })
         .size(Size::Md)
@@ -2172,7 +2357,7 @@ fn event_card(
     ui: &mut Ui,
     cx: &Cx,
     i: usize,
-    c: &Card,
+    l: &Listed,
     rect: Rect,
     tex: Option<&TextureHandle>,
     shown: f32,
@@ -2181,6 +2366,7 @@ fn event_card(
     now: i64,
 ) -> Option<Rect> {
     let ctx = ui.ctx().clone();
+    let c = &l.card;
     let id = Id::unique(("event-card", &c.id));
     let resp = ui.interact(rect, id, if interactive { Sense::click() } else { Sense::hover() });
     let resp = if interactive { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
@@ -2216,6 +2402,8 @@ fn event_card(
     if let Some(cat) = c.category.as_deref() {
         super::sessions::badge(&p, &cu, pos2(thumb.right() - 12.0, thumb.top() + 13.0), &category_label(cat), theme::black(0.55), theme::fg_2(), true);
     }
+    // Where it is listed.
+    super::sessions::badge(&p, &cu, pos2(thumb.left() + 12.0, thumb.bottom() - 15.0), &sources::badge(l), theme::black(0.6), theme::white(0.9), false);
     // Date tile, title, when.
     let tile = Rect::from_min_size(pos2(r.left() + 14.0, thumb.bottom() + 14.0), vec2(46.0, 50.0));
     date_tile(&p, tile, c.starts_at.as_deref());
@@ -2236,7 +2424,7 @@ fn event_card(
     widgets::text_truncated(&p, pos2(tx, tile.top() + gh + 12.0), Align2::LEFT_CENTER, &Txt::new(times, 12.0).color(theme::fg_3()), tw);
     // Host and world, then Join.
     let line_y = r.bottom() - 26.0;
-    let label = if signed { tr("On the list") } else { tr("Join") };
+    let label = if signed { tr("On the list") } else if l.orbiters { tr("Join") } else { tr("Details") };
     let mut b = Button::new(label).variant(if signed { Variant::Secondary } else { Variant::Primary }).size(Size::Sm).id_salt(id.with("join"));
     // Join gives up its arrow where its word is long ("Rejoindre"), rather than the world's name beside it.
     if signed || widgets::text_size(&cu, &Txt::new(label, 12.0)).x <= 40.0 {
@@ -2275,7 +2463,15 @@ fn event_card(
     (interactive && (join || widgets::pressed(&resp))).then_some(thumb)
 }
 
-fn empty_state(ui: &mut Ui, cx: &Cx, searching: bool, height: f32) {
+/// Why the tab shows no event.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Empty {
+    Search,
+    AllOff,
+    Nothing,
+}
+
+fn empty_state(ui: &mut Ui, cx: &Cx, why: Empty, height: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height.max(260.0)), Sense::hover());
     let (rect, alpha) = super::entering(ui, cx, 1, rect);
     let mut p = ui.painter().clone();
@@ -2284,10 +2480,13 @@ fn empty_state(ui: &mut Ui, cx: &Cx, searching: bool, height: f32) {
     let bob = -8.0 * ease::in_out(ease::mirror(t, 2.0));
     let lr = Rect::from_center_size(rect.center() + vec2(0.0, -44.0 + bob), logo::size_for_width(70.0));
     logo::paint(&p, lr, logo::Look::default());
-    let (title, text) = if searching {
-        (tr("No event matches"), tr("Try another name, community or world."))
-    } else {
-        (tr("Nothing on right now"), tr("Events communities publish on Orbiters show up here, soonest first, with the ones under way."))
+    let (title, text) = match why {
+        Empty::Search => (tr("No event matches"), tr("Try another name, community or world.")),
+        Empty::AllOff => (tr("Every source is switched off"), tr("Switch a source back on above to see its events.")),
+        Empty::Nothing => (
+            tr("Nothing on right now"),
+            tr("Events from Orbiters, VRChat's calendar and VRC Search show up here, soonest first, with the ones under way. Each source above says what it found."),
+        ),
     };
     widgets::text(&p, rect.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, &Txt::new(title, 17.0).weight(weight::SEMIBOLD));
     let g = p.layout_job({
@@ -2301,6 +2500,25 @@ fn empty_state(ui: &mut Ui, cx: &Cx, searching: bool, height: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1202: an event shows while one of its sources is on; the switched-off sources are read from settings by key.
+    #[test]
+    fn switched_off_sources_hide_their_events() {
+        use orbiters_core::event_sources::Source;
+        let l = |id: &str, kinds: &[Kind]| Listed {
+            card: Card { id: id.into(), title: format!("{id} night"), ..Default::default() },
+            sources: kinds.iter().map(|k| Source { kind: *k, ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        let all = vec![l("alpha", &[Kind::Orbiters]), l("beta", &[Kind::Orbiters, Kind::VrcSearch]), l("gamma", &[Kind::Featured])];
+        let ids = |v: Vec<&Listed>| v.iter().map(|l| l.card.id.clone()).collect::<Vec<_>>().join(" ");
+        assert_eq!(ids(shown(&all, "", &[])), "alpha beta gamma");
+        assert_eq!(ids(shown(&all, "", &[Kind::Orbiters])), "beta gamma");
+        assert_eq!(ids(shown(&all, "", &[Kind::Orbiters, Kind::VrcSearch])), "gamma");
+        assert_eq!(ids(shown(&all, "beta", &[])), "beta");
+        let s = orbiters_core::settings::Settings { events: orbiters_core::settings::EventsSettings { sources_off: vec!["vrc-search".into(), "nope".into()] }, ..Default::default() };
+        assert_eq!(sources_off(&s), vec![Kind::VrcSearch]);
+    }
 
     const T: i64 = 1_761_768_000; // 2025-10-29T20:00:00Z
 

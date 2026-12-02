@@ -868,14 +868,22 @@ impl App {
             if resp.hovered() {
                 ui.painter().rect_filled(service_row.shrink2(vec2(4.0, 0.0)), theme::radius(10.0), theme::white(0.04));
             }
+            // Round 4: a fold, folded by default, its state kept between starts; unfolded, all the status page gives beside the side.
+            let open = snap.settings.status_details_open;
             if widgets::pressed(&resp) {
-                let _ = crate::controller::open_url(crate::controller::vrchat_service::PAGE);
+                self.ctl.patch_settings(serde_json::json!({ "status_details_open": !open }));
             }
             let text = match service.incidents.first() {
                 Some(first) if service.health.troubled() => format!("{} · {first}", service.health.says()),
                 _ => service.health.says().to_string(),
             };
-            side_status(ui, service_row.min, tr("VRChat servers"), &text, crate::appearance::service_tone(service.health), inner.width());
+            side_status(ui, service_row.min, tr("VRChat servers"), &text, crate::appearance::service_tone(service.health), inner.width() - 22.0);
+            widgets::icon(ui.painter(), pos2(service_row.right() - 12.0, service_row.center().y), if open { icons::CARET_LEFT } else { icons::CARET_RIGHT }, 13.0, theme::fg_3());
+            if open {
+                if pages::vrchat_status::details(ui, snap, service_row) {
+                    self.ctl.patch_settings(serde_json::json!({ "status_details_open": false }));
+                }
+            }
         }
     }
 

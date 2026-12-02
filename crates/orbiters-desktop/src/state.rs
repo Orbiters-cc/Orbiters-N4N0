@@ -885,6 +885,12 @@ pub struct Snapshot {
     /// Quit everything (controller/quit_all.rs): where it is, and what it came to.
     #[serde(default)]
     pub quit_all: crate::parts::quit_all::Status,
+    /// Quick clean (controller/quick_clean.rs): VRChat's worlds and avatars, reconstructed captures' recordings.
+    #[serde(default)]
+    pub quick_clean: crate::parts::quick_clean::Status,
+    /// Moving VRChat's pictures (controller/move_pictures.rs).
+    #[serde(default)]
+    pub picture_move: crate::parts::move_pictures::Status,
 }
 
 /// The shared 3D view as the service holds it: looking at the same capture together, each copy in front of its own viewer.
@@ -1012,7 +1018,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices, vrchat_service, vrchat_cache, quit_all],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices, vrchat_service, vrchat_cache, quit_all, quick_clean, picture_move],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1078,6 +1084,8 @@ impl Snapshot {
             vrchat_service: Default::default(),
             vrchat_cache: Default::default(),
             quit_all: Default::default(),
+            quick_clean: Default::default(),
+            picture_move: Default::default(),
             version: orbiters_core::app_version().into(),
             vrchat: VrchatStatus {
                 running: false,

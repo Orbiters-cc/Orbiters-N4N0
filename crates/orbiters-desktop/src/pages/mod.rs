@@ -51,6 +51,7 @@ pub mod usage_notice;
 pub mod diagnostics_notice;
 pub mod videos;
 pub mod vrchat_cache_card;
+pub mod vrchat_status;
 pub mod vr_audio;
 pub mod watch;
 pub mod worlds;

@@ -747,6 +747,8 @@ impl Service {
             ToService::PublicAvatars { command } => ctl.public_avatars_command(command),
             ToService::FriendWatch { command } => ctl.friend_watch_command(command),
             ToService::VrchatCache { ask } => ctl.vrchat_cache(ask),
+            ToService::QuickClean { ask } => ctl.quick_clean(ask),
+            ToService::MovePictures { destination } => ctl.move_pictures(destination),
             ToService::QuitEverything => ctl.quit_everything(),
             ToService::Social { command } => ctl.social_command(command),
             ToService::Devices { command } => ctl.devices_command(command),

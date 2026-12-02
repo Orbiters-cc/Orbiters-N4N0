@@ -213,15 +213,15 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         use crate::controller::vrchat_service::{Health, Status as Service};
         let sizes = vec![(Kind::WorldsAndAvatars, 31_800_000_000), (Kind::Pictures, 1_150_000_000), (Kind::Web, 4_000_000)];
         let mut closed = base.clone();
-        closed.vrchat_service = Service { health: Health::Major, incidents: vec!["Login issues".into()] };
+        closed.vrchat_service = Service { health: Health::Major, incidents: vec!["Login issues".into()], ..Default::default() };
         closed.vrchat_cache = Cache { state: State::Measured, sizes: sizes.clone(), said: None, cleaned: false, plan: 1 };
         closed.vrchat.running = false;
         let mut running = base.clone();
-        running.vrchat_service = Service { health: Health::Operational, incidents: vec![] };
+        running.vrchat_service = Service { health: Health::Operational, incidents: vec![], ..Default::default() };
         running.vrchat_cache = Cache { state: State::Measured, sizes, said: None, cleaned: false, plan: 1 };
         running.vrchat.running = true;
         let mut cleaned = closed.clone();
-        cleaned.vrchat_service = Service { health: Health::Maintenance, incidents: vec!["Database Maintenance".into()] };
+        cleaned.vrchat_service = Service { health: Health::Maintenance, incidents: vec!["Database Maintenance".into()], ..Default::default() };
         cleaned.vrchat_cache = Cache { state: State::Measured, sizes: vec![(Kind::WorldsAndAvatars, 0), (Kind::Pictures, 0), (Kind::Web, 0)], said: Some("32.9 GB freed. VRChat downloads again what it needs.".into()), cleaned: true, plan: 2 };
         for (name, snapshot, pointer, scroll) in [
             ("launcher-b1201c-service", closed.clone(), None, 0.0),
@@ -234,6 +234,23 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
                 s.launcher.source = orbiters_core::launcher::Source::SignedIn { user_id: "usr_sample".into(), name: "Sample Me".into() };
                 s
             }, Some(pos2(1100.0, 436.0)), 0.0),
+        ] {
+            scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
+        }
+        // Round 4: the status unfolded (made-up services, an incident, a maintenance, the day's graphs); Home's Free space tile, its
+        // Quick clean dialog (made-up captures, one kept) and its Move dialog.
+        let mut unfolded = closed.clone();
+        unfolded.settings.status_details_open = true;
+        unfolded.vrchat_service = status_details();
+        let mut quick = closed.clone();
+        quick.quick_clean = quick_clean_sample();
+        quick.settings.picture_folders = vec!["D:/Pictures/VRChat archive".into(), "E:/Backups/VRChat".into()];
+        for (name, snapshot, pointer, scroll) in [
+            ("launcher-b1201c4-status-folded", closed.clone(), None, 0.0),
+            ("launcher-b1201c4-status-unfolded", unfolded, None, 0.0),
+            ("launcher-b1201c4-home", quick.clone(), Some(pos2(560.0, 520.0)), 3000.0),
+            ("launcher-b1201c4-clean-dialog", quick.clone(), Some(pos2(560.0, 520.0)), 3000.0),
+            ("launcher-b1201c4-move-dialog", quick, Some(pos2(560.0, 520.0)), 3000.0),
         ] {
             scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
         }
@@ -678,6 +695,63 @@ fn more_people(state: &mut LauncherState) {
 }
 
 /// The page's data for a scenario.
+/// VRChat's status as the page could say it (made up): services in two groups, an incident with its update, a maintenance, graphs.
+fn status_details() -> crate::controller::vrchat_service::Status {
+    use crate::controller::vrchat_service::*;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let service = |group: &str, name: &str, state| Service { group: group.into(), name: name.into(), state };
+    let wave = |base: f32, amp: f32| (0..48).map(|i| base + amp * ((i as f32) / 7.0).sin() + amp * 0.3 * ((i as f32) / 2.3).cos()).collect::<Vec<f32>>();
+    Status {
+        health: Health::Minor,
+        incidents: vec!["Friends list slow".into()],
+        details: Details {
+            services: vec![
+                service("API / Website", "Authentication / Login", ServiceState::Operational),
+                service("API / Website", "Social / Friends List", ServiceState::Degraded),
+                service("API / Website", "SDK Asset Uploads", ServiceState::Operational),
+                service("API / Website", "Realtime Player State Changes", ServiceState::Operational),
+                service("Realtime Networking", "USA, West (San José)", ServiceState::Operational),
+                service("Realtime Networking", "USA, East (Washington D.C.)", ServiceState::Operational),
+                service("Realtime Networking", "Europe (Amsterdam)", ServiceState::Operational),
+                service("Realtime Networking", "Japan (Tokyo)", ServiceState::Operational),
+            ],
+            events: vec![
+                Event { name: "Friends list slow".into(), maintenance: false, status: "identified".into(), update: "We found the cause and are rolling out a fix. Friends lists may load slowly meanwhile.".into(), at: now - 1200, from: None, until: None },
+                Event { name: "Database Maintenance".into(), maintenance: true, status: "scheduled".into(), update: "Logins may fail for a few minutes during this window.".into(), at: now - 86_400, from: Some(now + 20 * 3600), until: Some(now + 23 * 3600) },
+            ],
+            metrics: vec![
+                Metric { kind: MetricKind::OnlineUsers, points: wave(55_000.0, 6_000.0), last: 55_080.0 },
+                Metric { kind: MetricKind::ApiLatency, points: wave(0.3, 0.05), last: 0.291 },
+                Metric { kind: MetricKind::ApiRequests, points: wave(0.3, 0.1), last: 0.3 },
+                Metric { kind: MetricKind::ApiErrors, points: wave(0.001, 0.001).into_iter().map(|v| v.max(0.0)).collect(), last: 0.0 },
+            ],
+            read_at: now - 60,
+        },
+    }
+}
+
+/// Quick clean measured (made up): VRChat's worlds and avatars, three reconstructed captures, one kept.
+fn quick_clean_sample() -> crate::parts::quick_clean::Status {
+    use crate::parts::quick_clean::{Capture, State, Status};
+    let c = |title: &str, gb: f64, kept| Capture { dir: format!("C:/Orbiters/Sessions/{title}").into(), title: title.into(), bytes: (gb * 1e9) as u64, kept };
+    Status {
+        state: State::Measured,
+        cache_bytes: 29_100_000_000,
+        cache_plan: 1,
+        captures: vec![c("Sunset Cove", 1.8, false), c("Midnight Rooftop", 2.4, false), c("Quiet Café", 0.9, true)],
+        vrchat_running: false,
+        said: None,
+        cleaned: false,
+        parts: vec![crate::parts::quick_clean::Part {
+            id: crate::controller::cleanable::AVATAR_SEARCH_ID.into(),
+            title: crate::controller::cleanable::AVATAR_SEARCH.into(),
+            bytes: 212_000_000,
+            busy: false,
+            said: None,
+        }],
+    }
+}
+
 /// The list of `name`, signed in, with three alerts on its first friends (batch 1201 C round 3).
 fn with_alerts(base: &crate::state::Snapshot, name: &str) -> crate::state::Snapshot {
     use orbiters_n4n0_core::watches::{Watch, When};
@@ -1029,6 +1103,13 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
     }
     if name == "launcher-all-tools" && f == 0 {
         app.home_mut().open_all_tools();
+    }
+    // Round 4: Home's Free space dialogs.
+    if f == 85 && name == "launcher-b1201c4-clean-dialog" {
+        crate::pages::vrchat_cache_card::open(ctx, false);
+    }
+    if f == 85 && name == "launcher-b1201c4-move-dialog" {
+        crate::pages::vrchat_cache_card::open(ctx, true);
     }
     // Batch 1201 C round 3: the Notifications list under the header's bell, the editor at a row's right press.
     if f == 3 && name.ends_with("-list") && name.starts_with("launcher-b1201c3") {

@@ -6,3 +6,5 @@ pub mod social;
 pub mod vrchat_service;
 pub mod vrchat_cache;
 pub mod quit_all;
+pub mod quick_clean;
+pub mod move_pictures;

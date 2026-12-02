@@ -593,13 +593,11 @@ fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, idle: &str, copied: Option<&str>,
             feature(ui, cx, i, tile, rect, menu, copied, acts);
         }
     }
-    // What N4N0 says, under them, the row's whole width.
-    let said_h = if compact { COMPACT_H } else { CARD_H - 24.0 };
-    let (at, _) = ui.allocate_exact_size(vec2(w, said_h), Sense::hover());
-    said(ui, cx, 1 + count, at, menu);
-    // VRChat's cache, cleaned from here without starting VRChat (batch 1201 C): where VRChat runs on this computer.
+    // (What N4N0 says no longer shows here: the assistant lives in Social, batch 1201 C round 4; All tools keeps it in its grid.)
+    // Free space: Quick clean and Move VRC pics (batch 1201 C round 4), where VRChat runs on this computer.
     if orbiters_core::osc::VRCHAT_RUNS_HERE {
-        super::vrchat_cache_card::card(ui, cx, 2 + count);
+        ui.add_space(if compact { COMPACT_GAP } else { GAP });
+        super::vrchat_cache_card::card(ui, cx, 1 + count);
     }
 }
 

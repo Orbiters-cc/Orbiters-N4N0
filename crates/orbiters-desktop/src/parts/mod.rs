@@ -1,0 +1,8 @@
+//! What the shared state carries of features whose service is in `controller`: their status types, below the service
+//! (`layers`: the state reaches nothing above it). `controller` re-exports each under its old path.
+
+pub mod public_avatars;
+pub mod social;
+pub mod vrchat_service;
+pub mod vrchat_cache;
+pub mod quit_all;

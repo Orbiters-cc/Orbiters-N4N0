@@ -875,7 +875,7 @@ impl App {
                 Some(first) if service.health.troubled() => format!("{} · {first}", service.health.says()),
                 _ => service.health.says().to_string(),
             };
-            side_status(ui, service_row.min, tr("VRChat servers"), &text, service_tone(service.health), inner.width());
+            side_status(ui, service_row.min, tr("VRChat servers"), &text, crate::appearance::service_tone(service.health), inner.width());
         }
     }
 
@@ -1056,17 +1056,6 @@ fn nav_entrance(ui: &Ui, id: Id, since: f64, i: usize) -> (f32, f32) {
     }
     let v = anim::spring_from(ctx, id, [0.0], [if elapsed >= delay { 1.0 } else { 0.0 }], Spring::SOFT)[0];
     (v.clamp(0.0, 1.0), -12.0 * (1.0 - v))
-}
-
-/// The dot of VRChat's servers' state (status.vrchat.com).
-pub fn service_tone(health: crate::controller::vrchat_service::Health) -> widgets::Tone {
-    use crate::controller::vrchat_service::Health;
-    match health {
-        Health::Unknown => widgets::Tone::Off,
-        Health::Operational => widgets::Tone::Ok,
-        Health::Maintenance | Health::Minor => widgets::Tone::Warn,
-        Health::Major | Health::Critical => widgets::Tone::Danger,
-    }
 }
 
 fn side_status(ui: &Ui, top_left: egui::Pos2, label: &str, text: &str, tone: widgets::Tone, width: f32) {

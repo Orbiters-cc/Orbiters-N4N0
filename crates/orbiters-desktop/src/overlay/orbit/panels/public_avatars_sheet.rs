@@ -274,13 +274,13 @@ fn pane_buttons(f: &AvatarsFacts) -> (Rect, Rect) {
 fn platform_words(p: Option<Platform>) -> String {
     match p {
         None => tr(gallery::ANY_PLATFORM).to_string(),
-        Some(p) => crate::pages::public_avatars::platform_name(p).to_string(),
+        Some(p) => crate::public_avatars::platform_name(p).to_string(),
     }
 }
 fn rank_words(r: Option<Rank>) -> String {
     match r {
         None => tr(gallery::ANY_RANK).to_string(),
-        Some(r) => orbiters_i18n::fill(tr(mark("{rank} or better")), &[("rank", &crate::pages::public_avatars::rank_name(r))]),
+        Some(r) => orbiters_i18n::fill(tr(mark("{rank} or better")), &[("rank", &crate::public_avatars::rank_name(r))]),
     }
 }
 
@@ -394,8 +394,8 @@ fn draw_pane(p: &Painter, f: &AvatarsFacts) {
         for platform in Platform::ALL.into_iter().filter(|q| a.platforms.has(*q)) {
             let rank = a.performance.of(platform);
             let words = match rank {
-                Some(rank) => format!("{} · {}", crate::pages::public_avatars::platform_name(platform), crate::pages::public_avatars::rank_name(rank)),
-                None => crate::pages::public_avatars::platform_name(platform).to_string(),
+                Some(rank) => format!("{} · {}", crate::public_avatars::platform_name(platform), crate::public_avatars::rank_name(rank)),
+                None => crate::public_avatars::platform_name(platform).to_string(),
             };
             let font = look::font(13.5, weight::SEMIBOLD);
             let w = p.layout_no_wrap(words.clone(), font.clone(), look::label()).size().x + if rank.is_some() { 30.0 } else { 20.0 };
@@ -406,7 +406,7 @@ fn draw_pane(p: &Painter, f: &AvatarsFacts) {
             p.rect_filled(chip, look::radius(13.0), look::TILE);
             let mut tx = chip.left() + 10.0;
             if let Some(rank) = rank {
-                p.circle_filled(pos2(chip.left() + 13.0, chip.center().y), 4.5, crate::pages::public_avatars::rank_colour(rank));
+                p.circle_filled(pos2(chip.left() + 13.0, chip.center().y), 4.5, crate::public_avatars::rank_colour(rank));
                 tx += 11.0;
             }
             p.text(pos2(tx, chip.center().y), Align2::LEFT_CENTER, words, font, look::label());

@@ -41,36 +41,8 @@ impl State {
     }
 }
 
-/// A platform's name, the same in every language.
-pub fn platform_name(p: Platform) -> &'static str {
-    match p {
-        Platform::Pc => "PC",           // i18n: not shown (a platform's name)
-        Platform::Android => "Android", // i18n: not shown (a platform's name)
-        Platform::Ios => "iOS",         // i18n: not shown (a platform's name)
-    }
-}
-
-/// VRChat's word for a rank.
-pub fn rank_name(r: Rank) -> &'static str {
-    match r {
-        Rank::Excellent => tr_ctx("performance rank", "Excellent"),
-        Rank::Good => tr_ctx("performance rank", "Good"),
-        Rank::Medium => tr_ctx("performance rank", "Medium"),
-        Rank::Poor => tr_ctx("performance rank", "Poor"),
-        Rank::VeryPoor => tr_ctx("performance rank", "Very Poor"),
-    }
-}
-
-/// A rank's colour, as VRChat's ranks read: green to red.
-pub fn rank_colour(r: Rank) -> Color32 {
-    match r {
-        Rank::Excellent => Color32::from_rgb(0x4a, 0xde, 0x80),
-        Rank::Good => Color32::from_rgb(0x86, 0xd9, 0x5f),
-        Rank::Medium => Color32::from_rgb(0xfa, 0xcc, 0x15),
-        Rank::Poor => Color32::from_rgb(0xfb, 0x92, 0x3c),
-        Rank::VeryPoor => Color32::from_rgb(0xf8, 0x71, 0x71),
-    }
-}
+// Drawn the same way by the overlay's sheet: below both (`layers`).
+pub use crate::public_avatars::{platform_name, rank_colour, rank_name};
 
 /// What the page asks of Home.
 pub enum Out {

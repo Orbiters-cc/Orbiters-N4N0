@@ -20,6 +20,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use crate::locks::Locked as _;
 use zeroize::Zeroizing;
 
 /// Which kind of store.
@@ -121,7 +122,7 @@ impl<H: KeyHolder> Keyed<H> {
 
     /// The key, made and added when there is none (add-only: the first process's is everyone's).
     fn key(&self, make: bool) -> Result<Zeroizing<[u8; 32]>, StoreError> {
-        let mut kept = self.key.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = self.key.locked();
         if let Some(key) = kept.as_ref() {
             return Ok(key.clone());
         }
@@ -582,12 +583,12 @@ impl KeyHolder for MemoryHolder {
 
     fn get(&self) -> Result<Option<Zeroizing<[u8; 32]>>, StoreError> {
         self.check()?;
-        Ok(self.key.lock().unwrap_or_else(|e| e.into_inner()).map(Zeroizing::new))
+        Ok(self.key.locked().map(Zeroizing::new))
     }
 
     fn add(&self, key: &[u8; 32]) -> Result<bool, StoreError> {
         self.check()?;
-        let mut kept = self.key.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = self.key.locked();
         if kept.is_some() {
             return Ok(false);
         }
@@ -597,7 +598,7 @@ impl KeyHolder for MemoryHolder {
 
     fn delete(&self) -> Result<(), StoreError> {
         self.check()?;
-        *self.key.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.key.locked() = None;
         Ok(())
     }
 }
@@ -1114,7 +1115,7 @@ pub fn for_devices(dir: &Path) -> Result<Arc<dyn KeyStore>, StoreError> {
 /// The app's store for My devices (its settings folder), found once per run; a store that is locked now is asked again.
 pub fn devices() -> Result<Arc<dyn KeyStore>, StoreError> {
     static FOUND: Mutex<Option<Arc<dyn KeyStore>>> = Mutex::new(None);
-    let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    let mut found = FOUND.locked();
     if let Some(store) = found.as_ref() {
         return Ok(store.clone());
     }

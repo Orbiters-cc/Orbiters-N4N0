@@ -23,30 +23,13 @@
 //! its own index of what it downloaded, so a world or avatar it believes it has would fail to load until it restarts.
 
 use super::{Controller, Shared};
+use orbiters_core::locks::Locked as _;
 use orbiters_core::app_log::OrLog as _;
 use orbiters_i18n::{mark, tr, tr_ctx};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-
-/// What a cache folder holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Kind {
-    WorldsAndAvatars,
-    Pictures,
-    Web,
-}
-
-impl Kind {
-    pub fn says(self) -> &'static str {
-        match self {
-            Kind::WorldsAndAvatars => tr("Worlds and avatars"),
-            Kind::Pictures => tr_ctx("vrchat cache", "Pictures"),
-            Kind::Web => tr_ctx("vrchat cache", "Web"),
-        }
-    }
-}
 
 /// The folders' names, directly in VRChat's own folder, and what each holds.
 const FOLDERS: [(&str, Kind); 4] = [
@@ -59,45 +42,11 @@ const FOLDERS: [(&str, Kind); 4] = [
 /// How often a clean asks the system again whether VRChat runs.
 const RUNNING_EVERY: Duration = Duration::from_millis(1500);
 
-/// Where it stands.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum State {
-    /// Not measured yet.
-    #[default]
-    Unknown,
-    Measuring,
-    Measured,
-    Cleaning,
-}
+/// What a surface asks (defined beside the link that carries it: `layers`).
+pub use crate::ipc::VrchatCacheAsk as Ask;
 
-/// What every surface shows.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Status {
-    pub state: State,
-    /// Each kind's size in bytes, as last measured.
-    pub sizes: Vec<(Kind, u64)>,
-    /// What the last clean or measure came to, in words (none: nothing to say).
-    pub said: Option<String>,
-    /// The last clean went well.
-    pub cleaned: bool,
-    /// The measure a clean confirms (0: none to confirm): a surface sends it back with its Clean.
-    #[serde(default)]
-    pub plan: u64,
-}
-
-impl Status {
-    pub fn total(&self) -> u64 {
-        self.sizes.iter().map(|s| s.1).sum()
-    }
-}
-
-/// What a surface asks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Ask {
-    Measure,
-    /// Clean what the measure `plan` found (its sizes were shown).
-    Clean { plan: u64 },
-}
+/// What the state carries of it, defined below the service (`layers`), the same here.
+pub use crate::parts::vrchat_cache::{Kind, State, Status};
 
 pub const CLOSE_FIRST: &str = mark("Close VRChat first: it uses its cache while it runs. Nothing needs VRChat to start for this.");
 pub const NOT_FOUND: &str = mark("VRChat's folder was not found on this computer.");
@@ -413,7 +362,7 @@ fn measure_into_plan(data: &Path) -> (Vec<(Kind, u64)>, u64, bool) {
     let (roots, moved) = roots(data);
     let sizes = measure(&roots);
     let id = NEXT_PLAN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    *PLAN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Plan { id, roots });
+    *PLAN.locked() = Some(Plan { id, roots });
     (sizes, id, moved)
 }
 
@@ -444,7 +393,7 @@ impl Controller {
                         Status { state: State::Measured, sizes, said, cleaned: false, plan }
                     }
                     Ask::Clean { plan } => {
-                        let kept = PLAN.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|p| p.id == plan);
+                        let kept = PLAN.locked().clone().filter(|p| p.id == plan);
                         let result = kept.as_ref().map(|p| clean(p, &mut vrchat_runs_now));
                         let (sizes, plan, _) = measure_into_plan(&data);
                         let said = match result {

@@ -854,7 +854,7 @@ pub struct Snapshot {
     pub avatar_gun: crate::controller::avatar_gun::Status,
     /// Public Avatars (controller/public_avatars.rs): the last Equip and how it went.
     #[serde(default)]
-    pub public_avatars: crate::controller::public_avatars::Status,
+    pub public_avatars: crate::parts::public_avatars::Status,
     /// The signed-in VRChat account's world favourites, for Previous instances' star (`crate::world_favorites`, read by controller/world_favorites.rs).
     #[serde(default)]
     pub world_favorites: crate::world_favorites::Status,
@@ -865,19 +865,19 @@ pub struct Snapshot {
     /// Social (controller/social.rs, batch 1201 D): each friend's conversation kept on this computer, the instances history
     /// asked for.
     #[serde(default)]
-    pub social: Slice<crate::controller::social::Status>,
+    pub social: Slice<crate::parts::social::Status>,
     /// My devices: this app among the member's other Orbiters apps (Settings, My devices).
     #[serde(default)]
     pub devices: crate::devices::Status,
     /// VRChat's servers as status.vrchat.com says (controller/vrchat_service.rs): the window's side and All tools' corner.
     #[serde(default)]
-    pub vrchat_service: crate::controller::vrchat_service::Status,
+    pub vrchat_service: crate::parts::vrchat_service::Status,
     /// VRChat's caches, as last measured or cleaned (controller/vrchat_cache.rs): Home and All tools.
     #[serde(default)]
-    pub vrchat_cache: crate::controller::vrchat_cache::Status,
+    pub vrchat_cache: crate::parts::vrchat_cache::Status,
     /// Quit everything (controller/quit_all.rs): where it is, and what it came to.
     #[serde(default)]
-    pub quit_all: crate::controller::quit_all::Status,
+    pub quit_all: crate::parts::quit_all::Status,
 }
 
 /// The shared 3D view as the service holds it: looking at the same capture together, each copy in front of its own viewer.

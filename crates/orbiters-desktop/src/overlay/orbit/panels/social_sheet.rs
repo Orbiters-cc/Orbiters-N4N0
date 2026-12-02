@@ -184,7 +184,7 @@ fn status_dot(f: &Friend) -> Option<Color32> {
     if f.presence == Presence::Offline {
         return None;
     }
-    Some(crate::pages::launcher::status_color(f.status))
+    Some(crate::shared_marks::status_color(f.status))
 }
 
 fn where_words(f: &Friend) -> String {
@@ -193,7 +193,7 @@ fn where_words(f: &Friend) -> String {
         (_, Whereabouts::World(p)) if !p.world_name.is_empty() => p.world_name.clone(),
         (_, Whereabouts::Private) => tr("In a private instance").into(),
         (Presence::Website, _) => tr("On the website").into(),
-        _ => crate::pages::launcher::status_name(f.status).into(),
+        _ => crate::shared_marks::status_name(f.status).into(),
     }
 }
 
@@ -305,7 +305,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64) -> SocialFacts {
                     .take(if h.videos.is_empty() { 6 } else { 4 })
                     .map(|v| {
                         let world = if v.place.world_name.is_empty() { tr("A world").to_string() } else { v.place.world_name.clone() };
-                        let mut line = format!("{} · {}", ago(v.at, now), crate::pages::launcher::access_name(v.place.access));
+                        let mut line = format!("{} · {}", ago(v.at, now), crate::shared_marks::access_name(v.place.access));
                         if v.together {
                             line = format!("{line} · {}", tr("with you"));
                         }
@@ -417,7 +417,7 @@ impl SocialButton {
 
 fn face(p: &Painter, c: Pos2, radius: f32, key: SocialKey, name: &str) {
     match key {
-        SocialKey::N4n0 => crate::chat_bar::panel::n4n0_face(p, c, radius),
+        SocialKey::N4n0 => crate::shared_marks::n4n0_face(p, c, radius),
         SocialKey::Room => {
             p.circle_filled(c, radius, look::TILE_HOVER);
             widgets::icon(p, c, icons::USERS_THREE, radius, look::label());

@@ -6,3 +6,9 @@ crates/orbiters-desktop/src/controller/quit_all.rs
 crates/orbiters-desktop/src/pages/friend_menu.rs
 crates/orbiters-desktop/src/pages/vrchat_cache_card.rs
 crates/orbiters-desktop/src/pages/friend_alerts.rs
+crates/orbiters-desktop/src/controller/quick_clean.rs
+crates/orbiters-desktop/src/controller/move_pictures.rs
+crates/orbiters-desktop/src/pages/vrchat_status.rs
+crates/orbiters-desktop/src/parts/quick_clean.rs
+crates/orbiters-desktop/src/parts/move_pictures.rs
+crates/orbiters-desktop/src/controller/cleanable.rs

@@ -828,6 +828,13 @@ impl Watcher {
         }
     }
 
+    /// VRChat's window has the keyboard again (batch 1202): a look as after a key, with nothing pressed (`desk_shared::Refocus`). Coming back is no key, and
+    /// without this nothing looked: a menu let go while frames stopped stayed closed.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn refocused(&mut self, now: Instant) {
+        self.key(now);
+    }
+
     /// A key was pressed with the game in front.
     fn key(&mut self, now: Instant) {
         self.until = Some(now + LOOK_AFTER_KEY);

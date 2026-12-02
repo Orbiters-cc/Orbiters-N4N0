@@ -422,7 +422,9 @@ pub mod files {
     /// Tests: called between the moment a writer judged the version it took out of place and its publication — where another
     /// program (one that does not take the lock) can put something at the name.
     #[cfg(test)]
-    pub(crate) static AT_COMMIT: std::sync::Mutex<Option<Box<dyn Fn(&Path) + Send>>> = std::sync::Mutex::new(None);
+    pub(crate) type Hook = Box<dyn Fn(&Path) + Send>;
+    #[cfg(test)]
+    pub(crate) static AT_COMMIT: std::sync::Mutex<Option<Hook>> = std::sync::Mutex::new(None);
 
     #[cfg(test)]
     pub(crate) fn at_commit(path: &Path) {

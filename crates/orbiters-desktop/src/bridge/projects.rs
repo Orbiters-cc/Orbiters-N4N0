@@ -923,11 +923,13 @@ impl Projects {
             return Ok(json!({ "job": id, "cancelled": false, "note": "It had already ended.", "status": job.json() }));
         }
         if !job.cancellable {
-            // A package change still waiting for Unity to finish opening the project has changed nothing yet: it can stop.
+            // A package change still waiting for Unity to finish opening the project has changed nothing yet: this job's own cancel
+            // (never another request's) stops it at its next look, and again right before it would change anything. Whether it
+            // stopped is the job's own end (REVIEW-2 F03): it may have just finished waiting.
             let starting = orbiters_projects::starting::here();
-            if let Some(project) = job.project.as_deref().filter(|p| starting.waiting(p) == Some(orbiters_projects::starting::Waiting::ForUnity)) {
-                starting.cancel(project);
-                return Ok(json!({ "job": id, "cancelled": true, "next": "It was waiting for Unity to finish opening the project and changed nothing: call unity_get_job with wait_s to see it end." }));
+            if job.project.as_deref().is_some_and(|p| starting.waiting(p) == Some(orbiters_projects::starting::Waiting::ForUnity)) {
+                job.cancel.store(true, Ordering::Relaxed);
+                return Ok(json!({ "job": id, "cancelled": "requested", "next": "It was waiting for Unity to finish opening the project. Call unity_get_job with wait_s: it ends with \"Cancelled: the packages were not changed.\" unless it had already begun the change." }));
             }
             return Err(Failure::new(
                 "not_cancellable",
@@ -1130,14 +1132,17 @@ impl Projects {
         let missing = self.missing.clone();
         let key = discovery::key(&path);
         let live = self.live();
-        self.spawn(Lane::Action, label, Some(path.clone()), false, Progress::None, Arc::default(), None, args, call, move || {
+        // Its own cancel, which `unity_cancel_job` sets while it waits for Unity (and which the change looks at before it changes).
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mine = cancel.clone();
+        self.spawn(Lane::Action, label, Some(path.clone()), false, Progress::None, cancel, None, args, call, move || {
             // The person may be in Unity now, though nobody was when the call came: a project an editor has open is not
             // changed under their hands.
             if let Some(paused) = live().filter(|_| Editors::look().of(&path).is_some()) {
                 return Err(paused_failure(&paused));
             }
             let root = root();
-            let done = block_on(vpm::change(&root, &path, change.clone()));
+            let done = block_on(vpm::change_cancellable(&root, &path, change.clone(), mine));
             Self::package_outcome(done, &root, &path, &key, change, &missing)
         })
     }

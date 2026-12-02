@@ -105,8 +105,8 @@ pub(super) fn project_act(ctx: &egui::Context, cx: &mut Cx, state: &mut State, p
         ProjectAct::ShowUnity => state.show_editor(ctx, project),
         // Said in the panel, where the project opens.
         ProjectAct::ReopenStuck => {
-            if let orbiters_projects::starting::Verdict::Stuck { pid, .. } = state.verdict(&project.path) {
-                state.reopen_stuck(ctx, project, pid);
+            if let orbiters_projects::starting::Verdict::Stuck { who, .. } = state.verdict(&project.path) {
+                state.reopen_stuck(ctx, project, who);
             }
             state.open(ctx, project.path.clone());
         }

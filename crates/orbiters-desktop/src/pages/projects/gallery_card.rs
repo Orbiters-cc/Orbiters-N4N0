@@ -35,6 +35,8 @@ const GALLERY_EVERY: Duration = Duration::from_secs(10 * 60);
 /// Update & upload of one asset: its name, the version the avatar carries, the one it gets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ItemUpdate {
+    /// The asset's id on the gallery: what a retry looks for again (two assets may share a name, REVIEW-2 F04).
+    pub asset_id: u64,
     pub name: String,
     pub from: String,
     pub to: String,
@@ -124,7 +126,7 @@ impl State {
     /// Update & upload: My Avatar and Toolkit brought up to date, the request written for My Avatar in Unity, the project opened.
     pub(super) fn update_item(&mut self, ctx: &egui::Context, project: &Project, update: &Update, server: orbiters_core::account::Server, origin: Rect) {
         let c = &update.carried;
-        let item = ItemUpdate { name: c.name.clone(), from: c.version.clone(), to: update.latest.clone() };
+        let item = ItemUpdate { asset_id: c.asset_id, name: c.name.clone(), from: c.version.clone(), to: update.latest.clone() };
         self.open_modal(ctx, Modal::Setup, origin);
         self.flow = None;
         self.pending = Some((project.name.clone(), c.avatar_name.clone(), true));
@@ -152,6 +154,16 @@ impl State {
             Ok(Outcome::Setup(Flow { project, avatar, request: Some(request.id), unity_open, result: None, packages_only: false, acknowledged: false, warning: leave.warning, update: Some(item) }))
         });
     }
+}
+
+/// What Try again of an Update & upload asks for: the same asset (by its id: two may share a name, REVIEW-2 F04) on the same avatar,
+/// as the gallery offers it now; none when the gallery no longer offers it an update.
+pub(super) fn retry_of(state: &State) -> Option<(Project, Update)> {
+    let f = state.flow.as_ref()?;
+    let wanted = f.update.as_ref()?;
+    let look = state.gallery_of(&f.project.path)?;
+    let u = look.updates.iter().find(|u| u.carried.avatar_id == f.avatar.id && u.carried.asset_id == wanted.asset_id)?;
+    Some((f.project.clone(), u.clone()))
 }
 
 /// Whether the Orbiters repository has a My Avatar that updates in place (the view's newest version of it).
@@ -350,5 +362,23 @@ mod tests {
 
         let mut h = Harness::new("projects-asset-update");
         h.bring("check-now");
+    }
+
+    /// REVIEW-2 F04: Try again finds the asset by its id, not by its name: two assets of one avatar may share a name.
+    #[test]
+    fn try_again_updates_the_same_asset_by_its_id() {
+        let ctx = egui::Context::default();
+        let mut state = State::default();
+        state.stage(&ctx, "projects-asset-updating");
+        let look = state.gallery.as_mut().unwrap();
+        let mut twin = look.updates[0].clone();
+        twin.carried.asset_id = 77;
+        twin.latest = "2.0.0".into();
+        look.updates.insert(0, twin);
+        state.flow.as_mut().unwrap().update.as_mut().unwrap().asset_id = 30;
+        let (_, u) = retry_of(&state).expect("offered");
+        assert_eq!((u.carried.asset_id, u.latest.as_str()), (30, "1.0.25"), "the asset of the flow, not the first of its name");
+        state.flow.as_mut().unwrap().update.as_mut().unwrap().asset_id = 99;
+        assert!(retry_of(&state).is_none(), "no longer offered: nothing retried");
     }
 }

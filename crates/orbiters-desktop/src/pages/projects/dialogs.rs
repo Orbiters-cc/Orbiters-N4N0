@@ -1040,11 +1040,7 @@ fn setup_footer(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 Button::new(tr("Try again")).icon(icons::ARROW_COUNTER_CLOCKWISE).variant(Variant::Primary).enabled(!state.running()).id_salt("setup-again");
             if widgets::activated(&again.show(ui)) {
                 // Update & upload again, the same asset on the same avatar, as the gallery offers it now.
-                let again = state.flow.as_ref().filter(|f| f.update.is_some()).and_then(|f| {
-                    let look = state.gallery_of(&f.project.path)?;
-                    let u = look.updates.iter().find(|u| u.carried.avatar_id == f.avatar.id && Some(&u.carried.name) == f.update.as_ref().map(|i| &i.name))?;
-                    Some((f.project.clone(), u.clone()))
-                });
+                let again = super::gallery_card::retry_of(state);
                 if let Some((project, update)) = again {
                     state.update_item(&ctx, &project, &update, server(cx), Rect::NOTHING);
                 } else if let Some((project, avatar)) = state.flow.as_ref().filter(|f| f.update.is_none()).map(|f| (f.project.clone(), f.avatar.clone())) {

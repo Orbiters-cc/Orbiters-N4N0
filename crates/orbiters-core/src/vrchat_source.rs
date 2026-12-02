@@ -201,6 +201,29 @@ impl Source {
             None => Err(Error::Unauthorized.into()),
         }
     }
+    /// The avatar as VRChat says it now, with each build's file (Public Avatars' details); None when VRChat does not know
+    /// it. Needs the personal session.
+    pub fn avatar_now(&self, id: &str) -> anyhow::Result<Option<Avatar>> {
+        match self.direct(|c| c.avatar_now(id)) {
+            Some(Err(e)) if e.downcast_ref::<Error>() == Some(&Error::NotFound) => Ok(None),
+            Some(r) => r.map(Some),
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// The signed-in account's own public avatars, page `page`, and whether more may follow. Needs the personal session.
+    pub fn own_avatars(&self, page: usize) -> anyhow::Result<(Vec<Avatar>, bool)> {
+        match self.in_turns(|c| Client::own_avatars(c, page)) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// What VRChat measured of an avatar file's version (sizes, counts). Needs the personal session.
+    pub fn file_analysis(&self, file: &str, version: u64) -> anyhow::Result<Option<crate::vrchat_api::FileAnalysis>> {
+        match self.direct(|c| c.file_analysis(file, version)) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
     /// VRChat's featured public avatars, page `page`, and whether more may follow. Needs the personal session.
     pub fn featured_avatars(&self, page: usize) -> anyhow::Result<(Vec<Avatar>, bool)> {
         match self.in_turns(|c| Client::featured_avatars(c, page)) {

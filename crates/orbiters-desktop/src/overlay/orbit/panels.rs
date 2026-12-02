@@ -229,6 +229,11 @@ pub enum Action {
     PublicAvatarDone,
     PublicAvatarPlatform,
     PublicAvatarRank,
+    /// The last-upload chip, the order chip, the maker in the pane (their avatars), the maker's chip (taken off).
+    PublicAvatarWithin,
+    PublicAvatarSort,
+    PublicAvatarMaker,
+    PublicAvatarMakerClear,
     PublicAvatarEquip,
     /// Live translation's sheet.
     Translate,
@@ -3281,7 +3286,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::ResultsBack => (tr("Search again").into(), tr("Back to the search, to change what you looked for.").into()),
         Action::VideoHistory | Action::HistoryCopy(_) | Action::HistoryDrop(_) => return history_sheet::caption(action, facts),
         Action::AvatarGun | Action::AvatarGunPick(_) | Action::AvatarGunRetry => return avatar_gun_sheet::caption(action, facts),
-        Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarEquip => return public_avatars_sheet::caption(action, facts),
+        Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarWithin | Action::PublicAvatarSort | Action::PublicAvatarMaker | Action::PublicAvatarMakerClear | Action::PublicAvatarEquip => return public_avatars_sheet::caption(action, facts),
         // A key, a list's buttons: their words say it.
         Action::PublicAvatarMore(_) | Action::PublicAvatarRetry | Action::PublicAvatarKey(_) | Action::PublicAvatarBackspace | Action::PublicAvatarClear | Action::PublicAvatarDone => return None,
         Action::Social

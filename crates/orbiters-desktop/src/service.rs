@@ -744,6 +744,8 @@ impl Service {
             ToService::AvatarGun { command } => ctl.avatar_gun_command(command),
             ToService::PublicAvatars { command } => ctl.public_avatars_command(command),
             ToService::FriendWatch { command } => ctl.friend_watch_command(command),
+            ToService::VrchatCache { ask } => ctl.vrchat_cache(ask),
+            ToService::QuitEverything => ctl.quit_everything(),
             ToService::Social { command } => ctl.social_command(command),
             ToService::Devices { command } => ctl.devices_command(command),
             ToService::OscReconnect => ctl.osc_rediscover(),

@@ -869,6 +869,15 @@ pub struct Snapshot {
     /// My devices: this app among the member's other Orbiters apps (Settings, My devices).
     #[serde(default)]
     pub devices: crate::devices::Status,
+    /// VRChat's servers as status.vrchat.com says (controller/vrchat_service.rs): the window's side and All tools' corner.
+    #[serde(default)]
+    pub vrchat_service: crate::controller::vrchat_service::Status,
+    /// VRChat's caches, as last measured or cleaned (controller/vrchat_cache.rs): Home and All tools.
+    #[serde(default)]
+    pub vrchat_cache: crate::controller::vrchat_cache::Status,
+    /// Quit everything (controller/quit_all.rs): where it is, and what it came to.
+    #[serde(default)]
+    pub quit_all: crate::controller::quit_all::Status,
 }
 
 /// The shared 3D view as the service holds it: looking at the same capture together, each copy in front of its own viewer.
@@ -996,7 +1005,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices, vrchat_service, vrchat_cache, quit_all],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1057,6 +1066,9 @@ impl Snapshot {
             friend_watch: Default::default(),
             social: Default::default(),
             devices: Default::default(),
+            vrchat_service: Default::default(),
+            vrchat_cache: Default::default(),
+            quit_all: Default::default(),
             version: orbiters_core::app_version().into(),
             vrchat: VrchatStatus {
                 running: false,

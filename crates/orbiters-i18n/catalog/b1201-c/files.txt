@@ -1,0 +1,7 @@
+# Batch 2026-12-01, stream C: VRChat's servers, its cache, Quit everything, the friend row's menu. Texts in panels.rs, mod.rs,
+# app.rs and home.rs belong to their own areas' files; their new texts are translated here.
+crates/orbiters-desktop/src/controller/vrchat_service.rs
+crates/orbiters-desktop/src/controller/vrchat_cache.rs
+crates/orbiters-desktop/src/controller/quit_all.rs
+crates/orbiters-desktop/src/pages/friend_menu.rs
+crates/orbiters-desktop/src/pages/vrchat_cache_card.rs

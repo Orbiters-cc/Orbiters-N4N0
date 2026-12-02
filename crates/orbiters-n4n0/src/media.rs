@@ -55,6 +55,11 @@ pub trait MediaBackend {
     fn run(&mut self, command: MediaCommand) -> Result<(), String>;
     /// What plays now, the volume and the art (`previous`: the last reading, whose art the same song keeps).
     fn read(&mut self, previous: &Reading) -> Reading;
+    /// The video id the playing browser itself showed at the last reading, when it could be told (never shown as is: see
+    /// [`Links::fill`]).
+    fn browser_video(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// No music to read (a device without, tests).
@@ -132,20 +137,37 @@ impl Links {
     }
 
     /// Sets `media`'s video (its id) when it is found, or asks for it.
-    pub fn fill(&self, media: &mut Media) {
+    ///
+    /// `candidate`: a video id the browser itself showed (its address bar, on Windows). It is never taken on trust (review 2,
+    /// C05: another window could show an unlisted video of the same title): it becomes the link only once YouTube's own search
+    /// for that id shows it public, with the playing title and its channel or length ([`youtube::confirms`]). Otherwise the
+    /// title's search decides, as before.
+    pub fn fill(&self, media: &mut Media, candidate: Option<&str>) {
         media.video = None;
         if !youtube::worth_looking_up(&media.app, &media.title, &media.artist, &media.album) {
             return;
         }
-        let key = (media.title.clone(), media.artist.clone());
+        if let Some(id) = candidate.filter(|id| youtube::video_in_address(&youtube::link(id)).as_deref() == Some(*id)) {
+            if let Some(results) = self.results((id.to_string(), String::new())) {
+                if youtube::confirms(&results, id, &media.title, &media.artist, media.duration) {
+                    media.video = Some(id.to_string());
+                    return;
+                }
+            }
+        }
+        if let Some(results) = self.results((media.title.clone(), media.artist.clone())) {
+            media.video = youtube::find_playing(&results, &media.title, &media.artist, media.duration).map(|v| v.id.clone());
+        }
+    }
+
+    /// The results of the search `key` (a title and channel, or a video's id alone) once found; asked for (on a thread of its
+    /// own) when they are not.
+    fn results(&self, key: Playing) -> Option<Vec<Video>> {
         let mut found = self.found.locked();
         match found.lookups.get(&key) {
-            Some(Lookup::Found(results)) => {
-                media.video = youtube::find_playing(results, &media.title, &media.artist, media.duration).map(|v| v.id.clone());
-                return;
-            }
-            Some(Lookup::Asked) => return,
-            Some(Lookup::Failed(at)) if at.elapsed() < SEARCH_RETRY => return,
+            Some(Lookup::Found(results)) => return Some(results.clone()),
+            Some(Lookup::Asked) => return None,
+            Some(Lookup::Failed(at)) if at.elapsed() < SEARCH_RETRY => return None,
             Some(Lookup::Failed(_)) => {}
             None => {
                 found.order.push_back(key.clone());
@@ -158,6 +180,7 @@ impl Links {
         }
         found.lookups.insert(key.clone(), Lookup::Asked);
         drop(found);
+        let failed_key = key.clone();
         let (search, kept) = (self.search.clone(), self.found.clone());
         let spawned = std::thread::Builder::new().name("orbiters-media-link".into()).spawn(move || {
             let lookup = match search(&key.0, &key.1) {
@@ -173,9 +196,11 @@ impl Links {
                 *slot = lookup;
             }
         });
-        if spawned.is_err() {
-            self.found.locked().lookups.insert((media.title.clone(), media.artist.clone()), Lookup::Failed(Instant::now()));
+        if let Err(spawned) = spawned {
+            let _ = spawned;
+            self.found.locked().lookups.insert(failed_key, Lookup::Failed(Instant::now()));
         }
+        None
     }
 }
 
@@ -327,8 +352,9 @@ fn run(shared: Arc<(Mutex<State>, Condvar)>, read: Arc<Condvar>, make: MakeBacke
         }
         let previous = lock.locked().reading.clone();
         let mut reading = backend.read(&previous);
+        let candidate = backend.browser_video();
         if let Some(media) = reading.media.as_mut() {
-            links.fill(media);
+            links.fill(media, candidate.as_deref());
         }
         {
             let mut state = lock.locked();
@@ -458,6 +484,46 @@ mod tests {
         let spotify = Watcher::with_links(|| Box::new(Playing("Spotify")), Links::new(search));
         assert_eq!(spotify.fresh(Duration::from_secs(5)).media.map(|m| m.video), Some(None));
         assert_eq!(searched.lock().unwrap().len(), 1);
+    }
+
+    /// Review 2, C05: what the browser's address bar showed is a candidate only. An id YouTube does not show public (an unlisted
+    /// video of the same title in another window) is never the link: the title's search decides. Shown public with the playing
+    /// title and channel: it is the link, even where the title's search found nothing.
+    #[test]
+    fn a_browser_s_address_is_the_link_only_once_youtube_shows_it_public() {
+        struct Browser(&'static str);
+        impl MediaBackend for Browser {
+            fn run(&mut self, _command: MediaCommand) -> Result<(), String> {
+                Ok(())
+            }
+            fn read(&mut self, _previous: &Reading) -> Reading {
+                let media = Media { title: "Debate night".into(), artist: "Sample News".into(), app: "Chrome".into(), duration: Some(600), ..Default::default() };
+                Reading { media: Some(media), volume: None, art: None }
+            }
+            fn browser_video(&mut self) -> Option<String> {
+                Some(self.0.into())
+            }
+        }
+        let video = |id: &str| Video { id: id.into(), title: "Debate night".into(), channel: "Sample News".into(), duration: Some("10:00".into()), live: false };
+        // YouTube: the public one under its title and under its id; the unlisted one under nothing.
+        let search: Search = Arc::new(move |q: &str, _channel: &str| Ok(if q == "Debate night" || q == "publicvid01" { vec![video("publicvid01")] } else { Vec::new() }));
+        let settled = |watcher: &Watcher| {
+            let mut video = None;
+            for _ in 0..50 {
+                video = watcher.fresh(Duration::from_secs(5)).media.and_then(|m| m.video);
+                if video.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            video
+        };
+        let unlisted = Watcher::with_links(|| Box::new(Browser("unlisted001")), Links::new(search.clone()));
+        assert_eq!(settled(&unlisted).as_deref(), Some("publicvid01"), "the unlisted address is never offered");
+        // Confirmed by YouTube: the browser's own video, though the title's search would not find it.
+        let only_by_id: Search = Arc::new(move |q: &str, _channel: &str| Ok(if q == "publicvid01" { vec![video("publicvid01")] } else { Vec::new() }));
+        let confirmed = Watcher::with_links(|| Box::new(Browser("publicvid01")), Links::new(only_by_id));
+        assert_eq!(settled(&confirmed).as_deref(), Some("publicvid01"));
     }
 
     #[test]

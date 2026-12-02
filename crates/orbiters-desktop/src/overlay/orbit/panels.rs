@@ -267,6 +267,14 @@ pub enum Action {
     Pictures,
     /// Fast walk on or off.
     FastWalk,
+    /// All tools' corner (batch 1201 C): VRChat's servers as status.vrchat.com says (a press opens that page on the computer), and what
+    /// Orbiters - N4N0 takes of memory (said when pointed at).
+    ServiceStatus,
+    Footprint,
+    /// All tools' VRChat cache tile: measured, then cleaned at the second press while VRChat is closed (controller/vrchat_cache.rs).
+    CleanCache,
+    /// All tools' Quit everything: VRChat, then SteamVR, at the second press (controller/quit_all.rs).
+    QuitAll,
     /// The link of what plays: to the clipboard, and into the world as a card. N4N0's menu's own, `Target::CopyPlaying` and `Target::DropPlaying`.
     PlayingLink(Target),
     /// What the computer plays.
@@ -678,9 +686,30 @@ pub struct TalkLogRow {
     pub tone: TalkTone,
 }
 
+/// All tools' corner and its two tiles of batch 1201 C.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Corner {
+    pub service: crate::controller::vrchat_service::Health,
+    /// The first incident or maintenance under way, by the status page's name.
+    pub incident: Option<String>,
+    /// Orbiters - N4N0's own memory (its processes' private working sets, the window's Footprint), while it is measured.
+    pub memory_mb: Option<f32>,
+    /// VRChat's caches: their size once measured, a measure or a clean under way, what the last came to.
+    pub cache_total: Option<u64>,
+    pub cache_busy: bool,
+    pub cache_said: Option<String>,
+    pub vrchat_running: bool,
+    pub quit: crate::controller::quit_all::State,
+    pub quit_said: Option<String>,
+    /// The tile pressed once, waiting for its second press.
+    pub armed: Option<Action>,
+}
+
 /// What the panels show of Orbiters' state.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
+    /// All tools' corner and its two tiles of batch 1201 C.
+    pub corner: Corner,
     pub recording: bool,
     /// Seconds of the recording under way.
     pub recording_seconds: Option<u32>,
@@ -1248,6 +1277,12 @@ pub enum Look {
     Playing,
     /// A control of what plays.
     Transport(&'static str),
+    /// The wing's Now playing's link chip: YouTube's mark, the link to the clipboard ([`playing_link_chip`]).
+    PlayingChip,
+    /// All tools' corner: VRChat's servers, Orbiters' memory, Quit everything.
+    QuitPill,
+    ServicePill,
+    MemoryPill,
     /// Ask N4N0.
     Talk,
     /// The assistant's switch on the corner of Ask N4N0's tile (the tile's place, which the switch keeps clear of its icon).
@@ -1345,9 +1380,19 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::WingYouTube => tile(Action::Page(Target::YouTube), icons::YOUTUBE_LOGO, "YouTube", false),
         Zone::WingInstances => tile(Action::Page(Target::Instances), icons::CLOCK, tr("Instances"), false),
         Zone::WingPictures => tile(Action::Pictures, icons::IMAGES, tr("Pictures"), false),
+        // In a headset, Fast walk (Enzo, 2026-12-01: "replace the 'Assistant' tile by a 'fast walk' tile"; Ask N4N0 stays on the head's tabs and in All tools).
+        // On the desktop, where Fast walk cannot work, Ask N4N0 as before.
+        Zone::WingTalk if !facts.desktop => tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false),
         Zone::WingTalk => with_assistant_switch(vec![Item { action: Action::Talk, rect: whole, look: Look::Talk }], facts),
         Zone::WingAll => tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false),
-        Zone::WingPlaying => vec![Item { action: Action::PlayPause, rect: whole, look: Look::Playing }],
+        Zone::WingPlaying => {
+            let mut out = vec![Item { action: Action::PlayPause, rect: whole, look: Look::Playing }];
+            // Its YouTube link, once known, one press from the clipboard (batch 1201 C: a browser's YouTube video showed no link here).
+            if let Some(chip) = playing_link_chip(whole, facts) {
+                out.push(Item { action: Action::PlayingLink(Target::CopyPlaying), rect: chip, look: Look::PlayingChip });
+            }
+            out
+        }
         // Over Now playing (batch 1201 D): N4N0 and three people, More, "Ask N4N0 / Message friend" and its microphone.
         Zone::WingSocial => social_sheet::wing_items(whole.width(), whole.height(), facts).into_iter().map(|i| Item { rect: i.rect.translate(whole.min.to_vec2()), ..i }).collect(),
         Zone::QmStrip => strip(w, h, facts),
@@ -1361,6 +1406,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
                 Item { action: Action::Back, rect: head.back, look: Look::HeadBack },
                 Item { action: Action::Peek, rect: head.peek, look: Look::HeadPeek },
             ];
+            // All tools' corner (batch 1201 C), laid before the head's tabs go into the list.
+            let corner = if facts.sheet == Some(Sheet::All) { corner_items(facts, &head) } else { Vec::new() };
             out.extend(head.tabs);
             // While a recording runs, its Stop on every sheet's head, laid with the rest of it by measure (Enzo, F13).
             if let Some(rect) = head.stop {
@@ -1370,6 +1417,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
             if let Some(rect) = head.hide_view {
                 out.push(Item { action: Action::HideView, rect, look: Look::HideView });
             }
+            // All tools' corner (batch 1201 C): VRChat's servers and Orbiters' memory, at the head's end, before its round buttons.
+            out.extend(corner);
             // On Worlds in 3D, the world's side panel has it.
             if let Some(rect) = head.small_view {
                 out.push(Item { action: Action::SmallView(!facts.view_small), rect, look: Look::SmallView });
@@ -1386,6 +1435,54 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         // The sheet's page, as its sheet says ([`sheet_items`]) or N4N0's own.
         Zone::Takeover => facts.sheet.map_or_else(Vec::new, |s| sheet_items(s, facts)),
     }
+}
+
+/// All tools' corner pills, laid from the head's end leftwards: Orbiters' memory last, VRChat's servers before it.
+pub fn corner_items(facts: &Facts, head: &Head) -> Vec<Item> {
+    let font = head_pill_font(facts);
+    let (top, high) = (head.close.top(), head.close.height());
+    let mut end = head.end;
+    let mut out = Vec::new();
+    // Never over the page's name (its icon, its name in the language now, then air), whatever else the head holds now.
+    // (The retro look draws it in capitals.)
+    let name = if look::retro() { sheet_name(&facts.sheet_title).to_uppercase() } else { sheet_name(&facts.sheet_title).to_string() };
+    let title_end = head.title_x + 28.0 + measure(&name, &head_title_font()) + 12.0;
+    let mut lay = |action, look, wide: f32| {
+        if end - wide < title_end {
+            return false;
+        }
+        out.push(Item { action, rect: r(end - wide, top, wide, high), look });
+        end -= wide + 6.0;
+        true
+    };
+    // Quit everything (batch 1201 C): in a headset, on Windows; pressed twice. Its pill as wide as its longest words; where those
+    // do not fit, its power sign alone (pointing at it says what it does).
+    if !facts.desktop && cfg!(windows) {
+        let words = [tr("Quit everything"), tr_ctx("tile", "Press again"), tr("Closing VRChat…"), tr("Closing SteamVR…")];
+        let wide = (words.iter().map(|w| measure(w, &font)).fold(0.0, f32::max) + 22.0 + HEAD_PILL_PAD * 2.0).ceil();
+        if !lay(Action::QuitAll, Look::QuitPill, wide) {
+            lay(Action::QuitAll, Look::QuitPill, high);
+        }
+    }
+    if let Some(mb) = facts.corner.memory_mb {
+        lay(Action::Footprint, Look::MemoryPill, (measure(&memory_words(mb), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
+    }
+    lay(Action::ServiceStatus, Look::ServicePill, (measure(facts.corner.service.says(), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
+    out
+}
+
+/// What the memory pill says.
+pub fn memory_words(mb: f32) -> String {
+    tr!("{mb} MB", mb = format!("{mb:.0}"))
+}
+
+/// Where the wing's Now playing has the YouTube link of what plays (a round chip at its right end, a laser's size), when one is known.
+pub fn playing_link_chip(tile: Rect, facts: &Facts) -> Option<Rect> {
+    if facts.music.is_none() || !facts.can_copy_playing {
+        return None;
+    }
+    let side = (tile.height() - 18.0).clamp(26.0, 40.0);
+    Some(Rect::from_center_size(pos2(tile.right() - 7.0 - side / 2.0, tile.center().y), Vec2::splat(side)))
 }
 
 /// All tools' accessories, and only what can work here.
@@ -1411,6 +1508,10 @@ fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
     small.push((Action::Page(Target::Suggest), icons::CHAT_TEARDROP_TEXT, tr("Suggest")));
     // Public avatars to wear (batch 1201 E).
     small.push((Action::PublicAvatars, icons::PERSON_ARMS_SPREAD, tr(crate::public_avatars::TITLE)));
+    // VRChat's cache, cleaned without starting VRChat (batch 1201 C), where VRChat runs on this computer.
+    if orbiters_core::osc::VRCHAT_RUNS_HERE {
+        small.push((Action::CleanCache, icons::BROOM, tr_ctx("tile", "VRChat cache")));
+    }
     // What the headset shows, or VRChat's window on the desktop (REQUEST15 item 2), is read on this computer.
     if orbiters_core::here::HERE.reads() {
         small.push((Action::Translate, icons::GLOBE, tr("Translation")));
@@ -1424,6 +1525,7 @@ fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
     }
     small.push((Action::Settings, icons::GEAR_SIX, tr("Settings")));
     small.push((Action::OpenApp, icons::N4N0_MARK, tr("Open Orbiters")));
+    // Quit everything is in the head's corner (`corner_items`): the accessories keep their room.
     small
 }
 
@@ -1716,7 +1818,8 @@ fn strip(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
         tile(Action::Page(Target::YouTube), icons::YOUTUBE_LOGO, "YouTube", false, at(1.0)),
         tile(Action::Page(Target::Instances), icons::CLOCK, tr("Instances"), false, at(2.0)),
         tile(Action::Pictures, icons::IMAGES, tr("Pictures"), false, at(3.0)),
-        Item { action: Action::Talk, rect: at(4.0), look: Look::Talk },
+        // The wing's fifth tile: Fast walk in a headset, Ask N4N0 on the desktop ([`items`], `Zone::WingTalk`).
+        if facts.desktop { Item { action: Action::Talk, rect: at(4.0), look: Look::Talk } } else { tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false, at(4.0)) },
         tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false, at(5.0)),
     ];
     if facts.music.is_some() {
@@ -2618,9 +2721,46 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
         Action::Translate => tr("Signs and chat in your language"),
         Action::Settings => tr("These menus' look and sound"),
         Action::OpenApp => tr("The full app, on your computer."),
+        Action::CleanCache | Action::QuitAll => return corner_tile_line(action, facts),
         _ => return None,
     };
     Some(line.to_string())
+}
+
+/// The name on Clean VRChat cache's and Quit everything's tiles: what the second press does while they wait for it, what runs while it
+/// runs (a tile of one line has no room for a line under its name); any other tile's own name.
+pub fn corner_tile_name(action: Action, label: &str, facts: &Facts) -> String {
+    let c = &facts.corner;
+    match action {
+        Action::CleanCache | Action::QuitAll if c.armed == Some(action) => tr_ctx("tile", "Press again").to_string(),
+        Action::QuitAll if c.quit == crate::controller::quit_all::State::ClosingVrchat => tr("Closing VRChat…").to_string(),
+        Action::QuitAll if c.quit == crate::controller::quit_all::State::ClosingSteamVr => tr("Closing SteamVR…").to_string(),
+        _ => label.to_string(),
+    }
+}
+
+/// The line under Clean VRChat cache and Quit everything: what a press does now, the second press said plainly.
+pub fn corner_tile_line(action: Action, facts: &Facts) -> Option<String> {
+    let c = &facts.corner;
+    let armed = c.armed == Some(action);
+    let line = match action {
+        Action::CleanCache if c.cache_busy => tr("Measuring or cleaning…").to_string(),
+        Action::CleanCache if c.vrchat_running => tr("Close VRChat first: it uses its cache").to_string(),
+        Action::CleanCache if armed => tr!("Press again to clean {size}", size = crate::controller::vrchat_cache::bytes_said(c.cache_total.unwrap_or(0))),
+        Action::CleanCache => match (&c.cache_said, c.cache_total) {
+            (Some(said), _) => said.clone(),
+            (None, Some(total)) => tr!("{size} of worlds, avatars and pictures", size = crate::controller::vrchat_cache::bytes_said(total)),
+            (None, None) => tr("Frees what VRChat downloaded").to_string(),
+        },
+        Action::QuitAll => match c.quit {
+            crate::controller::quit_all::State::ClosingVrchat => tr("Closing VRChat…").to_string(),
+            crate::controller::quit_all::State::ClosingSteamVr => tr("Closing SteamVR…").to_string(),
+            _ if armed => tr("Press again: VRChat, then SteamVR, close").to_string(),
+            _ => c.quit_said.clone().unwrap_or_else(|| tr("Closes VRChat, then SteamVR").to_string()),
+        },
+        _ => return None,
+    };
+    Some(line)
 }
 
 /// Copy link and Drop link: as wide as the languages' words for them need at the least size that reads (French and Spanish ran out at 138).
@@ -2724,6 +2864,8 @@ fn tool_tint(action: Action) -> Color32 {
         Action::Page(Target::Qr) => theme::INDIGO,
         Action::Page(Target::States) => theme::PURPLE,
         Action::Page(Target::Light) | Action::Page(Target::Suggest) => theme::WARN,
+        Action::QuitAll => theme::DANGER,
+        Action::CleanCache => theme::BLUE,
         _ => theme::mark(),
     }
 }
@@ -3158,6 +3300,19 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::AssistantSwitch => (tr("Assistant off").into(), tr("Press to turn it on: N4N0 listens and answers again.").into()),
         Action::Talk => (tr("Ask N4N0").into(), tr("Turn N4N0 on in Orbiters first.").into()),
         Action::OpenApp => (tr("Open Orbiters").into(), tr("The full app, on your computer.").into()),
+        Action::ServiceStatus => (
+            tr("VRChat servers").into(),
+            match &facts.corner.incident {
+                Some(incident) => format!("{} · {incident}", facts.corner.service.says()),
+                None => tr!("{state}, as status.vrchat.com says. Press to open it on your computer.", state = facts.corner.service.says()),
+            },
+        ),
+        Action::Footprint => (
+            "Orbiters - N4N0".into(),
+            tr!("Uses {mb} MB of memory, as Task Manager counts it.", mb = format!("{:.0}", facts.corner.memory_mb.unwrap_or(0.0))),
+        ),
+        Action::CleanCache => (tr("Clean VRChat's cache").into(), corner_tile_line(action, facts).unwrap_or_default()),
+        Action::QuitAll => (tr("Quit everything").into(), corner_tile_line(action, facts).unwrap_or_default()),
         Action::SeeInApp => (tr("See it in 3D, in Orbiters").into(), tr("Opens it in Orbiters' own 3D viewer, on your computer.").into()),
         Action::FullView => (if facts.view_full { tr("Back to its frame") } else { tr("Full screen") }.into(), tr("The 3D view fills the whole sheet, or comes back to its frame.").into()),
         Action::Back => (tr("Back").into(), tr("To the last screen.").into()),
@@ -3921,6 +4076,8 @@ fn is_selected(item: &Item, facts: &Facts) -> bool {
     match (facts.sheet, item.action) {
         // A 3D picture waiting for VRChat's camera stays in sight on what calls it off.
         (_, Action::Pictures) if facts.picture_wait.is_some() => true,
+        // Fast walk's tile is lit while it is on.
+        (_, Action::FastWalk) => facts.fast_walk,
         (Some(Sheet::Worlds), Action::Worlds) | (Some(Sheet::All), Action::All) | (Some(Sheet::Pictures), Action::Pictures) => true,
         (Some(Sheet::Menu), Action::Page(Target::YouTube)) => facts.sheet_title == "YouTube",
         (Some(Sheet::Instances), Action::Page(Target::Instances)) | (Some(Sheet::Results | Sheet::VideoHistory), Action::Page(Target::YouTube)) => true,
@@ -4030,7 +4187,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let soon = item.action == Action::Page(Target::Call) && facts.calls_soon;
             let tint = if soon { theme::fg_4() } else { tint };
             let name_ink = if soon { theme::mix(look::muted(), Color32::WHITE, 0.35) } else { Color32::WHITE };
-            let on = item.action == Action::FastWalk && facts.fast_walk;
+            let on = (item.action == Action::FastWalk && facts.fast_walk) || (facts.corner.armed == Some(item.action));
             // Ask N4N0's: room left for the assistant's switch on its corner, and grey while the assistant is off.
             let switch_room = if item.action == Action::Talk && facts.n4n0 { assistant_switch_rect(rect).width() + 2.0 } else { 0.0 };
             let tint = if item.action == Action::Talk && facts.n4n0 && facts.assistant_off { theme::fg_4() } else { tint };
@@ -4043,7 +4200,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             // before its name, on one line.
             if rect.height() < 70.0 {
                 widgets::icon(p, pos2(rect.left() + 22.0, rect.center().y), icon, 24.0, tint);
-                let shown = if soon { tr!("{tool} · Coming soon", tool = label) } else { label.to_string() };
+                let shown = if soon { tr!("{tool} · Coming soon", tool = label) } else { corner_tile_name(item.action, label, facts) };
                 let (label, font) = fitted(p, &shown, 16.5, weight::BOLD, rect.width() - 48.0 - switch_room, 12.5);
                 p.text(pos2(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, label, font, name_ink);
                 return;
@@ -4051,7 +4208,8 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             // Many of them, in a headset: its icon over its name.
             if rect.width() < 200.0 {
                 widgets::icon(p, pos2(rect.center().x, rect.top() + 28.0), icon, 30.0, tint);
-                let (name, font) = fitted(p, label, 16.5, weight::BOLD, rect.width() - 14.0, 13.5);
+                let label = corner_tile_name(item.action, label, facts);
+                let (name, font) = fitted(p, &label, 16.5, weight::BOLD, rect.width() - 14.0, 13.5);
                 if soon {
                     // Its name, and under it what it is waiting for.
                     p.text(pos2(rect.center().x, rect.bottom() - 32.0), Align2::CENTER_CENTER, name, font, name_ink);
@@ -5033,21 +5191,71 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 }
                 widgets::icon(p, art.center(), glyph, side * 0.42, if none { look::muted() } else { look::label() });
                 let x = art.right() + 7.0;
-                let room = rect.right() - x - 5.0;
+                // Clear of its link chip, when it has one.
+                let chip = playing_link_chip(rect, facts).map_or(0.0, |c| rect.right() - c.left() + 2.0);
+                let room = rect.right() - x - 5.0 - chip;
                 let font = look::font(10.5, weight::BOLD);
                 if none {
                     p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("Nothing playing"), &font, room), font, look::muted());
                 } else {
                     // The song on up to two lines, and always under it a line of its own for what a press does, whatever the song's length (round 14's
                     // judges: the action must not depend on the title).
-                    let title = song_lines(p, &name, font, room, 2);
+                    // Beside the link's chip (batch 1201 C) the line of what a press does goes when it would be cut: the play or pause on the picture says it.
+                    let action_font = look::font(10.5, weight::SEMIBOLD);
+                    let action = if playing { tr_ctx("tile", "Press to pause") } else { tr_ctx("tile", "Press to play") };
+                    let action_fits = chip == 0.0 || measure(action, &action_font) <= room;
+                    let title = song_lines(p, &name, font, room, if action_fits { 2 } else { 3 });
                     let high = title.size().y;
-                    let top = rect.center().y - (high + 13.0) / 2.0;
+                    let top = rect.center().y - (high + if action_fits { 13.0 } else { 0.0 }) / 2.0;
                     p.galley(pos2(x, top), title, look::label());
-                    let font = look::font(10.5, weight::SEMIBOLD);
-                    p.text(pos2(x, top + high + 7.0), Align2::LEFT_CENTER, if playing { tr_ctx("tile", "Press to pause") } else { tr_ctx("tile", "Press to play") }, font, theme::mix(theme::VIOLET, Color32::WHITE, 0.55));
+                    if action_fits {
+                        p.text(pos2(x, top + high + 7.0), Align2::LEFT_CENTER, fit(p, action, &action_font, room), action_font, theme::mix(theme::VIOLET, Color32::WHITE, 0.55));
+                    }
                 }
             }
+        }
+        Look::QuitPill => {
+            let armed = facts.corner.armed == Some(Action::QuitAll);
+            let radius = look::radius(rect.height() / 2.0);
+            let red = theme::DANGER;
+            p.rect_filled(rect, radius, if armed { red } else if hovered { theme::mix(look::TILE, red, 0.3) } else { theme::mix(look::TILE, red, 0.14) });
+            p.rect_stroke(rect.shrink(0.75), radius, Stroke::new(1.5, red), egui::StrokeKind::Middle);
+            // A round button with its power sign alone where the head has no room for its words.
+            if rect.width() <= rect.height() + 1.0 {
+                widgets::icon(p, rect.center(), icons::POWER, 17.0, if armed { Color32::WHITE } else { red });
+                return;
+            }
+            let font = head_pill_font(facts);
+            let lead = pos2(rect.left() + HEAD_PILL_PAD + 8.0, rect.center().y);
+            widgets::icon(p, lead, icons::POWER, 15.0, if armed { Color32::WHITE } else { red });
+            let words = corner_tile_name(Action::QuitAll, tr("Quit everything"), facts);
+            p.text(pos2(lead.x + 14.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
+        }
+        Look::ServicePill | Look::MemoryPill => {
+            let radius = look::radius(rect.height() / 2.0);
+            p.rect_filled(rect, radius, if hovered { look::TILE_HOVER } else { look::TILE });
+            let font = head_pill_font(facts);
+            let lead = pos2(rect.left() + HEAD_PILL_PAD + 8.0, rect.center().y);
+            let words = if matches!(item.look, Look::ServicePill) {
+                let tone = crate::app::service_tone(facts.corner.service);
+                p.circle_filled(lead, 4.5, tone.color());
+                facts.corner.service.says().to_string()
+            } else {
+                widgets::icon(p, lead, icons::CPU, 15.0, look::muted());
+                memory_words(facts.corner.memory_mb.unwrap_or(0.0))
+            };
+            p.text(pos2(lead.x + 14.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
+        }
+        Look::PlayingChip => {
+            let drawn = if pressed { rect.shrink(1.5) } else { rect };
+            let fill = if facts.playing_link_copied { look::accent() } else if hovered { look::TILE_HOVER } else { theme::mix(look::TILE, Color32::BLACK, 0.25) };
+            p.circle_filled(drawn.center(), drawn.width() / 2.0, fill);
+            if hovered {
+                p.circle_stroke(drawn.center(), drawn.width() / 2.0 - 0.75, Stroke::new(1.5, Color32::WHITE));
+            }
+            // YouTube's mark while the link waits to be copied; a tick once it is.
+            let (glyph, ink) = if facts.playing_link_copied { (icons::CHECK, look::on_accent()) } else { (icons::YOUTUBE_LOGO, Color32::from_rgb(255, 78, 69)) };
+            widgets::icon(p, drawn.center(), glyph, drawn.width() * 0.56, ink);
         }
         Look::Transport(glyph) => {
             if let Some((ring, center)) = shape.ring {
@@ -6560,9 +6768,11 @@ mod tests {
     #[test]
     fn ask_n4n0_has_the_assistant_switch_on_its_corner() {
         let on = facts();
+        // The wing's and the strip's Ask N4N0 are the desktop's: a headset has Fast walk there ([`a_headset_s_wing_has_fast_walk_where_ask_was`]).
+        let desk = Facts { desktop: true, ..on.clone() };
         let lists = [
-            ("wing", items(Zone::WingTalk, vec2(78.0, 80.0), &on)),
-            ("strip", strip(600.0, 52.0, &on)),
+            ("wing", items(Zone::WingTalk, vec2(78.0, 80.0), &desk)),
+            ("strip", strip(600.0, 52.0, &desk)),
             ("all tools", sheet_items(Sheet::All, &on)),
             ("all tools in a headset", sheet_items(Sheet::All, &Facts { desktop: false, can_call: true, can_states: true, can_light: true, ..on.clone() })),
         ];
@@ -6592,7 +6802,7 @@ mod tests {
             apart_from_assistant_switch(list);
         }
         // N4N0 off: no assistant to switch.
-        for list in [items(Zone::WingTalk, vec2(78.0, 80.0), &Facts { n4n0: false, ..on.clone() }), sheet_items(Sheet::All, &Facts { n4n0: false, ..on.clone() })] {
+        for list in [items(Zone::WingTalk, vec2(78.0, 80.0), &Facts { n4n0: false, ..desk.clone() }), sheet_items(Sheet::All, &Facts { n4n0: false, ..on.clone() })] {
             assert!(list.iter().all(|i| i.action != Action::AssistantSwitch));
         }
         // Off, the tile says so, and its caption says how to have it back; the page's button turns it on.
@@ -6601,6 +6811,48 @@ mod tests {
         assert_eq!(caption(Action::AssistantSwitch, &off).map(|c| c.0), Some(tr("Assistant off").to_string()));
         assert_eq!(caption(Action::AssistantSwitch, &on).map(|c| c.0), Some(tr("Assistant on").to_string()));
         assert_eq!(caption(Action::TalkToggle, &off).map(|c| c.0), Some(tr("Turn the assistant on").to_string()));
+    }
+
+    /// Enzo, 2026-12-01: a YouTube video in Chrome showed no link on Now playing. Once the link is known, the wing's Now playing has it
+    /// on a chip of its own at its right end that copies it, the rest of the tile still playing and pausing; nothing without a link.
+    #[test]
+    fn the_wing_s_now_playing_has_its_youtube_link() {
+        let size = vec2(162.0, 61.5);
+        let song = Facts { music: Some(("A video".into(), true)), ..facts() };
+        let none = items(Zone::WingPlaying, size, &song);
+        assert!(none.iter().all(|i| !matches!(i.action, Action::PlayingLink(_))), "no link yet: {none:?}");
+        let linked = Facts { can_copy_playing: true, ..song.clone() };
+        let list = items(Zone::WingPlaying, size, &linked);
+        let chip = list.iter().find(|i| i.action == Action::PlayingLink(Target::CopyPlaying)).expect("the link's chip").rect;
+        assert!(chip.width() >= 26.0, "a laser's size: {chip:?}");
+        assert!(list[0].rect.contains_rect(chip), "on the tile");
+        assert_eq!(hit(&list, chip.center()).map(|i| list[i].action), Some(Action::PlayingLink(Target::CopyPlaying)));
+        assert_eq!(hit(&list, list[0].rect.left_center() + vec2(10.0, 0.0)).map(|i| list[i].action), Some(Action::PlayPause));
+        // Nothing playing: no chip, whatever the menu says.
+        assert!(items(Zone::WingPlaying, size, &Facts { music: None, ..linked }).iter().all(|i| !matches!(i.action, Action::PlayingLink(_))));
+    }
+
+    /// Enzo, 2026-12-01: "On the quick menu overlay, replace the 'Assistant' tile by a 'fast walk' tile." In a headset the wing's and
+    /// the strip's fifth tile is Fast walk, lit while it is on, its caption saying what it does; Ask N4N0 stays one press away on the
+    /// head's tabs and in All tools. On the desktop, where Fast walk cannot work, the tile is still Ask N4N0.
+    #[test]
+    fn a_headset_s_wing_has_fast_walk_where_ask_was() {
+        let vr = Facts { desktop: false, ..facts() };
+        let wing = items(Zone::WingTalk, vec2(78.0, 80.0), &vr);
+        assert!(wing.iter().any(|i| i.action == Action::FastWalk), "{wing:?}");
+        assert!(wing.iter().all(|i| !matches!(i.action, Action::Talk | Action::AssistantSwitch)), "{wing:?}");
+        let row = strip(600.0, 52.0, &vr);
+        assert!(row.iter().any(|i| i.action == Action::FastWalk) && row.iter().all(|i| i.action != Action::Talk), "{row:?}");
+        let tile = wing.iter().find(|i| i.action == Action::FastWalk).unwrap();
+        assert!(!is_selected(tile, &vr), "off: not lit");
+        assert!(is_selected(tile, &Facts { fast_walk: true, ..vr.clone() }), "on: lit");
+        assert!(caption(Action::FastWalk, &vr).is_some_and(|c| c.1.contains("Walk faster")));
+        // Ask N4N0 is still on All tools in a headset.
+        assert!(sheet_items(Sheet::All, &vr).iter().any(|i| i.action == Action::Talk));
+        // The desktop keeps Ask N4N0 there.
+        let desk = Facts { desktop: true, ..facts() };
+        assert!(items(Zone::WingTalk, vec2(78.0, 80.0), &desk).iter().any(|i| i.action == Action::Talk));
+        assert!(strip(600.0, 52.0, &desk).iter().all(|i| i.action != Action::FastWalk));
     }
 
     /// Round 8's judges: over cells whose keys work, numbered steps read as keys to press.

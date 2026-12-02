@@ -519,6 +519,8 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     let card = rect.shrink2(vec2(4.0, 2.0));
     let id = Id::unique(("launcher-person", group, &friend.id));
     let resp = ui.interact(card, id, Sense::click());
+    // A right press: the friend row's menu, the same on every list of friends (batch 1201 C).
+    crate::pages::friend_menu::attach(ui, cx.ctl, cx.snap, &resp, friend);
     let inside = ui.rect_contains_pointer(card) && !super::modal::covers(&ctx);
     let hover = anim::toggle(&ctx, id.with("hover"), inside, Spring::SNAPPY);
     let open = if state.picking { state.selected.as_deref() == Some(friend.id.as_str()) } else { state.modal.as_ref().is_some_and(|m| m.id == friend.id && m.closing.is_none()) };
@@ -700,6 +702,7 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
         let r = Rect::from_center_size(c, vec2(40.0, 40.0));
         let rid = Id::unique(("launcher-rail", &friend.id));
         let resp = ui.interact(r, rid, Sense::click());
+        crate::pages::friend_menu::attach(ui, cx.ctl, cx.snap, &resp, &friend);
         let h = anim::toggle(&ctx, rid.with("hover"), resp.hovered(), Spring::SNAPPY);
         let r = Rect::from_center_size(c, vec2(40.0, 40.0) * (1.0 + 0.08 * h));
         let picture = state.face(&friend.look.icon, &friend.id);

@@ -37,6 +37,32 @@ pub const HOLD: Duration = Duration::from_millis(orbiters_core::settings::OrbitS
 /// With no press, no laser on them and nothing seen of VRChat's menu for this long, the panels go and nothing is taken to be open: VRChat says nothing of
 /// its menus, so a menu taken as open and never confirmed is let go rather than kept over what VRChat shows now (2026-11-29: from 300 s).
 pub const IDLE_OPEN: Duration = Duration::from_secs(60);
+/// The Quick Menu taken as open with nothing touched for [`IDLE_OPEN`] is not let go at once any more (batch 1201 C: Enzo left it open with All tools up
+/// and every part of ours went while VRChat's menu stayed): the eye's picture is looked at every [`IDLE_LOOK_EVERY`]; seen there, it stays; seen gone by
+/// trusted looks ([`super::qm_buttons::Verdict::IdleGone`]), it goes; never confirmed either way, it goes after this long (the rule before 2026-11-29).
+pub const IDLE_UNSEEN: Duration = Duration::from_secs(300);
+pub const IDLE_LOOK_EVERY: Duration = Duration::from_secs(10);
+
+/// What a menu taken as open with nothing touched for `idle` comes to: the Quick Menu (`quick_menu`) is looked for in the eye's picture, a look
+/// `since_look` ago at the latest; a wheel goes at [`IDLE_OPEN`] as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdleStep {
+    Stay,
+    Look,
+    LetGo,
+}
+
+pub fn idle_step(idle: Duration, quick_menu: bool, since_look: Option<Duration>) -> IdleStep {
+    if idle < IDLE_OPEN {
+        IdleStep::Stay
+    } else if !quick_menu || idle >= IDLE_UNSEEN {
+        IdleStep::LetGo
+    } else if since_look.is_none_or(|t| t >= IDLE_LOOK_EVERY) {
+        IdleStep::Look
+    } else {
+        IdleStep::Stay
+    }
+}
 
 /// One hand's menu button as SteamVR read it: held or not, and when that last changed (SteamVR's own time of the change, `fUpdateTime`, not the turn's:
 /// at 72 Hz a turn is 14 ms, and a busy one far more).
@@ -2194,6 +2220,8 @@ pub struct OrbitVr {
     camera_heads: std::collections::VecDeque<(Instant, Matrix34,[Option<Matrix34>;2])>,
     trigger_was: [bool; 2],
     pointing_since: Instant,
+    /// When the eye's picture was last looked at because nothing was touched ([`idle_step`]).
+    idle_looked: Option<Instant>,
     /// When where a laser is on the camera's parts was last noted.
     laser_said: super::super::vr_log::Every,
     last_turn: Instant,
@@ -2292,6 +2320,7 @@ impl OrbitVr {
             camera_heads: Default::default(),
             trigger_was: [true; 2],
             pointing_since: now,
+            idle_looked: None,
             laser_said: Default::default(),
             last_turn: now,
             instance: None,
@@ -2876,8 +2905,19 @@ impl OrbitVr {
         if hits.iter().any(Option::is_some) {
             self.pointing_since = now;
         }
-        if now.duration_since(self.pointing_since) >= IDLE_OPEN {
-            self.buttons.reset_because("no press, no laser on our parts and nothing seen of VRChat's menu for IDLE_OPEN (60 s)"); // i18n: not shown (a menu mismatch report's line)
+        let quick_menu = matches!(self.buttons.open(), Open::QuickMenu(_));
+        match idle_step(now.duration_since(self.pointing_since), quick_menu, self.idle_looked.map(|t| now.duration_since(t))) {
+            IdleStep::Stay => {}
+            IdleStep::Look => {
+                self.idle_looked = Some(now);
+                self.qm_check.idle(now);
+            }
+            IdleStep::LetGo if quick_menu => {
+                self.buttons.reset_because("no press, no laser on our parts and VRChat's Quick Menu not seen for IDLE_UNSEEN (300 s)"); // i18n: not shown (a menu mismatch report's line)
+            }
+            IdleStep::LetGo => {
+                self.buttons.reset_because("no press, no laser on our parts and nothing seen of VRChat's menu for IDLE_OPEN (60 s)"); // i18n: not shown (a menu mismatch report's line)
+            }
         }
         // The pointer: the hand that pressed stays; else the right, else the left. A hand that lets go off every part is
         // the pointer until its up is delivered, where it last was (OVERLAY-25: a slider stayed held).
@@ -3059,6 +3099,9 @@ impl OrbitVr {
             match (verdict, open) {
                 (Some(Verdict::Gone), Open::QuickMenu(_)) => self.buttons.main_menu_opened(),
                 (Some(Verdict::NeverOpened), Open::QuickMenu(_)) => self.buttons.not_opened(),
+                (Some(Verdict::IdleGone), Open::QuickMenu(_)) => {
+                    self.buttons.reset_because("nothing touched for IDLE_OPEN (60 s) and VRChat's Quick Menu seen gone by two looks"); // i18n: not shown (a menu mismatch report's line)
+                }
                 (Some(Verdict::There), Open::Closed | Open::Wheel(_)) => {
                     if let Some(hand) = self.buttons.last_hand() {
                         self.buttons.seen_open(hand);
@@ -3181,6 +3224,24 @@ impl OrbitVr {
 
 #[cfg(test)]
 mod tests {
+    /// Batch 1201 C (Enzo: "I've let the quick menu open for a while and suddenly the quick menu overlay disappeared"; his report of 13:27 showed the parts let
+    /// go by IDLE_OPEN with All tools up): the Quick Menu left alone is looked for every 10 s instead of let go at 60 s, and goes untouched and unconfirmed only
+    /// after IDLE_UNSEEN; a wheel still goes at IDLE_OPEN.
+    #[test]
+    fn a_quick_menu_left_open_is_looked_at_rather_than_let_go() {
+        use super::{idle_step, IdleStep, IDLE_LOOK_EVERY, IDLE_OPEN, IDLE_UNSEEN};
+        use std::time::Duration;
+        let s = Duration::from_secs;
+        assert_eq!(idle_step(s(59), true, None), IdleStep::Stay);
+        assert_eq!(idle_step(IDLE_OPEN, true, None), IdleStep::Look);
+        assert_eq!(idle_step(s(65), true, Some(s(5))), IdleStep::Stay, "a look not long ago");
+        assert_eq!(idle_step(s(75), true, Some(IDLE_LOOK_EVERY)), IdleStep::Look);
+        assert_eq!(idle_step(s(299), true, Some(s(10))), IdleStep::Look, "still looked for, not let go");
+        assert_eq!(idle_step(IDLE_UNSEEN, true, Some(s(1))), IdleStep::LetGo);
+        assert_eq!(idle_step(IDLE_OPEN, false, None), IdleStep::LetGo, "a wheel goes as before");
+        assert_eq!(idle_step(s(30), false, None), IdleStep::Stay);
+    }
+
     /// OVL2-1: both lasers on our parts, the right the pointer with nothing held: the left's pull takes the pointer and is the
     /// press delivered; with the right's trigger held, the left takes nothing.
     #[test]

@@ -62,6 +62,10 @@ mod platform {
         /// enumerator made each second): found again after [`SPEAKERS_FOR`] (the default device may have changed) or
         /// when reading it fails.
         speakers: Option<(std::time::Instant, IAudioEndpointVolume)>,
+        /// The YouTube video a browser plays, read from its own address bar ([`BrowserLink`]).
+        browser: BrowserLink,
+        /// What the browser's address bar showed at the last reading (never shown, logged or sent to the assistant as is).
+        candidate: Option<String>,
     }
 
     /// How long the default speakers found are read before they are looked for again.
@@ -74,7 +78,7 @@ mod platform {
         pub fn new() -> Self {
             // SAFETY: this thread's own COM apartment, multithreaded, for the media controls and the speakers.
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            Self { manager: None, apps: AppVolume::new(Sessions::default()), art_for: None, art_tries: 0, speakers: None }
+            Self { manager: None, apps: AppVolume::new(Sessions::default()), art_for: None, art_tries: 0, speakers: None, browser: BrowserLink::default(), candidate: None }
         }
 
         fn session(&mut self) -> Option<Session> {
@@ -151,6 +155,9 @@ mod platform {
             };
             let mut media = playing(&session);
             if let Some(m) = media.as_mut() {
+                // A browser's YouTube video by its own address, when its window shows it (else the watcher searches YouTube for it).
+                // Only a candidate: it becomes the link once YouTube shows it public with this title (`Links::fill`).
+                self.candidate = self.browser.video(&m.app, &m.title);
                 // Read every time: a change in Windows' mixer or in the app shows within a reading.
                 m.sound = match session.SourceAppUserModelId() {
                     Ok(id) => self.apps.read(&id.to_string_lossy()),
@@ -187,6 +194,146 @@ mod platform {
         fn read(&mut self, previous: &Reading) -> Reading {
             self.read_now(previous)
         }
+
+        fn browser_video(&mut self) -> Option<String> {
+            self.candidate.clone()
+        }
+    }
+
+    /// How long a video read from a browser's address bar (or found not to be there) is kept for the same title before it is read again.
+    const BROWSER_LINK_FOR: std::time::Duration = std::time::Duration::from_secs(15);
+
+    /// What Windows' UI Automation may take for one read of a browser's address bar: a browser that does not answer at
+    /// once is not waited for (the watcher searches YouTube instead).
+    const BROWSER_LINK_TIMEOUT_MS: u32 = 400;
+
+    /// The YouTube video a browser plays, read from the browser itself (batch 1201 C; Enzo: "I had a video playing on
+    /// google chrome on youtube and it didn't show me the youtube link on 'now playing'"). Windows' media controls give
+    /// a browser's video's title and channel, never its address; a browser's window is named after its tab in front, and
+    /// its address bar is read by Windows' UI Automation as a screen reader reads it: no extension, nothing sent anywhere.
+    ///
+    /// Limits: only a YouTube tab that is the one in front of its window (another tab in front: the watcher's YouTube
+    /// search instead, as before); the address bar's text, which Chrome, Edge, Brave, Opera, Vivaldi and Firefox show to
+    /// UI Automation; a browser that does not answer within [`BROWSER_LINK_TIMEOUT_MS`] is not waited for. Read again only
+    /// when the title changes or after [`BROWSER_LINK_FOR`], never every reading.
+    ///
+    /// Review 2, C05: only a window of the playing browser's own program, never one whose title says it is private, and only
+    /// when exactly one window shows that title (two alike: nothing is read); what it shows is a candidate, never the link
+    /// itself (`Links::fill` takes it only once YouTube shows it public with the same title). Chrome's Incognito windows whose
+    /// title carries no mark cannot be told apart by their title: what they show is still never offered unless it is that public
+    /// video.
+    #[derive(Default)]
+    pub(super) struct BrowserLink {
+        automation: Option<windows::Win32::UI::Accessibility::IUIAutomation>,
+        /// The browser and title last read for, when, and the video found then.
+        last: Option<(String, String, std::time::Instant, Option<String>)>,
+    }
+
+    impl BrowserLink {
+        pub(super) fn video(&mut self, app: &str, title: &str) -> Option<String> {
+            // A browser only: an installed YouTube app has no address bar (its videos are searched for).
+            if title.trim().is_empty() || app.to_ascii_lowercase().contains("youtube") || !orbiters_n4n0_core::youtube::may_play_youtube(app) {
+                return None;
+            }
+            if let Some((browser, was, at, video)) = &self.last {
+                if browser == app && was == title && at.elapsed() < BROWSER_LINK_FOR {
+                    return video.clone();
+                }
+            }
+            let video = self.read(app, title);
+            self.last = Some((app.to_string(), title.to_string(), std::time::Instant::now(), video.clone()));
+            video
+        }
+
+        fn read(&mut self, app: &str, title: &str) -> Option<String> {
+            use windows::Win32::System::Variant::VARIANT;
+            use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomation2, TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_ValueValuePropertyId};
+            use windows::core::Interface;
+            let window = playing_window(app, title)?;
+            if self.automation.is_none() {
+                // SAFETY: this thread's COM apartment (`Media::new`); a failure leaves it for the next read.
+                let made: windows::core::Result<IUIAutomation> = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL) };
+                let automation = made.ok()?;
+                if let Ok(two) = automation.cast::<IUIAutomation2>() {
+                    // SAFETY: plain setters of this client's own timeouts.
+                    unsafe {
+                        let _ = two.SetConnectionTimeout(BROWSER_LINK_TIMEOUT_MS);
+                        let _ = two.SetTransactionTimeout(BROWSER_LINK_TIMEOUT_MS);
+                    }
+                }
+                self.automation = Some(automation);
+            }
+            let automation = self.automation.as_ref()?;
+            // SAFETY: a window found just now (one gone meanwhile makes a call fail); the address bar is the first edit field in a
+            // browser's window, in its toolbar, before the page.
+            let address = unsafe {
+                let element = automation.ElementFromHandle(window).ok()?;
+                let edit = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_EditControlTypeId.0)).ok()?;
+                let bar = element.FindFirst(TreeScope_Descendants, &edit).ok()?;
+                let value = bar.GetCurrentPropertyValue(UIA_ValueValuePropertyId).ok()?;
+                windows::core::BSTR::try_from(&value).map(|b| b.to_string()).unwrap_or_default()
+            };
+            // Only a video's id is kept of it; the address itself goes nowhere.
+            orbiters_n4n0_core::youtube::video_in_address(&address)
+        }
+    }
+
+    /// The file name of the program a window belongs to.
+    fn program_of(h: windows::Win32::Foundation::HWND) -> Option<String> {
+        use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+        let mut pid = 0;
+        // SAFETY: a window handed over just now; its process opened to read its program's name only, closed when dropped.
+        unsafe {
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == 0 {
+                return None;
+            }
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut buffer = [0u16; 1024];
+            let mut size = buffer.len() as u32;
+            let read = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows::core::PWSTR(buffer.as_mut_ptr()), &mut size);
+            let _ = windows::Win32::Foundation::CloseHandle(process);
+            read.ok()?;
+            let path = String::from_utf16_lossy(&buffer[..size as usize]);
+            std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().into_owned())
+        }
+    }
+
+    /// The one window of the playing browser (`app`) whose address may be read for the video titled `title`
+    /// ([`orbiters_n4n0_core::youtube::the_playing_window`]).
+    fn playing_window(app: &str, title: &str) -> Option<windows::Win32::Foundation::HWND> {
+        let all = windows_titled();
+        let described: Vec<(String, String)> = all.iter().map(|(h, name)| (name.clone(), program_of(*h).unwrap_or_default())).collect();
+        orbiters_n4n0_core::youtube::the_playing_window(&described, app, title).map(|i| all[i].0)
+    }
+
+    /// The visible windows on screen whose title says YouTube, with their titles.
+    fn windows_titled() -> Vec<(windows::Win32::Foundation::HWND, String)> {
+        use windows::Win32::Foundation::{HWND, LPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, IsWindowVisible};
+        unsafe extern "system" fn each(h: HWND, data: LPARAM) -> windows::core::BOOL {
+            // SAFETY: `data` is the list below, alive for the call to `EnumWindows` on this thread only.
+            let found = unsafe { &mut *(data.0 as *mut Vec<(HWND, String)>) };
+            // SAFETY: a window handed over by `EnumWindows`; its title into a buffer of ours.
+            unsafe {
+                if IsWindowVisible(h).as_bool() {
+                    let mut text = [0u16; 512];
+                    let n = GetWindowTextW(h, &mut text);
+                    if n > 0 {
+                        found.push((h, String::from_utf16_lossy(&text[..n as usize])));
+                    }
+                }
+            }
+            windows::core::BOOL(1)
+        }
+        let mut all: Vec<(HWND, String)> = Vec::new();
+        // SAFETY: the callback fills `all` during this call only.
+        unsafe {
+            let _ = EnumWindows(Some(each), LPARAM(&mut all as *mut Vec<(HWND, String)> as isize));
+        }
+        all.retain(|(_, name)| name.to_lowercase().contains("youtube"));
+        all
     }
 
     fn speakers() -> windows::core::Result<IAudioEndpointVolume> {
@@ -1085,7 +1232,7 @@ mod tests {
         // A YouTube video in a browser: found on YouTube within a few readings.
         if reading.media.as_ref().is_some_and(|m| orbiters_n4n0_core::youtube::worth_looking_up(&m.app, &m.title, &m.artist, &m.album)) {
             let found = (0..10).find_map(|_| watcher().fresh(Duration::from_secs(5)).media.and_then(|m| m.link()));
-            println!("YouTube link: {found:?}");
+            println!("YouTube link found: {}", found.is_some());
         }
     }
 

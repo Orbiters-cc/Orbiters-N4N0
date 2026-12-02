@@ -57,6 +57,20 @@ pub enum Command {
     Dismiss { id: u64 },
     /// The band could not show it (a menu is up): its time waits, a little.
     Held { id: u64 },
+    /// A friend row's menu (Home, Social: batch 1201 C): an alert each time the friend (`usr_…`) comes to be `when`, kept;
+    /// or taken away.
+    Watch { friend: String, when: When },
+    Unwatch { friend: String, when: When },
+}
+
+/// Whether the friend `friend` has an alert kept for `when`, for the VRChat account signed in (a friend row's menu shows it ticked).
+pub fn watched(s: &Snapshot, friend: &str, when: When) -> bool {
+    live_account(s).is_some_and(|account| s.friend_watch.watches.iter().any(|w| w.account == account && w.friend == friend && w.when == when))
+}
+
+/// Whether a friend row's menu can keep an alert: a VRChat account signed in here whose friends list shows.
+pub fn can_watch(s: &Snapshot) -> bool {
+    live_account(s).is_some()
 }
 
 #[derive(Default)]
@@ -385,6 +399,26 @@ impl Controller {
                     self.friend_watch_save(&watches, ticket, stamp);
                 }
             }
+            Command::Watch { friend, when } => {
+                let _ = self.friend_watch_keep_for(&friend, when);
+            }
+            Command::Unwatch { friend, when } => {
+                let stamp = self.devices_stamp();
+                self.friend_watch_load();
+                let mut kept = None;
+                self.update_if(|s| {
+                    let before = s.friend_watch.watches.len();
+                    s.friend_watch.watches.retain(|w| !(w.friend == friend && w.when == when));
+                    let changed = s.friend_watch.watches.len() != before;
+                    if changed {
+                        kept = Some((s.friend_watch.watches.clone(), friend_watch_ticket()));
+                    }
+                    changed
+                });
+                if let Some((watches, ticket)) = kept {
+                    self.friend_watch_save(&watches, ticket, stamp);
+                }
+            }
             Command::Dismiss { id } => {
                 self.update_if(|s| s.friend_watch.alert.take_if(|a| a.id == id).is_some());
             }
@@ -439,11 +473,38 @@ impl Controller {
         });
         self.friend_watch_save(&kept, ticket, stamp.clone());
         let told = if crate::system_notice::here() {
-            "a Windows notification, and in the headset while Orbiters' VR overlay runs" // i18n: not shown
+            "a notification of the system (Windows, macOS, Linux's where installed), and in the headset while Orbiters' VR overlay runs" // i18n: not shown
         } else {
             "in the Orbiters window: this system has no notifications from the app yet" // i18n: not shown
         };
         Ok(json!({ "kept": true, "friend": data(&name, NAME_CHARS), "every_time": every, "told_by": told, "listed_on": "the N4N0 page, Friend alerts, where it can be stopped" })) // i18n: not shown
+    }
+
+    /// A friend row's menu: an alert kept on the friend `friend` (their id on the list), every time `when` comes to hold. One already
+    /// holding now (the friend is online already) is not fired at once: it fires the next time it comes to hold.
+    pub(super) fn friend_watch_keep_for(&self, friend: &str, when: When) -> Result<(), String> {
+        let stamp = self.devices_stamp();
+        self.friend_watch_load();
+        let s = self.view();
+        let account = live_account(&s).ok_or("no VRChat account signed in")?.to_string(); // i18n: not shown (the log)
+        let found = s.launcher.friends.iter().find(|f| f.id == friend).ok_or("not on the friends list")?; // i18n: not shown (the log)
+        let armed = !when.holds(found, mine(&s).as_deref());
+        let watch = Watch { id: 0, account: account.clone(), friend: friend.to_string(), name: found.name.clone(), when, every: true, made_at: now_s(), armed, fired: 0 };
+        drop(s);
+        let mut kept = Vec::new();
+        let mut ticket = 0;
+        self.update(|s| {
+            let w = &mut s.friend_watch.watches;
+            w.retain(|x| !(x.account == account && x.friend == friend && x.when == when));
+            let next = w.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+            w.push(Watch { id: next, ..watch });
+            let excess = w.len().saturating_sub(watches::MOST);
+            w.drain(..excess);
+            kept = w.clone();
+            ticket = friend_watch_ticket();
+        });
+        self.friend_watch_save(&kept, ticket, stamp);
+        Ok(())
     }
 
     /// The assistant's watches: the alerts kept.
@@ -589,6 +650,21 @@ mod tests {
         assert!(told().is_empty(), "a copy VRCX no longer writes says nothing of now");
         copy(&ctl, Vrc::JoinMe, true);
         assert_eq!(told().len(), 1, "VRCX's live copy fires it");
+        // A friend row's menu (batch 1201 C): "Notify me when online", ticked there, every time; a friend online already is
+        // told the next time they come online, not at once; and taken away again.
+        shown(&ctl, Vrc::Active);
+        assert!(can_watch(&ctl.view()));
+        ctl.friend_watch_command(Command::Watch { friend: "usr_kira".into(), when: When::Online });
+        assert!(watched(&ctl.view(), "usr_kira", When::Online));
+        assert!(!watched(&ctl.view(), "usr_moth", When::Online));
+        assert!(told().is_empty(), "online already: not told at once");
+        ctl.update(|s| s.launcher.friends = vec![Friend { presence: Presence::Offline, ..friend(Vrc::Active) }].into());
+        shown(&ctl, Vrc::Active);
+        let said = told();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(watched(&ctl.view(), "usr_kira", When::Online), "every time: kept");
+        ctl.friend_watch_command(Command::Unwatch { friend: "usr_kira".into(), when: When::Online });
+        assert!(!watched(&ctl.view(), "usr_kira", When::Online));
         let _ = std::fs::remove_file(file());
     }
 }

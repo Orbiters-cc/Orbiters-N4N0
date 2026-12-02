@@ -306,6 +306,85 @@ pub fn worth_looking_up(app: &str, title: &str, artist: &str, album: &str) -> bo
     app.to_ascii_lowercase().contains("youtube") || (!artist.trim().is_empty() && album.trim().is_empty())
 }
 
+/// The video an address shows, as a browser's address bar has it (with or without its scheme and `www.`): a watch page
+/// (YouTube's or YouTube Music's), a short, a live, an embed or a `youtu.be` link. None for any other address.
+pub fn video_in_address(address: &str) -> Option<String> {
+    let address = address.trim();
+    let rest = address.strip_prefix("https://").or_else(|| address.strip_prefix("http://")).unwrap_or(address);
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").or_else(|| host.strip_prefix("m.")).or_else(|| host.strip_prefix("music.")).unwrap_or(&host);
+    let id = |text: &str| {
+        let id: String = text.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+        (id.len() == 11).then_some(id)
+    };
+    match host {
+        "youtu.be" => id(path),
+        "youtube.com" => {
+            if let Some(query) = path.strip_prefix("watch").and_then(|q| q.strip_prefix('?')) {
+                query.split(['&', '#']).find_map(|pair| pair.strip_prefix("v=")).and_then(id)
+            } else {
+                ["shorts/", "live/", "embed/"].iter().find_map(|kind| path.strip_prefix(kind)).and_then(id)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether a browser's window titled `window` shows the YouTube page of a video titled `title` in its tab in front: a
+/// browser's window is named after that tab, and YouTube's tabs after the video, then YouTube ("(3) Title - YouTube -
+/// Google Chrome").
+pub fn window_shows_video(window: &str, title: &str) -> bool {
+    let (window, title) = (plain(window), plain(title));
+    !title.is_empty() && window.contains(&title) && window.contains("youtube")
+}
+
+/// Whether YouTube's results for a video's id (`results`) show the video `id` public, with the playing `title`, and its
+/// `channel` or length: what the browser's address bar showed is then the playing video (review 2, C05). An unlisted video
+/// never shows in a search: it is never confirmed.
+pub fn confirms(results: &[Video], id: &str, title: &str, channel: &str, duration: Option<u32>) -> bool {
+    let theirs: Vec<Video> = results.iter().filter(|v| v.id == id && plain(&v.title) == plain(title)).cloned().collect();
+    find_playing(&theirs, title, channel, duration).is_some_and(|v| v.id == id)
+}
+
+/// Whether a browser's window titled `window` is a private one (Chrome's Incognito, Edge's InPrivate, Firefox's and the other
+/// browsers' private browsing, in the website's languages): its address is never read.
+pub fn private_window(window: &str) -> bool {
+    let window = window.to_lowercase();
+    ["incognito", "inprivate", "private browsing", "navigation privée", "navegación privada", "navegação privada", "incógnito", "anônima", "シークレット", "プライベート ブラウジング"] // i18n: not shown (matched, never said)
+        .iter()
+        .any(|m| window.contains(m))
+}
+
+/// The programs of the browser Windows names `app` (as `orbiters_n4n0::media::app_name` names it): its windows are the only
+/// ones whose address is read for what it plays.
+pub fn browser_programs(app: &str) -> &'static [&'static str] {
+    match app.to_ascii_lowercase().as_str() {
+        "chrome" => &["chrome.exe"],
+        "edge" => &["msedge.exe"],
+        "firefox" => &["firefox.exe"],
+        "brave" => &["brave.exe"],
+        "opera" | "opera gx" => &["opera.exe"], // i18n: not shown (a program's name)
+        "vivaldi" => &["vivaldi.exe"],
+        "arc" => &["arc.exe"],
+        "chromium" => &["chromium.exe"],
+        "zen" => &["zen.exe"],
+        _ => &[],
+    }
+}
+
+/// Among the windows on screen (`windows`: each its title and its program's file name), the one whose address may be read for
+/// the video titled `title` that `app` plays: a window of that very browser, not a private one, whose tab in front is that
+/// video's YouTube page; and only when it is the only such window (two: which one plays cannot be told, none is read).
+pub fn the_playing_window(windows: &[(String, String)], app: &str, title: &str) -> Option<usize> {
+    let programs = browser_programs(app);
+    let mut found = windows.iter().enumerate().filter(|(_, (name, program))| {
+        programs.iter().any(|p| program.eq_ignore_ascii_case(p)) && !private_window(name) && window_shows_video(name, title)
+    });
+    let first = found.next()?.0;
+    found.next().is_none().then_some(first)
+}
+
 /// The search that finds a playing video: its title, then its channel.
 pub fn playing_query(title: &str, channel: &str) -> String {
     let query = format!("{} {}", title.trim(), channel.trim());
@@ -368,8 +447,17 @@ pub fn find_playing<'a>(results: &'a [Video], title: &str, channel: &str, durati
 }
 
 /// The playing video's YouTube results (see [`find_playing`] for which is it). Blocking, 8 s at most.
+///
+/// When none of them has the video's title (a channel's name that YouTube's search weighs above the title: news and
+/// debate clips, 2026-12-01), the title alone is searched as well and its results follow.
 pub fn search_playing(title: &str, channel: &str) -> anyhow::Result<Vec<Video>> {
-    Ok(search(&playing_query(title, channel), "")?.videos)
+    let mut videos = search(&playing_query(title, channel), "")?.videos;
+    if !channel.trim().is_empty() && !videos.iter().any(|v| plain(&v.title) == plain(title)) {
+        if let Ok(more) = search(&playing_query(title, ""), "") {
+            videos.extend(more.videos);
+        }
+    }
+    Ok(videos)
 }
 
 /// One agent for every request (the menu's suggestions, searches and thumbnails): its connections stay open from one
@@ -469,6 +557,67 @@ pub fn thumbnail(id: &str) -> anyhow::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_video_s_id_is_read_from_an_address_bar() {
+        for address in [
+            "youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s",
+            "www.youtube.com/watch?list=PL1&v=dQw4w9WgXcQ#comments",
+            "m.youtube.com/watch?v=dQw4w9WgXcQ",
+            "music.youtube.com/watch?v=dQw4w9WgXcQ&list=RD",
+            "youtu.be/dQw4w9WgXcQ?si=abc",
+            "https://youtube.com/shorts/dQw4w9WgXcQ",
+            "youtube.com/live/dQw4w9WgXcQ?feature=share",
+        ] {
+            assert_eq!(video_in_address(address).as_deref(), Some("dQw4w9WgXcQ"), "{address}");
+        }
+        for other in ["youtube.com", "youtube.com/@channel", "youtube.com/watch?v=short", "example.com/watch?v=dQw4w9WgXcQ", "", "google.com/search?q=youtube.com/watch?v=dQw4w9WgXcQ"] {
+            assert_eq!(video_in_address(other), None, "{other}");
+        }
+    }
+
+    /// Review 2, C05: an id is confirmed only when YouTube shows it public with the playing title, and its channel or length.
+    #[test]
+    fn an_address_is_confirmed_only_by_youtube_s_public_results() {
+        let v = |id: &str, title: &str, channel: &str, length: &str| Video { id: id.into(), title: title.into(), channel: channel.into(), duration: Some(length.into()), live: false };
+        let public = [v("dQw4w9WgXcQ", "Never Gonna Give You Up", "Rick Astley", "3:34")];
+        assert!(confirms(&public, "dQw4w9WgXcQ", "Never Gonna Give You Up", "Rick Astley", Some(214)));
+        assert!(!confirms(&public, "unlisted001", "Never Gonna Give You Up", "Rick Astley", Some(214)), "not in YouTube's results: unlisted");
+        assert!(!confirms(&public, "dQw4w9WgXcQ", "Another title", "Rick Astley", Some(214)), "another video than the playing one");
+        assert!(!confirms(&public, "dQw4w9WgXcQ", "Never Gonna Give You Up", "Someone else", Some(500)), "neither its channel nor its length");
+        assert!(!confirms(&[], "dQw4w9WgXcQ", "Never Gonna Give You Up", "Rick Astley", None));
+    }
+
+    /// Review 2, C05: the playing browser's own window, never a private one, another browser's or one of two alike.
+    #[test]
+    fn only_the_playing_browser_s_one_window_is_read() {
+        let w = |title: &str, program: &str| (title.to_string(), program.to_string());
+        let video = "Debate night - YouTube - Google Chrome";
+        assert_eq!(the_playing_window(&[w("Inbox", "chrome.exe"), w(video, "chrome.exe")], "Chrome", "Debate night"), Some(1));
+        assert_eq!(the_playing_window(&[w(video, "msedge.exe")], "Chrome", "Debate night"), None, "another browser's window");
+        assert_eq!(the_playing_window(&[w("Debate night - YouTube - Google Chrome (Incognito)", "chrome.exe")], "Chrome", "Debate night"), None, "private");
+        assert_eq!(the_playing_window(&[w(video, "chrome.exe"), w(video, "chrome.exe")], "Chrome", "Debate night"), None, "two alike: which plays is unknown");
+        assert_eq!(the_playing_window(&[w(video, "notepad.exe")], "Chrome", "Debate night"), None);
+        assert_eq!(the_playing_window(&[w(video, "chrome.exe")], "YouTube", "Debate night"), None, "an installed app has no address bar");
+    }
+
+    #[test]
+    fn private_windows_are_told_apart() {
+        for private in ["New Tab - Google Chrome (Incognito)", "[InPrivate] Video - YouTube - Microsoft Edge", "Video - YouTube — Mozilla Firefox Private Browsing", "Vidéo - YouTube — Navigation privée de Mozilla Firefox"] {
+            assert!(private_window(private), "{private}");
+        }
+        assert!(!private_window("Never Gonna Give You Up - YouTube - Google Chrome"));
+    }
+
+    #[test]
+    fn a_browser_window_shows_the_video_by_its_title() {
+        assert!(window_shows_video("(3) Débat \u{2013} Les invités - YouTube - Google Chrome", "Débat - Les invités"));
+        assert!(window_shows_video("Never Gonna Give You Up - YouTube \u{2014} Mozilla Firefox", "never gonna give you up"));
+        assert!(!window_shows_video("Never Gonna Give You Up - Vimeo - Google Chrome", "Never Gonna Give You Up"), "not YouTube");
+        assert!(!window_shows_video("Inbox - Google Chrome", "Never Gonna Give You Up"), "another tab in front");
+        assert!(!window_shows_video("YouTube - Google Chrome", ""));
+    }
 
     #[test]
     fn reads_suggestions() {

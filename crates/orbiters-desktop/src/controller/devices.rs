@@ -1376,12 +1376,12 @@ impl Actor {
         // The earlier key's notes go FIRST, before any new key exists (review H2-N): none of them can be read and queued under the
         // new one; when they cannot be removed, nothing is reset and the person is told.
         if let Err(e) = self.ctl.devices_clear_notes(&self.account) {
-            return refused(self, format!("the notes could not be removed ({e})"));
+            return refused(self, format!("the notes could not be removed ({e})")); // i18n: not shown (the log)
         }
         let seen = *self.seen.locked();
         if let (Some(path), Some(seen)) = (file_of(&self.account), seen) {
             if let Err(e) = orbiters_core::keystore::remove(&path, seen) {
-                return refused(self, format!("the devices' file could not be removed ({e:#})"));
+                return refused(self, format!("the devices' file could not be removed ({e:#})")); // i18n: not shown (the log)
             }
         }
         *self.seen.locked() = None;

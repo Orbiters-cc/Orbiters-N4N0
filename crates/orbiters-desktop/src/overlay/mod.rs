@@ -16,6 +16,7 @@ pub(crate) mod vr_log;
 pub mod slots;
 mod booster;
 pub mod coverage;
+pub mod quit_veil;
 pub(crate) mod presented;
 pub mod eye_picture;
 pub mod floating;
@@ -718,6 +719,8 @@ struct Teardown<'a> {
     walk: walk::WalkBoost,
     menu: menu::MenuOverlay,
     coverage: coverage::CoverageOverlayPanel,
+    /// Quit everything's darkening and card (overlay/quit_veil.rs): taken down here on every exit, by SteamVR on any other.
+    quit_veil: quit_veil::QuitVeil,
     /// The floating panel, the watch and their lasers (none when SteamVR would not make their overlays).
     floating: Option<floating::Floating>,
     /// The panels around VRChat's menus (none when SteamVR would not make their overlays).
@@ -738,6 +741,7 @@ impl Drop for Teardown<'_> {
         self.walk.reset(self.steamvr);
         self.menu.destroy(self.overlay);
         self.coverage.destroy(self.overlay);
+        self.quit_veil.destroy(self.overlay);
         self.translate.destroy(self.overlay);
         if let Some(f) = &self.floating {
             f.destroy(self.overlay);
@@ -823,7 +827,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let floating = floating::Floating::new(&overlay, KEY).map_err(|e| log_warn!("floating panel unavailable: {e}", e = e)).ok();
     let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
     let boost = booster::Host::new(&steamvr);
-    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, menu, coverage, floating, orbit, booster: boost, translate: translate::TranslateHost::default(), steamvr_gone: false };
+    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, menu, coverage, quit_veil: quit_veil::QuitVeil::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
         let backend = backend.clone();
@@ -954,6 +958,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         let dashboard = overlay.is_dashboard_visible();
         // What the recording has covered, on a hand (never in VRChat's camera: overlay/coverage.rs).
         t.coverage.update(&overlay, &steamvr, &mut presenter, &snap, now);
+        // Quit everything: the view darkened with what goes on, until it is over (overlay/quit_veil.rs); either hand's menu button
+        // cancels it while it can be.
+        let menu_held = actions.orbit_menu_buttons(&steamvr).map(|(held, _)| held);
+        t.quit_veil.update(&overlay, &mut presenter, &snap.quit_all, menu_held, &backend, now);
         // VRChat has the scene (not a loading screen): its frames count, and walking may be boosted.
         if vrchat_read.is_none_or(|r| r.elapsed() >= Duration::from_millis(100)) {
             vrchat_read = Some(Instant::now());

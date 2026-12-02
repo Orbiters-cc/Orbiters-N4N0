@@ -742,6 +742,29 @@ pub fn session_entry(dir: &Path, server: Server) -> Option<Entry> {
         uploaded_edits: record.map(|r| r.edits.clone().unwrap_or_else(|| orbiters_reconstruct::edit::UNEDITED.into())),
     })
 }
+/// A shared picture's world name as Orbiters gives it, when it is one: Orbiters names a world it does not list by its id (its
+/// capture items fall back to it: a Mac on production saw `wrld_…` where the development server had the name), which is no
+/// name to show.
+pub fn item_world_name(world: &shares::World) -> Option<&str> {
+    let name = world.name.trim();
+    let id_like = |s: &str| s.strip_prefix("wrld_").is_some_and(|rest| rest.len() >= 8 && rest.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
+    (!name.is_empty() && name != world.id.trim() && !id_like(name)).then_some(name)
+}
+
+/// The name a shared picture's world is shown by: Orbiters' own, else one this computer knows (`known`, asked with the
+/// world's id: its captures', its visits', the Map explorer's page kept here), else the words a picture of a world without a
+/// name has on this page. Never the raw id.
+pub fn shared_world_name(world: &shares::World, known: impl FnOnce(&str) -> Option<String>) -> String {
+    if let Some(name) = item_world_name(world) {
+        return name.to_string();
+    }
+    let id = world.id.trim();
+    if id.is_empty() {
+        return tr("Pictures without a world").to_string();
+    }
+    known(id).filter(|n| !n.trim().is_empty() && n.trim() != id).unwrap_or_else(|| tr("Unnamed world").to_string())
+}
+
 pub fn remote_entry(item: Item) -> Entry {
     let picture = item.picture.as_ref().and_then(|p| {
         p.thumbnail_url.starts_with("https://").then(|| crate::worlds::Picture::Remote {
@@ -753,7 +776,7 @@ pub fn remote_entry(item: Item) -> Entry {
     Entry {
         key: format!("{}:{}", item.kind.path(), item.id),
         world_id: item.world.id.clone(),
-        world_name: item.world.name.clone(),
+        world_name: shared_world_name(&item.world, |_| None),
         taken: unix(item.date()),
         instance: item.instance_id.clone(),
         source_key: item.source_key.clone(),

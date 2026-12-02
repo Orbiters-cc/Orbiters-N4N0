@@ -37,6 +37,8 @@ define_class!(
         /// A status item needs the application running.
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _: &NSNotification) {
+            // Notification Center's delegate: a click on one of ours opens the window (nothing is asked of the person here).
+            crate::system_notice::mac::install();
             // A sandbox's service shows no icon (`service::run`).
             if crate::children::sandboxed_service().is_some() {
                 return;
@@ -150,6 +152,13 @@ pub fn run_service(service: Arc<Service>) -> anyhow::Result<()> {
     app.run();
     drop(delegate);
     Ok(())
+}
+
+/// A click on one of the app's notifications (`system_notice::mac`): the window, in front.
+pub fn open_window() {
+    if let Some(service) = SERVICE.get() {
+        service.show_window(false);
+    }
 }
 
 /// The service is done: the process ends. AppKit's loop has no other way out from another thread, and nothing is left for

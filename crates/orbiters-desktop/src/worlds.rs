@@ -468,6 +468,14 @@ pub fn kept_thumbnail(world_id: &str) -> Option<String> {
     page.world.thumbnail_url.or(page.world.image_url).filter(|u| u.starts_with("https://"))
 }
 
+/// A world's name as the Map explorer's page kept on this computer says it, reading nothing but that file (never Orbiters).
+pub fn kept_name(world_id: &str) -> Option<String> {
+    let server = Server::current();
+    let file = cache_dir().join("worlds").join(server.cache_name()).join(format!("{world_id}.json"));
+    let cached: CachedInfo = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    Some(cached.page?.world.name).filter(|n| !n.trim().is_empty())
+}
+
 /// Tests: every world id this process asked Orbiters or VRChat about (a page, a picture), to count what a view sends.
 #[cfg(test)]
 pub static OUTBOUND: Mutex<Vec<String>> = Mutex::new(Vec::new());

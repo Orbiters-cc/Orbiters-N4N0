@@ -2,8 +2,9 @@
 //! toast under the app's own name, an AppUserModelID registered for this user as unpackaged apps register theirs
 //! (`HKCU\Software\Classes\AppUserModelId\<id>`, its name and icon: no shortcut, no package). Where the system gives none
 //! to this app yet (`orbiters_core::here::Here::system_notifications`), nothing is shown here and the caller says so. A Mac
-//! shows them in its Notification Center (AppleScript's `display notification`), Linux through `notify-send` where it is
-//! installed (batch 1201 C); a failure there falls back to the window's own notice, as everywhere.
+//! shows them in its Notification Center as the app's own (UserNotifications, under the bundle's name and icon: Mac round 2,
+//! batch 1202; the first one asks macOS's permission), Linux through `notify-send` where it is installed (batch 1201 C); a
+//! refusal or a failure there falls back to the window's own notice, as everywhere (`show` says so with an error).
 //! Tests never reach the system: what would be shown is kept for them to read.
 
 /// This app's id for Windows' notifications.
@@ -12,6 +13,63 @@ pub const APP_ID: &str = "Orbiters.N4N0";
 /// Whether this system shows them.
 pub fn here() -> bool {
     orbiters_core::here::HERE.system_notifications
+}
+
+/// Whether the system's notifications reach the person now, for the window's notes: `Off` on a Mac where they are refused
+/// in System Settings, `No` where this system or this program has none (a Mac's program outside its application).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Yes,
+    Off,
+    No,
+}
+
+/// What [`Reach`] is now. Elsewhere than on a Mac this is [`here`] alone; a Mac's last answer of Notification Center is
+/// read again in the background, never waited for (a frame asks it).
+pub fn reach() -> Reach {
+    if !here() {
+        return Reach::No;
+    }
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        mac::reach()
+    }
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    {
+        Reach::Yes
+    }
+}
+
+/// What macOS says of this app's notifications, in words of ours (pure: tested everywhere).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+enum Allowed {
+    /// Never asked yet: the first notification asks.
+    NotAsked,
+    Refused,
+    /// Allowed, quietly or not; `shown` is false when its settings put it nowhere (no banner, no Notification Center).
+    Yes { shown: bool },
+}
+
+/// What a notification does with that answer: shown, or the window's notice instead (the reason, for the log), and
+/// whether macOS is to be asked now (once a run).
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+fn verdict(allowed: Allowed, asked_already: bool) -> (Result<(), &'static str>, bool) {
+    match allowed {
+        Allowed::Yes { shown: true } => (Ok(()), false),
+        Allowed::Yes { shown: false } => (Err("Orbiters - N4N0's notifications show nowhere in System Settings, Notifications"), false), // i18n: not shown (the log)
+        Allowed::Refused => (Err("notifications of Orbiters - N4N0 are off in System Settings, Notifications"), false), // i18n: not shown (the log)
+        Allowed::NotAsked => (Err("macOS is asking whether Orbiters - N4N0 may notify; this one is told in the window"), !asked_already), // i18n: not shown (the log)
+    }
+}
+
+#[cfg(test)]
+static FAILS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Tests: a notification whose title holds `key` fails as a refused one does (the sink is the process's).
+#[cfg(test)]
+pub fn fail_for(key: &str) {
+    FAILS.lock().unwrap().push(key.to_string());
 }
 
 #[cfg(test)]
@@ -27,6 +85,9 @@ pub fn take_shown() -> Vec<(String, String)> {
 pub fn show(title: &str, body: &str) -> Result<(), String> {
     #[cfg(test)]
     {
+        if FAILS.lock().unwrap().iter().any(|k| title.contains(k.as_str())) {
+            return Err("refused (a test)".into()); // i18n: not shown (a test)
+        }
         SHOWN.lock().unwrap().push((title.to_string(), body.to_string()));
         Ok(())
     }
@@ -34,16 +95,10 @@ pub fn show(title: &str, body: &str) -> Result<(), String> {
     {
         win::show(title, body)
     }
-    // macOS: Notification Center through AppleScript's `display notification` (batch 1201 C), the words passed as arguments, never inside the script.
+    // macOS: Notification Center, as the app's own (UserNotifications).
     #[cfg(all(target_os = "macos", not(test)))]
     {
-        let script = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"]; // i18n: not shown (a script)
-        let mut command = std::process::Command::new("osascript");
-        for line in script {
-            command.arg("-e").arg(line);
-        }
-        let status = command.arg("--").arg(title).arg(body).status().map_err(|e| e.to_string())?;
-        if status.success() { Ok(()) } else { Err(format!("osascript ended with {status}")) } // i18n: not shown (the log)
+        mac::show(title, body)
     }
     // Linux: the desktop's notifications through `notify-send` (libnotify), where it is installed; else the window's.
     #[cfg(all(target_os = "linux", not(test)))]
@@ -78,6 +133,208 @@ fn escaped(text: &str) -> String {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn toast_xml(title: &str, body: &str) -> String {
     format!(r#"<toast><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#, escaped(title), escaped(body))
+}
+
+/// A Mac's Notification Center (Mac round 2, batch 1202): the app's own notifications, under the bundle's name and icon. Only a
+/// program inside its application has them (`cargo run`'s has no bundle, and UserNotifications throws there: never asked).
+/// macOS is asked once a run, at the first notification and never at the start; its settings are read at each one. The service
+/// sets the delegate when it starts (`mac.rs`): a notification shows while the app is in front, and a click opens the window.
+#[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(dead_code))]
+pub mod mac {
+    use super::{verdict, Allowed, Reach};
+    use block2::{DynBlock, RcBlock};
+    use objc2::rc::Retained;
+    use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+    use objc2::{define_class, msg_send, AllocAnyThread};
+    use objc2_foundation::{NSBundle, NSError, NSString};
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions, UNNotificationRequest,
+        UNNotificationResponse, UNNotificationSetting, UNNotificationSettings, UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    };
+    use std::ptr::NonNull;
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// macOS answers at once; past this, the window's notice is used.
+    const ANSWER_WITHIN: Duration = Duration::from_secs(3);
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "OrbitersNoticeDelegate"]
+        struct Delegate;
+
+        unsafe impl NSObjectProtocol for Delegate {}
+
+        unsafe impl UNUserNotificationCenterDelegate for Delegate {
+            /// The app in front still shows it (a banner, and in the list).
+            #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+            fn will_present(&self, _: &UNUserNotificationCenter, _: &UNNotification, done: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>) {
+                done.call((UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List | UNNotificationPresentationOptions::Sound,));
+            }
+
+            /// A click on one: the window, in front.
+            #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+            fn did_receive(&self, _: &UNUserNotificationCenter, _: &UNNotificationResponse, done: &DynBlock<dyn Fn()>) {
+                crate::mac::open_window();
+                done.call(());
+            }
+        }
+    );
+
+    impl Delegate {
+        fn new() -> Retained<Self> {
+            let this = Self::alloc().set_ivars(());
+            // SAFETY: NSObject's init on a freshly allocated object of this class.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    /// Whether this program runs inside an application with a bundle identifier: UserNotifications needs one.
+    fn bundled() -> bool {
+        NSBundle::mainBundle().bundleIdentifier().is_some_and(|id| !id.to_string().is_empty())
+    }
+
+    /// The app's notification center, its delegate set once a run; `None` outside an application.
+    fn center() -> Option<Retained<UNUserNotificationCenter>> {
+        if !bundled() {
+            return None;
+        }
+        let center = UNUserNotificationCenter::currentNotificationCenter();
+        static DELEGATE: std::sync::Once = std::sync::Once::new();
+        DELEGATE.call_once(|| {
+            let delegate = Delegate::new();
+            center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            // The center holds it weakly: kept for the life of the process.
+            std::mem::forget(delegate);
+        });
+        Some(center)
+    }
+
+    /// The service's start: the delegate, so that a click on one shown before (or while the window is in front) is heard.
+    /// Nothing is asked of the person here.
+    pub fn install() {
+        let _ = center();
+    }
+
+    fn allowed_of(s: &UNNotificationSettings) -> Allowed {
+        let status = s.authorizationStatus();
+        if status == UNAuthorizationStatus::NotDetermined {
+            Allowed::NotAsked
+        } else if status == UNAuthorizationStatus::Denied {
+            Allowed::Refused
+        } else {
+            Allowed::Yes { shown: s.alertSetting() == UNNotificationSetting::Enabled || s.notificationCenterSetting() == UNNotificationSetting::Enabled }
+        }
+    }
+
+    /// What macOS says now (waits for its answer, a short while).
+    fn settings(center: &UNUserNotificationCenter) -> Result<Allowed, String> {
+        let (tx, rx) = mpsc::channel();
+        let done = RcBlock::new(move |s: NonNull<UNNotificationSettings>| {
+            // SAFETY: the settings macOS passes live for the call.
+            let _ = tx.send(allowed_of(unsafe { s.as_ref() }));
+        });
+        center.getNotificationSettingsWithCompletionHandler(&done);
+        let allowed = rx.recv_timeout(ANSWER_WITHIN).map_err(|_| "macOS did not say whether the app may notify".to_string())?; // i18n: not shown (the log)
+        remember(Some(allowed));
+        Ok(allowed)
+    }
+
+    /// An error's domain and code, nothing of its text.
+    fn named(e: Option<&NSError>) -> Option<String> {
+        e.map(|e| format!("{} {}", e.domain(), e.code()))
+    }
+
+    static ASKED: AtomicBool = AtomicBool::new(false);
+
+    /// macOS's question, asked (its answer is the person's; the next notification reads it).
+    fn ask(center: &UNUserNotificationCenter) {
+        let done = RcBlock::new(|granted: objc2::runtime::Bool, e: *mut NSError| {
+            // SAFETY: the error, if any, lives for the call.
+            let e = named(unsafe { e.as_ref() });
+            orbiters_core::log_info!("notifications: macOS's permission answered: allowed {granted}, {e}", granted = granted.as_bool(), e = e.unwrap_or_else(|| "no error".into())); // i18n: not shown (the log)
+            remember(None);
+        });
+        center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound, &done);
+    }
+
+    pub fn show(title: &str, body: &str) -> Result<(), String> {
+        let center = center().ok_or("this program runs outside its application, and macOS gives notifications to applications only")?; // i18n: not shown (the log)
+        let (allowed, ask_now) = verdict(settings(&center)?, ASKED.load(Ordering::SeqCst));
+        if ask_now && !ASKED.swap(true, Ordering::SeqCst) {
+            ask(&center);
+        }
+        allowed?;
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(title));
+        content.setBody(&NSString::from_str(body));
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = format!("orbiters-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)); // i18n: not shown (an identifier)
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(&id), &content, None);
+        let (tx, rx) = mpsc::channel();
+        let done = RcBlock::new(move |e: *mut NSError| {
+            // SAFETY: the error, if any, lives for the call.
+            let _ = tx.send(named(unsafe { e.as_ref() }));
+        });
+        center.addNotificationRequest_withCompletionHandler(&request, Some(&done));
+        match rx.recv_timeout(ANSWER_WITHIN) {
+            Ok(None) => Ok(()),
+            Ok(Some(e)) => Err(format!("macOS did not take the notification ({e})")), // i18n: not shown (the log)
+            Err(_) => Err("macOS did not take the notification in time".into()), // i18n: not shown (the log)
+        }
+    }
+
+    /// The last answer, for the window's notes: 0 unknown, 1 not asked, 2 refused, 3 shown, 4 shown nowhere.
+    static LAST: AtomicU8 = AtomicU8::new(0);
+    /// When it was last asked for, in seconds of the process' clock (0: never).
+    static READ_AT: AtomicU64 = AtomicU64::new(0);
+    static READING: AtomicBool = AtomicBool::new(false);
+
+    fn remember(allowed: Option<Allowed>) {
+        let code = match allowed {
+            None => 0,
+            Some(Allowed::NotAsked) => 1,
+            Some(Allowed::Refused) => 2,
+            Some(Allowed::Yes { shown: true }) => 3,
+            Some(Allowed::Yes { shown: false }) => 4,
+        };
+        LAST.store(code, Ordering::SeqCst);
+        if code == 0 {
+            READ_AT.store(0, Ordering::SeqCst);
+        }
+    }
+
+    fn seconds() -> u64 {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed().as_secs() + 1
+    }
+
+    /// The last answer, read again in the background every 10 s while it is asked for (the window's notes).
+    pub fn reach() -> Reach {
+        if !bundled() {
+            return Reach::No;
+        }
+        let now = seconds();
+        let at = READ_AT.load(Ordering::SeqCst);
+        if (at == 0 || now.saturating_sub(at) >= 10) && !READING.swap(true, Ordering::SeqCst) {
+            READ_AT.store(now, Ordering::SeqCst);
+            let center = UNUserNotificationCenter::currentNotificationCenter();
+            let done = RcBlock::new(|s: NonNull<UNNotificationSettings>| {
+                // SAFETY: the settings macOS passes live for the call.
+                remember(Some(allowed_of(unsafe { s.as_ref() })));
+                READ_AT.store(seconds(), Ordering::SeqCst);
+                READING.store(false, Ordering::SeqCst);
+            });
+            center.getNotificationSettingsWithCompletionHandler(&done);
+        }
+        match LAST.load(Ordering::SeqCst) {
+            2 | 4 => Reach::Off,
+            _ => Reach::Yes,
+        }
+    }
 }
 
 #[cfg(all(windows, not(test)))]
@@ -144,6 +401,19 @@ mod tests {
         let xml = toast_xml("Kira <3 & co", "is in blue \"now\"");
         assert!(xml.contains("<text>Kira &lt;3 &amp; co</text>") && xml.contains("<text>is in blue &quot;now&quot;</text>"), "{xml}");
         assert!(!toast_xml("a\u{7}b", "").contains('\u{7}'));
-        assert!(here() == cfg!(windows), "Windows shows them; macOS and Linux not yet");
+        assert!(here() == cfg!(any(windows, target_os = "macos", target_os = "linux")), "Windows, macOS (Notification Center) and Linux (notify-send) show them");
+    }
+
+    /// A Mac's answer: shown only when allowed and put somewhere; refused, or allowed and shown nowhere, falls back to the
+    /// window's notice; never asked yet, the window tells this one and macOS is asked, once a run.
+    #[test]
+    fn a_mac_shows_them_only_where_allowed_and_asks_once() {
+        assert_eq!(verdict(Allowed::Yes { shown: true }, false), (Ok(()), false));
+        assert!(verdict(Allowed::Yes { shown: false }, false).0.is_err());
+        assert_eq!(verdict(Allowed::Refused, false).1, false, "a refusal is never asked again");
+        assert!(verdict(Allowed::Refused, true).0.is_err());
+        let (first, ask) = verdict(Allowed::NotAsked, false);
+        assert!(first.is_err() && ask, "the first one asks, and the window tells it");
+        assert_eq!(verdict(Allowed::NotAsked, true).1, false, "asked once a run");
     }
 }

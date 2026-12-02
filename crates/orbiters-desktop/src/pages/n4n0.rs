@@ -60,10 +60,13 @@ fn friend_alerts(ui: &mut Ui, cx: &Cx) {
         }
         let how = if shown.is_none() {
             tr("Friend alerts watch your VRChat friends list: sign in to VRChat in Settings.")
-        } else if crate::system_notice::here() && cfg!(target_os = "macos") {
+        } else if crate::system_notice::reach() == crate::system_notice::Reach::Off {
+            // A Mac whose System Settings refuse the app's notifications (Mac round 2): the window tells it.
+            tr("Notifications of Orbiters - N4N0 are off in System Settings › Notifications: N4N0 tells you in this window.")
+        } else if crate::system_notice::reach() == crate::system_notice::Reach::Yes && cfg!(target_os = "macos") {
             // A Mac (batch 1201 C): Notification Center, and no VR overlay there.
             tr("N4N0 tells you with a notification of macOS, in its Notification Center.")
-        } else if crate::system_notice::here() {
+        } else if crate::system_notice::reach() == crate::system_notice::Reach::Yes {
             tr("N4N0 tells you with a Windows notification, and in the headset while the VR overlay runs.")
         } else {
             tr("N4N0 tells you in this window: this system shows no notifications from Orbiters yet.")

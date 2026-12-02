@@ -1121,18 +1121,30 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
             .map(|(_, e)| e)
             .cloned()
             .collect();
+        // The visit history, read only when a shared picture's world has no name from Orbiters.
+        let mut history: Option<orbiters_core::visited::History> = None;
+        #[cfg(test)]
+        let history_at = state.sources.as_ref().map(|s| s.0.clone());
+        #[cfg(not(test))]
+        let history_at: Option<std::path::PathBuf> = None;
         for item in &state.feed.items {
             if state.filter == Filter::Mine && !item.mine || state.filter == Filter::Shared && item.mine || !state.filter.own() {
                 continue;
             }
             if let Some(e) = entries.iter_mut().find(|e| controller::matches_item(e, item)) {
                 e.remote = Some(item.clone());
-                e.world_name = item.world.name.clone();
+                // Orbiters' name when it has one; else the one this computer gave it (never the raw id Orbiters falls back to).
+                if let Some(name) = controller::item_world_name(&item.world) {
+                    e.world_name = name.to_string();
+                }
                 if e.instance.is_none() {
                     e.instance = item.instance_id.clone();
                 }
             } else {
                 let mut e = controller::remote_entry(item.clone());
+                if controller::item_world_name(&item.world).is_none() {
+                    e.world_name = controller::shared_world_name(&item.world, |id| known_world_name(&state.locals, &mut history, history_at.as_deref(), id));
+                }
                 if !state.fixture {
                     // On Orbiters only (its folder here deleted, or never here): the picture Orbiters keeps of it.
                     e.picture = controller::remote_picture(item, development, false).or(e.picture);
@@ -2231,6 +2243,21 @@ fn shimmer_cells(layout: GalleryLayout, width: f32, rows: usize) -> (Vec<Rect>, 
     }
 }
 
+/// A world's name as this computer knows it, for a shared picture Orbiters gives no name: this computer's captures of
+/// it, its visits (the history file `history_at`, or the app's), the Map explorer's page kept here. Nothing is asked of
+/// Orbiters or VRChat.
+fn known_world_name(locals: &[Entry], history: &mut Option<orbiters_core::visited::History>, history_at: Option<&std::path::Path>, id: &str) -> Option<String> {
+    let placeholder = |n: &str| n.is_empty() || n == tr("Unnamed world") || n == tr("Pictures without a world") || n == id;
+    if let Some(e) = locals.iter().find(|e| e.world_id == id && !placeholder(&e.world_name)) {
+        return Some(e.world_name.clone());
+    }
+    let history = history.get_or_insert_with(|| orbiters_core::visited::History::load(&history_at.map_or_else(orbiters_core::visited::history_file, std::path::Path::to_path_buf)));
+    if let Some(name) = history.worlds.get(id).and_then(|w| w.name.clone()).filter(|n| !placeholder(n)) {
+        return Some(name);
+    }
+    crate::worlds::kept_name(id).filter(|n| !placeholder(n))
+}
+
 /// A group's heading: the world, when, what kind of instance and how many; the Instance button on the right.
 /// Returns that button's rect and whether it was pressed.
 fn group_header(ui: &mut Ui, first: &Entry, last: &Entry, count: usize) -> (Rect, bool) {
@@ -2849,6 +2876,42 @@ mod tests {
     }
 
     use super::*;
+
+    /// Mac round 2: a shared picture whose world Orbiters does not list comes with the world's id for a name (the server's
+    /// capture items fall back to it). Its group is titled by Orbiters' real name when there is one, else by what this
+    /// computer knows (its captures of the world, its visits), else "Unnamed world": never `wrld_…`. Made-up worlds.
+    #[test]
+    fn a_shared_picture_s_world_is_named_never_by_its_id() {
+        use orbiters_core::shares::World;
+        let id = "wrld_00000000-0000-4000-8000-0000000000aa";
+        let world = |name: &str| World { id: id.into(), name: name.into(), thumbnail_url: None };
+        assert_eq!(controller::item_world_name(&world("Sample Lounge")), Some("Sample Lounge"));
+        assert_eq!(controller::item_world_name(&world(id)), None, "the id is no name");
+        assert_eq!(controller::item_world_name(&world("wrld_11111111-2222-4333-8444-555555555555")), None, "nor another id");
+        assert_eq!(controller::item_world_name(&world("  ")), None);
+        assert_eq!(controller::shared_world_name(&world(id), |_| None), tr("Unnamed world"));
+        assert_eq!(controller::shared_world_name(&world(id), |asked| (asked == id).then(|| "Sample Lounge".to_string())), "Sample Lounge");
+        assert_eq!(controller::shared_world_name(&world("Sample Lounge"), |_| Some("Other".into())), "Sample Lounge", "Orbiters' own first");
+        assert_eq!(controller::shared_world_name(&World::default(), |_| None), tr("Pictures without a world"));
+        assert_eq!(controller::remote_entry(orbiters_core::shares::Item { world: world(id), ..Default::default() }).world_name, tr("Unnamed world"));
+
+        // What this computer knows: a capture of the world here, else its visit history (a file of the test's), else nothing.
+        let root = std::env::temp_dir().join(format!("orbiters-gallery-world-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let history_file = root.join("visited-worlds.json");
+        let mut visits = orbiters_core::visited::History::default();
+        visits.worlds.insert(id.into(), orbiters_core::visited::WorldVisits { name: Some("Sample Lounge (visited)".into()), visits: vec![1] });
+        visits.save(&history_file).unwrap();
+        let local = |name: &str| Entry { world_id: id.into(), world_name: name.into(), ..controller::remote_entry(Default::default()) };
+        let mut history = None;
+        assert_eq!(known_world_name(&[local("Sample Lounge (captured)")], &mut history, Some(&history_file), id).as_deref(), Some("Sample Lounge (captured)"));
+        assert!(history.is_none(), "the history is read only when needed");
+        assert_eq!(known_world_name(&[local(tr("Unnamed world"))], &mut history, Some(&history_file), id).as_deref(), Some("Sample Lounge (visited)"));
+        let mut history = None;
+        assert_eq!(known_world_name(&[], &mut history, Some(&root.join("none.json")), "wrld_00000000-0000-4000-8000-0000000000bb"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// Batch 1129 H: Shared with me says plainly when nothing shared can reach this account: no VRChat account linked to
     /// it, or one other than the VRChat account signed in here; nothing while it is not known.

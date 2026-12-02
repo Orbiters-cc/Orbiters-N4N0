@@ -16,6 +16,7 @@ pub mod camera_track;
 pub mod camera_web;
 pub mod vrchat_grip;
 pub mod detect;
+pub mod faces;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod desk_shared;
 #[cfg(windows)]
@@ -1027,7 +1028,6 @@ pub struct Panels {
     /// All tools' Clean VRChat cache or Quit everything pressed once, and when: a second press within [`ARM_FOR`] does it (batch 1201 C).
     armed: Option<(Action, Instant)>,
     /// The measure Clean VRChat cache's first press confirmed: the second cleans exactly that (review 2, C01).
-    armed_plan: u64,
     copied: Option<(usize, Instant)>,
     /// YouTube's History (REQUEST19 2): the window's Videos tab's store, read while its page shows; the row whose link was
     /// copied, and when; the rows whose pictures were asked for last.
@@ -1040,6 +1040,17 @@ pub struct Panels {
     gun_store: crate::avatar_gun_picker::Store,
     /// Social's window and the quick menu's row (batch 1201 D): the conversation open, the list's page, a send under way.
     social: panels::SocialState,
+    /// Friends' faces for Social's surfaces (batch 1202), read on threads of their own, with the session of this scope.
+    faces: Option<faces::Faces>,
+    face_scope: Option<crate::controller::vrchat_data::Scope>,
+    /// The computer's keys and N4N0's dictations last taken for Social's field; the conversation shown from its newest at the next
+    /// turn; how far it went at the last turn (what keeps it at its newest as lines come); the Pictures sheet opened to pick a picture
+    /// for the message.
+    social_keys_seen: Option<u32>,
+    social_dictation_seen: Option<u32>,
+    social_to_end: bool,
+    social_talk_max: f32,
+    social_picking: bool,
     gun_picked: Option<(String, Instant)>,
     gun_pictures: Option<crate::worlds::Pictures>,
     gun_choose_seen: Option<u64>,
@@ -1198,6 +1209,13 @@ impl Panels {
             history_asked: None,
             gun_store: crate::avatar_gun_picker::Store::default(),
             social: Default::default(),
+            faces: None,
+            face_scope: None,
+            social_keys_seen: None,
+            social_dictation_seen: None,
+            social_to_end: false,
+            social_talk_max: 0.0,
+            social_picking: false,
             gun_picked: None,
             gun_pictures: None,
             gun_choose_seen: None,
@@ -1241,7 +1259,6 @@ impl Panels {
             trace_scrolls: false,
             invited: None,
             armed: None,
-            armed_plan: 0,
             copied: None,
             drag: None,
             sheet_pointer: None,
@@ -2750,6 +2767,7 @@ impl Panels {
                 panel.dirty = true;
             }
         }
+        self.social_turn(snap);
         // The menu going back to its Home, or to its own More, means back to All tools here: those two pages do not show.
         if self.facts.sheet == Some(Sheet::Menu) && matches!(self.stage.host.menu.page, Page::Home | Page::More) {
             self.open_sheet(Sheet::All, mark("All tools"), snap);
@@ -2902,10 +2920,6 @@ impl Panels {
                 incident: snap.vrchat_service.incidents.first().cloned(),
                 // The first row is Orbiters - N4N0 as a whole (controller/n4n0.rs, `footprint`).
                 memory_mb: snap.n4n0.resources.first().filter(|r| !r.part && r.memory_mb > 0.0).map(|r| r.memory_mb),
-                cache_total: (!snap.vrchat_cache.sizes.is_empty()).then(|| snap.vrchat_cache.total()),
-                cache_busy: matches!(snap.vrchat_cache.state, crate::controller::vrchat_cache::State::Measuring | crate::controller::vrchat_cache::State::Cleaning),
-                cache_said: snap.vrchat_cache.said.clone(),
-                vrchat_running: snap.vrchat.running || !snap.vrchat.runs.is_empty(),
                 quit: snap.quit_all.state,
                 quit_said: snap.quit_all.said.clone(),
                 armed: self.armed.filter(|(_, at)| at.elapsed() < ARM_FOR).map(|(a, _)| a),
@@ -3036,7 +3050,7 @@ impl Panels {
             tracking: snap.n4n0.tracking.as_ref().map(|t| (snap.settings.tracking.enabled, snap.settings.tracking.ms, t.note.clone())),
             tracking_note: snap.n4n0.tracking_note.clone(),
             smoothing_held: self.smoothing_held,
-            social: panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now()),
+            social: panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now(), self.facts.desktop, self.stage.host.menu.layout, self.assistant_now(snap)),
             avatar_gun: if self.facts.sheet == Some(Sheet::AvatarGun) { panels::avatar_gun_sheet::facts(&self.gun_store, snap, self.gun_picked.as_ref().map(|(id, _)| id.as_str())) } else { Default::default() },
             can_avatar_gun: snap.avatar_gun.gun,
             public_avatars: if self.facts.sheet == Some(Sheet::PublicAvatars) { panels::public_avatars_sheet::facts(&self.avatars, snap, self.avatars_typing, self.stage.host.menu.layout) } else { Default::default() },
@@ -3198,6 +3212,9 @@ impl Panels {
         let mut on_zone = None;
         self.header_pointer = on.filter(|(at, _)| self.list.get(*at).is_some_and(|p| p.zone == Zone::SheetBack)).map(|(_, p)| p);
         self.sheet_pointer = on.filter(|(at, _)| *at == count).map(|(_, p)| p);
+        if sheet == Some(Sheet::Social) {
+            self.social_follow_pointer();
+        }
         // The gallery's tile a laser is on, in a headset: its 3D picture's buttons come on it (batch 1201 B).
         let tile = self
             .sheet_pointer
@@ -3491,7 +3508,7 @@ impl Panels {
             return out;
         }
         // A list's own empty space can be dragged too.
-        if look.is_none() && self.facts.opened.is_none() && self.sheet_pointer.is_some() && matches!(self.facts.sheet, Some(Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::Talk | Sheet::VideoHistory)) {
+        if look.is_none() && self.facts.opened.is_none() && self.sheet_pointer.is_some() && matches!(self.facts.sheet, Some(Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::Talk | Sheet::VideoHistory | Sheet::Social)) {
             self.throw = 0.0;
             self.drag = Some(Drag::new(self.facts.gallery_scroll, None, false));
             return out;
@@ -3664,7 +3681,7 @@ impl Panels {
     fn act(&mut self, action: Action, snap: &Snapshot, out: &mut Pressed) {
         out.clicked = action != Action::Idle;
         // A tile pressed once waits for its own second press: anything else pressed lets it go.
-        if !matches!(action, Action::CleanCache | Action::QuitAll | Action::Idle) {
+        if !matches!(action, Action::QuitAll | Action::Idle) {
             self.armed = None;
         }
         // Whatever it sends is for the member the picture pressed showed.
@@ -3719,41 +3736,28 @@ impl Panels {
                     out.worlds = true;
                 }
             }
-            Action::All => {
-                // Its VRChat cache tile says the size: measured once when it first opens.
-                if orbiters_core::osc::VRCHAT_RUNS_HERE && snap.vrchat_cache.state == crate::controller::vrchat_cache::State::Unknown {
-                    self.backend.vrchat_cache(crate::controller::vrchat_cache::Ask::Measure);
-                }
-                self.open_sheet(Sheet::All, mark("All tools"), snap)
-            }
-            Action::CleanCache | Action::QuitAll => {
+            Action::All => self.open_sheet(Sheet::All, mark("All tools"), snap),
+            Action::QuitAll => {
                 let second = self.armed.take().is_some_and(|(a, at)| a == action && at.elapsed() < ARM_FOR);
-                let running = snap.vrchat.running || !snap.vrchat.runs.is_empty();
-                match action {
-                    Action::CleanCache if second => self.backend.vrchat_cache(crate::controller::vrchat_cache::Ask::Clean { plan: self.armed_plan }),
-                    // Armed only on a finished measure, the one whose size the tile says (review 2, C01); while VRChat runs nothing is
-                    // cleaned (the tile says why) and without a measure the sizes are measured first.
-                    Action::CleanCache => {
-                        let cache = &snap.vrchat_cache;
-                        let measured = cache.state == crate::controller::vrchat_cache::State::Measured && cache.plan != 0 && cache.total() > 0;
-                        if measured && !running {
-                            self.armed = Some((action, Instant::now()));
-                            self.armed_plan = cache.plan;
-                        } else if !matches!(cache.state, crate::controller::vrchat_cache::State::Measuring | crate::controller::vrchat_cache::State::Cleaning) {
-                            self.backend.vrchat_cache(crate::controller::vrchat_cache::Ask::Measure);
-                        }
-                    }
-                    _ if second => self.backend.quit_everything(),
-                    _ => {
-                        if !matches!(snap.quit_all.state, crate::controller::quit_all::State::ClosingVrchat | crate::controller::quit_all::State::ClosingSteamVr) {
-                            self.armed = Some((action, Instant::now()));
-                        }
-                    }
+                if second {
+                    self.backend.quit_everything();
+                } else if !matches!(snap.quit_all.state, crate::controller::quit_all::State::ClosingVrchat | crate::controller::quit_all::State::ClosingSteamVr) {
+                    self.armed = Some((action, Instant::now()));
                 }
             }
             Action::ServiceStatus => self.open_in_browser(crate::controller::vrchat_service::PAGE),
             Action::Footprint => {}
             Action::Pictures => self.open_sheet(Sheet::Pictures, mark("Pictures"), snap),
+            // Picking a picture for Social's message: the picture pressed goes on the message, and Social comes back.
+            Action::Capture(n) if self.social_picking && self.recents.set.is_none() => {
+                self.social_picking = false;
+                if let Some(recent) = self.recents.tile(n) {
+                    if let crate::worlds::Picture::Shot { path, .. } = &recent.source {
+                        self.social.attached = Some((path.clone(), recent.title.clone()));
+                    }
+                }
+                self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap);
+            }
             Action::Capture(n) => {
                 // A tile standing for several captures of one place opens to them; Back shows the whole gallery again.
                 if self.recents.set.is_none() && self.facts.recent.get(n).is_some_and(|t| t.count > 1) {
@@ -4168,7 +4172,6 @@ impl Panels {
                 host.menu.notice = Some(mark("Dropped: grab the card to copy its link").into());
                 host.effects(vec![Effect::Drop { link, title, video }], snap, &self.backend);
             }
-            Action::OpenApp => self.backend.show_window(),
             Action::AddKit => self.backend.show_page("projects"),
             // The window, at Settings, VRChat account (REQUEST20 4).
             Action::ConnectVrchat => self.backend.show_page("vrchat-account"),
@@ -4274,9 +4277,6 @@ impl Panels {
                 self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap);
             }
             Action::SocialPick(key) => self.social_pick(key, snap),
-            Action::SocialPage(next) => {
-                self.social.page = if next { self.social.page + 1 } else { self.social.page.saturating_sub(1) };
-            }
             Action::SocialWith(invite) => self.social.with_invite = invite,
             Action::SocialInstances(on) => {
                 self.social.instances = on;
@@ -4294,22 +4294,57 @@ impl Panels {
                     self.social_send(snap, to, action);
                 }
             }
+            // The field (batch 1202: no Write page any more): typing starts on this very screen, with the computer's keyboard (the service
+            // hands its keys over while it is said to type) and, in a headset, the page's own keys. From the quick menu's row it opens Social.
             Action::SocialWrite => {
-                // N4N0's own keyboard page, on the sheet; Done comes back here ([`Self::serve_social`]).
-                let to = match self.social.open {
-                    panels::SocialKey::Person(_) => self.action_facts().social.head.0.clone().into(),
-                    _ => None,
-                };
-                if matches!(self.social.open, panels::SocialKey::Person(_)) && to.is_none() {
-                    return;
+                if self.facts.sheet != Some(Sheet::Social) {
+                    self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap);
                 }
-                self.open_sheet(Sheet::Menu, panels::social_sheet::TITLE, snap);
-                let host = &mut self.stage.host;
-                let effects = host.menu.close();
-                host.effects(effects, snap, &self.backend);
-                host.open(snap);
-                host.menu.back_on_the_sheet = true;
-                host.menu.type_message(to.as_deref());
+                self.social.typing = true;
+                self.social_keys_seen = snap.n4n0.keys.last().map(|(n, _)| *n).or(Some(0));
+                self.report_menu();
+                self.dirty_takeover();
+            }
+            Action::SocialType(c) => {
+                let most = panels::social_sheet::most_typed(&self.action_facts().social);
+                if self.social.draft.chars().count() < most && !(c == ' ' && (self.social.draft.is_empty() || self.social.draft.ends_with(' '))) {
+                    let typed = panels::social_sheet::typed(&self.social.draft, c);
+                    self.social.draft.push_str(&typed);
+                }
+                self.dirty_takeover();
+            }
+            Action::SocialBackspace => {
+                self.social.draft.pop();
+                self.dirty_takeover();
+            }
+            Action::SocialKeysAway => {
+                self.social.typing = false;
+                self.report_menu();
+                self.dirty_takeover();
+            }
+            Action::SocialSend => self.social_send_draft(snap),
+            // Listening for the field: N4N0 writes what it heard there (its dictation, as N4N0's menu's search has it).
+            Action::SocialMic => {
+                if self.social.dictating.take().is_none() {
+                    self.social.dictating = Some(Instant::now());
+                    self.social_dictation_seen = snap.n4n0.dictation.as_ref().map(|(n, _)| *n).or(Some(0));
+                    self.report_menu();
+                    self.backend.n4n0(N4n0Command::Dictate);
+                } else {
+                    self.report_menu();
+                }
+                self.dirty_takeover();
+            }
+            // A picture for the message: the Pictures sheet to pick one, while pictures can go with messages ([`panels::social_sheet::PICTURES_IN_MESSAGES`]).
+            Action::SocialAttach => {
+                if self.action_facts().social.can_attach {
+                    self.social_picking = true;
+                    self.open_sheet(Sheet::Pictures, mark("Pictures"), snap);
+                }
+            }
+            Action::SocialDetach => {
+                self.social.attached = None;
+                self.dirty_takeover();
             }
             // Loaded at once: ringed here before the settings say it back, and the page stays.
             Action::AvatarGunPick(i) => {
@@ -4629,6 +4664,10 @@ impl Panels {
                     super::record_phase(4, items_at.elapsed());
                     let ctx = stage.canvas.textures.clone();
                     let mut facts = self.facts.clone();
+                    if matches!(sheet, Sheet::Social | Sheet::All) {
+                        let load = |name: String, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
+                        social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);
+                    }
                     if sheet == Sheet::All {
                         // What All tools' large tiles hold, for real.
                         let (captures, any) = self.recents.newest();
@@ -4803,6 +4842,11 @@ impl Panels {
             if let (Zone::QmShare, Some((key, Some(image))), Some(tile)) = (panel.zone, &self.share_thumb, facts.share_here.as_mut()) {
                 tile.picture = Some(panel.pictures.entry(key.clone()).or_insert_with(|| panel.canvas.textures.load_texture("share-here", image.clone(), TextureOptions::LINEAR)).id());
             }
+            if panel.zone == Zone::WingSocial {
+                let textures = panel.canvas.textures.clone();
+                let load = |name: String, image: ColorImage| textures.load_texture(name, image, TextureOptions::LINEAR);
+                social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, false, true, false);
+            }
             let spec = Self::paint_spec(panel);
             panel.dirty = false;
             self.stage.painter.submit_part(page_painter::PartRequest { spec, facts, time, language: orbiters_i18n::language() });
@@ -4937,6 +4981,11 @@ impl Panels {
                 let ctx = panel.canvas.ctx();
                 tile.picture = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture("share-here", image.clone(), TextureOptions::LINEAR)).id());
             }
+            if panel.zone == Zone::WingSocial {
+                let ctx = panel.canvas.ctx().clone();
+                let load = |name: String, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
+                social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, false, true, false);
+            }
             orbiters_ui::anim::set_live(panel.canvas.ctx(), live);
             let (zone, size, hover, pressed) = (panel.zone, panel.logical, panel.hover, panel.pressed);
             panel.canvas.paint(time, |p| panels::paint(p, zone, size, &facts, hover, pressed));
@@ -5058,6 +5107,10 @@ impl Panels {
                     super::record_phase(4, items_at.elapsed());
                     let ctx = if stage.async_pages { stage.painter.ctx.clone() } else { stage.canvas.ctx().clone() };
                     let mut facts = self.facts.clone();
+                    if matches!(sheet, Sheet::Social | Sheet::All) {
+                        let load = |name: String, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
+                        social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);
+                    }
                     if sheet == Sheet::All {
                         // What All tools' large tiles hold, for real.
                         let (captures, any) = self.recents.newest();
@@ -5247,9 +5300,168 @@ impl Panels {
             self.social.instances = true;
             self.backend.social(crate::controller::social::Command::History { person: id });
         }
+        self.social_to_end = true;
+        self.social.dictating = None;
         if let Some(panel) = self.takeover.as_mut() {
             panel.dirty = true;
         }
+    }
+
+    /// Social's field sent (batch 1202): to N4N0, or with an invite or an invite request to the open friend. What was typed stays until
+    /// VRChat took it ([`Self::serve_social`]), so that nothing typed is lost to a refusal.
+    fn social_send_draft(&mut self, snap: &Snapshot) {
+        let text = self.social.draft.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        match self.social.open {
+            panels::SocialKey::N4n0 => {
+                let text: String = text.chars().take(panels::social_sheet::ASK_MOST).collect();
+                self.backend.n4n0(N4n0Command::Ask { text, stamp: None });
+                self.social.draft.clear();
+            }
+            panels::SocialKey::Person(_) => {
+                let Some(to) = self.social_person(snap) else { return };
+                let text: String = text.chars().take(panels::social_sheet::MESSAGE_MOST).collect();
+                // (A picture joined goes with it once the window's composer's sending is here: `PICTURES_IN_MESSAGES`.)
+                let action = if self.social.with_invite {
+                    orbiters_core::launcher::Action::Invite { to: to.clone(), message: Some(text) }
+                } else {
+                    orbiters_core::launcher::Action::RequestInviteSaying { to: to.clone(), message: text }
+                };
+                self.social_send(snap, to, action);
+            }
+            panels::SocialKey::Room => return,
+        }
+        // In a headset the keys go, to show the conversation; the computer's keyboard stays on.
+        self.social.typing &= self.facts.desktop;
+        self.social_to_end = true;
+        self.report_menu();
+        self.dirty_takeover();
+    }
+
+    /// Social's turn (batch 1202): the scope faces are read with, faces that came in, the computer's keys and N4N0's dictation for the
+    /// field, the conversation kept at its newest as lines come, the field let go when the page is.
+    fn social_turn(&mut self, snap: &Snapshot) {
+        let scope = crate::controller::vrchat_data::Scope::of(snap);
+        if self.face_scope.as_ref() != Some(&scope) {
+            self.face_scope = Some(scope);
+        }
+        if self.faces.as_mut().is_some_and(|f| f.arrived()) {
+            let sheet = matches!(self.facts.sheet, Some(Sheet::Social | Sheet::All));
+            for panel in self.list.iter_mut().filter(|p| p.zone == Zone::WingSocial) {
+                panel.dirty = true;
+            }
+            if sheet {
+                self.dirty_takeover();
+            }
+        }
+        let on_page = self.facts.sheet == Some(Sheet::Social) && self.open.is_some();
+        if !on_page && (self.social.typing || self.social.dictating.is_some()) {
+            self.social.typing = false;
+            self.social.dictating = None;
+            self.report_menu();
+        }
+        if self.facts.sheet != Some(Sheet::Pictures) {
+            self.social_picking = false;
+        }
+        if !on_page {
+            return;
+        }
+        // The computer's keys, while the field takes them.
+        let newest = snap.n4n0.keys.last().map_or(0, |(n, _)| *n);
+        let seen = self.social_keys_seen.replace(newest);
+        if let (true, Some(seen)) = (self.social.typing, seen) {
+            let most = panels::social_sheet::most_typed(&self.facts.social);
+            let mut send = false;
+            for (n, key) in &snap.n4n0.keys {
+                if n.wrapping_sub(seen) as i32 <= 0 {
+                    continue;
+                }
+                match key {
+                    orbiters_n4n0_core::menu::KeyInput::Text(t) => {
+                        for c in t.chars().filter(|c| !c.is_control()) {
+                            if self.social.draft.chars().count() < most {
+                                self.social.draft.push(c);
+                            }
+                        }
+                    }
+                    orbiters_n4n0_core::menu::KeyInput::Backspace => {
+                        self.social.draft.pop();
+                    }
+                    orbiters_n4n0_core::menu::KeyInput::Enter => send = true,
+                    orbiters_n4n0_core::menu::KeyInput::Escape => {
+                        self.social.typing = false;
+                        self.report_menu();
+                    }
+                    orbiters_n4n0_core::menu::KeyInput::Paste => {}
+                }
+                self.dirty_takeover();
+            }
+            if send {
+                self.social_send_draft(snap);
+            }
+        }
+        // What N4N0 heard for the field.
+        if let Some(since) = self.social.dictating {
+            match &snap.n4n0.dictation {
+                Some((n, text)) if self.social_dictation_seen.is_some_and(|seen| seen != *n) => {
+                    self.social_dictation_seen = Some(*n);
+                    let most = panels::social_sheet::most_typed(&self.facts.social);
+                    let joined = if self.social.draft.trim().is_empty() { text.trim().to_string() } else { format!("{} {}", self.social.draft.trim_end(), text.trim()) };
+                    self.social.draft = joined.chars().take(most).collect();
+                    self.social.dictating = None;
+                    self.report_menu();
+                    self.dirty_takeover();
+                }
+                _ if since.elapsed() > Duration::from_secs(20) => {
+                    self.social.dictating = None;
+                    self.report_menu();
+                    self.dirty_takeover();
+                }
+                _ => {}
+            }
+        }
+        // The conversation from its newest when opened, and kept there as lines come (unless scrolled up to read).
+        let max = panels::social_sheet::talk_max(&self.facts.social);
+        if self.facts.social.scroll_on == panels::social_sheet::SocialList::Talk {
+            if std::mem::take(&mut self.social_to_end) || (max != self.social_talk_max && self.facts.gallery_scroll >= self.social_talk_max - 2.0) {
+                (self.facts.gallery_scroll, self.gallery_to, self.throw) = (max, max, 0.0);
+                self.dirty_takeover();
+            }
+        } else if std::mem::take(&mut self.social_to_end) {
+            self.social.talk_from_end = 0.0;
+        }
+        self.social_talk_max = max;
+    }
+
+    /// Social's two lists share the sheet's one scroll: the list under the pointer takes it, at rest, and the other keeps its place.
+    fn social_follow_pointer(&mut self) {
+        use panels::social_sheet::{list_at, list_max, talk_max, SocialList};
+        let Some(p) = self.sheet_pointer.filter(|_| self.facts.sheet == Some(Sheet::Social)) else { return };
+        let to = list_at(p);
+        if to == self.social.scroll_on || self.drag.is_some() || self.throw != 0.0 || (self.gallery_to - self.facts.gallery_scroll).abs() > 0.5 {
+            return;
+        }
+        let f = &self.facts.social;
+        let now = self.facts.gallery_scroll;
+        let next = match to {
+            SocialList::Talk => {
+                self.social.list_scroll = now.clamp(0.0, list_max(f));
+                (talk_max(f) - self.social.talk_from_end).clamp(0.0, talk_max(f))
+            }
+            SocialList::People => {
+                self.social.talk_from_end = (talk_max(f) - now).max(0.0);
+                self.social.list_scroll.clamp(0.0, list_max(f))
+            }
+        };
+        self.social.scroll_on = to;
+        self.facts.social.scroll_on = to;
+        self.facts.social.list_scroll = self.social.list_scroll;
+        self.facts.social.talk_from_end = self.social.talk_from_end;
+        (self.facts.gallery_scroll, self.gallery_to) = (next, next);
+        self.social_talk_max = talk_max(&self.facts.social);
+        self.dirty_takeover();
     }
 
     /// The VRChat id of the person whose conversation is open.
@@ -5314,6 +5526,11 @@ impl Panels {
             None
         };
         if let Some((ok, words)) = outcome {
+            if ok {
+                self.social.draft.clear();
+                self.social.attached = None;
+                self.social_to_end = true;
+            }
             self.social.sending = None;
             self.social.said = Some((to, ok, words, Instant::now()));
             if let Some(panel) = self.takeover.as_mut() {
@@ -5442,8 +5659,10 @@ impl Panels {
     /// ([`Panels::serve_menu`]) or its keyboard shows (keys then go to it).
     fn report_menu(&mut self) {
         let on_sheet = self.facts.sheet == Some(Sheet::Menu);
-        let keyboard = (on_sheet && self.stage.host.menu.shows_keyboard()) || (self.facts.sheet == Some(Sheet::Worlds) && self.stage.worlds.as_ref().is_some_and(|w| w.typing()));
-        let state = (keyboard || self.serving, false, keyboard);
+        let social = self.facts.sheet == Some(Sheet::Social);
+        let keyboard = (on_sheet && self.stage.host.menu.shows_keyboard()) || (self.facts.sheet == Some(Sheet::Worlds) && self.stage.worlds.as_ref().is_some_and(|w| w.typing())) || (social && self.social.typing);
+        let dictation = social && self.social.dictating.is_some();
+        let state = (keyboard || self.serving || dictation, dictation, keyboard);
         if self.reported.unwrap_or((false, false, false)) != state {
             self.reported = Some(state);
             self.backend.n4n0(N4n0Command::MenuState { open: state.0, dictation: state.1, keyboard: state.2 });
@@ -6513,4 +6732,37 @@ mod review_gallery_follow {
         assert_eq!(panels.drag.unwrap().scroll, panels.facts.gallery_scroll);
 
     }
+}
+
+/// Social's faces for one part (batch 1202): each face it may show is asked of [`faces::Faces`] (read off this thread), and the ones ready are
+/// made textures of the part's own (`load`), kept in its `pictures` by whose and which version, the versions before let go. The rest show
+/// their initial meanwhile.
+#[allow(clippy::too_many_arguments)]
+fn social_faces(
+    faces: &mut Option<faces::Faces>,
+    backend: &Ctl,
+    scope: Option<&crate::controller::vrchat_data::Scope>,
+    pictures: &mut HashMap<String, TextureHandle>,
+    load: &dyn Fn(String, ColorImage) -> TextureHandle,
+    social: &mut panels::SocialFacts,
+    sheet: bool,
+    wing: bool,
+    tile: bool,
+) {
+    let faces = faces.get_or_insert_with(|| faces::Faces::new(Some(backend.clone())));
+    let mut ready = Vec::new();
+    for (key, (url, user)) in panels::social_sheet::faces_wanted(social, sheet, wing, tile) {
+        let Some((version, image)) = faces.want(scope, &user, &url) else { continue };
+        let name = format!("face {user} {version}"); // i18n: not shown (a key of the picture cache)
+        if !pictures.contains_key(&name) {
+            let before = format!("face {user} "); // i18n: not shown (a key of the picture cache)
+            pictures.retain(|k, _| !k.starts_with(&before));
+            pictures.insert(name.clone(), load(name.clone(), (*image).clone()));
+        }
+        let size = image.size;
+        if let Some(texture) = pictures.get(&name) {
+            ready.push((key, texture.id(), size));
+        }
+    }
+    social.pictures = ready;
 }

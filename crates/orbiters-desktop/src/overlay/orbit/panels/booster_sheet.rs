@@ -529,14 +529,14 @@ mod tests {
         }
     }
 
-    /// All Tools: the booster has its own tile before Settings, and the accessories all keep theirs.
+    /// Out of All tools since 2026-12-02 (Enzo crossed its tile out): its way in is Settings', where SteamVR is; the accessories all keep
+    /// real room.
     #[test]
-    fn it_has_a_tile_in_all_tools_before_settings() {
+    fn its_way_in_is_in_settings_and_the_accessories_keep_their_room() {
         let tiles = accessories(&Facts::default());
-        let at = |action: Action| tiles.iter().position(|t| t.0 == action);
-        if orbiters_core::here::HERE.steam_vr {
-            assert_eq!(at(Action::Booster).unwrap() + 1, at(Action::Settings).unwrap());
-        }
+        assert!(!tiles.iter().any(|t| t.0 == Action::Booster));
+        let settings = sheet_items(Sheet::Settings, &Facts { sheet: Some(Sheet::Settings), ..Facts::default() });
+        assert_eq!(settings.iter().any(|i| i.action == Action::Booster), orbiters_core::here::HERE.steam_vr);
         let items = sheet_items(Sheet::All, &Facts { sheet: Some(Sheet::All), ..Facts::default() });
         for tile in items.iter().filter(|i| matches!(i.look, Look::Small { .. })) {
             assert!(tile.rect.width() > 100.0 && tile.rect.height() > 40.0, "accessories keep real room: {:?}", tile.rect);

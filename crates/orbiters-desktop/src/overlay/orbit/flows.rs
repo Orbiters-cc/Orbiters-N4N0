@@ -361,8 +361,11 @@ impl Person {
             self.turn();
             return out;
         }
+        // Out of All tools with Ask N4N0's tile (Enzo, 2026-12-02): the switch is on N4N0's conversation in Social, which All tools' live tile opens.
         if action == Action::AssistantSwitch && self.find(action).is_none() && self.find(Action::All).is_some() {
             self.press(Action::All);
+            self.turns(2);
+            self.press(Action::Social);
             self.turns(2);
         }
         if self.panels.stage.async_pages { self.turns_until("the displayed control", |p| p.find(action).is_some()); }
@@ -2807,7 +2810,10 @@ fn the_booster_s_test_stops_from_its_page() {
     person.snap = Arc::new(snap);
     person.around = Some(Around::QuickMenu);
     person.turns(3);
+    // Out of All tools since 2026-12-02 (Enzo): Settings has its way in, where SteamVR is.
     person.press(Action::All);
+    person.turns(2);
+    person.press(Action::Settings);
     person.turns(2);
     person.press(Action::Booster);
     person.turns(2);
@@ -3862,7 +3868,7 @@ fn ask_n4n0_s_switch_turns_the_assistant_off_and_its_page_on_again() {
     person.press(Action::AssistantSwitch);
     assert!(heard.said().iter().any(|c| c.contains("Assistant") && c.contains("false")), "asked of N4N0: {:?}", heard.said());
     assert!(person.panels.facts.assistant_off, "off at once, before the settings say it");
-    // (In a headset the switch is All tools' since batch 1201 C: what is open stays, Ask N4N0's page does not open.)
+    // (In a headset the switch is on N4N0's conversation in Social since batch 1202: what is open stays, Ask N4N0's page does not open.)
     assert_ne!(person.panels.facts.sheet, Some(Sheet::Talk), "the switch opens nothing");
     // N4N0 saved it: still off, and it stays so.
     set(&mut person, false);

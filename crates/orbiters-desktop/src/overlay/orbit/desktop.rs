@@ -105,6 +105,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // What the person said with the corner's buttons (batch 1130 L): "Wrong menu showing" shows the other menu's parts while VRChat's window shows what the
     // watcher saw at the press; "Menu should be off" over the camera's tools keeps them away while OSC says the same of VRChat's camera.
     let mut swapped: Option<(Seen, Around)> = None;
+    // Ours kept as they were while another window has the keyboard, and looked for again when VRChat's comes back (batch 1202).
+    let mut refocus = super::desk_shared::Refocus::default();
     let mut camera_said_off: Option<Option<bool>> = None;
     // The performance self-check (`perf`): this loop's cost, to the service every ten seconds.
     let mut meter = crate::perf::TurnMeter::new("orbit-desktop", Instant::now());
@@ -209,6 +211,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // N4N0's menu here went with VRChat's window: the service hears it closed.
             panels.serve_menu(&snap);
             keys.reset();
+            refocus = Default::default();
             beat(&mut meter, &backend, turn);
             std::thread::sleep(REST);
             continue;
@@ -227,7 +230,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         // VRChat's window of another size: its camera panel's place goes with it now, not two looks later.
         camera.follow_size(client_size(window));
         // Another program's keyboard: what is typed there is never a key of ours (R typed in a chat is not VRChat's R).
+        let mut key_pressed = false;
         if let Some(key) = if keyboard { keys.pressed() } else { keys.reset(); None } {
+            key_pressed = true;
             crate::mismatch::note("input: key", || format!("{key:?}")); // i18n: not shown (a menu mismatch report's line)
             watcher.pressed(key, turn);
             if key == MenuKey::Esc {
@@ -275,6 +280,15 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 menu
             }
         };
+        // Another window in front and back again (batch 1202): ours as they were, and a look at VRChat's menu when its window has the keyboard again.
+        let was = refocus;
+        let (menu, look_again) = refocus.turn(keyboard, key_pressed, seen, menu, turn);
+        if look_again {
+            watcher.refocused(turn);
+        }
+        if was != refocus {
+            super::super::vr_log::line(&format!("desk: keyboard {keyboard}, ours {was:?} -> {refocus:?}")); // i18n: not shown (a log's line)
+        }
         if camera_said_off.is_some_and(|said| said != snap.camera_open_said) {
             camera_said_off = None;
         }

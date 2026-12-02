@@ -263,6 +263,8 @@ pub struct Controller {
     calls: Mutex<calls::CallsRuntime>,
     /// The avatar gun: its parameters, the event stream, shots, hits and the change (controller/avatar_gun.rs).
     avatar_gun: Mutex<avatar_gun::Runtime>,
+    /// Public Avatars' lists and details, shared by the window and the menus, kept between starts (`avatar_cache`).
+    pub(crate) avatar_cache: Mutex<avatar_cache::AvatarCache>,
     /// Friend alerts (controller/friend_watch.rs): read once, the alerts' numbers, the one held back.
     friend_watch: Mutex<friend_watch::Runtime>,
     /// Social (controller/social.rs): the account's conversations and places, the friend alert written last.
@@ -660,6 +662,7 @@ pub mod vrchat_cache;
 pub mod quit_all;
 pub mod notice_switch;
 pub mod public_avatars;
+pub mod avatar_cache;
 pub use account::open_url;
 pub(crate) use maps::{prepare as prepare_upload, Prepared};
 
@@ -760,6 +763,7 @@ impl Controller {
             // (Counted on from the moment it starts: a press that waited in a window since before is for no call of now.)
             calls: Mutex::new(calls::CallsRuntime::from(if cfg!(test) { 0 } else { orbiters_n4n0::unix_ms() })),
             avatar_gun: Mutex::new(avatar_gun::Runtime::default()),
+            avatar_cache: Mutex::new(avatar_cache::AvatarCache::here()),
             friend_watch: Mutex::new(friend_watch::Runtime::default()),
             social: Mutex::new(social::Runtime::default()),
             devices: Mutex::new(devices::Runtime::default()),

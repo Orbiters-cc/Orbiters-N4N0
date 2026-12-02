@@ -219,11 +219,12 @@ pub fn run_late(s: &Scenario, frame: Option<AnchorFrame>, body: Body, tuning: Tu
             m
         };
         // VRChat's speeds: how the playspace carried the avatar through the world (not the person's own steps in the room: VRChat
-        // sends no speed for them), smoothed a little (VRChat's Velocity parameters ramp), the avatar's own axes.
+        // sends no speed for them), the avatar's own axes.
         let v = last_root.map_or([0.0; 3], |(w0, t0): (f32, V3)| scale(sub(world_of(w, t_world, eyes_room), world_of(w0, t0, eyes_room)), 1.0 / DT as f32));
         last_root = Some((w, t_world));
+        // (Horizontally ramped; vertically as it is: round 3's jumps in VRChat said 2.84 m/s at once and fell by gravity.)
         for k in 0..3 {
-            vel_smooth[k] += (v[k] - vel_smooth[k]) * 0.3;
+            vel_smooth[k] += (v[k] - vel_smooth[k]) * if k == 1 { 1.0 } else { 0.3 };
         }
         let facing = w + body_yaw;
         let local = rotate(&yaw(-facing), vel_smooth);

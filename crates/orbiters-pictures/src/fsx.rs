@@ -122,6 +122,19 @@ pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
         }
         Err(std::io::Error::last_os_error())
     }
+    #[cfg(target_os = "android")]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::other("a path with NUL"));
+        let (f, t) = (c(from)?, c(to)?);
+        // SAFETY: two NUL-terminated paths, relative to the working folder. Android: the system call (bionic's renameat2 only
+        // from API 30).
+        let r = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) };
+        if r == 0 {
+            return Ok(());
+        }
+        Err(std::io::Error::last_os_error())
+    }
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::ffi::OsStrExt as _;
@@ -146,7 +159,7 @@ pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
         }
         Err(std::io::Error::last_os_error())
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
     {
         let _ = (from, to);
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no rename that refuses an existing name here"))

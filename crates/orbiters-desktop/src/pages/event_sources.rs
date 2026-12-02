@@ -14,6 +14,7 @@ use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui};
 use orbiters_core::community::Card;
 use orbiters_core::event_sources::{self as es, Kind, Listed, SiteError, VrcSearch};
 use orbiters_core::group_events::{CalendarEvent, Feed, Month};
+use orbiters_core::locks::Locked as _;
 use orbiters_i18n::{mark, tr, tr_n};
 use orbiters_ui::theme::{self, Txt};
 use orbiters_ui::widgets::{self, Button, Chip, Size, Variant};
@@ -122,7 +123,7 @@ impl Sources {
             self.site_at = Some(now);
             let tz = offset_text(super::offset());
             self.site = Job::spawn(ctx, move || {
-                let mut s = VrcSearch::shared().lock().unwrap_or_else(|e| e.into_inner());
+                let mut s = VrcSearch::shared().locked();
                 s.read(&tz, std::time::Instant::now())
             });
         }

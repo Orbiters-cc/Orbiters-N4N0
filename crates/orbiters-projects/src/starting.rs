@@ -33,6 +33,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use orbiters_core::locks::Locked as _;
 use std::time::{Duration, Instant};
 
 /// How long an editor on its splash may stay silent (no CPU, no disk, no log line) before it looks stuck, its log being its own.
@@ -238,7 +239,7 @@ pub fn here() -> &'static Openings {
 }
 
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+    m.locked()
 }
 
 fn key(project: &Path) -> String {

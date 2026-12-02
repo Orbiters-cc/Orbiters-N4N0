@@ -5242,7 +5242,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let font = head_pill_font(facts);
             let lead = pos2(rect.left() + HEAD_PILL_PAD + 8.0, rect.center().y);
             let words = if matches!(item.look, Look::ServicePill) {
-                let tone = crate::app::service_tone(facts.corner.service);
+                let tone = crate::appearance::service_tone(facts.corner.service);
                 p.circle_filled(lead, 4.5, tone.color());
                 facts.corner.service.says().to_string()
             } else {

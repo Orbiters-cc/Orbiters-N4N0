@@ -21,8 +21,8 @@
 use crate::backend::Ctl;
 use crate::controller::vrchat_data::{ListError, Request, Response, Scope};
 use crate::state::Snapshot;
-use orbiters_core::avatar_search::{Author, Details, Filters, Found, PublicAvatar, Said, Searcher, QUERY_MIN};
-use orbiters_i18n::{mark, tr};
+use orbiters_core::avatar_search::{Author, Details, Filters, Found, Platform, PublicAvatar, Rank, Said, Searcher, QUERY_MIN};
+use orbiters_i18n::{mark, tr, tr_ctx};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -839,6 +839,77 @@ pub fn sample_details(a: &PublicAvatar) -> Details {
         builds,
     }
 }
+
+// What the window's page and the menus' sheet both say and draw (below both: `layers`).
+
+pub const SORT_LISTED: &str = mark("As listed");
+pub const SORT_NAME: &str = mark("Name");
+pub const SORT_UPDATED: &str = mark("Last updated");
+pub const SORT_CREATED: &str = mark("Newest");
+pub const ANY_TIME: &str = mark("Any time");
+pub const WITHIN_MONTH: &str = mark("Past month");
+pub const WITHIN_YEAR: &str = mark("Past year");
+pub const MAKER_HINT: &str = mark("Their public avatars");
+
+/// A platform's name, the same in every language.
+pub fn platform_name(p: Platform) -> &'static str {
+    match p {
+        Platform::Pc => "PC",           // i18n: not shown (a platform's name)
+        Platform::Android => "Android", // i18n: not shown (a platform's name)
+        Platform::Ios => "iOS",         // i18n: not shown (a platform's name)
+    }
+}
+
+/// VRChat's word for a rank.
+pub fn rank_name(r: Rank) -> &'static str {
+    match r {
+        Rank::Excellent => tr_ctx("performance rank", "Excellent"),
+        Rank::Good => tr_ctx("performance rank", "Good"),
+        Rank::Medium => tr_ctx("performance rank", "Medium"),
+        Rank::Poor => tr_ctx("performance rank", "Poor"),
+        Rank::VeryPoor => tr_ctx("performance rank", "Very Poor"),
+    }
+}
+
+/// A rank's colour, as VRChat's ranks read: green to red.
+pub fn rank_colour(r: Rank) -> egui::Color32 {
+    match r {
+        Rank::Excellent => egui::Color32::from_rgb(0x4a, 0xde, 0x80),
+        Rank::Good => egui::Color32::from_rgb(0x86, 0xd9, 0x5f),
+        Rank::Medium => egui::Color32::from_rgb(0xfa, 0xcc, 0x15),
+        Rank::Poor => egui::Color32::from_rgb(0xfb, 0x92, 0x3c),
+        Rank::VeryPoor => egui::Color32::from_rgb(0xf8, 0x71, 0x71),
+    }
+}
+
+/// The words of an order.
+pub fn sort_name(s: orbiters_core::avatar_search::Sort) -> &'static str {
+    tr(match s {
+        orbiters_core::avatar_search::Sort::Listed => SORT_LISTED,
+        orbiters_core::avatar_search::Sort::Name => SORT_NAME,
+        orbiters_core::avatar_search::Sort::Updated => SORT_UPDATED,
+        orbiters_core::avatar_search::Sort::Created => SORT_CREATED,
+    })
+}
+
+/// The last-upload filter's choices (days), and their words.
+pub const WITHIN: [Option<u32>; 3] = [None, Some(31), Some(365)];
+pub fn within_name(w: Option<u32>) -> &'static str {
+    tr(match w {
+        None => ANY_TIME,
+        Some(d) if d <= 31 => WITHIN_MONTH,
+        Some(_) => WITHIN_YEAR,
+    })
+}
+
+/// An ISO 8601 date said as how long ago it is (`3 days ago`), else as written.
+pub fn when(iso: &str) -> String {
+    match orbiters_core::avatar_search::days(iso) {
+        Some(d) => orbiters_ui::format::relative_time((d.max(0) * 86400) as u64, orbiters_core::avatar_search::today().max(0) as u64 * 86400 + 43200),
+        None => String::new(),
+    }
+}
+
 
 #[cfg(test)]
 mod tests {

@@ -13,6 +13,9 @@ use orbiters_i18n::{mark, tr};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
+/// What the state carries of it, defined below the service (`layers`), the same here.
+pub use crate::parts::vrchat_service::{Health, Status};
+
 /// The page a press opens.
 pub const PAGE: &str = "https://status.vrchat.com/";
 const SUMMARY: &str = "https://status.vrchat.com/api/v2/summary.json";
@@ -21,47 +24,6 @@ const SUMMARY: &str = "https://status.vrchat.com/api/v2/summary.json";
 const EVERY: Duration = Duration::from_secs(300);
 const EVERY_TROUBLED: Duration = Duration::from_secs(90);
 const AFTER_FAILURE: Duration = Duration::from_secs(120);
-
-/// VRChat's service as its status page says it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Health {
-    /// Not read yet, or not readable.
-    #[default]
-    Unknown,
-    Operational,
-    /// Maintenance under way (a planned one, not an incident).
-    Maintenance,
-    Minor,
-    Major,
-    Critical,
-}
-
-impl Health {
-    /// What the window and the menus say of it, in a word or two.
-    pub fn says(self) -> &'static str {
-        tr(match self {
-            Health::Unknown => mark("Status unknown"),
-            Health::Operational => mark("Servers working"),
-            Health::Maintenance => mark("Maintenance under way"),
-            Health::Minor => mark("Some problems"),
-            Health::Major => mark("Major outage"),
-            Health::Critical => mark("Servers down"),
-        })
-    }
-
-    /// Whether something is wrong (read again sooner).
-    pub fn troubled(self) -> bool {
-        !matches!(self, Health::Unknown | Health::Operational)
-    }
-}
-
-/// What every surface shows.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Status {
-    pub health: Health,
-    /// The incidents not resolved and the maintenance under way, by their names on the status page (VRChat's words).
-    pub incidents: Vec<String>,
-}
 
 /// The status page's summary read: its overall state, made worse by an incident or a maintenance under way that the
 /// indicator does not count yet (the page can lag its own incidents by a minute); None when it is not a summary.
@@ -160,7 +122,9 @@ impl Controller {
                         };
                         next = Some(Instant::now() + wait);
                     }
-                    rest.wait(Some(Duration::from_secs(20)));
+                    // Nothing shows it: asleep until a window or the overlay links, which wakes every loop (XCT-23: the
+                    // service at rest wakes for nothing).
+                    rest.wait(ctl.shown().then_some(Duration::from_secs(20)));
                 }
             })
             .or_log("a thread could not be started");

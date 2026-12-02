@@ -513,6 +513,19 @@ fn paint_cover(painter: &Painter, rect: Rect, texture: &egui::TextureHandle, pre
     }
 }
 
+/// The dot of VRChat's servers' state (status.vrchat.com), the same in the window and the overlay (here, below both:
+/// `layers`).
+pub fn service_tone(health: crate::controller::vrchat_service::Health) -> orbiters_ui::widgets::Tone {
+    use crate::controller::vrchat_service::Health;
+    use orbiters_ui::widgets::Tone;
+    match health {
+        Health::Unknown => Tone::Off,
+        Health::Operational => Tone::Ok,
+        Health::Maintenance | Health::Minor => Tone::Warn,
+        Health::Major | Health::Critical => Tone::Danger,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

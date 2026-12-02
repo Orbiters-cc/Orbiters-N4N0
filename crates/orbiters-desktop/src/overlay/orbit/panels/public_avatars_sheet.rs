@@ -314,7 +314,7 @@ pub fn only(p: Option<Platform>) -> orbiters_core::avatar_search::Platforms {
 }
 /// The next last-upload choice, and the next order.
 pub fn next_within(w: Option<u32>) -> Option<u32> {
-    let all = crate::pages::public_avatars::WITHIN;
+    let all = crate::public_avatars::WITHIN;
     all[(all.iter().position(|x| *x == w).unwrap_or(0) + 1) % all.len()]
 }
 pub fn next_sort(s: orbiters_core::avatar_search::Sort) -> orbiters_core::avatar_search::Sort {
@@ -324,7 +324,7 @@ pub fn next_sort(s: orbiters_core::avatar_search::Sort) -> orbiters_core::avatar
 
 /// The platforms chosen, in words on a chip.
 fn platforms_words(p: orbiters_core::avatar_search::Platforms) -> String {
-    let chosen: Vec<&str> = Platform::ALL.into_iter().filter(|q| p.has(*q)).map(crate::pages::public_avatars::platform_name).collect();
+    let chosen: Vec<&str> = Platform::ALL.into_iter().filter(|q| p.has(*q)).map(crate::public_avatars::platform_name).collect();
     if chosen.is_empty() {
         tr(gallery::ANY_PLATFORM).to_string()
     } else {
@@ -334,7 +334,7 @@ fn platforms_words(p: orbiters_core::avatar_search::Platforms) -> String {
 fn rank_words(r: Option<Rank>) -> String {
     match r {
         None => tr(gallery::ANY_RANK).to_string(),
-        Some(r) => orbiters_i18n::fill(tr(mark("{rank} or better")), &[("rank", &crate::pages::public_avatars::rank_name(r))]),
+        Some(r) => orbiters_i18n::fill(tr(mark("{rank} or better")), &[("rank", &crate::public_avatars::rank_name(r))]),
     }
 }
 
@@ -421,7 +421,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
 /// The side pane: the avatar picked (its picture beside its name, maker and upload, Equip and what it says, then each build
 /// with its rank and download size, its styles, content warnings and description), or how to pick one.
 fn draw_pane(p: &Painter, f: &AvatarsFacts) {
-    use crate::pages::public_avatars::{platform_name, rank_colour, rank_name, when};
+    use crate::public_avatars::{platform_name, rank_colour, rank_name, when};
     use crate::public_avatars::Checked;
     let Some((a, checked, picture)) = &f.selected else {
         let c = PANE.center() - vec2(0.0, 40.0);
@@ -595,8 +595,8 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let (icon, words) = match item.action {
                 Action::PublicAvatarPlatform => (icons::DESKTOP, platforms_words(f.filters.platforms)),
                 Action::PublicAvatarRank => (icons::GAUGE, rank_words(f.filters.at_least)),
-                Action::PublicAvatarWithin => (icons::CLOCK, crate::pages::public_avatars::within_name(f.filters.updated_within).to_string()),
-                Action::PublicAvatarSort => (icons::LIST, crate::pages::public_avatars::sort_name(f.filters.sort).to_string()),
+                Action::PublicAvatarWithin => (icons::CLOCK, crate::public_avatars::within_name(f.filters.updated_within).to_string()),
+                Action::PublicAvatarSort => (icons::LIST, crate::public_avatars::sort_name(f.filters.sort).to_string()),
                 _ => (icons::X, f.author.as_ref().map(|a| a.name.clone()).unwrap_or_default()),
             };
             let (words, font) = fitted(p, &words, 16.0, weight::SEMIBOLD, rect.width() - 56.0, 12.5);
@@ -674,11 +674,11 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         }
         Action::PublicAvatarField => (tr(gallery::SEARCH_HINT).into(), tr(mark("Press to type a name.")).into()),
         Action::PublicAvatarPlatform => (platforms_words(f.filters.platforms), tr(mark("Press for the next platform: only avatars made for it show.")).into()),
-        Action::PublicAvatarWithin => (crate::pages::public_avatars::within_name(f.filters.updated_within).into(), tr(mark("Press for the next choice: only avatars updated since then show.")).into()),
-        Action::PublicAvatarSort => (crate::pages::public_avatars::sort_name(f.filters.sort).into(), tr(mark("Press for the next order of every list.")).into()),
+        Action::PublicAvatarWithin => (crate::public_avatars::within_name(f.filters.updated_within).into(), tr(mark("Press for the next choice: only avatars updated since then show.")).into()),
+        Action::PublicAvatarSort => (crate::public_avatars::sort_name(f.filters.sort).into(), tr(mark("Press for the next order of every list.")).into()),
         Action::PublicAvatarMaker => {
             let (a, _, _) = f.selected.as_ref()?;
-            (a.author.clone(), tr(crate::pages::public_avatars::MAKER_HINT).into())
+            (a.author.clone(), tr(crate::public_avatars::MAKER_HINT).into())
         }
         Action::PublicAvatarMakerClear => (f.author.as_ref().map(|a| a.name.clone()).unwrap_or_default(), tr(mark("Press to see every list again.")).into()),
         Action::PublicAvatarRank => (rank_words(f.filters.at_least), tr(mark("Press for the next rank: only avatars ranked this well or better show.")).into()),

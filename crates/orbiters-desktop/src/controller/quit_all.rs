@@ -18,25 +18,12 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// What the state carries of it, defined below the service (`layers`), the same here.
+pub use crate::parts::quit_all::{State, Status};
+
 /// How long VRChat and then SteamVR are given to close.
 const VRCHAT_WAIT: Duration = Duration::from_secs(40);
 const STEAMVR_WAIT: Duration = Duration::from_secs(25);
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum State {
-    #[default]
-    Idle,
-    ClosingVrchat,
-    ClosingSteamVr,
-    /// Over: what it came to is in [`Status::said`].
-    Over,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Status {
-    pub state: State,
-    pub said: Option<String>,
-}
 
 pub const VRCHAT_STAYED: &str = mark("VRChat did not close: SteamVR was left running. Close VRChat from its own menu, then try again.");
 pub const STEAMVR_STAYED: &str = mark("VRChat closed, but SteamVR did not: close it from its own window.");

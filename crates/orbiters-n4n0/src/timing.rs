@@ -8,6 +8,7 @@
 //! last record in memory.
 
 use std::sync::Mutex;
+use orbiters_core::locks::Locked as _;
 use std::time::{Duration, Instant};
 
 /// A step of a request, in the order they happen.
@@ -109,7 +110,7 @@ static CURRENT: Mutex<Option<Record>> = Mutex::new(None);
 static LAST: Mutex<Option<(Record, Outcome)>> = Mutex::new(None);
 
 fn with(f: impl FnOnce(&mut Record)) {
-    let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut current = CURRENT.locked();
     if current.as_ref().and_then(|r| r.began).is_some_and(|b| b.elapsed() > STALE) {
         *current = None;
     }
@@ -122,7 +123,7 @@ pub fn mark(stage: Stage) {
     {
         // A new Talk let go, or a second sentence while the record of one that never finished (a turn stopped, a member who
         // signed out) is still there: a new record.
-        let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut current = CURRENT.locked();
         if stage == Stage::Released || (stage == Stage::Asked && current.as_ref().is_some_and(|r| r.at(Stage::Asked).is_some())) {
             *current = None;
         }
@@ -159,7 +160,7 @@ pub fn local_answer(_took: Duration) {
 
 /// The request is over (`answered`, `failed`, `quick`, `local`): its record is written and forgotten.
 pub fn finish(outcome: Outcome) {
-    let Some(record) = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    let Some(record) = CURRENT.locked().take() else { return };
     if record.marks.is_empty() {
         return;
     }

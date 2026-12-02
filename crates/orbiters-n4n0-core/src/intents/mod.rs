@@ -617,7 +617,7 @@ pub enum Intent {
     /// One friend by name among all of them, online or not (batch 1130 K: a friend who was online "isn't on your list").
     FindFriend { friend: String },
     /// A friend alert: told when `when` comes true for `friend`, once or `every` time.
-    WatchFriend { friend: String, when: crate::watches::When, every: bool },
+    WatchFriend { friend: String, when: crate::watches::When, every: bool, contains: Option<String> },
     /// The friend alerts kept.
     Watches,
     /// The alerts about `friend` removed, or (`None`) all of them.
@@ -979,8 +979,8 @@ impl Intent {
             Intent::GoToInstance { index } => tr!("Go to previous instance {n}", n = n(index)),
             Intent::FriendsOnline => tr("Read who is online").into(),
             Intent::FindFriend { friend } => tr!("Look for {name} among your friends", name = q(friend)),
-            Intent::WatchFriend { friend, when, every: false } => tr!("Tell you when {what}", what = when.says(&q(friend))),
-            Intent::WatchFriend { friend, when, every: true } => tr!("Tell you every time {what}", what = when.says(&q(friend))),
+            Intent::WatchFriend { friend, when, every: false, contains } => tr!("Tell you when {what}", what = crate::watches::says(*when, contains.as_deref(), &q(friend))),
+            Intent::WatchFriend { friend, when, every: true, contains } => tr!("Tell you every time {what}", what = crate::watches::says(*when, contains.as_deref(), &q(friend))),
             Intent::Watches => tr("Read your friend alerts").into(),
             Intent::StopWatching { friend: Some(f) } => tr!("Stop the alerts about {name}", name = q(f)),
             Intent::StopWatching { friend: None } => tr("Stop every friend alert").into(),
@@ -1215,14 +1215,22 @@ fn parse_in(group: Group, input: &Value) -> Result<Intent, String> {
         "go_to_instance" => Intent::GoToInstance { index: index(input, "index")? },
         "friends_online" => Intent::FriendsOnline,
         "find_friend" => Intent::FindFriend { friend: said(input, "friend", 64)? },
-        "watch_friend" => Intent::WatchFriend {
-            friend: said(input, "friend", 64)?,
-            when: text(input, "when").and_then(|w| crate::watches::When::of_key(&w)).ok_or_else(|| {
-                let keys: Vec<&str> = crate::watches::When::ALL.iter().map(|w| w.key()).collect();
-                format!("watch_friend needs \"when\": one of {}.", keys.join(", ")) // i18n: not shown
-            })?,
-            every: flag(input, "every").unwrap_or(false),
-        },
+        "watch_friend" => {
+            // Round 3: a state, and/or words the friend's status text must contain; one of them at least.
+            let contains = text(input, "status_contains").and_then(|t| crate::watches::cleaned_contains(&t));
+            let when = match text(input, "when").map(|w| crate::watches::When::of_key(&w)) {
+                Some(Some(when)) => when,
+                None if contains.is_some() => crate::watches::When::Any,
+                _ => {
+                    let keys: Vec<&str> = crate::watches::When::ALL.iter().map(|w| w.key()).collect();
+                    return Err(format!("watch_friend needs \"when\": one of {}, or \"status_contains\".", keys.join(", "))); // i18n: not shown
+                }
+            };
+            if when == crate::watches::When::Any && contains.is_none() {
+                return Err("watch_friend needs \"when\" or \"status_contains\".".into()); // i18n: not shown
+            }
+            Intent::WatchFriend { friend: said(input, "friend", 64)?, when, every: flag(input, "every").unwrap_or(false), contains }
+        }
         "watches" => Intent::Watches,
         "stop_watching" => Intent::StopWatching { friend: text(input, "friend").map(|f| crate::context::exact(&f, 64)).filter(|f| !f.is_empty()) },
         "boop" => Intent::Boop { friend: text(input, "friend").map(|f| crate::context::exact(&f, 64)).filter(|f| !f.is_empty()) },

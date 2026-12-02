@@ -45,7 +45,7 @@ fn friend_alerts(ui: &mut Ui, cx: &Cx) {
                 widgets::separator(ui);
             }
             let name = snap.launcher.friends.iter().find(|f| f.id == w.friend).map_or(w.name.as_str(), |f| f.name.as_str());
-            let mut desc = format!("{} · {}", w.when.waits(), if w.every { tr("Every time") } else { tr("Once") });
+            let mut desc = format!("{} · {}", w.waits(), if w.every { tr("Every time") } else { tr("Once") });
             if shown.is_some_and(|me| me != w.account) {
                 desc = format!("{desc} · {}", tr("Another VRChat account"));
             }

@@ -80,6 +80,12 @@ pub(crate) fn joining_line(joining: &Joining) -> String {
         JoinStep::Failed(JoinFailure::Elsewhere) => tr!("{name} was not joined: another VRChat start came in its place.", name = name),
         JoinStep::Failed(JoinFailure::Log(trouble)) => tr!("{name} was not joined: {reason}", name = name, reason = super::destinations::log_words(trouble)),
         JoinStep::Failed(JoinFailure::NotSent(words)) => tr!("{name} was not joined: {reason}", name = name, reason = words),
+        JoinStep::Entering => tr!("VRChat is opening its first world: joining {name} as soon as it is in…", name = name),
+        JoinStep::Arriving => tr!("Joining {name}…", name = name),
+        JoinStep::Failed(JoinFailure::WentElsewhere(other)) => tr!("{name} was not joined: VRChat went to {other} instead.", name = name, other = other),
+        JoinStep::Failed(JoinFailure::Ignored) => tr!("{name} was not joined: VRChat ignored it while it was loading a world. Press Try again.", name = name),
+        JoinStep::Failed(JoinFailure::Refused(words)) => tr!("{name} was not joined: VRChat could not open this instance ({reason}). It may have closed, be full or need an invite.", name = name, reason = words),
+        JoinStep::Failed(JoinFailure::NotArrived) => tr!("{name} was not joined: VRChat did not go there. The instance may have closed or be full, or VRChat may be asking you to confirm.", name = name),
     }
 }
 

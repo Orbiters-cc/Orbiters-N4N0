@@ -147,6 +147,77 @@ impl Account {
     }
 }
 
+/// Where one VRChat is, and what became of the places handed to it, as its own log says, taken in line by line. VRChat
+/// takes a launch link through its link pipe only while it is in a room: one that comes while it still enters its first world
+/// (the home world it starts in when no place came with the start) is logged as ignored and nothing else happens (2026-12-02,
+/// Enzo's start into a world chosen in Home's Where landed home: `VRCNP: received instance '…' while not in a room, ignoring`,
+/// 3 s after "Joining", 9 s before "Finished entering world."). Counters, so that what came after a moment is told from
+/// what came before it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Travels {
+    /// Some of the log was read: until then nothing here says anything.
+    pub read: bool,
+    /// How many joins the log names ("Joining wrld_…:…").
+    pub joins: u32,
+    /// The last one's world and instance, `wrld_…:…`.
+    pub at: Option<String>,
+    /// Its world's name ("Entering Room" comes right before the join).
+    pub name: Option<String>,
+    /// The local player is in the room of the last join: VRChat takes a link now.
+    pub entered: bool,
+    /// How many links VRChat ignored for not being in a room, and the last one's place.
+    pub ignored: u32,
+    pub ignored_at: Option<String>,
+    /// How many instances VRChat could not make or open, and the last one's place and VRChat's words.
+    pub refused: u32,
+    pub refused_at: Option<(String, String)>,
+}
+
+impl Travels {
+    /// Takes in a new part of the log (whole lines).
+    pub fn read(&mut self, text: &str) {
+        self.read = true;
+        for line in text.lines() {
+            let Some(message) = message(line.as_bytes()) else { continue };
+            if ![&b"[Behaviour] "[..], b"VRCNP: received instance '", b"Failed creating world instance "].iter().any(|p| message.starts_with(p)) {
+                continue;
+            }
+            let message = String::from_utf8_lossy(message);
+            self.take(message.trim_end());
+        }
+    }
+
+    fn take(&mut self, message: &str) {
+        if let Some(rest) = message.strip_prefix("[Behaviour] ") {
+            if let Some(name) = rest.strip_prefix("Entering Room: ") {
+                self.name = Some(name.trim().to_string()).filter(|n| !n.is_empty());
+            } else if let Some(target) = rest.strip_prefix("Joining wrld_") {
+                let place = format!("wrld_{}", target.split_whitespace().next().unwrap_or_default());
+                if place.split_once(':').is_some_and(|(world, instance)| is_world_id(world) && is_instance(instance)) {
+                    self.joins += 1;
+                    self.at = Some(place);
+                    self.entered = false;
+                }
+            } else if rest == "Finished entering world." || (rest.starts_with("Initialized PlayerAPI \"") && rest.ends_with("\" is local")) { // i18n: not shown (VRChat's own log line, matched)
+                self.entered = self.at.is_some();
+            } else if rest == "OnLeftRoom" {
+                self.entered = false;
+            }
+        } else if let Some(rest) = message.strip_prefix("VRCNP: received instance '") {
+            if let Some((place, _)) = rest.split_once("' while not in a room") {
+                self.ignored += 1;
+                self.ignored_at = Some(place.to_string());
+            }
+        } else if let Some(rest) = message.strip_prefix("Failed creating world instance ") {
+            if let Some((place, words)) = rest.split_once(": ") {
+                self.refused += 1;
+                let words: String = words.trim().chars().filter(|c| !c.is_control()).take(160).collect();
+                self.refused_at = Some((place.to_string(), words));
+            }
+        }
+    }
+}
+
 /// A video a video player of the world played.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoSeen {
@@ -857,6 +928,41 @@ mod tests {
     /// A line as VRChat writes it, at 20:23:20.
     fn line(message: &str) -> String {
         format!("2026.10.18 20:23:20 Debug      -  {message}")
+    }
+
+    /// 2026-12-02's start into a world chosen in Home's Where, as VRChat logged it (ids made up): it went home, the link came
+    /// while it entered the home world and was ignored. Then a link once it was in (taken), and an instance it could not make.
+    #[test]
+    fn travels_say_where_vrchat_is_and_what_became_of_a_link() {
+        let home = format!("{WORLD_A}:15641~private({ME})~canRequestInvite~region(eu)");
+        let asked = format!("{WORLD_B}:32128~hidden({ME})~region(eu)");
+        let mut t = Travels::default();
+        assert!(!t.read);
+        let start = [
+            line("[Behaviour] Going to Home Location: wrld_99123966-6b37-4b5b-9f3c-0a1b2c3d4e5f"),
+            line(&format!("[Behaviour] Destination set: {home}")),
+            line("[Behaviour] Entering Room: Sample Home"),
+            line(&format!("[Behaviour] Joining {home}")),
+            line("[Behaviour] Joining or Creating Room: Sample Home"),
+            line("[Behaviour] Successfully joined room"),
+            format!("2026.10.18 20:23:23 Debug      -  VRCNP: Received URL 'vrchat://launch?ref=orbiters.cc&id={asked}'"),
+            format!("2026.10.18 20:23:23 Warning    -  VRCNP: received instance '{asked}' while not in a room, ignoring"),
+        ]
+        .join("\n");
+        t.read(&start);
+        assert_eq!((t.read, t.joins, t.at.as_deref(), t.name.as_deref(), t.entered), (true, 1, Some(home.as_str()), Some("Sample Home"), false));
+        assert_eq!((t.ignored, t.ignored_at.as_deref()), (1, Some(asked.as_str())));
+        t.read(&[line("[Behaviour] Finished entering world."), line("[Behaviour] Initialized PlayerAPI \"Sample Name\" is local")].join("\n"));
+        assert!(t.entered, "in a room: a link is taken now");
+        t.read(&[line("[Behaviour] OnLeftRoom"), line("[Behaviour] Entering Room: Sample Garden"), line(&format!("[Behaviour] Joining {asked}"))].join("\n"));
+        assert_eq!((t.joins, t.at.as_deref(), t.name.as_deref(), t.entered), (2, Some(asked.as_str()), Some("Sample Garden"), false));
+        let bad = format!("{WORLD_B}:7~private({ME})~region(eu)~nonce(x)");
+        t.read(&format!("2026.10.18 20:24:00 Error      -  Failed creating world instance {bad}: Bad response data.\r\n"));
+        assert_eq!((t.refused, t.refused_at.clone()), (1, Some((bad, "Bad response data.".to_string()))));
+        // Nothing else moves them: not a friend's join, not a line of another shape, not an id outside VRChat's grammar.
+        let before = t.clone();
+        t.read(&[line(&format!("[Behaviour] OnPlayerJoined Sample Friend ({FRIEND})")), "VRCNP: received instance 'x' while not in a room".into(), line("[Behaviour] Joining wrld_../../x:1")].join("\n"));
+        assert_eq!(t, before);
     }
 
     fn event(message: &str) -> LogEvent {

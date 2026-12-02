@@ -122,6 +122,15 @@ pub fn route(remote: bool, running: &[u32], bridge: &Bridge, mut whose: impl FnM
     }
 }
 
+/// The person's own VRChat among `running`, where there is exactly one: the one a link through the pipe reached.
+pub fn the_persons(running: &[u32], bridge: &Bridge, travel: &dyn Travel) -> Option<u32> {
+    let mut theirs = running.iter().copied().filter(|pid| bridge.whose(*pid, |p| travel.whose(p)) == Side::Person);
+    match (theirs.next(), theirs.next()) {
+        (Some(one), None) => Some(one),
+        _ => None,
+    }
+}
+
 /// Takes the person to `world`'s `instance`: the way taken, or why there is none (words for the page).
 #[cfg(test)]
 pub fn go(travel: &dyn Travel, remote: bool, bridge: &Bridge, world: &str, instance: &str) -> Result<Went, GoFailure> {

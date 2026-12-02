@@ -588,6 +588,7 @@ fn publish_log(line: &str) {
 mod account;
 pub mod avatar_gun;
 pub mod assistant;
+mod assistant_history;
 mod assistant_access;
 mod around;
 mod booster;

@@ -44,5 +44,18 @@
   "Your VRChat account changed while this was asked: it may have been sent. Look at your VRChat notifications before pressing again.": "Tu cuenta de VRChat cambió mientras se pedía: puede que se haya enviado. Mira tus notificaciones de VRChat antes de volver a pulsar.",
   "VRChat's answer did not come back: it may have been sent. Look at your VRChat notifications before pressing again.": "La respuesta de VRChat no llegó: puede que se haya enviado. Mira tus notificaciones de VRChat antes de volver a pulsar.",
   "Nothing was sent: the request expired before it went. Press Invite me again.": "No se envió nada: la solicitud caducó antes de salir. Pulsa Invitarme otra vez.",
-  "Orbiters - N4N0 lost the answer: it may have been sent. Look at your VRChat notifications before pressing again.": "Orbiters - N4N0 perdió la respuesta: puede que se haya enviado. Mira tus notificaciones de VRChat antes de volver a pulsar."
+  "Orbiters - N4N0 lost the answer: it may have been sent. Look at your VRChat notifications before pressing again.": "Orbiters - N4N0 perdió la respuesta: puede que se haya enviado. Mira tus notificaciones de VRChat antes de volver a pulsar.",
+  "Read your VRChat history": "Leer tu historial de VRChat",
+  "This history goes back to {date} ({sources}).": "Este historial empieza el {date} ({sources}).",
+  "Over the last 3 months, the world you spent the most time in is {world}: {hours} h over {visits} visits.": "En los últimos 3 meses, el mundo donde pasaste más tiempo es {world}: {hours} h en {visits} visitas.",
+  "Over the last 3 months, the world you visited most is {world} ({visits} visits).": "En los últimos 3 meses, el mundo que más visitaste es {world} ({visits} visitas).",
+  "Nothing is logged on this computer for the last 3 months yet.": "Todavía no hay nada registrado en este ordenador de los últimos 3 meses.",
+  "The one you visited most is {world} ({visits} visits).": "El que más visitaste es {world} ({visits} visitas).",
+  "In your favourites: {worlds}.": "En tus favoritos: {worlds}.",
+  "No VRChat visit is logged on this computer for the last 7 days.": "No hay ninguna visita de VRChat registrada en este ordenador en los últimos 7 días.",
+  "In the last 7 days you played {hours} h, over {visits} visits.": "En los últimos 7 días jugaste {hours} h, en {visits} visitas.",
+  "{count} of them have no known length and are not counted.": "{count} de ellas no tienen una duración conocida y no se cuentan.",
+  "No time with other people is logged on this computer for the last 3 months.": "No hay tiempo con otras personas registrado en este ordenador en los últimos 3 meses.",
+  "{name} ({hours} h)": "{name} ({hours} h)",
+  "Over the last 3 months you spent the most time with: {people}.": "En los últimos 3 meses pasaste más tiempo con: {people}."
 }

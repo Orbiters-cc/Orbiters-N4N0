@@ -92,8 +92,8 @@ fn menu_press_compatible(shown: &orbiters_n4n0_core::menu::Menu, live: &orbiters
 fn commits_on_release(action: Action) -> bool {
     matches!(
         action,
-        Action::ShareTo(_) | Action::SharePublic(_) | Action::ShareConfirm(_) | Action::ShareCancelConfirm | Action::ShareDismiss(_)
-            | Action::ShareHere(_) | Action::ShareHereYes(_) | Action::ShareHereNo
+        Action::ShareTo(_) | Action::SharePublic(_) | Action::ShareConfirm(_) | Action::ShareCancelConfirm | Action::ShareDismiss(_) | Action::ShareWaitCancel(..)
+            | Action::ShareHere(_) | Action::ShareHereYes(_) | Action::ShareHereNo | Action::ShareHereClose(_)
             | Action::ChooserPerson(_) | Action::ChooserPage(_) | Action::ChooserSend(_) | Action::ChooserClose | Action::ChooserRetry
     )
 }
@@ -3743,9 +3743,11 @@ impl Panels {
                             self.backend.vrchat_cache(crate::controller::vrchat_cache::Ask::Measure);
                         }
                     }
+                    // Under way and still cancellable: this press cancels it (batch 1202).
+                    _ if snap.quit_all.state.can_cancel() => self.backend.cancel_quit(),
                     _ if second => self.backend.quit_everything(),
                     _ => {
-                        if !matches!(snap.quit_all.state, crate::controller::quit_all::State::ClosingVrchat | crate::controller::quit_all::State::ClosingSteamVr) {
+                        if !snap.quit_all.state.under_way() {
                             self.armed = Some((action, Instant::now()));
                         }
                     }
@@ -4352,7 +4354,7 @@ impl Panels {
                 self.cancel();
             }
             // Asked for, never by itself: it waits for VRChat to have put it on and for the kit to be seen (camera-core).
-            Action::ShareTo(id) | Action::SharePublic(id) | Action::ShareConfirm(id) | Action::ShareDismiss(id) | Action::ChooserSend(id)
+            Action::ShareTo(id) | Action::SharePublic(id) | Action::ShareConfirm(id) | Action::ShareDismiss(id) | Action::ChooserSend(id) | Action::ShareWaitCancel(id, _)
                 if snap.explorer.offer.as_ref().is_none_or(|o| o.id != id) => {}
             Action::ShareTo(id) => {
                 if self.facts.desktop {
@@ -4397,12 +4399,23 @@ impl Panels {
                 }
                 self.share_here_dirty();
             }
+            Action::ShareHereClose(id) => {
+                self.share_asking = None;
+                if let Some(here) = snap.explorer.share_here.as_ref().filter(|h| crate::controller::explorer::offer_id(&h.key) == id) {
+                    self.backend.explorer(crate::controller::explorer::Command::ShareHereDismiss { key: here.key.clone() });
+                }
+                self.share_here_dirty();
+            }
             Action::ShareHereNo => {
                 self.share_asking = None;
                 self.share_here_dirty();
             }
             Action::ShareCancelConfirm => {
                 self.share.confirming = None;
+                self.camera_dirty();
+            }
+            Action::ShareWaitCancel(id, public) => {
+                self.backend.explorer(crate::controller::explorer::Command::ShareCancel { offer: id, public });
                 self.camera_dirty();
             }
             Action::ShareDismiss(id) => {

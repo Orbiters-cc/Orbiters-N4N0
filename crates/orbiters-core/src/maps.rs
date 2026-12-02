@@ -334,6 +334,8 @@ pub enum FoundBy {
     Vrchat,
     #[default]
     Orbiters,
+    /// VRC Search's VibeDive, through Orbiters (worlds like a world).
+    VrcSearch,
 }
 
 /// A world of a [`WorldList`], with what Orbiters knows of it when Orbiters answered (VRChat's answer knows none).
@@ -349,6 +351,9 @@ pub struct FoundWorld {
     /// Orbiters has a 3D preview of it.
     #[serde(default)]
     pub preview: bool,
+    /// What VRC Search adds (themes, languages, its numbers), through Orbiters, when it was had (batch 1202 round 2).
+    #[serde(default)]
+    pub vrc_search: Option<crate::vrc_search::WorldData>,
 }
 
 /// A page of a [`WorldList`].
@@ -385,7 +390,7 @@ pub fn parse_found(json: &str) -> anyhow::Result<FoundWorlds> {
             let world: World = serde_json::from_value(item.clone()).ok()?;
             crate::vrchat_log::is_world_id(&world.world_id).then_some(())?;
             let pictures = item.get("pictures").and_then(|p| p.as_f64()).filter(|n| n.is_finite() && *n >= 0.0).map_or(0, |n| n as usize);
-            Some(FoundWorld { world, occupants: None, pictures, preview: item.get("preview").is_some_and(|p| p.is_object()) })
+            Some(FoundWorld { world, occupants: None, pictures, preview: item.get("preview").is_some_and(|p| p.is_object()), vrc_search: None })
         })
         .collect();
     Ok(FoundWorlds { items, more: v.get("hasMore").and_then(|m| m.as_bool()).unwrap_or(false), source: FoundBy::Orbiters })

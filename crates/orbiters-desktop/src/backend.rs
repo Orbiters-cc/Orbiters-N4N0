@@ -213,6 +213,8 @@ pub trait Backend: Send + Sync {
     fn move_pictures(&self, _destination: std::path::PathBuf) {}
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR (controller/quit_all.rs).
     fn quit_everything(&self) {}
+    /// Cancels the quit under way while it still can be (the tile again, the headset's menu button).
+    fn cancel_quit(&self) {}
     /// Social: an instances history asked for, or put away (controller/social.rs).
     fn social(&self, _command: controller::social::Command) {}
     /// My devices: rename, approve, remove, start over (controller/devices.rs).
@@ -549,6 +551,9 @@ impl Backend for Remote {
     fn quit_everything(&self) {
         self.0.send(&ToService::QuitEverything);
     }
+    fn cancel_quit(&self) {
+        self.0.send(&ToService::CancelQuit);
+    }
     fn social(&self, command: controller::social::Command) {
         self.0.send(&ToService::Social { command });
     }
@@ -823,6 +828,9 @@ impl Backend for Local {
     }
     fn quit_everything(&self) {
         self.ctl.quit_everything();
+    }
+    fn cancel_quit(&self) {
+        self.ctl.cancel_quit();
     }
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.ctl.friend_watch_command(command);

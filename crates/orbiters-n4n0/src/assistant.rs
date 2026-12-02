@@ -233,7 +233,7 @@ fn list_of(intent: &Intent) -> Option<&'static str> {
     Some(match intent {
         Intent::YoutubeSearch { .. } | Intent::YoutubeWatch { .. } | Intent::YoutubeCopy { .. } | Intent::YoutubeDrop { .. } => "youtube",
         Intent::VideoHistory | Intent::HistoryCopy { .. } | Intent::HistoryDrop { .. } => "video_history",
-        Intent::WorldSearch { .. } | Intent::WorldPage { index: Some(_) } | Intent::GoToWorld { .. } | Intent::CopyWorldName { index: Some(_) } => "worlds",
+        Intent::WorldSearch { .. } | Intent::WorldsLike { .. } | Intent::WorldPage { index: Some(_) } | Intent::GoToWorld { .. } | Intent::CopyWorldName { index: Some(_) } => "worlds",
         Intent::Places | Intent::Play { index: Some(_), .. } => "places",
         // The last session's instances are a list of instances too ("go back to the second one").
         Intent::Instances | Intent::LastSession | Intent::InviteMe { .. } | Intent::GoToInstance { .. } => "instances",
@@ -254,6 +254,7 @@ fn index_of(intent: &Intent) -> Option<usize> {
         | Intent::GoToInstance { index }
         | Intent::AcceptInvite { index }
         | Intent::WorldPage { index: Some(index) }
+        | Intent::WorldsLike { index: Some(index), .. }
         | Intent::GoToWorld { index }
         | Intent::CopyWorldName { index: Some(index) }
         | Intent::Play { index: Some(index), .. }
@@ -479,6 +480,8 @@ impl Fence<'_> {
             }
             // Sent from the VRChat account connected now, or not at all.
             Intent::InviteMe { .. } => t.app = json!({ "vrchat": self.host.invite_account() }),
+            // Worlds like the one the owner is in, when no world of a list is named.
+            Intent::WorldsLike { index: None, .. } => t.app = json!({ "world": self.host.world().world_id }),
             Intent::Call { friend } => {
                 let calls = self.host.calls();
                 let (id, full) = pick_person(friend, calls.contacts.iter().map(|c| (c.id.as_str(), c.name.as_str())))?;
@@ -1045,17 +1048,33 @@ impl Fence<'_> {
                 let note = format!("The owner asked {quoted}; Orbiters - N4N0 answered it itself from VRChat's log: {english}"); // i18n: not shown
                 (words(false), words(true), note, refs, if name.is_some() { context::Taint::Others } else { context::Taint::None })
             }
+            // The owner's own history (batch 1201 A3), from this computer's records: what the data shows, and from when.
+            Question::FavoriteWorld | Question::PlayedThisWeek | Question::TopPeople => {
+                let (ask, days) = match question {
+                    Question::FavoriteWorld => (intents::HistoryAsk::TopWorlds, 90),
+                    Question::PlayedThisWeek => (intents::HistoryAsk::PlayTime, 7),
+                    _ => (intents::HistoryAsk::TopPeople, 90),
+                };
+                let value = self.host.assistant_intent(&Intent::MyHistory { ask, days: Some(days), subject: None }, None, &Value::Null).unwrap_or(Value::Null);
+                let say = || history_words(question, &value);
+                let answer = say();
+                let english = orbiters_i18n::in_language(orbiters_i18n::Language::En, say);
+                let note = format!("The owner asked {quoted}; Orbiters - N4N0 answered it itself from the history on this computer: {english}"); // i18n: not shown
+                // The panel never shows it (owner-only below): its line is the neutral one.
+                (answer, String::new(), note, Vec::new(), context::Taint::Others)
+            }
         };
         // Who may read it (A01): the friends list is the owner's alone, whatever the avatar's panel would show of it.
         let audience = match question {
-            Question::WhoIsOnline => crate::runtime::Audience::Owner,
             Question::WhereAmI => crate::runtime::Audience::Anyone,
+            // Friends, places and time of the owner's own: theirs alone.
+            Question::WhoIsOnline | Question::FavoriteWorld | Question::PlayedThisWeek | Question::TopPeople => crate::runtime::Audience::Owner,
         };
         let mut rt = self.n4n0.locked();
         // A conversation that already named something of the owner's keeps its answers off the avatar (A01).
         let audience = if rt.assistant.private_said { crate::runtime::Audience::Owner } else { audience };
         rt.answer_line(answer, refs);
-        rt.show_answer(&panel, audience);
+        rt.show_answer(if panel.is_empty() { "-" } else { &panel }, audience);
         if audience == crate::runtime::Audience::Owner {
             rt.assistant.private_said = true;
         }
@@ -1065,10 +1084,12 @@ impl Fence<'_> {
             match question {
                 Question::WhoIsOnline => "friends_online",
                 Question::WhereAmI => "where_am_i",
+                _ => "my_history",
             },
             match question {
                 Question::WhoIsOnline => Intent::FriendsOnline.says(),
                 Question::WhereAmI => Intent::WhereAmI.says(),
+                _ => Intent::MyHistory { ask: intents::HistoryAsk::TopWorlds, days: None, subject: None }.says(),
             },
             Risk::Act,
             Outcome::Done,
@@ -1166,6 +1187,89 @@ impl Fence<'_> {
     }
 }
 
+/// A proper name of a history's source.
+fn source_name(key: &str) -> &'static str {
+    match key {
+        "vrcx" => "VRCX",                     // i18n: not shown (a program's name)
+        "vrcnext" => "VRCNext",               // i18n: not shown (a program's name)
+        "vrchat" => "VRChat",                 // i18n: not shown (a program's name)
+        _ => "Orbiters - N4N0",               // i18n: not shown (a program's name)
+    }
+}
+
+/// From when the history knows, and from where (batch 1201 A3): "This history goes back to 2026-06-02 (VRCX, VRCNext)."
+fn since_words(value: &Value) -> Option<String> {
+    let sources = value.get("sources").and_then(Value::as_array)?;
+    let from = sources.iter().filter_map(|s| s.get("from").and_then(Value::as_str)).min()?;
+    let names: Vec<&str> = sources.iter().filter_map(|s| s.get("source").and_then(Value::as_str)).map(source_name).collect();
+    Some(tr!("This history goes back to {date} ({sources}).", date = from, sources = names.join(", ")))
+}
+
+/// N4N0's own answer to a history question from `my_history`'s value (batch 1201 A3), in the person's language.
+pub(crate) fn history_words(question: intents::quick::Question, value: &Value) -> String {
+    use intents::quick::Question;
+    let str_of = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let hours = |v: &Value| v.get("hours").and_then(Value::as_f64).map_or_else(String::new, |h| format!("{h}"));
+    let mut parts: Vec<String> = Vec::new();
+    match question {
+        Question::FavoriteWorld => {
+            let worlds = value.get("worlds").and_then(Value::as_array).cloned().unwrap_or_default();
+            match worlds.first().filter(|w| w.get("hours").and_then(Value::as_f64).unwrap_or(0.0) > 0.0) {
+                Some(w) => parts.push(tr!("Over the last 3 months, the world you spent the most time in is {world}: {hours} h over {visits} visits.", world = str_of(w, "world"), hours = hours(w), visits = w.get("visits").and_then(Value::as_u64).unwrap_or(0))),
+                None => match worlds.first() {
+                    Some(w) => parts.push(tr!("Over the last 3 months, the world you visited most is {world} ({visits} visits).", world = str_of(w, "world"), visits = w.get("visits").and_then(Value::as_u64).unwrap_or(0))),
+                    None => parts.push(tr("Nothing is logged on this computer for the last 3 months yet.").to_string()),
+                },
+            }
+            if let Some(v) = value.get("most_visited").filter(|v| v.is_object()) {
+                parts.push(tr!("The one you visited most is {world} ({visits} visits).", world = str_of(v, "world"), visits = v.get("visits").and_then(Value::as_u64).unwrap_or(0)));
+            }
+            let mut favorites: Vec<String> = Vec::new();
+            for key in ["vrchat_favorites", "local_favorites"] {
+                for f in value.get(key).and_then(Value::as_array).into_iter().flatten() {
+                    let name = str_of(f, "world");
+                    if !name.is_empty() && !favorites.contains(&name) {
+                        favorites.push(name);
+                    }
+                }
+            }
+            if !favorites.is_empty() {
+                let more = favorites.len().saturating_sub(3);
+                let mut shown: Vec<String> = favorites.into_iter().take(3).collect();
+                if more > 0 {
+                    shown.push(tr!("{count} more", count = more));
+                }
+                parts.push(tr!("In your favourites: {worlds}.", worlds = shown.join(", ")));
+            }
+        }
+        Question::PlayedThisWeek => {
+            let visits = value.get("visits").and_then(Value::as_u64).unwrap_or(0);
+            if visits == 0 {
+                parts.push(tr("No VRChat visit is logged on this computer for the last 7 days.").to_string());
+            } else {
+                parts.push(tr!("In the last 7 days you played {hours} h, over {visits} visits.", hours = hours(value), visits = visits));
+                let unknown = value.get("visits_without_length").and_then(Value::as_u64).unwrap_or(0);
+                if unknown > 0 {
+                    parts.push(tr!("{count} of them have no known length and are not counted.", count = unknown));
+                }
+            }
+        }
+        _ => {
+            let people = value.get("people").and_then(Value::as_array).cloned().unwrap_or_default();
+            if people.is_empty() {
+                parts.push(tr("No time with other people is logged on this computer for the last 3 months.").to_string());
+            } else {
+                let listed: Vec<String> = people.iter().take(5).map(|p| tr!("{name} ({hours} h)", name = str_of(p, "name"), hours = hours(p))).collect();
+                parts.push(tr!("Over the last 3 months you spent the most time with: {people}.", people = listed.join(", ")));
+            }
+        }
+    }
+    if let Some(since) = since_words(value) {
+        parts.push(since);
+    }
+    parts.join(" ")
+}
+
 /// Names listed in a local "who is online" answer at most, per section; the rest is counted.
 const LOCAL_NAMES: usize = 12;
 
@@ -1257,5 +1361,39 @@ mod local_answer_tests {
         let nobody = json!({ "in_game_count": 0, "on_website_count": 0, "offline_count": 193, "friends": [] });
         let (answer, _, _) = orbiters_i18n::in_language(orbiters_i18n::Language::En, || who_is_online_words(&nobody));
         assert_eq!(answer, "Your friends list shows nobody in the game.");
+    }
+}
+
+#[cfg(test)]
+mod history_answer_tests {
+    use super::*;
+    use intents::quick::Question;
+
+    /// Batch 1201 A3: "what's my favourite map?" answered from the history: the most time, the most visits, the favourites,
+    /// and from when it knows; nothing logged said as such.
+    #[test]
+    fn the_favourite_map_is_said_from_what_the_history_shows() {
+        let value = json!({
+            "worlds": [{ "world": "Midnight Rooftop", "hours": 14.0, "visits": 9 }, { "world": "Moon Garden", "hours": 3.5, "visits": 12 }],
+            "most_visited": { "world": "Moon Garden", "visits": 12 },
+            "vrchat_favorites": [{ "world": "Sky Lounge", "list": "Chill" }],
+            "local_favorites": [{ "world": "Midnight Rooftop", "list": "Best", "app": "vrcnext" }],
+            "sources": [{ "source": "vrcx", "from": "2026-03-04", "to": "2026-12-01" }, { "source": "orbiters_n4n0", "from": "2026-10-20", "to": "2026-12-02" }],
+        });
+        let said = orbiters_i18n::in_language(orbiters_i18n::Language::En, || history_words(Question::FavoriteWorld, &value));
+        assert_eq!(
+            said,
+            "Over the last 3 months, the world you spent the most time in is Midnight Rooftop: 14 h over 9 visits. The one you visited most is Moon Garden (12 visits). In your favourites: Sky Lounge, Midnight Rooftop. This history goes back to 2026-03-04 (VRCX, Orbiters - N4N0)."
+        );
+        let nothing = orbiters_i18n::in_language(orbiters_i18n::Language::En, || history_words(Question::FavoriteWorld, &json!({ "worlds": [], "sources": [] })));
+        assert_eq!(nothing, "Nothing is logged on this computer for the last 3 months yet.");
+        let week = json!({ "hours": 6.5, "visits": 11, "visits_without_length": 2, "sources": [{ "source": "orbiters_n4n0", "from": "2026-11-01" }] });
+        let said = orbiters_i18n::in_language(orbiters_i18n::Language::En, || history_words(Question::PlayedThisWeek, &week));
+        assert!(said.starts_with("In the last 7 days you played 6.5 h, over 11 visits. 2 of them have no known length"), "{said}");
+        // In each language, a sentence of its own (the catalog has them all: orbiters-i18n's test).
+        for language in [orbiters_i18n::Language::Fr, orbiters_i18n::Language::Es, orbiters_i18n::Language::Ja] {
+            let said = orbiters_i18n::in_language(language, || history_words(Question::FavoriteWorld, &value));
+            assert!(said.contains("Midnight Rooftop") && !said.starts_with("Over the last"), "{language:?}: {said}");
+        }
     }
 }

@@ -244,6 +244,8 @@ mod tests {
             until_ms: u64::MAX,
             public: Default::default(),
             people: Default::default(),
+            stage: Default::default(),
+            fresh: false,
         };
         snap.explorer.offer = Some(offer(1));
         let mut s = CameraShare { confirming: Some(1), chooser: Some(Chooser::with(1, Vec::new())) };

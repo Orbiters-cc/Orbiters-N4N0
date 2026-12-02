@@ -750,6 +750,7 @@ impl Service {
             ToService::QuickClean { ask } => ctl.quick_clean(ask),
             ToService::MovePictures { destination } => ctl.move_pictures(destination),
             ToService::QuitEverything => ctl.quit_everything(),
+            ToService::CancelQuit => ctl.cancel_quit(),
             ToService::Social { command } => ctl.social_command(command),
             ToService::Devices { command } => ctl.devices_command(command),
             ToService::OscReconnect => ctl.osc_rediscover(),

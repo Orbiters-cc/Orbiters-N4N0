@@ -2142,6 +2142,8 @@ impl Controller {
                     messages.push((format!("{PARAMETERS_PREFIX}{name}"), vec![value]));
                 }
                 OscEvent::AvatarChanged { id } => {
+                    // Public Avatars' "You wore": N4N0's own record of the avatars worn (batch 1201 E).
+                    public_avatars::remember_worn(&id);
                     self.world_anchor_avatar_changed();
                     self.invalidate_kit(Some(id.clone()));
                     invalidated = Some(id.clone());

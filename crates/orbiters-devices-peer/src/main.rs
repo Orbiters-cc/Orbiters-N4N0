@@ -597,7 +597,7 @@ impl Peer {
             "alert" => {
                 let friend = arg(1)?;
                 let source = format!("usr_test|{friend}|{now}");
-                e.write(&Engine::op_id(), "alert", &source, json!({ "account": "usr_test", "friend": friend, "name": friend, "made_at": now }), false, LONG_TTL, now).map_err(fail)?
+                e.write(&Engine::op_id(), "alert", &source, json!({ "id": 0, "account": "usr_test", "friend": friend, "name": friend, "when": "online", "every": true, "made_at": now, "armed": true }), false, LONG_TTL, now).map_err(fail)?
             }
             "alert-stop" => e.write(&Engine::op_id(), "alert", &arg(1)?, json!({}), true, LONG_TTL, now).map_err(fail)?,
             "items" => {

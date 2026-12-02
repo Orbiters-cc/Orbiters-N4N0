@@ -60,6 +60,9 @@ fn friend_alerts(ui: &mut Ui, cx: &Cx) {
         }
         let how = if shown.is_none() {
             tr("Friend alerts watch your VRChat friends list: sign in to VRChat in Settings.")
+        } else if crate::system_notice::here() && cfg!(target_os = "macos") {
+            // A Mac (batch 1201 C): Notification Center, and no VR overlay there.
+            tr("N4N0 tells you with a notification of macOS, in its Notification Center.")
         } else if crate::system_notice::here() {
             tr("N4N0 tells you with a Windows notification, and in the headset while the VR overlay runs.")
         } else {

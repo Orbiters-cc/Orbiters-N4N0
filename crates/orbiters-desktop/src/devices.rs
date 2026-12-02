@@ -384,7 +384,25 @@ pub fn name_of(chosen: &str) -> String {
     if !chosen.is_empty() {
         return chosen.chars().take(64).collect();
     }
-    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).ok().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| tr("This computer").to_string()).chars().take(64).collect() // i18n: not shown (variable names)
+    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).ok().or_else(computer_name).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| tr("This computer").to_string()).chars().take(64).collect() // i18n: not shown (variable names)
+}
+
+/// A Mac's own name for itself (System Settings › General › Sharing, "Computer name"): a Mac has no `COMPUTERNAME`, and a
+/// program started from Finder no `HOSTNAME`, so every Mac was "This computer" (Mac pass 2026-12-02). Asked once.
+#[cfg(target_os = "macos")]
+fn computer_name() -> Option<String> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let out = std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+        let name = String::from_utf8(out.stdout).ok()?.trim().to_string();
+        (out.status.success() && !name.is_empty()).then_some(name)
+    })
+    .clone()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn computer_name() -> Option<String> {
+    None
 }
 
 /// A platform as people say it.
@@ -402,4 +420,16 @@ pub fn platform_name(platform: &str) -> String {
 /// "482913" as "482 913".
 pub fn spaced(code: &str) -> String {
     format!("{} {}", code.get(..3).unwrap_or(""), code.get(3..).unwrap_or(""))
+}
+
+#[cfg(test)]
+mod name_tests {
+    /// Mac pass (2026-12-02): a chosen name wins; with none, a Mac goes by its own computer name, never "This computer" (a Mac
+    /// has no `COMPUTERNAME`, and the app started from Finder no `HOSTNAME`).
+    #[test]
+    fn a_device_goes_by_its_chosen_name_else_the_computer_s() {
+        assert_eq!(super::name_of("  Studio  "), "Studio");
+        #[cfg(target_os = "macos")]
+        assert!(super::computer_name().is_some_and(|n| !n.trim().is_empty()), "a Mac always has a computer name");
+    }
 }

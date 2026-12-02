@@ -139,5 +139,11 @@
   "{name} was not joined: VRChat did not start, or closed too soon.": "{name}に参加しませんでした。VRChatが起動しなかったか、その前に終了しました。",
   "{name} was not joined: {reason}": "{name}に参加しませんでした。{reason}",
   "{name} was not joined: another VRChat start came in its place.": "{name}に参加しませんでした。代わりに別のVRChatが起動しました。",
-  "× takes it off this list: VRChat keeps its sign-in.": "×でこの一覧から外します。VRChatのサインインはそのままです。"
+  "× takes it off this list: VRChat keeps its sign-in.": "×でこの一覧から外します。VRChatのサインインはそのままです。",
+  "VRChat is opening its first world: joining {name} as soon as it is in…": "VRChatが最初のワールドを開いています。入り次第、{name}に参加します…",
+  "Joining {name}…": "{name}に参加しています…",
+  "{name} was not joined: VRChat went to {other} instead.": "{name}に参加できませんでした：VRChatは代わりに{other}へ移動しました。",
+  "{name} was not joined: VRChat ignored it while it was loading a world. Press Try again.": "{name}に参加できませんでした：ワールドの読み込み中だったため、VRChatが無視しました。「もう一度試す」を押してください。",
+  "{name} was not joined: VRChat could not open this instance ({reason}). It may have closed, be full or need an invite.": "{name}に参加できませんでした：VRChatがこのインスタンスを開けませんでした（{reason}）。閉じたか、満員か、招待が必要な可能性があります。",
+  "{name} was not joined: VRChat did not go there. The instance may have closed or be full, or VRChat may be asking you to confirm.": "{name}に参加できませんでした：VRChatがそこへ移動しませんでした。インスタンスが閉じたか満員か、VRChatが確認を求めている可能性があります。"
 }

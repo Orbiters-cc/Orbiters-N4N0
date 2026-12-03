@@ -120,6 +120,8 @@
   N4N0 page's Footprint shows private working sets of the service and its children; a change to the window's pages, GPU
   set-up or caches is checked with `--gpu-bench tour --budget-mb 300` on a release build (memory a page took must come back),
   the overlay's with `--overlay-soak ... --growth-budget-mb` (round 2: one D3D11 device for every eye reader, never a device per use).
+  A model holds memory only while it is used (batch 1202): the translator gives its ~1 GB of scratch back 2 s after the last
+  line (`Translator::rest`, checked by `examples/translate_memory --max-mb 1300`), the speech model goes after 5 idle minutes.
   `vendor/egui-wgpu` is egui-wgpu with one change of ours (its `ORBITERS.md`): keep it when egui is updated.
 - **The SteamVR test sandbox is one shared, long-lived session** (`tools/vr-sandbox`, `docs/vr-sandbox.md`): take a
   turn with `python tools/vr-sandbox/sandbox.py acquire --owner <your stream> --app <your exe>`, use the VRChat that

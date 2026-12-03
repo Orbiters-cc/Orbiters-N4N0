@@ -455,6 +455,11 @@ pub enum Action {
     AcceptInviteOn { invite: String, mode: LaunchMode, profile: u32 },
     /// Hide an invite / request / boop here (and mark it seen at VRChat when signed in).
     Dismiss { id: String },
+    /// Home's "Dismiss all" over the boops received (batch 1203): each of these boops put away here, as its own cross would (nothing
+    /// is sent to VRChat for a boop). Invite requests are not among them: theirs is hidden at VRChat, which no Undo takes back.
+    DismissBoops { ids: Vec<String> },
+    /// Its Undo, for a few seconds after: those boops back on the list, no longer put away.
+    UndoDismiss { ids: Vec<String> },
     RequestInvite { to: String },
     /// Boop; `emoji` from [`LauncherState::boop_emojis`], `None` for a plain boop.
     Boop { to: String, emoji: Option<String> },

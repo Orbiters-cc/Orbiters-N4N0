@@ -551,6 +551,10 @@ fn integrate(dir: &Path, record: &InstallRecord, previous: Option<&InstallRecord
 
 /// Updates the install in `dir` to the payload, keeping its options and channel.
 pub fn update(bytes: &[u8], dir: &Path, progress: &Progress, silent: bool) -> anyhow::Result<InstallRecord> {
+    update_with(bytes, dir, progress, silent, &Windows)
+}
+
+fn update_with(bytes: &[u8], dir: &Path, progress: &Progress, silent: bool, windows: &dyn Surroundings) -> anyhow::Result<InstallRecord> {
     let record = InstallRecord::load(dir).map_err(|e| crate::swap::unreadable(&dir.join(RECORD_FILE), e))?.with_context(|| tr!("Orbiters - N4N0 is not installed in {folder}.", folder = dir.display()))?;
     let options = Options {
         dir: dir.to_path_buf(),
@@ -560,7 +564,7 @@ pub fn update(bytes: &[u8], dir: &Path, progress: &Progress, silent: bool) -> an
         channel: record.channel,
         channel_chosen: record.channel_chosen,
     };
-    install(bytes, &options, progress, silent, false)?;
+    install_with(bytes, &options, progress, silent, false, windows)?;
     InstallRecord::load(dir).map_err(|e| crate::swap::unreadable(&dir.join(RECORD_FILE), e))?.with_context(|| tr("The install record is missing after the update."))
 }
 
@@ -1096,6 +1100,39 @@ pub(crate) mod tests {
 
     pub(crate) fn options(dir: &Path) -> Options {
         Options { dir: dir.to_path_buf(), desktop_shortcut: false, start_with_windows: false, start_with_steamvr: false, channel: STABLE.into(), channel_chosen: false }
+    }
+
+    /// The owner, 2026-12-03: nobody who has any build installed does anything by hand. Every earlier setup's record
+    /// (0.2.0 .. 0.3.13-dev.68: no channel choice, no manifest, some without the SteamVR start; the round-1 nightlies':
+    /// both) is updated in place by this setup, run as all those apps run it (`--update --dir <install> --relaunch`):
+    /// its options and channel kept, the person's files in the folder kept.
+    #[test]
+    fn an_install_of_any_earlier_version_updates_in_place() {
+        let earlier = [
+            ("0.2.0 .. 0.3.13-dev.68", r#""channel":"stable","files":["APP"],"desktop_shortcut":true,"start_with_windows":true,"start_with_steamvr":true,"installed":"2026-11-30T12:00:00Z""#),
+            ("before the SteamVR start", r#""channel":"stable","files":["APP"],"desktop_shortcut":false,"start_with_windows":true,"installed":"2026-10-01T12:00:00Z""#),
+            ("0.3.13-nightly.69 .. 71", r#""channel":"nightly","channel_chosen":true,"files":["APP"],"desktop_shortcut":true,"start_with_windows":false,"start_with_steamvr":false,"installed":"2026-12-03T12:00:00Z","made":[],"app_cleanup":true"#),
+        ];
+        for (which, fields) in earlier {
+            let dir = scratch("earlier-version");
+            let json = format!(r#"{{"product":"{PRODUCT}","version":"0.3.12",{}}}"#, fields.replace("APP", APP_EXE));
+            let before: InstallRecord = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{which}: {e}"));
+            std::fs::write(dir.join(RECORD_FILE), &json).unwrap();
+            std::fs::write(dir.join(APP_EXE), "earlier").unwrap();
+            std::fs::write(dir.join("the persons notes.txt"), "mine").unwrap();
+            let args = crate::Args::parse(["--update", "--dir", &dir.display().to_string(), "--relaunch"].map(String::from));
+            assert!(args.mode == crate::Mode::Update && args.relaunch && args.dir.as_deref() == Some(dir.as_path()), "{which}: the command line its app runs");
+            let after = update_with(&one_program("0.3.13", "the bridge"), &dir, &Progress::default(), true, &Quiet).unwrap_or_else(|e| panic!("{which}: {e:#}"));
+            assert_eq!(after.version, "0.3.13", "{which}");
+            assert_eq!(std::fs::read_to_string(dir.join(APP_EXE)).unwrap(), "the bridge", "{which}");
+            assert_eq!(std::fs::read_to_string(dir.join("the persons notes.txt")).unwrap(), "mine", "{which}");
+            assert_eq!(
+                (after.channel.as_str(), after.channel_chosen, after.desktop_shortcut, after.start_with_windows, after.start_with_steamvr),
+                (before.channel.as_str(), before.channel_chosen, before.desktop_shortcut, before.start_with_windows, before.start_with_steamvr),
+                "{which}: its options and channel"
+            );
+            remove_tree(&dir);
+        }
     }
 
     /// V2-1: an install folder deep enough that its markers' paths pass Windows' 260 characters installs and updates, as every

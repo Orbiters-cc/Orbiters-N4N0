@@ -1,0 +1,241 @@
+{
+  "sessions_dir": "C:\\Users\\Enzo\\Documents\\Orbiters\\Sessions",
+  "raw_captures_dir": "C:\\Users\\Enzo\\Documents\\Orbiters\\Raw captures",
+  "capture_mode": "record_only",
+  "storage_quality": "high",
+  "spout_sender": "",
+  "keyframes": {
+    "min_translation": 0.3,
+    "min_rotation_deg": 15.0,
+    "max_interval_s": 2.0
+  },
+  "storage_limit_gb": 200.0,
+  "vrchat_pictures_mb": 256,
+  "osc": {
+    "enabled": true,
+    "vrchat_port": 9000,
+    "record_parameters": true,
+    "drive_camera": true,
+    "remote": {
+      "typed": null,
+      "name": "",
+      "ip": null
+    }
+  },
+  "performance": {
+    "record_mic": false,
+    "mic_device": "",
+    "record_game_audio": false,
+    "record_tracking": true,
+    "tracking_rate_hz": 90.0
+  },
+  "split_on_world_change": true,
+  "consent_acknowledged": false,
+  "reduce_motion": false,
+  "appearance": {
+    "version": 1,
+    "tint": "zinc",
+    "accent": [
+      0,
+      218,
+      109
+    ],
+    "font": "",
+    "size": "default",
+    "background": "none",
+    "background_colors": "own",
+    "animate": true,
+    "animate_while_playing": false,
+    "picture": ""
+  },
+  "close_minimized_window": true,
+  "steamvr_overlay": true,
+  "n4n0": {
+    "enabled": true,
+    "assistant": true,
+    "wake_word": false,
+    "wake_words": [
+      "nano"
+    ],
+    "mute_while_talking": true,
+    "mic_device": "",
+    "text_step_ms": 300,
+    "afk_message_enabled": false,
+    "afk_message": "Away for a moment, back soon!",
+    "carry_parameters": [
+      "VRCEmote",
+      "Go/Stationary",
+      "Go/StandIdle",
+      "Go/CrouchIdle",
+      "Go/ProneIdle",
+      "Go/Float",
+      "Go/Height",
+      "Go/PuppetX",
+      "Go/PuppetY",
+      "Go/Horizon",
+      "Go/Locomotion",
+      "Go/PoseRadius",
+      "Go/PoseY"
+    ],
+    "pins": [],
+    "calls": false,
+    "direct_calls": false,
+    "menu": {
+      "button": true,
+      "wake_word": true,
+      "touch": true,
+      "keyboard": "auto",
+      "look": "modern",
+      "screen_size": "medium"
+    },
+    "controller_input": true
+  },
+  "world_performance": false,
+  "walk_boost": {
+    "enabled": false,
+    "strength": 0.5,
+    "hand": "left",
+    "follow": "head",
+    "through_driver": true
+  },
+  "booster": {
+    "level": "off",
+    "avatars_told": false
+  },
+  "photo_3d": "standard",
+  "photo_3d_mode": "people",
+  "photo_3d_timer": 0,
+  "reconstruct_while_playing": "graphics_card",
+  "window_gpu": "graphics_card",
+  "view_gpu": "while_playing",
+  "startup": {
+    "steamvr": false,
+    "steamvr_pending": false
+  },
+  "development": false,
+  "tracking": {
+    "enabled": false,
+    "ms": [
+      0,
+      42,
+      78
+    ]
+  },
+  "rig_views": "every_3s",
+  "coverage_overlay": "left_hand",
+  "floating": {
+    "watch": true,
+    "watch_hand": "left",
+    "placement": null,
+    "width_m": 0.8
+  },
+  "explorer": {
+    "world_notices": true,
+    "public_confirmed": false
+  },
+  "language": null,
+  "language_unsent": false,
+  "orbit": {
+    "display": "avatar_screen",
+    "wheel": true,
+    "quick_menu": true,
+    "camera_tiles": true,
+    "camera_pattern": false,
+    "immersive_turn": true,
+    "vr_size": 1.0,
+    "vr_motion": "springy",
+    "vr_smoothing_quick_menu_ms": 35.0,
+    "vr_smoothing_wheel_ms": 20.0,
+    "vr_wheel_hold_ms": 240,
+    "vr_wheel_hold_default": 240,
+    "layout": "wing",
+    "theme": "modern",
+    "accent": [
+      0,
+      218,
+      109
+    ],
+    "accent_own": false,
+    "retro_color": [
+      43,
+      227,
+      106
+    ],
+    "retro_pictures": false,
+    "keep_looks": false,
+    "wheel_pick": "both",
+    "wheel_rest_ms": 600,
+    "mac_mouse_and_camera": true
+  },
+  "dolly_streams": false,
+  "photos_layout": "rows",
+  "picture_folders": [],
+  "vr_audio": {
+    "output": null,
+    "input": null,
+    "restore": true
+  },
+  "experimental": {
+    "vrchat_bridge": false,
+    "vrchat_bridge_sessions": 0,
+    "vrchat_bridge_vr_sandbox": "",
+    "device_link": false,
+    "device_pictures": false,
+    "vrchat_devices": false
+  },
+  "translate": {
+    "enabled": false,
+    "target": null,
+    "provider": "this_computer",
+    "server": "",
+    "model": "",
+    "keep_english": true,
+    "orbiters_agreed": false,
+    "orbiters_agreed_window": false,
+    "window_on": false
+  },
+  "usage": {
+    "enabled": true,
+    "told": false,
+    "told_perf": false,
+    "told_account": false
+  },
+  "diagnostics": {
+    "enabled": true,
+    "told": false
+  },
+  "mismatch": {
+    "buttons": false,
+    "picture": false
+  },
+  "launch": {
+    "performance": true,
+    "process_priority": 1,
+    "main_thread_priority": 1,
+    "fps": 90,
+    "hw_video_decoding": true,
+    "small_window_in_vr": true,
+    "window_width": 100,
+    "window_height": 100,
+    "last_mode": "Vr",
+    "desktop_window": null,
+    "profiles": {},
+    "mac_render_percent": 45,
+    "mac_render_default": 45,
+    "options": []
+  },
+  "avatar_gun": {
+    "allow": "anyone",
+    "loaded": null,
+    "changed_once": false
+  },
+  "devices": {
+    "sync": false,
+    "name": "",
+    "keep_copies": false,
+    "hide_at_vrchat": false
+  },
+  "events": {
+    "sources_off": []
+  }
+}

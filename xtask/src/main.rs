@@ -19,6 +19,7 @@
 mod commit;
 mod dist;
 mod feed_policy;
+mod simulate;
 mod licenses;
 mod macos;
 mod pe;
@@ -64,8 +65,18 @@ cargo xtask <command>
   channels [--default <nightly|stable>] [--withdraw <version> [--back-to <version> --channel <name>]] [--restore <version>] [--to <folder>]
                                the feed's signed channel policy: the channel of installs that chose none, and the kill
                                switch (no install takes a withdrawn version; --back-to puts the good build's release file
-                               back; installs on the withdrawn one are offered it). Without options: what it says now
+                               back and names it, for this platform, as the build installs on the withdrawn one go back
+                               to; without it they wait for a fixed build). Each change raises its serial, below which
+                               no install goes. Without options: what it says now
   promote <nightly version>    checks a nightly may become the next stable (out on nightly, not withdrawn) and says how
+  old-installs --dev | --to <folder>
+                     Where the feed's stable.json names no stable version yet (the development feed: 0.3.13-dev.68), writes its
+                     newest nightly there too, signed for stable: builds from before channels read stable.json alone. Done by
+                     every nightly publish on such a feed; nothing once a stable version is there; never production.
+  simulate --running <version> [--channel <name>] [--format <n>] [--to <folder> | --dev]
+           [--staged <version> [--purpose update|rollback|stable]] [--expect <outcome>] [--expect-staged <installed|dropped>]
+                               what an install of that version would do with the feed (read-only, decided by the app's
+                               own functions, every file checked with the release key); --expect fails on another outcome
   check-dist [--channel <name>] [--keep <folder>]
                                checks target/dist/<version>/ as an installed app checks an update (the release file's
                                signature, the setup's size and SHA-256), then unpacks the setup's payload with the
@@ -421,6 +432,47 @@ fn value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }
 
+/// Refuses, before anything is read or written, an option `command` does not know, one given twice, and one of `valued`
+/// without its value (review CH-07: `--to` without its folder, or a misspelt one, must never fall back to production).
+/// `cargo xtask old-installs`: [`publish::carry_old_installs`] on the development feed or a folder, never production.
+fn old_installs(rest: &[String]) -> anyhow::Result<()> {
+    let config = Config::load()?;
+    let folder = match value(rest, "--to") {
+        Some(folder) => PathBuf::from(folder),
+        None if flag(rest, "--dev") => config.dev_feed()?.context("this computer has no development feed")?,
+        None => anyhow::bail!("old-installs --dev or --to <folder>: production's stable.json is the stable bridge's, never this"),
+    };
+    match publish::carry_old_installs(&folder.join(orbiters_update::PLATFORM_FOLDER), &private_key(&config)?)? {
+        Some(note) => println!("{note}"),
+        None => println!("Nothing to write in {}: its stable.json names a stable version, or nothing older than its nightly.", folder.display()),
+    }
+    Ok(())
+}
+
+const PUBLISH_FLAGS: &[&str] = &["--force", "--dev", "--nightly"];
+const PUBLISH_VALUED: &[&str] = &["--to", "--channel"];
+const CHANNELS_VALUED: &[&str] = &["--default", "--withdraw", "--restore", "--back-to", "--channel", "--to"];
+
+fn strict(args: &[String], flags: &[&str], valued: &[&str]) -> anyhow::Result<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if valued.contains(&a) {
+            let v = args.get(i + 1).filter(|v| !v.starts_with("--"));
+            anyhow::ensure!(v.is_some(), "{a} needs a value");
+            i += 1;
+        } else if a.starts_with("--") {
+            anyhow::ensure!(flags.contains(&a), "{a}: no such option here");
+        }
+        if a.starts_with("--") {
+            anyhow::ensure!(seen.insert(a), "{a} is given twice");
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Err(e) = run_command(&args) {
@@ -448,7 +500,7 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
     };
     match args.first().map(String::as_str) {
         Some("keygen") => keygen(&Config::load()?, flag(rest, "--force")),
-        Some("bump") if flag(rest, "--dev") || flag(rest, "--nightly") => bump(&next_dev_version(&release_version()?)?),
+        Some("bump") if flag(rest, "--dev") || flag(rest, "--nightly") => bump(&next_dev_version(&release_version()?, newest_stable().as_deref())?),
         Some("bump") => bump(rest.first().context("cargo xtask bump <version>")?),
         Some("dist") => {
             // On Windows and on a Mac alike, before a setting is read or a program built.
@@ -459,6 +511,7 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
             let source = commit::Source::any(root())?;
             make(&config, &source, flag(rest, "--unsigned"), &channel, notes()?, programs, profile).map(drop)
         }
+        Some("publish") if strict(rest, PUBLISH_FLAGS, PUBLISH_VALUED).is_err() => strict(rest, PUBLISH_FLAGS, PUBLISH_VALUED),
         Some("publish") if value(rest, "--to").is_some() => {
             publish::publish_to(&PathBuf::from(value(rest, "--to").unwrap_or_default()), &release_version()?, &channel, flag(rest, "--force"))
         }
@@ -471,7 +524,7 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
         Some("release") if flag(rest, "--nightly") => {
             release_nightly(&Config::load()?, notes()?, flag(rest, "--reuse-dist"), flag(rest, "--unsigned"), flag(rest, "--server-behind"))
         }
-        Some("channels") => feed_policy::run(
+        Some("channels") => strict(rest, &[], CHANNELS_VALUED).and_then(|()| feed_policy::run(
             &Config::load()?,
             &feed_policy::Asked {
                 default: value(rest, "--default"),
@@ -481,7 +534,9 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
                 channel: value(rest, "--channel"),
                 to: value(rest, "--to").map(PathBuf::from),
             },
-        ),
+        )),
+        Some("simulate") => strict(rest, simulate::FLAGS, simulate::VALUED).and_then(|()| simulate::run(rest)),
+        Some("old-installs") => strict(rest, &["--dev"], &["--to"]).and_then(|()| old_installs(rest)),
         Some("promote") => promote(rest.first().context("cargo xtask promote <nightly version>")?),
         Some("release") => release(&Config::load()?, &channel, notes()?, flag(rest, "--unsigned")),
         Some("github") => publish::github(&release_version()?, &notes()?, flag(rest, "--unsigned")),
@@ -535,6 +590,9 @@ fn keygen(config: &Config, force: bool) -> anyhow::Result<()> {
 fn bump(version: &str) -> anyhow::Result<()> {
     let version = version.trim_start_matches('v');
     anyhow::ensure!(orbiters_update::is_newer(version, &release_version()?), "{version} is not after the current version, {}", release_version()?);
+    if let (true, Some(stable)) = (orbiters_update::channels::is_nightly_version(version), newest_stable()) {
+        anyhow::ensure!(orbiters_update::is_newer(version, &stable), "{version} is not after the stable {stable}: no nightly install would take it (cargo xtask bump --nightly)");
+    }
     let config = root().join(".cargo").join("config.toml");
     std::fs::write(&config, with_release_version(&std::fs::read_to_string(&config)?, version)?)?;
     if is_development(version) {
@@ -584,7 +642,19 @@ fn release(config: &Config, channel: &str, notes: String, unsigned: bool) -> any
     publish::github(&version, &notes, unsigned)?;
     published.served()?;
     println!("\nOrbiters - N4N0 {version} is released on {channel} and GitHub ({}), from {}.", dist.display(), source.commit);
+    mirror_to_development(config, &version, channel);
     Ok(())
+}
+
+/// Production's releases go to the development environment's feed on this computer too, when it has one: installs
+/// switched to the development environment (the owner's) read only that feed, and would otherwise stay on its last
+/// build for ever (review CH-01: the stable bridge first of all). Its failure is said, not fatal: production has it.
+fn mirror_to_development(config: &Config, version: &str, channel: &str) {
+    println!("\n== The development environment's feed");
+    match publish::publish_dev(config, version, channel, false).and_then(|p| p.served()) {
+        Ok(()) => println!("{version} is on the development feed's {channel}.json too."),
+        Err(e) => println!("Not on the development feed ({e:#}): `cargo xtask publish --dev --channel {channel}` once its server runs."),
+    }
 }
 
 /// `cargo xtask check-dist`: what `dist` made, checked as the app checks an update before running it, and its payload
@@ -634,9 +704,40 @@ fn reusable(release: &orbiters_update::Release, commit: &str, notes: &str) -> an
     Ok(())
 }
 
-/// The next development build's version after `current`: `0.3.2-dev.1` after `0.3.1`, `0.3.2-dev.5` after
-/// `0.3.2-dev.4`.
-fn next_dev_version(current: &str) -> anyhow::Result<String> {
+/// The newest stable version released: the highest `desktop-vX.Y.Z` tag here or at origin (asked, when it answers).
+fn newest_stable() -> Option<String> {
+    let here = Command::new("git").current_dir(root()).args(["tag", "-l", "desktop-v*"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let origin = Command::new("git")
+        .current_dir(root())
+        .args(["ls-remote", "--tags", "origin", "desktop-v*"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    here.lines()
+        .chain(origin.lines())
+        .filter_map(|l| l.rsplit("desktop-v").next())
+        .map(|v| v.trim_end_matches("^{}").trim().to_string())
+        .filter(|v| orbiters_update::channels::is_stable_version(v))
+        .max_by(|a, b| semver::Version::parse(a).unwrap().cmp(&semver::Version::parse(b).unwrap()))
+}
+
+/// The next nightly build's version after `current`, above `stable` (the newest stable released): `0.3.2-nightly.1` after
+/// `0.3.1`, `0.3.2-nightly.5` after `0.3.2-nightly.4`; once a stable of that version or a later one exists, the patch
+/// after it, `.1` (0.3.14-nightly.1 once 0.3.13 is out: review CH-01, a nightly below the stable reaches no one).
+fn next_dev_version(current: &str, stable: Option<&str>) -> anyhow::Result<String> {
+    let next = next_after(current)?;
+    match stable.and_then(|s| semver::Version::parse(s).ok()) {
+        Some(stable) if !orbiters_update::is_newer(&next, &stable.to_string()) => {
+            let word = orbiters_update::channels::NIGHTLY_PRE;
+            Ok(format!("{}.{}.{}-{word}.1", stable.major, stable.minor, stable.patch + 1))
+        }
+        _ => Ok(next),
+    }
+}
+
+fn next_after(current: &str) -> anyhow::Result<String> {
     let mut v = semver::Version::parse(current).with_context(|| format!("{current} is not a version"))?;
     let pre = v.pre.as_str().to_string();
     let n = [orbiters_update::channels::NIGHTLY_PRE, orbiters_update::channels::DEV_PRE]
@@ -713,6 +814,10 @@ fn release_nightly(config: &Config, notes: String, reuse_dist: bool, unsigned: b
     println!("Releasing {version} on nightly from {}", source.named());
     source.may_tag(&tag)?;
     publish::ensure_newer(&version, channel)?;
+    // Above production's stable too, or no nightly install takes it (they read stable.json as well): review CH-01.
+    if let Some(stable) = publish::served_release(orbiters_update::STABLE)? {
+        anyhow::ensure!(orbiters_update::is_newer(&version, &stable.version), "{version} is not after the stable {} out: cargo xtask bump --nightly", stable.version);
+    }
     match publish::server_runs_main(config) {
         Ok(said) => println!("{said}"),
         Err(e) if server_behind => println!("Published although production's server may be behind (--server-behind): {e:#}"),
@@ -739,6 +844,7 @@ fn release_nightly(config: &Config, notes: String, reuse_dist: bool, unsigned: b
     publish::github(&version, &notes, unsigned)?;
     published.served()?;
     println!("\nOrbiters - N4N0 {version} is out on nightly ({}) and on GitHub's releases (a pre-release), from {}.", dist.display(), source.commit);
+    mirror_to_development(config, &version, channel);
     Ok(())
 }
 
@@ -749,7 +855,7 @@ fn release_nightly(config: &Config, notes: String, reuse_dist: bool, unsigned: b
 fn promote(nightly: &str) -> anyhow::Result<()> {
     anyhow::ensure!(orbiters_update::channels::is_nightly_version(nightly), "{nightly} is not a nightly version");
     let key = orbiters_update::public_key().context("no release key in this build")?;
-    let policy = orbiters_update::net::fetch_policy(&key)?;
+    let (policy, _) = orbiters_update::channels::continue_policy(None, orbiters_update::net::fetch_policy(&key)).map_err(|why| anyhow::anyhow!("the channel policy: {why}"))?;
     anyhow::ensure!(!policy.is_withdrawn(nightly), "{nightly} was withdrawn");
     let out = orbiters_update::net::fetch_release(orbiters_update::channels::NIGHTLY, &key)?;
     anyhow::ensure!(!orbiters_update::is_newer(nightly, &out.version), "{nightly} is not out on nightly (it has {})", out.version);
@@ -770,6 +876,40 @@ fn promote(nightly: &str) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review CH-07: a missing value, an unknown or a repeated option stops `channels` before anything is read or written
+    /// (`--to` without its folder must never mean production).
+    #[test]
+    fn options_are_checked_before_anything_is_done() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let valued = ["--default", "--withdraw", "--to"];
+        assert!(strict(&args(&["--withdraw", "0.3.13-nightly.70", "--to", "F"]), &[], &valued).is_ok());
+        assert!(strict(&args(&["--withdraw", "0.3.13-nightly.70", "--to"]), &[], &valued).is_err(), "--to without its folder");
+        assert!(strict(&args(&["--to", "--withdraw", "0.3.13-nightly.70"]), &[], &valued).is_err(), "an option taken for the folder");
+        assert!(strict(&args(&["--withdraw", "0.3.13-nightly.70", "--tO", "F"]), &[], &valued).is_err(), "a misspelt one");
+        assert!(strict(&args(&["--default", "stable", "--default", "nightly"]), &[], &valued).is_err(), "twice");
+    }
+
+    /// Every command line the go-live checklist and the rehearsal run passes the very option lists the commands check
+    /// with (the first rehearsal stopped on `simulate --expect`, an option its list had left out).
+    #[test]
+    fn the_checklist_command_lines_are_accepted() {
+        let args = |line: &str| line.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        for line in [
+            "--running 0.3.12 --format 0 --channel stable --expect stay",
+            "--dev --running 0.3.13-dev.68 --format 0 --channel stable --expect update:0.3.13",
+            "--to F --running 0.3.14-nightly.2 --channel stable --staged 0.3.13 --purpose stable --expect stay --expect-staged installed",
+        ] {
+            assert!(strict(&args(line), simulate::FLAGS, simulate::VALUED).is_ok(), "simulate {line}");
+        }
+        for line in ["--default nightly", "--to F --default nightly", "--withdraw A --back-to B --channel nightly", "--restore A"] {
+            assert!(strict(&args(line), &[], CHANNELS_VALUED).is_ok(), "channels {line}");
+        }
+        for line in ["--channel nightly --to F", "--dev --channel stable", "--dev --nightly", "--force --channel stable"] {
+            assert!(strict(&args(line), PUBLISH_FLAGS, PUBLISH_VALUED).is_ok(), "publish {line}");
+        }
+        assert!(strict(&args("--running 0.3.12 --expcet stay"), simulate::FLAGS, simulate::VALUED).is_err());
+    }
 
     /// A setup built beside the tests goes out only as the release of the very commit it was made of, with its notes.
     #[test]
@@ -874,21 +1014,21 @@ mod tests {
         let crates = |v: &str| format!("[workspace]\nmembers = []\n[workspace.package]\nversion = \"{v}\"\nedition = \"2021\"\n");
         // Both in step on the new scheme.
         let now = current_version(&config("0.3.6-dev.8"), &crates("0.3.6-dev.7")).unwrap();
-        assert_eq!(next_dev_version(&now).unwrap(), "0.3.6-nightly.9");
+        assert_eq!(next_dev_version(&now, None).unwrap(), "0.3.6-nightly.9");
         // The stale config of 2026-11-16: the crates' dev.7 wins, the next is dev.8.
         let now = current_version(&config("0.3.5"), &crates("0.3.6-dev.7")).unwrap();
         assert_eq!(now, "0.3.6-dev.7");
-        let next = next_dev_version(&now).unwrap();
+        let next = next_dev_version(&now, None).unwrap();
         assert_eq!(next, "0.3.6-nightly.8");
         // A dev bump writes the config alone, and the next bump continues from it.
         let after = with_release_version(&config("0.3.5"), &next).unwrap();
         assert!(after.contains("CMAKE_POLICY_VERSION_MINIMUM = \"3.5\"") && after.contains("xtask = "));
-        assert_eq!(next_dev_version(&current_version(&after, &crates("0.3.6-dev.7")).unwrap()).unwrap(), "0.3.6-nightly.9");
+        assert_eq!(next_dev_version(&current_version(&after, &crates("0.3.6-dev.7")).unwrap(), None).unwrap(), "0.3.6-nightly.9");
         // A stable bump sets both; they agree, and the next development version is the next patch's first.
         let (config_after, crates_after) = (with_release_version(&after, "0.3.6").unwrap(), with_crate_version(&crates("0.3.6-dev.7"), "0.3.6").unwrap());
         assert_eq!(current_version(&config_after, &crates_after).unwrap(), "0.3.6");
         assert_eq!(version_line(&crates_after).unwrap().1, "0.3.6");
-        assert_eq!(next_dev_version("0.3.6").unwrap(), "0.3.7-nightly.1");
+        assert_eq!(next_dev_version("0.3.6", None).unwrap(), "0.3.7-nightly.1");
         assert!(orbiters_update::is_newer("0.3.6", "0.3.6-dev.8"));
     }
 
@@ -917,13 +1057,19 @@ mod tests {
 
     #[test]
     fn development_builds_count_up_after_a_release() {
-        assert_eq!(next_dev_version("0.3.1").unwrap(), "0.3.2-nightly.1");
-        assert_eq!(next_dev_version("0.3.2-nightly.1").unwrap(), "0.3.2-nightly.2");
-        assert_eq!(next_dev_version("0.3.2-nightly.9").unwrap(), "0.3.2-nightly.10");
+        assert_eq!(next_dev_version("0.3.1", None).unwrap(), "0.3.2-nightly.1");
+        assert_eq!(next_dev_version("0.3.2-nightly.1", None).unwrap(), "0.3.2-nightly.2");
+        assert_eq!(next_dev_version("0.3.2-nightly.9", None).unwrap(), "0.3.2-nightly.10");
         // The numbers go on across the rename, and order after the development builds of before.
-        assert_eq!(next_dev_version("0.3.13-dev.67").unwrap(), "0.3.13-nightly.68");
+        assert_eq!(next_dev_version("0.3.13-dev.67", None).unwrap(), "0.3.13-nightly.68");
         assert!(orbiters_update::is_newer("0.3.13-nightly.68", "0.3.13-dev.67"));
-        assert!(next_dev_version("0.4.0-beta.1").is_err(), "another pre-release is not a development build");
+        assert!(next_dev_version("0.4.0-beta.1", None).is_err(), "another pre-release is not a development build");
+        // Review CH-01: once a stable is out, the next nightly is above it (a nightly below a stable reaches no one).
+        assert_eq!(next_dev_version("0.3.13-nightly.69", Some("0.3.12")).unwrap(), "0.3.13-nightly.70", "stable behind: numbering goes on");
+        assert_eq!(next_dev_version("0.3.13-nightly.69", Some("0.3.13")).unwrap(), "0.3.14-nightly.1", "after the stable bridge");
+        assert_eq!(next_dev_version("0.3.13", Some("0.3.13")).unwrap(), "0.3.14-nightly.1", "main on the stable version");
+        assert_eq!(next_dev_version("0.3.14-nightly.1", Some("0.3.13")).unwrap(), "0.3.14-nightly.2");
+        assert_eq!(next_dev_version("0.3.13-nightly.69", Some("0.4.0")).unwrap(), "0.4.1-nightly.1");
         assert!(orbiters_update::is_newer("0.3.2-dev.2", "0.3.2-dev.1") && orbiters_update::is_newer("0.3.2", "0.3.2-dev.9"));
     }
 
@@ -972,7 +1118,7 @@ mod tests {
             assert_eq!(Profile::Stable.for_version(development).unwrap(), Profile::Stable);
         }
         // What `bump --dev` writes is what the guards take.
-        assert!(is_development(&next_dev_version("0.3.5").unwrap()) && is_development(&next_dev_version("0.3.5-dev.33").unwrap()));
+        assert!(is_development(&next_dev_version("0.3.5", None).unwrap()) && is_development(&next_dev_version("0.3.5-dev.33", None).unwrap()));
         assert!(!is_development("not a version") && !is_development("1.0.0+build-dev.1"));
     }
 

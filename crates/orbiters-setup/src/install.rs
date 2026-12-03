@@ -376,10 +376,21 @@ impl Surroundings for Windows {
     }
 }
 
+/// Whether `dir` (a real folder, not a link) holds an install of Orbiters - N4N0: its record, of this product, listing the
+/// app, and the app there.
+fn ours_already_in(dir: &Path) -> bool {
+    real_dir(dir) && InstallRecord::load(dir).ok().flatten().is_some_and(|r| r.files.iter().any(|f| f == orbiters_update::APP_EXE)) && dir.join(orbiters_update::APP_EXE).is_file()
+}
+
 fn install_with(bytes: &[u8], options: &Options, progress: &Progress, silent: bool, fresh: bool, windows: &dyn Surroundings) -> anyhow::Result<()> {
     let dir = &options.dir;
-    if let Some(theirs) = crate::companions::holding(dir, &windows.companions()) {
-        // An install from before this rule, updated there: what to do instead, since no folder is chosen in an update.
+    // Nothing new is put in Creator Companion's or ALCOM's folders. An install of ours already there (0.2.0's setup
+    // offered such a folder) is updated in place: its own folder, its own files, which is all an update replaces and all
+    // the uninstaller ever removes there (the record's files and their emptied folders, never the folder itself). Every
+    // installed version updates by itself (the owner, 2026-12-03).
+    if let Some(theirs) = crate::companions::holding(dir, &windows.companions()).filter(|_| !ours_already_in(dir)) {
+        // Something of ours there that is not a whole install (no record of ours, or no program): what to do instead,
+        // since no folder is chosen in an update.
         if dir.join(RECORD_FILE).is_file() {
             anyhow::bail!("{}", tr!("Orbiters - N4N0 is installed in {folder}, inside a folder of Creator Companion or ALCOM, and can no longer be updated there. Uninstall it without removing its settings, then install it again in another folder.", folder = dir.display()));
         }
@@ -1557,13 +1568,34 @@ pub(crate) mod tests {
         }
         let beside = scratch("companions-beside");
         install(&beside.join("Orbiters - N4N0")).unwrap();
-        let old = theirs.join("Orbiters - N4N0");
-        std::fs::create_dir_all(&old).unwrap();
+        // Something of ours there that is no whole install (a record without the app) is still refused, and told what to do.
+        let half = theirs.join("Orbiters - N4N0");
+        std::fs::create_dir_all(&half).unwrap();
+        record(&[APP_EXE]).write(&half).unwrap();
+        let refused = install(&half).unwrap_err().to_string();
+        assert!(refused.contains("Creator Companion") && refused.contains("Uninstall it"), "{refused}");
+        // An install of ours made there before the rule (0.2.0's setup offered the folder) takes the update in place, run as
+        // its app runs the setup: the app replaced, its options kept, their files untouched.
+        let old = half;
         std::fs::write(old.join(APP_EXE), b"old").unwrap();
-        record(&[APP_EXE]).write(&old).unwrap();
-        let refused = install(&old).unwrap_err().to_string();
-        assert!(refused.contains("Creator Companion") && refused.contains("Uninstall it"), "an install of before is told what to do: {refused}");
-        assert_eq!(std::fs::read(old.join(APP_EXE)).unwrap(), b"old");
+        let mut before = record(&[APP_EXE]);
+        before.desktop_shortcut = true;
+        before.write(&old).unwrap();
+        let after = update_with(&packed, &old, &Progress::default(), true, &Companion(theirs.clone())).expect("an install of before updates where it is");
+        assert_eq!(std::fs::read(old.join(APP_EXE)).unwrap(), b"new");
+        assert_eq!((after.version.as_str(), after.desktop_shortcut), ("1.0.0", true));
+        assert_eq!(std::fs::read(theirs.join("settings.json")).unwrap(), b"{}", "theirs untouched");
+        let mut names: Vec<String> = std::fs::read_dir(&theirs).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["Orbiters - N4N0", "settings.json"], "nothing else made there");
+        // A new install there is still refused, beside the one there (a folder of its own to be made, or theirs itself).
+        assert!(install(&theirs.join("Another")).is_err() && install(&theirs).is_err());
+        // The uninstaller there removes the record's files and nothing of theirs.
+        std::fs::write(old.join("the persons notes.txt"), b"mine").unwrap();
+        assert!(remove_program_files(&old, &InstallRecord::load(&old).unwrap().unwrap(), &mut |_, _| {}).is_empty());
+        assert!(!old.join(APP_EXE).exists() && !old.join(RECORD_FILE).exists());
+        assert_eq!(std::fs::read(old.join("the persons notes.txt")).unwrap(), b"mine");
+        assert_eq!(std::fs::read(theirs.join("settings.json")).unwrap(), b"{}");
         for dir in [theirs, build, beside] {
             remove_tree(&dir);
         }

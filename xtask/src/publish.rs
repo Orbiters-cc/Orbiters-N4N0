@@ -217,9 +217,10 @@ pub fn publish_dev(config: &Config, version: &str, channel: &str, force: bool) -
         newer(version, channel, in_folder(&dir.join(orbiters_update::PLATFORM_FOLDER), channel)?.as_ref(), Some(&release))?;
     }
     println!("\n== Copying to the development environment: {}", dir.display());
+    let feed = dir.clone();
     let dir = place_in(&dir, version, channel, &files, &release_file)?;
     if channel == orbiters_update::channels::NIGHTLY {
-        if let Some(note) = carry_old_installs(&dir, &crate::private_key(config)?)? {
+        if let Some(note) = carry_old_installs(&feed, &crate::private_key(config)?)? {
             println!("{note}");
         }
     }
@@ -249,7 +250,7 @@ pub fn publish_to(folder: &Path, version: &str, channel: &str, force: bool) -> a
     anyhow::ensure!(orbiters_update::sha256_file(&setup)? == back.installer.sha256, "{} is not the setup the release names", setup.display());
     println!("{} names {version} (signed with the release key), and its setup is there: {}", dir.join(format!("{channel}.json")).display(), setup.display());
     if channel == orbiters_update::channels::NIGHTLY {
-        if let Some(note) = carry_old_installs(&dir, &crate::private_key(&Config::load()?)?)? {
+        if let Some(note) = carry_old_installs(folder, &crate::private_key(&Config::load()?)?)? {
             println!("{note}");
         }
     }
@@ -258,17 +259,20 @@ pub fn publish_to(folder: &Path, version: &str, channel: &str, force: bool) -> a
 
 /// Builds from before channels (every one up to 0.3.13-dev.68) read `stable.json` alone, and take only a release signed for
 /// the stable channel that is newer than theirs. Where a feed's `stable.json` names no stable version yet (the
-/// development feed, which named 0.3.13-dev.68), the newest nightly of `dir` (a feed's platform folder) is written
+/// development feed, which named 0.3.13-dev.68), the newest nightly of `feed` (this platform's folder of it) is written
 /// there too, signed for stable, so those installs move to it by themselves: nobody reinstalls by hand. Nothing is
 /// written once a stable version is there (the 0.3.13 bridge), so production's `stable.json` (0.3.12, then the bridge) is
 /// never touched. Builds with channels never take it: `channels::choose` leaves a stable-channel release of a nightly
 /// version out, and `channels::authorize` refuses it. What was written, in words; `None`: nothing to write.
-pub fn carry_old_installs(dir: &Path, private_key: &[u8]) -> anyhow::Result<Option<String>> {
-    carry_with(dir, private_key, &key()?)
+pub fn carry_old_installs(feed: &Path, private_key: &[u8]) -> anyhow::Result<Option<String>> {
+    carry_with(feed, orbiters_update::PLATFORM_FOLDER, private_key, &key()?)
 }
 
-fn carry_with(dir: &Path, private_key: &[u8], public: &[u8; 32]) -> anyhow::Result<Option<String>> {
+/// `feed` is the feed's root: a release's setup is named from there (`macos/<version>/…` on a Mac, Astra's VERIFY-CHANNELS2
+/// step 6), its release files are in `platform`'s folder of it.
+fn carry_with(feed: &Path, platform: &str, private_key: &[u8], public: &[u8; 32]) -> anyhow::Result<Option<String>> {
     use orbiters_update::channels::{is_stable_version, NIGHTLY};
+    let dir = &feed.join(platform);
     let in_folder = |dir: &Path, channel: &str| -> anyhow::Result<Option<Release>> {
         let file = dir.join(format!("{channel}.json"));
         match std::fs::read(&file) {
@@ -281,7 +285,7 @@ fn carry_with(dir: &Path, private_key: &[u8], public: &[u8; 32]) -> anyhow::Resu
     if is_stable_version(&stable.version) || !orbiters_update::is_newer(&nightly.version, &stable.version) {
         return Ok(None);
     }
-    let setup = dir.join(&nightly.installer.url);
+    let setup = feed.join(&nightly.installer.url);
     anyhow::ensure!(orbiters_update::sha256_file(&setup).ok().as_deref() == Some(nightly.installer.sha256.as_str()), "{} is not the setup nightly.json names", setup.display());
     let release = Release { channel: orbiters_update::STABLE.into(), ..nightly.clone() };
     let signed = SignedRelease::sign(&release, private_key)?;
@@ -491,34 +495,38 @@ mod tests {
     #[test]
     fn the_installs_from_before_channels_are_carried_until_a_stable_version_is_there() {
         let (private, public) = orbiters_update::generate_key().unwrap();
-        let dir = std::env::temp_dir().join(format!("xtask-carry-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let put = |channel: &str, version: &str| {
-            let setup = format!("{version}/OrbitersSetup-{version}.exe");
-            std::fs::create_dir_all(dir.join(version)).unwrap();
-            std::fs::write(dir.join(&setup), version).unwrap();
-            let installer = orbiters_update::Artifact { url: setup.clone(), sha256: orbiters_update::sha256_file(&dir.join(&setup)).unwrap(), size: version.len() as u64 };
-            let r = Release { channel: channel.into(), installer, ..release(version, "") };
-            std::fs::write(dir.join(format!("{channel}.json")), serde_json::to_vec_pretty(&SignedRelease::sign(&r, &private).unwrap()).unwrap()).unwrap();
-        };
-        // As a build from before channels reads it: signed for stable, or nothing.
-        let stable_of = || SignedRelease::open(&std::fs::read(dir.join("stable.json")).unwrap(), &public, orbiters_update::STABLE).unwrap();
-        put("stable", "0.3.13-dev.68");
-        put("nightly", "0.3.13-nightly.71");
-        assert!(carry_with(&dir, &private, &public).unwrap().is_some());
-        let carried = stable_of();
-        assert_eq!(carried.version, "0.3.13-nightly.71");
-        assert!(orbiters_update::is_newer(&carried.version, "0.3.13-dev.68"), "dev.68 takes it");
-        assert_eq!(orbiters_update::sha256_file(&dir.join(&carried.installer.url)).unwrap(), carried.installer.sha256);
-        assert!(carry_with(&dir, &private, &public).unwrap().is_none(), "already there");
-        put("nightly", "0.3.13-nightly.72");
-        assert!(carry_with(&dir, &private, &public).unwrap().is_some());
-        assert_eq!(stable_of().version, "0.3.13-nightly.72", "each newer nightly, until the bridge");
-        put("stable", "0.3.13");
-        put("nightly", "0.3.14-nightly.1");
-        assert!(carry_with(&dir, &private, &public).unwrap().is_none());
-        assert_eq!(stable_of().version, "0.3.13", "a stable version is never replaced");
-        let _ = std::fs::remove_dir_all(&dir);
+        for platform in ["", "macos/"] {
+            let feed = std::env::temp_dir().join(format!("xtask-carry-{}-{}", platform.len(), std::process::id()));
+            let _ = std::fs::remove_dir_all(&feed);
+            let dir = feed.join(platform);
+            std::fs::create_dir_all(&dir).unwrap();
+            let put = |channel: &str, version: &str| {
+                let setup = format!("{platform}{version}/OrbitersSetup-{version}.exe");
+                std::fs::create_dir_all(dir.join(version)).unwrap();
+                std::fs::write(feed.join(&setup), version).unwrap();
+                let installer = orbiters_update::Artifact { url: setup.clone(), sha256: orbiters_update::sha256_file(&feed.join(&setup)).unwrap(), size: version.len() as u64 };
+                let r = Release { channel: channel.into(), installer, ..release(version, "") };
+                std::fs::write(dir.join(format!("{channel}.json")), serde_json::to_vec_pretty(&SignedRelease::sign(&r, &private).unwrap()).unwrap()).unwrap();
+            };
+            // As a build from before channels reads it: signed for stable, or nothing.
+            let stable_of = || SignedRelease::open(&std::fs::read(dir.join("stable.json")).unwrap(), &public, orbiters_update::STABLE).unwrap();
+            put("stable", "0.3.13-dev.68");
+            put("nightly", "0.3.13-nightly.71");
+            assert!(carry_with(&feed, platform, &private, &public).unwrap().is_some());
+            let carried = stable_of();
+            assert_eq!(carried.version, "0.3.13-nightly.71");
+            assert!(orbiters_update::is_newer(&carried.version, "0.3.13-dev.68"), "dev.68 takes it");
+            assert_eq!(orbiters_update::sha256_file(&feed.join(&carried.installer.url)).unwrap(), carried.installer.sha256);
+            assert!(carry_with(&feed, platform, &private, &public).unwrap().is_none(), "already there");
+            put("nightly", "0.3.13-nightly.72");
+            assert!(carry_with(&feed, platform, &private, &public).unwrap().is_some());
+            assert_eq!(stable_of().version, "0.3.13-nightly.72", "each newer nightly, until the bridge");
+            put("stable", "0.3.13");
+            put("nightly", "0.3.14-nightly.1");
+            assert!(carry_with(&feed, platform, &private, &public).unwrap().is_none());
+            assert_eq!(stable_of().version, "0.3.13", "a stable version is never replaced");
+            let _ = std::fs::remove_dir_all(&feed);
+        }
     }
 
     fn release(version: &str, sha256: &str) -> Release {

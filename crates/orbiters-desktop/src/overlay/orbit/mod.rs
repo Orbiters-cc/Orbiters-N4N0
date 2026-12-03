@@ -3103,6 +3103,8 @@ impl Panels {
                 keep_english: snap.settings.translate.keep_english,
                 // The desktop reads VRChat's window: its own agreement (verify-r15 B7).
                 agreed: if self.facts.desktop { snap.settings.translate.orbiters_agreed_window } else { snap.settings.translate.orbiters_agreed },
+                show: snap.settings.translate.show,
+                camera: snap.settings.translate.camera,
                 status: (*snap.translate).clone(),
                 // While the page shows, its processes are measured every second for the model's memory line (batch 1203).
                 usage: if self.facts.sheet == Some(Sheet::Translate) {
@@ -3710,6 +3712,8 @@ impl Panels {
                     TranslatePick::Provider(p) => serde_json::json!({ "translate": { "provider": p } }),
                     TranslatePick::Into(after) => serde_json::json!({ "translate": { "target": panels::target_after(&crate::overlay::translate::target(&snap.settings), after) } }),
                     TranslatePick::KeepEnglish(keep) => serde_json::json!({ "translate": { "keep_english": keep } }),
+                    TranslatePick::Show(show) => serde_json::json!({ "translate": { "show": show } }),
+                    TranslatePick::Camera(on) => serde_json::json!({ "translate": { "camera": on } }),
                     TranslatePick::Agree if self.facts.desktop => serde_json::json!({ "translate": { "orbiters_agreed_window": true } }),
                     TranslatePick::Agree => serde_json::json!({ "translate": { "orbiters_agreed": true } }),
                 }

@@ -1064,6 +1064,8 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::QmShare => facts.share_here.is_some() && !stop_shown(facts),
         Zone::CameraAct => demo_shown(facts) || line_up_shown(facts),
         Zone::CameraScan => camera.qr != CameraQr::Off,
+        // In a headset: on the desktop VRChat's whole window is read by the desktop's Translation.
+        Zone::CameraTranslate => !facts.desktop,
         Zone::CameraLineUp => camera.line_up == LineUp::On && !facts.desktop,
         Zone::CameraWebBar | Zone::CameraWeb => camera.web.is_some(),
         // One of the two places, by where the camera is.
@@ -1294,6 +1296,8 @@ pub enum Look {
     CameraLength(PhotoMode),
     CameraRecord,
     CameraQr,
+    /// The Translate tile by VRChat's camera (batch 1130 M round 10).
+    CameraTranslate,
     /// The button under the camera's tiles.
     CameraAct,
     /// The same place's button that lines the tools up with VRChat's camera, or ends that.
@@ -1395,6 +1399,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::CameraRecord => vec![Item { action: camera_record_action(facts), rect: whole, look: Look::CameraRecord }],
         // It looks for a code around the camera itself, and stops: no page of its own (Enzo, F17).
         Zone::CameraQr => vec![Item { action: Action::CameraQr, rect: whole, look: Look::CameraQr }],
+        Zone::CameraTranslate => vec![Item { action: Action::Set(Pick::Translate(TranslatePick::Camera(!facts.translate.camera))), rect: whole, look: Look::CameraTranslate }],
         Zone::CameraAct => match facts.camera.demo {
             Some(DemoSwitch::Offered | DemoSwitch::Failed(_)) if demo_shown(facts) => vec![Item { action: Action::DemoAvatar, rect: whole, look: Look::CameraAct }],
             Some(DemoSwitch::Busy) if demo_shown(facts) => vec![Item { action: Action::Idle, rect: whole, look: Look::CameraAct }],
@@ -4682,6 +4687,13 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let label = if looking { tr_ctx("stop looking for a code", "Stop") } else { tr("QR code") };
             camera_tile_face(p, rect, Some(icons::QR_CODE), "", label, if looking { Color32::WHITE } else { theme::mix(tint, Color32::WHITE, 0.3) }, false);
         }
+        Look::CameraTranslate => {
+            let on = facts.translate.camera;
+            let tint = theme::INDIGO;
+            camera_tile_back(p, rect, hovered, pressed, on.then_some(tint), false);
+            let label = if on { tr_ctx("stop translating what the camera shows", "Stop") } else { tr_ctx("translate what the camera shows", "Translate") };
+            camera_tile_face(p, rect, Some(icons::TRANSLATE), "", label, if on { Color32::WHITE } else { theme::mix(tint, Color32::WHITE, 0.3) }, false);
+        }
         Look::CameraAct => {
             let busy = facts.camera.demo == Some(DemoSwitch::Busy);
             let (hovered, pressed) = (hovered && !busy, pressed && !busy);
@@ -5697,6 +5709,12 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
         CameraQr::Unclear => return Some((tr("A QR code is in view").into(), tr("Hold the camera still and a little closer, facing the code.").into())),
         CameraQr::NotALink => return Some((tr("This code holds no web page").into(), tr("Only codes with a web link open here. Still looking…").into())),
         CameraQr::Off => {}
+    }
+    // Translating what the camera shows: what it does, in the status's words.
+    if facts.translate.camera && !facts.desktop && facts.translate.status.state != crate::state::TranslateState::Off {
+        let shown = facts.translate.status.shown;
+        let first = if shown > 0 { orbiters_i18n::tr_n("{count} translation on the camera", "{count} translations on the camera", shown as u64) } else { tr("Translating what the camera shows").into() };
+        return Some((first, status_words(&facts.translate)));
     }
     if facts.rec_stopping {
         return Some((tr("Stopping…").into(), tr("Saving the recording.").into()));

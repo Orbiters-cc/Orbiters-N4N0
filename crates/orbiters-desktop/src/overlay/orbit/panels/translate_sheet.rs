@@ -4,19 +4,46 @@
 
 use super::*;
 use crate::state::{ModelHeld, ProcessUsage, TranslateState, TranslateStatus};
-use orbiters_core::settings::TranslateProvider;
+use orbiters_core::settings::{TranslateProvider, TranslateShow};
 use orbiters_i18n::{mark, tr, tr_ctx};
 
 const ROW_ON: usize = 0;
 const ROW_WHO: usize = 1;
 const ROW_INTO: usize = 2;
 const ROW_ENGLISH: usize = 3;
-const ROW_STATUS: usize = 4;
-const ROW_MEMORY: usize = 5;
-/// Orbiters' notice and its I agree, under the rows.
-const ROW_NOTICE: usize = 6;
+/// In a headset only: in the world, or through a frame held in the hand (batch 1130 M round 10). The desktop reads VRChat's window.
+const ROW_WHERE: usize = 4;
 /// The On button's width: it says how starting goes on it (batch 1203), Off the rest.
 const ON_W: f32 = 522.0;
+
+/// What it is doing: under the last row of choices.
+fn row_status(desktop: bool) -> usize {
+    if desktop {
+        ROW_WHERE
+    } else {
+        ROW_WHERE + 1
+    }
+}
+
+/// The translation model's memory (batch 1203), under the status.
+fn row_memory(desktop: bool) -> usize {
+    row_status(desktop) + 1
+}
+
+/// Orbiters' notice and its I agree, under the rows. In a headset, where the Where row is, it takes the memory row's place
+/// while it is asked (no model of ours is in memory then), so that the sheet keeps its height.
+fn row_notice(desktop: bool) -> usize {
+    if desktop {
+        row_memory(true) + 1
+    } else {
+        row_memory(false)
+    }
+}
+
+/// Orbiters asked about and not agreed to yet: its notice is up.
+fn asking(f: &TranslateFacts) -> bool {
+    f.provider == TranslateProvider::Orbiters && !f.agreed
+}
 
 fn row(i: usize) -> f32 {
     8.0 + i as f32 * 76.0
@@ -32,6 +59,10 @@ pub enum TranslatePick {
     /// The next language, or the one before.
     Into(bool),
     KeepEnglish(bool),
+    /// Where translations show in a headset.
+    Show(TranslateShow),
+    /// The Translate tile by VRChat's camera: on or off.
+    Camera(bool),
     /// Accepts that, with Orbiters translating, the text seen in VR is sent to Orbiters.
     Agree,
 }
@@ -45,6 +76,9 @@ pub struct TranslateFacts {
     pub target: String,
     pub keep_english: bool,
     pub agreed: bool,
+    /// Where translations show in a headset, and whether the Translate tile by VRChat's camera is on.
+    pub show: TranslateShow,
+    pub camera: bool,
     pub status: TranslateStatus,
     /// Orbiters' processes as the footprint measures them (`crate::footprint_view`; every second while the page shows):
     /// the model's memory line reads its process's row (batch 1203).
@@ -87,12 +121,21 @@ pub(super) fn translate_items(facts: &Facts) -> Vec<Item> {
         ],
     );
     choices(ROW_ENGLISH, vec![(TranslatePick::KeepEnglish(true), icons::CHECK, tr("Leave English"), f.keep_english), (TranslatePick::KeepEnglish(false), icons::TEXT_T, tr("Translate it too"), !f.keep_english)]);
+    if !facts.desktop {
+        choices(
+            ROW_WHERE,
+            vec![
+                (TranslatePick::Show(TranslateShow::World), icons::GLOBE, tr("In the world"), f.show == TranslateShow::World),
+                (TranslatePick::Show(TranslateShow::Hand), icons::FRAME_CORNERS, tr("Hand-held frame"), f.show == TranslateShow::Hand),
+            ],
+        );
+    }
     let y = row(ROW_INTO) + 4.0;
     out.push(Item { action: Action::Set(Pick::Translate(TranslatePick::Into(false))), rect: r(X, y + 1.0, 56.0, 56.0), look: Look::Step(false) });
     out.push(Item { action: Action::Idle, rect: r(X + 64.0, y, 1000.0 - X - 128.0, HIGH), look: Look::TranslateTarget });
     out.push(Item { action: Action::Set(Pick::Translate(TranslatePick::Into(true))), rect: r(1000.0 - 56.0, y + 1.0, 56.0, 56.0), look: Look::Step(true) });
     if f.provider == TranslateProvider::Orbiters && !f.agreed {
-        out.push(Item { action: Action::Set(Pick::Translate(TranslatePick::Agree)), rect: r(1000.0 - 220.0, row(ROW_NOTICE), 220.0, HIGH), look: Look::Choice { icon: icons::CHECK, label: tr("I agree"), on: false } });
+        out.push(Item { action: Action::Set(Pick::Translate(TranslatePick::Agree)), rect: r(1000.0 - 220.0, row(row_notice(facts.desktop)), 220.0, HIGH), look: Look::Choice { icon: icons::CHECK, label: tr("I agree"), on: false } });
     }
     out
 }
@@ -268,7 +311,8 @@ pub const RELEASED_MB: f32 = 32.0;
 
 /// The status in plain words: what it does now, or what it waits for.
 pub fn status_words(f: &TranslateFacts) -> String {
-    if !f.enabled {
+    // Off, but on by VRChat's camera while it is open: what it does there.
+    if !f.enabled && !(f.camera && f.status.state != TranslateState::Off) {
         return tr("Off. Turn it on to see signs and chat in your language.").to_string();
     }
     let s = &f.status;
@@ -293,6 +337,8 @@ pub fn status_words(f: &TranslateFacts) -> String {
         }
         TranslateState::Waking => tr("Waking the translator: the AI app is loading its model.").to_string(),
         TranslateState::Paused => tr("Paused while a menu is open.").to_string(),
+        TranslateState::Aim { camera: true } => tr("Hold VRChat's camera still on the text: what its picture shows is translated on it.").to_string(),
+        TranslateState::Aim { camera: false } => tr("Aim the frame in your free hand at text and hold it still.").to_string(),
         TranslateState::NeedsAgreement => tr("Orbiters translates once you agree below.").to_string(),
         TranslateState::NeedsAddress => tr("Type the AI server's address in Orbiters' Settings, Translation.").to_string(),
         TranslateState::NoLocalTranslator => tr("No AI app answers on this computer. Start LM Studio or Ollama with a model, or choose Orbiters.").to_string(),
@@ -344,14 +390,22 @@ pub fn orbiters_notice_on(desktop: bool) -> &'static str {
 }
 
 pub(super) fn draw_translate(p: &Painter, facts: &Facts) {
-    let rows = [
+    let mut rows = vec![
         (ROW_ON, tr("Translation"), tr("Text you see, in your language, where it is")),
         (ROW_WHO, tr("Translator"), tr("Who translates what is read")),
         (ROW_INTO, tr("Into"), tr("The language you read")),
         (ROW_ENGLISH, tr("English"), tr("VRChat's menus and most names")),
-        (ROW_STATUS, tr("Now"), tr("What it is doing")),
-        (ROW_MEMORY, tr("Memory"), tr("What translation holds on this computer")),
     ];
+    if !facts.desktop {
+        rows.push((ROW_WHERE, tr("Where translations show"), tr("Over all text in view, or only what a frame in your hand aims at")));
+    }
+    rows.push((row_status(facts.desktop), tr("Now"), tr("What it is doing")));
+    let f = &facts.translate;
+    // The memory row, unless Orbiters' notice has its place (in a headset, while Orbiters is asked about).
+    let memory_shown = row_notice(facts.desktop) != row_memory(facts.desktop) || !asking(f);
+    if memory_shown {
+        rows.push((row_memory(facts.desktop), tr("Memory"), tr("What translation holds on this computer")));
+    }
     for (i, name, about) in rows {
         let y = row(i);
         p.text(pos2(26.0, y + 15.0), Align2::LEFT_CENTER, name, look::font(20.0, weight::BOLD), look::label());
@@ -359,8 +413,7 @@ pub(super) fn draw_translate(p: &Painter, facts: &Facts) {
         job.wrap.max_rows = 2;
         p.galley(pos2(26.0, y + 28.0), p.layout_job(job), look::label());
     }
-    let f = &facts.translate;
-    let y = row(ROW_STATUS);
+    let y = row(row_status(facts.desktop));
     let mut job = egui::text::LayoutJob::simple(status_words(f), look::font(19.0, weight::SEMIBOLD), look::label(), 1000.0 - X);
     job.wrap.max_rows = 2;
     let status = p.layout_job(job);
@@ -381,22 +434,25 @@ pub(super) fn draw_translate(p: &Painter, facts: &Facts) {
             });
         p.galley(pos2(X, under_status), galley, look::muted());
     }
-    let mut job = egui::text::LayoutJob::simple(memory_line(f), look::font(17.0, weight::MEDIUM), look::label(), 1000.0 - X);
-    job.wrap.max_rows = 2;
-    let memory = p.layout_job(job);
-    let under_memory = row(ROW_MEMORY) + 6.0 + memory.size().y + 6.0;
-    p.galley(pos2(X, row(ROW_MEMORY) + 6.0), memory, look::label());
-    // Under the memory line, one line: which way translations follow the world (round 11), so a drift has its reason in sight.
-    // Not with Orbiters' notice, which has that place.
-    if let Some(world) = world_words(f).filter(|_| !(f.provider == TranslateProvider::Orbiters && !f.agreed)) {
-        let mut job = egui::text::LayoutJob::simple(world.to_string(), look::font(15.0, weight::MEDIUM), look::muted(), 1000.0 - X);
+    if memory_shown {
+        let at = row(row_memory(facts.desktop));
+        let mut job = egui::text::LayoutJob::simple(memory_line(f), look::font(17.0, weight::MEDIUM), look::label(), 1000.0 - X);
         job.wrap.max_rows = 2;
-        p.galley(pos2(X, under_memory), p.layout_job(job), look::muted());
+        let memory = p.layout_job(job);
+        let under_memory = at + 6.0 + memory.size().y + 6.0;
+        p.galley(pos2(X, at + 6.0), memory, look::label());
+        // Under the memory line: which way translations follow the world (round 11), so a drift has its reason in sight. Not
+        // with Orbiters' notice, which has that place.
+        if let Some(world) = world_words(f).filter(|_| !asking(f)) {
+            let mut job = egui::text::LayoutJob::simple(world.to_string(), look::font(15.0, weight::MEDIUM), look::muted(), 1000.0 - X);
+            job.wrap.max_rows = 2;
+            p.galley(pos2(X, under_memory), p.layout_job(job), look::muted());
+        }
     }
-    if f.provider == TranslateProvider::Orbiters && !f.agreed {
+    if asking(f) {
         let mut job = egui::text::LayoutJob::simple(orbiters_notice_on(facts.desktop).to_string(), look::font(16.0, weight::MEDIUM), look::muted(), 1000.0 - X - 240.0);
         job.wrap.max_rows = 3;
-        p.galley(pos2(X, row(ROW_NOTICE) + 2.0), p.layout_job(job), look::muted());
+        p.galley(pos2(X, row(row_notice(facts.desktop)) + 2.0), p.layout_job(job), look::muted());
     }
 }
 
@@ -446,6 +502,12 @@ pub(super) fn translate_caption(action: Action, desktop: bool) -> Option<(String
         Action::Set(Pick::Translate(TranslatePick::Provider(TranslateProvider::Address))) => (tr("AI server"), tr("An AI server on your network, at the address set in Orbiters' Settings.")),
         Action::Set(Pick::Translate(TranslatePick::Provider(TranslateProvider::Orbiters))) => (tr("Orbiters"), orbiters_notice_on(desktop)),
         Action::Set(Pick::Translate(TranslatePick::Into(_))) => (tr("Into"), tr("The language translations are written in.")),
+        Action::Set(Pick::Translate(TranslatePick::Camera(true))) => (tr("Translate"), tr("What VRChat's camera shows is translated on its picture. Hold it still on the text.")),
+        Action::Set(Pick::Translate(TranslatePick::Camera(false))) => (tr("Stop translating"), tr("The camera goes back to being only a camera.")),
+        Action::Set(Pick::Translate(TranslatePick::Show(TranslateShow::World))) => (tr("In the world"), tr("Every text in view is read, its translation laid over it where it is.")),
+        Action::Set(Pick::Translate(TranslatePick::Show(TranslateShow::Hand))) => {
+            (tr("Hand-held frame"), tr("A frame in your free hand: aim it at a sign and hold it still. Only what you see through it is translated."))
+        }
         _ => return None,
     };
     Some((a.to_string(), b.to_string()))
@@ -466,12 +528,26 @@ mod tests {
     #[test]
     fn the_sheet_offers_each_choice_and_asks_before_orbiters() {
         let mut facts = Facts { sheet: Some(Sheet::Translate), ..Facts::default() };
-        facts.translate = TranslateFacts { enabled: true, provider: TranslateProvider::Orbiters, target: "fr".into(), keep_english: true, agreed: false, status: TranslateStatus::default(), usage: Vec::new() };
+        facts.translate = TranslateFacts { enabled: true, provider: TranslateProvider::Orbiters, target: "fr".into(), keep_english: true, agreed: false, status: TranslateStatus::default(), ..Default::default() };
         let items = translate_items(&facts);
         let picks: Vec<_> = items.iter().filter_map(|i| if let Action::Set(Pick::Translate(p)) = i.action { Some(p) } else { None }).collect();
-        for p in [TranslatePick::On(true), TranslatePick::On(false), TranslatePick::Provider(TranslateProvider::ThisComputer), TranslatePick::Provider(TranslateProvider::Orbiters), TranslatePick::Into(true), TranslatePick::Agree] {
+        for p in [
+            TranslatePick::On(true),
+            TranslatePick::On(false),
+            TranslatePick::Provider(TranslateProvider::ThisComputer),
+            TranslatePick::Provider(TranslateProvider::Orbiters),
+            TranslatePick::Into(true),
+            TranslatePick::Show(TranslateShow::World),
+            TranslatePick::Show(TranslateShow::Hand),
+            TranslatePick::Agree,
+        ] {
             assert!(picks.contains(&p), "{p:?}");
         }
+        // Everything on the page, the agreement's button under the status included.
+        assert!(items.iter().all(|i| i.rect.bottom() <= 576.0), "{:?}", items.iter().map(|i| i.rect.bottom()).fold(0.0, f32::max));
+        // On the desktop VRChat's window is read: no frame to hold.
+        let desk = Facts { desktop: true, ..facts.clone() };
+        assert!(!translate_items(&desk).iter().any(|i| matches!(i.action, Action::Set(Pick::Translate(TranslatePick::Show(_))))));
         facts.translate.agreed = true;
         assert!(!translate_items(&facts).iter().any(|i| i.action == Action::Set(Pick::Translate(TranslatePick::Agree))), "asked once");
         // Nothing overlaps.
@@ -494,9 +570,15 @@ mod tests {
         assert!(world_words(&f).is_some_and(|w| w.contains("no N4N0 anchor")));
         f.status.world = crate::state::WorldFollow::Eyes;
         assert!(world_words(&f).is_some_and(|w| w.contains("eyes anchor")));
+        f.status.state = TranslateState::Aim { camera: false };
+        assert!(status_words(&f).contains("frame"));
         f.enabled = false;
         assert!(status_words(&f).starts_with("Off"));
         assert_eq!(world_words(&f), None, "nothing to follow while off");
+        // Off, but by VRChat's camera: what it does there.
+        f.camera = true;
+        f.status.state = TranslateState::Aim { camera: true };
+        assert!(status_words(&f).contains("camera"), "{}", status_words(&f));
     }
 
     /// Batch 1203: the On button says each stage of starting as it happens, with what it usually takes, then that it is on
@@ -600,6 +682,9 @@ mod tests {
         let items = translate_items(&facts);
         let on = items.iter().find(|i| i.look == Look::TranslateOn).expect("an On button");
         assert!(on.rect.width() >= 400.0, "wide enough for a stage and what it takes");
-        assert!(row(ROW_MEMORY) + HIGH <= row(ROW_NOTICE), "the memory row before the notice");
+        assert!(row(row_memory(true)) + HIGH <= row(row_notice(true)), "the memory row before the notice");
+        // In a headset the Where row comes first, and the notice takes the memory row's place: the sheet keeps its height.
+        assert_eq!(row_notice(false), row_memory(false));
+        assert!(row(row_notice(false)) + HIGH <= 576.0 && row(row_notice(true)) + HIGH <= 576.0);
     }
 }

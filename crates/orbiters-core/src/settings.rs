@@ -303,12 +303,39 @@ pub struct TranslateSettings {
     /// Translation reads VRChat's window on the desktop: turned on there, on the desktop's own Translation page, not by `enabled` alone, which VR or an
     /// older version may have turned on. Off, nothing of VRChat's window is read or sent anywhere, whoever translates (verify2-r15 S3).
     pub window_on: bool,
+    /// Where translations show in VR: over their text in the world, or only through a frame held in a hand (batch 1130 M round 10).
+    pub show: TranslateShow,
+    /// The Translate control by VRChat's camera: what its viewfinder shows is read, and the translations lie on it.
+    pub camera: bool,
 }
 
 impl Default for TranslateSettings {
     fn default() -> Self {
-        Self { enabled: false, target: None, provider: TranslateProvider::default(), server: String::new(), model: String::new(), keep_english: true, orbiters_agreed: false, orbiters_agreed_window: false, window_on: false }
+        Self {
+            enabled: false,
+            target: None,
+            provider: TranslateProvider::default(),
+            server: String::new(),
+            model: String::new(),
+            keep_english: true,
+            orbiters_agreed: false,
+            orbiters_agreed_window: false,
+            window_on: false,
+            show: TranslateShow::default(),
+            camera: false,
+        }
     }
+}
+
+/// Where translations show in VR.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranslateShow {
+    /// Over every text in view, in the world, as a phone's camera translator lays them (what it always did).
+    #[default]
+    World,
+    /// Only through a frame held in the hand that does not walk: aimed at a sign, that sign is read and translated, nothing else.
+    Hand,
 }
 
 /// Who translates. Nothing leaves this computer (or its network) unless Orbiters is chosen.

@@ -182,6 +182,8 @@ pub enum TranslateState {
     Waking,
     /// A menu or SteamVR's dashboard covers the view.
     Paused,
+    /// Translations show only through a pane (the hand-held frame, or VRChat's camera with its Translate tile on) and none is aimed: out of view, or not held still.
+    Aim { camera: bool },
     /// Orbiters is chosen, but its notice was not accepted yet.
     NeedsAgreement,
     /// An address is chosen, but none was typed.

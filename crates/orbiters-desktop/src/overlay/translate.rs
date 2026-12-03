@@ -13,6 +13,11 @@
 //! Our own overlays are in the eyes' pictures: the translations are masked out of what is read (a translation must not be
 //! read again), and reading pauses while a menu is up.
 //!
+//! Where translations show ([`TranslateShow`], batch 1130 M round 10): over every text in view, or only through a pane
+//! ([`orbiters_translate::pane`]): the frame held in the hand that does not walk, or VRChat's camera panel while its Translate
+//! tile is on. Through a pane only what is inside its outline is read, only while it is held steadily, and only the
+//! translations seen through it show.
+//!
 //! Places live in the anchor space of [`orbiters_translate::motion`], which follows VRChat's world as the person walks
 //! and turns with the sticks (VRChat's speed from OSC, forwarded by the service: [`crate::ipc::ToClient::Locomotion`]):
 //! the heads recorded for the reading thread are in it, the translations are kept in it, and each turn shows them where
@@ -23,12 +28,13 @@ use orbiters_core::locks::*;
 use super::Presenter;
 use crate::backend::Ctl;
 use crate::state::{Snapshot, TranslateState, TranslateStatus, WorldFollow};
-use orbiters_core::settings::{TranslateProvider, TranslateSettings};
-use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
+use orbiters_core::settings::{TranslateProvider, TranslateSettings, TranslateShow};
+use orbiters_openvr::{self as vr, overlay_flag, ControllerRole, Matrix34};
 use orbiters_translate::core::{Activity, Core, Reader, Scene, MOST_SHOWN};
 use orbiters_translate::geometry::M34;
 use orbiters_translate::motion::{self, Locomotion};
 use orbiters_translate::paint::Painted;
+use orbiters_translate::pane::{self, Pane, Steady};
 use orbiters_translate::pipeline::Shown;
 use orbiters_translate::provider::{self, Failure, Translator};
 use std::collections::VecDeque;
@@ -104,6 +110,65 @@ fn follow_name(f: WorldFollow) -> &'static str {
     }
 }
 
+/// VRChat's camera panel as our tools last laid it counts this long ([`super::orbit::vr::CAMERA_PANEL`]).
+const CAMERA_FRESH: Duration = Duration::from_millis(300);
+/// Translating by VRChat's camera alone (Translation itself off): the reader stays loaded this long after the camera went,
+/// so that the camera closed and opened again does not load it again.
+const CAMERA_KEEP: Duration = Duration::from_secs(30);
+/// A translation shows through a pane when the line to it crosses the pane this close to its outline (metres).
+const PANE_MARGIN: f32 = 0.02;
+/// The hand-held frame's picture, pixels (its size's shape).
+const FRAME_PX: [u32; 2] = [360, 240];
+
+/// What translation looks through.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Through {
+    /// Everything in view (`TranslateShow::World`).
+    #[default]
+    World,
+    /// The frame in the free hand (`TranslateShow::Hand`).
+    Frame,
+    /// VRChat's camera panel, its Translate tile on.
+    Camera,
+}
+
+/// What translation looks through this turn: VRChat's camera while it is seen with its Translate tile on, else the setting's
+/// choice while Translation is on, else (by the camera alone) the camera, gone for now.
+fn through(camera_seen: bool, everywhere: bool, show: TranslateShow) -> Through {
+    match (camera_seen, everywhere, show) {
+        (true, _, _) => Through::Camera,
+        (false, true, TranslateShow::Hand) => Through::Frame,
+        (false, true, TranslateShow::World) => Through::World,
+        (false, false, _) => Through::Camera,
+    }
+}
+
+/// VRChat's camera panel where our tools last laid it (standing space), while that is fresh.
+fn camera_panel(now: Instant) -> Option<Pane> {
+    let (at, pose, size) = (*super::orbit::vr::CAMERA_PANEL.lock().unwrap_or_else(|e| e.into_inner()))?;
+    (now.saturating_duration_since(at) <= CAMERA_FRESH).then_some(Pane { pose, size })
+}
+
+/// The parts of the two eyes' pictures to read through `pane`, the head at `head`: inside its outline in the left eye; in the
+/// right, where that eye sees it and where text far beyond it shows (about where the left eye has it), a little wider to the
+/// left (what is nearer shows further left there). The whole eyes while their size is not known yet; `None` when the pane is
+/// not in view.
+fn pane_areas(pane: &Pane, head: &M34, eye_to_head: &[M34; 2], raw: &[[f32; 4]; 2], whole: [u32; 2]) -> Option<[[u32; 4]; 2]> {
+    use orbiters_translate::geometry::{compose, EyeView, Mirror};
+    if whole[0] >= u32::MAX / 4 {
+        return Some([pct(whole, [0, 0, 100, 100]); 2]);
+    }
+    let size = [whole[0] as f32, whole[1] as f32];
+    let views = [0, 1].map(|k| EyeView { eye: compose(head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size });
+    let left = pane.read_area(&views[0])?;
+    let right = pane.read_area(&views[1]).map_or(left, |r| {
+        let (x0, y0) = (r[0].min(left[0]), r[1].min(left[1]));
+        [x0, y0, (r[0] + r[2]).max(left[0] + left[2]) - x0, (r[1] + r[3]).max(left[1] + left[3]) - y0]
+    });
+    let more = (whole[0] / 50).min(right[0]);
+    Some([left, [right[0] - more, right[1], right[2] + more, right[3]]])
+}
+
 /// What the overlay's turn and the reading thread share.
 #[derive(Default)]
 struct Shared {
@@ -119,6 +184,11 @@ struct Shared {
     eyes: Option<([M34; 2], [[f32; 4]; 2])>,
     /// A menu or the dashboard covers the view.
     paused: bool,
+    /// What translation looks through, the pane's places then (anchor space, the last two seconds; none while it is not in
+    /// hand or in view), and whether it is held steadily now.
+    through: Through,
+    panes: VecDeque<(Instant, Pane)>,
+    steady: bool,
     /// The translations shown now, to mask them out of what is read.
     shown: Vec<Shown>,
     settings: Option<(TranslateSettings, String)>,
@@ -149,6 +219,16 @@ struct Slot {
     /// Fading towards: 1 shown, 0 gone.
     to: f32,
     visible: bool,
+    /// Not seen through the pane translation looks through: faded out, kept for when it is again.
+    outside: bool,
+}
+
+/// The hand-held frame's overlay, on the controller: the device it is on, and the picture drawn (held steadily, translating).
+struct FrameOverlay {
+    handle: vr::OverlayHandle,
+    device: Option<u32>,
+    drawn: Option<(bool, bool)>,
+    shown: bool,
 }
 
 /// The translations' overlays and the reading thread, while Translation is on.
@@ -191,6 +271,12 @@ pub struct TranslateHost {
     follow: WorldFollow,
     record: Option<SessionRecord>,
     record_checked: Option<Instant>,
+    /// What translation looked through last turn, how steadily the pane is held, when VRChat's camera was last seen with its
+    /// Translate tile on, and the hand-held frame's overlay.
+    through: Through,
+    steady: Steady,
+    camera_seen: Option<Instant>,
+    frame: Option<FrameOverlay>,
 }
 
 impl Default for TranslateHost {
@@ -220,6 +306,10 @@ impl Default for TranslateHost {
             follow: WorldFollow::Unknown,
             record: None,
             record_checked: None,
+            through: Through::World,
+            steady: Steady::default(),
+            camera_seen: None,
+            frame: None,
         }
     }
 }
@@ -233,6 +323,8 @@ pub struct Cx<'a, 'b> {
     pub backend: &'a Ctl,
     /// A menu of ours or SteamVR's dashboard is up.
     pub covered: bool,
+    /// The same, VRChat's camera and our tools round it left out (what the camera shows is read with them up).
+    pub covered_but_camera: bool,
     /// VRChat's frames since the last turn, as SteamVR's compositor timed them.
     pub frames: &'a [orbiters_booster::frames::Frame],
     /// The two hands' sticks (x right, y forward) when read this turn, and which hand walks in VRChat.
@@ -306,7 +398,15 @@ impl TranslateHost {
         let measuring = cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some();
         let forced = cfg!(debug_assertions)
             && (std::env::var_os("ORBITERS_TRANSLATE_ON").is_some() || std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some_and(|f| std::path::Path::new(&f).exists()));
-        let on = (settings.enabled || forced) && orbiters_core::here::HERE.eye_picture;
+        let now = Instant::now();
+        // VRChat's camera with its Translate tile on, seen now; translating by it alone keeps the reader a while after it went.
+        let camera = if settings.camera { camera_panel(now) } else { None };
+        if camera.is_some() {
+            self.camera_seen = Some(now);
+        }
+        let by_camera = settings.camera && self.camera_seen.is_some_and(|t| now.duration_since(t) < CAMERA_KEEP);
+        let everywhere = settings.enabled || forced;
+        let on = (everywhere || by_camera) && orbiters_core::here::HERE.eye_picture;
         self.watch_frames(cx.frames, on, on || measuring);
         if !on {
             self.end_record("translation turned off"); // i18n: not shown (a recording's mark)
@@ -315,6 +415,7 @@ impl TranslateHost {
             if self.thread.is_some() {
                 self.stop_thread();
             }
+            self.hide_frame(cx.overlay);
             self.fade_all(cx.overlay, 0.0);
             // The model is let go once the thread ends (within a look and a decoder step): the page sees it go (batch 1203).
             let model = self.shared.locked().model.now(ROLE);
@@ -328,7 +429,6 @@ impl TranslateHost {
             self.turn_in_steps = super::worlds::view::vrchat_turns_in_steps().unwrap_or(false);
             self.placed_with = self.motion.to_tracking;
         }
-        let now = Instant::now();
         let dt = self.last_turn.map_or(0.0, |t| (now - t).as_secs_f32());
         self.last_turn = Some(now);
         // The head now, for the thread to find it at the moment of a look.
@@ -369,8 +469,37 @@ impl TranslateHost {
             self.follow = follow;
         }
         self.record_turn(now, &poses, &cx, follow);
+        // What translation looks through, and that pane now (standing space).
+        let through = through(camera.is_some(), everywhere, settings.show);
+        let frame_device = cx.steamvr.controller_index(if cx.walk_hand.min(1) == 0 { ControllerRole::RightHand } else { ControllerRole::LeftHand });
+        let held = frame_device.filter(|d| poses.get(*d as usize).is_some_and(|p| p.pose_is_valid)).map(|d| pane::frame_in_hand(&m34(&poses[d as usize].device_to_absolute)));
+        let pane = match through {
+            Through::World => None,
+            Through::Frame => held,
+            Through::Camera => camera,
+        };
+        if through != self.through {
+            self.steady.clear();
+            self.through = through;
+        }
+        let since = now.saturating_duration_since(self.clock).as_secs_f64();
+        match &pane {
+            Some(p) => self.steady.push(since, self.motion.anchor(&p.pose)),
+            None => self.steady.clear(),
+        }
+        let steady = self.steady.steady();
+        let covered = if through == Through::Camera { cx.covered_but_camera } else { cx.covered };
         let (scene, status) = {
             let mut s = self.shared.locked();
+            s.through = through;
+            s.steady = steady;
+            match &pane {
+                Some(p) => s.panes.push_back((now, Pane { pose: self.motion.anchor(&p.pose), size: p.size })),
+                None => s.panes.clear(),
+            }
+            while s.panes.front().is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(2)) {
+                s.panes.pop_front();
+            }
             if poses[0].pose_is_valid {
                 s.heads.push_back((now, self.motion.anchor(&m34(&poses[0].device_to_absolute))));
                 while s.heads.front().is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(2)) {
@@ -402,7 +531,7 @@ impl TranslateHost {
                 let eyes = [vr::compositor::Eye::Left, vr::compositor::Eye::Right];
                 s.eyes = Some((eyes.map(|e| m34(&cx.steamvr.eye_to_head(e))), eyes.map(|e| cx.steamvr.projection_raw(e))));
             }
-            s.paused = cx.covered;
+            s.paused = covered;
             s.settings = Some((settings.clone(), target(&cx.snap.settings)));
             (s.scene.take(), TranslateStatus { model: s.model.now(ROLE), ..s.status.clone() })
         };
@@ -415,6 +544,23 @@ impl TranslateHost {
             for slot in self.slots.iter().filter(|s| s.visible || s.to > 0.0) {
                 let _ = cx.overlay.set_transform_absolute(slot.handle, &matrix(&self.motion.tracking(&slot.pose)));
             }
+        }
+        // Through a pane: only what is seen through it shows.
+        let eye = poses[0].pose_is_valid.then(|| orbiters_translate::geometry::origin(&m34(&poses[0].device_to_absolute)));
+        for slot in &mut self.slots {
+            slot.outside = match (through, &pane, eye) {
+                (Through::World, ..) => false,
+                (_, Some(pane), Some(eye)) => !pane.sees(eye, orbiters_translate::geometry::origin(&self.motion.tracking(&slot.pose)), PANE_MARGIN),
+                _ => true,
+            };
+        }
+        // The frame in the hand while it is the pane and no menu is up: its corners, the accent while held steadily, a dot while
+        // lines wait for the translator.
+        if through == Through::Frame && !covered && held.is_some() {
+            let translating = matches!(status.state, TranslateState::Translating(_) | TranslateState::Waking);
+            self.show_frame(cx.overlay, cx.presenter, frame_device, steady, translating);
+        } else {
+            self.hide_frame(cx.overlay);
         }
         self.animate(cx.overlay, dt);
         let shown: Vec<Shown> =
@@ -513,7 +659,7 @@ impl TranslateHost {
                     // Straight alpha (paint.rs says why): the flag stays off.
                     let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
                     let _ = overlay.set_sort_order(handle, SORT_ORDER);
-                    self.slots.push(Slot { handle, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false });
+                    self.slots.push(Slot { handle, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false });
                     Some(i)
                 })
             });
@@ -635,10 +781,12 @@ impl TranslateHost {
     fn animate(&mut self, overlay: &vr::Overlay, dt: f32) {
         let step = dt / FADE.as_secs_f32();
         for slot in &mut self.slots {
-            if slot.alpha == slot.to && slot.visible == (slot.to > 0.0) {
+            // Outside the pane: faded out, its line kept.
+            let to = if slot.outside { 0.0 } else { slot.to };
+            if slot.alpha == to && slot.visible == (to > 0.0) {
                 continue;
             }
-            slot.alpha = if slot.to > slot.alpha { (slot.alpha + step).min(slot.to) } else { (slot.alpha - step).max(slot.to) };
+            slot.alpha = if to > slot.alpha { (slot.alpha + step).min(to) } else { (slot.alpha - step).max(to) };
             let _ = overlay.set_alpha(slot.handle, slot.alpha);
             if slot.alpha > 0.0 && !slot.visible {
                 let _ = overlay.show(slot.handle);
@@ -646,8 +794,49 @@ impl TranslateHost {
             } else if slot.alpha <= 0.0 && slot.visible {
                 let _ = overlay.hide(slot.handle);
                 slot.visible = false;
-                slot.track = None;
+                if slot.to <= 0.0 {
+                    slot.track = None;
+                }
             }
+        }
+    }
+
+    /// The hand-held frame on the controller `device`: made the first time, drawn again when how it looks changes.
+    fn show_frame(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, device: Option<u32>, steady: bool, translating: bool) {
+        let Some(device) = device else {
+            self.hide_frame(overlay);
+            return;
+        };
+        if self.frame.is_none() {
+            let Ok(handle) = super::slots::create(overlay, &format!("{}.translate.frame", super::KEY), "Orbiters translation frame") else { return }; // i18n: not shown (a name for SteamVR)
+            let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
+            let _ = overlay.set_sort_order(handle, SORT_ORDER);
+            let _ = overlay.set_width_in_meters(handle, pane::FRAME_SIZE[0]);
+            self.frame = Some(FrameOverlay { handle, device: None, drawn: None, shown: false });
+        }
+        let Some(f) = self.frame.as_mut() else { return };
+        if f.device != Some(device) {
+            let _ = overlay.set_transform_device_relative(f.handle, device, &matrix(&pane::frame_offset()));
+            f.device = Some(device);
+        }
+        if f.drawn != Some((steady, translating)) {
+            // The accent while it is read through; a quiet white while it moves too much to be.
+            let accent = orbiters_ui::theme::INDIGO;
+            let colour = if steady { [accent.r(), accent.g(), accent.b()] } else { [226, 226, 232] };
+            let [w, h] = FRAME_PX;
+            presenter.show_part(overlay, f.handle, &pane::frame_picture(w, h, colour, translating), w, h, [0, 0, w, h]);
+            f.drawn = Some((steady, translating));
+        }
+        if !f.shown {
+            let _ = overlay.show(f.handle);
+            f.shown = true;
+        }
+    }
+
+    fn hide_frame(&mut self, overlay: &vr::Overlay) {
+        if let Some(f) = self.frame.as_mut().filter(|f| f.shown) {
+            let _ = overlay.hide(f.handle);
+            f.shown = false;
         }
     }
 
@@ -677,6 +866,9 @@ impl TranslateHost {
         self.retired.join_all();
         for slot in self.slots.drain(..) {
             let _ = overlay.destroy(slot.handle);
+        }
+        if let Some(f) = self.frame.take() {
+            let _ = overlay.destroy(f.handle);
         }
     }
 
@@ -1231,17 +1423,37 @@ fn reading(
             std::thread::sleep(Duration::from_millis(30));
             continue;
         }
-        held_back = false;
         let Some((eye_to_head, raw)) = eyes else {
             std::thread::sleep(Duration::from_millis(50));
             continue;
         };
+        // Through a pane: what is inside it, only while it is held steadily and in view; else nothing is read, and the look
+        // comes at once when it is.
+        let (through, steady, pane) = {
+            let s = shared.locked();
+            (s.through, s.steady, s.panes.back().map(|(_, p)| *p))
+        };
+        let areas = match through {
+            Through::World => Some([pct(whole_size, [15, 15, 70, 70]), pct(whole_size, [3, 15, 82, 70])]),
+            Through::Frame | Through::Camera => pane.filter(|_| steady).zip(heads.back()).and_then(|(pane, (_, head))| pane_areas(&pane, head, &eye_to_head, &raw, whole_size)),
+        };
+        let Some(areas) = areas else {
+            let mut s = shared.locked();
+            if !matches!(s.status.state, TranslateState::Problem { .. } | TranslateState::NeedsAgreement | TranslateState::NeedsAddress | TranslateState::NoLocalTranslator) {
+                s.status.state = TranslateState::Aim { camera: through == Through::Camera };
+            }
+            drop(s);
+            held_back = true;
+            std::thread::sleep(Duration::from_millis(30));
+            continue;
+        };
+        held_back = false;
         last_look = Some(Instant::now());
         looks += 1;
         // The middle of each eye, where things are looked at: 70 % of it each way, in the left eye that is read; the
         // right eye's part is wider, as what is near shows further to the left there.
         let began = Instant::now();
-        let read = reader.read_pair_into(source, [Some(pct(whole_size, [15, 15, 70, 70])), Some(pct(whole_size, [3, 15, 82, 70]))], &mut pictures);
+        let read = reader.read_pair_into(source, [Some(areas[0]), Some(areas[1])], &mut pictures);
         if let Err(e) = read {
             set_status(shared, TranslateState::Problem { key: orbiters_i18n::mark("SteamVR does not show the headset's view.").into(), detail: Some(e) });
             std::thread::sleep(Duration::from_secs(1));
@@ -1252,8 +1464,14 @@ fn reading(
         let Some(head) = head_at(&heads, taken) else { continue };
         let whole = [pictures[0].whole[0] as f32, pictures[0].whole[1] as f32];
         let views = [0, 1].map(|k| EyeView { eye: compose(&head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: whole });
+        let known = whole_size[0] < u32::MAX / 4;
         whole_size = pictures[0].whole;
-        let area = pct(whole_size, [15, 15, 70, 70]);
+        // The part read, in the whole eye's pixels (the whole eye at a first look, its size not known before).
+        let area = match through {
+            Through::World => pct(whole_size, [15, 15, 70, 70]),
+            _ if known => areas[0],
+            _ => [0, 0, whole_size[0], whole_size[1]],
+        };
         let pair = Pair {
             pictures: [0, 1].map(|k| orbiters_translate::ocr::Rgba { width: pictures[k].width, height: pictures[k].height, pixels: &pictures[k].rgba }),
             from: [pictures[0].from, pictures[1].from],
@@ -1263,7 +1481,7 @@ fn reading(
         // A large eye's area is scaled down for the detector (a Quest Pro's middle 2218 px to 960): every other look also
         // reads 960 px about where the head looks at their own scale, for small text there (tests/bench.rs,
         // smallest_readable_letters).
-        let zoom = (area[2] > ZOOM_FROM && looks % 2 == 0)
+        let zoom = (through == Through::World && area[2] > ZOOM_FROM && looks % 2 == 0)
             .then(|| views[0].project(orbiters_translate::geometry::add(gaze.0, orbiters_translate::geometry::scale(gaze.1, 2.0))))
             .flatten()
             .map(|c| {

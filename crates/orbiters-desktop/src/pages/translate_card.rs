@@ -4,7 +4,7 @@
 use super::{section, Cx};
 use crate::overlay::orbit::panels::{memory_line, on_button, orbiters_notice_both, small_model_advice, status_words, target_name, world_words, OnButton, OnTone, TranslateFacts, TARGETS};
 use egui::{vec2, Sense, Ui};
-use orbiters_core::settings::{Settings, TranslateProvider};
+use orbiters_core::settings::{Settings, TranslateProvider, TranslateShow};
 use orbiters_i18n::tr;
 use orbiters_ui::popup::{self, Item};
 use orbiters_ui::theme::{self, weight, Txt};
@@ -72,6 +72,8 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
             target: t.target.clone().unwrap_or_else(|| orbiters_i18n::language().tag().to_string()),
             keep_english: t.keep_english,
             agreed: t.orbiters_agreed,
+            show: t.show,
+            camera: t.camera,
             status: (*snap.translate).clone(),
             usage: (*snap.n4n0.resources).clone(),
         };
@@ -149,6 +151,13 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
         }
         widgets::field(ui, tr("English"), Some(tr("VRChat's menus and most names are in English.")), 48.0, |ui| {
             changed |= widgets::toggle(ui, "translate-english", &mut t.keep_english);
+        });
+        widgets::field(ui, tr("Where translations show"), Some(tr("Over all text in view, or only what a frame in your hand aims at")), 330.0, |ui| {
+            let options = [SegOption::new(TranslateShow::World, tr("In the world")), SegOption::new(TranslateShow::Hand, tr("Hand-held frame"))];
+            changed |= widgets::segmented(ui, "translate-show", &mut t.show, &options, true);
+        });
+        widgets::field(ui, tr("By VRChat's camera"), Some(tr("A Translate tile beside VRChat's camera: what its picture shows is translated on it.")), 48.0, |ui| {
+            changed |= widgets::toggle(ui, "translate-camera", &mut t.camera);
         });
         widgets::separator(ui);
         let facts = facts_of(t);

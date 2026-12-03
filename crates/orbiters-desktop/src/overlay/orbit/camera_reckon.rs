@@ -1522,7 +1522,7 @@ mod tests {
         let (o, d) = at(people.max.x - 4.0, people.min.y + 4.0);
         assert!(by_the_close(&panel, unit, o, d), "picture D's spot is left to VRChat");
         // The middle of every tile of the column, and of the line under the panel, stays ours.
-        for zone in [Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraCaption, Zone::CameraAct] {
+        for zone in [Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraTranslate, Zone::CameraCaption, Zone::CameraAct] {
             let c = zones::in_units(zone).rect.center();
             let (o, d) = at(c.x, c.y);
             assert!(!by_the_close(&panel, unit, o, d), "{zone:?}");

@@ -1153,6 +1153,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         part = Instant::now();
         // Whether a menu of ours is up (live translation does not read what is under one).
         let mut menus_up = false;
+        let mut camera_only = false;
         // A page painter that panicked too often ends the session, through the teardown (verify2: it exited the process itself).
         if t.orbit.as_ref().is_some_and(|o| o.painter_failed()) {
             anyhow::bail!("the page painter panicked three times in ten seconds"); // i18n: not shown (a log's line)
@@ -1188,6 +1189,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             t.menu.worlds.small_opening(turn.small_opening);
             let menu_up = !turn.menus_up.is_empty();
             menus_up = menu_up;
+            camera_only = turn.camera_only;
             let menu_hand = turn.menu_hand;
             t.menu.worlds.menus_up(turn.menus_up);
             // Whose stick is taken from VRChat from the next read on: a hand pointing at the capture or its panel's carousel, and both while a hand holds the
@@ -1289,6 +1291,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         // Live translation: the turn only records the head and shows what the reading thread found.
         // Nor while VRChat has no scene to show (a loading screen's texts were read and translated in the sandbox).
         let covered = dashboard || menus_up || t.menu.host.menu.open || t.menu.worlds.small_showing() || !vrchat_scene;
+        // What the camera shows is read with only VRChat's camera and our tools round it up.
+        let covered_but_camera = dashboard || (menus_up && !camera_only) || t.menu.host.menu.open || t.menu.worlds.small_showing() || !vrchat_scene;
         let began = Instant::now();
         // The sticks, while translating: walking and turning with them move VRChat's world, and the translations with it.
         let sticks = if t.translate.running() {
@@ -1300,7 +1304,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             None
         };
         let walk_hand = if snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left { 0 } else { 1 };
-        t.translate.update(translate::Cx { overlay: &overlay, steamvr: &steamvr, presenter: &mut presenter, snap: &snap, backend: &backend, covered, frames: frames.fresh(), sticks, walk_hand, dashboard, locomotion: &locomotion });
+        t.translate.update(translate::Cx { overlay: &overlay, steamvr: &steamvr, presenter: &mut presenter, snap: &snap, backend: &backend, covered, covered_but_camera, frames: frames.fresh(), sticks, walk_hand, dashboard, locomotion: &locomotion });
         stall.note(began.elapsed(), || t.translate.doing());
         meter.add(crate::perf::Part::Translate, began);
         part = Instant::now();

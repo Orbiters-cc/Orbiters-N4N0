@@ -525,3 +525,15 @@ and its cross. A share pressed before the 3D view is made waits for it, says "Sh
 "Share 3D capture" under the Quick Menu's tiles is one compact row since then (42 units tall, it was 102): its thumbnail, its words
 (the press), its cross (`Command::ShareHereDismiss`: not offered again for that capture in this run); the first time's question is
 Cancel and Yes in the same row, its meaning in the wing's caption.
+
+## Said on arrival, never during a load (batch 2026-12-01 B, round 3)
+
+Enzo: "I got a 'No 3D picture yet' popup before the world even finished to load. Wait for the user to arrive in the world to show
+that." "No 3D picture of this world yet" counted 25 s from VRChat's `Joining wrld_…` line, which a long load outlasts. It now follows
+the join through the launcher's reader of that VRChat's own log (`vrchat_log::Travels`, batch 1202: `Finished entering world.` /
+the local `PlayerAPI`), `explorer::join_now` and `explorer::arrival`: the world is asked about at the join (by its id, nothing shown),
+and the notice may come only `SETTLE` = **2 s after the arrival**, and its 12 s start when it is made. A new join (another world,
+another instance, the same one rejoined) cancels what was pending and takes a shown notice away; leaving the room for a load takes the
+arrival back. Where that log is not read, VRChat's main log's arrival counts, else **45 s** after the join (`UNREAD_ARRIVAL`), never at
+once. A world told once is not told again (as before, kept per account). "Share 3D capture" under the Quick Menu and the card of a
+3D picture just taken follow the same rule: nothing world-triggered shows while VRChat loads (`explorer::loading`).

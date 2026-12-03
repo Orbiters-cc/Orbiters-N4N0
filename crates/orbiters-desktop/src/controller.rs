@@ -2052,8 +2052,10 @@ impl Controller {
     ) -> (Option<Option<std::net::SocketAddr>>, Vec<(String, OscValue)>) {
         let query = self.with_osc(|o| o.vrchat_query());
         let result = match query {
-            None => return (None, Vec::new()),
-            Some(None) => Err(anyhow::anyhow!("VRChat's OSCQuery service was not found")), // i18n: not shown (logged as "current OSC values")
+            // Not found (yet): VRChat announces its OSCQuery service some 20 s after it starts, and a VRChat with OSC off never
+            // does. A state, said by the OSC page and the events "OSCQuery service found/lost", not a failure to warn of every
+            // two seconds (production, 2026-12-02: a warning report from every start of VRChat).
+            None | Some(None) => return (query, Vec::new()),
             Some(Some(addr)) => fetch(addr),
         };
         let values = result.unwrap_or_else(|e| {
@@ -5001,6 +5003,10 @@ mod tests {
         });
         assert_eq!(query, Some(Some(addr)));
         assert_eq!(values, [("/avatar/parameters/Test".into(), OscValue::Bool(true))]);
+        // Not found yet (VRChat starting): nothing is asked, nothing is wrong.
+        ctl.with_osc(|o| o.set_vrchat_query(None)).unwrap();
+        let (query, values) = ctl.read_vrchat_avatar_values(|_| panic!("nothing to ask"));
+        assert_eq!((query, values), (Some(None), Vec::new()));
         ctl.shutdown();
     }
 

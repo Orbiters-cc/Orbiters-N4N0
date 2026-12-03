@@ -1011,6 +1011,7 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("vr_audio.rs"),
         include_str!("mic.rs"),
         include_str!("mic_grid.rs"),
+        include_str!("settings_sounds.rs"),
         include_str!("form.rs"),
         include_str!("booster_card.rs"),
         include_str!("launch_card.rs"),

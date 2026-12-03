@@ -15,6 +15,25 @@ pub struct BoosterSettings {
 }
 
 /// What Home's Quick clean cleans (batch 1201 C round 6): the rows ticked (by their ids), and of the 3D captures' recordings only
+/// The notification sounds (batch 1201 C round 8): a master switch, their volume (0 … 1) and a switch for each — a request or
+/// invite sent, a message received, a boop received, any other notification received.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundSettings {
+    pub on: bool,
+    pub volume: f32,
+    pub sent: bool,
+    pub message: bool,
+    pub boop: bool,
+    pub other: bool,
+}
+
+impl Default for SoundSettings {
+    fn default() -> Self {
+        Self { on: true, volume: 0.8, sent: true, message: true, boop: true, other: true }
+    }
+}
+
 /// those of captures older than `age_days` (0: any age).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuickCleanChoice {
@@ -114,6 +133,9 @@ pub struct Settings {
     /// The window's side shows VRChat's status unfolded, with all the status page gives (batch 1201 C round 4): kept between starts.
     #[serde(default)]
     pub status_details_open: bool,
+    /// The notification sounds (batch 1201 C round 8).
+    #[serde(default)]
+    pub sounds: SoundSettings,
     /// What Quick clean ticks (batch 1201 C round 6): none until the person chooses (then its rows ticked by default).
     #[serde(default)]
     pub quick_clean_choice: Option<QuickCleanChoice>,
@@ -1110,6 +1132,7 @@ impl Default for Settings {
             photos_layout: GalleryLayout::default(),
             picture_folders: Vec::new(),
             status_details_open: false,
+            sounds: SoundSettings::default(),
             quick_clean_choice: None,
             vr_audio: VrAudioSettings::default(),
             experimental: ExperimentalSettings::default(),

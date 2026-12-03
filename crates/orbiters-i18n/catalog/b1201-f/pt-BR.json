@@ -39,5 +39,17 @@
   "Ask again": "Perguntar de novo",
   "Takes the unanswered question back and asks Unity again, in a new window": "Retira a pergunta sem resposta e pergunta de novo no Unity, numa janela nova",
   "Taken back: Unity will not ask it.": "Retirado: o Unity não vai perguntar.",
-  "Unity already started it: it finishes there, and this page follows along.": "O Unity já começou: termina lá, e esta página acompanha."
+  "Unity already started it: it finishes there, and this page follows along.": "O Unity já começou: termina lá, e esta página acompanha.",
+  "Move to {disk}": "Mover para {disk}",
+  "Move to another disk": "Mover para outro disco",
+  "Measuring the Library, to say what moving it would take: {detail}": "Medindo a Library para saber o que movê-la exigiria: {detail}",
+  "Copies the Library to {folder}, checks every file, then removes the old one. You can cancel until then.": "Copia a Library para {folder}, verifica cada arquivo e depois remove a antiga. Você pode cancelar até lá.",
+  "Measuring first: the disk it goes to is said once that is known.": "Medindo primeiro: o disco de destino aparece assim que for conhecido.",
+  "Unity has this project open. Quit its window, then move its Library again.": "O Unity está com este projeto aberto. Feche a janela dele e mova a Library de novo.",
+  "N4N0 {version} on it": "N4N0 {version} nele",
+  "N4N0 on it": "N4N0 nele",
+  "Update N4N0 to {version}": "Atualizar o N4N0 para {version}",
+  "Opens the project, updates N4N0 on the avatar with My Avatar, and opens the VRChat SDK's panel to upload it again": "Abre o projeto, atualiza o N4N0 no avatar com o My Avatar e abre o painel do SDK do VRChat para fazer upload dele de novo",
+  "Not known yet if it has N4N0: open the project in Unity once.": "Ainda não se sabe se ele tem o N4N0: abra o projeto no Unity uma vez.",
+  "“{button}” moves this project's generated Library to a disk with room: {size} in {files} to {folder} ({free} free there). Assets, Packages and settings stay where they are.": "“{button}” move a Library gerada deste projeto para um disco com espaço: {size} em {files} para {folder} ({free} livres lá). Assets, Packages e as configurações ficam onde estão."
 }

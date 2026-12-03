@@ -1,0 +1,282 @@
+//! Notification sounds (batch 1201 C round 8, Enzo: "add new sounds to improve the feedbacks for the user": request or
+//! invite sent, a message received, a boop received, other notifications). Played by the service on Windows' default
+//! output, so they are heard with the window closed and in VR too (Windows' default output follows the headset there:
+//! `vr_audio`). The sounds are `orbiters_sound::sounds::{SENT, MESSAGE, BOOP, OTHER}`, rendered the first time one plays.
+//!
+//! What plays (see [`cue_of`]): a request or an invite the person sent (with or without a picture, from Social, the
+//! overlay, the assistant or Invite me: they all go through the friends list's sends, `Controller::social_sent`) — never a
+//! boop sent; a boop received; an invite, an invite request or a friend alert ("Notify when…") received; an Orbiters message
+//! received ([`Controller::sound_message_received`], wired for when messages exist: nothing calls it yet). What stays silent:
+//! anything else the person did, friend requests (the app does not see them), the app's own notices (they are the person's
+//! own actions' results or status, not news), what came in before the app looked (older than [`FRESH`]: a catch-up after a
+//! start), a friend's notification while that conversation is open in front of the person, everything received while
+//! Windows' "Do not disturb" (focus) or presentation mode is on, or while the person's VRChat status is "Do not disturb".
+//! Never two sounds closer than [`GAP`]; one sound for whatever arrived together.
+
+use orbiters_core::settings::SoundSettings;
+use orbiters_core::social::{Kind, Way};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// The four sounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Cue {
+    Sent,
+    Message,
+    Boop,
+    Other,
+}
+
+impl Cue {
+    pub const ALL: [Cue; 4] = [Cue::Sent, Cue::Message, Cue::Boop, Cue::Other];
+
+    /// Its sound.
+    pub fn sound(self) -> orbiters_sound::sounds::Notification {
+        use orbiters_sound::sounds as s;
+        match self {
+            Cue::Sent => s::SENT,
+            Cue::Message => s::MESSAGE,
+            Cue::Boop => s::BOOP,
+            Cue::Other => s::OTHER,
+        }
+    }
+
+    /// Its own switch in the settings.
+    pub fn enabled(self, settings: &SoundSettings) -> bool {
+        match self {
+            Cue::Sent => settings.sent,
+            Cue::Message => settings.message,
+            Cue::Boop => settings.boop,
+            Cue::Other => settings.other,
+        }
+    }
+
+    /// Which wins when several arrive together.
+    fn rank(self) -> u8 {
+        match self {
+            Cue::Message => 3,
+            Cue::Boop => 2,
+            Cue::Other => 1,
+            Cue::Sent => 0,
+        }
+    }
+}
+
+/// Never two sounds closer than this.
+pub const GAP: Duration = Duration::from_millis(1500);
+/// What came in longer ago than this (seconds) is a catch-up, not news: silent.
+pub const FRESH: i64 = 120;
+
+/// The sound for a conversation entry, if it has one.
+pub fn cue_of(kind: &Kind, way: Way) -> Option<Cue> {
+    match (way, kind) {
+        (Way::In, Kind::Boop { .. }) => Some(Cue::Boop),
+        (Way::In, Kind::Invite { .. } | Kind::Request { .. } | Kind::Alert { .. }) => Some(Cue::Other),
+        (Way::Out, Kind::Invite { .. } | Kind::Request { .. }) => Some(Cue::Sent),
+        (Way::Out, _) => None,
+    }
+}
+
+/// What keeps notifications quiet now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Quiet {
+    /// Windows' "Do not disturb" (focus) or presentation mode.
+    pub windows: bool,
+    /// The person's VRChat status is "Do not disturb".
+    pub vrchat_busy: bool,
+}
+
+/// Whether `cue` may play: its switches, the quiet rules (a sound for the person's own send plays anyway), what the person
+/// is looking at (`looked_at`: the conversation it came in is in front of them), and the gap since the last sound.
+pub fn allowed(cue: Cue, settings: &SoundSettings, quiet: Quiet, looked_at: bool, since_last: Option<Duration>) -> bool {
+    if !settings.on || settings.volume <= 0.0 || !cue.enabled(settings) {
+        return false;
+    }
+    if cue != Cue::Sent && (quiet.windows || quiet.vrchat_busy || looked_at) {
+        return false;
+    }
+    since_last.is_none_or(|d| d >= GAP)
+}
+
+/// Of what came in together (`(person, cue, at)`), the one sound for it at `now`: fresh ones only, the highest ranked, none
+/// for a person the window shows (`looking`).
+pub fn pick(arrived: &[(String, Cue, i64)], now: i64, looking: Option<&str>) -> Option<(String, Cue)> {
+    arrived
+        .iter()
+        .filter(|(_, _, at)| now - at <= FRESH)
+        .filter(|(person, ..)| looking != Some(person.as_str()))
+        .max_by_key(|(_, cue, at)| (cue.rank(), *at))
+        .map(|(person, cue, _)| (person.clone(), *cue))
+}
+
+/// Whether Windows' notifications are held now: "Do not disturb" (focus, quiet hours) or presentation mode.
+#[cfg(windows)]
+pub fn windows_quiet() -> bool {
+    use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME};
+    // SAFETY: a plain query.
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_QUIET_TIME || s == QUNS_PRESENTATION_MODE)
+}
+
+#[cfg(not(windows))]
+pub fn windows_quiet() -> bool {
+    false
+}
+
+/// The conversation the window or the overlay shows now, and until when (it says so every two seconds while it does).
+static LOOKING: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+/// When the last sound played.
+static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// The person whose conversation is in front of the person now.
+pub fn looking() -> Option<String> {
+    LOOKING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(_, until)| Instant::now() < *until).map(|(p, _)| p.clone())
+}
+
+/// The player: Windows' default output, the four sounds rendered once.
+struct Player {
+    output: orbiters_sound::Output,
+    rendered: OnceLock<Vec<Arc<orbiters_sound::Sound>>>,
+}
+
+fn player() -> &'static Player {
+    static PLAYER: OnceLock<Player> = OnceLock::new();
+    PLAYER.get_or_init(|| Player { output: orbiters_sound::Output::new(), rendered: OnceLock::new() })
+}
+
+/// A number in 0 … 1 for Variation's detune, different each play.
+fn random() -> f64 {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    let mut x = nanos as u64 ^ 0x9e37_79b9_7f4a_7c15;
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    (x % 1_000_000) as f64 / 1_000_000.0
+}
+
+/// Plays `cue` at `volume` (0 … 1) on a thread of its own; never in a test.
+pub fn play(cue: Cue, volume: f32) {
+    if cfg!(test) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("notify-sound".into()).spawn(move || {
+        let p = player();
+        let rendered = p.rendered.get_or_init(|| Cue::ALL.iter().map(|c| Arc::new(c.sound().render(orbiters_sound::RATE))).collect());
+        let index = Cue::ALL.iter().position(|c| *c == cue).unwrap_or(0);
+        let sound = cue.sound().played(&rendered[index], random()).louder(20.0 * (volume.clamp(0.01, 1.0) as f64).log10());
+        p.output.play(&Arc::new(sound));
+    });
+}
+
+impl super::Controller {
+    /// The window or the overlay shows `person`'s conversation (or none): their notifications are already in front of the
+    /// person for the next five seconds.
+    pub fn social_looking(&self, person: Option<String>) {
+        *LOOKING.lock().unwrap_or_else(|e| e.into_inner()) = person.map(|p| (p, Instant::now() + Duration::from_secs(5)));
+    }
+
+    /// `cue` happened (about `person`, when it came from someone): played if the rules let it (see the module).
+    pub(super) fn notify_sound(&self, cue: Cue, person: Option<&str>) {
+        let snap = self.view();
+        let settings = snap.settings.sounds.clone();
+        let quiet = Quiet {
+            windows: cue != Cue::Sent && windows_quiet(),
+            vrchat_busy: snap.launcher.me.as_ref().is_some_and(|me| me.status == orbiters_core::launcher::Status::Busy),
+        };
+        drop(snap);
+        let looked_at = person.is_some() && looking().as_deref() == person;
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if allowed(cue, &settings, quiet, looked_at, last.map(|t| t.elapsed())) {
+            *last = Some(Instant::now());
+            drop(last);
+            play(cue, settings.volume);
+        }
+    }
+
+    /// An Orbiters message received from `from`: the message sound. Wired for Orbiters' direct messages, which do not exist
+    /// yet; nothing calls it until they do.
+    #[allow(dead_code)]
+    pub(super) fn sound_message_received(&self, from: &str) {
+        self.notify_sound(Cue::Message, Some(from));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn on() -> SoundSettings {
+        SoundSettings::default()
+    }
+
+    /// The event → sound mapping: what the person receives, what they send (never a boop), nothing else.
+    #[test]
+    fn each_event_has_its_sound() {
+        let invite = Kind::Invite { world: "w".into(), location: "wrld_x:1".into(), message: String::new(), photo: None };
+        let request = Kind::Request { message: String::new(), photo: Some("p".into()) };
+        let boop = Kind::Boop { emoji: None };
+        let alert = Kind::Alert { text: "is online".into() };
+        assert_eq!(cue_of(&boop, Way::In), Some(Cue::Boop));
+        assert_eq!(cue_of(&invite, Way::In), Some(Cue::Other));
+        assert_eq!(cue_of(&request, Way::In), Some(Cue::Other));
+        assert_eq!(cue_of(&alert, Way::In), Some(Cue::Other));
+        assert_eq!(cue_of(&invite, Way::Out), Some(Cue::Sent));
+        assert_eq!(cue_of(&request, Way::Out), Some(Cue::Sent), "with a picture too");
+        assert_eq!(cue_of(&boop, Way::Out), None, "a boop sent makes no sound");
+        assert_eq!(cue_of(&alert, Way::Out), None);
+    }
+
+    /// The switches: all off with the master, each on its own, nothing at zero volume.
+    #[test]
+    fn the_switches_are_respected() {
+        let quiet = Quiet::default();
+        for cue in Cue::ALL {
+            assert!(allowed(cue, &on(), quiet, false, None), "{cue:?}");
+            assert!(!allowed(cue, &SoundSettings { on: false, ..on() }, quiet, false, None), "{cue:?}");
+            assert!(!allowed(cue, &SoundSettings { volume: 0.0, ..on() }, quiet, false, None), "{cue:?}");
+        }
+        let no_boop = SoundSettings { boop: false, ..on() };
+        assert!(!allowed(Cue::Boop, &no_boop, quiet, false, None) && allowed(Cue::Other, &no_boop, quiet, false, None));
+    }
+
+    /// Never two sounds within the gap; after it, again.
+    #[test]
+    fn two_sounds_keep_their_distance() {
+        let quiet = Quiet::default();
+        assert!(!allowed(Cue::Other, &on(), quiet, false, Some(Duration::from_millis(400))));
+        assert!(allowed(Cue::Other, &on(), quiet, false, Some(GAP)));
+    }
+
+    /// Do not disturb (Windows' or the VRChat status) and what is in front of the person keep what was received silent; the
+    /// person's own send still answers.
+    #[test]
+    fn do_not_disturb_keeps_received_things_quiet() {
+        for quiet in [Quiet { windows: true, vrchat_busy: false }, Quiet { windows: false, vrchat_busy: true }] {
+            assert!(!allowed(Cue::Boop, &on(), quiet, false, None));
+            assert!(!allowed(Cue::Other, &on(), quiet, false, None));
+            assert!(!allowed(Cue::Message, &on(), quiet, false, None));
+            assert!(allowed(Cue::Sent, &on(), quiet, false, None));
+        }
+        assert!(!allowed(Cue::Boop, &on(), Quiet::default(), true, None), "already looked at");
+    }
+
+    /// Of what came in together: one sound, the most personal kind, never a catch-up nor the conversation shown.
+    #[test]
+    fn one_sound_for_what_came_together() {
+        let now = 10_000;
+        let arrived = vec![("a".to_string(), Cue::Other, now - 5), ("b".to_string(), Cue::Boop, now - 3), ("c".to_string(), Cue::Other, now - 1)];
+        assert_eq!(pick(&arrived, now, None), Some(("b".to_string(), Cue::Boop)));
+        assert_eq!(pick(&arrived, now, Some("b")), Some(("c".to_string(), Cue::Other)));
+        let old = vec![("a".to_string(), Cue::Boop, now - FRESH - 1)];
+        assert_eq!(pick(&old, now, None), None, "a catch-up after a start is silent");
+        assert_eq!(pick(&[], now, None), None);
+    }
+
+    /// The looked-at conversation lasts five seconds after the last word from the window.
+    #[test]
+    fn what_is_looked_at_expires() {
+        *LOOKING.lock().unwrap() = Some(("usr_a".into(), Instant::now() + Duration::from_secs(5)));
+        assert_eq!(looking().as_deref(), Some("usr_a"));
+        *LOOKING.lock().unwrap() = Some(("usr_a".into(), Instant::now() - Duration::from_millis(1)));
+        assert_eq!(looking(), None);
+    }
+}

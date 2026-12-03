@@ -316,31 +316,30 @@ fn prune_versions(folder: &Path, keep: usize, named: &[String]) -> Vec<std::path
     gone
 }
 
-/// Whether production's server already runs the contracts `commit` was made with: a nightly talks to production, and
-/// its routes and payloads are the contracts'. The server's checkout (the folder above `docker-data` of the downloads
-/// folder, on the host `publish` uploads to over SSH) pins a contracts commit; this build's must be that one or one
-/// before it. What it found, said; an error when the server is behind (deploy the server first) or cannot be asked.
-pub fn server_has_contracts(config: &crate::Config, commit: &str) -> anyhow::Result<String> {
+/// Whether production's server already has everything a desktop commit on main may call: the server checkout on the box
+/// (the folder above the feed's `docker-data/downloads/desktop`) must contain its repository's `main`. The server pins no
+/// contracts to compare (it implements their documents by hand); the landing order is contracts, then server, then
+/// desktop, so a desktop commit on main needs at most what the server's main has. A server main ahead of production
+/// means: deploy the server first. Asked over the same ssh as `publish` (the LAN alias, not GitHub Actions).
+pub fn server_runs_main(config: &crate::Config) -> anyhow::Result<String> {
     let remote = config.remote_dir();
-    let server = remote.strip_suffix("/docker-data/downloads/desktop").with_context(|| format!("{remote} is not a server checkout's docker-data/downloads/desktop: the server's contracts cannot be found"))?;
-    let theirs = output(Command::new("ssh").args(["-o", "BatchMode=yes", &config.host(), &format!("git -C {} rev-parse HEAD:contracts", quote(server))]))?.trim().to_string();
-    let root = crate::root();
-    let ours = output(Command::new("git").current_dir(&root).args(["rev-parse", &format!("{commit}:contracts")]))?.trim().to_string();
-    if ours == theirs {
-        return Ok(format!("Production's server runs the contracts this build was made with ({}).", &ours[..ours.len().min(8)]));
-    }
-    let contracts = root.join("contracts");
-    let _ = Command::new("git").current_dir(&contracts).args(["fetch", "--quiet", "--no-tags", "origin"]).status();
-    let known = Command::new("git").current_dir(&contracts).args(["cat-file", "-e", &format!("{theirs}^{{commit}}")]).status()?.success();
-    anyhow::ensure!(known, "production's server runs contracts {theirs}, which this checkout's contracts do not know: is the server's commit pushed?");
-    let behind = !Command::new("git").current_dir(&contracts).args(["merge-base", "--is-ancestor", &ours, &theirs]).status()?.success();
+    let server = remote
+        .strip_suffix("/docker-data/downloads/desktop")
+        .with_context(|| format!("{remote} is not a server checkout's docker-data/downloads/desktop: the server's commit cannot be found"))?;
+    let host = config.host();
+    let ask = |command: &str| output(Command::new("ssh").args(["-o", "BatchMode=yes", &host, command]));
+    let url = ask(&format!("git -C {0} remote get-url github 2>/dev/null || git -C {0} remote get-url origin", quote(server)))?.trim().to_string();
+    let main = output(Command::new("git").args(["ls-remote", &url, "refs/heads/main"]))?;
+    let main = main.split_whitespace().next().with_context(|| format!("{url} has no main"))?.to_string();
+    let runs = ask(&format!("git -C {} rev-parse HEAD", quote(server)))?.trim().to_string();
+    let has = ask(&format!("git -C {0} cat-file -e {1}^{{commit}} 2>/dev/null && git -C {0} merge-base --is-ancestor {1} HEAD && echo yes || echo no", quote(server), main))?;
     anyhow::ensure!(
-        !behind,
-        "production's server runs contracts {}, and this build was made with {}, which it does not have: deploy the server first (contracts, then server, then this release)",
-        &theirs[..theirs.len().min(8)],
-        &ours[..ours.len().min(8)]
+        has.trim() == "yes",
+        "production's server runs {}, which does not have the server's main ({}): deploy the server first (contracts, then server, then this release)",
+        &runs[..runs.len().min(8)],
+        &main[..main.len().min(8)]
     );
-    Ok(format!("Production's server runs contracts {}, which has everything of this build's {}.", &theirs[..theirs.len().min(8)], &ours[..ours.len().min(8)]))
+    Ok(format!("Production's server runs {}, which has the server's main ({}).", &runs[..runs.len().min(8)], &main[..main.len().min(8)]))
 }
 
 /// Where releases also go: this repository on GitHub, a release per `desktop-v<version>` tag with its setup attached.
@@ -357,7 +356,13 @@ pub fn github(version: &str, notes: &str, unsigned: bool) -> anyhow::Result<()> 
     }
     let setup = assets[0].clone();
     // The tag is on the commit that setup was made of (a Mac without the release key has no release file that says so).
-    if let Some(release) = in_folder(&crate::target_dir().join("dist").join(version), orbiters_update::STABLE)? {
+    let channel = if orbiters_update::channels::is_nightly_version(version) { orbiters_update::channels::NIGHTLY } else { orbiters_update::STABLE };
+    let folder = crate::target_dir().join("dist").join(version);
+    let release = match in_folder(&folder, channel)? {
+        Some(release) => Some(release),
+        None => in_folder(&folder, orbiters_update::STABLE)?,
+    };
+    if let Some(release) = release {
         let tagged = output(Command::new("git").current_dir(crate::root()).args(["ls-remote", "origin", &format!("refs/tags/{tag}"), &format!("refs/tags/{tag}^{{}}")]))?;
         let tagged = tagged.lines().filter_map(|l| l.split_whitespace().next()).next_back();
         anyhow::ensure!(tagged == Some(release.commit.as_str()), "{tag} at origin is on {tagged:?}, and the setup was made of {:?}", release.commit);

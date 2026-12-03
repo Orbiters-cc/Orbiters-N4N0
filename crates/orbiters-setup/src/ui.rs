@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-const SIZE: [f32; 2] = [760.0, 560.0];
+const SIZE: [f32; 2] = [760.0, 640.0];
 /// The uninstaller's window: room for its choices and its summary.
 const UNINSTALL_SIZE: [f32; 2] = [880.0, 640.0];
 

@@ -29,6 +29,58 @@ reconstruction, a call or an upload is running, the restart waits for it to end,
 **Restart now**. A downloaded update that was never installed is installed the next time the app starts. The update
 replaces the files in place, then starts the app again: no old versions are kept beside it.
 
+## Channels: nightly and stable
+
+Both channels are production's: the same server, data folders, identity and release key. Only the version and the
+channel differ (CHANNELS.md of batch 1203 has the design).
+
+| | Nightly | Stable |
+|---|---|---|
+| Version | `X.Y.Z-nightly.N` (numbering went on from the old `-dev.N`) | `X.Y.Z` |
+| Built with | the fast profile (`Profile::Dev`) | the full release profile |
+| Release file | `<feed>/nightly.json` | `<feed>/stable.json`, and `OrbitersSetup.exe` (the website's download) |
+| An install on it reads | `nightly.json` and `stable.json`, takes the newest | `stable.json` only, and never a pre-release |
+| Put out with | `cargo xtask bump --nightly`, commit, `cargo xtask release --nightly` | `cargo xtask promote <nightly>`, then the steps it prints |
+
+```sh
+cargo xtask bump --nightly                       # 0.3.13-nightly.69
+git add .cargo/config.toml && git commit -m "Orbiters - N4N0 0.3.13-nightly.69" && git push
+cargo xtask release --nightly --notes notes.md   # --reuse-dist, --unsigned as for --dev
+```
+
+`release --nightly` first checks that production's server runs the server repository's `main` (over the same ssh as
+`publish`). A desktop on main may call anything the server's main has. `--server-behind` publishes anyway, for when every
+route the build needs that production lacks reads a 404 as "not available yet".
+
+**Which channel an install follows.** First the person's choice in Settings, Updates; then the choice made in the setup
+(`--channel nightly|stable` for silent installs). An install that chose neither follows `default_channel` of the signed
+`<feed>/channels.json`, or `orbiters_update::channels::DEFAULT_CHANNEL` (nightly) while that file does not exist.
+
+**`cargo xtask channels`** reads and writes that policy, signed with the release key:
+
+- with no option, prints what it says;
+- `--default stable|nightly` changes the channel of installs that chose none. No build is needed: each install sees it
+  at its next look, within 30 minutes;
+- `--withdraw <version>` is the kill switch. No install takes that version any more, and installs running it are offered
+  the newest good build as an update ("taken back because of a problem"). Add `--back-to <good version> --channel
+  <name>` to also put the good build's archived release file (`<feed>/<version>/<channel>.json`, signed when it was
+  made) back as the channel's release;
+- `--restore <version>` undoes a withdrawal;
+- `--to <folder>` works on a folder instead of the server, for a dry run.
+
+**Going back a version** (Stable picked while on a newer nightly, or a rollback) is refused when the older build reads
+an older data format (`Release::data_format`, `orbiters_update::channels::DATA_FORMAT`). Bump that constant in the
+build that first writes something older builds would misread. An allowed one keeps `settings.json.before-<version>`.
+
+**A stable release is a nightly built again**, from its very commit with only the version changed: the version is
+compiled into the programs, and stable takes the full profile. `release` accepts that commit off main because its
+parent is a nightly's tagged commit on origin/main and it changes only `.cargo/config.toml`, `Cargo.toml` and
+`Cargo.lock`.
+
+`publish --to <folder>` writes the feed files as the server holds them and reads them back with the key: the dry run of
+a release. `release --dev` still puts a build on the development environment's feed on this computer (127.0.0.1:4100,
+for installs switched to the development environment in Settings); it has the same channel files.
+
 ## On a Mac
 
 The same commands, run on a Mac, make and publish the Mac's release:
@@ -88,7 +140,8 @@ applications with two renames (the old one goes back if the second fails) and op
 | `cargo xtask check-dist` | Checks `target/dist/<version>/` as an installed app checks an update (the release file's signature, the setup's size and SHA-256), then unpacks the setup's payload with the setup's own code, every file against its index, into a temporary folder removed afterwards (`--keep <folder>` unpacks it there and keeps it). Nothing is installed and no registry or install folder is touched: the way to try a dry run's setup. |
 | `cargo xtask github` | Makes the GitHub release of `desktop-v<version>` (the tag pushed already) with `target/dist/<version>/`'s setup, or replaces the setup of one that exists. |
 
-All of them take `--channel <name>`, `stable` by default. An app follows the channel its install record names.
+All of them take `--channel <name>`: `nightly` for a nightly version (`--dev`, `--nightly`), `stable` otherwise. A
+channel takes only its own kind of version. `promote <nightly>` and `channels` are described in *Channels* above.
 
 ### `dist` in detail
 
@@ -187,7 +240,9 @@ mount: `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --
 
 | Address | What it is | Cache |
 |---|---|---|
-| `/downloads/desktop/stable.json` | The signed release that installed apps read | `no-cache` |
+| `/downloads/desktop/stable.json`, `nightly.json` | The signed releases that installed apps read, one per channel | `no-cache` |
+| `/downloads/desktop/channels.json` | The signed channel policy (default channel, withdrawn versions), for every platform | `no-cache` |
+| `/downloads/desktop/<version>/<channel>.json` | Each version's release file, kept for `channels --back-to` | |
 | `/downloads/desktop/<version>/OrbitersSetup-<version>.exe` | Each version's setup | a year, immutable |
 | `/downloads/desktop/OrbitersSetup.exe` | The latest stable setup | 5 minutes |
 | `/download/desktop` | The link to give people: redirects to the latest setup | |

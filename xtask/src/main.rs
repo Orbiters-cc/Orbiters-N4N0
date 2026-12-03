@@ -59,7 +59,8 @@ cargo xtask <command>
   release --nightly [--notes <file>] [--reuse-dist] [--unsigned] [--server-behind]
                                a nightly build on orbiters.cc (bump --nightly first, committed): as release --dev, but
                                published to production's nightly.json, after checking that production's server already
-                               runs the contracts this build was made with (--server-behind: publish anyway)
+                               runs the server's main (--server-behind: publish anyway, when every route this build
+                               needs that production lacks reads a 404 as not available yet)
   channels [--default <nightly|stable>] [--withdraw <version> [--back-to <version> --channel <name>]] [--restore <version>] [--to <folder>]
                                the feed's signed channel policy: the channel of installs that chose none, and the kill
                                switch (no install takes a withdrawn version; --back-to puts the good build's release file
@@ -538,7 +539,7 @@ fn bump(version: &str) -> anyhow::Result<()> {
     std::fs::write(&config, with_release_version(&std::fs::read_to_string(&config)?, version)?)?;
     if is_development(version) {
         // The crates keep the last stable version: only the programs, which read ORBITERS_VERSION, recompile.
-        println!("Version {version}. Commit .cargo/config.toml, then: cargo xtask release --dev");
+        println!("Version {version}. Commit .cargo/config.toml, then: cargo xtask release --nightly (production) or --dev (this computer's development feed)");
     } else {
         let path = root().join("Cargo.toml");
         std::fs::write(&path, with_crate_version(&std::fs::read_to_string(&path)?, version)?)?;
@@ -701,8 +702,8 @@ The setup made at {} of {} is the one released: nothing is built again.", releas
 /// A nightly build on production's feed (`cargo xtask bump --nightly` first, committed): as [`release_dev`] (pushes
 /// first, builds with [`Profile::Dev`] or puts out the setup built beside the tests, tags, GitHub pre-release), published to
 /// `nightly.json` on orbiters.cc, where every install on the nightly channel finds it within 30 minutes. Before anything
-/// is pushed: production's server must already run the contracts this build was made with
-/// ([`publish::server_has_contracts`]), since a nightly talks to production.
+/// is pushed: production's server must already run the server's main ([`publish::server_runs_main`]), since a nightly
+/// talks to production.
 fn release_nightly(config: &Config, notes: String, reuse_dist: bool, unsigned: bool, server_behind: bool) -> anyhow::Result<()> {
     let channel = orbiters_update::channels::NIGHTLY;
     let version = release_version()?;
@@ -712,7 +713,7 @@ fn release_nightly(config: &Config, notes: String, reuse_dist: bool, unsigned: b
     println!("Releasing {version} on nightly from {}", source.named());
     source.may_tag(&tag)?;
     publish::ensure_newer(&version, channel)?;
-    match publish::server_has_contracts(config, &source.commit) {
+    match publish::server_runs_main(config) {
         Ok(said) => println!("{said}"),
         Err(e) if server_behind => println!("Published although production's server may be behind (--server-behind): {e:#}"),
         Err(e) => return Err(e.context("not published (--server-behind publishes anyway, when every new route this build uses has its fallback)")),
@@ -758,7 +759,7 @@ fn promote(nightly: &str) -> anyhow::Result<()> {
     println!(
         "{nightly} is out on nightly and not withdrawn. To release it as {stable}, built again from the same commit with only the version changed:\n\n  \
          git worktree add --detach ../promote-{stable} {tag} && cd ../promote-{stable} && git submodule update --init contracts\n  \
-         cargo xtask bump {stable} && git commit -am \"Orbiters - N4N0 {stable}\" && git push origin HEAD:refs/heads/release/{stable}\n  \
+         cargo xtask bump {stable} && git add .cargo/config.toml Cargo.toml Cargo.lock && git commit -m \"Orbiters - N4N0 {stable}\" && git push origin HEAD:refs/heads/release/{stable}\n  \
          cargo xtask release --notes <file>\n\n\
          `release` takes a stable commit that is main's, or one whose parent is a nightly's tagged commit on main and that changes \
          only the version (Source::on_main)."

@@ -146,3 +146,4 @@ crates/orbiters-projects/tests/listing_refresh.rs
 crates/orbiters-core/src/diagnostics
 crates/orbiters-core/src/my_history.rs
 crates/orbiters-desktop/src/controller/assistant_history.rs
+crates/orbiters-projects/src/setup/progress_tests.rs

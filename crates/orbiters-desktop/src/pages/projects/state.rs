@@ -70,6 +70,12 @@ pub(super) struct Flow {
     pub acknowledged: bool,
     /// Update & upload of a gallery asset the avatar carries (batch 1201 F), rather than adding N4N0.
     pub update: Option<super::gallery_card::ItemUpdate>,
+    /// The request as written for Unity: followed look after look (`setup::progress`), taken back by Cancel, asked again.
+    pub sent: Option<setup::Request>,
+    /// How it stood at the last look (batch 1202: an answer that never came used to be waited for with no end).
+    pub progress: Option<setup::Progress>,
+    /// When the wait for Unity's answer began (the request written, asked again, or Unity opened for it).
+    pub since: Instant,
 }
 pub(super) enum Outcome {
     Changed(String),
@@ -205,7 +211,7 @@ pub struct State {
     /// A project added or created, opened once the scan lists it.
     pub(super) reveal: Option<PathBuf>,
     pub(super) flow: Option<Flow>,
-    pub(super) result_job: Job<Result<Option<setup::ResultFile>, String>>,
+    pub(super) result_job: Job<Result<(String, setup::Progress), String>>,
     pub(super) ack_job: Job<Result<(), String>>,
     pub(super) result_at: Option<Instant>,
     pub(super) action: Job<Result<Outcome, String>>,
@@ -1022,24 +1028,36 @@ impl State {
                 Err(e) => self.error = Some(e),
             }
         }
-        if !self.fixture && matches!(self.modal, Some(Modal::Setup)) && self.flow.as_ref().is_some_and(|f| f.request.is_some() && f.result.is_none()) {
+        // The request followed until it ends one way or another (batch 1202): Unity's answer, My Avatar's work on it, or the item on
+        // the avatar by any route (the person's own Update press in Unity included).
+        let followed = |f: &Flow| f.sent.is_some() && f.result.is_none() && !matches!(f.progress, Some(setup::Progress::Reached { .. } | setup::Progress::Gone));
+        if !self.fixture && matches!(self.modal, Some(Modal::Setup)) && self.flow.as_ref().is_some_and(followed) {
             ctx.request_repaint_after(Duration::from_secs(1));
             if !self.result_job.running() && self.result_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 let f = self.flow.as_ref().unwrap();
-                let path = f.project.path.clone();
-                let id = f.request.clone().unwrap();
+                let (path, sent) = (f.project.path.clone(), f.sent.clone().unwrap());
                 self.result_at = Some(Instant::now());
-                self.result_job = Job::spawn(ctx, move || setup::read_result(&path, &id).map_err(|e| e.to_string()));
+                self.result_job = Job::spawn(ctx, move || {
+                    let now = setup::progress(&path, &sent).map_err(|e| e.to_string())?;
+                    // On the avatar another way: the question is taken back, so that Unity never asks it later.
+                    if matches!(now, setup::Progress::Reached { .. }) {
+                        let _ = setup::withdraw(&path, &sent.id);
+                    }
+                    Ok((sent.id, now))
+                });
             }
         }
         if let Some(result) = self.result_job.take() {
             match result {
-                Ok(Some(result)) => {
-                    if let Some(f) = &mut self.flow {
-                        f.result = Some(result);
+                // (A look at a request asked again since is not this one's.)
+                Ok((id, now)) => {
+                    if let Some(f) = self.flow.as_mut().filter(|f| f.sent.as_ref().is_some_and(|s| s.id == id)) {
+                        match now {
+                            setup::Progress::Answered(result) => f.result = Some(result),
+                            now => f.progress = Some(now),
+                        }
                     }
                 }
-                Ok(None) => {}
                 Err(e) => self.error = Some(e),
             }
         }
@@ -1393,15 +1411,16 @@ impl State {
             if !nano {
                 leave.still(&project.path).map_err(|why| anyhow::anyhow!("{why}"))?;
             }
-            let request = if nano {
+            let sent = if nano {
                 let r = setup::request(avatar.clone(), server.n4n0_gallery_asset_id().unwrap(), server.api(), env!("ORBITERS_VERSION"))?;
                 setup::write(&project.path, &r, &leave)?;
-                Some(r.id)
+                Some(r)
             } else {
                 None
             };
             let unity_open = orbiters_projects::unity_open(&project.path);
-            Ok(Outcome::Setup(Flow { project, avatar, request, unity_open, result: None, packages_only: !nano, acknowledged: false, warning: leave.warning, update: None }))
+            let request = sent.as_ref().map(|r| r.id.clone());
+            Ok(Outcome::Setup(Flow { project, avatar, request, unity_open, result: None, packages_only: !nano, acknowledged: false, warning: leave.warning, update: None, sent, progress: None, since: Instant::now() }))
         });
     }
     /// The registered projects' copies of the avatar `id`, with their projects.
@@ -1634,6 +1653,9 @@ impl State {
             warning: None,
             acknowledged: true,
             update: None,
+            sent: None,
+            progress: None,
+            since: Instant::now(),
         };
         let now = discovery::now();
         let commit = |short: &str, author: &str, ago: u64, subject: &str, body: &str| git::Commit {
@@ -1754,10 +1776,17 @@ impl State {
                 let update = Update { carried: carried.clone(), latest: "1.0.25".into(), notes };
                 let in_place = name != "projects-asset-update-old";
                 self.gallery = Some(super::gallery_card::Look { path: first.path.clone(), updates: vec![update], in_place });
-                if name == "projects-asset-updating" {
+                if name.starts_with("projects-asset-updating") {
                     let avatar = Avatar { id: carried.avatar_id.clone(), name: carried.avatar_name.clone(), scene: carried.scene.clone(), ..Avatar::default() };
                     let item = super::gallery_card::ItemUpdate { asset_id: 30, name: "N4N0".into(), from: "1.0.23".into(), to: "1.0.25".into() };
-                    self.flow = Some(Flow { project: first.clone(), avatar, request: Some("00000000-0000-4000-8000-000000000002".into()), unity_open: true, result: None, packages_only: false, acknowledged: false, warning: None, update: Some(item) });
+                    // Batch 1202: the question unanswered for minutes, My Avatar at work, the version reached by the person's own press.
+                    let (progress, since) = match name {
+                        "projects-asset-updating-lost" => (None, Instant::now().checked_sub(Duration::from_secs(300)).unwrap_or_else(Instant::now)),
+                        "projects-asset-updating-working" => (Some(setup::Progress::Working { step: Some("Importing N4N0 1.0.25…".into()), asks: None }), Instant::now()), // i18n: not shown (sample data of the screenshot scenes)
+                        "projects-asset-updating-reached" => (Some(setup::Progress::Reached { version: "1.0.25".into() }), Instant::now()),
+                        _ => (None, Instant::now()),
+                    };
+                    self.flow = Some(Flow { project: first.clone(), avatar, request: Some("00000000-0000-4000-8000-000000000002".into()), unity_open: true, result: None, packages_only: false, acknowledged: false, warning: None, update: Some(item), sent: None, progress, since });
                     self.modal = Some(Modal::Setup);
                 }
             }

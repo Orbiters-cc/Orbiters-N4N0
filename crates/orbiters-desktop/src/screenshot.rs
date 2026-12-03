@@ -1882,6 +1882,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                     waited_s: None,
                     // The advice a too small model gets.
                     small_model: Some("qwen3.5-2b".into()),
+                    ..Default::default()
                 });
                 s
             },
@@ -1890,7 +1891,74 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             open_detail: false,
             toasts: vec![],
             pointer: None,
-            scroll: 760.0,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "settings-translate-loading",
+            page: Page::Settings,
+            // Batch 1203: the built-in translator's model loading, the screen read meanwhile. Sample figures.
+            snapshot: {
+                let mut s = idle.clone();
+                s.steamvr.running = true;
+                s.settings.translate.enabled = true;
+                s.translate.set(crate::state::TranslateStatus { state: crate::state::TranslateState::LoadingTranslator, state_s: 2, looks: 1, model: Some(crate::state::TranslateModel { role: "overlay".into(), before_mb: Some(212.0), held: crate::state::ModelHeld::Loading }), ..Default::default() });
+                *s.n4n0.resources = vec![crate::state::ProcessUsage { name: "SteamVR overlay".into(), role: "overlay".into(), memory_mb: 690.0, cpu_percent: 160.0, part: true, gpu_percent: Some(3.0), ..Default::default() }];
+                s
+            },
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "settings-translate-model",
+            page: Page::Settings,
+            // Batch 1203: on and translating with the built-in model, its memory and shares measured. Sample figures.
+            snapshot: {
+                let mut s = idle.clone();
+                s.steamvr.running = true;
+                s.settings.translate.enabled = true;
+                s.translate.set(crate::state::TranslateStatus { state: crate::state::TranslateState::Translating(2), shown: 3, lines: 5, looks: 12, first_line: Some("Bienvenue au club".into()), model: Some(crate::state::TranslateModel { role: "overlay".into(), before_mb: Some(212.0), held: crate::state::ModelHeld::InMemory }), ..Default::default() });
+                *s.n4n0.resources = vec![crate::state::ProcessUsage { name: "SteamVR overlay".into(), role: "overlay".into(), memory_mb: 1174.0, cpu_percent: 96.0, part: true, gpu_percent: Some(3.0), ..Default::default() }];
+                s
+            },
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "settings-translate-stopped",
+            page: Page::Settings,
+            // Batch 1203: turned off, the model let go and its memory back to the system. Sample figures.
+            snapshot: {
+                let mut s = idle.clone();
+                s.steamvr.running = true;
+                s.settings.translate.enabled = true;
+                s.settings.translate.enabled = false;
+                s.translate.set(crate::state::TranslateStatus { model: Some(crate::state::TranslateModel { role: "overlay".into(), before_mb: Some(212.0), held: crate::state::ModelHeld::Released }), ..Default::default() });
+                *s.n4n0.resources = vec![crate::state::ProcessUsage { name: "SteamVR overlay".into(), role: "overlay".into(), memory_mb: 224.0, cpu_percent: 1.0, part: true, gpu_percent: Some(3.0), ..Default::default() }];
+                s
+            },
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
             world: None,
             home: None,
             library: None,
@@ -1940,7 +2008,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             open_detail: false,
             toasts: vec![],
             pointer: None,
-            scroll: 760.0,
+            scroll: 0.0,
             world: None,
             home: None,
             library: None,
@@ -3185,6 +3253,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // Round 5: the Footprint card, in Settings' N4N0 group.
             if sc.name == "n4n0-footprint-c5" {
                 app.open_settings("n4n0.footprint", t);
+            }
+            // Translation's card, in Settings' Language & translation (its On button and memory line, batch 1203).
+            if sc.name.starts_with("settings-translate") {
+                app.open_settings("translate.on", t);
             }
             // Batch 1201 C round 8: Settings' Sounds card.
             if sc.name == "settings-sounds-c8" {

@@ -100,10 +100,21 @@ enum FromTranslator {
 struct TranslatorThread {
     send: mpsc::Sender<Request>,
     answers: mpsc::Receiver<FromTranslator>,
+    /// Set when this thread's answers are no longer wanted: its translator ends a batch early and the thread ends, letting
+    /// go of what the translator holds (batch 1203: Off frees the built-in model within a decoder step, not a batch).
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for TranslatorThread {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl TranslatorThread {
     fn start(mut translator: Box<dyn Translator>) -> Self {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        translator.stop_when(stop.clone());
         let (send, requests) = mpsc::channel::<Request>();
         let (give, answers) = mpsc::channel();
         std::thread::Builder::new()
@@ -141,7 +152,7 @@ impl TranslatorThread {
                 }
             })
             .expect("a thread for the translator");
-        Self { send, answers }
+        Self { send, answers, stop }
     }
 }
 
@@ -279,6 +290,11 @@ impl Core {
         self.last_failure = None;
         self.warm = false;
         self.asked_at = None;
+    }
+
+    /// The translator is ready (warmed up: the built-in one loaded its model, an AI server answered a first request).
+    pub fn warm(&self) -> bool {
+        self.warm
     }
 
     pub fn set_reader(&mut self, reader: Reader) {
@@ -838,5 +854,64 @@ mod tests {
         let c = Cache::load(&path);
         assert_eq!(c.get("fr", "東口").map(String::as_str), Some("Sortie est"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    /// A translator in a long batch that ends it as soon as it is told nobody waits.
+    struct Long {
+        stop: Option<Arc<AtomicBool>>,
+        started: Arc<AtomicBool>,
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Translator for Long {
+        fn stop_when(&mut self, stop: Arc<AtomicBool>) {
+            self.stop = Some(stop);
+        }
+        fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+            self.started.store(true, Ordering::Relaxed);
+            // Ten seconds of work, step by step, unless stopped.
+            for _ in 0..1000 {
+                if self.stop.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)) {
+                    return Err(Failure::BadAnswer("stopped".into()));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Ok(batch.lines.iter().map(|l| l.text.clone()).collect())
+        }
+    }
+
+    impl Drop for Long {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Batch 1203: turned off in the middle of a batch, the translator stops at its next step and goes, with what it holds,
+    /// instead of finishing a batch nobody waits for (a batch of eight lines takes the built-in one up to 4 s).
+    #[test]
+    fn a_translator_no_longer_wanted_goes_in_the_middle_of_a_batch() {
+        let (started, dropped) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let thread = TranslatorThread::start(Box::new(Long { stop: None, started: started.clone(), dropped: dropped.clone() }));
+        let batch = Batch { target: "en".into(), lines: vec![crate::provider::Item { text: "Bonjour".into(), source: None }] };
+        thread.send.send(Request { target: "en".into(), keys: vec!["bonjour".into()], batch, asked: std::time::Instant::now() }).unwrap();
+        let t = std::time::Instant::now();
+        while !started.load(Ordering::Relaxed) && t.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(started.load(Ordering::Relaxed), "the batch began");
+        let off = std::time::Instant::now();
+        drop(thread);
+        while !dropped.load(Ordering::Relaxed) && off.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(dropped.load(Ordering::Relaxed), "the translator went");
+        assert!(off.elapsed() < std::time::Duration::from_millis(500), "within a step of Off, not the batch's ten seconds: {:?}", off.elapsed());
     }
 }

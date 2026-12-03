@@ -145,5 +145,11 @@
   "{name} was not joined: VRChat went to {other} instead.": "Não deu para entrar em {name}: o VRChat foi para {other} no lugar.",
   "{name} was not joined: VRChat ignored it while it was loading a world. Press Try again.": "Não deu para entrar em {name}: o VRChat ignorou o pedido enquanto carregava um mundo. Toque em Tentar de novo.",
   "{name} was not joined: VRChat could not open this instance ({reason}). It may have closed, be full or need an invite.": "Não deu para entrar em {name}: o VRChat não conseguiu abrir esta instância ({reason}). Ela pode ter fechado, estar cheia ou exigir convite.",
-  "{name} was not joined: VRChat did not go there. The instance may have closed or be full, or VRChat may be asking you to confirm.": "Não deu para entrar em {name}: o VRChat não foi para lá. A instância pode ter fechado ou estar cheia, ou o VRChat pode estar pedindo sua confirmação."
+  "{name} was not joined: VRChat did not go there. The instance may have closed or be full, or VRChat may be asking you to confirm.": "Não deu para entrar em {name}: o VRChat não foi para lá. A instância pode ter fechado ou estar cheia, ou o VRChat pode estar pedindo sua confirmação.",
+  "{name} was not joined: VRChat could not find this instance. Press Try again.": "Não deu para entrar em {name}: o VRChat não encontrou esta instância. Toque em Tentar de novo.",
+  "Sign in to VRChat in Settings to make this instance, or choose a Public one.": "Entre no VRChat nas Configurações para criar esta instância, ou escolha uma Público.",
+  "VRChat does not show this world to your account, or it is not available on your platform.": "O VRChat não mostra este mundo para sua conta, ou ele não está disponível na sua plataforma.",
+  "VRChat does not let your account make this kind of instance here.": "O VRChat não deixa sua conta criar este tipo de instância aqui.",
+  "VRChat does not let your account make this kind of instance here ({reason}).": "O VRChat não deixa sua conta criar este tipo de instância aqui ({reason}).",
+  "Your VRChat session ended: sign in to VRChat again in Settings, or choose a Public one.": "Sua sessão do VRChat terminou: entre de novo no VRChat nas Configurações, ou escolha uma instância Público."
 }

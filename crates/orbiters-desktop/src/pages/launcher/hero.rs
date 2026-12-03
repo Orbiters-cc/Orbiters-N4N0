@@ -68,6 +68,9 @@ pub fn hero(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     let _ = play;
 }
 
+/// VRChat's own words when it could not find an instance as a link named it (its log's "Failed creating world instance …").
+const BAD_RESPONSE: &str = "Bad response data"; // i18n: not shown (VRChat's own words, matched)
+
 /// The line of a private place on its way ([`Joining`]).
 pub(crate) fn joining_line(joining: &Joining) -> String {
     let name = if joining.world.trim().is_empty() { tr("A world").to_string() } else { joining.world.clone() };
@@ -84,6 +87,8 @@ pub(crate) fn joining_line(joining: &Joining) -> String {
         JoinStep::Arriving => tr!("Joining {name}…", name = name),
         JoinStep::Failed(JoinFailure::WentElsewhere(other)) => tr!("{name} was not joined: VRChat went to {other} instead.", name = name, other = other),
         JoinStep::Failed(JoinFailure::Ignored) => tr!("{name} was not joined: VRChat ignored it while it was loading a world. Press Try again.", name = name),
+        // VRChat's "Bad response data": it could not find the instance as named (2026-12-02).
+        JoinStep::Failed(JoinFailure::Refused(words)) if words.contains(BAD_RESPONSE) => tr!("{name} was not joined: VRChat could not find this instance. Press Try again.", name = name),
         JoinStep::Failed(JoinFailure::Refused(words)) => tr!("{name} was not joined: VRChat could not open this instance ({reason}). It may have closed, be full or need an invite.", name = name, reason = words),
         JoinStep::Failed(JoinFailure::NotArrived) => tr!("{name} was not joined: VRChat did not go there. The instance may have closed or be full, or VRChat may be asking you to confirm.", name = name),
     }

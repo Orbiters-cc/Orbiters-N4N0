@@ -677,6 +677,12 @@ fn instance_details(v: &serde_json::Value, world: &str, id: Option<&str>) -> Res
         occupants, capacity, friends, full, closed, can_join: !full && !closed && access != InstanceAccess::Unknown })
 }
 
+/// An instance's short name in VRChat's answer: `shortName`, else `secureName`, letters and digits only.
+fn short_name_of(v: &serde_json::Value) -> Option<String> {
+    let valid = |key: &str| v[key].as_str().filter(|s| crate::vrchat_launch::is_short_name(s)).map(str::to_owned);
+    valid("shortName").or_else(|| valid("secureName"))
+}
+
 fn instance_body(world: &str, owner: &str, access: CreateAccess, region: InstanceRegion) -> serde_json::Value {
     let kind = match access { CreateAccess::Public => "public", CreateAccess::FriendsPlus => "hidden", CreateAccess::Friends => "friends", _ => "private" };
     let mut body = serde_json::json!({"worldId": world, "type": kind, "region": region, "canRequestInvite": access == CreateAccess::InvitePlus});
@@ -2271,6 +2277,15 @@ impl Client {
         let reply: serde_json::Value = serde_json::from_slice(&r.body).map_err(|_| Error::InvalidResponse)?;
         created_instance(&reply, world, &owner).ok_or(Error::InvalidResponse)
     }
+    /// The short name of an instance the account may enter (`GET /instances/{world}:{instance}/shortName`): its `shortName`, else
+    /// its `secureName`, as VRCX takes them for the launch link of an instance that is not public. Read only; `None` when VRChat
+    /// gives neither in VRChat's own shape.
+    pub fn instance_short_name(&mut self, world: &str, instance: &str) -> Result<Option<String>> {
+        self.authenticated()?;
+        let r = self.get("instances", &format!("/instances/{}:{}/shortName", path_segment(world), path_segment(instance)))?;
+        let v: serde_json::Value = serde_json::from_slice(&r.body).map_err(|_| Error::InvalidResponse)?;
+        Ok(short_name_of(&v))
+    }
     /// Sends the signed-in account an invite to an exact instance. UI callers must use the service's scoped
     /// listed/created destination validation before reaching this transport operation.
     pub fn invite_self(&mut self, world: &str, instance: &str) -> Result<()> {
@@ -2896,6 +2911,26 @@ pub(crate) mod tests {
         let made = c.create_instance(world, CreateAccess::FriendsPlus, InstanceRegion::Eu).unwrap();
         assert_eq!(made.id, id);
         assert!(made.can_join && !made.closed && !made.full, "{made:?}");
+    }
+    /// Batch 1202: the short name of an instance that is not public, for the link into a running VRChat, read as VRCX reads it
+    /// (`GET /instances/{world}:{instance}/shortName`): `shortName`, else `secureName`; nothing outside VRChat's own shape.
+    #[test]
+    fn an_instance_s_short_name_is_read_for_its_link() {
+        let world = "wrld_266523e8-9161-40da-acd0-6bd82e075833";
+        let id = "52503~hidden(usr_test)~region(eu)";
+        for (answer, expected) in [
+            (serde_json::json!({"secureName":"7eavhhng","shortName":"02u7yz8j"}), Some("02u7yz8j")),
+            (serde_json::json!({"secureName":"7eavhhng","shortName":null}), Some("7eavhhng")),
+            (serde_json::json!({"secureName":"7eav&id=wrld_x","shortName":"a b"}), None),
+            (serde_json::json!({}), None),
+        ] {
+            let (mut c, seen) = mock(vec![json(answer)]);
+            assert_eq!(c.instance_short_name(world, id).unwrap().as_deref(), expected);
+            let calls = seen.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert!(calls[0].url.ends_with(&format!("/instances/{world}:{}/shortName", path_segment(id))), "{}", calls[0].url);
+            assert!(calls[0].body.is_none(), "a read: nothing is sent");
+        }
     }
     #[test]
     fn chooser_full_closed_and_unknown_are_not_joinable() {

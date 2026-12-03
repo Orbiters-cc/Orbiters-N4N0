@@ -84,6 +84,9 @@ const ENTER_WITHIN: Duration = Duration::from_secs(5 * 60);
 /// and sign-in too.
 const HANDED_WITHIN: Duration = Duration::from_secs(2 * 60);
 const STARTED_WITHIN: Duration = Duration::from_secs(6 * 60);
+/// How long a join may follow VRChat's "Failed creating world instance" for the same place before it counts (it came 1 to 3 s
+/// after it on every start that carried an API-made instance, 2026-12-01 and 02).
+const REFUSED_FOR: Duration = Duration::from_secs(15);
 /// A VRChat that goes this soon after it came may be followed by the one that stays (VRChat's launcher, Easy Anti-Cheat).
 const AGAIN_WITHIN: Duration = Duration::from_secs(60);
 /// A VRChat that has run this long without a log to read is not going to have one (it makes it within seconds).
@@ -1061,6 +1064,9 @@ struct Arriving {
     started: bool,
     /// Handed again once already, after VRChat ignored it.
     again: bool,
+    /// When its log first said VRChat could not make or open it: a start goes on to join it all the same (every API-made instance
+    /// a start carried logged it, then joined), so it counts only once [`REFUSED_FOR`] passed without the join.
+    refused_since: Option<Instant>,
     /// Home is to say it is on its way, once that VRChat's log is read (where none is, nothing could ever be told).
     show: bool,
     /// Home says so.
@@ -1083,7 +1089,7 @@ enum Arrival {
 impl Arriving {
     fn new(errand: Errand, pid: Option<u32>, before: Vec<u32>, roster: &[crate::state::VrchatRunShown]) -> Self {
         let seen = pid.and_then(|pid| roster.iter().find(|r| r.pid == pid)).map(|r| r.travels.clone()).unwrap_or_default();
-        Arriving { errand, started: pid.is_none(), pid, before, seen, since: Instant::now(), again: false, show: false, shown: false }
+        Arriving { errand, started: pid.is_none(), pid, before, seen, since: Instant::now(), again: false, refused_since: None, show: false, shown: false }
     }
 
     fn place(&self) -> Option<String> {
@@ -1114,7 +1120,11 @@ impl Arriving {
         }
         if now.refused > self.seen.refused {
             if let Some((_, words)) = now.refused_at.as_ref().filter(|(at, _)| *at == place) {
-                return Arrival::Failed(JoinFailure::Refused(words.clone()));
+                let since = *self.refused_since.get_or_insert_with(Instant::now);
+                if since.elapsed() > REFUSED_FOR {
+                    return Arrival::Failed(JoinFailure::Refused(words.clone()));
+                }
+                return Arrival::Wait;
             }
         }
         if now.ignored > self.seen.ignored && now.ignored_at.as_deref() == Some(place.as_str()) {
@@ -2530,7 +2540,27 @@ impl Controller {
         let may = |pid: Option<u32>| (to.is_none() || pid == to) && self.launcher_may_hand(machine, pid, &place.instance_id, errand.bound, account);
         // A start is Home's Play in the errand's mode, with the default profile's Options (VRChat started beside the bridge's).
         let options = orbiters_core::vrchat_launch::arguments(errand.mode, &self.view().settings.launch, None);
-        super::travel::go_on(travel, chosen, processes, bridge, &place.world_id, &place.instance_id, &options, &may).map_err(HandFailure::Not)
+        // Into a running VRChat, an instance that is not public goes with its short name, read now for the account it is for.
+        let short = || self.launcher_short_name(account, place);
+        super::travel::go_on(travel, chosen, processes, bridge, &place.world_id, &place.instance_id, &short, &options, &may).map_err(HandFailure::Not)
+    }
+
+    /// The short name of `place` for the link into a running VRChat, read with `account`'s session (an instance that is not
+    /// public: VRChat's own launch links and VRCX's carry it). `None` for a public one, or when it cannot be read: the bare link
+    /// goes then, as it did, and the arrival check says if VRChat does not go there.
+    fn launcher_short_name(&self, account: Option<&str>, place: &Place) -> Option<String> {
+        if orbiters_core::vrchat_launch::is_public_instance(&place.instance_id) {
+            return None;
+        }
+        let account = account?;
+        let session = self.launcher_sender(Some(account)).ok()?;
+        match send_as(&session.client, account, |c| c.instance_short_name(&place.world_id, &place.instance_id)) {
+            Ok(short) => short,
+            Err(_) => {
+                log_info!("launcher: the instance's short name could not be read: the bare link goes"); // i18n: not shown (a log line)
+                None
+            }
+        }
     }
 
     /// What is said of how it went; the account's own invite to itself is sent where that is the way (no start is held by then: it

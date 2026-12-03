@@ -31,6 +31,8 @@ enum Folder {
 
 #[derive(Default)]
 pub struct State {
+    /// About's "Uninstall Orbiters - N4N0…" dialog, while it is open (batch 1203 A).
+    uninstall: Option<super::uninstall_offer::Offer>,
     vrchat: VrchatForm,
     /// The Spout sender, the record parameter and N4N0's AFK message as typed, until saved.
     texts: Texts,
@@ -413,6 +415,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if asked.apply {
         form::save(cx.ctl, &base, &draft);
     }
+    super::uninstall_offer::show(&ctx, cx.ctl, cx.snap, &mut state.uninstall);
 }
 
 /// Which of the registry's gates are open here.
@@ -1262,6 +1265,11 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 apply |= widgets::toggle(ui, "walk-boost", &mut draft.walk_boost.enabled);
             },
         );
+        // Off in every new SteamVR session unless kept on (batch 1203): it is never found on by surprise.
+        widgets::separator(ui);
+        widgets::field(ui, tr("Keep Walk boost on next time"), Some(tr("Off: Walk boost turns itself off each time SteamVR starts, so you never find it on by surprise.")), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "walk-keep-on", &mut draft.walk_boost.keep_on);
+        });
         if draft.walk_boost.enabled {
             widgets::separator(ui);
             let max = orbiters_core::settings::WalkBoostSettings::MAX_EXTRA * 100.0;
@@ -1505,6 +1513,11 @@ fn about_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, state: &
         widgets::field(ui, tr("Development environment"), Some(note), 48.0, |ui| {
             apply |= widgets::toggle(ui, "development", &mut draft.development);
         });
+        // Batch 1203 A: Windows' uninstaller from here, with the sign-outs only the app can do first; a Mac's data.
+        if cfg!(any(windows, target_os = "macos")) {
+            widgets::separator(ui);
+            super::uninstall_offer::row(ui, cx.ctl, snap, &mut state.uninstall);
+        }
         if state.log_open {
             // The worker's last lines; older ones a press of Show more away, in the page's one scroll.
             let lines = cx.ctl.worker_log().unwrap_or_default();
@@ -2128,6 +2141,12 @@ fn orbit_settings(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core:
     widgets::field(ui, tr("Around the Quick Menu"), Some(tr(registry::AROUND_QUICK_MENU)), 48.0, |ui| {
         apply |= widgets::toggle(ui, "orbit-quick-menu", &mut orbit.quick_menu);
     });
+    // The page's size (batch 1202 round 3, Enzo: "Make the all tools menu scalable with a setting in the settings page"), around VRChat's window.
+    widgets::separator(ui);
+    let pages = [SegOption::new(0.8f32, "80 %"), SegOption::new(0.9f32, "90 %"), SegOption::new(1.0f32, "100 %")]; // i18n: not shown (numbers)
+    widgets::field(ui, tr(registry::PAGE_SIZE_DESKTOP), Some(tr(registry::PAGE_SIZE_DESKTOP_WHY)), 300.0, |ui| {
+        apply |= widgets::segmented(ui, "orbit-page-size-desktop", &mut orbit.page_size_desktop, &pages, true);
+    });
     if cfg!(target_os = "macos") {
         use orbiters_core::settings::{OrbitSettings, WheelPick};
         widgets::separator(ui);
@@ -2340,6 +2359,11 @@ fn orbit_headset(ui: &mut egui::Ui, orbit: &mut orbiters_core::settings::OrbitSe
     let sizes = [SegOption::new(0.8f32, tr("Smaller")), SegOption::new(1.0f32, tr("As measured")), SegOption::new(1.25f32, tr("Larger"))];
     widgets::field(ui, tr("Panels' size in VR"), Some(tr("If they sit too near or too far from VRChat's menu in your headset.")), 300.0, |ui| {
         *apply |= widgets::segmented(ui, "orbit-vr-size", &mut orbit.vr_size, &sizes, true);
+    });
+    widgets::separator(ui);
+    let pages = [SegOption::new(1.0f32, "100 %"), SegOption::new(1.15f32, "115 %"), SegOption::new(1.3f32, "130 %")]; // i18n: not shown (numbers)
+    widgets::field(ui, tr(registry::PAGE_SIZE_VR), Some(tr(registry::PAGE_SIZE_VR_WHY)), 300.0, |ui| {
+        *apply |= widgets::segmented(ui, "orbit-page-size-vr", &mut orbit.page_size_vr, &pages, true);
     });
     widgets::separator(ui);
     use orbiters_core::settings::VrMotion;

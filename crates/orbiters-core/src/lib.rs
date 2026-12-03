@@ -151,6 +151,33 @@ pub fn now_local_for_names() -> String {
 /// Writes a file through a temporary one beside it, flushed to the disk, then renamed over it: a reader, a crash or
 /// a power cut finds the old content or the new one, never part of it (nor the zeros NTFS can leave in a renamed file
 /// whose data never reached the disk). Each write has a temporary file of its own, so two writers of one file at once
+/// `dir`'s files down to `files` and `bytes`, the oldest written first out (a folder of pictures that would otherwise
+/// only grow). Returns how many went.
+pub fn trim_folder(dir: &std::path::Path, files: usize, bytes: u64) -> usize {
+    let Ok(read) = std::fs::read_dir(dir) else { return 0 };
+    let mut all: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = read
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            m.is_file().then(|| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), e.path()))
+        })
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+    let mut total: u64 = all.iter().map(|f| f.1).sum();
+    let (mut count, mut gone) = (all.len(), 0);
+    for (_, len, path) in all {
+        if count <= files && total <= bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            gone += 1;
+        }
+        count -= 1;
+        total = total.saturating_sub(len);
+    }
+    gone
+}
+
 /// never mix their bytes: the last rename wins whole.
 pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     write_atomic_as(path, bytes, false)

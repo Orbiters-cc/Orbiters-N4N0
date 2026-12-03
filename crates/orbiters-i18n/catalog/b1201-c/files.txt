@@ -12,3 +12,8 @@ crates/orbiters-desktop/src/pages/vrchat_status.rs
 crates/orbiters-desktop/src/parts/quick_clean.rs
 crates/orbiters-desktop/src/parts/move_pictures.rs
 crates/orbiters-desktop/src/controller/cleanable.rs
+crates/orbiters-desktop/src/footprint_view.rs
+crates/orbiters-desktop/src/status_view.rs
+crates/orbiters-desktop/src/parts/footprint.rs
+crates/orbiters-desktop/src/overlay/orbit/panels/status_sheet.rs
+crates/orbiters-desktop/src/overlay/orbit/panels/footprint_sheet.rs

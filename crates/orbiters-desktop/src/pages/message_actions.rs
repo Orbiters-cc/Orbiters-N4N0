@@ -10,37 +10,15 @@
 //! (`controller/social.rs`, `POST /n4n0/message-reports`), and only while Orbiters says it takes them from this member.
 
 use crate::ipc::SocialCommand;
-use crate::parts::social::{MessageReport, ReportKind, ReportLine, ReportState};
+use crate::parts::social::{ReportKind, ReportLine, ReportState};
+// (what the window and the overlay's Social sheet both use is below them both: layers.rs)
+pub use crate::parts::social::{answer_id, can_report, confirmed, reasons, Message, NOTE_MAX};
 use egui::{pos2, vec2, Align2, Id, Rect, Response, Ui};
 use orbiters_i18n::{mark, tr};
 use orbiters_ui::dialog::{self, Dialog, Part};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, IconButton, Variant};
 use orbiters_ui::{anim, icons, popup};
-
-/// A message that can be copied and reported, as its conversation shows it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Message {
-    /// Its key in the app (a VRChat notification's id, `answer-<ms>`…): its report's state is kept under it.
-    pub key: String,
-    pub kind: ReportKind,
-    /// Who sent it: their VRChat id, or the answer's id (`answer-<ms>`).
-    pub from: String,
-    /// Their name, as shown.
-    pub from_name: String,
-    pub text: String,
-    /// Unix seconds.
-    pub at: i64,
-    /// The messages around it in its conversation (a few each side), sent only if the person includes them.
-    pub around: Vec<ReportLine>,
-    /// The person's own message: copied, never reported (nobody reports themselves).
-    pub own: bool,
-}
-
-/// The id an answer of N4N0's goes by (the app is not given the server's turn id; staff find the turn by member and time).
-pub fn answer_id(at_ms: u64) -> String {
-    format!("answer-{at_ms}")
-}
 
 /// The copy button at `at`, shown while `shown` or pointed at: copies `text`, and shows a tick for a moment. `key` tells
 /// buttons apart; the tick is kept in egui's memory. Returns true when it was pressed this frame.
@@ -69,14 +47,14 @@ pub fn copy_button(ui: &mut Ui, key: u64, text: &str, at: Rect, shown: bool) -> 
 
 /// Asks the service whether Orbiters takes reports from this member, at most once a minute from this window (the service
 /// asks Orbiters at most every ten minutes).
-pub fn ask_open(ctx: &egui::Context, ctl: &crate::backend::Ctl) {
+pub fn ask_open(ctx: &egui::Context, ctl: &crate::backend::Ctl, epoch: u64) {
     let id = Id::unique("message-reports-asked");
     let now = anim::time(ctx);
     if ctx.data(|d| d.get_temp::<f64>(id)).is_some_and(|t| now - t < 60.0) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(id, now));
-    ctl.social(SocialCommand::ReportsOpen);
+    ctl.social(SocialCommand::ReportsOpen { epoch });
 }
 
 /// A stable number for a message's key (its copy button's id).
@@ -94,11 +72,6 @@ enum Pick {
     Reported,
 }
 
-/// Report is offered: Orbiters takes reports from this member, it is not the person's own message, and not reported yet.
-pub fn can_report(snap: &crate::state::Snapshot, m: &Message) -> bool {
-    !m.own && snap.social.reports_open == Some(true) && !matches!(snap.social.reports.get(&m.key), Some(ReportState::Sending | ReportState::Sent | ReportState::AlreadySent))
-}
-
 /// The menu of a right press on a bubble (`response`): Copy, and Report… where it can be.
 pub fn menu(ui: &Ui, response: &Response, snap: &crate::state::Snapshot, m: &Message) {
     let reported = matches!(snap.social.reports.get(&m.key), Some(ReportState::Sent | ReportState::AlreadySent));
@@ -114,7 +87,8 @@ pub fn menu(ui: &Ui, response: &Response, snap: &crate::state::Snapshot, m: &Mes
     fn item(p: &Pick) -> popup::Item<'_> {
         match p {
             Pick::Copy => popup::Item::new(tr("Copy")).icon(icons::COPY),
-            Pick::Report => popup::Item::new(tr("Report…")).icon(icons::SHIELD_WARNING).danger(),
+            // Not destructive: it opens the report's dialog, whose own Send report sends (and nothing is lost by it).
+            Pick::Report => popup::Item::new(tr("Report…")).icon(icons::SHIELD_WARNING),
             Pick::Reported => popup::Item::new(tr("Reported")).icon(icons::CHECK).disabled(),
         }
     }
@@ -168,45 +142,6 @@ pub fn is_open(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<Option<Open>>(open_id())).flatten().is_some()
 }
 
-/// The reasons offered for a kind of message, as the server takes them, with their words.
-pub fn reasons(kind: ReportKind) -> Vec<(&'static str, &'static str)> {
-    if kind == ReportKind::Answer {
-        vec![
-            ("assistant_feedback", tr("Wrong or unhelpful")),
-            ("harassment", tr("Offensive")),
-            ("personal_data", tr("Personal data")),
-            ("illegal_content", tr("Illegal content")),
-            ("other", tr("Something else")),
-        ]
-    } else {
-        vec![
-            ("harassment", tr("Harassment or threats")),
-            ("scam", tr("Scam")),
-            ("spam", tr("Spam")),
-            ("personal_data", tr("Personal data")),
-            ("illegal_content", tr("Illegal content")),
-            ("other", tr("Something else")),
-        ]
-    }
-}
-
-/// What the person confirmed, as it is sent.
-pub fn confirmed(m: &Message, reason: &str, note: &str, include: bool) -> MessageReport {
-    MessageReport {
-        key: m.key.clone(),
-        kind: m.kind,
-        from: m.from.clone(),
-        text: m.text.clone(),
-        at: m.at,
-        context: if include { m.around.clone() } else { Vec::new() },
-        reason: reason.to_string(),
-        note: note.trim().chars().take(NOTE_MAX).collect(),
-    }
-}
-
-/// The note's most characters (the server's).
-pub const NOTE_MAX: usize = 1000;
-
 /// The report dialog, when one is up: call each frame after the page.
 pub fn show(ctx: &egui::Context, ctl: &crate::backend::Ctl, snap: &crate::state::Snapshot) {
     let Some(mut open) = ctx.data(|d| d.get_temp::<Option<Open>>(open_id())).flatten() else { return };
@@ -227,7 +162,8 @@ pub fn show(ctx: &egui::Context, ctl: &crate::backend::Ctl, snap: &crate::state:
     });
     if send {
         if let Some(reason) = open.reason {
-            ctl.social(SocialCommand::Report { report: confirmed(&open.message, reason, &open.note, open.include) });
+            // As the member this window shows (the service sends it only while that member is signed in).
+            ctl.social(SocialCommand::Report { report: confirmed(&open.message, reason, &open.note, open.include), epoch: snap.n4n0.account_epoch });
         }
         dialog::close(ctx, id);
     }

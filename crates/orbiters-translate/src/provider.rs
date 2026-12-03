@@ -37,6 +37,9 @@ pub enum Failure {
 }
 
 pub trait Translator: Send {
+    /// Nothing more to translate for a moment ([`crate::core::QUIET`]): what is held only for the next batch can go (the
+    /// built-in translator's scratch memory).
+    fn rest(&mut self) {}
     /// One translation a line of `batch`, in its order.
     fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure>;
     /// The same, each line handed to `each` (its index in `batch`, its translation) as soon as it is ready: a translator

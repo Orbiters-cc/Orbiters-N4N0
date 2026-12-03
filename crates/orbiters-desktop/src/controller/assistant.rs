@@ -294,7 +294,8 @@ impl Controller {
                     .collect();
                 // VRC Search's themes where Orbiters has them (credited), by world id.
                 let mut items = items;
-                if let Some((api, token)) = self.account_api() {
+                // As the member the turn is for: the assistant's tools run under its fence (`orbiters_n4n0::fence`).
+                if let Some((api, token)) = self.n4n0.acting(self.identity_epoch()).and_then(|a| a.account()) {
                     let mut found = found.items.clone();
                     orbiters_core::vrc_search::enrich(&api, &token, &mut found);
                     for (item, f) in items.iter_mut().zip(&found) {
@@ -316,7 +317,8 @@ impl Controller {
                 if world.is_none() && themes.is_empty() {
                     return Err("No world to start from: search one first, or give themes.".into()); // i18n: not shown
                 }
-                let (api, token) = self.account_api().ok_or("Sign in to Orbiters to find worlds like this one.")?; // i18n: not shown
+                // As the member the turn is for (its fence).
+                let (api, token) = self.n4n0.acting(self.identity_epoch()).and_then(|a| a.account()).ok_or("Sign in to Orbiters to find worlds like this one.")?; // i18n: not shown
                 let like = orbiters_core::vrc_search::Like { worlds: world.into_iter().collect(), themes, mix: None };
                 let found = api.vrc_search_like(&token, &like).map_err(|e| match orbiters_core::vrc_search::Why::of(&e) {
                     orbiters_core::vrc_search::Why::Off => "Orbiters' server doesn't offer VRC Search yet.".to_string(), // i18n: not shown

@@ -963,6 +963,14 @@ impl WalkBoost {
             self.put_back(play);
             self.end_through("another world, or VRChat closed"); // i18n: not shown (the walk's log)
         }
+        // Turned off: whatever was carried goes back now, whichever way it went (batch 1203: off left the play space where the
+        // walk had carried it until the next world, and through the driver the walk was only paused, so turning it on again
+        // threw the person by the whole old walk at once).
+        if !m.settings.enabled && (self.carried.is_some() || self.through.is_some()) {
+            self.say_put_back("turned off"); // i18n: not shown (the walk's log)
+            self.put_back(play);
+            self.end_through("turned off"); // i18n: not shown (the walk's log)
+        }
         let path = self.choose_path(m.settings);
         if path != self.path {
             self.path = path;
@@ -1589,6 +1597,48 @@ mod tests {
     /// them; when the preview follows the working copy that put the play space back where the walk started, and
     /// left it there until the next push showed the carry again (the position reset, then thrown forward). Now no
     /// such event touches the play space, under any of SteamVR's possible behaviours, while walking or standing.
+    /// Batch 1203 ("the fast walk button got stuck on"): turning it off puts back what was carried, at once, whichever way it went;
+    /// turning it on again starts from where the person is, never with the old walk added back. A press counted twice comes out as
+    /// one (overlay/orbit), and a new SteamVR session starts with it off unless kept on (settings).
+    #[test]
+    fn turning_it_off_puts_the_play_space_back_and_on_again_adds_nothing_old() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        // Through the play space.
+        let (s, mut room, mut walk) = (settings(), Room::new(Matrix34::IDENTITY), boost());
+        let end = walk_for(&mut walk, &mut room, &s, t0, 0, 50);
+        assert!(room.preview.is_some() && length(&carried_by(&room)) > 0.5, "carried");
+        let off = WalkBoostSettings { enabled: false, ..s.clone() };
+        walk.step(&mut room, &moment(&off, None), || FORWARD, || Some(yaw(0.0)), at(end + 10));
+        assert!(room.preview.is_none() && room.working == room.saved, "off: back where the carry began");
+        assert!(walk.log.said.iter().any(|l| l.contains("turned off")));
+        // On again, stick at rest: nothing moves, nothing old comes back.
+        walk.step(&mut room, &moment(&s, None), || Some([0.0, 0.0]), || Some(yaw(0.0)), at(end + 20));
+        assert!(room.preview.is_none() && !walk.moving());
+        // Through the driver.
+        let fake = Fake::new();
+        let mut walk = through_driver(&fake);
+        let mut rig = Rig::new(Matrix34::IDENTITY, &fake);
+        let walking = Moment { motion: Some(Motion { speed: 4.0, speed_at_ms: Some(1), ..Motion::default() }), ..moment(&s, None) };
+        for i in 0..=100u64 {
+            let head = rig.head_frame(0.0);
+            walk.step(&mut rig, &walking, || FORWARD, || Some(head), at(i * 10));
+        }
+        assert_eq!(walk.path, WalkPath::Driver);
+        assert!(length(&fake.at(Duration::ZERO).offset) > 0.5, "the driver adds the walk");
+        let head = rig.head_frame(0.0);
+        walk.step(&mut rig, &moment(&off, None), || FORWARD, || Some(head), at(1_010));
+        assert!(fake.at(Duration::ZERO).is_zero(), "off: the driver adds nothing, the old walk taken back");
+        let head = rig.head_frame(0.0);
+        walk.step(&mut rig, &moment(&s, None), || Some([0.0, 0.0]), || Some(head), at(1_020));
+        assert!(fake.at(Duration::from_millis(100)).is_zero(), "on again: nothing of the old walk is added");
+        // Fresh install: off; a new session turns it off unless kept on.
+        assert!(!WalkBoostSettings::default().enabled && !WalkBoostSettings::default().keep_on);
+        assert!(WalkBoostSettings { enabled: true, ..Default::default() }.off_at_start());
+        assert!(!WalkBoostSettings { enabled: true, keep_on: true, ..Default::default() }.off_at_start());
+        assert!(!WalkBoostSettings::default().off_at_start());
+    }
+
     #[test]
     fn events_never_move_the_play_space() {
         let quiet = [PlaySpaceEvent::FlushCache, PlaySpaceEvent::UniverseChanged { from: 7, to: 7 }, PlaySpaceEvent::SetupCommitted];

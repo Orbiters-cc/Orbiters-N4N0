@@ -874,8 +874,8 @@ impl Desk {
             places.retain(|p| snap.launcher.camera || !p.zone.needs_the_camera_s_frames());
             places
         });
-        self.panels.takeover_place = zones::place(Zone::Takeover, size);
-        self.panels.back_place = zones::place(Zone::SheetBack, size);
+        // The page at its size chosen in Settings (batch 1202 round 3).
+        (self.panels.takeover_place, self.panels.back_place) = zones::sheet_places(size, snap.settings.orbit.page_size(true));
         self.panels.hint_place = zones::place(Zone::SheetHint, size);
         self.panels.set_open(open, places, &snap);
         self.panels.serve_menu(&snap);

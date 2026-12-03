@@ -11,6 +11,8 @@ extern crate orbiters_core;
 
 mod app;
 mod appearance;
+mod footprint_view;
+mod status_view;
 mod wallpaper_picture;
 mod chat_bar;
 mod children;
@@ -63,6 +65,9 @@ mod perf;
 mod pages;
 mod qr;
 mod reconstruct;
+mod relaunch;
+mod remove_data;
+mod restart_ask;
 mod screenshot;
 mod service;
 mod single;
@@ -74,6 +79,7 @@ mod streams;
 mod tracking;
 mod system_notice;
 mod tray;
+mod uninstall_cleanup;
 mod upload_prep;
 mod usage;
 mod views;
@@ -156,7 +162,7 @@ fn main() -> anyhow::Result<()> {
     }
     orbiters_core::panic_log::install();
     // Which process of the app this is, in its log (`orbiters_core::app_log`).
-    let role = args.first().and_then(|a| a.strip_prefix("--")).filter(|a| *a != "hidden").unwrap_or("service");
+    let role = args.first().and_then(|a| a.strip_prefix("--")).filter(|a| *a != "hidden" && *a != "page").unwrap_or("service");
     orbiters_core::app_log::open(&orbiters_core::paths::logs_dir(), role);
     // Its warnings, errors and panics reported to Orbiters (the app's own processes, in a release build), masked; sent by the
     // service once the person was told (`orbiters_core::diagnostics`, docs/diagnostics.md).
@@ -210,6 +216,12 @@ fn main() -> anyhow::Result<()> {
         Some("--bridge-shot") => bridge::capture::run(&args[1..]),
         Some("--bridge-guard") => bridge::guard::run(),
         Some("--bridge-lab") => bridge::lab::run(&args[1..]),
+        // "Restart N4N0": waits for the app to have quit, then starts it again (relaunch.rs).
+        Some(relaunch::ARGUMENT) => relaunch::run(&args[1..]),
+        // Run by the uninstaller once the app has closed: what only the app knows how to undo (uninstall_cleanup.rs).
+        Some(uninstall_cleanup::ARGUMENT) => uninstall_cleanup::run(&args[1..]),
+        // A Mac's "Remove its data and quit" (Settings, About): once the app has quit (remove_data.rs).
+        Some(remove_data::ARGUMENT) => remove_data::run(&args[1..]),
         Some("--quit") => {
             single::signal(single::Request::Quit);
             Ok(())
@@ -219,7 +231,10 @@ fn main() -> anyhow::Result<()> {
             single::signal(single::Request::Show);
             Ok(())
         }
-        _ => service::run(args.iter().any(|a| a == "--hidden")),
+        _ => {
+            let start = relaunch::Relaunch::parse(&args);
+            service::run(start.hidden, start.page)
+        }
     };
     if let Err(e) = &result {
         log_error!("the process ends: {e:#}", e = e);

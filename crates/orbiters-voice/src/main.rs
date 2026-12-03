@@ -4,7 +4,8 @@
 //! through sherpa-onnx. Audio is kept in memory only until its sentence is transcribed.
 //!
 //! Only the VAD (2 MB) stays loaded: the recogniser (about 1 GB) loads on a thread of its own when a sentence needs
-//! it (a press of Talk starts it, and so does an assistant surface opening) and is let go after thirty minutes without one. With
+//! it (a press of Talk starts it, and so does an assistant surface opening) and is let go after five minutes without one, or
+//! after half a minute when the computer's memory is tight ([`MemoryPolicy`]). With
 //! the wake word on, a long sentence is first transcribed for its start only, and whole only when that start holds a
 //! wake word: talk with friends costs a fraction of what it did.
 //!
@@ -35,9 +36,21 @@ const THREADS: i32 = 2;
 /// A microphone that went away or failed is opened again after this, doubling up to [`REOPEN_MAX`].
 const REOPEN_FIRST: Duration = Duration::from_secs(1);
 const REOPEN_MAX: Duration = Duration::from_secs(30);
-/// The recogniser is let go after this long without a sentence (10 minutes until batch 1201 A: a question after a pause waited
-/// for a load of seconds; it is also loaded when an assistant surface opens, [`VoiceCommand::Warm`]).
-const IDLE_UNLOAD: Duration = Duration::from_secs(30 * 60);
+/// The recogniser's memory policy (batch 1202 footprint). Loaded, it is 700 MB of the computer's memory (the owner's log:
+/// `orbiters-voice` at 703 MB private), and it loads in 2.6-2.7 s (batch 1201 A). It loads when a sentence needs it and as
+/// soon as an assistant surface opens ([`VoiceCommand::Warm`]: the Ask page, N4N0's menu in VR), so the first sentence after
+/// opening one does not wait: what someone says takes longer than the load. It is let go after [`IDLE_UNLOAD`] without a
+/// sentence (30 minutes in batch 1201 A, which kept it loaded all evening once the menu was opened now and then), and after
+/// [`TIGHT_IDLE`] when the computer's free memory is below [`TIGHT_FREE`] (VRChat runs whenever this worker does): VRChat
+/// needs it more. The cost: a sentence more than five minutes after the last one, without the Ask page or the menu opened
+/// first, waits the load (about 2.7 s) once.
+const IDLE_UNLOAD: Duration = Duration::from_secs(5 * 60);
+/// See [`IDLE_UNLOAD`]: idle this long while memory is tight.
+const TIGHT_IDLE: Duration = Duration::from_secs(30);
+/// Free physical memory under which it is tight: the larger of 2 GB and an eighth of the computer's.
+const TIGHT_FREE: u64 = 2 << 30;
+/// How often memory is looked at while the recogniser idles.
+const MEMORY_EVERY: Duration = Duration::from_secs(30);
 /// The start of a long wake-word sentence transcribed first: room for a greeting and the wake word.
 const PREFIX: usize = RATE * 5 / 2;
 /// An install whose download or unpacking does not move for this long is given up (what came is kept).
@@ -319,6 +332,8 @@ struct Worker {
     loads: u64,
     /// When the recogniser was last needed: it goes after [`IDLE_UNLOAD`] without.
     used_at: Instant,
+    /// When free memory was last looked at ([`TIGHT_IDLE`]).
+    memory_seen: Instant,
     waiting: VecDeque<Sentence>,
     mic_id: Option<String>,
     mic: Option<Mic>,
@@ -359,6 +374,7 @@ impl Worker {
             recognizer: Recognizer::Unloaded,
             loads: 0,
             used_at: Instant::now(),
+            memory_seen: Instant::now(),
             waiting: VecDeque::new(),
             mic_id: None,
             mic: None,
@@ -822,7 +838,7 @@ impl Worker {
             return Some(Instant::now() + STALL.saturating_sub(progress.idle_for()));
         }
         let reopen = (self.wants_mic() && self.mic.is_none()).then(|| self.reopen_at.unwrap_or_else(Instant::now));
-        let unload = self.idle().then(|| self.used_at + IDLE_UNLOAD);
+        let unload = self.idle().then(|| (self.used_at + IDLE_UNLOAD).min((self.used_at + TIGHT_IDLE).max(self.memory_seen + MEMORY_EVERY)));
         let listen = self.listen.as_ref().map(|l| l.since + if l.hold || self.speaking { LONGEST } else { NO_SPEECH });
         [reopen, unload, listen].into_iter().flatten().min()
     }
@@ -894,10 +910,17 @@ impl Worker {
         if self.wants_mic() && self.mic.is_none() {
             self.follow_mic();
         }
-        if self.idle() && self.used_at.elapsed() > IDLE_UNLOAD {
-            // About 1 GB back to VRChat until the next sentence.
-            self.recognizer = Recognizer::Unloaded;
-            eprintln!("voice: speech recogniser let go after {} idle minutes", IDLE_UNLOAD.as_secs() / 60);
+        if self.idle() {
+            let idle = self.used_at.elapsed();
+            let tight = idle >= TIGHT_IDLE && self.memory_seen.elapsed() >= MEMORY_EVERY && {
+                self.memory_seen = Instant::now();
+                memory_tight(free_memory())
+            };
+            if idle >= IDLE_UNLOAD || tight {
+                // About 700 MB back to VRChat until the next sentence.
+                self.recognizer = Recognizer::Unloaded;
+                eprintln!("voice: speech recogniser let go after {} s idle{}", idle.as_secs(), if tight { ", memory tight" } else { "" });
+            }
         }
         let Some(listen) = &self.listen else { return true };
         let waited = listen.since.elapsed();
@@ -1682,5 +1705,54 @@ mod fixture_tests {
         assert_eq!(worker.waiting.len(), 1, "exactly one final decode request");
         assert_eq!(worker.waiting[0].listen, 41);
         assert!(worker.mic.is_none(), "fixture never opened a microphone");
+    }
+}
+
+/// The computer's free and total physical memory, in bytes (none where this is not Windows).
+#[cfg(windows)]
+fn free_memory() -> Option<(u64, u64)> {
+    #[repr(C)]
+    struct Status {
+        length: u32,
+        load: u32,
+        total: u64,
+        available: u64,
+        page_total: u64,
+        page_available: u64,
+        virtual_total: u64,
+        virtual_available: u64,
+        extended: u64,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut Status) -> i32;
+    }
+    let mut status = Status { length: std::mem::size_of::<Status>() as u32, load: 0, total: 0, available: 0, page_total: 0, page_available: 0, virtual_total: 0, virtual_available: 0, extended: 0 };
+    // SAFETY: a structure of the size said.
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some((status.available, status.total))
+}
+
+#[cfg(not(windows))]
+fn free_memory() -> Option<(u64, u64)> {
+    None
+}
+
+/// Free memory (`(available, total)`) is tight: under the larger of [`TIGHT_FREE`] and an eighth of the computer's.
+fn memory_tight(memory: Option<(u64, u64)>) -> bool {
+    memory.is_some_and(|(available, total)| available < TIGHT_FREE.max(total / 8))
+}
+
+#[cfg(test)]
+mod memory_policy_tests {
+    /// Batch 1202 footprint: tight is under 2 GB free, or under an eighth of a large computer's memory; unknown is never tight.
+    #[test]
+    fn memory_is_tight_under_two_gigabytes_or_an_eighth() {
+        const GB: u64 = 1 << 30;
+        assert!(super::memory_tight(Some((GB, 16 * GB))));
+        assert!(!super::memory_tight(Some((3 * GB, 16 * GB))));
+        assert!(super::memory_tight(Some((5 * GB, 64 * GB))), "an eighth of 64 GB is 8 GB");
+        assert!(!super::memory_tight(Some((9 * GB, 64 * GB))));
+        assert!(!super::memory_tight(None));
+        assert!(super::IDLE_UNLOAD <= std::time::Duration::from_secs(5 * 60), "a short idle");
     }
 }

@@ -34,6 +34,7 @@ pub mod qm_buttons;
 mod page_painter;
 pub mod retro;
 pub mod sheet_view;
+pub mod standalone;
 pub mod vr;
 pub mod zones;
 
@@ -63,6 +64,8 @@ use zones::{Around, Group, Placed, Zone};
 
 /// How long a tile pressed once waits for the second press that confirms it (Clean VRChat cache, Quit everything).
 const ARM_FOR: Duration = Duration::from_secs(6);
+/// A second press of Fast walk's tile this soon after one is the same press counted twice, never a change of mind.
+const FAST_WALK_AGAIN: Duration = Duration::from_millis(600);
 
 /// Fixed navigation belongs to the displayed row, not every unrelated field in the menu.
 /// Indexed actions retain whole-menu validation so replacement data cannot inherit a press.
@@ -1027,6 +1030,8 @@ pub struct Panels {
     invited: Option<(String, Instant)>,
     /// All tools' Clean VRChat cache or Quit everything pressed once, and when: a second press within [`ARM_FOR`] does it (batch 1201 C).
     armed: Option<(Action, Instant)>,
+    /// The last press of Fast walk's tile ([`FAST_WALK_AGAIN`]).
+    fast_walk_pressed: Option<Instant>,
     /// The measure Clean VRChat cache's first press confirmed: the second cleans exactly that (review 2, C01).
     copied: Option<(usize, Instant)>,
     /// YouTube's History (REQUEST19 2): the window's Videos tab's store, read while its page shows; the row whose link was
@@ -1126,6 +1131,9 @@ pub struct Panels {
     started: Instant,
     /// The time its pictures are painted at, when not the clock's: the headless bench's ([`paint_bench`]), whose turns must paint the same from one run to the next.
     clock: Option<f64>,
+    /// The time its turns are taken at, when not the clock's: a test's own clock, a turn a fixed step on, so that what waits on time in a turn (a gesture whose end
+    /// never came, a list's spring home, the speed a list is thrown at) waits the same whatever else the machine is doing.
+    turn_at: Option<Instant>,
     bloom: Bloom,
     /// Where the sheet's back and its page go.
     pub back_place: Option<Placed>,
@@ -1268,6 +1276,7 @@ impl Panels {
             trace_scrolls: false,
             invited: None,
             armed: None,
+            fast_walk_pressed: None,
             copied: None,
             drag: None,
             sheet_pointer: None,
@@ -1301,6 +1310,7 @@ impl Panels {
             asked_shown: None,
             started: Instant::now(),
             clock: None,
+            turn_at: None,
             bloom: Bloom::default(),
             back_place: None,
             hint_place: None,
@@ -2990,7 +3000,9 @@ impl Panels {
             reconstructing: snap.reconstruction.as_ref().map(|j| j.progress.clamp(0.0, 1.0)),
             waiting: snap.reconstruct_queue.len(),
             desktop: snap.n4n0.desktop_mode || !snap.steamvr.running,
-            fast_walk: snap.settings.walk_boost.enabled,
+            // What the tile shows is what its press flips (the menu's switch, the setting with a press not yet saved): one value
+            // (batch 1203: the tile was lit from the setting while its press flipped the menu's own copy).
+            fast_walk: menu.fast_walk,
             fast_walk_lesser: snap.steamvr.walk_path.and_then(crate::state::WalkPath::lesser_short),
             n4n0: snap.settings.n4n0.enabled,
             assistant_off: !self.assistant_now(snap),
@@ -3015,6 +3027,7 @@ impl Panels {
             drop_why: panels::DropWhy::of_status(menu.can_drop, &snap.n4n0),
             playing_link_copied: menu.media.as_ref().and_then(|m| m.video.as_deref()).is_some_and(|v| menu.copied.as_deref() == Some(v)),
             can_light: menu.light.is_some(),
+            can_mirror: menu.pages.mirror(),
             vr_close: self.sharp > 1.0,
             mac: self.mac,
             mac_camera: self.mac && snap.launcher.camera,
@@ -3067,6 +3080,14 @@ impl Panels {
             avatar_gun: if self.facts.sheet == Some(Sheet::AvatarGun) { panels::avatar_gun_sheet::facts(&self.gun_store, snap, self.gun_picked.as_ref().map(|(id, _)| id.as_str())) } else { Default::default() },
             can_avatar_gun: snap.avatar_gun.gun,
             public_avatars: if self.facts.sheet == Some(Sheet::PublicAvatars) { panels::public_avatars_sheet::facts(&self.avatars, snap, self.avatars_typing, self.stage.host.menu.layout) } else { Default::default() },
+            status: if self.facts.sheet == Some(Sheet::ServiceStatus) { snap.vrchat_service.clone() } else { Default::default() },
+            footprint: if self.facts.sheet == Some(Sheet::Footprint) {
+                // While the page shows, the service measures the graphics card (asked at most every two seconds).
+                panels::footprint_sheet::watch(&*self.backend);
+                panels::footprint_sheet::FootprintFacts::of(snap)
+            } else {
+                Default::default()
+            },
             booster: if self.facts.sheet == Some(Sheet::Booster) { panels::BoosterFacts::of(snap, self.booster_details, self.booster_asking, self.booster_held) } else { Default::default() },
             translate: panels::TranslateFacts {
                 // On the desktop it is on once turned on there (verify2-r15 S3).
@@ -3269,7 +3290,7 @@ impl Panels {
             }
         }
         if let (Some(drag), Some(p), Some(sheet)) = (self.drag.as_mut(), self.sheet_pointer, self.facts.sheet) {
-            let now = Instant::now();
+            let now = self.turn_at.unwrap_or_else(Instant::now);
             let to = if drag.bar {
                 let to = panels::scroll_from_bar(sheet, &self.facts, p.y);
                 drag.measure(to, now);
@@ -3647,6 +3668,11 @@ impl Panels {
         let colour = |c: [u8; 3]| if retro { serde_json::json!({ "orbit": { "retro_color": c } }) } else { serde_json::json!({ "orbit": { "accent": c, "accent_own": true } }) };
         let patch = match pick {
             panels::Pick::Layout(layout) => serde_json::json!({ "orbit": { "layout": layout } }),
+            // Where it shows: around VRChat's window, or in the headset (each kept apart).
+            panels::Pick::PageSize(up) => {
+                let size = snap.settings.orbit.page_size_step(self.facts.desktop, up);
+                if self.facts.desktop { serde_json::json!({ "orbit": { "page_size_desktop": size } }) } else { serde_json::json!({ "orbit": { "page_size_vr": size } }) }
+            }
             panels::Pick::Motion(motion) => serde_json::json!({ "orbit": { "vr_motion": motion } }),
             panels::Pick::Theme(theme) => serde_json::json!({ "orbit": { "theme": theme } }),
             panels::Pick::Pictures(keep) => serde_json::json!({ "orbit": { "retro_pictures": keep } }),
@@ -3761,8 +3787,17 @@ impl Panels {
                     self.armed = Some((action, Instant::now()));
                 }
             }
-            Action::ServiceStatus => self.open_in_browser(crate::controller::vrchat_service::PAGE),
-            Action::Footprint => {}
+            // Round 5: their sheets, laid out for a laser (the page itself is one press further).
+            Action::ServiceStatus => {
+                self.open_sheet(Sheet::ServiceStatus, mark("VRChat servers"), snap);
+                self.backend.vrchat_status(false);
+            }
+            Action::Footprint => {
+                self.open_sheet(Sheet::Footprint, mark("Footprint"), snap);
+                panels::footprint_sheet::watch(&*self.backend);
+            }
+            Action::StatusPage => self.open_in_browser(crate::controller::vrchat_service::PAGE),
+            Action::StatusRetry => self.backend.vrchat_status(true),
             Action::Pictures => self.open_sheet(Sheet::Pictures, mark("Pictures"), snap),
             // Picking a picture for Social's message: the picture pressed goes on the message, and Social comes back.
             Action::Capture(n) if self.social_picking && self.recents.set.is_none() => {
@@ -4007,7 +4042,14 @@ impl Panels {
                 host.effects(effects, snap, &self.backend);
             }
             Action::FastWalk => {
+                // One press is one change: a press counted twice (a laser's click and its echo, a double trigger) within
+                // [`FAST_WALK_AGAIN`] would turn it back (batch 1203: Fast walk left on after a press meant to turn it off).
+                if self.fast_walk_pressed.is_some_and(|at| at.elapsed() < FAST_WALK_AGAIN) {
+                    return;
+                }
+                self.fast_walk_pressed = Some(Instant::now());
                 let host = &mut self.stage.host;
+                host.follow(snap);
                 let effects = host.press(Target::FastWalk);
                 host.effects(effects, snap, &self.backend);
             }
@@ -4431,10 +4473,10 @@ impl Panels {
             Action::SocialReportSend => {
                 let message = self.social.selected.and_then(|sel| panels::social_sheet::message_of(snap, self.social.open, sel));
                 if let (Some(m), Some((Some(reason), include))) = (message, self.social.report) {
-                    let reasons = crate::pages::message_actions::reasons(m.kind);
+                    let reasons = crate::parts::social::reasons(m.kind);
                     if let Some((code, _)) = reasons.get(reason) {
-                        let report = crate::pages::message_actions::confirmed(&m, code, "", include);
-                        self.backend.social(crate::controller::social::Command::Report { report });
+                        let report = crate::parts::social::confirmed(&m, code, "", include);
+                        self.backend.social(crate::controller::social::Command::Report { report, epoch: snap.n4n0.account_epoch });
                         (self.social.selected, self.social.report) = (None, None);
                     }
                 }
@@ -4732,11 +4774,12 @@ impl Panels {
                 }
                 self.pressed_late = drag.action;
             }
-            self.throw = drag.throw(Instant::now());
+            let now = self.turn_at.unwrap_or_else(Instant::now);
+            self.throw = drag.throw(now);
             if drag.moved {
                 let max = self.facts.sheet.map_or(0.0, |sheet| panels::max_scroll(sheet, &self.facts));
                 let x = self.facts.gallery_scroll;
-                self.scroller.thrown(x - x.clamp(0.0, max), self.throw, Instant::now());
+                self.scroller.thrown(x - x.clamp(0.0, max), self.throw, now);
             }
             // Let go with no throw: to rest as well. Past an end it comes back by itself.
             if drag.moved && !drag.bar && self.throw == 0.0 {
@@ -5494,7 +5537,7 @@ impl Panels {
         // Whether Orbiters takes reports from this member (Report… only then), asked at most once a minute while Social shows.
         if self.reports_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
             self.reports_asked = Some(Instant::now());
-            self.backend.social(crate::controller::social::Command::ReportsOpen);
+            self.backend.social(crate::controller::social::Command::ReportsOpen { epoch: snap.n4n0.account_epoch });
         }
         // The computer's keys, while the field takes them.
         let newest = snap.n4n0.keys.last().map_or(0, |(n, _)| *n);
@@ -5590,6 +5633,13 @@ impl Panels {
         (self.facts.gallery_scroll, self.gallery_to) = (next, next);
         self.social_talk_max = talk_max(&self.facts);
         self.dirty_takeover();
+    }
+
+    /// The standalone menu's first page (batch 1202 round 3): All tools, unless a page is up already.
+    pub fn open_all_tools(&mut self, snap: &Snapshot) {
+        if self.facts.sheet.is_none() {
+            self.open_sheet(Sheet::All, mark("All tools"), snap);
+        }
     }
 
     /// N4N0's conversation shows in Social: the old Ask page, merged into it (batch 1202).
@@ -5817,7 +5867,7 @@ impl Panels {
         for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
             panel.appear.step(dt);
         }
-        self.step_lists(dt, Instant::now());
+        self.step_lists(dt, self.turn_at.unwrap_or_else(Instant::now));
     }
 
     /// Each list's turn, whatever is painted ([`elastic::Scroller::frame`]): a trackpad's scroll ends when its momentum does, when the fingers left with none to follow,

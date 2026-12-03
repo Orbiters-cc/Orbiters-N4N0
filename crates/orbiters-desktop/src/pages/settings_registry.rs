@@ -415,6 +415,8 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.wheel-rest", Vr, CARD_AROUND, mark("How long a rest opens it"), WHEEL_REST, mark("dwell time delay hover milliseconds")).gate(Gate::MacLooks).controls(&["orbit-wheel-rest"]),
     e("vr.mouse-and-camera", Vr, CARD_AROUND, mark("Use VRChat's mouse and camera"), MOUSE_AND_CAMERA, mark("no key left option pointer spout stream camera engine obelisk launch")).gate(Gate::MacLooks).controls(&["orbit-mouse-and-camera"]),
     e("vr.keep-looks", Vr, CARD_AROUND, mark("Keep a picture when a menu is not found"), KEEP_LOOKS, mark("diagnostic log wheel ring missing picture frame")).gate(Gate::MacLooks).controls(&["orbit-keep-looks"]),
+    e("vr.page-size", Vr, CARD_AROUND, PAGE_SIZE_VR, PAGE_SIZE_VR_WHY, mark("all tools page sheet size scale bigger larger zoom")).gate(Gate::Headset).controls(&["orbit-page-size-vr"]),
+    e("vr.page-size-desktop", Vr, CARD_AROUND, PAGE_SIZE_DESKTOP, PAGE_SIZE_DESKTOP_WHY, mark("all tools page sheet size scale bigger smaller desktop window")).gate(Gate::Around).controls(&["orbit-page-size-desktop"]),
     e("vr.size", Vr, CARD_AROUND, mark("Panels' size in VR"), mark("If they sit too near or too far from VRChat's menu in your headset."), mark("scale bigger smaller distance")).gate(Gate::Headset).controls(&["orbit-vr-size"]),
     e("vr.motion", Vr, CARD_AROUND, mark("How they follow your hand in VR"), mark("The tiles around VRChat's menus each follow your hand on a little spring of their own."), mark("spring rigid follow hand")).gate(Gate::Headset).controls(&["orbit-vr-motion"]),
     e("vr.smoothing-quick-menu", Vr, CARD_AROUND, mark("Smoothing on the Quick Menu"), mark("How softly what is rigid follows your hand: what opens in front of VRChat's menu, always, and the tiles when they match it. About 35 ms lines up with VRChat."), mark("latency smooth jitter")).gate(Gate::Headset).controls(&["orbit-vr-smoothing-quick-menu"]),
@@ -430,6 +432,8 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.coverage", Vr, CARD_HEADSET, mark("Coverage while recording"), mark("In VR, the camera path and what it has covered float above a controller while you record, as in the capture options of Photos & captures. SteamVR shows it in your headset only: never in VRChat's camera or the recording."), mark("path coverage controller")).gate(Gate::SteamVr).controls(&["coverage-overlay"]),
     e("vr.walk", Vr, CARD_HEADSET, mark("Walk boost"), mark("In VR, your walking stick carries you further, so you walk faster in VRChat. Also in the SteamVR tab and N4N0's menu."), mark("fast walk speed strength locomotion OVR Advanced Settings driver"))
         .gate(Gate::SteamVr).controls(&["walk-boost"]),
+    e("vr.walk-keep-on", Vr, CARD_HEADSET, mark("Keep Walk boost on next time"), mark("Off: Walk boost turns itself off each time SteamVR starts, so you never find it on by surprise."), mark("fast walk remember stay on session start"))
+        .gate(Gate::SteamVr).controls(&["walk-keep-on"]),
     e("vr.walk-strength", Vr, CARD_HEADSET, mark("Strength"), mark("How much faster than VRChat's own walking."), mark("fast walk speed faster boost"))
         .gate(Gate::SteamVr)
         .needs("vr.walk", |s| (!s.settings.walk_boost.enabled).then_some(mark("Shown when Walk boost is on"))).controls(&["walk-strength"]),
@@ -532,6 +536,7 @@ pub static ENTRIES: &[Entry] = &[
     e("app.start-steamvr", App, mark("Start"), mark("Start with SteamVR"), mark("Opens when SteamVR starts, in its dashboard (SteamVR lists it with its startup overlay apps)."), mark("startup autostart SteamVR overlay")).gate(Gate::SteamVr).controls(&["start-steamvr"]),
     e("app.about", App, mark("About"), mark("About"), mark("Copyright © 2026 Enzo DUTRA / blackorbit. Free to use; see the licence for what is allowed."), mark("version licence worker log quit")).whole(),
     e("app.updates", App, mark("About"), mark("Updates"), mark("Orbiters - N4N0 looks for a newer version shortly after it starts, then every few hours."), mark("update version upgrade new release restart")).controls(&[mark("Restart now"), mark("Not after all"), mark("Restart when done"), mark("Restart to update"), mark("Look now")]),
+    e("app.uninstall", App, mark("About"), super::uninstall_offer::TITLE, super::uninstall_offer::ABOUT, mark("uninstall remove delete data clean")).controls(&[super::uninstall_offer::BUTTON]),
     e("app.development", App, mark("About"), mark("Development environment"), mark("For testing development builds: the Orbiters server running on this computer instead of orbiters.cc, with its own account and updates."), mark("dev server testing builds")).controls(&["development"]),
     e("app.log", App, mark("Log"), mark("Log"), mark("Every notice, warning and error N4N0 showed, kept here"), mark("notices errors warnings history messages")).whole(),
     e("app.error-log", App, mark("Log"), mark("Error log"), mark("When and where something went wrong inside the app, with its error codes. No names, no messages, no sign-in details. It stays on this computer, two weeks at most."), mark("diagnostics errors problems support folder copy")),
@@ -949,3 +954,9 @@ mod tests {
         }
     }
 }
+
+/// The page's size (All tools and the other pages around VRChat's menus), batch 1202 round 3.
+pub const PAGE_SIZE_VR: &str = mark("Size of All tools in VR");
+pub const PAGE_SIZE_VR_WHY: &str = mark("All tools and the other pages beside VRChat's menu, larger or smaller. The side tiles move to stay beside them.");
+pub const PAGE_SIZE_DESKTOP: &str = mark("Size of All tools on the desktop");
+pub const PAGE_SIZE_DESKTOP_WHY: &str = mark("Over VRChat's window: smaller leaves more of the game in view. It never covers the Quick Menu's side tiles.");

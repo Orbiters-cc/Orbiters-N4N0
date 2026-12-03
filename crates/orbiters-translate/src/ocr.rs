@@ -118,7 +118,11 @@ pub fn start_runtime() -> anyhow::Result<()> {
         .get_or_init(|| {
             let path = runtime_path().filter(|p| p.is_file()).ok_or_else(|| "onnxruntime is not beside the program".to_string())?; // i18n: not shown (log detail)
             std::panic::catch_unwind(|| ort::init_from(path.display().to_string()).commit().map(|_| ()).map_err(|e| e.to_string()))
-                .map_err(|_| "ONNX Runtime did not load".to_string())? // i18n: not shown (log detail)
+                .map_err(|_| "ONNX Runtime did not load".to_string())??; // i18n: not shown (log detail)
+            if EXACT_ARENA.load(std::sync::atomic::Ordering::Relaxed) {
+                register_exact_arena()?;
+            }
+            Ok(())
         })
         .clone()
         .map_err(anyhow::Error::msg)
@@ -134,13 +138,68 @@ pub(crate) fn session(model: &Path, threads: usize) -> anyhow::Result<ort::sessi
 /// 0.26-0.31 s): on, except in the tests that compare.
 pub static CPU_ARENA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+/// Whether ONNX Runtime packs a model's weights for its matrix products ahead of the runs (`session.disable_prepacking`
+/// off). Measurements of what each costs: `examples/translate_memory.rs`.
+pub static PREPACKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// ONNX Runtime's graph optimisation level for new sessions: 0 none, 1 basic, 2 extended, 3 all (its default).
+pub static OPTIMIZATION: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(3);
+/// Each run of the translator gives its arena's memory back to the system at its end (`memory.enable_memory_arena_shrinkage`).
+pub static SHRINK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The sessions share one processor allocator whose arena grows by what is asked, not by doubling (ONNX Runtime's
+/// `kSameAsRequested`); read once, when the runtime starts ([`start_runtime`]).
+pub static EXACT_ARENA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`EXACT_ARENA`]: registers the shared allocator in ONNX Runtime's environment.
+fn register_exact_arena() -> Result<(), String> {
+    use ort::AsPointer as _;
+    let api = ort::api();
+    let failed = |status: ort::sys::OrtStatusPtr| -> Result<(), String> {
+        if status.0.is_null() {
+            return Ok(());
+        }
+        // SAFETY: a status the API returned, read then released.
+        let message = unsafe { std::ffi::CStr::from_ptr((api.GetErrorMessage)(status.0)).to_string_lossy().into_owned() };
+        unsafe { (api.ReleaseStatus)(status.0) };
+        Err(message)
+    };
+    let env = ort::environment::get_environment().map_err(|e| e.to_string())?.ptr().cast_mut();
+    let keys = [c"arena_extend_strategy".as_ptr()];
+    let values = [1usize];
+    let mut cfg = std::ptr::null_mut();
+    let mut info = std::ptr::null_mut();
+    // SAFETY: the API's own constructors with valid out pointers; both released after the allocator copied them.
+    unsafe {
+        failed((api.CreateArenaCfgV2)(keys.as_ptr(), values.as_ptr(), keys.len(), &mut cfg))?;
+        let made = failed((api.CreateCpuMemoryInfo)(ort::sys::OrtAllocatorType::OrtArenaAllocator, ort::sys::OrtMemType::OrtMemTypeDefault, &mut info));
+        let registered = made.and_then(|()| failed((api.CreateAndRegisterAllocator)(env, info, cfg)));
+        if !info.is_null() {
+            (api.ReleaseMemoryInfo)(info);
+        }
+        (api.ReleaseArenaCfg)(cfg);
+        registered
+    }
+}
+
 /// A session on `threads` threads, spinning while waiting or not.
 pub(crate) fn session_with(model: &Path, threads: usize, spinning: bool) -> anyhow::Result<ort::session::Session> {
     start_runtime()?;
     let e = |e: ort::Error| anyhow::anyhow!("{e}");
     let arena = CPU_ARENA.load(std::sync::atomic::Ordering::Relaxed);
-    ort::session::Session::builder()
+    use ort::session::builder::GraphOptimizationLevel as Level;
+    let level = match OPTIMIZATION.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => Level::Disable,
+        1 => Level::Level1,
+        2 => Level::Level2,
+        _ => Level::Level3,
+    };
+    let builder = ort::session::Session::builder()
         .map_err(e)?
+        .with_optimization_level(level)
+        .map_err(e)?
+        .with_prepacking(PREPACKING.load(std::sync::atomic::Ordering::Relaxed))
+        .map_err(e)?;
+    let builder = if EXACT_ARENA.load(std::sync::atomic::Ordering::Relaxed) { builder.with_env_allocators().map_err(e)? } else { builder };
+    builder
         .with_execution_providers([ort::execution_providers::CPUExecutionProvider::default().with_arena_allocator(arena).build()])
         .map_err(e)?
         .with_intra_threads(threads.max(1))

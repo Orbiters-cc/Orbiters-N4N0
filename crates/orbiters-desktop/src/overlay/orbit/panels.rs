@@ -26,6 +26,8 @@ pub mod share_sheet;
 pub mod share_here;
 pub mod history_sheet;
 pub mod avatar_gun_sheet;
+pub mod footprint_sheet;
+pub mod status_sheet;
 pub mod social_sheet;
 pub use social_sheet::{SocialButton, SocialFacts, SocialKey, SocialList, SocialSel, SocialState};
 pub use avatar_gun_sheet::GunFacts;
@@ -272,10 +274,13 @@ pub enum Action {
     Pictures,
     /// Fast walk on or off.
     FastWalk,
-    /// All tools' corner (batch 1201 C): VRChat's servers as status.vrchat.com says (a press opens that page on the computer), and what
-    /// Orbiters - N4N0 takes of memory (said when pointed at).
+    /// All tools' corner (batch 1201 C): VRChat's servers as status.vrchat.com says, and what Orbiters - N4N0 takes of memory; a
+    /// press opens their sheet (round 5: [`status_sheet`], [`footprint_sheet`]).
     ServiceStatus,
     Footprint,
+    /// The status sheet's Open on your computer, and its Retry.
+    StatusPage,
+    StatusRetry,
     /// All tools' VRChat cache tile: measured, then cleaned at the second press while VRChat is closed (controller/vrchat_cache.rs).
     /// All tools' Quit everything: VRChat, then SteamVR, at the second press (controller/quit_all.rs).
     QuitAll,
@@ -445,6 +450,10 @@ pub enum Sheet {
     PublicAvatars,
     /// Social (batch 1201 D): the conversations, one open, their instances.
     Social,
+    /// VRChat's servers in detail, from All tools' corner pill (batch 1201 C round 5).
+    ServiceStatus,
+    /// What Orbiters takes of the computer, from All tools' memory pill (batch 1201 C round 5).
+    Footprint,
 }
 
 /// What can be chosen on the sheet of settings.
@@ -463,6 +472,8 @@ pub enum Pick {
     Sound(bool),
     /// The next place in the language picker, or the one before.
     Language(bool),
+    /// The page's size (All tools and the other pages), a step larger or smaller, where it shows (batch 1202 round 3).
+    PageSize(bool),
     /// Your voice in recordings, on or off.
     VoiceOn(bool),
     /// The next microphone for that, or the one before; and for N4N0.
@@ -727,6 +738,10 @@ pub struct Corner {
 pub struct Facts {
     /// All tools' corner and its two tiles of batch 1201 C.
     pub corner: Corner,
+    /// VRChat's status, while its sheet shows (round 5).
+    pub status: crate::parts::vrchat_service::Status,
+    /// Orbiters' footprint, while its sheet shows (round 5).
+    pub footprint: footprint_sheet::FootprintFacts,
     pub recording: bool,
     /// Seconds of the recording under way.
     pub recording_seconds: Option<u32>,
@@ -927,6 +942,8 @@ pub struct Facts {
     pub can_call: bool,
     /// Calls are not open to this Orbiters account (N4N0 calls): Call stays on All tools, greyed out, "Coming soon".
     pub calls_soon: bool,
+    /// The worn avatar's N4N0 has its mirror (batch 1202 round 3: out of N4N0's play-space menu, into All tools).
+    pub can_mirror: bool,
     pub can_states: bool,
     pub can_light: bool,
     /// In VR, a close on the sheet and the wing.
@@ -1193,6 +1210,8 @@ pub enum Look {
     AvatarGunTile(usize),
     AvatarGunRetry,
     AvatarGunConnect,
+    /// The status sheet's buttons ([`status_sheet`]): Open on your computer, or (true) Retry.
+    StatusButton(bool),
     /// Public Avatars ([`public_avatars_sheet`]): an avatar's tile, the search field, a chip, a key, a button (its action
     /// says which).
     PublicAvatarTile(usize),
@@ -1234,6 +1253,7 @@ pub enum Look {
     /// The sound device chosen for VR.
     SoundName,
     LanguageName,
+    PageSizeName,
     /// The language Translation writes in.
     TranslateTarget,
     /// A colour to choose, one of [`SWATCHES`], and the bar of all of them.
@@ -1529,6 +1549,10 @@ fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
     }
     if facts.can_light {
         small.push((Action::Page(Target::Light), icons::LIGHTBULB, tr_ctx("lamp", "Light")));
+    }
+    // The mirror, which only N4N0's play-space menu had (batch 1202 round 3: that menu is no longer opened), where the avatar has it.
+    if facts.can_mirror && !facts.desktop {
+        small.push((Action::Page(Target::Mirror), icons::FLIP_HORIZONTAL, tr("Mirror")));
     }
     if !facts.desktop {
         small.push((Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk")));
@@ -2140,7 +2164,8 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
         Sheet::AvatarGun => avatar_gun_sheet::items(facts),
         Sheet::PublicAvatars => public_avatars_sheet::items(facts),
         Sheet::Social => social_sheet::items(facts),
-        Sheet::Menu | Sheet::Worlds => Vec::new(),
+        Sheet::ServiceStatus => status_sheet::items(facts),
+        Sheet::Menu | Sheet::Worlds | Sheet::Footprint => Vec::new(),
     }
 }
 
@@ -2770,7 +2795,8 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
         Action::Talk => tr("Your assistant, by voice"),
         Action::Page(Target::States) => tr("Your avatar's looks, in one go"),
         Action::Page(Target::Light) => tr("N4N0 as a light that follows you"),
-        Action::FastWalk if facts.fast_walk => return None,
+        // On: lit, and it says how to turn it off (batch 1203: a friend could not tell it was on, nor how to stop it).
+        Action::FastWalk if facts.fast_walk => tr("On: press to turn it off"),
         Action::FastWalk => tr("Walk faster than VRChat lets you."),
         Action::Page(Target::Tracking) => tr("Steadier headset and trackers"),
         Action::Page(Target::Call) if facts.calls_soon => tr(orbiters_n4n0_core::menu::CALLS_SOON),
@@ -3130,6 +3156,8 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::Mics) => tr("Speak: the one that moves is the one hearing you."),
         Some(Sheet::Booster) => tr("Spend what helps your frames. Shows what it really gains."),
         Some(Sheet::Translate) => tr("Signs and chat in your language, where they are."),
+        Some(Sheet::ServiceStatus) => tr(status_sheet::OPEN_WHY),
+        Some(Sheet::Footprint) => tr(footprint_sheet::OPEN_WHY),
         Some(Sheet::All) => tr("Everything Orbiters can do from here."),
         _ => tr("Orbiters, beside VRChat's menu."),
     }
@@ -3150,6 +3178,8 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
         Some(Sheet::PublicAvatars) => (icons::PERSON_ARMS_SPREAD, look::label()),
         Some(Sheet::Social) => (icons::CHAT_CIRCLE_TEXT, look::label()),
         Some(Sheet::Translate) => (icons::GLOBE, look::label()),
+        Some(Sheet::ServiceStatus) => (icons::CHART_LINE, crate::appearance::service_tone(facts.status.health).color()),
+        Some(Sheet::Footprint) => (icons::CPU, look::label()),
         // A colour of its own too, as every sheet's head has (round 11's judges found it the only grey one): indigo, which no large tile of it has.
         Some(Sheet::All) => (icons::SQUARES_FOUR, theme::INDIGO),
         Some(Sheet::Menu) if facts.sheet_title == "YouTube" => (icons::YOUTUBE_LOGO, tool_tint(Action::Page(Target::YouTube))),
@@ -3266,7 +3296,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Page(Target::Suggest) => (tr("Suggest").into(), tr("Tell the Orbiters team what you would like.").into()),
         Action::Page(_) => return None,
         Action::Set(_) | Action::Booster | Action::Translate => return None,
-        Action::FastWalk => (tr("Fast walk").into(), if let Some(words) = facts.fast_walk_lesser.filter(|_| facts.fast_walk) { tr(words).to_string() } else if facts.fast_walk { tr("On: you walk faster. Press to turn it off.").into() } else { tr("Walk faster than VRChat lets you.").to_string() }),
+        Action::FastWalk => (tr("Fast walk").into(), if let Some(words) = facts.fast_walk_lesser.filter(|_| facts.fast_walk) { format!("{} {}", tr(words), tr("Press to turn it off.")) } else if facts.fast_walk { tr("On: you walk faster. Press to turn it off.").into() } else { tr("Walk faster than VRChat lets you.").to_string() }),
         Action::PlayPause => match &facts.music {
             Some((title, playing)) => (title.clone(), if *playing { tr("Playing on your computer. Press to pause.").into() } else { tr("Paused on your computer. Press to play.").to_string() }),
             None => (tr("Nothing playing").into(), tr("What your computer plays shows here.").into()),
@@ -3365,13 +3395,14 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             tr("VRChat servers").into(),
             match &facts.corner.incident {
                 Some(incident) => format!("{} · {incident}", facts.corner.service.says()),
-                None => tr!("{state}, as status.vrchat.com says. Press to open it on your computer.", state = facts.corner.service.says()),
+                None => tr!("{state}, as status.vrchat.com says. Press for its graphs, services and incidents.", state = facts.corner.service.says()),
             },
         ),
         Action::Footprint => (
             "Orbiters - N4N0".into(),
-            tr!("Uses {mb} MB of memory, as Task Manager counts it.", mb = format!("{:.0}", facts.corner.memory_mb.unwrap_or(0.0))),
+            tr!("Uses {mb} MB of memory, as Task Manager counts it. Press for its processor and graphics card too.", mb = format!("{:.0}", facts.corner.memory_mb.unwrap_or(0.0))),
         ),
+        Action::StatusPage | Action::StatusRetry => return status_sheet::caption(action),
         Action::QuitAll => (tr("Quit everything").into(), corner_tile_line(action, facts).unwrap_or_default()),
         Action::SeeInApp => (tr("See it in 3D, in Orbiters").into(), tr("Opens it in Orbiters' own 3D viewer, on your computer.").into()),
         Action::FullView => (if facts.view_full { tr("Back to its frame") } else { tr("Full screen") }.into(), tr("The 3D view fills the whole sheet, or comes back to its frame.").into()),
@@ -3736,6 +3767,12 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
     }
     if sheet == Sheet::Mics {
         draw_mics(p, facts);
+    }
+    if sheet == Sheet::ServiceStatus {
+        status_sheet::draw_page(p, facts);
+    }
+    if sheet == Sheet::Footprint {
+        footprint_sheet::draw_page(p, facts);
     }
     if sheet == Sheet::Tracking {
         draw_tracking(p, facts);
@@ -4887,6 +4924,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::HistoryButton => history_sheet::draw_round_button(p, rect, hovered, pressed),
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
+        Look::StatusButton(_) => status_sheet::draw_item(p, item, hovered, pressed),
         Look::PublicAvatarTile(_) | Look::PublicAvatarField | Look::PublicAvatarChip | Look::PublicAvatarKey | Look::PublicAvatarButton => public_avatars_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) => {
             social_sheet::draw_item(p, item, facts, hovered, pressed)
@@ -5052,6 +5090,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::BoosterCell(level) => draw_booster_cell(p, rect, level, facts, hovered, pressed),
         Look::SoundName => draw_stepper_name(p, rect, icons::SPEAKER_HIGH, sound_name(facts)),
         Look::LanguageName => draw_stepper_name(p, rect, icons::GLOBE, &language_name(facts)),
+        Look::PageSizeName => draw_stepper_name(p, rect, icons::ARROWS_OUT, &format!("{:.0} %", facts.orbit.page_size(facts.desktop) * 100.0)), // i18n: not shown (a number)
         Look::TranslateTarget => draw_target(p, rect, facts),
         Look::Swatch(i) => {
             COLOURS.with(|l| l.borrow_mut().push(rect));
@@ -7258,7 +7297,8 @@ mod tests {
                 if item.action == Action::Idle {
                     continue;
                 }
-                let side = item.rect.width().min(item.rect.height());
+                // At the smallest page size in Settings (batch 1202 round 3): the page's targets shrink with it, the rest do not.
+                let side = item.rect.width().min(item.rect.height()) * orbiters_core::settings::OrbitSettings::PAGE_SIZES_VR[0];
                 if side < smallest.0 {
                     smallest = (side, format!("{:?}", item.look));
                 }
@@ -7486,7 +7526,8 @@ mod tests {
         let said = |f: &Facts| caption(Action::FastWalk, f).unwrap().1;
         assert!(said(&on).contains("On: you walk faster"));
         let lesser = Facts { fast_walk_lesser: Some("Restart SteamVR once for the better Fast walk."), ..on.clone() };
-        assert_eq!(said(&lesser), "Restart SteamVR once for the better Fast walk.");
+        assert_eq!(said(&lesser), "Restart SteamVR once for the better Fast walk. Press to turn it off.");
+        assert_eq!(tile_line(Action::FastWalk, &on).as_deref(), Some("On: press to turn it off"), "the tile itself says it is on and how to stop it");
         assert!(said(&Facts { fast_walk: false, ..lesser }).contains("Walk faster"), "off: nothing to do about it");
     }
 

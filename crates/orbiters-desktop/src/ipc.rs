@@ -43,10 +43,18 @@ pub enum SocialCommand {
     History { person: String },
     /// The history put away.
     CloseHistory,
-    /// Whether reporting messages is open to this member (asked at most every ten minutes).
-    ReportsOpen,
-    /// A report the person confirmed (batch 1201 D round 3): sent to Orbiters' moderation pipeline.
-    Report { report: crate::parts::social::MessageReport },
+    /// Whether reporting messages is open to this member (asked at most every ten minutes), for the Orbiters identity's
+    /// `epoch` the surface showed.
+    ReportsOpen {
+        #[serde(default)]
+        epoch: u64,
+    },
+    /// A report the person confirmed (batch 1201 D round 3): sent to Orbiters' moderation pipeline as the member of `epoch`.
+    Report {
+        report: crate::parts::social::MessageReport,
+        #[serde(default)]
+        epoch: u64,
+    },
 }
 
 /// Which kind of process is talking.
@@ -342,6 +350,12 @@ pub enum ToService {
     FriendWatch {
         command: crate::controller::friend_watch::Command,
     },
+    /// VRChat's status unfolded (the window's side, the overlay's sheet), or its Retry (`force`): read again unless fresh.
+    VrchatStatus {
+        force: bool,
+    },
+    /// A footprint panel shows (window or overlay): the GPU is measured while these keep coming (every two seconds).
+    WatchFootprint,
     /// VRChat's caches: measured, or cleaned while VRChat is closed (batch 1201 C).
     VrchatCache {
         ask: VrchatCacheAsk,
@@ -423,6 +437,10 @@ pub enum ToService {
         action: UpdateAction,
     },
     Quit,
+    /// "Restart N4N0": the whole app quits and starts again, the window on `page` (`App::go_named`'s name).
+    Restart {
+        page: Option<String>,
+    },
 }
 
 /// What the window asks of updates.
@@ -1583,7 +1601,8 @@ pub(crate) mod tests {
         s.vrchat_service = crate::controller::vrchat_service::Status { health: crate::controller::vrchat_service::Health::Minor, incidents: vec!["Login issues".into()], ..Default::default() };
         s.vrchat_cache = crate::controller::vrchat_cache::Status { state: crate::controller::vrchat_cache::State::Measured, sizes: vec![(crate::controller::vrchat_cache::Kind::Web, 4)], said: None, cleaned: false, plan: 3 };
         s.quit_all = crate::controller::quit_all::Status { state: crate::controller::quit_all::State::Over, said: Some("VRChat and SteamVR closed.".into()), ended: Some(crate::controller::quit_all::Ended::Done) };
-        s.quick_clean = crate::parts::quick_clean::Status { state: crate::parts::quick_clean::State::Measured, cache_bytes: 9, cache_plan: 2, ..Default::default() };
+        s.quick_clean = crate::parts::quick_clean::Status { state: crate::parts::quick_clean::State::Measured, cache_plan: 2, rows: vec![crate::parts::quick_clean::Row { id: "recordings".into(), bytes: 9, ..Default::default() }], ..Default::default() };
+        s.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), watched: true, ..Default::default() };
         s.vrchat_link = crate::parts::vrchat_link::Status { read: true, open: true, max: 5, ..Default::default() };
         s.picture_move = crate::parts::move_pictures::Status { state: crate::parts::move_pictures::State::Over, done: 3, total: 3, said: Some("3 pictures moved.".into()), unfinished: false };
         // Social (batch 1201 D): a conversation with one boop.

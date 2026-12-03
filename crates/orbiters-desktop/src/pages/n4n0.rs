@@ -233,26 +233,57 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
             placed(m, cards, key + 7, mark("Friend alerts"), |ui| friend_alerts(ui, cx));
 
             placed(m, cards, key + 8, mark("Footprint"), |ui| section(ui, cx, key + 8, icons::CPU, tr("Footprint"), Some(tr("What Orbiters and VRChat use on this computer")), |ui| {
+                // Round 5: while this card shows, the service also measures the graphics card and the whole computer.
+                if ui.is_rect_visible(ui.max_rect()) {
+                    crate::footprint_view::watch(ui.ctx(), cx.ctl);
+                }
                 if n4n0.resources.is_empty() {
                     note(ui, tr("Measured every few seconds while Orbiters runs."), theme::fg_3());
                     ui.add_space(8.0);
                 }
-                for (i, p) in n4n0.resources.iter().enumerate() {
+                if let Some(line) = crate::footprint_view::machine(snap) {
+                    note(ui, &tr!("This computer: {figures}", figures = line), theme::fg_2());
+                    ui.add_space(8.0);
+                }
+                // Four columns from the right: RAM, CPU (of the whole computer · in cores), GPU, GPU memory.
+                const COLUMNS: [f32; 5] = [72.0, 112.0, 52.0, 76.0, 64.0];
+                let column_x = |right: f32, i: usize| right - COLUMNS[i + 1..].iter().sum::<f32>() - 12.0 * (COLUMNS.len() - 1 - i) as f32;
+                let rows = crate::footprint_view::rows(snap);
+                if !rows.is_empty() {
+                    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+                    for (i, label) in [tr("RAM"), tr("CPU"), tr("GPU"), tr("GPU memory"), tr_ctx("gpu memory", "Shared")].into_iter().enumerate() {
+                        widgets::text(ui.painter(), pos2(column_x(head.right(), i), head.center().y), Align2::RIGHT_CENTER, &Txt::caps(label));
+                    }
+                }
+                for (i, p) in rows.iter().enumerate() {
                     // A process of Orbiters (its window, its service…) under the whole: no line between them, set in.
                     if i > 0 && !p.part {
                         widgets::separator(ui);
                     }
-                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), if p.part { 30.0 } else { 40.0 }), Sense::hover());
+                    let tall = if p.part { 30.0 } else { 40.0 } + if p.note.is_some() { 14.0 } else { 0.0 };
+                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
                     let painter = ui.painter();
+                    let name_w = column_x(row.right(), 0) - COLUMNS[0] - row.left() - 16.0;
                     let name = if p.part { Txt::new(&p.name, 12.5).color(theme::fg_2()) } else { Txt::new(&p.name, 13.5).weight(weight::MEDIUM) };
-                    widgets::text(painter, row.left_center() + vec2(if p.part { 16.0 } else { 0.0 }, 0.0), Align2::LEFT_CENTER, &name);
-                    let usage = format!("{:.0} % CPU · {:.0} MB", p.cpu_percent, p.memory_mb);
-                    let usage = Txt::new(usage, if p.part { 12.0 } else { 12.5 }).color(if p.part { theme::fg_3() } else { theme::fg_2() }).mono();
-                    widgets::text(painter, row.right_center(), Align2::RIGHT_CENTER, &usage);
+                    let left = row.left() + if p.part { 16.0 } else { 0.0 };
+                    let name_y = if p.note.is_some() { row.center().y - 7.0 } else { row.center().y };
+                    widgets::text_truncated(painter, pos2(left, name_y), Align2::LEFT_CENTER, &name, name_w);
+                    if let Some(why) = &p.note {
+                        // On its own line under the figures: the row's whole width.
+                        widgets::text_truncated(painter, pos2(left, name_y + 15.0), Align2::LEFT_CENTER, &Txt::new(why, 11.5).color(theme::fg_3()), row.right() - left);
+                    }
+                    let ink = if p.part { theme::fg_3() } else { theme::fg_2() };
+                    for (c, value) in [&p.ram, &p.cpu, &p.gpu, &p.vram, &p.shared].into_iter().enumerate() {
+                        widgets::text(painter, pos2(column_x(row.right(), c), name_y), Align2::RIGHT_CENTER, &Txt::new(value, if p.part { 12.0 } else { 12.5 }).color(ink).mono());
+                    }
                 }
                 if !n4n0.resources.is_empty() {
                     ui.add_space(4.0);
                     note(ui, tr("Memory as Task Manager counts it: what each process takes for itself."), theme::fg_3());
+                    if let Some(why) = crate::footprint_view::gpu_note(snap) {
+                        ui.add_space(2.0);
+                        note(ui, why, theme::fg_3());
+                    }
                     ui.add_space(8.0);
                 }
             }));

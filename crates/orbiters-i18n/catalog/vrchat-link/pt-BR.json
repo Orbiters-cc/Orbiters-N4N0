@@ -29,5 +29,9 @@
   "{count} VRChat accounts at most: unlink one to link another.": "No máximo {count} contas do VRChat: desvincule uma para vincular outra.",
   "Orbiters could not confirm it yet. Try again in a minute.": "O Orbiters ainda não conseguiu confirmar. Tente de novo em um minuto.",
   "The VRChat accounts linked to your Orbiters account: how each was linked, the primary one, Confirm and Unlink.": "As contas do VRChat vinculadas à sua conta Orbiters: como cada uma foi vinculada, a principal, Confirmar e Desvincular.",
-  "link linked accounts alt alternate several primary unlink confirm friend request": "vincular vinculada contas alt alternativa várias principal desvincular confirmar pedido de amizade"
+  "link linked accounts alt alternate several primary unlink confirm friend request": "vincular vinculada contas alt alternativa várias principal desvincular confirmar pedido de amizade",
+  "Confirmed with a code in its VRChat bio": "Confirmada com um código na bio do VRChat",
+  "Link {name}, signed in to VRChat here?": "Vincular {name}, conectada ao VRChat aqui?",
+  "Orbiters - N4N0 is signed in to VRChat as {name}. Linking it also confirms it's yours, with a friend request from it to Orbiters' VRChat account.": "O Orbiters - N4N0 está conectado ao VRChat como {name}. Vincular também confirma que ela é sua, com um pedido de amizade dela para a conta do VRChat do Orbiters.",
+  "Link this account": "Vincular esta conta"
 }

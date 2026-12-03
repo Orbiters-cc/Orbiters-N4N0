@@ -37,6 +37,10 @@ pub struct Status {
     pub accounts: Vec<Linked>,
     pub max: usize,
     pub offer: Option<Offer>,
+    /// The account of the app's own VRChat session, not linked and not the one offered: Settings links it on a press
+    /// (never Home, never a popup).
+    #[serde(default)]
+    pub session_offer: Option<Offer>,
     /// The VRChat account of the app's own VRChat session (Settings' Confirm on a claimed account).
     pub session: Option<String>,
     /// The account a press is under way for.
@@ -56,6 +60,8 @@ impl Status {
 pub enum Ask {
     /// Yes: link the account offered (and prove it with this app's session of it, when there is one).
     Link { vrchat_id: String },
+    /// Settings' explicit Link of the account this app's VRChat session is signed in to (claimed, and proven by it).
+    LinkSession { vrchat_id: String },
     /// Not now: the section goes until the app starts again.
     NotNow { vrchat_id: String },
     /// Don't ask again for this account (on this computer, for this member).

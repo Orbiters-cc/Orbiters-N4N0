@@ -37,6 +37,10 @@ pub const LOADING: &str = mark("Reading your linked accounts…");
 pub const HOW_CLAIMED: &str = mark("Linked from Orbiters - N4N0, not confirmed yet");
 pub const HOW_SESSION: &str = mark("Confirmed with your VRChat sign-in");
 pub const HOW_FRIEND: &str = mark("Confirmed by friend request");
+pub const HOW_CODE: &str = mark("Confirmed with a code in its VRChat bio");
+pub const SESSION_TITLE: &str = mark("Link {name}, signed in to VRChat here?");
+pub const SESSION_BODY: &str = mark("Orbiters - N4N0 is signed in to VRChat as {name}. Linking it also confirms it's yours, with a friend request from it to Orbiters' VRChat account.");
+pub const SESSION_LINK: &str = mark("Link this account");
 pub const HOW_STAFF: &str = mark("Confirmed by Orbiters staff");
 pub const HOW_GROUP: &str = mark("Imported from a VRChat group");
 pub const MAX: &str = mark("{count} VRChat accounts at most: unlink one to link another.");
@@ -46,6 +50,7 @@ pub fn how(account: &Linked) -> &'static str {
     let words = match account.how.as_str() {
         "claimed" => HOW_CLAIMED,
         "session" => HOW_SESSION,
+        "code" => HOW_CODE,
         "staff" => HOW_STAFF,
         "group" => HOW_GROUP,
         _ => HOW_FRIEND,
@@ -222,10 +227,22 @@ pub fn settings_card(ui: &mut Ui, cx: &Cx, unlinking: &mut Option<String>) {
                     cx.ctl.vrchat_link(Ask::Link { vrchat_id: offer.vrchat_id.clone() });
                 }
             });
-        } else if status.max > 0 && status.accounts.len() >= status.max {
-            note(ui, &fill(tr(MAX), &[("count", &status.max.to_string())]));
-        } else if !status.accounts.is_empty() {
-            note(ui, tr(ANOTHER));
+        }
+        if let Some(offer) = &status.session_offer {
+            let title = fill(tr(SESSION_TITLE), &[("name", &offer.display_name)]);
+            let body = fill(tr(SESSION_BODY), &[("name", &offer.display_name)]);
+            widgets::field(ui, &title, Some(&body), 160.0, |ui| {
+                if Button::new(tr(SESSION_LINK)).icon(icons::LINK_SIMPLE).variant(Variant::Secondary).size(Size::Sm).enabled(!busy).id_salt("settings-vrchat-link-session").show(ui).clicked() {
+                    cx.ctl.vrchat_link(Ask::LinkSession { vrchat_id: offer.vrchat_id.clone() });
+                }
+            });
+        }
+        if status.offer.is_none() && status.session_offer.is_none() {
+            if status.max > 0 && status.accounts.len() >= status.max {
+                note(ui, &fill(tr(MAX), &[("count", &status.max.to_string())]));
+            } else if !status.accounts.is_empty() {
+                note(ui, tr(ANOTHER));
+            }
         }
         if let Some(said) = &status.said {
             note(ui, &self::said(said));

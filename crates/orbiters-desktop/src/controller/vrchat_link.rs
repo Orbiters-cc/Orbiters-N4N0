@@ -2,13 +2,17 @@
 //! user is logged in Orbiters N4N0 on his orbiters account and it detects the account that he's playing with on vrchat, it
 //! will show a popup and a section on the Home tab … Make the linking immediate if they click yes").
 //!
-//! The account played: the local player of the VRChat running here, by its own log, else the account of this app's own
-//! VRChat session. When it is not linked to the member: Home's section, and once per account (per member, on this
-//! computer) a popup; "Don't ask again for this account" ends both for it. Yes links at once: Orbiters stores the link
-//! as the app's claim (contracts `Docs/vrchat-links.md`). When the app holds a VRChat session of that very account, the
-//! same press also proves it (`Client::link_proof`: a friend request, or an invite request, from that account to Orbiters'
-//! VRChat account, whose id goes to Orbiters): nothing is sent from a VRChat account without the person's press. A claim
-//! never takes an account linked to another member: the person is told, and proving it here moves it.
+//! The account played: the account of the person's own VRChat followed here, as the roster of games knows it for certain
+//! (its own log names the user id: `controller/vrchats.rs`); a game an agent drives through the bridge, a game on another
+//! device, a game whose account is not certain (or that two logs name) is never offered (review L10). The account of this
+//! app's own VRChat session alone is offered only in Settings, as an explicit action. When it is not linked to the member:
+//! Home's section, and once per account (per member, on this computer) a popup; "Don't ask again for this account" ends
+//! both for it. Yes links at once: Orbiters stores the link as the app's claim (contracts `Docs/vrchat-links.md`). When the
+//! app holds a VRChat session of that very account, the same press also proves it: Orbiters gives a challenge for this
+//! member and that account, that session sends a friend request (or an invite request) to Orbiters' VRChat account
+//! (`Client::link_proof`), and its id answers the challenge. Nothing is sent from a VRChat account without the person's
+//! press. What a press acts on is looked at again when it runs, never taken from what was seen before. A claim never
+//! takes an account linked to another member: the person is told, and proving it here moves it.
 //!
 //! One loop thread does everything (reads, presses), so presses and reads never race; the snapshot carries
 //! [`Status`]. The decisions are plain functions over a [`Remote`] (Orbiters and the VRChat session), tested with fakes.
@@ -39,7 +43,9 @@ pub(crate) trait Remote {
     fn open(&self) -> anyhow::Result<bool>;
     fn accounts(&self) -> anyhow::Result<Accounts>;
     fn claim(&self, vrchat_id: &str, name: &str) -> anyhow::Result<Accounts>;
-    fn prove(&self, vrchat_id: &str, notification: &str) -> anyhow::Result<Accounts>;
+    /// A challenge for proving `vrchat_id` with this app's session of it.
+    fn challenge(&self, vrchat_id: &str) -> anyhow::Result<links::Challenge>;
+    fn prove(&self, challenge: &str, notification: &str) -> anyhow::Result<Accounts>;
     fn primary(&self, vrchat_id: &str) -> anyhow::Result<()>;
     fn remove(&self, vrchat_id: &str) -> anyhow::Result<()>;
     /// This app's VRChat session, when it is `vrchat_id`, sends its proof to Orbiters' VRChat account `to`: the id VRChat
@@ -77,7 +83,7 @@ pub(crate) fn write_store(path: &Path, store: &BTreeMap<String, Asked>) {
     }
 }
 
-/// The VRChat account played here: (id, name, whether this app's own session is that account).
+/// A VRChat account seen here: (id, name, whether this app's own session is that account).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Playing {
     pub vrchat_id: String,
@@ -85,17 +91,43 @@ pub(crate) struct Playing {
     pub session: bool,
 }
 
-/// From the snapshot: the local player of the VRChat running here (its log names its id), else this app's session.
+/// What a press may act on, looked at from the snapshot: the account played, and this app's own VRChat session.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Seen {
+    /// The account of the person's own VRChat followed here, certain by its own log (Home's section, the popup).
+    pub played: Option<Playing>,
+    /// This app's signed-in VRChat session (Settings' explicit Link, and Confirm).
+    pub session: Option<Playing>,
+}
+
+/// From the snapshot: the account played is the person's own VRChat's (the one followed, else the only one), driven by
+/// them, on this computer, its user id said by its own log for certain (the roster checks the log is that game's, its
+/// command line names one profile, nobody signed out since, and no other log names the same account).
 pub(crate) fn playing(s: &crate::state::Snapshot) -> Option<Playing> {
-    let session = s.vrchat_login.user.as_ref().map(|u| (u.id.to_ascii_lowercase(), u.display_name.clone()));
-    let w = &s.vrchat.world;
-    let logged = s.vrchat.running.then(|| {
-        let me = w.local_player.as_ref()?;
-        w.players.iter().find(|(id, n)| *n == me && orbiters_core::vrchat_log::is_vrchat_id(id, "usr_")).map(|(id, _)| (id.to_ascii_lowercase(), me.clone()))
-    });
-    let (vrchat_id, name) = logged.flatten().or_else(|| session.clone())?;
-    let session = session.is_some_and(|(id, _)| id == vrchat_id);
+    let session = session(s);
+    if s.vrchat.remote {
+        return None;
+    }
+    let runs = &s.vrchat.runs;
+    let run = runs.iter().find(|r| r.target).or_else(|| (runs.len() == 1).then(|| &runs[0]))?;
+    if run.driver != crate::state::VrchatDriverShown::Person || run.signed_out {
+        return None;
+    }
+    let vrchat_id = run.account_id.as_deref().map(str::to_ascii_lowercase).filter(|id| orbiters_core::vrchat_log::is_vrchat_id(id, "usr_"))?;
+    let name = run.account.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| vrchat_id.clone());
+    let session = session.is_some_and(|p| p.vrchat_id == vrchat_id);
     Some(Playing { vrchat_id, name, session })
+}
+
+/// This app's own signed-in VRChat session's account.
+fn session(s: &crate::state::Snapshot) -> Option<Playing> {
+    let u = s.vrchat_login.user.as_ref()?;
+    let vrchat_id = Some(u.id.to_ascii_lowercase()).filter(|id| orbiters_core::vrchat_log::is_vrchat_id(id, "usr_"))?;
+    Some(Playing { vrchat_id, name: u.display_name.clone(), session: true })
+}
+
+pub(crate) fn seen(s: &crate::state::Snapshot) -> Seen {
+    Seen { played: playing(s), session: session(s) }
 }
 
 /// The loop's own state, for the member it works for.
@@ -172,16 +204,24 @@ impl Linker {
         self.read_at = Some(now);
     }
 
-    /// What every surface shows, for `played` the account played here.
-    pub fn status(&self, played: Option<&Playing>) -> Status {
+    /// What every surface shows, for what is `seen` here.
+    pub fn status(&self, seen: &Seen) -> Status {
         let accounts = self.accounts.clone().unwrap_or_default();
         let asked = self.asked();
         let open = self.open == Some(true);
-        let offer = played.filter(|p| open && self.accounts.is_some() && accounts.find(&p.vrchat_id).is_none() && !asked.never.contains(&p.vrchat_id) && !self.not_now.contains(&p.vrchat_id) && accounts.accounts.len() < accounts.max.max(1)).map(|p| Offer {
+        let room = open && self.accounts.is_some() && accounts.accounts.len() < accounts.max.max(1);
+        let offer = seen.played.as_ref().filter(|p| room && accounts.find(&p.vrchat_id).is_none() && !asked.never.contains(&p.vrchat_id) && !self.not_now.contains(&p.vrchat_id)).map(|p| Offer {
             vrchat_id: p.vrchat_id.clone(),
             display_name: p.name.clone(),
             session: p.session,
             popup: !asked.popped.contains(&p.vrchat_id),
+        });
+        // The session's account, when it is not the one offered: Settings only, and only on the person's press.
+        let session_offer = seen.session.as_ref().filter(|p| room && accounts.find(&p.vrchat_id).is_none() && offer.as_ref().is_none_or(|o| o.vrchat_id != p.vrchat_id)).map(|p| Offer {
+            vrchat_id: p.vrchat_id.clone(),
+            display_name: p.name.clone(),
+            session: true,
+            popup: false,
         });
         Status {
             read: self.accounts.is_some(),
@@ -189,14 +229,16 @@ impl Linker {
             max: accounts.max,
             accounts: accounts.accounts,
             offer,
-            session: played.filter(|p| p.session).map(|p| p.vrchat_id.clone()),
+            session_offer,
+            session: seen.session.as_ref().map(|p| p.vrchat_id.clone()),
             busy: self.busy.clone(),
             said: self.said.clone(),
         }
     }
 
-    /// One press, for `played` the account played here (a press on another account than the one offered does nothing).
-    pub fn press(&mut self, ask: Ask, remote: &dyn Remote, played: Option<&Playing>) {
+    /// One press. `now` looks at what is seen here when the press runs (never what was seen when it was shown): a press on
+    /// another account than the one seen now does nothing.
+    pub fn press(&mut self, ask: Ask, remote: &dyn Remote, now: &dyn Fn() -> Seen) {
         match ask {
             Ask::Refresh => self.read_at = None,
             Ask::PopupClosed { vrchat_id } => self.remember(|a| {
@@ -213,15 +255,19 @@ impl Linker {
                 a.never.insert(vrchat_id);
             }),
             Ask::Link { vrchat_id } => {
-                let Some(p) = played.filter(|p| p.vrchat_id == vrchat_id) else { return };
+                let Some(p) = now().played.filter(|p| p.vrchat_id == vrchat_id) else { return };
                 self.remember(|a| {
                     a.popped.insert(vrchat_id.clone());
                 });
-                self.said = Some(self.link(p, remote));
+                self.said = Some(self.link(&p, remote, now));
+            }
+            Ask::LinkSession { vrchat_id } => {
+                let Some(p) = now().session.filter(|p| p.vrchat_id == vrchat_id) else { return };
+                self.said = Some(self.link(&p, remote, now));
             }
             Ask::Confirm { vrchat_id } => {
-                let Some(p) = played.filter(|p| p.vrchat_id == vrchat_id && p.session) else { return };
-                self.said = Some(match self.proof(p, remote) {
+                let Some(p) = now().session.filter(|p| p.vrchat_id == vrchat_id) else { return };
+                self.said = Some(match self.proof(&p, remote, now) {
                     Ok(true) => Said::Linked { name: p.name.clone(), proven: true },
                     Ok(false) => Said::Failed { message: orbiters_i18n::tr(NO_PROOF).to_string() },
                     Err(e) => Said::Failed { message: e.to_string() },
@@ -250,14 +296,14 @@ impl Linker {
 
     /// Yes: the claim links at once; with this app's session of the account, the proof follows in the same press (and is
     /// what moves an account linked to someone else).
-    fn link(&mut self, p: &Playing, remote: &dyn Remote) -> Said {
+    fn link(&mut self, p: &Playing, remote: &dyn Remote, now: &dyn Fn() -> Seen) -> Said {
         match remote.claim(&p.vrchat_id, &p.name) {
             Ok(accounts) => {
                 self.accounts = Some(accounts);
-                let proven = p.session && self.proof(p, remote).unwrap_or(false);
+                let proven = p.session && self.proof(p, remote, now).unwrap_or(false);
                 Said::Linked { name: p.name.clone(), proven }
             }
-            Err(e) if links::code_of(&e) == Some(links::LINKED_ELSEWHERE) => match p.session.then(|| self.proof(p, remote)) {
+            Err(e) if links::code_of(&e) == Some(links::LINKED_ELSEWHERE) => match p.session.then(|| self.proof(p, remote, now)) {
                 Some(Ok(true)) => Said::Linked { name: p.name.clone(), proven: true },
                 _ => Said::Elsewhere { name: p.name.clone() },
             },
@@ -265,19 +311,18 @@ impl Linker {
         }
     }
 
-    /// Proves `p` with this app's VRChat session of it: whether Orbiters holds it proven now.
-    fn proof(&mut self, p: &Playing, remote: &dyn Remote) -> anyhow::Result<bool> {
-        let to = match self.accounts.as_ref().and_then(|a| a.orbiters_account.clone()) {
-            Some(to) => to,
-            None => match remote.accounts()?.orbiters_account {
-                Some(to) => to,
-                None => return Ok(false),
-            },
-        };
+    /// Proves `p` with this app's VRChat session of it: whether Orbiters holds it proven now. The challenge is this
+    /// member's for that account; the session sends after it, and only while it is still that account.
+    fn proof(&mut self, p: &Playing, remote: &dyn Remote, now: &dyn Fn() -> Seen) -> anyhow::Result<bool> {
+        let challenge = remote.challenge(&p.vrchat_id)?;
+        let Some(to) = challenge.orbiters_account else { return Ok(false) };
+        if now().session.is_none_or(|s| s.vrchat_id != p.vrchat_id) {
+            return Ok(false);
+        }
         let Some(sent) = remote.send_proof(&p.vrchat_id, &to.vrchat_id) else { return Ok(false) };
         let notification = sent?;
         for attempt in 0..PROOF_TRIES {
-            match remote.prove(&p.vrchat_id, &notification) {
+            match remote.prove(&challenge.challenge_id, &notification) {
                 Ok(accounts) => {
                     let proven = accounts.find(&p.vrchat_id).is_some_and(|a| a.proven);
                     self.accounts = Some(accounts);
@@ -311,8 +356,11 @@ impl Remote for Real {
     fn claim(&self, vrchat_id: &str, name: &str) -> anyhow::Result<Accounts> {
         self.api.vrchat_link_claim(&self.token, vrchat_id, name)
     }
-    fn prove(&self, vrchat_id: &str, notification: &str) -> anyhow::Result<Accounts> {
-        self.api.vrchat_link_prove(&self.token, vrchat_id, notification)
+    fn challenge(&self, vrchat_id: &str) -> anyhow::Result<links::Challenge> {
+        self.api.vrchat_link_challenge(&self.token, vrchat_id)
+    }
+    fn prove(&self, challenge: &str, notification: &str) -> anyhow::Result<Accounts> {
+        self.api.vrchat_link_prove(&self.token, challenge, notification)
     }
     fn primary(&self, vrchat_id: &str) -> anyhow::Result<()> {
         self.api.vrchat_link_primary(&self.token, vrchat_id)
@@ -336,7 +384,7 @@ impl Remote for Real {
 
 pub(super) fn spawn(ctl: Shared) {
     let started = std::thread::Builder::new().name("vrchat-link".into()).spawn(move || {
-        let rest = ctl.rest("vrchat-link", |s| (Part::of(&s.account), s.settings.development, playing(s)));
+        let rest = ctl.rest("vrchat-link", |s| (Part::of(&s.account), s.settings.development, seen(s)));
         while !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
             rest.wait(ctl.vrchat_link_tick());
         }
@@ -355,7 +403,8 @@ impl super::Controller {
     pub(super) fn vrchat_link_tick(self: &Shared) -> Option<Duration> {
         let (account, stamp) = self.account_api_for();
         let identity = stamp.account.as_ref().map(|member| format!("{}|{member}", stamp.server));
-        let played = playing(&self.view());
+        let seen_then = seen(&self.view());
+        let played = seen_then.played.clone();
         let (asks, due) = {
             let mut l = self.vrchat_link.locked();
             if l.follow(identity.clone()) {
@@ -371,7 +420,7 @@ impl super::Controller {
             }
             let asks = std::mem::take(&mut l.asks);
             l.busy = asks.iter().find_map(|a| match a {
-                Ask::Link { vrchat_id } | Ask::Confirm { vrchat_id } | Ask::Unlink { vrchat_id } | Ask::Primary { vrchat_id } => Some(vrchat_id.clone()),
+                Ask::Link { vrchat_id } | Ask::LinkSession { vrchat_id } | Ask::Confirm { vrchat_id } | Ask::Unlink { vrchat_id } | Ask::Primary { vrchat_id } => Some(vrchat_id.clone()),
                 _ => None,
             });
             (asks, l.due(Instant::now()))
@@ -382,10 +431,13 @@ impl super::Controller {
         let mut work = std::mem::take(&mut *self.vrchat_link.locked());
         let busy = work.busy.is_some();
         if busy {
-            self.publish_vrchat_link(&work, played.as_ref());
+            self.publish_vrchat_link(&work, &seen_then);
         }
+        // Looked at again before each change: still this member on this server with this very credential, and what is seen
+        // now; another member or credential since, and nothing is seen (review L10, consent).
+        let now = || if self.account_api_for().1 == stamp { seen(&self.view()) } else { Seen::default() };
         for ask in asks {
-            work.press(ask, &remote, played.as_ref());
+            work.press(ask, &remote, &now);
         }
         if busy || due.is_zero() || work.read_at.is_none() {
             work.read(&remote, Instant::now());
@@ -401,7 +453,7 @@ impl super::Controller {
             // Presses made meanwhile stay for the next turn.
             work.asks = std::mem::take(&mut l.asks);
             *l = work;
-            (l.status(played.as_ref()), !l.asks.is_empty())
+            (l.status(&seen(&self.view())), !l.asks.is_empty())
         };
         self.update_if(|s| {
             let changed = s.vrchat_link != status;
@@ -411,8 +463,8 @@ impl super::Controller {
         Some(if again { Duration::ZERO } else { wait })
     }
 
-    fn publish_vrchat_link(&self, l: &Linker, played: Option<&Playing>) {
-        let status = l.status(played);
+    fn publish_vrchat_link(&self, l: &Linker, seen: &Seen) {
+        let status = l.status(seen);
         self.update_if(|s| {
             let changed = s.vrchat_link != status;
             s.vrchat_link = status;

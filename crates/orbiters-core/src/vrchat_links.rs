@@ -1,8 +1,10 @@
 //! The VRChat accounts linked to the signed-in Orbiters member (contracts `Docs/vrchat-links.md`, b1203): the list, and
 //! what the app asks of it. A member may link several; one is the primary. The app links the VRChat account played on this
 //! computer at once (`claim`: the app's word, a "claimed" link), and proves it when it holds a signed-in VRChat session of
-//! that very account (`prove`: the id of a friend request or an invite request that session sent to Orbiters' VRChat
-//! account, [`crate::vrchat_api::Client::link_proof`]). Only the Orbiters credential goes to Orbiters, never VRChat's.
+//! that very account: Orbiters gives a challenge for that account and this member (`challenge`), then that session sends a
+//! friend request or an invite request to Orbiters' VRChat account ([`crate::vrchat_api::Client::link_proof`]) and its id
+//! goes back with the challenge (`prove`). A notification proves once, for the member whose challenge it answers (review
+//! L01/D01). Only the Orbiters credential goes to Orbiters, never VRChat's.
 use crate::account::Api;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -61,9 +63,25 @@ impl Accounts {
     }
 }
 
+/// `POST /age-verification/me/accounts/challenge` with `kind: "app"`: what the app's proof answers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Challenge {
+    pub challenge_id: String,
+    #[serde(default)]
+    pub vrchat_id: String,
+    /// None while Orbiters' VRChat account is offline: nothing can be proven then.
+    #[serde(default)]
+    pub orbiters_account: Option<OrbitersAccount>,
+}
+
 /// Orbiters' reasons the app acts on (the answer's `code`).
 pub const LINKED_ELSEWHERE: &str = "LINKED_ELSEWHERE";
 pub const PROOF_PENDING: &str = "PROOF_PENDING";
+/// The notification proved already (another member's challenge, or another account).
+pub const PROOF_USED: &str = "PROOF_USED";
+/// The challenge ended (15 minutes, or a newer one): ask for another.
+pub const SESSION_EXPIRED: &str = "SESSION_EXPIRED";
 pub const TOO_MANY_ACCOUNTS: &str = "TOO_MANY_ACCOUNTS";
 pub const TOO_MANY_CLAIMS: &str = "TOO_MANY_CLAIMS";
 pub const SERVICE_OFFLINE: &str = "SERVICE_OFFLINE";
@@ -99,13 +117,23 @@ impl Api {
         )
     }
 
-    /// Proves `vrchat_id` with the id of what this app's VRChat session of it sent to Orbiters' VRChat account.
-    pub fn vrchat_link_prove(&self, token: &str, vrchat_id: &str, notification_id: &str) -> anyhow::Result<Accounts> {
+    /// A challenge for proving `vrchat_id` with this app's VRChat session of it (valid 15 minutes, for this member only).
+    pub fn vrchat_link_challenge(&self, token: &str, vrchat_id: &str) -> anyhow::Result<Challenge> {
+        let response = self
+            .agent()
+            .post(&self.url("age-verification/me/accounts/challenge"))
+            .header("Authorization", &format!("Bearer {token}"))
+            .send_json(json!({ "vrchatId": vrchat_id, "kind": "app" }))?;
+        Self::json(response)
+    }
+
+    /// Answers `challenge_id` with the id of what this app's VRChat session sent to Orbiters' VRChat account after it.
+    pub fn vrchat_link_prove(&self, token: &str, challenge_id: &str, notification_id: &str) -> anyhow::Result<Accounts> {
         self.authed_json(
             self.agent()
                 .post(&self.url("age-verification/me/accounts/prove"))
                 .header("Authorization", &format!("Bearer {token}"))
-                .send_json(json!({ "vrchatId": vrchat_id, "notificationId": notification_id })),
+                .send_json(json!({ "challengeId": challenge_id, "notificationId": notification_id })),
         )
     }
 
@@ -188,9 +216,16 @@ mod tests {
 
     #[test]
     fn proof_primary_and_unlink_go_to_their_paths() {
-        let request = answered(200, LIST, |api| drop(api.vrchat_link_prove("t", ME, "frq_00000000-0000-4000-8000-000000000001").unwrap()));
+        let request = answered(200, r#"{"challengeId":"00000000-0000-4000-8000-0000000000c1","vrchatId":"usr_00000000-0000-4000-8000-0000000000a1","kind":"app","orbitersAccount":{"vrchatId":"usr_00000000-0000-4000-8000-0000000000b0","displayName":"Orbiters"}}"#, |api| {
+            let c = api.vrchat_link_challenge("t", ME).unwrap();
+            assert_eq!(c.challenge_id, "00000000-0000-4000-8000-0000000000c1");
+            assert_eq!(c.orbiters_account.unwrap().vrchat_id, "usr_00000000-0000-4000-8000-0000000000b0");
+        });
+        assert!(request.starts_with("POST /age-verification/me/accounts/challenge "));
+        assert_eq!(body(&request), json!({ "vrchatId": ME, "kind": "app" }), "{request}");
+        let request = answered(200, LIST, |api| drop(api.vrchat_link_prove("t", "00000000-0000-4000-8000-0000000000c1", "frq_00000000-0000-4000-8000-000000000001").unwrap()));
         assert!(request.starts_with("POST /age-verification/me/accounts/prove "));
-        assert_eq!(body(&request)["notificationId"], "frq_00000000-0000-4000-8000-000000000001", "{request}");
+        assert_eq!(body(&request), json!({ "challengeId": "00000000-0000-4000-8000-0000000000c1", "notificationId": "frq_00000000-0000-4000-8000-000000000001" }), "{request}");
         let request = answered(200, r#"{"status":"verified"}"#, |api| api.vrchat_link_primary("t", ME).unwrap());
         assert!(request.starts_with(&format!("PUT /age-verification/me/accounts/{ME}/primary ")));
         let request = answered(200, r#"{"status":"verified"}"#, |api| api.vrchat_link_remove("t", "usr_x/../../admin").unwrap());

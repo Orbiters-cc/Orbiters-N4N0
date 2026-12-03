@@ -617,6 +617,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             max: 5,
             accounts,
             offer: Some(crate::parts::vrchat_link::Offer { vrchat_id: "usr_00000000-0000-4000-8000-0000000000a2".into(), display_name: "Nova Alt".into(), session, popup }),
+            session_offer: None,
             session: session.then(|| "usr_00000000-0000-4000-8000-0000000000a2".into()),
             busy: None,
             said: None,
@@ -629,13 +630,35 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         read: true,
         open: true,
         max: 5,
-        accounts: vec![linked("usr_00000000-0000-4000-8000-0000000000a1", "Nova", "session", true), linked("usr_00000000-0000-4000-8000-0000000000a2", "Nova Alt", "claimed", false), linked("usr_00000000-0000-4000-8000-0000000000a3", "Nova Quest", "friend_request", false)],
+        accounts: vec![linked("usr_00000000-0000-4000-8000-0000000000a1", "Nova", "session", true), linked("usr_00000000-0000-4000-8000-0000000000a2", "Nova Alt", "claimed", false), linked("usr_00000000-0000-4000-8000-0000000000a3", "Nova Quest", "code", false)],
         offer: None,
+        session_offer: None,
         session: Some("usr_00000000-0000-4000-8000-0000000000a2".into()),
         busy: None,
         said: Some(crate::parts::vrchat_link::Said::Linked { name: "Nova Alt".into(), proven: false }),
     };
+    // The app's VRChat session is an account not linked, and not the one played: Settings' explicit Link (review L10).
+    let mut links_session = links_settings.clone();
+    links_session.vrchat_link.accounts.truncate(1);
+    links_session.vrchat_link.said = None;
+    links_session.vrchat_link.session = Some("usr_00000000-0000-4000-8000-0000000000a4".into());
+    links_session.vrchat_link.session_offer = Some(crate::parts::vrchat_link::Offer { vrchat_id: "usr_00000000-0000-4000-8000-0000000000a4".into(), display_name: "Nova Studio".into(), session: true, popup: false });
     let mut scenarios = vec![
+        Scenario {
+            name: "home",
+            page: Page::Home,
+            snapshot: home.clone(),
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        // b1203 (after the first scene: later scenes start from `scenarios[0]`'s snapshot, which must stay the plain Home).
         Scenario {
             name: "home-vrchat-link",
             page: Page::Home,
@@ -679,9 +702,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             library: None,
         },
         Scenario {
-            name: "home",
-            page: Page::Home,
-            snapshot: home.clone(),
+            name: "settings-vrchat-links-session",
+            page: Page::Settings,
+            snapshot: links_session,
             frames: 90,
             splash: false,
             open_detail: false,

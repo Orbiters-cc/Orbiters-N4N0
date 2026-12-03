@@ -763,6 +763,8 @@ pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
     ("vrchat-devices", Kind::Folder),
     ("link", Kind::Folder),
     ("World captures", Kind::Folder), // i18n: not shown (a folder's name)
+    // Which VRChat accounts this computer was asked to link (`controller/vrchat_link.rs`).
+    ("vrchat-link-asked.json", Kind::File),
 ];
 
 /// Lists of N4N0's that are kept with their copy before the last change, their lock, and what was put aside damaged

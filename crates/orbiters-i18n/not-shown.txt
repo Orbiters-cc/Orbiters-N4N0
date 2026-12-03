@@ -150,3 +150,5 @@ crates/orbiters-projects/src/setup/progress_tests.rs
 crates/orbiters-setup/src/uninstall_tests.rs
 # b1203: the VRChat link's flow tests (fakes' names and ids).
 crates/orbiters-desktop/src/controller/vrchat_link_tests.rs
+# What the build writes into each program's file properties (batch 1203 trust).
+crates/build_resources.rs

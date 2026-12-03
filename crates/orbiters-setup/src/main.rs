@@ -1,7 +1,8 @@
 //! Orbiters - N4N0's setup: one program that installs it for the person (in `%LOCALAPPDATA%\Programs`, no
 //! administrator rights), updates it, and uninstalls it, in the Orbiters look.
 //!
-//! - `OrbitersSetup-<version>.exe`: the programs inside ([`payload`]); installs them, or updates an install.
+//! - `OrbitersSetup-<version>.exe`: this program with the programs appended after it ([`payload`], [`overlay`]); installs
+//!   them, or updates an install.
 //! - `--update [--dir <folder>] [--relaunch] [--hidden]`: what the app runs to update itself, once it has quit: a
 //!   small window while the files are replaced, then the app again (in the tray with `--hidden`).
 //! - `--uninstall [--dir <folder>]`: what Windows' installed apps run (`orbiters-setup.exe`, the setup without
@@ -20,6 +21,7 @@
 mod companions;
 #[cfg(windows)]
 mod install;
+mod overlay;
 #[cfg(windows)]
 mod swap;
 #[cfg(windows)]
@@ -83,16 +85,20 @@ impl Args {
     }
 }
 
-/// The programs inside this setup (`cargo xtask dist`); none in the uninstaller kept in the install folder.
+/// The programs this setup installs, appended after it by `cargo xtask dist` ([`overlay`]), read once; none in the
+/// uninstaller kept in the install folder (the same program, with nothing appended).
 pub fn payload() -> Option<&'static [u8]> {
-    #[cfg(payload)]
-    {
-        Some(include_bytes!(env!("ORBITERS_SETUP_PAYLOAD_FILE")))
-    }
-    #[cfg(not(payload))]
-    {
-        None
-    }
+    static PAYLOAD: std::sync::OnceLock<Option<&'static [u8]>> = std::sync::OnceLock::new();
+    *PAYLOAD.get_or_init(|| {
+        use std::io::{Read as _, Seek as _};
+        let mut file = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+        let (start, len) = overlay::locate(&mut file).ok()??;
+        let mut bytes = vec![0u8; usize::try_from(len).ok()?];
+        file.seek(std::io::SeekFrom::Start(start)).ok()?;
+        file.read_exact(&mut bytes).ok()?;
+        // Kept for the life of the process, as the bytes compiled into it were.
+        Some(&*Box::leak(bytes.into_boxed_slice()))
+    })
 }
 
 /// The language the setup speaks, for its window and its message boxes: the one the app saved when it is installed here (what the account gave or the

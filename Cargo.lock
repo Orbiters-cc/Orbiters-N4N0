@@ -5403,6 +5403,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "webrtc",
+ "winresource",
 ]
 
 [[package]]
@@ -5421,6 +5422,7 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+ "winresource",
 ]
 
 [[package]]
@@ -5742,6 +5744,7 @@ dependencies = [
  "sysinfo",
  "wgpu",
  "windows 0.62.2",
+ "winresource",
  "zstd",
 ]
 
@@ -5784,6 +5787,7 @@ name = "orbiters-smooth-driver"
 version = "0.3.12"
 dependencies = [
  "orbiters-smooth",
+ "winresource",
 ]
 
 [[package]]
@@ -5905,6 +5909,7 @@ dependencies = [
  "sherpa-onnx",
  "tar",
  "ureq 3.4.2",
+ "winresource",
 ]
 
 [[package]]
@@ -10564,6 +10569,7 @@ dependencies = [
  "serde",
  "serde_json",
  "time",
+ "winresource",
 ]
 
 [[package]]

@@ -186,6 +186,7 @@ const SETTINGS_NAMES: &[&str] = &[
     "camera-panel-fit.json",
     "avatars-worn.json",
     "avatars-worn-history.json",
+    "vrchat-link-asked.json",
 ];
 
 /// Lists of [`install::OWN_LISTS`] that hold the person's choices.

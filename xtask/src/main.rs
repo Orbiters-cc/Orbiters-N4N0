@@ -16,6 +16,9 @@
 //! signing is set up: on GitHub only, since installed apps update only to signed releases. `dist`, `publish` and
 //! `github` also run on their own (`publish` or `github` again after a cut upload). See docs/releasing.md.
 
+// What every file of Orbiters - N4N0 says of itself (its version resource): `dist` checks the files against it.
+#[path = "../../crates/build_resources.rs"]
+mod build_resources;
 mod commit;
 mod dist;
 mod licenses;

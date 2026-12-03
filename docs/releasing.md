@@ -96,17 +96,23 @@ All of them take `--channel <name>`, `stable` by default. An app follows the cha
    and 16 codegen units: the same optimisation level, several times faster to build, a little larger and at most a few
    percent slower. Stable releases keep the full profile (thin LTO, one codegen unit). `Profile` in
    `xtask/src/main.rs` says why this is not a named profile in `Cargo.toml`.
-2. Builds the setup without programs inside, with the C runtime linked in (`+crt-static`, in its own target folder).
-   This is the uninstaller kept in the install folder, so it must start on any Windows.
+2. Builds the setup program once, with the C runtime linked in (`+crt-static`, in its own target folder) and Control Flow
+   Guard. As built, it is the uninstaller kept in the install folder, so it must start on any Windows.
 3. Gathers the programs, the face detector (`crates/orbiters-reconstruct/assets/faces-v1-int8.onnx`), `onnxruntime.dll`, `onnxruntime_providers_shared.dll`, `sherpa-onnx-c-api.dll`, Visual
    C++'s `vcruntime140.dll` and `vcruntime140_1.dll`, the licences and the uninstaller. These runtimes ship beside the
    programs (app-local, as Microsoft allows); both come from the same redistributable folder. When `ORBITERS_VCRUNTIME`
    selects a runtime, its folder must also contain `vcruntime140_1.dll`. Each `.exe` and `.dll` is then checked:
-   it may load only DLLs that come with Windows or ship beside it. If anything else is needed, `dist` stops.
+   it may load only DLLs that come with Windows or ship beside it. If anything else is needed, `dist` stops. Each of
+   ours (the programs, the driver, the uninstaller, then the setup) must also carry its version resource: publisher
+   "Orbiters", product "Orbiters - N4N0", a description, the copyright, its own file name and this release's version
+   (`crates/build_resources.rs`, which every crate's `build.rs` embeds with an `asInvoker` manifest for programs).
 4. Signs our programs (Azure Artifact Signing), then packs everything into a zstd-compressed tar whose index lists
    each file's size and SHA-256.
-5. Builds the setup again with that payload inside, checks it needs only Windows' DLLs, and signs it:
-   `OrbitersSetup-<version>.exe`.
+5. Appends that payload after the setup program, then its length and the mark `N4N0PAY1`, as Windows installers carry
+   theirs (`crates/orbiters-setup/src/overlay.rs` reads it back, before a certificate table when signed), checks it
+   needs only Windows' DLLs, and signs it: `OrbitersSetup-<version>.exe`. Until batch 1203 the payload was compiled
+   into the program's read-only data, a 94 MB near-random `.rdata` that antivirus models score as a packed program
+   (`night-1119/batch-1203/ANTIVIRUS.md`).
 6. Writes `<channel>.json`, the release (version, date, commit, notes, the setup's size and SHA-256), signed with the
    release key. `dist` checks that the key matches the one in `update-key.pub` first, because apps would refuse a
    release signed with any other key.

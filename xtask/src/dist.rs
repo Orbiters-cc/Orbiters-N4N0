@@ -3,12 +3,15 @@
 //!
 //! 1. The programs are built in release (`target/release`, as every other release build here); a development build
 //!    with [`Profile::Dev`]'s settings, which compile several times faster.
-//! 2. The setup without programs inside is built with the C runtime linked in (`+crt-static`, its own target folder),
-//!    so that it starts on a Windows without Visual C++'s runtime: it is the uninstaller left in the install folder.
+//! 2. The setup program is built with the C runtime linked in (`+crt-static`, its own target folder), so that it starts on
+//!    a Windows without Visual C++'s runtime, and with Control Flow Guard: as it is, it is the uninstaller left in the
+//!    install folder.
 //! 3. The programs, their libraries, Visual C++'s runtime (`vcruntime140.dll`, which they need and a clean Windows
-//!    lacks), the licences and the uninstaller are gathered; each file is checked to need nothing else.
+//!    lacks), the licences and the uninstaller are gathered; each file is checked to need nothing else, and each of ours
+//!    to carry its version resource (publisher, product, its name, this version: `crates/build_resources.rs`).
 //! 4. Ours are signed (Azure Artifact Signing), then packed (`orbiters_update::payload`).
-//! 5. The setup is built again with the payload inside, and signed: the one people download and apps update with.
+//! 5. The setup is the same program with the payload appended after it, as Windows installers carry theirs
+//!    (`orbiters-setup`'s `overlay.rs`), then signed: the one people download and apps update with.
 //! 6. The release file names it (size, SHA-256) and is signed with the release key.
 
 use crate::{cargo, pe, run, Config, Profile};
@@ -84,7 +87,7 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
         }
         None => {
             let mut build = cargo();
-            build.args(["build", "--release", "--locked"]).args(options.profile.cargo_args()).env("CARGO_TARGET_DIR", &target).env_remove("ORBITERS_SETUP_PAYLOAD");
+            build.args(["build", "--release", "--locked"]).args(options.profile.cargo_args()).env("CARGO_TARGET_DIR", &target);
             for program in PROGRAMS {
                 build.args(["-p", program]);
             }
@@ -120,11 +123,19 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
         copy(&crate::root().join(document), &stage.join(document))?;
     }
 
-    println!("\n== Uninstaller");
+    println!("\n== Setup program");
+    // One program for both: the uninstaller kept in the install folder, and with the payload appended, the setup.
     let setup_target = config.setup_target_dir.clone().unwrap_or_else(|| target.clone());
-    let stub = build_setup(&setup_target, None, options.profile)?;
+    let stub = build_setup(&setup_target, options.profile)?;
+    // Appended to before any signature: the copy in the payload is signed on its own, this one stays as built.
+    let unsigned_stub = dist.join("setup-program.exe");
+    copy(&stub, &unsigned_stub)?;
     copy(&stub, &stage.join(SETUP_EXE))?;
     ours.push(stage.join(SETUP_EXE));
+    // Every file of ours says who made it, what it is, and this release's version.
+    for file in &ours {
+        check_resources(file, &version)?;
+    }
 
     // Everything a file needs is Windows' or shipped: a clean Windows runs it.
     let files: Vec<PathBuf> =
@@ -148,9 +159,10 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     println!("{} files, {} MB, packed to {} MB", index.files.len(), index.total() >> 20, std::fs::metadata(&packed)?.len() >> 20);
 
     println!("\n== Setup");
-    let full = build_setup(&setup_target, Some(&packed), options.profile)?;
     let setup = dist.join(format!("OrbitersSetup-{version}.exe"));
-    copy(&full, &setup)?;
+    append_payload(&unsigned_stub, &packed, &setup)?;
+    let _ = std::fs::remove_file(&unsigned_stub);
+    check_resources(&setup, &version)?;
     let missing = pe::missing(std::slice::from_ref(&setup), &[])?;
     anyhow::ensure!(missing.is_empty(), "the setup needs DLLs a clean Windows lacks: {missing:?}");
     let commit = options.source.built()?;
@@ -191,7 +203,8 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
 }
 
 /// Builds the setup with the C runtime inside, with `payload` in it or none (the uninstaller); returns where it is.
-fn build_setup(target: &Path, payload: Option<&Path>, profile: Profile) -> anyhow::Result<PathBuf> {
+/// Builds the setup program: the uninstaller as it is, the setup once [`append_payload`] gave it the programs.
+fn build_setup(target: &Path, profile: Profile) -> anyhow::Result<PathBuf> {
     let mut build = cargo();
     build
         .args(["build", "--release", "--locked", "-p", "orbiters-setup", "--target", SETUP_TRIPLE])
@@ -200,13 +213,51 @@ fn build_setup(target: &Path, payload: Option<&Path>, profile: Profile) -> anyho
         // Taken before the target's own flags: they would drop `+crt-static`.
         .env_remove("RUSTFLAGS")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", "-C target-feature=+crt-static");
-    match payload {
-        Some(p) => build.env("ORBITERS_SETUP_PAYLOAD", p),
-        None => build.env_remove("ORBITERS_SETUP_PAYLOAD"),
-    };
+        // Control Flow Guard, as Windows' own programs have it: the one program people download and run by hand.
+        .env("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", "-C target-feature=+crt-static -C control-flow-guard");
     run(&mut build)?;
     Ok(target.join(SETUP_TRIPLE).join("release").join(SETUP_EXE))
+}
+
+/// The setup people download: `program` with `payload` appended after it as Windows installers carry theirs, then its
+/// length and a mark (`orbiters-setup`'s `overlay.rs` reads them; a signature added after covers all of it).
+pub(crate) fn append_payload(program: &Path, payload: &Path, out: &Path) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    copy(program, out)?;
+    let mut file = std::fs::OpenOptions::new().append(true).open(out).with_context(|| format!("{} cannot be written", out.display()))?;
+    let mut source = std::fs::File::open(payload).with_context(|| format!("{} cannot be read", payload.display()))?;
+    let len = std::io::copy(&mut source, &mut file)?;
+    file.write_all(&len.to_le_bytes())?;
+    file.write_all(PAYLOAD_MAGIC)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// The mark after an appended payload (`orbiters-setup`'s `overlay::MAGIC`).
+const PAYLOAD_MAGIC: &[u8; 8] = b"N4N0PAY1";
+
+/// Refuses a file of ours whose version resource does not say who made it, what it is, its own name and `version`
+/// (`crates/build_resources.rs`): antivirus engines and Windows' file properties read it.
+fn check_resources(path: &Path, version: &str) -> anyhow::Result<()> {
+    let bytes = std::fs::read(path).with_context(|| format!("{} cannot be read", path.display()))?;
+    let wrong = resource_problems(&bytes, path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().as_str(), version);
+    anyhow::ensure!(wrong.is_empty(), "{}: its version resource {}", path.display(), wrong.join(", "));
+    Ok(())
+}
+
+/// What is missing or wrong in a file's version resource, its name being `file` (the setup's is the program's own).
+fn resource_problems(bytes: &[u8], file: &str, version: &str) -> Vec<String> {
+    use crate::build_resources::{COMPANY, COPYRIGHT, PRODUCT};
+    let own_name = if file.starts_with("OrbitersSetup-") { SETUP_EXE } else { file };
+    let mut wrong = Vec::new();
+    for (key, want) in [("CompanyName", Some(COMPANY)), ("ProductName", Some(PRODUCT)), ("LegalCopyright", Some(COPYRIGHT)), ("ProductVersion", Some(version)), ("FileVersion", Some(version)), ("OriginalFilename", Some(own_name)), ("FileDescription", None)] {
+        match (resource_string(bytes, key), want) {
+            (None, _) => wrong.push(format!("has no {key}")),
+            (Some(got), Some(want)) if got != want => wrong.push(format!("says {key} {got:?}, not {want:?}")),
+            _ => {}
+        }
+    }
+    wrong
 }
 
 fn copy(from: &Path, to: &Path) -> anyhow::Result<()> {
@@ -350,9 +401,14 @@ fn says_version(bytes: &[u8], version: &str) -> bool {
     })
 }
 
-/// The ProductVersion string of a Windows version resource (UTF-16: the key, its padding to 4 bytes, the value).
+/// The ProductVersion string of a Windows version resource.
 fn product_version(bytes: &[u8]) -> Option<String> {
-    let key: Vec<u8> = "ProductVersion\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    resource_string(bytes, "ProductVersion")
+}
+
+/// A string of a Windows version resource (UTF-16: the key, its padding to 4 bytes, the value).
+fn resource_string(bytes: &[u8], key: &str) -> Option<String> {
+    let key: Vec<u8> = format!("{key}\0").encode_utf16().flat_map(u16::to_le_bytes).collect();
     let at = bytes.windows(key.len()).position(|w| w == key.as_slice())?;
     let start = (at + key.len() + 3) & !3;
     let units: Vec<u16> = bytes.get(start..)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).take(64).collect();
@@ -382,6 +438,84 @@ mod tests {
         bytes.extend("0.3.0\0".encode_utf16().flat_map(u16::to_le_bytes));
         assert_eq!(product_version(&bytes).as_deref(), Some("0.3.0"));
         assert_eq!(product_version(b"no resource here"), None);
+    }
+
+    /// A version resource's strings as Windows lays them out (each key, NUL, padding to 4 bytes, the value, NUL).
+    fn resource(pairs: &[(&str, &str)]) -> Vec<u8> {
+        let mut bytes = vec![0u8; 6];
+        for (key, value) in pairs {
+            while bytes.len() % 4 != 0 {
+                bytes.push(0);
+            }
+            bytes.extend(format!("{key}\0").encode_utf16().flat_map(u16::to_le_bytes));
+            while bytes.len() % 4 != 0 {
+                bytes.push(0);
+            }
+            bytes.extend(format!("{value}\0").encode_utf16().flat_map(u16::to_le_bytes));
+        }
+        bytes
+    }
+
+    /// Batch 1203 "trust": every file of ours names its publisher, product, copyright, its own name and this version;
+    /// one that lacks any, or says another version (0.3.12 in a 0.3.13-dev.65 setup), stops the release.
+    #[test]
+    fn every_shipped_file_must_say_who_made_it_and_which_release_it_is() {
+        use crate::build_resources::fields;
+        let version = "0.3.13-dev.66";
+        let whole: Vec<(&str, String)> = fields("orbiters-capture.exe", "Orbiters - N4N0 capture worker", version);
+        fn as_pairs<'a>(f: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+            f.iter().map(|(k, v)| (*k, v.as_str())).collect()
+        }
+        assert!(resource_problems(&resource(&as_pairs(&whole)), "orbiters-capture.exe", version).is_empty());
+        // The setup people download is the setup program: its resource names that program.
+        let setup = fields("orbiters-setup.exe", "Orbiters - N4N0 setup", version);
+        assert!(resource_problems(&resource(&as_pairs(&setup)), "OrbitersSetup-0.3.13-dev.66.exe", version).is_empty());
+        let wrong = resource_problems(&resource(&as_pairs(&whole)), "orbiters-capture.exe", "0.3.13-dev.67");
+        assert!(wrong.iter().any(|w| w.contains("ProductVersion")) && wrong.iter().any(|w| w.contains("FileVersion")), "{wrong:?}");
+        let renamed = resource_problems(&resource(&as_pairs(&whole)), "orbiters-voice.exe", version);
+        assert!(renamed.iter().any(|w| w.contains("OriginalFilename")), "{renamed:?}");
+        // What the 0.3.13-dev.65 setup had: no OriginalFilename, the crate's version.
+        let old = resource(&[("CompanyName", "Orbiters"), ("ProductName", "Orbiters - N4N0"), ("FileDescription", "Orbiters - N4N0 setup"), ("LegalCopyright", crate::build_resources::COPYRIGHT), ("ProductVersion", "0.3.12"), ("FileVersion", "0.3.12")]);
+        let problems = resource_problems(&old, "OrbitersSetup-0.3.13-dev.65.exe", "0.3.13-dev.65");
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        // A worker that carried none.
+        assert_eq!(resource_problems(b"no resource", "orbiters-call.exe", version).len(), 7);
+    }
+
+    /// The reader on a real program's resource: Windows' own Notepad says who made it.
+    #[test]
+    fn a_real_version_resource_reads() {
+        let notepad = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("System32").join("notepad.exe");
+        let Ok(bytes) = std::fs::read(&notepad) else { return };
+        assert_eq!(resource_string(&bytes, "CompanyName").as_deref(), Some("Microsoft Corporation"));
+        assert!(resource_string(&bytes, "OriginalFilename").is_some_and(|n| n.to_ascii_uppercase().starts_with("NOTEPAD.EXE")));
+    }
+
+    /// `0.3.13-dev.65` is 0.3.13.65 in the resource's numbers; a stable version ends in 0.
+    #[test]
+    fn a_version_packs_into_four_numbers() {
+        use crate::build_resources::{numbers, packed};
+        assert_eq!(numbers("0.3.13-dev.65"), [0, 3, 13, 65]);
+        assert_eq!(numbers("1.2.3"), [1, 2, 3, 0]);
+        assert_eq!(packed("0.3.13-dev.65"), 3 << 32 | 13 << 16 | 65);
+    }
+
+    /// The setup is the program, the payload, its length and the mark, in that order (what `overlay.rs` reads).
+    #[test]
+    fn the_payload_is_appended_after_the_program() {
+        let dir = std::env::temp_dir().join(format!("xtask-append-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (program, payload, out) = (dir.join("p.exe"), dir.join("payload.tar.zst"), dir.join("setup.exe"));
+        std::fs::write(&program, b"MZ program").unwrap();
+        std::fs::write(&payload, b"archive").unwrap();
+        append_payload(&program, &payload, &out).unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        assert_eq!(&bytes[..10], b"MZ program");
+        assert_eq!(&bytes[10..17], b"archive");
+        assert_eq!(u64::from_le_bytes(bytes[17..25].try_into().unwrap()), 7);
+        assert_eq!(&bytes[25..], PAYLOAD_MAGIC);
+        assert_eq!(std::fs::read(&program).unwrap(), b"MZ program", "the program itself is left as it was");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// BUILD-16: a worker of another version is refused whatever its date, a version is never taken for a longer or

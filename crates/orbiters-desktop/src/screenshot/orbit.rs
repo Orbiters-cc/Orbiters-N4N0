@@ -2830,6 +2830,56 @@ fn social_pictures(ctx: &egui::Context, facts: &mut Facts) -> Vec<egui::TextureH
 /// Batch 1202 (Enzo, 2026-12-02): All tools without the five tiles he crossed out and with Social's live tile, the fused Social screen, the
 /// quick menu's slim row with real faces, Settings' FPS booster: on a screen (1280 x 720 and 1920 x 1080) and as a headset lays them, with
 /// few and many friends, long names, nobody online, signed out. Made-up people only.
+/// Batch 1202 round 3: the standalone menu a headset shows in front of the person (the wrist's N4N0 button), its parts laid as the
+/// headset lays them (the wing as around the right hand's Quick Menu, All tools first), over a made-up world, at the page's sizes
+/// 100 %, 115 % and 130 %. Made-up people only.
+pub(super) fn b1202_r3_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::orbit::vr::{clear_of_sheet_at, quick_menu_places, sheet_place_at};
+    use panels::{Sheet, SocialState};
+    let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, can_states: true, can_light: true, music: Some(("Sample Band - Night Drive".into(), true)), ..Default::default() };
+    let snap = social_snap(&SocialWorld { online: 9, offline: 6, long: false, signed_in: true, room: true, n4n0: true });
+    let base = social_facts(&snap, &SocialState::default(), false, &idle);
+    for (name, page) in [("standalone-headset-100", 1.0f32), ("standalone-headset-115", 1.15), ("standalone-headset-130", 1.3)] {
+        let mut facts = Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), ..base.clone() };
+        facts.orbit.page_size_vr = page;
+        let parts: Vec<Placed> = quick_menu_places(1).into_iter().map(|p| clear_of_sheet_at(p, true, page)).collect();
+        let back = clear_of_sheet_at(sheet_place_at(Zone::SheetBack, page), true, page);
+        let take = clear_of_sheet_at(sheet_place_at(Zone::Takeover, page), true, page);
+        let all = parts.iter().chain([&back, &take]).fold(egui::Rect::NOTHING, |a, p| a.union(p.rect));
+        let (w, h) = (1600u32, 900u32);
+        // As large as the one at 130 % fills the picture: the three at one scale, to compare.
+        let widest = 1.3f32;
+        let k = ((w as f32 - 60.0) / (all.width() * widest / page)).min((h as f32 - 60.0) / (all.height() * widest / page));
+        let off = vec2(w as f32 / 2.0 - all.center().x * k, h as f32 / 2.0 - all.center().y * k);
+        let px = |p: &Placed| Placed { rect: egui::Rect::from_min_max((p.rect.min.to_vec2() * k + off).to_pos2().round(), (p.rect.max.to_vec2() * k + off).to_pos2().round()), unit: p.unit * k, ..*p };
+        // A made-up world behind it: a dusk gradient.
+        let mut image: Vec<u8> = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let t = y as f32 / h as f32;
+                let glow = 1.0 - ((x as f32 / w as f32 - 0.6).abs() * 1.6).min(1.0);
+                image.extend([(30.0 + 90.0 * glow * (1.0 - t)) as u8, (24.0 + 40.0 * (1.0 - t)) as u8, (48.0 + 70.0 * t) as u8, 255]);
+            }
+        }
+        for part in &parts {
+            let at = px(part);
+            let (pixels, size) = picture(&at, &facts, None, None);
+            blit(&mut image, w, &pixels, size, at.rect.min);
+        }
+        let at = px(&back);
+        let (pixels, size) = picture(&at, &facts, None, None);
+        blit(&mut image, w, &pixels, size, at.rect.min);
+        let at = px(&take);
+        let size = [at.rect.width() as u32, at.rect.height() as u32];
+        let pixels = sheet_picture(Sheet::All, &facts, size);
+        blit(&mut image, w, &pixels, size, at.rect.min);
+        let path = out.join(format!("{name}.png"));
+        save_png(&path, &over_ground(&image, w, h))?;
+        println!("{}", path.display());
+    }
+    Ok(())
+}
+
 pub(super) fn b1202_overlay_shots(out: &Path) -> anyhow::Result<()> {
     use panels::{Sheet, SocialKey, SocialList, SocialState};
     let hd = vec2(1280.0, 720.0);

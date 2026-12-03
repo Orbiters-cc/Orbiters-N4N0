@@ -734,17 +734,29 @@ pub fn wheel_place(zone: Zone) -> Placed {
 
 /// A sheet's page or head (`Zone::Takeover`, `Zone::SheetBack`) where a headset has it.
 pub fn sheet_place(zone: Zone) -> Placed {
-    scaled(zones::in_units(zone), egui::pos2(0.0, 200.0), VR_SHEET_SCALE)
+    sheet_place_at(zone, 1.0)
+}
+
+/// The same at the page's size chosen in Settings ([`orbiters_core::settings::OrbitSettings::page_size`]): about its foot's middle, so that
+/// it grows up and to the sides and never further over VRChat's tab row; its head goes with it.
+pub fn sheet_place_at(zone: Zone, page: f32) -> Placed {
+    scaled(zones::in_units(zone), egui::pos2(0.0, 200.0), VR_SHEET_SCALE * page)
 }
 /// How far a sheet lies over where it does on a screen: nearer the eyes, its foot would seem to reach VRChat's tab row.
 const SHEET_OVER_THE_TABS: f32 = 9.0;
 
 /// Where a part lies in a headset, from where it does on a screen. OWNER DECISION, DO NOT REMOVE: with a page up the Quick Menu's side tiles stay and are moved off it
 /// here, never hidden (Enzo asked repeatedly, latest 2026-11-13; AGENTS.md, "Owner decisions"; test `side_tiles_stay_beside_a_page`).
-pub fn clear_of_sheet(mut placed: Placed, sheet_up: bool) -> Placed {
+pub fn clear_of_sheet(placed: Placed, sheet_up: bool) -> Placed {
+    clear_of_sheet_at(placed, sheet_up, 1.0)
+}
+
+/// [`clear_of_sheet`] with the page at its size chosen: a larger page pushes the side tiles out as far as it grows, so they stay beside it.
+pub fn clear_of_sheet_at(mut placed: Placed, sheet_up: bool, page: f32) -> Placed {
     if Zone::WING.contains(&placed.zone) || matches!(placed.zone, Zone::QmCaption | Zone::QmStop | Zone::QmShare) {
         let side = if placed.rect.center().x < 0.0 { -1.0 } else { 1.0 };
-        placed.rect = placed.rect.translate(egui::vec2(side * if sheet_up { WING_OFF_A_SHEET } else { WING_OFF_ITS_PANEL }, 0.0));
+        let grown = if sheet_up { (page - 1.0).max(0.0) * 352.0 * VR_SHEET_SCALE } else { 0.0 };
+        placed.rect = placed.rect.translate(egui::vec2(side * (if sheet_up { WING_OFF_A_SHEET } else { WING_OFF_ITS_PANEL } + grown), 0.0));
     } else if matches!(placed.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek) {
         placed.rect = placed.rect.translate(egui::vec2(0.0, -SHEET_OVER_THE_TABS));
     }
@@ -2187,6 +2199,9 @@ pub struct OrbitVr {
     /// What was last noted for the menu mismatch reports, to note only changes ([`crate::mismatch::note_change`]).
     noted: Noted,
     block: Block,
+    /// The standalone menu (batch 1202 round 3): asked by the wrist's N4N0 button, fixed in the play space ([`super::standalone`]).
+    standalone: super::standalone::Standalone,
+    standalone_ask: Option<super::standalone::Ask>,
     stuck: Stuck,
     lasers: Lasers,
     handles: HashMap<Zone, vr::OverlayHandle>,
@@ -2309,6 +2324,8 @@ impl OrbitVr {
             buttons: MenuButtons::default(),
             noted: Noted::default(),
             block: Block::default(),
+            standalone: Default::default(),
+            standalone_ask: None,
             stuck: Stuck::start(),
             lasers: Lasers::new(overlay, &format!("{key}.orbit"))?,
             handles: HashMap::new(),
@@ -2421,6 +2438,17 @@ impl OrbitVr {
     pub fn headset_off(&mut self) {
         crate::mismatch::note("vr: the headset came off", String::new); // i18n: not shown (a menu mismatch report's line)
         self.buttons.headset_off();
+        self.standalone.close();
+    }
+
+    /// The wrist's N4N0 button, N4N0's menu button or the service's request: the standalone menu toggles or opens at the next turn.
+    pub fn ask_standalone(&mut self, ask: super::standalone::Ask) {
+        self.standalone_ask = Some(ask);
+    }
+
+    /// The standalone menu is up.
+    pub fn standalone_open(&self) -> bool {
+        self.standalone.is_open()
     }
 
     /// With [`Tune::align`]: the free hand's grip holds the plane; letting go saves where it lies on the hand that holds the menu.
@@ -2502,10 +2530,14 @@ impl OrbitVr {
             self.invalidate_camera_tracking();
         }
         let settings = cx.snap.settings.orbit;
+        // The page's size chosen in Settings, in a headset (batch 1202 round 3).
+        let page = settings.page_size(false);
         let wanted = settings.any() && cx.snap.vrchat.running;
         // The parts of menus that closed are kept for a while; with no menu up nothing else comes by to let them go.
         self.panels.let_go(now);
         if !wanted || !cx.in_game || cx.dashboard {
+            self.standalone.close();
+            self.standalone_ask = None;
             // Free at once, whatever is held.
             if self.last_shown || self.block.blocked() != [false; 2] {
                 self.close(&mut cx);
@@ -2685,7 +2717,25 @@ impl OrbitVr {
             cx.backend.orbit_status(status.clone());
             self.told=Some(status);
         }
+        // The standalone menu (batch 1202 round 3): placed from the head when asked, then fixed in the play space; placed again when far or
+        // behind. While it is up, VRChat's own menus do not move it and nothing is laid around them as well.
+        if self.standalone_ask.is_some() || self.standalone.is_open() {
+            let mut eyes = [Pose::default(); MAX_DEVICES];
+            cx.steamvr.predicted_poses(Universe::Standing, cx.prediction, &mut eyes);
+            if eyes[0].pose_is_valid {
+                let head = eyes[0].device_to_absolute;
+                if let Some(ask) = self.standalone_ask.take() {
+                    let opened = self.standalone.ask(ask, &head);
+                    super::super::vr_log::line(&format!("standalone menu: {ask:?} -> {}", if opened { "opened" } else if self.standalone.is_open() { "kept" } else { "closed" })); // i18n: not shown (a log's line)
+                }
+                if self.standalone.follow(&head) {
+                    super::super::vr_log::line("standalone menu: placed again in front (far, or behind)"); // i18n: not shown (a log's line)
+                }
+            }
+        }
+        let standalone = self.standalone.is_open();
         let menu = match open {
+            _ if standalone => Some(Around::QuickMenu),
             Open::QuickMenu(_) if settings.around_quick_menu() => Some(Around::QuickMenu),
             Open::Wheel(_) if settings.around_wheel() => Some(Around::Wheel),
             Open::Closed if camera_plane.is_some() && self.camera_said_off.is_none() => Some(Around::Camera),
@@ -2726,6 +2776,7 @@ impl OrbitVr {
             self.pointing_since = now;
         }
         let plane = match (menu, open) {
+            _ if standalone => self.standalone.frame().map(|frame| Plane { frame, unit: super::standalone::UNIT_M * settings.vr_size }),
             (Some(Around::Wheel), Open::Wheel(hand)) => devices[hand].map(|d| wheel_plane(&poses[d as usize].device_to_absolute, hand, &self.tune, settings.vr_size)),
             // Where the camera is: camera-core's Follow settles a jump itself, every step checked clear of the camera's picture (Enzo, F19).
             (Some(Around::Camera), _) => camera_plane,
@@ -2735,10 +2786,14 @@ impl OrbitVr {
         // A hand out of tracking for a moment: the parts stay where it was.
         self.plane = plane.or(self.plane);
         let grips = if self.tune.align && cx.input_read { cx.actions.grabs(cx.steamvr) } else { [false; 2] };
-        self.align(open, grips, &devices, &poses, settings.vr_size);
+        if !standalone {
+            self.align(open, grips, &devices, &poses, settings.vr_size);
+        }
         // The Quick Menu's side tiles (wing or strip) are laid here whether or not a page is up: OWNER DECISION, they stay with a page open (Enzo, repeatedly, latest
         // 2026-11-13; AGENTS.md, "Owner decisions"). Do not filter them out for a sheet here or in `Panels::set_open`.
         let mut places: Vec<Placed> = match (menu, open) {
+            // As around the right hand's Quick Menu: the wing on its right.
+            _ if standalone => quick_menu_places(1),
             (Some(Around::QuickMenu), Open::QuickMenu(_)) if settings.layout == orbiters_core::settings::OrbitLayout::Strip => strip_places(),
             (Some(Around::QuickMenu), Open::QuickMenu(hand)) => quick_menu_places(hand),
             (Some(Around::Camera), _) if self.camera_side == camera_track::Side::Right => Zone::CAMERA.iter().map(|z| zones::in_units(*z).mirrored()).collect(),
@@ -2785,10 +2840,20 @@ impl OrbitVr {
         }
         // Hidden: only the way back, and nothing else, whatever VRChat's menu does.
         self.panels.way_back(menu, &mut places);
-        self.panels.takeover_place = Some(sheet_place(Zone::Takeover));
-        self.panels.back_place = Some(sheet_place(Zone::SheetBack));
+        self.panels.takeover_place = Some(sheet_place_at(Zone::Takeover, page));
+        self.panels.back_place = Some(sheet_place_at(Zone::SheetBack, page));
         self.panels.view_taken = cx.world_status.small_taken;
         self.panels.set_open(menu, places, cx.snap);
+        // The standalone menu opens on All tools, and its page closed closes it (its close, Back from All tools).
+        if standalone {
+            if !self.standalone.homed {
+                self.panels.open_all_tools(cx.snap);
+                self.standalone.homed = true;
+            } else if !self.panels.sheet_open() {
+                self.standalone.close();
+                super::super::vr_log::line("standalone menu: its page closed, it closes"); // i18n: not shown (a log's line)
+            }
+        }
         if self.panels.is_empty() {
             self.close(&mut cx);
             self.stuck.beat(false);
@@ -2810,11 +2875,11 @@ impl OrbitVr {
         };
         // On the Quick Menu's hand a sheet rides with it, as the Quick Menu does. From the wheel it has nothing to ride.
         if self.panels.takeover.is_some() && self.takeover_plane.is_none() && menu == Some(Around::Wheel) {
-            self.takeover_plane = Some(sheet_plane(&head, settings.vr_size));
+            self.takeover_plane = Some(sheet_plane(&head, settings.vr_size * page));
         }
         // From the camera, beside it: a code is read through it, so it must stay in view.
         if self.panels.takeover.is_some() && self.takeover_plane.is_none() && menu == Some(Around::Camera) {
-            let sheet = sheet_plane(&head, settings.vr_size);
+            let sheet = sheet_plane(&head, settings.vr_size * page);
             let left = -(301.0 * plane.unit + 360.0 * sheet.unit);
             let beside = Matrix34 { m: [[1.0, 0.0, 0.0, left], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] };
             self.takeover_plane = Some(Plane { frame: space::compose(&plane.frame, &beside), unit: sheet.unit });
@@ -2834,7 +2899,7 @@ impl OrbitVr {
                 }
                 let on = if sheet { self.takeover_plane.unwrap_or(plane) } else { plane };
                 let near = near(p.zone, sheet_up);
-                let placed = clear_of_sheet(p.placed, sheet_up);
+                let placed = clear_of_sheet_at(p.placed, sheet_up, page);
                 // Camera tools lie in the fitted panel's own plane, with no spring or depth (camera-core).
                 let quad = if menu == Some(Around::Camera) && !sheet { on.camera_quad_facing(&placed, &head) } else { on.quad(&placed, -p.outward(), near) };
                 (quad, p.placed)
@@ -2846,7 +2911,9 @@ impl OrbitVr {
 
         // How the parts on the hand follow it (Enzo: "both options"). The pose asked for lies ahead of now by what placing an overlay in the room takes to show, so that with no smoothing nothing
         // trails, and every move of the slider is then that much softer, with no jitter: what is told to SteamVR is where it lies, and it goes there at the next frame.
+        // Nothing of the standalone menu rides a hand: it lies where it was placed.
         let hand_now = match open {
+            _ if standalone => None,
             Open::Wheel(hand) | Open::QuickMenu(hand) => devices[hand].map(|d| (hand, d)),
             Open::Closed => None,
         };
@@ -2880,7 +2947,7 @@ impl OrbitVr {
                 }
                 let (Some((sharp, smooth)), Some((frame, unit))) = (hand_shown, on_this_hand) else { return Placing::Room };
                 let near = near(p.zone, sheet_up);
-                let on_hand = Plane { frame, unit }.quad(&clear_of_sheet(p.placed, sheet_up), -p.outward(), near).transform;
+                let on_hand = Plane { frame, unit }.quad(&clear_of_sheet_at(p.placed, sheet_up, page), -p.outward(), near).transform;
                 // What lies in front of VRChat's menu keeps with it. What lies around it can dance (Enzo).
                 if springy && !sheet {
                     let target = space::compose(&sharp, &on_hand);
@@ -3623,6 +3690,32 @@ mod tests {
 
     /// OWNER DECISION (Enzo, repeatedly; latest 2026-11-13): the Quick Menu's side tiles stay while a page is open. Where a headset has them then, on either hand's
     /// side and in the strip, each is clear of the page and its head, and of the other tiles. Do not remove: see AGENTS.md, "Owner decisions".
+    #[test]
+    fn the_page_grows_from_its_foot_and_the_side_tiles_stay_beside_it_at_every_size() {
+        use orbiters_core::settings::OrbitSettings;
+        for page in OrbitSettings::PAGE_SIZES_VR {
+            let laid = [Zone::SheetBack, Zone::Takeover].map(|z| clear_of_sheet_at(sheet_place_at(z, page), true, page).rect);
+            let (back, take) = (laid[0], laid[1]);
+            // The same shape at every size: what is painted on it is the same picture, only larger or smaller.
+            let plain = sheet_place(Zone::Takeover).rect;
+            assert!((take.aspect_ratio() - plain.aspect_ratio()).abs() < 1e-3, "{page}");
+            assert!((take.width() / plain.width() - page).abs() < 1e-3, "{page}");
+            // Its foot stays where it is (never further over VRChat's tab row), its head on top of it.
+            assert!((take.bottom() - clear_of_sheet(sheet_place(Zone::Takeover), true).rect.bottom()).abs() < 1e-3, "{page}");
+            // Its backing and head round it as at today's size, only scaled.
+            let plain_back = clear_of_sheet(sheet_place(Zone::SheetBack), true).rect;
+            let plain_take = clear_of_sheet(sheet_place(Zone::Takeover), true).rect;
+            assert!(((back.top() - take.top()) - (plain_back.top() - plain_take.top()) * page).abs() < 1e-2 && back.contains_rect(take), "{page}: {back:?} {take:?}");
+            // The side tiles beside it, whole, never under it.
+            for hand in 0..2 {
+                for p in quick_menu_places(hand).into_iter().filter(|p| Zone::WING.contains(&p.zone)) {
+                    let at = clear_of_sheet_at(p, true, page).rect;
+                    assert!(!at.intersects(take) && !at.intersects(back), "{page} {:?}: {at:?} on {take:?}", p.zone);
+                }
+            }
+        }
+    }
+
     #[test]
     fn side_tiles_stay_beside_a_page() {
         let page = [Zone::SheetBack, Zone::Takeover].map(|z| clear_of_sheet(sheet_place(z), true).rect);

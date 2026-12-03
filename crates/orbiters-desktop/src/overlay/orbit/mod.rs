@@ -1126,6 +1126,9 @@ pub struct Panels {
     started: Instant,
     /// The time its pictures are painted at, when not the clock's: the headless bench's ([`paint_bench`]), whose turns must paint the same from one run to the next.
     clock: Option<f64>,
+    /// The time its turns are taken at, when not the clock's: a test's own clock, a turn a fixed step on, so that what waits on time in a turn (a gesture whose end
+    /// never came, a list's spring home, the speed a list is thrown at) waits the same whatever else the machine is doing.
+    turn_at: Option<Instant>,
     bloom: Bloom,
     /// Where the sheet's back and its page go.
     pub back_place: Option<Placed>,
@@ -1301,6 +1304,7 @@ impl Panels {
             asked_shown: None,
             started: Instant::now(),
             clock: None,
+            turn_at: None,
             bloom: Bloom::default(),
             back_place: None,
             hint_place: None,
@@ -3269,7 +3273,7 @@ impl Panels {
             }
         }
         if let (Some(drag), Some(p), Some(sheet)) = (self.drag.as_mut(), self.sheet_pointer, self.facts.sheet) {
-            let now = Instant::now();
+            let now = self.turn_at.unwrap_or_else(Instant::now);
             let to = if drag.bar {
                 let to = panels::scroll_from_bar(sheet, &self.facts, p.y);
                 drag.measure(to, now);
@@ -4431,10 +4435,10 @@ impl Panels {
             Action::SocialReportSend => {
                 let message = self.social.selected.and_then(|sel| panels::social_sheet::message_of(snap, self.social.open, sel));
                 if let (Some(m), Some((Some(reason), include))) = (message, self.social.report) {
-                    let reasons = crate::pages::message_actions::reasons(m.kind);
+                    let reasons = crate::parts::social::reasons(m.kind);
                     if let Some((code, _)) = reasons.get(reason) {
-                        let report = crate::pages::message_actions::confirmed(&m, code, "", include);
-                        self.backend.social(crate::controller::social::Command::Report { report });
+                        let report = crate::parts::social::confirmed(&m, code, "", include);
+                        self.backend.social(crate::controller::social::Command::Report { report, epoch: snap.n4n0.account_epoch });
                         (self.social.selected, self.social.report) = (None, None);
                     }
                 }
@@ -4732,11 +4736,12 @@ impl Panels {
                 }
                 self.pressed_late = drag.action;
             }
-            self.throw = drag.throw(Instant::now());
+            let now = self.turn_at.unwrap_or_else(Instant::now);
+            self.throw = drag.throw(now);
             if drag.moved {
                 let max = self.facts.sheet.map_or(0.0, |sheet| panels::max_scroll(sheet, &self.facts));
                 let x = self.facts.gallery_scroll;
-                self.scroller.thrown(x - x.clamp(0.0, max), self.throw, Instant::now());
+                self.scroller.thrown(x - x.clamp(0.0, max), self.throw, now);
             }
             // Let go with no throw: to rest as well. Past an end it comes back by itself.
             if drag.moved && !drag.bar && self.throw == 0.0 {
@@ -5494,7 +5499,7 @@ impl Panels {
         // Whether Orbiters takes reports from this member (Report… only then), asked at most once a minute while Social shows.
         if self.reports_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
             self.reports_asked = Some(Instant::now());
-            self.backend.social(crate::controller::social::Command::ReportsOpen);
+            self.backend.social(crate::controller::social::Command::ReportsOpen { epoch: snap.n4n0.account_epoch });
         }
         // The computer's keys, while the field takes them.
         let newest = snap.n4n0.keys.last().map_or(0, |(n, _)| *n);
@@ -5817,7 +5822,7 @@ impl Panels {
         for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
             panel.appear.step(dt);
         }
-        self.step_lists(dt, Instant::now());
+        self.step_lists(dt, self.turn_at.unwrap_or_else(Instant::now));
     }
 
     /// Each list's turn, whatever is painted ([`elastic::Scroller::frame`]): a trackpad's scroll ends when its momentum does, when the fingers left with none to follow,

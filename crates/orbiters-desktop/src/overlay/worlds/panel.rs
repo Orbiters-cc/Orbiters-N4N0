@@ -1274,8 +1274,14 @@ impl Panel {
     }
 
     /// A list thrown goes on, slowing. Past an end (where only a trackpad takes it), the spring brings it back ([`Panel::step_list`]).
+    #[cfg(test)]
     pub fn vr_coast(&mut self, time: f64) {
-        if self.step_list(time, std::time::Instant::now()) {
+        self.vr_coast_at(time, std::time::Instant::now());
+    }
+
+    /// [`Panel::vr_coast`] at `now`, the turn's time (a test's own clock, else the clock's).
+    pub fn vr_coast_at(&mut self, time: f64, now: std::time::Instant) {
+        if self.step_list(time, now) {
             return;
         }
         if self.vr_throw == 0.0 {

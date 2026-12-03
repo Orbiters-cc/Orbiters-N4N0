@@ -2775,17 +2775,23 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         library: None,
     });
     // Settings, About: "Uninstall Orbiters - N4N0…" and its dialog (batch 1203 A).
-    for name in ["settings-uninstall", "settings-uninstall-dialog"] {
+    for name in ["settings-uninstall", "settings-uninstall-dialog", "settings-uninstall-dialog-signed-in"] {
+        let mut snapshot = scenarios[0].snapshot.clone();
+        if name.ends_with("signed-in") {
+            // Signed in to VRChat and one of My devices: both sign-outs are offered.
+            snapshot.vrchat_login.user = Some(orbiters_core::vrchat_api::User { id: "usr_00000000-0000-4000-8000-000000000000".into(), display_name: "Sample Me".into(), ..Default::default() });
+            snapshot.devices.state = crate::devices::State::Member;
+        }
         scenarios.push(Scenario {
             name,
             page: Page::Settings,
-            snapshot: scenarios[0].snapshot.clone(),
-            frames: 290,
+            snapshot,
+            frames: 170,
             splash: false,
             open_detail: false,
             toasts: vec![],
             pointer: None,
-            scroll: 100_000.0,
+            scroll: 0.0,
             world: None,
             home: None,
             library: None,
@@ -3103,12 +3109,15 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             let close = Rect::from_min_size(pos2(size.x - 4.0 - 44.0, 4.0), vec2(44.0, 32.0));
             app.restart_or_ask(&ctx, close);
         }
-        // About's Uninstall… pressed where it was drawn, once the page is scrolled to its end.
-        if sc.name == "settings-uninstall-dialog" {
+        // Settings opened on About's Uninstall row (batch 1203 A); in the second, its button pressed where it was drawn.
+        if sc.name.starts_with("settings-uninstall") && f == 10 {
+            app.open_settings("app.uninstall", t);
+        }
+        if sc.name.starts_with("settings-uninstall-dialog") {
             if f == 0 {
                 widgets::watch_controls();
             }
-            if f == 268 {
+            if f == 120 {
                 if let Some((r, _)) = widgets::control(&ctx, "Uninstall…") {
                     let p = r.center();
                     input.events.push(Event::PointerMoved(p));

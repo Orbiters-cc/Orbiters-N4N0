@@ -47,7 +47,7 @@ impl Ask {
         let id = self.id;
         let response = Dialog::new(id, self.origin, tr("Restart N4N0?"))
             .glyph(icons::ARROW_CLOCKWISE)
-            .subtitle(tr("The window, the tray service and the overlay close and start again"))
+            .subtitle(tr("The whole app closes and opens again"))
             .width(460.0)
             .footer(true)
             .show(ctx, |ui, part| match part {

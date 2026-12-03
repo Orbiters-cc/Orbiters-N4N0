@@ -116,6 +116,8 @@ struct Setup {
     choices: Choices,
     /// The person's captures were ticked: the second confirmation shows.
     confirm_personal: bool,
+    /// The second confirmation just showed: it is scrolled into view once.
+    reveal_question: bool,
     /// What each choice would remove, measured off this thread (`None` while it is measured).
     measured: Option<Measured>,
     measuring: Option<mpsc::Receiver<Measured>>,
@@ -181,6 +183,7 @@ impl Setup {
             launch: true,
             choices: Choices::SAFE,
             confirm_personal: false,
+            reveal_question: false,
             measured: None,
             measuring: None,
             others: Vec::new(),
@@ -606,7 +609,10 @@ impl Setup {
         // session; the person may go on at once.
         if !status.waiting.is_empty() && !status.stuck {
             let area = Rect::from_min_max(pos2(r.left(), r.top() + 176.0), r.max);
-            let names = status.waiting.join(", ");
+            let title = match status.waiting.as_slice() {
+                [one] => tr!("Waiting for {name} to close", name = one),
+                _ => tr("Waiting for SteamVR and VRChat to close").to_string(),
+            };
             let (mut go_on, mut cancel) = (false, false);
             block(ui, visit, since, 2, area, |ui| {
                 card(ui, |ui| {
@@ -617,7 +623,7 @@ impl Setup {
                         ui.painter(),
                         pos2(row.left() + 30.0, row.center().y),
                         Align2::LEFT_CENTER,
-                        &Txt::new(tr!("Waiting for {names} to close", names = names), 14.0).weight(weight::SEMIBOLD),
+                        &Txt::new(&title, 14.0).weight(weight::SEMIBOLD),
                     );
                     ui.add_space(6.0);
                     paragraph(
@@ -791,24 +797,19 @@ impl Setup {
             Some(m) => format::bytes(m.size(part) as f64),
             None => tr("Measuring…").to_string(),
         };
-        let (choices, confirm, others, from_app) = (&mut self.choices, &mut self.confirm_personal, self.others.clone(), self.args.from_app);
+        let (choices, confirm, reveal, others, from_app) = (&mut self.choices, &mut self.confirm_personal, &mut self.reveal_question, self.others.clone(), self.args.from_app);
         let mut open = None;
         block(ui, visit, since, 1, body, |ui| {
             egui::ScrollArea::vertical().id_salt("uninstall-choices").auto_shrink([false, false]).max_height(body.height()).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 if !others.is_empty() {
-                    let names = others.iter().map(|o| o.name()).collect::<Vec<_>>().join(", ");
-                    note_card(ui, icons::WARNING, theme::WARN, &tr!("{names} is running", names = names), tr("The uninstall waits for it to close before it takes Orbiters' SteamVR driver and overlay away. You can also tell it to go on."));
+                    let title = match others.as_slice() {
+                        [one] => tr!("{name} is running", name = one.name()),
+                        _ => tr("SteamVR and VRChat are running").to_string(),
+                    };
+                    note_card(ui, icons::WARNING, theme::WARN, &title, tr("The uninstall waits until SteamVR and VRChat are closed before it takes Orbiters' SteamVR driver and overlay away. You can also tell it to go on."));
                     ui.add_space(12.0);
                 }
-                note_card(
-                    ui,
-                    icons::TRASH,
-                    theme::fg_3(),
-                    tr("Always removed"),
-                    tr("The program and its shortcuts, its start with Windows and with SteamVR, its SteamVR driver and overlay settings, downloaded updates, and the VRChat bridge's entry it added to Claude Code and Codex. What the FPS booster changed is put back."),
-                );
-                ui.add_space(12.0);
                 card(ui, |ui| {
                     widgets::field(ui, tr("Settings and sign-ins"), Some(&format!("{} · {}", size(Part::Settings), tr("Kept, the app finds them again if you install it later."))), 48.0, |ui| {
                         widgets::toggle(ui, "remove-settings", &mut choices.settings);
@@ -833,6 +834,7 @@ impl Setup {
                         // On: asked a second time below before it counts. Off: off at once.
                         choices.personal = false;
                         *confirm = wanted;
+                        *reveal = wanted;
                     }
                     let folders = measured.as_ref().map(|m| m.personal.clone()).unwrap_or_default();
                     for (folder, bytes) in &folders {
@@ -852,6 +854,10 @@ impl Setup {
                         widgets::separator(ui);
                         ui.add_space(10.0);
                         paragraph(ui, &tr!("Delete {size} of your captures and pictures in the folders above too? They do not go to the Recycle Bin and cannot be recovered.", size = size(Part::Personal)), 12.5, theme::DANGER);
+                        if std::mem::take(reveal) {
+                            // Just asked: in view, whatever was scrolled.
+                            ui.scroll_to_rect(ui.min_rect().expand2(vec2(0.0, 60.0)), Some(Align::Center));
+                        }
                         ui.add_space(10.0);
                         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
                         let yes = Button::new(tr("Yes, delete them too")).icon(icons::TRASH).variant(Variant::Danger).size(Size::Sm);
@@ -867,6 +873,14 @@ impl Setup {
                         ui.add_space(12.0);
                     }
                 });
+                ui.add_space(12.0);
+                note_card(
+                    ui,
+                    icons::TRASH,
+                    theme::fg_3(),
+                    tr("Always removed"),
+                    tr("The program and its shortcuts, its start with Windows and with SteamVR, its SteamVR driver and overlay settings, downloaded updates, and the VRChat bridge's entry it added to Claude Code and Codex. What the FPS booster changed is put back."),
+                );
                 for kept in measured.iter().flat_map(|m| m.kept.iter()) {
                     ui.add_space(12.0);
                     note_card(ui, icons::INFO, theme::fg_3(), tr("Kept"), &kept.what);
@@ -1458,6 +1472,7 @@ fn uninstall_shot(s: &mut Setup, confirm_personal: bool, personal: bool, others:
         app_cleanup: true,
     });
     s.confirm_personal = confirm_personal;
+    s.reveal_question = confirm_personal;
     s.choices.personal = personal;
     s.others = others;
     s.others_at = f64::INFINITY;

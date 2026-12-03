@@ -246,12 +246,12 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
                     ui.add_space(8.0);
                 }
                 // Four columns from the right: RAM, CPU (of the whole computer · in cores), GPU, GPU memory.
-                const COLUMNS: [f32; 4] = [72.0, 112.0, 52.0, 76.0];
-                let column_x = |right: f32, i: usize| right - COLUMNS[i + 1..].iter().sum::<f32>() - if i < 3 { 12.0 * (3 - i) as f32 } else { 0.0 };
+                const COLUMNS: [f32; 5] = [72.0, 112.0, 52.0, 76.0, 64.0];
+                let column_x = |right: f32, i: usize| right - COLUMNS[i + 1..].iter().sum::<f32>() - 12.0 * (COLUMNS.len() - 1 - i) as f32;
                 let rows = crate::footprint_view::rows(snap);
                 if !rows.is_empty() {
                     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-                    for (i, label) in [tr("RAM"), tr("CPU"), tr("GPU"), tr("GPU memory")].into_iter().enumerate() {
+                    for (i, label) in [tr("RAM"), tr("CPU"), tr("GPU"), tr("GPU memory"), tr_ctx("gpu memory", "Shared")].into_iter().enumerate() {
                         widgets::text(ui.painter(), pos2(column_x(head.right(), i), head.center().y), Align2::RIGHT_CENTER, &Txt::caps(label));
                     }
                 }
@@ -269,10 +269,11 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
                     let name_y = if p.note.is_some() { row.center().y - 7.0 } else { row.center().y };
                     widgets::text_truncated(painter, pos2(left, name_y), Align2::LEFT_CENTER, &name, name_w);
                     if let Some(why) = &p.note {
-                        widgets::text_truncated(painter, pos2(left, name_y + 15.0), Align2::LEFT_CENTER, &Txt::new(why, 11.5).color(theme::fg_3()), name_w);
+                        // On its own line under the figures: the row's whole width.
+                        widgets::text_truncated(painter, pos2(left, name_y + 15.0), Align2::LEFT_CENTER, &Txt::new(why, 11.5).color(theme::fg_3()), row.right() - left);
                     }
                     let ink = if p.part { theme::fg_3() } else { theme::fg_2() };
-                    for (c, value) in [&p.ram, &p.cpu, &p.gpu, &p.vram].into_iter().enumerate() {
+                    for (c, value) in [&p.ram, &p.cpu, &p.gpu, &p.vram, &p.shared].into_iter().enumerate() {
                         widgets::text(painter, pos2(column_x(row.right(), c), name_y), Align2::RIGHT_CENTER, &Txt::new(value, if p.part { 12.0 } else { 12.5 }).color(ink).mono());
                     }
                 }

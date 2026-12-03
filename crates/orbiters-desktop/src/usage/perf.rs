@@ -396,7 +396,7 @@ mod tests {
     /// Samples of one context make one window of at most a minute, with each figure's mean and spread; a new screen starts another.
     #[test]
     fn samples_sum_into_windows_by_what_n4n0_was_doing() {
-        let gpu = GpuNow { system: 80.0, vram_used_mb: 9000.0, by_pid: [(10, (2.0, 60.0)), (20, (70.0, 3000.0))].into_iter().collect() };
+        let gpu = GpuNow { system: 80.0, vram_used_mb: 9000.0, by_pid: [(10, (2.0, 60.0)), (20, (70.0, 3000.0))].into_iter().collect(), ..Default::default() };
         let mut w = Windows::default();
         let mut at = 1_000_000u64;
         let mut closed = Vec::new();

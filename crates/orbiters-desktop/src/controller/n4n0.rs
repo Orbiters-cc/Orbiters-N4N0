@@ -363,9 +363,11 @@ fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &
     }
     // A row's share of the graphics card: its processes' together (none without the counters).
     let on_gpu = |pids: &[u32]| gpu.map(|g| g.of(pids));
+    let on_shared = |pids: &[u32]| gpu.map(|g| g.shared_of(pids));
     let row = |name: String, role: &str, cpu: f32, memory: f32, part: bool, pids: &[u32]| {
         let gpu = on_gpu(pids);
-        ProcessUsage { name, cpu_percent: cpu, memory_mb: memory, part, role: role.to_string(), gpu_percent: gpu.map(|g| g.0), gpu_mb: gpu.map(|g| g.1) }
+        let shared = on_shared(pids);
+        ProcessUsage { name, cpu_percent: cpu, memory_mb: memory, part, role: role.to_string(), gpu_percent: gpu.map(|g| g.0), gpu_mb: gpu.map(|g| g.1), gpu_shared_mb: shared }
     };
     let mut usage = Vec::new();
     if !ours.is_empty() {
@@ -730,7 +732,7 @@ mod footprint_tests {
             Seen { name: "VRChat.exe", pid: 20, cpu: 60.0, memory: 7000.0 },
         ];
         let started = [(11, "window"), (14, "voice worker")];
-        let gpu = crate::perf::gpu::GpuNow { system: 70.0, vram_used_mb: 9000.0, by_pid: [(11, (3.0, 120.0)), (14, (0.5, 10.0)), (20, (55.0, 5000.0))].into_iter().collect() };
+        let gpu = crate::perf::gpu::GpuNow { system: 70.0, vram_used_mb: 9000.0, by_pid: [(11, (3.0, 120.0)), (14, (0.5, 10.0)), (20, (55.0, 5000.0))].into_iter().collect(), ..Default::default() };
         let rows = super::footprint(seen().into_iter(), 10, &started, Some(&gpu));
         let got: Vec<(&str, &str, Option<f32>, Option<f32>)> = rows.iter().map(|r| (r.name.as_str(), r.role.as_str(), r.gpu_percent, r.gpu_mb)).collect();
         assert_eq!(

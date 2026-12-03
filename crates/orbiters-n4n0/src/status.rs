@@ -178,6 +178,9 @@ pub struct ProcessUsage {
     pub gpu_percent: Option<f32>,
     #[serde(default)]
     pub gpu_mb: Option<f32>,
+    /// Shared GPU memory (the computer's memory the graphics card uses for it), MB, measured as the above.
+    #[serde(default)]
+    pub gpu_shared_mb: Option<f32>,
 }
 
 /// N4N0, the companion on the avatar.

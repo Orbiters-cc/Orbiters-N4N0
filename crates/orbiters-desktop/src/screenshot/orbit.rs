@@ -1027,13 +1027,14 @@ pub(super) fn b1201c5_shots(out: &Path) -> anyhow::Result<()> {
         cpu: cpu(c),
         gpu: format!("{gpu:.0} %"),
         vram: mb(vram),
+        shared: mb(vram / 4.0),
     };
     let footprint = FootprintFacts {
         rows: vec![
             row("Orbiters - N4N0", None, false, 2140.0, 6.4, 4.0, 310.0),
             row(orbiters_i18n::tr("Window"), None, true, 182.0, 2.1, 2.0, 120.0),
             row(orbiters_i18n::tr("Background service"), None, true, 64.0, 0.8, 0.0, 0.0),
-            row(orbiters_i18n::tr("SteamVR overlay"), None, true, 210.0, 3.0, 2.0, 180.0),
+            row(orbiters_i18n::tr("SteamVR overlay"), Some(crate::footprint_view::TRANSLATION_LOADED), true, 1210.0, 3.0, 2.0, 180.0),
             row(orbiters_i18n::tr("N4N0's ears"), Some(crate::footprint_view::SPEECH_LOADED), true, 1650.0, 0.5, 0.0, 10.0),
             row(orbiters_i18n::tr("Helpers"), None, true, 34.0, 0.0, 0.0, 0.0),
             row("VRChat", None, false, 6840.0, 187.0, 55.0, 5100.0),

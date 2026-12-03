@@ -2,17 +2,17 @@
 //! pics..'"): one compact row under N4N0's features, the size Quick clean frees and its two actions; their details open on demand
 //! in a dialog over the page (never a scroll area inside the page's).
 //!
-//! Quick clean (controller/quick_clean.rs): VRChat's worlds and avatars, and the recordings of 3D captures already reconstructed;
-//! its dialog shows each part's size and how many captures, lets the person keep a capture's recording, and says what such a
-//! capture can no longer do; one confirming press. Move VRC pics (controller/move_pictures.rs): VRChat's pictures to a folder of
+//! Quick clean (controller/quick_clean.rs): a checklist (round 6) of VRChat's caches, the recordings of 3D captures already
+//! reconstructed (chosen one by one or by age) and Orbiters' own caches, each with its size and what removing it costs; one
+//! confirming press, and each row's result after. Move VRC pics (controller/move_pictures.rs): VRChat's pictures to a folder of
 //! Photos & captures or another one; nothing of VRChat's pictures is ever deleted from here.
 
 use super::Cx;
 use crate::controller::vrchat_cache::bytes_said;
 use crate::parts::move_pictures::State as MoveState;
-use crate::parts::quick_clean::{Ask, State};
+use crate::parts::quick_clean::{Ask, Choice, State, RECORDINGS};
 use egui::{pos2, vec2, Align2, Id, Rect, Sense, Stroke, Ui};
-use orbiters_i18n::{tr, tr_ctx, tr_n};
+use orbiters_i18n::{tr, tr_n};
 use orbiters_ui::icons;
 use orbiters_core::locks::Locked as _;
 use orbiters_ui::theme::{self, weight, Txt};
@@ -45,8 +45,6 @@ fn choice_id() -> Id {
     Id::unique("home-move-pictures-choice")
 }
 
-/// What the Quick clean confirmation says a capture can no longer do once its recording is gone.
-pub const RECORDINGS: &str = orbiters_i18n::mark("They stay viewable, shareable and editable, but can no longer be reconstructed again: a better reconstruction later would need their recordings.");
 
 /// Home's compact tile.
 pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
@@ -88,7 +86,10 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
     let line = match status.state {
         State::Unknown | State::Measuring => tr("Measuring…").to_string(),
         State::Cleaning => tr("Cleaning…").to_string(),
-        State::Measured => status.said.clone().unwrap_or_else(|| tr!("{size} to free: VRChat's worlds and avatars, 3D captures' recordings", size = bytes_said(status.total()))),
+        State::Measured => status.said.clone().unwrap_or_else(|| {
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            tr!("{size} to free with your choice", size = bytes_said(status.total(&choice_of(cx, &status), now)))
+        }),
     };
     widgets::text_truncated(&p, pos2(chip.right() + 12.0, rect.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_3()), room);
     match ctx.data(|d| d.get_temp::<Dialog>(dialog_id()).unwrap_or_default()) {
@@ -96,6 +97,11 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
         Dialog::Clean => clean_dialog(ui, cx, rect),
         Dialog::Move => move_dialog(ui, cx, rect),
     }
+}
+
+/// Opens the recordings' captures in the Quick clean dialog (the screenshots' scenes).
+pub fn show_captures(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(Id::unique("quick-clean-recordings-open"), true));
 }
 
 /// Opens the Quick clean dialog, or (`moving`) the Move one (the screenshots' scenes).
@@ -127,92 +133,204 @@ fn words(p: &egui::Painter, at: egui::Pos2, text: &str, size: f32, color: egui::
     h
 }
 
+/// The person's choice: theirs from the settings, else the rows ticked by default.
+fn choice_of(cx: &Cx, status: &crate::parts::quick_clean::Status) -> Choice {
+    cx.snap.settings.quick_clean_choice.clone().unwrap_or_else(|| status.default_choice())
+}
+
+/// A box that is ticked or not, in `rect`.
+fn tick(p: &egui::Painter, rect: Rect, on: bool, hovered: bool) {
+    let radius = theme::radius(5.0);
+    if on {
+        p.rect_filled(rect, radius, if hovered { theme::accent_hover() } else { theme::accent() });
+        widgets::icon(p, rect.center(), icons::CHECK, 12.0, theme::on_accent());
+    } else {
+        p.rect_stroke(rect, radius, Stroke::new(1.5, if hovered { theme::fg_2() } else { theme::fg_3() }), egui::StrokeKind::Inside);
+    }
+}
+
+/// How long ago `at` was, in days ("today", "3 days ago").
+fn age(at: i64, now: i64) -> String {
+    if at <= 0 {
+        return String::new();
+    }
+    let days = ((now - at) / 86_400).max(0) as u64;
+    if days == 0 { tr("today").to_string() } else { tr_n("{count} day ago", "{count} days ago", days) }
+}
+
+/// Round 6 (Enzo: "make it possible to choose what we clean in a more granular way"): a checklist, each row with its size and
+/// what removing it costs, the recordings chosen one by one or by age, "Select all" and "None", the total as chosen, the choice
+/// kept for next time, one confirming press, and each row's result afterwards. The list is the dialog's one scroll.
 fn clean_dialog(ui: &mut Ui, cx: &mut Cx, tile: Rect) {
     let ctx = ui.ctx().clone();
     let status = cx.snap.quick_clean.clone();
-    let rows = status.captures.len().min(6) as f32;
-    // Orbiters' own caches (`controller::cleanable`): a row each, under the captures.
-    let parts_h = status.parts.len() as f32 * 44.0;
-    let rect = panel_rect(&ctx, tile, 300.0 + rows * 40.0 + parts_h);
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    // The choice being made, held here while the dialog shows (the settings answer a moment later).
+    let working = Id::unique("quick-clean-choice");
+    let mut choice = ctx.data(|d| d.get_temp::<Option<Choice>>(working)).flatten().unwrap_or_else(|| choice_of(cx, &status));
+    let before = choice.clone();
+    let open_id = Id::unique("quick-clean-recordings-open");
+    let mut open = ctx.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    let screen = ctx.content_rect();
+    let rect = panel_rect(&ctx, tile, (screen.height() - 32.0).min(660.0));
+    let busy = matches!(status.state, State::Measuring | State::Cleaning);
     let mut done = false;
+    let mut clean = false;
     orbiters_ui::front::area(&ctx, dialog_id(), egui::Order::Foreground, true).fixed_pos(rect.min).interactable(true).show(&ctx, |ui| {
         ui.set_min_size(rect.size());
         widgets::panel(ui.painter(), rect, 18.0);
         let inner = rect.shrink(20.0);
         let p = ui.painter().clone();
-        widgets::text(&p, pos2(inner.left(), inner.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("Quick clean"), 16.0).weight(weight::SEMIBOLD));
-        let mut y = inner.top() + 36.0;
-        // VRChat's part.
-        let row = |p: &egui::Painter, y: f32, name: &str, size: String| {
-            widgets::text(p, pos2(inner.left(), y + 10.0), Align2::LEFT_CENTER, &Txt::new(name, 13.5));
-            widgets::text(p, pos2(inner.right(), y + 10.0), Align2::RIGHT_CENTER, &Txt::new(size, 13.0).color(theme::fg_2()).mono());
-        };
-        let cache = if status.vrchat_running { tr("Left while VRChat runs").to_string() } else { bytes_said(status.cache_bytes) };
-        row(&p, y, tr("VRChat's worlds and avatars"), cache);
-        y += 26.0;
-        let count = status.capture_count();
-        row(&p, y, &tr_n("Recordings of {count} reconstructed capture", "Recordings of {count} reconstructed captures", count as u64), bytes_said(status.capture_bytes()));
-        y += 30.0;
-        y += words(&p, pos2(inner.left(), y), tr(RECORDINGS), 12.0, theme::fg_3(), inner.width()) + 8.0;
-        // Each capture, kept or not: the one list (it scrolls in this dialog, over the page).
-        if !status.captures.is_empty() {
-            let list = Rect::from_min_max(pos2(inner.left(), y), pos2(inner.right(), y + rows * 40.0));
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
-            egui::ScrollArea::vertical().id_salt("quick-clean-captures").max_height(list.height()).show(&mut child, |ui| {
-                // 38 + 2 = the 40 a row is given above: up to six rows show whole, with no bar.
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for c in &status.captures {
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
-                    let ink = if c.kept { theme::fg_3() } else { theme::fg() };
-                    widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(&c.title, 13.0).color(ink), r.width() - 190.0);
-                    widgets::text(ui.painter(), pos2(r.right() - 120.0, r.center().y), Align2::RIGHT_CENTER, &Txt::new(bytes_said(c.bytes), 12.0).color(theme::fg_3()).mono());
-                    widgets::text(ui.painter(), pos2(r.right() - 58.0, r.center().y), Align2::RIGHT_CENTER, &Txt::new(tr("Keep"), 12.0).color(theme::fg_3()));
-                    let mut keep = c.kept;
-                    let mut switch = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(r.right() - 52.0, r.center().y - 14.0), vec2(52.0, 28.0))));
-                    if widgets::toggle(&mut switch, ("quick-clean-keep", c.dir.to_string_lossy().to_string()), &mut keep) {
-                        cx.ctl.quick_clean(Ask::Keep { dir: c.dir.clone(), keep });
-                    }
-                }
-            });
+        // The head: its name, Select all and None.
+        widgets::text(&p, pos2(inner.left(), inner.top() + 12.0), Align2::LEFT_CENTER, &Txt::new(tr("Quick clean"), 16.0).weight(weight::SEMIBOLD));
+        let none = Button::new(tr("None")).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("quick-clean-none");
+        let nw = none.desired_width(ui);
+        if none.show_at(ui, Rect::from_min_size(pos2(inner.right() - nw, inner.top()), vec2(nw, 26.0))).clicked() {
+            choice.ticked.clear();
         }
-        // Each of Orbiters' own caches: its size and its own press, never part of the Clean press below.
-        let mut y = y + rows * 40.0 + 4.0;
-        for part in &status.parts {
-            p.line_segment([pos2(inner.left(), y), pos2(inner.right(), y)], Stroke::new(1.0, theme::white(0.06)));
-            let r = Rect::from_min_size(pos2(inner.left(), y + 4.0), vec2(inner.width(), 36.0));
-            let empty = Button::new(tr_ctx("cache", "Empty")).icon(icons::TRASH).variant(Variant::Secondary).size(Size::Sm).enabled(!part.busy && part.bytes > 0).id_salt(("quick-clean-part", part.id.as_str()));
-            let ew = empty.desired_width(ui);
-            if empty.show_at(ui, Rect::from_min_size(pos2(r.right() - ew, r.center().y - 16.0), vec2(ew, 32.0))).clicked() {
-                cx.ctl.quick_clean(Ask::EmptyPart { id: part.id.clone() });
-            }
-            let said = match &part.said {
-                Some(s) => Txt::new(s.clone(), 12.0).color(theme::fg_2()),
-                None => Txt::new(bytes_said(part.bytes), 13.0).color(theme::fg_2()).mono(),
-            };
-            widgets::text_truncated(&p, pos2(r.right() - ew - 12.0, r.center().y), Align2::RIGHT_CENTER, &said, 170.0);
-            widgets::text_truncated(&p, pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(tr(&part.title), 13.5), r.width() - ew - 190.0);
-            y += 44.0;
+        let all = Button::new(tr("Select all")).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("quick-clean-all");
+        let aw = all.desired_width(ui);
+        if all.show_at(ui, Rect::from_min_size(pos2(inner.right() - nw - 4.0 - aw, inner.top()), vec2(aw, 26.0))).clicked() {
+            choice.ticked = status.rows.iter().map(|r| r.id.clone()).collect();
+        }
+        // The foot, from the bottom: the buttons, what the last clean did, why VRChat's rows wait.
+        let vrchat_waits = status.vrchat_running && status.rows.iter().any(|r| r.vrchat && choice.ticked.contains(&r.id));
+        let foot_h = 34.0 + if status.said.is_some() { 24.0 } else { 0.0 } + if vrchat_waits { 22.0 } else { 0.0 };
+        let mut fy = inner.bottom() - foot_h;
+        if vrchat_waits {
+            widgets::text_truncated(&p, pos2(inner.left(), fy + 9.0), Align2::LEFT_CENTER, &Txt::new(tr("VRChat is running: its rows are left until it is closed."), 12.0).color(theme::WARN), inner.width());
+            fy += 22.0;
         }
         if let Some(said) = &status.said {
-            words(&p, pos2(inner.left(), inner.bottom() - 70.0), said, 12.5, if status.cleaned { theme::accent() } else { theme::fg_2() }, inner.width());
+            widgets::text_truncated(&p, pos2(inner.left(), fy + 10.0), Align2::LEFT_CENTER, &Txt::new(said, 12.5).color(if status.cleaned { theme::accent() } else { theme::fg_2() }), inner.width());
         }
-        let buttons = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 34.0), vec2(inner.width(), 34.0));
-        let total = status.total();
-        let busy = matches!(status.state, State::Measuring | State::Cleaning);
+        let buttons = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 32.0), vec2(inner.width(), 32.0));
+        let total = status.total(&choice, now);
         let label = if status.state == State::Cleaning { tr("Cleaning…").to_string() } else { tr!("Clean {size}", size = bytes_said(total)) };
-        let yes = Button::new(&label).icon(icons::TRASH).variant(Variant::Danger).size(Size::Sm).enabled(!busy && total > 0 && status.cache_plan != 0).id_salt("quick-clean-yes");
+        let yes = Button::new(&label).icon(icons::TRASH).variant(Variant::Danger).size(Size::Sm).enabled(!busy && total > 0).id_salt("quick-clean-yes");
         let yw = yes.desired_width(ui);
         // A press of its own: the press that opened the dialog never cleans.
         if widgets::activated_fresh(&yes.show_at(ui, Rect::from_min_size(pos2(buttons.right() - yw, buttons.top()), vec2(yw, 32.0)))) {
-            cx.ctl.quick_clean(Ask::Clean { plan: status.cache_plan });
+            clean = true;
         }
-        let cancel = Button::new(tr("Close")).variant(Variant::Ghost).size(Size::Sm).id_salt("quick-clean-close");
-        let cw = cancel.desired_width(ui);
-        if cancel.show_at(ui, Rect::from_min_size(pos2(buttons.right() - yw - 8.0 - cw, buttons.top()), vec2(cw, 32.0))).clicked() {
+        let close_b = Button::new(tr("Close")).variant(Variant::Ghost).size(Size::Sm).id_salt("quick-clean-close");
+        let cw = close_b.desired_width(ui);
+        if close_b.show_at(ui, Rect::from_min_size(pos2(buttons.right() - yw - 8.0 - cw, buttons.top()), vec2(cw, 32.0))).clicked() {
             done = true;
         }
+        // The rows: the dialog's one scroll.
+        let body = Rect::from_min_max(pos2(inner.left(), inner.top() + 38.0), pos2(inner.right(), inner.bottom() - foot_h - 10.0));
+        p.line_segment([pos2(body.left(), body.top() - 4.0), pos2(body.right(), body.top() - 4.0)], Stroke::new(1.0, theme::white(0.06)));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
+        egui::ScrollArea::vertical().id_salt("quick-clean-rows").max_height(body.height()).auto_shrink([false, false]).show(&mut child, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if status.rows.is_empty() {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+                widgets::text(ui.painter(), r.left_center(), Align2::LEFT_CENTER, &Txt::new(tr("Measuring…"), 12.5).color(theme::fg_3()));
+            }
+            for row in &status.rows {
+                // Clear of the scroll bar on the right.
+                let w = ui.available_width() - 14.0;
+                let on = choice.ticked.contains(&row.id);
+                let waits = row.vrchat && status.vrchat_running;
+                ui.add_space(8.0);
+                let (head, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let painter = ui.painter().clone();
+                tick(&painter, Rect::from_center_size(pos2(head.left() + 9.0, head.center().y), vec2(18.0, 18.0)), on, resp.hovered());
+                let size = if waits {
+                    Txt::new(tr("Waits for VRChat to close"), 12.0).color(theme::fg_3())
+                } else {
+                    let bytes = if row.id == RECORDINGS { status.chosen_captures(&choice, now).map(|c| c.bytes).sum() } else { row.bytes };
+                    Txt::new(bytes_said(bytes), 13.0).color(if on { theme::fg_2() } else { theme::fg_3() }).mono()
+                };
+                let size_rect = widgets::text_truncated(&painter, pos2(head.right(), head.center().y), Align2::RIGHT_CENTER, &size, 170.0);
+                let title = Txt::new(tr(&row.title), 13.5).weight(weight::MEDIUM).color(if on { theme::fg() } else { theme::fg_2() });
+                widgets::text_truncated(&painter, pos2(head.left() + 28.0, head.center().y), Align2::LEFT_CENTER, &title, size_rect.left() - head.left() - 40.0);
+                if resp.clicked() && !busy {
+                    if on {
+                        choice.ticked.retain(|id| id != &row.id);
+                    } else {
+                        choice.ticked.push(row.id.clone());
+                    }
+                }
+                // What removing it costs.
+                let job = Txt::new(tr(&row.cost), 12.0).color(theme::fg_3()).line_height(16.0).job(w - 28.0);
+                let galley = ui.painter().layout_job(job);
+                let (cost, _) = ui.allocate_exact_size(vec2(w, galley.size().y + 2.0), Sense::hover());
+                ui.painter().galley(pos2(cost.left() + 28.0, cost.top()), galley, theme::fg_3());
+                // What the last clean did of it.
+                if let Some(o) = &row.outcome {
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+                    let ink = if o.whole { theme::accent() } else { theme::WARN };
+                    widgets::text_truncated(ui.painter(), pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(&o.said, 12.0).color(ink), w - 28.0);
+                }
+                // The recordings: chosen by age, or one by one (a capture unticked is kept).
+                if row.id == RECORDINGS && !status.captures.is_empty() {
+                    let count = status.chosen_captures(&choice, now).count();
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+                    let words = if open { tr("Hide the captures") } else { tr("Choose captures") };
+                    let more = Button::new(words).icon(if open { icons::CARET_UP } else { icons::CARET_DOWN }).variant(Variant::Ghost).size(Size::Sm).id_salt("quick-clean-recordings-more");
+                    let mw = more.desired_width(ui);
+                    if more.show_at(ui, Rect::from_min_size(pos2(r.left() + 22.0, r.top() + 2.0), vec2(mw, 26.0))).clicked() {
+                        open = !open;
+                    }
+                    widgets::text_truncated(ui.painter(), pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, &Txt::new(tr_n("{count} capture chosen", "{count} captures chosen", count as u64), 12.0).color(theme::fg_3()), w - mw - 40.0);
+                    if open {
+                        ui.add_space(4.0);
+                        let options = [
+                            widgets::SegOption::new(0u32, tr("Any age")),
+                            widgets::SegOption::new(7u32, tr("Older than a week")),
+                            widgets::SegOption::new(30u32, tr("Older than a month")),
+                        ];
+                        let mut age_days = choice.age_days;
+                        let seg_w = widgets::segmented_width(ui, &options, true);
+                        let (r, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+                        let mut seg = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(r.left() + 28.0, r.top()), vec2(seg_w.min(w - 28.0), 30.0))));
+                        if widgets::segmented(&mut seg, "quick-clean-age", &mut age_days, &options, true) {
+                            choice.age_days = age_days;
+                        }
+                        ui.add_space(4.0);
+                        for c in &status.captures {
+                            let (r, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+                            let chosen = !c.kept;
+                            let fits = c.older_than(choice.age_days, now);
+                            // Ticked but outside the age chosen: dimmed, it stays as it is.
+                            let mut box_painter = ui.painter().clone();
+                            if chosen && !fits {
+                                box_painter.multiply_opacity(0.4);
+                            }
+                            tick(&box_painter, Rect::from_center_size(pos2(r.left() + 37.0, r.center().y), vec2(16.0, 16.0)), chosen, resp.hovered());
+                            let ink = if chosen && fits { theme::fg() } else { theme::fg_3() };
+                            let size_rect = widgets::text_truncated(ui.painter(), pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, &Txt::new(bytes_said(c.bytes), 12.0).color(theme::fg_3()).mono(), 90.0);
+                            let when = age(c.made_at, now);
+                            let when_rect = widgets::text_truncated(ui.painter(), pos2(size_rect.left() - 12.0, r.center().y), Align2::RIGHT_CENTER, &Txt::new(&when, 12.0).color(theme::fg_3()), 110.0);
+                            widgets::text_truncated(ui.painter(), pos2(r.left() + 54.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(&c.title, 12.5).color(ink), when_rect.left() - r.left() - 66.0);
+                            if resp.clicked() && !busy {
+                                cx.ctl.quick_clean(Ask::Keep { dir: c.dir.clone(), keep: chosen });
+                            }
+                        }
+                    }
+                }
+                ui.add_space(8.0);
+                let (line, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
+                ui.painter().line_segment([line.left_center(), line.right_center()], Stroke::new(1.0, theme::white(0.05)));
+            }
+        });
     });
+    ctx.data_mut(|d| {
+        d.insert_temp(open_id, open);
+        d.insert_temp(working, Some(choice.clone()));
+    });
+    // The choice is kept for next time, as soon as it changes.
+    if choice != before {
+        cx.ctl.patch_settings(serde_json::json!({ "quick_clean_choice": choice.clone() }));
+    }
+    if clean {
+        cx.ctl.quick_clean(Ask::Clean { plan: status.cache_plan, choice });
+    }
     if done || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ctx.data_mut(|d| d.insert_temp(working, None::<Choice>));
         close(&ctx);
     }
 }

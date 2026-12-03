@@ -18,6 +18,10 @@ use orbiters_update::channels::{self, Choice, Fetched, Install, Purpose};
 use orbiters_update::{Release, SignedRelease};
 use std::path::PathBuf;
 
+/// The options `simulate` takes: checked before anything is read.
+pub const FLAGS: &[&str] = &["--dev"];
+pub const VALUED: &[&str] = &["--to", "--running", "--channel", "--format", "--staged", "--purpose", "--expect", "--expect-staged"];
+
 fn value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }

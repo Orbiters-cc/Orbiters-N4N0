@@ -430,6 +430,10 @@ fn value(args: &[String], name: &str) -> Option<String> {
 
 /// Refuses, before anything is read or written, an option `command` does not know, one given twice, and one of `valued`
 /// without its value (review CH-07: `--to` without its folder, or a misspelt one, must never fall back to production).
+const PUBLISH_FLAGS: &[&str] = &["--force", "--dev", "--nightly"];
+const PUBLISH_VALUED: &[&str] = &["--to", "--channel"];
+const CHANNELS_VALUED: &[&str] = &["--default", "--withdraw", "--restore", "--back-to", "--channel", "--to"];
+
 fn strict(args: &[String], flags: &[&str], valued: &[&str]) -> anyhow::Result<()> {
     let mut seen = std::collections::BTreeSet::new();
     let mut i = 0;
@@ -488,7 +492,7 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
             let source = commit::Source::any(root())?;
             make(&config, &source, flag(rest, "--unsigned"), &channel, notes()?, programs, profile).map(drop)
         }
-        Some("publish") if strict(rest, &["--force", "--dev", "--nightly"], &["--to", "--channel"]).is_err() => strict(rest, &["--force", "--dev", "--nightly"], &["--to", "--channel"]),
+        Some("publish") if strict(rest, PUBLISH_FLAGS, PUBLISH_VALUED).is_err() => strict(rest, PUBLISH_FLAGS, PUBLISH_VALUED),
         Some("publish") if value(rest, "--to").is_some() => {
             publish::publish_to(&PathBuf::from(value(rest, "--to").unwrap_or_default()), &release_version()?, &channel, flag(rest, "--force"))
         }
@@ -501,7 +505,7 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
         Some("release") if flag(rest, "--nightly") => {
             release_nightly(&Config::load()?, notes()?, flag(rest, "--reuse-dist"), flag(rest, "--unsigned"), flag(rest, "--server-behind"))
         }
-        Some("channels") => strict(rest, &[], &["--default", "--withdraw", "--restore", "--back-to", "--channel", "--to"]).and_then(|()| feed_policy::run(
+        Some("channels") => strict(rest, &[], CHANNELS_VALUED).and_then(|()| feed_policy::run(
             &Config::load()?,
             &feed_policy::Asked {
                 default: value(rest, "--default"),
@@ -512,7 +516,7 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
                 to: value(rest, "--to").map(PathBuf::from),
             },
         )),
-        Some("simulate") => strict(rest, &["--chosen", "--dev"], &["--to", "--running", "--channel", "--format", "--staged", "--purpose"]).and_then(|()| simulate::run(rest)),
+        Some("simulate") => strict(rest, simulate::FLAGS, simulate::VALUED).and_then(|()| simulate::run(rest)),
         Some("promote") => promote(rest.first().context("cargo xtask promote <nightly version>")?),
         Some("release") => release(&Config::load()?, &channel, notes()?, flag(rest, "--unsigned")),
         Some("github") => publish::github(&release_version()?, &notes()?, flag(rest, "--unsigned")),
@@ -864,6 +868,27 @@ mod tests {
         assert!(strict(&args(&["--to", "--withdraw", "0.3.13-nightly.70"]), &[], &valued).is_err(), "an option taken for the folder");
         assert!(strict(&args(&["--withdraw", "0.3.13-nightly.70", "--tO", "F"]), &[], &valued).is_err(), "a misspelt one");
         assert!(strict(&args(&["--default", "stable", "--default", "nightly"]), &[], &valued).is_err(), "twice");
+    }
+
+    /// Every command line the go-live checklist and the rehearsal run passes the very option lists the commands check
+    /// with (the first rehearsal stopped on `simulate --expect`, an option its list had left out).
+    #[test]
+    fn the_checklist_command_lines_are_accepted() {
+        let args = |line: &str| line.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        for line in [
+            "--running 0.3.12 --format 0 --channel stable --expect stay",
+            "--dev --running 0.3.13-dev.68 --format 0 --channel stable --expect update:0.3.13",
+            "--to F --running 0.3.14-nightly.2 --channel stable --staged 0.3.13 --purpose stable --expect stay --expect-staged installed",
+        ] {
+            assert!(strict(&args(line), simulate::FLAGS, simulate::VALUED).is_ok(), "simulate {line}");
+        }
+        for line in ["--default nightly", "--to F --default nightly", "--withdraw A --back-to B --channel nightly", "--restore A"] {
+            assert!(strict(&args(line), &[], CHANNELS_VALUED).is_ok(), "channels {line}");
+        }
+        for line in ["--channel nightly --to F", "--dev --channel stable", "--dev --nightly", "--force --channel stable"] {
+            assert!(strict(&args(line), PUBLISH_FLAGS, PUBLISH_VALUED).is_ok(), "publish {line}");
+        }
+        assert!(strict(&args("--running 0.3.12 --expcet stay"), simulate::FLAGS, simulate::VALUED).is_err());
     }
 
     /// A setup built beside the tests goes out only as the release of the very commit it was made of, with its notes.

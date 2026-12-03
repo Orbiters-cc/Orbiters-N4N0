@@ -337,6 +337,18 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             library: None,
         });
     }
+    // b1203: Home's "Your VRChat profile" card without a VRChat session, by state: not signed in to Orbiters (the Orbiters
+    // sign-in, said as such), its sign-in waiting in the browser, Orbiters said no, and signed in (Sign in to VRChat).
+    for (name, account, refused) in [
+        ("launcher-vrchat-sign-in-orbiters", crate::state::AccountState::SignedOut, false),
+        ("launcher-vrchat-sign-in-finish", crate::state::AccountState::SigningIn, false),
+        ("launcher-vrchat-sign-in-not-open", base.account.state.clone(), true),
+        ("launcher-vrchat-sign-in", base.account.state.clone(), false),
+    ] {
+        let mut snapshot = super::with_account(&base, account, None);
+        (snapshot.vrchat_login.allowed, snapshot.vrchat_login.refused, snapshot.vrchat_login.user) = (false, refused, None);
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
     // REQUEST20 2: Where, above Home's Play buttons (made-up places only). Run with --width 1040 --height 700 and
     // --width 900 too, and --language fr / ja. REQUEST21 6 and 7: All tools, Where's previous instances.
     for name in WHERE.into_iter().chain(PREVIOUS).chain(SELECT) {
@@ -857,6 +869,13 @@ pub(super) fn data(name: &str) -> LauncherState {
         if n < 10 {
             s.invites.retain(|i| i.kind != InviteKind::Request);
         }
+    }
+    // b1203: nobody signed in to VRChat here, Play alone (Home's "Your VRChat profile" card asks for a sign-in).
+    if name.starts_with("launcher-vrchat-sign-in") {
+        s.source = Source::Nothing;
+        s.possible = Possible { play: true, ..Default::default() };
+        s.invites.clear();
+        s.boops.clear();
     }
     if name == "launcher-starting" {
         // A Mac has the desktop game alone (its one button says that Obelisk is open).

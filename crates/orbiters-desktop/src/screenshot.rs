@@ -622,6 +622,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             busy: None,
             said: None,
             about: None,
+            unread: None,
         };
         s
     };
@@ -638,6 +639,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         busy: None,
         said: Some(crate::parts::vrchat_link::Said::Linked { name: "Nova Alt".into(), proven: false }),
         about: None,
+        unread: None,
     };
     // b1203 r3: after Yes, the account was linked to another Orbiters account: "Report a problem with this link" on Home.
     let mut link_elsewhere = vrchat_link(false, false, vec![]);
@@ -2942,6 +2944,32 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     avatar_gun::append(&mut scenarios);
     public_avatars::append(&mut scenarios);
     social::append(&mut scenarios);
+    // b1203: the linked accounts' card without a list: the first read under way, then why (a server without them, a
+    // refused credential, Orbiters' refusal, no answer: Try again).
+    let links_base = scenarios.iter().find(|s| s.name == "settings-vrchat-links").map(|s| s.snapshot.clone()).expect("settings-vrchat-links");
+    for (name, unread) in [
+        ("settings-vrchat-links-reading", None),
+        ("settings-vrchat-links-not-offered", Some(crate::parts::vrchat_link::Unread::NotOffered)),
+        ("settings-vrchat-links-signed-out", Some(crate::parts::vrchat_link::Unread::SignedOut)),
+        ("settings-vrchat-links-refused", Some(crate::parts::vrchat_link::Unread::Refused { message: "Made-up refusal from the server.".into() })),
+        ("settings-vrchat-links-unreachable", Some(crate::parts::vrchat_link::Unread::Unreachable)),
+    ] {
+        let mut snapshot = links_base.clone();
+        snapshot.vrchat_link = crate::parts::vrchat_link::Status { read: false, open: true, unread, ..Default::default() };
+        scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
+    // b1203: Settings › VRChat account when its form cannot be offered (it always shows now): not signed in to Orbiters,
+    // Orbiters said no, its answer not known yet. Home's card in the same states: launcher-vrchat-sign-in-* (launcher.rs).
+    let signed_in = scenarios.iter().find(|s| s.name == "settings").map(|s| s.snapshot.clone()).expect("settings");
+    for (name, account, refused) in [
+        ("settings-vrchat-orbiters-first", crate::state::AccountState::SignedOut, false),
+        ("settings-vrchat-not-open", signed_in.account.state.clone(), true),
+        ("settings-vrchat-checking", signed_in.account.state.clone(), false),
+    ] {
+        let mut snapshot = with_account(&signed_in, account, None);
+        (snapshot.vrchat_login.allowed, snapshot.vrchat_login.refused, snapshot.vrchat_login.user) = (false, refused, None);
+        scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
     // REQUEST20 4: Previous instances' Invite me answered: sent from the person's own VRChat account, the instance closed,
     // full, VRChat's pace, its session expired (Connect VRChat), and Orbiters' account unable without one (Connect VRChat).
     for name in INVITE_SHOTS {

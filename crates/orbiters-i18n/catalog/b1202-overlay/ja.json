@@ -1,4 +1,5 @@
 {
+  "Choose a picture to send": "送る画像を選択",
   "For VRChat Plus members, with an invite or an invite request.": "VRChat Plus会員向け。招待または招待リクエストに添付できます。",
   "Join a picture": "画像を添付",
   "Join an instance to invite them": "招待するにはインスタンスに入ってください",
@@ -8,6 +9,8 @@
   "No friend online right now: message N4N0, or see where people were": "今オンラインのフレンドはいません。N4N0にメッセージを送るか、みんながいた場所を見られます",
   "Nothing yet. Boop them, or write a message below: it goes with an invite request, or an invite into your instance.": "まだ何もありません。Boopするか、下にメッセージを書いてください。招待リクエストか、あなたのインスタンスへの招待と一緒に送られます。",
   "One of your pictures goes with the invite or the request.": "あなたの画像を1枚、招待またはリクエストに添付します。",
+  "Only a picture can go with an invite: choose one of your pictures.": "招待に添付できるのは画像だけです。あなたの画像から選んでください。",
+  "Press a message to copy it, or report it to Orbiters.": "メッセージを押すと、コピーやOrbitersへの報告ができます。",
   "Press someone on the left, then write at the foot.": "左の人を押して、下に書いてください。",
   "Sign in to VRChat in Orbiters to see your friends": "フレンドを表示するにはOrbitersでVRChatにサインインしてください",
   "Sign in to VRChat in Orbiters to see your friends here.": "ここにフレンドを表示するにはOrbitersでVRChatにサインインしてください。",

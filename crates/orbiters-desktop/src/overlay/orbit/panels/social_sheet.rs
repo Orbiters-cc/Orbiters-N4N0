@@ -100,6 +100,90 @@ pub struct SocialLine {
     pub words: String,
     pub quote: String,
     pub when: String,
+    /// What its report came to, under it ([`pages::message_actions`]'s words): the words, and whether it failed.
+    pub ack: Option<(String, bool)>,
+}
+
+/// A message pressed (batch 1202 round 2): a line of a friend's conversation, or a line of N4N0's (by its index), Copy and
+/// Report… offered for it over the composer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SocialSel {
+    Line(usize),
+    Answer(usize),
+}
+
+/// The report of a message, as the overlay shows it before anything is sent (the window's dialog, `pages::message_actions`):
+/// the message, the reason picked, whether its surrounding messages go too.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReportView {
+    pub text: String,
+    pub from_name: String,
+    /// Came through VRChat (Orbiters cannot act on a VRChat account; their profile's own report is VRChat's).
+    pub vrchat: bool,
+    pub reasons: Vec<(&'static str, &'static str)>,
+    pub reason: Option<usize>,
+    pub include: bool,
+    /// How many surrounding messages there are to include.
+    pub around: usize,
+}
+
+/// The message a selection names, as `pages::message_actions` reports and copies it: a friend's entry (the 80 newest shown),
+/// or an N4N0 line. `None` for what cannot be (a friend alert, a line gone).
+pub fn message_of(snap: &Snapshot, open: SocialKey, sel: SocialSel) -> Option<crate::pages::message_actions::Message> {
+    use crate::pages::message_actions::{answer_id, Message};
+    use crate::parts::social::{Party, ReportKind, ReportLine};
+    match (open, sel) {
+        (SocialKey::Person(k), SocialSel::Line(i)) => {
+            let id = person_of(snap, k)?;
+            let name = friend(snap, &id).map(|f| f.name.clone()).or_else(|| snap.social.names.get(&id).cloned()).unwrap_or_default();
+            let thread = snap.social.threads.get(&id)?;
+            let at = thread.len().saturating_sub(80) + i;
+            let e = thread.get(at)?;
+            let text_of = |e: &orbiters_core::social::Entry| match &e.kind {
+                Kind::Invite { message, .. } | Kind::Request { message, .. } => message.clone(),
+                _ => String::new(),
+            };
+            let kind = match &e.kind {
+                Kind::Invite { .. } => ReportKind::Invite,
+                Kind::Request { .. } => ReportKind::Request,
+                Kind::Boop { .. } => ReportKind::Boop,
+                Kind::Alert { .. } => return None,
+            };
+            let around = thread
+                .iter()
+                .enumerate()
+                .filter(|(n, x)| *n != at && n.abs_diff(at) <= 3 && !text_of(x).is_empty())
+                .map(|(_, x)| ReportLine { from: if x.way == Way::Out { Party::You } else { Party::Them }, text: text_of(x), at: x.at })
+                .collect();
+            Some(Message { key: e.id.clone(), kind, from: id, from_name: name, text: text_of(e), at: e.at, around, own: e.way == Way::Out })
+        }
+        (SocialKey::N4n0, SocialSel::Answer(i)) => {
+            use orbiters_n4n0::status::N4n0Who;
+            let lines = &snap.n4n0.lines;
+            let line = lines.get(i)?;
+            if !matches!(line.who, N4n0Who::You | N4n0Who::N4n0) {
+                return None;
+            }
+            let around = lines
+                .iter()
+                .enumerate()
+                .filter(|(n, l)| *n != i && n.abs_diff(i) <= 3 && matches!(l.who, N4n0Who::You | N4n0Who::N4n0))
+                .map(|(_, l)| ReportLine { from: if l.who == N4n0Who::You { Party::You } else { Party::N4n0 }, text: l.text.clone(), at: (l.at_ms / 1000) as i64 })
+                .collect();
+            Some(Message { key: answer_id(line.at_ms), kind: ReportKind::Answer, from: answer_id(line.at_ms), from_name: "N4N0".into(), text: line.text.clone(), at: (line.at_ms / 1000) as i64, around, own: line.who == N4n0Who::You })
+        }
+        _ => None,
+    }
+}
+
+/// What a report's state says under its message (the window's words), and whether it failed.
+fn ack_of(snap: &Snapshot, key: &str) -> Option<(String, bool)> {
+    use crate::parts::social::ReportState;
+    Some(match snap.social.reports.get(key)? {
+        ReportState::Sending => (tr("Reporting…").to_string(), false),
+        ReportState::Sent | ReportState::AlreadySent => (tr("Reported to Orbiters").to_string(), false),
+        ReportState::Failed(why) => (tr!("Report not sent: {why}", why = why), true),
+    })
 }
 
 /// All tools' Social tile: what is live now.
@@ -171,6 +255,15 @@ pub struct SocialFacts {
     pub attached_picture: Option<egui::TextureId>,
     /// N4N0's assistant, on or off, where N4N0 is on: its switch on N4N0's conversation (out of All tools with Ask N4N0's tile).
     pub assistant: Option<bool>,
+    /// The message pressed: Copy, and Report… where Orbiters takes reports and it is not yours or reported already.
+    pub selected: Option<SocialSel>,
+    pub can_report: bool,
+    /// N4N0's lines' reports' states, as its conversation's lines go.
+    pub answer_acks: Vec<Option<(String, bool)>>,
+    /// The report being written.
+    pub report: Option<ReportView>,
+    /// "Copied" shows for a moment.
+    pub copied: bool,
 }
 
 /// What the overlay keeps of the page between frames.
@@ -192,6 +285,10 @@ pub struct SocialState {
     pub talk_from_end: f32,
     /// The picture joined to the message (VRChat Plus): its file and name.
     pub attached: Option<(std::path::PathBuf, String)>,
+    /// The message pressed, the report being written (its reason, whether the surrounding messages go), when Copy was pressed.
+    pub selected: Option<SocialSel>,
+    pub report: Option<(Option<usize>, bool)>,
+    pub copied_at: Option<std::time::Instant>,
 }
 
 fn me(snap: &Snapshot) -> Option<&str> {
@@ -414,7 +511,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
                         Kind::Request { message, .. } => (icons::ENVELOPE_SIMPLE, tr!("{name} asked you for an invite", name = name), message.clone()),
                         Kind::Alert { text } => (icons::BELL, text.clone(), String::new()),
                     };
-                    SocialLine { out, system: matches!(e.kind, Kind::Alert { .. }), icon, words, quote, when: ago(e.at, now) }
+                    SocialLine { out, system: matches!(e.kind, Kind::Alert { .. }), icon, words, quote, when: ago(e.at, now), ack: ack_of(snap, &e.id) }
                 })
                 .collect();
             if let Some(h) = snap.social.history.as_ref().filter(|h| h.person == id) {
@@ -452,6 +549,26 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
             }
         }
     }
+    if f.open == SocialKey::N4n0 {
+        f.answer_acks = snap.n4n0.lines.iter().map(|l| ack_of(snap, &crate::pages::message_actions::answer_id(l.at_ms))).collect();
+    }
+    f.copied = state.copied_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(1600));
+    if let Some(m) = state.selected.and_then(|sel| message_of(snap, state.open, sel)) {
+        f.selected = state.selected;
+        f.can_report = crate::pages::message_actions::can_report(snap, &m);
+        if let (Some((reason, include)), true) = (state.report, f.can_report) {
+            let reasons = crate::pages::message_actions::reasons(m.kind);
+            f.report = Some(ReportView {
+                text: if m.kind == crate::parts::social::ReportKind::Boop && m.text.is_empty() { tr("A boop").to_string() } else { m.text.clone() },
+                from_name: m.from_name.clone(),
+                vrchat: m.kind.vrchat(),
+                reason: reason.filter(|r| *r < reasons.len()),
+                reasons,
+                include: include && !m.around.is_empty(),
+                around: m.around.len(),
+            });
+        }
+    }
     f
 }
 
@@ -479,8 +596,8 @@ pub fn talk_bottom(f: &SocialFacts) -> f32 {
         LIST_BOTTOM
     } else if f.keys {
         KEYS_TOP - 10.0
-    } else if f.attached.is_some() {
-        // Its chip over the composer.
+    } else if f.attached.is_some() || f.selected.is_some() {
+        // A picture's chip, or a message's Copy and Report…, over the composer.
         ATTACHED_TOP - 8.0
     } else {
         TALK_BOTTOM
@@ -504,6 +621,25 @@ fn line_height(l: &SocialLine) -> f32 {
     } else {
         58.0 + 26.0
     }
+}
+
+/// Where each line's bubble lies, `offset` scrolled (none for a friend alert): what a press selects and what is drawn.
+fn bubble_rects(f: &SocialFacts, offset: f32) -> Vec<Option<Rect>> {
+    let most = (TALK_R - PANE_X) * 0.78;
+    let mut y = TALK_TOP + 8.0 - offset;
+    f.lines
+        .iter()
+        .map(|l| {
+            let h = line_height(l);
+            let top = y;
+            y += h;
+            (!l.system).then(|| {
+                let wide = measure(&l.words, &look::font(15.5, weight::MEDIUM)).max(if l.quote.trim().is_empty() { 0.0 } else { measure(&format!("“{}”", l.quote.trim()), &look::font(14.0, weight::MEDIUM)) });
+                let bw = (wide + 58.0).min(most).max(120.0);
+                r(if l.out { TALK_R - bw } else { PANE_X }, top, bw, h - 26.0)
+            })
+        })
+        .collect()
 }
 
 const VISIT_H: f32 = 52.0;
@@ -694,6 +830,73 @@ fn composer_rects(f: &SocialFacts) -> (Option<[Rect; 3]>, Rect, Rect, Rect) {
     (kind, field, mic, send)
 }
 
+/// The row of the message pressed, at the composer's right over it: Copy, Report…, and its ×.
+fn act_rects() -> (Rect, Rect, Rect) {
+    let close = r(PANE_R - BUTTON_H, ATTACHED_TOP + 1.0, BUTTON_H, BUTTON_H);
+    let report = r(close.left() - 8.0 - 140.0, ATTACHED_TOP + 1.0, 140.0, BUTTON_H);
+    let copy = r(report.left() - 8.0 - 120.0, ATTACHED_TOP + 1.0, 120.0, BUTTON_H);
+    (copy, report, close)
+}
+
+const REPORT_REASONS_TOP: f32 = 214.0;
+
+/// The report's parts: its reasons three a row, Include the surrounding messages, Cancel and Send report.
+fn report_items(view: &ReportView) -> Vec<Item> {
+    let mut out = Vec::new();
+    let w = ((PANE_R - PANE_X) - 2.0 * 8.0) / 3.0;
+    for (i, _) in view.reasons.iter().enumerate() {
+        let (row, col) = ((i / 3) as f32, (i % 3) as f32);
+        out.push(Item { action: Action::SocialReason(i), rect: r(PANE_X + col * (w + 8.0), REPORT_REASONS_TOP + row * (BUTTON_H + 8.0), w, BUTTON_H), look: Look::SocialReasonPill(i) });
+    }
+    if view.around > 0 {
+        out.push(Item { action: Action::SocialInclude, rect: r(PANE_X, REPORT_REASONS_TOP + 2.0 * (BUTTON_H + 8.0) + 6.0, PANE_R - PANE_X, BUTTON_H), look: Look::SocialIncludeToggle });
+    }
+    let y = BAR_TOP + (BAR_H - BUTTON_H) / 2.0;
+    out.push(Item { action: if view.reason.is_some() { Action::SocialReportSend } else { Action::Idle }, rect: r(PANE_R - 200.0, y, 200.0, BUTTON_H), look: Look::SocialReportButton(true) });
+    out.push(Item { action: Action::SocialReportCancel, rect: r(PANE_R - 200.0 - 10.0 - 150.0, y, 150.0, BUTTON_H), look: Look::SocialReportButton(false) });
+    out
+}
+
+/// The report's page under its items: what is sent, said plainly.
+fn draw_report(p: &Painter, view: &ReportView) {
+    let font = look::font(20.0, weight::BOLD);
+    p.text(pos2(PANE_X, TALK_TOP + 12.0), Align2::LEFT_CENTER, tr("Report this message"), font, look::label());
+    let sub = if view.vrchat { tr("To Orbiters' trust and safety team") } else { tr("Feedback on N4N0's assistant, to Orbiters' team") };
+    let font = look::font(13.5, weight::MEDIUM);
+    p.text(pos2(PANE_X, TALK_TOP + 34.0), Align2::LEFT_CENTER, fit(p, sub, &font, PANE_R - PANE_X), font, look::muted());
+    let caption = |y: f32, words: &str| {
+        let font = look::font(13.0, weight::BOLD);
+        p.text(pos2(PANE_X, y), Align2::LEFT_CENTER, words.to_uppercase(), font, look::muted());
+    };
+    caption(TALK_TOP + 62.0, tr("The message"));
+    let quote = r(PANE_X, TALK_TOP + 72.0, PANE_R - PANE_X, 52.0);
+    p.rect_filled(quote, look::radius(12.0), look::TILE);
+    let mut job = egui::text::LayoutJob::simple(format!("{} · {}", view.from_name, view.text), look::font(14.5, weight::MEDIUM), look::label(), quote.width() - 24.0);
+    job.wrap.max_rows = 2;
+    p.galley(quote.min + vec2(12.0, 8.0), p.layout_job(job), look::label());
+    caption(REPORT_REASONS_TOP - 12.0, tr("Why"));
+    // What goes, and what Orbiters can do with it.
+    let mut y = REPORT_REASONS_TOP + 2.0 * (BUTTON_H + 8.0) + if view.around > 0 { BUTTON_H + 16.0 } else { 6.0 };
+    let note = |y: f32, words: &str, colour: Color32| -> f32 {
+        let mut job = egui::text::LayoutJob::simple(words.to_string(), look::font(12.5, weight::MEDIUM), colour, PANE_R - PANE_X);
+        job.wrap.max_rows = 3;
+        let g = p.layout_job(job);
+        let h = g.size().y;
+        p.galley(pos2(PANE_X, y), g, colour);
+        y + h + 6.0
+    };
+    if view.vrchat {
+        y = note(y, tr("This came through VRChat: Orbiters cannot act on a VRChat account. Your report still helps keep Orbiters safe. To report the account itself, use Report on their profile in VRChat or on VRChat's website."), look::muted());
+    }
+    let sent = if view.include {
+        tr("Sent to Orbiters: the message, who sent it and when, the surrounding messages above, the reason and your note, with your Orbiters account. Nothing else.")
+    } else {
+        tr("Sent to Orbiters: the message, who sent it and when, the reason and your note, with your Orbiters account. Nothing else.")
+    };
+    y = note(y, sent, look::muted());
+    note(y, tr("By sending, you confirm this report is accurate and made in good faith."), theme::fg_4());
+}
+
 /// The chip of the picture joined: its thumbnail, its name, its ×; a press takes it off.
 fn attached_rect() -> Rect {
     r(PANE_X + 8.0, ATTACHED_TOP, 300.0, 46.0)
@@ -748,6 +951,26 @@ pub fn items(facts: &Facts) -> Vec<Item> {
                 out.push(Item { action: Action::SocialPick(SocialKey::Person(*key)), rect, look: Look::SocialPerson(i) });
             }
         }
+    }
+    // The report being written takes the conversation's place: its reasons, the surrounding messages, Send report and Cancel.
+    if let Some(view) = &f.report {
+        out.extend(report_items(view));
+        return out;
+    }
+    // A press on a bubble selects it (Copy, Report… over the composer); a drag still scrolls.
+    if matches!(f.open, SocialKey::Person(_)) && f.friend && !f.instances {
+        let offset = talk_offset(facts);
+        for (n, b) in bubble_rects(f, offset).into_iter().enumerate() {
+            if let Some(rect) = b.and_then(|b| shown_in(b, talk_view(f))) {
+                out.push(Item { action: Action::SocialSelect(SocialSel::Line(n)), rect, look: Look::SocialBubble(n) });
+            }
+        }
+    }
+    if f.selected.is_some() && !f.keys {
+        let (copy, report, close) = act_rects();
+        out.push(Item { action: Action::SocialCopy, rect: copy, look: Look::SocialAct(0) });
+        out.push(Item { action: if f.can_report { Action::SocialReport } else { Action::Idle }, rect: report, look: Look::SocialAct(1) });
+        out.push(Item { action: Action::SocialDeselect, rect: close, look: Look::SocialAct(2) });
     }
     if composer(f) {
         let (kind, field, mic, send) = composer_rects(f);
@@ -828,6 +1051,10 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
     p.text(pos2(x, HEAD_TOP + 15.0), Align2::LEFT_CENTER, fit(p, name, &font, end - x), font, look::label());
     let font = look::font(14.5, weight::MEDIUM);
     p.text(pos2(x, HEAD_TOP + 39.0), Align2::LEFT_CENTER, fit(p, line, &font, end - x), font, look::muted());
+    if let Some(report) = &f.report {
+        draw_report(p, report);
+        return;
+    }
     let view = talk_view(f);
     let clip = p.with_clip_rect(view);
     let offset = talk_offset(facts);
@@ -836,7 +1063,9 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         p.rect_filled(bar, look::radius(BAR_H / 2.0), look::TILE);
         // What the last send came to, Sending…, Listening…, and how much more fits.
         let font = look::font(13.5, weight::SEMIBOLD);
-        let (words, colour) = if let Some((ok, words)) = &f.said {
+        let (words, colour) = if f.copied {
+            (tr("Copied").to_string(), theme::OK)
+        } else if let Some((ok, words)) = &f.said {
             (words.clone(), if *ok { theme::OK } else { theme::WARN })
         } else if f.busy {
             (tr("Sending…").to_string(), look::accent())
@@ -911,7 +1140,8 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
     // Oldest at the top, newest at the foot: the list starts at its foot ([`talk_max`]).
     let mut y = TALK_TOP + 8.0 - offset;
     let most = (TALK_R - PANE_X) * 0.78;
-    for l in &f.lines {
+    let rects = bubble_rects(f, offset);
+    for (n, l) in f.lines.iter().enumerate() {
         let h = line_height(l);
         if y + h < TALK_TOP || y > view.bottom() {
             y += h;
@@ -928,21 +1158,25 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         let quote_font = look::font(14.0, weight::MEDIUM);
         let words = fit(p, &l.words, &words_font, most - 58.0);
         let quote = (!l.quote.trim().is_empty()).then(|| fit(p, &format!("“{}”", l.quote.trim()), &quote_font, most - 58.0));
-        let wide = p.layout_no_wrap(words.clone(), words_font.clone(), look::label()).size().x.max(quote.as_ref().map_or(0.0, |q| p.layout_no_wrap(q.clone(), quote_font.clone(), look::muted()).size().x));
-        let bw = (wide + 58.0).min(most).max(120.0);
-        let bh = h - 26.0;
-        let left = if l.out { TALK_R - bw } else { PANE_X };
-        let b = r(left, y, bw, bh);
+        let Some(b) = rects.get(n).copied().flatten() else { y += h; continue };
         clip.rect_filled(b, look::radius(16.0), if l.out { theme::alpha(look::accent(), 0.22) } else { look::TILE });
+        if f.selected == Some(SocialSel::Line(n)) {
+            clip.rect_stroke(b, look::radius(16.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
+        }
         widgets::icon(&clip, pos2(b.left() + 21.0, b.top() + 20.0), l.icon, 16.0, if l.out { look::accent() } else { look::muted() });
         clip.text(pos2(b.left() + 40.0, b.top() + 20.0), Align2::LEFT_CENTER, words, words_font, look::label());
         if let Some(q) = quote {
             clip.text(pos2(b.left() + 40.0, b.top() + 40.0), Align2::LEFT_CENTER, q, quote_font, look::muted());
         }
         // Its time under it, at its side (as the window's Social has it).
+        // Its time under it, and what its report came to (the window's words).
         let when_font = look::font(12.0, weight::MEDIUM);
         let (at, align) = if l.out { (pos2(b.right() - 6.0, b.bottom() + 11.0), Align2::RIGHT_CENTER) } else { (pos2(b.left() + 6.0, b.bottom() + 11.0), Align2::LEFT_CENTER) };
-        clip.text(at, align, l.when.clone(), when_font, look::muted());
+        let (words, colour) = match &l.ack {
+            Some((ack, warn)) => (format!("{} · {ack}", l.when), if *warn { theme::WARN } else { look::muted() }),
+            None => (l.when.clone(), look::muted()),
+        };
+        clip.text(at, align, fit(p, &words, &when_font, most), when_font, colour);
         y += h;
     }
 }
@@ -1104,6 +1338,65 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             p.text(pos2(thumb.right() + 10.0, rect.center().y), Align2::LEFT_CENTER, fit(p, &name, &font, rect.width() - thumb.width() - 60.0), font, look::label());
             widgets::icon(p, pos2(rect.right() - 22.0, rect.center().y), icons::X, 16.0, look::label());
         }
+        // A bubble's press area: drawn with its bubble.
+        Look::SocialBubble(_) => {}
+        Look::SocialAct(which) => {
+            let rect = item.rect;
+            p.rect_filled(rect, look::radius(rect.height() / 2.0), if idle { look::TILE } else { fill(false) });
+            let ink = if idle { theme::alpha(look::muted(), 0.45) } else if which == 1 { theme::WARN } else { look::label() };
+            let (icon, words) = match which {
+                0 if f.copied => (icons::CHECK, tr("Copied")),
+                0 => (icons::COPY, tr("Copy")),
+                1 => (icons::SHIELD_WARNING, tr("Report…")),
+                _ => (icons::X, ""),
+            };
+            if words.is_empty() {
+                widgets::icon(p, rect.center(), icon, 18.0, ink);
+                return;
+            }
+            let font = look::font(14.0, weight::SEMIBOLD);
+            let words = fit(p, words, &font, rect.width() - 44.0);
+            let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
+            let start = rect.center().x - (wide + 24.0) / 2.0;
+            widgets::icon(p, pos2(start + 8.0, rect.center().y), icon, 16.0, ink);
+            p.text(pos2(start + 24.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+        }
+        Look::SocialReasonPill(i) => {
+            let Some(view) = &f.report else { return };
+            let rect = item.rect;
+            let on = view.reason == Some(i);
+            p.rect_filled(rect, look::radius(rect.height() / 2.0), if on { theme::alpha(theme::WARN, 0.28) } else { fill(false) });
+            if on {
+                p.rect_stroke(rect, look::radius(rect.height() / 2.0), Stroke::new(2.0, theme::WARN), egui::StrokeKind::Inside);
+            }
+            let font = look::font(14.5, weight::SEMIBOLD);
+            let words = view.reasons.get(i).map_or("", |r| r.1);
+            p.text(rect.center(), Align2::CENTER_CENTER, fit(p, words, &font, rect.width() - 20.0), font, look::label());
+        }
+        Look::SocialIncludeToggle => {
+            let Some(view) = &f.report else { return };
+            let rect = item.rect;
+            p.rect_filled(rect, look::radius(12.0), fill(false));
+            let c = pos2(rect.left() + 24.0, rect.center().y);
+            p.rect_filled(Rect::from_center_size(c, vec2(22.0, 22.0)), look::radius(6.0), if view.include { look::accent() } else { look::TILE_DOWN });
+            if view.include {
+                widgets::icon(p, c, icons::CHECK, 16.0, look::on_accent());
+            }
+            let font = look::font(15.0, weight::SEMIBOLD);
+            p.text(pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("Include the surrounding messages"), &font, rect.width() - 60.0), font, look::label());
+        }
+        Look::SocialReportButton(send) => {
+            let rect = item.rect;
+            let (fill_c, ink) = match (send, idle) {
+                (true, true) => (look::TILE_HOVER, theme::alpha(look::muted(), 0.6)),
+                (true, false) => (if hovered || pressed { theme::mix(theme::WARN, Color32::WHITE, 0.12) } else { theme::WARN }, Color32::BLACK),
+                (false, _) => (fill(false), look::label()),
+            };
+            p.rect_filled(rect, look::radius(rect.height() / 2.0), fill_c);
+            let words = if send { tr("Send report") } else { tr("Cancel") };
+            let font = look::font(15.0, weight::BOLD);
+            p.text(rect.center(), Align2::CENTER_CENTER, fit(p, words, &font, rect.width() - 20.0), font, ink);
+        }
         Look::SocialKeyCap(c) => {
             let rect = item.rect;
             p.rect_filled(rect, look::radius(10.0), fill(false));
@@ -1152,6 +1445,8 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::SocialAttach if !f.can_attach => (tr("Join a picture").into(), tr("For VRChat Plus members, with an invite or an invite request.").into()),
         Action::SocialAttach => (tr("Join a picture").into(), tr("One of your pictures goes with the invite or the request.").into()),
         Action::SocialDetach => (tr("Take the picture off").into(), String::new()),
+        Action::SocialSelect(_) => (tr("Copy").into(), tr("Press a message to copy it, or report it to Orbiters.").into()),
+        Action::SocialReport => (tr("Report…").into(), tr("To Orbiters' trust and safety team").into()),
         _ => return None,
     })
 }
@@ -1455,6 +1750,96 @@ mod tests {
         // Nobody online: no face, and it says so.
         let f = of(&snap(4, 0), &SocialState::default());
         assert!(f.social.tile.faces.is_empty() && f.social.tile.signed_in);
+    }
+
+    /// Round 2: a friend's message pressed offers Copy and, where Orbiters takes reports and it is theirs, Report…; the report shows the
+    /// window's reasons and sends what was confirmed (`message_actions::confirmed`); yours and an alert are never reported.
+    #[test]
+    fn a_message_pressed_is_copied_and_reported_only_where_it_can_be() {
+        use crate::parts::social::{ReportKind, ReportState};
+        let mut s = snap(3, 3);
+        let id = s.launcher.friends[1].id.clone();
+        let key = SocialKey::Person(share_sheet::person_key(&id));
+        let mut social = (*s.social).clone();
+        let entry = |n: usize, way: Way, kind: Kind| orbiters_core::social::Entry { id: format!("not_{n}"), at: n as i64, way, kind };
+        social.threads.insert(
+            id.clone(),
+            vec![
+                entry(0, Way::In, Kind::Request { message: "Can I join?".into(), photo: None }),
+                entry(1, Way::Out, Kind::Invite { world: "W".into(), location: String::new(), message: "Sure".into(), photo: None }),
+                entry(2, Way::In, Kind::Alert { text: "Online".into() }),
+            ],
+        );
+        s.social.set(social.clone());
+        let at = |s: &Snapshot, sel| of(s, &SocialState { open: key, selected: Some(sel), ..Default::default() });
+        // Reports not open: Copy only.
+        let f = at(&s, SocialSel::Line(0));
+        assert!(f.social.selected.is_some() && !f.social.can_report);
+        assert!(items(&f).iter().any(|i| i.action == Action::SocialCopy) && !items(&f).iter().any(|i| i.action == Action::SocialReport));
+        social.reports_open = Some(true);
+        s.social.set(social.clone());
+        let f = at(&s, SocialSel::Line(0));
+        assert!(f.social.can_report, "theirs, reports open");
+        assert!(items(&f).iter().any(|i| i.action == Action::SocialReport));
+        assert!(!at(&s, SocialSel::Line(1)).social.can_report, "yours: copied, never reported");
+        assert!(at(&s, SocialSel::Line(2)).social.selected.is_none(), "an alert is no message");
+        let m = message_of(&s, key, SocialSel::Line(0)).unwrap();
+        assert_eq!((m.kind, m.key.as_str(), m.text.as_str(), m.around.len()), (ReportKind::Request, "not_0", "Can I join?", 1));
+        // The report: the window's reasons, Send only with one picked, Include only with messages around.
+        let f = of(&s, &SocialState { open: key, selected: Some(SocialSel::Line(0)), report: Some((None, false)), ..Default::default() });
+        let view = f.social.report.clone().expect("the report");
+        assert_eq!(view.reasons, crate::pages::message_actions::reasons(ReportKind::Request));
+        assert!(view.vrchat);
+        let laid = items(&f);
+        assert!(laid.iter().any(|i| i.look == Look::SocialReportButton(true) && i.action == Action::Idle), "no reason yet");
+        assert!(laid.iter().any(|i| i.action == Action::SocialInclude));
+        assert!(!laid.iter().any(|i| i.look == Look::SocialField), "the report takes the composer's place");
+        let f = of(&s, &SocialState { open: key, selected: Some(SocialSel::Line(0)), report: Some((Some(1), true)), ..Default::default() });
+        assert!(items(&f).iter().any(|i| i.action == Action::SocialReportSend));
+        let sent = crate::pages::message_actions::confirmed(&m, view.reasons[1].0, "", true);
+        assert_eq!((sent.reason.as_str(), sent.context.len()), (view.reasons[1].0, 1));
+        // Reported: said under the bubble, and not offered again.
+        social.reports.insert("not_0".into(), ReportState::Sent);
+        s.social.set(social);
+        let f = at(&s, SocialSel::Line(0));
+        assert!(!f.social.can_report);
+        assert_eq!(f.social.lines[0].ack.as_ref().map(|a| a.1), Some(false));
+    }
+
+    /// An answer of N4N0's is reported as feedback on the assistant; the person's own line is copied only.
+    #[test]
+    fn n4n0_s_answers_are_reported_as_feedback() {
+        use orbiters_n4n0::status::{N4n0Line, N4n0Who};
+        let mut s = snap(1, 1);
+        let line = |who, text: &str, at_ms| N4n0Line { who, text: text.into(), at_ms, streaming: false, refs: Vec::new() };
+        s.n4n0.lines.set(vec![line(N4n0Who::You, "who's online?", 1000), line(N4n0Who::N4n0, "Friend 00 is.", 2000)]);
+        let mut social = (*s.social).clone();
+        social.reports_open = Some(true);
+        s.social.set(social);
+        let m = message_of(&s, SocialKey::N4n0, SocialSel::Answer(1)).unwrap();
+        assert_eq!((m.kind, m.key.as_str(), m.own), (crate::parts::social::ReportKind::Answer, "answer-2000", false));
+        assert!(of(&s, &SocialState { selected: Some(SocialSel::Answer(1)), ..Default::default() }).social.can_report);
+        assert!(!of(&s, &SocialState { selected: Some(SocialSel::Answer(0)), ..Default::default() }).social.can_report);
+        assert!(!of(&s, &SocialState { selected: Some(SocialSel::Answer(0)), report: Some((None, false)), ..Default::default() }).social.report.is_some());
+    }
+
+    /// A picture goes with VRChat Plus only: the button is offered to a friend's conversation, and lit for a Plus account.
+    #[test]
+    fn a_picture_needs_vrchat_plus() {
+        let mut s = snap(2, 2);
+        let key = SocialKey::Person(share_sheet::person_key(&s.launcher.friends[0].id));
+        let f = of(&s, &SocialState { open: key, ..Default::default() });
+        assert!(!f.social.can_attach);
+        assert!(items(&f).iter().any(|i| i.look == Look::SocialAttach && i.action == Action::SocialAttach), "pressed, it says why");
+        let mut l = (*s.launcher).clone();
+        let mut me = Friend { id: ME.into(), name: "Me".into(), ..Default::default() };
+        me.look.supporter = true;
+        l.me = Some(me);
+        s.launcher.set(l);
+        assert!(of(&s, &SocialState { open: key, ..Default::default() }).social.can_attach);
+        // With one joined, Send goes with no words.
+        let f = of(&s, &SocialState { open: key, attached: Some(("C:/x.png".into(), "x".into())), ..Default::default() });
+        assert!(items(&f).iter().any(|i| i.action == Action::SocialSend));
     }
 
     #[test]

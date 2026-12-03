@@ -22,5 +22,22 @@
   "Update My Avatar and Toolkit": "My AvatarとToolkitを更新",
   "Confirm updating {asset} in Unity": "Unityで{asset}の更新を確認",
   "Upload the avatar again from the VRChat SDK panel": "VRChat SDKのパネルからアバターをもう一度アップロード",
-  "Look for projects and package updates again": "プロジェクトとパッケージの更新をもう一度探す"
+  "Look for projects and package updates again": "プロジェクトとパッケージの更新をもう一度探す",
+  "Unity's question was not answered": "Unityの確認にまだ答えていません",
+  "Unity's question to update {asset} has not been answered. It may be hidden behind Unity's window, or lost when Unity reloaded its scripts. Ask again, or press Update on {asset} in My Avatar yourself: this page notices it.": "{asset}を更新するUnityの確認にまだ答えていません。Unityのウィンドウの後ろに隠れているか、Unityがスクリプトを再読み込みしたときに消えた可能性があります。もう一度確認するか、My Avatarで{asset}の「更新」を自分で押してください。このページが気づきます。",
+  "Unity's question to add N4N0 has not been answered. It may be hidden behind Unity's window, or lost when Unity reloaded its scripts. Ask again, or add N4N0 from My Avatar's gallery in Unity yourself: this page notices it.": "N4N0を追加するUnityの確認にまだ答えていません。Unityのウィンドウの後ろに隠れているか、Unityがスクリプトを再読み込みしたときに消えた可能性があります。もう一度確認するか、UnityのMy AvatarのギャラリーからN4N0を自分で追加してください。このページが気づきます。",
+  "My Avatar asks something in Unity: {question} Answer it on the avatar's My Avatar panel.": "My AvatarがUnityで確認しています：{question} アバターのMy Avatarパネルで答えてください。",
+  "{step} This page follows along.": "{step} このページは進行に合わせて表示されます。",
+  "Unity said yes: My Avatar is working on it. This page follows along.": "Unityで承認されました。My Avatarが作業中です。このページは進行に合わせて表示されます。",
+  "My Avatar is updating {asset} in Unity": "My AvatarがUnityで{asset}を更新しています",
+  "My Avatar is adding N4N0 in Unity": "My AvatarがUnityでN4N0を追加しています",
+  "Upload the avatar again from the VRChat SDK panel in Unity (VRChat SDK menu, Show Control Panel).": "UnityのVRChat SDKパネル（VRChat SDKメニューのShow Control Panel）からアバターをもう一度アップロードしてください。",
+  "Upload the avatar from the VRChat SDK panel in Unity (VRChat SDK menu, Show Control Panel), then wear it in VRChat to capture.": "UnityのVRChat SDKパネル（VRChat SDKメニューのShow Control Panel）からアバターをアップロードし、VRChatで着用してキャプチャしてください。",
+  "The request was taken back": "依頼は取り下げられました",
+  "Unity will not ask it any more; nothing was changed by it.": "Unityはもう確認しません。この依頼では何も変更されていません。",
+  "Show Unity": "Unityを表示",
+  "Ask again": "もう一度確認",
+  "Takes the unanswered question back and asks Unity again, in a new window": "答えのない確認を取り下げ、新しいウィンドウでUnityにもう一度確認します",
+  "Taken back: Unity will not ask it.": "取り下げました。Unityは確認しません。",
+  "Unity already started it: it finishes there, and this page follows along.": "Unityですでに始まっています。そちらで完了し、このページは進行に合わせて表示されます。"
 }

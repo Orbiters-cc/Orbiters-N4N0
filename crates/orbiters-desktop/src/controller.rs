@@ -247,6 +247,8 @@ pub struct Controller {
     explorer: Mutex<explorer::ExplorerState>,
     /// What friends share with the member, as it arrives (controller/shared_inbox.rs).
     shared_inbox: Mutex<shared_inbox::Inbox>,
+    /// Linking the VRChat account played here to the member (controller/vrchat_link.rs).
+    vrchat_link: Mutex<vrchat_link::Linker>,
     /// VRChat's frame rate per world, gathered for Orbiters (controller/performance.rs).
     performance: Mutex<performance::PerformanceRuntime>,
     /// A 3D picture under way (controller/burst.rs).
@@ -661,6 +663,7 @@ pub mod world_favorites;
 pub mod vrchat_service;
 pub mod vrchat_cache;
 pub mod quick_clean;
+pub mod vrchat_link;
 pub mod cleanable;
 pub mod move_pictures;
 pub mod quit_all;
@@ -758,6 +761,7 @@ impl Controller {
             menu_shares: Mutex::new(menu_shares::MenuShares::default()),
             explorer: Mutex::new(explorer::ExplorerState::default()),
             shared_inbox: Mutex::new(shared_inbox::Inbox::default()),
+            vrchat_link: Mutex::new(vrchat_link::Linker::default()),
             performance: Mutex::new(performance::PerformanceRuntime::default()),
             burst: Mutex::new(burst::BurstRuntime::default()),
             world_captures: Mutex::new(world_captures::WorldCapturesRuntime::default()),
@@ -866,6 +870,7 @@ impl Controller {
         shares::spawn_presence(self.clone());
         explorer::spawn(self.clone());
         shared_inbox::spawn(self.clone());
+        vrchat_link::spawn(self.clone());
         world_captures::spawn(self.clone());
         world_feedback::spawn(self.clone());
         self.friend_watch_load();

@@ -1,0 +1,3 @@
+# Linking the VRChat account played here to the Orbiters member (b1203): Home's section, its popup, Settings' list.
+crates/orbiters-desktop/src/pages/vrchat_link_card.rs
+crates/orbiters-desktop/src/controller/vrchat_link.rs

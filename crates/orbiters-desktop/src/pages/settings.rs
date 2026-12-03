@@ -42,6 +42,8 @@ pub struct State {
     mic_grid: super::mic_grid::State,
     /// "Sign out" was pressed once: it asks before signing every tool out.
     confirm_sign_out: bool,
+    /// The linked VRChat account whose Unlink waits for its second press (b1203).
+    unlinking_vrchat: Option<String>,
     /// My devices: the name as typed, what asks before it is done.
     devices: super::settings_devices::DevicesUi,
     /// Whether Windows starts the app: read when the page opens (on the visit it was read), set at once by its switch
@@ -845,10 +847,14 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
                 vrchat_account(ui, cx, &mut state.vrchat);
                 false
             });
+            place(&mut m, c, 3, super::vrchat_link_card::CARD, |ui| {
+                super::vrchat_link_card::settings_card(ui, cx, &mut state.unlinking_vrchat);
+                false
+            });
             // Absent where this computer cannot keep its keys safely or Orbiters does not offer it: nothing of it shows.
             if open_here(cx).lets(registry::Gate::Devices) {
-                place(&mut m, c, 3, mark("My devices"), |ui| {
-                    super::settings_devices::card(ui, cx, 3, &mut state.devices);
+                place(&mut m, c, 4, mark("My devices"), |ui| {
+                    super::settings_devices::card(ui, cx, 4, &mut state.devices);
                     false
                 });
             }

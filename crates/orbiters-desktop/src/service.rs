@@ -748,6 +748,7 @@ impl Service {
             ToService::FriendWatch { command } => ctl.friend_watch_command(command),
             ToService::VrchatCache { ask } => ctl.vrchat_cache(ask),
             ToService::QuickClean { ask } => ctl.quick_clean(ask),
+            ToService::VrchatLink { ask } => ctl.vrchat_link(ask),
             ToService::MovePictures { destination } => ctl.move_pictures(destination),
             ToService::QuitEverything => ctl.quit_everything(),
             ToService::CancelQuit => ctl.cancel_quit(),

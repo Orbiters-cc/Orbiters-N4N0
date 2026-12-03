@@ -209,6 +209,8 @@ pub trait Backend: Send + Sync {
     fn vrchat_cache(&self, _ask: controller::vrchat_cache::Ask) {}
     /// Quick clean: measured, cleaned at the second press, a capture kept (Home, All tools: controller/quick_clean.rs).
     fn quick_clean(&self, _ask: crate::parts::quick_clean::Ask) {}
+    /// Linking VRChat accounts: Yes, Not now, Don't ask again, Confirm, Unlink, Primary (controller/vrchat_link.rs).
+    fn vrchat_link(&self, _ask: crate::parts::vrchat_link::Ask) {}
     /// VRChat's pictures moved to `destination` (controller/move_pictures.rs).
     fn move_pictures(&self, _destination: std::path::PathBuf) {}
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR (controller/quit_all.rs).
@@ -545,6 +547,9 @@ impl Backend for Remote {
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.0.send(&ToService::QuickClean { ask });
     }
+    fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
+        self.0.send(&ToService::VrchatLink { ask });
+    }
     fn move_pictures(&self, destination: std::path::PathBuf) {
         self.0.send(&ToService::MovePictures { destination });
     }
@@ -822,6 +827,9 @@ impl Backend for Local {
     }
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.ctl.quick_clean(ask);
+    }
+    fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
+        self.ctl.vrchat_link(ask);
     }
     fn move_pictures(&self, destination: std::path::PathBuf) {
         self.ctl.move_pictures(destination);

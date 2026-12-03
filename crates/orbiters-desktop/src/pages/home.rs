@@ -546,6 +546,8 @@ fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, idle: &str, copied: Option<&str>,
     super::launcher::hero(ui, cx, launcher, 1);
     super::launcher::options_dialog(ui, cx, launcher);
     super::launcher::mine_card(ui, cx, launcher, 3);
+    // The VRChat account played here, not linked to the member yet (b1203): Yes links it at once.
+    super::vrchat_link_card::card(ui, cx, 2);
 
     // Until a VRChat on the network is connected, the first thing to do: most of what follows goes through it.
     if !orbiters_core::osc::VRCHAT_RUNS_HERE && !matches!(cx.snap.lan.link, crate::state::LanLink::Connected | crate::state::LanLink::Off) {

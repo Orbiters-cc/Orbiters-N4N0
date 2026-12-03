@@ -473,6 +473,10 @@ impl App {
                     self.ctl.patch_settings(serde_json::json!({ "diagnostics": { "told": true, "enabled": enabled } }));
                 }
             }
+            // The VRChat account played here, once per account (b1203): after the notices, never over them.
+            if told && diagnostics_told {
+                pages::vrchat_link_card::popup(ui, &self.ctl, &snap.vrchat_link, page_rect);
+            }
         }
         let strip = self.title_bar(ui, &snap, title);
         // N4N0's bar in the strip, on every page, and the chat it grows into over the page (REQUEST21 3).

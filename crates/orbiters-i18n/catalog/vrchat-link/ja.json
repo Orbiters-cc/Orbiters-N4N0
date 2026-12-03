@@ -46,5 +46,10 @@
   "Asking Orbiters whether your account can sign in to VRChat here…": "このアカウントでここから VRChat にサインインできるか Orbiters に確認しています…",
   "Sign in to Orbiters first, then to VRChat here.": "まず Orbiters に、次にここで VRChat にサインインしてください。",
   "Finish signing in to Orbiters in your browser.": "ブラウザで Orbiters へのサインインを完了してください。",
-  "VRChat sign-in is not open to your Orbiters account yet.": "VRChat サインインはまだあなたの Orbiters アカウントに開放されていません。"
+  "VRChat sign-in is not open to your Orbiters account yet.": "VRChat サインインはまだあなたの Orbiters アカウントに開放されていません。",
+  "Linked VRChat accounts aren't available on this Orbiters server yet. This card updates by itself once they are.": "この Orbiters サーバーではリンク済み VRChat アカウントはまだ使えません。使えるようになると、このカードは自動的に更新されます。",
+  "Orbiters no longer accepts this sign-in. Sign in to Orbiters again to see your linked accounts.": "Orbiters はこのサインインをもう受け付けていません。リンク済みアカウントを見るには、もう一度 Orbiters にサインインしてください。",
+  "Orbiters refused to show your linked accounts: {reason}": "Orbiters はリンク済みアカウントの表示を拒否しました: {reason}",
+  "Orbiters could not be reached. Your linked accounts show here once it answers.": "Orbiters に接続できませんでした。応答があり次第、リンク済みアカウントがここに表示されます。",
+  "Try again": "もう一度試す"
 }

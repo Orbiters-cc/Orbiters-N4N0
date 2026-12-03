@@ -46,5 +46,10 @@
   "Asking Orbiters whether your account can sign in to VRChat here…": "Perguntando ao Orbiters se sua conta pode entrar no VRChat aqui…",
   "Sign in to Orbiters first, then to VRChat here.": "Entre primeiro no Orbiters e depois no VRChat aqui.",
   "Finish signing in to Orbiters in your browser.": "Termine de entrar no Orbiters no seu navegador.",
-  "VRChat sign-in is not open to your Orbiters account yet.": "O login do VRChat ainda não foi liberado para sua conta Orbiters."
+  "VRChat sign-in is not open to your Orbiters account yet.": "O login do VRChat ainda não foi liberado para sua conta Orbiters.",
+  "Linked VRChat accounts aren't available on this Orbiters server yet. This card updates by itself once they are.": "As contas do VRChat vinculadas ainda não estão disponíveis neste servidor Orbiters. Este cartão se atualiza sozinho assim que estiverem.",
+  "Orbiters no longer accepts this sign-in. Sign in to Orbiters again to see your linked accounts.": "O Orbiters não aceita mais este login. Entre no Orbiters de novo para ver suas contas vinculadas.",
+  "Orbiters refused to show your linked accounts: {reason}": "O Orbiters recusou mostrar suas contas vinculadas: {reason}",
+  "Orbiters could not be reached. Your linked accounts show here once it answers.": "Não foi possível falar com o Orbiters. Suas contas vinculadas aparecem aqui assim que ele responder.",
+  "Try again": "Tentar de novo"
 }

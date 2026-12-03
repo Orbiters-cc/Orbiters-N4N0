@@ -20,6 +20,8 @@ struct Recorder {
     worker: Mutex<Option<Vec<String>>>,
     /// Orbiters sign-ins asked for (each opens the browser in the app).
     sign_ins: Mutex<u32>,
+    /// What the linked accounts' card asked (b1203).
+    links: Mutex<Vec<crate::parts::vrchat_link::Ask>>,
 }
 
 impl Backend for Recorder {
@@ -52,6 +54,9 @@ impl Backend for Recorder {
     fn send_to_mixer(&self, _dir: PathBuf, _title: String) {}
     fn sign_in(&self) {
         *self.sign_ins.lock().unwrap() += 1;
+    }
+    fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
+        self.links.lock().unwrap().push(ask);
     }
     fn reopen_sign_in(&self) {}
     fn cancel_sign_in(&self) {}
@@ -1256,5 +1261,38 @@ fn the_vrchat_account_card_says_what_stands_in_the_way_and_never_hides() {
 
     let (h, _) = case(AccountState::SignedIn { username: "TestMember".into() }, true, false);
     assert!(form(&h), "allowed: the VRChat form, in this app");
+}
+
+/// b1203: the linked accounts' card never stays on "Reading your linked accounts…" once a read failed: each outcome has
+/// its own line, and Try again where pressing can help (not reached, refused).
+#[test]
+fn the_linked_accounts_card_says_why_it_has_no_list() {
+    use crate::pages::vrchat_link_card as card;
+    use crate::parts::vrchat_link::Unread;
+    orbiters_ui::widgets::watch_controls();
+    let case = |unread: Option<Unread>| {
+        let mut h = Harness::new();
+        h.snap.vrchat_link = crate::parts::vrchat_link::Status { read: false, unread, ..Default::default() };
+        let texts = super::super::rest::texts(&h.open("account.vrchat-links"));
+        (h, texts)
+    };
+    let try_again = |h: &Harness| orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr(card::TRY_AGAIN));
+    let (h, texts) = case(None);
+    assert!(texts.contains(orbiters_i18n::tr(card::LOADING)) && try_again(&h).is_none(), "the first read under way: {texts}");
+    for (unread, retry) in [
+        (Unread::NotOffered, false),
+        (Unread::SignedOut, false),
+        (Unread::Refused { message: "Made-up refusal".into() }, true),
+        (Unread::Unreachable, true),
+    ] {
+        let (mut h, texts) = case(Some(unread.clone()));
+        assert!(texts.contains(&card::unread_line(&unread)), "{unread:?}: {texts}");
+        assert!(!texts.contains(orbiters_i18n::tr(card::LOADING)), "{unread:?}: no Reading… left");
+        assert_eq!(try_again(&h).is_some(), retry, "{unread:?}");
+        if let Some((r, _)) = try_again(&h) {
+            h.press(r.center());
+            assert_eq!(h.recorder.links.lock().unwrap().last(), Some(&crate::parts::vrchat_link::Ask::Refresh));
+        }
+    }
 }
 

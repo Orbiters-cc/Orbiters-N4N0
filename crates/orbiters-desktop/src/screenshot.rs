@@ -2526,6 +2526,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         "projects-asset-updating-lost",
         "projects-asset-updating-working",
         "projects-asset-updating-reached",
+        "projects-n4n0-on",
         "projects-packages-check",
         "projects-busy",
         "projects-search",

@@ -573,7 +573,7 @@ pub fn repair(project: &Path, progress: &SharedProgress, cancel: &AtomicBool) ->
 #[cfg(any(windows, unix))]
 fn repair_with(project: &Path, progress: &SharedProgress, cancel: &AtomicBool, pick: impl FnOnce(&Path, u64) -> anyhow::Result<PathBuf>) -> anyhow::Result<RepairEnd> {
     anyhow::ensure!(project.is_dir(), "{}", tr!("The project's folder is missing: {path}", path = project.display()));
-    anyhow::ensure!(!crate::unity_open(project), "{}", tr("Unity has this project open. Quit its window, then choose Repair storage."));
+    anyhow::ensure!(!crate::unity_open(project), "{}", tr("Unity has this project open. Quit its window, then move its Library again."));
     let project = project.canonicalize()?;
     let _lock = project_lock(&project)?;
     let library = project.join("Library");

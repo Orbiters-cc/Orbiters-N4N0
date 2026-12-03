@@ -39,5 +39,17 @@
   "Ask again": "Demander de nouveau",
   "Takes the unanswered question back and asks Unity again, in a new window": "Reprend la question sans réponse et la repose à Unity, dans une nouvelle fenêtre",
   "Taken back: Unity will not ask it.": "Reprise : Unity ne la posera pas.",
-  "Unity already started it: it finishes there, and this page follows along.": "Unity l’a déjà commencée : elle se termine là-bas, et cette page suit."
+  "Unity already started it: it finishes there, and this page follows along.": "Unity l’a déjà commencée : elle se termine là-bas, et cette page suit.",
+  "Move to {disk}": "Déplacer vers {disk}",
+  "Move to another disk": "Déplacer vers un autre disque",
+  "Measuring the Library, to say what moving it would take: {detail}": "Mesure du Library, pour dire ce que son déplacement demanderait : {detail}",
+  "Copies the Library to {folder}, checks every file, then removes the old one. You can cancel until then.": "Copie le Library vers {folder}, vérifie chaque fichier, puis supprime l’ancien. Tu peux annuler jusque-là.",
+  "Measuring first: the disk it goes to is said once that is known.": "Mesure d’abord : le disque de destination est indiqué dès qu’il est connu.",
+  "Unity has this project open. Quit its window, then move its Library again.": "Unity a ce projet ouvert. Ferme sa fenêtre, puis déplace de nouveau son Library.",
+  "N4N0 {version} on it": "N4N0 {version} dessus",
+  "N4N0 on it": "N4N0 dessus",
+  "Update N4N0 to {version}": "Mettre à jour N4N0 en {version}",
+  "Opens the project, updates N4N0 on the avatar with My Avatar, and opens the VRChat SDK's panel to upload it again": "Ouvre le projet, met à jour N4N0 sur l’avatar avec My Avatar, et ouvre le panneau du SDK VRChat pour le téléverser à nouveau",
+  "Not known yet if it has N4N0: open the project in Unity once.": "On ne sait pas encore s’il a N4N0 : ouvre le projet dans Unity une fois.",
+  "“{button}” moves this project's generated Library to a disk with room: {size} in {files} to {folder} ({free} free there). Assets, Packages and settings stay where they are.": "« {button} » déplace le Library généré de ce projet vers un disque qui a de la place : {size} en {files} vers {folder} ({free} libres là-bas). Assets, Packages et les réglages restent où ils sont."
 }

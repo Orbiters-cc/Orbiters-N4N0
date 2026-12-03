@@ -222,7 +222,7 @@ pub struct State {
     pub(super) storage_watch: crate::pages::Watch<PathBuf, super::storage_card::Seen>,
     pub(super) storage_health: Option<(PathBuf, orbiters_projects::storage::Health)>,
     pub(super) storage: super::storage_card::Storage,
-    /// Screenshots: a real run's Repair storage was pressed.
+    /// Screenshots: a real run's Move to <disk> (the Library's move) was pressed.
     pub(super) stage_repair_started: bool,
     pub(super) error: Option<String>,
     /// Open in Unity: what it came to, and the editor being installed (`opening`).
@@ -314,6 +314,10 @@ pub struct State {
     pub(super) gallery_checked: Option<(PathBuf, Instant)>,
     /// The asset (avatar, asset) whose release notes are shown whole.
     pub(super) gallery_unfolded: Option<(String, u64)>,
+    /// Whether each avatar of the shown project carries N4N0 (batch 1203), the look reading it, and when it was taken.
+    pub(super) n4n0_on: Option<(PathBuf, HashMap<String, orbiters_projects::gallery_updates::N4n0On>)>,
+    pub(super) n4n0_job: Job<(PathBuf, HashMap<String, orbiters_projects::gallery_updates::N4n0On>)>,
+    pub(super) n4n0_checked: Option<(PathBuf, Instant)>,
     /// Update & upload under way, before its flow exists.
     pub(super) pending_update: Option<super::gallery_card::ItemUpdate>,
     pub(super) updates_job: Job<(PathBuf, Result<updates::Check, String>)>,
@@ -502,6 +506,9 @@ impl Default for State {
             gallery_job: Job::default(),
             gallery_checked: None,
             gallery_unfolded: None,
+            n4n0_on: None,
+            n4n0_job: Job::default(),
+            n4n0_checked: None,
             pending_update: None,
             updates_job: Job::default(),
             repos_checked: None,
@@ -1757,11 +1764,30 @@ impl State {
                 self.git = None;
                 self.fixture_view_loading = true;
             }
+            // Batch 1203: the Avatars card says which avatar carries N4N0 (and its version), which has none, and which is not known yet.
+            "projects-n4n0-on" => {
+                use orbiters_projects::gallery_updates::N4n0On;
+                self.selected = Some(first.path.clone());
+                let on = first.avatars.iter().enumerate().map(|(i, a)| {
+                    let on = match i {
+                        0 => N4n0On::Yes { version: Some("1.0.26".into()) },
+                        1 => N4n0On::Unknown,
+                        _ => N4n0On::No,
+                    };
+                    (a.id.clone(), on)
+                });
+                self.n4n0_on = Some((first.path.clone(), on.collect()));
+            }
             name if name.starts_with("projects-asset-") => {
                 use orbiters_projects::gallery_updates::{Carried, Release, Update};
                 self.selected = Some(first.path.clone());
+                // The first avatar carries N4N0 1.0.23: its row offers the update rather than Add N4N0.
+                if let Some(a) = first.avatars.first() {
+                    let on = [(a.id.clone(), orbiters_projects::gallery_updates::N4n0On::Yes { version: Some("1.0.23".into()) })];
+                    self.n4n0_on = Some((first.path.clone(), on.into_iter().collect()));
+                }
                 let carried = Carried {
-                    avatar_id: "avtr_00000000-0000-4000-8000-000000000001".into(),
+                    avatar_id: first.avatars.first().map(|a| a.id.clone()).unwrap_or_default(),
                     avatar_name: first.avatars.first().map(|a| a.name.clone()).unwrap_or_default(),
                     scene: "Assets/Avatar.unity".into(),
                     asset_id: 30,

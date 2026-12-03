@@ -3924,3 +3924,28 @@ fn the_ask_page_s_cards_open_a_profile_and_wear_an_avatar_for_the_account_on_sho
     person.press(Action::TalkCard(1, 1));
     assert_eq!(heard.worn.lock().unwrap().as_slice(), [(me.to_string(), "avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd".to_string())]);
 }
+
+/// Batch 1203 ("the fast walk button got stuck on"): one press of Fast walk's tile is one change, however many times it was counted
+/// (a press counted twice turned it back at once); the tile shows what its press flips; a later press is a press again.
+#[test]
+fn fast_walk_s_tile_changes_once_per_press_and_shows_what_it_flips() {
+    let (mut person, heard) = Person::heard();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    let walk_patches = |heard: &Heard| heard.patches.lock().unwrap().iter().filter_map(|p| p.pointer("/walk_boost/enabled").and_then(serde_json::Value::as_bool)).collect::<Vec<_>>();
+    heard.patches.lock().unwrap().clear();
+    let snap = person.snap.clone();
+    assert!(!snap.settings.walk_boost.enabled, "off on a fresh install");
+    person.panels.act(Action::FastWalk, &snap, &mut super::Pressed::default());
+    person.panels.act(Action::FastWalk, &snap, &mut super::Pressed::default());
+    assert_eq!(walk_patches(&heard), [true], "counted twice: on once, not on and back off");
+    let facts = person.panels.facts_of(&snap);
+    assert!(facts.fast_walk, "the tile shows what was pressed, before the setting comes back");
+    // The setting comes back on; a deliberate press later turns it off.
+    let mut on = (*snap).clone();
+    on.settings.walk_boost.enabled = true;
+    let on = Arc::new(on);
+    person.panels.fast_walk_pressed = person.panels.fast_walk_pressed.and_then(|t| t.checked_sub(super::FAST_WALK_AGAIN));
+    person.panels.act(Action::FastWalk, &on, &mut super::Pressed::default());
+    assert_eq!(walk_patches(&heard), [true, false]);
+}

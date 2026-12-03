@@ -63,6 +63,8 @@ use zones::{Around, Group, Placed, Zone};
 
 /// How long a tile pressed once waits for the second press that confirms it (Clean VRChat cache, Quit everything).
 const ARM_FOR: Duration = Duration::from_secs(6);
+/// A second press of Fast walk's tile this soon after one is the same press counted twice, never a change of mind.
+const FAST_WALK_AGAIN: Duration = Duration::from_millis(600);
 
 /// Fixed navigation belongs to the displayed row, not every unrelated field in the menu.
 /// Indexed actions retain whole-menu validation so replacement data cannot inherit a press.
@@ -1027,6 +1029,8 @@ pub struct Panels {
     invited: Option<(String, Instant)>,
     /// All tools' Clean VRChat cache or Quit everything pressed once, and when: a second press within [`ARM_FOR`] does it (batch 1201 C).
     armed: Option<(Action, Instant)>,
+    /// The last press of Fast walk's tile ([`FAST_WALK_AGAIN`]).
+    fast_walk_pressed: Option<Instant>,
     /// The measure Clean VRChat cache's first press confirmed: the second cleans exactly that (review 2, C01).
     copied: Option<(usize, Instant)>,
     /// YouTube's History (REQUEST19 2): the window's Videos tab's store, read while its page shows; the row whose link was
@@ -1268,6 +1272,7 @@ impl Panels {
             trace_scrolls: false,
             invited: None,
             armed: None,
+            fast_walk_pressed: None,
             copied: None,
             drag: None,
             sheet_pointer: None,
@@ -2990,7 +2995,9 @@ impl Panels {
             reconstructing: snap.reconstruction.as_ref().map(|j| j.progress.clamp(0.0, 1.0)),
             waiting: snap.reconstruct_queue.len(),
             desktop: snap.n4n0.desktop_mode || !snap.steamvr.running,
-            fast_walk: snap.settings.walk_boost.enabled,
+            // What the tile shows is what its press flips (the menu's switch, the setting with a press not yet saved): one value
+            // (batch 1203: the tile was lit from the setting while its press flipped the menu's own copy).
+            fast_walk: menu.fast_walk,
             fast_walk_lesser: snap.steamvr.walk_path.and_then(crate::state::WalkPath::lesser_short),
             n4n0: snap.settings.n4n0.enabled,
             assistant_off: !self.assistant_now(snap),
@@ -4007,7 +4014,14 @@ impl Panels {
                 host.effects(effects, snap, &self.backend);
             }
             Action::FastWalk => {
+                // One press is one change: a press counted twice (a laser's click and its echo, a double trigger) within
+                // [`FAST_WALK_AGAIN`] would turn it back (batch 1203: Fast walk left on after a press meant to turn it off).
+                if self.fast_walk_pressed.is_some_and(|at| at.elapsed() < FAST_WALK_AGAIN) {
+                    return;
+                }
+                self.fast_walk_pressed = Some(Instant::now());
                 let host = &mut self.stage.host;
+                host.follow(snap);
                 let effects = host.press(Target::FastWalk);
                 host.effects(effects, snap, &self.backend);
             }

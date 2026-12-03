@@ -378,5 +378,10 @@
   "Wheel should be on": "A roda deveria estar aberta",
   "Quick menu should be on": "O menu rápido deveria estar aberto",
   "Noted": "Anotado",
-  "Wrong menu showing": "Menu errado na tela"
+  "Wrong menu showing": "Menu errado na tela",
+  "On: press to turn it off": "Ligado: aperte para desligar",
+  "Press to turn it off.": "Aperte para desligar.",
+  "Keep Walk boost on next time": "Manter o Impulso de caminhada na próxima vez",
+  "Off: Walk boost turns itself off each time SteamVR starts, so you never find it on by surprise.": "Desligado: o Impulso de caminhada se desliga sempre que o SteamVR inicia, para você nunca encontrá-lo ligado de surpresa.",
+  "fast walk remember stay on session start": "caminhada rápida lembrar manter ligado início sessão"
 }

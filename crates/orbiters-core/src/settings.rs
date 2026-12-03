@@ -754,15 +754,23 @@ pub struct WalkBoostSettings {
     /// Through Orbiters - N4N0's SteamVR driver, which moves every device's pose, when it runs: other applications that move
     /// the play space then add up with the walk. Off, or without the driver, the play space itself moves, as it used to.
     pub through_driver: bool,
+    /// Stays on when N4N0 connects to SteamVR again (a SteamVR start, the app's start): off by default, so that it is never
+    /// found on by surprise in a new session (batch 1203: a friend found it "stuck on").
+    pub keep_on: bool,
 }
 
 impl WalkBoostSettings {
     pub const MAX_EXTRA: f32 = 2.0;
+
+    /// Whether it is turned off as N4N0 connects to SteamVR: on, and not kept on.
+    pub fn off_at_start(&self) -> bool {
+        self.enabled && !self.keep_on
+    }
 }
 
 impl Default for WalkBoostSettings {
     fn default() -> Self {
-        Self { enabled: false, strength: 0.5, hand: Hand::Left, follow: Follow::Head, through_driver: true }
+        Self { enabled: false, strength: 0.5, hand: Hand::Left, follow: Follow::Head, through_driver: true, keep_on: false }
     }
 }
 

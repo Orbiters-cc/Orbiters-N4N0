@@ -207,6 +207,10 @@ pub trait Backend: Send + Sync {
     fn friend_watch(&self, _command: controller::friend_watch::Command) {}
     /// VRChat's caches measured, or cleaned while VRChat is closed (Home, All tools: controller/vrchat_cache.rs).
     fn vrchat_cache(&self, _ask: controller::vrchat_cache::Ask) {}
+    /// Quick clean: measured, cleaned at the second press, a capture kept (Home, All tools: controller/quick_clean.rs).
+    fn quick_clean(&self, _ask: crate::parts::quick_clean::Ask) {}
+    /// VRChat's pictures moved to `destination` (controller/move_pictures.rs).
+    fn move_pictures(&self, _destination: std::path::PathBuf) {}
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR (controller/quit_all.rs).
     fn quit_everything(&self) {}
     /// Cancels the quit under way while it still can be (the tile again, the headset's menu button).
@@ -538,6 +542,12 @@ impl Backend for Remote {
     fn vrchat_cache(&self, ask: controller::vrchat_cache::Ask) {
         self.0.send(&ToService::VrchatCache { ask });
     }
+    fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
+        self.0.send(&ToService::QuickClean { ask });
+    }
+    fn move_pictures(&self, destination: std::path::PathBuf) {
+        self.0.send(&ToService::MovePictures { destination });
+    }
     fn quit_everything(&self) {
         self.0.send(&ToService::QuitEverything);
     }
@@ -809,6 +819,12 @@ impl Backend for Local {
 
     fn vrchat_cache(&self, ask: controller::vrchat_cache::Ask) {
         self.ctl.vrchat_cache(ask);
+    }
+    fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
+        self.ctl.quick_clean(ask);
+    }
+    fn move_pictures(&self, destination: std::path::PathBuf) {
+        self.ctl.move_pictures(destination);
     }
     fn quit_everything(&self) {
         self.ctl.quit_everything();

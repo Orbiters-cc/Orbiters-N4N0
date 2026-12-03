@@ -364,6 +364,10 @@ pub enum ToService {
     QuickClean {
         ask: crate::parts::quick_clean::Ask,
     },
+    /// A press about linking VRChat accounts (b1203: Home, its popup, Settings).
+    VrchatLink {
+        ask: crate::parts::vrchat_link::Ask,
+    },
     /// VRChat's pictures moved (batch 1201 C round 4).
     MovePictures {
         destination: PathBuf,
@@ -1599,6 +1603,7 @@ pub(crate) mod tests {
         s.quit_all = crate::controller::quit_all::Status { state: crate::controller::quit_all::State::Over, said: Some("VRChat and SteamVR closed.".into()), ended: Some(crate::controller::quit_all::Ended::Done) };
         s.quick_clean = crate::parts::quick_clean::Status { state: crate::parts::quick_clean::State::Measured, cache_plan: 2, rows: vec![crate::parts::quick_clean::Row { id: "recordings".into(), bytes: 9, ..Default::default() }], ..Default::default() };
         s.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), watched: true, ..Default::default() };
+        s.vrchat_link = crate::parts::vrchat_link::Status { read: true, open: true, max: 5, ..Default::default() };
         s.picture_move = crate::parts::move_pictures::Status { state: crate::parts::move_pictures::State::Over, done: 3, total: 3, said: Some("3 pictures moved.".into()), unfinished: false };
         // Social (batch 1201 D): a conversation with one boop.
         s.social.set(crate::controller::social::Status { account: Some("usr_me".into()), recent: vec![("usr_x".into(), 5)], ..Default::default() });

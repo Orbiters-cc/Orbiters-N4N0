@@ -608,11 +608,124 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         s
     };
 
+    // b1203: the VRChat account played here, not linked yet (made-up names and ids).
+    let vrchat_link = |session: bool, popup: bool, accounts: Vec<crate::parts::vrchat_link::Linked>| {
+        let mut s = home.clone();
+        s.vrchat_link = crate::parts::vrchat_link::Status {
+            read: true,
+            open: true,
+            max: 5,
+            accounts,
+            offer: Some(crate::parts::vrchat_link::Offer { vrchat_id: "usr_00000000-0000-4000-8000-0000000000a2".into(), display_name: "Nova Alt".into(), session, popup }),
+            session_offer: None,
+            session: session.then(|| "usr_00000000-0000-4000-8000-0000000000a2".into()),
+            busy: None,
+            said: None,
+            about: None,
+        };
+        s
+    };
+    let linked = |id: &str, name: &str, how: &str, primary: bool| crate::parts::vrchat_link::Linked { vrchat_id: id.into(), display_name: name.into(), how: how.into(), proven: how != "claimed", primary, ..Default::default() };
+    let mut links_settings = with_account(&idle, crate::state::AccountState::SignedIn { username: "Desktop Tester".into() }, None);
+    links_settings.vrchat_link = crate::parts::vrchat_link::Status {
+        read: true,
+        open: true,
+        max: 5,
+        accounts: vec![linked("usr_00000000-0000-4000-8000-0000000000a1", "Nova", "session", true), linked("usr_00000000-0000-4000-8000-0000000000a2", "Nova Alt", "claimed", false), linked("usr_00000000-0000-4000-8000-0000000000a3", "Nova Quest", "code", false)],
+        offer: None,
+        session_offer: None,
+        session: Some("usr_00000000-0000-4000-8000-0000000000a2".into()),
+        busy: None,
+        said: Some(crate::parts::vrchat_link::Said::Linked { name: "Nova Alt".into(), proven: false }),
+        about: None,
+    };
+    // b1203 r3: after Yes, the account was linked to another Orbiters account: "Report a problem with this link" on Home.
+    let mut link_elsewhere = vrchat_link(false, false, vec![]);
+    link_elsewhere.vrchat_link.offer = None;
+    link_elsewhere.vrchat_link.said = Some(crate::parts::vrchat_link::Said::Elsewhere { name: "Nova Alt".into() });
+    link_elsewhere.vrchat_link.about = Some("usr_00000000-0000-4000-8000-0000000000a2".into());
+    // The app's VRChat session is an account not linked, and not the one played: Settings' explicit Link (review L10).
+    let mut links_session = links_settings.clone();
+    links_session.vrchat_link.accounts.truncate(1);
+    links_session.vrchat_link.said = None;
+    links_session.vrchat_link.session = Some("usr_00000000-0000-4000-8000-0000000000a4".into());
+    links_session.vrchat_link.session_offer = Some(crate::parts::vrchat_link::Offer { vrchat_id: "usr_00000000-0000-4000-8000-0000000000a4".into(), display_name: "Nova Studio".into(), session: true, popup: false });
     let mut scenarios = vec![
         Scenario {
             name: "home",
             page: Page::Home,
             snapshot: home.clone(),
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        // b1203 (after the first scene: later scenes start from `scenarios[0]`'s snapshot, which must stay the plain Home).
+        Scenario {
+            name: "home-vrchat-link",
+            page: Page::Home,
+            snapshot: vrchat_link(false, true, vec![]),
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "home-vrchat-link-section",
+            page: Page::Home,
+            snapshot: vrchat_link(true, false, vec![linked("usr_00000000-0000-4000-8000-0000000000a1", "Nova", "session", true)]),
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "settings-vrchat-links",
+            page: Page::Settings,
+            snapshot: links_settings.clone(),
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "home-vrchat-link-report",
+            page: Page::Home,
+            snapshot: link_elsewhere,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "settings-vrchat-links-session",
+            page: Page::Settings,
+            snapshot: links_session,
             frames: 90,
             splash: false,
             open_detail: false,

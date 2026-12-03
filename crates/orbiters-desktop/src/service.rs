@@ -784,6 +784,7 @@ impl Service {
             ToService::VrchatStatus { force } => ctl.vrchat_status_refresh(force),
             ToService::WatchFootprint => ctl.watch_footprint(),
             ToService::QuickClean { ask } => ctl.quick_clean(ask),
+            ToService::VrchatLink { ask } => ctl.vrchat_link(ask),
             ToService::MovePictures { destination } => ctl.move_pictures(destination),
             ToService::QuitEverything => ctl.quit_everything(),
             ToService::CancelQuit => ctl.cancel_quit(),

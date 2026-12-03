@@ -69,6 +69,7 @@ pub mod voice;
 pub mod vrchat_accounts;
 pub mod vrchat_api;
 pub mod vrchat_launch;
+pub mod vrchat_links;
 pub mod vrchat_log;
 pub mod vrchat_source;
 pub mod vrchat_store;

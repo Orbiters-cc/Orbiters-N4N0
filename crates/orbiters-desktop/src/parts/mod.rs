@@ -9,3 +9,4 @@ pub mod quit_all;
 pub mod quick_clean;
 pub mod footprint;
 pub mod move_pictures;
+pub mod vrchat_link;

@@ -114,6 +114,31 @@ impl Client {
         self.request("invites", "POST", format!("{BASE}/requestInvite/{}", encode(user)), None, Some("{}".into())).map(drop)
     }
 
+    /// Proof, for Orbiters, that this session is the VRChat account it says (contracts `Docs/vrchat-links.md`, b1203):
+    /// something only this account can send to Orbiters' own VRChat account `to`, whose id only the two of them see. A
+    /// friend request (`friendRequest`, `POST /user/{userId}/friendRequest`), a request still pending from before
+    /// cancelled first (`deleteFriendRequest`) so that VRChat makes a new one; when they are friends already
+    /// (`getFriendStatus`), an invite request (`requestInvite`). The id of the notification VRChat made. Sent only on
+    /// the person's own press (Link, or Confirm).
+    pub fn link_proof(&mut self, to: &str) -> Result<String> {
+        self.authenticated()?;
+        if !crate::vrchat_accounts::is_user_id(to) {
+            return Err(Error::NotFound);
+        }
+        let status = json(&self.request("friends", "GET", format!("{BASE}/user/{}/friendStatus", encode(to)), None, None)?.body)?;
+        let sent = if status["isFriend"].as_bool() == Some(true) {
+            self.request("invites", "POST", format!("{BASE}/requestInvite/{}", encode(to)), None, Some("{}".into()))?
+        } else {
+            if status["outgoingRequest"].as_bool() == Some(true) {
+                self.request("friends", "DELETE", format!("{BASE}/user/{}/friendRequest", encode(to)), None, None)?;
+            }
+            self.request("friends", "POST", format!("{BASE}/user/{}/friendRequest", encode(to)), None, None)?
+        };
+        let id = json(&sent.body)?["id"].as_str().unwrap_or_default().to_string();
+        let shaped = (id.starts_with("frq_") || id.starts_with("not_")) && id.len() <= 64 && id[4..].chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+        if shaped { Ok(id) } else { Err(Error::InvalidResponse) }
+    }
+
     /// Boops `user` (`boop`, `POST /users/{userId}/boop`, body `BoopRequest`): with one of VRChat's default emojis
     /// (`emojiId`), or a plain boop (an empty body).
     pub fn boop(&mut self, user: &str, emoji: Option<&str>) -> Result<()> {
@@ -496,6 +521,28 @@ mod tests {
         assert_eq!(decoration_picture(&template(json!([asset("base", "http://insecure/base")]))), None);
         assert_eq!(decoration_picture(&template(json!([]))), None, "no asset: nothing drawn, not the preview");
         assert_eq!(decoration_picture(&json!({"imageUrl": "https://api.vrchat.cloud/api/1/file/file_preview/1/file"})), None);
+    }
+
+    /// Recorded answers only: nothing reaches VRChat.
+    #[test]
+    fn a_link_proof_is_a_friend_request_or_when_friends_an_invite_request_and_gives_its_id() {
+        const FRQ: &str = "frq_00000000-0000-4000-8000-0000000000f1";
+        let (mut c, seen) = client(&[(200, r#"{"isFriend":false,"outgoingRequest":false,"incomingRequest":false}"#), (200, r#"{"id":"frq_00000000-0000-4000-8000-0000000000f1","type":"friendRequest"}"#)]);
+        assert_eq!(c.link_proof(A).unwrap(), FRQ);
+        let calls = |seen: &Arc<Mutex<Vec<(String, String, Option<String>)>>>| seen.lock().unwrap().iter().map(|(m, u, _)| (m.clone(), u.trim_start_matches(BASE).to_string())).collect::<Vec<_>>();
+        assert_eq!(calls(&seen), [("GET".to_string(), format!("/user/{A}/friendStatus")), ("POST".to_string(), format!("/user/{A}/friendRequest"))]);
+        // A request still pending from before: cancelled, then sent again (VRChat makes a new notification).
+        let (mut c, seen) = client(&[(200, r#"{"isFriend":false,"outgoingRequest":true}"#), (200, r#"{"success":{"message":"ok"}}"#), (200, r#"{"id":"frq_00000000-0000-4000-8000-0000000000f2"}"#)]);
+        assert_eq!(c.link_proof(A).unwrap(), "frq_00000000-0000-4000-8000-0000000000f2");
+        assert_eq!(calls(&seen)[1], ("DELETE".to_string(), format!("/user/{A}/friendRequest")));
+        // Friends already: an invite request.
+        let (mut c, seen) = client(&[(200, r#"{"isFriend":true}"#), (200, r#"{"id":"not_00000000-0000-4000-8000-0000000000f3","type":"requestInvite"}"#)]);
+        assert_eq!(c.link_proof(A).unwrap(), "not_00000000-0000-4000-8000-0000000000f3");
+        assert_eq!(calls(&seen)[1], ("POST".to_string(), format!("/requestInvite/{A}")));
+        // An answer without a notification's id is no proof.
+        let (mut c, _) = client(&[(200, r#"{"isFriend":false}"#), (200, r#"{"success":true}"#)]);
+        assert!(c.link_proof(A).is_err());
+        assert!(c.link_proof("not-a-user").is_err());
     }
 
     #[test]

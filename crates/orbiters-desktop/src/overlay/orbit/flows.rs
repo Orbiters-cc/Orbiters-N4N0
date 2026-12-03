@@ -1418,7 +1418,11 @@ fn a_held_drag_follows_the_pointer_off_the_page_and_springs_home() {
     }
     person.panels.release();
     point_at_page(&mut person, 512.0, 900.0);
-    person.turns(60);
+    // (home within the 0.66 s of its spring's time that 60 turns of 11 ms gave it before its turns kept their own clock)
+    let let_go = person.now();
+    while person.now().duration_since(let_go) < Duration::from_millis(660) {
+        person.turn();
+    }
     assert_eq!(at(&person), 0.0, "let go off the page, it springs home");
     assert!(!person.panels.gliding());
 }

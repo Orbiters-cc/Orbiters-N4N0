@@ -4435,10 +4435,10 @@ impl Panels {
             Action::SocialReportSend => {
                 let message = self.social.selected.and_then(|sel| panels::social_sheet::message_of(snap, self.social.open, sel));
                 if let (Some(m), Some((Some(reason), include))) = (message, self.social.report) {
-                    let reasons = crate::pages::message_actions::reasons(m.kind);
+                    let reasons = crate::parts::social::reasons(m.kind);
                     if let Some((code, _)) = reasons.get(reason) {
-                        let report = crate::pages::message_actions::confirmed(&m, code, "", include);
-                        self.backend.social(crate::controller::social::Command::Report { report });
+                        let report = crate::parts::social::confirmed(&m, code, "", include);
+                        self.backend.social(crate::controller::social::Command::Report { report, epoch: snap.n4n0.account_epoch });
                         (self.social.selected, self.social.report) = (None, None);
                     }
                 }
@@ -5499,7 +5499,7 @@ impl Panels {
         // Whether Orbiters takes reports from this member (Report… only then), asked at most once a minute while Social shows.
         if self.reports_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
             self.reports_asked = Some(Instant::now());
-            self.backend.social(crate::controller::social::Command::ReportsOpen);
+            self.backend.social(crate::controller::social::Command::ReportsOpen { epoch: snap.n4n0.account_epoch });
         }
         // The computer's keys, while the field takes them.
         let newest = snap.n4n0.keys.last().map_or(0, |(n, _)| *n);

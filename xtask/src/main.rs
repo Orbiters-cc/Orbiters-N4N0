@@ -47,11 +47,17 @@ cargo xtask <command>
   release [--notes <file>] [--channel <name>] [--unsigned]
                                names and checks the commit, then dist, the desktop-v<version> tag, publish and the
                                GitHub release with the setup (--unsigned: no Authenticode signature yet)
-  release --dev [--notes <file>]
+  release --dev [--notes <file>] [--reuse-dist]
                                a development build (bump --dev first, committed): pushes the commit, then dist --dev,
                                the tag, publish --dev and a GitHub pre-release. Installed apps switched to the
                                development environment update to it. From a worktree on no branch too, once origin has
-                               the commit
+                               the commit (--reuse-dist: puts out the setup `dist --dev --unsigned --notes <file>` made
+                               of this very commit already, built while the tests ran, instead of building it again)
+  check-dist [--channel <name>] [--keep <folder>]
+                               checks target/dist/<version>/ as an installed app checks an update (the release file's
+                               signature, the setup's size and SHA-256), then unpacks the setup's payload with the
+                               setup's own code into a temporary folder (--keep: into <folder>, kept): nothing is
+                               installed, no registry or install folder is touched
   github [--notes <file>] [--unsigned]
                                the GitHub release of target/dist/<version>/'s setup (its tag pushed already)
 
@@ -426,9 +432,10 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
         Some("release") if flag(rest, "--allow-dirty") => {
             anyhow::bail!("a release is a commit: there is no --allow-dirty (cargo xtask dist builds what is not committed)")
         }
-        Some("release") if flag(rest, "--dev") => release_dev(&Config::load()?, &channel, notes()?),
+        Some("release") if flag(rest, "--dev") => release_dev(&Config::load()?, &channel, notes()?, flag(rest, "--reuse-dist")),
         Some("release") => release(&Config::load()?, &channel, notes()?, flag(rest, "--unsigned")),
         Some("github") => publish::github(&release_version()?, &notes()?, flag(rest, "--unsigned")),
+        Some("check-dist") => check_dist(&release_version()?, &channel, value(rest, "--keep").map(PathBuf::from)),
         _ => {
             println!("{HELP}");
             Ok(())
@@ -530,6 +537,45 @@ fn release(config: &Config, channel: &str, notes: String, unsigned: bool) -> any
     Ok(())
 }
 
+/// `cargo xtask check-dist`: what `dist` made, checked as the app checks an update before running it, and its payload
+/// unpacked as the setup unpacks it (every file against the payload's index), into a folder of its own.
+fn check_dist(version: &str, channel: &str, keep: Option<PathBuf>) -> anyhow::Result<()> {
+    let release = publish::built(version, channel)?;
+    println!("{channel}.json: signed with the release key, {version}, made of {}, naming the setup beside it ({} bytes, SHA-256 {}).", release.commit, release.installer.size, release.installer.sha256);
+    let setup = target_dir().join("dist").join(version).join(format!("OrbitersSetup-{version}.exe"));
+    let bytes = std::fs::read(&setup).with_context(|| setup.display().to_string())?;
+    let (at, len) = payload_in(&bytes, version).with_context(|| format!("{} holds no payload of {version}", setup.display()))?;
+    let into = keep.unwrap_or_else(|| std::env::temp_dir().join(format!("orbiters-check-dist-{}", std::process::id())));
+    if into.exists() {
+        std::fs::remove_dir_all(&into).with_context(|| format!("{} cannot be emptied", into.display()))?;
+    }
+    let started = std::time::Instant::now();
+    let index = orbiters_update::payload::unpack(&bytes[at..at + len], &into, |_, _, _| {})?;
+    println!("The payload unpacks: {} files, {} MB, each as its index says, in {:.1} s, into {}.", index.files.len(), index.total() >> 20, started.elapsed().as_secs_f64(), into.display());
+    Ok(())
+}
+
+/// Where in a setup its payload is (start, length): the zstd frame whose archive is of `version`, as the setup holds it.
+fn payload_in(setup: &[u8], version: &str) -> Option<(usize, usize)> {
+    const MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+    let mut from = 0;
+    while let Some(i) = setup[from..].windows(4).position(|w| w == MAGIC).map(|i| from + i) {
+        if orbiters_update::payload::read_index(&setup[i..]).is_ok_and(|index| index.version == version) {
+            return zstd::zstd_safe::find_frame_compressed_size(&setup[i..]).ok().map(|len| (i, len));
+        }
+        from = i + 1;
+    }
+    None
+}
+
+/// Whether a `release` already in `dist/` may go out as the release of `commit` with `notes`: made of that very commit (not
+/// `<commit>+changes`, which a checkout changed during the build gets) and announcing what this release announces.
+fn reusable(release: &orbiters_update::Release, commit: &str, notes: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(release.commit == commit, "the setup there was made of {:?}, not of {commit}", release.commit);
+    anyhow::ensure!(release.notes == notes, "the setup there was made with other notes");
+    Ok(())
+}
+
 /// The next development build's version after `current`: `0.3.2-dev.1` after `0.3.1`, `0.3.2-dev.5` after
 /// `0.3.2-dev.4`.
 fn next_dev_version(current: &str) -> anyhow::Result<String> {
@@ -549,7 +595,12 @@ fn next_dev_version(current: &str) -> anyhow::Result<String> {
 /// A development build (`cargo xtask bump --dev` first, committed): its commit is named and pushed, built with
 /// [`Profile::Dev`] and packed as a release, tagged, put in the development environment's feed on this computer, where
 /// installed apps switched to the development environment find it within two minutes, and made a GitHub pre-release.
-fn release_dev(config: &Config, channel: &str, notes: String) -> anyhow::Result<()> {
+///
+/// `reuse_dist`: when `target/dist/<version>/` already holds a setup and a signed release file made of this very commit, with
+/// nothing changed in the checkout while it was built (`dist` names such a build `<commit>+changes`), with these notes and for
+/// this channel, that setup goes out instead of a new build. The release scripts build it while the tests run, before they
+/// know whether it is to go out at all; anything else about it, and it is built again here.
+fn release_dev(config: &Config, channel: &str, notes: String, reuse_dist: bool) -> anyhow::Result<()> {
     let version = release_version()?;
     anyhow::ensure!(is_development(&version), "{version} is not a development version: cargo xtask bump --dev, commit, then release --dev");
     let tag = format!("desktop-v{version}");
@@ -561,7 +612,21 @@ fn release_dev(config: &Config, channel: &str, notes: String) -> anyhow::Result<
     source.push_contracts()?;
     source.push()?;
     let notes = if notes.is_empty() { format!("Development build {version} ({})", source.short()) } else { notes };
-    let dist = make(config, &source, true, channel, notes.clone(), None, Profile::Dev)?;
+    let built = if reuse_dist { publish::built(&version, channel).and_then(|release| reusable(&release, &source.commit, &notes).map(|()| release)) } else { Err(anyhow::anyhow!("not asked")) };
+    let dist = match built {
+        Ok(release) => {
+            println!("
+== Programs {version}
+The setup made at {} of {} is the one released: nothing is built again.", release.released, source.short());
+            target_dir().join("dist").join(&version)
+        }
+        Err(why) => {
+            if reuse_dist {
+                println!("No setup to reuse, so it is built now: {why:#}");
+            }
+            make(config, &source, true, channel, notes.clone(), None, Profile::Dev)?
+        }
+    };
     // Every build Enzo is to try is also on GitHub's releases (a pre-release), tagged on that commit.
     source.tag(&tag, &format!("Orbiters - N4N0 {version}"))?;
     let published = publish::publish_dev(config, &version, channel, false)?;
@@ -574,6 +639,25 @@ fn release_dev(config: &Config, channel: &str, notes: String) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A setup built beside the tests goes out only as the release of the very commit it was made of, with its notes.
+    #[test]
+    fn only_a_setup_of_this_commit_and_these_notes_is_reused() {
+        let release = |commit: &str, notes: &str| orbiters_update::Release {
+            product: orbiters_update::PRODUCT.into(),
+            channel: "stable".into(),
+            version: "0.3.13-dev.66".into(),
+            released: "2026-12-03T15:00:00Z".into(),
+            commit: commit.into(),
+            notes: notes.into(),
+            installer: orbiters_update::Artifact { url: "0.3.13-dev.66/OrbitersSetup-0.3.13-dev.66.exe".into(), sha256: "00".into(), size: 1 },
+        };
+        let commit = "d22079be6a3892a204ff4faba98fda5a58001721";
+        assert!(reusable(&release(commit, "Notes"), commit, "Notes").is_ok());
+        assert!(reusable(&release(&format!("{commit}+changes"), "Notes"), commit, "Notes").is_err(), "a checkout that changed during the build");
+        assert!(reusable(&release("0ac5616c0e2d18103c5890a9b595ce234bfbe6be", "Notes"), commit, "Notes").is_err(), "another commit");
+        assert!(reusable(&release(commit, "Other notes"), commit, "Notes").is_err(), "other notes");
+    }
 
     /// The cargo started for a release does not hand this program's package variables to build scripts (ring reran at
     /// every version bump), and keeps cargo's own settings.

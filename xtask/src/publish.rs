@@ -110,6 +110,12 @@ fn made(dist: &Path, files: &Files, version: &str, channel: &str) -> anyhow::Res
     Ok(release)
 }
 
+/// The release `target/dist/<version>/` holds for `channel`, checked as [`publish`] checks it before putting it out: signed
+/// with the release key, of this version, made of a commit, and naming the very setup beside it.
+pub fn built(version: &str, channel: &str) -> anyhow::Result<Release> {
+    made(&crate::target_dir().join("dist").join(version), &release_files(version), version, channel)
+}
+
 /// What a release gives installed apps and people: the file its release names, in the channel's feed; the one people
 /// download, and the name that always means the latest (Windows' setup is both).
 struct Files {

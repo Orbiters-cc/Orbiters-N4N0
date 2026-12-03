@@ -506,6 +506,40 @@ impl Service {
         }
     }
 
+    /// "Restart N4N0" (batch 1203 B): the relauncher starts first, outside the app (`relaunch.rs`), then the app quits as
+    /// its Quit does; it comes back on `page` with its window when one was open, else in the tray. A sandboxed service does
+    /// not restart itself (its relauncher would need the sandbox's arguments): it says so. What the restart would cut short
+    /// was asked about by the window before this (`App::restart_or_ask`).
+    pub fn restart(&self, page: Option<String>) {
+        if self.quitting.load(Ordering::Relaxed) {
+            return;
+        }
+        if crate::children::sandboxed_service().is_some() {
+            self.ctl.notify(NoticeKind::Warning, tr("A test service does not restart itself."));
+            return;
+        }
+        let window_open = self.links.locked().iter().any(|l| l.role == Role::Window);
+        let plan = crate::relaunch::Relaunch { hidden: !window_open, page };
+        match crate::relaunch::start_detached(&self.exe, &plan.relauncher_args()) {
+            Ok(()) => {
+                log_info!("restarting: the app quits and starts again");
+                self.quit();
+            }
+            Err(e) => self.ctl.notify(NoticeKind::Error, tr!("Orbiters - N4N0 could not restart: {error}", error = e)),
+        }
+    }
+
+    /// The tray's (or the menu bar's) Restart: through the window when one is open (it comes back on its page) or when the
+    /// restart would interrupt something (the window opens and asks); otherwise at once, back in the tray.
+    pub fn restart_from_tray(&self) {
+        let window_open = self.links.locked().iter().any(|l| l.role == Role::Window);
+        if tray_restart_goes_through_window(window_open, self.ctl.view().busy_with()) {
+            self.show_page("restart".into());
+        } else {
+            self.restart(None);
+        }
+    }
+
     /// Tests: `msg` as a link of `role` brings it.
     #[cfg(test)]
     pub(crate) fn handle_for_test(&self, role: Role, msg: ToService) {
@@ -760,6 +794,7 @@ impl Service {
             // Quickly, on this thread: Stop is the person taking control back.
             ToService::Bridge { command } => ctl.bridge_command(command),
             ToService::Quit => self.quit(),
+            ToService::Restart { page } => self.restart(page),
         }
         self.settle_edit(link, edit);
     }
@@ -881,6 +916,11 @@ impl Service {
                     ToService::Quit => {
                         let svc = self.clone();
                         std::thread::spawn(move || svc.quit());
+                    }
+                    // The same for a restart: its quit waits too.
+                    ToService::Restart { page } => {
+                        let svc = self.clone();
+                        std::thread::spawn(move || svc.restart(page));
                     }
                     msg => self.handle(id, role, msg),
                 }
@@ -1242,7 +1282,8 @@ fn allow_foreground(pid: u32) {
 /// programs started over the same folder, and nothing of what reaches beyond it: no tray icon, keyboard hook, network
 /// listening, FPS booster, SteamVR overlay or panels around VRChat's menus, sound devices or SteamVR start. It refuses to
 /// start beside VRChat or SteamVR.
-pub fn run(hidden: bool) -> anyhow::Result<()> {
+/// `page`: the window's page to open first (a restart's, `relaunch.rs`).
+pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     if crate::children::sandboxed_service().is_some() {
         crate::children::require_idle_host()?;
         std::env::set_var("ORBITERS_NO_NETWORK_LISTENING", "1");
@@ -1347,6 +1388,10 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
     service.accept(listener)?;
 
     if !hidden {
+        // A restart comes back on the page the window showed: the window opens on it once linked.
+        if let Some(page) = page {
+            *service.page_for_window.locked() = Some(format!("window:{page}"));
+        }
         service.show_window(true);
     }
 
@@ -1433,9 +1478,23 @@ fn tray_loop(service: &Arc<Service>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether the tray's Restart is left to the window: to come back on its page, or to ask about what it would interrupt.
+fn tray_restart_goes_through_window(window_open: bool, busy_with: Option<&str>) -> bool {
+    window_open || busy_with.is_some()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Batch 1203 B: the tray's Restart restarts at once only with no window and nothing running; otherwise the window
+    /// keeps its page or asks first.
+    #[test]
+    fn the_tray_s_restart_asks_through_the_window_when_it_must() {
+        assert!(!tray_restart_goes_through_window(false, None));
+        assert!(tray_restart_goes_through_window(true, None), "the page comes back");
+        assert!(tray_restart_goes_through_window(false, Some("the recording")), "the window opens and asks");
+    }
 
     #[test]
     fn transient_unready_and_quit_retry_on_the_same_server_forever() {

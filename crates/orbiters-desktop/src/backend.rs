@@ -247,6 +247,9 @@ pub trait Backend: Send + Sync {
     fn updates(&self, action: UpdateAction);
     /// Quits the whole app (the tray service and every window).
     fn quit(&self);
+    /// "Restart N4N0": the whole app quits and starts again, its window on `page` (relaunch.rs). Nothing where there is no
+    /// service to restart.
+    fn restart(&self, _page: Option<String>) {}
     /// The service asked this window to come to the front.
     fn take_show(&self) -> bool {
         false
@@ -577,6 +580,10 @@ impl Backend for Remote {
 
     fn quit(&self) {
         self.0.send(&ToService::Quit);
+    }
+
+    fn restart(&self, page: Option<String>) {
+        self.0.send(&ToService::Restart { page });
     }
 
     fn take_show(&self) -> bool {

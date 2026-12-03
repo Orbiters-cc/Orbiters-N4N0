@@ -45,6 +45,8 @@ pub struct Progress {
     force: AtomicBool,
     /// The person gave up waiting for it.
     cancel: AtomicBool,
+    /// The person chose to go on without waiting for SteamVR and VRChat to close (an uninstall).
+    go_on: AtomicBool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -55,6 +57,10 @@ pub struct Status {
     pub stuck: bool,
     /// What Windows would not take (a shortcut, the installed-apps entry): the install is done all the same.
     pub notes: Vec<String>,
+    /// An uninstall waits for these to close (SteamVR, VRChat): the window offers to go on at once.
+    pub waiting: Vec<String>,
+    /// What an uninstall removed and kept, once it ended.
+    pub summary: Option<crate::uninstall::Summary>,
     /// The outcome, once it ended.
     pub done: Option<Result<(), String>>,
 }
@@ -82,6 +88,26 @@ impl Progress {
         self.status.lock().unwrap().notes = notes;
     }
 
+    /// A step of a running task.
+    pub fn step(&self, fraction: f32, label: impl Into<String>) {
+        self.set(fraction, label);
+    }
+
+    /// The last step, done.
+    pub fn done_with(&self, fraction: f32, label: impl Into<String>) {
+        self.set(fraction, label);
+    }
+
+    /// What an uninstall waits for to close (none: it waits no more).
+    pub fn waiting(&self, names: Vec<String>) {
+        self.status.lock().unwrap().waiting = names;
+    }
+
+    /// An uninstall's outcome, for the window's last page.
+    pub fn summarize(&self, summary: crate::uninstall::Summary) {
+        self.status.lock().unwrap().summary = Some(summary);
+    }
+
     /// Shows a state as a running task would (the screenshots).
     pub fn show(&self, fraction: f32, label: &str, stuck: bool) {
         self.set(fraction, label);
@@ -102,18 +128,27 @@ impl Progress {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
-    fn forced(&self) -> bool {
+    /// Goes on without waiting for SteamVR and VRChat to close.
+    pub fn go_on(&self) {
+        self.go_on.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn going_on(&self) -> bool {
+        self.go_on.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn forced(&self) -> bool {
         self.force.load(Ordering::Relaxed)
     }
 
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
 }
 
 /// The programs of this install in `dir`: the `.exe` files the last install's record and the payload name, at their
 /// exact places. Only these are waited for or closed (PROJECTS-15): the folder may hold other programs of the person's.
-fn own_programs<'a>(dir: &Path, files: impl Iterator<Item = &'a str>) -> Vec<PathBuf> {
+pub(crate) fn own_programs<'a>(dir: &Path, files: impl Iterator<Item = &'a str>) -> Vec<PathBuf> {
     let mut programs: Vec<PathBuf> = files.filter(|f| f.to_ascii_lowercase().ends_with(".exe")).filter_map(|f| inside(dir, f)).collect();
     programs.push(dir.join(orbiters_update::APP_EXE));
     programs.sort();
@@ -125,7 +160,7 @@ fn own_programs<'a>(dir: &Path, files: impl Iterator<Item = &'a str>) -> Vec<Pat
 /// runs from there (an instance from elsewhere, a development build, is left alone; its files are not these). Past
 /// [`PATIENCE`] the window offers to close what is left; `silent` (an automatic update, nobody to ask) closes nothing:
 /// the update waits for another time.
-fn close_app(dir: &Path, programs: &[PathBuf], progress: &Progress, silent: bool) -> anyhow::Result<()> {
+pub(crate) fn close_app(dir: &Path, programs: &[PathBuf], progress: &Progress, silent: bool) -> anyhow::Result<()> {
     if system::processes_of(programs).is_empty() {
         return Ok(());
     }
@@ -173,7 +208,7 @@ impl std::fmt::Display for StillRunning {
 impl std::error::Error for StillRunning {}
 
 /// Whether `path` is a real folder: there, and not a link or junction.
-fn real_dir(path: &Path) -> bool {
+pub(crate) fn real_dir(path: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink() && m.file_attributes() & 0x400 == 0)
 }
@@ -303,6 +338,10 @@ trait Surroundings {
     fn swapping(&self, dir: &Path, under_way: bool);
     /// Creator Companion's and ALCOM's own folders: nothing is installed there.
     fn companions(&self) -> Vec<PathBuf>;
+    /// What an install with `options` makes outside its folder (the record's manifest). A test's makes nothing.
+    fn made(&self, _options: &Options) -> Vec<orbiters_update::Made> {
+        Vec::new()
+    }
 }
 
 struct Windows;
@@ -314,6 +353,10 @@ impl Surroundings for Windows {
 
     fn companions(&self) -> Vec<PathBuf> {
         crate::companions::folders()
+    }
+
+    fn made(&self, options: &Options) -> Vec<orbiters_update::Made> {
+        made_by(options, system::start_menu_shortcut(), system::desktop_shortcut(), orbiters_update::steamvr_manifest_path())
     }
 
     fn swapping(&self, dir: &Path, under_way: bool) {
@@ -420,6 +463,10 @@ fn install_with(bytes: &[u8], options: &Options, progress: &Progress, silent: bo
         start_with_windows: options.start_with_windows,
         start_with_steamvr: options.start_with_steamvr,
         installed: now(),
+        // Its manifest: what this install makes outside the folder (batch 1203 A), written again by every update.
+        made: windows.made(options),
+        // The app this setup holds has `--uninstall-cleanup`.
+        app_cleanup: true,
     };
     // (A first install that is cut has no version to put back at the next sign-in: the setup is simply run again.)
     if previous.is_some() {
@@ -439,6 +486,21 @@ fn install_with(bytes: &[u8], options: &Options, progress: &Progress, silent: bo
     progress.note(windows.integrate(dir, &record, previous.as_ref(), index.total(), fresh));
     progress.set(1.0, tr("Installed"));
     Ok(())
+}
+
+/// The manifest of an install with `options`: the installed-apps entry, the Start menu shortcut, and what was chosen of the
+/// desktop shortcut, the start with Windows and the start with SteamVR.
+fn made_by(options: &Options, start_menu: Option<PathBuf>, desktop: Option<PathBuf>, steamvr: Option<PathBuf>) -> Vec<orbiters_update::Made> {
+    use orbiters_update::Made;
+    let text = |p: PathBuf| p.display().to_string();
+    let mut made = vec![Made::RegistryKey(orbiters_update::UNINSTALL_KEY.into())];
+    made.extend(start_menu.map(|p| Made::Shortcut(text(p))));
+    made.extend(desktop.filter(|_| options.desktop_shortcut).map(|p| Made::Shortcut(text(p))));
+    if options.start_with_windows {
+        made.push(Made::RegistryValue(orbiters_update::RUN_KEY.into(), orbiters_update::RUN_VALUE.into()));
+    }
+    made.extend(steamvr.filter(|_| options.start_with_steamvr).map(|p| Made::SteamvrManifest(text(p))));
+    made
 }
 
 /// Windows' side: the installed-apps entry, the Start menu (and desktop) shortcut, the start with Windows; and SteamVR's
@@ -501,64 +563,10 @@ pub fn update(bytes: &[u8], dir: &Path, progress: &Progress, silent: bool) -> an
 /// How long an uninstall waits for SteamVR to be closed, for a value still owed to it.
 const BOOSTER_PATIENCE: Duration = Duration::from_secs(120);
 
-/// Uninstalls the app from `dir`: what it added to Windows, then the files its record lists (nothing else), and the
-/// folder once empty. `remove_data` also removes its settings, caches and speech models; the person's sessions are
-/// never touched.
-pub fn uninstall(dir: &Path, remove_data: bool, progress: &Progress, silent: bool) -> anyhow::Result<()> {
-    let record = InstallRecord::load(dir).map_err(|e| crate::swap::unreadable(&dir.join(RECORD_FILE), e))?.with_context(|| tr!("Orbiters - N4N0 is not installed in {folder}.", folder = dir.display()))?;
-    progress.set(0.05, tr("Closing Orbiters - N4N0…"));
-    close_app(dir, &own_programs(dir, record.files.iter().map(String::as_str)), progress, silent)?;
-    // An update that was cut: what its journal names goes with the rest, whichever version it was.
-    crate::swap::recover(dir)?;
-    let record = InstallRecord::load(dir).map_err(|e| crate::swap::unreadable(&dir.join(RECORD_FILE), e))?.with_context(|| tr!("Orbiters - N4N0 is not installed in {folder}.", folder = dir.display()))?;
-    system::cancel_recovery();
-
-    finish_booster(progress, silent);
-
-    progress.set(0.2, tr("Removing it from Windows…"));
-    if system::registered_dir().is_some_and(|d| same_dir(&d, dir)) {
-        system::unregister();
-    }
-    if system::starts_with_windows_from(dir) {
-        let _ = system::set_start_with_windows(dir, false);
-    }
-    system::forget_steamvr();
-    // Tracking smoothing's driver, which the app registered for SteamVR once: SteamVR no longer loads it (a DLL a
-    // running SteamVR holds is moved out of the way). Never a reason for the uninstall to fail.
-    if let Err(e) = orbiters_smooth::uninstall() {
-        eprintln!("the smoothing driver: {e:#}");
-    }
-    if let Some(link) = system::start_menu_shortcut() {
-        let _ = std::fs::remove_file(link);
-    }
-    if record.desktop_shortcut {
-        if let Some(link) = system::desktop_shortcut() {
-            let _ = std::fs::remove_file(link);
-        }
-    }
-    system::refresh_shell();
-
-    progress.set(0.35, tr("Removing its files…"));
-    let roots = Roots {
-        local: dirs::data_local_dir().unwrap_or_default(),
-        config: dirs::config_dir().unwrap_or_default(),
-    };
-    let failed = remove_installation(dir, &record, remove_data, &roots, &mut |fraction, label| progress.set(fraction, label));
-    anyhow::ensure!(failed.is_empty(), "{}", tr!("These files could not be removed (in use?): {files}", files = failed.join(", ")));
-    progress.set(1.0, tr("Uninstalled"));
-    Ok(())
-}
-
-/// The folders uninstall removes things under: the person's local and roaming application data (a test gives its own).
-pub struct Roots {
-    pub local: PathBuf,
-    pub config: PathBuf,
-}
-
 /// The real folders from `top` down to `path`'s parent, each held for as long as the result lives (Windows: none can
 /// be renamed or replaced meanwhile), when `top` and every folder between are real folders, never a link or junction
 /// (verifier round 2: walk down from a verified root, follow no reparse point at any level). `None` otherwise.
-fn pinned_way(top: &Path, path: &Path) -> Option<Vec<std::fs::File>> {
+pub(crate) fn pinned_way(top: &Path, path: &Path) -> Option<Vec<std::fs::File>> {
     let rel = path.strip_prefix(top).ok()?;
     let mut pins = vec![pin(top)?];
     let mut at = top.to_path_buf();
@@ -609,11 +617,10 @@ fn remove_dir_all_retrying(path: &Path) -> std::io::Result<()> {
     })
 }
 
-/// What uninstall removes once the app is closed and Windows was told: the record's files in `dir` (through real
-/// folders only, `dir` held), its now empty folders, the downloaded updates, and with `remove_data` N4N0's settings,
-/// caches, models and its own entries of the shared folders (by name). Setup's scratch folders and anything not
-/// N4N0's stay. The paths that could not be removed (or were refused), named.
-fn remove_installation(dir: &Path, record: &InstallRecord, remove_data: bool, roots: &Roots, progress: &mut dyn FnMut(f32, String)) -> Vec<String> {
+/// The program files of the install in `dir` once the app is closed and Windows was told: the record's files (through real
+/// folders only, `dir` held), its now empty folders, the record, and the folder once empty (setup's scratch folders, whose
+/// files may be the only copy of something, stay as they are). The paths that could not be removed (or were refused), named.
+pub(crate) fn remove_program_files(dir: &Path, record: &InstallRecord, progress: &mut dyn FnMut(f32, String)) -> Vec<String> {
     let mut failed = Vec::new();
     // The install folder itself must be a real one, held while its files go: a folder redirected elsewhere is not
     // emptied (its files there are not N4N0's to remove).
@@ -665,40 +672,6 @@ fn remove_installation(dir: &Path, record: &InstallRecord, remove_data: bool, ro
         let _ = std::fs::remove_dir(dir);
     }
 
-    progress(0.9, tr("Tidying up…").to_string());
-    let local = &roots.local;
-    let shared = local.join("Orbiters");
-    failed.extend(remove_owned_tree(local, &shared.join("Desktop").join("updates")));
-    if remove_data {
-        let config_shared = roots.config.join("Orbiters");
-        for (top, folder) in [(&roots.config, config_shared.join("Desktop")), (local, shared.join("Desktop")), (local, shared.join("Models"))] {
-            failed.extend(remove_owned_tree(top, &folder));
-        }
-        // The FPS booster's reminder of what to change back by hand. Its journal is not touched here: `finish_booster`
-        // removed it if nothing is owed.
-        let booster = shared.join("booster");
-        if pinned_way(local, &booster.join("to-put-back.json")).is_some() {
-            let _ = std::fs::remove_file(booster.join("to-put-back.json"));
-            let _ = std::fs::remove_dir(&booster);
-        }
-        // Its frame logs, written at every level and Off by default: large, and nobody else's.
-        if let Some(_pins) = pinned_way(local, &shared.join("logs").join("x")) {
-            orbiters_booster::log::remove_logs(&shared.join("logs"));
-        }
-        // Everything else N4N0 keeps in the folder it shares with the Orbiters Unity tools (PRIV-6), by name.
-        if let Some(_pins) = pinned_way(local, &shared.join("x")) {
-            let stems: Vec<String> = record.files.iter().filter_map(|f| f.strip_suffix(".exe")).filter(|s| !s.contains(['/', '\\'])).map(str::to_string).collect();
-            failed.extend(remove_own_data(&shared, &stems));
-        } else if std::fs::symlink_metadata(&shared).is_ok() {
-            failed.push(tr!("{path} is a link to another folder: nothing in it was removed", path = shared.display()));
-        }
-        // The shared Orbiters folders, once nothing else of Orbiters' is left in them (a link is left as it is).
-        for root in [&roots.config, local] {
-            if real_dir(&root.join("Orbiters")) {
-                let _ = std::fs::remove_dir(root.join("Orbiters"));
-            }
-        }
-    }
     failed
 }
 
@@ -706,7 +679,7 @@ fn remove_installation(dir: &Path, record: &InstallRecord, remove_data: bool, ro
 /// restored while SteamVR runs: the window asks for it to be closed and waits a while. Past that, or silently, the journal
 /// and `RunOnce` stay, with a copy of this program outside the install folder to do it at the next sign-in. Never a reason
 /// for the uninstall to fail, as with the smoothing driver.
-fn finish_booster(progress: &Progress, silent: bool) {
+pub(crate) fn finish_booster(progress: &Progress, silent: bool) {
     use orbiters_booster::{programs, system as booster};
     let restorer = booster::restorer_copy_path();
     let store = booster::store_for_user(&restorer);
@@ -740,7 +713,7 @@ fn finish_booster(progress: &Progress, silent: bool) {
 /// tools: the VRChat session (its cookies), the statistics' install id and queue, the menu reports, its SteamVR files,
 /// the VR tuning, and the Unity projects page's caches. The account the tools share, their avatar manifests, Mixer and
 /// the booster's journal (`finish_booster` decides on it) are not on it.
-const OWN_DATA: &[(&str, Kind)] = &[
+pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
     ("vrchat-session.bin", Kind::File),
     // Its last good copy (r20), sealed the same way: a removal with data leaves no VRChat cookie behind.
     ("vrchat-session.bin.prev", Kind::File),
@@ -783,14 +756,21 @@ const OWN_DATA: &[(&str, Kind)] = &[
     ("group-ledger", Kind::Folder),
     ("group-drafts", Kind::Folder),
     ("group-banners", Kind::Folder),
+    // Batch 1203 A's inventory: what else N4N0 keeps there. Which avatars were worn, My devices' VRChat sign-ins shared
+    // here, the device link's transfers, and the worlds' captures asked from Unity.
+    ("avatars-worn.json", Kind::File),
+    ("avatars-worn-history.json", Kind::File),
+    ("vrchat-devices", Kind::Folder),
+    ("link", Kind::Folder),
+    ("World captures", Kind::Folder), // i18n: not shown (a folder's name)
 ];
 
 /// Lists of N4N0's that are kept with their copy before the last change, their lock, and what was put aside damaged
 /// (`orbiters_projects::own`), or that a write was cut of: `<name>.json` and those beside it.
-const OWN_LISTS: &[&str] = &["unity-gallery", "unity-gallery-shared", "unity-projects", "project-sizes", "hidden-projects", "unity-cache-folders"];
+pub(crate) const OWN_LISTS: &[&str] = &["unity-gallery", "unity-gallery-shared", "unity-projects", "project-sizes", "hidden-projects", "unity-cache-folders"];
 
 /// Whether `name` is one of `list`'s files.
-fn of_list(list: &str, name: &str) -> bool {
+pub(crate) fn of_list(list: &str, name: &str) -> bool {
     name.strip_prefix(list).and_then(|rest| rest.strip_prefix('.')).is_some_and(|rest| {
         let numbered = |text: &str, from: &str, to: &str| text.strip_prefix(from).and_then(|r| r.strip_suffix(to)).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
         matches!(rest, "json" | "previous.json" | "lock") || numbered(rest, "damaged-", ".json") || numbered(rest, "json.", ".tmp") || numbered(rest, "previous.json.", ".tmp")
@@ -799,7 +779,7 @@ fn of_list(list: &str, name: &str) -> bool {
 
 /// What an entry of N4N0's is: one of another kind under its name is not N4N0's, and stays.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Kind {
+pub enum Kind {
     File,
     Folder,
 }
@@ -845,14 +825,12 @@ const OWN_LOGS: &[&str] = &[
     "n4n0-app",
 ];
 
-/// Removes N4N0's own entries ([`OWN_DATA`], [`OWN_LOGS`], the panic logs of `programs`, the file stems of the
-/// install's programs) from `root` (the shared `%LOCALAPPDATA%\Orbiters`), each by name: never the shared folder itself,
-/// never anything through a link (a link is removed as a link). The paths that could not be removed.
-fn remove_own_data(root: &Path, programs: &[String]) -> Vec<String> {
-    // Every folder on the way must be a real one (a redirected shared folder, or `logs` on another disk, would lead the
-    // names below to another tool's files): checked before anything in it is looked at.
+/// N4N0's own entries in `root` (the shared `%LOCALAPPDATA%\Orbiters`), each by name ([`OWN_DATA`], [`OWN_LISTS`], [`OWN_LOGS`],
+/// the panic logs of `programs`, the reports), with what each is: never the shared folder itself. Empty when `root` is not a
+/// real folder; `logs` only when it is one.
+pub(crate) fn own_targets(root: &Path, programs: &[String]) -> Vec<(PathBuf, Kind)> {
     if !real_dir(root) {
-        return if std::fs::symlink_metadata(root).is_ok() { vec![tr!("{path} is a link to another folder: nothing in it was removed", path = root.display())] } else { vec![] };
+        return Vec::new();
     }
     let logs = root.join("logs");
     let mut targets: Vec<(PathBuf, Kind)> = OWN_DATA.iter().map(|(n, k)| (root.join(n), *k)).collect();
@@ -862,7 +840,6 @@ fn remove_own_data(root: &Path, programs: &[String]) -> Vec<String> {
             targets.push((e.path(), Kind::File));
         }
     }
-    let mut failed = Vec::new();
     if real_dir(&logs) {
         targets.extend(OWN_LOGS.iter().map(|n| (logs.join(n), if OWN_LOG_FOLDERS.contains(n) { Kind::Folder } else { Kind::File })));
         for program in programs {
@@ -877,16 +854,29 @@ fn remove_own_data(root: &Path, programs: &[String]) -> Vec<String> {
                 }
             }
         }
-    } else if std::fs::symlink_metadata(&logs).is_ok() {
+    }
+    targets
+}
+
+/// Removes N4N0's own entries ([`own_targets`]) from `root`: never anything through a link (a link is removed as a link).
+/// The paths that could not be removed.
+#[cfg(test)]
+fn remove_own_data(root: &Path, programs: &[String]) -> Vec<String> {
+    // Every folder on the way must be a real one (a redirected shared folder, or `logs` on another disk, would lead the
+    // names below to another tool's files): checked before anything in it is looked at.
+    if !real_dir(root) {
+        return if std::fs::symlink_metadata(root).is_ok() { vec![tr!("{path} is a link to another folder: nothing in it was removed", path = root.display())] } else { vec![] };
+    }
+    let logs = root.join("logs");
+    let mut failed = Vec::new();
+    if !real_dir(&logs) && std::fs::symlink_metadata(&logs).is_ok() {
         failed.push(tr!("{path} is a link to another folder: nothing in it was removed", path = logs.display()));
     }
-    for (path, kind) in targets {
-        match remove_owned(&path, kind) {
-            Ok(()) => {}
-            Err(e) => failed.push(format!("{} ({e})", path.display())),
+    for (path, kind) in own_targets(root, programs) {
+        if let Err(e) = remove_owned(&path, kind) {
+            failed.push(format!("{} ({e})", path.display()));
         }
     }
-    // The logs folder once nothing is left in it (another tool's logs keep it); a link there stays a link.
     if real_dir(&logs) {
         let _ = std::fs::remove_dir(&logs);
     }
@@ -895,7 +885,7 @@ fn remove_own_data(root: &Path, programs: &[String]) -> Vec<String> {
 
 /// `path` removed: a link (or junction) as a link, never what it leads to; a folder with all in it, links inside removed
 /// as links (`remove_dir_all` does not follow them); nothing there is fine.
-fn remove_owned(path: &Path, kind: Kind) -> std::io::Result<()> {
+pub(crate) fn remove_owned(path: &Path, kind: Kind) -> std::io::Result<()> {
     use std::os::windows::fs::MetadataExt;
     let meta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -919,8 +909,12 @@ fn remove_owned(path: &Path, kind: Kind) -> std::io::Result<()> {
 
 /// Whether two paths name the same folder (as Windows compares them).
 pub fn same_dir(a: &Path, b: &Path) -> bool {
-    let norm = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
-    norm(a) == norm(b)
+    same_key(a) == same_key(b)
+}
+
+/// A path as Windows compares them: whole, lower case, `\` between folders, none at its end.
+pub fn same_key(p: &Path) -> String {
+    std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
 
 /// UTC now, RFC 3339.
@@ -1064,6 +1058,8 @@ pub(crate) mod tests {
             start_with_windows: false,
             start_with_steamvr: false,
             installed: String::new(),
+            made: Vec::new(),
+            app_cleanup: false,
         }
     }
 
@@ -1168,7 +1164,7 @@ pub(crate) mod tests {
         remove_tree(&dir);
     }
 
-    fn junction(link: &Path, target: &Path) {
+    pub(crate) fn junction(link: &Path, target: &Path) {
         let ok = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap().status.success();
         assert!(ok, "mklink /J");
     }
@@ -1448,6 +1444,8 @@ pub(crate) mod tests {
             ("Models", "removed whole, by its own line"),
             ("logs", "by name (OWN_LOGS)"),
             ("group-kills", "a test's"),
+            ("link-e2e-served", "a test's"),
+            ("notice-switch-tests", "a test's"),
             ("u6-stand-ins", "the screenshot harness's, under the folders it gives itself"),
         ];
         fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -1590,72 +1588,9 @@ pub(crate) mod tests {
         remove_tree(&elsewhere);
     }
 
-    /// Verifier round 2: the whole list of what uninstall removes, run on a temporary tree (Windows' own integration
-    /// left out): N4N0's files and data go; a person's file named like setup's temporary record, an old scratch tree,
-    /// another tool's entries, and everything reached through a redirected shared folder or install folder stay.
-    #[test]
-    fn uninstall_removes_only_what_is_n4n0s_through_real_folders() {
-        let base = scratch("uninstall-list");
-        let (dir, local, config, elsewhere) = (base.join("Install"), base.join("Local"), base.join("Roaming"), base.join("Elsewhere"));
-        let write = |p: PathBuf| {
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, b"x").unwrap();
-        };
-        for f in [APP_EXE, "sub/b.dll"] {
-            write(dir.join(f));
-        }
-        record(&[APP_EXE, "sub/b.dll"]).write(&dir).unwrap();
-        write(dir.join(format!("{RECORD_FILE}.tmp")));
-        std::fs::create_dir_all(dir.join(BACKUP).join("mine/empty")).unwrap();
-        for f in ["Orbiters/Desktop/settings.json"] {
-            write(config.join(f));
-        }
-        // The shared local folder redirected to another disk: what is there is not removed.
-        for f in ["Desktop/updates/setup.exe", "Desktop/cache/x", "Models/m.bin", "vrchat-session.bin", "Mixer/inbox.json"] {
-            write(elsewhere.join(f));
-        }
-        std::fs::create_dir_all(&local).unwrap();
-        junction(&local.join("Orbiters"), &elsewhere);
-        let roots = Roots { local: local.clone(), config: config.clone() };
-        let failed = remove_installation(&dir, &record(&[APP_EXE, "sub/b.dll"]), true, &roots, &mut |_, _| {});
-        assert!(!dir.join(APP_EXE).exists() && !dir.join("sub").exists(), "the install's files go");
-        assert!(dir.join(format!("{RECORD_FILE}.tmp")).is_file(), "a person's file of that name stays");
-        assert!(dir.join(BACKUP).join("mine/empty").is_dir(), "an old scratch tree stays");
-        assert!(!config.join("Orbiters/Desktop").exists(), "settings go");
-        for f in ["Desktop/updates/setup.exe", "Desktop/cache/x", "Models/m.bin", "vrchat-session.bin", "Mixer/inbox.json"] {
-            assert!(elsewhere.join(f).is_file(), "{f} removed through the redirected shared folder");
-        }
-        assert!(failed.iter().any(|f| f.contains("Orbiters")), "{failed:?}");
-        assert!(std::fs::symlink_metadata(local.join("Orbiters")).is_ok(), "the link itself is left");
-        // The install folder itself a junction: nothing in its target goes.
-        let target = base.join("RealInstall");
-        write(target.join(APP_EXE));
-        let linked = base.join("LinkedInstall");
-        junction(&linked, &target);
-        let failed = remove_installation(&linked, &record(&[APP_EXE]), false, &roots, &mut |_, _| {});
-        assert!(target.join(APP_EXE).is_file() && !failed.is_empty());
-        let _ = std::fs::remove_dir(&linked);
-        let _ = std::fs::remove_dir(local.join("Orbiters"));
-        remove_tree(&base);
-    }
-
     #[test]
     fn folders_compare_as_windows_does() {
         assert!(same_dir(Path::new("C:/Users/A/Programs/Orbiters - N4N0/"), Path::new(r"c:\users\a\programs\orbiters - n4n0")));
         assert!(!same_dir(Path::new("C:/Users/A/Programs/Orbiters"), Path::new("C:/Users/A/Programs/Orbiters - N4N0")));
-    }
-
-    /// The window shows an error as it came, and the setup speaks the language the app saved: the failure is worded when it happens.
-    #[test]
-    fn a_failed_uninstall_speaks_the_language_of_the_person() {
-        use orbiters_i18n::{in_language, Language};
-        let dir = scratch("not-installed");
-        let said = |language| in_language(language, || format!("{:#}", uninstall(&dir, false, &Progress::default(), true).unwrap_err()));
-        assert!(said(Language::En).starts_with("Orbiters - N4N0 is not installed in "));
-        assert!(said(Language::Fr).starts_with("Orbiters - N4N0 n’est pas installé dans "));
-        assert!(said(Language::Ja).contains("にインストールされていません"));
-        assert!(said(Language::Es).contains("no está instalado en"));
-        assert!(said(Language::PtBr).contains("não está instalado em"));
-        remove_tree(&dir);
     }
 }

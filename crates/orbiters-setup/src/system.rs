@@ -230,7 +230,7 @@ impl Drop for Key {
 }
 
 /// A text value of the person's registry.
-fn read_text(path: &str, name: &str) -> Option<String> {
+pub(crate) fn read_text(path: &str, name: &str) -> Option<String> {
     let mut buf = vec![0u16; 4096];
     let mut size = (buf.len() * 2) as u32;
     let status = unsafe {
@@ -270,12 +270,110 @@ pub fn register(dir: &Path, version: &str, size_bytes: u64) -> anyhow::Result<()
     Ok(())
 }
 
-/// Takes the app out of Windows' installed apps.
-pub fn unregister() {
-    unsafe {
-        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(UNINSTALL_KEY));
-        let _ = RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(UNINSTALL_KEY));
+/// Whether the person's registry has `path` (`HKCU`).
+pub(crate) fn has_key(path: &str) -> bool {
+    use windows::Win32::System::Registry::{RegOpenKeyExW, KEY_READ};
+    let mut key = HKEY::default();
+    let opened = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(path), None, KEY_READ, &mut key) };
+    if opened.is_ok() {
+        unsafe {
+            let _ = RegCloseKey(key);
+        }
     }
+    opened.is_ok()
+}
+
+/// Removes the key `path` of the person's registry with all under it; true when it was there and is gone.
+pub(crate) fn delete_key(path: &str) -> bool {
+    if !has_key(path) {
+        return false;
+    }
+    unsafe {
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(path));
+        let _ = RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(path));
+    }
+    !has_key(path)
+}
+
+/// Removes the value `name` of the key `path`; true when it was there and is gone.
+pub(crate) fn delete_value(path: &str, name: &str) -> bool {
+    unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(path), &HSTRING::from(name)).is_ok() }
+}
+
+/// SteamVR and VRChat, when one of their programs runs: read from the list of processes by program name, never closed.
+pub(crate) fn others_running() -> Vec<crate::uninstall::Other> {
+    use crate::uninstall::Other;
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let mut found = Vec::new();
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return found };
+        let snapshot = Owned(snapshot);
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snapshot.0, &mut entry).is_ok();
+        while more {
+            let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase();
+            let other = match name.as_str() {
+                "vrserver.exe" | "vrmonitor.exe" | "vrcompositor.exe" => Some(Other::SteamVr),
+                "vrchat.exe" => Some(Other::VrChat),
+                _ => None,
+            };
+            if let Some(other) = other.filter(|o| !found.contains(o)) {
+                found.push(other);
+            }
+            more = Process32NextW(snapshot.0, &mut entry).is_ok();
+        }
+    }
+    found
+}
+
+/// Runs `program` with `args` without a window and waits for it, `limit` at most (then it is ended, by its own handle): the
+/// lines it wrote.
+pub(crate) fn run_for_lines(program: &Path, args: &[&str], limit: Duration) -> Result<Vec<String>, String> {
+    use std::io::Read as _;
+    use std::os::windows::process::CommandExt;
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut out = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(out) = out.as_mut() {
+            let _ = out.read_to_string(&mut text);
+        }
+        text
+    });
+    let until = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(orbiters_i18n::tr("It did not answer in time.").to_string());
+            }
+        }
+    }
+    let text = reader.join().unwrap_or_default();
+    Ok(text.lines().map(str::to_string).filter(|l| !l.trim().is_empty()).collect())
+}
+
+/// The fixed disks' roots (`C:\`, `D:\`).
+pub(crate) fn fixed_disks() -> Vec<PathBuf> {
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| format!("{}:\\", (b'A' + i) as char))
+        .filter(|root| unsafe { GetDriveTypeW(&HSTRING::from(root.as_str())) } == 3)
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// Where an automatic update that had to wait is tried again: once, at the person's next sign-in (verifier, point 6).
@@ -379,14 +477,24 @@ fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
     }
 }
 
+/// The person's Start menu programs folder.
+pub fn start_menu_folder() -> Option<PathBuf> {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Programs)
+}
+
+/// The person's desktop.
+pub fn desktop_folder() -> Option<PathBuf> {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Desktop)
+}
+
 /// The app's shortcut in the Start menu.
 pub fn start_menu_shortcut() -> Option<PathBuf> {
-    known_folder(&windows::Win32::UI::Shell::FOLDERID_Programs).map(|d| d.join(format!("{DISPLAY_NAME}.lnk")))
+    start_menu_folder().map(|d| d.join(format!("{DISPLAY_NAME}.lnk")))
 }
 
 /// The app's shortcut on the desktop.
 pub fn desktop_shortcut() -> Option<PathBuf> {
-    known_folder(&windows::Win32::UI::Shell::FOLDERID_Desktop).map(|d| d.join(format!("{DISPLAY_NAME}.lnk")))
+    desktop_folder().map(|d| d.join(format!("{DISPLAY_NAME}.lnk")))
 }
 
 /// Writes a shortcut at `at` to the app in `dir`.

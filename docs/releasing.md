@@ -208,17 +208,36 @@ SteamVR the next time it runs. Both can be changed later in the app's Settings, 
   shown. A journal (`.setup-journal`) says beforehand what is about to move: after a power cut or a kill, the version
   that was there is put back at the next sign-in (`--recover`, through `RunOnce`) or by the next setup. Once the new
   version's record is written the install is done: a shortcut Windows would not take is said, and is no failure.
-- **Uninstalling:** Windows runs `orbiters-setup.exe --uninstall` from the install folder. It copies itself to the
-  temporary folder, then removes the app's Windows entries, its SteamVR manifest (and SteamVR's start of it, when
-  SteamVR runs) and only the files its install record lists. Settings,
-  caches and speech models go too if the person asks. Their sessions are never touched.
+- **Uninstalling** (`crates/orbiters-setup/src/uninstall.rs`, batch 1203): Windows' installed apps run
+  `orbiters-setup.exe --uninstall` from the install folder (Settings, About, "Uninstall…" in the app does too, after offering
+  to sign out of VRChat and leave My devices, which only the running app can do). It copies itself to the temporary folder,
+  shows its window (the app keeps running until the person confirms there) and then:
+  - **always removes** the program files its install record lists, the installed-apps entry, the Start menu and desktop
+    shortcuts, the start with Windows, the setup's `RunOnce` retries, the notifications' `AppUserModelId` key, SteamVR's
+    start of the app and its manifest, the tracking smoothing driver, SteamVR's own sections for the app in
+    `steamvr.vrsettings` (only while SteamVR is closed), the VRChat bridge's entries the app added to Claude Code and Codex
+    (the app's own `--uninstall-cleanup`, asked only of an app whose record says it has it), downloaded updates and the app's
+    leftovers in the temporary folder; what the FPS booster changed is put back first;
+  - **removes what the person ticks**, each with its size: settings and sign-ins, caches (a Unity cache a project's
+    `Library` links to is kept and named), downloaded speech models, and, off by default and only after a second yes, their
+    captures and pictures (the sessions and raw captures folders of the settings, `Documents\Orbiters`' and
+    `Pictures\Orbiters`' folders of N4N0's, never Documents, a drive or the home folder themselves);
+  - **never touches** VRChat's files, Unity projects, the Orbiters Unity tools' shared files (`Avatars`, `Mixer`, the account
+    they share), other tools' settings beyond its own entries, or anything reached through a link; Windows Firewall rules
+    Windows made for the app need administrator rights and are only named.
+  It waits for SteamVR and VRChat to close (the person may go on), shows what was removed and kept and where, and leaves a
+  log, `%TEMP%\Orbiters-N4N0-uninstall-<time>.log`. Exit codes: 0 done, 1 failed or not installed, 2 cancelled, 3 done
+  with something left. Running it again, or after a run that was cut, finishes what is left. The install record's `made`
+  lists what each install and update made outside the folder; a record from before is handled by the same inventory.
+  On a Mac the app is dragged to the Trash; Settings, About, "Remove its data…" removes its login item, its folders (a
+  Unity cache a project may lead to stays) and its entries in Claude Code and Codex once it has quit (`--remove-data-after`).
 
 | Arguments | What they do |
 |---|---|
 | (none) | The install window |
 | `--silent [--dir <folder>]` | Installs with the default choices, no window |
 | `--update --dir <folder> [--relaunch] [--hidden]` | What the app runs to update itself |
-| `--uninstall [--silent]` | Uninstalls |
+| `--uninstall [--silent \| /quiet] [--from-app]` | Uninstalls: the window, or without one the safe defaults (settings, sign-ins and captures kept) |
 | `--screenshots <folder>` | Renders every page offscreen, for review |
 
 If the setup's window cannot open (no usable graphics), the same steps run with Windows' message boxes instead.

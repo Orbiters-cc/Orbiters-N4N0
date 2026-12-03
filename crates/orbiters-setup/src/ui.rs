@@ -3,6 +3,7 @@
 //! shows its progress; the window cannot be closed while one runs.
 
 use crate::install::{self, Options, Progress};
+use crate::uninstall::{Choices, Kept, Other, Part, Summary};
 use crate::{Args, Mode};
 use egui::{pos2, vec2, Align, Align2, Color32, Id, Layout, Rect, Sense, Shape, Ui, UiBuilder, ViewportCommand};
 use orbiters_ui::anim::{self, Spring};
@@ -18,6 +19,17 @@ use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 const SIZE: [f32; 2] = [760.0, 560.0];
+/// The uninstaller's window: room for its choices and its summary.
+const UNINSTALL_SIZE: [f32; 2] = [880.0, 640.0];
+
+/// The window's size for `mode`.
+fn size_for(mode: Mode) -> [f32; 2] {
+    if mode == Mode::Uninstall {
+        UNINSTALL_SIZE
+    } else {
+        SIZE
+    }
+}
 const TITLE_H: f32 = 40.0;
 const BRAND_W: f32 = 300.0;
 const LICENCE: &str = include_str!("../../../LICENSE.md");
@@ -39,8 +51,8 @@ enum Job {
     /// The options, and whether they are a fresh choice (not an install kept as it was).
     Install(Options, bool),
     Update(PathBuf),
-    /// The folder, and whether its settings and downloads go too.
-    Uninstall(PathBuf, bool),
+    /// The install's folder (none: only what an earlier run or an old install left), and what the person chose.
+    Uninstall(Option<PathBuf>, Choices),
 }
 
 /// Opens the window; its exit code once closed (0 when the task succeeded). An error when it cannot open at all.
@@ -58,7 +70,7 @@ pub fn run(args: Args, payload: Option<&'static [u8]>) -> anyhow::Result<i32> {
             .with_app_id("orbiters-setup")
             .with_decorations(false)
             .with_resizable(false)
-            .with_inner_size(SIZE)
+            .with_inner_size(size_for(args.mode))
             .with_icon(window_icon()),
         renderer: eframe::Renderer::Wgpu,
         // The least power-hungry GPU, the processor's integrated one where there is one, as the app's window: an update
@@ -100,7 +112,24 @@ struct Setup {
     start_with_windows: bool,
     start_with_steamvr: bool,
     launch: bool,
-    remove_data: bool,
+    /// What the uninstall removes beside what always goes.
+    choices: Choices,
+    /// The person's captures were ticked: the second confirmation shows.
+    confirm_personal: bool,
+    /// The second confirmation just showed: it is scrolled into view once.
+    reveal_question: bool,
+    /// What each choice would remove, measured off this thread (`None` while it is measured).
+    measured: Option<Measured>,
+    measuring: Option<mpsc::Receiver<Measured>>,
+    /// SteamVR and VRChat, as last looked at (every two seconds on the uninstall page).
+    others: Vec<Other>,
+    others_at: f64,
+    /// No install record: only what an earlier run or an old install left is removed.
+    leftovers_only: bool,
+    /// What the uninstall removed and kept.
+    summary: Option<Summary>,
+    /// Screenshots: nothing of this computer is looked at.
+    offline: bool,
     picker: Option<mpsc::Receiver<Option<PathBuf>>>,
     task: Option<Arc<Progress>>,
     job: Option<Job>,
@@ -152,7 +181,16 @@ impl Setup {
             existing,
             whole_after_failure: false,
             launch: true,
-            remove_data: false,
+            choices: Choices::SAFE,
+            confirm_personal: false,
+            reveal_question: false,
+            measured: None,
+            measuring: None,
+            others: Vec::new(),
+            others_at: f64::NEG_INFINITY,
+            leftovers_only: false,
+            summary: None,
+            offline: false,
             picker: None,
             task: None,
             job: None,
@@ -163,9 +201,15 @@ impl Setup {
         };
         match setup.args.mode {
             Mode::Update => setup.start(Job::Update(setup.dir.clone())),
+            // No install: what an earlier run or an old install left is offered, or there is nothing at all to remove.
             Mode::Uninstall if setup.existing.is_none() => {
-                setup.error = Some(tr!("Orbiters - N4N0 is not installed in {folder}.", folder = setup.dir.display()));
-                setup.page = Page::Failed;
+                if crate::uninstall::leftovers(&crate::uninstall::Roots::real(), &crate::uninstall::Windows) {
+                    setup.leftovers_only = true;
+                } else {
+                    setup.summary = Some(Summary { nothing_found: true, ..Default::default() });
+                    setup.page = Page::Uninstalled;
+                    setup.code.store(0, Ordering::Relaxed);
+                }
             }
             _ => {}
         }
@@ -204,7 +248,7 @@ impl Setup {
                         Some(bytes) => install::update(bytes, &dir, &task, false).map(|_| crate::system::cancel_update_retry()),
                         None => Err(anyhow::anyhow!("{}", tr("This setup holds no programs to install."))),
                     },
-                    Job::Uninstall(dir, remove_data) => install::uninstall(&dir, remove_data, &task, false),
+                    Job::Uninstall(dir, choices) => crate::uninstall::uninstall(dir.as_deref(), choices, &task, false).map(|summary| task.summarize(summary)),
                 };
                 task.finish(result);
             })
@@ -235,13 +279,22 @@ impl Setup {
                 None => ctx.request_repaint_after(Duration::from_millis(50)),
                 Some(Ok(())) => {
                     self.notes = task.status().notes;
+                    self.summary = task.status().summary;
                     self.task = None;
-                    self.code.store(0, Ordering::Relaxed);
+                    // 3: done, with something left that a second run can finish (`uninstall::exit_code`).
+                    let left = self.summary.as_ref().is_some_and(|s| !s.left.is_empty());
+                    self.code.store(if left { 3 } else { 0 }, Ordering::Relaxed);
                     let uninstalled = matches!(self.job, Some(Job::Uninstall(..)));
                     self.go(if uninstalled { Page::Uninstalled } else { Page::Done }, now);
                     if self.args.mode == Mode::Update {
                         self.finished_at = Some(now);
                     }
+                }
+                // The person cancelled the uninstall before anything was removed: back to its choices.
+                Some(Err(_)) if matches!(self.job, Some(Job::Uninstall(..))) && task.cancelled() => {
+                    self.task = None;
+                    self.code.store(2, Ordering::Relaxed);
+                    self.go(Page::Uninstall, now);
                 }
                 Some(Err(e)) => {
                     self.task = None;
@@ -490,7 +543,10 @@ impl Setup {
                     None => tr!("To version {version}.", version = self.version()),
                 },
             ),
-            Some(Job::Uninstall(..)) => (tr("Uninstalling Orbiters - N4N0").into(), tr("Its files are removed; your sessions stay.").into()),
+            Some(Job::Uninstall(_, choices)) => (
+                tr("Uninstalling Orbiters - N4N0").into(),
+                if choices.personal { tr("Its files are removed, and your captures and pictures as you asked.") } else { tr("Its files are removed; your captures and pictures stay.") }.into(),
+            ),
             _ => (tr("Installing Orbiters - N4N0").into(), tr!("Version {version}, in {folder}.", version = self.version(), folder = self.dir.display())),
         };
         block(ui, visit, since, 0, r, |ui| heading(ui, &title, Some(&sub), theme::fg_3()));
@@ -544,6 +600,51 @@ impl Setup {
             });
             if force {
                 task.force();
+            }
+            if cancel {
+                task.cancel();
+            }
+        }
+        // SteamVR or VRChat runs: the uninstall waits for them to close, never pulling a driver or an overlay out of a live
+        // session; the person may go on at once.
+        if !status.waiting.is_empty() && !status.stuck {
+            let area = Rect::from_min_max(pos2(r.left(), r.top() + 176.0), r.max);
+            let title = match status.waiting.as_slice() {
+                [one] => tr!("Waiting for {name} to close", name = one),
+                _ => tr("Waiting for SteamVR and VRChat to close").to_string(),
+            };
+            let (mut go_on, mut cancel) = (false, false);
+            block(ui, visit, since, 2, area, |ui| {
+                card(ui, |ui| {
+                    ui.add_space(12.0);
+                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+                    widgets::icon(ui.painter(), pos2(row.left() + 10.0, row.center().y), icons::HOURGLASS_MEDIUM, 18.0, theme::WARN);
+                    widgets::text(
+                        ui.painter(),
+                        pos2(row.left() + 30.0, row.center().y),
+                        Align2::LEFT_CENTER,
+                        &Txt::new(&title, 14.0).weight(weight::SEMIBOLD),
+                    );
+                    ui.add_space(6.0);
+                    paragraph(
+                        ui,
+                        tr("Close them and the uninstall goes on by itself: nothing is pulled out of a running session. Going on now is safe too: SteamVR lets go of the driver when it closes, and SteamVR's own settings for the app stay until you run the uninstall again."),
+                        12.5,
+                        theme::fg_3(),
+                    );
+                    ui.add_space(12.0);
+                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                    let b = Button::new(tr("Go on now")).icon(icons::ARROW_RIGHT).variant(Variant::Secondary).size(Size::Sm);
+                    let w = b.desired_width(ui);
+                    go_on = b.show_at(ui, Rect::from_min_size(row.min, vec2(w, 32.0))).clicked();
+                    let c = Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm);
+                    let cw = c.desired_width(ui);
+                    cancel = c.show_at(ui, Rect::from_min_size(pos2(row.left() + w + 8.0, row.top()), vec2(cw, 32.0))).clicked();
+                    ui.add_space(14.0);
+                });
+            });
+            if go_on {
+                task.go_on();
             }
             if cancel {
                 task.cancel();
@@ -650,62 +751,324 @@ impl Setup {
         }
     }
 
-    fn uninstall(&mut self, ui: &mut Ui, r: Rect) {
+    /// What each choice would remove, measured on a thread once the page shows; SteamVR and VRChat looked at every two
+    /// seconds. Nothing of this computer is looked at for the screenshots.
+    fn watch_uninstall(&mut self, ctx: &egui::Context, now: f64) {
+        if self.offline {
+            return;
+        }
+        if self.measured.is_none() && self.measuring.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let ctx = ctx.clone();
+            let programs = self.existing.iter().flat_map(|r| r.files.iter()).filter_map(|f| f.strip_suffix(".exe")).filter(|s| !s.contains(['/', '\\'])).map(str::to_string).collect::<Vec<_>>();
+            std::thread::spawn(move || {
+                let plan = crate::uninstall::plan(&crate::uninstall::Roots::real(), &programs);
+                let _ = tx.send(Measured::of(&plan));
+                ctx.request_repaint();
+            });
+            self.measuring = Some(rx);
+        }
+        if let Some(rx) = &self.measuring {
+            if let Ok(measured) = rx.try_recv() {
+                self.measured = Some(measured);
+                self.measuring = None;
+            }
+        }
+        if now - self.others_at >= 2.0 {
+            self.others_at = now;
+            self.others = crate::system::others_running();
+        }
+        ctx.request_repaint_after(Duration::from_secs(2));
+    }
+
+    fn uninstall(&mut self, ui: &mut Ui, r: Rect, now: f64) {
+        let ctx = ui.ctx().clone();
+        self.watch_uninstall(&ctx, now);
         let (visit, since) = (self.visit, self.page_since);
-        let version = self.existing.as_ref().map(|e| e.version.clone()).unwrap_or_default();
-        let sub = tr!("Version {version}, in {folder}.", version = version, folder = self.dir.display());
-        block(ui, visit, since, 0, r, |ui| heading(ui, tr("Uninstall Orbiters - N4N0?"), Some(&sub), theme::fg_3()));
-        let remove = &mut self.remove_data;
-        let card_area = Rect::from_min_max(pos2(r.left(), r.top() + 92.0), r.max);
-        block(ui, visit, since, 1, card_area, |ui| {
-            card(ui, |ui| {
-                widgets::field(
+        let sub = match &self.existing {
+            Some(e) => tr!("Version {version}, in {folder}.", version = e.version, folder = self.dir.display()),
+            None => tr("It is not installed any more, and some of it is still on this Windows account.").to_string(),
+        };
+        let title = if self.leftovers_only { tr("Remove what is left of Orbiters - N4N0?") } else { tr("Uninstall Orbiters - N4N0?") };
+        block(ui, visit, since, 0, r, |ui| heading(ui, title, Some(&sub), theme::fg_3()));
+        let body = Rect::from_min_max(pos2(r.left(), r.top() + 84.0), pos2(r.right(), r.bottom() - 56.0));
+        let measured = self.measured.clone();
+        let size = |part: Part| match &measured {
+            Some(m) => format::bytes(m.size(part) as f64),
+            None => tr("Measuring…").to_string(),
+        };
+        let (choices, confirm, reveal, others, from_app) = (&mut self.choices, &mut self.confirm_personal, &mut self.reveal_question, self.others.clone(), self.args.from_app);
+        let mut open = None;
+        block(ui, visit, since, 1, body, |ui| {
+            egui::ScrollArea::vertical().id_salt("uninstall-choices").auto_shrink([false, false]).max_height(body.height()).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                if !others.is_empty() {
+                    let title = match others.as_slice() {
+                        [one] => tr!("{name} is running", name = one.name()),
+                        _ => tr("SteamVR and VRChat are running").to_string(),
+                    };
+                    note_card(ui, icons::WARNING, theme::WARN, &title, tr("The uninstall waits until SteamVR and VRChat are closed before it takes Orbiters' SteamVR driver and overlay away. You can also tell it to go on."));
+                    ui.add_space(12.0);
+                }
+                card(ui, |ui| {
+                    widgets::field(ui, tr("Settings and sign-ins"), Some(&format!("{} · {}", size(Part::Settings), tr("Kept, the app finds them again if you install it later."))), 48.0, |ui| {
+                        widgets::toggle(ui, "remove-settings", &mut choices.settings);
+                    });
+                    widgets::separator(ui);
+                    widgets::field(ui, tr("Caches"), Some(&format!("{} · {}", size(Part::Caches), tr("Thumbnails, Unity project caches, logs: made again when needed."))), 48.0, |ui| {
+                        widgets::toggle(ui, "remove-caches", &mut choices.caches);
+                    });
+                    widgets::separator(ui);
+                    widgets::field(ui, tr("Downloaded speech models"), Some(&format!("{} · {}", size(Part::Models), tr("Downloaded again if you install it later."))), 48.0, |ui| {
+                        widgets::toggle(ui, "remove-models", &mut choices.models);
+                    });
+                });
+                ui.add_space(12.0);
+                card(ui, |ui| {
+                    let mut wanted = choices.personal || *confirm;
+                    let before = wanted;
+                    widgets::field(ui, tr("Your captures and pictures"), Some(&format!("{} · {}", size(Part::Personal), tr("Off: they stay where they are. They are never removed without a second yes."))), 48.0, |ui| {
+                        widgets::toggle(ui, "remove-personal", &mut wanted);
+                    });
+                    if wanted != before {
+                        // On: asked a second time below before it counts. Off: off at once.
+                        choices.personal = false;
+                        *confirm = wanted;
+                        *reveal = wanted;
+                    }
+                    let folders = measured.as_ref().map(|m| m.personal.clone()).unwrap_or_default();
+                    for (folder, bytes) in &folders {
+                        widgets::separator(ui);
+                        widgets::field(ui, &short_path(&folder.display().to_string(), 56), Some(&format::bytes(*bytes as f64)), 120.0, |ui| {
+                            if Button::new(tr("Open folder")).icon(icons::FOLDER_OPEN).size(Size::Sm).variant(Variant::Ghost).id_salt(("open", folder.display().to_string())).show(ui).clicked() {
+                                open = Some(folder.clone());
+                            }
+                        });
+                    }
+                    if folders.is_empty() && measured.is_some() {
+                        ui.add_space(4.0);
+                        paragraph(ui, tr("No folder of captures or pictures was found."), 12.0, theme::fg_3());
+                        ui.add_space(10.0);
+                    }
+                    if *confirm && !choices.personal {
+                        widgets::separator(ui);
+                        ui.add_space(10.0);
+                        paragraph(ui, &tr!("Delete {size} of your captures and pictures in the folders above too? They do not go to the Recycle Bin and cannot be recovered.", size = size(Part::Personal)), 12.5, theme::DANGER);
+                        if std::mem::take(reveal) {
+                            // Just asked: in view, whatever was scrolled.
+                            ui.scroll_to_rect(ui.min_rect().expand2(vec2(0.0, 60.0)), Some(Align::Center));
+                        }
+                        ui.add_space(10.0);
+                        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                        let yes = Button::new(tr("Yes, delete them too")).icon(icons::TRASH).variant(Variant::Danger).size(Size::Sm);
+                        let w = yes.desired_width(ui);
+                        if yes.show_at(ui, Rect::from_min_size(row.min, vec2(w, 32.0))).clicked() {
+                            choices.personal = true;
+                        }
+                        let no = Button::new(tr("Keep them")).variant(Variant::Ghost).size(Size::Sm);
+                        let nw = no.desired_width(ui);
+                        if no.show_at(ui, Rect::from_min_size(pos2(row.left() + w + 8.0, row.top()), vec2(nw, 32.0))).clicked() {
+                            *confirm = false;
+                        }
+                        ui.add_space(12.0);
+                    }
+                });
+                ui.add_space(12.0);
+                note_card(
                     ui,
-                    tr("Also remove its settings and downloads"),
-                    Some(tr("Settings, caches, downloaded updates and N4N0's speech models. Your recorded sessions are kept either way.")),
-                    48.0,
-                    |ui| {
-                        widgets::toggle(ui, "remove-data", remove);
-                    },
+                    icons::TRASH,
+                    theme::fg_3(),
+                    tr("Always removed"),
+                    tr("The program and its shortcuts, its start with Windows and with SteamVR, its SteamVR driver and overlay settings, downloaded updates, and the VRChat bridge's entry it added to Claude Code and Codex. What the FPS booster changed is put back."),
                 );
+                for kept in measured.iter().flat_map(|m| m.kept.iter()) {
+                    ui.add_space(12.0);
+                    note_card(ui, icons::INFO, theme::fg_3(), tr("Kept"), &kept.what);
+                }
+                if !from_app {
+                    ui.add_space(12.0);
+                    paragraph(ui, tr("To sign out of VRChat and leave My devices on Orbiters' side first, start the uninstall from Orbiters - N4N0's Settings instead. Either way, the sign-ins kept on this computer go with its settings."), 12.0, theme::fg_3());
+                }
+                ui.add_space(8.0);
             });
         });
+        if let Some(folder) = open {
+            open_in_explorer(&folder);
+        }
+        let waiting = self.confirm_personal && !self.choices.personal;
         let (mut go, mut cancel) = (false, false);
         footer(ui, visit, since, 2, r, |ui, row| {
-            let b = Button::new(tr("Uninstall")).icon(icons::TRASH).variant(Variant::Danger);
+            let b = Button::new(if self.leftovers_only { tr("Remove") } else { tr("Uninstall") }).icon(icons::TRASH).variant(Variant::Danger).enabled(!waiting);
+            let b = if waiting { b.hint(tr("Answer the question about your captures first.")) } else { b };
             let w = b.desired_width(ui);
             go = b.show_at(ui, Rect::from_min_size(pos2(row.right() - w, row.top()), vec2(w, 40.0))).clicked();
             let c = Button::new(tr("Cancel"));
             let cw = c.desired_width(ui);
             cancel = c.show_at(ui, Rect::from_min_size(pos2(row.right() - w - 10.0 - cw, row.top()), vec2(cw, 40.0))).clicked();
         });
-        if go {
-            self.start(Job::Uninstall(self.dir.clone(), self.remove_data));
+        if go && !waiting {
+            let dir = self.existing.is_some().then(|| self.dir.clone());
+            self.start(Job::Uninstall(dir, self.choices));
         } else if cancel || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.code.store(2, Ordering::Relaxed);
             self.close(ui.ctx());
         }
     }
 
     fn uninstalled(&mut self, ui: &mut Ui, r: Rect) {
         let (visit, since) = (self.visit, self.page_since);
-        let sub = if self.remove_data {
-            tr("Your recorded sessions are still where they were.")
+        let summary = self.summary.clone().unwrap_or_default();
+        let (title, sub) = if summary.nothing_found {
+            (tr("Nothing to uninstall"), tr("Orbiters - N4N0 is not installed, and nothing of it is left on this Windows account."))
+        } else if summary.left.is_empty() {
+            (tr("Orbiters - N4N0 is uninstalled"), tr("Here is what was removed, and what stays and where."))
         } else {
-            tr("Your recorded sessions and its settings are still there, should you install it again.")
+            (tr("Orbiters - N4N0 is uninstalled, with a few things left"), tr("They were in use. Run the uninstall again once nothing uses them, from Windows' installed apps or by starting it again."))
         };
-        block(ui, visit, since, 0, r, |ui| badge(ui, icons::CHECK, theme::accent()));
-        let text = Rect::from_min_max(pos2(r.left(), r.top() + 84.0), r.max);
-        block(ui, visit, since, 1, text, |ui| heading(ui, tr("Orbiters - N4N0 is uninstalled"), Some(sub), theme::fg_3()));
+        block(ui, visit, since, 0, r, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                let (row, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                let color = if summary.left.is_empty() { theme::accent() } else { theme::WARN };
+                ui.painter().circle_filled(row.center(), 18.0, theme::alpha(color, 0.14));
+                widgets::icon(ui.painter(), row.center(), if summary.left.is_empty() { icons::CHECK } else { icons::WARNING }, 18.0, color);
+            });
+            ui.add_space(10.0);
+            heading(ui, title, Some(sub), theme::fg_3());
+        });
+        let body = Rect::from_min_max(pos2(r.left(), r.top() + 136.0), pos2(r.right(), r.bottom() - 56.0));
+        let mut open = None;
+        block(ui, visit, since, 1, body, |ui| {
+            egui::ScrollArea::vertical().id_salt("uninstall-summary").auto_shrink([false, false]).max_height(body.height()).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                if !summary.removed.is_empty() {
+                    card(ui, |ui| {
+                        ui.add_space(12.0);
+                        paragraph(ui, tr("Removed"), 13.5, theme::fg());
+                        ui.add_space(6.0);
+                        for line in &summary.removed {
+                            list_row(ui, icons::CHECK, theme::accent(), line);
+                        }
+                        ui.add_space(10.0);
+                    });
+                    ui.add_space(12.0);
+                }
+                if !summary.left.is_empty() {
+                    card(ui, |ui| {
+                        ui.add_space(12.0);
+                        paragraph(ui, tr("Could not be removed"), 13.5, theme::fg());
+                        ui.add_space(6.0);
+                        for line in &summary.left {
+                            list_row(ui, icons::WARNING, theme::WARN, line);
+                        }
+                        ui.add_space(10.0);
+                    });
+                    ui.add_space(12.0);
+                }
+                if !summary.kept.is_empty() {
+                    card(ui, |ui| {
+                        ui.add_space(12.0);
+                        paragraph(ui, tr("Kept"), 13.5, theme::fg());
+                        ui.add_space(6.0);
+                        for (i, kept) in summary.kept.iter().enumerate() {
+                            list_row(ui, icons::INFO, theme::fg_3(), &kept.what);
+                            if let Some(path) = &kept.path {
+                                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+                                widgets::text_truncated(ui.painter(), pos2(row.left() + 26.0, row.center().y), Align2::LEFT_CENTER, &Txt::new(path.display().to_string(), 11.5).color(theme::fg_3()), row.width() - 150.0);
+                                let b = Button::new(tr("Open folder")).icon(icons::FOLDER_OPEN).size(Size::Sm).variant(Variant::Ghost).id_salt(("kept", i));
+                                let w = b.desired_width(ui);
+                                if b.show_at(ui, Rect::from_min_size(pos2(row.right() - w, row.top()), vec2(w, 28.0))).clicked() {
+                                    open = Some(if path.is_dir() { path.clone() } else { path.parent().map(PathBuf::from).unwrap_or_default() });
+                                }
+                                ui.add_space(4.0);
+                            }
+                        }
+                        ui.add_space(10.0);
+                    });
+                    ui.add_space(12.0);
+                }
+                if let Some(log) = &summary.log {
+                    paragraph(ui, &tr!("A log of every step is in {path}", path = log.display()), 11.5, theme::fg_3());
+                }
+            });
+        });
+        if let Some(folder) = open {
+            open_in_explorer(&folder);
+        }
         let mut close = false;
+        let log = summary.log.clone();
+        let mut show_log = false;
         footer(ui, visit, since, 2, r, |ui, row| {
             let b = Button::new(tr("Close")).variant(Variant::Primary);
             let w = b.desired_width(ui);
             close = b.show_at(ui, Rect::from_min_size(pos2(row.right() - w, row.top()), vec2(w, 40.0))).clicked();
+            if log.is_some() {
+                show_log = left_button(ui, row, Button::new(tr("Open the log")).icon(icons::NOTE).variant(Variant::Ghost));
+            }
         });
+        if show_log {
+            if let Some(log) = log {
+                let _ = std::process::Command::new("notepad.exe").arg(log).spawn();
+            }
+        }
         if close || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) {
             self.close(ui.ctx());
         }
     }
+}
+
+/// What each choice would remove, as the uninstall page shows it.
+#[derive(Clone, Debug, Default)]
+struct Measured {
+    sizes: Vec<(Part, u64)>,
+    /// The person's own folders, each with its size.
+    personal: Vec<(PathBuf, u64)>,
+    /// What stays whatever is chosen.
+    kept: Vec<Kept>,
+}
+
+impl Measured {
+    fn of(plan: &crate::uninstall::Plan) -> Self {
+        Measured {
+            sizes: Part::ALL.iter().map(|p| (*p, plan.size(*p))).collect(),
+            personal: plan.personal_folders().into_iter().map(|f| {
+                let bytes = crate::uninstall::size_of(&f);
+                (f, bytes)
+            }).collect(),
+            kept: plan.kept.clone(),
+        }
+    }
+
+    fn size(&self, part: Part) -> u64 {
+        self.sizes.iter().find(|(p, _)| *p == part).map_or(0, |(_, n)| *n)
+    }
+}
+
+/// A card with a glyph, a title and a paragraph.
+fn note_card(ui: &mut Ui, glyph: &str, color: Color32, title: &str, text: &str) {
+    card(ui, |ui| {
+        ui.add_space(12.0);
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+        widgets::icon(ui.painter(), pos2(row.left() + 9.0, row.center().y), glyph, 16.0, color);
+        widgets::text(ui.painter(), pos2(row.left() + 28.0, row.center().y), Align2::LEFT_CENTER, &Txt::new(title, 13.5).weight(weight::SEMIBOLD));
+        ui.add_space(4.0);
+        paragraph(ui, text, 12.5, theme::fg_3());
+        ui.add_space(12.0);
+    });
+}
+
+/// One line of a list, its glyph before it.
+fn list_row(ui: &mut Ui, glyph: &str, color: Color32, text: &str) {
+    let w = ui.available_width();
+    let g = ui.painter().layout_job(Txt::new(text, 12.5).color(theme::fg_2()).line_height(18.0).job(w - 26.0));
+    let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y + 6.0), Sense::hover());
+    widgets::icon(ui.painter(), pos2(r.left() + 8.0, r.top() + 9.0), glyph, 13.0, color);
+    ui.painter().galley(pos2(r.left() + 26.0, r.top()), g, theme::fg_2());
+}
+
+/// Shows `folder` in Explorer.
+fn open_in_explorer(folder: &std::path::Path) {
+    let _ = std::process::Command::new("explorer.exe").arg(folder).spawn();
 }
 
 impl eframe::App for Setup {
@@ -744,7 +1107,7 @@ impl Setup {
             Page::Working => self.working(ui, right),
             Page::Done => self.done(ui, right),
             Page::Failed => self.failed(ui, right),
-            Page::Uninstall => self.uninstall(ui, right),
+            Page::Uninstall => self.uninstall(ui, right, now),
             Page::Uninstalled => self.uninstalled(ui, right),
         }
         self.title_bar(ui, Rect::from_min_size(full.min, vec2(full.width(), TITLE_H)));
@@ -952,6 +1315,8 @@ pub fn screenshots(dir: &std::path::Path, payload: Option<&'static [u8]>) -> any
         start_with_windows: false,
         start_with_steamvr: false,
         installed: String::new(),
+        made: Vec::new(),
+        app_cleanup: false,
     };
     fn working(label: &str, fraction: f32, stuck: bool) -> Arc<Progress> {
         let progress = Arc::new(Progress::default());
@@ -1010,38 +1375,64 @@ pub fn screenshots(dir: &std::path::Path, payload: Option<&'static [u8]>) -> any
                         start_with_windows: false,
                         start_with_steamvr: false,
                         installed: String::new(),
+                        made: Vec::new(),
+                        app_cleanup: false,
                     })
                 });
                 s.job = Some(Job::Update(s.dir.clone()));
                 s.task = Some(working(tr("Putting the new version in place…"), 0.86, false));
             }),
         ),
+        ("uninstall", Box::new(|s| uninstall_shot(s, false, false, Vec::new()))),
+        ("uninstall-measuring", Box::new(|s| {
+            uninstall_shot(s, false, false, Vec::new());
+            s.measured = None;
+        })),
+        ("uninstall-personal-confirm", Box::new(|s| uninstall_shot(s, true, false, Vec::new()))),
+        ("uninstall-personal-chosen", Box::new(|s| uninstall_shot(s, true, true, Vec::new()))),
+        ("uninstall-steamvr-running", Box::new(|s| uninstall_shot(s, false, false, vec![Other::SteamVr, Other::VrChat]))),
         (
-            "uninstall",
+            "uninstall-waiting",
             Box::new(|s| {
-                s.args.mode = Mode::Uninstall;
-                s.page = Page::Uninstall;
-                s.existing = Some(InstallRecord {
-                    product: orbiters_update::PRODUCT.into(),
-                    version: "0.1.0".into(),
-                    channel: "stable".into(),
-                    files: Vec::new(),
-                    desktop_shortcut: true,
-                    start_with_windows: false,
-                    start_with_steamvr: false,
-                    installed: String::new(),
-                });
+                uninstall_shot(s, false, false, Vec::new());
+                s.page = Page::Working;
+                s.job = Some(Job::Uninstall(Some(s.dir.clone()), Choices::SAFE));
+                let progress = working(tr("Waiting for SteamVR and VRChat to close…"), 0.06, false);
+                progress.waiting(vec!["SteamVR".into(), "VRChat".into()]);
+                s.task = Some(progress);
             }),
         ),
         (
-            "uninstalled",
+            "uninstalling",
             Box::new(|s| {
-                s.args.mode = Mode::Uninstall;
-                s.page = Page::Uninstalled;
+                uninstall_shot(s, false, false, Vec::new());
+                s.page = Page::Working;
+                s.job = Some(Job::Uninstall(Some(s.dir.clone()), Choices::SAFE));
+                s.task = Some(working(tr("Removing its files…"), 0.52, false));
             }),
         ),
+        ("uninstalled", Box::new(|s| {
+            uninstall_shot(s, false, false, Vec::new());
+            s.page = Page::Uninstalled;
+            s.summary = Some(example_summary(false));
+        })),
+        ("uninstalled-left", Box::new(|s| {
+            uninstall_shot(s, false, false, Vec::new());
+            s.page = Page::Uninstalled;
+            s.summary = Some(example_summary(true));
+        })),
+        ("uninstall-nothing-left", Box::new(|s| {
+            uninstall_shot(s, false, false, Vec::new());
+            s.page = Page::Uninstalled;
+            s.summary = Some(Summary { nothing_found: true, ..Default::default() });
+        })),
+        ("uninstall-leftovers", Box::new(|s| {
+            uninstall_shot(s, false, false, Vec::new());
+            s.existing = None;
+            s.leftovers_only = true;
+        })),
     ];
-    let args = Args { mode: Mode::Install, silent: false, dir: Some(orbiters_update::default_install_dir()), relaunch: true, hidden: false, relocated: false, retry: false, recover: false };
+    let args = Args { mode: Mode::Install, silent: false, dir: Some(orbiters_update::default_install_dir()), relaunch: true, hidden: false, relocated: false, retry: false, recover: false, from_app: false };
     for (name, prepare) in shots {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
@@ -1051,7 +1442,7 @@ pub fn screenshots(dir: &std::path::Path, payload: Option<&'static [u8]>) -> any
         let frames = 160;
         let mut image = None;
         for f in 0..frames {
-            let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE.into())), time: Some(f as f64 / 60.0), ..Default::default() };
+            let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size_for(setup.args.mode).into())), time: Some(f as f64 / 60.0), ..Default::default() };
             input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(1.0), focused: Some(true), ..Default::default() });
             image = gpu.frame(&ctx, input, |ui| setup.draw(ui), f + 1 == frames)?;
         }
@@ -1060,6 +1451,73 @@ pub fn screenshots(dir: &std::path::Path, payload: Option<&'static [u8]>) -> any
         println!("{}", path.display());
     }
     Ok(())
+}
+
+/// The uninstall page as the screenshots show it: an invented install and person, measured sizes, nothing of this computer.
+fn uninstall_shot(s: &mut Setup, confirm_personal: bool, personal: bool, others: Vec<Other>) {
+    s.offline = true;
+    s.args.mode = Mode::Uninstall;
+    s.page = Page::Uninstall;
+    s.dir = PathBuf::from(r"C:\Users\Alex\AppData\Local\Programs\Orbiters - N4N0");
+    s.existing = Some(InstallRecord {
+        product: orbiters_update::PRODUCT.into(),
+        version: "0.3.14".into(),
+        channel: "stable".into(),
+        files: Vec::new(),
+        desktop_shortcut: true,
+        start_with_windows: true,
+        start_with_steamvr: true,
+        installed: String::new(),
+        made: Vec::new(),
+        app_cleanup: true,
+    });
+    s.confirm_personal = confirm_personal;
+    s.reveal_question = confirm_personal;
+    s.choices.personal = personal;
+    s.others = others;
+    s.others_at = f64::INFINITY;
+    s.measured = Some(Measured {
+        sizes: vec![(Part::Settings, 41 << 20), (Part::Caches, 3_400 << 20), (Part::Models, 612 << 20), (Part::Personal, 18_200 << 20)],
+        personal: vec![
+            (PathBuf::from(r"C:\Users\Alex\Documents\Orbiters\Sessions"), 17_900 << 20),
+            (PathBuf::from(r"C:\Users\Alex\Documents\Orbiters\Downloaded pictures"), 300 << 20),
+        ],
+        kept: vec![Kept {
+            what: tr!(
+                "A Unity cache, kept: the Library of {project} is a link to it, and removing it would break that project. Use Unity projects' storage in the app to move it back, or delete the project's Library link first.",
+                project = EXAMPLE_PROJECT
+            ),
+            path: Some(PathBuf::from(r"D:\Orbiters\UnityCache\5f0c")),
+        }],
+    });
+}
+
+/// The screenshots' invented project, tool and install folder.
+const EXAMPLE_PROJECT: &str = r"D:\Unity\My Avatar"; // i18n: not shown (an invented example)
+const CLAUDE_CODE: &str = "Claude Code"; // i18n: not shown (a product's name)
+const EXAMPLE_FOLDER: &str = r"C:\Users\Alex\AppData\Local\Programs\Orbiters - N4N0"; // i18n: not shown (an invented example)
+
+/// What an uninstall says it did, for the screenshots (`left`: with something it could not remove).
+fn example_summary(left: bool) -> Summary {
+    Summary {
+        removed: vec![
+            tr!("The VRChat bridge's entry in {name}", name = CLAUDE_CODE),
+            tr("Its entry in Windows' installed apps").to_string(),
+            tr("Its start with Windows").to_string(),
+            tr("Its shortcuts").to_string(),
+            tr("Its SteamVR driver (tracking smoothing) and its start with SteamVR").to_string(),
+            tr!("The program, in {folder}", folder = EXAMPLE_FOLDER),
+            tr("Caches").to_string(),
+            tr("Downloaded speech models").to_string(),
+        ],
+        kept: vec![
+            Kept { what: tr!("{part}: kept, as you chose.", part = tr("Settings and sign-ins")), path: Some(PathBuf::from(r"C:\Users\Alex\AppData\Roaming\Orbiters\Desktop")) },
+            Kept { what: tr!("{part}: kept, as you chose.", part = tr("Your captures and pictures")), path: Some(PathBuf::from(r"C:\Users\Alex\Documents\Orbiters")) },
+        ],
+        left: if left { vec![r"C:\Users\Alex\AppData\Local\Orbiters\logs\perf.jsonl (in use)".to_string()] } else { Vec::new() },
+        log: Some(PathBuf::from(r"C:\Users\Alex\AppData\Local\Temp\Orbiters-N4N0-uninstall-1764748800.log")),
+        nothing_found: false,
+    }
 }
 
 #[cfg(test)]

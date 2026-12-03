@@ -8,7 +8,10 @@
 //!   programs inside, kept in the install folder). It copies itself out of the folder first, to be able to remove it.
 //! - `--recover [--dir <folder>]`: what Windows runs at the next sign-in when an update was cut ([`swap`]): the version
 //!   that was there is put back, without a window.
-//! - `--silent`: no window (default choices; a running app is closed); `--dir` picks the folder of an install.
+//! - `--silent` (or `/quiet`, `/S`): no window (default choices; a running app is closed); `--dir` picks the folder of an
+//!   install. An uninstall without a window keeps the person's settings, sign-ins and captures (`uninstall::Choices::SAFE`).
+//!   Its exit code: 0 done, 1 failed or not installed, 2 cancelled, 3 done with something left (`uninstall::exit_code`).
+//! - `--from-app`: the uninstall was started from the app's Settings, which offered the sign-outs already.
 //! - `--screenshots <folder> [--language <tag>]`: every page rendered offscreen, in a language.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -23,6 +26,8 @@ mod swap;
 mod system;
 #[cfg(windows)]
 mod ui;
+#[cfg(windows)]
+mod uninstall;
 
 #[cfg(windows)]
 use orbiters_i18n::{tr, Language};
@@ -51,17 +56,20 @@ pub struct Args {
     pub retry: bool,
     /// Only puts back what an update that was cut left.
     pub recover: bool,
+    /// The uninstall was started from the app's Settings (which offered to sign out first).
+    pub from_app: bool,
 }
 
 impl Args {
     fn parse(args: impl IntoIterator<Item = String>) -> Self {
-        let mut parsed = Args { mode: Mode::Install, silent: false, dir: None, relaunch: false, hidden: false, relocated: false, retry: false, recover: false };
+        let mut parsed = Args { mode: Mode::Install, silent: false, dir: None, relaunch: false, hidden: false, relocated: false, retry: false, recover: false, from_app: false };
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--update" => parsed.mode = Mode::Update,
                 "--uninstall" => parsed.mode = Mode::Uninstall,
-                "--silent" | "/S" => parsed.silent = true,
+                "--silent" | "/S" | "/quiet" | "--quiet" | "/q" => parsed.silent = true,
+                "--from-app" => parsed.from_app = true,
                 "--relaunch" => parsed.relaunch = true,
                 "--hidden" => parsed.hidden = true,
                 "--relocated" => parsed.relocated = true,
@@ -232,18 +240,21 @@ pub fn target_dir(args: &Args) -> PathBuf {
 /// it) can be removed; the copy removes itself once done.
 #[cfg(windows)]
 fn relocate(args: &Args) -> i32 {
-    let Some(dir) = install_dir(args) else {
-        if !args.silent {
-            system::message(tr("Orbiters - N4N0 is not installed for this Windows account."), false, false);
-        }
-        return 1;
-    };
+    // No install left: the copy still runs, for what an earlier run that was cut or an old install left elsewhere (it says
+    // when there is nothing at all).
+    let dir = install_dir(args);
     let copy = std::env::temp_dir().join(format!("orbiters-uninstall-{}.exe", std::process::id()));
     let started = std::env::current_exe().and_then(|me| std::fs::copy(me, &copy)).and_then(|_| {
-        let dir = dir.display().to_string();
-        let mut list = vec!["--uninstall", "--relocated", "--dir", dir.as_str()];
+        let dir = dir.as_ref().map(|d| d.display().to_string());
+        let mut list = vec!["--uninstall", "--relocated"];
+        if let Some(dir) = dir.as_deref() {
+            list.extend(["--dir", dir]);
+        }
         if args.silent {
             list.push("--silent");
+        }
+        if args.from_app {
+            list.push("--from-app");
         }
         system::launch(&copy, &list)
     });
@@ -303,8 +314,16 @@ fn silent(args: &Args, payload: Option<&'static [u8]>) -> i32 {
             return 0;
         }
     }
+    if args.mode == Mode::Uninstall {
+        let result = uninstall::uninstall(install_dir(args).as_deref(), uninstall::Choices::SAFE, &install::Progress::default(), true);
+        done_relocated(args);
+        if let Err(e) = &result {
+            eprintln!("{e:#}");
+        }
+        return uninstall::exit_code(&result);
+    }
     let progress = install::Progress::default();
-    let result = run_task(args, payload, &progress, true, false);
+    let result = run_task(args, payload, &progress, true);
     after_update(args, &result);
     if let Err(e) = &result {
         eprintln!("{e:#}");
@@ -356,7 +375,7 @@ fn retry_command(setup: &std::path::Path, dir: &std::path::Path, args: &Args) ->
 
 /// The task of `args` as `--silent` and the message boxes run it.
 #[cfg(windows)]
-fn run_task(args: &Args, payload: Option<&'static [u8]>, progress: &install::Progress, silent: bool, remove_data: bool) -> anyhow::Result<()> {
+fn run_task(args: &Args, payload: Option<&'static [u8]>, progress: &install::Progress, silent: bool) -> anyhow::Result<()> {
     use anyhow::Context as _;
     let result = match args.mode {
         Mode::Install => {
@@ -379,8 +398,7 @@ fn run_task(args: &Args, payload: Option<&'static [u8]>, progress: &install::Pro
             install::update(bytes, &dir, progress, silent).map(|_| dir)
         }
         Mode::Uninstall => {
-            let dir = install_dir(args).with_context(|| tr("Orbiters - N4N0 is not installed for this Windows account."))?;
-            let r = install::uninstall(&dir, remove_data, progress, silent).map(|_| dir);
+            let r = uninstall::uninstall(install_dir(args).as_deref(), uninstall::Choices::SAFE, progress, silent);
             done_relocated(args);
             return r.map(drop);
         }
@@ -433,7 +451,7 @@ fn fallback(args: &Args, payload: Option<&'static [u8]>) -> i32 {
     let version = payload.and_then(|p| orbiters_update::payload::read_index(p).ok()).map(|i| i.version).unwrap_or_default();
     let ask = match args.mode {
         Mode::Install => Some(orbiters_i18n::tr!("Install Orbiters - N4N0 {version} in {folder}?\n\nIf it is running, it closes first.", version = version, folder = target_dir(args).display())),
-        Mode::Uninstall => Some(tr("Uninstall Orbiters - N4N0?\n\nYour sessions and settings are kept.").to_string()),
+        Mode::Uninstall => Some(tr("Uninstall Orbiters - N4N0?\n\nYour captures, settings and sign-ins are kept.").to_string()),
         Mode::Update => None,
     };
     if let Some(question) = ask {
@@ -443,7 +461,7 @@ fn fallback(args: &Args, payload: Option<&'static [u8]>) -> i32 {
         }
     }
     let progress = install::Progress::default();
-    let result = run_task(args, payload, &progress, true, false);
+    let result = run_task(args, payload, &progress, true);
     // The same retry rule as the silent update (verifier round 2: the message boxes skipped it).
     after_update(args, &result);
     match result {

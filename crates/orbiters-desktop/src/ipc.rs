@@ -433,6 +433,10 @@ pub enum ToService {
         action: UpdateAction,
     },
     Quit,
+    /// "Restart N4N0": the whole app quits and starts again, the window on `page` (`App::go_named`'s name).
+    Restart {
+        page: Option<String>,
+    },
 }
 
 /// What the window asks of updates.

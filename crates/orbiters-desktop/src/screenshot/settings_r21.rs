@@ -30,7 +30,7 @@ fn older(name: &str) -> Option<&'static str> {
         "settings-camera-line-up" => "vr.camera-line-up",
         "network-settings" => "vrchat.network",
         "vrchat-bridge" => "vrchat.bridge",
-        n if n.starts_with("vrchat-login") || n.starts_with("launcher-") => "account.vrchat",
+        n if n.starts_with("vrchat-login") || n.starts_with("launcher-") || n.starts_with("settings-vrchat-") && !n.starts_with("settings-vrchat-links") => "account.vrchat",
         _ => return None,
     })
 }

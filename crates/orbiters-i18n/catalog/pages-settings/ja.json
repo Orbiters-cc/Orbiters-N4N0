@@ -577,7 +577,7 @@
   "{size} in {count} session": "{count}セッションで{size}",
   "{size} in {count} sessions": "{count}セッションで{size}",
   "{size}: nothing of them stays": "{size}：何も残りません",
-  "{source} says this computer uses {account}. Confirm it's yours on Orbiters (a friend request, once) so friends can call you.": "{source}によると、このコンピューターは{account}を使っています。フレンドから通話できるよう、Orbitersで自分のアカウントであることを確認してください（フレンド申請が1回届きます）。",
+  "{source} says this computer uses {account}. Link it on the Orbiters website, in your browser (a code in its VRChat bio, once), so friends can call you.": "{source} によると、このコンピューターは {account} を使っています。ブラウザで Orbiters のサイトからリンクしてください（VRChat の自己紹介にコードを一度入れるだけ）。フレンドから通話できるようになります。",
   "{status} · development server": "{status} · 開発サーバー",
   "{text} at {time}": "{text}（{time}）",
   "{text} on {date}": "{text}（{date}）",

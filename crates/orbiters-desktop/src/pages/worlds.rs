@@ -1647,7 +1647,8 @@ fn action_bar(ctx: &egui::Context, o: &Open, world: &VisitedWorld, sharing: &Sha
                     .variant(Variant::Secondary)
                     .hint(tr("Connect on the Orbiters page in your browser"))
             } else {
-                Button::new(tr("Sign in to share")).icon(icons::SIGN_IN).variant(Variant::Primary)
+                // The Orbiters sign-in opens the browser: its words and mark say so (b1203).
+                Button::new(tr(crate::pages::sign_in_words::SIGN_IN_ORBITERS)).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).hint(tr(crate::pages::sign_in_words::IN_BROWSER))
             };
             let sw = sign_in.desired_width(ui);
             let sr = Rect::from_min_size(pos2(right - sw, rect.center().y - 20.0), vec2(sw, 40.0));

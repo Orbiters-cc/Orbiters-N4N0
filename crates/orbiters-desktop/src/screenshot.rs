@@ -2853,6 +2853,18 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     avatar_gun::append(&mut scenarios);
     public_avatars::append(&mut scenarios);
     social::append(&mut scenarios);
+    // b1203: Settings › VRChat account when its form cannot be offered (it always shows now): not signed in to Orbiters,
+    // Orbiters said no, its answer not known yet. Home's card in the same states: launcher-vrchat-sign-in-* (launcher.rs).
+    let signed_in = scenarios.iter().find(|s| s.name == "settings").map(|s| s.snapshot.clone()).expect("settings");
+    for (name, account, refused) in [
+        ("settings-vrchat-orbiters-first", crate::state::AccountState::SignedOut, false),
+        ("settings-vrchat-not-open", signed_in.account.state.clone(), true),
+        ("settings-vrchat-checking", signed_in.account.state.clone(), false),
+    ] {
+        let mut snapshot = with_account(&signed_in, account, None);
+        (snapshot.vrchat_login.allowed, snapshot.vrchat_login.refused, snapshot.vrchat_login.user) = (false, refused, None);
+        scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
     // REQUEST20 4: Previous instances' Invite me answered: sent from the person's own VRChat account, the instance closed,
     // full, VRChat's pace, its session expired (Connect VRChat), and Orbiters' account unable without one (Connect VRChat).
     for name in INVITE_SHOTS {

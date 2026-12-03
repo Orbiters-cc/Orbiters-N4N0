@@ -285,7 +285,7 @@ fn body(ui: &mut Ui, step: &Step, mac: bool, vrchat_offered: bool, devices_offer
 /// Right to left: true when the main button was pressed.
 fn footer(ui: &mut Ui, ctx: &egui::Context, id: Id, step: &Step, mac: bool) -> bool {
     let label = if mac { tr("Remove its data and quit") } else { tr("Open the uninstaller") };
-    let go = widgets::activated(&Button::new(label).icon(icons::TRASH).variant(Variant::Danger).enabled(*step == Step::Ask).id_salt("uninstall-go").show(ui));
+    let go = widgets::activated_fresh(&Button::new(label).icon(icons::TRASH).variant(Variant::Danger).enabled(*step == Step::Ask).id_salt("uninstall-go").show(ui));
     if widgets::activated(&Button::new(tr("Cancel")).variant(Variant::Ghost).id_salt("uninstall-cancel").show(ui)) {
         dialog::close(ctx, id);
     }

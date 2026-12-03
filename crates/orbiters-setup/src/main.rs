@@ -150,6 +150,11 @@ fn test_load(running: Option<PathBuf>) {
 #[cfg(windows)]
 fn main() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    // A test's sandbox (`ORBITERS_SETUP_SANDBOX`): its private registry before anything reads one.
+    if let Err(e) = system::enter_sandbox() {
+        eprintln!("the setup sandbox could not open: {e:#}"); // i18n: not shown (a test's log line)
+        std::process::exit(1);
+    }
     // What an uninstall left to do at the next sign-in, from a copy of this program: no window, and nothing else.
     if raw.first().map(String::as_str) == Some(orbiters_booster::system::RESTORE_ARGUMENT) {
         let copy = orbiters_booster::system::restorer_copy_path();
@@ -436,6 +441,11 @@ pub fn relaunch(dir: &std::path::Path, hidden: bool) {
 /// [`relaunch`], with what starts a program (`launch`: Windows', or a test's that starts nothing).
 #[cfg(windows)]
 pub(crate) fn relaunch_with(dir: &std::path::Path, hidden: bool, launch: impl FnOnce(&std::path::Path, &[&str]) -> std::io::Result<()>) {
+    // The setup sandbox starts no app: one started from there would be the person's (`--sandbox` is the app's own).
+    if orbiters_update::setup_sandbox().is_some() {
+        eprintln!("setup sandbox: the app is not started again"); // i18n: not shown (a test's log line)
+        return;
+    }
     if !swap::whole(dir) {
         eprintln!("Orbiters - N4N0 is not started again: {} holds no whole version", dir.display()); // i18n: not shown (a log line)
         return;

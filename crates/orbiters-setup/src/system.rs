@@ -16,6 +16,27 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
 
+/// The setup sandbox (`orbiters_update::setup_sandbox`): this process's registry is a private hive in its folder from
+/// here on (`RegLoadAppKey`, no administrator rights, nothing of the person's registry opened, nor seen by any other
+/// program), as `HKEY_CURRENT_USER` (`RegOverridePredefKey`). Called first, before anything reads or writes it.
+pub fn enter_sandbox() -> anyhow::Result<()> {
+    use windows::Win32::System::Registry::{RegLoadAppKeyW, RegOverridePredefKey, KEY_ALL_ACCESS};
+    let Some(folder) = orbiters_update::setup_sandbox() else { return Ok(()) };
+    std::fs::create_dir_all(&folder)?;
+    let hive = folder.join("registry.hive");
+    let mut key = HKEY::default();
+    unsafe {
+        RegLoadAppKeyW(&HSTRING::from(hive.as_os_str()), &mut key, KEY_ALL_ACCESS.0, 0, None).ok()?;
+        RegOverridePredefKey(HKEY_CURRENT_USER, Some(key)).ok()?;
+    }
+    eprintln!("setup sandbox: {}", folder.display()); // i18n: not shown (a test's log line)
+    Ok(())
+}
+
+fn sandboxed() -> bool {
+    orbiters_update::setup_sandbox().is_some()
+}
+
 /// A handle closed when it goes.
 struct Owned(HANDLE);
 
@@ -89,6 +110,10 @@ fn image_of(pid: u32) -> Option<PathBuf> {
 /// Asks the running app to quit as its own Quit does (it finishes saving a recording first): what
 /// `orbiters-desktop --quit` sends. False when no app runs to hear it.
 pub fn ask_app_to_quit() -> bool {
+    // The quit request is the person's app's (its name has no folder in it): never sent from the setup sandbox.
+    if sandboxed() {
+        return false;
+    }
     unsafe {
         match OpenEventW(EVENT_MODIFY_STATE, false, w!("Local\\OrbitersDesktop.Quit")) {
             Ok(event) => {
@@ -419,6 +444,10 @@ pub fn starts_with_windows_from(dir: &Path) -> bool {
 /// Has SteamVR start the app in `dir` with itself, or not, when SteamVR runs (it is never started for this): `Ok(false)`
 /// when it does not run. The install record keeps the choice, which the app then tells SteamVR the next time it runs.
 pub fn set_start_with_steamvr(dir: &Path, on: bool) -> anyhow::Result<bool> {
+    // The SteamVR that runs is the person's: the sandbox tells it nothing (the app's settings keep the choice).
+    if sandboxed() {
+        return Ok(false);
+    }
     use orbiters_update::{STEAMVR_APP_KEY, STEAMVR_ARGUMENTS, STEAMVR_DESCRIPTION};
     let Some(path) = orbiters_update::steamvr_manifest_path() else { return Ok(false) };
     let exe = dir.join(APP_EXE);
@@ -460,6 +489,9 @@ pub fn remember_start_with_steamvr(on: bool, told: bool) -> anyhow::Result<()> {
 /// SteamVR forgets the app (uninstalling): its start and its manifest go (only the manifest's file when SteamVR is not
 /// running: SteamVR drops a manifest whose file is gone).
 pub fn forget_steamvr() {
+    if sandboxed() {
+        return;
+    }
     if let Some(path) = orbiters_update::steamvr_manifest_path() {
         orbiters_openvr::applications::forget_application(orbiters_update::STEAMVR_APP_KEY, &path);
     }
@@ -479,11 +511,17 @@ fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
 
 /// The person's Start menu programs folder.
 pub fn start_menu_folder() -> Option<PathBuf> {
+    if let Some(sandbox) = orbiters_update::setup_sandbox() {
+        return Some(sandbox.join("Start Menu"));
+    }
     known_folder(&windows::Win32::UI::Shell::FOLDERID_Programs)
 }
 
 /// The person's desktop.
 pub fn desktop_folder() -> Option<PathBuf> {
+    if let Some(sandbox) = orbiters_update::setup_sandbox() {
+        return Some(sandbox.join("Desktop"));
+    }
     known_folder(&windows::Win32::UI::Shell::FOLDERID_Desktop)
 }
 

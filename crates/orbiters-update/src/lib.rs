@@ -52,16 +52,34 @@ pub const STEAMVR_APP_KEY: &str = "cc.orbiters.n4n0";
 pub const STEAMVR_ARGUMENTS: &str = "--hidden";
 pub const STEAMVR_DESCRIPTION: &str = "N4N0's menu for VRChat: fast walk, YouTube, calls, 3D pictures, music and the light"; // i18n: not shown (written into the file SteamVR reads, in English)
 
+/// The setup's sandbox (`ORBITERS_SETUP_SANDBOX`, a folder): a test of the real setup programs (install, update,
+/// uninstall) that must touch nothing of the person's. The setup then keeps its registry in a private hive in that folder,
+/// and every folder of this account it uses (local and roaming data, the Start menu, the desktop) lies inside it
+/// (`orbiters-setup`'s `system::enter_sandbox`). Never set in a normal run.
+pub fn setup_sandbox() -> Option<PathBuf> {
+    std::env::var_os("ORBITERS_SETUP_SANDBOX").filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// `%LOCALAPPDATA%`, or the setup sandbox's stand-in for it.
+pub fn local_data_dir() -> Option<PathBuf> {
+    setup_sandbox().map(|s| s.join("Local")).or_else(dirs::data_local_dir)
+}
+
+/// `%APPDATA%`, or the setup sandbox's stand-in for it.
+pub fn roaming_data_dir() -> Option<PathBuf> {
+    setup_sandbox().map(|s| s.join("Roaming")).or_else(dirs::config_dir)
+}
+
 /// The app's SteamVR manifest, in its settings folder (`%APPDATA%\Orbiters\Desktop`), where SteamVR reads it from:
 /// the app and the setup write it there (the install folder's files are only the setup's payload).
 pub fn steamvr_manifest_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("Orbiters").join("Desktop").join("orbiters-n4n0.vrmanifest"))
+    roaming_data_dir().map(|d| d.join("Orbiters").join("Desktop").join("orbiters-n4n0.vrmanifest"))
 }
 
 /// The app's settings file (`orbiters_core::paths::settings_file` in the app), where the setup leaves its "Start with
 /// SteamVR" for the app when SteamVR could not be told at once.
 pub fn app_settings_file() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("Orbiters").join("Desktop").join("settings.json"))
+    roaming_data_dir().map(|d| d.join("Orbiters").join("Desktop").join("settings.json"))
 }
 
 /// The public half of the release key (`update-key.pub`, written by `cargo xtask keygen`).
@@ -386,13 +404,13 @@ impl InstallRecord {
 /// Where the setup installs by default: `%LOCALAPPDATA%\Programs\Orbiters - N4N0`, the person's own programs
 /// folder (no administrator rights, to install or to update).
 pub fn default_install_dir() -> PathBuf {
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Programs").join(DISPLAY_NAME)
+    local_data_dir().unwrap_or_else(std::env::temp_dir).join("Programs").join(DISPLAY_NAME)
 }
 
 /// Where the app keeps a downloaded setup until it installs it: `%LOCALAPPDATA%\Orbiters\Desktop\updates`, beside
 /// its cache (`orbiters_core::paths::cache_dir`).
 pub fn updates_dir() -> PathBuf {
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Orbiters").join("Desktop").join("updates")
+    local_data_dir().unwrap_or_else(std::env::temp_dir).join("Orbiters").join("Desktop").join("updates")
 }
 
 /// The file a release's setup is downloaded to (on the Mac, its archive).

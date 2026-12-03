@@ -359,6 +359,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1201-c") {
         return orbit::b1201c_shots(&out);
     }
+    // Batch 1202: All tools, the fused Social screen, the quick menu's row, Settings' FPS booster (made-up people only).
+    if only.as_deref() == Some("b1202-overlay") {
+        return orbit::b1202_overlay_shots(&out);
+    }
     if only.as_deref() == Some("worlds-overlay") {
         return worlds_overlay::shots(&out);
     }
@@ -2384,6 +2388,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         "projects-asset-update",
         "projects-asset-update-old",
         "projects-asset-updating",
+        "projects-asset-updating-lost",
+        "projects-asset-updating-working",
+        "projects-asset-updating-reached",
         "projects-packages-check",
         "projects-busy",
         "projects-search",

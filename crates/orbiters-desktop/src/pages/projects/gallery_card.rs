@@ -151,8 +151,52 @@ impl State {
             let request = setup::request_item(avatar.clone(), wanted, server.api(), env!("ORBITERS_VERSION"))?;
             setup::write(&project.path, &request, &leave)?;
             let unity_open = orbiters_projects::unity_open(&project.path);
-            Ok(Outcome::Setup(Flow { project, avatar, request: Some(request.id), unity_open, result: None, packages_only: false, acknowledged: false, warning: leave.warning, update: Some(item) }))
+            Ok(Outcome::Setup(Flow { project, avatar, request: Some(request.id.clone()), unity_open, result: None, packages_only: false, acknowledged: false, warning: leave.warning, update: Some(item), sent: Some(request), progress: None, since: Instant::now() }))
         });
+    }
+}
+
+impl State {
+    /// Cancel in the set-up dialog: the request taken back while Unity has not answered it (it is then never asked), and the
+    /// dialog closed. Answered already, Toolkit and My Avatar finish it in Unity: said, and the dialog goes on following it.
+    pub(super) fn cancel_setup(&mut self, ctx: &egui::Context, cx: &mut Cx) {
+        let Some((path, id)) = self.flow.as_ref().and_then(|f| Some((f.project.path.clone(), f.sent.as_ref()?.id.clone()))) else {
+            self.close_modal(ctx);
+            return;
+        };
+        match setup::withdraw(&path, &id) {
+            Ok(true) => {
+                cx.toasts.push(ctx, orbiters_ui::toast::Kind::Info, tr("Taken back: Unity will not ask it."));
+                self.close_modal(ctx);
+            }
+            Ok(false) => self.error = Some(tr("Unity already started it: it finishes there, and this page follows along.").into()),
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
+    }
+
+    /// Ask again: the unanswered request taken back and written again under a new id, so that Toolkit opens a new question window
+    /// (one lost in a script reload is never shown again, 2026-12-02). Answered meanwhile, it is followed instead.
+    pub(super) fn ask_setup_again(&mut self) {
+        let Some((path, sent)) = self.flow.as_ref().and_then(|f| Some((f.project.path.clone(), f.sent.clone()?))) else { return };
+        let asked = orbiters_projects::unity6::authority::upload(&orbiters_projects::data_dir(), &path)
+            .map_err(|why| anyhow::anyhow!("{why}"))
+            .and_then(|leave| setup::ask_again(&path, &sent, &leave));
+        match asked {
+            Ok(Some(again)) => {
+                if let Some(f) = self.flow.as_mut() {
+                    f.request = Some(again.id.clone());
+                    f.sent = Some(again);
+                    f.progress = None;
+                    f.since = Instant::now();
+                }
+            }
+            Ok(None) => {
+                if let Some(f) = self.flow.as_mut() {
+                    f.progress = Some(setup::Progress::Working { step: None, asks: None });
+                }
+            }
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
     }
 }
 

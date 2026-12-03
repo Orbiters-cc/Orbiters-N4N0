@@ -1,36 +1,61 @@
-//! Social in the overlay (batch 1201 D, Enzo: "A new chat Social window will be available from the 'All tools' window and
-//! contain all the features the 'Social' tab has"; "Being able to see the instances history on everyone in the room or any
-//! friend from the overlay"). The window's Social tab (`crate::pages::social`) made for a laser: the conversations on the
-//! left a page at a time (N4N0 pinned first, the people in your instance, then friends: here with you, online, the ones you
-//! talked with), the one open on the right with what passed between you (`controller/social.rs`), Boop, Invite, Invite
-//! request, Write (N4N0's own keyboard page, `Typing::Message`), and their instances. Nothing scrolls inside anything: the
-//! list turns its pages, a conversation shows its newest lines.
+//! Social in the overlay (batch 1201 D; one chat screen since batch 1202, Enzo: "Fuse those two screens [the separate Message page and
+//! the Social window] to make it look closer to what we have in the desktop window"). The window's Social tab (`crate::pages::social`)
+//! made for a laser and a mouse: the people on the left as ONE list that scrolls (N4N0 pinned first, the people in your instance, then
+//! friends: here with you, the ones you talked with lately, online), the open one on the right as a chat: its head with compact Boop,
+//! Invite, Request and Instances, what passed between you as bubbles filling the rest (`controller/social.rs`), scrolling on its own
+//! (never one inside the other), and the composer at the foot: what a message goes with, the field, the microphone and Send. Typing
+//! never leaves the screen: the computer's keyboard types in the field (the service hands its keys over, as Worlds' search has them),
+//! and in a headset the page's own keys come up under the conversation.
 //!
-//! The quick menu's row over Now playing ([`wing_items`]): N4N0 and three people as faces, More, and a field "Ask N4N0 /
-//! Message friend" that opens the keyboard for whoever is open, its microphone N4N0's Talk.
+//! Two lists scroll on one page: the sheet's one scroll ([`Facts::gallery_scroll`]) belongs to the list the pointer is over, the other
+//! keeps its place here ([`SocialFacts::list_scroll`], [`SocialFacts::talk_from_end`]); they change hands only at rest ([`SocialList`]).
+//!
+//! The quick menu's row over Now playing ([`wing_items`]): N4N0 and friends' faces, More, and one slim field "Ask N4N0 / Message
+//! friend" with the microphone inside its right end (the owner's mockup). All tools' Social tile ([`tile_items`]) is live: friends
+//! online by their faces, how many are online and in joinable instances, the newest boop or invite. Faces are the people's real
+//! pictures ([`super::super::faces`]), their initial while one loads.
 
 use super::*;
 use crate::state::Snapshot;
-use orbiters_core::launcher::{Friend, Presence, Source, Whereabouts};
+use orbiters_core::launcher::{Friend, InviteKind, Presence, Source, Whereabouts};
 use orbiters_core::social::{Kind, Way};
+use orbiters_n4n0_core::menu::KeyboardLayout;
 
 pub const TITLE: &str = mark("Social");
 pub const OPEN_WHY: &str = mark("Your friends and N4N0: boop, invite, ask for an invite with a message, see where people were.");
 pub const TILE_LINE: &str = mark("Message friends and N4N0");
 
-const LIST_X: f32 = 16.0;
-const LIST_W: f32 = 300.0;
-const ROW_H: f32 = 56.0;
+/// A message to a friend rides on one of VRChat's saved messages: 64 characters (`orbiters_core::social`).
+pub const MESSAGE_MOST: usize = 64;
+/// What N4N0 is asked in one go, at most.
+pub const ASK_MOST: usize = 500;
+
+
+const LIST_X: f32 = 12.0;
+const LIST_W: f32 = 290.0;
+const LIST_TOP: f32 = 8.0;
+const LIST_BOTTOM: f32 = 568.0;
+const ROW_H: f32 = 58.0;
 const ROW_GAP: f32 = 6.0;
-/// Rows a page of the list holds.
-pub const ROWS: usize = 8;
-const PANE_X: f32 = 332.0;
-const PANE_R: f32 = 1008.0;
-const BUTTONS_Y: f32 = 88.0;
-const BUTTON_H: f32 = 48.0;
-const CONTENT_Y: f32 = 168.0;
-const LINE_H: f32 = 50.0;
-const BOTTOM: f32 = 566.0;
+/// The people's list's scroll bar, between it and the conversation.
+pub const LIST_BAR_X: f32 = LIST_X + LIST_W + 2.0;
+const PANE_X: f32 = 344.0;
+const PANE_R: f32 = 1012.0;
+/// The conversation's right edge: its scroll bar takes the page's.
+const TALK_R: f32 = 986.0;
+const HEAD_TOP: f32 = 10.0;
+const HEAD_H: f32 = 52.0;
+const TALK_TOP: f32 = 74.0;
+const TALK_BOTTOM: f32 = 474.0;
+const STATUS_Y: f32 = 490.0;
+const BAR_TOP: f32 = 506.0;
+const BAR_H: f32 = 58.0;
+const BUTTON_H: f32 = 44.0;
+const KEY_H: f32 = 46.0;
+const KEY_GAP: f32 = 6.0;
+const KEYS_TOP: f32 = TALK_BOTTOM - 5.0 * KEY_H - 4.0 * KEY_GAP;
+/// The chip of a picture joined to the message, over the composer.
+const ATTACHED_TOP: f32 = BAR_TOP - 4.0 - 46.0;
 
 /// Whose conversation, as a press names it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -42,8 +67,19 @@ pub enum SocialKey {
     Person(u64),
 }
 
+/// Which of the page's two lists has the sheet's scroll now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SocialList {
+    #[default]
+    People,
+    Talk,
+}
+
+/// Where a face's picture is: its address (may be empty) and whose it is (a `usr_…` id; empty: none to read).
+pub type Face = (String, String);
+
 /// A row of the list.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SocialRow {
     pub key: SocialKey,
     pub name: String,
@@ -51,6 +87,7 @@ pub struct SocialRow {
     /// Their status's colour (none: no dot).
     pub dot: Option<Color32>,
     pub lit: bool,
+    pub face: Face,
 }
 
 /// One line of the open conversation.
@@ -63,17 +100,113 @@ pub struct SocialLine {
     pub words: String,
     pub quote: String,
     pub when: String,
+    /// What its report came to, under it ([`pages::message_actions`]'s words): the words, and whether it failed.
+    pub ack: Option<(String, bool)>,
+}
+
+/// A message pressed (batch 1202 round 2): a line of a friend's conversation, or a line of N4N0's (by its index), Copy and
+/// Report… offered for it over the composer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SocialSel {
+    Line(usize),
+    Answer(usize),
+}
+
+/// The report of a message, as the overlay shows it before anything is sent (the window's dialog, `pages::message_actions`):
+/// the message, the reason picked, whether its surrounding messages go too.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReportView {
+    pub text: String,
+    pub from_name: String,
+    /// Came through VRChat (Orbiters cannot act on a VRChat account; their profile's own report is VRChat's).
+    pub vrchat: bool,
+    pub reasons: Vec<(&'static str, &'static str)>,
+    pub reason: Option<usize>,
+    pub include: bool,
+    /// How many surrounding messages there are to include.
+    pub around: usize,
+}
+
+/// The message a selection names, as `pages::message_actions` reports and copies it: a friend's entry (the 80 newest shown),
+/// or an N4N0 line. `None` for what cannot be (a friend alert, a line gone).
+pub fn message_of(snap: &Snapshot, open: SocialKey, sel: SocialSel) -> Option<crate::pages::message_actions::Message> {
+    use crate::pages::message_actions::{answer_id, Message};
+    use crate::parts::social::{Party, ReportKind, ReportLine};
+    match (open, sel) {
+        (SocialKey::Person(k), SocialSel::Line(i)) => {
+            let id = person_of(snap, k)?;
+            let name = friend(snap, &id).map(|f| f.name.clone()).or_else(|| snap.social.names.get(&id).cloned()).unwrap_or_default();
+            let thread = snap.social.threads.get(&id)?;
+            let at = thread.len().saturating_sub(80) + i;
+            let e = thread.get(at)?;
+            let text_of = |e: &orbiters_core::social::Entry| match &e.kind {
+                Kind::Invite { message, .. } | Kind::Request { message, .. } => message.clone(),
+                _ => String::new(),
+            };
+            let kind = match &e.kind {
+                Kind::Invite { .. } => ReportKind::Invite,
+                Kind::Request { .. } => ReportKind::Request,
+                Kind::Boop { .. } => ReportKind::Boop,
+                Kind::Alert { .. } => return None,
+            };
+            let around = thread
+                .iter()
+                .enumerate()
+                .filter(|(n, x)| *n != at && n.abs_diff(at) <= 3 && !text_of(x).is_empty())
+                .map(|(_, x)| ReportLine { from: if x.way == Way::Out { Party::You } else { Party::Them }, text: text_of(x), at: x.at })
+                .collect();
+            Some(Message { key: e.id.clone(), kind, from: id, from_name: name, text: text_of(e), at: e.at, around, own: e.way == Way::Out })
+        }
+        (SocialKey::N4n0, SocialSel::Answer(i)) => {
+            use orbiters_n4n0::status::N4n0Who;
+            let lines = &snap.n4n0.lines;
+            let line = lines.get(i)?;
+            if !matches!(line.who, N4n0Who::You | N4n0Who::N4n0) {
+                return None;
+            }
+            let around = lines
+                .iter()
+                .enumerate()
+                .filter(|(n, l)| *n != i && n.abs_diff(i) <= 3 && matches!(l.who, N4n0Who::You | N4n0Who::N4n0))
+                .map(|(_, l)| ReportLine { from: if l.who == N4n0Who::You { Party::You } else { Party::N4n0 }, text: l.text.clone(), at: (l.at_ms / 1000) as i64 })
+                .collect();
+            Some(Message { key: answer_id(line.at_ms), kind: ReportKind::Answer, from: answer_id(line.at_ms), from_name: "N4N0".into(), text: line.text.clone(), at: (line.at_ms / 1000) as i64, around, own: line.who == N4n0Who::You })
+        }
+        _ => None,
+    }
+}
+
+/// What a report's state says under its message (the window's words), and whether it failed.
+fn ack_of(snap: &Snapshot, key: &str) -> Option<(String, bool)> {
+    use crate::parts::social::ReportState;
+    Some(match snap.social.reports.get(key)? {
+        ReportState::Sending => (tr("Reporting…").to_string(), false),
+        ReportState::Sent | ReportState::AlreadySent => (tr("Reported to Orbiters").to_string(), false),
+        ReportState::Failed(why) => (tr!("Report not sent: {why}", why = why), true),
+    })
+}
+
+/// All tools' Social tile: what is live now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SocialTile {
+    pub signed_in: bool,
+    pub online: usize,
+    /// Online in an instance others can join (a world shown, not a private one).
+    pub joinable: usize,
+    /// The newest boop, invite or invite request waiting: who, what it says, whose conversation it opens.
+    pub unread: Option<(String, SocialKey)>,
+    /// Friends online, the ones with you and talked with first.
+    pub faces: Vec<(SocialKey, String, Face)>,
 }
 
 /// What the page draws.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SocialFacts {
     pub rows: Vec<SocialRow>,
-    pub page: usize,
-    pub pages: usize,
     pub open: SocialKey,
-    /// The open one's name and line.
+    /// The open one's name and line, and their face.
     pub head: (String, String),
+    pub head_face: Face,
     pub lines: Vec<SocialLine>,
     /// Their instances instead of the conversation.
     pub instances: bool,
@@ -82,12 +215,13 @@ pub struct SocialFacts {
     pub visits_note: String,
     /// Under them: the videos seen together (the world, when).
     pub videos: Vec<(String, String)>,
-    /// The people of your instance (the Room's page): their keys and names, and whether each is a friend.
-    pub people: Vec<(u64, String, bool)>,
+    /// The people of your instance (the Room's page): their keys and names, whether each is a friend, their face.
+    pub people: Vec<(u64, String, bool, Face)>,
     pub friend: bool,
     pub can_boop: bool,
     pub can_invite: bool,
     pub can_request: bool,
+    /// The composer can send now (for a friend: signed in, and in an instance for an invite; for N4N0: its assistant is on).
     pub can_write: bool,
     /// What a message goes with: an invite (else an invite request).
     pub with_invite: bool,
@@ -95,21 +229,66 @@ pub struct SocialFacts {
     pub busy: bool,
     /// The last send's outcome, for the open one: sent or not, what to say.
     pub said: Option<(bool, String)>,
-    /// The quick menu's faces: N4N0's row first, then up to three people.
-    pub wing: Vec<(SocialKey, String)>,
+    /// The quick menu's faces: N4N0's first, then the people.
+    pub wing: Vec<(SocialKey, String, Face)>,
+    pub tile: SocialTile,
+    /// What is typed, and whether the field takes keys now.
+    pub draft: String,
+    pub typing: bool,
+    /// The page's own keys show (a headset, while typing).
+    pub keys: bool,
+    pub keyboard: KeyboardLayout,
+    /// The microphone: listening for the field (a friend's), N4N0 listening (its own conversation), whether it can.
+    pub dictating: bool,
+    pub listening: bool,
+    pub can_dictate: bool,
+    /// Which list has the sheet's scroll, where the people's list is while it has not, how far from its newest the conversation
+    /// is while it has not.
+    pub scroll_on: SocialList,
+    pub list_scroll: f32,
+    pub talk_from_end: f32,
+    /// The pictures of the faces ready for the part being painted: whose, its texture, its size.
+    pub pictures: Vec<(SocialKey, egui::TextureId, [usize; 2])>,
+    /// A picture can be joined to the message now; the picture joined (its name, its thumbnail once loaded).
+    pub can_attach: bool,
+    pub attached: Option<String>,
+    pub attached_picture: Option<egui::TextureId>,
+    /// N4N0's assistant, on or off, where N4N0 is on: its switch on N4N0's conversation (out of All tools with Ask N4N0's tile).
+    pub assistant: Option<bool>,
+    /// The message pressed: Copy, and Report… where Orbiters takes reports and it is not yours or reported already.
+    pub selected: Option<SocialSel>,
+    pub can_report: bool,
+    /// N4N0's lines' reports' states, as its conversation's lines go.
+    pub answer_acks: Vec<Option<(String, bool)>>,
+    /// The report being written.
+    pub report: Option<ReportView>,
+    /// "Copied" shows for a moment.
+    pub copied: bool,
 }
 
 /// What the overlay keeps of the page between frames.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SocialState {
     pub open: SocialKey,
-    pub page: usize,
     pub instances: bool,
     pub with_invite: bool,
     /// A send under way: to whom (their id), when, the list's notice at the press.
     pub sending: Option<(String, std::time::Instant, i64, Option<orbiters_core::launcher::Notice>)>,
     /// The last outcome: to whom, sent or not, what to say, when.
     pub said: Option<(String, bool, String, std::time::Instant)>,
+    pub draft: String,
+    pub typing: bool,
+    /// Listening for the field since then (N4N0's dictation).
+    pub dictating: Option<std::time::Instant>,
+    pub scroll_on: SocialList,
+    pub list_scroll: f32,
+    pub talk_from_end: f32,
+    /// The picture joined to the message (VRChat Plus): its file and name.
+    pub attached: Option<(std::path::PathBuf, String)>,
+    /// The message pressed, the report being written (its reason, whether the surrounding messages go), when Copy was pressed.
+    pub selected: Option<SocialSel>,
+    pub report: Option<(Option<usize>, bool)>,
+    pub copied_at: Option<std::time::Instant>,
 }
 
 fn me(snap: &Snapshot) -> Option<&str> {
@@ -180,6 +359,10 @@ fn friend<'a>(snap: &'a Snapshot, id: &str) -> Option<&'a Friend> {
     snap.launcher.friends.iter().find(|f| f.id == id)
 }
 
+fn face_of(snap: &Snapshot, id: &str) -> Face {
+    (friend(snap, id).map(|f| f.look.icon.clone()).unwrap_or_default(), id.to_string())
+}
+
 fn status_dot(f: &Friend) -> Option<Color32> {
     if f.presence == Presence::Offline {
         return None;
@@ -201,8 +384,32 @@ fn ago(at: i64, now: i64) -> String {
     orbiters_ui::format::relative_time(at.max(0) as u64, now.max(0) as u64)
 }
 
-/// The page's facts, from the snapshot and what the overlay keeps.
-pub fn facts(snap: &Snapshot, state: &SocialState, now: i64) -> SocialFacts {
+/// All tools' tile: friends online and in joinable instances, the newest waiting boop or invite, faces of the ones online.
+fn tile(snap: &Snapshot, people: &[String], now: i64) -> SocialTile {
+    let friends = &snap.launcher.friends;
+    let online: Vec<&Friend> = friends.iter().filter(|f| f.presence == Presence::InGame).collect();
+    let joinable = online.iter().filter(|f| matches!(&f.whereabouts, Whereabouts::World(p) if !p.world_id.is_empty())).count();
+    let mut unread: Vec<(i64, String, String)> = snap.launcher.boops.iter().map(|b| (b.received_at, b.from_id.clone(), tr!("{name} booped you", name = b.from_name))).collect();
+    unread.extend(snap.launcher.invites.iter().map(|i| {
+        let words = match i.kind {
+            InviteKind::Invite => tr!("{name} invited you", name = i.from_name),
+            InviteKind::Request => tr!("{name} asked you for an invite", name = i.from_name),
+        };
+        (i.received_at, i.from_id.clone(), words)
+    }));
+    let unread = unread.into_iter().max_by_key(|u| u.0).map(|(at, from, words)| (format!("{words} · {}", ago(at, now)), SocialKey::Person(share_sheet::person_key(&from))));
+    let faces = people
+        .iter()
+        .filter_map(|id| friend(snap, id))
+        .filter(|f| f.presence == Presence::InGame)
+        .take(8)
+        .map(|f| (SocialKey::Person(share_sheet::person_key(&f.id)), f.name.clone(), (f.look.icon.clone(), f.id.clone())))
+        .collect();
+    SocialTile { signed_in: signed_in(snap).is_some(), online: online.len(), joinable, unread, faces }
+}
+
+/// The page's facts, from the snapshot and what the overlay keeps. `desktop`: the mouse and the computer's keyboard (no keys on the page).
+pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyboard: KeyboardLayout, assistant_now: bool) -> SocialFacts {
     let room = room(snap);
     let people = people(snap);
     let mut keys: Vec<SocialKey> = vec![SocialKey::N4n0];
@@ -210,77 +417,86 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64) -> SocialFacts {
         keys.push(SocialKey::Room);
     }
     keys.extend(people.iter().map(|id| SocialKey::Person(share_sheet::person_key(id))));
-    let pages = keys.len().div_ceil(ROWS).max(1);
-    let page = state.page.min(pages - 1);
     let open_id = match state.open {
         SocialKey::Person(k) => person_of(snap, k),
         _ => None,
     };
     let rows = keys
         .iter()
-        .skip(page * ROWS)
-        .take(ROWS)
         .map(|key| {
-            let (name, line, dot) = match key {
-                SocialKey::N4n0 => ("N4N0".to_string(), tr("Your assistant").to_string(), None),
-                SocialKey::Room => (tr("In your instance").to_string(), orbiters_i18n::fill(&orbiters_i18n::tr_n("{count} person", "{count} people", room.len() as u64), &[("count", &room.len())]), None),
+            let (name, line, dot, face) = match key {
+                SocialKey::N4n0 => ("N4N0".to_string(), tr("Your assistant").to_string(), None, Face::default()),
+                SocialKey::Room => (tr("In your instance").to_string(), orbiters_i18n::fill(&orbiters_i18n::tr_n("{count} person", "{count} people", room.len() as u64), &[("count", &room.len())]), None, Face::default()),
                 SocialKey::Person(k) => {
                     let id = people.iter().find(|id| share_sheet::person_key(id) == *k).cloned().unwrap_or_default();
                     match friend(snap, &id) {
-                        Some(f) => (f.name.clone(), where_words(f), status_dot(f)),
-                        None => (id.clone(), String::new(), None),
+                        Some(f) => (f.name.clone(), where_words(f), status_dot(f), face_of(snap, &id)),
+                        None => (id.clone(), String::new(), None, Face::default()),
                     }
                 }
             };
-            SocialRow { key: *key, name, line, dot, lit: *key == state.open }
+            SocialRow { key: *key, name, line, dot, lit: *key == state.open, face }
         })
         .collect();
-    let mut f = SocialFacts { rows, page, pages, open: state.open, instances: state.instances, with_invite: state.with_invite, ..Default::default() };
-    f.wing = std::iter::once((SocialKey::N4n0, "N4N0".to_string()))
-        .chain(people.iter().take(3).map(|id| (SocialKey::Person(share_sheet::person_key(id)), friend(snap, id).map_or_else(|| id.clone(), |f| f.name.clone()))))
+    // As the switch was last pressed, before the settings say it back (`Panels::assistant_now`).
+    let assistant = snap.settings.n4n0.enabled && assistant_now;
+    let mut f = SocialFacts {
+        rows,
+        open: state.open,
+        instances: state.instances,
+        with_invite: state.with_invite,
+        draft: state.draft.clone(),
+        typing: state.typing,
+        keys: state.typing && !desktop,
+        keyboard,
+        dictating: state.dictating.is_some(),
+        listening: snap.n4n0.listening,
+        scroll_on: state.scroll_on,
+        list_scroll: state.list_scroll,
+        talk_from_end: state.talk_from_end,
+        attached: state.attached.as_ref().map(|(_, name)| name.clone()),
+        ..Default::default()
+    };
+    f.wing = std::iter::once((SocialKey::N4n0, "N4N0".to_string(), Face::default()))
+        .chain(people.iter().take(6).map(|id| (SocialKey::Person(share_sheet::person_key(id)), friend(snap, id).map_or_else(|| id.clone(), |f| f.name.clone()), face_of(snap, id))))
         .collect();
+    f.tile = tile(snap, &people, now);
     let inside = crate::controller::social::own_instance(snap).is_some();
     let signed = signed_in(snap).is_some();
     match state.open {
         SocialKey::N4n0 => {
+            f.assistant = snap.settings.n4n0.enabled.then_some(assistant_now);
             f.head = ("N4N0".into(), tr("Ask anything, or hold Talk and speak").into());
-            f.can_write = snap.settings.n4n0.enabled && snap.settings.n4n0.assistant;
-            f.lines = snap
-                .n4n0
-                .lines
-                .iter()
-                .rev()
-                .take(8)
-                .rev()
-                .map(|l| {
-                    let you = l.who == orbiters_n4n0::status::N4n0Who::You;
-                    let system = matches!(l.who, orbiters_n4n0::status::N4n0Who::Note | orbiters_n4n0::status::N4n0Who::Error);
-                    SocialLine { out: you, system, icon: if you { icons::USER } else { icons::N4N0 }, words: l.text.clone(), quote: String::new(), when: ago((l.at_ms / 1000) as i64, now) }
-                })
-                .collect();
+            f.can_write = assistant;
+            f.can_dictate = assistant;
         }
         SocialKey::Room => {
             let world = snap.vrchat.world.world_name.clone().unwrap_or_default();
             f.head = (if world.is_empty() { tr("In your instance").to_string() } else { world }, orbiters_i18n::fill(&orbiters_i18n::tr_n("{count} person", "{count} people", room.len() as u64), &[("count", &room.len())]));
-            f.people = room.iter().map(|(id, n)| (share_sheet::person_key(id), friend(snap, id).map_or_else(|| n.clone(), |f| f.name.clone()), friend(snap, id).is_some())).collect();
+            f.people = room.iter().map(|(id, n)| (share_sheet::person_key(id), friend(snap, id).map_or_else(|| n.clone(), |f| f.name.clone()), friend(snap, id).is_some(), face_of(snap, id))).collect();
         }
         SocialKey::Person(_) => {
             let id = open_id.clone().unwrap_or_default();
             let fr = friend(snap, &id);
             let name = fr.map(|f| f.name.clone()).or_else(|| room.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone())).or_else(|| snap.social.names.get(&id).cloned()).unwrap_or_default();
             f.head = (name.clone(), fr.map_or_else(|| tr("Not in your friends list").to_string(), where_words));
+            f.head_face = face_of(snap, &id);
             f.friend = fr.is_some();
             f.can_boop = f.friend && signed;
             f.can_request = f.friend && signed;
             f.can_invite = f.friend && signed && inside;
             f.can_write = f.friend && signed && (!state.with_invite || inside);
+            f.can_dictate = f.friend && assistant;
+            // A picture with an invite or a request (Enzo, 2026-12-02): VRChat carries one for VRChat Plus members; the window's
+            // composer's sending (`Action::InviteWithPicture`, `controller::invite_picture`) makes it ready and sends it on Send only.
+            f.can_attach = f.friend && signed && snap.launcher.me.as_ref().is_some_and(|me| me.look.supporter);
             f.busy = state.sending.as_ref().is_some_and(|s| s.0 == id);
             f.said = state.said.as_ref().filter(|s| s.0 == id && s.3.elapsed() < std::time::Duration::from_secs(8)).map(|s| (s.1, s.2.clone()));
             let thread = snap.social.threads.get(&id).cloned().unwrap_or_default();
             f.lines = thread
                 .iter()
                 .rev()
-                .take(7)
+                .take(80)
                 .rev()
                 .map(|e| {
                     let out = e.way == Way::Out;
@@ -295,14 +511,14 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64) -> SocialFacts {
                         Kind::Request { message, .. } => (icons::ENVELOPE_SIMPLE, tr!("{name} asked you for an invite", name = name), message.clone()),
                         Kind::Alert { text } => (icons::BELL, text.clone(), String::new()),
                     };
-                    SocialLine { out, system: matches!(e.kind, Kind::Alert { .. }), icon, words, quote, when: ago(e.at, now) }
+                    SocialLine { out, system: matches!(e.kind, Kind::Alert { .. }), icon, words, quote, when: ago(e.at, now), ack: ack_of(snap, &e.id) }
                 })
                 .collect();
             if let Some(h) = snap.social.history.as_ref().filter(|h| h.person == id) {
                 f.visits = h
                     .visits
                     .iter()
-                    .take(if h.videos.is_empty() { 6 } else { 4 })
+                    .take(30)
                     .map(|v| {
                         let world = if v.place.world_name.is_empty() { tr("A world").to_string() } else { v.place.world_name.clone() };
                         let mut line = format!("{} · {}", ago(v.at, now), crate::shared_marks::access_name(v.place.access));
@@ -315,7 +531,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64) -> SocialFacts {
                 f.videos = h
                     .videos
                     .iter()
-                    .take(3)
+                    .take(12)
                     .map(|v| {
                         let title = orbiters_core::video_history::youtube_id(&v.url).map_or_else(|| v.url.clone(), |id| format!("YouTube · {id}")); // i18n: not shown (a brand and a video's id)
                         (title, format!("{} · {}", v.world, ago(v.at, now)))
@@ -333,59 +549,179 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64) -> SocialFacts {
             }
         }
     }
+    if f.open == SocialKey::N4n0 {
+        f.answer_acks = snap.n4n0.lines.iter().map(|l| ack_of(snap, &crate::pages::message_actions::answer_id(l.at_ms))).collect();
+    }
+    f.copied = state.copied_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(1600));
+    if let Some(m) = state.selected.and_then(|sel| message_of(snap, state.open, sel)) {
+        f.selected = state.selected;
+        f.can_report = crate::pages::message_actions::can_report(snap, &m);
+        if let (Some((reason, include)), true) = (state.report, f.can_report) {
+            let reasons = crate::pages::message_actions::reasons(m.kind);
+            f.report = Some(ReportView {
+                text: if m.kind == crate::parts::social::ReportKind::Boop && m.text.is_empty() { tr("A boop").to_string() } else { m.text.clone() },
+                from_name: m.from_name.clone(),
+                vrchat: m.kind.vrchat(),
+                reason: reason.filter(|r| *r < reasons.len()),
+                reasons,
+                include: include && !m.around.is_empty(),
+                around: m.around.len(),
+            });
+        }
+    }
     f
 }
 
-fn button_rects(n: usize) -> Vec<Rect> {
-    let gap = 8.0;
-    let w = ((PANE_R - PANE_X) - gap * (n.saturating_sub(1)) as f32) / n.max(1) as f32;
-    (0..n).map(|i| r(PANE_X + i as f32 * (w + gap), BUTTONS_Y, w, BUTTON_H)).collect()
+/// How many characters the field takes for the open conversation.
+pub fn most_typed(f: &SocialFacts) -> usize {
+    if f.open == SocialKey::N4n0 {
+        ASK_MOST
+    } else {
+        MESSAGE_MOST
+    }
 }
 
-/// What can be pressed: the rows of the list's page, its two arrows, the open one's buttons, the people of the room.
-pub fn items(facts: &Facts) -> Vec<Item> {
-    let f = &facts.social;
-    let mut out = Vec::new();
-    for (i, row) in f.rows.iter().enumerate() {
-        out.push(Item { action: Action::SocialPick(row.key), rect: r(LIST_X, 12.0 + i as f32 * (ROW_H + ROW_GAP), LIST_W, ROW_H), look: Look::SocialRow(i) });
-    }
-    if f.pages > 1 {
-        let y = BOTTOM - 44.0;
-        out.push(Item { action: if f.page > 0 { Action::SocialPage(false) } else { Action::Idle }, rect: r(LIST_X, y, LIST_W / 2.0 - 4.0, 44.0), look: Look::SocialPager(false) });
-        out.push(Item { action: if f.page + 1 < f.pages { Action::SocialPage(true) } else { Action::Idle }, rect: r(LIST_X + LIST_W / 2.0 + 4.0, y, LIST_W / 2.0 - 4.0, 44.0), look: Look::SocialPager(true) });
-    }
+/// The open conversation has a composer: N4N0's, and a friend's while showing what passed between you.
+pub fn composer(f: &SocialFacts) -> bool {
     match f.open {
-        SocialKey::N4n0 => {
-            let rects = button_rects(2);
-            out.push(Item { action: if f.can_write { Action::SocialWrite } else { Action::Idle }, rect: rects[0], look: Look::SocialButton(SocialButton::Write) });
-            out.push(Item { action: Action::Talk, rect: rects[1], look: Look::SocialButton(SocialButton::AskPage) });
-        }
-        SocialKey::Room => {
-            for (i, (key, ..)) in f.people.iter().take(7).enumerate() {
-                out.push(Item { action: Action::SocialPick(SocialKey::Person(*key)), rect: r(PANE_X, BUTTONS_Y + i as f32 * (ROW_H + ROW_GAP), PANE_R - PANE_X, ROW_H), look: Look::SocialPerson(i) });
-            }
-        }
-        SocialKey::Person(_) if f.friend => {
-            let rects = button_rects(5);
-            let busy = f.busy;
-            let on = |can: bool, a: Action| if can && !busy { a } else { Action::Idle };
-            out.push(Item { action: on(f.can_boop, Action::SocialBoop), rect: rects[0], look: Look::SocialButton(SocialButton::Boop) });
-            out.push(Item { action: on(f.can_invite, Action::SocialInvite), rect: rects[1], look: Look::SocialButton(SocialButton::Invite) });
-            out.push(Item { action: on(f.can_request, Action::SocialRequest), rect: rects[2], look: Look::SocialButton(SocialButton::Request) });
-            out.push(Item { action: on(f.can_write, Action::SocialWrite), rect: rects[3], look: Look::SocialButton(SocialButton::Write) });
-            out.push(Item { action: Action::SocialInstances(!f.instances), rect: rects[4], look: Look::SocialButton(if f.instances { SocialButton::Conversation } else { SocialButton::Instances }) });
-            if !f.instances {
-                // What a message goes with: one press turns it.
-                out.push(Item { action: Action::SocialWith(!f.with_invite), rect: r(PANE_R - 340.0, BUTTONS_Y + BUTTON_H + 8.0, 340.0, 30.0), look: Look::SocialWith });
-            }
-        }
-        // Someone met who is no friend: their instances, nothing to send.
-        SocialKey::Person(_) => {
-            let rects = button_rects(1);
-            out.push(Item { action: Action::SocialInstances(!f.instances), rect: rects[0], look: Look::SocialButton(if f.instances { SocialButton::Conversation } else { SocialButton::Instances }) });
-        }
+        SocialKey::N4n0 => true,
+        SocialKey::Person(_) => f.friend,
+        SocialKey::Room => false,
     }
-    out
+}
+
+/// Where the conversation's list ends: over the composer, over the page's keys while they show, or at the page's foot.
+pub fn talk_bottom(f: &SocialFacts) -> f32 {
+    if !composer(f) {
+        LIST_BOTTOM
+    } else if f.keys {
+        KEYS_TOP - 10.0
+    } else if f.attached.is_some() || f.selected.is_some() {
+        // A picture's chip, or a message's Copy and Report…, over the composer.
+        ATTACHED_TOP - 8.0
+    } else {
+        TALK_BOTTOM
+    }
+}
+
+fn talk_view(f: &SocialFacts) -> Rect {
+    Rect::from_min_max(pos2(PANE_X - 6.0, TALK_TOP), pos2(PANE_R + 6.0, talk_bottom(f)))
+}
+
+fn list_view() -> Rect {
+    Rect::from_min_max(pos2(LIST_X - 4.0, LIST_TOP), pos2(LIST_X + LIST_W + 4.0, LIST_BOTTOM))
+}
+
+/// A line's height in the conversation, its time under its bubble.
+fn line_height(l: &SocialLine) -> f32 {
+    if l.system {
+        30.0
+    } else if l.quote.trim().is_empty() {
+        40.0 + 26.0
+    } else {
+        58.0 + 26.0
+    }
+}
+
+/// Where each line's bubble lies, `offset` scrolled (none for a friend alert): what a press selects and what is drawn.
+fn bubble_rects(f: &SocialFacts, offset: f32) -> Vec<Option<Rect>> {
+    let most = (TALK_R - PANE_X) * 0.78;
+    let mut y = TALK_TOP + 8.0 - offset;
+    f.lines
+        .iter()
+        .map(|l| {
+            let h = line_height(l);
+            let top = y;
+            y += h;
+            (!l.system).then(|| {
+                let wide = measure(&l.words, &look::font(15.5, weight::MEDIUM)).max(if l.quote.trim().is_empty() { 0.0 } else { measure(&format!("“{}”", l.quote.trim()), &look::font(14.0, weight::MEDIUM)) });
+                let bw = (wide + 58.0).min(most).max(120.0);
+                r(if l.out { TALK_R - bw } else { PANE_X }, top, bw, h - 26.0)
+            })
+        })
+        .collect()
+}
+
+const VISIT_H: f32 = 52.0;
+const VIDEO_H: f32 = 40.0;
+
+/// How tall what the conversation's list holds is, from its top.
+fn talk_height(f: &SocialFacts) -> f32 {
+    match f.open {
+        SocialKey::Room => f.people.len() as f32 * (ROW_H + ROW_GAP),
+        _ if f.instances || (matches!(f.open, SocialKey::Person(_)) && !f.friend) => {
+            let videos = if f.videos.is_empty() { 0.0 } else { 26.0 + f.videos.len() as f32 * (VIDEO_H + 6.0) };
+            f.visits.len() as f32 * (VISIT_H + 6.0) + 12.0 + videos + 60.0
+        }
+        _ => 8.0 + f.lines.iter().map(line_height).sum::<f32>(),
+    }
+}
+
+/// How far the conversation scrolls: N4N0's is the old Ask page's conversation (or its log of what it did).
+pub fn talk_max(facts: &Facts) -> f32 {
+    let f = &facts.social;
+    if f.open == SocialKey::N4n0 {
+        return super::n4n0_talk_max(facts);
+    }
+    (talk_height(f) - (talk_bottom(f) - TALK_TOP)).max(0.0)
+}
+
+/// How far the people's list scrolls.
+pub fn list_max(f: &SocialFacts) -> f32 {
+    (f.rows.len() as f32 * (ROW_H + ROW_GAP) + 70.0 - (LIST_BOTTOM - LIST_TOP)).max(0.0)
+}
+
+/// How far the people's list is scrolled now.
+pub fn list_offset(facts: &Facts) -> f32 {
+    let f = &facts.social;
+    if f.scroll_on == SocialList::People {
+        facts.gallery_scroll
+    } else {
+        f.list_scroll.clamp(0.0, list_max(f))
+    }
+}
+
+/// How far the conversation is scrolled now (its top: 0; its newest at the foot: [`talk_max`]).
+pub fn talk_offset(facts: &Facts) -> f32 {
+    let f = &facts.social;
+    if f.scroll_on == SocialList::Talk {
+        facts.gallery_scroll
+    } else {
+        (talk_max(facts) - f.talk_from_end).clamp(0.0, talk_max(facts))
+    }
+}
+
+/// The list a pointer at `p` scrolls.
+pub fn list_at(p: Pos2) -> SocialList {
+    if p.x < PANE_X - 4.0 {
+        SocialList::People
+    } else {
+        SocialList::Talk
+    }
+}
+
+/// The sheet's scroll for the list that has it: how far it goes, where its view starts and how long it is, where its bar is.
+pub fn scroll_span(facts: &Facts) -> (f32, f32, f32, f32) {
+    let f = &facts.social;
+    let bottom = if f.open == SocialKey::N4n0 { super::talk_bottom(facts).min(talk_bottom(f)) } else { talk_bottom(f) };
+    match f.scroll_on {
+        SocialList::People => (list_max(f), LIST_TOP, LIST_BOTTOM - LIST_TOP, LIST_BAR_X),
+        SocialList::Talk => (talk_max(facts), TALK_TOP, bottom - TALK_TOP, 1024.0 - 34.0),
+    }
+}
+
+fn row_rect(i: usize, offset: f32) -> Rect {
+    r(LIST_X, LIST_TOP + i as f32 * (ROW_H + ROW_GAP) - offset, LIST_W, ROW_H)
+}
+
+fn person_rect(i: usize, offset: f32) -> Rect {
+    r(PANE_X, TALK_TOP + i as f32 * (ROW_H + ROW_GAP) - offset, TALK_R - PANE_X, ROW_H)
+}
+
+/// What shows of an item in a list's view, when enough of it does to be pressed.
+fn shown_in(rect: Rect, view: Rect) -> Option<Rect> {
+    let seen = rect.intersect(view);
+    (seen.height() >= (rect.height() * 0.5).min(30.0) && seen.width() > 0.0).then_some(seen)
 }
 
 /// The buttons of the open conversation.
@@ -394,58 +730,364 @@ pub enum SocialButton {
     Boop,
     Invite,
     Request,
-    Write,
     Instances,
     Conversation,
-    /// N4N0's own page (Ask N4N0).
-    AskPage,
+    /// N4N0's assistant's switch, on or off now.
+    Assistant(bool),
+    /// N4N0's: what it did (its log, with how many) or the conversation again; a new conversation.
+    Log(bool, usize),
+    NewTalk,
 }
 
 impl SocialButton {
-    fn words(self) -> (&'static str, &'static str) {
-        match self {
+    fn words(self) -> (&'static str, String) {
+        let (icon, words): (&'static str, &str) = match self {
+            SocialButton::Log(true, _) => (icons::CHAT_TEARDROP_TEXT, tr("Conversation")),
+            SocialButton::Log(false, n) => return (icons::LIST, tr!("Actions ({count})", count = n)),
+            SocialButton::NewTalk => (icons::PLUS, tr("New conversation")),
             SocialButton::Boop => (icons::HAND_WAVING, tr("Boop")),
             SocialButton::Invite => (icons::PAPER_PLANE_TILT, tr("Invite")),
             SocialButton::Request => (icons::ENVELOPE_SIMPLE, tr_ctx("request invite, short", "Request")),
-            SocialButton::Write => (icons::KEYBOARD, tr("Write")),
             SocialButton::Instances => (icons::CLOCK_COUNTER_CLOCKWISE, tr("Instances")),
             SocialButton::Conversation => (icons::CHAT_CIRCLE_TEXT, tr_ctx("social", "Conversation")),
-            SocialButton::AskPage => (icons::MICROPHONE, tr_ctx("tile", "Ask N4N0")),
-        }
+            SocialButton::Assistant(true) => (icons::POWER, tr("Assistant on")),
+            SocialButton::Assistant(false) => (icons::POWER, tr("Assistant off")),
+        };
+        (icon, words.to_string())
     }
 }
 
-fn face(p: &Painter, c: Pos2, radius: f32, key: SocialKey, name: &str) {
+/// The head's buttons, from its right end: as pills with their words, or as round icons where the words do not leave the name room.
+fn head_buttons(facts: &Facts) -> Vec<(Action, SocialButton, Rect)> {
+    let f = &facts.social;
+    let busy = f.busy;
+    let on = |can: bool, a: Action| if can && !busy { a } else { Action::Idle };
+    let list: Vec<(Action, SocialButton)> = match f.open {
+        SocialKey::N4n0 => {
+            let mut out: Vec<(Action, SocialButton)> = f.assistant.map(|on| (Action::AssistantSwitch, SocialButton::Assistant(on))).into_iter().collect();
+            // What N4N0 did, a press away from the conversation (REQUEST20 6), and starting over: the old Ask page's.
+            if !facts.talk_log.is_empty() {
+                out.push((Action::TalkActions, SocialButton::Log(facts.talk_actions, facts.talk_log.len())));
+            }
+            if !facts.talk_lines.is_empty() {
+                out.push((Action::NewConversation, SocialButton::NewTalk));
+            }
+            out
+        }
+        SocialKey::Person(_) if f.friend => vec![
+            (on(f.can_boop, Action::SocialBoop), SocialButton::Boop),
+            (on(f.can_invite, Action::SocialInvite), SocialButton::Invite),
+            (on(f.can_request, Action::SocialRequest), SocialButton::Request),
+            (Action::SocialInstances(!f.instances), if f.instances { SocialButton::Conversation } else { SocialButton::Instances }),
+        ],
+        _ => Vec::new(),
+    };
+    let font = look::font(14.0, weight::SEMIBOLD);
+    let gap = 6.0;
+    let worded: f32 = list.iter().map(|(_, b)| measure(&b.words().1, &font) + 50.0).sum::<f32>() + gap * list.len().saturating_sub(1) as f32;
+    // With their words where the name keeps at least this much (the window's Social has them so); round icons otherwise.
+    let words = worded <= (PANE_R - PANE_X) - 236.0;
+    let mut x = PANE_R;
+    let mut out: Vec<(Action, SocialButton, Rect)> = list
+        .into_iter()
+        .rev()
+        .map(|(a, b)| {
+            let w = if words { (measure(&b.words().1, &font) + 50.0).ceil() } else { BUTTON_H };
+            x -= w;
+            let rect = r(x, HEAD_TOP + (HEAD_H - BUTTON_H) / 2.0, w, BUTTON_H);
+            x -= gap;
+            (a, b, rect)
+        })
+        .collect();
+    out.reverse();
+    out
+}
+
+/// Where the head's name may run to.
+fn head_name_end(facts: &Facts) -> f32 {
+    head_buttons(facts).first().map_or(PANE_R, |(_, _, r)| r.left() - 12.0)
+}
+
+/// The composer's parts: what a message goes with and a picture (a friend's), the field, the microphone, Send.
+fn composer_rects(f: &SocialFacts) -> (Option<[Rect; 3]>, Rect, Rect, Rect) {
+    let y = BAR_TOP + (BAR_H - BUTTON_H) / 2.0;
+    let send = r(PANE_R - 7.0 - 116.0, y, 116.0, BUTTON_H);
+    // N4N0's: the old Ask page's large microphone, first and wide (a laser finds it at once); a friend's: dictation, beside Send.
+    let mic = if f.open == SocialKey::N4n0 { r(PANE_X + 7.0, y - 2.0, 236.0, BUTTON_H + 4.0) } else { r(send.left() - 6.0 - BUTTON_H, y, BUTTON_H, BUTTON_H) };
+    let kind = matches!(f.open, SocialKey::Person(_)).then(|| {
+        let font = look::font(14.0, weight::SEMIBOLD);
+        let a = (measure(tr_ctx("request invite, short", "Request"), &font) + 52.0).clamp(96.0, 150.0);
+        let b = (measure(tr("Invite"), &font) + 52.0).clamp(88.0, 150.0);
+        let invite = r(PANE_X + 7.0 + a + 4.0, y, b, BUTTON_H);
+        [r(PANE_X + 7.0, y, a, BUTTON_H), invite, r(invite.right() + 6.0, y, BUTTON_H, BUTTON_H)]
+    });
+    let (field_left, field_right) = match kind {
+        Some(k) => (k[2].right() + 4.0, mic.left() - 4.0),
+        None if f.open == SocialKey::N4n0 => (mic.right() + 8.0, send.left() - 8.0),
+        None => (PANE_X + 7.0, mic.left() - 4.0),
+    };
+    let field = Rect::from_min_max(pos2(field_left, y), pos2(field_right, y + BUTTON_H));
+    (kind, field, mic, send)
+}
+
+/// The row of the message pressed, at the composer's right over it: Copy, Report…, and its ×.
+fn act_rects() -> (Rect, Rect, Rect) {
+    let close = r(PANE_R - BUTTON_H, ATTACHED_TOP + 1.0, BUTTON_H, BUTTON_H);
+    let report = r(close.left() - 8.0 - 140.0, ATTACHED_TOP + 1.0, 140.0, BUTTON_H);
+    let copy = r(report.left() - 8.0 - 120.0, ATTACHED_TOP + 1.0, 120.0, BUTTON_H);
+    (copy, report, close)
+}
+
+const REPORT_REASONS_TOP: f32 = 214.0;
+
+/// The report's parts: its reasons three a row, Include the surrounding messages, Cancel and Send report.
+fn report_items(view: &ReportView) -> Vec<Item> {
+    let mut out = Vec::new();
+    let w = ((PANE_R - PANE_X) - 2.0 * 8.0) / 3.0;
+    for (i, _) in view.reasons.iter().enumerate() {
+        let (row, col) = ((i / 3) as f32, (i % 3) as f32);
+        out.push(Item { action: Action::SocialReason(i), rect: r(PANE_X + col * (w + 8.0), REPORT_REASONS_TOP + row * (BUTTON_H + 8.0), w, BUTTON_H), look: Look::SocialReasonPill(i) });
+    }
+    if view.around > 0 {
+        out.push(Item { action: Action::SocialInclude, rect: r(PANE_X, REPORT_REASONS_TOP + 2.0 * (BUTTON_H + 8.0) + 6.0, PANE_R - PANE_X, BUTTON_H), look: Look::SocialIncludeToggle });
+    }
+    let y = BAR_TOP + (BAR_H - BUTTON_H) / 2.0;
+    out.push(Item { action: if view.reason.is_some() { Action::SocialReportSend } else { Action::Idle }, rect: r(PANE_R - 200.0, y, 200.0, BUTTON_H), look: Look::SocialReportButton(true) });
+    out.push(Item { action: Action::SocialReportCancel, rect: r(PANE_R - 200.0 - 10.0 - 150.0, y, 150.0, BUTTON_H), look: Look::SocialReportButton(false) });
+    out
+}
+
+/// The report's page under its items: what is sent, said plainly.
+fn draw_report(p: &Painter, view: &ReportView) {
+    let font = look::font(20.0, weight::BOLD);
+    p.text(pos2(PANE_X, TALK_TOP + 12.0), Align2::LEFT_CENTER, tr("Report this message"), font, look::label());
+    let sub = if view.vrchat { tr("To Orbiters' trust and safety team") } else { tr("Feedback on N4N0's assistant, to Orbiters' team") };
+    let font = look::font(13.5, weight::MEDIUM);
+    p.text(pos2(PANE_X, TALK_TOP + 34.0), Align2::LEFT_CENTER, fit(p, sub, &font, PANE_R - PANE_X), font, look::muted());
+    let caption = |y: f32, words: &str| {
+        let font = look::font(13.0, weight::BOLD);
+        p.text(pos2(PANE_X, y), Align2::LEFT_CENTER, words.to_uppercase(), font, look::muted());
+    };
+    caption(TALK_TOP + 62.0, tr("The message"));
+    let quote = r(PANE_X, TALK_TOP + 72.0, PANE_R - PANE_X, 52.0);
+    p.rect_filled(quote, look::radius(12.0), look::TILE);
+    let mut job = egui::text::LayoutJob::simple(format!("{} · {}", view.from_name, view.text), look::font(14.5, weight::MEDIUM), look::label(), quote.width() - 24.0);
+    job.wrap.max_rows = 2;
+    p.galley(quote.min + vec2(12.0, 8.0), p.layout_job(job), look::label());
+    caption(REPORT_REASONS_TOP - 12.0, tr("Why"));
+    // What goes, and what Orbiters can do with it.
+    let mut y = REPORT_REASONS_TOP + 2.0 * (BUTTON_H + 8.0) + if view.around > 0 { BUTTON_H + 16.0 } else { 6.0 };
+    let note = |y: f32, words: &str, colour: Color32| -> f32 {
+        let mut job = egui::text::LayoutJob::simple(words.to_string(), look::font(12.5, weight::MEDIUM), colour, PANE_R - PANE_X);
+        job.wrap.max_rows = 3;
+        let g = p.layout_job(job);
+        let h = g.size().y;
+        p.galley(pos2(PANE_X, y), g, colour);
+        y + h + 6.0
+    };
+    if view.vrchat {
+        y = note(y, tr("This came through VRChat: Orbiters cannot act on a VRChat account. Your report still helps keep Orbiters safe. To report the account itself, use Report on their profile in VRChat or on VRChat's website."), look::muted());
+    }
+    let sent = if view.include {
+        tr("Sent to Orbiters: the message, who sent it and when, the surrounding messages above, the reason and your note, with your Orbiters account. Nothing else.")
+    } else {
+        tr("Sent to Orbiters: the message, who sent it and when, the reason and your note, with your Orbiters account. Nothing else.")
+    };
+    y = note(y, sent, look::muted());
+    note(y, tr("By sending, you confirm this report is accurate and made in good faith."), theme::fg_4());
+}
+
+/// The chip of the picture joined: its thumbnail, its name, its ×; a press takes it off.
+fn attached_rect() -> Rect {
+    r(PANE_X + 8.0, ATTACHED_TOP, 300.0, 46.0)
+}
+
+/// The page's keys while typing in a headset: digits, three rows of letters, then the space bar, Backspace and Done.
+fn keys(layout: KeyboardLayout) -> Vec<(Action, Rect, Look)> {
+    let rows: [&str; 4] = match layout {
+        KeyboardLayout::Qwerty => ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.?"],
+        KeyboardLayout::Azerty => ["1234567890", "azertyuiop", "qsdfghjklm", "wxcvbn',.?"],
+    };
+    let w = ((PANE_R - PANE_X) - 9.0 * KEY_GAP) / 10.0;
+    let mut out = Vec::new();
+    for (n, row) in rows.iter().enumerate() {
+        let y = KEYS_TOP + n as f32 * (KEY_H + KEY_GAP);
+        for (i, c) in row.chars().enumerate() {
+            out.push((Action::SocialType(c), r(PANE_X + i as f32 * (w + KEY_GAP), y, w, KEY_H), Look::SocialKeyCap(c)));
+        }
+    }
+    let y = KEYS_TOP + 4.0 * (KEY_H + KEY_GAP);
+    let at = |from: f32, units: f32| r(PANE_X + from * (w + KEY_GAP), y, units * w + (units - 1.0) * KEY_GAP, KEY_H);
+    out.push((Action::SocialType('!'), at(0.0, 1.0), Look::SocialKeyCap('!')));
+    out.push((Action::SocialType(' '), at(1.0, 5.0), Look::SocialKeyCap(' ')));
+    out.push((Action::SocialType('-'), at(6.0, 1.0), Look::SocialKeyCap('-')));
+    out.push((Action::SocialBackspace, at(7.0, 2.0), Look::SocialKeyCap('\u{8}')));
+    out.push((Action::SocialKeysAway, at(9.0, 1.0), Look::SocialKeyCap('\u{1b}')));
+    out
+}
+
+/// What can be pressed: the people of the list in view, the head's buttons, what the conversation's list shows that can be pressed,
+/// the composer and, while typing in a headset, the keys.
+pub fn items(facts: &Facts) -> Vec<Item> {
+    let f = &facts.social;
+    let mut out = Vec::new();
+    let offset = list_offset(facts);
+    for i in 0..f.rows.len() {
+        if let Some(rect) = shown_in(row_rect(i, offset), list_view()) {
+            out.push(Item { action: Action::SocialPick(f.rows[i].key), rect, look: Look::SocialRow(i) });
+        }
+    }
+    for (action, button, rect) in head_buttons(facts) {
+        out.push(Item { action, rect, look: Look::SocialButton(button) });
+    }
+    // N4N0's conversation: the old Ask page's question, Retry and the cards' buttons.
+    if f.open == SocialKey::N4n0 {
+        out.extend(super::talk_items(facts));
+    }
+    if f.open == SocialKey::Room {
+        let offset = talk_offset(facts);
+        for (i, (key, ..)) in f.people.iter().enumerate() {
+            if let Some(rect) = shown_in(person_rect(i, offset), talk_view(f)) {
+                out.push(Item { action: Action::SocialPick(SocialKey::Person(*key)), rect, look: Look::SocialPerson(i) });
+            }
+        }
+    }
+    // The report being written takes the conversation's place: its reasons, the surrounding messages, Send report and Cancel.
+    if let Some(view) = &f.report {
+        out.extend(report_items(view));
+        return out;
+    }
+    // A press on a bubble selects it (Copy, Report… over the composer); a drag still scrolls.
+    if matches!(f.open, SocialKey::Person(_)) && f.friend && !f.instances {
+        let offset = talk_offset(facts);
+        for (n, b) in bubble_rects(f, offset).into_iter().enumerate() {
+            if let Some(rect) = b.and_then(|b| shown_in(b, talk_view(f))) {
+                out.push(Item { action: Action::SocialSelect(SocialSel::Line(n)), rect, look: Look::SocialBubble(n) });
+            }
+        }
+    }
+    if f.selected.is_some() && !f.keys {
+        let (copy, report, close) = act_rects();
+        out.push(Item { action: Action::SocialCopy, rect: copy, look: Look::SocialAct(0) });
+        out.push(Item { action: if f.can_report { Action::SocialReport } else { Action::Idle }, rect: report, look: Look::SocialAct(1) });
+        out.push(Item { action: Action::SocialDeselect, rect: close, look: Look::SocialAct(2) });
+    }
+    if composer(f) {
+        let (kind, field, mic, send) = composer_rects(f);
+        if let Some([request, invite, picture]) = kind {
+            let idle = f.busy;
+            out.push(Item { action: if idle { Action::Idle } else { Action::SocialWith(false) }, rect: request, look: Look::SocialWith(false) });
+            out.push(Item { action: if idle || !f.can_invite { Action::Idle } else { Action::SocialWith(true) }, rect: invite, look: Look::SocialWith(true) });
+            // Pressable while it cannot too (it does nothing then): pointed at, its caption says why ([`caption`]).
+            out.push(Item { action: if idle { Action::Idle } else { Action::SocialAttach }, rect: picture, look: Look::SocialAttach });
+            if f.attached.is_some() && !f.keys {
+                out.push(Item { action: Action::SocialDetach, rect: attached_rect(), look: Look::SocialAttached });
+            }
+        }
+        out.push(Item { action: if f.can_write || f.typing { Action::SocialWrite } else { Action::Idle }, rect: field, look: Look::SocialField });
+        // N4N0's: the old page's button, whatever its state (it turns the assistant on, signs in, tries again: `Panels::act`).
+        if f.open == SocialKey::N4n0 {
+            out.push(Item { action: Action::TalkToggle, rect: mic, look: Look::TalkButton });
+        } else {
+            out.push(Item { action: if f.can_dictate && !f.busy { Action::SocialMic } else { Action::Idle }, rect: mic, look: Look::SocialMic });
+        }
+        let can_send = f.can_write && !f.busy && (!f.draft.trim().is_empty() || (f.attached.is_some() && f.open != SocialKey::N4n0));
+        out.push(Item { action: if can_send { Action::SocialSend } else { Action::Idle }, rect: send, look: Look::SocialSend });
+        if f.keys {
+            out.extend(keys(f.keyboard).into_iter().map(|(action, rect, look)| Item { action, rect, look }));
+        }
+    }
+    out
+}
+
+/// A face: their picture when ready ([`SocialFacts::pictures`]), else their initial on their colour; N4N0's own face; the room's people.
+fn face(p: &Painter, c: Pos2, radius: f32, key: SocialKey, name: &str, pictures: &[(SocialKey, egui::TextureId, [usize; 2])]) {
     match key {
         SocialKey::N4n0 => crate::shared_marks::n4n0_face(p, c, radius),
         SocialKey::Room => {
             p.circle_filled(c, radius, look::TILE_HOVER);
             widgets::icon(p, c, icons::USERS_THREE, radius, look::label());
         }
-        SocialKey::Person(_) => {
-            p.circle_filled(c, radius, widgets::name_color(name));
-            let initial: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            p.text(c, Align2::CENTER_CENTER, initial, look::font(radius * 0.95, weight::BOLD), Color32::WHITE);
-        }
+        SocialKey::Person(_) => match pictures.iter().find(|(k, ..)| *k == key) {
+            Some((_, texture, size)) => {
+                let rect = Rect::from_center_size(c, Vec2::splat(radius * 2.0));
+                let ia = size[0] as f32 / (size[1] as f32).max(1.0);
+                let (w, h) = if ia > 1.0 { (1.0 / ia, 1.0) } else { (1.0, ia) };
+                p.circle_filled(c, radius, look::TILE_HOVER);
+                orbiters_ui::paint::circle_texture(p, rect, *texture, Rect::from_center_size(pos2(0.5, 0.5), vec2(w, h)), Color32::WHITE);
+            }
+            None => {
+                p.circle_filled(c, radius, widgets::name_color(name));
+                let initial: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                p.text(c, Align2::CENTER_CENTER, initial, look::font(radius * 0.95, weight::BOLD), Color32::WHITE);
+            }
+        },
     }
 }
 
-/// The page under its items: the open one's head, its lines or its instances, what the last send came to.
+fn dot(p: &Painter, c: Pos2, radius: f32, colour: Color32, ground: Color32) {
+    p.circle_filled(c, radius + 1.8, ground);
+    p.circle_filled(c, radius, colour);
+}
+
+/// The page under its items: the open one's head, its lines or its instances or its room, the composer's bar and what the last send
+/// came to, the list's notes.
 pub fn draw_page(p: &Painter, facts: &Facts) {
     let f = &facts.social;
+    // The list's foot: why it holds no friend.
+    let below = LIST_TOP + f.rows.len() as f32 * (ROW_H + ROW_GAP) - list_offset(facts) + 14.0;
+    if below < LIST_BOTTOM - 30.0 && f.rows.iter().all(|row| !matches!(row.key, SocialKey::Person(_))) {
+        let words = if !f.tile.signed_in { tr("Sign in to VRChat in Orbiters to see your friends here.") } else { tr("No friend is online right now.") };
+        let mut job = egui::text::LayoutJob::simple(words.to_string(), look::font(14.5, weight::MEDIUM), look::muted(), LIST_W - 16.0);
+        job.halign = egui::Align::LEFT;
+        p.with_clip_rect(list_view()).galley(pos2(LIST_X + 8.0, below), p.layout_job(job), look::muted());
+    }
+    // The head: face, name, where they are.
     let (name, line) = &f.head;
-    face(p, pos2(PANE_X + 28.0, 44.0), 26.0, f.open, name);
-    let x = PANE_X + 66.0;
+    face(p, pos2(PANE_X + 26.0, HEAD_TOP + HEAD_H / 2.0), 25.0, f.open, name, &f.pictures);
+    let x = PANE_X + 62.0;
+    let end = head_name_end(facts);
     let font = look::font(22.0, weight::BOLD);
-    p.text(pos2(x, 32.0), Align2::LEFT_CENTER, fit(p, name, &font, PANE_R - x), font, look::label());
-    let font = look::font(15.0, weight::MEDIUM);
-    p.text(pos2(x, 58.0), Align2::LEFT_CENTER, fit(p, line, &font, PANE_R - x), font, look::muted());
-    if let Some((ok, words)) = &f.said {
-        let font = look::font(14.5, weight::SEMIBOLD);
-        p.text(pos2(PANE_X, BUTTONS_Y + BUTTON_H + 23.0), Align2::LEFT_CENTER, fit(p, words, &font, 380.0), font, if *ok { theme::OK } else { theme::WARN });
-    } else if f.busy {
-        let font = look::font(14.5, weight::SEMIBOLD);
-        p.text(pos2(PANE_X, BUTTONS_Y + BUTTON_H + 23.0), Align2::LEFT_CENTER, tr("Sending…").to_string(), font, look::accent());
+    p.text(pos2(x, HEAD_TOP + 15.0), Align2::LEFT_CENTER, fit(p, name, &font, end - x), font, look::label());
+    let font = look::font(14.5, weight::MEDIUM);
+    p.text(pos2(x, HEAD_TOP + 39.0), Align2::LEFT_CENTER, fit(p, line, &font, end - x), font, look::muted());
+    if let Some(report) = &f.report {
+        draw_report(p, report);
+        return;
+    }
+    let view = talk_view(f);
+    let clip = p.with_clip_rect(view);
+    let offset = talk_offset(facts);
+    if composer(f) {
+        let bar = r(PANE_X, BAR_TOP, PANE_R - PANE_X, BAR_H);
+        p.rect_filled(bar, look::radius(BAR_H / 2.0), look::TILE);
+        // What the last send came to, Sending…, Listening…, and how much more fits.
+        let font = look::font(13.5, weight::SEMIBOLD);
+        let (words, colour) = if f.copied {
+            (tr("Copied").to_string(), theme::OK)
+        } else if let Some((ok, words)) = &f.said {
+            (words.clone(), if *ok { theme::OK } else { theme::WARN })
+        } else if f.busy {
+            (tr("Sending…").to_string(), look::accent())
+        } else if f.dictating || (f.open == SocialKey::N4n0 && f.listening) {
+            (tr("Listening…").to_string(), look::accent())
+        } else if f.typing && facts.desktop {
+            (tr("Type on your keyboard · Enter sends · Esc stops").to_string(), look::muted())
+        } else if f.open == SocialKey::N4n0 && super::talk_bottom(facts) >= super::TALK_FOOT {
+            // (Under a question, Doing or Retry the line is theirs.)
+            (super::talk_hint(facts), look::muted())
+        } else {
+            (String::new(), look::muted())
+        };
+        p.text(pos2(PANE_X + 16.0, STATUS_Y), Align2::LEFT_CENTER, fit(p, &words, &font, 520.0), font.clone(), colour);
+        if f.typing || !f.draft.is_empty() {
+            let count = format!("{}/{}", f.draft.chars().count(), most_typed(f));
+            p.text(pos2(PANE_R - 16.0, STATUS_Y), Align2::RIGHT_CENTER, count, font, look::muted());
+        }
+    }
+    if f.open == SocialKey::N4n0 {
+        super::draw_conversation(p, facts);
+        return;
     }
     if f.open == SocialKey::Room {
         if f.people.is_empty() {
@@ -453,161 +1095,333 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         }
         return;
     }
-    if f.instances {
-        for (i, (world, line, together)) in f.visits.iter().enumerate() {
-            let row = r(PANE_X, CONTENT_Y - 20.0 + i as f32 * 58.0, PANE_R - PANE_X, 52.0);
-            p.rect_filled(row, look::radius(12.0), look::TILE);
-            widgets::icon(p, pos2(row.left() + 24.0, row.center().y), icons::GLOBE_HEMISPHERE_WEST, 20.0, if *together { look::accent() } else { look::muted() });
+    if f.instances || (matches!(f.open, SocialKey::Person(_)) && !f.friend) {
+        let mut y = TALK_TOP - offset;
+        for (world, line, together) in &f.visits {
+            let row = r(PANE_X, y, TALK_R - PANE_X, VISIT_H);
+            clip.rect_filled(row, look::radius(12.0), look::TILE);
+            widgets::icon(&clip, pos2(row.left() + 24.0, row.center().y), icons::GLOBE_HEMISPHERE_WEST, 20.0, if *together { look::accent() } else { look::muted() });
             let font = look::font(16.5, weight::SEMIBOLD);
-            p.text(pos2(row.left() + 48.0, row.center().y - 9.0), Align2::LEFT_CENTER, fit(p, world, &font, row.width() - 64.0), font, look::label());
+            clip.text(pos2(row.left() + 48.0, row.center().y - 9.0), Align2::LEFT_CENTER, fit(p, world, &font, row.width() - 64.0), font, look::label());
             let font = look::font(13.5, weight::MEDIUM);
-            p.text(pos2(row.left() + 48.0, row.center().y + 11.0), Align2::LEFT_CENTER, fit(p, line, &font, row.width() - 64.0), font, if *together { look::accent() } else { look::muted() });
+            clip.text(pos2(row.left() + 48.0, row.center().y + 11.0), Align2::LEFT_CENTER, fit(p, line, &font, row.width() - 64.0), font, if *together { look::accent() } else { look::muted() });
+            y += VISIT_H + 6.0;
         }
-        let mut y = CONTENT_Y - 20.0 + f.visits.len() as f32 * 58.0 + 18.0;
-        // Videos seen together, under the instances, as far as there is room.
-        if !f.videos.is_empty() && y + 30.0 < BOTTOM - 40.0 {
+        y += 12.0;
+        if !f.videos.is_empty() {
             let font = look::font(14.0, weight::BOLD);
-            p.text(pos2(PANE_X, y), Align2::LEFT_CENTER, tr("Videos seen together").to_uppercase(), font, look::muted());
-            y += 16.0;
+            clip.text(pos2(PANE_X, y + 8.0), Align2::LEFT_CENTER, tr("Videos seen together").to_uppercase(), font, look::muted());
+            y += 26.0;
             for (title, line) in &f.videos {
-                if y + 44.0 > BOTTOM - 30.0 {
-                    break;
-                }
-                let row = r(PANE_X, y, PANE_R - PANE_X, 40.0);
-                p.rect_filled(row, look::radius(10.0), look::TILE);
-                widgets::icon(p, pos2(row.left() + 20.0, row.center().y), icons::FILM_STRIP, 16.0, look::muted());
+                let row = r(PANE_X, y, TALK_R - PANE_X, VIDEO_H);
+                clip.rect_filled(row, look::radius(10.0), look::TILE);
+                widgets::icon(&clip, pos2(row.left() + 20.0, row.center().y), icons::FILM_STRIP, 16.0, look::muted());
                 let font = look::font(14.5, weight::SEMIBOLD);
-                p.text(pos2(row.left() + 40.0, row.center().y), Align2::LEFT_CENTER, fit(p, title, &font, (row.width() - 60.0) * 0.55), font, look::label());
+                clip.text(pos2(row.left() + 40.0, row.center().y), Align2::LEFT_CENTER, fit(p, title, &font, (row.width() - 60.0) * 0.55), font, look::label());
                 let font = look::font(13.0, weight::MEDIUM);
-                p.text(pos2(row.right() - 14.0, row.center().y), Align2::RIGHT_CENTER, fit(p, line, &font, (row.width() - 60.0) * 0.42), font, look::muted());
-                y += 46.0;
+                clip.text(pos2(row.right() - 14.0, row.center().y), Align2::RIGHT_CENTER, fit(p, line, &font, (row.width() - 60.0) * 0.42), font, look::muted());
+                y += VIDEO_H + 6.0;
             }
-            y += 8.0;
         }
-        let mut job = egui::text::LayoutJob::simple(f.visits_note.clone(), look::font(14.5, weight::MEDIUM), look::muted(), PANE_R - PANE_X);
+        let mut job = egui::text::LayoutJob::simple(f.visits_note.clone(), look::font(14.5, weight::MEDIUM), look::muted(), TALK_R - PANE_X);
         job.halign = egui::Align::LEFT;
-        p.galley(pos2(PANE_X, y), p.layout_job(job), look::muted());
+        clip.galley(pos2(PANE_X, y), p.layout_job(job), look::muted());
         return;
     }
     if f.lines.is_empty() {
-        let words = match f.open {
-            SocialKey::N4n0 => tr("Press Write to ask N4N0 anything, or Ask N4N0 to talk."),
-            _ if !f.friend => tr("Not in your friends list: their instances are under Instances."),
-            _ => tr("Nothing yet. Boop them, or write a message: it goes with an invite request, or an invite into your instance."),
-        };
-        let mut job = egui::text::LayoutJob::simple(words.to_string(), look::font(16.0, weight::MEDIUM), look::muted(), 560.0);
+        let words = tr("Nothing yet. Boop them, or write a message below: it goes with an invite request, or an invite into your instance.");
+        let mut job = egui::text::LayoutJob::simple(words.to_string(), look::font(16.0, weight::MEDIUM), look::muted(), 520.0);
         job.halign = egui::Align::Center;
-        p.galley(pos2((PANE_X + PANE_R) / 2.0, 320.0), p.layout_job(job), look::muted());
+        let galley = p.layout_job(job);
+        let at = pos2((PANE_X + PANE_R) / 2.0, (TALK_TOP + talk_bottom(f)) / 2.0 - galley.size().y / 2.0);
+        clip.galley(at, galley, look::muted());
         return;
     }
-    // The newest at the foot, older ones up from it as far as they fit.
-    let mut y = BOTTOM;
-    for l in f.lines.iter().rev() {
-        let h = if l.quote.trim().is_empty() { LINE_H - 14.0 } else { LINE_H };
-        let top = y - h;
-        if top < CONTENT_Y + 6.0 {
-            break;
-        }
-        let words_font = look::font(15.5, weight::MEDIUM);
-        if l.system {
-            let s = format!("{} · {}", l.words, l.when);
-            p.text(pos2((PANE_X + PANE_R) / 2.0, top + h / 2.0), Align2::CENTER_CENTER, fit(p, &s, &look::font(13.5, weight::MEDIUM), PANE_R - PANE_X), look::font(13.5, weight::MEDIUM), look::muted());
-            y = top - 6.0;
+    // Oldest at the top, newest at the foot: the list starts at its foot ([`talk_max`]).
+    let mut y = TALK_TOP + 8.0 - offset;
+    let most = (TALK_R - PANE_X) * 0.78;
+    let rects = bubble_rects(f, offset);
+    for (n, l) in f.lines.iter().enumerate() {
+        let h = line_height(l);
+        if y + h < TALK_TOP || y > view.bottom() {
+            y += h;
             continue;
         }
-        let most = (PANE_R - PANE_X) * 0.78;
-        let words = fit(p, &l.words, &words_font, most - 60.0);
-        let quote = (!l.quote.trim().is_empty()).then(|| fit(p, &format!("“{}”", l.quote.trim()), &look::font(14.0, weight::MEDIUM), most - 60.0));
-        let wide = p.layout_no_wrap(words.clone(), words_font.clone(), look::label()).size().x.max(quote.as_ref().map_or(0.0, |q| p.layout_no_wrap(q.clone(), look::font(14.0, weight::MEDIUM), look::muted()).size().x));
-        let bw = (wide + 60.0).min(most).max(140.0);
-        let left = if l.out { PANE_R - bw } else { PANE_X };
-        let b = r(left, top, bw, h - 4.0);
-        p.rect_filled(b, look::radius(14.0), if l.out { theme::alpha(look::accent(), 0.22) } else { look::TILE });
-        widgets::icon(p, pos2(b.left() + 20.0, b.top() + 17.0), l.icon, 16.0, if l.out { look::accent() } else { look::muted() });
-        p.text(pos2(b.left() + 38.0, b.top() + 17.0), Align2::LEFT_CENTER, words, words_font, look::label());
-        if let Some(q) = quote {
-            p.text(pos2(b.left() + 38.0, b.top() + 37.0), Align2::LEFT_CENTER, q, look::font(14.0, weight::MEDIUM), look::muted());
+        if l.system {
+            let s = format!("{} · {}", l.words, l.when);
+            let font = look::font(13.5, weight::MEDIUM);
+            clip.text(pos2((PANE_X + TALK_R) / 2.0, y + h / 2.0), Align2::CENTER_CENTER, fit(p, &s, &font, TALK_R - PANE_X), font, look::muted());
+            y += h;
+            continue;
         }
+        let words_font = look::font(15.5, weight::MEDIUM);
+        let quote_font = look::font(14.0, weight::MEDIUM);
+        let words = fit(p, &l.words, &words_font, most - 58.0);
+        let quote = (!l.quote.trim().is_empty()).then(|| fit(p, &format!("“{}”", l.quote.trim()), &quote_font, most - 58.0));
+        let Some(b) = rects.get(n).copied().flatten() else { y += h; continue };
+        clip.rect_filled(b, look::radius(16.0), if l.out { theme::alpha(look::accent(), 0.22) } else { look::TILE });
+        if f.selected == Some(SocialSel::Line(n)) {
+            clip.rect_stroke(b, look::radius(16.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
+        }
+        widgets::icon(&clip, pos2(b.left() + 21.0, b.top() + 20.0), l.icon, 16.0, if l.out { look::accent() } else { look::muted() });
+        clip.text(pos2(b.left() + 40.0, b.top() + 20.0), Align2::LEFT_CENTER, words, words_font, look::label());
+        if let Some(q) = quote {
+            clip.text(pos2(b.left() + 40.0, b.top() + 40.0), Align2::LEFT_CENTER, q, quote_font, look::muted());
+        }
+        // Its time under it, at its side (as the window's Social has it).
+        // Its time under it, and what its report came to (the window's words).
         let when_font = look::font(12.0, weight::MEDIUM);
-        let at = if l.out { pos2(b.left() - 8.0, b.center().y) } else { pos2(b.right() + 8.0, b.center().y) };
-        p.text(at, if l.out { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }, l.when.clone(), when_font, look::muted());
-        y = top - 6.0;
+        let (at, align) = if l.out { (pos2(b.right() - 6.0, b.bottom() + 11.0), Align2::RIGHT_CENTER) } else { (pos2(b.left() + 6.0, b.bottom() + 11.0), Align2::LEFT_CENTER) };
+        let (words, colour) = match &l.ack {
+            Some((ack, warn)) => (format!("{} · {ack}", l.when), if *warn { theme::WARN } else { look::muted() }),
+            None => (l.when.clone(), look::muted()),
+        };
+        clip.text(at, align, fit(p, &words, &when_font, most), when_font, colour);
+        y += h;
     }
 }
 
 /// One of the page's items.
 pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed: bool) {
     let f = &facts.social;
-    let rect = item.rect;
     let idle = item.action == Action::Idle;
+    let fill = |lit: bool| if lit || pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE };
     match item.look {
         Look::SocialRow(i) => {
             let Some(row) = f.rows.get(i) else { return };
-            let fill = if row.lit { look::TILE_DOWN } else if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE };
-            p.rect_filled(rect, look::radius(14.0), fill);
+            let rect = row_rect(i, list_offset(facts));
+            let p = p.with_clip_rect(list_view());
+            p.rect_filled(rect, look::radius(14.0), fill(row.lit));
             if row.lit {
                 p.rect_filled(r(rect.left(), rect.center().y - 12.0, 3.0, 24.0), look::radius(1.5), look::accent());
             }
-            let c = pos2(rect.left() + 30.0, rect.center().y);
-            face(p, c, 18.0, row.key, &row.name);
-            if let Some(dot) = row.dot {
-                p.circle_filled(c + vec2(13.0, 13.0), 5.5, look::TILE);
-                p.circle_filled(c + vec2(13.0, 13.0), 4.0, dot);
+            let c = pos2(rect.left() + 31.0, rect.center().y);
+            face(&p, c, 20.0, row.key, &row.name, &f.pictures);
+            if let Some(colour) = row.dot {
+                dot(&p, c + vec2(14.5, 14.5), 4.5, colour, if row.lit { look::TILE_DOWN } else { look::TILE });
             }
-            let x = rect.left() + 58.0;
+            let x = rect.left() + 61.0;
             let font = look::font(16.0, weight::SEMIBOLD);
-            p.text(pos2(x, rect.center().y - 9.0), Align2::LEFT_CENTER, fit(p, &row.name, &font, rect.right() - x - 8.0), font, look::label());
+            p.text(pos2(x, rect.center().y - 9.0), Align2::LEFT_CENTER, fit(&p, &row.name, &font, rect.right() - x - 8.0), font, look::label());
             let font = look::font(13.0, weight::MEDIUM);
-            p.text(pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, fit(p, &row.line, &font, rect.right() - x - 8.0), font, look::muted());
+            p.text(pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, fit(&p, &row.line, &font, rect.right() - x - 8.0), font, look::muted());
         }
         Look::SocialPerson(i) => {
-            let Some((key, name, is_friend)) = f.people.get(i) else { return };
-            let fill = if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE };
-            p.rect_filled(rect, look::radius(14.0), fill);
-            face(p, pos2(rect.left() + 30.0, rect.center().y), 18.0, SocialKey::Person(*key), name);
+            let Some((key, name, is_friend, _)) = f.people.get(i) else { return };
+            let rect = person_rect(i, talk_offset(facts));
+            let p = p.with_clip_rect(talk_view(f));
+            p.rect_filled(rect, look::radius(14.0), fill(false));
+            face(&p, pos2(rect.left() + 31.0, rect.center().y), 20.0, SocialKey::Person(*key), name, &f.pictures);
             let font = look::font(16.0, weight::SEMIBOLD);
-            p.text(pos2(rect.left() + 58.0, rect.center().y - 9.0), Align2::LEFT_CENTER, fit(p, name, &font, rect.width() - 100.0), font, look::label());
+            p.text(pos2(rect.left() + 61.0, rect.center().y - 9.0), Align2::LEFT_CENTER, fit(&p, name, &font, rect.width() - 100.0), font, look::label());
             let font = look::font(13.0, weight::MEDIUM);
             let line = if *is_friend { tr("Friend") } else { tr("Not in your friends list") };
-            p.text(pos2(rect.left() + 58.0, rect.center().y + 11.0), Align2::LEFT_CENTER, line.to_string(), font, look::muted());
-            widgets::icon(p, pos2(rect.right() - 24.0, rect.center().y), icons::CARET_RIGHT, 18.0, look::muted());
-        }
-        Look::SocialPager(next) => {
-            let fill = if idle { look::TILE } else if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE };
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
-            let ink = if idle { theme::alpha(look::muted(), 0.4) } else { look::label() };
-            widgets::icon(p, rect.center(), if next { icons::CARET_DOWN } else { icons::CARET_UP }, 20.0, ink);
-            if next {
-                let font = look::font(12.5, weight::MEDIUM);
-                p.text(pos2(rect.right() - 14.0, rect.center().y), Align2::RIGHT_CENTER, format!("{}/{}", f.page + 1, f.pages), font, look::muted());
-            }
+            p.text(pos2(rect.left() + 61.0, rect.center().y + 11.0), Align2::LEFT_CENTER, line.to_string(), font, look::muted());
+            widgets::icon(&p, pos2(rect.right() - 24.0, rect.center().y), icons::CARET_RIGHT, 18.0, look::muted());
         }
         Look::SocialButton(which) => {
+            let rect = item.rect;
             let (icon, words) = which.words();
-            let primary = matches!(which, SocialButton::Write);
-            let (fill, ink) = if idle {
-                (look::TILE, theme::alpha(look::muted(), 0.45))
-            } else if primary {
-                (if pressed { theme::mix(look::accent(), Color32::BLACK, 0.25) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.15) } else { look::accent() }, look::on_accent())
-            } else {
-                (if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE }, look::label())
-            };
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
-            let (words, font) = fitted(p, words, 16.0, weight::SEMIBOLD, rect.width() - 52.0, 12.0);
+            let lit = matches!(which, SocialButton::Conversation | SocialButton::Assistant(true) | SocialButton::Log(true, _));
+            let ink = if idle { theme::alpha(look::muted(), 0.45) } else { look::label() };
+            p.rect_filled(rect, look::radius(rect.height() / 2.0), if idle { look::TILE } else { fill(lit) });
+            if rect.width() <= BUTTON_H + 1.0 {
+                widgets::icon(p, rect.center(), icon, 20.0, ink);
+                return;
+            }
+            let font = look::font(14.0, weight::SEMIBOLD);
+            let words = fit(p, &words, &font, rect.width() - 44.0);
             let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
             let start = rect.center().x - (wide + 26.0) / 2.0;
             widgets::icon(p, pos2(start + 9.0, rect.center().y), icon, 18.0, ink);
             p.text(pos2(start + 26.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
         }
-        Look::SocialWith => {
-            let words = if f.with_invite { tr("A message goes with an invite") } else { tr("A message goes with an invite request") };
-            let fill = if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE };
+        Look::SocialWith(invite) => {
+            let rect = item.rect;
+            let on = f.with_invite == invite;
+            let (icon, words) = if invite { (icons::PAPER_PLANE_TILT, tr("Invite")) } else { (icons::ENVELOPE_SIMPLE, tr_ctx("request invite, short", "Request")) };
+            let ink = if idle && !on { theme::alpha(look::muted(), 0.45) } else if on { look::label() } else { look::muted() };
+            if on {
+                p.rect_filled(rect.shrink(2.0), look::radius(rect.height() / 2.0), look::TILE_DOWN);
+            } else if hovered && !idle {
+                p.rect_filled(rect.shrink(2.0), look::radius(rect.height() / 2.0), look::TILE_HOVER);
+            }
+            let font = look::font(14.0, weight::SEMIBOLD);
+            let words = fit(p, words, &font, rect.width() - 40.0);
+            let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
+            let start = rect.center().x - (wide + 22.0) / 2.0;
+            widgets::icon(p, pos2(start + 8.0, rect.center().y), icon, 16.0, ink);
+            p.text(pos2(start + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+        }
+        Look::SocialField => {
+            let rect = item.rect;
+            if f.typing {
+                p.rect_filled(rect, look::radius(rect.height() / 2.0), look::TILE_DOWN);
+                p.rect_stroke(rect, look::radius(rect.height() / 2.0), Stroke::new(1.5, theme::alpha(look::accent(), 0.7)), egui::StrokeKind::Inside);
+            } else if hovered && !idle {
+                p.rect_filled(rect, look::radius(rect.height() / 2.0), look::TILE_HOVER);
+            }
+            let font = look::font(16.0, weight::MEDIUM);
+            let room = rect.width() - 34.0;
+            let x = rect.left() + 16.0;
+            if f.draft.is_empty() {
+                let words = match f.open {
+                    SocialKey::N4n0 if !f.can_write => tr("N4N0's assistant is off").to_string(),
+                    SocialKey::N4n0 => tr("Ask N4N0 anything…").to_string(),
+                    _ if !f.can_write && f.with_invite => tr("Join an instance to invite them").to_string(),
+                    _ if !f.can_write => tr("Sign in to VRChat to message them").to_string(),
+                    _ => tr!("Message {name}…", name = f.head.0),
+                };
+                p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, fit(p, &words, &font, room), font.clone(), look::muted());
+                if f.typing {
+                    p.rect_filled(r(x - 1.0, rect.center().y - 10.0, 2.0, 20.0), look::radius(1.0), look::label());
+                }
+            } else {
+                // Its end in view (the caret's side).
+                let mut shown = f.draft.clone();
+                while shown.chars().count() > 1 && p.layout_no_wrap(shown.clone(), font.clone(), look::label()).size().x > room {
+                    shown = shown.chars().skip(1).collect();
+                }
+                let wide = p.layout_no_wrap(shown.clone(), font.clone(), look::label()).size().x;
+                p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, shown, font, look::label());
+                if f.typing {
+                    p.rect_filled(r(x + wide + 1.0, rect.center().y - 10.0, 2.0, 20.0), look::radius(1.0), look::label());
+                }
+            }
+        }
+        Look::SocialMic => {
+            let rect = item.rect;
+            let live = f.dictating || (f.open == SocialKey::N4n0 && f.listening);
+            if live {
+                p.circle_filled(rect.center(), rect.height() / 2.0, theme::alpha(look::accent(), 0.25));
+            } else if hovered && !idle {
+                p.circle_filled(rect.center(), rect.height() / 2.0, look::TILE_HOVER);
+            }
+            let ink = if live { look::accent() } else if idle { theme::alpha(look::muted(), 0.45) } else { look::label() };
+            widgets::icon(p, rect.center(), icons::MICROPHONE, 22.0, ink);
+        }
+        Look::SocialSend => {
+            let rect = item.rect;
+            let (fill, ink) = if idle {
+                (look::TILE_HOVER, theme::alpha(look::muted(), 0.6))
+            } else {
+                (if pressed { theme::mix(look::accent(), Color32::BLACK, 0.25) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.15) } else { look::accent() }, look::on_accent())
+            };
             p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
-            let font = look::font(13.0, weight::MEDIUM);
-            widgets::icon(p, pos2(rect.left() + 16.0, rect.center().y), icons::ARROWS_OUT, 14.0, look::muted());
-            p.text(pos2(rect.left() + 30.0, rect.center().y), Align2::LEFT_CENTER, fit(p, words, &font, rect.width() - 40.0), font, look::label());
+            let font = look::font(15.5, weight::BOLD);
+            let words = fit(p, tr_ctx("social", "Send"), &font, rect.width() - 46.0);
+            let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
+            let start = rect.center().x - (wide + 26.0) / 2.0;
+            widgets::icon(p, pos2(start + 9.0, rect.center().y), icons::PAPER_PLANE_TILT, 18.0, ink);
+            p.text(pos2(start + 26.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+        }
+        Look::SocialAttach => {
+            let rect = item.rect;
+            if hovered && !idle {
+                p.circle_filled(rect.center(), rect.height() / 2.0, look::TILE_HOVER);
+            }
+            let ink = if f.attached.is_some() { look::accent() } else if idle || !f.can_attach { theme::alpha(look::muted(), 0.45) } else { look::label() };
+            widgets::icon(p, rect.center(), icons::IMAGE, 21.0, ink);
+        }
+        Look::SocialAttached => {
+            let rect = item.rect;
+            p.rect_filled(rect, look::radius(rect.height() / 2.0), if hovered { look::TILE_HOVER } else { look::TILE_DOWN });
+            let thumb = r(rect.left() + 5.0, rect.top() + 5.0, rect.height() - 10.0, rect.height() - 10.0);
+            match f.attached_picture {
+                Some(t) => {
+                    p.image(t, thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                None => widgets::icon(p, thumb.center(), icons::IMAGE, 18.0, look::muted()),
+            }
+            let font = look::font(14.0, weight::SEMIBOLD);
+            let name = f.attached.clone().unwrap_or_default();
+            p.text(pos2(thumb.right() + 10.0, rect.center().y), Align2::LEFT_CENTER, fit(p, &name, &font, rect.width() - thumb.width() - 60.0), font, look::label());
+            widgets::icon(p, pos2(rect.right() - 22.0, rect.center().y), icons::X, 16.0, look::label());
+        }
+        // A bubble's press area: drawn with its bubble.
+        Look::SocialBubble(_) => {}
+        Look::SocialAct(which) => {
+            let rect = item.rect;
+            p.rect_filled(rect, look::radius(rect.height() / 2.0), if idle { look::TILE } else { fill(false) });
+            let ink = if idle { theme::alpha(look::muted(), 0.45) } else if which == 1 { theme::WARN } else { look::label() };
+            let (icon, words) = match which {
+                0 if f.copied => (icons::CHECK, tr("Copied")),
+                0 => (icons::COPY, tr("Copy")),
+                1 => (icons::SHIELD_WARNING, tr("Report…")),
+                _ => (icons::X, ""),
+            };
+            if words.is_empty() {
+                widgets::icon(p, rect.center(), icon, 18.0, ink);
+                return;
+            }
+            let font = look::font(14.0, weight::SEMIBOLD);
+            let words = fit(p, words, &font, rect.width() - 44.0);
+            let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
+            let start = rect.center().x - (wide + 24.0) / 2.0;
+            widgets::icon(p, pos2(start + 8.0, rect.center().y), icon, 16.0, ink);
+            p.text(pos2(start + 24.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+        }
+        Look::SocialReasonPill(i) => {
+            let Some(view) = &f.report else { return };
+            let rect = item.rect;
+            let on = view.reason == Some(i);
+            p.rect_filled(rect, look::radius(rect.height() / 2.0), if on { theme::alpha(theme::WARN, 0.28) } else { fill(false) });
+            if on {
+                p.rect_stroke(rect, look::radius(rect.height() / 2.0), Stroke::new(2.0, theme::WARN), egui::StrokeKind::Inside);
+            }
+            let font = look::font(14.5, weight::SEMIBOLD);
+            let words = view.reasons.get(i).map_or("", |r| r.1);
+            p.text(rect.center(), Align2::CENTER_CENTER, fit(p, words, &font, rect.width() - 20.0), font, look::label());
+        }
+        Look::SocialIncludeToggle => {
+            let Some(view) = &f.report else { return };
+            let rect = item.rect;
+            p.rect_filled(rect, look::radius(12.0), fill(false));
+            let c = pos2(rect.left() + 24.0, rect.center().y);
+            p.rect_filled(Rect::from_center_size(c, vec2(22.0, 22.0)), look::radius(6.0), if view.include { look::accent() } else { look::TILE_DOWN });
+            if view.include {
+                widgets::icon(p, c, icons::CHECK, 16.0, look::on_accent());
+            }
+            let font = look::font(15.0, weight::SEMIBOLD);
+            p.text(pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("Include the surrounding messages"), &font, rect.width() - 60.0), font, look::label());
+        }
+        Look::SocialReportButton(send) => {
+            let rect = item.rect;
+            let (fill_c, ink) = match (send, idle) {
+                (true, true) => (look::TILE_HOVER, theme::alpha(look::muted(), 0.6)),
+                (true, false) => (if hovered || pressed { theme::mix(theme::WARN, Color32::WHITE, 0.12) } else { theme::WARN }, Color32::BLACK),
+                (false, _) => (fill(false), look::label()),
+            };
+            p.rect_filled(rect, look::radius(rect.height() / 2.0), fill_c);
+            let words = if send { tr("Send report") } else { tr("Cancel") };
+            let font = look::font(15.0, weight::BOLD);
+            p.text(rect.center(), Align2::CENTER_CENTER, fit(p, words, &font, rect.width() - 20.0), font, ink);
+        }
+        Look::SocialKeyCap(c) => {
+            let rect = item.rect;
+            p.rect_filled(rect, look::radius(10.0), fill(false));
+            match c {
+                '\u{8}' => widgets::icon(p, rect.center(), icons::BACKSPACE, 22.0, look::label()),
+                '\u{1b}' => widgets::icon(p, rect.center(), icons::CARET_DOWN, 22.0, look::label()),
+                ' ' => {}
+                c => {
+                    let shown: String = if f.draft.is_empty() || f.draft.ends_with(['.', '!', '?']) || f.draft.ends_with(". ") || f.draft.ends_with("! ") || f.draft.ends_with("? ") { c.to_uppercase().collect() } else { c.to_string() };
+                    p.text(rect.center(), Align2::CENTER_CENTER, shown, look::font(20.0, weight::SEMIBOLD), look::label());
+                }
+            }
         }
         _ => {}
+    }
+}
+
+/// A key's letter as it goes in: a capital at the start of the message and of a sentence.
+pub fn typed(draft: &str, c: char) -> String {
+    let trimmed = draft.trim_end();
+    let start = trimmed.is_empty() || trimmed.ends_with(['.', '!', '?']);
+    if start && c.is_alphabetic() && (draft.is_empty() || draft.ends_with(' ')) {
+        c.to_uppercase().collect()
+    } else {
+        c.to_string()
     }
 }
 
@@ -623,31 +1437,43 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::SocialBoop => (tr("Boop").into(), tr!("A boop for {name}, through VRChat.", name = name)),
         Action::SocialInvite => (tr("Invite").into(), tr!("Invites {name} into your instance.", name = name)),
         Action::SocialRequest => (tr("Invite request").into(), tr!("Asks {name} for an invite.", name = name)),
-        Action::SocialWrite => (tr("Write").into(), tr("Opens the keyboard: what you type goes with an invite or an invite request (64 characters), or to N4N0.").into()),
+        Action::SocialWrite => (tr("Write").into(), tr("Type here: what you write goes with an invite or an invite request (64 characters), or to N4N0.").into()),
+        Action::SocialSend => (tr_ctx("social", "Send").into(), String::new()),
+        Action::SocialMic => (tr("Speak your message").into(), tr("N4N0 listens and writes what you say in the field.").into()),
         Action::SocialInstances(_) => (tr("Instances").into(), tr!("Where {name} was, from what this computer saw.", name = name)),
         Action::SocialWith(_) => (tr("What a message goes with").into(), tr("An invite request, or an invite into your instance.").into()),
-        Action::SocialPage(_) => (tr("More people").into(), String::new()),
+        Action::SocialAttach if !f.can_attach => (tr("Join a picture").into(), tr("For VRChat Plus members, with an invite or an invite request.").into()),
+        Action::SocialAttach => (tr("Join a picture").into(), tr("One of your pictures goes with the invite or the request.").into()),
+        Action::SocialDetach => (tr("Take the picture off").into(), String::new()),
+        Action::SocialSelect(_) => (tr("Copy").into(), tr("Press a message to copy it, or report it to Orbiters.").into()),
+        Action::SocialReport => (tr("Report…").into(), tr("To Orbiters' trust and safety team").into()),
         _ => return None,
     })
 }
 
-/// The quick menu's row over Now playing: faces, More, the field and its microphone, in its own `w` x `h`.
+/// The quick menu's row over Now playing, in its own `w` x `h` (the owner's mockup): N4N0's face, a line, friends' faces as many as fit,
+/// More; under them one slim field with the microphone inside its right end.
 pub fn wing_items(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
     let mut out = Vec::new();
-    let top = h * 0.44;
-    let d = top - 4.0;
-    let mut x = 2.0;
-    for (i, (key, _)) in facts.social.wing.iter().enumerate() {
-        if i == 1 {
-            x += 8.0;
-        }
+    // The field holds the row's middle (on the desktop that is where Windows must find something of ours under the pointer); slim all the same.
+    let d = (h * 0.44).floor();
+    let gap = 3.0;
+    let fits = (((w - d * 2.0 - 9.0 + gap) / (d + gap)).floor().max(0.0)) as usize;
+    // N4N0 at the left, More at the right, the friends spread evenly between them: no hole before More (Enzo marked one).
+    let people = facts.social.wing.len().saturating_sub(1).min(fits);
+    let (from, to) = (d + 9.0, w - d - gap);
+    // Even air round each (as many gaps as faces and one): no hole, whatever fits.
+    let air = if people > 0 { ((to - from - people as f32 * d) / (people + 1) as f32).max(0.0) } else { 0.0 };
+    for (i, (key, ..)) in facts.social.wing.iter().enumerate().take(1 + people) {
+        let x = if i == 0 { 0.0 } else { from + air + (i - 1) as f32 * (d + air) };
         out.push(Item { action: Action::SocialOpen(*key), rect: r(x, 0.0, d, d), look: Look::WingSocialFace(i) });
-        x += d + 4.0;
     }
-    out.push(Item { action: Action::Social, rect: r(w - d - 2.0, 0.0, d, d), look: Look::WingSocialMore });
-    let field_h = h - top;
-    out.push(Item { action: Action::SocialWrite, rect: r(0.0, top, w - field_h - 4.0, field_h), look: Look::WingSocialField });
-    out.push(Item { action: Action::Talk, rect: r(w - field_h, top, field_h, field_h), look: Look::WingSocialMic });
+    out.push(Item { action: Action::Social, rect: r(w - d, 0.0, d, d), look: Look::WingSocialMore });
+    let top = d + 2.0;
+    let field_h = (h * 0.455).floor();
+    out.push(Item { action: Action::SocialWrite, rect: r(0.0, top, w, field_h), look: Look::WingSocialField });
+    // Inside the field, at its right end: last, so a press there is the microphone's.
+    out.push(Item { action: Action::Talk, rect: r(w - field_h - 2.0, top, field_h + 2.0, field_h), look: Look::WingSocialMic });
     out
 }
 
@@ -657,8 +1483,8 @@ pub fn draw_wing(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
     let fill = if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE };
     match item.look {
         Look::WingSocialFace(i) => {
-            let Some((key, name)) = facts.social.wing.get(i) else { return };
-            face(p, rect.center(), rect.width() / 2.0 * if hovered { 1.0 } else { 0.94 }, *key, name);
+            let Some((key, name, _)) = facts.social.wing.get(i) else { return };
+            face(p, rect.center(), rect.width() / 2.0 * if hovered { 1.0 } else { 0.94 }, *key, name, &facts.social.pictures);
             if i == 0 && facts.social.wing.len() > 1 {
                 let x = rect.right() + 6.0;
                 p.line_segment([pos2(x, rect.top() + 6.0), pos2(x, rect.bottom() - 6.0)], Stroke::new(1.5, Color32::from_white_alpha(40)));
@@ -670,23 +1496,131 @@ pub fn draw_wing(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         }
         Look::WingSocialField => {
             p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
-            // Its words whole, smaller where the wing is narrow (the owner's mockup).
-            let room = rect.width() - rect.height() * 0.7;
-            let (words, font) = fitted(p, tr("Ask N4N0 / Message friend"), (rect.height() * 0.4).min(13.0), weight::MEDIUM, room, 8.0);
-            p.text(pos2(rect.left() + rect.height() * 0.4, rect.center().y), Align2::LEFT_CENTER, words, font, look::muted());
+            // Its words whole, smaller where the wing is narrow; the microphone's room kept at its end.
+            let room = rect.width() - rect.height() * 1.5;
+            let (words, font) = fitted(p, tr("Ask N4N0 / Message friend"), (rect.height() * 0.44).min(13.0), weight::MEDIUM, room, 8.0);
+            p.text(pos2(rect.left() + rect.height() * 0.45, rect.center().y), Align2::LEFT_CENTER, words, font, look::muted());
         }
         Look::WingSocialMic => {
-            p.circle_filled(rect.center(), rect.height() / 2.0, fill);
-            widgets::icon(p, rect.center(), icons::MICROPHONE, rect.height() * 0.5, look::label());
+            if hovered || pressed {
+                p.circle_filled(rect.center(), rect.height() / 2.0 - 2.0, if pressed { look::TILE_DOWN } else { look::TILE_HOVER });
+            }
+            widgets::icon(p, rect.center(), icons::MICROPHONE, rect.height() * 0.52, look::label());
         }
         _ => {}
     }
 }
 
+/// All tools' Social tile in `tile` (two columns by the accessories' rows): the tile itself, and the faces of friends online on it, each
+/// opening that friend's conversation. With a boop or an invite waiting, the tile opens on that person's conversation.
+pub fn tile_items(tile: Rect, facts: &Facts) -> Vec<Item> {
+    let t = &facts.social.tile;
+    let action = t.unread.as_ref().map_or(Action::Social, |(_, key)| Action::SocialOpen(*key));
+    let mut out = vec![Item { action, rect: tile, look: Look::SocialLive }];
+    let (d, y) = tile_faces(tile);
+    let step = d + 10.0;
+    let n = (((tile.width() - 28.0 + 10.0) / step).floor().max(0.0) as usize).min(t.faces.len());
+    for (i, (key, ..)) in t.faces.iter().enumerate().take(n) {
+        out.push(Item { action: Action::SocialOpen(*key), rect: r(tile.left() + 14.0 + i as f32 * step, y, d, d + 18.0), look: Look::SocialLiveFace(i) });
+    }
+    out
+}
+
+/// The faces' size and top on the tile.
+fn tile_faces(tile: Rect) -> (f32, f32) {
+    let d = ((tile.height() - 110.0).clamp(30.0, 50.0)).floor();
+    (d, tile.top() + 52.0)
+}
+
+/// The tile under its faces: its name, how many are online, the newest waiting.
+pub fn draw_tile(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed: bool) {
+    let t = &facts.social.tile;
+    let rect = item.rect;
+    match item.look {
+        Look::SocialLive => {
+            // As All tools' other tiles: its colour in its ground, its edge lit when pointed at.
+            let tint = tool_tint(Action::Social);
+            let radius = look::radius(look::TILE_RADIUS + 2.0);
+            p.rect_filled(rect, radius, theme::mix(look::TILE, tint, if pressed { 0.28 } else if hovered { 0.2 } else { 0.08 }));
+            if hovered {
+                p.rect_stroke(rect.shrink(0.75), radius, Stroke::new(2.0, tint), egui::StrokeKind::Middle);
+            }
+            let badge = r(rect.left() + 14.0, rect.top() + 12.0, 32.0, 32.0);
+            p.rect_filled(badge, look::radius(10.0), theme::alpha(tint, 0.2));
+            widgets::icon(p, badge.center(), icons::CHAT_CIRCLE_TEXT, 20.0, tint);
+            let font = look::font(19.0, weight::BOLD);
+            p.text(pos2(badge.right() + 10.0, badge.center().y), Align2::LEFT_CENTER, fit(p, tr(TITLE), &font, 140.0), font, look::label());
+            let font = look::font(13.5, weight::SEMIBOLD);
+            let count = if t.signed_in { tr!("{n} online", n = t.online) } else { String::new() };
+            p.text(pos2(rect.right() - 14.0, badge.center().y), Align2::RIGHT_CENTER, fit(p, &count, &font, rect.width() - 200.0), font, look::muted());
+            if t.faces.is_empty() {
+                let words = if !t.signed_in { tr("Sign in to VRChat in Orbiters to see your friends") } else { tr("No friend online right now: message N4N0, or see where people were") };
+                let mut job = egui::text::LayoutJob::simple(words.to_string(), look::font(14.5, weight::MEDIUM), look::muted(), rect.width() - 28.0);
+                job.wrap.max_rows = 2;
+                p.galley(pos2(rect.left() + 14.0, rect.top() + 58.0), p.layout_job(job), look::muted());
+            }
+            // The foot: the newest waiting, else who can be joined.
+            let foot = rect.bottom() - 18.0;
+            let font = look::font(14.0, weight::SEMIBOLD);
+            match &t.unread {
+                Some((words, _)) => {
+                    widgets::icon(p, pos2(rect.left() + 22.0, foot), icons::BELL, 16.0, tint);
+                    p.text(pos2(rect.left() + 38.0, foot), Align2::LEFT_CENTER, fit(p, words, &font, rect.width() - 52.0), font, tint);
+                }
+                None if t.signed_in && t.online > 0 => {
+                    let words = tr!("{n} in joinable instances", n = t.joinable);
+                    p.text(pos2(rect.left() + 14.0, foot), Align2::LEFT_CENTER, fit(p, &words, &font, rect.width() - 28.0), font, look::muted());
+                }
+                None => {}
+            }
+        }
+        Look::SocialLiveFace(i) => {
+            let Some((key, name, _)) = t.faces.get(i) else { return };
+            let d = rect.width();
+            let c = pos2(rect.center().x, rect.top() + d / 2.0);
+            face(p, c, d / 2.0 * if hovered { 1.04 } else { 1.0 }, *key, name, &facts.social.pictures);
+            let font = look::font(11.5, weight::SEMIBOLD);
+            let first = name.split_whitespace().next().unwrap_or(name);
+            p.text(pos2(c.x, rect.top() + d + 9.0), Align2::CENTER_CENTER, fit(p, first, &font, d + 8.0), font, if hovered { look::label() } else { look::muted() });
+        }
+        _ => {}
+    }
+}
+
+/// Every face the page, the row and the tile may show: whose, where its picture is. What the overlay hands to [`super::super::faces`].
+pub fn faces_wanted(f: &SocialFacts, sheet: bool, wing: bool, tile: bool) -> Vec<(SocialKey, Face)> {
+    let mut out: Vec<(SocialKey, Face)> = Vec::new();
+    let mut add = |key: SocialKey, face: &Face| {
+        if matches!(key, SocialKey::Person(_)) && !face.1.is_empty() && !out.iter().any(|(k, _)| *k == key) {
+            out.push((key, face.clone()));
+        }
+    };
+    if sheet {
+        add(f.open, &f.head_face);
+        for row in &f.rows {
+            add(row.key, &row.face);
+        }
+        for (key, _, _, face) in &f.people {
+            add(SocialKey::Person(*key), face);
+        }
+    }
+    if wing {
+        for (key, _, face) in &f.wing {
+            add(*key, face);
+        }
+    }
+    if tile {
+        for (key, _, face) in &f.tile.faces {
+            add(*key, face);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use orbiters_core::launcher::{LauncherState, Status};
+    use orbiters_core::launcher::{LauncherState, Place, Status};
 
     const ME: &str = "usr_cccccccc-cccc-cccc-cccc-cccccccccccc";
 
@@ -695,59 +1629,226 @@ mod tests {
         let mut l = LauncherState { source: Source::SignedIn { user_id: ME.into(), name: "Me".into() }, ..Default::default() };
         for i in 0..friends {
             let presence = if i < online { Presence::InGame } else { Presence::Offline };
-            l.friends.push(Friend { id: format!("usr_00000000-0000-4000-8000-{i:012}"), name: format!("Friend {i:02}"), presence, status: Status::Active, ..Default::default() });
+            let whereabouts = if i < online && i % 2 == 0 { Whereabouts::World(Place { world_id: format!("wrld_{i}"), world_name: format!("World {i}"), world_picture: String::new(), instance_id: String::new(), access: orbiters_core::vrchat_api::InstanceAccess::Public, region: String::new() }) } else { Whereabouts::Private };
+            let mut f = Friend { id: format!("usr_00000000-0000-4000-8000-{i:012}"), name: format!("Friend {i:02}"), presence, whereabouts, status: Status::Active, ..Default::default() };
+            f.look.icon = format!("https://example.invalid/face-{i}.png");
+            l.friends.push(f);
         }
         s.launcher.set(l);
         s
     }
 
+    fn of(s: &Snapshot, state: &SocialState) -> Facts {
+        Facts { sheet: Some(Sheet::Social), social: facts(s, state, 0, true, KeyboardLayout::Qwerty, true), ..Facts::default() }
+    }
+
+    /// One list that scrolls: every person in it (no pages), N4N0 first; what shows of it is laid, and nothing past the page.
     #[test]
-    fn n4n0_comes_first_then_people_a_page_at_a_time() {
+    fn the_people_are_one_list_that_scrolls() {
         let s = snap(30, 20);
-        let f = facts(&s, &SocialState::default(), 0);
-        assert_eq!(f.rows[0].key, SocialKey::N4n0);
-        assert!(f.rows[0].lit, "N4N0's open when nothing else is");
-        assert_eq!(f.rows.len(), ROWS);
-        assert_eq!(f.pages, 21usize.div_ceil(ROWS), "N4N0 and the 20 online");
-        let last = facts(&s, &SocialState { page: 99, ..Default::default() }, 0);
-        assert_eq!(last.page, last.pages - 1, "a page past the end is the last");
-        let facts_of = Facts { sheet: Some(Sheet::Social), social: f.clone(), ..Facts::default() };
-        let laid = items(&facts_of);
-        assert!(laid.iter().any(|i| i.action == Action::SocialPage(true)));
-        assert!(laid.iter().all(|i| i.rect.bottom() <= 576.0 && i.rect.right() <= 1024.0), "on the page");
-        // Laser-sized rows and buttons.
-        assert!(laid.iter().filter(|i| matches!(i.look, Look::SocialRow(_) | Look::SocialButton(_))).all(|i| i.rect.height() >= 44.0));
+        let f = of(&s, &SocialState::default());
+        assert_eq!(f.social.rows[0].key, SocialKey::N4n0);
+        assert!(f.social.rows[0].lit, "N4N0's open when nothing else is");
+        assert_eq!(f.social.rows.len(), 21, "N4N0 and the 20 online, all of them");
+        assert!(list_max(&f.social) > 0.0, "more than fit: it scrolls");
+        let laid = items(&f);
+        let rows: Vec<&Item> = laid.iter().filter(|i| matches!(i.look, Look::SocialRow(_))).collect();
+        assert!(rows.len() < 21 && rows.len() >= 8, "only what shows: {}", rows.len());
+        assert!(laid.iter().all(|i| i.rect.bottom() <= 576.0 && i.rect.right() <= 1024.0 && i.rect.top() >= 0.0), "on the page");
+        // Scrolled to its end, the last person shows.
+        let end = Facts { gallery_scroll: list_max(&f.social), ..f.clone() };
+        assert!(items(&end).iter().any(|i| i.look == Look::SocialRow(20)));
+        // Laser-sized.
+        assert!(laid.iter().filter(|i| matches!(i.look, Look::SocialButton(_) | Look::SocialSend | Look::SocialMic | Look::SocialField)).all(|i| i.rect.height() >= 44.0));
+    }
+
+    /// The two lists keep their own places: the conversation's scroll is the sheet's only while the pointer is over it.
+    #[test]
+    fn the_conversation_scrolls_apart_from_the_people() {
+        let mut s = snap(3, 3);
+        let id = s.launcher.friends[1].id.clone();
+        let mut social = (*s.social).clone();
+        social.threads.insert(id.clone(), (0..30).map(|n| orbiters_core::social::Entry { id: format!("not_{n}"), at: n, way: if n % 2 == 0 { Way::In } else { Way::Out }, kind: Kind::Boop { emoji: None } }).collect());
+        s.social.set(social);
+        let key = SocialKey::Person(share_sheet::person_key(&id));
+        let state = SocialState { open: key, ..Default::default() };
+        let f = of(&s, &state);
+        assert!(talk_max(&f) > 0.0, "thirty boops do not fit");
+        assert_eq!(talk_offset(&f), talk_max(&f), "it opens on the newest");
+        assert_eq!(list_offset(&Facts { gallery_scroll: 120.0, ..f.clone() }), 120.0, "the sheet's scroll is the people's");
+        let talking = of(&s, &SocialState { scroll_on: SocialList::Talk, list_scroll: 40.0, ..state.clone() });
+        assert_eq!(list_offset(&Facts { gallery_scroll: 7.0, ..talking.clone() }), 0.0, "the people's own place, clamped to what scrolls");
+        assert_eq!(talk_offset(&Facts { gallery_scroll: 7.0, ..talking }), 7.0);
+        assert_eq!(list_at(pos2(100.0, 300.0)), SocialList::People);
+        assert_eq!(list_at(pos2(700.0, 300.0)), SocialList::Talk);
     }
 
     #[test]
-    fn a_friend_s_buttons_say_what_can_go_now() {
+    fn a_friend_s_head_says_what_can_go_now_and_the_composer_sits_at_the_foot() {
         let mut s = snap(3, 3);
         let id = s.launcher.friends[1].id.clone();
         let key = SocialKey::Person(share_sheet::person_key(&id));
-        let f = facts(&s, &SocialState { open: key, ..Default::default() }, 0);
-        assert_eq!(f.head.0, "Friend 01");
-        assert!(f.can_boop && f.can_request && !f.can_invite, "no instance: no invite");
-        let laid = items(&Facts { sheet: Some(Sheet::Social), social: f, ..Facts::default() });
+        let f = of(&s, &SocialState { open: key, ..Default::default() });
+        assert_eq!(f.social.head.0, "Friend 01");
+        assert!(f.social.can_boop && f.social.can_request && !f.social.can_invite, "no instance: no invite");
+        let laid = items(&f);
         assert!(laid.iter().any(|i| i.action == Action::SocialBoop));
         assert!(!laid.iter().any(|i| i.action == Action::SocialInvite), "greyed, not pressable");
+        let field = laid.iter().find(|i| i.look == Look::SocialField).expect("the field");
+        assert!(field.rect.top() > 480.0, "at the foot");
+        assert!(laid.iter().all(|i| i.look != Look::SocialSend || i.action == Action::Idle), "nothing typed: Send waits");
+        let typed = of(&s, &SocialState { open: key, draft: "See you there".into(), typing: true, ..Default::default() });
+        assert!(items(&typed).iter().any(|i| i.action == Action::SocialSend));
+        // No separate Write page: the field is Write, and in a headset the keys come on the same page.
+        let headset = Facts { social: facts(&s, &SocialState { open: key, typing: true, ..Default::default() }, 0, false, KeyboardLayout::Qwerty, true), ..f.clone() };
+        let keys: Vec<Item> = items(&headset).into_iter().filter(|i| matches!(i.action, Action::SocialType(_))).collect();
+        assert!(keys.len() >= 40, "every letter: {}", keys.len());
+        assert!(keys.iter().all(|k| k.rect.left() >= PANE_X - 0.1 && k.rect.bottom() <= BAR_TOP && k.rect.height() >= 44.0));
         // Signed out of VRChat: nothing goes.
         let mut l = (*s.launcher).clone();
         l.source = Source::Nothing;
         s.launcher.set(l);
-        let f = facts(&s, &SocialState { open: key, ..Default::default() }, 0);
-        assert!(!f.can_boop && !f.can_write);
+        let f = of(&s, &SocialState { open: key, ..Default::default() });
+        assert!(!f.social.can_boop && !f.social.can_write);
+        assert!(!f.social.tile.signed_in);
     }
 
     #[test]
-    fn the_quick_menu_row_has_n4n0_three_faces_the_field_and_talk() {
+    fn the_quick_menu_row_has_n4n0_faces_one_slim_field_and_the_microphone_inside_it() {
         let s = snap(10, 10);
-        let f = facts(&s, &SocialState::default(), 0);
-        assert_eq!(f.wing.len(), 4);
-        assert_eq!(f.wing[0].0, SocialKey::N4n0);
-        let laid = wing_items(162.0, 66.0, &Facts { social: f, ..Facts::default() });
-        assert!(laid.iter().any(|i| i.action == Action::SocialWrite));
-        assert!(laid.iter().any(|i| i.action == Action::Talk));
+        let f = of(&s, &SocialState::default());
+        assert_eq!(f.social.wing[0].0, SocialKey::N4n0);
+        let laid = wing_items(162.0, 66.0, &f);
+        let faces = laid.iter().filter(|i| matches!(i.look, Look::WingSocialFace(_))).count();
+        assert!(faces >= 4, "N4N0 and three friends at least: {faces}");
+        let field = laid.iter().find(|i| i.look == Look::WingSocialField).unwrap().rect;
+        let mic = laid.iter().find(|i| i.look == Look::WingSocialMic).unwrap().rect;
+        assert!(field.contains_rect(mic.shrink(1.0)) || (mic.left() >= field.left() && mic.right() <= field.right() + 0.5 && mic.top() >= field.top()), "the microphone is inside the field");
+        assert!(field.height() < 34.0, "slim: {}", field.height());
         assert!(laid.iter().all(|i| i.rect.right() <= 162.0 + 0.1 && i.rect.bottom() <= 66.0 + 0.1));
+        assert_eq!(hit(&laid, mic.center()).map(|n| laid[n].action), Some(Action::Talk), "a press on it is the microphone's");
+    }
+
+    /// All tools' tile is live: how many are online and joinable, their faces opening their conversations, the newest boop first.
+    #[test]
+    fn the_social_tile_shows_who_is_online_and_what_waits() {
+        let mut s = snap(12, 5);
+        let f = of(&s, &SocialState::default());
+        assert_eq!((f.social.tile.online, f.social.tile.joinable), (5, 3));
+        let laid = tile_items(r(0.0, 0.0, 380.0, 176.0), &f);
+        assert!(matches!(laid[0].look, Look::SocialLive));
+        let faces: Vec<&Item> = laid.iter().filter(|i| matches!(i.look, Look::SocialLiveFace(_))).collect();
+        assert_eq!(faces.len(), 5);
+        assert!(faces.iter().all(|i| matches!(i.action, Action::SocialOpen(SocialKey::Person(_))) && i.rect.height() >= 44.0));
+        let mut l = (*s.launcher).clone();
+        l.boops.push(orbiters_core::launcher::Boop { id: "not_1".into(), from_id: l.friends[3].id.clone(), from_name: "Friend 03".into(), from_icon: String::new(), emoji: None, received_at: 0 });
+        s.launcher.set(l);
+        let f = of(&s, &SocialState::default());
+        let (words, key) = f.social.tile.unread.clone().expect("the boop");
+        assert!(words.contains("Friend 03"));
+        assert_eq!(tile_items(r(0.0, 0.0, 380.0, 176.0), &f)[0].action, Action::SocialOpen(key), "the tile opens on them");
+        // Nobody online: no face, and it says so.
+        let f = of(&snap(4, 0), &SocialState::default());
+        assert!(f.social.tile.faces.is_empty() && f.social.tile.signed_in);
+    }
+
+    /// Round 2: a friend's message pressed offers Copy and, where Orbiters takes reports and it is theirs, Report…; the report shows the
+    /// window's reasons and sends what was confirmed (`message_actions::confirmed`); yours and an alert are never reported.
+    #[test]
+    fn a_message_pressed_is_copied_and_reported_only_where_it_can_be() {
+        use crate::parts::social::{ReportKind, ReportState};
+        let mut s = snap(3, 3);
+        let id = s.launcher.friends[1].id.clone();
+        let key = SocialKey::Person(share_sheet::person_key(&id));
+        let mut social = (*s.social).clone();
+        let entry = |n: usize, way: Way, kind: Kind| orbiters_core::social::Entry { id: format!("not_{n}"), at: n as i64, way, kind };
+        social.threads.insert(
+            id.clone(),
+            vec![
+                entry(0, Way::In, Kind::Request { message: "Can I join?".into(), photo: None }),
+                entry(1, Way::Out, Kind::Invite { world: "W".into(), location: String::new(), message: "Sure".into(), photo: None }),
+                entry(2, Way::In, Kind::Alert { text: "Online".into() }),
+            ],
+        );
+        s.social.set(social.clone());
+        let at = |s: &Snapshot, sel| of(s, &SocialState { open: key, selected: Some(sel), ..Default::default() });
+        // Reports not open: Copy only.
+        let f = at(&s, SocialSel::Line(0));
+        assert!(f.social.selected.is_some() && !f.social.can_report);
+        assert!(items(&f).iter().any(|i| i.action == Action::SocialCopy) && !items(&f).iter().any(|i| i.action == Action::SocialReport));
+        social.reports_open = Some(true);
+        s.social.set(social.clone());
+        let f = at(&s, SocialSel::Line(0));
+        assert!(f.social.can_report, "theirs, reports open");
+        assert!(items(&f).iter().any(|i| i.action == Action::SocialReport));
+        assert!(!at(&s, SocialSel::Line(1)).social.can_report, "yours: copied, never reported");
+        assert!(at(&s, SocialSel::Line(2)).social.selected.is_none(), "an alert is no message");
+        let m = message_of(&s, key, SocialSel::Line(0)).unwrap();
+        assert_eq!((m.kind, m.key.as_str(), m.text.as_str(), m.around.len()), (ReportKind::Request, "not_0", "Can I join?", 1));
+        // The report: the window's reasons, Send only with one picked, Include only with messages around.
+        let f = of(&s, &SocialState { open: key, selected: Some(SocialSel::Line(0)), report: Some((None, false)), ..Default::default() });
+        let view = f.social.report.clone().expect("the report");
+        assert_eq!(view.reasons, crate::pages::message_actions::reasons(ReportKind::Request));
+        assert!(view.vrchat);
+        let laid = items(&f);
+        assert!(laid.iter().any(|i| i.look == Look::SocialReportButton(true) && i.action == Action::Idle), "no reason yet");
+        assert!(laid.iter().any(|i| i.action == Action::SocialInclude));
+        assert!(!laid.iter().any(|i| i.look == Look::SocialField), "the report takes the composer's place");
+        let f = of(&s, &SocialState { open: key, selected: Some(SocialSel::Line(0)), report: Some((Some(1), true)), ..Default::default() });
+        assert!(items(&f).iter().any(|i| i.action == Action::SocialReportSend));
+        let sent = crate::pages::message_actions::confirmed(&m, view.reasons[1].0, "", true);
+        assert_eq!((sent.reason.as_str(), sent.context.len()), (view.reasons[1].0, 1));
+        // Reported: said under the bubble, and not offered again.
+        social.reports.insert("not_0".into(), ReportState::Sent);
+        s.social.set(social);
+        let f = at(&s, SocialSel::Line(0));
+        assert!(!f.social.can_report);
+        assert_eq!(f.social.lines[0].ack.as_ref().map(|a| a.1), Some(false));
+    }
+
+    /// An answer of N4N0's is reported as feedback on the assistant; the person's own line is copied only.
+    #[test]
+    fn n4n0_s_answers_are_reported_as_feedback() {
+        use orbiters_n4n0::status::{N4n0Line, N4n0Who};
+        let mut s = snap(1, 1);
+        let line = |who, text: &str, at_ms| N4n0Line { who, text: text.into(), at_ms, streaming: false, refs: Vec::new() };
+        s.n4n0.lines.set(vec![line(N4n0Who::You, "who's online?", 1000), line(N4n0Who::N4n0, "Friend 00 is.", 2000)]);
+        let mut social = (*s.social).clone();
+        social.reports_open = Some(true);
+        s.social.set(social);
+        let m = message_of(&s, SocialKey::N4n0, SocialSel::Answer(1)).unwrap();
+        assert_eq!((m.kind, m.key.as_str(), m.own), (crate::parts::social::ReportKind::Answer, "answer-2000", false));
+        assert!(of(&s, &SocialState { selected: Some(SocialSel::Answer(1)), ..Default::default() }).social.can_report);
+        assert!(!of(&s, &SocialState { selected: Some(SocialSel::Answer(0)), ..Default::default() }).social.can_report);
+        assert!(!of(&s, &SocialState { selected: Some(SocialSel::Answer(0)), report: Some((None, false)), ..Default::default() }).social.report.is_some());
+    }
+
+    /// A picture goes with VRChat Plus only: the button is offered to a friend's conversation, and lit for a Plus account.
+    #[test]
+    fn a_picture_needs_vrchat_plus() {
+        let mut s = snap(2, 2);
+        let key = SocialKey::Person(share_sheet::person_key(&s.launcher.friends[0].id));
+        let f = of(&s, &SocialState { open: key, ..Default::default() });
+        assert!(!f.social.can_attach);
+        assert!(items(&f).iter().any(|i| i.look == Look::SocialAttach && i.action == Action::SocialAttach), "pressed, it says why");
+        let mut l = (*s.launcher).clone();
+        let mut me = Friend { id: ME.into(), name: "Me".into(), ..Default::default() };
+        me.look.supporter = true;
+        l.me = Some(me);
+        s.launcher.set(l);
+        assert!(of(&s, &SocialState { open: key, ..Default::default() }).social.can_attach);
+        // With one joined, Send goes with no words.
+        let f = of(&s, &SocialState { open: key, attached: Some(("C:/x.png".into(), "x".into())), ..Default::default() });
+        assert!(items(&f).iter().any(|i| i.action == Action::SocialSend));
+    }
+
+    #[test]
+    fn a_capital_starts_the_message_and_each_sentence() {
+        assert_eq!(typed("", 's'), "S");
+        assert_eq!(typed("See you", ' '), " ");
+        assert_eq!(typed("See you ", 't'), "t");
+        assert_eq!(typed("Done. ", 'n'), "N");
+        assert_eq!(typed("Done.", 'n'), "n", "no space yet: a decimal or an address");
     }
 
     #[test]

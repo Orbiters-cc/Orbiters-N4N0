@@ -1022,7 +1022,7 @@ impl Drop for Pictures {
 }
 
 /// How a person's picture is asked of VRChat: through the service, with the session of `scope`.
-fn profile_fetch(backend: &crate::backend::Ctl, scope: &crate::controller::vrchat_data::Scope) -> profile_pictures::Fetch {
+pub(crate) fn profile_fetch(backend: &crate::backend::Ctl, scope: &crate::controller::vrchat_data::Scope) -> profile_pictures::Fetch {
     use crate::controller::vrchat_data::{Request, Response};
     let (backend, scope) = (backend.clone(), scope.clone());
     std::sync::Arc::new(move |url: &str| match backend.vrchat_data(scope.clone(), Request::Image { url: url.to_string() }) {

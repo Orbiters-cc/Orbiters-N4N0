@@ -409,7 +409,7 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                 }
                 // A page of ours opened as its tile opens it (`Results`: YouTube's, as a search leaves them), for what scrolls on it.
                 ["sheet", name] => {
-                    let sheet = [Sheet::Pictures, Sheet::Instances, Sheet::Results, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::Talk, Sheet::Worlds, Sheet::Settings].into_iter().find(|s| format!("{s:?}") == *name);
+                    let sheet = [Sheet::Pictures, Sheet::Instances, Sheet::Results, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::Social, Sheet::Worlds, Sheet::Settings].into_iter().find(|s| format!("{s:?}") == *name);
                     if let Some(sheet) = sheet {
                         let snap = stub.view.locked().clone();
                         // (the menu's own page as it was, once YouTube's results are left: what comes after finds it so)

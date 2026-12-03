@@ -188,6 +188,54 @@ impl Builtin {
     /// longest of them alone (`tests/still.rs`, `the_built_in_translator_translates_lines_together`). A source language
     /// the model does not know is read as English.
     pub fn lines(&mut self, items: &[(&str, &str)], target: &str, done: &mut dyn FnMut(usize, String)) -> anyhow::Result<()> {
+        self.decode(items, target, done)
+    }
+
+    /// Nothing more to translate for now ([`Translator::rest`]): the runs' scratch memory goes back to the system.
+    pub fn rest(&mut self) {
+        if let Err(e) = self.give_back() {
+            eprintln!("translator: the scratch memory could not be given back: {e:#}"); // i18n: not shown (log detail)
+        }
+    }
+
+    /// The runs' scratch memory back to the system once the translator is quiet (batch 1202 footprint). A step of the decoder needs
+    /// about 520 MB of scratch whatever the batch (the output projection over M2M100's 128 112 tokens, made in 32-bit floats
+    /// from the int8 weights at each run), a batch of eight lines about 1 GB; ONNX Runtime keeps it in its arena for the next
+    /// run, so a translator that had translated once held 2 GB for as long as translation was on, 1 GB of it for nothing
+    /// between batches. One tiny run of each session (a single token) with arena shrinkage gives it back; it is done once the
+    /// translator has had nothing to do for [`crate::core::QUIET`], so that batches that follow each other keep their arena and
+    /// their speed (a give-back after every batch cost each about 140 ms, `examples/translate_memory.rs`).
+    fn give_back(&mut self) -> anyhow::Result<()> {
+        use ort::value::Tensor;
+        let e = |e: ort::Error| anyhow::anyhow!("{e}");
+        let run = crate::ocr::lean_run()?;
+        let mask = Tensor::from_array(([1usize, 1usize], vec![1i64])).map_err(e)?.into_dyn();
+        let hidden = {
+            let ids = Tensor::from_array(([1usize, 1usize], vec![EOS])).map_err(e)?.into_dyn();
+            let outputs = self.encoder.run_with_options(ort::inputs!["input_ids" => &ids, "attention_mask" => &mask], &run).map_err(e)?;
+            let (shape, values) = outputs[0].try_extract_tensor::<f32>().map_err(e)?;
+            let shape: Vec<usize> = shape.iter().map(|d| *d as usize).collect();
+            Tensor::from_array((shape, values.to_vec())).map_err(e)?.into_dyn()
+        };
+        let mut zeros = Vec::with_capacity(self.past.len());
+        for _ in &self.past {
+            zeros.push(Tensor::<f32>::from_array(([1, self.heads, 1, self.head_size], vec![0f32; self.heads * self.head_size])).map_err(e)?.into_dyn());
+        }
+        let mut inputs: Vec<(String, ort::session::SessionInputValue)> = vec![
+            ("input_ids".into(), Tensor::from_array(([1usize, 1usize], vec![EOS])).map_err(e)?.into()),
+            ("encoder_attention_mask".into(), (&mask).into()),
+            ("encoder_hidden_states".into(), (&hidden).into()),
+            ("use_cache_branch".into(), Tensor::from_array(([1usize], vec![false])).map_err(e)?.into()),
+        ];
+        for (name, zero) in self.past.iter().zip(&zeros) {
+            inputs.push((name.clone(), zero.into()));
+        }
+        drop(self.decoder.run_with_options(inputs, &run).map_err(e)?);
+        Ok(())
+    }
+
+    /// [`Builtin::lines`]' decoding.
+    fn decode(&mut self, items: &[(&str, &str)], target: &str, done: &mut dyn FnMut(usize, String)) -> anyhow::Result<()> {
         use ort::value::Tensor;
         let e = |e: ort::Error| anyhow::anyhow!("{e}");
         let Some(tgt) = self.language(target) else { anyhow::bail!("language not known to the model") }; // i18n: not shown (log detail)
@@ -220,6 +268,13 @@ impl Builtin {
             let shape: Vec<usize> = shape.iter().map(|d| *d as usize).collect();
             Tensor::from_array((shape, values.to_vec())).map_err(e)?.into_dyn()
         };
+        let shrink = if crate::ocr::SHRINK.load(std::sync::atomic::Ordering::Relaxed) {
+            let mut o = ort::session::RunOptions::new().map_err(e)?;
+            o.add_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0").map_err(e)?;
+            Some(o)
+        } else {
+            None
+        };
         let mut past: HashMap<String, ort::value::DynValue> = HashMap::new();
         // The first step reads no cache (use_cache_branch false), but its inputs need a shape: ONNX Runtime takes no
         // zero-length tensor from data, so one step of zeros stands in.
@@ -245,7 +300,11 @@ impl Builtin {
             for name in &self.past {
                 inputs.push((name.clone(), (&past[name]).into()));
             }
-            let mut outputs = self.decoder.run(inputs).map_err(e)?;
+            let mut outputs = match &shrink {
+                Some(o) => self.decoder.run_with_options(inputs, o),
+                None => self.decoder.run(inputs),
+            }
+            .map_err(e)?;
             self.steps = step + 1;
             let next: Vec<i64> = {
                 let (shape, logits) = outputs[0].try_extract_tensor::<f32>().map_err(e)?;
@@ -295,6 +354,10 @@ impl Builtin {
 impl Translator for Builtin {
     fn warm_up(&mut self) {
         let _ = self.line("OK", "en", "fr");
+    }
+
+    fn rest(&mut self) {
+        Builtin::rest(self);
     }
 
     fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {

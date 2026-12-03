@@ -387,7 +387,7 @@ fn measure_into_plan_of(data: &Path, folders: &[(&str, Kind)]) -> (Vec<(Kind, u6
 impl Controller {
     /// The plan of the measure `plan`, when it is still the last one.
     pub(super) fn vrchat_cache_plan(plan: u64) -> Option<Plan> {
-        PLAN.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|p| p.id == plan)
+        PLAN.locked().clone().filter(|p| p.id == plan)
     }
 
     /// Home's or All tools' button: measures VRChat's caches, or (the person's second press, naming the measure it confirms)

@@ -453,6 +453,11 @@ pub struct OrbitSettings {
     /// How large the panels are in VR against where they are measured to be, one of [`OrbitSettings::VR_SIZES`]: VRChat
     /// scales its menus with things only the headset shows.
     pub vr_size: f32,
+    /// How large All tools and the other pages (sheets) are, against the rest of these menus (Enzo, 2026-12-03: "Make the all tools
+    /// menu scalable with a setting in the settings page"): in a headset, one of [`OrbitSettings::PAGE_SIZES_VR`] (on top of
+    /// [`OrbitSettings::vr_size`]), and around VRChat's window, one of [`OrbitSettings::PAGE_SIZES_DESKTOP`].
+    pub page_size_vr: f32,
+    pub page_size_desktop: f32,
     pub vr_motion: VrMotion,
     /// How smoothly what is rigid follows the hand on the Quick Menu, and on the wheel: the time constants of their filters, in milliseconds. Enzo, in the headset: VRChat's own are about 35 ms and 20 ms. VRChat's menu moves as if smoothed, which no delay matched (Enzo: "even at 1.5 frames ahead").
     pub vr_smoothing_quick_menu_ms: f32,
@@ -494,6 +499,27 @@ impl OrbitSettings {
     }
 
     pub const VR_SIZES: [f32; 3] = [0.8, 1.0, 1.25];
+    /// The page's sizes in a headset: today's (smaller would take Now playing's timeline under the 2 degrees a laser needs) to as large as stays
+    /// in view.
+    pub const PAGE_SIZES_VR: [f32; 3] = [1.0, 1.15, 1.3];
+    /// Around VRChat's window: no larger than today's, as the page stands between VRChat's Quick Menu's side tiles, which stay (an owner
+    /// decision); smaller lets more of the game show.
+    pub const PAGE_SIZES_DESKTOP: [f32; 3] = [0.8, 0.9, 1.0];
+
+    /// The page's size where it shows, kept within its steps' bounds.
+    pub fn page_size(&self, desktop: bool) -> f32 {
+        let (v, steps): (f32, &[f32]) = if desktop { (self.page_size_desktop, &Self::PAGE_SIZES_DESKTOP) } else { (self.page_size_vr, &Self::PAGE_SIZES_VR) };
+        if v.is_finite() { v.clamp(steps[0], steps[steps.len() - 1]) } else { 1.0 }
+    }
+
+    /// The next step of the page's size, larger (`up`) or smaller, where it shows.
+    pub fn page_size_step(&self, desktop: bool, up: bool) -> f32 {
+        let steps: &[f32] = if desktop { &Self::PAGE_SIZES_DESKTOP } else { &Self::PAGE_SIZES_VR };
+        let now = self.page_size(desktop);
+        let at = steps.iter().position(|s| (s - now).abs() < 0.001).unwrap_or_else(|| steps.iter().position(|s| *s >= now).unwrap_or(steps.len() - 1));
+        let to = if up { (at + 1).min(steps.len() - 1) } else { at.saturating_sub(1) };
+        steps[to]
+    }
 
     /// What [`OrbitSettings::vr_wheel_hold_ms`] may be: shorter than the slowest tap, longer than the quickest hold.
     pub const VR_WHEEL_HOLD_MS: std::ops::RangeInclusive<u32> = 150..=900;
@@ -554,7 +580,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, display: MenuDisplay::AvatarScreen, wheel: true, quick_menu: true, vr_size: 1.0, vr_motion: VrMotion::Springy, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS }
+        Self { camera_tiles: true, camera_pattern: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, display: MenuDisplay::AvatarScreen, wheel: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS }
     }
 }
 
@@ -1826,5 +1852,31 @@ mod tests {
         let kept = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().starts_with("settings.json.bad-"));
         assert!(kept, "the file that needed repair is kept beside");
         std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod page_size_tests {
+    use super::OrbitSettings;
+
+    /// The page's size: its steps in each place, kept within its bounds whatever a file says, a step at each end going nowhere.
+    #[test]
+    fn the_page_size_keeps_to_its_steps() {
+        let mut o = OrbitSettings::default();
+        assert_eq!((o.page_size(true), o.page_size(false)), (1.0, 1.0));
+        o.page_size_vr = 9.0;
+        o.page_size_desktop = 0.1;
+        assert_eq!(o.page_size(false), *OrbitSettings::PAGE_SIZES_VR.last().unwrap());
+        assert_eq!(o.page_size(true), OrbitSettings::PAGE_SIZES_DESKTOP[0]);
+        assert_eq!(o.page_size_step(false, true), *OrbitSettings::PAGE_SIZES_VR.last().unwrap(), "the largest stays the largest");
+        assert_eq!(o.page_size_step(true, false), OrbitSettings::PAGE_SIZES_DESKTOP[0]);
+        o.page_size_vr = 1.0;
+        assert_eq!(o.page_size_step(false, true), 1.15);
+        assert_eq!(o.page_size_step(false, false), 1.0, "today's is the smallest");
+        o.page_size_vr = f32::NAN;
+        assert_eq!(o.page_size(false), 1.0);
+        // An older file without them: today's size.
+        let old: OrbitSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!((old.page_size_vr, old.page_size_desktop), (1.0, 1.0));
     }
 }

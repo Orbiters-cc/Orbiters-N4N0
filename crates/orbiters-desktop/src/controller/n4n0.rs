@@ -323,7 +323,9 @@ pub(crate) struct Seen<'a> {
 /// it; then VRChat. The memory is what the system calls the process's own: on Windows Task Manager's "Memory", the private
 /// working set. A whole working set (what the row showed before) also counts the pages of the system's DLLs and the GPU
 /// driver every program shares, and read some 2.5 times the private one for the window (measured: 229 MB against 73).
-fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &[(u32, &str)]) -> Vec<ProcessUsage> {
+///
+/// Round 5: with `gpu` (a footprint panel shows), each row also says its share of the graphics card and its memory there.
+fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &[(u32, &str)], gpu: Option<&crate::perf::gpu::GpuNow>) -> Vec<ProcessUsage> {
     /// Each kind of process of ours as the footprint names it, in its order, and the role [`crate::children::start`] gave it
     /// (none: this process, the service); what is not here is a helper.
     const PARTS: [&str; 8] = [
@@ -346,40 +348,88 @@ fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &
         "call worker", // i18n: not shown (a process's role, as children::start names it)
         "reconstruction",
     ];
-    let mut ours: Vec<(usize, f32, f32)> = Vec::new();
-    let mut vrchat: Option<(f32, f32)> = None;
+    let mut ours: Vec<(usize, u32, f32, f32)> = Vec::new();
+    let mut vrchat: Vec<(u32, f32, f32)> = Vec::new();
     for p in processes {
         let role = if p.pid == own { Some("") } else { started.iter().find(|(pid, _)| *pid == p.pid).map(|(_, r)| *r) };
         match role {
             Some(role) => {
                 let part = ROLES.iter().position(|r| *r == role).unwrap_or(PARTS.len());
-                ours.push((part, p.cpu, p.memory));
+                ours.push((part, p.pid, p.cpu, p.memory));
             }
-            None if p.name.eq_ignore_ascii_case("vrchat.exe") || p.name.eq_ignore_ascii_case("vrchat") => {
-                let (c, m) = vrchat.unwrap_or_default();
-                vrchat = Some((c + p.cpu, m + p.memory));
-            }
+            None if p.name.eq_ignore_ascii_case("vrchat.exe") || p.name.eq_ignore_ascii_case("vrchat") => vrchat.push((p.pid, p.cpu, p.memory)),
             None => {}
         }
     }
+    // A row's share of the graphics card: its processes' together (none without the counters).
+    let on_gpu = |pids: &[u32]| gpu.map(|g| g.of(pids));
+    let row = |name: String, role: &str, cpu: f32, memory: f32, part: bool, pids: &[u32]| {
+        let gpu = on_gpu(pids);
+        ProcessUsage { name, cpu_percent: cpu, memory_mb: memory, part, role: role.to_string(), gpu_percent: gpu.map(|g| g.0), gpu_mb: gpu.map(|g| g.1) }
+    };
     let mut usage = Vec::new();
     if !ours.is_empty() {
-        let total = ours.iter().fold((0.0f32, 0.0f32), |(c, m), p| (c + p.1, m + p.2));
-        usage.push(ProcessUsage { name: "Orbiters - N4N0".to_string(), cpu_percent: total.0, memory_mb: total.1, part: false });
+        let total = ours.iter().fold((0.0f32, 0.0f32), |(c, m), p| (c + p.2, m + p.3));
+        let pids: Vec<u32> = ours.iter().map(|p| p.1).collect();
+        usage.push(row("Orbiters - N4N0".to_string(), "orbiters", total.0, total.1, false, &pids));
         for i in 0..=PARTS.len() {
             let these: Vec<_> = ours.iter().filter(|p| p.0 == i).collect();
             if these.is_empty() {
                 continue;
             }
-            let (cpu, memory) = these.iter().fold((0.0f32, 0.0f32), |(c, m), p| (c + p.1, m + p.2));
+            let (cpu, memory) = these.iter().fold((0.0f32, 0.0f32), |(c, m), p| (c + p.2, m + p.3));
             let name = PARTS.get(i).map_or_else(|| tr("Helpers"), |label| tr(label));
-            usage.push(ProcessUsage { name: name.to_string(), cpu_percent: cpu, memory_mb: memory, part: true });
+            let pids: Vec<u32> = these.iter().map(|p| p.1).collect();
+            usage.push(row(name.to_string(), ROLES.get(i).copied().unwrap_or("helpers"), cpu, memory, true, &pids));
         }
     }
-    if let Some((cpu, memory)) = vrchat {
-        usage.push(ProcessUsage { name: "VRChat".to_string(), cpu_percent: cpu, memory_mb: memory, part: false });
+    if !vrchat.is_empty() {
+        let (cpu, memory) = vrchat.iter().fold((0.0f32, 0.0f32), |(c, m), p| (c + p.1, m + p.2));
+        let pids: Vec<u32> = vrchat.iter().map(|p| p.0).collect();
+        usage.push(row("VRChat".to_string(), "vrchat", cpu, memory, false, &pids));
     }
     usage
+}
+
+/// Until when (Unix ms) a footprint panel asked for the graphics card and the whole computer ([`Controller::watch_footprint`]).
+static FOOTPRINT_WATCHED_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+/// A footprint panel shows (it asks every two seconds while it does).
+fn footprint_watched() -> bool {
+    FOOTPRINT_WATCHED_UNTIL.load(std::sync::atomic::Ordering::Relaxed) > unix_ms()
+}
+
+/// The whole computer now: its processor since `times` (the last look's, kept for the next), memory, graphics card.
+fn machine_now(times: &mut Option<(u64, u64)>, gpu: Option<&crate::perf::gpu::GpuNow>, gpu_missing: bool) -> crate::parts::footprint::Machine {
+    let now = crate::perf::system_times();
+    let cpu_percent = match (times.as_ref(), now) {
+        (Some((busy0, total0)), Some((busy, total))) if total > *total0 => Some((busy.saturating_sub(*busy0)) as f32 / (total - total0) as f32 * 100.0),
+        _ => None,
+    };
+    *times = now;
+    let memory = crate::perf::memory_mb();
+    crate::parts::footprint::Machine {
+        cores: std::thread::available_parallelism().map_or(1, |n| n.get()) as u16,
+        cpu_percent,
+        memory_total_mb: memory.map(|m| m.0),
+        memory_used_mb: memory.map(|m| m.0 - m.1),
+        gpu_percent: gpu.map(|g| g.system),
+        vram_used_mb: gpu.map(|g| g.vram_used_mb),
+        watched: true,
+        gpu_unavailable: gpu_missing,
+    }
+}
+
+impl Controller {
+    /// A footprint panel shows (the window's card, the overlay's sheet): the graphics card and the whole computer are
+    /// measured for the next six seconds; the panel asks again every two while it shows.
+    pub fn watch_footprint(&self) {
+        FOOTPRINT_WATCHED_UNTIL.store(unix_ms() + 6_000, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// When a motion of VRChat's was last handed out only for its speed (milliseconds since 1970), see [`motion_news`].
@@ -445,6 +495,10 @@ impl Controller {
         std::thread::Builder::new().name("n4n0-resources".into()).spawn(move || {
             let mut system = sysinfo::System::new();
             let mut before: Option<(Instant, Vec<crate::perf::Raw>)> = None;
+            // Round 5: the graphics card's counters, open only while a footprint panel shows ([`footprint_watched`]).
+            let mut gpu: Option<crate::perf::gpu::Gpu> = None;
+            let mut gpu_missing = false;
+            let mut times: Option<(u64, u64)> = None;
             let (mut read, mut sent): (Option<Instant>, Option<Instant>) = (None, None);
             let rest = ctl.rest("n4n0-resources", |s| {
                 let games = (s.vrchat.running, s.steamvr.running);
@@ -452,16 +506,34 @@ impl Controller {
             });
             while !ctl.n4n0.stopped() {
                 let shown = ctl.shown();
+                let watched = footprint_watched();
+                if !watched && (gpu.is_some() || gpu_missing) {
+                    gpu = None;
+                    gpu_missing = false;
+                    times = None;
+                    ctl.update(|s| s.footprint = Default::default());
+                }
                 // Read while something shows it. (Elsewhere than on Windows every process is asked: less often beside a game.)
-                let every = Duration::from_secs(if ctl.game_on_this_mac() { 15 } else { 3 });
+                // A footprint panel: every two seconds, the graphics card with it.
+                let every = Duration::from_secs(if ctl.game_on_this_mac() { 15 } else if watched { 2 } else { 3 });
                 if shown && read.is_none_or(|at| at.elapsed() + Duration::from_millis(500) >= every) {
+                    if watched && gpu.is_none() && !gpu_missing {
+                        gpu = crate::perf::gpu::Gpu::open();
+                        gpu_missing = gpu.is_none();
+                    }
+                    let gpu_now = gpu.as_mut().and_then(|g| g.sample());
+                    if watched {
+                        let machine = machine_now(&mut times, gpu_now.as_ref(), gpu_missing);
+                        ctl.update(|s| s.footprint = machine);
+                    }
+
                     // What a processor did needs two looks: the second follows the first at the next turn.
                     let first = cfg!(windows) && before.as_ref().is_none_or(|(at, _)| at.elapsed() > 2 * every);
                     if cfg!(windows) {
                         if first {
                             before = None;
                         }
-                        ctl.n4n0_resources_scanned(&mut before);
+                        ctl.n4n0_resources_scanned(&mut before, gpu_now.as_ref());
                     } else {
                         ctl.n4n0_resources(&mut system);
                     }
@@ -512,13 +584,13 @@ impl Controller {
     /// [`Controller::n4n0_resources`] from one `NtQuerySystemInformation` call (`perf::scan`) instead of sysinfo's refresh,
     /// which opened every process: 8 ms a look instead of 61 ms with 494 processes on Enzo's PC, every 3 s whether the
     /// page shows or not (N-friend-lag, `perf::tests::a_scan_costs_less_than_sysinfo_s_refresh`).
-    fn n4n0_resources_scanned(&self, before: &mut Option<(Instant, Vec<crate::perf::Raw>)>) {
+    fn n4n0_resources_scanned(&self, before: &mut Option<(Instant, Vec<crate::perf::Raw>)>, gpu: Option<&crate::perf::gpu::GpuNow>) {
         let now = Instant::now();
         let scan = crate::perf::scan();
         let Some((then, old)) = before.replace((now, scan.clone())) else { return };
         let used = crate::perf::uses(&old, &scan, now.duration_since(then).as_secs_f32());
         let started = crate::children::running();
-        self.n4n0.set_resources(footprint(used.iter().map(|p| Seen { name: &p.name, pid: p.pid, cpu: p.cpu, memory: p.private_working_mb }), std::process::id(), &started));
+        self.n4n0.set_resources(footprint(used.iter().map(|p| Seen { name: &p.name, pid: p.pid, cpu: p.cpu, memory: p.private_working_mb }), std::process::id(), &started, gpu));
     }
 
     /// CPU and memory of Orbiters' processes and VRChat's (the N4N0 page's footprint).
@@ -529,7 +601,7 @@ impl Controller {
         let processes: Vec<(String, u32, f32, f32)> =
             system.processes().iter().map(|(pid, p)| (p.name().to_string_lossy().into_owned(), pid.as_u32(), p.cpu_usage(), p.memory() as f32 / (1024.0 * 1024.0))).collect();
         let started = crate::children::running();
-        self.n4n0.set_resources(footprint(processes.iter().map(|(n, pid, c, m)| Seen { name: n, pid: *pid, cpu: *c, memory: *m }), std::process::id(), &started));
+        self.n4n0.set_resources(footprint(processes.iter().map(|(n, pid, c, m)| Seen { name: n, pid: *pid, cpu: *c, memory: *m }), std::process::id(), &started, None));
     }
 }
 
@@ -631,7 +703,7 @@ mod footprint_tests {
             Seen { name: "VRChat.exe", pid: 20, cpu: 60.0, memory: 7000.0 },
             Seen { name: "other.exe", pid: 21, cpu: 99.0, memory: 1.0 },
         ];
-        let rows = super::footprint(seen.into_iter(), 10, &[(11, "window"), (12, "capture worker"), (13, "input guard")]);
+        let rows = super::footprint(seen.into_iter(), 10, &[(11, "window"), (12, "capture worker"), (13, "input guard")], None);
         let got: Vec<(String, f32, f32, bool)> = rows.iter().map(|r| (r.name.clone(), r.cpu_percent, r.memory_mb, r.part)).collect();
         assert_eq!(
             got,
@@ -646,6 +718,46 @@ mod footprint_tests {
         );
     }
 
+    /// Round 5: with the graphics card's counters (a footprint panel shows), each row says its processes' share of the card and
+    /// their memory there, VRChat's too; without them, nothing is made up. Each row also says what it is (the voice worker's
+    /// row is the one that holds the speech models).
+    #[test]
+    fn the_footprint_says_the_graphics_card_only_when_it_was_measured() {
+        let seen = || [
+            Seen { name: "orbiters-desktop.exe", pid: 10, cpu: 1.0, memory: 40.0 },
+            Seen { name: "orbiters-desktop.exe", pid: 11, cpu: 1.0, memory: 150.0 },
+            Seen { name: "orbiters-voice.exe", pid: 14, cpu: 0.0, memory: 1000.0 },
+            Seen { name: "VRChat.exe", pid: 20, cpu: 60.0, memory: 7000.0 },
+        ];
+        let started = [(11, "window"), (14, "voice worker")];
+        let gpu = crate::perf::gpu::GpuNow { system: 70.0, vram_used_mb: 9000.0, by_pid: [(11, (3.0, 120.0)), (14, (0.5, 10.0)), (20, (55.0, 5000.0))].into_iter().collect() };
+        let rows = super::footprint(seen().into_iter(), 10, &started, Some(&gpu));
+        let got: Vec<(&str, &str, Option<f32>, Option<f32>)> = rows.iter().map(|r| (r.name.as_str(), r.role.as_str(), r.gpu_percent, r.gpu_mb)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("Orbiters - N4N0", "orbiters", Some(3.5), Some(130.0)),
+                ("Window", "window", Some(3.0), Some(120.0)),
+                ("Background service", "", Some(0.0), Some(0.0)),
+                ("N4N0's ears", "voice worker", Some(0.5), Some(10.0)),
+                ("VRChat", "vrchat", Some(55.0), Some(5000.0)),
+            ]
+        );
+        assert!(super::footprint(seen().into_iter(), 10, &started, None).iter().all(|r| r.gpu_percent.is_none() && r.gpu_mb.is_none()));
+    }
+
+    /// A panel's ask keeps the graphics card measured for six seconds, no longer.
+    #[test]
+    fn the_graphics_card_is_measured_only_while_a_panel_asks() {
+        use std::sync::atomic::Ordering;
+        super::FOOTPRINT_WATCHED_UNTIL.store(0, Ordering::Relaxed);
+        assert!(!super::footprint_watched());
+        super::FOOTPRINT_WATCHED_UNTIL.store(super::unix_ms() + 6_000, Ordering::Relaxed);
+        assert!(super::footprint_watched());
+        super::FOOTPRINT_WATCHED_UNTIL.store(super::unix_ms().saturating_sub(1), Ordering::Relaxed);
+        assert!(!super::footprint_watched());
+    }
+
     /// The memory the footprint shows is Task Manager's: the process's private working set, not its whole working set.
     #[cfg(windows)]
     #[test]
@@ -656,7 +768,7 @@ mod footprint_tests {
         let mine = used.iter().find(|p| p.pid == std::process::id()).expect("this process");
         assert!(me.private_working > 0 && me.private_working <= me.working, "{} of {}", me.private_working, me.working);
         assert_eq!(mine.private_working_mb, crate::perf::megabytes(me.private_working));
-        let rows = super::footprint(used.iter().map(|p| Seen { name: &p.name, pid: p.pid, cpu: p.cpu, memory: p.private_working_mb }), std::process::id(), &[]);
+        let rows = super::footprint(used.iter().map(|p| Seen { name: &p.name, pid: p.pid, cpu: p.cpu, memory: p.private_working_mb }), std::process::id(), &[], None);
         assert_eq!(rows[0].memory_mb, mine.private_working_mb);
     }
 }

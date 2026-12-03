@@ -251,6 +251,8 @@ pub struct Worlds {
     ctx: egui::Context,
     textures: crate::overlay::PaintTextures,
     epoch: Instant,
+    /// Its time when not the clock's: a test's own ([`Worlds::clock_for_test`]).
+    clock: Option<Instant>,
     keys_seen: Option<u32>,
     last_paint: Option<Instant>,
     /// With no SteamVR: nothing can show around or before the person.
@@ -452,6 +454,7 @@ impl Worlds {
             textures: crate::overlay::PaintTextures::of(&ctx),
             ctx,
             epoch: Instant::now(),
+            clock: None,
             keys_seen: None,
             last_paint: None,
             alone: false,
@@ -578,6 +581,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             textures,
             ctx,
             epoch: Instant::now(),
+            clock: None,
             keys_seen: None,
             last_paint: None,
             alone: true,
@@ -1245,7 +1249,24 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     }
 
     fn time(&self) -> f64 {
-        self.epoch.elapsed().as_secs_f64()
+        self.now().saturating_duration_since(self.epoch).as_secs_f64()
+    }
+
+    /// Now: the clock's, or a test's own.
+    fn now(&self) -> Instant {
+        self.clock.unwrap_or_else(Instant::now)
+    }
+
+    /// Its time from now on is `at`'s, a test's own clock that a turn moves a fixed step on: its list's spring and its gestures' silences the same whatever the
+    /// machine's load. It goes on from where its own time had got to, so nothing of it jumps.
+    #[cfg(test)]
+    pub fn clock_for_test(&mut self, at: Instant) {
+        if self.clock.is_none() {
+            if let Some(epoch) = at.checked_sub(self.epoch.elapsed()) {
+                self.epoch = epoch;
+            }
+        }
+        self.clock = Some(at);
     }
 
     /// Whether `e` may show now, as a picture, a page or in 3D: shared with the player signed in, and, being one of the listing's captures, still listed as

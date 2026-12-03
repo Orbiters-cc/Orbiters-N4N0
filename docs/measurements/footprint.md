@@ -41,6 +41,28 @@ it must come back under 300 MB (259 MB after batch 1130, 375 MB before). A test 
 `app::tests::a_3d_view_left_unseen_for_a_minute_closes_and_gives_its_memory_back`; and
 `gpu::tests::the_window_keeps_only_the_gpu_it_draws_on` the adapters'.
 
+Since batch 1202 the tour also opens Public Avatars each round. On 0.3.13-dev.52+ it ended at 273 MB (249 after round 1);
+one run of dev.52 while the PC's commit was near its limit ended at 324 with the GPU driver's blocks 64 MB instead of 52, so
+read a run over 300 twice before blaming a page: compare the "GPU allocations ... in blocks of" figures first.
+
+## The two models (batch 1202)
+
+Most of what Task Manager shows beyond the window and the panels is two models, each in its own place:
+
+- **Live translation** (`orbiters-translate`, the built-in M2M100 418M int8): 956 MB loaded, in the process that reads
+  (the SteamVR overlay in VR, the panels beside VRChat's menus on the desktop), for as long as translation is on. Each
+  decoder step needs ~520 MB of scratch (the 128112×1024 output layer in fp32) and ONNX Runtime's arena kept ~1 GB of it:
+  2028 MB while on. The translator thread now calls `Translator::rest` after `core::QUIET` (2 s) without lines; `Builtin`
+  gives the scratch back with one tiny shrinking run: 962 MB at rest, 163-200 ms once, speed per line unchanged. Check:
+
+      ORBITERS_ONNXRUNTIME=<onnxruntime.dll> translate_memory --lines 24 --max-mb 1300   # examples/translate_memory.rs
+
+  (fails when private bytes after the rest are over 1300 MB; 2028 before, 962 after). The other options measured (no arena:
+  958 MB but 2.4x slower; shrink every run: 1005 MB, 2.4x slower; exact-size arena: 1998 MB) are switches in `ocr.rs`.
+- **N4N0's ears** (`orbiters-voice`, Parakeet 0.6B int8): 700 MB while loaded, loaded on first use or when the Ask page or
+  N4N0's VR menu opens (2.7 s cold), let go after 5 idle minutes, or after 30 s idle when the PC has under 2 GB (or an
+  eighth) of memory free. A sentence spoken after that waits the 2.7 s once.
+
 ## The overlay's soak (round 2)
 
 The SteamVR overlay grew from 75 MB to 1-4 GB over a VR session (the owner's log). The cause: each opening of VRChat's

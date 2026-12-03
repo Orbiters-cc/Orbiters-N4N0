@@ -234,7 +234,7 @@ fn gated(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, thread: Rect, g: Gate) {
 /// The conversation: the column of messages, in the chat's one scroll region.
 fn conversation(bar: &mut ChatBar, ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, thread: Rect, now_ms: u64) {
     // Report… on N4N0's answers, where Orbiters takes reports (`pages::message_actions`).
-    crate::pages::message_actions::ask_open(ui.ctx(), ctl);
+    crate::pages::message_actions::ask_open(ui.ctx(), ctl, snap.n4n0.account_epoch);
     let all = items(&snap.n4n0);
     if all.is_empty() {
         empty(ui, thread);

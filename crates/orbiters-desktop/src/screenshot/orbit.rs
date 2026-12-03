@@ -979,6 +979,80 @@ pub(super) fn b1201c_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `--only b1201-c5` (batch 2026-12-01, stream C round 5): All tools' corner pills opened, in a headset and on the desktop: VRChat's servers in detail
+/// (made-up services, an incident, a maintenance; graphs read, one still being read, one that could not be, Retry), and Orbiters' footprint process by
+/// process with the graphics card (made-up figures, the voice worker holding its speech models).
+pub(super) fn b1201c5_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::parts::vrchat_service::{Details, Event, Health, Metric, MetricKind, Service, ServiceState, Status};
+    use panels::footprint_sheet::FootprintFacts;
+    use panels::Sheet;
+    let hd = vec2(1280.0, 720.0);
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let service = |group: &str, name: &str, state| Service { group: group.into(), name: name.into(), state };
+    let live = super::launcher::status_live().details.metrics;
+    let status = Status {
+        health: Health::Minor,
+        incidents: vec!["Friends list slow".into()],
+        details: Details {
+            services: vec![
+                service("API / Website", "Authentication / Login", ServiceState::Operational),
+                service("API / Website", "Social / Friends List", ServiceState::Degraded),
+                service("API / Website", "SDK Asset Uploads", ServiceState::Operational),
+                service("API / Website", "Realtime Player State Changes", ServiceState::Operational),
+                service("Realtime Networking", "USA, West (San José)", ServiceState::Operational),
+                service("Realtime Networking", "Europe (Amsterdam)", ServiceState::Operational),
+                service("Realtime Networking", "Japan (Tokyo)", ServiceState::Operational),
+            ],
+            events: vec![
+                Event { name: "Friends list slow".into(), maintenance: false, status: "identified".into(), update: "We found the cause and are rolling out a fix. Friends lists may load slowly meanwhile.".into(), at: now - 1200, from: None, until: None },
+                Event { name: "Database Maintenance".into(), maintenance: true, status: "scheduled".into(), update: "Logins may fail for a few minutes during this window.".into(), at: now - 86_400, from: Some(now + 20 * 3600), until: Some(now + 23 * 3600) },
+            ],
+            metrics: vec![
+                live[0].clone(),
+                live[1].clone(),
+                Metric { kind: MetricKind::ApiRequests, loading: true, ..Default::default() },
+                Metric { kind: MetricKind::ApiErrors, failed: true, ..Default::default() },
+            ],
+            read_at: now - 30,
+            ..Default::default()
+        },
+    };
+    let mb = crate::footprint_view::mb;
+    let cpu = |p: f32| crate::footprint_view::cpu(p, 16.0);
+    let row = |name: &str, note: Option<&str>, part: bool, ram: f32, c: f32, gpu: f32, vram: f32| crate::footprint_view::Row {
+        name: name.into(),
+        note: note.map(|n| orbiters_i18n::tr(n).to_string()),
+        part,
+        ram: mb(ram),
+        cpu: cpu(c),
+        gpu: format!("{gpu:.0} %"),
+        vram: mb(vram),
+    };
+    let footprint = FootprintFacts {
+        rows: vec![
+            row("Orbiters - N4N0", None, false, 2140.0, 6.4, 4.0, 310.0),
+            row(orbiters_i18n::tr("Window"), None, true, 182.0, 2.1, 2.0, 120.0),
+            row(orbiters_i18n::tr("Background service"), None, true, 64.0, 0.8, 0.0, 0.0),
+            row(orbiters_i18n::tr("SteamVR overlay"), None, true, 210.0, 3.0, 2.0, 180.0),
+            row(orbiters_i18n::tr("N4N0's ears"), Some(crate::footprint_view::SPEECH_LOADED), true, 1650.0, 0.5, 0.0, 10.0),
+            row(orbiters_i18n::tr("Helpers"), None, true, 34.0, 0.0, 0.0, 0.0),
+            row("VRChat", None, false, 6840.0, 187.0, 55.0, 5100.0),
+        ],
+        machine: Some("CPU 23 % of 16 cores · RAM 18.0 GB of 32.0 GB · GPU 61 % · GPU memory 8.8 GB".into()),
+        gpu_note: None,
+    };
+    let base = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, beside_wing: true, ..Default::default() };
+    let sheet = |f: &Facts, sheet: Sheet, title: &str| Facts { sheet: Some(sheet), sheet_title: title.into(), status: status.clone(), footprint: footprint.clone(), ..f.clone() };
+    qm_scene("b1201c5-vr-status", out, hd, &sheet(&base, Sheet::ServiceStatus, "VRChat servers"), None, Some(Sheet::ServiceStatus))?;
+    qm_scene("b1201c5-vr-footprint", out, hd, &sheet(&base, Sheet::Footprint, "Footprint"), None, Some(Sheet::Footprint))?;
+    let desk = Facts { desktop: true, vr_close: false, ..base.clone() };
+    qm_scene("b1201c5-desk-status", out, hd, &sheet(&desk, Sheet::ServiceStatus, "VRChat servers"), None, Some(Sheet::ServiceStatus))?;
+    // Not read yet at all: the shimmering graphs and the summary being read.
+    let first = Facts { status: Status { details: Details { loading: true, metrics: MetricKind::ALL.iter().map(|k| Metric { kind: *k, loading: true, ..Default::default() }).collect(), ..Default::default() }, ..Default::default() }, ..sheet(&base, Sheet::ServiceStatus, "VRChat servers") };
+    qm_scene("b1201c5-vr-status-first", out, hd, &first, None, Some(Sheet::ServiceStatus))?;
+    Ok(())
+}
+
 /// `--only asktoggle`: the assistant's switch on Ask N4N0's corner (Enzo, 2026-11-16), on and off: the Quick Menu with the wing and with the strip, All tools
 /// and Ask N4N0's page, on the desktop and with a headset's facts; and the wing's and the strip's Ask N4N0 large, at rest, its switch pointed at, the tile
 /// pointed at, as SteamVR gets their pictures.
@@ -2830,6 +2904,56 @@ fn social_pictures(ctx: &egui::Context, facts: &mut Facts) -> Vec<egui::TextureH
 /// Batch 1202 (Enzo, 2026-12-02): All tools without the five tiles he crossed out and with Social's live tile, the fused Social screen, the
 /// quick menu's slim row with real faces, Settings' FPS booster: on a screen (1280 x 720 and 1920 x 1080) and as a headset lays them, with
 /// few and many friends, long names, nobody online, signed out. Made-up people only.
+/// Batch 1202 round 3: the standalone menu a headset shows in front of the person (the wrist's N4N0 button), its parts laid as the
+/// headset lays them (the wing as around the right hand's Quick Menu, All tools first), over a made-up world, at the page's sizes
+/// 100 %, 115 % and 130 %. Made-up people only.
+pub(super) fn b1202_r3_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::orbit::vr::{clear_of_sheet_at, quick_menu_places, sheet_place_at};
+    use panels::{Sheet, SocialState};
+    let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, can_states: true, can_light: true, music: Some(("Sample Band - Night Drive".into(), true)), ..Default::default() };
+    let snap = social_snap(&SocialWorld { online: 9, offline: 6, long: false, signed_in: true, room: true, n4n0: true });
+    let base = social_facts(&snap, &SocialState::default(), false, &idle);
+    for (name, page) in [("standalone-headset-100", 1.0f32), ("standalone-headset-115", 1.15), ("standalone-headset-130", 1.3)] {
+        let mut facts = Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), ..base.clone() };
+        facts.orbit.page_size_vr = page;
+        let parts: Vec<Placed> = quick_menu_places(1).into_iter().map(|p| clear_of_sheet_at(p, true, page)).collect();
+        let back = clear_of_sheet_at(sheet_place_at(Zone::SheetBack, page), true, page);
+        let take = clear_of_sheet_at(sheet_place_at(Zone::Takeover, page), true, page);
+        let all = parts.iter().chain([&back, &take]).fold(egui::Rect::NOTHING, |a, p| a.union(p.rect));
+        let (w, h) = (1600u32, 900u32);
+        // As large as the one at 130 % fills the picture: the three at one scale, to compare.
+        let widest = 1.3f32;
+        let k = ((w as f32 - 60.0) / (all.width() * widest / page)).min((h as f32 - 60.0) / (all.height() * widest / page));
+        let off = vec2(w as f32 / 2.0 - all.center().x * k, h as f32 / 2.0 - all.center().y * k);
+        let px = |p: &Placed| Placed { rect: egui::Rect::from_min_max((p.rect.min.to_vec2() * k + off).to_pos2().round(), (p.rect.max.to_vec2() * k + off).to_pos2().round()), unit: p.unit * k, ..*p };
+        // A made-up world behind it: a dusk gradient.
+        let mut image: Vec<u8> = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let t = y as f32 / h as f32;
+                let glow = 1.0 - ((x as f32 / w as f32 - 0.6).abs() * 1.6).min(1.0);
+                image.extend([(30.0 + 90.0 * glow * (1.0 - t)) as u8, (24.0 + 40.0 * (1.0 - t)) as u8, (48.0 + 70.0 * t) as u8, 255]);
+            }
+        }
+        for part in &parts {
+            let at = px(part);
+            let (pixels, size) = picture(&at, &facts, None, None);
+            blit(&mut image, w, &pixels, size, at.rect.min);
+        }
+        let at = px(&back);
+        let (pixels, size) = picture(&at, &facts, None, None);
+        blit(&mut image, w, &pixels, size, at.rect.min);
+        let at = px(&take);
+        let size = [at.rect.width() as u32, at.rect.height() as u32];
+        let pixels = sheet_picture(Sheet::All, &facts, size);
+        blit(&mut image, w, &pixels, size, at.rect.min);
+        let path = out.join(format!("{name}.png"));
+        save_png(&path, &over_ground(&image, w, h))?;
+        println!("{}", path.display());
+    }
+    Ok(())
+}
+
 pub(super) fn b1202_overlay_shots(out: &Path) -> anyhow::Result<()> {
     use panels::{Sheet, SocialKey, SocialList, SocialState};
     let hd = vec2(1280.0, 720.0);

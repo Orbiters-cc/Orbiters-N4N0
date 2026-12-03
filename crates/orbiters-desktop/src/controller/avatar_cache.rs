@@ -239,7 +239,7 @@ impl AvatarCache {
                 std::fs::create_dir_all(dir).or_log("a folder could not be made");
                 orbiters_core::write_atomic(&dir.join(file_name(key)), &bytes).or_log("a file could not be written");
                 if self.written % TRIM_EVERY == 0 {
-                    crate::worlds::trim_folder(dir, MOST_FILES, MOST_BYTES);
+                    orbiters_core::trim_folder(dir, MOST_FILES, MOST_BYTES);
                 }
                 self.written += 1;
             }
@@ -344,7 +344,7 @@ mod tests {
             std::fs::write(&f, vec![b' '; 40]).unwrap();
             std::fs::File::options().write(true).open(&f).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000 + n)).unwrap();
         }
-        assert_eq!(crate::worlds::trim_folder(&dir, MOST_FILES, 100), 3);
+        assert_eq!(orbiters_core::trim_folder(&dir, MOST_FILES, 100), 3);
         assert!(dir.join("3.json").exists() && dir.join("4.json").exists() && !dir.join("0.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

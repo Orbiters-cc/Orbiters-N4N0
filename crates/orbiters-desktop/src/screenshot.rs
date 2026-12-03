@@ -359,9 +359,16 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1201-c") {
         return orbit::b1201c_shots(&out);
     }
+    if only.as_deref() == Some("b1201-c5") {
+        return orbit::b1201c5_shots(&out);
+    }
     // Batch 1202: All tools, the fused Social screen, the quick menu's row, Settings' FPS booster (made-up people only).
     if only.as_deref() == Some("b1202-overlay") {
         return orbit::b1202_overlay_shots(&out);
+    }
+    // Batch 1202 round 3: the standalone menu in front of the person, at three page sizes.
+    if only.as_deref() == Some("b1202-r3") {
+        return orbit::b1202_r3_shots(&out);
     }
     if only.as_deref() == Some("worlds-overlay") {
         return worlds_overlay::shots(&out);
@@ -1323,6 +1330,21 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             toasts: vec![],
             pointer: None,
             scroll: 760.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        // Batch 1201 C round 5: the Footprint card with the graphics card and the whole computer (made-up figures; the voice worker holding its models).
+        Scenario {
+            name: "n4n0-footprint-c5",
+            page: Page::Settings,
+            snapshot: footprint_c5(&n4n0_busy),
+            frames: 120,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
             world: None,
             home: None,
             library: None,
@@ -2984,6 +3006,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         }
         if f == 0 {
             app.set_page(sc.page, t);
+            // Round 5: the Footprint card, in Settings' N4N0 group.
+            if sc.name == "n4n0-footprint-c5" {
+                app.open_settings("n4n0.footprint", t);
+            }
             // The Capture tab's scenes: Photos & captures, its capture element open where the tab showed it (REQUEST21 5).
             if let Some(part) = capture_part(sc.name) {
                 app.open_capture(part, t);
@@ -3901,6 +3927,24 @@ impl StandInVrchat {
 }
 
 /// N4N0 on an avatar with its prop and menu, a conversation under way, saved videos and the speech models installed.
+/// Round 5's footprint: Orbiters' processes with the graphics card, the voice worker holding its speech models, the whole computer.
+fn footprint_c5(base: &Snapshot) -> Snapshot {
+    use orbiters_n4n0::status::ProcessUsage;
+    let mut s = base.clone();
+    let row = |name: &str, role: &str, part: bool, memory: f32, cpu: f32, gpu: f32, vram: f32| ProcessUsage { name: name.into(), cpu_percent: cpu, memory_mb: memory, part, role: role.into(), gpu_percent: Some(gpu), gpu_mb: Some(vram) };
+    *s.n4n0.resources = vec![
+        row("Orbiters - N4N0", "orbiters", false, 2140.0, 6.4, 4.0, 310.0),
+        row(orbiters_i18n::tr("Window"), "window", true, 182.0, 2.1, 2.0, 120.0),
+        row(orbiters_i18n::tr("Background service"), "", true, 64.0, 0.8, 0.0, 0.0),
+        row(orbiters_i18n::tr("SteamVR overlay"), "overlay", true, 210.0, 3.0, 2.0, 180.0),
+        row(orbiters_i18n::tr("N4N0's ears"), "voice worker", true, 1650.0, 0.5, 0.0, 10.0),
+        row("VRChat", "vrchat", false, 6840.0, 187.0, 55.0, 5100.0),
+    ];
+    s.n4n0.voice.running = true;
+    s.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), memory_total_mb: Some(32_768.0), memory_used_mb: Some(18_432.0), gpu_percent: Some(61.0), vram_used_mb: Some(9000.0), watched: true, gpu_unavailable: false };
+    s
+}
+
 fn n4n0_snapshot(base: &Snapshot) -> Snapshot {
     use crate::state::{N4n0Confirmation, N4n0Face, N4n0Line, N4n0Who, ProcessUsage};
     let mut s = base.clone();
@@ -3950,13 +3994,13 @@ fn n4n0_snapshot(base: &Snapshot) -> Snapshot {
         },
     ];
     *o.resources = vec![
-        ProcessUsage { name: "Orbiters - N4N0".into(), cpu_percent: 1.6, memory_mb: 179.0, part: false },
-        ProcessUsage { name: orbiters_i18n::tr("Window").into(), cpu_percent: 0.8, memory_mb: 96.0, part: true },
-        ProcessUsage { name: orbiters_i18n::tr("Background service").into(), cpu_percent: 0.4, memory_mb: 31.0, part: true },
-        ProcessUsage { name: orbiters_i18n::tr("SteamVR overlay").into(), cpu_percent: 0.4, memory_mb: 48.0, part: true },
-        ProcessUsage { name: orbiters_i18n::tr("Capture worker").into(), cpu_percent: 0.0, memory_mb: 2.0, part: true },
-        ProcessUsage { name: orbiters_i18n::tr("Helpers").into(), cpu_percent: 0.0, memory_mb: 2.0, part: true },
-        ProcessUsage { name: "VRChat".into(), cpu_percent: 187.0, memory_mb: 6840.0, part: false },
+        ProcessUsage { name: "Orbiters - N4N0".into(), cpu_percent: 1.6, memory_mb: 179.0, part: false, ..Default::default() },
+        ProcessUsage { name: orbiters_i18n::tr("Window").into(), cpu_percent: 0.8, memory_mb: 96.0, part: true, ..Default::default() },
+        ProcessUsage { name: orbiters_i18n::tr("Background service").into(), cpu_percent: 0.4, memory_mb: 31.0, part: true, ..Default::default() },
+        ProcessUsage { name: orbiters_i18n::tr("SteamVR overlay").into(), cpu_percent: 0.4, memory_mb: 48.0, part: true, ..Default::default() },
+        ProcessUsage { name: orbiters_i18n::tr("Capture worker").into(), cpu_percent: 0.0, memory_mb: 2.0, part: true, ..Default::default() },
+        ProcessUsage { name: orbiters_i18n::tr("Helpers").into(), cpu_percent: 0.0, memory_mb: 2.0, part: true, ..Default::default() },
+        ProcessUsage { name: "VRChat".into(), cpu_percent: 187.0, memory_mb: 6840.0, part: false, ..Default::default() },
     ];
     s
 }

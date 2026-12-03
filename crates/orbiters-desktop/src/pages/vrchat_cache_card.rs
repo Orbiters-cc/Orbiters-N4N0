@@ -14,6 +14,7 @@ use crate::parts::quick_clean::{Ask, Choice, State, RECORDINGS};
 use egui::{pos2, vec2, Align2, Id, Rect, Sense, Stroke, Ui};
 use orbiters_i18n::{tr, tr_n};
 use orbiters_ui::icons;
+use orbiters_core::locks::Locked as _;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
 use std::path::PathBuf;
@@ -342,7 +343,7 @@ fn move_dialog(ui: &mut Ui, cx: &mut Cx, tile: Rect) {
     // The system's folder dialog's answer, when it came.
     let picked: Picked = ctx.data_mut(|d| d.get_temp_mut_or_insert_with(picked_id(), || Arc::new(Mutex::new(None))).clone());
     let mut choice: Option<PathBuf> = ctx.data(|d| d.get_temp::<Option<PathBuf>>(choice_id())).flatten();
-    if let Some(Some(path)) = picked.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    if let Some(Some(path)) = picked.locked().take() {
         choice = Some(path);
     }
     let rows = folders.len() as f32 + 1.0;
@@ -382,9 +383,12 @@ fn move_dialog(ui: &mut Ui, cx: &mut Cx, tile: Rect) {
         if pick.show_at(ui, Rect::from_min_size(pos2(inner.left(), y), vec2(pw, 32.0))).clicked() {
             let out = picked.clone();
             let ctx2 = ctx.clone();
+            // Counted as the window's work while its folder dialog is up (`crate::window_rest`).
+            let working = super::Working::begin();
             let _ = std::thread::Builder::new().name("move-pictures-picker".into()).spawn(move || {
+                let _working = working;
                 let path = rfd::FileDialog::new().set_title(tr("Move VRChat's pictures to")).pick_folder();
-                *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+                *out.locked() = Some(path);
                 ctx2.request_repaint();
             });
         }

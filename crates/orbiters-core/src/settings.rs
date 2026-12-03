@@ -14,6 +14,16 @@ pub struct BoosterSettings {
     pub avatars_told: bool,
 }
 
+/// What Home's Quick clean cleans (batch 1201 C round 6): the rows ticked (by their ids), and of the 3D captures' recordings only
+/// those of captures older than `age_days` (0: any age).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuickCleanChoice {
+    #[serde(default)]
+    pub ticked: Vec<String>,
+    #[serde(default)]
+    pub age_days: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -101,6 +111,9 @@ pub struct Settings {
     /// The window's side shows VRChat's status unfolded, with all the status page gives (batch 1201 C round 4): kept between starts.
     #[serde(default)]
     pub status_details_open: bool,
+    /// What Quick clean ticks (batch 1201 C round 6): none until the person chooses (then its rows ticked by default).
+    #[serde(default)]
+    pub quick_clean_choice: Option<QuickCleanChoice>,
     /// Windows' default sound output and input while SteamVR runs (`docs/vr-audio-devices.md`).
     pub vr_audio: VrAudioSettings,
     /// What this person turned on among the experimental features. A feature here only ever narrows what the server
@@ -1093,6 +1106,7 @@ impl Default for Settings {
             photos_layout: GalleryLayout::default(),
             picture_folders: Vec::new(),
             status_details_open: false,
+            quick_clean_choice: None,
             vr_audio: VrAudioSettings::default(),
             experimental: ExperimentalSettings::default(),
             translate: TranslateSettings::default(),

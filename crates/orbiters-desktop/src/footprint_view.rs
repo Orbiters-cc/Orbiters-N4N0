@@ -23,9 +23,35 @@ pub struct Row {
     pub cpu: String,
     pub gpu: String,
     pub vram: String,
+    /// Shared GPU memory.
+    pub shared: String,
 }
 
-pub const SPEECH_LOADED: &str = mark("speech models loaded");
+/// The two models that turn 400 MB into 1-3 GB (batch 1202's footprint report), said from what is measured: the voice
+/// worker holding about 700 MB is its speech model; the SteamVR overlay or the panels beside VRChat's menus holding over
+/// 600 MB while live translation runs on this computer is the translation model (956 MB). When the speech model is let go
+/// (five idle minutes, `orbiters-voice`) is the worker's own: it does not say, so no countdown is shown.
+pub const SPEECH_LOADED: &str = mark("speech model in memory (it is let go after five idle minutes)");
+pub const SPEECH_UNLOADED: &str = mark("speech model not loaded: it loads for the next sentence");
+pub const TRANSLATION_LOADED: &str = mark("live translation: its model is in memory");
+pub const TRANSLATION_ON: &str = mark("live translation on");
+/// What a process holds when its model is in it, MB.
+const SPEECH_MODEL_MB: f32 = 300.0;
+const TRANSLATION_MODEL_MB: f32 = 600.0;
+
+/// What a row holds that explains its size, when it can be said.
+fn note_of(p: &orbiters_n4n0::status::ProcessUsage, snap: &Snapshot) -> Option<String> {
+    let t = &snap.settings.translate;
+    match p.role.as_str() {
+        "voice worker" if p.memory_mb >= SPEECH_MODEL_MB => Some(tr(SPEECH_LOADED).to_string()), // i18n: not shown (a process's role)
+        "voice worker" if snap.n4n0.voice.running => Some(tr(SPEECH_UNLOADED).to_string()), // i18n: not shown (a process's role)
+        "overlay" | "orbit-desktop" if t.enabled => { // i18n: not shown (processes' roles)
+            let local = t.provider == orbiters_core::settings::TranslateProvider::ThisComputer;
+            Some(tr(if local && p.memory_mb >= TRANSLATION_MODEL_MB { TRANSLATION_LOADED } else { TRANSLATION_ON }).to_string())
+        }
+        _ => None,
+    }
+}
 /// What a cell says when that number cannot be given.
 pub const NONE: &str = "—";
 
@@ -54,18 +80,18 @@ pub fn cpu(percent: f32, cores: f32) -> String {
 /// The rows of `snap`'s footprint.
 pub fn rows(snap: &Snapshot) -> Vec<Row> {
     let n = cores();
-    let voice = snap.n4n0.voice.running;
     snap.n4n0
         .resources
         .iter()
         .map(|p| Row {
             name: p.name.clone(),
-            note: (p.role == "voice worker" && voice).then(|| tr(SPEECH_LOADED).to_string()), // i18n: not shown (a process's role, as children::start names it)
+            note: note_of(p, snap),
             part: p.part,
             ram: mb(p.memory_mb),
             cpu: cpu(p.cpu_percent, n),
             gpu: p.gpu_percent.map_or_else(|| NONE.to_string(), |g| format!("{g:.0} %")),
             vram: p.gpu_mb.map_or_else(|| NONE.to_string(), mb),
+            shared: p.gpu_shared_mb.map_or_else(|| NONE.to_string(), mb),
         })
         .collect()
 }
@@ -142,10 +168,33 @@ mod tests {
         let rows = rows(&snap);
         assert_eq!(rows[0].note, None);
         assert_eq!(rows[0].gpu, NONE);
-        assert_eq!(rows[1].note.as_deref(), Some("speech models loaded"));
+        assert_eq!(rows[1].note.as_deref(), Some("speech model in memory (it is let go after five idle minutes)"));
         assert_eq!((rows[1].ram.as_str(), rows[1].gpu.as_str(), rows[1].vram.as_str()), ("1.0 GB", "1 %", "12 MB"));
         assert_eq!(machine(&snap), None);
         snap.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), memory_total_mb: Some(32_768.0), memory_used_mb: Some(18_432.0), gpu_percent: Some(61.0), vram_used_mb: Some(9000.0), watched: true, gpu_unavailable: false };
         assert_eq!(machine(&snap).as_deref(), Some("CPU 23 % of 16 cores · RAM 18.0 GB of 32.0 GB · GPU 61 % · GPU memory 8.8 GB"));
+    }
+
+    /// Round 7: the voice worker's row says whether its speech model is in memory, from what it holds; the overlay's row says
+    /// live translation, and its model only when it runs on this computer and the process holds it.
+    #[test]
+    fn the_two_models_are_named_from_what_is_measured() {
+        use orbiters_n4n0::status::ProcessUsage;
+        let mut snap = Snapshot::new(Default::default());
+        let row = |role: &str, memory_mb: f32| ProcessUsage { name: role.into(), memory_mb, part: true, role: role.into(), ..Default::default() };
+        *snap.n4n0.resources = vec![row("voice worker", 720.0), row("overlay", 1400.0), row("orbit-desktop", 200.0), row("window", 900.0)];
+        let notes = |snap: &Snapshot| rows(snap).into_iter().map(|r| r.note).collect::<Vec<_>>();
+        assert_eq!(notes(&snap), [Some("speech model in memory (it is let go after five idle minutes)".to_string()), None, None, None], "translation off");
+        snap.settings.translate.enabled = true;
+        snap.settings.translate.provider = orbiters_core::settings::TranslateProvider::ThisComputer;
+        assert_eq!(notes(&snap)[1..], [Some("live translation: its model is in memory".to_string()), Some("live translation on".into()), None]);
+        snap.settings.translate.provider = orbiters_core::settings::TranslateProvider::Orbiters;
+        assert_eq!(notes(&snap)[1].as_deref(), Some("live translation on"), "Orbiters' service holds no model here");
+        *snap.n4n0.resources = vec![row("voice worker", 40.0)];
+        assert_eq!(notes(&snap), [None], "the worker not running and small: nothing to say");
+        snap.n4n0.voice.running = true;
+        assert_eq!(notes(&snap), [Some("speech model not loaded: it loads for the next sentence".to_string())]);
+        *snap.n4n0.resources = vec![ProcessUsage { gpu_shared_mb: Some(64.0), ..row("window", 300.0) }];
+        assert_eq!(rows(&snap)[0].shared, "64 MB");
     }
 }

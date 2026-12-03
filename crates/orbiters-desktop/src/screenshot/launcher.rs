@@ -245,12 +245,19 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         let mut quick = closed.clone();
         quick.quick_clean = quick_clean_sample();
         quick.settings.picture_folders = vec!["D:/Pictures/VRChat archive".into(), "E:/Backups/VRChat".into()];
+        let mut chosen = quick.clone();
+        chosen.settings.quick_clean_choice = Some(orbiters_core::settings::QuickCleanChoice { ticked: vec!["vrchat-downloads".into(), "recordings".into(), "avatar-search".into(), "old-logs".into()], age_days: 30 });
+        let after = quick_clean_after(&quick);
         for (name, snapshot, pointer, scroll) in [
             ("launcher-b1201c4-status-folded", closed.clone(), None, 0.0),
             ("launcher-b1201c4-status-unfolded", unfolded, None, 0.0),
             ("launcher-b1201c4-home", quick.clone(), Some(pos2(560.0, 520.0)), 3000.0),
             ("launcher-b1201c4-clean-dialog", quick.clone(), Some(pos2(560.0, 520.0)), 3000.0),
-            ("launcher-b1201c4-move-dialog", quick, Some(pos2(560.0, 520.0)), 3000.0),
+            ("launcher-b1201c4-move-dialog", quick.clone(), Some(pos2(560.0, 520.0)), 3000.0),
+            // Round 6: the checklist as it opens (the defaults), with the captures shown and a choice made, and after a clean.
+            ("launcher-b1201c6-clean", quick.clone(), Some(pos2(560.0, 520.0)), 3000.0),
+            ("launcher-b1201c6-clean-open", chosen, Some(pos2(560.0, 520.0)), 3000.0),
+            ("launcher-b1201c6-clean-after", after, Some(pos2(560.0, 520.0)), 3000.0),
         ] {
             scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
         }
@@ -762,26 +769,44 @@ pub(super) fn status_live() -> crate::controller::vrchat_service::Status {
     s
 }
 
-/// Quick clean measured (made up): VRChat's worlds and avatars, three reconstructed captures, one kept.
+/// Quick clean measured (made up): VRChat's three parts, three reconstructed captures (one kept) of different ages, Orbiters'
+/// own caches.
 fn quick_clean_sample() -> crate::parts::quick_clean::Status {
+    use crate::controller::quick_clean::rows_of;
+    use crate::controller::vrchat_cache::Kind;
     use crate::parts::quick_clean::{Capture, State, Status};
-    let c = |title: &str, gb: f64, kept| Capture { dir: format!("C:/Orbiters/Sessions/{title}").into(), title: title.into(), bytes: (gb * 1e9) as u64, kept };
-    Status {
-        state: State::Measured,
-        cache_bytes: 29_100_000_000,
-        cache_plan: 1,
-        captures: vec![c("Sunset Cove", 1.8, false), c("Midnight Rooftop", 2.4, false), c("Quiet Café", 0.9, true)],
-        vrchat_running: false,
-        said: None,
-        cleaned: false,
-        parts: vec![crate::parts::quick_clean::Part {
-            id: crate::controller::cleanable::AVATAR_SEARCH_ID.into(),
-            title: crate::controller::cleanable::AVATAR_SEARCH.into(),
-            bytes: 212_000_000,
-            busy: false,
-            said: None,
-        }],
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let c = |title: &str, gb: f64, kept, days: i64| Capture { dir: format!("C:/Orbiters/Sessions/{title}").into(), title: title.into(), bytes: (gb * 1e9) as u64, kept, made_at: now - days * 86_400 };
+    let captures = vec![c("Sunset Cove", 1.8, false, 41), c("Midnight Rooftop", 2.4, false, 9), c("Quiet Café", 0.9, true, 2)];
+    let sizes = [212_000_000u64, 380_000_000, 96_000_000, 1_400_000_000, 31_000_000];
+    let parts: Vec<(&str, &str, &str, u64)> = crate::controller::cleanable::PARTS.iter().zip(sizes).map(|(p, b)| (p.id(), p.title(), p.cost(), b)).collect();
+    let rows = rows_of(Some(&[(Kind::WorldsAndAvatars, 27_100_000_000), (Kind::Pictures, 640_000_000), (Kind::Web, 120_000_000)]), &captures, &parts);
+    Status { state: State::Measured, cache_plan: 1, rows, captures, vrchat_running: false, said: None, cleaned: false }
+}
+
+/// The same after a clean while VRChat ran: its rows left and saying why, the recordings and a cache freed.
+fn quick_clean_after(base: &crate::state::Snapshot) -> crate::state::Snapshot {
+    use crate::parts::quick_clean::Outcome;
+    let mut s = base.clone();
+    let q = &mut s.quick_clean;
+    q.vrchat_running = true;
+    let said = |id: &str, freed: u64, said: &str, whole: bool| (id.to_string(), Outcome { freed, said: said.into(), whole });
+    let outcomes = [
+        said("vrchat-downloads", 0, orbiters_i18n::tr(crate::controller::quick_clean::RUNNING), false),
+        said("recordings", 4_200_000_000, "3.9 GB freed.", true),
+        said("old-logs", 31_000_000, "30 MB freed.", true),
+    ];
+    for row in &mut q.rows {
+        row.outcome = outcomes.iter().find(|(id, _)| *id == row.id).map(|(_, o)| o.clone());
+        if row.id == "recordings" || row.id == "old-logs" {
+            row.bytes = 0;
+        }
     }
+    q.said = Some("3.9 GB freed in all; some rows left things as they were.".into());
+    // The freed captures' recordings are gone: only the kept one is left to choose.
+    q.captures.retain(|c| c.kept);
+    s.settings.quick_clean_choice = Some(orbiters_core::settings::QuickCleanChoice { ticked: vec!["vrchat-downloads".into(), "recordings".into(), "old-logs".into()], age_days: 0 });
+    s
 }
 
 /// The list of `name`, signed in, with three alerts on its first friends (batch 1201 C round 3).
@@ -1137,6 +1162,12 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
         app.home_mut().open_all_tools();
     }
     // Round 4: Home's Free space dialogs.
+    if f == 85 && name.starts_with("launcher-b1201c6-clean") {
+        crate::pages::vrchat_cache_card::open(ctx, false);
+        if name == "launcher-b1201c6-clean-open" {
+            crate::pages::vrchat_cache_card::show_captures(ctx);
+        }
+    }
     if f == 85 && name == "launcher-b1201c4-clean-dialog" {
         crate::pages::vrchat_cache_card::open(ctx, false);
     }

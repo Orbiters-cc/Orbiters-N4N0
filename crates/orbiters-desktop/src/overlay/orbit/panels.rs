@@ -463,6 +463,8 @@ pub enum Pick {
     Sound(bool),
     /// The next place in the language picker, or the one before.
     Language(bool),
+    /// The page's size (All tools and the other pages), a step larger or smaller, where it shows (batch 1202 round 3).
+    PageSize(bool),
     /// Your voice in recordings, on or off.
     VoiceOn(bool),
     /// The next microphone for that, or the one before; and for N4N0.
@@ -927,6 +929,8 @@ pub struct Facts {
     pub can_call: bool,
     /// Calls are not open to this Orbiters account (N4N0 calls): Call stays on All tools, greyed out, "Coming soon".
     pub calls_soon: bool,
+    /// The worn avatar's N4N0 has its mirror (batch 1202 round 3: out of N4N0's play-space menu, into All tools).
+    pub can_mirror: bool,
     pub can_states: bool,
     pub can_light: bool,
     /// In VR, a close on the sheet and the wing.
@@ -1234,6 +1238,7 @@ pub enum Look {
     /// The sound device chosen for VR.
     SoundName,
     LanguageName,
+    PageSizeName,
     /// The language Translation writes in.
     TranslateTarget,
     /// A colour to choose, one of [`SWATCHES`], and the bar of all of them.
@@ -1529,6 +1534,10 @@ fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
     }
     if facts.can_light {
         small.push((Action::Page(Target::Light), icons::LIGHTBULB, tr_ctx("lamp", "Light")));
+    }
+    // The mirror, which only N4N0's play-space menu had (batch 1202 round 3: that menu is no longer opened), where the avatar has it.
+    if facts.can_mirror && !facts.desktop {
+        small.push((Action::Page(Target::Mirror), icons::FLIP_HORIZONTAL, tr("Mirror")));
     }
     if !facts.desktop {
         small.push((Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk")));
@@ -5052,6 +5061,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::BoosterCell(level) => draw_booster_cell(p, rect, level, facts, hovered, pressed),
         Look::SoundName => draw_stepper_name(p, rect, icons::SPEAKER_HIGH, sound_name(facts)),
         Look::LanguageName => draw_stepper_name(p, rect, icons::GLOBE, &language_name(facts)),
+        Look::PageSizeName => draw_stepper_name(p, rect, icons::ARROWS_OUT, &format!("{:.0} %", facts.orbit.page_size(facts.desktop) * 100.0)), // i18n: not shown (a number)
         Look::TranslateTarget => draw_target(p, rect, facts),
         Look::Swatch(i) => {
             COLOURS.with(|l| l.borrow_mut().push(rect));
@@ -7258,7 +7268,8 @@ mod tests {
                 if item.action == Action::Idle {
                     continue;
                 }
-                let side = item.rect.width().min(item.rect.height());
+                // At the smallest page size in Settings (batch 1202 round 3): the page's targets shrink with it, the rest do not.
+                let side = item.rect.width().min(item.rect.height()) * orbiters_core::settings::OrbitSettings::PAGE_SIZES_VR[0];
                 if side < smallest.0 {
                     smallest = (side, format!("{:?}", item.look));
                 }

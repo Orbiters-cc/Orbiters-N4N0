@@ -2122,6 +2122,12 @@ fn orbit_settings(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core:
     widgets::field(ui, tr("Around the Quick Menu"), Some(tr(registry::AROUND_QUICK_MENU)), 48.0, |ui| {
         apply |= widgets::toggle(ui, "orbit-quick-menu", &mut orbit.quick_menu);
     });
+    // The page's size (batch 1202 round 3, Enzo: "Make the all tools menu scalable with a setting in the settings page"), around VRChat's window.
+    widgets::separator(ui);
+    let pages = [SegOption::new(0.8f32, "80 %"), SegOption::new(0.9f32, "90 %"), SegOption::new(1.0f32, "100 %")]; // i18n: not shown (numbers)
+    widgets::field(ui, tr(registry::PAGE_SIZE_DESKTOP), Some(tr(registry::PAGE_SIZE_DESKTOP_WHY)), 300.0, |ui| {
+        apply |= widgets::segmented(ui, "orbit-page-size-desktop", &mut orbit.page_size_desktop, &pages, true);
+    });
     if cfg!(target_os = "macos") {
         use orbiters_core::settings::{OrbitSettings, WheelPick};
         widgets::separator(ui);
@@ -2334,6 +2340,11 @@ fn orbit_headset(ui: &mut egui::Ui, orbit: &mut orbiters_core::settings::OrbitSe
     let sizes = [SegOption::new(0.8f32, tr("Smaller")), SegOption::new(1.0f32, tr("As measured")), SegOption::new(1.25f32, tr("Larger"))];
     widgets::field(ui, tr("Panels' size in VR"), Some(tr("If they sit too near or too far from VRChat's menu in your headset.")), 300.0, |ui| {
         *apply |= widgets::segmented(ui, "orbit-vr-size", &mut orbit.vr_size, &sizes, true);
+    });
+    widgets::separator(ui);
+    let pages = [SegOption::new(1.0f32, "100 %"), SegOption::new(1.15f32, "115 %"), SegOption::new(1.3f32, "130 %")]; // i18n: not shown (numbers)
+    widgets::field(ui, tr(registry::PAGE_SIZE_VR), Some(tr(registry::PAGE_SIZE_VR_WHY)), 300.0, |ui| {
+        *apply |= widgets::segmented(ui, "orbit-page-size-vr", &mut orbit.page_size_vr, &pages, true);
     });
     widgets::separator(ui);
     use orbiters_core::settings::VrMotion;

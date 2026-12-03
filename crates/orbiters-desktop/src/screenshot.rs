@@ -363,6 +363,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1202-overlay") {
         return orbit::b1202_overlay_shots(&out);
     }
+    // Batch 1202 round 3: the standalone menu in front of the person, at three page sizes.
+    if only.as_deref() == Some("b1202-r3") {
+        return orbit::b1202_r3_shots(&out);
+    }
     if only.as_deref() == Some("worlds-overlay") {
         return worlds_overlay::shots(&out);
     }

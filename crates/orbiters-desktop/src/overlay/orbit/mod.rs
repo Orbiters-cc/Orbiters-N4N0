@@ -34,6 +34,7 @@ pub mod qm_buttons;
 mod page_painter;
 pub mod retro;
 pub mod sheet_view;
+pub mod standalone;
 pub mod vr;
 pub mod zones;
 
@@ -3019,6 +3020,7 @@ impl Panels {
             drop_why: panels::DropWhy::of_status(menu.can_drop, &snap.n4n0),
             playing_link_copied: menu.media.as_ref().and_then(|m| m.video.as_deref()).is_some_and(|v| menu.copied.as_deref() == Some(v)),
             can_light: menu.light.is_some(),
+            can_mirror: menu.pages.mirror(),
             vr_close: self.sharp > 1.0,
             mac: self.mac,
             mac_camera: self.mac && snap.launcher.camera,
@@ -3651,6 +3653,11 @@ impl Panels {
         let colour = |c: [u8; 3]| if retro { serde_json::json!({ "orbit": { "retro_color": c } }) } else { serde_json::json!({ "orbit": { "accent": c, "accent_own": true } }) };
         let patch = match pick {
             panels::Pick::Layout(layout) => serde_json::json!({ "orbit": { "layout": layout } }),
+            // Where it shows: around VRChat's window, or in the headset (each kept apart).
+            panels::Pick::PageSize(up) => {
+                let size = snap.settings.orbit.page_size_step(self.facts.desktop, up);
+                if self.facts.desktop { serde_json::json!({ "orbit": { "page_size_desktop": size } }) } else { serde_json::json!({ "orbit": { "page_size_vr": size } }) }
+            }
             panels::Pick::Motion(motion) => serde_json::json!({ "orbit": { "vr_motion": motion } }),
             panels::Pick::Theme(theme) => serde_json::json!({ "orbit": { "theme": theme } }),
             panels::Pick::Pictures(keep) => serde_json::json!({ "orbit": { "retro_pictures": keep } }),
@@ -5595,6 +5602,13 @@ impl Panels {
         (self.facts.gallery_scroll, self.gallery_to) = (next, next);
         self.social_talk_max = talk_max(&self.facts);
         self.dirty_takeover();
+    }
+
+    /// The standalone menu's first page (batch 1202 round 3): All tools, unless a page is up already.
+    pub fn open_all_tools(&mut self, snap: &Snapshot) {
+        if self.facts.sheet.is_none() {
+            self.open_sheet(Sheet::All, mark("All tools"), snap);
+        }
     }
 
     /// N4N0's conversation shows in Social: the old Ask page, merged into it (batch 1202).

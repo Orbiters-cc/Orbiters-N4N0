@@ -224,8 +224,8 @@ impl Controller {
     /// A press of the Social tab or window.
     pub fn social_command(self: &super::Shared, command: Command) {
         match command {
-            Command::ReportsOpen => self.social_reports_open(),
-            Command::Report { report } => self.social_report(report),
+            Command::ReportsOpen { epoch } => self.social_reports_open(epoch),
+            Command::Report { report, epoch } => self.social_report(report, epoch),
             Command::CloseHistory => {
                 self.update(|s| {
                     let mut status = (*s.social).clone();
@@ -294,7 +294,7 @@ impl Controller {
 
     /// Whether Orbiters takes reports of messages from this member, asked at most every [`REPORTS_EVERY`] (the Social tab and
     /// N4N0's chat ask when they show). Unknown (no answer): Report stays hidden.
-    fn social_reports_open(self: &super::Shared) {
+    fn social_reports_open(self: &super::Shared, epoch: u64) {
         {
             let mut rt = self.social.locked();
             if rt.reports_checked.is_some_and(|t| t.elapsed() < REPORTS_EVERY) {
@@ -302,7 +302,10 @@ impl Controller {
             }
             rt.reports_checked = Some(Instant::now());
         }
-        let Some((api, token)) = self.account_api() else {
+        // As the member the surface showed (a reading: their credential taken now, the answer kept only while they are
+        // the one signed in).
+        let Some((api, token)) = self.n4n0.acting(epoch).and_then(|acting| acting.account()) else {
+            self.social.locked().reports_checked = None;
             self.update(|s| {
                 let mut status = (*s.social).clone();
                 status.reports_open = None;
@@ -321,6 +324,11 @@ impl Controller {
                 },
             };
             let Some(ctl) = weak.upgrade() else { return };
+            // Another member meanwhile: this answer is not theirs.
+            if ctl.identity_epoch() != epoch {
+                ctl.social.locked().reports_checked = None;
+                return;
+            }
             if open.is_none() {
                 ctl.social.locked().reports_checked = None;
             }
@@ -333,20 +341,32 @@ impl Controller {
     }
 
     /// Sends a report the person confirmed; its bubble shows Sending, then Sent (or Already sent, or why not).
-    fn social_report(self: &super::Shared, report: crate::parts::social::MessageReport) {
+    fn social_report(self: &super::Shared, report: crate::parts::social::MessageReport, epoch: u64) {
         use crate::parts::social::ReportState;
         if report.reason.is_empty() || report.from.is_empty() || matches!(self.view().social.reports.get(&report.key), Some(ReportState::Sending)) {
             return;
         }
-        let Some((api, token)) = self.account_api() else {
+        // Only as the member the surface showed, and while they are signed in (checked again as it is sent).
+        if self.n4n0.acting(epoch).and_then(|acting| acting.account()).is_none() {
             self.social_report_state(&report.key, Some(ReportState::Failed(orbiters_i18n::tr("Sign in to Orbiters to report a message.").to_string())));
             return;
-        };
+        }
         self.social_report_state(&report.key, Some(ReportState::Sending));
         let weak = std::sync::Arc::downgrade(self);
         let _ = std::thread::Builder::new().name("social-report".into()).spawn(move || {
+            let Some(ctl) = weak.upgrade() else { return };
+            // Sent while the member of `epoch` is the one signed in, held for the send (a handover waits for it).
+            let n4n0 = ctl.n4n0.clone();
+            let acting = n4n0.acting(epoch);
+            let Some((api, token)) = acting.as_ref().and_then(|a| a.account()) else {
+                drop(acting);
+                ctl.social_report_state(&report.key, Some(ReportState::Failed(orbiters_i18n::tr("That was for the Orbiters account signed in before: nothing was done.").to_string())));
+                return;
+            };
+            drop(ctl);
             let body = report_body(&report);
             let answer = api.agent().post(&api.url("n4n0/message-reports")).header("Authorization", &format!("Bearer {token}")).send_json(&body);
+            drop(acting);
             let state = match answer.map_err(anyhow::Error::from).and_then(orbiters_core::account::Api::json::<serde_json::Value>) {
                 Ok(v) if v["duplicate"] == serde_json::json!(true) => ReportState::AlreadySent,
                 Ok(_) => ReportState::Sent,

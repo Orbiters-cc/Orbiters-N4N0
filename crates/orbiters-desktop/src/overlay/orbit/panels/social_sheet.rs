@@ -129,8 +129,8 @@ pub struct ReportView {
 
 /// The message a selection names, as `pages::message_actions` reports and copies it: a friend's entry (the 80 newest shown),
 /// or an N4N0 line. `None` for what cannot be (a friend alert, a line gone).
-pub fn message_of(snap: &Snapshot, open: SocialKey, sel: SocialSel) -> Option<crate::pages::message_actions::Message> {
-    use crate::pages::message_actions::{answer_id, Message};
+pub fn message_of(snap: &Snapshot, open: SocialKey, sel: SocialSel) -> Option<crate::parts::social::Message> {
+    use crate::parts::social::{answer_id, Message};
     use crate::parts::social::{Party, ReportKind, ReportLine};
     match (open, sel) {
         (SocialKey::Person(k), SocialSel::Line(i)) => {
@@ -550,14 +550,14 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
         }
     }
     if f.open == SocialKey::N4n0 {
-        f.answer_acks = snap.n4n0.lines.iter().map(|l| ack_of(snap, &crate::pages::message_actions::answer_id(l.at_ms))).collect();
+        f.answer_acks = snap.n4n0.lines.iter().map(|l| ack_of(snap, &crate::parts::social::answer_id(l.at_ms))).collect();
     }
     f.copied = state.copied_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(1600));
     if let Some(m) = state.selected.and_then(|sel| message_of(snap, state.open, sel)) {
         f.selected = state.selected;
-        f.can_report = crate::pages::message_actions::can_report(snap, &m);
+        f.can_report = crate::parts::social::can_report(snap, &m);
         if let (Some((reason, include)), true) = (state.report, f.can_report) {
-            let reasons = crate::pages::message_actions::reasons(m.kind);
+            let reasons = crate::parts::social::reasons(m.kind);
             f.report = Some(ReportView {
                 text: if m.kind == crate::parts::social::ReportKind::Boop && m.text.is_empty() { tr("A boop").to_string() } else { m.text.clone() },
                 from_name: m.from_name.clone(),
@@ -1788,7 +1788,7 @@ mod tests {
         // The report: the window's reasons, Send only with one picked, Include only with messages around.
         let f = of(&s, &SocialState { open: key, selected: Some(SocialSel::Line(0)), report: Some((None, false)), ..Default::default() });
         let view = f.social.report.clone().expect("the report");
-        assert_eq!(view.reasons, crate::pages::message_actions::reasons(ReportKind::Request));
+        assert_eq!(view.reasons, crate::parts::social::reasons(ReportKind::Request));
         assert!(view.vrchat);
         let laid = items(&f);
         assert!(laid.iter().any(|i| i.look == Look::SocialReportButton(true) && i.action == Action::Idle), "no reason yet");
@@ -1796,7 +1796,7 @@ mod tests {
         assert!(!laid.iter().any(|i| i.look == Look::SocialField), "the report takes the composer's place");
         let f = of(&s, &SocialState { open: key, selected: Some(SocialSel::Line(0)), report: Some((Some(1), true)), ..Default::default() });
         assert!(items(&f).iter().any(|i| i.action == Action::SocialReportSend));
-        let sent = crate::pages::message_actions::confirmed(&m, view.reasons[1].0, "", true);
+        let sent = crate::parts::social::confirmed(&m, view.reasons[1].0, "", true);
         assert_eq!((sent.reason.as_str(), sent.context.len()), (view.reasons[1].0, 1));
         // Reported: said under the bubble, and not offered again.
         social.reports.insert("not_0".into(), ReportState::Sent);

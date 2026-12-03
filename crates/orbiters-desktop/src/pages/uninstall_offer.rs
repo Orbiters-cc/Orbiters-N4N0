@@ -116,7 +116,7 @@ pub fn row(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, offer: &mut Option<Offer>) {
     #[cfg(windows)]
     {
         // Tests and the screenshots show the row of an installed app.
-        let installed = cfg!(test) || crate::harness::screenshot_library().is_some() || uninstaller().is_some();
+        let installed = cfg!(test) || crate::developer_run::screenshot_library().is_some() || uninstaller().is_some();
         let note = if installed {
             tr(ABOUT)
         } else {

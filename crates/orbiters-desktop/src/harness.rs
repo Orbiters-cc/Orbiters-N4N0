@@ -12,11 +12,8 @@ pub const PRIVATE: &[&str] = &[
 
 /// Screenshot inputs are captured before private roots replace the platform paths. Keep documents private for
 /// everything else; only the screenshot Settings receive these two large read-in-place libraries.
-static SCREENSHOT_LIBRARY: std::sync::OnceLock<(std::path::PathBuf, std::path::PathBuf)> = std::sync::OnceLock::new();
-
-pub fn screenshot_library() -> Option<&'static (std::path::PathBuf, std::path::PathBuf)> {
-    SCREENSHOT_LIBRARY.get()
-}
+/// (Kept in `developer_run`, below the pages that also read it: layers.rs.)
+pub use crate::developer_run::screenshot_library;
 
 /// `--screenshot <out> --real-data`: the scenes that show the person's own captures, pictures and VRChat's folders
 /// read them in place (and copy the small settings and caches into the private folders). Off by default: a run then
@@ -67,7 +64,7 @@ pub fn prepare(args: &[String]) -> anyhow::Result<Option<Scratch>> {
             (None, true) => (orbiters_core::paths::default_sessions_dir(), orbiters_core::paths::default_raw_captures_dir()),
             (None, false) => (scratch.path.join("documents/Sessions"), scratch.path.join("documents/Raw captures")),
         };
-        SCREENSHOT_LIBRARY.set(library).map_err(|_| anyhow::anyhow!("screenshot inputs were given already"))?;
+        anyhow::ensure!(crate::developer_run::set_screenshot_library(library), "screenshot inputs were given already"); // i18n: not shown (a developer's command line)
         // The person's settings folder, caches and Unity data are copied in only with `--real-data`.
         if seed.is_some() || real {
             seed_screenshot(seed.as_deref().map(Path::new), &scratch.path)?;

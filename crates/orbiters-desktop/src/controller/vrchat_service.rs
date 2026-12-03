@@ -6,6 +6,16 @@
 //! under way. It is read only while a window or the overlay shows (`Controller::shown`), every [`EVERY`], sooner while
 //! something is wrong, with the app's own name as its User-Agent. The incidents' names are VRChat's own English words,
 //! shown as they are beside ours.
+//!
+//! Round 5 (Enzo: "The graphs don't seem to load … or it takes way too much time. On VRCNext it's instant"): the graphs were
+//! read only with the summary, every five minutes, and only when the details were already unfolded at that moment, so an
+//! unfold showed "reading…" for up to five minutes; a read while folded dropped them. Measured live on 2026-12-02: the summary
+//! answers in 0.13 s, each graph (VRChat's own CloudFront, 25 to 50 kB) in 0.39 s. VRCNext (its public source, AppShell.cs)
+//! reads the summary and then the four graphs one after the other when its panel opens, 15 s timeouts, nothing kept. Now:
+//! the summary and the four graphs are read at once ([`read_all`]), each shown as soon as it came; they are read whenever a
+//! window or the overlay shows (so unfolding finds them), again at an unfold when older than [`FRESH`], and kept on disk
+//! ([`CACHE_FILE`]): the last copy shows at once at start, marked with its time while it is read again. Each graph says
+//! when it is being read or could not be, with a Retry.
 
 use super::{Controller, Shared};
 use orbiters_core::app_log::OrLog as _;
@@ -24,6 +34,13 @@ const SUMMARY: &str = "https://status.vrchat.com/api/v2/summary.json";
 const EVERY: Duration = Duration::from_secs(300);
 const EVERY_TROUBLED: Duration = Duration::from_secs(90);
 const AFTER_FAILURE: Duration = Duration::from_secs(120);
+
+/// How long a read stays fresh: an unfold within it asks nothing (the graphs have a point a minute).
+const FRESH: i64 = 60;
+/// The last read on disk, in the app's cache folder: shown at once at start and at an unfold.
+pub const CACHE_FILE: &str = "vrchat-status.json";
+/// The oldest copy still shown (its time said) rather than nothing.
+const KEPT: i64 = 24 * 3600;
 
 /// The status page's summary read: its overall state, made worse by an incident or a maintenance under way that the
 /// indicator does not count yet (the page can lag its own incidents by a minute); None when it is not a summary.
@@ -125,16 +142,47 @@ fn details_of(value: &serde_json::Value) -> Details {
     events.extend(list("scheduled_maintenances").iter().filter(|m| matches!(text(m, "status").as_str(), "scheduled" | "in_progress" | "verifying")).map(|m| event(m, true)));
     events.retain(|e| !e.name.is_empty());
     events.truncate(6);
-    Details { services: services.into_iter().map(|s| s.1).collect(), events, metrics: Vec::new(), read_at: 0 }
+    Details { services: services.into_iter().map(|s| s.1).collect(), events, ..Default::default() }
 }
 
-/// A series of the status page's ([time, value] pairs, a day at one a minute) made `points` long (averages), and its last value.
-pub fn series(json: &str, points: usize) -> Option<(Vec<f32>, f64)> {
-    let pairs: Vec<(f64, f64)> = serde_json::from_str::<Vec<(f64, f64)>>(json).ok()?;
-    let last = pairs.last()?.1;
-    let per = pairs.len().div_ceil(points.max(1)).max(1);
-    let out = pairs.chunks(per).map(|c| (c.iter().map(|p| p.1).sum::<f64>() / c.len() as f64) as f32).collect();
-    Some((out, last))
+/// The day the graphs cover, and how many steps (half an hour each).
+pub const DAY: i64 = 24 * 3600;
+pub const STEPS: usize = 48;
+
+/// A graph read: its steps' averages, when the first starts, its latest value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Series {
+    pub points: Vec<Option<f32>>,
+    pub start: i64,
+    pub last: f64,
+}
+
+/// A series of the status page's ([time, value] pairs, one a minute; a value may be null) on the half-hour grid that ends
+/// with `end`'s half hour: `steps` averages over the day before it, none where no sample fell (a gap, not a zero). Every
+/// graph read at the same time gets the same grid, so their times line up whatever their own first and last minutes.
+pub fn series(json: &str, end: i64, steps: usize) -> Option<Series> {
+    let pairs: Vec<(f64, Option<f64>)> = serde_json::from_str(json).ok()?;
+    let steps = steps.max(1);
+    let step = DAY / steps as i64;
+    let grid_end = (end.div_euclid(step) + 1) * step;
+    let start = grid_end - DAY;
+    let mut sums = vec![(0.0f64, 0u32); steps];
+    let mut last: Option<(f64, f64)> = None;
+    for (t, v) in pairs {
+        let Some(v) = v.filter(|v| v.is_finite()) else { continue };
+        if last.is_none_or(|(at, _)| t >= at) {
+            last = Some((t, v));
+        }
+        let t = t as i64;
+        if t < start || t >= grid_end {
+            continue;
+        }
+        let i = ((t - start) / step) as usize;
+        sums[i].0 += v;
+        sums[i].1 += 1;
+    }
+    let points = sums.iter().map(|(sum, n)| (*n > 0).then(|| (*sum / *n as f64) as f32)).collect();
+    Some(Series { points, start, last: last?.1 })
 }
 
 /// Where the status page reads a graph (VRChat's own CDN, as status.vrchat.com's page does).
@@ -148,16 +196,10 @@ fn metric_url(kind: MetricKind) -> &'static str {
 }
 
 
-/// The summary's text, from the network. Never in a test.
-#[cfg(not(test))]
-fn fetch() -> anyhow::Result<String> {
-    fetch_url(SUMMARY)
-}
-
 /// A page of the status page's, from the network, with the app's own name; never in a test.
 #[cfg(not(test))]
 fn fetch_url(url: &str) -> anyhow::Result<String> {
-    let agent = orbiters_core::http_agent(Some(Duration::from_secs(5)), Some(Duration::from_secs(10)));
+    let agent = orbiters_core::http_agent(Some(Duration::from_secs(4)), Some(Duration::from_secs(8)));
     let mut response = agent
         .get(url)
         .header("User-Agent", format!("Orbiters-N4N0/{} (+https://orbiters.cc)", orbiters_core::app_version()))
@@ -167,47 +209,175 @@ fn fetch_url(url: &str) -> anyhow::Result<String> {
 }
 
 #[cfg(test)]
-fn fetch() -> anyhow::Result<String> {
-    anyhow::bail!("no network in tests") // i18n: not shown (tests only)
-}
-
-#[cfg(test)]
 fn fetch_url(_url: &str) -> anyhow::Result<String> {
     anyhow::bail!("no network in tests") // i18n: not shown (tests only)
 }
 
-/// The graphs, read while the details are unfolded (48 points each: half an hour apiece).
-fn metrics() -> Vec<Metric> {
-    MetricKind::ALL.iter().filter_map(|kind| {
-        let (points, last) = series(&fetch_url(metric_url(*kind)).ok()?, 48)?;
-        Some(Metric { kind: *kind, points, last })
-    }).collect()
+/// Now, in Unix seconds.
+fn now_unix() -> i64 {
+    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
+/// What one request brought: the summary read, or one graph's points (none: it failed).
+#[derive(Debug)]
+pub enum Piece {
+    Summary(Option<Status>),
+    Graph(MetricKind, Option<Series>),
+}
+
+/// Reads the summary and (`graphs`) the four graphs all at once, each handed to `got` the moment it came: the slowest
+/// request is all an unfold waits for, never their sum. The graphs are laid on the grid ending at `end` (now).
+pub fn read_all(fetch: &(dyn Fn(&str) -> anyhow::Result<String> + Sync), graphs: bool, end: i64, got: &(dyn Fn(Piece) + Sync)) {
+    std::thread::scope(|s| {
+        if graphs {
+            for kind in MetricKind::ALL {
+                s.spawn(move || got(Piece::Graph(kind, fetch(metric_url(kind)).ok().as_deref().and_then(|json| series(json, end, STEPS)))));
+            }
+        }
+        got(Piece::Summary(fetch(SUMMARY).ok().as_deref().and_then(parse)));
+    });
+}
+
+/// The graph of `kind` in `status`, made when it is not there yet (in their order).
+fn metric_mut(status: &mut Status, kind: MetricKind) -> &mut Metric {
+    let metrics = &mut status.details.metrics;
+    if !metrics.iter().any(|m| m.kind == kind) {
+        metrics.push(Metric { kind, ..Default::default() });
+        metrics.sort_by_key(|m| MetricKind::ALL.iter().position(|k| *k == m.kind));
+    }
+    metrics.iter_mut().find(|m| m.kind == kind).expect("just made")
+}
+
+/// Marks what is about to be read as being read; what shows stays meanwhile.
+pub fn reading(status: &mut Status, graphs: bool) {
+    status.details.loading = true;
+    if graphs {
+        for kind in MetricKind::ALL {
+            metric_mut(status, kind).loading = true;
+        }
+    }
+}
+
+/// `piece` into the status shown, read at `now`: a failed read keeps what was shown and says so.
+pub fn apply(status: &mut Status, piece: Piece, now: i64) {
+    match piece {
+        Piece::Summary(Some(mut fresh)) => {
+            fresh.details.metrics = std::mem::take(&mut status.details.metrics);
+            fresh.details.read_at = now;
+            *status = fresh;
+        }
+        Piece::Summary(None) => {
+            status.details.loading = false;
+            status.details.failed = true;
+        }
+        Piece::Graph(kind, got) => {
+            let m = metric_mut(status, kind);
+            m.loading = false;
+            match got {
+                Some(series) => {
+                    m.points = series.points;
+                    m.start = series.start;
+                    m.last = series.last;
+                    m.failed = false;
+                    m.read_at = now;
+                }
+                None => m.failed = true,
+            }
+        }
+    }
+}
+
+/// Whether an unfold at `now` should read again: nothing read yet, a failure, or older than [`FRESH`].
+pub fn stale(status: &Status, now: i64) -> bool {
+    let d = &status.details;
+    d.read_at == 0 || d.failed || now - d.read_at >= FRESH || MetricKind::ALL.iter().any(|k| d.metric(*k).is_none_or(|m| m.failed || now - m.read_at >= FRESH))
+}
+
+/// The copy on disk in `dir`, when there is one not older than [`KEPT`] (graphs older than that are left out).
+pub fn load(dir: &std::path::Path, now: i64) -> Option<Status> {
+    let mut status: Status = serde_json::from_slice(&std::fs::read(dir.join(CACHE_FILE)).ok()?).ok()?;
+    if now - status.details.read_at > KEPT {
+        return None;
+    }
+    status.details.loading = false;
+    status.details.metrics.retain(|m| m.read_at > 0 && now - m.read_at <= KEPT && !m.points.is_empty());
+    for m in &mut status.details.metrics {
+        m.loading = false;
+    }
+    Some(status)
+}
+
+/// Keeps `status` on disk in `dir` (what was read: nothing of the person's).
+pub fn save(dir: &std::path::Path, status: &Status) {
+    let mut kept = status.clone();
+    kept.details.loading = false;
+    kept.details.metrics.retain(|m| !m.points.is_empty());
+    if let Ok(bytes) = serde_json::to_vec(&kept) {
+        let _ = std::fs::create_dir_all(dir);
+        orbiters_core::write_atomic(&dir.join(CACHE_FILE), &bytes).or_log("a file could not be written");
+    }
+}
+
+/// The service reads the page (its loop started): screenshots and tests, whose controllers never start it, read nothing.
+static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A read under way (one at a time; an ask meanwhile is answered by it).
+static READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Controller {
-    /// Reads VRChat's status page while something shows it ([`EVERY`], sooner while something is wrong).
+    /// Reads the summary and (`graphs`) the graphs at once, on a thread of its own; nothing when a read is under way.
+    fn status_read(self: &Shared, graphs: bool) {
+        use std::sync::atomic::Ordering;
+        if !STARTED.load(Ordering::SeqCst) || READING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.update(|s| reading(&mut s.vrchat_service, graphs));
+        let ctl = self.clone();
+        let spawned = std::thread::Builder::new().name("vrchat-status-read".into()).spawn(move || {
+            read_all(&fetch_url, graphs, now_unix(), &|piece| {
+                let now = now_unix();
+                ctl.update(|s| apply(&mut s.vrchat_service, piece, now));
+            });
+            let status = ctl.view().vrchat_service.clone();
+            save(&orbiters_core::paths::cache_dir(), &status);
+            READING.store(false, Ordering::SeqCst);
+        });
+        if let Err(e) = spawned {
+            READING.store(false, Ordering::SeqCst);
+            self.update(|s| apply(&mut s.vrchat_service, Piece::Summary(None), now_unix()));
+            Err::<(), _>(e).or_log("a thread could not be started");
+        }
+    }
+
+    /// The details were unfolded (the window's side, the overlay's sheet), or their Retry pressed (`force`): read again
+    /// unless what shows is fresh.
+    pub fn vrchat_status_refresh(self: &Shared, force: bool) {
+        if force || stale(&self.view().vrchat_service, now_unix()) {
+            self.status_read(true);
+        }
+    }
+
+    /// Reads VRChat's status page while something shows it ([`EVERY`], sooner while something is wrong), the graphs with it
+    /// so that unfolding finds them; the last copy on disk first.
     pub(super) fn start_vrchat_service(self: &Shared) {
+        STARTED.store(true, std::sync::atomic::Ordering::SeqCst);
         let ctl = self.clone();
         std::thread::Builder::new()
             .name("vrchat-service".into())
             .spawn(move || {
+                if let Some(kept) = load(&orbiters_core::paths::cache_dir(), now_unix()) {
+                    ctl.update(|s| s.vrchat_service = kept);
+                }
                 let rest = ctl.rest("vrchat-service", |_| ());
                 let mut next: Option<Instant> = None;
                 while !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
                     if ctl.shown() && next.is_none_or(|at| Instant::now() >= at) {
-                        let wait = match fetch().ok().as_deref().and_then(parse) {
-                            Some(mut status) => {
-                                status.details.read_at = time::OffsetDateTime::now_utc().unix_timestamp();
-                                // The graphs only while someone unfolded the details (four small files from VRChat's own CDN).
-                                if ctl.settings().status_details_open {
-                                    status.details.metrics = metrics();
-                                }
-                                let wait = if status.health.troubled() { EVERY_TROUBLED } else { EVERY };
-                                ctl.update(|s| s.vrchat_service = status);
-                                wait
-                            }
-                            None => AFTER_FAILURE,
-                        };
+                        let now = ctl.view().vrchat_service.clone();
+                        let wait = if now.details.failed { AFTER_FAILURE } else if now.health.troubled() { EVERY_TROUBLED } else { EVERY };
+                        // What an unfold has just read is not read again.
+                        if now.details.read_at == 0 || now_unix() - now.details.read_at >= FRESH {
+                            ctl.status_read(true);
+                        }
                         next = Some(Instant::now() + wait);
                     }
                     // Nothing shows it: asleep until a window or the overlay links, which wakes every loop (XCT-23: the
@@ -277,17 +447,130 @@ mod tests {
         assert_eq!((d.events[0].update.as_str(), d.events[0].at), ("We found the cause.", 1_796_206_860));
         assert_eq!(event_state(&d.events[0]), "Cause found");
         assert!(d.events[1].maintenance && d.events[1].from == Some(1_796_292_000) && d.events[1].until == Some(1_796_302_800));
-        let (points, last) = series("[[1,10],[2,20],[3,30],[4,40],[5,50]]", 2).unwrap();
-        assert_eq!((points, last), (vec![20.0, 45.0], 50.0));
-        assert_eq!(MetricKind::ApiLatency.value(0.2913).as_deref(), Some("291 ms"));
+        let got = series("[[0,10],[60,20],[43200,30],[43260,50]]", 43_260, 2).unwrap();
+        assert_eq!((got.points, got.start, got.last), (vec![Some(15.0), Some(40.0)], 0, 50.0));
+        assert_eq!(MetricKind::ApiLatency.value(0.2913), None, "the page rescales it: no unit to claim");
         assert_eq!(MetricKind::OnlineUsers.value(55080.0).as_deref(), Some("55\u{202f}080"));
         assert_eq!(MetricKind::ApiRequests.value(0.3), None);
-        assert_eq!(series("not json", 4), None);
+        assert_eq!(series("not json", 0, 4), None);
     }
 
     /// A test never reads the network.
     #[test]
     fn a_test_never_asks_the_status_page() {
-        assert!(fetch().is_err());
+        assert!(fetch_url(SUMMARY).is_err());
+    }
+
+    /// A day of a graph as VRChat's CDN answers it (two points of it), and when they were read.
+    const GRAPH: &str = "[[1796164800,0.2],[1796164860,0.3]]";
+    const END: i64 = 1_796_164_900;
+
+    /// status.vrchat.com's own answers of 2026-12-02 (tests/fixtures/vrchat-status: a day at a minute each), read on one
+    /// half-hour grid: the four graphs line up (one start, 48 steps) whatever their own first minutes, every step has a value,
+    /// online users stay within what was recorded, the rescaled graphs within 0 and 1, and the latency claims no unit.
+    #[test]
+    fn the_live_answers_read_on_one_grid() {
+        let end = 1_796_251_260;
+        let read = |json: &str| series(json, end, STEPS).expect("a series");
+        let all = [
+            read(include_str!("../../tests/fixtures/vrchat-status/visits.json")),
+            read(include_str!("../../tests/fixtures/vrchat-status/apilatency.json")),
+            read(include_str!("../../tests/fixtures/vrchat-status/apirequests.json")),
+            read(include_str!("../../tests/fixtures/vrchat-status/apierrors.json")),
+        ];
+        for s in &all {
+            assert_eq!(s.points.len(), STEPS);
+            assert_eq!(s.start, all[0].start);
+            assert!(s.points.iter().all(|p| p.is_some()), "{s:?}");
+        }
+        assert!(all[0].points.iter().flatten().all(|v| (54_000.0..=103_000.0).contains(v)));
+        assert_eq!(all[0].last, 77_155.0);
+        assert!(all[1].points.iter().chain(all[2].points.iter()).flatten().all(|v| (0.0..=1.0).contains(v)));
+        assert_eq!(MetricKind::ApiLatency.value(all[1].last), None);
+        assert_eq!(MetricKind::ApiErrors.value(all[3].last).as_deref(), Some("0.0 %"));
+        let summary = parse(include_str!("../../tests/fixtures/vrchat-status/summary.json")).expect("the summary");
+        assert_eq!(summary.health, Health::Operational);
+        assert!(summary.details.services.len() >= 4, "{:?}", summary.details.services);
+    }
+
+    /// A null sample is a gap, never a zero, and a step no sample fell in stays empty.
+    #[test]
+    fn missing_samples_are_gaps() {
+        let s = series("[[0,1],[60,null],[7200,3]]", 7_200, STEPS).expect("a series");
+        assert_eq!(s.points[43], Some(1.0));
+        assert_eq!(s.points[44], None);
+        assert_eq!(s.points[47], Some(3.0));
+        assert_eq!(s.points.iter().flatten().count(), 2);
+        assert_eq!(s.last, 3.0);
+    }
+
+    /// Round 5: the summary and the four graphs are asked at once, each shown as it comes: five answers of 300 ms take about
+    /// 300 ms, not 1.5 s; one failing graph says so and the others still come.
+    #[test]
+    fn the_summary_and_the_graphs_are_read_at_once() {
+        let fake = |url: &str| -> anyhow::Result<String> {
+            std::thread::sleep(Duration::from_millis(300));
+            if url == SUMMARY {
+                Ok(ALL_WELL.to_string())
+            } else if url.ends_with("apierrors.json") {
+                anyhow::bail!("timed out") // i18n: not shown (tests only)
+            } else {
+                Ok(GRAPH.to_string())
+            }
+        };
+        let status = std::sync::Mutex::new(Status::default());
+        reading(&mut status.lock().unwrap(), true);
+        assert!(status.lock().unwrap().details.metrics.iter().all(|m| m.loading && m.points.is_empty()));
+        let started = Instant::now();
+        read_all(&fake, true, 1_796_164_900, &|piece| apply(&mut status.lock().unwrap(), piece, 1_000));
+        assert!(started.elapsed() < Duration::from_millis(900), "{:?}", started.elapsed());
+        let status = status.into_inner().unwrap();
+        assert_eq!(status.health, Health::Operational);
+        assert_eq!(status.details.read_at, 1_000);
+        assert_eq!(status.details.metrics.iter().map(|m| m.kind).collect::<Vec<_>>(), MetricKind::ALL);
+        for m in &status.details.metrics {
+            assert!(!m.loading, "{m:?}");
+            assert_eq!(m.failed, m.kind == MetricKind::ApiErrors, "{m:?}");
+            assert_eq!(m.points.is_empty(), m.kind == MetricKind::ApiErrors, "{m:?}");
+        }
+    }
+
+    /// A read that fails keeps what showed (marked), a summary read keeps the graphs, and only a fresh read is not asked again.
+    #[test]
+    fn a_failed_read_keeps_what_showed() {
+        let mut status = Status::default();
+        assert!(stale(&status, 1_000));
+        apply(&mut status, Piece::Summary(parse(ALL_WELL)), 1_000);
+        for kind in MetricKind::ALL {
+            apply(&mut status, Piece::Graph(kind, series(GRAPH, END, STEPS)), 1_000);
+        }
+        assert!(!stale(&status, 1_030));
+        assert!(stale(&status, 1_000 + FRESH));
+        apply(&mut status, Piece::Graph(MetricKind::ApiLatency, None), 1_100);
+        let latency = status.details.metric(MetricKind::ApiLatency).unwrap();
+        assert!(latency.failed && latency.points.last() == Some(&Some(0.25)) && latency.read_at == 1_000, "{latency:?}");
+        assert!(stale(&status, 1_101));
+        apply(&mut status, Piece::Summary(None), 1_100);
+        assert!(status.details.failed && status.health == Health::Operational && status.details.services.len() == 1);
+        apply(&mut status, Piece::Summary(parse(ALL_WELL)), 1_200);
+        assert!(!status.details.failed && status.details.metrics.len() == 4 && status.details.read_at == 1_200);
+    }
+
+    /// The last read on disk shows at once at the next start (in the test's own folder), and not once it is a day old.
+    #[test]
+    fn the_last_read_is_kept_on_disk() {
+        let dir = crate::pages::test_root().join(format!("vrchat-status-{}", std::process::id()));
+        let mut status = Status::default();
+        apply(&mut status, Piece::Summary(parse(ALL_WELL)), 1_000);
+        apply(&mut status, Piece::Graph(MetricKind::OnlineUsers, series(GRAPH, END, STEPS)), 1_000);
+        reading(&mut status, true);
+        save(&dir, &status);
+        let kept = load(&dir, 1_300).expect("kept");
+        assert_eq!(kept.health, Health::Operational);
+        assert!(!kept.details.loading);
+        assert_eq!(kept.details.metrics.len(), 1, "graphs never read are not kept: {:?}", kept.details.metrics);
+        assert!(!kept.details.metrics[0].loading);
+        assert!(load(&dir, 1_000 + KEPT + 1).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

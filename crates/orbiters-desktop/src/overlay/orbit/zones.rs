@@ -636,6 +636,26 @@ fn place_in(zone: Zone, client: Vec2, (center, unit): (Pos2, f32)) -> Option<Pla
     Some(Placed { zone, rect, center, unit })
 }
 
+/// A sheet's page and head at the page's size chosen in Settings (batch 1202 round 3), around VRChat's window: scaled about the page's foot's
+/// middle (`anchor`) and kept whole pixels; as placed where scaled they would not fit the window (or with no page to scale about).
+pub fn page_scaled(placed: Option<Placed>, page: f32, anchor: Option<Pos2>, client: Vec2) -> Option<Placed> {
+    let (mut placed, anchor) = (placed?, anchor);
+    let Some(anchor) = anchor.filter(|_| (page - 1.0).abs() > 0.001) else { return Some(placed) };
+    let at = |p: Pos2| anchor + (p - anchor) * page;
+    let rect = Rect::from_min_max(at(placed.rect.min).round(), at(placed.rect.max).round());
+    if Rect::from_min_size(pos2(0.0, 0.0), client).shrink(EDGE).contains_rect(rect) {
+        placed.rect = rect;
+    }
+    Some(placed)
+}
+
+/// The page and its head where they go around VRChat's window, at the page's size chosen.
+pub fn sheet_places(client: Vec2, page: f32) -> (Option<Placed>, Option<Placed>) {
+    let take = place(Zone::Takeover, client);
+    let anchor = take.map(|p| p.rect.center_bottom());
+    (page_scaled(take, page, anchor, client), page_scaled(place(Zone::SheetBack, client), page, anchor, client))
+}
+
 /// A zone in its menu's own units, no window to fit in: in the headset, where a plane says what a unit is ([`super::vr`]).
 pub fn in_units(zone: Zone) -> Placed {
     Placed { zone, rect: zone.units(), center: pos2(0.0, 0.0), unit: 1.0 }
@@ -682,6 +702,24 @@ pub fn layout(around: Around, client: Vec2) -> Vec<Placed> {
 
 #[cfg(test)]
 mod tests {
+    /// Around VRChat's window the page shrinks about its foot's middle, its head with it, at every size offered; never larger than the window lets.
+    #[test]
+    fn the_page_and_its_head_shrink_together_about_its_foot() {
+        use orbiters_core::settings::OrbitSettings;
+        for client in [vec2(1280.0, 720.0), vec2(1920.0, 1080.0), vec2(2560.0, 1440.0)] {
+            let (Some(plain), Some(plain_back)) = sheet_places(client, 1.0) else { panic!("{client:?}") };
+            for page in OrbitSettings::PAGE_SIZES_DESKTOP {
+                let (Some(take), Some(back)) = sheet_places(client, page) else { panic!("{client:?} {page}") };
+                assert!((take.rect.width() - plain.rect.width() * page).abs() <= 1.0, "{page}");
+                assert!((take.rect.bottom() - plain.rect.bottom()).abs() <= 1.0 && (take.rect.center().x - plain.rect.center().x).abs() <= 1.0);
+                assert!(((back.rect.top() - take.rect.top()) - (plain_back.rect.top() - plain.rect.top()) * page).abs() <= 1.5 && (back.rect.width() - plain_back.rect.width() * page).abs() <= 1.5);
+                assert!(plain.rect.contains_rect(take.rect), "never over more than at its size of before");
+            }
+            // A size the window cannot hold: as placed.
+            assert_eq!(sheet_places(client, 3.0).0.unwrap().rect, plain.rect);
+        }
+    }
+
     use super::*;
 
     /// Window sizes the real game was measured in.

@@ -254,6 +254,26 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         ] {
             scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
         }
+        // Round 5: the graphs as they come (two read, one being read, one that could not be, its Retry), and nothing read yet.
+        let mut coming = closed.clone();
+        coming.settings.status_details_open = true;
+        coming.vrchat_service = status_details();
+        {
+            let metrics = &mut coming.vrchat_service.details.metrics;
+            metrics[2] = crate::parts::vrchat_service::Metric { kind: metrics[2].kind, loading: true, ..Default::default() };
+            metrics[3] = crate::parts::vrchat_service::Metric { kind: metrics[3].kind, failed: true, ..Default::default() };
+        }
+        let mut first = closed.clone();
+        first.settings.status_details_open = true;
+        first.vrchat_service.details.loading = true;
+        first.vrchat_service.details.metrics = crate::parts::vrchat_service::MetricKind::ALL.iter().map(|k| crate::parts::vrchat_service::Metric { kind: *k, loading: true, ..Default::default() }).collect();
+        // Round 5's glitches: status.vrchat.com's own answers recorded on 2026-12-02 (tests/fixtures/vrchat-status), as they draw.
+        let mut live = closed.clone();
+        live.settings.status_details_open = true;
+        live.vrchat_service = status_live();
+        for (name, snapshot) in [("launcher-b1201c5-status-coming", coming), ("launcher-b1201c5-status-first", first), ("launcher-b1201c5-status-live", live)] {
+            scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+        }
     }
     // Batch 1201 C round 3: three friend alerts on made-up friends (one with a state, one on status words, one with both, switched
     // off): their rows' bells and the header's count, the Notifications list, the "Notify when…" editor; on Home and on Social.
@@ -700,7 +720,6 @@ fn status_details() -> crate::controller::vrchat_service::Status {
     use crate::controller::vrchat_service::*;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let service = |group: &str, name: &str, state| Service { group: group.into(), name: name.into(), state };
-    let wave = |base: f32, amp: f32| (0..48).map(|i| base + amp * ((i as f32) / 7.0).sin() + amp * 0.3 * ((i as f32) / 2.3).cos()).collect::<Vec<f32>>();
     Status {
         health: Health::Minor,
         incidents: vec!["Friends list slow".into()],
@@ -719,15 +738,28 @@ fn status_details() -> crate::controller::vrchat_service::Status {
                 Event { name: "Friends list slow".into(), maintenance: false, status: "identified".into(), update: "We found the cause and are rolling out a fix. Friends lists may load slowly meanwhile.".into(), at: now - 1200, from: None, until: None },
                 Event { name: "Database Maintenance".into(), maintenance: true, status: "scheduled".into(), update: "Logins may fail for a few minutes during this window.".into(), at: now - 86_400, from: Some(now + 20 * 3600), until: Some(now + 23 * 3600) },
             ],
-            metrics: vec![
-                Metric { kind: MetricKind::OnlineUsers, points: wave(55_000.0, 6_000.0), last: 55_080.0 },
-                Metric { kind: MetricKind::ApiLatency, points: wave(0.3, 0.05), last: 0.291 },
-                Metric { kind: MetricKind::ApiRequests, points: wave(0.3, 0.1), last: 0.3 },
-                Metric { kind: MetricKind::ApiErrors, points: wave(0.001, 0.001).into_iter().map(|v| v.max(0.0)).collect(), last: 0.0 },
-            ],
+            metrics: status_live().details.metrics,
             read_at: now - 60,
+            ..Default::default()
         },
     }
+}
+
+/// VRChat's status as status.vrchat.com answered on 2026-12-02 (the recorded summary and the day's four graphs, its last minute the read time).
+pub(super) fn status_live() -> crate::controller::vrchat_service::Status {
+    use crate::controller::vrchat_service::*;
+    let end = 1_796_251_260;
+    let mut s = Status::default();
+    apply(&mut s, Piece::Summary(parse(include_str!("../../tests/fixtures/vrchat-status/summary.json"))), end);
+    for (kind, json) in [
+        (MetricKind::OnlineUsers, include_str!("../../tests/fixtures/vrchat-status/visits.json")),
+        (MetricKind::ApiLatency, include_str!("../../tests/fixtures/vrchat-status/apilatency.json")),
+        (MetricKind::ApiRequests, include_str!("../../tests/fixtures/vrchat-status/apirequests.json")),
+        (MetricKind::ApiErrors, include_str!("../../tests/fixtures/vrchat-status/apierrors.json")),
+    ] {
+        apply(&mut s, Piece::Graph(kind, series(json, end, STEPS)), end);
+    }
+    s
 }
 
 /// Quick clean measured (made up): VRChat's worlds and avatars, three reconstructed captures, one kept.

@@ -922,7 +922,7 @@ impl App {
             side_status(ui, service_row.min, tr("VRChat servers"), &text, crate::appearance::service_tone(service.health), inner.width() - 22.0);
             widgets::icon(ui.painter(), pos2(service_row.right() - 12.0, service_row.center().y), if open { icons::CARET_LEFT } else { icons::CARET_RIGHT }, 13.0, theme::fg_3());
             if open {
-                if pages::vrchat_status::details(ui, snap, service_row) {
+                if pages::vrchat_status::details(ui, snap, &self.ctl, service_row) {
                     self.ctl.patch_settings(serde_json::json!({ "status_details_open": false }));
                 }
             }

@@ -736,6 +736,8 @@ pub enum SocialButton {
     Assistant(bool),
     /// N4N0's: what it did (its log, with how many) or the conversation again; a new conversation.
     Log(bool, usize),
+    /// N4N0's calls' page.
+    Call,
     NewTalk,
 }
 
@@ -745,6 +747,7 @@ impl SocialButton {
             SocialButton::Log(true, _) => (icons::CHAT_TEARDROP_TEXT, tr("Conversation")),
             SocialButton::Log(false, n) => return (icons::LIST, tr!("Actions ({count})", count = n)),
             SocialButton::NewTalk => (icons::PLUS, tr("New conversation")),
+            SocialButton::Call => (icons::PHONE, tr_ctx("voice call", "Call")),
             SocialButton::Boop => (icons::HAND_WAVING, tr("Boop")),
             SocialButton::Invite => (icons::PAPER_PLANE_TILT, tr("Invite")),
             SocialButton::Request => (icons::ENVELOPE_SIMPLE, tr_ctx("request invite, short", "Request")),
@@ -779,7 +782,11 @@ fn head_buttons(facts: &Facts) -> Vec<(Action, SocialButton, Rect)> {
             (on(f.can_invite, Action::SocialInvite), SocialButton::Invite),
             (on(f.can_request, Action::SocialRequest), SocialButton::Request),
             (Action::SocialInstances(!f.instances), if f.instances { SocialButton::Conversation } else { SocialButton::Instances }),
-        ],
+        ]
+        .into_iter()
+        // N4N0's calls (batch 1202 round 3: Call was in N4N0's play-space menu alone): its page, from a friend's conversation.
+        .chain((facts.can_call || facts.calls_soon).then_some((Action::Page(Target::Call), SocialButton::Call)))
+        .collect(),
         _ => Vec::new(),
     };
     let font = look::font(14.0, weight::SEMIBOLD);

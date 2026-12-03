@@ -121,8 +121,21 @@ pub struct Event {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Metric {
     pub kind: MetricKind,
-    pub points: Vec<f32>,
+    /// Half-hour averages on one grid for all the graphs (so they line up), none where no sample fell (a gap, never a zero).
+    pub points: Vec<Option<f32>>,
     pub last: f64,
+    /// When the first half hour starts (Unix seconds): the graphs' time axis.
+    #[serde(default)]
+    pub start: i64,
+    /// Being read now (its points, when it has some, are the last ones read meanwhile).
+    #[serde(default)]
+    pub loading: bool,
+    /// Its last read failed (its points, when it has some, are older).
+    #[serde(default)]
+    pub failed: bool,
+    /// When its points were read (Unix seconds; 0: never).
+    #[serde(default)]
+    pub read_at: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,14 +159,20 @@ impl MetricKind {
         })
     }
 
-    /// Its latest value in words: people, milliseconds, a percentage; none for API requests (the page shows its shape only).
+    /// Its latest value in words: people, a percentage; none for API latency and requests, which the page itself rescales
+    /// (0 to 1 over the day, no unit: its script marks them `rescaled` and draws no axis), so only their shape means something.
+    /// (Round 4 said "1 ms" for a latency at its day's top.)
     pub fn value(self, last: f64) -> Option<String> {
         match self {
             Self::OnlineUsers => Some(group_thousands(last.round() as u64)),
-            Self::ApiLatency => Some(format!("{:.0} ms", last * 1000.0)),
-            Self::ApiRequests => None,
+            Self::ApiLatency | Self::ApiRequests => None,
             Self::ApiErrors => Some(format!("{:.1} %", last * 100.0)),
         }
+    }
+
+    /// The page rescales it (shape only).
+    pub fn rescaled(self) -> bool {
+        matches!(self, Self::ApiLatency | Self::ApiRequests)
     }
 }
 
@@ -177,6 +196,18 @@ pub struct Details {
     pub metrics: Vec<Metric>,
     /// When the page was read (Unix seconds).
     pub read_at: i64,
+    /// The summary is being read now; its last read failed (what shows is older, or nothing).
+    #[serde(default)]
+    pub loading: bool,
+    #[serde(default)]
+    pub failed: bool,
+}
+
+impl Details {
+    /// The graph of `kind`, when it was asked for or read.
+    pub fn metric(&self, kind: MetricKind) -> Option<&Metric> {
+        self.metrics.iter().find(|m| m.kind == kind)
+    }
 }
 
 /// An incident's or maintenance's state, in our words.

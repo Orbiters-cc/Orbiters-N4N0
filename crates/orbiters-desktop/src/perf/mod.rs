@@ -358,7 +358,7 @@ pub fn scan() -> Vec<Raw> {
 
 /// The whole processor's busy and total time since Windows started (100 ns units).
 #[cfg(windows)]
-fn system_times() -> Option<(u64, u64)> {
+pub(crate) fn system_times() -> Option<(u64, u64)> {
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::System::Threading::GetSystemTimes;
     let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
@@ -371,7 +371,7 @@ fn system_times() -> Option<(u64, u64)> {
 }
 
 #[cfg(not(windows))]
-fn system_times() -> Option<(u64, u64)> {
+pub(crate) fn system_times() -> Option<(u64, u64)> {
     None
 }
 

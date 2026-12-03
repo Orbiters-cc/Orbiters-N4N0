@@ -40,6 +40,26 @@ pub(crate) fn initial_channel(existing: Option<&InstallRecord>) -> &'static str 
         _ => orbiters_update::channels::DEFAULT_CHANNEL,
     }
 }
+
+/// The channel an install that chose none follows, as the feed's signed policy says now (`cargo xtask channels
+/// --default`), so that the choice shown first is the one such an install gets; asked in the background, once. Nothing
+/// (no answer, no network, a policy that does not check out) leaves the built-in default shown.
+fn ask_default_channel() -> mpsc::Receiver<&'static str> {
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new().name("setup-channel-policy".into()).spawn(move || {
+        let Some(key) = orbiters_update::public_key() else { return };
+        if let Ok(policy) = orbiters_update::net::fetch_policy(&key) {
+            let _ = tx.send(if policy.default_channel == orbiters_update::STABLE { orbiters_update::STABLE } else { orbiters_update::channels::NIGHTLY });
+        }
+    });
+    rx
+}
+
+/// The preselected channel once the policy answered: only while the person has not picked one here and the install there
+/// never chose one.
+pub(crate) fn follows_default(touched: bool, existing: Option<&InstallRecord>) -> bool {
+    !touched && !existing.is_some_and(|r| r.channel_chosen)
+}
 const BRAND_W: f32 = 300.0;
 const LICENCE: &str = include_str!("../../../LICENSE.md");
 
@@ -124,6 +144,8 @@ struct Setup {
     channel: &'static str,
     /// The person picked [`channel`](Self::channel) here (else an install that never chose keeps following the default).
     channel_touched: bool,
+    /// The feed policy's default channel, asked when the page opens ([`ask_default_channel`]).
+    channel_default: Option<mpsc::Receiver<&'static str>>,
     launch: bool,
     /// What the uninstall removes beside what always goes.
     choices: Choices,
@@ -173,6 +195,8 @@ impl Setup {
             Mode::Update | Mode::Uninstall => crate::install_dir(&args).unwrap_or_else(orbiters_update::default_install_dir),
         };
         let existing = InstallRecord::read(&dir);
+        // Tests never ask the network (a page test builds the welcome page too).
+        let ask_default = !cfg!(test) && matches!(args.mode, Mode::Install) && !args.silent && follows_default(false, existing.as_ref());
         let mut setup = Self {
             page: match args.mode {
                 Mode::Install => Page::Welcome,
@@ -192,6 +216,7 @@ impl Setup {
             start_with_steamvr: existing.as_ref().is_some_and(|r| r.start_with_steamvr),
             channel: initial_channel(existing.as_ref()),
             channel_touched: false,
+            channel_default: ask_default.then(ask_default_channel),
             dir,
             existing,
             whole_after_failure: false,
@@ -463,6 +488,18 @@ impl Setup {
         let dir_text = short_path(&self.dir.display().to_string(), 64);
         let mut change = false;
         let (desktop, autostart, steamvr) = (&mut self.desktop_shortcut, &mut self.start_with_windows, &mut self.start_with_steamvr);
+        if let Some(answer) = self.channel_default.as_ref().map(|rx| rx.try_recv()) {
+            match answer {
+                Ok(default) => {
+                    if follows_default(self.channel_touched, self.existing.as_ref()) {
+                        self.channel = default;
+                    }
+                    self.channel_default = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(250)),
+                Err(mpsc::TryRecvError::Disconnected) => self.channel_default = None,
+            }
+        }
         let (channel, touched) = (&mut self.channel, &mut self.channel_touched);
         let card_area = Rect::from_min_max(pos2(r.left(), r.top() + 92.0), r.max);
         block(ui, visit, since, 1, card_area, |ui| {

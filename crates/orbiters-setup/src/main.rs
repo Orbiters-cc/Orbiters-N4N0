@@ -534,6 +534,10 @@ mod tests {
         assert_eq!(ui::initial_channel(Some(&record("stable", false))), orbiters_update::channels::DEFAULT_CHANNEL, "an install from before the channels");
         assert_eq!(ui::initial_channel(Some(&record("stable", true))), "stable");
         assert_eq!(ui::initial_channel(Some(&record("nightly", true))), "nightly");
+        // The feed policy's default replaces the preselection only while nothing was chosen, here or before.
+        assert!(ui::follows_default(false, None) && ui::follows_default(false, Some(&record("stable", false))));
+        assert!(!ui::follows_default(true, None), "picked on the welcome page");
+        assert!(!ui::follows_default(false, Some(&record("stable", true))), "chosen by the install there");
     }
 
     #[test]

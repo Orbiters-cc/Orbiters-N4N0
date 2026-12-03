@@ -383,5 +383,9 @@
   "Press to turn it off.": "Pulsa para desactivarlo.",
   "Keep Walk boost on next time": "Mantener el Impulso al caminar la próxima vez",
   "Off: Walk boost turns itself off each time SteamVR starts, so you never find it on by surprise.": "Desactivado: el Impulso al caminar se apaga cada vez que se inicia SteamVR, para que nunca lo encuentres activado por sorpresa.",
-  "fast walk remember stay on session start": "caminar rápido recordar mantener activado inicio sesión"
+  "fast walk remember stay on session start": "caminar rápido recordar mantener activado inicio sesión",
+  "{count} translation on the camera": "{count} traducción en la cámara",
+  "{count} translations on the camera": "{count} traducciones en la cámara",
+  "Translating what the camera shows": "Traduciendo lo que muestra la cámara",
+  "translate what the camera shows\u0004Translate": "Traducir"
 }

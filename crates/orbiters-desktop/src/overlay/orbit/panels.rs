@@ -26,6 +26,8 @@ pub mod share_sheet;
 pub mod share_here;
 pub mod history_sheet;
 pub mod avatar_gun_sheet;
+pub mod footprint_sheet;
+pub mod status_sheet;
 pub mod social_sheet;
 pub use social_sheet::{SocialButton, SocialFacts, SocialKey, SocialList, SocialState};
 pub use avatar_gun_sheet::GunFacts;
@@ -272,10 +274,13 @@ pub enum Action {
     Pictures,
     /// Fast walk on or off.
     FastWalk,
-    /// All tools' corner (batch 1201 C): VRChat's servers as status.vrchat.com says (a press opens that page on the computer), and what
-    /// Orbiters - N4N0 takes of memory (said when pointed at).
+    /// All tools' corner (batch 1201 C): VRChat's servers as status.vrchat.com says, and what Orbiters - N4N0 takes of memory; a
+    /// press opens their sheet (round 5: [`status_sheet`], [`footprint_sheet`]).
     ServiceStatus,
     Footprint,
+    /// The status sheet's Open on your computer, and its Retry.
+    StatusPage,
+    StatusRetry,
     /// All tools' VRChat cache tile: measured, then cleaned at the second press while VRChat is closed (controller/vrchat_cache.rs).
     /// All tools' Quit everything: VRChat, then SteamVR, at the second press (controller/quit_all.rs).
     QuitAll,
@@ -436,6 +441,10 @@ pub enum Sheet {
     PublicAvatars,
     /// Social (batch 1201 D): the conversations, one open, their instances.
     Social,
+    /// VRChat's servers in detail, from All tools' corner pill (batch 1201 C round 5).
+    ServiceStatus,
+    /// What Orbiters takes of the computer, from All tools' memory pill (batch 1201 C round 5).
+    Footprint,
 }
 
 /// What can be chosen on the sheet of settings.
@@ -718,6 +727,10 @@ pub struct Corner {
 pub struct Facts {
     /// All tools' corner and its two tiles of batch 1201 C.
     pub corner: Corner,
+    /// VRChat's status, while its sheet shows (round 5).
+    pub status: crate::parts::vrchat_service::Status,
+    /// Orbiters' footprint, while its sheet shows (round 5).
+    pub footprint: footprint_sheet::FootprintFacts,
     pub recording: bool,
     /// Seconds of the recording under way.
     pub recording_seconds: Option<u32>,
@@ -1178,6 +1191,8 @@ pub enum Look {
     AvatarGunTile(usize),
     AvatarGunRetry,
     AvatarGunConnect,
+    /// The status sheet's buttons ([`status_sheet`]): Open on your computer, or (true) Retry.
+    StatusButton(bool),
     /// Public Avatars ([`public_avatars_sheet`]): an avatar's tile, the search field, a chip, a key, a button (its action
     /// says which).
     PublicAvatarTile(usize),
@@ -2125,7 +2140,8 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
         Sheet::AvatarGun => avatar_gun_sheet::items(facts),
         Sheet::PublicAvatars => public_avatars_sheet::items(facts),
         Sheet::Social => social_sheet::items(facts),
-        Sheet::Menu | Sheet::Worlds => Vec::new(),
+        Sheet::ServiceStatus => status_sheet::items(facts),
+        Sheet::Menu | Sheet::Worlds | Sheet::Footprint => Vec::new(),
     }
 }
 
@@ -3096,6 +3112,8 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::Mics) => tr("Speak: the one that moves is the one hearing you."),
         Some(Sheet::Booster) => tr("Spend what helps your frames. Shows what it really gains."),
         Some(Sheet::Translate) => tr("Signs and chat in your language, where they are."),
+        Some(Sheet::ServiceStatus) => tr(status_sheet::OPEN_WHY),
+        Some(Sheet::Footprint) => tr(footprint_sheet::OPEN_WHY),
         Some(Sheet::All) => tr("Everything Orbiters can do from here."),
         _ => tr("Orbiters, beside VRChat's menu."),
     }
@@ -3116,6 +3134,8 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
         Some(Sheet::PublicAvatars) => (icons::PERSON_ARMS_SPREAD, look::label()),
         Some(Sheet::Social) => (icons::CHAT_CIRCLE_TEXT, look::label()),
         Some(Sheet::Translate) => (icons::GLOBE, look::label()),
+        Some(Sheet::ServiceStatus) => (icons::CHART_LINE, crate::appearance::service_tone(facts.status.health).color()),
+        Some(Sheet::Footprint) => (icons::CPU, look::label()),
         // A colour of its own too, as every sheet's head has (round 11's judges found it the only grey one): indigo, which no large tile of it has.
         Some(Sheet::All) => (icons::SQUARES_FOUR, theme::INDIGO),
         Some(Sheet::Menu) if facts.sheet_title == "YouTube" => (icons::YOUTUBE_LOGO, tool_tint(Action::Page(Target::YouTube))),
@@ -3329,13 +3349,14 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             tr("VRChat servers").into(),
             match &facts.corner.incident {
                 Some(incident) => format!("{} · {incident}", facts.corner.service.says()),
-                None => tr!("{state}, as status.vrchat.com says. Press to open it on your computer.", state = facts.corner.service.says()),
+                None => tr!("{state}, as status.vrchat.com says. Press for its graphs, services and incidents.", state = facts.corner.service.says()),
             },
         ),
         Action::Footprint => (
             "Orbiters - N4N0".into(),
-            tr!("Uses {mb} MB of memory, as Task Manager counts it.", mb = format!("{:.0}", facts.corner.memory_mb.unwrap_or(0.0))),
+            tr!("Uses {mb} MB of memory, as Task Manager counts it. Press for its processor and graphics card too.", mb = format!("{:.0}", facts.corner.memory_mb.unwrap_or(0.0))),
         ),
+        Action::StatusPage | Action::StatusRetry => return status_sheet::caption(action),
         Action::QuitAll => (tr("Quit everything").into(), corner_tile_line(action, facts).unwrap_or_default()),
         Action::SeeInApp => (tr("See it in 3D, in Orbiters").into(), tr("Opens it in Orbiters' own 3D viewer, on your computer.").into()),
         Action::FullView => (if facts.view_full { tr("Back to its frame") } else { tr("Full screen") }.into(), tr("The 3D view fills the whole sheet, or comes back to its frame.").into()),
@@ -3700,6 +3721,12 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
     }
     if sheet == Sheet::Mics {
         draw_mics(p, facts);
+    }
+    if sheet == Sheet::ServiceStatus {
+        status_sheet::draw_page(p, facts);
+    }
+    if sheet == Sheet::Footprint {
+        footprint_sheet::draw_page(p, facts);
     }
     if sheet == Sheet::Tracking {
         draw_tracking(p, facts);
@@ -4843,6 +4870,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::HistoryButton => history_sheet::draw_round_button(p, rect, hovered, pressed),
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
+        Look::StatusButton(_) => status_sheet::draw_item(p, item, hovered, pressed),
         Look::PublicAvatarTile(_) | Look::PublicAvatarField | Look::PublicAvatarChip | Look::PublicAvatarKey | Look::PublicAvatarButton => public_avatars_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) => {
             social_sheet::draw_item(p, item, facts, hovered, pressed)

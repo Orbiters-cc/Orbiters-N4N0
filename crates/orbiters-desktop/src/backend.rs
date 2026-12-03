@@ -207,6 +207,10 @@ pub trait Backend: Send + Sync {
     fn friend_watch(&self, _command: controller::friend_watch::Command) {}
     /// VRChat's caches measured, or cleaned while VRChat is closed (Home, All tools: controller/vrchat_cache.rs).
     fn vrchat_cache(&self, _ask: controller::vrchat_cache::Ask) {}
+    /// VRChat's status unfolded, or its Retry (`force`): read again unless fresh (controller/vrchat_service.rs).
+    fn vrchat_status(&self, _force: bool) {}
+    /// A footprint panel shows: the GPU is measured while this keeps coming (controller/n4n0.rs).
+    fn watch_footprint(&self) {}
     /// Quick clean: measured, cleaned at the second press, a capture kept (Home, All tools: controller/quick_clean.rs).
     fn quick_clean(&self, _ask: crate::parts::quick_clean::Ask) {}
     /// VRChat's pictures moved to `destination` (controller/move_pictures.rs).
@@ -542,6 +546,12 @@ impl Backend for Remote {
     fn vrchat_cache(&self, ask: controller::vrchat_cache::Ask) {
         self.0.send(&ToService::VrchatCache { ask });
     }
+    fn vrchat_status(&self, force: bool) {
+        self.0.send(&ToService::VrchatStatus { force });
+    }
+    fn watch_footprint(&self) {
+        self.0.send(&ToService::WatchFootprint);
+    }
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.0.send(&ToService::QuickClean { ask });
     }
@@ -819,6 +829,12 @@ impl Backend for Local {
 
     fn vrchat_cache(&self, ask: controller::vrchat_cache::Ask) {
         self.ctl.vrchat_cache(ask);
+    }
+    fn vrchat_status(&self, force: bool) {
+        self.ctl.vrchat_status_refresh(force);
+    }
+    fn watch_footprint(&self) {
+        self.ctl.watch_footprint();
     }
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.ctl.quick_clean(ask);

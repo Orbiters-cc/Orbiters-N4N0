@@ -114,7 +114,19 @@ impl TranslatorThread {
                 if give.send(FromTranslator::Warm(t.elapsed())).is_err() {
                     return;
                 }
-                for r in requests {
+                let mut rested = true;
+                loop {
+                    let r = match requests.recv_timeout(QUIET) {
+                        Ok(r) => r,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if !std::mem::replace(&mut rested, true) {
+                                translator.rest();
+                            }
+                            continue;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
+                    rested = false;
                     let t = std::time::Instant::now();
                     let mut first = None;
                     let answer = translator.translate_each(&r.batch, &mut |i, text| {
@@ -132,6 +144,10 @@ impl TranslatorThread {
         Self { send, answers }
     }
 }
+
+/// The translator has had nothing to do this long: it rests ([`crate::provider::Translator::rest`]: the built-in one gives
+/// its scratch memory back, 1 GB of 2; batch 1202 footprint).
+pub const QUIET: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A line the translator failed on is asked again after this long (seconds).
 const FAILED_RETRY_S: f64 = 8.0;

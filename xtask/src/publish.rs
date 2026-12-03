@@ -10,6 +10,18 @@ use orbiters_update::{Release, SignedRelease};
 use std::path::Path;
 use std::process::Command;
 
+/// A stable version goes out on stable only, a nightly one (`-nightly.N`, or the `-dev.N` of before) on nightly only: an
+/// install of stable never takes a nightly, and nightly installs read stable too (`orbiters_update::channels`).
+pub fn fits(version: &str, channel: &str) -> anyhow::Result<()> {
+    use orbiters_update::channels::{is_nightly_version, is_stable_version, NIGHTLY};
+    match channel {
+        c if c == orbiters_update::STABLE => anyhow::ensure!(is_stable_version(version), "{version} is not a stable version: the stable channel takes X.Y.Z only"),
+        c if c == NIGHTLY => anyhow::ensure!(is_nightly_version(version), "{version} is not a nightly version (X.Y.Z-nightly.N): cargo xtask bump --nightly"),
+        _ => anyhow::bail!("{channel} is no channel: nightly or stable"),
+    }
+    Ok(())
+}
+
 /// Refuses a version that is not after the channel's current release. Only "there is none yet" lets a version out without one
 /// to compare with: a site that cannot be asked, or a release that cannot be read, stops here.
 pub fn ensure_newer(version: &str, channel: &str) -> anyhow::Result<()> {
@@ -26,6 +38,7 @@ pub fn ensure_newer_dev(config: &Config, version: &str, channel: &str) -> anyhow
 
 /// `current`, the release out now, against `version`: older, or the very `same` release put out again (an upload that was cut).
 fn newer(version: &str, channel: &str, current: Option<&Release>, same: Option<&Release>) -> anyhow::Result<()> {
+    fits(version, channel)?;
     let Some(current) = current else {
         println!("No {channel} release is out yet.");
         return Ok(());
@@ -110,6 +123,12 @@ fn made(dist: &Path, files: &Files, version: &str, channel: &str) -> anyhow::Res
     Ok(release)
 }
 
+/// The release `target/dist/<version>/` holds for `channel`, checked as [`publish`] checks it before putting it out: signed
+/// with the release key, of this version, made of a commit, and naming the very setup beside it.
+pub fn built(version: &str, channel: &str) -> anyhow::Result<Release> {
+    made(&crate::target_dir().join("dist").join(version), &release_files(version), version, channel)
+}
+
 /// What a release gives installed apps and people: the file its release names, in the channel's feed; the one people
 /// download, and the name that always means the latest (Windows' setup is both).
 struct Files {
@@ -162,6 +181,9 @@ pub fn publish(config: &Config, version: &str, channel: &str, force: bool) -> an
             &format!("cp -f {} {} && mv -f {} {}", quote(&download), quote(&format!("{latest}.part")), quote(&format!("{latest}.part")), quote(&latest)),
         )?;
     }
+    // Kept beside the version's setup too: `cargo xtask channels --back-to <version>` puts it back as the channel's release
+    // (signed when it was made: nothing is signed again to go back).
+    upload(&host, &release_file, &format!("{remote}/{version}/{channel}.json"), None)?;
     upload(&host, &release_file, &format!("{remote}/{channel}.json"), None)?;
 
     // As an app sees it.
@@ -176,7 +198,6 @@ pub fn publish_dev(config: &Config, version: &str, channel: &str, force: bool) -
     orbiters_update::set_development(true);
     let dist = crate::target_dir().join("dist").join(version);
     let files = release_files(version);
-    let setup = files.installer.clone();
     let release_file = dist.join(format!("{channel}.json"));
     // A Mac without the release key makes no release file, and one without the server has no feed: GitHub only.
     let Some(dir) = config.dev_feed()?.filter(|_| !cfg!(target_os = "macos") || release_file.exists()) else {
@@ -188,6 +209,39 @@ pub fn publish_dev(config: &Config, version: &str, channel: &str, force: bool) -
         newer(version, channel, in_folder(&dir.join(orbiters_update::PLATFORM_FOLDER), channel)?.as_ref(), Some(&release))?;
     }
     println!("\n== Copying to the development environment: {}", dir.display());
+    let dir = place_in(&dir, version, channel, &files, &release_file)?;
+    for old in prune(&dir, KEPT) {
+        println!("Took {old} out of the feed (GitHub keeps it).");
+    }
+    Ok(Published::seen(version, channel, orbiters_update::net::fetch_release(channel, &key()?)))
+}
+
+/// `cargo xtask publish --to <folder>`: the feed files of `target/dist/<version>/` written in `folder` as the server's
+/// downloads folder holds them (the setup under `<version>/`, the signed `<channel>.json`), with the same checks as
+/// [`publish`] against what the folder holds, then read back from there with the release key. A dry run's feed:
+/// nothing is uploaded.
+pub fn publish_to(folder: &Path, version: &str, channel: &str, force: bool) -> anyhow::Result<()> {
+    let dist = crate::target_dir().join("dist").join(version);
+    let files = release_files(version);
+    let release_file = dist.join(format!("{channel}.json"));
+    let release = made(&dist, &files, version, channel)?;
+    if !force {
+        newer(version, channel, in_folder(&folder.join(orbiters_update::PLATFORM_FOLDER), channel)?.as_ref(), Some(&release))?;
+    }
+    println!("\n== Writing the feed files in {}", folder.display());
+    let dir = place_in(folder, version, channel, &files, &release_file)?;
+    let back = in_folder(&dir, channel)?.with_context(|| format!("no {channel}.json in {} after writing it", dir.display()))?;
+    anyhow::ensure!(back.version == version && back.installer == release.installer, "{} does not name {version}'s setup", dir.join(format!("{channel}.json")).display());
+    let setup = dir.join(&back.installer.url);
+    anyhow::ensure!(orbiters_update::sha256_file(&setup)? == back.installer.sha256, "{} is not the setup the release names", setup.display());
+    println!("{} names {version} (signed with the release key), and its setup is there: {}", dir.join(format!("{channel}.json")).display(), setup.display());
+    Ok(())
+}
+
+/// Copies a release's files into a feed folder's platform folder, in the order [`publish`] uploads them: the setup (and
+/// a Mac's disk image), the stable channel's latest name, the archived release file beside the setup, then the release
+/// file. Returns the platform folder.
+fn place_in(feed: &Path, version: &str, channel: &str, files: &Files, release_file: &Path) -> anyhow::Result<std::path::PathBuf> {
     let place = |from: &Path, to: &Path| -> anyhow::Result<()> {
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent)?;
@@ -197,20 +251,19 @@ pub fn publish_dev(config: &Config, version: &str, channel: &str, force: bool) -
         std::fs::rename(&part, to).with_context(|| format!("{} cannot be replaced", to.display()))?;
         Ok(())
     };
-    let dir = dir.join(orbiters_update::PLATFORM_FOLDER);
+    let setup = &files.installer;
+    let dir = feed.join(orbiters_update::PLATFORM_FOLDER);
     let versioned = dir.join(version).join(setup.file_name().expect("a file"));
-    place(&setup, &versioned)?;
+    place(setup, &versioned)?;
     if let Some(image) = &files.download {
         place(image, &dir.join(version).join(image.file_name().expect("a file")))?;
     }
     if channel == orbiters_update::STABLE {
-        place(files.download.as_ref().unwrap_or(&setup), &dir.join(&files.latest))?;
+        place(files.download.as_ref().unwrap_or(setup), &dir.join(&files.latest))?;
     }
-    place(&release_file, &dir.join(format!("{channel}.json")))?;
-    for old in prune(&dir, KEPT) {
-        println!("Took {old} out of the feed (GitHub keeps it).");
-    }
-    Ok(Published::seen(version, channel, orbiters_update::net::fetch_release(channel, &key()?)))
+    place(release_file, &dir.join(version).join(format!("{channel}.json")))?;
+    place(release_file, &dir.join(format!("{channel}.json")))?;
+    Ok(dir)
 }
 
 /// How many versions the development feed keeps.
@@ -263,6 +316,32 @@ fn prune_versions(folder: &Path, keep: usize, named: &[String]) -> Vec<std::path
     gone
 }
 
+/// Whether production's server already has everything a desktop commit on main may call: the server checkout on the box
+/// (the folder above the feed's `docker-data/downloads/desktop`) must contain its repository's `main`. The server pins no
+/// contracts to compare (it implements their documents by hand); the landing order is contracts, then server, then
+/// desktop, so a desktop commit on main needs at most what the server's main has. A server main ahead of production
+/// means: deploy the server first. Asked over the same ssh as `publish` (the LAN alias, not GitHub Actions).
+pub fn server_runs_main(config: &crate::Config) -> anyhow::Result<String> {
+    let remote = config.remote_dir();
+    let server = remote
+        .strip_suffix("/docker-data/downloads/desktop")
+        .with_context(|| format!("{remote} is not a server checkout's docker-data/downloads/desktop: the server's commit cannot be found"))?;
+    let host = config.host();
+    let ask = |command: &str| output(Command::new("ssh").args(["-o", "BatchMode=yes", &host, command]));
+    let url = ask(&format!("git -C {0} remote get-url github 2>/dev/null || git -C {0} remote get-url origin", quote(server)))?.trim().to_string();
+    let main = output(Command::new("git").args(["ls-remote", &url, "refs/heads/main"]))?;
+    let main = main.split_whitespace().next().with_context(|| format!("{url} has no main"))?.to_string();
+    let runs = ask(&format!("git -C {} rev-parse HEAD", quote(server)))?.trim().to_string();
+    let has = ask(&format!("git -C {0} cat-file -e {1}^{{commit}} 2>/dev/null && git -C {0} merge-base --is-ancestor {1} HEAD && echo yes || echo no", quote(server), main))?;
+    anyhow::ensure!(
+        has.trim() == "yes",
+        "production's server runs {}, which does not have the server's main ({}): deploy the server first (contracts, then server, then this release)",
+        &runs[..runs.len().min(8)],
+        &main[..main.len().min(8)]
+    );
+    Ok(format!("Production's server runs {}, which has the server's main ({}).", &runs[..runs.len().min(8)], &main[..main.len().min(8)]))
+}
+
 /// Where releases also go: this repository on GitHub, a release per `desktop-v<version>` tag with its setup attached.
 pub const GITHUB_REPO: &str = "Orbiters-cc/Orbiters-N4N0";
 
@@ -277,7 +356,13 @@ pub fn github(version: &str, notes: &str, unsigned: bool) -> anyhow::Result<()> 
     }
     let setup = assets[0].clone();
     // The tag is on the commit that setup was made of (a Mac without the release key has no release file that says so).
-    if let Some(release) = in_folder(&crate::target_dir().join("dist").join(version), orbiters_update::STABLE)? {
+    let channel = if orbiters_update::channels::is_nightly_version(version) { orbiters_update::channels::NIGHTLY } else { orbiters_update::STABLE };
+    let folder = crate::target_dir().join("dist").join(version);
+    let release = match in_folder(&folder, channel)? {
+        Some(release) => Some(release),
+        None => in_folder(&folder, orbiters_update::STABLE)?,
+    };
+    if let Some(release) = release {
         let tagged = output(Command::new("git").current_dir(crate::root()).args(["ls-remote", "origin", &format!("refs/tags/{tag}"), &format!("refs/tags/{tag}^{{}}")]))?;
         let tagged = tagged.lines().filter_map(|l| l.split_whitespace().next()).next_back();
         anyhow::ensure!(tagged == Some(release.commit.as_str()), "{tag} at origin is on {tagged:?}, and the setup was made of {:?}", release.commit);
@@ -302,7 +387,7 @@ pub fn github(version: &str, notes: &str, unsigned: bool) -> anyhow::Result<()> 
     } else {
         run(Command::new("gh")
             .args(["release", "create", &tag, "--repo", GITHUB_REPO, "--verify-tag", "--title", &format!("Orbiters - N4N0 {version}")])
-            .args(crate::is_development(version).then_some("--prerelease"))
+            .args(orbiters_update::channels::is_nightly_version(version).then_some("--prerelease"))
             .arg("--notes-file")
             .arg(&notes_file)
             .args(&assets))?;
@@ -313,7 +398,7 @@ pub fn github(version: &str, notes: &str, unsigned: bool) -> anyhow::Result<()> 
 }
 
 /// Copies `local` to `remote` through `<remote>.part`, checked against `sha256` there when given, then renamed.
-fn upload(host: &str, local: &Path, remote: &str, sha256: Option<&str>) -> anyhow::Result<()> {
+pub(crate) fn upload(host: &str, local: &Path, remote: &str, sha256: Option<&str>) -> anyhow::Result<()> {
     let part = format!("{remote}.part");
     run(Command::new("scp").args(["-q", "-o", "BatchMode=yes"]).arg(local).arg(format!("{host}:{part}")))?;
     if let Some(expected) = sha256 {
@@ -338,6 +423,7 @@ mod tests {
 
     fn release(version: &str, sha256: &str) -> Release {
         Release {
+            data_format: 0,
             product: orbiters_update::PRODUCT.into(),
             channel: orbiters_update::STABLE.into(),
             version: version.into(),
@@ -358,13 +444,20 @@ mod tests {
             assert!(none_yet(Err(anyhow::anyhow!(failed))).is_err(), "{failed}");
         }
         let (out, mine) = (release("0.3.10-dev.6", "a"), release("0.3.10-dev.6", "a"));
-        newer("0.3.10-dev.7", "stable", Some(&out), None).unwrap();
-        newer("0.3.10-dev.5", "stable", None, None).unwrap();
-        for version in ["0.3.10-dev.5", "0.3.10-dev.6", "0.3.9"] {
-            assert!(newer(version, "stable", Some(&out), None).is_err(), "{version}");
+        newer("0.3.10-dev.7", "nightly", Some(&out), None).unwrap();
+        newer("0.3.10-dev.5", "nightly", None, None).unwrap();
+        for version in ["0.3.10-dev.5", "0.3.10-dev.6", "0.3.9-nightly.1"] {
+            assert!(newer(version, "nightly", Some(&out), None).is_err(), "{version}");
         }
-        newer("0.3.10-dev.6", "stable", Some(&out), Some(&mine)).unwrap();
-        assert!(newer("0.3.10-dev.6", "stable", Some(&out), Some(&release("0.3.10-dev.6", "b"))).is_err(), "another build of the version that is out");
+        newer("0.3.10-dev.6", "nightly", Some(&out), Some(&mine)).unwrap();
+        assert!(newer("0.3.10-dev.6", "nightly", Some(&out), Some(&release("0.3.10-dev.6", "b"))).is_err(), "another build of the version that is out");
+        // Each channel takes its own kind of version only: a stable install never takes a nightly.
+        assert!(newer("0.3.10-nightly.7", "stable", None, None).is_err(), "a nightly on stable");
+        assert!(newer("0.3.10", "nightly", None, None).is_err(), "a stable version on nightly");
+        assert!(newer("0.3.10-beta.1", "stable", None, None).is_err() && newer("0.3.10-beta.1", "nightly", None, None).is_err());
+        assert!(newer("0.3.10", "beta", None, None).is_err(), "no such channel");
+        newer("0.3.10", "stable", None, None).unwrap();
+        newer("0.3.10-nightly.7", "nightly", None, None).unwrap();
         // A feed's file that cannot be read as a release is no "none".
         let dir = std::env::temp_dir().join(format!("xtask-newer-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

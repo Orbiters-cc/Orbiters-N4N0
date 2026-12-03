@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-const SIZE: [f32; 2] = [760.0, 560.0];
+const SIZE: [f32; 2] = [760.0, 640.0];
 /// The uninstaller's window: room for its choices and its summary.
 const UNINSTALL_SIZE: [f32; 2] = [880.0, 640.0];
 
@@ -31,6 +31,35 @@ fn size_for(mode: Mode) -> [f32; 2] {
     }
 }
 const TITLE_H: f32 = 40.0;
+
+/// The channel the setup's choice starts on: what the install there chose, else the default.
+pub(crate) fn initial_channel(existing: Option<&InstallRecord>) -> &'static str {
+    match existing {
+        Some(r) if r.channel_chosen && r.channel == orbiters_update::STABLE => orbiters_update::STABLE,
+        Some(r) if r.channel_chosen => orbiters_update::channels::NIGHTLY,
+        _ => orbiters_update::channels::DEFAULT_CHANNEL,
+    }
+}
+
+/// The channel an install that chose none follows, as the feed's signed policy says now (`cargo xtask channels
+/// --default`), so that the choice shown first is the one such an install gets; asked in the background, once. Nothing
+/// (no answer, no network, a policy that does not check out) leaves the built-in default shown.
+fn ask_default_channel() -> mpsc::Receiver<&'static str> {
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new().name("setup-channel-policy".into()).spawn(move || {
+        let Some(key) = orbiters_update::public_key() else { return };
+        if let Ok(policy) = orbiters_update::net::fetch_policy(&key) {
+            let _ = tx.send(if policy.default_channel == orbiters_update::STABLE { orbiters_update::STABLE } else { orbiters_update::channels::NIGHTLY });
+        }
+    });
+    rx
+}
+
+/// The preselected channel once the policy answered: only while the person has not picked one here and the install there
+/// never chose one.
+pub(crate) fn follows_default(touched: bool, existing: Option<&InstallRecord>) -> bool {
+    !touched && !existing.is_some_and(|r| r.channel_chosen)
+}
 const BRAND_W: f32 = 300.0;
 const LICENCE: &str = include_str!("../../../LICENSE.md");
 
@@ -111,6 +140,12 @@ struct Setup {
     desktop_shortcut: bool,
     start_with_windows: bool,
     start_with_steamvr: bool,
+    /// The update channel (`orbiters_update::channels`): the install's, else the default, preselected.
+    channel: &'static str,
+    /// The person picked [`channel`](Self::channel) here (else an install that never chose keeps following the default).
+    channel_touched: bool,
+    /// The feed policy's default channel, asked when the page opens ([`ask_default_channel`]).
+    channel_default: Option<mpsc::Receiver<&'static str>>,
     launch: bool,
     /// What the uninstall removes beside what always goes.
     choices: Choices,
@@ -160,6 +195,8 @@ impl Setup {
             Mode::Update | Mode::Uninstall => crate::install_dir(&args).unwrap_or_else(orbiters_update::default_install_dir),
         };
         let existing = InstallRecord::read(&dir);
+        // Tests never ask the network (a page test builds the welcome page too).
+        let ask_default = !cfg!(test) && matches!(args.mode, Mode::Install) && !args.silent && follows_default(false, existing.as_ref());
         let mut setup = Self {
             page: match args.mode {
                 Mode::Install => Page::Welcome,
@@ -177,6 +214,9 @@ impl Setup {
             desktop_shortcut: existing.as_ref().is_none_or(|r| r.desktop_shortcut),
             start_with_windows: existing.as_ref().is_some_and(|r| r.start_with_windows),
             start_with_steamvr: existing.as_ref().is_some_and(|r| r.start_with_steamvr),
+            channel: initial_channel(existing.as_ref()),
+            channel_touched: false,
+            channel_default: ask_default.then(ask_default_channel),
             dir,
             existing,
             whole_after_failure: false,
@@ -448,6 +488,19 @@ impl Setup {
         let dir_text = short_path(&self.dir.display().to_string(), 64);
         let mut change = false;
         let (desktop, autostart, steamvr) = (&mut self.desktop_shortcut, &mut self.start_with_windows, &mut self.start_with_steamvr);
+        if let Some(answer) = self.channel_default.as_ref().map(|rx| rx.try_recv()) {
+            match answer {
+                Ok(default) => {
+                    if follows_default(self.channel_touched, self.existing.as_ref()) {
+                        self.channel = default;
+                    }
+                    self.channel_default = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(250)),
+                Err(mpsc::TryRecvError::Disconnected) => self.channel_default = None,
+            }
+        }
+        let (channel, touched) = (&mut self.channel, &mut self.channel_touched);
         let card_area = Rect::from_min_max(pos2(r.left(), r.top() + 92.0), r.max);
         block(ui, visit, since, 1, card_area, |ui| {
             card(ui, |ui| {
@@ -467,6 +520,17 @@ impl Setup {
                 widgets::separator(ui);
                 widgets::field(ui, tr("Start with SteamVR"), Some(tr("Opens when SteamVR starts, in its dashboard.")), 48.0, |ui| {
                     widgets::toggle(ui, "start-with-steamvr", steamvr);
+                });
+                widgets::separator(ui);
+                let about = if *channel == orbiters_update::channels::NIGHTLY {
+                    tr("New builds as they are made: may have rough edges.")
+                } else {
+                    tr("Tested releases, less often.")
+                };
+                let options = [widgets::SegOption::new(orbiters_update::channels::NIGHTLY, tr("Nightly")), widgets::SegOption::new(orbiters_update::STABLE, tr("Stable"))];
+                let width = widgets::segmented_width(ui, &options, true);
+                widgets::field(ui, tr("Updates"), Some(about), width, |ui| {
+                    *touched |= widgets::segmented(ui, "update-channel", channel, &options, true);
                 });
             });
         });
@@ -504,7 +568,9 @@ impl Setup {
                 desktop_shortcut: self.desktop_shortcut,
                 start_with_windows: self.start_with_windows,
                 start_with_steamvr: self.start_with_steamvr,
-                channel: self.existing.as_ref().map(|r| r.channel.clone()).unwrap_or_else(|| orbiters_update::STABLE.into()),
+                channel: self.channel.to_string(),
+                // Chosen when picked here, or chosen before; a preselection left alone follows the feed's default.
+                channel_chosen: self.channel_touched || self.existing.as_ref().is_some_and(|r| r.channel_chosen),
             };
             self.start(Job::Install(options, true));
         }
@@ -1310,6 +1376,7 @@ pub fn screenshots(dir: &std::path::Path, payload: Option<&'static [u8]>) -> any
         product: orbiters_update::PRODUCT.into(),
         version: "0.0.9".into(),
         channel: orbiters_update::STABLE.into(),
+        channel_chosen: false,
         files: Vec::new(),
         desktop_shortcut: true,
         start_with_windows: false,
@@ -1333,7 +1400,7 @@ pub fn screenshots(dir: &std::path::Path, payload: Option<&'static [u8]>) -> any
             Box::new(move |s| {
                 s.page = Page::Working;
                 s.job = Some(Job::Install(
-                    Options { dir: s.dir.clone(), desktop_shortcut: true, start_with_windows: false, start_with_steamvr: false, channel: "stable".into() },
+                    Options { dir: s.dir.clone(), desktop_shortcut: true, start_with_windows: false, start_with_steamvr: false, channel: "stable".into(), channel_chosen: false },
                     true,
                 ));
                 s.task = Some(working("Unpacking orbiters-desktop.exe", 0.42, false));
@@ -1344,7 +1411,7 @@ pub fn screenshots(dir: &std::path::Path, payload: Option<&'static [u8]>) -> any
             Box::new(move |s| {
                 s.page = Page::Working;
                 s.job = Some(Job::Install(
-                    Options { dir: s.dir.clone(), desktop_shortcut: true, start_with_windows: false, start_with_steamvr: false, channel: "stable".into() },
+                    Options { dir: s.dir.clone(), desktop_shortcut: true, start_with_windows: false, start_with_steamvr: false, channel: "stable".into(), channel_chosen: false },
                     true,
                 ));
                 s.task = Some(working(tr("Closing Orbiters - N4N0…"), 0.8, true));
@@ -1370,6 +1437,7 @@ pub fn screenshots(dir: &std::path::Path, payload: Option<&'static [u8]>) -> any
                         product: orbiters_update::PRODUCT.into(),
                         version: String::new(),
                         channel: "stable".into(),
+                        channel_chosen: false,
                         files: Vec::new(),
                         desktop_shortcut: true,
                         start_with_windows: false,
@@ -1432,7 +1500,7 @@ pub fn screenshots(dir: &std::path::Path, payload: Option<&'static [u8]>) -> any
             s.leftovers_only = true;
         })),
     ];
-    let args = Args { mode: Mode::Install, silent: false, dir: Some(orbiters_update::default_install_dir()), relaunch: true, hidden: false, relocated: false, retry: false, recover: false, from_app: false };
+    let args = Args { mode: Mode::Install, silent: false, dir: Some(orbiters_update::default_install_dir()), relaunch: true, hidden: false, relocated: false, retry: false, recover: false, from_app: false, channel: None };
     for (name, prepare) in shots {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
@@ -1463,6 +1531,7 @@ fn uninstall_shot(s: &mut Setup, confirm_personal: bool, personal: bool, others:
         product: orbiters_update::PRODUCT.into(),
         version: "0.3.14".into(),
         channel: "stable".into(),
+        channel_chosen: false,
         files: Vec::new(),
         desktop_shortcut: true,
         start_with_windows: true,

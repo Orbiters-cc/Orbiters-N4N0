@@ -35,6 +35,8 @@ pub struct Options {
     pub start_with_steamvr: bool,
     /// The release channel the app follows.
     pub channel: String,
+    /// The person chose it (else the install follows the feed's default: `orbiters_update::channels`).
+    pub channel_chosen: bool,
 }
 
 /// What a running task shows, and what the window can ask of it.
@@ -458,6 +460,7 @@ fn install_with(bytes: &[u8], options: &Options, progress: &Progress, silent: bo
         product: PRODUCT.into(),
         version: index.version.clone(),
         channel: options.channel.clone(),
+        channel_chosen: options.channel_chosen,
         files: index.files.iter().map(|f| f.path.clone()).collect(),
         desktop_shortcut: options.desktop_shortcut,
         start_with_windows: options.start_with_windows,
@@ -555,6 +558,7 @@ pub fn update(bytes: &[u8], dir: &Path, progress: &Progress, silent: bool) -> an
         start_with_windows: record.start_with_windows,
         start_with_steamvr: record.start_with_steamvr,
         channel: record.channel,
+        channel_chosen: record.channel_chosen,
     };
     install(bytes, &options, progress, silent, false)?;
     InstallRecord::load(dir).map_err(|e| crate::swap::unreadable(&dir.join(RECORD_FILE), e))?.with_context(|| tr("The install record is missing after the update."))
@@ -763,6 +767,8 @@ pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
     ("vrchat-devices", Kind::Folder),
     ("link", Kind::Folder),
     ("World captures", Kind::Folder), // i18n: not shown (a folder's name)
+    // Batch 1203: which VRChat accounts the app already asked to link (controller/vrchat_link.rs).
+    ("vrchat-link-asked.json", Kind::File),
 ];
 
 /// Lists of N4N0's that are kept with their copy before the last change, their lock, and what was put aside damaged
@@ -1053,6 +1059,7 @@ pub(crate) mod tests {
             product: PRODUCT.into(),
             version: "0.9.0".into(),
             channel: STABLE.into(),
+            channel_chosen: false,
             files: files.iter().map(|f| f.to_string()).collect(),
             desktop_shortcut: false,
             start_with_windows: false,
@@ -1088,7 +1095,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn options(dir: &Path) -> Options {
-        Options { dir: dir.to_path_buf(), desktop_shortcut: false, start_with_windows: false, start_with_steamvr: false, channel: STABLE.into() }
+        Options { dir: dir.to_path_buf(), desktop_shortcut: false, start_with_windows: false, start_with_steamvr: false, channel: STABLE.into(), channel_chosen: false }
     }
 
     /// V2-1: an install folder deep enough that its markers' paths pass Windows' 260 characters installs and updates, as every
@@ -1251,7 +1258,7 @@ pub(crate) mod tests {
     fn a_record_name_held_by_the_persons_file_stops_a_first_install() {
         let dir = scratch("record-name");
         std::fs::write(dir.join(RECORD_FILE), b"the person's").unwrap();
-        let options = Options { dir: dir.clone(), desktop_shortcut: false, start_with_windows: false, start_with_steamvr: false, channel: STABLE.into() };
+        let options = Options { dir: dir.clone(), desktop_shortcut: false, start_with_windows: false, start_with_steamvr: false, channel: STABLE.into(), channel_chosen: false };
         let packed = scratch("record-name-payload").join("payload.bin");
         payload::pack("1.0.0", &[], &packed).unwrap();
         let bytes = std::fs::read(&packed).unwrap();
@@ -1274,7 +1281,7 @@ pub(crate) mod tests {
         let tmp = format!("{RECORD_FILE}.tmp");
         for cut in [0, 2] {
             let dir = scratch("first-cut");
-            let options = Options { dir: dir.clone(), desktop_shortcut: false, start_with_windows: false, start_with_steamvr: false, channel: STABLE.into() };
+            let options = Options { dir: dir.clone(), desktop_shortcut: false, start_with_windows: false, start_with_steamvr: false, channel: STABLE.into(), channel_chosen: false };
             let run = || install_with(&bytes, &options, &Progress::default(), true, true, &Quiet);
             assert!(cut_after(Some(cut), run).is_none(), "cut at move {cut}");
             let draft = if cut == 0 { crate::swap::JOURNAL } else { &tmp };
@@ -1503,7 +1510,7 @@ pub(crate) mod tests {
         payload::pack("1.0.0", &[(APP_EXE.to_string(), build.join("app"))], &packed).unwrap();
         let packed = std::fs::read(&packed).unwrap();
         let install = |dir: &Path| {
-            let options = Options { dir: dir.to_path_buf(), desktop_shortcut: false, start_with_windows: false, start_with_steamvr: false, channel: STABLE.into() };
+            let options = Options { dir: dir.to_path_buf(), desktop_shortcut: false, start_with_windows: false, start_with_steamvr: false, channel: STABLE.into(), channel_chosen: false };
             install_with(&packed, &options, &Progress::default(), true, false, &Companion(theirs.clone()))
         };
         for dir in [theirs.clone(), theirs.join("Orbiters - N4N0"), theirs.join("Repos").join("deeper")] {
@@ -1551,7 +1558,7 @@ pub(crate) mod tests {
         std::fs::write(build.join("app"), b"new").unwrap();
         let packed = build.join("payload.bin");
         payload::pack("1.0.0", &[(APP_EXE.to_string(), build.join("app"))], &packed).unwrap();
-        let options = Options { dir: dir.clone(), desktop_shortcut: true, start_with_windows: false, start_with_steamvr: false, channel: STABLE.into() };
+        let options = Options { dir: dir.clone(), desktop_shortcut: true, start_with_windows: false, start_with_steamvr: false, channel: STABLE.into(), channel_chosen: false };
         let (progress, windows) = (Progress::default(), Refusing(Default::default()));
         install_with(&std::fs::read(&packed).unwrap(), &options, &progress, true, false, &windows).unwrap();
         assert_eq!(progress.status().notes.len(), 2);

@@ -63,9 +63,19 @@ pub struct Policy {
     pub product: String,
     /// The channel of installs that chose none.
     pub default_channel: String,
-    /// Versions no install may take; an install that runs one is offered its channel's newest good release.
+    /// Versions no install may take.
     #[serde(default)]
     pub withdrawn: Vec<String>,
+    /// The build that the installs of a withdrawn version go back to, per platform: `"<PLATFORM_FOLDER><withdrawn>"` →
+    /// that build's version (`cargo xtask channels --withdraw V --back-to W`). Without one, an install on a withdrawn
+    /// version goes back to nothing and waits for a fixed build: no older build is ever installed that the signed policy
+    /// did not name (review CH-03).
+    #[serde(default)]
+    pub back_to: std::collections::BTreeMap<String, String>,
+    /// One more at every policy signed. An install keeps the last policy it accepted and never takes one of a lower
+    /// serial (an old file served again), nor another of the same serial ([`continue_policy`]).
+    #[serde(default)]
+    pub serial: u64,
     /// When it was signed (UTC, RFC 3339).
     #[serde(default)]
     pub issued: String,
@@ -74,12 +84,149 @@ pub struct Policy {
 impl Policy {
     /// The policy of a feed that has none: [`DEFAULT_CHANNEL`], nothing withdrawn.
     pub fn fallback() -> Self {
-        Self { product: crate::PRODUCT.into(), default_channel: DEFAULT_CHANNEL.into(), withdrawn: Vec::new(), issued: String::new() }
+        Self {
+            product: crate::PRODUCT.into(),
+            default_channel: DEFAULT_CHANNEL.into(),
+            withdrawn: Vec::new(),
+            back_to: Default::default(),
+            serial: 0,
+            issued: String::new(),
+        }
     }
 
     pub fn is_withdrawn(&self, version: &str) -> bool {
         self.withdrawn.iter().any(|w| w == version)
     }
+
+    /// The key of `withdrawn`'s replacement on this platform in [`back_to`](Self::back_to).
+    pub fn back_to_key(platform_folder: &str, withdrawn: &str) -> String {
+        format!("{platform_folder}{withdrawn}")
+    }
+
+    /// The build the installs of `withdrawn` go back to on this platform, when the policy names one.
+    pub fn back_to_for(&self, withdrawn: &str) -> Option<&str> {
+        self.back_to.get(&Self::back_to_key(crate::PLATFORM_FOLDER, withdrawn)).map(String::as_str)
+    }
+}
+
+/// What asking the feed for its policy gave.
+#[derive(Clone, Debug)]
+pub enum Fetched {
+    /// A policy whose signature checked out, and the file's bytes (kept as they are).
+    Signed { policy: Policy, bytes: Vec<u8> },
+    /// The feed has none (404).
+    Missing,
+    /// It could not be read, or did not check out.
+    Failed(String),
+}
+
+/// The policy an install goes by after asking the feed, from the one it accepted last (`remembered`, its own copy) and
+/// what the feed answered now. Returns it, and the bytes to remember when it is a new one:
+/// - a signed policy of a higher serial than the remembered one is taken (and remembered);
+/// - one of a lower serial (an old file served again), or of the same serial with other contents, is not: the
+///   remembered one stays;
+/// - a feed that cannot be read or has no policy leaves the remembered one, withdrawals included; with none remembered,
+///   a feed without a policy gives the built-in [`Policy::fallback`], and one that cannot be read gives an error: the
+///   install does not update this time (and asks again later).
+pub fn continue_policy(remembered: Option<Policy>, fetched: Fetched) -> Result<(Policy, Option<Vec<u8>>), String> {
+    match (remembered, fetched) {
+        (Some(known), Fetched::Signed { policy, bytes }) => {
+            if policy.serial > known.serial || (policy.serial == known.serial && policy == known) {
+                let new = policy != known;
+                Ok((policy, new.then_some(bytes)))
+            } else {
+                Ok((known, None))
+            }
+        }
+        (None, Fetched::Signed { policy, bytes }) => Ok((policy, Some(bytes))),
+        (Some(known), Fetched::Missing | Fetched::Failed(_)) => Ok((known, None)),
+        (None, Fetched::Missing) => Ok((Policy::fallback(), None)),
+        (None, Fetched::Failed(why)) => Err(why),
+    }
+}
+
+/// Why a downloaded build is installed: what [`authorize`] checks it against when it is handed to the setup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    /// A newer build of the channel.
+    #[default]
+    Update,
+    /// The build the policy names in place of the withdrawn one running.
+    Rollback,
+    /// "Install Stable now": the latest stable, older than the nightly running, chosen on the Stable channel.
+    Stable,
+}
+
+/// What an install is, for [`authorize`].
+#[derive(Clone, Copy, Debug)]
+pub struct Install<'a> {
+    /// The version running.
+    pub current: &'a str,
+    /// Its data format ([`DATA_FORMAT`]).
+    pub format: u32,
+    /// The channel it follows now (chosen, else the policy's default).
+    pub channel: &'a str,
+    /// Whether that channel was chosen (Settings or the setup).
+    pub chosen: bool,
+    /// The policy it goes by ([`continue_policy`]).
+    pub policy: &'a Policy,
+}
+
+/// Whether `release`, downloaded for `purpose`, may replace the install `at` now. Asked when it is downloaded AND at
+/// every hand-over to the setup (the restart, a restart deferred until work ends, the next start), with the channel and
+/// the policy as they are then: a channel switched, a build withdrawn or an environment changed since the download drops
+/// it (review CH-02, CH-04).
+/// - its channel must be one the install's channel reads, and a stable install takes stable versions only;
+/// - never a withdrawn version;
+/// - never a build that reads an older data format than this one's (CH-05: newer-numbered ones included);
+/// - a newer version is an update; an older one only as the rollback the policy names for the withdrawn version running,
+///   or as the stable chosen on the Stable channel.
+pub fn authorize(release: &Release, purpose: Purpose, at: &Install) -> Result<(), String> {
+    let stable_only = at.channel != NIGHTLY;
+    if !feeds_of(at.channel).contains(&release.channel.as_str())
+        || (stable_only && !is_stable_version(&release.version))
+        || (release.channel == crate::STABLE && !is_stable_version(&release.version))
+    {
+        return Err(format!("{} ({}) is not of the {} channel this install follows", release.version, release.channel, at.channel)); // i18n: not shown (a log line)
+    }
+    if at.policy.is_withdrawn(&release.version) {
+        return Err(format!("{} was withdrawn", release.version)); // i18n: not shown (a log line)
+    }
+    downgrade(release, at.format)?;
+    if crate::is_newer(&release.version, at.current) {
+        return Ok(());
+    }
+    if release.version == at.current {
+        return Err(format!("{} is the version running", release.version)); // i18n: not shown (a log line)
+    }
+    match purpose {
+        Purpose::Rollback if at.policy.is_withdrawn(at.current) && at.policy.back_to_for(at.current) == Some(release.version.as_str()) => Ok(()),
+        Purpose::Stable if at.channel == crate::STABLE && at.chosen && release.channel == crate::STABLE => Ok(()),
+        _ => Err(format!("{} is older than {} and nothing asks for it any more", release.version, at.current)), // i18n: not shown (a log line)
+    }
+}
+
+/// The policies an install accepted last, one per feed (`{feed: signed policy}`), in `store`: what [`continue_policy`]
+/// starts from, and what a hand-over to the setup reads (without the network).
+#[cfg(feature = "signing")]
+pub fn remembered(store: &std::path::Path, feed: &str, key: &[u8; 32]) -> Option<Policy> {
+    let all: std::collections::BTreeMap<String, serde_json::Value> = serde_json::from_slice(&std::fs::read(store).ok()?).ok()?;
+    let bytes = serde_json::to_vec(all.get(feed)?).ok()?;
+    SignedPolicy::open(&bytes, key).ok()
+}
+
+/// Remembers `bytes` (a signed policy that checked out) as `feed`'s in `store`, written whole or not at all.
+#[cfg(feature = "signing")]
+pub fn remember(store: &std::path::Path, feed: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let mut all: std::collections::BTreeMap<String, serde_json::Value> = std::fs::read(store).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    all.insert(feed.to_string(), serde_json::from_slice(bytes).map_err(std::io::Error::other)?);
+    if let Some(dir) = store.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let part = store.with_extension("json.part");
+    std::fs::write(&part, serde_json::to_vec_pretty(&all).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&part, store)
 }
 
 /// A [`Policy`] as published: its JSON, exactly the bytes signed, and the Ed25519 signature of them, with the release key.
@@ -153,27 +300,34 @@ pub enum Choice {
 /// What an install of `channel` running `current` (whose data is of `format`) does, with the releases its channel's
 /// files gave (`offered`: one per file read, in any order) and the feed's `policy`:
 /// - a stable install takes only stable versions, from `stable.json` alone;
-/// - no install takes a withdrawn version;
+/// - no install takes a withdrawn version, nor one that reads an older data format than `format`;
 /// - the newest of what is left, when newer than `current`, is the update;
-/// - when `current` is withdrawn, that newest (older) release is offered in its place, unless it is of an older data
-///   format ([`downgrade`]).
+/// - when `current` is withdrawn, the build the policy names in its place on this platform ([`Policy::back_to_for`]),
+///   when a feed offers it, unless it is of an older data format ([`downgrade`]); none named: stay until a fixed build.
 pub fn choose(channel: &str, current: &str, format: u32, offered: &[Release], policy: &Policy) -> Choice {
+    let fits = |r: &&Release| {
+        feeds_of(channel).contains(&r.channel.as_str())
+            && (channel == NIGHTLY || is_stable_version(&r.version))
+            && (r.channel != crate::STABLE || is_stable_version(&r.version))
+            && !policy.is_withdrawn(&r.version)
+            && semver::Version::parse(&r.version).is_ok()
+    };
     let best = offered
         .iter()
-        .filter(|r| feeds_of(channel).contains(&r.channel.as_str()))
-        .filter(|r| if channel == NIGHTLY { true } else { is_stable_version(&r.version) })
-        .filter(|r| !policy.is_withdrawn(&r.version))
-        .filter(|r| semver::Version::parse(&r.version).is_ok())
+        .filter(fits)
+        .filter(|r| r.data_format >= format)
         .max_by(|a, b| semver::Version::parse(&a.version).unwrap().cmp(&semver::Version::parse(&b.version).unwrap()));
-    let Some(best) = best else { return Choice::Stay };
-    if crate::is_newer(&best.version, current) {
+    if let Some(best) = best.filter(|b| crate::is_newer(&b.version, current)) {
         return Choice::Update(best.clone());
     }
-    if policy.is_withdrawn(current) && best.version != current {
-        return match downgrade(best, format) {
-            Ok(()) => Choice::Rollback(best.clone()),
-            Err(why) => Choice::RollbackRefused(best.clone(), why),
-        };
+    if policy.is_withdrawn(current) {
+        let named = policy.back_to_for(current);
+        if let Some(back) = offered.iter().filter(fits).find(|r| Some(r.version.as_str()) == named && r.version != current) {
+            return match downgrade(back, format) {
+                Ok(()) => Choice::Rollback(back.clone()),
+                Err(why) => Choice::RollbackRefused(back.clone(), why),
+            };
+        }
     }
     Choice::Stay
 }
@@ -257,7 +411,7 @@ mod tests {
         // Even a nightly version signed as a stable release (a mistake at publishing) is not taken.
         let mislabelled = release(STABLE, "0.3.13-nightly.70", 1);
         assert_eq!(choose(STABLE, "0.3.12", 1, &[mislabelled], &none), Choice::Stay);
-        assert_eq!(choose(STABLE, "0.3.11", 1, &[nightly, stable.clone()], &none), Choice::Update(stable));
+        assert_eq!(choose(STABLE, "0.3.11", 0, &[nightly, stable.clone()], &none), Choice::Update(stable));
     }
 
     #[test]
@@ -289,11 +443,17 @@ mod tests {
         assert!(downgrade(&release(STABLE, "0.3.13", DATA_FORMAT + 1), DATA_FORMAT).is_ok());
     }
 
+    /// `policy` with the replacement of `withdrawn` named on this platform.
+    fn back(mut p: Policy, withdrawn: &str, to: &str) -> Policy {
+        p.back_to.insert(Policy::back_to_key(crate::PLATFORM_FOLDER, withdrawn), to.into());
+        p
+    }
+
     #[test]
     fn a_withdrawn_version_is_never_taken_and_its_installs_go_back() {
         let bad = release(NIGHTLY, "0.3.13-nightly.71", 1);
         let good = release(NIGHTLY, "0.3.13-nightly.70", 1);
-        let pulled = policy(NIGHTLY, &["0.3.13-nightly.71"]);
+        let pulled = back(policy(NIGHTLY, &["0.3.13-nightly.71"]), "0.3.13-nightly.71", "0.3.13-nightly.70");
         // Not taken, even while a feed still names it (a cache).
         assert_eq!(choose(NIGHTLY, "0.3.13-nightly.70", 1, &[bad.clone()], &pulled), Choice::Stay);
         assert_eq!(choose(NIGHTLY, "0.3.13-nightly.69", 1, &[bad.clone(), good.clone()], &pulled), Choice::Update(good.clone()));
@@ -306,8 +466,122 @@ mod tests {
         let fixed = release(NIGHTLY, "0.3.13-nightly.72", 1);
         assert_eq!(choose(NIGHTLY, "0.3.13-nightly.71", 1, &[good, fixed.clone()], &pulled), Choice::Update(fixed));
         // A stable install on a withdrawn stable goes back to the previous stable.
-        let pulled_stable = policy(NIGHTLY, &["0.3.14"]);
+        let pulled_stable = back(policy(NIGHTLY, &["0.3.14"]), "0.3.14", "0.3.13");
         assert_eq!(choose(STABLE, "0.3.14", 1, &[release(STABLE, "0.3.13", 1)], &pulled_stable), Choice::Rollback(release(STABLE, "0.3.13", 1)));
+    }
+
+    /// Review CH-03: no older build is installed that the signed policy did not name for this platform.
+    #[test]
+    fn a_withdrawal_goes_back_only_to_the_build_the_policy_names_here() {
+        let good = release(NIGHTLY, "0.3.13-nightly.70", 1);
+        let older = release(NIGHTLY, "0.3.13-nightly.60", 1);
+        let bare = policy(NIGHTLY, &["0.3.13-nightly.71"]);
+        assert_eq!(choose(NIGHTLY, "0.3.13-nightly.71", 1, &[good.clone()], &bare), Choice::Stay, "withdrawn with no replacement: wait for a fixed build");
+        let named = back(bare.clone(), "0.3.13-nightly.71", "0.3.13-nightly.70");
+        assert_eq!(choose(NIGHTLY, "0.3.13-nightly.71", 1, &[older.clone()], &named), Choice::Stay, "an older build served instead of the named one");
+        let elsewhere = {
+            let mut p = bare.clone();
+            p.back_to.insert(Policy::back_to_key("elsewhere/", "0.3.13-nightly.71"), "0.3.13-nightly.70".into());
+            p
+        };
+        assert_eq!(choose(NIGHTLY, "0.3.13-nightly.71", 1, &[good.clone()], &elsewhere), Choice::Stay, "named for another platform");
+        assert_eq!(choose(NIGHTLY, "0.3.13-nightly.71", 1, &[older, good.clone()], &named), Choice::Rollback(good));
+    }
+
+    /// Review CH-05: a build that reads an older data format is never taken, even with a higher version number.
+    #[test]
+    fn a_newer_numbered_build_of_an_older_data_format_is_not_taken() {
+        let none = policy(NIGHTLY, &[]);
+        let promoted = release(STABLE, "0.3.14", 1);
+        assert_eq!(choose(NIGHTLY, "0.3.14-nightly.3", 2, &[promoted.clone()], &none), Choice::Stay);
+        assert_eq!(choose(NIGHTLY, "0.3.14-nightly.3", 1, &[promoted.clone()], &none), Choice::Update(promoted));
+    }
+
+    fn signed(p: &Policy) -> Fetched {
+        Fetched::Signed { policy: p.clone(), bytes: serde_json::to_vec(p).unwrap() }
+    }
+
+    /// Review CH-03: an old policy served again, or a feed that cannot be read, never brings back a withdrawn build.
+    #[test]
+    fn the_policy_never_goes_back_and_a_failed_read_keeps_the_withdrawals() {
+        let mut first = policy(STABLE, &["0.3.13-nightly.71"]);
+        first.serial = 7;
+        let mut restored = policy(STABLE, &[]);
+        restored.serial = 8;
+        // Newer: taken and remembered.
+        assert_eq!(continue_policy(Some(first.clone()), signed(&restored)).unwrap().0, restored);
+        assert!(continue_policy(Some(first.clone()), signed(&restored)).unwrap().1.is_some());
+        // Older (a replay) or the same serial with other contents: the remembered one stays.
+        assert_eq!(continue_policy(Some(restored.clone()), signed(&first)).unwrap(), (restored.clone(), None));
+        let mut forged = restored.clone();
+        forged.withdrawn = vec!["0.3.13".into()];
+        assert_eq!(continue_policy(Some(restored.clone()), signed(&forged)).unwrap(), (restored.clone(), None));
+        assert_eq!(continue_policy(Some(restored.clone()), signed(&restored)).unwrap(), (restored.clone(), None), "the same: nothing to write");
+        // Unreadable or gone: the remembered one, withdrawals and default included (not the built-in nightly).
+        assert_eq!(continue_policy(Some(first.clone()), Fetched::Failed("timeout".into())).unwrap().0, first);
+        assert_eq!(continue_policy(Some(first.clone()), Fetched::Missing).unwrap().0, first);
+        // Never read one: a feed without a policy is the fallback; one that cannot be read is no answer at all.
+        assert_eq!(continue_policy(None, Fetched::Missing).unwrap().0, Policy::fallback());
+        assert!(continue_policy(None, Fetched::Failed("signature".into())).is_err());
+        assert_eq!(continue_policy(None, signed(&first)).unwrap().0, first);
+    }
+
+    /// Review CH-02 and CH-04: what was downloaded is checked again, with the channel and policy of the moment it is
+    /// handed to the setup.
+    #[test]
+    fn a_downloaded_build_is_authorized_again_when_it_is_installed() {
+        let none = policy(NIGHTLY, &[]);
+        let nightly = release(NIGHTLY, "0.3.14-nightly.2", 1);
+        fn at<'a>(channel: &'a str, chosen: bool, policy: &'a Policy) -> Install<'a> {
+            Install { current: "0.3.14-nightly.1", format: 1, channel, chosen, policy }
+        }
+        assert!(authorize(&nightly, Purpose::Update, &at(NIGHTLY, false, &none)).is_ok());
+        // Stable chosen after the download: the nightly is dropped.
+        assert!(authorize(&nightly, Purpose::Update, &at(STABLE, true, &none)).is_err());
+        // Following a default flipped to stable since: dropped too.
+        assert!(authorize(&nightly, Purpose::Update, &at(STABLE, false, &policy(STABLE, &[]))).is_err());
+        // Withdrawn after the download.
+        assert!(authorize(&nightly, Purpose::Update, &at(NIGHTLY, false, &policy(NIGHTLY, &["0.3.14-nightly.2"]))).is_err());
+        // An older data format.
+        assert!(authorize(&release(NIGHTLY, "0.3.14-nightly.2", 0), Purpose::Update, &at(NIGHTLY, false, &none)).is_err());
+        // "Install Stable now": the older stable only while Stable is the chosen channel and it is not withdrawn.
+        let stable = release(STABLE, "0.3.13", 1);
+        assert!(authorize(&stable, Purpose::Stable, &at(STABLE, true, &none)).is_ok());
+        assert!(authorize(&stable, Purpose::Stable, &at(NIGHTLY, true, &none)).is_err(), "switched back to nightly");
+        assert!(authorize(&stable, Purpose::Stable, &at(STABLE, false, &policy(STABLE, &[]))).is_err(), "never chosen");
+        assert!(authorize(&stable, Purpose::Stable, &at(STABLE, true, &policy(NIGHTLY, &["0.3.13"]))).is_err(), "withdrawn");
+        assert!(authorize(&stable, Purpose::Update, &at(STABLE, true, &none)).is_err(), "older, as an update");
+        // A rollback only to the build named for the withdrawn version running.
+        let good = release(NIGHTLY, "0.3.13-nightly.70", 1);
+        fn running(policy: &Policy) -> Install<'_> {
+            Install { current: "0.3.13-nightly.71", format: 1, channel: NIGHTLY, chosen: false, policy }
+        }
+        let named = back(policy(NIGHTLY, &["0.3.13-nightly.71"]), "0.3.13-nightly.71", "0.3.13-nightly.70");
+        assert!(authorize(&good, Purpose::Rollback, &running(&named)).is_ok());
+        assert!(authorize(&good, Purpose::Rollback, &running(&policy(NIGHTLY, &[]))).is_err(), "restored since");
+        assert!(authorize(&good, Purpose::Rollback, &running(&policy(NIGHTLY, &["0.3.13-nightly.71"]))).is_err(), "no replacement named");
+        assert!(authorize(&release(NIGHTLY, "0.3.13-nightly.71", 1), Purpose::Update, &running(&none)).is_err(), "the version running");
+    }
+
+    #[cfg(feature = "signing")]
+    #[test]
+    fn the_last_policy_is_remembered_per_feed_and_checked_when_read() {
+        let (private, public) = crate::generate_key().unwrap();
+        let dir = std::env::temp_dir().join(format!("orbiters-update-policy-store-{}", std::process::id()));
+        let store = dir.join("update-policy.json");
+        let mut p = policy(STABLE, &["0.3.13-nightly.71"]);
+        p.serial = 3;
+        let bytes = serde_json::to_vec(&SignedPolicy::sign(&p, &private).unwrap()).unwrap();
+        assert!(remembered(&store, "https://a", &public).is_none());
+        remember(&store, "https://a", &bytes).unwrap();
+        assert_eq!(remembered(&store, "https://a", &public), Some(p.clone()));
+        assert!(remembered(&store, "http://dev", &public).is_none(), "another feed's");
+        let (_, other) = crate::generate_key().unwrap();
+        assert!(remembered(&store, "https://a", &other).is_none(), "not signed with this key");
+        let tampered = std::fs::read_to_string(&store).unwrap().replace("0.3.13-nightly.71", "0.3.13-nightly.72");
+        std::fs::write(&store, tampered).unwrap();
+        assert!(remembered(&store, "https://a", &public).is_none(), "changed on disk");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(feature = "signing")]

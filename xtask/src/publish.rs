@@ -56,6 +56,11 @@ fn key() -> anyhow::Result<[u8; 32]> {
     orbiters_update::public_key().context("crates/orbiters-update/update-key.pub holds no key (cargo xtask keygen)")
 }
 
+/// The channel's current release on production, as an app sees it; `None` only where the feed says it has none.
+pub fn served_release(channel: &str) -> anyhow::Result<Option<Release>> {
+    served(channel)
+}
+
 /// The channel's current release, as an app sees it; `None` only where the feed says it has none.
 fn served(channel: &str) -> anyhow::Result<Option<Release>> {
     none_yet(orbiters_update::net::fetch_release(channel, &key()?))
@@ -104,6 +109,9 @@ impl Published {
 /// The release file `target/dist/<version>/` holds, as the apps will check it: of this version, for this very setup, and made
 /// of a commit.
 fn made(dist: &Path, files: &Files, version: &str, channel: &str) -> anyhow::Result<Release> {
+    // Whatever else is forced: a stable channel never names a nightly (an old 0.3.12 install would take it), nor the
+    // reverse (review CH-07).
+    fits(version, channel)?;
     let release_file = dist.join(format!("{channel}.json"));
     let bytes = std::fs::read(&release_file).with_context(|| format!("no {} (cargo xtask dist)", release_file.display()))?;
     let release = SignedRelease::open(&bytes, &key()?, channel)?;
@@ -497,6 +505,16 @@ mod tests {
         std::fs::write(dir.join("beta.json"), b"{}").unwrap();
         assert!(prune(&dir, 1).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review CH-07: `--force` skips the ordering only; a nightly never goes out on stable (an old install would take it).
+    #[test]
+    fn even_forced_a_channel_takes_only_its_own_kind_of_version() {
+        let nowhere = std::env::temp_dir().join("orbiters-xtask-no-dist");
+        let files = release_files("0.3.13-nightly.70");
+        let refused = made(&nowhere, &files, "0.3.13-nightly.70", "stable").expect_err("a nightly on stable");
+        assert!(format!("{refused:#}").contains("not a stable version"), "{refused:#}");
+        assert!(format!("{:#}", made(&nowhere, &release_files("0.3.13"), "0.3.13", "nightly").expect_err("a stable on nightly")).contains("not a nightly version"));
     }
 
     #[test]

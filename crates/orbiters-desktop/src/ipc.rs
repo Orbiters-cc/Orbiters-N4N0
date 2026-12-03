@@ -380,6 +380,11 @@ pub enum ToService {
     Social {
         command: SocialCommand,
     },
+    /// The conversation shown in front of the person (said every two seconds while it is): its notifications make no sound
+    /// (batch 1201 C round 8).
+    SocialLooking {
+        person: Option<String>,
+    },
     /// My devices: a press (the code, joining, adding, removing, leaving, answering a start over), on the view of its generation.
     Devices {
         command: crate::devices::Command,

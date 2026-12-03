@@ -1447,6 +1447,26 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             home: None,
             library: None,
         },
+        // Batch 1201 C round 8: the notification sounds' card (the boop's switch off, the volume lowered).
+        Scenario {
+            name: "settings-sounds-c8",
+            page: Page::Settings,
+            snapshot: {
+                let mut s = n4n0_busy.clone();
+                s.settings.sounds.boop = false;
+                s.settings.sounds.volume = 0.6;
+                s
+            },
+            frames: 120,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
         // Batch 1201 C round 5: the Footprint card with the graphics card and the whole computer (made-up figures; the voice worker holding its models).
         Scenario {
             name: "n4n0-footprint-c5",
@@ -3165,6 +3185,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // Round 5: the Footprint card, in Settings' N4N0 group.
             if sc.name == "n4n0-footprint-c5" {
                 app.open_settings("n4n0.footprint", t);
+            }
+            // Batch 1201 C round 8: Settings' Sounds card.
+            if sc.name == "settings-sounds-c8" {
+                app.open_settings("voice.sounds", t);
             }
             // The Capture tab's scenes: Photos & captures, its capture element open where the tab showed it (REQUEST21 5).
             if let Some(part) = capture_part(sc.name) {

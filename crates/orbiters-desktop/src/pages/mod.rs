@@ -41,6 +41,7 @@ pub mod sharing;
 pub mod requests;
 pub mod settings;
 mod settings_n4n0;
+pub mod settings_sounds;
 mod settings_devices;
 mod settings_device_pictures;
 pub mod settings_registry;

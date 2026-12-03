@@ -84,7 +84,8 @@ applications with two renames (the old one goes back if the second fails) and op
 | `cargo xtask bump <version>` | Sets `ORBITERS_VERSION` in `.cargo/config.toml`: every program and the release carry this version (`orbiters-version` says how the libraries get it). A stable version also sets `[workspace.package] version` and updates Cargo.lock; a development one (`--dev`) changes the config alone, so only the programs recompile, and `dist` refuses a stable version whose crates say another. |
 | `cargo xtask dist` | Writes `target/dist/<version>/` (details below). `--unsigned` makes a test build, and `--programs <folder>` packs programs already built there instead of building them. Neither gets a release file, so `publish` cannot put them out. `--dev` compiles as `release --dev` does (below), and is refused for a version that is not a development one (`0.3.6-dev.2`): a stable version's setup is only ever made with the full profile. |
 | `cargo xtask publish` | Uploads `target/dist/<version>/` to the server and makes it the channel's release (`--force` publishes a version that is not newer than the current one). Use it again after an upload that was cut. It refuses a release file that names no commit (built by `dist` with changes nobody committed), and fails when the site does not serve the version back. `--dev`: the development feed, which keeps the last 8 versions (GitHub keeps them all). |
-| `cargo xtask release` | Names and checks the commit, then `dist`, the tag, `publish` and `github`. `--notes <file>` adds release notes (plain text, shown in the app's Settings and on GitHub). `--unsigned`: no Authenticode signatures. |
+| `cargo xtask release` | Names and checks the commit, then `dist`, the tag, `publish` and `github`. `--notes <file>` adds release notes (plain text, shown in the app's Settings and on GitHub). `--unsigned`: no Authenticode signatures. `--dev --reuse-dist`: puts out the setup that `dist --dev --unsigned --notes <file>` already made of this very commit (built while the gate's tests ran, before anyone knew it would go out), when its signed release file names exactly this commit (not `<commit>+changes`: nothing in the checkout changed during that build) and these notes; anything else, and it is built again. |
+| `cargo xtask check-dist` | Checks `target/dist/<version>/` as an installed app checks an update (the release file's signature, the setup's size and SHA-256), then unpacks the setup's payload with the setup's own code, every file against its index, into a temporary folder removed afterwards (`--keep <folder>` unpacks it there and keeps it). Nothing is installed and no registry or install folder is touched: the way to try a dry run's setup. |
 | `cargo xtask github` | Makes the GitHub release of `desktop-v<version>` (the tag pushed already) with `target/dist/<version>/`'s setup, or replaces the setup of one that exists. |
 
 All of them take `--channel <name>`, `stable` by default. An app follows the channel its install record names.
@@ -93,8 +94,10 @@ All of them take `--channel <name>`, `stable` by default. An app follows the cha
 
 1. Builds the five programs in release (`target/release`, like any other release build). A development build
    (`release --dev`, or `dist --dev`) replaces two settings of the release profile on cargo's command line, `lto` off
-   and 16 codegen units: the same optimisation level, several times faster to build, a little larger and at most a few
-   percent slower. Stable releases keep the full profile (thin LTO, one codegen unit). `Profile` in
+   and more codegen units (256 for our crates, which change at every release, 16 for the dependencies): the same
+   optimisation level, several times faster to build, a little larger and at most a few percent slower. With
+   `CARGO_INCREMENTAL=1` our crates build about 15 % faster again, for about 9 GB of cache in the target. Stable
+   releases keep the full profile (thin LTO, one codegen unit). `Profile` in
    `xtask/src/main.rs` says why this is not a named profile in `Cargo.toml`.
 2. Builds the setup without programs inside, with the C runtime linked in (`+crt-static`, in its own target folder).
    This is the uninstaller kept in the install folder, so it must start on any Windows.
@@ -104,12 +107,15 @@ All of them take `--channel <name>`, `stable` by default. An app follows the cha
    selects a runtime, its folder must also contain `vcruntime140_1.dll`. Each `.exe` and `.dll` is then checked:
    it may load only DLLs that come with Windows or ship beside it. If anything else is needed, `dist` stops.
 4. Signs our programs (Azure Artifact Signing), then packs everything into a zstd-compressed tar whose index lists
-   each file's size and SHA-256.
+   each file's size and SHA-256. Level 19, on up to eight of zstd's workers (orbiters-update's `payload-mt`, which only
+   xtask asks for): the same single frame and checksum the setup always read, in about 30 s instead of 150 s.
 5. Builds the setup again with that payload inside, checks it needs only Windows' DLLs, and signs it:
    `OrbitersSetup-<version>.exe`.
 6. Writes `<channel>.json`, the release (version, date, commit, notes, the setup's size and SHA-256), signed with the
    release key. `dist` checks that the key matches the one in `update-key.pub` first, because apps would refuse a
    release signed with any other key.
+
+Each part ends with a `[time] <part> <s> s, <s> s in all` line: what a slow release's log is read for.
 
 ## First-time set-up
 

@@ -145,5 +145,11 @@
   "{name} was not joined: VRChat went to {other} instead.": "{name}に参加できませんでした：VRChatは代わりに{other}へ移動しました。",
   "{name} was not joined: VRChat ignored it while it was loading a world. Press Try again.": "{name}に参加できませんでした：ワールドの読み込み中だったため、VRChatが無視しました。「もう一度試す」を押してください。",
   "{name} was not joined: VRChat could not open this instance ({reason}). It may have closed, be full or need an invite.": "{name}に参加できませんでした：VRChatがこのインスタンスを開けませんでした（{reason}）。閉じたか、満員か、招待が必要な可能性があります。",
-  "{name} was not joined: VRChat did not go there. The instance may have closed or be full, or VRChat may be asking you to confirm.": "{name}に参加できませんでした：VRChatがそこへ移動しませんでした。インスタンスが閉じたか満員か、VRChatが確認を求めている可能性があります。"
+  "{name} was not joined: VRChat did not go there. The instance may have closed or be full, or VRChat may be asking you to confirm.": "{name}に参加できませんでした：VRChatがそこへ移動しませんでした。インスタンスが閉じたか満員か、VRChatが確認を求めている可能性があります。",
+  "{name} was not joined: VRChat could not find this instance. Press Try again.": "{name}に参加できませんでした：VRChatがこのインスタンスを見つけられませんでした。「もう一度試す」を押してください。",
+  "Sign in to VRChat in Settings to make this instance, or choose a Public one.": "このインスタンスを作るには設定でVRChatにサインインするか、「公開」を選んでください。",
+  "VRChat does not show this world to your account, or it is not available on your platform.": "このワールドはあなたのアカウントに表示されないか、お使いのプラットフォームでは利用できません。",
+  "VRChat does not let your account make this kind of instance here.": "VRChatはあなたのアカウントにここでこの種類のインスタンスを作ることを許可していません。",
+  "VRChat does not let your account make this kind of instance here ({reason}).": "VRChatはあなたのアカウントにここでこの種類のインスタンスを作ることを許可していません（{reason}）。",
+  "Your VRChat session ended: sign in to VRChat again in Settings, or choose a Public one.": "VRChatのセッションが終了しました：設定でVRChatにもう一度サインインするか、「公開」のインスタンスを選んでください。"
 }

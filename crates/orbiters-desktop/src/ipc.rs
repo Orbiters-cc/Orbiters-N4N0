@@ -1518,6 +1518,7 @@ pub(crate) mod tests {
         s.vrchat_camera_smooth = Some(true);
         s.vrchat_camera_level = Some(false);
         s.vrchat_world_moved_ns = 11;
+        s.vrchat_eye_height = Some(1.66);
         s.camera_tools.qr = crate::controller::camera_tools::Qr::Found { url: "https://orbiters.cc".into() };
         s.camera_tools.demo = crate::controller::camera_tools::Demo::Busy;
         s.camera_tools.qr_generation = 3;

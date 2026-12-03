@@ -1053,6 +1053,10 @@ pub struct Panels {
     social_picking: bool,
     /// The service was told N4N0's conversation (the old Ask page) is open.
     ask_open: bool,
+    /// When the service was last asked whether Orbiters takes reports (at most once a minute while Social shows), and the picture
+    /// joined to the message as its chip shows it.
+    reports_asked: Option<Instant>,
+    social_thumb: Option<(String, std::sync::Arc<ColorImage>)>,
     gun_picked: Option<(String, Instant)>,
     gun_pictures: Option<crate::worlds::Pictures>,
     gun_choose_seen: Option<u64>,
@@ -1219,6 +1223,8 @@ impl Panels {
             social_talk_max: 0.0,
             social_picking: false,
             ask_open: false,
+            reports_asked: None,
+            social_thumb: None,
             gun_picked: None,
             gun_pictures: None,
             gun_choose_seen: None,
@@ -3778,9 +3784,22 @@ impl Panels {
             // Picking a picture for Social's message: the picture pressed goes on the message, and Social comes back.
             Action::Capture(n) if self.social_picking && self.recents.set.is_none() => {
                 self.social_picking = false;
-                if let Some(recent) = self.recents.tile(n) {
-                    if let crate::worlds::Picture::Shot { path, .. } = &recent.source {
-                        self.social.attached = Some((path.clone(), recent.title.clone()));
+                // A picture file VRChat takes (`controller::invite_picture::KINDS`); a 3D capture is no picture to send.
+                let picked = self.recents.tile(n).and_then(|recent| match &recent.source {
+                    crate::worlds::Picture::Shot { path, .. } if path.extension().and_then(|e| e.to_str()).is_some_and(|e| crate::controller::invite_picture::KINDS.contains(&e.to_ascii_lowercase().as_str())) => {
+                        Some((path.clone(), recent.title.clone(), recent.image.clone()))
+                    }
+                    _ => None,
+                });
+                match picked {
+                    Some((path, title, image)) => {
+                        self.social_thumb = image.map(|i| (format!("attached {}", path.display()), i)); // i18n: not shown (a key of the picture cache)
+                        self.social.attached = Some((path, title));
+                    }
+                    None => {
+                        if let Some(to) = self.social_person(snap) {
+                            self.social.said = Some((to, false, orbiters_i18n::tr("Only a picture can go with an invite: choose one of your pictures.").to_string(), Instant::now()));
+                        }
                     }
                 }
                 self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap);
@@ -4368,11 +4387,74 @@ impl Panels {
             Action::SocialAttach => {
                 if self.action_facts().social.can_attach {
                     self.social_picking = true;
-                    self.open_sheet(Sheet::Pictures, mark("Pictures"), snap);
+                    self.open_sheet(Sheet::Pictures, mark("Choose a picture to send"), snap);
+                } else if let Some(to) = self.social_person(snap) {
+                    // Without VRChat Plus: said under the conversation, as the window's composer says it.
+                    self.social.said = Some((to, false, orbiters_i18n::tr("Sending a picture with an invite needs VRChat Plus.").to_string(), Instant::now()));
+                    self.dirty_takeover();
                 }
             }
             Action::SocialDetach => {
                 self.social.attached = None;
+                self.social_thumb = None;
+                self.dirty_takeover();
+            }
+            // A message pressed (batch 1202 round 2): Copy and Report… over the composer, as the window's menu offers them.
+            Action::SocialSelect(sel) => {
+                self.social.selected = if self.social.selected == Some(sel) { None } else { Some(sel) };
+                self.social.report = None;
+                self.dirty_takeover();
+            }
+            Action::SocialDeselect => {
+                (self.social.selected, self.social.report) = (None, None);
+                self.dirty_takeover();
+            }
+            // Copied on the computer (the service's clipboard, as N4N0's chat does in VR): what the message says, or the bubble's words.
+            Action::SocialCopy => {
+                if let Some(sel) = self.social.selected {
+                    let shown = match sel {
+                        panels::SocialSel::Line(i) => self.facts.social.lines.get(i).map(|l| if l.quote.trim().is_empty() { l.words.clone() } else { l.quote.trim().to_string() }),
+                        panels::SocialSel::Answer(i) => self.facts.talk_lines.get(i).map(|(_, t)| t.clone()),
+                    };
+                    let text = panels::social_sheet::message_of(snap, self.social.open, sel).map(|m| m.text).filter(|t| !t.is_empty()).or(shown);
+                    if let Some(text) = text {
+                        self.backend.n4n0(N4n0Command::CopyText { text });
+                        self.social.copied_at = Some(Instant::now());
+                    }
+                }
+                self.dirty_takeover();
+            }
+            Action::SocialReport => {
+                self.social.report = Some((None, false));
+                self.dirty_takeover();
+            }
+            Action::SocialReason(i) => {
+                if let Some(report) = self.social.report.as_mut() {
+                    report.0 = Some(i);
+                }
+                self.dirty_takeover();
+            }
+            Action::SocialInclude => {
+                if let Some(report) = self.social.report.as_mut() {
+                    report.1 = !report.1;
+                }
+                self.dirty_takeover();
+            }
+            Action::SocialReportCancel => {
+                self.social.report = None;
+                self.dirty_takeover();
+            }
+            // Exactly what the page showed goes (the window's `confirmed`), to Orbiters' pipeline through the service; no note from here.
+            Action::SocialReportSend => {
+                let message = self.social.selected.and_then(|sel| panels::social_sheet::message_of(snap, self.social.open, sel));
+                if let (Some(m), Some((Some(reason), include))) = (message, self.social.report) {
+                    let reasons = crate::pages::message_actions::reasons(m.kind);
+                    if let Some((code, _)) = reasons.get(reason) {
+                        let report = crate::pages::message_actions::confirmed(&m, code, "", include);
+                        self.backend.social(crate::controller::social::Command::Report { report });
+                        (self.social.selected, self.social.report) = (None, None);
+                    }
+                }
                 self.dirty_takeover();
             }
             // Loaded at once: ringed here before the settings say it back, and the page stays.
@@ -4707,6 +4789,9 @@ impl Panels {
                     if matches!(sheet, Sheet::Social | Sheet::All) {
                         let load = |name: String, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
                         social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);
+                    }
+                    if let (Sheet::Social, Some((key, image))) = (sheet, &self.social_thumb) {
+                        facts.social.attached_picture = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key.clone(), image.clone(), TextureOptions::LINEAR)).id());
                     }
                     if sheet == Sheet::All {
                         // What All tools' large tiles hold, for real.
@@ -5151,6 +5236,9 @@ impl Panels {
                         let load = |name: String, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
                         social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);
                     }
+                    if let (Sheet::Social, Some((key, image))) = (sheet, &self.social_thumb) {
+                        facts.social.attached_picture = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key.clone(), image.clone(), TextureOptions::LINEAR)).id());
+                    }
                     if sheet == Sheet::All {
                         // What All tools' large tiles hold, for real.
                         let (captures, any) = self.recents.newest();
@@ -5350,6 +5438,7 @@ impl Panels {
         }
         self.social_to_end = true;
         self.social.dictating = None;
+        (self.social.selected, self.social.report) = (None, None);
         if let Some(panel) = self.takeover.as_mut() {
             panel.dirty = true;
         }
@@ -5418,6 +5507,11 @@ impl Panels {
         }
         if !on_page {
             return;
+        }
+        // Whether Orbiters takes reports from this member (Report… only then), asked at most once a minute while Social shows.
+        if self.reports_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+            self.reports_asked = Some(Instant::now());
+            self.backend.social(crate::controller::social::Command::ReportsOpen);
         }
         // The computer's keys, while the field takes them.
         let newest = snap.n4n0.keys.last().map_or(0, |(n, _)| *n);
@@ -5585,6 +5679,7 @@ impl Panels {
             if ok {
                 self.social.draft.clear();
                 self.social.attached = None;
+                self.social_thumb = None;
                 self.social_to_end = true;
             }
             self.social.sending = None;

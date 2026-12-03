@@ -1734,10 +1734,17 @@ fn make(ctl: &dyn crate::backend::Backend, scope: Scope, world: &str, name: &str
 }
 
 fn world_error(e: &WorldError) -> String {
+    use orbiters_core::vrchat_api::Error;
     match e {
         WorldError::AccountChanged => tr("Your VRChat account changed: try again.").into(),
-        WorldError::SignInRequired => tr("Sign in to VRChat in Orbiters to go there.").into(),
+        WorldError::SignInRequired => tr("Sign in to VRChat in Settings to make this instance, or choose a Public one.").into(),
         WorldError::InvalidWorld => tr("VRChat does not know this world.").into(),
+        // What VRChat answers a creation it refuses (batch 1202): a world it does not show, or not on this platform; a kind of
+        // instance the account may not make (a group's without the permission); the rest in its own words.
+        WorldError::Api(Error::NotFound | Error::Refused(404, _)) => tr("VRChat does not show this world to your account, or it is not available on your platform.").into(),
+        WorldError::Api(Error::Refused(403, said)) if said.is_empty() => tr("VRChat does not let your account make this kind of instance here.").into(),
+        WorldError::Api(Error::Refused(403, said)) => orbiters_i18n::tr!("VRChat does not let your account make this kind of instance here ({reason}).", reason = said),
+        WorldError::Api(Error::Unauthorized) => tr("Your VRChat session ended: sign in to VRChat again in Settings, or choose a Public one.").into(),
         WorldError::Api(e) => e.to_string(),
         _ => tr("VRChat answered something unexpected.").into(),
     }

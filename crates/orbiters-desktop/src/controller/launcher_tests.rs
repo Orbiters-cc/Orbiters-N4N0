@@ -1074,7 +1074,8 @@ fn a_join_pressed_on_another_accounts_list_hands_nothing_to_the_running_vrchat()
     let machine = Arc::new(Pretend { installed: true, ..Default::default() });
     machine.running.lock().unwrap().push((10, false));
     let c = controller(machine.clone());
-    let (_, calls) = c.test_vrchat(vec![]);
+    // (One answer: the short name B's own hand-off reads right before its link, batch 1202.)
+    let (_, calls) = c.test_vrchat(vec![(200, json!({}))]);
     signed_in_list(&c);
     let fake = Arc::new(super::super::travel::tests::Fake { running: vec![10], server: Some(10), ..Default::default() });
     *c.travel.lock().unwrap() = Some(fake.clone() as Arc<dyn super::super::travel::Travel>);
@@ -1086,6 +1087,7 @@ fn a_join_pressed_on_another_accounts_list_hands_nothing_to_the_running_vrchat()
     // B's own press does.
     assert_eq!(c.launcher_do(mine(Action::Play { mode: LaunchMode::Desktop, destination: Some(place) })), Some(Notice::Sent { to: W.into(), action: SentKind::Join }));
     assert_eq!(fake.written.lock().unwrap().len(), 1);
+    assert!(calls.lock().unwrap().iter().all(|(m, url)| m == "GET" && url.ends_with("/shortName")), "a read, nothing sent");
 }
 
 #[test]
@@ -4590,8 +4592,18 @@ fn a_place_that_does_not_arrive_is_handed_again_once_then_said() {
     };
     let on = start(travels(1, HOME, true));
     assert_eq!(on.joining(), Some(Joining { world: "Sample Garden".into(), step: JoinStep::Failed(JoinFailure::WentElsewhere("Sample Home".into())) }));
+    // VRChat's "could not make it" counts only when no join follows it: a start logs it, then joins (every API-made instance a
+    // start carried did, 2026-12-01 and 02).
     let refused = orbiters_core::vrchat_log::Travels { read: true, refused: 1, refused_at: Some((asked.clone(), "Bad response data.".into())), ..Default::default() };
-    assert_eq!(start(refused).step(), Some(JoinStep::Failed(JoinFailure::Refused("Bad response data.".into()))));
+    let on = start(refused.clone());
+    assert_eq!(on.step(), Some(JoinStep::Arriving), "a join may follow");
+    on.runs_where(&[(50, 0, Some("usr_test"), orbiters_core::vrchat_log::Travels { joins: 1, at: Some(asked.clone()), ..refused.clone() })], &Arc::new(Mutex::new(Vec::new())));
+    on.look();
+    assert!(on.joining().is_none() && on.arriving().is_none(), "it joined after it: there");
+    let on = start(refused);
+    on.c.launcher.lock().unwrap().arriving.as_mut().unwrap().refused_since = Some(Instant::now().checked_sub(REFUSED_FOR + Duration::from_secs(1)).unwrap());
+    on.look();
+    assert_eq!(on.step(), Some(JoinStep::Failed(JoinFailure::Refused("Bad response data.".into()))));
     let on = start(travels(1, &asked, false));
     assert!(on.joining().is_none(), "there: nothing more is said");
     let on = start(orbiters_core::vrchat_log::Travels { read: true, ..Default::default() });
@@ -4613,3 +4625,25 @@ fn a_place_that_does_not_arrive_is_handed_again_once_then_said() {
 fn place_named() -> Place {
     Place { world_name: "Sample Garden".into(), ..private_place("hidden(usr_x)") }
 }
+
+/// The owner's second case (2026-12-02 22:19): a new Friends+ instance made through VRChat's API, handed to the running VRChat once it
+/// was in its home world, with the bare link: VRChat could not open it and showed the world's page. The link into a running VRChat
+/// now carries the instance's short name, read with the account's session right before (VRCX's way); a public one goes bare.
+#[test]
+fn a_private_place_goes_into_a_running_vrchat_with_its_short_name() {
+    let on = Computer::new(false);
+    on.remembers(&[0, 2]);
+    let (_, calls) = on.c.test_vrchat(vec![(200, json!({"secureName": "7eavhhng", "shortName": "02u7yz8j"})); 4]);
+    signed_in_list(&on.c);
+    let place = private_place("hidden(usr_test)");
+    on.at(2, place.clone());
+    let written = Arc::new(Mutex::new(Vec::new()));
+    on.runs_where(&[(42, 2, Some("usr_test"), travels(1, HOME, true))], &written);
+    on.look();
+    let with = orbiters_core::vrchat_launch::link_with(&place.world_id, &place.instance_id, Some("02u7yz8j"));
+    eventually_so(|| *written.lock().unwrap() == [with.clone()]);
+    let asked: Vec<String> = calls.lock().unwrap().iter().map(|(_, url)| url.clone()).collect();
+    assert!(asked.iter().any(|url| url.ends_with("/shortName")), "{asked:?}");
+    assert!(asked.iter().all(|url| !url.ends_with("/instances")), "nothing is made again: {asked:?}");
+}
+

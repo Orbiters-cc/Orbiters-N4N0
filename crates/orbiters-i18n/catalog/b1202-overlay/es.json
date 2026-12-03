@@ -1,4 +1,5 @@
 {
+  "Choose a picture to send": "Elige una imagen para enviar",
   "For VRChat Plus members, with an invite or an invite request.": "Para miembros de VRChat Plus, con una invitación o una petición de invitación.",
   "Join a picture": "Adjuntar una imagen",
   "Join an instance to invite them": "Únete a una instancia para invitarle",
@@ -8,6 +9,8 @@
   "No friend online right now: message N4N0, or see where people were": "Ningún amigo conectado ahora: escribe a N4N0, o mira dónde estuvo la gente",
   "Nothing yet. Boop them, or write a message below: it goes with an invite request, or an invite into your instance.": "Nada todavía. Hazle un boop, o escribe un mensaje abajo: va con una petición de invitación, o una invitación a tu instancia.",
   "One of your pictures goes with the invite or the request.": "Una de tus imágenes va con la invitación o la petición.",
+  "Only a picture can go with an invite: choose one of your pictures.": "Solo una imagen puede ir con una invitación: elige una de tus imágenes.",
+  "Press a message to copy it, or report it to Orbiters.": "Pulsa un mensaje para copiarlo o denunciarlo a Orbiters.",
   "Press someone on the left, then write at the foot.": "Pulsa a alguien a la izquierda y escribe abajo.",
   "Sign in to VRChat in Orbiters to see your friends": "Inicia sesión en VRChat en Orbiters para ver a tus amigos",
   "Sign in to VRChat in Orbiters to see your friends here.": "Inicia sesión en VRChat en Orbiters para ver aquí a tus amigos.",

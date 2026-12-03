@@ -409,7 +409,8 @@ impl ChatBar {
             // Whether a failure certainly sent nothing (VRChat refused, or nothing left): only then is Try again offered (A03).
             let mut safe = true;
             let said = match ctl.vrchat_data(scope, request) {
-                Ok(Response::Went(Went::Direct)) => Ok(tr("Taking you there").to_string()),
+                // A running VRChat opens the world's page and waits for its Join (owner's rule 2, measured 2026-12-03).
+                Ok(Response::Went(Went::Direct)) => Ok(tr("VRChat opened the world: press Join there").to_string()),
                 Ok(Response::Went(Went::Started)) => Ok(tr("Starting VRChat").to_string()),
                 Ok(Response::Went(Went::Invited(_))) | Ok(Response::Invited) => Ok(tr("Invite sent: look at your VRChat notifications").to_string()),
                 // What went wrong and what to do (batch 1201 A).

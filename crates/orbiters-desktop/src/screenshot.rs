@@ -1862,6 +1862,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                     waited_s: None,
                     // The advice a too small model gets.
                     small_model: Some("qwen3.5-2b".into()),
+                    // Which way translations follow the world (batch 1130 M round 11).
+                    world: crate::state::WorldFollow::Eyes,
+                    recording_s: None,
                 });
                 s
             },

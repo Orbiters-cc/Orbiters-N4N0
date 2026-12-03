@@ -120,6 +120,21 @@ pub fn status_words(f: &TranslateFacts) -> String {
     }
 }
 
+/// How translations follow VRChat's world as you move, and why they drift when they do (batch 1130 M round 11).
+pub fn world_words(f: &TranslateFacts) -> Option<&'static str> {
+    use crate::state::WorldFollow;
+    if !f.enabled {
+        return None;
+    }
+    Some(match f.status.world {
+        WorldFollow::Unknown => return None,
+        WorldFollow::Waiting => tr("World following: asking your avatar for N4N0's world anchor…"),
+        WorldFollow::Eyes => tr("World following: N4N0's eyes anchor on your avatar."),
+        WorldFollow::Head => tr("World following: N4N0's head anchor on your avatar. Upload it with a newer N4N0 for the eyes anchor."),
+        WorldFollow::NoAnchor => tr("World following: no N4N0 anchor on this avatar. Translations follow your sticks only, and drift as you move."),
+    })
+}
+
 /// Advice when the AI server's model is too small to translate signs well.
 pub fn small_model_advice(f: &TranslateFacts) -> Option<String> {
     let model = f.status.small_model.as_ref().filter(|_| f.enabled && f.provider != TranslateProvider::Orbiters)?;
@@ -167,6 +182,11 @@ pub(super) fn draw_translate(p: &Painter, facts: &Facts) {
     p.galley(pos2(X, y + 6.0), p.layout_job(job), look::label());
     if let Some(advice) = small_model_advice(f) {
         let mut job = egui::text::LayoutJob::simple(advice, look::font(16.0, weight::MEDIUM), look::muted(), 1000.0 - X);
+        job.wrap.max_rows = 2;
+        p.galley(pos2(X, y + 66.0), p.layout_job(job), look::muted());
+    } else if let Some(world) = world_words(f).filter(|_| !(f.provider == TranslateProvider::Orbiters && !f.agreed)) {
+        // Where the advice would be: which way translations follow the world, so a drift has its reason in sight.
+        let mut job = egui::text::LayoutJob::simple(world.to_string(), look::font(16.0, weight::MEDIUM), look::muted(), 1000.0 - X);
         job.wrap.max_rows = 2;
         p.galley(pos2(X, y + 66.0), p.layout_job(job), look::muted());
     }
@@ -232,7 +252,12 @@ mod tests {
         assert!(status_words(&f).contains("25"));
         f.status.state = TranslateState::NoLocalTranslator;
         assert!(status_words(&f).contains("LM Studio"));
+        f.status.world = crate::state::WorldFollow::NoAnchor;
+        assert!(world_words(&f).is_some_and(|w| w.contains("no N4N0 anchor")));
+        f.status.world = crate::state::WorldFollow::Eyes;
+        assert!(world_words(&f).is_some_and(|w| w.contains("eyes anchor")));
         f.enabled = false;
         assert!(status_words(&f).starts_with("Off"));
+        assert_eq!(world_words(&f), None, "nothing to follow while off");
     }
 }

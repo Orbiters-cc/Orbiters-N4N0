@@ -1222,7 +1222,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             }
             let walk_hand = if snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left { 0 } else { 1 };
             let grips = if following || world_motion.recording() { actions.grabs(&steamvr) } else { [false; 2] };
-            let moved = world_motion.turn(&backend, world_motion::Turn { following, head: head[0].pose_is_valid.then_some(head[0].device_to_absolute.m), sticks, walk_hand, dashboard, grips, locomotion: &locomotion });
+            let moved = world_motion.turn(&backend, world_motion::Turn { following, translating: t.translate.running(), head: head[0].pose_is_valid.then_some(head[0].device_to_absolute.m), sticks, walk_hand, dashboard, grips, locomotion: &locomotion });
             if following {
                 t.menu.worlds.view.world_moved(moved.map(|m| vr::Matrix34 { m }).as_ref());
                 let every = if moved.is_some() { Duration::from_millis(250) } else { Duration::from_secs(2) };

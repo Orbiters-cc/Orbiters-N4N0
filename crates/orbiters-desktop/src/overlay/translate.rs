@@ -22,7 +22,7 @@ use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use super::Presenter;
 use crate::backend::Ctl;
-use crate::state::{Snapshot, TranslateState, TranslateStatus};
+use crate::state::{Snapshot, TranslateState, TranslateStatus, WorldFollow};
 use orbiters_core::settings::{TranslateProvider, TranslateSettings};
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
 use orbiters_translate::core::{Activity, Core, Reader, Scene, MOST_SHOWN};
@@ -51,6 +51,56 @@ const ZOOM_SIDE: u32 = 960;
 const TRANSLATOR_THREADS: usize = 4;
 /// The head turning faster than this (degrees a second) smears text and the head's pose at capture: no look then.
 const FAST_TURN: f32 = 70.0;
+/// Held this long with no reading of N4N0's world anchor: the avatar has none ([`WorldFollow::NoAnchor`]).
+const NO_ANCHOR_AFTER: Duration = Duration::from_secs(4);
+/// A file of that name in the app's logs folder asks for a recording of how translations follow the world (the Settings card's
+/// "Record two minutes" writes it): the next [`RECORD_FOR`] of translating in VR go to `translation-record-<time>.jsonl` there
+/// (`orbiters_translate::replay::Record`, as the world motion's recordings), and the file goes.
+pub const RECORD_FLAG: &str = "translation-record.on";
+const RECORD_FOR: Duration = Duration::from_secs(120);
+
+/// A recording of a real session (batch 1130 M round 11): every turn's head and sticks, every value VRChat said, the world's
+/// mapping to the play space as worked out, and where each translation was placed.
+struct SessionRecord {
+    file: std::io::BufWriter<std::fs::File>,
+    began: Instant,
+    flag: std::path::PathBuf,
+    placed: std::collections::HashMap<u64, (M34, f32)>,
+}
+
+impl SessionRecord {
+    fn write(&mut self, record: &orbiters_translate::replay::Record) {
+        use std::io::Write as _;
+        if let Ok(line) = serde_json::to_string(record) {
+            let _ = writeln!(self.file, "{line}");
+        }
+    }
+
+    fn t(&self, at: Instant) -> f64 {
+        at.saturating_duration_since(self.began).as_secs_f64()
+    }
+}
+
+/// How the turn's estimate follows the world: by N4N0's anchor on the avatar (which one), not yet known, or without one.
+fn world_follow(held_for: Option<Duration>, heard: bool, frame: motion::AnchorFrame) -> WorldFollow {
+    match (held_for, heard, frame) {
+        (None, ..) => WorldFollow::Waiting,
+        (Some(_), true, motion::AnchorFrame::Eyes) => WorldFollow::Eyes,
+        (Some(_), true, motion::AnchorFrame::Body) => WorldFollow::Head,
+        (Some(held), false, _) if held >= NO_ANCHOR_AFTER => WorldFollow::NoAnchor,
+        (Some(_), false, _) => WorldFollow::Waiting,
+    }
+}
+
+fn follow_name(f: WorldFollow) -> &'static str {
+    match f {
+        WorldFollow::Unknown => "unknown",
+        WorldFollow::Waiting => "waiting",
+        WorldFollow::Eyes => "eyes",
+        WorldFollow::Head => "head",
+        WorldFollow::NoAnchor => "none",
+    }
+}
 
 /// What the overlay's turn and the reading thread share.
 #[derive(Default)]
@@ -129,6 +179,12 @@ pub struct TranslateHost {
     no_motion: bool,
     /// Development builds with `ORBITERS_TRANSLATE_LOG_TEXT`: VRChat's moving values in translate.log, as they come.
     log_osc: bool,
+    /// Since when the service says N4N0's world anchor is held, how the estimate follows the world (as last logged), a recording
+    /// under way, and when its flag was last looked for.
+    held_since: Option<Instant>,
+    follow: WorldFollow,
+    record: Option<SessionRecord>,
+    record_checked: Option<Instant>,
 }
 
 impl Default for TranslateHost {
@@ -153,6 +209,10 @@ impl Default for TranslateHost {
             motion_logged: None,
             no_motion: cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_NO_MOTION").is_some(),
             log_osc: cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_LOG_TEXT").is_some(),
+            held_since: None,
+            follow: WorldFollow::Unknown,
+            record: None,
+            record_checked: None,
         }
     }
 }
@@ -242,6 +302,9 @@ impl TranslateHost {
         let on = (settings.enabled || forced) && orbiters_core::here::HERE.eye_picture;
         self.watch_frames(cx.frames, on, on || measuring);
         if !on {
+            self.end_record("translation turned off"); // i18n: not shown (a recording's mark)
+            self.follow = WorldFollow::Unknown;
+            self.held_since = None;
             if self.thread.is_some() {
                 self.stop_thread();
             }
@@ -284,6 +347,19 @@ impl TranslateHost {
             });
         }
         self.log_motion();
+        // How the world is followed: N4N0's anchor held (the service says so as it tells the avatar), readings come or not.
+        let held = self.motion.anchor.held;
+        if !held {
+            self.held_since = None;
+        } else if self.held_since.is_none() {
+            self.held_since = Some(now);
+        }
+        let follow = world_follow(self.held_since.map(|t| now.duration_since(t)), self.motion.anchor.heard, self.motion.anchor.frame);
+        if follow != self.follow {
+            note(&format!("world followed: {} (anchor held {held}, readings {}, used {}, scale {:?})", follow_name(follow), self.motion.anchor.heard, self.motion.anchor.used, self.motion.anchor.scale)); // i18n: not shown (a log's line)
+            self.follow = follow;
+        }
+        self.record_turn(now, &poses, &cx, follow);
         let (scene, status) = {
             let mut s = self.shared.locked();
             if poses[0].pose_is_valid {
@@ -338,7 +414,9 @@ impl TranslateHost {
         let shown_now = self.slots.iter().filter(|s| s.visible && s.to > 0.5).count() as u32;
         // What the turn shows, for the reading thread's log line too.
         self.shared.locked().status.shown = shown_now;
-        let status = TranslateStatus { shown: shown_now, ..status };
+        self.record_placed(now);
+        let recording_s = self.record.as_ref().map(|r| RECORD_FOR.saturating_sub(now.saturating_duration_since(r.began)).as_secs() as u32);
+        let status = TranslateStatus { shown: shown_now, world: follow, recording_s, ..status };
         self.report(cx.backend, status);
     }
 
@@ -452,6 +530,72 @@ impl TranslateHost {
                 let _ = overlay.set_width_in_meters(slot.handle, q.width);
                 let _ = overlay.set_transform_absolute(slot.handle, &matrix(&self.motion.tracking(&q.pose)));
             }
+        }
+    }
+
+    /// A recording asked for (its flag, looked for every second) begins; one under way records this turn, and ends after
+    /// [`RECORD_FOR`].
+    fn record_turn(&mut self, now: Instant, poses: &[vr::Pose], cx: &Cx, follow: WorldFollow) {
+        use orbiters_translate::replay::Record;
+        if self.record.is_none() && self.record_checked.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
+            self.record_checked = Some(now);
+            let flag = orbiters_core::paths::logs_dir().join(RECORD_FLAG);
+            if flag.is_file() {
+                let name = format!("translation-record-{}.jsonl", orbiters_core::now_utc_iso().replace([':', '.'], "-"));
+                let path = orbiters_core::paths::logs_dir().join(&name);
+                match std::fs::File::create(&path) {
+                    Ok(file) => {
+                        note(&format!("recording how translations follow the world for {} s to {name}", RECORD_FOR.as_secs())); // i18n: not shown (a log's line)
+                        let mut r = SessionRecord { file: std::io::BufWriter::new(file), began: now, flag, placed: Default::default() };
+                        r.write(&Record::Start { t: 0.0, player_height: self.motion.player_height, steps: self.turn_in_steps, desktop: false });
+                        self.record = Some(r);
+                    }
+                    Err(e) => {
+                        note(&format!("the recording could not be made: {e}")); // i18n: not shown (a log's line)
+                        let _ = std::fs::remove_file(&flag);
+                    }
+                }
+            }
+        }
+        let Some(r) = self.record.as_mut() else { return };
+        for (at, name, value) in cx.locomotion.iter() {
+            let t = r.t(*at);
+            r.write(&Record::Osc { t, n: name.clone(), v: *value });
+        }
+        let t = r.t(now);
+        if poses[0].pose_is_valid {
+            let sticks = cx.sticks.unwrap_or_default();
+            let walk = sticks[cx.walk_hand.min(1)];
+            let turn = sticks[1 - cx.walk_hand.min(1)][0];
+            r.write(&Record::Turn { t, head: m34(&poses[0].device_to_absolute), walk, turn, menu: cx.dashboard, grip: false });
+        }
+        r.write(&Record::Mapped { t, to_tracking: self.motion.to_tracking, follow: follow_name(follow).into() });
+        if now.duration_since(r.began) >= RECORD_FOR {
+            self.end_record("end"); // i18n: not shown (a recording's mark)
+        }
+    }
+
+    /// Each translation placed or moved since the last turn, into the recording.
+    fn record_placed(&mut self, now: Instant) {
+        let Some(r) = self.record.as_mut() else { return };
+        let t = r.t(now);
+        for slot in self.slots.iter().filter(|s| s.visible) {
+            let Some(track) = slot.track else { continue };
+            if r.placed.get(&track) != Some(&(slot.pose, slot.width)) {
+                r.placed.insert(track, (slot.pose, slot.width));
+                r.write(&orbiters_translate::replay::Record::Placed { t, track, pose: slot.pose, width: slot.width });
+            }
+        }
+    }
+
+    fn end_record(&mut self, why: &str) {
+        use std::io::Write as _;
+        if let Some(mut r) = self.record.take() {
+            let t = r.t(Instant::now());
+            r.write(&orbiters_translate::replay::Record::Mark { t, text: why.into() });
+            let _ = r.file.flush();
+            let _ = std::fs::remove_file(&r.flag);
+            note(&format!("the recording ended ({why})")); // i18n: not shown (a log's line)
         }
     }
 
@@ -1263,6 +1407,19 @@ mod tests {
         let c = |shown: f32, known: bool| Chain { read: 0.4, translated: if known { -3.0 } else { shown - 0.1 }, shown, known, off_deg: 3.0 };
         let line = chains_line(&[c(1.0, false), c(2.0, false), c(0.5, true), c(1.5, false)]).unwrap();
         assert!(line.starts_with("4 lines shown for the first time (1 known before): picture to shown median 1.5 s, p90 2.0 s, longest 2.0 s"), "{line}");
+    }
+
+    /// Batch 1130 M round 11: which way translations follow the world is said, from what the anchor gives: held and read (which
+    /// anchor), held and silent (none on this avatar, after a moment), not held yet.
+    #[test]
+    fn how_the_world_is_followed_is_known() {
+        use orbiters_translate::motion::AnchorFrame;
+        let s = Duration::from_secs;
+        assert_eq!(world_follow(None, false, AnchorFrame::Body), WorldFollow::Waiting, "not held yet");
+        assert_eq!(world_follow(Some(s(1)), false, AnchorFrame::Body), WorldFollow::Waiting, "held a moment, nothing read yet");
+        assert_eq!(world_follow(Some(s(5)), false, AnchorFrame::Body), WorldFollow::NoAnchor, "held, nothing ever read");
+        assert_eq!(world_follow(Some(s(5)), true, AnchorFrame::Eyes), WorldFollow::Eyes);
+        assert_eq!(world_follow(Some(s(0)), true, AnchorFrame::Body), WorldFollow::Head);
     }
 
     #[test]

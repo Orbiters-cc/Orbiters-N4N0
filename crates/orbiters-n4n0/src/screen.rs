@@ -1611,6 +1611,13 @@ impl N4n0 {
         rt.screen.photo_note = Some((number, text.to_string()));
     }
 
+    /// The 3D picture whose timer counts is called off: nothing starts at zero.
+    pub(crate) fn photo_3d_cancel(self: &Shared) {
+        if self.n4n0.locked().screen.photo_at.take().is_some() {
+            self.publish();
+        }
+    }
+
     /// A 3D picture in `seconds` (now when 0); the menus count down. VRChat's camera closed (OSC cannot open it) is said
     /// at once, not once the timer ran out.
     pub(crate) fn photo_3d_in(self: &Shared, seconds: u32) {
@@ -1640,6 +1647,7 @@ impl N4n0 {
                 self.publish();
                 return;
             }
+            // A countdown is called off by the press itself (`Effect::PhotoCancel`): asked again, by N4N0's assistant too, it goes on.
             if s.photo_at.is_some() {
                 return;
             }
@@ -1862,6 +1870,7 @@ impl N4n0 {
                         }
                     });
                 }
+                Effect::PhotoCancel => self.photo_3d_cancel(),
                 Effect::PhotoChoice { timer, length, mode } | Effect::Photo3d { timer, length, mode } => {
                     let take = matches!(effect, Effect::Photo3d { .. });
                     self.update_settings(|s| {

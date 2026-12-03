@@ -557,6 +557,8 @@ impl Canvas {
 struct Sounds {
     output: orbiters_sound::Output,
     click: Arc<std::sync::OnceLock<Arc<orbiters_sound::Sound>>>,
+    /// A 3D picture's timer: a tick each second, a last beat at zero.
+    timer: orbit::pose_timer::CountdownSounds,
 }
 
 impl Sounds {
@@ -569,7 +571,12 @@ impl Sounds {
             let _ = slot.set(Arc::new(render(&sounds::ROCKER, RATE)));
             out.play(&Arc::new(render(&sounds::REVEAL, RATE)));
         }).or_log("a thread could not be started");
-        Self { output, click }
+        Self { output, click, timer: orbit::pose_timer::CountdownSounds::start() }
+    }
+
+    /// Each turn, with the service's countdown of a 3D picture.
+    fn countdown(&mut self, countdown: Option<u32>) {
+        self.timer.hear(countdown, &self.output);
     }
 
     fn click(&self) {
@@ -830,7 +837,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let coverage = coverage::CoverageOverlayPanel::new(&overlay).context("the coverage panel's overlay")?; // i18n: not shown (a log's line)
     // "Reveal" once every required part is made: a start that fails at one of them makes no sound (it played at every
     // retry, every 2 to 4 s, OVERLAY-17).
-    let sounds = Sounds::start();
+    let mut sounds = Sounds::start();
     // The floating panel is an addition: without its overlays the tab and the rest work as before.
     let floating = floating::Floating::new(&overlay, KEY).map_err(|e| log_warn!("floating panel unavailable: {e}", e = e)).ok();
     let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
@@ -943,6 +950,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         // a page at rest, still looked at (`pages::watch`).
         crate::pages::watch::follow_window_as(&ctx, Some(visible));
         let snap = backend.view();
+        sounds.countdown(snap.n4n0.photo_countdown);
         // What is pressed this turn was pressed on pictures of the member shown before it.
         backend.shown(settling.turn(snap.n4n0.account_epoch, Instant::now()), orbiters_n4n0::Surface::Overlay);
         if snap.settings.startup != startup_seen {

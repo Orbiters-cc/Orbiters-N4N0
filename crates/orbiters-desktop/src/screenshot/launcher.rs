@@ -10,7 +10,7 @@ use orbiters_core::launcher::*;
 
 const NOW: i64 = 1_795_000_000;
 
-pub(super) const NAMES: [&str; 35] = [
+pub(super) const NAMES: [&str; 36] = [
     "launcher-list",
     "launcher-invite",
     "launcher-hover",
@@ -47,6 +47,8 @@ pub(super) const NAMES: [&str; 35] = [
     // request), at the list's top ("launcher-boops-30-scrolled": the same list scrolled past them).
     "launcher-boops-6",
     "launcher-boops-30",
+    // Batch 1203: "Dismiss all" just pressed on four boops (two left from another moment): its Undo at the list's top.
+    "launcher-boops-2-undone",
     // REQUEST20 3: the friends in VRCNext's sections (favourites in the game by group, in game, on the website, offline):
     // some folded; one favourite group in the game (one Favourites section); a search across the sections; the same list
     // scrolled down to the website and offline ones ("launcher-sections-scrolled" below). "launcher-list" is all open.
@@ -1238,6 +1240,9 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
             for id in invites {
                 state.stand_in_dismiss(&id);
             }
+        }
+        if name.ends_with("-undone") {
+            state.stand_in_undone(4);
         }
     }
     let nova = "usr_00000000-0000-4000-8000-000000000001";

@@ -621,6 +621,7 @@ mod lan;
 mod mac_game;
 #[cfg(target_os = "linux")]
 mod linux_vrchat;
+pub mod dismissals;
 pub mod launcher;
 mod obelisk_cli;
 mod identity;

@@ -239,7 +239,7 @@ fn an_invite_from_vrcxs_copy_is_joined_by_its_link_without_a_session() {
     let args = machine.started.lock().unwrap()[0].clone();
     assert_eq!(args.last().unwrap(), &format!("vrchat://launch?ref=orbiters.cc&id={W}:5~hidden({A})~region(eu)"));
     assert!(c.view().launcher.invites.is_empty(), "the card goes");
-    assert!(c.launcher.lock().unwrap().dismissed.as_ref().is_some_and(|d| d.contains_key("not_9")), "kept put away: the copy's files still list it");
+    assert!(c.launcher.lock().unwrap().dismissed.as_ref().is_some_and(|d| d.has_id("not_9")), "kept put away: the copy's files still list it");
 }
 
 #[test]
@@ -1098,7 +1098,7 @@ fn a_dismiss_pressed_on_another_accounts_list_changes_nothing() {
     c.update(|s| s.launcher.boops = vec![orbiters_core::launcher::Boop { id: "not_2".into(), from_id: A.into(), from_name: String::new(), from_icon: String::new(), emoji: None, received_at: 0 }]);
     c.launcher_do(Action::As { account: "usr_aaaa".into(), action: Box::new(Action::Dismiss { id: "not_2".into() }) });
     assert_eq!(c.view().launcher.boops.len(), 1);
-    assert!(c.launcher.lock().unwrap().dismissed.as_ref().is_none_or(|d| d.is_empty()));
+    assert!(c.launcher.lock().unwrap().dismissed.as_ref().is_none_or(|d| d.len() == 0));
     assert!(calls.lock().unwrap().is_empty());
 }
 
@@ -1652,7 +1652,7 @@ fn after_a_sign_out_the_old_list_neither_keeps_a_dismissal_nor_opens_a_profile()
     let as_a = |action: Action| Action::As { account: "usr_a".into(), action: Box::new(action) };
     c.launcher_do(as_a(Action::Dismiss { id: "not_boop_a".into() }));
     assert_eq!(c.view().launcher.boops.len(), 1, "nothing of A's list changes");
-    assert!(c.launcher.lock().unwrap().dismissed.as_ref().is_none_or(|d| !d.contains_key("not_boop_a")), "no dismissal kept for 30 days");
+    assert!(c.launcher.lock().unwrap().dismissed.as_ref().is_none_or(|d| !d.has_id("not_boop_a")), "no dismissal kept for 30 days");
     c.launcher_do(as_a(Action::OpenProfile { id: A.into() }));
     assert!(c.view().launcher.profile.is_none(), "A's note is not shown from the old row");
 }
@@ -4647,3 +4647,124 @@ fn a_private_place_goes_into_a_running_vrchat_with_its_short_name() {
     assert!(asked.iter().all(|url| !url.ends_with("/instances")), "nothing is made again: {asked:?}");
 }
 
+
+/// Batch 1203: a temporary file of this test's own for the dismissals (never the person's), dropped with it.
+struct DismissalsFile(std::path::PathBuf);
+impl DismissalsFile {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("orbiters-dismissed-{}", uuid::Uuid::new_v4().simple()));
+        let file = dir.join("launcher-dismissed.json");
+        super::super::dismissals::TEST_FILE.with(|f| *f.borrow_mut() = Some(file.clone()));
+        Self(file)
+    }
+}
+impl Drop for DismissalsFile {
+    fn drop(&mut self) {
+        super::super::dismissals::TEST_FILE.with(|f| *f.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+    }
+}
+
+/// The boop Kira Sample (made up) sent, as each source reports it: VRChat's v2 notification (its full reads and live updates), its
+/// v1 notification of the same boop (another id, its time a few seconds apart), VRCX's and VRCNext's copies (VRChat's v2 id).
+const KIRA: &str = "usr_00000000-0000-4000-8000-0000000000c1";
+const BOOP_V2: &str = "not_00000000-0000-4000-8000-00000000b002";
+const BOOP_V1: &str = "not_00000000-0000-4000-8000-00000000b001";
+const BOOPED_AT: &str = "2026-12-03T10:15:20.000Z";
+
+fn kira_boop(id: &str, at: &str) -> serde_json::Value {
+    json!({"id": id, "type": "boop", "senderUserId": KIRA, "senderUsername": "Kira Sample", "createdAt": at, "data": {"boopingUserDisplayName": "Kira Sample"}})
+}
+
+/// Every way a list can bring the boop back after a restart: a full read, a live message (by its v2 id and by its v1 id), a copy of
+/// VRCX's, of VRCNext's, the list kept from the last run.
+fn lists_after_restart(c: &Shared) -> Vec<(&'static str, Vec<orbiters_core::launcher::Boop>)> {
+    let read = |boops: Vec<orbiters_core::launcher::Boop>, invites: bool| {
+        let mut state = LauncherState { boops, ..LauncherState::default() };
+        let mut rt = c.launcher.lock().unwrap();
+        let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
+        keep_away(&mut state, dismissed, invites);
+        state.boops
+    };
+    let full = read(vec![launcher_feed::boop(&kira_boop(BOOP_V2, BOOPED_AT)).unwrap()], false);
+    let at = orbiters_core::launcher_feed::seconds(BOOPED_AT).unwrap();
+    let note = |id: &str| (id.to_string(), at, "boop".to_string(), KIRA.to_string(), "Kira Sample".to_string(), String::new(), String::new(), String::new());
+    let mut vrcx = LauncherState::default();
+    orbiters_core::launcher_seen::apply_notes(&mut vrcx, &[note(BOOP_V2)], at, true, at + 60);
+    let vrcx = read(vrcx.boops, true);
+    let mut vrcnext = LauncherState::default();
+    orbiters_core::launcher_seen::apply_notes(&mut vrcnext, &[note(BOOP_V2)], at, true, at + 60);
+    let vrcnext = read(vrcnext.boops, true);
+    let live = |id: &str, when: &str| {
+        c.update(|s| s.launcher.boops.clear());
+        c.launcher_message(&json!({"type": "notification-v2", "content": kira_boop(id, when).to_string()}).to_string());
+        c.view().launcher.boops.clone()
+    };
+    let live_v2 = live(BOOP_V2, BOOPED_AT);
+    let live_v1 = live(BOOP_V1, "2026-12-03T10:15:23.000Z");
+    let mut kept = LauncherState { boops: vec![launcher_feed::boop(&kira_boop(BOOP_V2, BOOPED_AT)).unwrap()], ..LauncherState::default() };
+    c.launcher_without_dismissed(&mut kept);
+    vec![("full read", full), ("live v2", live_v2), ("live v1", live_v1), ("VRCX", vrcx), ("VRCNext", vrcnext), ("kept list", kept.boops)]
+}
+
+/// Batch 1203 (Enzo: "when orbiters n4n0 restarts, the ones I dismissed come back"): a boop put away is written to the record on disk,
+/// and after a restart (a new controller reading that file) no source brings it back, under its id or the other id VRChat gives the
+/// same boop. The cause was that the record was never written on Windows (its file was asked of `paths::roots()`, which is `None`
+/// there): this test fails without the record on disk. Before the dismissal, every source lists it (the test sees them).
+#[test]
+fn a_dismissed_boop_stays_dismissed_after_a_restart_from_every_source() {
+    let file = DismissalsFile::new();
+    let first = controller(Arc::new(Pretend::default()));
+    by(&first);
+    signed_in_list(&first);
+    for (source, boops) in lists_after_restart(&first) {
+        assert_eq!(boops.len(), 1, "{source}: listed before it is put away");
+    }
+    first.update(|s| s.launcher.boops = vec![launcher_feed::boop(&kira_boop(BOOP_V2, BOOPED_AT)).unwrap()]);
+    first.launcher_do(mine(Action::Dismiss { id: BOOP_V2.into() }));
+    assert!(first.view().launcher.boops.is_empty());
+    assert!(file.0.is_file(), "written to disk at once");
+    drop(first);
+    // The restart: nothing in memory, the record read from the file.
+    let again = controller(Arc::new(Pretend::default()));
+    by(&again);
+    signed_in_list(&again);
+    for (source, boops) in lists_after_restart(&again) {
+        assert!(boops.is_empty(), "{source}: came back after a restart: {boops:?}");
+    }
+    // Another boop of the same friend later is new.
+    let later = launcher_feed::boop(&kira_boop("not_00000000-0000-4000-8000-00000000b003", "2026-12-03T11:40:00.000Z")).unwrap();
+    let mut state = LauncherState { boops: vec![later], ..LauncherState::default() };
+    again.launcher_without_dismissed(&mut state);
+    assert_eq!(state.boops.len(), 1, "a later boop is not put away");
+}
+
+/// Batch 1203: "Dismiss all" puts every boop listed away in one press, as each cross would (nothing goes to VRChat for a boop), kept on
+/// disk; its Undo brings them back and forgets them; after its time Undo does nothing. A press on another account's list does nothing.
+#[test]
+fn dismiss_all_puts_the_boops_away_and_undo_brings_them_back() {
+    let file = DismissalsFile::new();
+    let c = controller(Arc::new(Pretend::default()));
+    let (_, calls) = c.test_vrchat(vec![]);
+    signed_in_list(&c);
+    let boops: Vec<_> = (1..=4).map(|i| launcher_feed::boop(&kira_boop(&format!("not_00000000-0000-4000-8000-0000000000{i:02}"), &format!("2026-12-03T10:{i:02}:00.000Z"))).unwrap()).collect();
+    let ids: Vec<String> = boops.iter().map(|b| b.id.clone()).collect();
+    c.update(|s| s.launcher.boops = boops.clone());
+    c.launcher_do(Action::As { account: "usr_someone_else".into(), action: Box::new(Action::DismissBoops { ids: ids.clone() }) });
+    assert_eq!(c.view().launcher.boops.len(), 4, "another account's press");
+    c.launcher_do(mine(Action::DismissBoops { ids: ids.clone() }));
+    assert!(c.view().launcher.boops.is_empty());
+    assert!(calls.lock().unwrap().is_empty(), "nothing sent to VRChat");
+    let kept = super::super::dismissals::Dismissals::load(Some(&file.0), now());
+    assert!(boops.iter().all(|b| kept.has_boop(b)), "kept on disk");
+    c.launcher_do(mine(Action::UndoDismiss { ids: ids.clone() }));
+    let back: Vec<String> = c.view().launcher.boops.iter().map(|b| b.id.clone()).collect();
+    assert_eq!(back.len(), 4, "all back");
+    assert_eq!(back.first(), ids.last(), "newest first again");
+    assert!(!boops.iter().any(|b| super::super::dismissals::Dismissals::load(Some(&file.0), now()).has_boop(b)), "forgotten on disk");
+    // Too late: Undo does nothing.
+    c.launcher_do(mine(Action::DismissBoops { ids: ids.clone() }));
+    c.launcher.lock().unwrap().undo.as_mut().unwrap().1 = Instant::now() - UNDO_FOR - Duration::from_secs(1);
+    c.launcher_do(mine(Action::UndoDismiss { ids }));
+    assert!(c.view().launcher.boops.is_empty());
+}

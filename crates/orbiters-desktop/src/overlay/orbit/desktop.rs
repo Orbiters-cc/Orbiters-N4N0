@@ -2009,6 +2009,20 @@ impl Pill {
 
 // --------------------------------------------------------------------------------------------- the pointer while the wheel has the mouse
 
+/// A mouse button's edge as a hook sees it: whether it is kept from the game. A press is kept when the hook `takes` it now, and
+/// a release only when its own press was (batch 1130 M round 8d): a button pressed before the hook took the mouse (the right
+/// button held as Alt went down, the left one held as the wheel scrolled) is the game's, and its release reaches the game, or
+/// the game holds the button. `kept`: this button's press was kept, until its release.
+fn kept_from_game(takes: bool, kept: &std::sync::atomic::AtomicBool, down: bool) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if down {
+        kept.store(takes, Relaxed);
+        takes
+    } else {
+        kept.swap(false, Relaxed)
+    }
+}
+
 /// While the wheel is open VRChat holds the system's pointer (clipped to one pixel) and reads the mouse's movement for its slices. Holding Left Alt keeps the mouse
 /// from the game for that time and moves a pointer of ours over the panels. A low-level hook is the one means to keep it from the game; it is set only
 /// for as long as Alt is held with the wheel open, on a thread that does nothing else (a hook must answer at once), and anything that ends this ends the thread.
@@ -2027,6 +2041,8 @@ pub mod scroll {
     static NOTCHES: AtomicI32 = AtomicI32::new(0);
     static MOVED: AtomicI32 = AtomicI32::new(0);
     static DOWNS: AtomicU32 = AtomicU32::new(0);
+    /// The left button's press was kept from the game (a scroll's click), until its release.
+    static LEFT: AtomicBool = AtomicBool::new(false);
     static REST_X: AtomicI32 = AtomicI32::new(0);
     static REST_Y: AtomicI32 = AtomicI32::new(0);
     /// How far the mouse moves, in pixels from where VRChat holds it, before the ring gives the click back.
@@ -2050,11 +2066,15 @@ pub mod scroll {
                         ENGAGED.store(false, Ordering::Relaxed);
                     }
                 }
-                WM_LBUTTONDOWN if ENGAGED.load(Ordering::Relaxed) => {
-                    DOWNS.fetch_add(1, Ordering::Relaxed);
-                    return LRESULT(1);
+                WM_LBUTTONDOWN | WM_LBUTTONUP => {
+                    let down = wparam.0 as u32 == WM_LBUTTONDOWN;
+                    if kept_from_game(down && ENGAGED.load(Ordering::Relaxed), &LEFT, down) {
+                        if down {
+                            DOWNS.fetch_add(1, Ordering::Relaxed);
+                        }
+                        return LRESULT(1);
+                    }
                 }
-                WM_LBUTTONUP if ENGAGED.load(Ordering::Relaxed) => return LRESULT(1),
                 _ => {}
             }
         }
@@ -2119,6 +2139,7 @@ pub mod scroll {
 
         fn begin(&mut self) {
             ENGAGED.store(false, Ordering::Relaxed);
+            LEFT.store(false, Ordering::Relaxed);
             MOVED.store(0, Ordering::Relaxed);
             self.taken_notches = NOTCHES.load(Ordering::Relaxed);
             self.downs = DOWNS.load(Ordering::Relaxed);
@@ -2228,6 +2249,9 @@ pub mod pointer {
     static REST_Y: AtomicI32 = AtomicI32::new(0);
     static EDGES: std::sync::Mutex<Option<Edges>> = std::sync::Mutex::new(None);
     static SET: AtomicBool = AtomicBool::new(false);
+    /// The right and middle buttons' presses kept from the game, until their releases.
+    static RIGHT: AtomicBool = AtomicBool::new(false);
+    static MIDDLE: AtomicBool = AtomicBool::new(false);
     /// VRChat's window while the hook is set: the hook keeps nothing from anyone once it is not in front (verify-r15).
     static GAME: AtomicI64 = AtomicI64::new(0);
 
@@ -2239,6 +2263,20 @@ pub mod pointer {
     }
 
     unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        // The right and middle buttons: kept from the game while the hook takes the mouse, a release only for a press that was,
+        // and followed even when VRChat is not in front (a kept press let go elsewhere is over: its button is the game's again).
+        if code >= 0 && SET.load(Ordering::Relaxed) {
+            let message = wparam.0 as u32;
+            if matches!(message, WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP) {
+                let down = message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN;
+                let button = if message == WM_RBUTTONDOWN || message == WM_RBUTTONUP { &RIGHT } else { &MIDDLE };
+                if kept_from_game(takes_now(GAME.load(Ordering::Relaxed) as isize), button, down) {
+                    return LRESULT(1);
+                }
+                // SAFETY: passing on what the system passed.
+                return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+            }
+        }
         if code >= 0 && SET.load(Ordering::Relaxed) && takes_now(GAME.load(Ordering::Relaxed) as isize) {
             let message = wparam.0 as u32;
             // SAFETY: for WH_MOUSE_LL, lparam is a live MSLLHOOKSTRUCT.
@@ -2261,7 +2299,6 @@ pub mod pointer {
                     WHEEL.fetch_add((info.mouseData >> 16) as u16 as i16 as i32, Ordering::Relaxed);
                     return LRESULT(1);
                 }
-                WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP => return LRESULT(1),
                 _ => {}
             }
         }
@@ -2342,6 +2379,8 @@ pub mod pointer {
         fn begin(&mut self) {
             DX.store(0, Ordering::Relaxed);
             DY.store(0, Ordering::Relaxed);
+            RIGHT.store(false, Ordering::Relaxed);
+            MIDDLE.store(false, Ordering::Relaxed);
             let (x, y) = cursor_at();
             REST_X.store(x, Ordering::Relaxed);
             REST_Y.store(y, Ordering::Relaxed);
@@ -2452,6 +2491,20 @@ mod tests {
         }
         assert!(!edges.edge(false), "full: a release goes on to the game rather than vanish");
         assert_eq!(edges.take().len(), EDGES_AT_MOST, "bounded");
+    }
+
+    /// Round 8d: a hook keeps a button's release from the game only when it kept its press: a button the game held when the hook
+    /// took the mouse (right button held as Alt went down; left button held as the wheel scrolled) is let go in the game.
+    #[test]
+    fn a_release_is_kept_from_the_game_only_for_a_press_that_was() {
+        use super::kept_from_game;
+        use std::sync::atomic::AtomicBool;
+        let button = AtomicBool::new(false);
+        assert!(!kept_from_game(false, &button, true), "pressed before the hook takes: the game's");
+        assert!(!kept_from_game(true, &button, false), "its release reaches the game although the hook takes now");
+        assert!(kept_from_game(true, &button, true), "a press while the hook takes is kept");
+        assert!(kept_from_game(false, &button, false), "and its release, even once the hook no longer takes (a scroll's click done)");
+        assert!(!kept_from_game(true, &button, false), "a second release is nobody's: it goes on");
     }
 
     /// REL-3: a part's copy box is used only when it lies wholly inside the frame (a frame of the window's older size read with the

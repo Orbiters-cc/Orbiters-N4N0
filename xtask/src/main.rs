@@ -171,9 +171,17 @@ pub enum Profile {
     /// The dev-release profile, for the builds Enzo tries (`release --dev`): the same optimisation level without the
     /// two settings that make a build slow. One codegen unit compiles each crate on a single core, and thin LTO
     /// optimises every dependency again at the link of each of the five programs and of the setup, at every version
-    /// bump. Without them a crate's code is generated on sixteen cores and a link is only a link. The programs come out
+    /// bump. Without them a crate's code is generated on many cores and a link is only a link. The programs come out
     /// larger and at most a few percent slower (the reconstruction's time is the GPU's: the lab's "process speed"
     /// report put every compiler setting together at about 1 % of a run).
+    ///
+    /// Our own crates, which almost every release compiles again (the i18n catalog changes in most of them, and every
+    /// program takes it), get 256 codegen units; the dependencies, which it never compiles again, keep 16
+    /// (`package."*"` names every package outside the workspace, and their compiled files stay the ones of before).
+    /// orbiters-desktop alone is most of every development build, and more units let its code generation use more of
+    /// the cores (RELEASE-SPEED.md, batch-1203, the same change of the catalog: 380-405 s for the five programs with
+    /// 16, 353-374 s with 256, orbiters-desktop 325 s then 291 s). `CARGO_INCREMENTAL=1` takes it to 290-335 s, for
+    /// about 9 GB of incremental cache in the target: whoever runs the build chooses (cargo's variable is passed on).
     ///
     /// It is the release profile with those two settings replaced on cargo's command line, not a
     /// `[profile.dev-release]` of its own in Cargo.toml. A named profile builds into `target/dev-release`, and
@@ -191,7 +199,14 @@ impl Profile {
     pub fn cargo_args(self) -> &'static [&'static str] {
         match self {
             Profile::Stable => &[],
-            Profile::Dev => &["--config", "profile.release.lto=false", "--config", "profile.release.codegen-units=16"],
+            Profile::Dev => &[
+                "--config",
+                "profile.release.lto=false",
+                "--config",
+                "profile.release.codegen-units=256",
+                "--config",
+                r#"profile.release.package."*".codegen-units=16"#,
+            ],
         }
     }
 
@@ -800,7 +815,7 @@ mod tests {
         let dev = Profile::Dev.cargo_args();
         assert!(dev.chunks(2).all(|pair| pair[0] == "--config"));
         let settings: Vec<&str> = dev.chunks(2).map(|pair| pair[1]).collect();
-        assert_eq!(settings, ["profile.release.lto=false", "profile.release.codegen-units=16"]);
+        assert_eq!(settings, ["profile.release.lto=false", "profile.release.codegen-units=256", r#"profile.release.package."*".codegen-units=16"#]);
         let toml = std::fs::read_to_string(root().join("Cargo.toml")).unwrap();
         let release: Vec<&str> = toml.lines().skip_while(|l| l.trim() != "[profile.release]").skip(1).take_while(|l| !l.trim().starts_with('[')).map(str::trim).collect();
         for kept in [r#"lto = "thin""#, "codegen-units = 1", "strip = true"] {

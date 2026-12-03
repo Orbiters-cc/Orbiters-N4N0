@@ -122,7 +122,7 @@ mod tests {
     /// Signs `file` as signtool lays it out: zero bytes to an 8-byte boundary, then the certificate table, named by the
     /// fifth data directory.
     fn signed(mut file: Vec<u8>) -> Vec<u8> {
-        while file.len() % 8 != 0 {
+        while !file.len().is_multiple_of(8) {
             file.push(0);
         }
         let at = file.len() as u32;

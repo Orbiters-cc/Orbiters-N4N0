@@ -432,7 +432,7 @@ mod tests {
     fn the_product_version_is_read_from_a_version_resource() {
         let mut bytes = vec![0u8; 6];
         bytes.extend("ProductVersion\0".encode_utf16().flat_map(u16::to_le_bytes));
-        while bytes.len() % 4 != 0 {
+        while !bytes.len().is_multiple_of(4) {
             bytes.push(0);
         }
         bytes.extend("0.3.0\0".encode_utf16().flat_map(u16::to_le_bytes));
@@ -444,11 +444,11 @@ mod tests {
     fn resource(pairs: &[(&str, &str)]) -> Vec<u8> {
         let mut bytes = vec![0u8; 6];
         for (key, value) in pairs {
-            while bytes.len() % 4 != 0 {
+            while !bytes.len().is_multiple_of(4) {
                 bytes.push(0);
             }
             bytes.extend(format!("{key}\0").encode_utf16().flat_map(u16::to_le_bytes));
-            while bytes.len() % 4 != 0 {
+            while !bytes.len().is_multiple_of(4) {
                 bytes.push(0);
             }
             bytes.extend(format!("{value}\0").encode_utf16().flat_map(u16::to_le_bytes));

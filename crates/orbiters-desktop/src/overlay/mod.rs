@@ -617,6 +617,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // The overlay's logs are written off its loop (LIGHT-VR-7); dropping the writer writes what is queued, also when a
     // panic unwinds through here.
     let logs = vr_log::Queued::start();
+    // Every set of pictures this process makes (the dashboard's Home pages too) keeps the overlay's budget, not the window's:
+    // the overlay paints on the processor, so its textures are memory of the computer, not of the graphics card.
+    crate::worlds::keep_by_default(PICTURES_HOLD);
     let ended = session(args);
     match &ended {
         Ok(how) => vr_log::line(&format!("overlay ended: {how:?}")), // i18n: not shown (a log's line)

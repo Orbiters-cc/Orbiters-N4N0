@@ -686,6 +686,15 @@ type Loaded = (Picture, Result<Option<ColorImage>, ()>, bool);
 /// most recently. The others are decoded again (from the small copies kept on disk) when they come back into view.
 const KEEP_BYTES: usize = 48 << 20;
 
+/// What a new set of pictures keeps ([`KEEP_BYTES`] unless the process says less: the SteamVR overlay, which paints on the
+/// processor, so that its textures are the computer's memory; batch 1202 footprint).
+static DEFAULT_KEEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(KEEP_BYTES);
+
+/// Every set of pictures made from now on in this process keeps `bytes` of textures at most.
+pub fn keep_by_default(bytes: usize) {
+    DEFAULT_KEEP.store(bytes, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A waiting picture nobody asked for since this long (scrolled past) is not decoded after all.
 const STALE_REQUEST: f64 = 2.0;
 
@@ -721,7 +730,7 @@ impl Pictures {
     pub fn with_backend(ctx: &egui::Context, backend: Option<crate::backend::Ctl>) -> Self {
         Self {
             slots: HashMap::new(),
-            keep: KEEP_BYTES,
+            keep: DEFAULT_KEEP.load(std::sync::atomic::Ordering::Relaxed),
             queue: Arc::default(),
             done: Arc::default(),
             trimmed: f64::NEG_INFINITY,

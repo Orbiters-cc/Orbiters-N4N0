@@ -774,6 +774,11 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let backend: Ctl = Arc::new(Remote(client.clone()));
     crate::member::through(backend.clone());
     crate::usage::forward(backend.clone());
+    // Fast walk starts off in every SteamVR session unless the person keeps it on (batch 1203): never found on by surprise.
+    if backend.view().settings.walk_boost.off_at_start() {
+        vr_log::line("fast walk: turned off as the overlay connects to SteamVR (not kept on)"); // i18n: not shown (a log's line)
+        client.send(&crate::ipc::ToService::PatchSettings { patch: serde_json::json!({"walk_boost": {"enabled": false}}) });
+    }
     let mut startup_seen = backend.view().settings.startup.clone();
     let mut settling = crate::backend::Settling::default();
     if let Some(startup) = crate::startup::reconcile(&steamvr, &startup_seen) {

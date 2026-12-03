@@ -19,7 +19,12 @@ struct Person {
     /// under a modern one's press, which then missed its tile (two of these failed so beside the hole's retro runs). In tests the look is now each thread's
     /// (`panels::look::chosen`), which also keeps it from the tests that never took this lock (VR1115 flaky); the lock stays for what else these share.
     _alone: std::sync::MutexGuard<'static, ()>,
+    /// The time of this person's turns when they keep their own ([`Person::on_a_clock`]).
+    at: Option<Instant>,
 }
+
+/// A turn on a person's own clock: a frame of a Mac's display (120 a second), as its loop has them while a list moves.
+const CLOCKED_TURN: Duration = Duration::from_millis(8);
 
 /// Turns of 11 ms the springs get to rest once everything they show is in: 22 s of their time, many times what any part takes.
 const AT_REST_TURNS: usize = 2000;
@@ -256,7 +261,20 @@ impl Person {
         let alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let panels = Panels::new(Arc::new(crate::screenshot::Still), 2.0, true);
         let snap = Arc::new(crate::screenshot::idle_snapshot(&Settings::default(), &[]));
-        Self { panels, snap, around: None, library: 0, _alone: alone }
+        Self { panels, snap, around: None, library: 0, _alone: alone, at: None }
+    }
+
+    /// From now on this person's turns keep a time of their own, each [`CLOCKED_TURN`] after the last, its springs moved as far, and what waits on time in a
+    /// turn (a gesture whose end never came, a list's spring home, the speed a list is thrown at) is judged on it, the same whatever else the machine is doing:
+    /// on wall time, a stretch test's turns slowed past its second under the release gate's load, even run alone, and failed it four times in two days.
+    fn on_a_clock(&mut self) {
+        self.at = Some(Instant::now());
+        self.panels.turn_at = self.at;
+    }
+
+    /// Now: on this person's own clock when they keep one.
+    fn now(&self) -> Instant {
+        self.at.unwrap_or_else(Instant::now)
     }
 
     /// A person whose presses reach a backend that keeps what it was asked: N4N0's commands and sign-ins.
@@ -267,9 +285,19 @@ impl Person {
         (person, heard)
     }
 
-    /// One turn of the overlay's loop, as `vr.rs` takes it.
+    /// One turn of the overlay's loop, as `vr.rs` takes it; on this person's own clock, a [`CLOCKED_TURN`] after the last, when they keep one.
     fn turn(&mut self) {
-        turn_of(&mut self.panels, &self.snap, self.around, self.library);
+        let Some(at) = self.at.as_mut() else {
+            turn_of(&mut self.panels, &self.snap, self.around, self.library);
+            return;
+        };
+        *at += CLOCKED_TURN;
+        let at = *at;
+        self.panels.turn_at = Some(at);
+        if let Some(worlds) = self.panels.stage.worlds.as_mut() {
+            worlds.clock_for_test(at);
+        }
+        turn_by(&mut self.panels, &self.snap, self.around, self.library, CLOCKED_TURN.as_secs_f32());
     }
 
     /// A person whose computer plays the menus' sample song, with its picture, whatever this computer plays: for what compares pictures.
@@ -488,6 +516,11 @@ fn saved_looks_with_real_looks_answers() {
 
 /// One turn of the overlay's loop on `panels`, as `vr.rs` takes it. Gives what was handed to the platform: each part and how much of its picture.
 fn turn_of(panels: &mut Panels, snap: &Snapshot, around: Option<Around>, library: u64) -> Vec<(Zone, [u32; 2], [u32; 4])> {
+    turn_by(panels, snap, around, library, 0.011)
+}
+
+/// [`turn_of`], its springs moved `dt` seconds on.
+fn turn_by(panels: &mut Panels, snap: &Snapshot, around: Option<Around>, library: u64, dt: f32) -> Vec<(Zone, [u32; 2], [u32; 4])> {
     let mut places: Vec<Placed> = around.map_or_else(Vec::new, |m| Zone::around(m).iter().map(|z| zones::in_units(*z)).collect());
     panels.way_back(around, &mut places);
     panels.takeover_place = Some(zones::in_units(Zone::Takeover));
@@ -498,7 +531,7 @@ fn turn_of(panels: &mut Panels, snap: &Snapshot, around: Option<Around>, library
     panels.serve_assistant(snap);
     panels.serve_avatar_gun(snap);
     panels.menu_turn(snap);
-    panels.step_springs(0.011);
+    panels.step_springs(dt);
     let mut handed = Vec::new();
     panels.paint(snap, |panel, changed| handed.push((panel.zone, panel.px, changed)));
     handed
@@ -1291,11 +1324,14 @@ fn point_at_page(person: &mut Person, x: f32, y: f32) {
 fn a_held_drag_throws_whatever_fingers_rest_on_the_trackpad() {
     use super::Scrolled::{Fingers, Lifted};
     let mut person = instances_page();
+    // (the speed it is thrown at is the pointer's on the turns' own clock, whatever the machine's load)
+    person.on_a_clock();
     let at = |p: &Person| p.panels.facts.gallery_scroll;
     (person.panels.facts.gallery_scroll, person.panels.gallery_to) = (300.0, 300.0);
     person.turns(2);
     // A thumb laid on the trackpad, and the button pressed on the list.
-    person.panels.scroll_precise(egui::Vec2::ZERO, Fingers, Instant::now());
+    let now = person.now();
+    person.panels.scroll_precise(egui::Vec2::ZERO, Fingers, now);
     point_at_page(&mut person, 512.0, 420.0);
     person.turns(1);
     let snap = person.snap.clone();
@@ -1304,9 +1340,8 @@ fn a_held_drag_throws_whatever_fingers_rest_on_the_trackpad() {
     // (the loop's next turn: where the pointer is when pressed)
     point_at_page(&mut person, 512.0, 420.0);
     person.turns(1);
-    // Up the page, 20 units every 8 ms: down the list, one to one.
+    // Up the page, 20 units a turn (8 ms): down the list, one to one.
     for i in 1..=12 {
-        std::thread::sleep(Duration::from_millis(8));
         point_at_page(&mut person, 512.0, 420.0 - 20.0 * i as f32);
         person.turns(1);
     }
@@ -1317,7 +1352,8 @@ fn a_held_drag_throws_whatever_fingers_rest_on_the_trackpad() {
     let thrown = at(&person);
     assert!(thrown > let_go + 60.0, "let go moving, it is thrown on at once, whatever rests on the trackpad: {let_go} then {thrown}");
     // The thumb lifts (macOS's Cancelled): nothing of it.
-    person.panels.scroll_precise(egui::Vec2::ZERO, Lifted, Instant::now());
+    let now = person.now();
+    person.panels.scroll_precise(egui::Vec2::ZERO, Lifted, now);
     person.turns(1);
     assert!(at(&person) >= thrown, "the fingers lifting do not take the list back to where it was before the drag: {thrown} then {}", at(&person));
 }
@@ -1362,6 +1398,7 @@ fn a_trackpad_and_a_held_drag_move_a_list_alike() {
 #[test]
 fn a_held_drag_follows_the_pointer_off_the_page_and_springs_home() {
     let mut person = instances_page();
+    person.on_a_clock();
     let at = |p: &Person| p.panels.facts.gallery_scroll;
     let (max, length) = (super::panels::max_scroll(Sheet::Instances, &person.panels.facts), super::panels::list_length(Sheet::Instances, &person.panels.facts));
     assert_eq!(at(&person), 0.0);
@@ -1372,9 +1409,8 @@ fn a_held_drag_follows_the_pointer_off_the_page_and_springs_home() {
     assert!(person.panels.drag.is_some());
     point_at_page(&mut person, 512.0, 480.0);
     person.turns(1);
-    // Down the page 400 units, off its foot after a hundred.
+    // Down the page 400 units, 25 a turn, off its foot after a hundred.
     for i in 1..=16 {
-        std::thread::sleep(Duration::from_millis(8));
         point_at_page(&mut person, 512.0, 480.0 + 25.0 * i as f32);
         person.turns(1);
         let want = crate::overlay::elastic::band(-25.0 * i as f32, max, length);
@@ -1382,7 +1418,11 @@ fn a_held_drag_follows_the_pointer_off_the_page_and_springs_home() {
     }
     person.panels.release();
     point_at_page(&mut person, 512.0, 900.0);
-    person.turns(60);
+    // (home within the 0.66 s of its spring's time that 60 turns of 11 ms gave it before its turns kept their own clock)
+    let let_go = person.now();
+    while person.now().duration_since(let_go) < Duration::from_millis(660) {
+        person.turn();
+    }
     assert_eq!(at(&person), 0.0, "let go off the page, it springs home");
     assert!(!person.panels.gliding());
 }
@@ -1394,27 +1434,29 @@ fn a_held_drag_follows_the_pointer_off_the_page_and_springs_home() {
 fn a_stretch_whose_end_is_never_heard_springs_home_soon() {
     use super::Scrolled::Fingers;
     let mut person = instances_page();
+    // (its time is the turns' own, a Mac display's frame each: on wall time, under the release gate's load, its turns slowed past the second it allows)
+    person.on_a_clock();
     let at = |p: &Person| p.panels.facts.gallery_scroll;
     for _ in 0..10 {
-        person.panels.scroll_precise(egui::vec2(0.0, 30.0), Fingers, Instant::now());
+        let now = person.now();
+        person.panels.scroll_precise(egui::vec2(0.0, 30.0), Fingers, now);
         person.turns(1);
-        std::thread::sleep(Duration::from_millis(8));
     }
     let stretched = at(&person);
     assert!(stretched < -40.0, "{stretched}");
     // The fingers held still a moment: it stays.
-    let began = Instant::now();
-    while began.elapsed() < Duration::from_millis(250) {
+    let began = person.now();
+    let since = |p: &Person| p.now().duration_since(began);
+    while since(&person) < Duration::from_millis(250) {
         person.turns(1);
-        std::thread::sleep(Duration::from_millis(8));
     }
     assert_eq!(at(&person), stretched, "held still, it stays where the fingers have it");
     // Their end never heard: home within a second of the last event.
     while at(&person) != 0.0 {
         person.turns(1);
-        std::thread::sleep(Duration::from_millis(8));
-        assert!(began.elapsed() < Duration::from_millis(1100), "stretched {} s after the last event: {}", began.elapsed().as_secs_f32(), at(&person));
+        assert!(since(&person) < Duration::from_millis(1100), "stretched {} s after the last event: {}", since(&person).as_secs_f32(), at(&person));
     }
+    println!("home {:.2} s after the last event", since(&person).as_secs_f32());
     assert!(!person.panels.gliding());
 }
 
@@ -1463,6 +1505,8 @@ const SCROLLED_BY_A_TRACKPAD: [Sheet; 7] = [Sheet::Worlds, Sheet::Instances, She
 /// frame meanwhile, which once hid a list that nothing else drew).
 fn scrolled_page(sheet: Sheet) -> Person {
     let mut person = instances_page();
+    // (what a hand does to a list is timed on the turns' own clock: [`turns_for`])
+    person.on_a_clock();
     match sheet {
         Sheet::Instances => {}
         Sheet::Worlds => {
@@ -1480,10 +1524,9 @@ fn scrolled_page(sheet: Sheet) -> Person {
             }
         }
     }
-    let began = Instant::now();
-    while began.elapsed() < Duration::from_millis(700) {
+    let began = person.now();
+    while person.now().duration_since(began) < Duration::from_millis(700) {
         person.turn();
-        std::thread::sleep(Duration::from_millis(8));
     }
     assert_eq!(person.panels.facts.sheet, Some(sheet));
     assert_eq!(list_of(&person), 0.0, "{sheet:?}");
@@ -1503,13 +1546,14 @@ thread_local! {
     static SEEN: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The loop's turns, one every 8 ms as a Mac's display has them while a list moves, for `ms`.
+/// The loop's turns, one every 8 ms on the person's own clock as a Mac's display has them while a list moves, for `ms` of it: the same turns whatever the
+/// machine's load (on wall time, a loaded machine took fewer and longer ones, and a list's spring, which moves by its turns' time, went home in fewer frames).
 fn turns_for(person: &mut Person, ms: u64) {
-    let began = Instant::now();
-    while began.elapsed() < Duration::from_millis(ms) {
+    assert!(person.at.is_some(), "a hand's turns are timed on the person's own clock (Person::on_a_clock)");
+    let began = person.now();
+    while person.now().duration_since(began) < Duration::from_millis(ms) {
         person.turn();
         SEEN.with(|s| s.borrow_mut().push(list_of(person)));
-        std::thread::sleep(Duration::from_millis(8));
     }
 }
 
@@ -1520,7 +1564,8 @@ fn seen_since() -> Vec<f32> {
 
 /// A trackpad's event as macOS orders and times them (120 a second), and a turn of the loop after it.
 fn pad(person: &mut Person, dy: f32, how: super::Scrolled) {
-    person.panels.scroll_precise(egui::vec2(0.0, dy), how, Instant::now());
+    let now = person.now();
+    person.panels.scroll_precise(egui::vec2(0.0, dy), how, now);
     turns_for(person, 1);
 }
 
@@ -1611,7 +1656,8 @@ fn every_list_a_trackpad_scrolls_comes_home_whatever_the_hands_do() {
                 pad(p, 10.0, Fingers);
             }
             turns_for(p, 60);
-            p.panels.scroll_ended_away(Lifted, Instant::now());
+            let now = p.now();
+            p.panels.scroll_ended_away(Lifted, now);
         }),
     ];
     let mut failed = Vec::new();
@@ -1643,7 +1689,8 @@ fn a_list_stretched_with_nothing_on_it_goes_home_whatever_its_state_says() {
     for sheet in SCROLLED_BY_A_TRACKPAD {
         let mut person = scrolled_page(sheet);
         seen_since();
-        person.panels.held_stretched_for_test(80.0, Instant::now());
+        let now = person.now();
+        person.panels.held_stretched_for_test(80.0, now);
         let held = list_of(&person);
         turns_for(&mut person, 1300);
         let seen = seen_since();

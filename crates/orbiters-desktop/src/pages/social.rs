@@ -492,7 +492,7 @@ fn n4n0(ui: &mut Ui, cx: &mut Cx, state: &mut State, main: Rect) {
     if let Some((_, text)) = super::social_composer::show(ui, composer, &props, draft, &mut way, &mut Vec::new()).send {
         state.ask = Some(text);
     }
-    super::message_actions::ask_open(ui.ctx(), cx.ctl);
+    super::message_actions::ask_open(ui.ctx(), cx.ctl, cx.snap.n4n0.account_epoch);
 }
 
 /// An N4N0 line as a message of its conversation (copied; an answer reported as feedback, with a few lines around it).
@@ -779,7 +779,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
         };
         send(state, cx, launcher, clock, &f.id, kind, action);
     }
-    super::message_actions::ask_open(ui.ctx(), cx.ctl);
+    super::message_actions::ask_open(ui.ctx(), cx.ctl, cx.snap.n4n0.account_epoch);
 }
 
 /// The picture an entry carried: VRChat's address of it, or the path of the copy sent.
@@ -811,9 +811,12 @@ impl Picker {
     fn open(ctx: &egui::Context, to: &str, origin: Rect, sessions: std::path::PathBuf, folders: Vec<std::path::PathBuf>) -> Self {
         let list = Arc::new(Mutex::new(None));
         let (fill, ctx) = (list.clone(), ctx.clone());
+        // Counted as the window's work while it reads (`crate::window_rest`).
+        let working = super::Working::begin();
         std::thread::Builder::new()
             .name("social-picker".into())
             .spawn(move || {
+                let _working = working;
                 let mut shots: Vec<(std::path::PathBuf, u64, u64)> = crate::worlds::load_gallery(&sessions, &folders).into_iter().flat_map(|w| w.shots).map(|s| (s.path, s.size, s.info.taken)).collect();
                 shots.sort_by_key(|s| std::cmp::Reverse(s.2));
                 shots.truncate(PICKER_MOST);

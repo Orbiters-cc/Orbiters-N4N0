@@ -651,6 +651,9 @@ pub enum JoinStep {
     Entering,
     /// Handed to VRChat: until its log shows it there.
     Arriving,
+    /// Handed to a VRChat that runs: it opened the world's page and waits for the person's Join (owner's rule 2, measured
+    /// 2026-12-03: a running VRChat never travels on a link by itself).
+    PressJoin,
     /// It was not delivered. The place is kept: [`Action::JoinAgain`].
     Failed(JoinFailure),
 }

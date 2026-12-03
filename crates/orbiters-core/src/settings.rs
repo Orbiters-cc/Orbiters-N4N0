@@ -15,6 +15,25 @@ pub struct BoosterSettings {
 }
 
 /// What Home's Quick clean cleans (batch 1201 C round 6): the rows ticked (by their ids), and of the 3D captures' recordings only
+/// The notification sounds (batch 1201 C round 8): a master switch, their volume (0 … 1) and a switch for each — a request or
+/// invite sent, a message received, a boop received, any other notification received.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundSettings {
+    pub on: bool,
+    pub volume: f32,
+    pub sent: bool,
+    pub message: bool,
+    pub boop: bool,
+    pub other: bool,
+}
+
+impl Default for SoundSettings {
+    fn default() -> Self {
+        Self { on: true, volume: 0.8, sent: true, message: true, boop: true, other: true }
+    }
+}
+
 /// those of captures older than `age_days` (0: any age).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuickCleanChoice {
@@ -78,6 +97,9 @@ pub struct Settings {
     /// Orbiters' development environment instead of orbiters.cc: the server a developer runs on this computer, its
     /// account and its update feed (development builds of Orbiters - N4N0).
     pub development: bool,
+    /// The update channel the person chose in Settings › About (`nightly` or `stable`); `None`: the setup's choice, else
+    /// the channel the feed names for installs that chose none (`orbiters_update::channels`).
+    pub update_channel: Option<String>,
     /// SteamVR's tracking smoothed by Orbiters - N4N0's driver (its Tracking page).
     pub tracking: TrackingSettings,
     /// While recording, N4N0's camera rig (contracts' `Docs/rig-frames.md`) turns on for a moment this often, wherever
@@ -111,6 +133,9 @@ pub struct Settings {
     /// The window's side shows VRChat's status unfolded, with all the status page gives (batch 1201 C round 4): kept between starts.
     #[serde(default)]
     pub status_details_open: bool,
+    /// The notification sounds (batch 1201 C round 8).
+    #[serde(default)]
+    pub sounds: SoundSettings,
     /// What Quick clean ticks (batch 1201 C round 6): none until the person chooses (then its rows ticked by default).
     #[serde(default)]
     pub quick_clean_choice: Option<QuickCleanChoice>,
@@ -1094,6 +1119,7 @@ impl Default for Settings {
             view_gpu: ViewGpu::default(),
             startup: StartupSettings::default(),
             development: false,
+            update_channel: None,
             tracking: TrackingSettings::default(),
             rig_views: RigViews::default(),
             coverage_overlay: CoverageOverlay::default(),
@@ -1106,6 +1132,7 @@ impl Default for Settings {
             photos_layout: GalleryLayout::default(),
             picture_folders: Vec::new(),
             status_details_open: false,
+            sounds: SoundSettings::default(),
             quick_clean_choice: None,
             vr_audio: VrAudioSettings::default(),
             experimental: ExperimentalSettings::default(),
@@ -1433,9 +1460,58 @@ fn earlier_render_default(launch: &mut serde_json::Value) -> bool {
     earlier
 }
 
+/// Settings whose saved value a migration changes on purpose ([`migrate_fields`]), left out of the comparison of
+/// `the_settings_of_every_earlier_version_are_read_whole`.
+#[cfg(test)]
+const MIGRATED: &[&str] = &[
+    // Batch 1130 L: the earlier default hold (400 ms, a guess) becomes VRChat's measured 240 ms once.
+    "orbit.vr_wheel_hold_ms",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The owner, 2026-12-03: every installed version reaches the new builds with its settings. `tests/old-settings/<version>.json`
+    /// is the file each family writes, made by that version's own code (its tag's `Settings`, serialized as its save does):
+    /// all of it is read, nothing left at its default, and every value it wrote is still there once saved again, but for what
+    /// a migration changes on purpose.
+    #[test]
+    fn the_settings_of_every_earlier_version_are_read_whole() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("old-settings");
+        let mut read = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let version = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let (settings, dropped, _) = Settings::parse(&text);
+            assert!(dropped.is_empty(), "{version}: {dropped:?} left at their default");
+            let wrote: serde_json::Value = serde_json::from_str(&text).unwrap();
+            // As the app writes it (an f32 is written as its own shortest text, as it was then).
+            let now: serde_json::Value = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            // Every value it wrote, at any depth, is the same now; a setting the app no longer has is not compared.
+            fn kept(wrote: &serde_json::Value, now: &serde_json::Value, at: &str, changed: &mut Vec<String>) {
+                match (wrote, now) {
+                    (serde_json::Value::Object(wrote), serde_json::Value::Object(now)) => {
+                        for (name, value) in wrote {
+                            let at = if at.is_empty() { name.clone() } else { format!("{at}.{name}") };
+                            if let Some(v) = now.get(name).filter(|_| !MIGRATED.contains(&at.as_str())) {
+                                kept(value, v, &at, changed);
+                            }
+                        }
+                    }
+                    (wrote, now) if wrote != now => changed.push(format!("{at}: {wrote} -> {now}")),
+                    _ => {}
+                }
+            }
+            let mut changed = Vec::new();
+            kept(&wrote, &now, "", &mut changed);
+            assert!(changed.is_empty(), "{version}: {changed:#?}");
+            read.push(version);
+        }
+        read.sort();
+        assert_eq!(read.len(), 10, "{read:?}");
+    }
 
     /// Batch 1130 L: the VR hold for VRChat's wheel saved at its earlier default (0.40 s, a guess) becomes VRChat's measured 0.24 s once; a hold
     /// chosen otherwise, or 0.40 s chosen after that, stays.

@@ -1494,10 +1494,10 @@ mod tests {
         }
     }
 
-    /// R1: Go there with no VRChat running: where there is one profile, VRChat starts right in the instance, as it always did; where
-    /// there are several, a private one (or one made for the account) comes after a start without it, and no start carries it.
+    /// Owner's rule 1 (2026-12-03): Go there with no VRChat running starts it right in the instance, on one profile or several, a
+    /// private one included (it was: where there were several, a start without it, then the place after it).
     #[test]
-    fn go_there_s_start_carries_no_private_place_where_there_are_several_profiles() {
+    fn go_there_s_start_carries_its_place_on_any_profile() {
         use crate::controller::travel::{tests::Fake, Went};
         for several in [false, true] {
             for (access, id) in [(orbiters_core::vrchat_api::CreateAccess::FriendsPlus, MADE_ID), (orbiters_core::vrchat_api::CreateAccess::Public, "46657~region(eu)")] {
@@ -1519,10 +1519,10 @@ mod tests {
                 ctl.vrchat_data(scope.clone(), Request::CreateInstance { world: MADE_WORLD.into(), access, region: orbiters_core::vrchat_api::InstanceRegion::Eu }).unwrap();
                 let reply = ctl.vrchat_data(scope, Request::GoThere { world: MADE_WORLD.into(), instance: id.into() }).unwrap();
                 assert!(matches!(reply, Response::Went(Went::Started)), "{reply:?}");
-                assert_eq!((pc.started.lock().unwrap().len(), started.lock().unwrap().len()), if several { (0, 1) } else { (1, 0) });
-                assert!(!started.lock().unwrap().iter().flatten().any(|arg: &String| arg.contains("vrchat://")));
-                assert_eq!(ctl.view().launcher.joining.is_some(), several);
-                assert!(!calls.lock().unwrap().iter().any(|(_, u)| u.contains("/invite/")), "nothing before it is proven");
+                // Owner's rule 1 (2026-12-03): VRChat starts IN the instance, however many profiles there are.
+                assert_eq!((pc.started.lock().unwrap().len(), started.lock().unwrap().len()), (1, 0), "several: {several}");
+                assert!(pc.started.lock().unwrap()[0].contains(id), "the start carries the link");
+                assert!(!calls.lock().unwrap().iter().any(|(_, u)| u.contains("/invite/")), "no invite");
             }
         }
     }

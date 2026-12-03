@@ -3211,6 +3211,43 @@ pub(crate) mod tests {
             assert!(seen[1].url.ends_with(&format!("/{}/verify", method.path())));
         }
     }
+    /// b1203 (the sign-in open to every member): the answers only other people's accounts give, recorded. An account without
+    /// two-factor signs in at once; one offering two methods lists both; a wrong code, a wrong password, VRChat's rate limit
+    /// and a refused account (403: locked or suspended) each end as their own error, nothing saved, nothing else sent.
+    #[test]
+    fn sign_in_answers_other_accounts_give() {
+        let (mut c, seen) = mock(vec![response(200, signed_in_body(), &["auth=session; HttpOnly"])]);
+        assert!(matches!(c.sign_in("user", "pass"), Ok(Login::SignedIn(u)) if u.id == "usr_test"), "no two-factor: signed in at once");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+
+        let (mut c, _) = mock(vec![response(200, r#"{"requiresTwoFactorAuth":["totp","otp"]}"#, &["auth=session; HttpOnly"])]);
+        assert_eq!(c.sign_in("user", "pass"), Ok(Login::TwoFactor(vec![TwoFactor::Totp, TwoFactor::Recovery])), "an authenticator and its recovery codes");
+        assert_eq!(c.verify(TwoFactor::Email, "123456"), Err(Error::InvalidResponse), "a method VRChat did not offer is never sent");
+
+        let (mut c, seen) = mock(vec![
+            response(200, r#"{"requiresTwoFactorAuth":["emailOtp"]}"#, &["auth=session; HttpOnly"]),
+            response(200, r#"{"verified":false}"#, &[]),
+            response(400, r#"{"error":{"message":"Invalid 2FA code","status_code":400}}"#, &[]),
+        ]);
+        assert!(matches!(c.sign_in("user", "pass"), Ok(Login::TwoFactor(_))));
+        assert_eq!(c.verify(TwoFactor::Email, "000000"), Err(Error::WrongCode), "a code VRChat says is not verified");
+        assert_eq!(c.verify(TwoFactor::Email, "000000"), Err(Error::WrongCode), "a code VRChat answers 400 to");
+        assert_eq!(seen.lock().unwrap().len(), 3, "the password went once");
+
+        let (mut c, _) = mock(vec![response(401, r#"{"error":{"message":"Invalid Username/Email or Password","status_code":401}}"#, &[])]);
+        assert_eq!(c.sign_in("user", "wrong"), Err(Error::Unauthorized), "the window words it as a password not accepted");
+        assert!(!c.holds_session());
+
+        let (mut c, _) = mock(vec![response(429, r#"{"error":{"message":"Too many requests","status_code":429}}"#, &[])]);
+        assert!(matches!(c.sign_in("user", "pass"), Err(Error::RateLimited(_))));
+
+        // To fix before a public release: VRChat's own words for a refused account are not shown; the person reads that
+        // VRChat "does not show this item" (LINK.md, VRChat sign-in for everyone).
+        let (mut c, _) = mock(vec![response(403, r#"{"error":{"message":"Account suspended","status_code":403}}"#, &[])]);
+        assert_eq!(c.sign_in("user", "pass"), Err(Error::NotFound));
+        assert!(!c.holds_session());
+    }
+
     #[test]
     fn a_damaged_session_file_is_not_read_whole() {
         let dir = std::env::temp_dir().join(format!("orbiters-session-size-{}", uuid::Uuid::new_v4()));

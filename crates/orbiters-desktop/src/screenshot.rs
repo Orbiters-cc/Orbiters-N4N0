@@ -1029,7 +1029,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                 let mut s = home.clone();
                 s.settings.development = true;
                 s.update.enabled = true;
-                s.update.state = crate::state::UpdateState::Ready { version: "0.3.2-dev.2".into(), notes: "Development build 0.3.2-dev.2".into() };
+                s.update.state = crate::state::UpdateState::Ready { version: "0.3.2-dev.2".into(), notes: "Development build 0.3.2-dev.2".into(), older: false };
                 s
             },
             frames: 90,
@@ -1443,6 +1443,26 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             toasts: vec![],
             pointer: None,
             scroll: 760.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        // Batch 1201 C round 8: the notification sounds' card (the boop's switch off, the volume lowered).
+        Scenario {
+            name: "settings-sounds-c8",
+            page: Page::Settings,
+            snapshot: {
+                let mut s = n4n0_busy.clone();
+                s.settings.sounds.boop = false;
+                s.settings.sounds.volume = 0.6;
+                s
+            },
+            frames: 120,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
             world: None,
             home: None,
             library: None,
@@ -2526,6 +2546,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         "projects-asset-updating-lost",
         "projects-asset-updating-working",
         "projects-asset-updating-reached",
+        "projects-n4n0-on",
         "projects-packages-check",
         "projects-busy",
         "projects-search",
@@ -3164,6 +3185,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // Round 5: the Footprint card, in Settings' N4N0 group.
             if sc.name == "n4n0-footprint-c5" {
                 app.open_settings("n4n0.footprint", t);
+            }
+            // Batch 1201 C round 8: Settings' Sounds card.
+            if sc.name == "settings-sounds-c8" {
+                app.open_settings("voice.sounds", t);
             }
             // The Capture tab's scenes: Photos & captures, its capture element open where the tab showed it (REQUEST21 5).
             if let Some(part) = capture_part(sc.name) {

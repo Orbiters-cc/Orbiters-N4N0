@@ -945,7 +945,7 @@ pub(super) fn b1201c_shots(out: &Path) -> anyhow::Result<()> {
     use crate::controller::vrchat_service::Health;
     use panels::{Action, Corner, Sheet};
     let hd = vec2(1280.0, 720.0);
-    let corner = Corner { service: Health::Operational, memory_mb: Some(184.0), ..Default::default() };
+    let corner = Corner { service: Health::Operational, cpu_percent: Some(3.0), gpu_percent: Some(4.0), ..Default::default() };
     let desk = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, music: Some(("Debate night - the full panel".into(), false)), can_copy_playing: true, corner: corner.clone(), ..Default::default() };
     let vr = Facts { desktop: false, vr_close: true, can_call: true, can_states: true, can_light: true, ..desk.clone() };
     let strip = |f: &Facts| Facts { orbit: orbiters_core::settings::OrbitSettings { layout: orbiters_core::settings::OrbitLayout::Strip, ..f.orbit }, ..f.clone() };
@@ -956,6 +956,8 @@ pub(super) fn b1201c_shots(out: &Path) -> anyhow::Result<()> {
     let all = |f: &Facts| Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), beside_wing: true, ..f.clone() };
     let with = |c: Corner| Facts { corner: c, ..vr.clone() };
     qm_scene("b1201c-vr-all", out, hd, &all(&vr), None, Some(Sheet::All))?;
+    // Round 8: where Windows gives no graphics counters, the pill says the processor alone.
+    qm_scene("b1201c8-vr-all-cpu-only", out, hd, &all(&with(Corner { gpu_percent: None, ..corner.clone() })), None, Some(Sheet::All))?;
     qm_scene("b1201c-vr-all-incident", out, hd, &all(&with(Corner { service: Health::Major, incident: Some("Login issues".into()), ..corner.clone() })), None, Some(Sheet::All))?;
     qm_scene("b1201c-vr-all-quit-armed", out, hd, &all(&with(Corner { armed: Some(Action::QuitAll), ..corner.clone() })), None, Some(Sheet::All))?;
     qm_scene("b1201c-vr-all-quitting", out, hd, &all(&with(Corner { quit: Quit::ClosingVrchat, ..corner.clone() })), None, Some(Sheet::All))?;

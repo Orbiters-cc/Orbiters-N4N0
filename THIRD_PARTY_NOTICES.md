@@ -100,6 +100,7 @@ every crate built into the programs, and of the native libraries next to them, a
 | Component | License |
 |---|---|
 | Aero Shards, Grainient, Gradient Waves, Pattern Waves and Gradient ASCII (React Bits, David Haz), the website's profile backgrounds, ported to WGSL in `crates/orbiters-ui/src/background` as part of this application | MIT + Commons Clause, see `crates/orbiters-ui/assets/licenses/react-bits.txt`: not to be sold, sublicensed or redistributed as components, ported ones included |
+| Sound Lab's sound renderer and its Reveal, Rocker, Glide, Clasp, Wink and Notch recipes (React Bits, David Haz), ported to Rust in `crates/orbiters-sound` as this application's interface and notification sounds (computed at start, not shipped as files) | MIT + Commons Clause, see `crates/orbiters-sound/NOTICE.md`: not to be sold, sublicensed or redistributed as components or as sounds on their own, ported ones included |
 | Window Light | Orbiters' own |
 
 ## Fonts

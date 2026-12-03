@@ -326,6 +326,7 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
         copy(&crate::root().join(document), &resources.join(document))?;
     }
     InstallRecord {
+        channel_chosen: false,
         product: PRODUCT.into(),
         version: version.clone(),
         channel: options.channel.clone(),
@@ -423,6 +424,7 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     match crate::private_key(config) {
         Ok(key) => {
             let release = Release {
+                data_format: orbiters_update::channels::DATA_FORMAT,
                 product: PRODUCT.into(),
                 channel: options.channel.clone(),
                 version: version.clone(),

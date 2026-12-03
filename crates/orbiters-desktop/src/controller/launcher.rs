@@ -83,7 +83,7 @@ const PROOF_WITHIN: Duration = Duration::from_secs(5 * 60);
 const ENTER_WITHIN: Duration = Duration::from_secs(5 * 60);
 /// How long a place handed to a VRChat that is in a world may take to show in its log; one that came with a start, the start
 /// and sign-in too.
-const HANDED_WITHIN: Duration = Duration::from_secs(2 * 60);
+const HANDED_WITHIN: Duration = Duration::from_secs(5 * 60);
 const STARTED_WITHIN: Duration = Duration::from_secs(6 * 60);
 /// How long a join may follow VRChat's "Failed creating world instance" for the same place before it counts (it came 1 to 3 s
 /// after it on every start that carried an API-made instance, 2026-12-01 and 02).
@@ -2264,7 +2264,7 @@ impl Controller {
                     match &notice {
                         Notice::Error(words) if proof => ctl.launcher_join_failed(errand, JoinFailure::NotSent(words.clone())),
                         // Followed by its own log until it is there ([`Arriving`]), where it went by the link.
-                        _ if proof && ctl.launcher_shows_arriving(&errand) => ctl.joining_goes(Some(JoinStep::Arriving)),
+                        _ if proof && ctl.launcher_shows_arriving(&errand) => ctl.joining_goes(Some(JoinStep::PressJoin)),
                         _ if proof => ctl.joining_goes(None),
                         _ => {}
                     }
@@ -2424,7 +2424,7 @@ impl Controller {
         let roster = machine.roster_now().unwrap_or_else(|| self.view().vrchat.runs.clone());
         let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &bridge, errand, to);
         match &went {
-            Ok(super::travel::Went::Direct) => self.launcher_follow_arrival(errand, to.or_else(|| super::travel::the_persons(&processes, &bridge, travel.as_ref())), Vec::new(), &roster, false),
+            Ok(super::travel::Went::Direct) => self.launcher_follow_arrival(errand, to.or_else(|| super::travel::the_persons(&processes, &bridge, travel.as_ref())), Vec::new(), &roster, true),
             Ok(super::travel::Went::Started) => self.launcher_follow_arrival(errand, None, processes.clone(), &roster, true),
             _ => {}
         }
@@ -2457,7 +2457,7 @@ impl Controller {
         let Some(place) = launcher_feed::place(&format!("{world}:{instance}"), &name) else { return };
         let errand = Errand { bound, asked: self.vrchat_now(), ..Errand::plain(self.view().settings.launch.last_mode, Some(0)).to(Some(place), Some(account)) };
         match went {
-            super::travel::Went::Direct => self.launcher_follow_arrival(&errand, super::travel::the_persons(processes, bridge, travel), Vec::new(), roster, false),
+            super::travel::Went::Direct => self.launcher_follow_arrival(&errand, super::travel::the_persons(processes, bridge, travel), Vec::new(), roster, true),
             super::travel::Went::Started => self.launcher_follow_arrival(&errand, None, processes.to_vec(), &[], true),
             super::travel::Went::Invited(_) => {}
         }
@@ -2477,13 +2477,15 @@ impl Controller {
             (arrival, copy)
         };
         let joining = self.view().launcher.joining.clone();
-        let on_show = joining.as_ref().is_some_and(|j| j.step == JoinStep::Arriving);
+        let on_show = joining.as_ref().is_some_and(|j| matches!(j.step, JoinStep::Arriving | JoinStep::PressJoin));
         match arrival {
             Arrival::Wait => {
                 let read = arriving.pid.is_some_and(|pid| roster.iter().any(|r| r.pid == pid && r.travels.read));
                 if arriving.show && !arriving.shown && read {
                     let world = arriving.errand.destination.as_ref().map(|place| place.world_name.clone()).unwrap_or_default();
-                    if arriving.errand.by().is_ok_and(|by| self.publish_joining(by.as_ref(), Joining { world, step: JoinStep::Arriving })) {
+                    // A start joins by itself; a running VRChat shows the world's page and waits for Join (owner's rule 2).
+                    let step = if arriving.started { JoinStep::Arriving } else { JoinStep::PressJoin };
+                    if arriving.errand.by().is_ok_and(|by| self.publish_joining(by.as_ref(), Joining { world, step })) {
                         if let Some(a) = self.launcher.locked().arriving.as_mut().filter(|a| a.errand == arriving.errand) {
                             a.shown = true;
                         }
@@ -2651,6 +2653,28 @@ impl Controller {
     }
 
     /// How the destination of `errand` goes to a VRChat about to be started on `profile`: the one rule.
+    /// Owner's rule 1 (2026-12-03): a private place goes with the start, on whatever profile is chosen. Before the start, a profile
+    /// whose last sign-in (its VRChat log, remembered on Home's profile choice) is another account than the one the place is for
+    /// is said, with what to do, rather than starting a game that cannot enter it. Unknown: it starts.
+    fn launcher_profile_mismatch(&self, errand: &Errand, profile: u32) -> Option<Notice> {
+        if !errand.private() {
+            return None;
+        }
+        let owner = errand.owner()?;
+        let view = self.view();
+        let me = view.vrchat_login.user.as_ref().filter(|u| u.id == owner)?;
+        let known = view.settings.launch.profiles.get(&profile).map(|name| name.trim()).filter(|name| !name.is_empty())?;
+        let mine = me.display_name.trim();
+        (!mine.is_empty() && !known.eq_ignore_ascii_case(mine)).then(|| {
+            Notice::Error(tr!(
+                "VRChat's profile {profile} was last signed in as {other}, not {me}: this instance is {me}'s. Choose {me}'s profile, or a New · Public instance.",
+                profile = profile,
+                other = known,
+                me = mine
+            ))
+        })
+    }
+
     fn launcher_start_way(&self, machine: &dyn Machine, errand: &Errand, profile: u32) -> Way {
         orbiters_core::vrchat_launch::way(errand.private(), errand.owner(), To::Start { several: self.launcher_several(machine, Some(profile)) })
     }
@@ -3548,7 +3572,7 @@ impl Controller {
             let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &bridge, &errand, None);
             // Followed by its VRChat's own log until it is there ([`Arriving`]).
             match &went {
-                Ok(super::travel::Went::Direct) => self.launcher_follow_arrival(&errand, super::travel::the_persons(&processes, &bridge, travel.as_ref()), Vec::new(), &roster, false),
+                Ok(super::travel::Went::Direct) => self.launcher_follow_arrival(&errand, super::travel::the_persons(&processes, &bridge, travel.as_ref()), Vec::new(), &roster, true),
                 Ok(super::travel::Went::Started) => self.launcher_follow_arrival(&errand, None, processes.clone(), &[], true),
                 _ => {}
             }
@@ -3574,6 +3598,9 @@ impl Controller {
             return Notice::Error(tr("VRChat was not found on this computer. Install it from Steam, or start it once.").into());
         }
         let way = self.launcher_start_way(machine.as_ref(), &errand, 0);
+        if let Some(said) = self.launcher_profile_mismatch(&errand, 0) {
+            return said;
+        }
         if !matches!(way, Way::Direct | Way::AfterProof) {
             return nobodys();
         }
@@ -3820,6 +3847,9 @@ impl Controller {
         };
         // A private destination goes with the start, or after it, by the one rule.
         let way = self.launcher_start_way(machine.as_ref(), &errand, profile);
+        if let Some(said) = self.launcher_profile_mismatch(&errand, profile) {
+            return said;
+        }
         if !matches!(way, Way::Direct | Way::AfterProof) {
             return nobodys();
         }
@@ -4011,6 +4041,9 @@ impl Controller {
         let account = account.as_deref();
         // Started by N4N0 itself, straight into the destination, as on a PC (or without it, when that one goes after the start).
         let way = if direct { self.launcher_start_way(machine, &errand, profile) } else { Way::Direct };
+        if let Some(said) = self.launcher_profile_mismatch(&errand, profile).filter(|_| direct) {
+            return said;
+        }
         let given = matches!(way, Way::Direct | Way::AfterProof);
         let args = if direct {
             let settings = self.view().settings.launch.clone();
@@ -4054,7 +4087,8 @@ impl Controller {
             if destination.is_some() {
                 let profile = direct.then_some(newest).or(errand.profile);
                 let errand = Errand { profile, ..errand };
-                if way == Way::AfterProof {
+                // Into a game already on its way it is a hand-off, not a start: a private place waits for that game's proof.
+                if way == Way::AfterProof || (errand.private() && self.launcher_several(machine, profile)) {
                     self.launcher_join_after(machine, errand, Vec::new());
                 } else {
                     self.launcher.locked().pending = Some(Pending { errand, since: Instant::now(), proof: false, before: Vec::new(), launch: None, seen: None });

@@ -239,9 +239,20 @@ impl Sheets {
     const MOST: usize = 3;
     fn new() -> Self { Self { of: None, buffers: Vec::new(), last: Change::NONE } }
 }
-struct Engine { page: Canvas, page_finished: Finished, sheets: Sheets, parts: HashMap<Zone, PartCanvas>, parallel: bool, shared: std::sync::Weak<Shared> }
+/// `kept`: what the parts' canvases had been sent by their interfaces, from canvases let go of after a contained panic, until a canvas is made for that
+/// interface again ([`Engine::anew`]).
+struct Engine { page: Canvas, page_finished: Finished, sheets: Sheets, parts: HashMap<Zone, PartCanvas>, parallel: bool, shared: std::sync::Weak<Shared>, kept: HashMap<u64, orbiters_ui::software::Textures> }
 impl Engine {
-    fn new(page: Canvas, parallel: bool, shared: std::sync::Weak<Shared>) -> Self { Self { page, page_finished: Finished::default(), sheets: Sheets::new(), parts: HashMap::new(), parallel, shared } }
+    fn new(page: Canvas, parallel: bool, shared: std::sync::Weak<Shared>) -> Self { Self { page, page_finished: Finished::default(), sheets: Sheets::new(), parts: HashMap::new(), parallel, shared, kept: HashMap::new() } }
+    /// After a contained panic: `page` and every part's canvas made anew (one left mid-paint is not used again), each with the textures its interface sent the
+    /// one before. egui sends a texture whole once, then only what changes in it: canvases made anew without them drew no letter and no shape (and no picture
+    /// loaded before) until a restart, their controls answering a pointer all the while (batch 1202 round 4).
+    fn anew(mut self, mut page: Canvas) -> Self {
+        page.painter.give_textures(self.page.painter.take_textures());
+        let mut kept = std::mem::take(&mut self.kept);
+        kept.extend(self.parts.drain().map(|(_, mut slot)| (slot.id, slot.canvas.painter.take_textures())));
+        Self { kept, ..Self::new(page, self.parallel, self.shared.clone()) }
+    }
     /// Draws a part and finishes it: its controls, what is pointed at and pressed, and the part of its picture that changed.
     fn draw_part(&mut self, spec: &PartSpec, facts: &Facts, time: f64) -> (Vec<Item>, Option<usize>, Option<usize>, [u32; 4]) {
         let slot = self.parts.entry(spec.zone).or_insert_with(|| PartCanvas { id: 0, canvas: Canvas::new(1, 1), mask: None, finished: Finished::default(), published: None, change: Change::NONE });
@@ -249,6 +260,7 @@ impl Engine {
             let mut canvas = Canvas::zoomed(spec.px[0], spec.px[1], spec.px[0] as f32 / spec.logical.x).in_orbit_look();
             canvas.textures = crate::overlay::PaintTextures::of(&spec.ctx); canvas.ctx = spec.ctx.clone();
             canvas.painter.set_parallel(self.parallel);
+            if let Some(textures) = self.kept.remove(&spec.canvas_id) { canvas.painter.give_textures(textures); }
             *slot = PartCanvas { id: spec.canvas_id, canvas, mask: spec.zone.ring().map(|ring| Arc::new(panels::cell_mask(ring, spec.px, spec.px[0] as f32 / spec.logical.x))), finished: Finished::default(), published: None, change: Change::NONE };
         }
         let items = panels::items(spec.zone, spec.logical, facts);
@@ -280,6 +292,7 @@ impl Engine {
     /// held here. A canvas that still is keeps all it has: its interface sent its textures once.
     fn keep(&mut self, canvases: &[u64]) {
         self.parts.retain(|_, part| canvases.contains(&part.id));
+        self.kept.retain(|id, _| canvases.contains(id));
         if !self.parts.contains_key(&Zone::SheetBack) { self.sheets = Sheets::new(); }
         if self.parts.is_empty() {
             let [w, h] = self.page.pixel_size();
@@ -324,9 +337,9 @@ impl Engine {
 
     fn page(&mut self, mut request: Request) -> Frame {
         if self.page.pixel_size() != request.px {
-            let ctx = self.page.ctx().clone();
-            self.page = Canvas::zoomed(request.px[0], request.px[1], request.px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look();
-            self.page.textures = crate::overlay::PaintTextures::of(&ctx); self.page.ctx = ctx; self.page.painter.set_parallel(self.parallel);
+            // Of another size (Settings' "Size of All tools", a window resized): the same canvas, with every texture its interface sent. One made anew here had
+            // none, and egui sends its fonts' atlas whole only once: every page then showed its pictures and no letter or shape (batch 1202 round 4).
+            self.page.resize(request.px[0], request.px[1], request.px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32);
         }
         let px = self.page.pixel_size();
         crate::overlay::paint_phases(true);
@@ -410,11 +423,11 @@ impl Painter {
         let fresh_ctx = ctx.clone();
         std::thread::Builder::new().name("orbit-page-paint".into()).spawn(move || {
             let mut engine = Engine::new(page, true, Arc::downgrade(&thread));
-            // After a contained panic: canvases made as at the start (one left mid-paint is not used again).
-            let fresh = |thread: &Arc<(Mutex<Mailbox>, Condvar)>| {
+            // After a contained panic: canvases made as at the start (one left mid-paint is not used again), with what their interfaces sent ([`Engine::anew`]).
+            let fresh = |old: Engine| {
                 let mut page = Canvas::zoomed(px[0], px[1], px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look();
                 page.textures = crate::overlay::PaintTextures::of(&fresh_ctx); page.ctx = fresh_ctx.clone(); page.painter.set_parallel(true);
-                Engine::new(page, true, Arc::downgrade(thread))
+                old.anew(page)
             };
             let mut panics = VecDeque::new();
             let mut cleanup = std::time::Duration::ZERO;
@@ -460,7 +473,7 @@ impl Painter {
                             orbiters_i18n::in_language(language, || panels::with_render_style(style, || engine.page(request)))
                         });
                         let Some(mut frame) = painted else {
-                            engine = fresh(&thread);
+                            engine = fresh(engine);
                             let mut state = thread.0.locked();
                             state.failed_page = true;
                             state.fatal |= fatal;
@@ -493,7 +506,7 @@ impl Painter {
                             drop(retired);
                         }
                         None => {
-                            engine = fresh(&thread);
+                            engine = fresh(engine);
                             let mut state = thread.0.locked();
                             state.failed_parts.push(zone);
                             state.fatal |= fatal;
@@ -515,7 +528,7 @@ impl Painter {
                             let _ = reply.send(result);
                         }
                         None => {
-                            engine = fresh(&thread);
+                            engine = fresh(engine);
                             thread.0.locked().fatal |= fatal;
                         }
                     }
@@ -751,6 +764,111 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         };
         assert_eq!(frame.pixels.unwrap().len(), 512 * 288 * 4);
+    }
+
+    fn frame_of(painter: &Painter) -> Frame {
+        let began = Instant::now();
+        loop {
+            if let Some(frame) = painter.take() { break frame; }
+            assert!(began.elapsed() < Duration::from_secs(20), "the page never came");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The page as a canvas made at `px` paints it, finished as the worker finishes it.
+    fn serial_page(px: [u32; 2], sheet: Sheet, facts: &Facts) -> Vec<u8> {
+        let zoom = px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32;
+        let mut serial = Canvas::zoomed(px[0], px[1], zoom).in_orbit_look();
+        serial.paint(1.0, |p| panels::paint_sheet(p, sheet, facts, None, None));
+        let mut pixels = serial.pixels().to_vec();
+        panels::finish_picture(&mut pixels, serial.pixels(), px, zoom, [0, 0, px[0], px[1]]);
+        panels::cut_page_corners(&mut pixels, px, [0, 0, px[0], px[1]]);
+        pixels
+    }
+
+    /// Pixels more than a few levels apart (where a letter lies in the atlas moves its edges a level or two).
+    fn unlike(a: &[u8], b: &[u8]) -> usize {
+        a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a, b)| (0..4).any(|c| a[c].abs_diff(b[c]) > 40)).count() + a.len().abs_diff(b.len()) / 4
+    }
+
+    /// Batch 1202 round 4 ("every time I change the scale, it makes the UI half crash"): a page asked for at another size is painted by the same canvas, with every
+    /// texture its interface sent (the fonts' atlas, which holds the texel every filled shape is drawn from, and pictures); one made anew had none of them.
+    #[test]
+    fn a_page_of_another_size_keeps_what_its_interface_sent() {
+        let _one = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        panels::set_style(&orbiters_core::settings::OrbitSettings::default());
+        let ctx = Canvas::new(1, 1).ctx().clone();
+        let px = [512, 288];
+        let mut page = Canvas::zoomed(px[0], px[1], px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look();
+        page.textures = crate::overlay::PaintTextures::of(&ctx); page.ctx = ctx.clone();
+        let picture = crate::overlay::PaintTextures::of(&ctx).load_texture("a picture", egui::ColorImage::filled([40, 40], egui::Color32::RED), egui::TextureOptions::LINEAR);
+        let mut engine = Engine::new(page, false, std::sync::Weak::new());
+        orbiters_i18n::in_language(orbiters_i18n::Language::En, || panels::with_render_style(Facts::default().orbit, || {
+            for (n, px) in [[512, 288], [589, 331], [666, 374], [512, 288], [666, 374]].into_iter().enumerate() {
+                let frame = engine.page(Request { px, ..request(1, Sheet::Settings) });
+                assert!(engine.page.painter.has_texture(egui::TextureId::default()), "change {n} to {px:?}: the fonts' atlas is kept");
+                assert!(engine.page.painter.has_texture(picture.id()), "change {n} to {px:?}: a picture is kept");
+                let expected = serial_page(px, Sheet::Settings, &frame.facts);
+                let pixels = frame.pixels.as_ref().unwrap().as_slice();
+                assert_eq!(pixels.len(), expected.len());
+                assert!(unlike(pixels, &expected) * 500 < pixels.len() / 4, "change {n} to {px:?}: {} of {} pixels unlike a page made at that size", unlike(pixels, &expected), pixels.len() / 4);
+            }
+        }));
+    }
+
+    /// Batch 1202 round 4: after a contained panic the worker's canvases are made anew for the same interfaces, which do not send their fonts' atlas again: the
+    /// next page is still painted whole, every control on it (it was drawn with no letter and no shape, its controls answering a pointer, until a restart).
+    #[test]
+    fn a_page_after_a_contained_panic_is_painted_whole() {
+        let _one = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        panels::set_style(&orbiters_core::settings::OrbitSettings::default());
+        let painter = Painter::new([512, 288]);
+        painter.submit(request(1, Sheet::Settings));
+        let before = frame_of(&painter);
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        painter.shared.0.lock().unwrap().panic_next = true;
+        painter.submit(request(1, Sheet::Settings));
+        let began = Instant::now();
+        while !painter.take_failed().1 {
+            assert!(began.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::panic::set_hook(hook);
+        painter.submit(request(1, Sheet::Tracking));
+        let _ = frame_of(&painter);
+        painter.submit(request(1, Sheet::Settings));
+        let after = frame_of(&painter);
+        let (a, b) = (before.pixels.as_ref().unwrap().as_slice(), after.pixels.as_ref().unwrap().as_slice());
+        assert!(unlike(a, b) * 500 < a.len() / 4, "{} of {} pixels unlike the page before the panic", unlike(a, b), a.len() / 4);
+    }
+
+    /// Batch 1202 round 4, what was reproduced (run alone, `--ignored`): how long the page stayed without its letters and shapes after a change of size, as pages were
+    /// painted at the new size one after another (before the fix: never within 60 pages; see OVERLAY.md).
+    #[test]
+    #[ignore]
+    fn how_long_a_size_change_left_pages_unpainted() {
+        let _one = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        panels::set_style(&orbiters_core::settings::OrbitSettings::default());
+        let painter = Painter::new([512, 288]);
+        painter.submit(request(1, Sheet::Settings));
+        let first = frame_of(&painter);
+        println!("at 512x288: {} pixels unlike a page made at that size", unlike(first.pixels.as_ref().unwrap(), &serial_page([512, 288], Sheet::Settings, &first.facts)));
+        let sheets = [Sheet::Settings, Sheet::Tracking, Sheet::All, Sheet::Pictures, Sheet::Social, Sheet::Instances];
+        for (change, px) in [[589, 331], [666, 374], [512, 288]].into_iter().enumerate() {
+            let began = Instant::now();
+            let mut whole = None;
+            for n in 0..60 {
+                let sheet = sheets[n % sheets.len()];
+                painter.submit(Request { px, ..request(1, sheet) });
+                let frame = frame_of(&painter);
+                let pixels = frame.pixels.as_ref().unwrap();
+                let wrong = unlike(pixels, &serial_page(px, sheet, &frame.facts));
+                println!("change {change} to {px:?}, page {n} ({sheet:?}): {wrong} of {} pixels unlike, {:?} after the change", pixels.len() / 4, began.elapsed());
+                if wrong * 500 < pixels.len() / 4 { whole = Some(n); break; }
+            }
+            println!("change {change} to {px:?}: whole again after {whole:?} pages");
+        }
     }
 
     #[test]

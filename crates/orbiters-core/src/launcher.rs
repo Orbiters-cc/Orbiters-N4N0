@@ -455,6 +455,11 @@ pub enum Action {
     AcceptInviteOn { invite: String, mode: LaunchMode, profile: u32 },
     /// Hide an invite / request / boop here (and mark it seen at VRChat when signed in).
     Dismiss { id: String },
+    /// Home's "Dismiss all" over the boops received (batch 1203): each of these boops put away here, as its own cross would (nothing
+    /// is sent to VRChat for a boop). Invite requests are not among them: theirs is hidden at VRChat, which no Undo takes back.
+    DismissBoops { ids: Vec<String> },
+    /// Its Undo, for a few seconds after: those boops back on the list, no longer put away.
+    UndoDismiss { ids: Vec<String> },
     RequestInvite { to: String },
     /// Boop; `emoji` from [`LauncherState::boop_emojis`], `None` for a plain boop.
     Boop { to: String, emoji: Option<String> },
@@ -646,6 +651,9 @@ pub enum JoinStep {
     Entering,
     /// Handed to VRChat: until its log shows it there.
     Arriving,
+    /// Handed to a VRChat that runs: it opened the world's page and waits for the person's Join (owner's rule 2, measured
+    /// 2026-12-03: a running VRChat never travels on a link by itself).
+    PressJoin,
     /// It was not delivered. The place is kept: [`Action::JoinAgain`].
     Failed(JoinFailure),
 }

@@ -223,6 +223,8 @@ pub trait Backend: Send + Sync {
     fn cancel_quit(&self) {}
     /// Social: an instances history asked for, or put away (controller/social.rs).
     fn social(&self, _command: controller::social::Command) {}
+    /// The conversation shown in front of the person: its notifications make no sound (controller/notify_sounds.rs).
+    fn social_looking(&self, _person: Option<String>) {}
     /// My devices: rename, approve, remove, start over (controller/devices.rs).
     fn devices(&self, _command: crate::devices::Command) {}
     /// VRChat's frames the overlay saw, for world performance statistics.
@@ -575,6 +577,9 @@ impl Backend for Remote {
     fn social(&self, command: controller::social::Command) {
         self.0.send(&ToService::Social { command });
     }
+    fn social_looking(&self, person: Option<String>) {
+        self.0.send(&ToService::SocialLooking { person });
+    }
     fn devices(&self, command: crate::devices::Command) {
         self.0.send(&ToService::Devices { command });
     }
@@ -869,6 +874,10 @@ impl Backend for Local {
 
     fn social(&self, command: controller::social::Command) {
         self.ctl.social_command(command);
+    }
+
+    fn social_looking(&self, person: Option<String>) {
+        self.ctl.social_looking(person);
     }
 
     fn devices(&self, command: crate::devices::Command) {

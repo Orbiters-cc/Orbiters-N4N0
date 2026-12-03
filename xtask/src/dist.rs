@@ -59,7 +59,9 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     // Whoever asks: a stable version's programs are never compiled as development builds are.
     options.profile.for_version(&version)?;
     crate::ensure_versions_agree(&version)?;
+    let mut clock = Clock::start();
     crate::licenses::check(&PROGRAMS)?;
+    clock.lap("licences");
     let target = crate::target_dir();
     let signer = Signer::new(config)?;
     anyhow::ensure!(signer.is_some() || options.unsigned, "{}", SIGNING_HELP);
@@ -93,6 +95,7 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
             target.join("release")
         }
     };
+    clock.lap("programs");
     check_programs(&bin, &version)?;
     let mut ours = Vec::new();
     for program in PROGRAMS {
@@ -125,6 +128,7 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     let stub = build_setup(&setup_target, None, options.profile)?;
     copy(&stub, &stage.join(SETUP_EXE))?;
     ours.push(stage.join(SETUP_EXE));
+    clock.lap("uninstaller");
 
     // Everything a file needs is Windows' or shipped: a clean Windows runs it.
     let files: Vec<PathBuf> =
@@ -146,6 +150,7 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     let packed = dist.join("payload.tar.zst");
     let index = payload::pack(&version, &entries, &packed)?;
     println!("{} files, {} MB, packed to {} MB", index.files.len(), index.total() >> 20, std::fs::metadata(&packed)?.len() >> 20);
+    clock.lap("payload");
 
     println!("\n== Setup");
     let full = build_setup(&setup_target, Some(&packed), options.profile)?;
@@ -157,6 +162,7 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     if let Some(signer) = &signer {
         signer.sign(std::slice::from_ref(&setup))?;
     }
+    clock.lap("setup");
 
     let installer = Artifact {
         url: format!("{version}/OrbitersSetup-{version}.exe"),
@@ -165,6 +171,7 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     };
     if let Some(key) = key {
         let release = Release {
+            data_format: orbiters_update::channels::DATA_FORMAT,
             product: PRODUCT.into(),
             channel: options.channel.clone(),
             version: version.clone(),
@@ -188,6 +195,26 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
         if test { "\n  A TEST BUILD: no release file, never to publish." } else { "" }
     );
     Ok(dist)
+}
+
+/// How long each part of `dist` took, said as it ends (`[time] programs 297.1 s, 298.6 s in all`): what the release
+/// logs are read for when a release is slow.
+struct Clock {
+    began: std::time::Instant,
+    last: std::time::Instant,
+}
+
+impl Clock {
+    fn start() -> Self {
+        let now = std::time::Instant::now();
+        Self { began: now, last: now }
+    }
+
+    fn lap(&mut self, part: &str) {
+        let now = std::time::Instant::now();
+        println!("[time] {part} {:.1} s, {:.1} s in all", (now - self.last).as_secs_f64(), (now - self.began).as_secs_f64());
+        self.last = now;
+    }
 }
 
 /// Builds the setup with the C runtime inside, with `payload` in it or none (the uninstaller); returns where it is.

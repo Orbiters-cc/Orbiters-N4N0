@@ -638,5 +638,13 @@
   "Scroll or rest": "Girar o quedarse",
   "Rest": "Quedarse",
   "Open a tool around the wheel": "Abrir una herramienta alrededor de la rueda",
-  "How long a rest opens it": "Cuánto quedarse para abrirla"
+  "How long a rest opens it": "Cuánto quedarse para abrirla",
+  "Nightly": "Nightly",
+  "Stable": "Estable",
+  "New builds as they are made: may have rough edges.": "Las nuevas versiones en cuanto están listas: pueden tener detalles por pulir.",
+  "Tested releases, less often.": "Versiones probadas, con menos frecuencia.",
+  "Update channel": "Canal de actualizaciones",
+  "{about} (the default for now)": "{about} (la opción predeterminada por ahora)",
+  "Install Stable {stable} now": "Instalar Estable {stable} ahora",
+  "This build ({version}) is newer than Stable ({stable}): it stays until Stable catches up, or Stable {stable} can be installed now in its place.": "Esta versión ({version}) es más reciente que Estable ({stable}): se queda hasta que Estable la alcance, o puedes instalar Estable {stable} ahora en su lugar."
 }

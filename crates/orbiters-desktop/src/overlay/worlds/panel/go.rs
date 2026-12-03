@@ -63,7 +63,9 @@ pub fn went_words(gone: &GoneTo) -> (&'static str, String) {
     }
     let invite = tr("In VRChat, open the Quick Menu's notifications and accept the invite. It takes you there.");
     match gone.how {
-        Went::Direct => (tr("Taking you there"), tr("Your VRChat has the instance and takes you there now. If it shows the world's page instead, press Join on it.").to_string()),
+        // Owner's rule 2 (2026-12-03), measured in the sandbox that day: a running VRChat handed an instance's link opens that world's
+        // page and waits for its Join; it never travels on its own. Nothing here says it takes you there.
+        Went::Direct => (tr("Press Join in VRChat"), tr("VRChat opened this world's page in its menu: press Join there to go. A running VRChat does not move on its own.").to_string()),
         Went::Started => (tr("Starting VRChat"), tr("VRChat is starting, right in this instance.").to_string()),
         Went::Invited(Detour::Asked) => (tr("Invite sent"), invite.to_string()),
         Went::Invited(why) => {

@@ -2943,12 +2943,18 @@ impl Panels {
             }
             None => (None, None),
         };
+        // While All tools shows its usage pill (or the footprint sheet), the service measures the graphics card too.
+        if matches!(self.facts.sheet, Some(Sheet::All)) {
+            panels::footprint_sheet::watch(&*self.backend);
+        }
         Facts {
             corner: panels::Corner {
                 service: snap.vrchat_service.health,
                 incident: snap.vrchat_service.incidents.first().cloned(),
-                // The first row is Orbiters - N4N0 as a whole (controller/n4n0.rs, `footprint`).
-                memory_mb: snap.n4n0.resources.first().filter(|r| !r.part && r.memory_mb > 0.0).map(|r| r.memory_mb),
+                // The first row is Orbiters - N4N0 as a whole (controller/n4n0.rs, `footprint`): its processor share is of one
+                // core, the pill says it of the whole computer (each read averages the seconds since the last one).
+                cpu_percent: snap.n4n0.resources.first().filter(|r| !r.part && r.memory_mb > 0.0).map(|r| r.cpu_percent / crate::footprint_view::cores()),
+                gpu_percent: snap.n4n0.resources.first().filter(|r| !r.part).and_then(|r| r.gpu_percent),
                 quit: snap.quit_all.state,
                 quit_said: snap.quit_all.said.clone(),
                 armed: self.armed.filter(|(_, at)| at.elapsed() < ARM_FOR).map(|(a, _)| a),

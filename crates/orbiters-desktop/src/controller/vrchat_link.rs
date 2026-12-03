@@ -447,7 +447,10 @@ impl super::Controller {
             (asks, l.due(Instant::now()))
         };
         let (api, token) = account.filter(|_| identity.is_some())?;
-        let remote = Real { api, token, client: self.vrchat_signed_client() };
+        // The VRChat session of this very credential (the one the proof is sent to Orbiters with), never of whoever is
+        // signed in by then.
+        let client = self.vrchat_client_for(&api, &token);
+        let remote = Real { api, token, client };
         // Worked on a copy: the lock is never held while Orbiters or VRChat answer.
         let mut work = std::mem::take(&mut *self.vrchat_link.locked());
         let busy = work.busy.is_some();

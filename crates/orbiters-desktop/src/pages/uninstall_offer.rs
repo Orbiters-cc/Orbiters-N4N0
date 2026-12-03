@@ -174,7 +174,7 @@ pub fn show(ctx: &egui::Context, ctl: &Ctl, snap: &Snapshot, slot: &mut Option<O
         .busy(step == Step::SigningOut)
         .show(ctx, |ui, part| match part {
             Part::Body => body(ui, &step, mac, vrchat_offered, devices_offered, &mut vrchat, &mut devices),
-            Part::Footer => go |= footer(ui, ctx, id, &step, mac),
+            Part::Footer => go |= footer(ui, ctx, id, &step, mac, (vrchat && vrchat_offered) || (devices && devices_offered)),
         });
     offer.vrchat = vrchat && vrchat_offered;
     offer.devices = devices && devices_offered;
@@ -282,10 +282,17 @@ fn body(ui: &mut Ui, step: &Step, mac: bool, vrchat_offered: bool, devices_offer
     }
 }
 
-/// Right to left: true when the main button was pressed.
-fn footer(ui: &mut Ui, ctx: &egui::Context, id: Id, step: &Step, mac: bool) -> bool {
+/// Right to left: true when the main button was pressed (always a press of its own). Red only when it removes or sends
+/// something itself: a Mac's data, or a sign-out on VRChat's or Orbiters' side (`signs_out`). Only opening the uninstaller,
+/// which asks again what to remove, is not.
+fn footer(ui: &mut Ui, ctx: &egui::Context, id: Id, step: &Step, mac: bool, signs_out: bool) -> bool {
     let label = if mac { tr("Remove its data and quit") } else { tr("Open the uninstaller") };
-    let go = widgets::activated_fresh(&Button::new(label).icon(icons::TRASH).variant(Variant::Danger).enabled(*step == Step::Ask).id_salt("uninstall-go").show(ui));
+    let (icon, variant) = match (mac, signs_out) {
+        (true, _) => (icons::TRASH, Variant::Danger),
+        (false, true) => (icons::SIGN_OUT, Variant::Danger),
+        (false, false) => (icons::ARROW_SQUARE_OUT, Variant::Primary),
+    };
+    let go = widgets::activated_fresh(&Button::new(label).icon(icon).variant(variant).enabled(*step == Step::Ask).id_salt("uninstall-go").show(ui));
     if widgets::activated(&Button::new(tr("Cancel")).variant(Variant::Ghost).id_salt("uninstall-cancel").show(ui)) {
         dialog::close(ctx, id);
     }

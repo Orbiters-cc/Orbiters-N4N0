@@ -1124,8 +1124,13 @@ impl Controller {
     /// The signed-in session's client while the feature is allowed for this Orbiters account (the launcher's calls).
     pub(super) fn vrchat_signed_client(&self) -> Option<Arc<ClientLock>> {
         let (api, token) = self.vrchat_identity()?;
+        self.vrchat_client_for(&api, &token)
+    }
+    /// The session's client only while it belongs to this very Orbiters credential (`api`, `token`), the one a caller
+    /// already holds: what it sends is bound to whoever that credential is, never to whoever is signed in by then.
+    pub(super) fn vrchat_client_for(&self, api: &Api, token: &str) -> Option<Arc<ClientLock>> {
         let rt = self.vrchat_login.locked();
-        rt.allowed_for(&(api.url(""), token)).then(|| rt.client.clone())
+        rt.allowed_for(&(api.url(""), token.to_string())).then(|| rt.client.clone())
     }
     /// Call `avatar`, `friends`, `user`, `instance_alive` or `image` on a background thread.
     pub fn vrchat_source(&self) -> orbiters_core::vrchat_source::Source {

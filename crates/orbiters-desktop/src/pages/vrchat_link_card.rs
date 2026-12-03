@@ -216,7 +216,8 @@ pub fn settings_card(ui: &mut Ui, cx: &Cx, unlinking: &mut Option<String>) {
             let label = if account.primary && status.accounts.len() > 1 { format!("{name} · {}", tr(PRIMARY)) } else { name };
             widgets::field(ui, &label, Some(how(account)), 300.0, |ui| {
                 if unlinking.as_deref() == Some(account.vrchat_id.as_str()) {
-                    if Button::new(tr(UNLINK_SURE)).icon(icons::TRASH).variant(Variant::Danger).size(Size::Sm).enabled(!busy).id_salt(("vrchat-link-unlink-sure", account.vrchat_id.as_str())).show(ui).clicked() {
+                    // It unlinks for good (Orbiters is told at once): a press of its own, never a held key's or the Unlink before it.
+                    if widgets::activated_fresh(&Button::new(tr(UNLINK_SURE)).icon(icons::TRASH).variant(Variant::Danger).size(Size::Sm).enabled(!busy).id_salt(("vrchat-link-unlink-sure", account.vrchat_id.as_str())).show(ui)) {
                         cx.ctl.vrchat_link(Ask::Unlink { vrchat_id: account.vrchat_id.clone() });
                         *unlinking = None;
                     }

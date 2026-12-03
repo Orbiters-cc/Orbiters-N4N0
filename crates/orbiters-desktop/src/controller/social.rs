@@ -113,10 +113,20 @@ fn status_of(log: &Log, history: Option<History>) -> Status {
 /// Looks at a published state: what came in, where friends are, who is in the room, an alert that fired. Returns whether
 /// the conversations changed (the places alone do not show until a history is asked).
 pub fn observe(log: &mut Log, s: &Snapshot, alert_seen: &mut Option<u64>, now: i64) -> (bool, bool) {
+    observe_with(log, s, alert_seen, now, &mut Vec::new())
+}
+
+/// [`observe`], noting in `arrived` what came in new that has a sound (round 8: `notify_sounds`), with whom and when.
+pub fn observe_with(log: &mut Log, s: &Snapshot, alert_seen: &mut Option<u64>, now: i64, arrived: &mut Vec<(String, super::notify_sounds::Cue, i64)>) -> (bool, bool) {
     let mut entries = false;
     let mut places = false;
     for (person, entry) in social::received(&s.launcher) {
-        entries |= log.add(&person, entry);
+        let sound = super::notify_sounds::cue_of(&entry.kind, entry.way).map(|cue| (person.clone(), cue, entry.at));
+        let added = log.add(&person, entry);
+        if added {
+            arrived.extend(sound);
+        }
+        entries |= added;
     }
     for (person, visit) in social::places(&s.launcher, now) {
         places |= log.saw(&person, visit);
@@ -144,7 +154,11 @@ pub fn observe(log: &mut Log, s: &Snapshot, alert_seen: &mut Option<u64>, now: i
         if *alert_seen != Some(alert.id) {
             *alert_seen = Some(alert.id);
             let entry = Entry { id: format!("alert-{now}-{}", alert.id), at: now, way: Way::In, kind: Kind::Alert { text: alert.text.clone() } };
-            entries |= log.add(&alert.friend, entry);
+            let added = log.add(&alert.friend, entry);
+            if added {
+                arrived.push((alert.friend.clone(), super::notify_sounds::Cue::Other, now));
+            }
+            entries |= added;
         }
     }
     (entries, places)
@@ -156,6 +170,7 @@ impl Controller {
     pub(super) fn social_observe(&self, published: &Snapshot) {
         let Some(account) = account_of(published).map(str::to_string) else { return };
         let path = social::file(&account);
+        let mut arrived = Vec::new();
         let (entries, write) = {
             let mut rt = self.social.locked();
             if rt.log.as_ref().is_none_or(|l| l.account != account) {
@@ -166,7 +181,7 @@ impl Controller {
             }
             let Runtime { log, alert, .. } = &mut *rt;
             let Some(log) = log.as_mut() else { return };
-            let (entries, places) = observe(log, published, alert, now());
+            let (entries, places) = observe_with(log, published, alert, now(), &mut arrived);
             rt.places_dirty |= places;
             let due = rt.written.is_none_or(|t| t.elapsed() >= PLACES_EVERY);
             let write = (entries || (rt.places_dirty && due)).then(|| rt.log.clone()).flatten();
@@ -178,6 +193,10 @@ impl Controller {
         };
         if let Some(log) = write {
             self.social_write(&path, &log);
+        }
+        // Round 8: one sound for what came in now (see `notify_sounds`).
+        if let Some((person, cue)) = super::notify_sounds::pick(&arrived, now(), super::notify_sounds::looking().as_deref()) {
+            self.notify_sound(cue, Some(&person));
         }
         let first = published.social.account.as_deref() != Some(account.as_str());
         let shown = if entries.is_some() { entries } else if first { self.social.locked().log.clone() } else { None };
@@ -200,6 +219,7 @@ impl Controller {
     /// conversation of the account it went with.
     pub(super) fn social_sent(&self, account: &str, to: &str, kind: Kind) {
         let path = social::file(account);
+        let sound = super::notify_sounds::cue_of(&kind, Way::Out);
         let at = now();
         let log = {
             let mut rt = self.social.locked();
@@ -219,6 +239,10 @@ impl Controller {
             let history = s.social.history.clone();
             s.social.set(keep_reports(status_of(&log, history), &s.social));
         });
+        // Round 8: a request or an invite sent answers with its sound (a boop sent does not).
+        if let Some(cue) = sound {
+            self.notify_sound(cue, None);
+        }
     }
 
     /// A press of the Social tab or window.

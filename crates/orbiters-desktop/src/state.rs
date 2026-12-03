@@ -756,8 +756,14 @@ pub struct FrameChunk {
 pub struct UpdateStatus {
     /// The setup installed this copy: it updates itself (a development build does not).
     pub enabled: bool,
-    /// The release channel it follows.
+    /// The release channel it follows (the person's choice, else the feed's default).
     pub channel: String,
+    /// The person chose that channel (in Settings or the setup); else it is the feed's default and follows it.
+    pub chosen: bool,
+    /// On the stable channel with a build newer than the latest stable release: that release, which "Install Stable
+    /// now" puts in place of this build, and why it cannot when it would not read this build's data.
+    pub stable_behind: Option<String>,
+    pub stable_refused: Option<String>,
     pub state: UpdateState,
     /// The last look that reached Orbiters (Unix seconds).
     pub checked: Option<u64>,
@@ -780,6 +786,9 @@ pub enum UpdateState {
     Ready {
         version: String,
         notes: String,
+        /// Older than this build: the latest stable chosen in its place, or the good build that replaces a withdrawn one.
+        #[serde(default)]
+        older: bool,
     },
     Failed {
         message: String,

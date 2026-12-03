@@ -39,5 +39,17 @@
   "Ask again": "もう一度確認",
   "Takes the unanswered question back and asks Unity again, in a new window": "答えのない確認を取り下げ、新しいウィンドウでUnityにもう一度確認します",
   "Taken back: Unity will not ask it.": "取り下げました。Unityは確認しません。",
-  "Unity already started it: it finishes there, and this page follows along.": "Unityですでに始まっています。そちらで完了し、このページは進行に合わせて表示されます。"
+  "Unity already started it: it finishes there, and this page follows along.": "Unityですでに始まっています。そちらで完了し、このページは進行に合わせて表示されます。",
+  "Move to {disk}": "{disk}に移動",
+  "Move to another disk": "別のディスクに移動",
+  "Measuring the Library, to say what moving it would take: {detail}": "移動に必要な量を調べるため、Libraryを計測しています：{detail}",
+  "Copies the Library to {folder}, checks every file, then removes the old one. You can cancel until then.": "Libraryを{folder}にコピーし、すべてのファイルを確認してから古いものを削除します。それまではキャンセルできます。",
+  "Measuring first: the disk it goes to is said once that is known.": "まず計測しています。移動先のディスクは分かり次第表示されます。",
+  "Unity has this project open. Quit its window, then move its Library again.": "Unityがこのプロジェクトを開いています。ウィンドウを閉じてから、もう一度Libraryを移動してください。",
+  "N4N0 {version} on it": "N4N0 {version}入り",
+  "N4N0 on it": "N4N0入り",
+  "Update N4N0 to {version}": "N4N0を{version}に更新",
+  "Opens the project, updates N4N0 on the avatar with My Avatar, and opens the VRChat SDK's panel to upload it again": "プロジェクトを開き、My AvatarでアバターのN4N0を更新し、もう一度アップロードできるようVRChat SDKのパネルを開きます",
+  "Not known yet if it has N4N0: open the project in Unity once.": "N4N0が入っているかはまだ分かりません。Unityでプロジェクトを一度開いてください。",
+  "“{button}” moves this project's generated Library to a disk with room: {size} in {files} to {folder} ({free} free there). Assets, Packages and settings stay where they are.": "「{button}」で、このプロジェクトの生成済みLibraryを空きのあるディスクに移動します：{size}（{files}）を{folder}へ（移動先の空き{free}）。Assets、Packages、設定はそのままです。"
 }

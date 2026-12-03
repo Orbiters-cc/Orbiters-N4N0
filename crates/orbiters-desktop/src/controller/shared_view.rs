@@ -105,6 +105,10 @@ pub struct SharedRuntime {
     backoff_until: Option<Instant>,
     /// The presence is up on Orbiters (a withdrawal is owed when it stops).
     present: bool,
+    /// Orbiters took it (its answer came): only then does the calls' stream carry offers for it. A refusal takes it back,
+    /// so a member Orbiters refuses (a VRChat account not linked) is not asked for the stream again and again (production,
+    /// 2026-12-02: "calls events: HTTP 403" every minute for as long as VRChat ran).
+    accepted: bool,
     /// The credential it is for: another one forgets everything of the last.
     identity: Option<String>,
     /// Tests: the identity whose presence was last withdrawn on its way out.
@@ -393,10 +397,37 @@ impl SharedRuntime {
     /// Not in an instance, signed out or N4N0 off: the presence goes (once), and with it every share.
     fn withdraw(&mut self) -> Option<Request> {
         self.here_sent = None;
+        self.accepted = false;
         if !std::mem::take(&mut self.present) {
             return None;
         }
         Some(Request::Withdraw)
+    }
+
+    /// Orbiters took the presence.
+    fn taken(&mut self) {
+        self.accepted = true;
+        self.backoff_until = None;
+    }
+
+    /// Orbiters did not take it (`answered`: it refused it, rather than not answering): asked again after
+    /// [`PRESENCE_BACKOFF`], the friends it named go. `unlinked`: this VRChat account is not the member's verified link, and
+    /// Orbiters removed the presence itself, so no withdrawal is owed either.
+    fn refused(&mut self, answered: bool, unlinked: bool, now: Instant) {
+        self.backoff_until = Some(now + PRESENCE_BACKOFF);
+        self.here_sent = None;
+        self.targets.clear();
+        if answered {
+            self.accepted = false;
+        }
+        if unlinked {
+            self.present = false;
+        }
+    }
+
+    /// The calls' stream is wanted for the shares: the presence is up and Orbiters took it.
+    fn wants_stream(&self) -> bool {
+        self.present && self.accepted
     }
 
     /// Everything of a share here ends without a word to Orbiters (it ended them with the presence, or the account changed).
@@ -510,7 +541,7 @@ impl Controller {
 
     /// Whether the calls' event stream is wanted for shares (open even with Calls off).
     pub(super) fn shared_view_wants_stream(&self) -> bool {
-        self.shared_view.locked().present
+        self.shared_view.locked().wants_stream()
     }
 
     /// How long until the next look: two seconds in an instance and while anything is shared, else until that changes.
@@ -749,16 +780,21 @@ impl Controller {
                                 .unwrap_or_default();
                             let Some(mut rt) = self.shared_for(&stamp) else { continue };
                             rt.targets = targets;
-                            rt.backoff_until = None;
+                            rt.taken();
                             drop(rt);
                             self.shared_publish();
                         }
                         Err(e) => {
-                            log_warn!("shared view presence: {e:#}", e = e);
+                            // Not linked is the member's state, which the gallery's Shared tab says with "Link on Orbiters":
+                            // not a failure to report every five minutes.
+                            let unlinked = super::calls::not_linked(&e);
+                            if !unlinked {
+                                log_warn!("shared view presence: {e:#}", e = e);
+                            }
+                            // (Too many requests is no refusal of the presence: what Orbiters took stays taken.)
+                            let answered = e.downcast_ref::<ApiError>().is_some_and(|a| (400..500).contains(&a.status) && a.status != 429);
                             let Some(mut rt) = self.shared_for(&stamp) else { continue };
-                            rt.backoff_until = Some(Instant::now() + PRESENCE_BACKOFF);
-                            rt.here_sent = None;
-                            rt.targets.clear();
+                            rt.refused(answered, unlinked, Instant::now());
                             drop(rt);
                             self.shared_publish();
                         }
@@ -839,6 +875,35 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Production, 2026-12-02 (a new member whose VRChat account was not linked yet): Orbiters refused the presence with
+    /// 403 `not_linked`, yet the presence stayed "up" here, so the calls' stream was asked for every minute and refused every
+    /// time for as long as VRChat ran. The stream is wanted only once Orbiters took the presence; its refusal ends that, owes
+    /// no withdrawal, and the presence is asked again only after the pause.
+    #[test]
+    fn a_refused_presence_wants_no_stream_and_waits() {
+        let mut rt = SharedRuntime::default();
+        let t0 = Instant::now();
+        assert!(matches!(rt.presence(Some("usr_a"), vec![], t0), Some(Request::Presence { .. })));
+        assert!(!rt.wants_stream(), "not before Orbiters took it");
+        rt.taken();
+        assert!(rt.wants_stream());
+        // Not linked: refused and removed by Orbiters.
+        assert!(rt.presence(Some("usr_a"), vec!["x".into()], t0).is_some());
+        rt.refused(true, true, t0);
+        assert!(!rt.wants_stream() && !rt.present);
+        assert_eq!(rt.withdraw(), None, "Orbiters removed it itself");
+        assert_eq!(rt.presence(Some("usr_a"), vec![], t0 + Duration::from_secs(60)), None, "nothing during the pause");
+        assert!(rt.presence(Some("usr_a"), vec![], t0 + PRESENCE_BACKOFF).is_some(), "asked again after it");
+        assert!(!rt.wants_stream(), "still not before it is taken again");
+        // A presence Orbiters took, then a request that never got an answer: what it took stays taken.
+        rt.taken();
+        rt.refused(false, false, t0);
+        assert!(rt.wants_stream());
+        // Leaving: nothing wanted any more.
+        assert!(rt.withdraw().is_some());
+        assert!(!rt.wants_stream());
+    }
 
     #[test]
     fn an_offer_wakes_the_share_loop_outside_vrchat() {

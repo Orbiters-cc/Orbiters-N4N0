@@ -151,8 +151,13 @@ fn config_dir_in(roots: Option<&Roots>) -> PathBuf {
     if let Some(r) = roots {
         return r.config.clone();
     }
-    let base = dirs::config_dir().unwrap_or_else(fallback_dir);
-    if cfg!(windows) {
+    config_dir_at(&dirs::config_dir().unwrap_or_else(fallback_dir), cfg!(windows))
+}
+
+/// The app's settings folder in the system's configuration folder `base`: `Orbiters/Desktop` on Windows (where the setup
+/// also writes), `orbiters-desktop` on a Mac and on Linux. Named apart so that a test on one sees the other's.
+pub fn config_dir_at(base: &Path, windows: bool) -> PathBuf {
+    if windows {
         base.join("Orbiters").join("Desktop")
     } else {
         base.join("orbiters-desktop")

@@ -790,6 +790,7 @@ impl Service {
             ToService::QuitEverything => ctl.quit_everything(),
             ToService::CancelQuit => ctl.cancel_quit(),
             ToService::Social { command } => ctl.social_command(command),
+            ToService::SocialLooking { person } => ctl.social_looking(person),
             ToService::Devices { command } => ctl.devices_command(command),
             ToService::OscReconnect => ctl.osc_rediscover(),
             ToService::Updates { action } => ctl.update_action(action),

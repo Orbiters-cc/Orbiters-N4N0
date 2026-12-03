@@ -284,6 +284,18 @@ impl Plain for rusqlite::Error {
     }
 }
 
+/// Orbiters' refusal: its status and the contract's code (`not_linked`, said "not linked"), never its message, which is words for the person.
+impl Plain for crate::account::ApiError {
+    fn plain(&self) -> String {
+        let code = self.code.as_deref().filter(|c| !c.is_empty() && c.len() <= 40 && c.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
+        match code {
+            // Its words apart (`not_linked` as "not linked"): `not_` begins a VRChat notification's id, which the line hides.
+            Some(code) => format!("HTTP {} {}", self.status, code.replace('_', " ")),
+            None => format!("HTTP {}", self.status),
+        }
+    }
+}
+
 #[cfg(windows)]
 impl Plain for windows::core::Error {
     fn plain(&self) -> String {
@@ -314,7 +326,7 @@ fn of_error(e: &(dyn std::error::Error + 'static)) -> Option<String> {
         ($($t:ty),* $(,)?) => { $(if let Some(e) = e.downcast_ref::<$t>() { return Some(e.plain()); })* };
     }
     any_of!(std::io::Error, serde_json::Error, ureq::Error, rusqlite::Error, std::num::ParseIntError, std::num::ParseFloatError, std::str::Utf8Error, std::string::FromUtf8Error);
-    any_of!(std::sync::mpsc::RecvTimeoutError, std::sync::mpsc::RecvError);
+    any_of!(std::sync::mpsc::RecvTimeoutError, std::sync::mpsc::RecvError, crate::account::ApiError);
     #[cfg(windows)]
     any_of!(windows::core::Error);
     None

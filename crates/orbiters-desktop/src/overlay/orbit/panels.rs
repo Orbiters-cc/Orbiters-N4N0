@@ -725,8 +725,11 @@ pub struct Corner {
     pub service: crate::controller::vrchat_service::Health,
     /// The first incident or maintenance under way, by the status page's name.
     pub incident: Option<String>,
-    /// Orbiters - N4N0's own memory (its processes' private working sets, the window's Footprint), while it is measured.
-    pub memory_mb: Option<f32>,
+    /// Orbiters - N4N0's share of the computer's processor (percent of the whole, all its processes together), while it is
+    /// measured, and of its graphics card when Windows' counters give it (round 8, Enzo: "put the CPU and GPU % usage and no
+    /// ram or Vram"). Its memory is in the footprint sheet the pill opens.
+    pub cpu_percent: Option<f32>,
+    pub gpu_percent: Option<f32>,
     pub quit: crate::controller::quit_all::State,
     pub quit_said: Option<String>,
     /// The tile pressed once, waiting for its second press.
@@ -1494,6 +1497,16 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
 
 /// All tools' corner pills, laid from the head's end leftwards: Orbiters' memory last, VRChat's servers before it.
 pub fn corner_items(facts: &Facts, head: &Head) -> Vec<Item> {
+    // Round 8: VRChat's status, the usage pill and Quit everything all in the head when they fit; else Quit everything as its
+    // power sign alone first (pointing at it says what it does), so that the status pill stays.
+    let full = corner_laid(facts, head, false);
+    if full.iter().any(|i| i.look == Look::ServicePill) {
+        return full;
+    }
+    corner_laid(facts, head, true)
+}
+
+fn corner_laid(facts: &Facts, head: &Head, compact_quit: bool) -> Vec<Item> {
     let font = head_pill_font(facts);
     let (top, high) = (head.close.top(), head.close.height());
     let mut end = head.end;
@@ -1515,20 +1528,26 @@ pub fn corner_items(facts: &Facts, head: &Head) -> Vec<Item> {
     if !facts.desktop && cfg!(windows) {
         let words = [tr("Quit everything"), tr_ctx("tile", "Press again"), tr("Closing VRChat…"), tr("Closing SteamVR…")];
         let wide = (words.iter().map(|w| measure(w, &font)).fold(0.0, f32::max) + 22.0 + HEAD_PILL_PAD * 2.0).ceil();
-        if !lay(Action::QuitAll, Look::QuitPill, wide) {
+        if compact_quit || !lay(Action::QuitAll, Look::QuitPill, wide) {
             lay(Action::QuitAll, Look::QuitPill, high);
         }
     }
-    if let Some(mb) = facts.corner.memory_mb {
-        lay(Action::Footprint, Look::MemoryPill, (measure(&memory_words(mb), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
+    if facts.corner.cpu_percent.is_some() {
+        // As wide as two-digit figures, whatever they are now: the head does not move as they change.
+        let steady = usage_words(88.0, facts.corner.gpu_percent.map(|_| 88.0));
+        lay(Action::Footprint, Look::MemoryPill, (measure(&steady, &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
     }
     lay(Action::ServiceStatus, Look::ServicePill, (measure(facts.corner.service.says(), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
     out
 }
 
-/// What the memory pill says.
-pub fn memory_words(mb: f32) -> String {
-    tr!("{mb} MB", mb = format!("{mb:.0}"))
+/// What the usage pill says: Orbiters' processor share, and its graphics card's when it is known (else the processor alone).
+pub fn usage_words(cpu: f32, gpu: Option<f32>) -> String {
+    let cpu = format!("{:.0}", cpu.max(0.0));
+    match gpu {
+        Some(gpu) => tr!("CPU {cpu} % · GPU {gpu} %", cpu = cpu, gpu = format!("{:.0}", gpu.max(0.0))),
+        None => tr!("CPU {cpu} %", cpu = cpu),
+    }
 }
 
 /// Where the wing's Now playing has the YouTube link of what plays (a round chip at its right end, a laser's size), when one is known.
@@ -3402,7 +3421,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         ),
         Action::Footprint => (
             "Orbiters - N4N0".into(),
-            tr!("Uses {mb} MB of memory, as Task Manager counts it. Press for its processor and graphics card too.", mb = format!("{:.0}", facts.corner.memory_mb.unwrap_or(0.0))),
+            tr("Its share of this computer's processor and graphics card, all its processes together. Press for its memory too.").into(),
         ),
         Action::StatusPage | Action::StatusRetry => return status_sheet::caption(action),
         Action::QuitAll => (tr("Quit everything").into(), corner_tile_line(action, facts).unwrap_or_default()),
@@ -5323,7 +5342,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 facts.corner.service.says().to_string()
             } else {
                 widgets::icon(p, lead, icons::CPU, 15.0, look::muted());
-                memory_words(facts.corner.memory_mb.unwrap_or(0.0))
+                usage_words(facts.corner.cpu_percent.unwrap_or(0.0), facts.corner.gpu_percent)
             };
             p.text(pos2(lead.x + 14.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
         }
@@ -8007,5 +8026,16 @@ mod review_regressions {
         let scroll = before.0.rects[0].top() + 17.25;
         let moved = anchored_scroll(&before, &after, scroll).expect("the nearest surviving neighbor anchors the view");
         assert_eq!(moved, after.0.rects[0].top() + 17.25);
+    }
+}
+
+#[cfg(test)]
+mod usage_pill_tests {
+    /// Round 8: the pill says the processor and graphics card shares, the processor alone where the graphics card's is not known.
+    #[test]
+    fn the_usage_pill_says_cpu_and_gpu_never_memory() {
+        assert_eq!(super::usage_words(3.4, Some(12.6)), "CPU 3 % · GPU 13 %");
+        assert_eq!(super::usage_words(3.4, None), "CPU 3 %");
+        assert!(!super::usage_words(3.4, Some(1.0)).contains("MB"));
     }
 }

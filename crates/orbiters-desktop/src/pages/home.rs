@@ -3149,7 +3149,8 @@ mod tests {
             (JoinFailure::NotSent("no network".into()), "no network"),
             (JoinFailure::WentElsewhere("Sample Home".into()), "went to Sample Home instead"),
             (JoinFailure::Ignored, "while it was loading a world"),
-            (JoinFailure::Refused("Bad response data.".into()), "(Bad response data.)"),
+            (JoinFailure::Refused("Bad response data.".into()), "could not find this instance"),
+            (JoinFailure::Refused("Instance is closed.".into()), "(Instance is closed.)"),
             (JoinFailure::NotArrived, "did not go there"),
         ] {
             let line = joining_line(&joining(JoinStep::Failed(why)));

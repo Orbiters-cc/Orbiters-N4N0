@@ -705,7 +705,9 @@ impl Controller {
                                 let launch = self.view().settings.launch.clone();
                                 let options = orbiters_core::vrchat_launch::arguments(launch.last_mode, &launch, None);
                                 let roster = machine.roster_now().unwrap_or_else(|| self.view().vrchat.runs.clone());
-                                let went = super::travel::go_on(travel.as_ref(), chosen, &processes, &bridge, &world, &instance, &options, &may);
+                                // Into a running VRChat, an instance that is not public goes with its short name (VRCX's way).
+                                let short = || source.personal_until(user, || scope == Scope::of(&self.view()), deadline, |c| c.instance_short_name(&world, &instance)).ok().flatten();
+                                let went = super::travel::go_on(travel.as_ref(), chosen, &processes, &bridge, &world, &instance, &short, &options, &may);
                                 // Followed by its VRChat's own log until it is there, as Home's are.
                                 if let Ok(went) = &went {
                                     self.launcher_follow_go(&world, &instance, bound, user, went, &processes, &bridge, travel.as_ref(), &roster);
@@ -1455,7 +1457,7 @@ mod tests {
     fn making_one_keeps_the_listed_ones_open_to_go_to() {
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         let kept = || { let mut v = review_instance(); v["worldId"] = KEEP_WORLD.into(); v };
-        ctl.test_vrchat(vec![(200, serde_json::json!({"instances":[[REVIEW_ID,1,{}]]})), (200, kept()), (200, made_answer(KEEP_WORLD)), (200, kept())]);
+        ctl.test_vrchat(vec![(200, serde_json::json!({"instances":[[REVIEW_ID,1,{}]]})), (200, kept()), (200, made_answer(KEEP_WORLD)), (200, kept()), (200, serde_json::json!({}))]);
         let pc = fake_pc(&ctl, crate::controller::travel::tests::Fake { running: vec![10], server: Some(10), ..Default::default() });
         let scope = Scope::of(&ctl.view());
         ctl.vrchat_data(scope.clone(), Request::WorldInstances { world: KEEP_WORLD.into() }).unwrap();
@@ -1582,12 +1584,15 @@ mod tests {
         // The person's VRChat owns the link pipe.
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         let world = DIRECT_WORLDS[0];
-        let (_, calls) = ctl.test_vrchat(vec![(200, made_answer(DIRECT_WORLDS[0])), (200, made_answer(DIRECT_WORLDS[0]))]);
+        let short = serde_json::json!({"secureName": "7eavhhng", "shortName": "02u7yz8j"});
+        let (_, calls) = ctl.test_vrchat(vec![(200, made_answer(DIRECT_WORLDS[0])), (200, made_answer(DIRECT_WORLDS[0])), (200, short)]);
         let pc = fake_pc(&ctl, Fake { running: vec![10], server: Some(10), ..Default::default() });
         let scope = Scope::of(&ctl.view());
         ctl.vrchat_data(scope.clone(), make(world)).unwrap();
         assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::Went(Went::Direct)));
-        assert_eq!(*pc.written.lock().unwrap(), [format!("vrchat://launch?ref=orbiters.cc&id={world}:{MADE_ID}")]);
+        // Batch 1202: a Friends+ instance goes into the running VRChat with its short name, read right before (VRCX's way).
+        assert_eq!(*pc.written.lock().unwrap(), [format!("vrchat://launch?ref=orbiters.cc&id={world}:{MADE_ID}&shortName=02u7yz8j")]);
+        assert!(calls.lock().unwrap().last().unwrap().1.ends_with("/shortName"));
         assert!(!calls.lock().unwrap().iter().any(|(_, u)| u.contains("/invite/")), "no invite to accept");
         // A bridge side session owns the pipe: nothing written there, the invite goes, and says why.
         let ctl = Controller::new(orbiters_core::settings::Settings::default());

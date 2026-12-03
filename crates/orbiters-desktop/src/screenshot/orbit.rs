@@ -2753,6 +2753,9 @@ pub(super) fn social_snap(w: &SocialWorld) -> crate::state::Snapshot {
             ],
         );
         social.recent = vec![(a.clone(), now - 300)];
+        // Orbiters takes reports from this member; one of Nova's messages was reported already.
+        social.reports_open = Some(true);
+        social.reports.insert("not_sample_4".into(), crate::parts::social::ReportState::Sent);
         social.history = Some(crate::parts::social::History {
             person: a,
             visits: WORLDS
@@ -2896,6 +2899,13 @@ pub(super) fn b1202_overlay_shots(out: &Path) -> anyhow::Result<()> {
     with_card.talk_refs.resize(with_card.talk_lines.len(), Vec::new());
     *with_card.talk_refs.last_mut().unwrap() = vec![card];
     qm_scene("social-n4n0-card-screen", out, hd, &n4n0(Facts { desktop: true, talk_log: vec![panels::TalkLogRow { said: "Asked Nova for an invite".into(), ..Default::default() }], ..with_card }), None, Some(Sheet::Social))?;
+    // Round 2: a message pressed (Copy, Report…), its report being written, an answer reported.
+    let pressed = SocialState { open: friend, selected: Some(panels::SocialSel::Line(5)), ..Default::default() };
+    qm_scene("social-message-pressed-headset", out, hd, &social(social_facts(&many, &pressed, false, &idle)), None, Some(Sheet::Social))?;
+    qm_scene("social-report-headset", out, hd, &social(social_facts(&many, &SocialState { report: Some((Some(0), true)), ..pressed.clone() }, false, &idle)), None, Some(Sheet::Social))?;
+    qm_scene("social-report-screen", out, hd, &social(social_facts(&many, &SocialState { report: Some((None, false)), ..pressed }, true, &idle)), None, Some(Sheet::Social))?;
+    let answered = SocialState { selected: Some(panels::SocialSel::Answer(1)), ..Default::default() };
+    qm_scene("social-n4n0-answer-pressed-headset", out, hd, &social(social_facts(&many, &answered, false, &idle)), None, Some(Sheet::Social))?;
     qm_scene("social-n4n0-off-screen", out, hd, &n4n0(Facts { talk: panels::TalkNow::AssistantOff, desktop: true, ..social_facts(&few, &SocialState::default(), true, &idle) }), None, Some(Sheet::Social))?;
     // The quick menu's row over Now playing.
     for (name, snap, desktop, client, pictures) in [

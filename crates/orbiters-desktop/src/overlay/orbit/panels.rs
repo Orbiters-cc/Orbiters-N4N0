@@ -27,7 +27,7 @@ pub mod share_here;
 pub mod history_sheet;
 pub mod avatar_gun_sheet;
 pub mod social_sheet;
-pub use social_sheet::{SocialButton, SocialFacts, SocialKey, SocialList, SocialState};
+pub use social_sheet::{SocialButton, SocialFacts, SocialKey, SocialList, SocialSel, SocialState};
 pub use avatar_gun_sheet::GunFacts;
 pub mod public_avatars_sheet;
 pub use history_sheet::HistoryFacts;
@@ -401,6 +401,15 @@ pub enum Action {
     SocialMic,
     SocialAttach,
     SocialDetach,
+    /// A message pressed (selected, or no longer), copied, reported: the report's reason, its surrounding messages, sent or not.
+    SocialSelect(SocialSel),
+    SocialDeselect,
+    SocialCopy,
+    SocialReport,
+    SocialReason(usize),
+    SocialInclude,
+    SocialReportSend,
+    SocialReportCancel,
     /// Nothing: a place the pointer can be on.
     Idle,
 }
@@ -1170,6 +1179,12 @@ pub enum Look {
     SocialKeyCap(char),
     SocialLive,
     SocialLiveFace(usize),
+    /// A message's press area, the row of the message pressed (Copy, Report…, ×), the report's reason, its Include, its Send / Cancel.
+    SocialBubble(usize),
+    SocialAct(u8),
+    SocialReasonPill(usize),
+    SocialIncludeToggle,
+    SocialReportButton(bool),
     WingSocialFace(usize),
     WingSocialMore,
     WingSocialField,
@@ -2441,9 +2456,17 @@ pub(super) fn talk_bottom(facts: &Facts) -> f32 {
         TALK_FOOT - TALK_DOING_HEIGHT - 8.0
     } else if talk_retry(facts).is_some() {
         talk_retry_rect(facts).top() - 8.0
+    } else if facts.social.selected.is_some() {
+        // The row of the line pressed (Copy, Report…) over the composer.
+        TALK_FOOT - 50.0
     } else {
         TALK_FOOT
     }
+}
+
+/// What a line's report came to (`pages::message_actions`), under it: its height there.
+fn talk_ack_height(facts: &Facts, i: usize) -> f32 {
+    if facts.social.answer_acks.get(i).is_some_and(|a| a.is_some()) { 16.0 } else { 0.0 }
 }
 
 /// What N4N0's conversation in Social lays of the old Ask page (batch 1202: Enzo, "Merge the old assistant chat page of the overlay with
@@ -2464,6 +2487,17 @@ pub(super) fn talk_items(facts: &Facts) -> Vec<Item> {
     }
     if !facts.talk_actions {
         let mut y = TALK_TOP - social_sheet::talk_offset(facts);
+        // A line pressed is selected (Copy, Report… for an answer): its row, under its cards' buttons.
+        let area = Rect::from_min_max(pos2(TALK_LEFT, TALK_TOP), pos2(TALK_LEFT + TALK_WIDTH, talk_bottom(facts)));
+        let mut rows_y = y;
+        for i in 0..facts.talk_lines.len() {
+            let text = facts.talk_lines.get(i).map_or("", |(_, t)| t.as_str());
+            let row = Rect::from_min_size(pos2(TALK_LEFT, rows_y), vec2(TALK_WIDTH, talk_line_height(text) - 10.0)).intersect(area);
+            if row.height() >= 24.0 {
+                out.push(Item { action: Action::SocialSelect(SocialSel::Answer(i)), rect: row, look: Look::SocialBubble(i) });
+            }
+            rows_y += talk_entry_height(facts, i);
+        }
         for i in 0..facts.talk_lines.len() {
             for (j, cited) in talk_cards(facts, i).iter().enumerate() {
                 let card = talk_card_rect(facts, i, j, y);
@@ -2512,13 +2546,13 @@ fn talk_cards(facts: &Facts, i: usize) -> &[orbiters_n4n0::cited::Cited] {
 
 fn talk_entry_height(facts: &Facts, i: usize) -> f32 {
     let text = facts.talk_lines.get(i).map_or("", |(_, t)| t.as_str());
-    talk_line_height(text) + talk_cards(facts, i).len() as f32 * (TALK_CARD_H + TALK_CARD_GAP)
+    talk_line_height(text) + talk_ack_height(facts, i) + talk_cards(facts, i).len() as f32 * (TALK_CARD_H + TALK_CARD_GAP)
 }
 
 /// The card `j` under line `i` that starts at `y` (its bubble's top).
 fn talk_card_rect(facts: &Facts, i: usize, j: usize, y: f32) -> Rect {
     let text = facts.talk_lines.get(i).map_or("", |(_, t)| t.as_str());
-    let top = y + talk_line_height(text) - 6.0 + j as f32 * (TALK_CARD_H + TALK_CARD_GAP);
+    let top = y + talk_line_height(text) + talk_ack_height(facts, i) - 6.0 + j as f32 * (TALK_CARD_H + TALK_CARD_GAP);
     Rect::from_min_size(pos2(TALK_LEFT, top), vec2(TALK_WIDTH * 0.86, TALK_CARD_H))
 }
 
@@ -2634,7 +2668,7 @@ pub fn scroll_from_bar(sheet: Sheet, facts: &Facts, y: f32) -> f32 {
 
 /// Whether a press on this is the start of a drag as much as a press: what lies in a list that scrolls. It only acts if let go without moving.
 pub fn scrolls_with_a_drag(sheet: Sheet, look: &Look) -> bool {
-    (sheet == Sheet::Social && matches!(look, Look::SocialRow(_) | Look::SocialPerson(_)))
+    (sheet == Sheet::Social && matches!(look, Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialBubble(_)))
         || matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars)
         && matches!(look, Look::Capture(_) | Look::Visit(_) | Look::Chip { .. } | Look::VisitStar(_) | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::AvatarGunTile(_) | Look::PublicAvatarTile(_))
 }
@@ -3307,6 +3341,8 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::PublicAvatarMore(_) | Action::PublicAvatarRetry | Action::PublicAvatarKey(_) | Action::PublicAvatarBackspace | Action::PublicAvatarClear | Action::PublicAvatarDone => return None,
         // The keys of Social's page say nothing: the field shows what they type.
         Action::SocialType(_) | Action::SocialBackspace | Action::SocialKeysAway => return None,
+        Action::SocialDeselect | Action::SocialCopy | Action::SocialReason(_) | Action::SocialInclude | Action::SocialReportSend | Action::SocialReportCancel => return None,
+        Action::SocialSelect(_) | Action::SocialReport => return social_sheet::caption(action, facts),
         Action::Social
         | Action::SocialOpen(_)
         | Action::SocialPick(_)
@@ -3848,7 +3884,15 @@ pub(super) fn draw_conversation(p: &Painter, facts: &Facts) {
             let x = if *person { TALK_LEFT + TALK_WIDTH - size.x } else { TALK_LEFT };
             let bubble = Rect::from_min_size(pos2(x, y), size);
             clip.rect_filled(bubble, look::radius(14.0), if *person { theme::mix(look::TILE, look::accent(), 0.22) } else { look::TILE });
+            if facts.social.selected == Some(SocialSel::Answer(i)) {
+                clip.rect_stroke(bubble, look::radius(14.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
+            }
             clip.galley(bubble.min + vec2(14.0, 10.0), galley, look::label());
+            if let Some(Some((ack, warn))) = facts.social.answer_acks.get(i) {
+                let font = look::font(12.0, weight::MEDIUM);
+                let (at, align) = if *person { (pos2(bubble.right() - 4.0, bubble.bottom() + 12.0), Align2::RIGHT_CENTER) } else { (pos2(bubble.left() + 4.0, bubble.bottom() + 12.0), Align2::LEFT_CENTER) };
+                clip.text(at, align, fit(&clip, ack, &font, TALK_WIDTH), font, if *warn { theme::WARN } else { look::muted() });
+            }
             for (j, cited) in talk_cards(facts, i).iter().enumerate() {
                 draw_talk_card(&clip, facts, cited, talk_card_rect(facts, i, j, y));
             }
@@ -4844,7 +4888,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::HistoryButton => history_sheet::draw_round_button(p, rect, hovered, pressed),
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::PublicAvatarTile(_) | Look::PublicAvatarField | Look::PublicAvatarChip | Look::PublicAvatarKey | Look::PublicAvatarButton => public_avatars_sheet::draw_item(p, item, facts, hovered, pressed),
-        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) => {
+        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) => {
             social_sheet::draw_item(p, item, facts, hovered, pressed)
         }
         Look::SocialLive | Look::SocialLiveFace(_) => social_sheet::draw_tile(p, item, facts, hovered, pressed),

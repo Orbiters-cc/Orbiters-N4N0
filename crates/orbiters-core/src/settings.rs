@@ -78,6 +78,9 @@ pub struct Settings {
     /// Orbiters' development environment instead of orbiters.cc: the server a developer runs on this computer, its
     /// account and its update feed (development builds of Orbiters - N4N0).
     pub development: bool,
+    /// The update channel the person chose in Settings › About (`nightly` or `stable`); `None`: the setup's choice, else
+    /// the channel the feed names for installs that chose none (`orbiters_update::channels`).
+    pub update_channel: Option<String>,
     /// SteamVR's tracking smoothed by Orbiters - N4N0's driver (its Tracking page).
     pub tracking: TrackingSettings,
     /// While recording, N4N0's camera rig (contracts' `Docs/rig-frames.md`) turns on for a moment this often, wherever
@@ -1094,6 +1097,7 @@ impl Default for Settings {
             view_gpu: ViewGpu::default(),
             startup: StartupSettings::default(),
             development: false,
+            update_channel: None,
             tracking: TrackingSettings::default(),
             rig_views: RigViews::default(),
             coverage_overlay: CoverageOverlay::default(),

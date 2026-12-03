@@ -1,4 +1,7 @@
-//! Updates of an installed app (`orbiters_update`). The tray service looks for a newer release of the install's channel
+//! Updates of an installed app (`orbiters_update`). Channels (batch 1203, CHANNELS.md): nightly or stable, both from
+//! orbiters.cc; the person's choice (Settings, else the setup's) or the default the feed's signed policy names, which
+//! also withdraws bad versions (an install on one goes back to the newest good build: `orbiters_update::channels`).
+//! The tray service looks for a newer release of the install's channel
 //! a few seconds after it starts and every half hour (every two minutes in the development environment, whose feed is
 //! the development server on this computer); a newer one's setup is downloaded in the background and checked
 //! against the size and SHA-256 its signed release gives, then waits for the person. "Restart to update" (the window:
@@ -39,6 +42,8 @@ pub type Restarter = Box<dyn Fn(&Path, &Path) + Send + Sync>;
 pub(super) struct UpdateRuntime {
     /// The install this app runs from; `None` for a copy the setup did not install.
     install: Option<PathBuf>,
+    /// Its install record: the channel the setup chose, or none chosen.
+    record: Option<InstallRecord>,
     /// Wakes the updates thread to look now.
     wake: Option<mpsc::Sender<()>>,
     restarter: Option<Restarter>,
@@ -56,6 +61,17 @@ struct Ready {
     /// person.
     #[serde(default)]
     started: bool,
+    /// Older than the build that downloaded it, on purpose: the latest stable put in place of a newer nightly, or the good
+    /// build that replaces a withdrawn one (`orbiters_update::channels`). Notes from before say no.
+    #[serde(default)]
+    older: bool,
+}
+
+/// Whether `ready` is still to be installed over this build: newer, or an older one chosen on purpose that is not this
+/// very version.
+fn wanted(ready: &Ready) -> bool {
+    let current = orbiters_core::app_version();
+    orbiters_update::is_newer(&ready.version, current) || (ready.older && ready.version != current)
 }
 
 fn read_ready() -> Option<Ready> {
@@ -104,7 +120,7 @@ fn tidy(keep: Option<&str>) {
 pub fn pending_setup() -> Option<(PathBuf, PathBuf)> {
     let (dir, _) = InstallRecord::of_this_program()?;
     let ready = read_ready()?;
-    if ready.started || !orbiters_update::is_newer(&ready.version, orbiters_core::app_version()) {
+    if ready.started || !wanted(&ready) {
         return None;
     }
     let setup = orbiters_update::setup_file(&ready.version);
@@ -142,6 +158,26 @@ pub fn start_setup(setup: &Path, dir: &Path, hidden: bool) -> std::io::Result<()
     crate::linux::update::start(setup, dir, hidden)
 }
 
+/// The channel the person chose: in Settings (a channel there is), else in the setup; `None`: none chosen, the feed's
+/// default is followed.
+fn chosen_channel(in_settings: Option<&str>, record: &InstallRecord) -> Option<String> {
+    match in_settings {
+        Some(channel) if orbiters_update::channels::is_channel(channel) => Some(channel.to_string()),
+        _ if record.channel_chosen && orbiters_update::channels::is_channel(&record.channel) => Some(record.channel.clone()),
+        _ => None,
+    }
+}
+
+/// Before an older build replaces this one: the settings file copied beside it (`settings.json.before-<version>`), since
+/// the older build drops, when it saves them, what it does not know. Copied again each time.
+fn keep_settings_before(version: &str) {
+    let Some(file) = orbiters_update::app_settings_file() else { return };
+    let copy = file.with_file_name(format!("settings.json.before-{version}"));
+    if let Err(e) = std::fs::copy(&file, &copy) {
+        log_warn!("updates: {} could not be kept: {e}", copy.display(), e = e);
+    }
+}
+
 impl Controller {
     /// Starts looking for updates, for an app the setup installed.
     pub(super) fn start_updates(self: &Shared) {
@@ -155,17 +191,21 @@ impl Controller {
         }
         // An update that installed (this app is its version or newer) leaves its setup behind.
         match read_ready() {
-            Some(ready) if orbiters_update::is_newer(&ready.version, orbiters_core::app_version()) => {}
+            Some(ready) if wanted(&ready) => {}
             _ => tidy(None),
         }
+        let chosen = chosen_channel(self.view().settings.update_channel.as_deref(), &record);
         self.update(|s| {
             s.update.enabled = true;
-            s.update.channel = record.channel.clone();
+            // Until the feed's policy is read: the choice, else the built-in default.
+            s.update.channel = chosen.clone().unwrap_or_else(|| orbiters_update::channels::DEFAULT_CHANNEL.into());
+            s.update.chosen = chosen.is_some();
         });
         let (tx, rx) = mpsc::channel();
         {
             let mut u = self.updates.locked();
             u.install = Some(dir);
+            u.record = Some(record);
             u.wake = Some(tx);
         }
         let c = self.clone();
@@ -217,32 +257,77 @@ impl Controller {
             UpdateAction::CancelRestart => {
                 self.update_if(|s| std::mem::replace(&mut s.update.restart_when_idle, false));
             }
+            UpdateAction::InstallStable => {
+                let c = self.clone();
+                let _ = std::thread::Builder::new().name("updates-stable".into()).spawn(move || c.install_stable());
+            }
         }
     }
 
-    /// Asks the channel's release; downloads its setup when it is newer.
-    fn look_for_update(self: &Shared) {
+    /// "Install Stable now": the latest stable release, downloaded to replace this newer build, once the downgrade rule
+    /// allows it; the settings are copied aside first (an older build drops what it does not know when it saves them).
+    fn install_stable(self: &Shared) {
         let Some(key) = orbiters_update::public_key() else { return };
-        let (channel, ready) = {
-            let s = self.snapshot.locked();
-            (s.update.channel.clone(), matches!(s.update.state, UpdateState::Ready { .. }))
-        };
-        if !ready {
-            self.update(|s| s.update.state = UpdateState::Checking);
-        }
-        let release = match orbiters_update::net::fetch_release(&channel, &key) {
-            Ok(release) => release,
-            // Nothing out on this channel yet: this app is the newest there is.
-            Err(e) if orbiters_update::net::none_published(&e) => {
-                let checked = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
-                self.update(|s| {
-                    s.update.checked = Some(checked);
-                    s.update.state = UpdateState::Idle;
-                });
+        let release = match orbiters_update::net::fetch_release(orbiters_update::STABLE, &key) {
+            Ok(release) if orbiters_update::channels::is_stable_version(&release.version) => release,
+            Ok(release) => {
+                log_warn!("updates: stable.json names {version}, not a stable version", version = release.version);
                 return;
             }
             Err(e) => {
-                log_warn!("updates: {e:#}", e = e);
+                let message = tr!("Orbiters could not be asked for updates ({error}).", error = format!("{e:#}"));
+                self.update(|s| s.update.state = UpdateState::Failed { message });
+                return;
+            }
+        };
+        if let Err(why) = orbiters_update::channels::downgrade(&release, orbiters_update::channels::DATA_FORMAT) {
+            self.notify(NoticeKind::Warning, why.clone());
+            self.update(|s| s.update.stable_refused = Some(why));
+            return;
+        }
+        keep_settings_before(&release.version);
+        self.download_update(release, true);
+    }
+
+    /// Asks the feed's policy and the releases of the channel this install follows; downloads the one [`choose`] picks:
+    /// a newer one, or the good build that replaces this one when it was withdrawn.
+    ///
+    /// [`choose`]: orbiters_update::channels::choose
+    fn look_for_update(self: &Shared) {
+        use orbiters_update::channels::{self, Choice};
+        let Some(key) = orbiters_update::public_key() else { return };
+        let ready = matches!(self.snapshot.locked().update.state, UpdateState::Ready { .. });
+        if !ready {
+            self.update(|s| s.update.state = UpdateState::Checking);
+        }
+        // The default of installs that chose none, and the withdrawn versions: a feed that cannot be read gives the
+        // built-in default and withdraws nothing (it never stops the updates themselves).
+        let policy = orbiters_update::net::fetch_policy(&key).unwrap_or_else(|e| {
+            log_warn!("updates: the channel policy: {e:#}", e = e);
+            channels::Policy::fallback()
+        });
+        let record = self.updates.locked().record.clone();
+        let chosen = record.as_ref().and_then(|r| chosen_channel(self.view().settings.update_channel.as_deref(), r));
+        let channel = chosen.clone().unwrap_or_else(|| policy.default_channel.clone());
+        self.update(|s| {
+            s.update.channel = channel.clone();
+            s.update.chosen = chosen.is_some();
+        });
+        let mut offered = Vec::new();
+        let mut failure = None;
+        for file in channels::feeds_of(&channel) {
+            match orbiters_update::net::fetch_release(file, &key) {
+                Ok(release) => offered.push(release),
+                // Nothing out on this channel yet.
+                Err(e) if orbiters_update::net::none_published(&e) => {}
+                Err(e) => {
+                    log_warn!("updates: {file}: {e:#}", file = file, e = e);
+                    failure.get_or_insert(e);
+                }
+            }
+        }
+        if offered.is_empty() {
+            if let Some(e) = failure {
                 if !ready {
                     let error = format!("{e:#}");
                     let message = if orbiters_update::development() {
@@ -254,23 +339,46 @@ impl Controller {
                 }
                 return;
             }
-        };
-        let checked = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
-        self.update(|s| s.update.checked = Some(checked));
-        if !orbiters_update::is_newer(&release.version, orbiters_core::app_version()) {
-            self.update(|s| s.update.state = UpdateState::Idle);
-            tidy(None);
-            return;
         }
+        let checked = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
+        let current = orbiters_core::app_version();
+        // On stable with a newer (nightly) build: the latest stable, for "Install Stable now", and why not when it cannot.
+        let behind = offered.iter().find(|r| r.channel == orbiters_update::STABLE && channel == orbiters_update::STABLE && orbiters_update::is_newer(current, &r.version)).cloned();
+        self.update(|s| {
+            s.update.checked = Some(checked);
+            s.update.stable_behind = behind.as_ref().map(|r| r.version.clone());
+            s.update.stable_refused = behind.as_ref().and_then(|r| channels::downgrade(r, channels::DATA_FORMAT).err());
+        });
+        let (release, older) = match channels::choose(&channel, current, channels::DATA_FORMAT, &offered, &policy) {
+            Choice::Update(release) => (release, false),
+            Choice::Rollback(release) => {
+                orbiters_core::diagnostics::event("update check: this version was withdrawn, going back", &[orbiters_core::diagnostics::Fact::version("version", &release.version)]); // i18n: not shown (a diagnostics event)
+                keep_settings_before(&release.version);
+                (release, true)
+            }
+            Choice::RollbackRefused(_, why) => {
+                self.update(|s| s.update.state = UpdateState::Failed { message: tr!("This version was taken back because of a problem. {why}", why = why) });
+                return;
+            }
+            Choice::Stay => {
+                // A setup chosen on purpose (Install Stable now) stays ready; anything else of before goes.
+                let kept_older = channel == orbiters_update::STABLE && matches!(&self.view().update.state, UpdateState::Ready { older: true, .. });
+                if !kept_older {
+                    self.update(|s| s.update.state = UpdateState::Idle);
+                    tidy(None);
+                }
+                return;
+            }
+        };
         let same = matches!(&self.view().update.state, UpdateState::Ready { version, .. } if *version == release.version);
         if !same {
             orbiters_core::diagnostics::event("update check: a newer version found, downloading", &[orbiters_core::diagnostics::Fact::version("version", &release.version)]); // i18n: not shown (a diagnostics event)
-            self.download_update(release);
+            self.download_update(release, older);
         }
     }
 
     /// Downloads a release's setup (going on from an earlier try), notes it, and tells the person it is ready.
-    fn download_update(self: &Shared, release: Release) {
+    fn download_update(self: &Shared, release: Release, older: bool) {
         let version = release.version.clone();
         let setup = orbiters_update::setup_file(&version);
         let ready = Ready {
@@ -279,6 +387,7 @@ impl Controller {
             size: release.installer.size,
             notes: release.notes.clone(),
             started: false,
+            older,
         };
         let noted = same_note(read_ready(), &ready);
         if !verified(&setup, &ready) {
@@ -323,7 +432,7 @@ impl Controller {
         }
         tidy(Some(&version));
         orbiters_core::diagnostics::event("update: downloaded and ready", &[orbiters_core::diagnostics::Fact::version("version", &version)]); // i18n: not shown (a diagnostics event)
-        self.update(|s| s.update.state = UpdateState::Ready { version: version.clone(), notes: release.notes.clone() });
+        self.update(|s| s.update.state = UpdateState::Ready { version: version.clone(), notes: release.notes.clone(), older });
         self.notify(NoticeKind::Info, tr!("Orbiters - N4N0 {version} is ready: restart it to update (Settings, About).", version = version));
     }
 
@@ -389,7 +498,7 @@ mod tests {
     /// Verifier (CORE-C6): a note of the same version whose size differs is not the note of this download.
     #[test]
     fn a_stale_note_of_the_same_version_is_not_reused() {
-        let ready = Ready { version: "0.3.6-dev.20".into(), sha256: "ab".repeat(32), size: 1000, notes: String::new(), started: false };
+        let ready = Ready { version: "0.3.6-dev.20".into(), sha256: "ab".repeat(32), size: 1000, notes: String::new(), started: false, older: false };
         assert_eq!(same_note(Some(Ready { started: true, ..ready.clone() }), &ready).map(|r| r.started), Some(true), "the same: kept, started too");
         assert!(same_note(Some(Ready { size: 999, ..ready.clone() }), &ready).is_none(), "another size: written again");
         assert!(same_note(Some(Ready { sha256: "cd".repeat(32), ..ready.clone() }), &ready).is_none());
@@ -402,7 +511,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let setup = dir.join("OrbitersSetup-9.9.9.exe");
         std::fs::write(&setup, b"setup").unwrap();
-        let ready = Ready { version: "9.9.9".into(), sha256: orbiters_update::sha256_file(&setup).unwrap(), size: 5, notes: String::new(), started: false };
+        let ready = Ready { version: "9.9.9".into(), sha256: orbiters_update::sha256_file(&setup).unwrap(), size: 5, notes: String::new(), started: false, older: false };
         assert!(verified(&setup, &ready));
         assert!(!verified(&setup, &Ready { size: 6, ..ready.clone() }), "another size");
         assert!(!verified(&setup, &Ready { sha256: "0".repeat(64), ..ready.clone() }), "another file");

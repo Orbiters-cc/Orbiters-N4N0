@@ -60,11 +60,13 @@ pub struct Args {
     pub recover: bool,
     /// The uninstall was started from the app's Settings (which offered to sign out first).
     pub from_app: bool,
+    /// `--channel nightly|stable`: the update channel, chosen (a silent install's; the window has its own choice).
+    pub channel: Option<String>,
 }
 
 impl Args {
     fn parse(args: impl IntoIterator<Item = String>) -> Self {
-        let mut parsed = Args { mode: Mode::Install, silent: false, dir: None, relaunch: false, hidden: false, relocated: false, retry: false, recover: false, from_app: false };
+        let mut parsed = Args { mode: Mode::Install, silent: false, dir: None, relaunch: false, hidden: false, relocated: false, retry: false, recover: false, from_app: false, channel: None };
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -78,6 +80,7 @@ impl Args {
                 "--retry" => parsed.retry = true,
                 "--recover" => parsed.recover = true,
                 "--dir" => parsed.dir = args.next().map(PathBuf::from),
+                "--channel" => parsed.channel = args.next().filter(|c| orbiters_update::channels::is_channel(c)),
                 _ => {}
             }
         }
@@ -386,13 +389,15 @@ fn run_task(args: &Args, payload: Option<&'static [u8]>, progress: &install::Pro
     let result = match args.mode {
         Mode::Install => {
             let bytes = payload.with_context(|| tr("This setup holds no programs to install."))?;
-            let options = install::Options {
-                dir: target_dir(args),
-                desktop_shortcut: true,
-                start_with_windows: false,
-                start_with_steamvr: false,
-                channel: orbiters_update::STABLE.into(),
+            let dir = target_dir(args);
+            // `--channel` is a choice; without it, an install there keeps its channel, and a new one follows the default.
+            let existing = orbiters_update::InstallRecord::read(&dir);
+            let (channel, channel_chosen) = match (&args.channel, &existing) {
+                (Some(channel), _) => (channel.clone(), true),
+                (None, Some(record)) => (record.channel.clone(), record.channel_chosen),
+                (None, None) => (orbiters_update::channels::DEFAULT_CHANNEL.into(), false),
             };
+            let options = install::Options { dir, desktop_shortcut: true, start_with_windows: false, start_with_steamvr: false, channel, channel_chosen };
             let fresh = orbiters_update::InstallRecord::load(&options.dir)
                 .map_err(|e| swap::unreadable(&options.dir.join(orbiters_update::RECORD_FILE), e))?
                 .is_none();
@@ -501,6 +506,27 @@ fn fallback(args: &Args, payload: Option<&'static [u8]>) -> i32 {
 mod tests {
     use super::*;
 
+    /// The real archive, through the real reader: what the setup installs is what was appended.
+    #[cfg(windows)]
+    #[test]
+    fn the_appended_archive_reads_as_the_payload() {
+        let bytes = crate::install::tests::one_program("9.8.7", "a program");
+        let mut program = vec![0u8; 0x600];
+        program[..2].copy_from_slice(b"MZ");
+        program[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        program[0x80..0x84].copy_from_slice(b"PE\0\0");
+        program[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+        program[0x94..0x96].copy_from_slice(&240u16.to_le_bytes());
+        program[0x98..0x9a].copy_from_slice(&0x20bu16.to_le_bytes());
+        let table = 0x98 + 240;
+        program[table + 16..table + 20].copy_from_slice(&0x200u32.to_le_bytes());
+        program[table + 20..table + 24].copy_from_slice(&0x400u32.to_le_bytes());
+        let file = overlay::appended(&program, &bytes);
+        let (start, len) = overlay::locate(&mut std::io::Cursor::new(&file)).unwrap().unwrap();
+        let index = orbiters_update::payload::read_index(&file[start as usize..(start + len) as usize]).unwrap();
+        assert_eq!(index.version, "9.8.7");
+    }
+
     /// The retry a waiting automatic update schedules is the same update, silent, with what it was asked for.
     #[cfg(windows)]
     #[test]
@@ -520,6 +546,25 @@ mod tests {
         assert!(!retry_is_due(Some("0.3.6-dev.24"), Some("0.3.6-dev.30")));
         assert!(!retry_is_due(Some("0.3.6-dev.26"), None), "nothing installed: no retry");
         assert!(!retry_is_due(None, Some("0.3.6")));
+    }
+
+    /// The update channel (CHANNELS.md): `--channel` is a choice; the window preselects the install's choice, else the
+    /// default (nightly, for now), and an install that never chose stays unchosen.
+    #[test]
+    fn the_channel_is_chosen_or_follows_the_default() {
+        assert_eq!(Args::parse(["--silent", "--channel", "stable"].map(String::from)).channel.as_deref(), Some("stable"));
+        assert_eq!(Args::parse(["--silent", "--channel", "nightly"].map(String::from)).channel.as_deref(), Some("nightly"));
+        assert_eq!(Args::parse(["--silent", "--channel", "beta"].map(String::from)).channel, None, "no such channel: the default");
+        assert_eq!(Args::parse(["--silent"].map(String::from)).channel, None);
+        let record = |channel: &str, chosen: bool| orbiters_update::InstallRecord { channel: channel.into(), channel_chosen: chosen, ..crate::install::tests::record(&[]) };
+        assert_eq!(ui::initial_channel(None), orbiters_update::channels::DEFAULT_CHANNEL);
+        assert_eq!(ui::initial_channel(Some(&record("stable", false))), orbiters_update::channels::DEFAULT_CHANNEL, "an install from before the channels");
+        assert_eq!(ui::initial_channel(Some(&record("stable", true))), "stable");
+        assert_eq!(ui::initial_channel(Some(&record("nightly", true))), "nightly");
+        // The feed policy's default replaces the preselection only while nothing was chosen, here or before.
+        assert!(ui::follows_default(false, None) && ui::follows_default(false, Some(&record("stable", false))));
+        assert!(!ui::follows_default(true, None), "picked on the welcome page");
+        assert!(!ui::follows_default(false, Some(&record("stable", true))), "chosen by the install there");
     }
 
     #[test]

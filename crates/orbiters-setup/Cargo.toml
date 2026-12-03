@@ -11,7 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 orbiters-i18n = { workspace = true }
-orbiters-update = { workspace = true, features = ["payload"] }
+# net: the feed's channel policy, whose default channel the welcome page preselects (CHANNELS.md, batch 1203).
+orbiters-update = { workspace = true, features = ["payload", "net"] }
 # SteamVR's start of the app (its application manifest), set while SteamVR runs.
 orbiters-openvr = { workspace = true }
 # Tracking smoothing's SteamVR driver, which the app registers: an uninstall takes it out of SteamVR's list.

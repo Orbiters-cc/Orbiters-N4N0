@@ -148,7 +148,34 @@ impl Source {
     pub fn on_main(&self) -> anyhow::Result<()> {
         self.fetch()?;
         let on = Command::new("git").current_dir(&self.root).args(["merge-base", "--is-ancestor", &self.commit, "origin/main"]).status()?.success();
-        anyhow::ensure!(on, "the stable channel is released from main, and origin/main does not have {}: push it first", self.short());
+        if on {
+            return Ok(());
+        }
+        // A promoted nightly (`cargo xtask promote`): the nightly's tagged commit on main, with only the version changed.
+        let promoted = self.promotes_a_nightly();
+        anyhow::ensure!(
+            promoted.is_ok(),
+            "the stable channel is released from main (or from a nightly's commit with only the version changed), and origin/main does not have {}: push it first ({:#})",
+            self.short(),
+            promoted.err().unwrap_or_else(|| anyhow::anyhow!("?"))
+        );
+        Ok(())
+    }
+
+    /// The commit's parent is a nightly build's commit (tagged `desktop-v<X.Y.Z-nightly.N>`) that origin/main has, and the
+    /// commit changes only the version's files: the stable release of that nightly's code.
+    fn promotes_a_nightly(&self) -> anyhow::Result<()> {
+        let parent = self.git(&["rev-parse", &format!("{}^", self.commit)])?.trim().to_string();
+        let tags = self.git(&["tag", "--points-at", &parent, "desktop-v*"])?;
+        anyhow::ensure!(
+            tags.lines().any(|t| orbiters_update::channels::is_nightly_version(t.trim().trim_start_matches("desktop-v"))),
+            "its parent is no nightly build's tagged commit"
+        );
+        let on = Command::new("git").current_dir(&self.root).args(["merge-base", "--is-ancestor", &parent, "origin/main"]).status()?.success();
+        anyhow::ensure!(on, "its parent, the nightly's commit, is not on origin/main");
+        let changed = self.git(&["diff", "--name-only", &parent, &self.commit])?;
+        let others: Vec<&str> = changed.lines().map(str::trim).filter(|f| !f.is_empty() && ![".cargo/config.toml", "Cargo.toml", "Cargo.lock"].contains(f)).collect();
+        anyhow::ensure!(others.is_empty(), "it changes more than the version: {others:?}");
         Ok(())
     }
 

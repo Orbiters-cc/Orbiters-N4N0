@@ -10570,6 +10570,7 @@ dependencies = [
  "serde_json",
  "time",
  "winresource",
+ "zstd",
 ]
 
 [[package]]

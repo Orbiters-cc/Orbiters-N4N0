@@ -678,7 +678,7 @@ fn friends_digest(hashes: &[String]) -> u64 {
 /// Orbiters refused: this VRChat account is not the member's verified link (403 `{"code": "not_linked"}` on calls; a
 /// 403 without a code, as a server from before codes answered, counts too). Another 403 (a firewall page, a feature
 /// refused) is not "link your VRChat account".
-fn not_linked(e: &anyhow::Error) -> bool {
+pub(super) fn not_linked(e: &anyhow::Error) -> bool {
     refused_as(e, 403, "not_linked")
 }
 

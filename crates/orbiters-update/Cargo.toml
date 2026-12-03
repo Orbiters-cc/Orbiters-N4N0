@@ -12,6 +12,9 @@ signing = ["dep:ring", "dep:base64"]
 net = ["signing", "dep:ureq"]
 # The programs inside the installer: read by the setup, written by `cargo xtask`.
 payload = ["dep:zstd", "dep:tar"]
+# Packing on every core (`cargo xtask`): the same zstd frame, which any reader unpacks, made by several of zstd's workers.
+# Only xtask asks for it, so the setup and the app link the single-threaded zstd they always did.
+payload-mt = ["payload", "zstd/zstdmt"]
 
 [dependencies]
 orbiters-version = { workspace = true }

@@ -17,13 +17,23 @@
 use crate::backend::Ctl;
 use crate::state::Snapshot;
 use egui::{pos2, vec2, Id, Rect, Sense, Ui};
-use orbiters_i18n::tr;
+use orbiters_i18n::{mark, tr};
 use orbiters_ui::dialog::{self, Dialog, Part};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+/// The row in Settings, About, as the settings' registry names it (`app.uninstall`): Windows' uninstaller, a Mac's data.
+pub const TITLE: &str = if cfg!(target_os = "macos") { mark("Remove Orbiters - N4N0") } else { mark("Uninstall Orbiters - N4N0") };
+pub const ABOUT: &str = if cfg!(target_os = "macos") {
+    mark("Drag Orbiters - N4N0 from Applications to the Trash. This removes what it keeps elsewhere: its login item, settings, caches and downloads.")
+} else {
+    mark("Removes the program, its shortcuts and its starts with Windows and SteamVR. You choose what else goes: settings, caches, speech models, your captures.")
+};
+/// Its button (a control of Settings is known by its label).
+pub const BUTTON: &str = if cfg!(target_os = "macos") { mark("Remove its data…") } else { mark("Uninstall…") };
 
 /// How long the sign-outs get before the uninstaller starts anyway (they are an offer, never a condition).
 const SIGN_OUT_PATIENCE: Duration = Duration::from_secs(20);
@@ -108,12 +118,12 @@ pub fn row(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, offer: &mut Option<Offer>) {
         // Tests and the screenshots show the row of an installed app.
         let installed = cfg!(test) || crate::harness::screenshot_library().is_some() || uninstaller().is_some();
         let note = if installed {
-            tr("Removes the program, its shortcuts and its starts with Windows and SteamVR. You choose what else goes: settings, caches, speech models, your captures.")
+            tr(ABOUT)
         } else {
             tr("This copy was not installed by Orbiters - N4N0's setup: there is nothing to uninstall.")
         };
-        widgets::field(ui, tr("Uninstall Orbiters - N4N0"), Some(note), 160.0, |ui| {
-            let b = Button::new(tr("Uninstall…")).icon(icons::TRASH).variant(Variant::Secondary).size(Size::Sm).id_salt("uninstall-offer").enabled(installed);
+        widgets::field(ui, tr(TITLE), Some(note), 160.0, |ui| {
+            let b = Button::new(tr(BUTTON)).icon(icons::TRASH).variant(Variant::Secondary).size(Size::Sm).id_salt("uninstall-offer").enabled(installed);
             let resp = b.show(ui);
             if resp.clicked() {
                 *offer = Some(Offer::new(resp.rect, snap));
@@ -122,8 +132,8 @@ pub fn row(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, offer: &mut Option<Offer>) {
     }
     #[cfg(target_os = "macos")]
     {
-        widgets::field(ui, tr("Remove Orbiters - N4N0"), Some(tr("Drag Orbiters - N4N0 from Applications to the Trash. This removes what it keeps elsewhere: its login item, settings, caches and downloads.")), 160.0, |ui| {
-            let resp = Button::new(tr("Remove its data…")).icon(icons::TRASH).variant(Variant::Secondary).size(Size::Sm).id_salt("uninstall-offer").show(ui);
+        widgets::field(ui, tr(TITLE), Some(tr(ABOUT)), 160.0, |ui| {
+            let resp = Button::new(tr(BUTTON)).icon(icons::TRASH).variant(Variant::Secondary).size(Size::Sm).id_salt("uninstall-offer").show(ui);
             if resp.clicked() {
                 *offer = Some(Offer::new(resp.rect, snap));
             }

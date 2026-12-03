@@ -783,6 +783,7 @@ impl Service {
             ToService::VrchatCache { ask } => ctl.vrchat_cache(ask),
             ToService::VrchatStatus { force } => ctl.vrchat_status_refresh(force),
             ToService::WatchFootprint => ctl.watch_footprint(),
+            ToService::WatchTranslation => ctl.watch_translation(),
             ToService::QuickClean { ask } => ctl.quick_clean(ask),
             ToService::VrchatLink { ask } => ctl.vrchat_link(ask),
             ToService::MovePictures { destination } => ctl.move_pictures(destination),

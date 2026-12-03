@@ -43,7 +43,7 @@ use mic_sheet::{draw_mics, mic_items};
 mod tracking_sheet;
 pub use tracking_sheet::{smoothing_at, Smoothed};
 mod translate_sheet;
-pub use translate_sheet::{orbiters_notice_both, small_model_advice, status_words, target_after, target_name, TranslateFacts, TranslatePick, TARGETS};
+pub use translate_sheet::{memory_line, on_button, orbiters_notice_both, small_model_advice, status_words, target_after, target_name, watch as watch_translation, OnButton, OnTone, TranslateFacts, TranslatePick, TARGETS};
 use translate_sheet::{draw_target, draw_translate, translate_caption, translate_items};
 use tracking_sheet::{draw_smoothing_bar, draw_tracking, tracking_caption, tracking_items};
 use settings_sheet::{draw_settings, draw_stepper_name, hue_color, language_name, settings_items, settings_caption, sound_name};
@@ -1256,6 +1256,8 @@ pub enum Look {
     PageSizeName,
     /// The language Translation writes in.
     TranslateTarget,
+    /// Translation's On, saying how starting goes on itself (batch 1203).
+    TranslateOn,
     /// A colour to choose, one of [`SWATCHES`], and the bar of all of them.
     Swatch(usize),
     HueBar,
@@ -5092,6 +5094,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::LanguageName => draw_stepper_name(p, rect, icons::GLOBE, &language_name(facts)),
         Look::PageSizeName => draw_stepper_name(p, rect, icons::ARROWS_OUT, &format!("{:.0} %", facts.orbit.page_size(facts.desktop) * 100.0)), // i18n: not shown (a number)
         Look::TranslateTarget => draw_target(p, rect, facts),
+        Look::TranslateOn => translate_sheet::draw_on(p, rect, facts, hovered, pressed),
         Look::Swatch(i) => {
             COLOURS.with(|l| l.borrow_mut().push(rect));
             let [red, green, blue] = SWATCHES[i];

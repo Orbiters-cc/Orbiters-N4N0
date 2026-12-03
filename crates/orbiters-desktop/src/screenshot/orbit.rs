@@ -1699,7 +1699,7 @@ fn translate_scenes(out: &std::path::Path, size: egui::Vec2, idle: &Facts) -> an
     let at = |provider: TranslateProvider, agreed: bool, state: TranslateState, shown: u32| Facts {
         sheet: Some(Sheet::Translate),
         sheet_title: "Translation".into(),
-        translate: panels::TranslateFacts { enabled: true, provider, target: orbiters_i18n::language().tag().into(), keep_english: true, agreed, status: TranslateStatus { state, shown, lines: shown + 1, look_ms: Some(214), ..Default::default() } },
+        translate: panels::TranslateFacts { enabled: true, provider, target: orbiters_i18n::language().tag().into(), keep_english: true, agreed, status: TranslateStatus { state, shown, lines: shown + 1, look_ms: Some(214), ..Default::default() }, usage: Vec::new() },
         ..idle.clone()
     };
     qm_scene("orbit-sheet-translate", out, size, &at(TranslateProvider::ThisComputer, false, TranslateState::Looking, 3), None, Some(Sheet::Translate))?;
@@ -1712,6 +1712,48 @@ fn translate_scenes(out: &std::path::Path, size: egui::Vec2, idle: &Facts) -> an
     small.translate.status.waited_s = Some(4);
     qm_scene("orbit-translate-small-model", out, size, &small, None, Some(Sheet::Translate))?;
     qm_scene("orbit-translate-waking", out, size, &at(TranslateProvider::ThisComputer, false, TranslateState::Waking, 0), None, Some(Sheet::Translate))?;
+    // Batch 1203: each stage of starting on the On button, the model's memory line, and what stops it. Sample figures.
+    let model = |held: crate::state::ModelHeld| Some(crate::state::TranslateModel { role: "overlay".into(), before_mb: Some(212.0), held });
+    let usage = |mb: f32, cpu: f32| vec![crate::state::ProcessUsage { name: "SteamVR overlay".into(), role: "overlay".into(), memory_mb: mb, cpu_percent: cpu, part: true, gpu_percent: Some(3.0), ..Default::default() }];
+    let stage = |name: &str, state: TranslateState, change: &dyn Fn(&mut Facts)| -> anyhow::Result<()> {
+        let mut f = at(TranslateProvider::ThisComputer, false, state, 0);
+        f.translate.status.lines = 0;
+        f.translate.usage = usage(224.0, 2.0);
+        change(&mut f);
+        qm_scene(name, out, size, &f, None, Some(Sheet::Translate))
+    };
+    stage("orbit-translate-stage-starting", TranslateState::Starting, &|_| {})?;
+    stage("orbit-translate-stage-download", TranslateState::DownloadingTranslator { done: 215_000_000, total: 632_000_000 }, &|f| f.translate.status.state_s = 41)?;
+    stage("orbit-translate-stage-loading", TranslateState::LoadingTranslator, &|f| {
+        f.translate.status.state_s = 2;
+        f.translate.status.model = model(crate::state::ModelHeld::Loading);
+        f.translate.usage = usage(690.0, 160.0);
+    })?;
+    stage("orbit-translate-stage-reading", TranslateState::Looking, &|f| f.translate.status.model = model(crate::state::ModelHeld::InMemory))?;
+    stage("orbit-translate-stage-no-text", TranslateState::Looking, &|f| {
+        f.translate.status.looks = 9;
+        f.translate.status.model = model(crate::state::ModelHeld::InMemory);
+        f.translate.usage = usage(1171.0, 12.0);
+    })?;
+    stage("orbit-translate-stage-on", TranslateState::Translating(2), &|f| {
+        f.translate.status.looks = 14;
+        f.translate.status.lines = 5;
+        f.translate.status.first_line = Some("Bienvenue au club".into());
+        f.translate.status.model = model(crate::state::ModelHeld::InMemory);
+        f.translate.usage = usage(2190.0, 96.0);
+    })?;
+    stage("orbit-translate-stage-no-memory", TranslateState::NoMemory { free_mb: 900, needs_mb: crate::overlay::translate::BUILTIN_NEEDS_MB }, &|_| {})?;
+    stage("orbit-translate-stage-download-failed", TranslateState::Problem { key: "The built-in translator could not be downloaded.".into(), detail: Some("connection reset".into()) }, &|_| {})?; // i18n: not shown (a scene's sample)
+    stage("orbit-translate-stage-no-vrchat", TranslateState::NoVrchat, &|f| f.desktop = true)?;
+    stage("orbit-translate-stage-off", TranslateState::Off, &|f| {
+        f.translate.enabled = false;
+        f.translate.status.model = model(crate::state::ModelHeld::Released);
+    })?;
+    stage("orbit-translate-stage-orbiters", TranslateState::Looking, &|f| {
+        f.translate.provider = TranslateProvider::Orbiters;
+        f.translate.agreed = true;
+        f.translate.status.looks = 3;
+    })?;
     Ok(())
 }
 
@@ -2212,7 +2254,7 @@ fn r15_more(out: &Path, client: Vec2, ground: &image::RgbaImage, idle: &Facts) -
         sheet: Some(Sheet::Translate),
         sheet_title: "Translation".into(),
         beside_wing: true,
-        translate: TranslateFacts { enabled: true, provider: orbiters_core::settings::TranslateProvider::Orbiters, target: "en".into(), keep_english: true, agreed: false, status },
+        translate: TranslateFacts { enabled: true, provider: orbiters_core::settings::TranslateProvider::Orbiters, target: "en".into(), keep_english: true, agreed: false, status, usage: Vec::new() },
         ..idle.clone()
     };
     over_the_game("r15-translate-sheet", out, client, ground, &translate, |px| Ok(sheet_picture(Sheet::Translate, &translate, px)))?;

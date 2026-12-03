@@ -211,6 +211,8 @@ pub trait Backend: Send + Sync {
     fn vrchat_status(&self, _force: bool) {}
     /// A footprint panel shows: the GPU is measured while this keeps coming (controller/n4n0.rs).
     fn watch_footprint(&self) {}
+    /// The Translation page shows: the processes are measured every second while this keeps coming (controller/n4n0.rs).
+    fn watch_translation(&self) {}
     /// Quick clean: measured, cleaned at the second press, a capture kept (Home, All tools: controller/quick_clean.rs).
     fn quick_clean(&self, _ask: crate::parts::quick_clean::Ask) {}
     /// Linking VRChat accounts: Yes, Not now, Don't ask again, Confirm, Unlink, Primary (controller/vrchat_link.rs).
@@ -557,6 +559,9 @@ impl Backend for Remote {
     fn watch_footprint(&self) {
         self.0.send(&ToService::WatchFootprint);
     }
+    fn watch_translation(&self) {
+        self.0.send(&ToService::WatchTranslation);
+    }
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.0.send(&ToService::QuickClean { ask });
     }
@@ -847,6 +852,9 @@ impl Backend for Local {
     }
     fn watch_footprint(&self) {
         self.ctl.watch_footprint();
+    }
+    fn watch_translation(&self) {
+        self.ctl.watch_translation();
     }
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.ctl.quick_clean(ask);

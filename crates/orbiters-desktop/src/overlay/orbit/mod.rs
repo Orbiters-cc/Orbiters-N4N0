@@ -3098,6 +3098,13 @@ impl Panels {
                 // The desktop reads VRChat's window: its own agreement (verify-r15 B7).
                 agreed: if self.facts.desktop { snap.settings.translate.orbiters_agreed_window } else { snap.settings.translate.orbiters_agreed },
                 status: (*snap.translate).clone(),
+                // While the page shows, its processes are measured every second for the model's memory line (batch 1203).
+                usage: if self.facts.sheet == Some(Sheet::Translate) {
+                    panels::watch_translation(&*self.backend);
+                    (*snap.n4n0.resources).clone()
+                } else {
+                    Vec::new()
+                },
             },
             talk_lines: if self.n4n0_open() {
                 snap.n4n0.lines.iter().map(|l| (l.who == orbiters_n4n0::status::N4n0Who::You, l.text.clone())).collect()

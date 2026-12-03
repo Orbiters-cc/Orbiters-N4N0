@@ -22,5 +22,22 @@
   "Update My Avatar and Toolkit": "Mettre à jour My Avatar et Toolkit",
   "Confirm updating {asset} in Unity": "Confirmer la mise à jour de {asset} dans Unity",
   "Upload the avatar again from the VRChat SDK panel": "Téléverser de nouveau l’avatar depuis le panneau du SDK VRChat",
-  "Look for projects and package updates again": "Chercher de nouveau des projets et des mises à jour de packages"
+  "Look for projects and package updates again": "Chercher de nouveau des projets et des mises à jour de packages",
+  "Unity's question was not answered": "La question d’Unity est restée sans réponse",
+  "Unity's question to update {asset} has not been answered. It may be hidden behind Unity's window, or lost when Unity reloaded its scripts. Ask again, or press Update on {asset} in My Avatar yourself: this page notices it.": "La question d’Unity pour mettre à jour {asset} est restée sans réponse. Elle est peut-être cachée derrière la fenêtre d’Unity, ou perdue quand Unity a rechargé ses scripts. Demande de nouveau, ou appuie toi-même sur Mettre à jour pour {asset} dans My Avatar : cette page le remarque.",
+  "Unity's question to add N4N0 has not been answered. It may be hidden behind Unity's window, or lost when Unity reloaded its scripts. Ask again, or add N4N0 from My Avatar's gallery in Unity yourself: this page notices it.": "La question d’Unity pour ajouter N4N0 est restée sans réponse. Elle est peut-être cachée derrière la fenêtre d’Unity, ou perdue quand Unity a rechargé ses scripts. Demande de nouveau, ou ajoute toi-même N4N0 depuis la galerie de My Avatar dans Unity : cette page le remarque.",
+  "My Avatar asks something in Unity: {question} Answer it on the avatar's My Avatar panel.": "My Avatar demande quelque chose dans Unity : {question} Réponds-y dans le panneau My Avatar de l’avatar.",
+  "{step} This page follows along.": "{step} Cette page suit.",
+  "Unity said yes: My Avatar is working on it. This page follows along.": "Unity a dit oui : My Avatar s’en occupe. Cette page suit.",
+  "My Avatar is updating {asset} in Unity": "My Avatar met à jour {asset} dans Unity",
+  "My Avatar is adding N4N0 in Unity": "My Avatar ajoute N4N0 dans Unity",
+  "Upload the avatar again from the VRChat SDK panel in Unity (VRChat SDK menu, Show Control Panel).": "Téléverse de nouveau l’avatar depuis le panneau du SDK VRChat dans Unity (menu VRChat SDK, Show Control Panel).",
+  "Upload the avatar from the VRChat SDK panel in Unity (VRChat SDK menu, Show Control Panel), then wear it in VRChat to capture.": "Téléverse l’avatar depuis le panneau du SDK VRChat dans Unity (menu VRChat SDK, Show Control Panel), puis porte-le dans VRChat pour capturer.",
+  "The request was taken back": "La demande a été reprise",
+  "Unity will not ask it any more; nothing was changed by it.": "Unity ne la posera plus ; rien n’a été modifié par elle.",
+  "Show Unity": "Afficher Unity",
+  "Ask again": "Demander de nouveau",
+  "Takes the unanswered question back and asks Unity again, in a new window": "Reprend la question sans réponse et la repose à Unity, dans une nouvelle fenêtre",
+  "Taken back: Unity will not ask it.": "Reprise : Unity ne la posera pas.",
+  "Unity already started it: it finishes there, and this page follows along.": "Unity l’a déjà commencée : elle se termine là-bas, et cette page suit."
 }

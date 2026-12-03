@@ -442,7 +442,7 @@ fn old_installs(rest: &[String]) -> anyhow::Result<()> {
         None if flag(rest, "--dev") => config.dev_feed()?.context("this computer has no development feed")?,
         None => anyhow::bail!("old-installs --dev or --to <folder>: production's stable.json is the stable bridge's, never this"),
     };
-    match publish::carry_old_installs(&folder.join(orbiters_update::PLATFORM_FOLDER), &private_key(&config)?)? {
+    match publish::carry_old_installs(&folder, &private_key(&config)?)? {
         Some(note) => println!("{note}"),
         None => println!("Nothing to write in {}: its stable.json names a stable version, or nothing older than its nightly.", folder.display()),
     }

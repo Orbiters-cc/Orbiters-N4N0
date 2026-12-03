@@ -517,6 +517,23 @@ pub fn link(world: &str, instance: &str) -> String {
     format!("vrchat://launch?ref=orbiters.cc&id={world}:{instance}")
 }
 
+/// Whether `name` is an instance's short name as VRChat gives it (`shortName`, else `secureName`: `02u7yz8j`, `7eavhhng`):
+/// letters and digits only, so that nothing of it can become another part of a link or a command line.
+pub fn is_short_name(name: &str) -> bool {
+    (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// [`link`] with the instance's short name (`&shortName=`), as VRChat's website and VRCX write the link of an instance that is
+/// not public (2026-12-02: a running VRChat handed a bare link to a new Friends+ instance made through the API asked VRChat to
+/// create it again, got another one back, logged "Attempted to change instance ID for an existing instance … Bad response data"
+/// and only opened the world's page). A short name outside VRChat's own shape is left out.
+pub fn link_with(world: &str, instance: &str, short: Option<&str>) -> String {
+    match short.filter(|s| is_short_name(s)) {
+        Some(short) => format!("{}&shortName={short}", link(world, instance)),
+        None => link(world, instance),
+    }
+}
+
 /// What follows `steam.exe -applaunch 438100`: the mode, the options, then the destination's link when there is one.
 /// Desktop mode is `--no-vr`; VR mode names nothing (VRChat starts in VR with SteamVR).
 pub fn arguments(mode: LaunchMode, settings: &LaunchSettings, destination: Option<(&str, &str)>) -> Vec<String> {
@@ -590,7 +607,10 @@ pub fn is_public_instance(instance: &str) -> bool {
 
 /// The instance the link in `args` goes to, as [`link`] writes it: its world and its instance.
 pub fn destination_of(args: &[String]) -> Option<(&str, &str)> {
-    args.iter().rev().find_map(|arg| arg.strip_prefix("vrchat://launch?ref=orbiters.cc&id=")?.split_once(':'))
+    args.iter().rev().find_map(|arg| {
+        let (world, rest) = arg.strip_prefix("vrchat://launch?ref=orbiters.cc&id=")?.split_once(':')?;
+        Some((world, rest.split('&').next().unwrap_or(rest)))
+    })
 }
 
 /// Where a destination would go, for [`way`].
@@ -819,6 +839,21 @@ mod tests {
         assert_eq!(desktop_window(Some(tiny), Some(tiny)), ["-screen-width", "1280", "-screen-height", "720", "-screen-fullscreen", "0"]);
         let maximised = SavedWindow { width: 2560, height: 1369, mode: 2 };
         assert_eq!(desktop_window(Some(tiny), Some(maximised)), ["-screen-width", "2560", "-screen-height", "1369", "-screen-fullscreen", "0"], "a window, not full screen");
+    }
+
+    /// Batch 1202: the link into a running VRChat carries a non-public instance's short name, as VRChat's website and VRCX write
+    /// it; a short name of any other shape is left out; the destination read back from a command line is the instance alone.
+    #[test]
+    fn a_link_carries_the_short_name_when_there_is_one() {
+        let w = "wrld_00000000-0000-4000-8000-0000000000aa";
+        let i = "52503~hidden(usr_00000000-0000-4000-8000-000000000001)~region(eu)";
+        assert_eq!(link_with(w, i, Some("02u7yz8j")), format!("vrchat://launch?ref=orbiters.cc&id={w}:{i}&shortName=02u7yz8j"));
+        assert_eq!(link_with(w, i, None), link(w, i));
+        for bad in ["", "a b", "x&id=wrld_y", "x\"", "x%20", &*"a".repeat(65)] {
+            assert_eq!(link_with(w, i, Some(bad)), link(w, i), "{bad:?}");
+        }
+        let args = vec!["--no-vr".to_string(), link_with(w, i, Some("02u7yz8j"))];
+        assert_eq!(destination_of(&args), Some((w, i)));
     }
 
     #[test]

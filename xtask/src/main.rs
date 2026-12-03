@@ -560,13 +560,21 @@ fn check_dist(version: &str, channel: &str, keep: Option<PathBuf>) -> anyhow::Re
     let setup = target_dir().join("dist").join(version).join(format!("OrbitersSetup-{version}.exe"));
     let bytes = std::fs::read(&setup).with_context(|| setup.display().to_string())?;
     let (at, len) = payload_in(&bytes, version).with_context(|| format!("{} holds no payload of {version}", setup.display()))?;
+    // Without --keep, the programs go to a temp folder that is removed afterwards (247 MB at every release otherwise).
+    let kept = keep.is_some();
     let into = keep.unwrap_or_else(|| std::env::temp_dir().join(format!("orbiters-check-dist-{}", std::process::id())));
     if into.exists() {
         std::fs::remove_dir_all(&into).with_context(|| format!("{} cannot be emptied", into.display()))?;
     }
     let started = std::time::Instant::now();
-    let index = orbiters_update::payload::unpack(&bytes[at..at + len], &into, |_, _, _| {})?;
-    println!("The payload unpacks: {} files, {} MB, each as its index says, in {:.1} s, into {}.", index.files.len(), index.total() >> 20, started.elapsed().as_secs_f64(), into.display());
+    let unpacked = orbiters_update::payload::unpack(&bytes[at..at + len], &into, |_, _, _| {});
+    let seconds = started.elapsed().as_secs_f64();
+    if !kept {
+        let _ = std::fs::remove_dir_all(&into);
+    }
+    let index = unpacked?;
+    let place = if kept { format!("into {}", into.display()) } else { "into a temp folder, removed since".to_string() };
+    println!("The payload unpacks: {} files, {} MB, each as its index says, in {seconds:.1} s, {place}.", index.files.len(), index.total() >> 20);
     Ok(())
 }
 

@@ -883,6 +883,8 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
                     false
                 });
             }
+            // Round 8: the notification sounds.
+            apply |= place(&mut m, c, 4, mark("Sounds"), |ui| super::settings_sounds::card(ui, cx, 4, draft));
         }
         Group::Vr => {
             let mut smoothing_reset = false;

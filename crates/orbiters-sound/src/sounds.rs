@@ -1,8 +1,15 @@
 //! The recipes: React Bits Sound Lab's "Reveal" (logo reveal: a swell into a warm chord) and "Rocker" (a sturdy
 //! two-part click). Values as in React Bits' `reveal.ts` and `rocker.ts`, helpers (`blip`, `knock`, `chord`)
 //! expanded. See NOTICE.md for React Bits' licence.
+//!
+//! Batch 1201 C round 8 (Enzo, 2026-12-03: "add new sounds to improve the feedbacks for the user"), the four
+//! notification sounds he picked in Sound Lab, values as in React Bits' `glide.js`, `clasp.js`, `wink.js` and `notch.js`
+//! (repository DavidHDev/react-bits, `src/sounds/js/`), the last with the controls his link set: [`SENT`] (request or
+//! invite sent: "glide"), [`MESSAGE`] (a message received: "clasp"), [`BOOP`] (a boop received: "wink"), [`OTHER`] (any
+//! other notification: "notch", pitch +6.5, tone −0.1, length 1.26×, space +0.53, variation 100 %, volume −2.5 dB, echo
+//! 180 ms, feedback 11 %, mix 58 %, tone −100 %).
 
-use crate::synth::{Envelope, Filter, FilterKind, Layer, Ramp, Recipe, Reverb, Source, Wave};
+use crate::synth::{render_tuned, Echo, Envelope, Filter, FilterKind, Layer, Ramp, Recipe, Reverb, Sound, Source, Tune, Wave};
 
 const BELL: &[(f64, f64, f64)] = &[(1.0, 1.0, 1.0), (2.0, 0.08, 0.55), (3.0, 0.02, 0.35)];
 const PLAIN: &[(f64, f64, f64)] = &[(1.0, 1.0, 1.0)];
@@ -95,6 +102,143 @@ pub const ROCKER: Recipe = Recipe {
     ],
 };
 
+const fn env(attack: f64, decay: f64, curve: f64) -> Envelope {
+    Envelope { attack, rise: None, decay, curve }
+}
+
+const fn glide(from: f64, to: f64, time: f64, curve: f64) -> Ramp {
+    Ramp::Glide { from, to, time, curve }
+}
+
+const fn tone(freq: Ramp, at: f64, gain_db: f64, env: Envelope) -> Layer {
+    Layer { source: Source::Tone { freq, wave: Wave::Sine, partials: PLAIN }, at, gain_db, env, filters: &[] }
+}
+
+/// React Bits' `knock`: pink noise through a bandpass and a lowpass at 2.6 times it ("punch": no change at the default tune).
+const fn knock(at: f64, gain_db: f64, env: Envelope, filters: &'static [Filter]) -> Layer {
+    Layer { source: Source::PinkNoise, at, gain_db, env, filters }
+}
+
+const fn pass(kind: FilterKind, freq: f64, q: f64) -> Filter {
+    Filter { kind, freq: Ramp::Fixed(freq), q }
+}
+
+/// "glide": a short breath of noise rising through a bandpass, a soft tone gliding up under it.
+pub const GLIDE: Recipe = Recipe {
+    duration: 0.16,
+    seed: 64,
+    loudness_db: -20.0,
+    lowpass: 7000.0,
+    highpass: 200.0,
+    drive: 0.0,
+    reverb: Some(Reverb { mix: 0.06, decay: 0.25, predelay: 0.01, damp: 5000.0 }),
+    layers: &[
+        Layer {
+            source: Source::PinkNoise,
+            at: 0.0,
+            gain_db: 0.0,
+            env: Envelope { attack: 0.04, rise: Some(1.5), decay: 0.08, curve: 4.0 },
+            filters: &[Filter { kind: FilterKind::Bandpass, freq: glide(1000.0, 1800.0, 0.1, 2.0), q: 0.9 }],
+        },
+        tone(glide(600.0, 680.0, 0.03, 3.0), 0.03, -8.0, env(0.004, 0.06, 6.0)),
+    ],
+};
+
+/// "clasp": two small clicks, low then higher, each a falling tone with a tap of noise.
+pub const CLASP: Recipe = Recipe {
+    duration: 0.12,
+    seed: 31,
+    loudness_db: -19.0,
+    lowpass: 7000.0,
+    highpass: 24.0,
+    drive: 0.0,
+    reverb: Some(Reverb { mix: 0.06, decay: 0.22, predelay: 0.01, damp: 5000.0 }),
+    layers: &[
+        tone(glide(500.0, 420.0, 0.012, 3.0), 0.0, 0.0, env(0.0015, 0.028, 6.0)),
+        knock(0.0, -17.0, env(0.001, 0.006, 6.0), &[pass(FilterKind::Bandpass, 1100.0, 0.8), pass(FilterKind::Lowpass, 2860.0, 0.5)]),
+        tone(glide(700.0, 610.0, 0.012, 3.0), 0.045, 0.0, env(0.0015, 0.035, 6.0)),
+        knock(0.045, -19.0, env(0.001, 0.006, 6.0), &[pass(FilterKind::Bandpass, 1450.0, 0.8), pass(FilterKind::Lowpass, 3770.0, 0.5)]),
+    ],
+};
+
+const WINK_BELL: &[(f64, f64, f64)] = &[(1.0, 1.0, 1.0), (2.0, 0.048, 0.55), (3.0, 0.012, 0.35)];
+
+/// "wink": a quick upward chirp and a small bell on top.
+pub const WINK: Recipe = Recipe {
+    duration: 0.2,
+    seed: 234,
+    loudness_db: -20.0,
+    lowpass: 8000.0,
+    highpass: 24.0,
+    drive: 0.0,
+    reverb: Some(Reverb { mix: 0.1, decay: 0.35, predelay: 0.01, damp: 5000.0 }),
+    layers: &[
+        tone(glide(520.0, 1092.0, 0.045, 1.6), 0.0, 0.0, env(0.002, 0.05, 5.0)),
+        Layer {
+            source: Source::Tone { freq: Ramp::Fixed(1760.0), wave: Wave::Sine, partials: WINK_BELL },
+            at: 0.035,
+            gain_db: -10.0,
+            env: env(0.004, 0.12, 6.0),
+            filters: &[],
+        },
+    ],
+};
+
+/// "notch": one short falling tick with a tap of noise and a low body.
+pub const NOTCH: Recipe = Recipe {
+    duration: 0.06,
+    seed: 22,
+    loudness_db: -21.0,
+    lowpass: 7000.0,
+    highpass: 24.0,
+    drive: 0.0,
+    reverb: Some(Reverb { mix: 0.04, decay: 0.14, predelay: 0.01, damp: 5000.0 }),
+    layers: &[
+        tone(glide(920.0, 780.0, 0.006, 3.0), 0.0, 0.0, env(0.0012, 0.022, 6.0)),
+        knock(0.0, -14.0, env(0.0012, 0.006, 6.0), &[pass(FilterKind::Bandpass, 1350.0, 1.0), pass(FilterKind::Lowpass, 3510.0, 0.5)]),
+        tone(glide(380.0, 360.0, 0.025, 3.0), 0.0, -17.0, env(0.0015, 0.02, 6.0)),
+    ],
+};
+
+/// A notification sound: a recipe, the tune it is rendered with, and what Sound Lab does at play (Volume, Variation: a
+/// random detune of up to `variation` × 80 cents each time).
+#[derive(Clone, Copy, Debug)]
+pub struct Notification {
+    pub recipe: &'static Recipe,
+    pub tune: Tune,
+    pub volume_db: f64,
+    pub variation: f64,
+}
+
+impl Notification {
+    /// Rendered once (the volume in it); see [`Notification::played`] for each play.
+    pub fn render(&self, rate: u32) -> Sound {
+        render_tuned(self.recipe, &self.tune, rate).louder(self.volume_db)
+    }
+
+    /// What one play sounds like: `rendered`, detuned by `random` (0 … 1) as Sound Lab's Variation does.
+    pub fn played(&self, rendered: &Sound, random: f64) -> Sound {
+        if self.variation <= 0.0 {
+            return rendered.clone();
+        }
+        rendered.detuned((random.clamp(0.0, 1.0) * 2.0 - 1.0) * self.variation * 80.0)
+    }
+}
+
+/// A request or invite sent: "glide".
+pub const SENT: Notification = Notification { recipe: &GLIDE, tune: Tune::DEFAULT, volume_db: 0.0, variation: 0.0 };
+/// A message received: "clasp".
+pub const MESSAGE: Notification = Notification { recipe: &CLASP, tune: Tune::DEFAULT, volume_db: 0.0, variation: 0.0 };
+/// A boop received: "wink".
+pub const BOOP: Notification = Notification { recipe: &WINK, tune: Tune::DEFAULT, volume_db: 0.0, variation: 0.0 };
+/// Any other notification: "notch" as Enzo tuned it.
+pub const OTHER: Notification = Notification {
+    recipe: &NOTCH,
+    tune: Tune { pitch: 6.5, tone: -0.1, length: 1.26, space: 0.53, echo: Some(Echo { time: 0.18, feedback: 0.11, mix: 0.58, tone: -1.0 }) },
+    volume_db: -2.5,
+    variation: 1.0,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +264,43 @@ mod tests {
         // Stereo comes from the reverb only: the channels differ, but not by much.
         let diff = reveal.frames.iter().map(|f| (f[0] - f[1]).abs()).fold(0f32, f32::max);
         assert!(diff > 1e-4, "{diff}");
+    }
+
+    /// FNV-1a of a sound's samples (the generator example prints it too): what the notification sounds' render must stay (a change is deliberate: update it here).
+    fn fingerprint(s: &crate::synth::Sound) -> u64 {
+        s.frames.iter().flat_map(|f| f.iter()).flat_map(|v| v.to_bits().to_le_bytes()).fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+    }
+
+    /// Batch 1201 C round 8: the four notification sounds render as Sound Lab does (its lengths at 48 kHz, peaks under
+    /// −1 dBFS, not silent), and always the same samples.
+    #[test]
+    fn the_notification_sounds_are_what_they_were() {
+        let all = [("sent", SENT), ("message", MESSAGE), ("boop", BOOP), ("other", OTHER)];
+        let got: Vec<(&str, u64, f64)> = all.iter().map(|(name, n)| {
+            let s = n.render(48_000);
+            let (peak, rms) = stats(&s);
+            assert!(peak <= 0.892 && peak > 0.05 && rms > 0.003, "{name}: peak {peak} rms {rms}");
+            (*name, fingerprint(&s), s.seconds())
+        }).collect();
+        // Sound Lab's own renders (Chromium's Web Audio, 2026-12-03: see docs/notification-sounds.md) last this long.
+        for ((name, _, seconds), expected) in got.iter().zip([0.2790, 0.2886, 0.4043, 0.7569]) {
+            assert!((seconds - expected).abs() < 0.002, "{name}: {seconds} s");
+        }
+        const KNOWN: [u64; 4] = [1985919994445251687, 7832135946121135202, 12530306231391602070, 13758757452256635733];
+        assert_eq!(got.iter().map(|g| g.1).collect::<Vec<_>>(), KNOWN, "{got:?}");
+    }
+
+    /// Variation detunes each play a little (up to 80 cents), the middle of the range not at all.
+    #[test]
+    fn variation_detunes_each_play() {
+        let base = OTHER.render(48_000);
+        assert_eq!(OTHER.played(&base, 0.5).frames.len(), base.frames.len());
+        let up = OTHER.played(&base, 1.0);
+        let down = OTHER.played(&base, 0.0);
+        assert!(up.frames.len() < base.frames.len() && down.frames.len() > base.frames.len());
+        let ratio = base.frames.len() as f64 / up.frames.len() as f64;
+        assert!((ratio - 2f64.powf(80.0 / 1200.0)).abs() < 0.01, "{ratio}");
+        assert_eq!(SENT.played(&SENT.render(48_000), 0.9).frames, SENT.render(48_000).frames, "no variation: as rendered");
     }
 
     #[test]

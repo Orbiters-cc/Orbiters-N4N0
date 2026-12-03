@@ -1437,9 +1437,58 @@ fn earlier_render_default(launch: &mut serde_json::Value) -> bool {
     earlier
 }
 
+/// Settings whose saved value a migration changes on purpose ([`migrate_fields`]), left out of the comparison of
+/// `the_settings_of_every_earlier_version_are_read_whole`.
+#[cfg(test)]
+const MIGRATED: &[&str] = &[
+    // Batch 1130 L: the earlier default hold (400 ms, a guess) becomes VRChat's measured 240 ms once.
+    "orbit.vr_wheel_hold_ms",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The owner, 2026-12-03: every installed version reaches the new builds with its settings. `tests/old-settings/<version>.json`
+    /// is the file each family writes, made by that version's own code (its tag's `Settings`, serialized as its save does):
+    /// all of it is read, nothing left at its default, and every value it wrote is still there once saved again, but for what
+    /// a migration changes on purpose.
+    #[test]
+    fn the_settings_of_every_earlier_version_are_read_whole() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("old-settings");
+        let mut read = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let version = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let (settings, dropped, _) = Settings::parse(&text);
+            assert!(dropped.is_empty(), "{version}: {dropped:?} left at their default");
+            let wrote: serde_json::Value = serde_json::from_str(&text).unwrap();
+            // As the app writes it (an f32 is written as its own shortest text, as it was then).
+            let now: serde_json::Value = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            // Every value it wrote, at any depth, is the same now; a setting the app no longer has is not compared.
+            fn kept(wrote: &serde_json::Value, now: &serde_json::Value, at: &str, changed: &mut Vec<String>) {
+                match (wrote, now) {
+                    (serde_json::Value::Object(wrote), serde_json::Value::Object(now)) => {
+                        for (name, value) in wrote {
+                            let at = if at.is_empty() { name.clone() } else { format!("{at}.{name}") };
+                            if let Some(v) = now.get(name).filter(|_| !MIGRATED.contains(&at.as_str())) {
+                                kept(value, v, &at, changed);
+                            }
+                        }
+                    }
+                    (wrote, now) if wrote != now => changed.push(format!("{at}: {wrote} -> {now}")),
+                    _ => {}
+                }
+            }
+            let mut changed = Vec::new();
+            kept(&wrote, &now, "", &mut changed);
+            assert!(changed.is_empty(), "{version}: {changed:#?}");
+            read.push(version);
+        }
+        read.sort();
+        assert_eq!(read.len(), 10, "{read:?}");
+    }
 
     /// Batch 1130 L: the VR hold for VRChat's wheel saved at its earlier default (0.40 s, a guess) becomes VRChat's measured 0.24 s once; a hold
     /// chosen otherwise, or 0.40 s chosen after that, stays.

@@ -49,6 +49,7 @@ pub mod splat_worker;
 pub mod splats;
 pub mod states;
 pub mod storage;
+pub mod uninstall_offer;
 pub mod usage_notice;
 pub mod diagnostics_notice;
 pub mod videos;

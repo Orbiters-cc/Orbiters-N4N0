@@ -68,6 +68,8 @@ pub struct App {
     rest_clock: std::time::Instant,
     #[cfg(windows)]
     rest_card: crate::window_rest::card::Card,
+    /// "Restart N4N0?" while it would interrupt something (`crate::restart_ask`).
+    restart_ask: Option<crate::restart_ask::Ask>,
 }
 
 /// How long a heavy part of a page (the 3D view) stays while the window shows other pages ([`App::let_go_of_unseen`]): a
@@ -146,6 +148,7 @@ impl App {
             rest_clock: std::time::Instant::now(),
             #[cfg(windows)]
             rest_card: Default::default(),
+            restart_ask: None,
         }
     }
 
@@ -484,6 +487,16 @@ impl App {
             // A message's report dialog (Social's bubbles, N4N0's chat): over everything while it is up.
             pages::message_actions::show(&ctx, &self.ctl, &snap);
         }
+        // "Restart N4N0?", when the restart would interrupt something.
+        if let Some(ask) = self.restart_ask.as_mut() {
+            let (up, now) = ask.show(&ctx);
+            if now {
+                self.ctl.restart(self.restart_page());
+            }
+            if !up {
+                self.restart_ask = None;
+            }
+        }
         self.toasts.show(&ctx);
         // "Talk with N4N0?": the wake word heard during a call.
         crate::wake_offer::window(&ctx, &self.ctl, snap.n4n0.voice.wake_offer);
@@ -637,26 +650,53 @@ impl App {
     }
 
     /// The close button's right-click menu (batch 1129 A): hide the window, as its click does (the app goes on in the tray, or
-    /// the menu bar), or end every process of the app, as the tray's Quit does. Where closing already quits (Linux, no tray
+    /// the menu bar), restart the whole app on this page (batch 1203 B), or end every process of the app, as the tray's Quit does. Where closing already quits (Linux, no tray
     /// yet) the click is all there is.
     fn close_menu(&mut self, ui: &Ui, close: &egui::Response) {
         #[derive(Clone, Copy)]
         enum Act {
             Hide,
+            Restart,
             Exit,
         }
         if cfg!(target_os = "linux") {
             return;
         }
-        let rows = || vec![(tr("Hide window"), icons::EYE_SLASH, Act::Hide), (tr("Exit all N4N0 processes"), icons::POWER, Act::Exit)];
+        let rows = || {
+            vec![
+                (tr("Hide window"), icons::EYE_SLASH, Act::Hide),
+                (tr("Restart N4N0"), icons::ARROW_CLOCKWISE, Act::Restart),
+                (tr("Exit all N4N0 processes"), icons::POWER, Act::Exit),
+            ]
+        };
         // Not drawn as a danger: quitting loses nothing (the recording under way is saved), as the tray's Quit.
         let picked = orbiters_ui::popup::context_menu(ui, close, "close", rows, |(label, glyph, _)| orbiters_ui::popup::Item::new(label).icon(glyph));
         match picked.map(|(_, _, act)| act) {
             Some(Act::Hide) if self.windowed => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+            // Batch 1203 B: the whole app closes and starts again on this page; asked first when it would interrupt something.
+            Some(Act::Restart) => self.restart_or_ask(ui.ctx(), close.rect),
             // The service closes this window first, then ends everything else (`Service::quit`).
             Some(Act::Exit) => self.ctl.quit(),
             _ => {}
         }
+    }
+
+    /// "Restart N4N0": at once when nothing would be cut short, otherwise asked in a dialog that grows from `origin`.
+    pub(crate) fn restart_or_ask(&mut self, ctx: &egui::Context, origin: Rect) {
+        match crate::restart_ask::decide(&self.ctl.view()) {
+            crate::restart_ask::Decision::Now => self.ctl.restart(self.restart_page()),
+            crate::restart_ask::Decision::Ask(work) => {
+                if self.restart_ask.is_none() {
+                    self.restart_ask = Some(crate::restart_ask::Ask::new(work, origin));
+                }
+                bring_to_front(ctx);
+            }
+        }
+    }
+
+    /// The page the app comes back on after a restart (`relaunch.rs`): this one.
+    fn restart_page(&self) -> Option<String> {
+        Some(format!("{:?}", self.page))
     }
 
     /// A Mac's window buttons, where and as every Mac window has them: close, minimize and full screen as red, yellow
@@ -1200,6 +1240,13 @@ impl eframe::App for App {
                 // Previous instances' Connect VRChat in the menus around VRChat (REQUEST20 4): where Home's Sign in to VRChat leads.
                 self.open_settings("account.vrchat", anim::time(ctx));
                 bring_to_front(ctx);
+            } else if page == "restart" {
+                // The tray's Restart: here, where what it would interrupt can be asked.
+                let middle = ctx.content_rect().center();
+                self.restart_or_ask(ctx, Rect::from_center_size(middle, vec2(300.0, 200.0)));
+            } else if let Some(name) = page.strip_prefix("window:") {
+                // The page a restart comes back on (relaunch.rs).
+                self.go_named(name, anim::time(ctx));
             } else if let Some(target) = page.strip_prefix("settings:") {
                 // A setting of the window's Settings, by its registry id or its sub-tab's (REQUEST21 2).
                 self.open_settings(target, anim::time(ctx));

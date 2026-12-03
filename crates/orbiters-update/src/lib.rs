@@ -267,6 +267,29 @@ pub struct InstallRecord {
     pub start_with_steamvr: bool,
     /// When this version was installed (UTC, RFC 3339).
     pub installed: String,
+    /// What the setup made outside the install folder for this install, written by every install and update (batch 1203 A):
+    /// what the uninstaller removes, rather than guessing. A record of a setup from before has none, and the uninstaller then
+    /// goes by its inventory of what N4N0 puts on a computer (`orbiters-setup`'s `uninstall.rs`), which it also always looks at.
+    #[serde(default)]
+    pub made: Vec<Made>,
+    /// The app of this install has `--uninstall-cleanup` (what only it knows how to undo: its entries in other tools'
+    /// settings). An older app would take that argument for an ordinary start, so the uninstaller asks it only when this says so.
+    #[serde(default)]
+    pub app_cleanup: bool,
+}
+
+/// One thing the setup made outside the install folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "at", rename_all = "snake_case")]
+pub enum Made {
+    /// A shortcut file (the Start menu's, the desktop's).
+    Shortcut(String),
+    /// A key of the person's registry (`HKCU\...`), made whole by the setup (Windows' installed apps entry).
+    RegistryKey(String),
+    /// A value of the person's registry: `key` and `value` (the start with Windows).
+    RegistryValue(String, String),
+    /// The app's SteamVR application manifest.
+    SteamvrManifest(String),
 }
 
 /// The bytes of the file at `path`, or `None` only when it is confirmed not there. Any other failure to read it (another
@@ -500,11 +523,23 @@ mod tests {
             start_with_windows: false,
             start_with_steamvr: true,
             installed: "2026-10-23T12:00:00Z".into(),
+            made: vec![Made::Shortcut(r"C:\S\Orbiters - N4N0.lnk".into()), Made::RegistryValue(RUN_KEY.into(), RUN_VALUE.into())],
+            app_cleanup: true,
         };
         record.write(&dir).unwrap();
         assert_eq!(InstallRecord::read(&dir), Some(record));
         std::fs::write(dir.join(RECORD_FILE), br#"{"product":"something-else"}"#).unwrap();
         assert_eq!(InstallRecord::read(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A record of a setup from before batch 1203 (no manifest) still reads: it made nothing the uninstaller was told of.
+    #[test]
+    fn a_record_without_a_manifest_reads() {
+        let old = r#"{"product":"orbiters-desktop","version":"0.3.1","channel":"stable","files":["orbiters-desktop.exe"],"desktop_shortcut":true,"start_with_windows":false,"installed":""}"#;
+        let record: InstallRecord = serde_json::from_str(old).unwrap();
+        assert!(record.made.is_empty() && !record.app_cleanup && !record.start_with_steamvr);
+        let json = serde_json::to_value(Made::RegistryValue("K".into(), "V".into())).unwrap();
+        assert_eq!(json, serde_json::json!({"kind": "registry_value", "at": ["K", "V"]}));
     }
 }

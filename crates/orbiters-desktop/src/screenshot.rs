@@ -2755,6 +2755,42 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         home: None,
         library: None,
     });
+    // "Restart N4N0" while a recording runs (batch 1203 B): what it would interrupt, asked.
+    scenarios.push(Scenario {
+        name: "restart-ask",
+        page: Page::Home,
+        snapshot: {
+            let mut s = scenarios[0].snapshot.clone();
+            s.capture.state = CaptureState::Recording;
+            s
+        },
+        frames: 120,
+        splash: false,
+        open_detail: false,
+        toasts: vec![],
+        pointer: None,
+        scroll: 0.0,
+        world: None,
+        home: None,
+        library: None,
+    });
+    // Settings, About: "Uninstall Orbiters - N4N0…" and its dialog (batch 1203 A).
+    for name in ["settings-uninstall", "settings-uninstall-dialog"] {
+        scenarios.push(Scenario {
+            name,
+            page: Page::Settings,
+            snapshot: scenarios[0].snapshot.clone(),
+            frames: 290,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 100_000.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
     // Last: they read a picture folder on another drive, and what comes after them can wait on a slow or failing one.
     gallery_folders::append(&mut scenarios);
 
@@ -3061,6 +3097,25 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE });
             release = Some(p);
             release_button = egui::PointerButton::Secondary;
+        }
+        // Restart asked while something runs: the dialog grows from the close button.
+        if sc.name == "restart-ask" && f == 60 {
+            let close = Rect::from_min_size(pos2(size.x - 4.0 - 44.0, 4.0), vec2(44.0, 32.0));
+            app.restart_or_ask(&ctx, close);
+        }
+        // About's Uninstall… pressed where it was drawn, once the page is scrolled to its end.
+        if sc.name == "settings-uninstall-dialog" {
+            if f == 0 {
+                widgets::watch_controls();
+            }
+            if f == 268 {
+                if let Some((r, _)) = widgets::control(&ctx, "Uninstall…") {
+                    let p = r.center();
+                    input.events.push(Event::PointerMoved(p));
+                    input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+                    release = Some(p);
+                }
+            }
         }
         // A Visited worlds card's right-click menu.
         if sc.name == "world-card-menu" && f == 70 {

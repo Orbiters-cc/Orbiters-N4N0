@@ -100,12 +100,18 @@ thread_local! {
 /// The status item and its menu, as the system's others: a click opens the menu.
 fn tray() -> anyhow::Result<TrayIcon> {
     let show = MenuItem::with_id("show", tr("Show Orbiters - N4N0"), true, None);
+    let restart = MenuItem::with_id("restart", tr("Restart Orbiters - N4N0"), true, None);
     let quit = MenuItem::with_id("quit", tr("Quit Orbiters - N4N0"), true, None);
-    let menu = Menu::with_items(&[&show, &PredefinedMenuItem::separator(), &quit])?;
+    let menu = Menu::with_items(&[&show, &PredefinedMenuItem::separator(), &restart, &quit])?;
     MenuEvent::set_event_handler(Some(|e: MenuEvent| {
         let Some(service) = SERVICE.get() else { return };
         match e.id.0.as_str() {
             "show" => service.show_window(false),
+            // Batch 1203 B: as Windows' tray (`Service::restart_from_tray`), off the menu bar's thread.
+            "restart" => {
+                let service = service.clone();
+                std::thread::spawn(move || service.restart_from_tray());
+            }
             // Quitting saves what records: off the thread that keeps the menu bar alive. The icon goes at once, as Windows' does: its Show would do nothing now.
             "quit" => {
                 SHOWN.with(|shown| {

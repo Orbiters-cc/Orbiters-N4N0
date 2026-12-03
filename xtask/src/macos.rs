@@ -334,6 +334,8 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
         start_with_windows: false,
         start_with_steamvr: false,
         installed: time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?,
+        made: Vec::new(),
+        app_cleanup: false,
     }
     .write(&resources)?;
     check_libraries(&macos)?;

@@ -28,7 +28,7 @@ pub enum Instance {
 }
 
 #[cfg(windows)]
-pub use win::{acquire, signal, Guard};
+pub use win::{acquire, running, signal, Guard};
 
 #[cfg(windows)]
 mod win {
@@ -51,6 +51,22 @@ mod win {
     pub fn signal(request: Request) -> bool {
         let name = name(if request == Request::Show { "Show" } else { "Quit" }); // i18n: not shown (a name of the app's own, never read by a person)
         unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())).map(|event| SetEvent(event).is_ok()).unwrap_or(false) }
+    }
+
+    /// Whether an instance runs now (its mutex is held): what a restart waits on before it starts the app again.
+    pub fn running() -> bool {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+        let instance = name("Instance"); // i18n: not shown (a name of the app's own, never read by a person)
+        unsafe {
+            match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(instance.as_ptr())) {
+                Ok(mutex) => {
+                    let _ = CloseHandle(mutex);
+                    true
+                }
+                Err(_) => false,
+            }
+        }
     }
 
     /// This process runs, or another does (asked to show its window when `show`).
@@ -84,7 +100,7 @@ mod win {
 }
 
 #[cfg(unix)]
-pub use unix::{acquire, signal, Guard};
+pub use unix::{acquire, running, signal, Guard};
 
 #[cfg(unix)]
 mod unix {
@@ -112,6 +128,11 @@ mod unix {
     pub fn signal(request: Request) -> bool {
         let Ok(mut stream) = UnixStream::connect(socket_path()) else { return false };
         stream.write_all(if request == Request::Show { b"show\n" } else { b"quit\n" }).is_ok()
+    }
+
+    /// Whether an instance runs now (it answers on its socket): what a restart waits on before it starts the app again.
+    pub fn running() -> bool {
+        UnixStream::connect(socket_path()).is_ok()
     }
 
     /// This process runs, or another does (asked to show its window when `show`).

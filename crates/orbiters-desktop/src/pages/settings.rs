@@ -31,6 +31,8 @@ enum Folder {
 
 #[derive(Default)]
 pub struct State {
+    /// About's "Uninstall Orbiters - N4N0…" dialog, while it is open (batch 1203 A).
+    uninstall: Option<super::uninstall_offer::Offer>,
     vrchat: VrchatForm,
     /// The Spout sender, the record parameter and N4N0's AFK message as typed, until saved.
     texts: Texts,
@@ -411,6 +413,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if asked.apply {
         form::save(cx.ctl, &base, &draft);
     }
+    super::uninstall_offer::show(&ctx, cx.ctl, cx.snap, &mut state.uninstall);
 }
 
 /// Which of the registry's gates are open here.
@@ -1499,6 +1502,11 @@ fn about_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, state: &
         widgets::field(ui, tr("Development environment"), Some(note), 48.0, |ui| {
             apply |= widgets::toggle(ui, "development", &mut draft.development);
         });
+        // Batch 1203 A: Windows' uninstaller from here, with the sign-outs only the app can do first; a Mac's data.
+        if cfg!(any(windows, target_os = "macos")) {
+            widgets::separator(ui);
+            super::uninstall_offer::row(ui, cx.ctl, snap, &mut state.uninstall);
+        }
         if state.log_open {
             // The worker's last lines; older ones a press of Show more away, in the page's one scroll.
             let lines = cx.ctl.worker_log().unwrap_or_default();

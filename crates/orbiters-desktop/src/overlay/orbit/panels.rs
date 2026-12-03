@@ -2795,7 +2795,8 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
         Action::Talk => tr("Your assistant, by voice"),
         Action::Page(Target::States) => tr("Your avatar's looks, in one go"),
         Action::Page(Target::Light) => tr("N4N0 as a light that follows you"),
-        Action::FastWalk if facts.fast_walk => return None,
+        // On: lit, and it says how to turn it off (batch 1203: a friend could not tell it was on, nor how to stop it).
+        Action::FastWalk if facts.fast_walk => tr("On: press to turn it off"),
         Action::FastWalk => tr("Walk faster than VRChat lets you."),
         Action::Page(Target::Tracking) => tr("Steadier headset and trackers"),
         Action::Page(Target::Call) if facts.calls_soon => tr(orbiters_n4n0_core::menu::CALLS_SOON),
@@ -3295,7 +3296,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Page(Target::Suggest) => (tr("Suggest").into(), tr("Tell the Orbiters team what you would like.").into()),
         Action::Page(_) => return None,
         Action::Set(_) | Action::Booster | Action::Translate => return None,
-        Action::FastWalk => (tr("Fast walk").into(), if let Some(words) = facts.fast_walk_lesser.filter(|_| facts.fast_walk) { tr(words).to_string() } else if facts.fast_walk { tr("On: you walk faster. Press to turn it off.").into() } else { tr("Walk faster than VRChat lets you.").to_string() }),
+        Action::FastWalk => (tr("Fast walk").into(), if let Some(words) = facts.fast_walk_lesser.filter(|_| facts.fast_walk) { format!("{} {}", tr(words), tr("Press to turn it off.")) } else if facts.fast_walk { tr("On: you walk faster. Press to turn it off.").into() } else { tr("Walk faster than VRChat lets you.").to_string() }),
         Action::PlayPause => match &facts.music {
             Some((title, playing)) => (title.clone(), if *playing { tr("Playing on your computer. Press to pause.").into() } else { tr("Paused on your computer. Press to play.").to_string() }),
             None => (tr("Nothing playing").into(), tr("What your computer plays shows here.").into()),
@@ -7525,7 +7526,8 @@ mod tests {
         let said = |f: &Facts| caption(Action::FastWalk, f).unwrap().1;
         assert!(said(&on).contains("On: you walk faster"));
         let lesser = Facts { fast_walk_lesser: Some("Restart SteamVR once for the better Fast walk."), ..on.clone() };
-        assert_eq!(said(&lesser), "Restart SteamVR once for the better Fast walk.");
+        assert_eq!(said(&lesser), "Restart SteamVR once for the better Fast walk. Press to turn it off.");
+        assert_eq!(tile_line(Action::FastWalk, &on).as_deref(), Some("On: press to turn it off"), "the tile itself says it is on and how to stop it");
         assert!(said(&Facts { fast_walk: false, ..lesser }).contains("Walk faster"), "off: nothing to do about it");
     }
 

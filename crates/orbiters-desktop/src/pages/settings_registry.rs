@@ -429,6 +429,8 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.coverage", Vr, CARD_HEADSET, mark("Coverage while recording"), mark("In VR, the camera path and what it has covered float above a controller while you record, as in the capture options of Photos & captures. SteamVR shows it in your headset only: never in VRChat's camera or the recording."), mark("path coverage controller")).gate(Gate::SteamVr).controls(&["coverage-overlay"]),
     e("vr.walk", Vr, CARD_HEADSET, mark("Walk boost"), mark("In VR, your walking stick carries you further, so you walk faster in VRChat. Also in the SteamVR tab and N4N0's menu."), mark("fast walk speed strength locomotion OVR Advanced Settings driver"))
         .gate(Gate::SteamVr).controls(&["walk-boost"]),
+    e("vr.walk-keep-on", Vr, CARD_HEADSET, mark("Keep Walk boost on next time"), mark("Off: Walk boost turns itself off each time SteamVR starts, so you never find it on by surprise."), mark("fast walk remember stay on session start"))
+        .gate(Gate::SteamVr).controls(&["walk-keep-on"]),
     e("vr.walk-strength", Vr, CARD_HEADSET, mark("Strength"), mark("How much faster than VRChat's own walking."), mark("fast walk speed faster boost"))
         .gate(Gate::SteamVr)
         .needs("vr.walk", |s| (!s.settings.walk_boost.enabled).then_some(mark("Shown when Walk boost is on"))).controls(&["walk-strength"]),

@@ -1256,6 +1256,11 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 apply |= widgets::toggle(ui, "walk-boost", &mut draft.walk_boost.enabled);
             },
         );
+        // Off in every new SteamVR session unless kept on (batch 1203): it is never found on by surprise.
+        widgets::separator(ui);
+        widgets::field(ui, tr("Keep Walk boost on next time"), Some(tr("Off: Walk boost turns itself off each time SteamVR starts, so you never find it on by surprise.")), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "walk-keep-on", &mut draft.walk_boost.keep_on);
+        });
         if draft.walk_boost.enabled {
             widgets::separator(ui);
             let max = orbiters_core::settings::WalkBoostSettings::MAX_EXTRA * 100.0;

@@ -378,5 +378,10 @@
   "Wheel should be on": "La roue devrait être ouverte",
   "Quick menu should be on": "Le menu rapide devrait être ouvert",
   "Noted": "Noté",
-  "Wrong menu showing": "Mauvais menu affiché"
+  "Wrong menu showing": "Mauvais menu affiché",
+  "On: press to turn it off": "Activé : appuie pour désactiver",
+  "Press to turn it off.": "Appuie pour désactiver.",
+  "Keep Walk boost on next time": "Garder le Boost de marche la prochaine fois",
+  "Off: Walk boost turns itself off each time SteamVR starts, so you never find it on by surprise.": "Désactivé : le Boost de marche se coupe à chaque démarrage de SteamVR, pour que tu ne le trouves jamais activé par surprise.",
+  "fast walk remember stay on session start": "marche rapide mémoriser rester activé démarrage session"
 }

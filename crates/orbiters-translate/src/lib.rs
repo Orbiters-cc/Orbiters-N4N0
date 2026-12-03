@@ -19,6 +19,7 @@
 mod anchor_sim;
 pub mod builtin;
 pub mod core;
+pub mod follow;
 pub mod geometry;
 pub mod language;
 pub mod models;

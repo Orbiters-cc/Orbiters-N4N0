@@ -158,7 +158,7 @@ pub enum VoiceReadiness {
 }
 
 /// A process's share of this computer.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProcessUsage {
     pub name: String,
     /// Percent of one core.
@@ -168,6 +168,16 @@ pub struct ProcessUsage {
     /// One process of the row above's program (Orbiters' window, its service, its SteamVR overlay…), drawn under it.
     #[serde(default)]
     pub part: bool,
+    /// What it is, as the app starts it ("window", "voice worker"…; empty: the service; "helpers"): what a row adds to its
+    /// name (the voice worker's speech models).
+    #[serde(default)]
+    pub role: String,
+    /// The graphics card: its busiest engine's share (percent) and the dedicated memory it holds (MB), only while a footprint
+    /// panel shows and Windows' counters answer (Task Manager's GPU columns).
+    #[serde(default)]
+    pub gpu_percent: Option<f32>,
+    #[serde(default)]
+    pub gpu_mb: Option<f32>,
 }
 
 /// N4N0, the companion on the avatar.

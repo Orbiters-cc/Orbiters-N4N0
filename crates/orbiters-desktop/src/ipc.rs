@@ -350,6 +350,12 @@ pub enum ToService {
     FriendWatch {
         command: crate::controller::friend_watch::Command,
     },
+    /// VRChat's status unfolded (the window's side, the overlay's sheet), or its Retry (`force`): read again unless fresh.
+    VrchatStatus {
+        force: bool,
+    },
+    /// A footprint panel shows (window or overlay): the GPU is measured while these keep coming (every two seconds).
+    WatchFootprint,
     /// VRChat's caches: measured, or cleaned while VRChat is closed (batch 1201 C).
     VrchatCache {
         ask: VrchatCacheAsk,
@@ -1588,6 +1594,7 @@ pub(crate) mod tests {
         s.vrchat_cache = crate::controller::vrchat_cache::Status { state: crate::controller::vrchat_cache::State::Measured, sizes: vec![(crate::controller::vrchat_cache::Kind::Web, 4)], said: None, cleaned: false, plan: 3 };
         s.quit_all = crate::controller::quit_all::Status { state: crate::controller::quit_all::State::Over, said: Some("VRChat and SteamVR closed.".into()), ended: Some(crate::controller::quit_all::Ended::Done) };
         s.quick_clean = crate::parts::quick_clean::Status { state: crate::parts::quick_clean::State::Measured, cache_bytes: 9, cache_plan: 2, ..Default::default() };
+        s.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), watched: true, ..Default::default() };
         s.picture_move = crate::parts::move_pictures::Status { state: crate::parts::move_pictures::State::Over, done: 3, total: 3, said: Some("3 pictures moved.".into()), unfinished: false };
         // Social (batch 1201 D): a conversation with one boop.
         s.social.set(crate::controller::social::Status { account: Some("usr_me".into()), recent: vec![("usr_x".into(), 5)], ..Default::default() });

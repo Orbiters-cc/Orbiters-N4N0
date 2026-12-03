@@ -6,79 +6,46 @@
 //! caret or the side's row.
 //!
 //! The update texts are VRChat's own words, shown as they are.
+//!
+//! Round 5: each graph shows as soon as it came, the last copy (kept on disk by the service) at once while it is read again;
+//! one still being read shimmers, one that could not be read says so with its Retry. Showing the panel asks the service to
+//! read again when what it has is older than a minute (`controller::vrchat_service::stale`).
 
+use crate::backend::Ctl;
 use crate::controller::vrchat_service::{event_state, MetricKind, PAGE};
+use crate::status_view::{cell, ink, sparkline, when, Cell, COULD_NOT_LOAD};
 use crate::state::Snapshot;
-use egui::{pos2, vec2, Align2, Color32, Id, Pos2, Rect, Stroke};
+use egui::{pos2, vec2, Align2, Id, Rect, Stroke};
 use orbiters_i18n::tr;
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, IconButton, Size, Variant};
 
-/// A time (Unix seconds) as the person's clock says it: "14:05", or "3 Dec 14:05" on another day.
-fn when(at: i64) -> String {
-    let Ok(t) = time::OffsetDateTime::from_unix_timestamp(at) else { return String::new() };
-    let t = time::UtcOffset::current_local_offset().map_or(t, |o| t.to_offset(o));
-    let now = time::OffsetDateTime::now_utc();
-    if t.date() == now.date() {
-        format!("{:02}:{:02}", t.hour(), t.minute())
-    } else {
-        format!("{} {} {:02}:{:02}", t.day(), orbiters_i18n::tr(month(t.month())), t.hour(), t.minute())
-    }
-}
-
-fn month(m: time::Month) -> &'static str {
-    use time::Month::*;
-    match m {
-        January => orbiters_i18n::mark("Jan"),
-        February => orbiters_i18n::mark("Feb"),
-        March => orbiters_i18n::mark("Mar"),
-        April => orbiters_i18n::mark("Apr"),
-        May => orbiters_i18n::mark("May"),
-        June => orbiters_i18n::mark("Jun"),
-        July => orbiters_i18n::mark("Jul"),
-        August => orbiters_i18n::mark("Aug"),
-        September => orbiters_i18n::mark("Sep"),
-        October => orbiters_i18n::mark("Oct"),
-        November => orbiters_i18n::mark("Nov"),
-        December => orbiters_i18n::mark("Dec"),
-    }
-}
-
-/// A graph: its points as a line over a soft area, in `rect`.
-fn sparkline(p: &egui::Painter, rect: Rect, points: &[f32], ink: Color32) {
-    if points.len() < 2 {
-        return;
-    }
-    let (lo, hi) = points.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
-    let span = (hi - lo).max(f32::EPSILON);
-    let at = |i: usize, v: f32| pos2(rect.left() + rect.width() * i as f32 / (points.len() - 1) as f32, rect.bottom() - rect.height() * ((v - lo) / span));
-    let line: Vec<Pos2> = points.iter().enumerate().map(|(i, v)| at(i, *v)).collect();
-    let mut area = line.clone();
-    area.push(rect.right_bottom());
-    area.push(rect.left_bottom());
-    // A soft area under the line, as columns (a filled shape of many points is not convex).
-    for w in line.windows(2) {
-        let quad = vec![w[0], w[1], pos2(w[1].x, rect.bottom()), pos2(w[0].x, rect.bottom())];
-        p.add(egui::Shape::convex_polygon(quad, theme::alpha(ink, 0.16), Stroke::NONE));
-    }
-    p.add(egui::Shape::line(line, Stroke::new(1.5, ink)));
+/// Whether the details are shown for the first frame since they were not (`id` keeps the frame they last showed).
+fn just_shown(ctx: &egui::Context, id: Id) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    let last = ctx.data(|d| d.get_temp::<u64>(id));
+    ctx.data_mut(|d| d.insert_temp(id, pass));
+    last.is_none_or(|l| l + 1 < pass)
 }
 
 /// What the panel needs of height for `snap`'s details, at `width`.
 fn height(snap: &Snapshot) -> f32 {
     let d = &snap.vrchat_service.details;
-    let graphs = if d.metrics.is_empty() { 30.0 } else { 2.0 * 78.0 + 8.0 };
+    let graphs = 2.0 * 78.0 + 8.0;
     let groups = d.services.iter().map(|s| s.group.as_str()).collect::<std::collections::BTreeSet<_>>().len().max(1);
     let per_column = d.services.len().div_ceil(2).max(1) as f32;
-    let services = 22.0 + per_column.max(groups as f32) * 22.0;
+    let services = if d.services.is_empty() { 40.0 } else { 22.0 + per_column.max(groups as f32) * 22.0 };
     let events = d.events.iter().map(|e| if e.update.is_empty() { 52.0 } else { 92.0 }).sum::<f32>();
     56.0 + graphs + 14.0 + services + 14.0 + events + 56.0
 }
 
 /// The unfolded details beside the side's row `row`; true when the person folded them from the panel's own caret.
-pub fn details(ui: &mut egui::Ui, snap: &Snapshot, row: Rect) -> bool {
+pub fn details(ui: &mut egui::Ui, snap: &Snapshot, ctl: &Ctl, row: Rect) -> bool {
     let ctx = ui.ctx().clone();
+    if just_shown(&ctx, Id::unique("vrchat-status-shown")) {
+        ctl.vrchat_status(false);
+    }
     let screen = ctx.content_rect();
     let status = &snap.vrchat_service;
     let d = &status.details;
@@ -97,32 +64,49 @@ pub fn details(ui: &mut egui::Ui, snap: &Snapshot, row: Rect) -> bool {
         p.circle_filled(pos2(inner.left() + 6.0, inner.top() + 12.0), 5.0, tone.color());
         widgets::text_truncated(&p, pos2(inner.left() + 20.0, inner.top() + 12.0), Align2::LEFT_CENTER, &Txt::new(status.health.says(), 16.0).weight(weight::SEMIBOLD), inner.width() - 60.0);
         if d.read_at > 0 {
-            widgets::text(&p, pos2(inner.left() + 20.0, inner.top() + 32.0), Align2::LEFT_CENTER, &Txt::new(tr!("status.vrchat.com · read at {time}", time = when(d.read_at)), 11.5).color(theme::fg_3()));
+            // A read that failed leaves the last one up, said with its time.
+            let (line, color) = if d.failed { (tr!("Couldn't update: shown from {time}", time = when(d.read_at)), theme::WARN) } else { (tr!("status.vrchat.com · read at {time}", time = when(d.read_at)), theme::fg_3()) };
+            widgets::text_truncated(&p, pos2(inner.left() + 20.0, inner.top() + 32.0), Align2::LEFT_CENTER, &Txt::new(line, 11.5).color(color), inner.width() - 60.0);
         }
         let caret = Rect::from_center_size(pos2(inner.right() - 14.0, inner.top() + 14.0), vec2(30.0, 30.0));
         if widgets::activated(&IconButton::new(icons::CARET_LEFT, orbiters_i18n::mark("Fold")).size(30.0, 14.0).id_salt("vrchat-status-fold").show_at(ui, caret)) {
             fold = true;
         }
         let mut y = inner.top() + 52.0;
-        // The day's graphs, two by two.
-        if d.metrics.is_empty() {
-            widgets::text(&p, pos2(inner.left(), y + 8.0), Align2::LEFT_CENTER, &Txt::new(tr("Graphs: reading…"), 12.0).color(theme::fg_3()));
-            y += 30.0;
-        } else {
-            let cell_w = (inner.width() - 10.0) / 2.0;
-            for (i, m) in d.metrics.iter().enumerate() {
-                let cell = Rect::from_min_size(pos2(inner.left() + (i % 2) as f32 * (cell_w + 10.0), y + (i / 2) as f32 * 86.0), vec2(cell_w, 78.0));
-                p.rect_filled(cell, theme::radius(12.0), theme::white(0.03));
-                let head = cell.shrink2(vec2(10.0, 8.0));
-                widgets::text(&p, pos2(head.left(), head.top() + 7.0), Align2::LEFT_CENTER, &Txt::new(m.kind.title(), 12.0).weight(weight::MEDIUM).color(theme::fg_2()));
-                if let Some(v) = m.kind.value(m.last) {
-                    widgets::text(&p, pos2(head.right(), head.top() + 7.0), Align2::RIGHT_CENTER, &Txt::new(v, 12.5).weight(weight::SEMIBOLD).mono());
+        // The day's graphs, two by two: each as soon as it came, shimmering while it is first read, or not read with a Retry.
+        let cell_w = (inner.width() - 10.0) / 2.0;
+        for (i, kind) in MetricKind::ALL.iter().enumerate() {
+            let rect = Rect::from_min_size(pos2(inner.left() + (i % 2) as f32 * (cell_w + 10.0), y + (i / 2) as f32 * 86.0), vec2(cell_w, 78.0));
+            p.rect_filled(rect, theme::radius(12.0), theme::white(0.03));
+            let head = rect.shrink2(vec2(10.0, 8.0));
+            widgets::text_truncated(&p, pos2(head.left(), head.top() + 7.0), Align2::LEFT_CENTER, &Txt::new(kind.title(), 12.0).weight(weight::MEDIUM).color(theme::fg_2()), head.width() - 70.0);
+            let plot = Rect::from_min_max(pos2(head.left(), head.top() + 20.0), head.max);
+            let m = d.metric(*kind);
+            match (cell(m), m) {
+                (Cell::Plot, Some(m)) => {
+                    if let Some(v) = m.kind.value(m.last) {
+                        let v = Txt::new(v, 12.5).weight(weight::SEMIBOLD).mono().color(if m.failed { theme::fg_3() } else { theme::fg() });
+                        widgets::text(&p, pos2(head.right(), head.top() + 7.0), Align2::RIGHT_CENTER, &v);
+                    }
+                    sparkline(&p, plot, m, if m.failed { theme::fg_3() } else { ink(m) });
+                    if m.failed {
+                        let mark = Rect::from_center_size(pos2(head.right() - 6.0, plot.top() + 8.0), vec2(16.0, 16.0));
+                        widgets::icon(&p, mark.center(), icons::WARNING, 12.0, theme::WARN);
+                        ui.interact(mark, Id::unique(("vrchat-status-stale", i)), egui::Sense::hover()).on_hover_text(tr!("Couldn't update: shown from {time}", time = when(m.read_at)));
+                    }
                 }
-                let ink = if m.kind == MetricKind::ApiErrors && m.last > 0.01 { theme::WARN } else { theme::accent() };
-                sparkline(&p, Rect::from_min_max(pos2(head.left(), head.top() + 20.0), head.max), &m.points, ink);
+                (Cell::Failed, _) => {
+                    widgets::text(&p, pos2(plot.left(), plot.center().y), Align2::LEFT_CENTER, &Txt::new(tr(COULD_NOT_LOAD), 12.0).color(theme::fg_3()));
+                    let retry = Button::new(tr("Retry")).icon(icons::ARROW_CLOCKWISE).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-status-retry", i));
+                    let rw = retry.desired_width(ui).min(plot.width() * 0.6);
+                    if widgets::activated(&retry.show_at(ui, Rect::from_min_size(pos2(plot.right() - rw, plot.center().y - 14.0), vec2(rw, 28.0)))) {
+                        ctl.vrchat_status(true);
+                    }
+                }
+                _ => orbiters_ui::feedback::shimmer(&p, plot.shrink2(vec2(0.0, 4.0)), 8.0),
             }
-            y += 2.0 * 86.0;
         }
+        y += 2.0 * 86.0;
         y += 6.0;
         // The services, a group per column.
         let mut groups: Vec<&str> = Vec::new();
@@ -133,6 +117,16 @@ pub fn details(ui: &mut egui::Ui, snap: &Snapshot, row: Rect) -> bool {
         }
         let col_w = (inner.width() - 10.0) / 2.0;
         let mut bottom = y;
+        if groups.is_empty() {
+            // Never read (or not for a day): reading, or what failed and its Retry.
+            let said = if d.loading { tr("Reading status.vrchat.com…") } else { tr("Couldn't read status.vrchat.com") };
+            widgets::text_truncated(&p, pos2(inner.left(), y + 14.0), Align2::LEFT_CENTER, &Txt::new(said, 12.5).color(theme::fg_3()), inner.width() - 100.0);
+            let retry = Button::new(tr("Retry")).icon(icons::ARROW_CLOCKWISE).variant(Variant::Ghost).size(Size::Sm).id_salt("vrchat-status-retry-summary");
+            if !d.loading && widgets::activated(&retry.show_at(ui, Rect::from_min_size(pos2(inner.right() - 92.0, y), vec2(92.0, 28.0)))) {
+                ctl.vrchat_status(true);
+            }
+            bottom = y + 30.0;
+        }
         for (c, g) in groups.iter().take(2).enumerate() {
             let x = inner.left() + c as f32 * (col_w + 10.0);
             let mut yy = y;

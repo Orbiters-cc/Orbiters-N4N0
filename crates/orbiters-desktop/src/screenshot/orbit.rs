@@ -979,6 +979,80 @@ pub(super) fn b1201c_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `--only b1201-c5` (batch 2026-12-01, stream C round 5): All tools' corner pills opened, in a headset and on the desktop: VRChat's servers in detail
+/// (made-up services, an incident, a maintenance; graphs read, one still being read, one that could not be, Retry), and Orbiters' footprint process by
+/// process with the graphics card (made-up figures, the voice worker holding its speech models).
+pub(super) fn b1201c5_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::parts::vrchat_service::{Details, Event, Health, Metric, MetricKind, Service, ServiceState, Status};
+    use panels::footprint_sheet::FootprintFacts;
+    use panels::Sheet;
+    let hd = vec2(1280.0, 720.0);
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let service = |group: &str, name: &str, state| Service { group: group.into(), name: name.into(), state };
+    let live = super::launcher::status_live().details.metrics;
+    let status = Status {
+        health: Health::Minor,
+        incidents: vec!["Friends list slow".into()],
+        details: Details {
+            services: vec![
+                service("API / Website", "Authentication / Login", ServiceState::Operational),
+                service("API / Website", "Social / Friends List", ServiceState::Degraded),
+                service("API / Website", "SDK Asset Uploads", ServiceState::Operational),
+                service("API / Website", "Realtime Player State Changes", ServiceState::Operational),
+                service("Realtime Networking", "USA, West (San José)", ServiceState::Operational),
+                service("Realtime Networking", "Europe (Amsterdam)", ServiceState::Operational),
+                service("Realtime Networking", "Japan (Tokyo)", ServiceState::Operational),
+            ],
+            events: vec![
+                Event { name: "Friends list slow".into(), maintenance: false, status: "identified".into(), update: "We found the cause and are rolling out a fix. Friends lists may load slowly meanwhile.".into(), at: now - 1200, from: None, until: None },
+                Event { name: "Database Maintenance".into(), maintenance: true, status: "scheduled".into(), update: "Logins may fail for a few minutes during this window.".into(), at: now - 86_400, from: Some(now + 20 * 3600), until: Some(now + 23 * 3600) },
+            ],
+            metrics: vec![
+                live[0].clone(),
+                live[1].clone(),
+                Metric { kind: MetricKind::ApiRequests, loading: true, ..Default::default() },
+                Metric { kind: MetricKind::ApiErrors, failed: true, ..Default::default() },
+            ],
+            read_at: now - 30,
+            ..Default::default()
+        },
+    };
+    let mb = crate::footprint_view::mb;
+    let cpu = |p: f32| crate::footprint_view::cpu(p, 16.0);
+    let row = |name: &str, note: Option<&str>, part: bool, ram: f32, c: f32, gpu: f32, vram: f32| crate::footprint_view::Row {
+        name: name.into(),
+        note: note.map(|n| orbiters_i18n::tr(n).to_string()),
+        part,
+        ram: mb(ram),
+        cpu: cpu(c),
+        gpu: format!("{gpu:.0} %"),
+        vram: mb(vram),
+    };
+    let footprint = FootprintFacts {
+        rows: vec![
+            row("Orbiters - N4N0", None, false, 2140.0, 6.4, 4.0, 310.0),
+            row(orbiters_i18n::tr("Window"), None, true, 182.0, 2.1, 2.0, 120.0),
+            row(orbiters_i18n::tr("Background service"), None, true, 64.0, 0.8, 0.0, 0.0),
+            row(orbiters_i18n::tr("SteamVR overlay"), None, true, 210.0, 3.0, 2.0, 180.0),
+            row(orbiters_i18n::tr("N4N0's ears"), Some(crate::footprint_view::SPEECH_LOADED), true, 1650.0, 0.5, 0.0, 10.0),
+            row(orbiters_i18n::tr("Helpers"), None, true, 34.0, 0.0, 0.0, 0.0),
+            row("VRChat", None, false, 6840.0, 187.0, 55.0, 5100.0),
+        ],
+        machine: Some("CPU 23 % of 16 cores · RAM 18.0 GB of 32.0 GB · GPU 61 % · GPU memory 8.8 GB".into()),
+        gpu_note: None,
+    };
+    let base = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, beside_wing: true, ..Default::default() };
+    let sheet = |f: &Facts, sheet: Sheet, title: &str| Facts { sheet: Some(sheet), sheet_title: title.into(), status: status.clone(), footprint: footprint.clone(), ..f.clone() };
+    qm_scene("b1201c5-vr-status", out, hd, &sheet(&base, Sheet::ServiceStatus, "VRChat servers"), None, Some(Sheet::ServiceStatus))?;
+    qm_scene("b1201c5-vr-footprint", out, hd, &sheet(&base, Sheet::Footprint, "Footprint"), None, Some(Sheet::Footprint))?;
+    let desk = Facts { desktop: true, vr_close: false, ..base.clone() };
+    qm_scene("b1201c5-desk-status", out, hd, &sheet(&desk, Sheet::ServiceStatus, "VRChat servers"), None, Some(Sheet::ServiceStatus))?;
+    // Not read yet at all: the shimmering graphs and the summary being read.
+    let first = Facts { status: Status { details: Details { loading: true, metrics: MetricKind::ALL.iter().map(|k| Metric { kind: *k, loading: true, ..Default::default() }).collect(), ..Default::default() }, ..Default::default() }, ..sheet(&base, Sheet::ServiceStatus, "VRChat servers") };
+    qm_scene("b1201c5-vr-status-first", out, hd, &first, None, Some(Sheet::ServiceStatus))?;
+    Ok(())
+}
+
 /// `--only asktoggle`: the assistant's switch on Ask N4N0's corner (Enzo, 2026-11-16), on and off: the Quick Menu with the wing and with the strip, All tools
 /// and Ask N4N0's page, on the desktop and with a headset's facts; and the wing's and the strip's Ask N4N0 large, at rest, its switch pointed at, the tile
 /// pointed at, as SteamVR gets their pictures.

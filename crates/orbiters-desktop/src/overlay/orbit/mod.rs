@@ -3073,6 +3073,14 @@ impl Panels {
             avatar_gun: if self.facts.sheet == Some(Sheet::AvatarGun) { panels::avatar_gun_sheet::facts(&self.gun_store, snap, self.gun_picked.as_ref().map(|(id, _)| id.as_str())) } else { Default::default() },
             can_avatar_gun: snap.avatar_gun.gun,
             public_avatars: if self.facts.sheet == Some(Sheet::PublicAvatars) { panels::public_avatars_sheet::facts(&self.avatars, snap, self.avatars_typing, self.stage.host.menu.layout) } else { Default::default() },
+            status: if self.facts.sheet == Some(Sheet::ServiceStatus) { snap.vrchat_service.clone() } else { Default::default() },
+            footprint: if self.facts.sheet == Some(Sheet::Footprint) {
+                // While the page shows, the service measures the graphics card (asked at most every two seconds).
+                panels::footprint_sheet::watch(&*self.backend);
+                panels::footprint_sheet::FootprintFacts::of(snap)
+            } else {
+                Default::default()
+            },
             booster: if self.facts.sheet == Some(Sheet::Booster) { panels::BoosterFacts::of(snap, self.booster_details, self.booster_asking, self.booster_held) } else { Default::default() },
             translate: panels::TranslateFacts {
                 // On the desktop it is on once turned on there (verify2-r15 S3).
@@ -3772,8 +3780,17 @@ impl Panels {
                     self.armed = Some((action, Instant::now()));
                 }
             }
-            Action::ServiceStatus => self.open_in_browser(crate::controller::vrchat_service::PAGE),
-            Action::Footprint => {}
+            // Round 5: their sheets, laid out for a laser (the page itself is one press further).
+            Action::ServiceStatus => {
+                self.open_sheet(Sheet::ServiceStatus, mark("VRChat servers"), snap);
+                self.backend.vrchat_status(false);
+            }
+            Action::Footprint => {
+                self.open_sheet(Sheet::Footprint, mark("Footprint"), snap);
+                panels::footprint_sheet::watch(&*self.backend);
+            }
+            Action::StatusPage => self.open_in_browser(crate::controller::vrchat_service::PAGE),
+            Action::StatusRetry => self.backend.vrchat_status(true),
             Action::Pictures => self.open_sheet(Sheet::Pictures, mark("Pictures"), snap),
             // Picking a picture for Social's message: the picture pressed goes on the message, and Social comes back.
             Action::Capture(n) if self.social_picking && self.recents.set.is_none() => {

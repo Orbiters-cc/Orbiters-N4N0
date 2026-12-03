@@ -180,7 +180,7 @@ fn usage(round: usize) -> Vec<ProcessUsage> {
     ["Orbiters - N4N0", "Capture worker", "N4N0's ears", "VRChat"]
         .iter()
         .enumerate()
-        .map(|(i, name)| ProcessUsage { name: name.to_string(), cpu_percent: 1.5 * i as f32 + (round % 7) as f32 * 0.1, memory_mb: 148.0 + 300.0 * i as f32, part: false })
+        .map(|(i, name)| ProcessUsage { name: name.to_string(), cpu_percent: 1.5 * i as f32 + (round % 7) as f32 * 0.1, memory_mb: 148.0 + 300.0 * i as f32, part: false, ..Default::default() })
         .collect()
 }
 

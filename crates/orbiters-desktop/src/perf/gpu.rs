@@ -14,6 +14,8 @@ pub struct GpuNow {
     pub vram_used_mb: f32,
     /// By process id: (percent, dedicated MB).
     pub by_pid: HashMap<u32, (f32, f32)>,
+    /// By process id: shared GPU memory (the computer's memory the graphics card uses for it), MB (round 7 of batch 1201 C).
+    pub shared_by_pid: HashMap<u32, f32>,
 }
 
 impl GpuNow {
@@ -27,6 +29,11 @@ impl GpuNow {
             }
         }
         (gpu.min(100.0), mb)
+    }
+
+    /// The shared GPU memory of these processes together, MB.
+    pub fn shared_of(&self, pids: &[u32]) -> f32 {
+        pids.iter().filter_map(|p| self.shared_by_pid.get(p)).sum()
     }
 }
 
@@ -62,6 +69,7 @@ pub struct Gpu {
     query: windows::Win32::System::Performance::PDH_HQUERY,
     engine: windows::Win32::System::Performance::PDH_HCOUNTER,
     process_memory: windows::Win32::System::Performance::PDH_HCOUNTER,
+    shared_memory: windows::Win32::System::Performance::PDH_HCOUNTER,
     adapter_memory: windows::Win32::System::Performance::PDH_HCOUNTER,
     primed: bool,
 }
@@ -85,14 +93,16 @@ impl Gpu {
             let mut engine = PDH_HCOUNTER::default();
             let mut process_memory = PDH_HCOUNTER::default();
             let mut adapter_memory = PDH_HCOUNTER::default();
+            let mut shared_memory = PDH_HCOUNTER::default();
             let ok = PdhAddEnglishCounterW(query, w!("\\GPU Engine(*)\\Utilization Percentage"), 0, &mut engine) == 0;
             let _ = PdhAddEnglishCounterW(query, w!("\\GPU Process Memory(*)\\Dedicated Usage"), 0, &mut process_memory);
             let _ = PdhAddEnglishCounterW(query, w!("\\GPU Adapter Memory(*)\\Dedicated Usage"), 0, &mut adapter_memory);
+            let _ = PdhAddEnglishCounterW(query, w!("\\GPU Process Memory(*)\\Shared Usage"), 0, &mut shared_memory);
             if !ok {
                 PdhCloseQuery(query);
                 return None;
             }
-            Some(Self { query, engine, process_memory, adapter_memory, primed: false })
+            Some(Self { query, engine, process_memory, shared_memory, adapter_memory, primed: false })
         }
     }
 
@@ -141,7 +151,13 @@ impl Gpu {
             }
         }
         let vram_used_mb = self.read(self.adapter_memory).iter().map(|(_, b)| (*b / 1048576.0) as f32).fold(0.0, f32::max);
-        Some(GpuNow { system, vram_used_mb, by_pid })
+        let mut shared_by_pid: HashMap<u32, f32> = HashMap::new();
+        for (name, bytes) in self.read(self.shared_memory) {
+            if let Some((pid, _)) = instance(&name) {
+                *shared_by_pid.entry(pid).or_default() += (bytes / 1048576.0) as f32;
+            }
+        }
+        Some(GpuNow { system, vram_used_mb, by_pid, shared_by_pid })
     }
 }
 
@@ -189,7 +205,7 @@ mod tests {
         assert_eq!(by_pid[&1], 60.0);
         assert_eq!(by_pid[&2], 30.0);
         assert_eq!(system, 75.0);
-        let now = GpuNow { system, vram_used_mb: 0.0, by_pid: [(1, (60.0, 100.0)), (2, (30.0, 50.0))].into_iter().collect() };
+        let now = GpuNow { system, vram_used_mb: 0.0, by_pid: [(1, (60.0, 100.0)), (2, (30.0, 50.0))].into_iter().collect(), ..Default::default() };
         assert_eq!(now.of(&[1, 2, 3]), (90.0, 150.0));
     }
 

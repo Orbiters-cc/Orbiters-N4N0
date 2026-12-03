@@ -41,7 +41,7 @@ const X: f32 = 24.0;
 const HEAD_Y: f32 = 78.0;
 const FIRST: f32 = 100.0;
 /// Columns from the right: RAM, CPU, GPU, GPU memory (their right edges).
-const COLUMNS: [f32; 4] = [1024.0 - X - 380.0, 1024.0 - X - 220.0, 1024.0 - X - 112.0, 1024.0 - X];
+const COLUMNS: [f32; 5] = [1024.0 - X - 470.0, 1024.0 - X - 320.0, 1024.0 - X - 220.0, 1024.0 - X - 100.0, 1024.0 - X];
 
 pub(super) fn draw_page(p: &Painter, facts: &Facts) {
     let f = &facts.footprint;
@@ -56,7 +56,7 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts) {
         return;
     }
     let heading = look::font(13.0, weight::BOLD);
-    for (label, x) in [tr("RAM"), tr("CPU"), tr("GPU"), tr("GPU memory")].into_iter().zip(COLUMNS) {
+    for (label, x) in [tr("RAM"), tr("CPU"), tr("GPU"), tr("GPU memory"), orbiters_i18n::tr_ctx("gpu memory", "Shared")].into_iter().zip(COLUMNS) {
         p.text(pos2(x, HEAD_Y), Align2::RIGHT_CENTER, label.to_uppercase(), heading.clone(), look::muted());
     }
     let mut y = FIRST;
@@ -79,7 +79,7 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts) {
             p.text(pos2(left, mid + 18.0), Align2::LEFT_CENTER, fit(p, note, &small, name_w), small, theme::WARN);
         }
         let value = look::font(if row.part { 15.0 } else { 16.5 }, weight::SEMIBOLD);
-        for (text, x) in [&row.ram, &row.cpu, &row.gpu, &row.vram].into_iter().zip(COLUMNS) {
+        for (text, x) in [&row.ram, &row.cpu, &row.gpu, &row.vram, &row.shared].into_iter().zip(COLUMNS) {
             p.text(pos2(x, mid), Align2::RIGHT_CENTER, text.as_str(), value.clone(), if row.part { look::muted() } else { look::label() });
         }
         y += tall;
@@ -98,6 +98,6 @@ mod tests {
     /// Its columns stay on the page, with room for the names.
     #[test]
     fn its_columns_stay_on_the_page() {
-        assert!(COLUMNS.windows(2).all(|w| w[0] < w[1]) && COLUMNS[3] <= 1024.0 && COLUMNS[0] - 110.0 - X > 300.0);
+        assert!(COLUMNS.windows(2).all(|w| w[0] < w[1]) && COLUMNS[4] <= 1024.0 && COLUMNS[0] - 110.0 - X > 300.0);
     }
 }

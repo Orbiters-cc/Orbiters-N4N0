@@ -161,7 +161,6 @@
   "Couldn't update: shown from {time}": "No se pudo actualizar: se muestra lo de las {time}",
   "Reading status.vrchat.com…": "Leyendo status.vrchat.com…",
   "Couldn't read status.vrchat.com": "No se pudo leer status.vrchat.com",
-  "speech models loaded": "modelos de voz cargados",
   "{percent} % · {cores} cores": "{percent} % · {cores} núcleos",
   "CPU {percent} % of {cores} cores": "CPU {percent} % de {cores} núcleos",
   "RAM {used} of {total}": "RAM {used} de {total}",
@@ -182,5 +181,10 @@
   "Reads status.vrchat.com again.": "Vuelve a leer status.vrchat.com.",
   "Its memory, processor and graphics card, process by process.": "Su memoria, procesador y tarjeta gráfica, proceso por proceso.",
   "{state}, as status.vrchat.com says. Press for its graphs, services and incidents.": "{state}, según status.vrchat.com. Pulsa para ver gráficos, servicios e incidencias.",
-  "Uses {mb} MB of memory, as Task Manager counts it. Press for its processor and graphics card too.": "Usa {mb} MB de memoria, según el Administrador de tareas. Pulsa para ver también procesador y tarjeta gráfica."
+  "Uses {mb} MB of memory, as Task Manager counts it. Press for its processor and graphics card too.": "Usa {mb} MB de memoria, según el Administrador de tareas. Pulsa para ver también procesador y tarjeta gráfica.",
+  "speech model in memory (it is let go after five idle minutes)": "modelo de voz en memoria (se libera tras cinco minutos sin uso)",
+  "speech model not loaded: it loads for the next sentence": "modelo de voz no cargado: se carga con la próxima frase",
+  "live translation: its model is in memory": "traducción en directo: su modelo está en memoria",
+  "live translation on": "traducción en directo activada",
+  "gpu memory\u0004Shared": "Compartida"
 }

@@ -161,7 +161,6 @@
   "Couldn't update: shown from {time}": "更新できませんでした：{time}時点の表示",
   "Reading status.vrchat.com…": "status.vrchat.comを読み込み中…",
   "Couldn't read status.vrchat.com": "status.vrchat.comを読み込めませんでした",
-  "speech models loaded": "音声モデル読み込み済み",
   "{percent} % · {cores} cores": "{percent} %・{cores}コア",
   "CPU {percent} % of {cores} cores": "CPU {percent} %（{cores}コア中）",
   "RAM {used} of {total}": "RAM {used} / {total}",
@@ -182,5 +181,10 @@
   "Reads status.vrchat.com again.": "status.vrchat.comを再度読み込みます。",
   "Its memory, processor and graphics card, process by process.": "メモリ、プロセッサ、グラフィックカードをプロセスごとに。",
   "{state}, as status.vrchat.com says. Press for its graphs, services and incidents.": "{state}（status.vrchat.comより）。押すとグラフ、サービス、障害を表示します。",
-  "Uses {mb} MB of memory, as Task Manager counts it. Press for its processor and graphics card too.": "タスクマネージャーの集計で{mb} MBのメモリを使用。押すとプロセッサとグラフィックカードも表示します。"
+  "Uses {mb} MB of memory, as Task Manager counts it. Press for its processor and graphics card too.": "タスクマネージャーの集計で{mb} MBのメモリを使用。押すとプロセッサとグラフィックカードも表示します。",
+  "speech model in memory (it is let go after five idle minutes)": "音声モデルがメモリ上にあります（5分間使わないと解放）",
+  "speech model not loaded: it loads for the next sentence": "音声モデルは未読み込み：次の発話で読み込みます",
+  "live translation: its model is in memory": "ライブ翻訳：モデルがメモリ上にあります",
+  "live translation on": "ライブ翻訳オン",
+  "gpu memory\u0004Shared": "共有"
 }

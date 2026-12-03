@@ -3931,16 +3931,17 @@ impl StandInVrchat {
 fn footprint_c5(base: &Snapshot) -> Snapshot {
     use orbiters_n4n0::status::ProcessUsage;
     let mut s = base.clone();
-    let row = |name: &str, role: &str, part: bool, memory: f32, cpu: f32, gpu: f32, vram: f32| ProcessUsage { name: name.into(), cpu_percent: cpu, memory_mb: memory, part, role: role.into(), gpu_percent: Some(gpu), gpu_mb: Some(vram) };
+    let row = |name: &str, role: &str, part: bool, memory: f32, cpu: f32, gpu: f32, vram: f32| ProcessUsage { name: name.into(), cpu_percent: cpu, memory_mb: memory, part, role: role.into(), gpu_percent: Some(gpu), gpu_mb: Some(vram), gpu_shared_mb: Some(vram / 4.0) };
     *s.n4n0.resources = vec![
         row("Orbiters - N4N0", "orbiters", false, 2140.0, 6.4, 4.0, 310.0),
         row(orbiters_i18n::tr("Window"), "window", true, 182.0, 2.1, 2.0, 120.0),
         row(orbiters_i18n::tr("Background service"), "", true, 64.0, 0.8, 0.0, 0.0),
-        row(orbiters_i18n::tr("SteamVR overlay"), "overlay", true, 210.0, 3.0, 2.0, 180.0),
+        row(orbiters_i18n::tr("SteamVR overlay"), "overlay", true, 1210.0, 3.0, 2.0, 180.0),
         row(orbiters_i18n::tr("N4N0's ears"), "voice worker", true, 1650.0, 0.5, 0.0, 10.0),
         row("VRChat", "vrchat", false, 6840.0, 187.0, 55.0, 5100.0),
     ];
     s.n4n0.voice.running = true;
+    s.settings.translate.enabled = true;
     s.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), memory_total_mb: Some(32_768.0), memory_used_mb: Some(18_432.0), gpu_percent: Some(61.0), vram_used_mb: Some(9000.0), watched: true, gpu_unavailable: false };
     s
 }

@@ -48,6 +48,8 @@ pub(crate) trait Remote {
     fn prove(&self, challenge: &str, notification: &str) -> anyhow::Result<Accounts>;
     fn primary(&self, vrchat_id: &str) -> anyhow::Result<()>;
     fn remove(&self, vrchat_id: &str) -> anyhow::Result<()>;
+    /// "Report a problem with this link" (a case for Orbiters staff).
+    fn report(&self, vrchat_id: &str) -> anyhow::Result<()>;
     /// This app's VRChat session, when it is `vrchat_id`, sends its proof to Orbiters' VRChat account `to`: the id VRChat
     /// gave it. None: no session of that account here.
     fn send_proof(&self, vrchat_id: &str, to: &str) -> Option<anyhow::Result<String>>;
@@ -144,6 +146,8 @@ pub(crate) struct Linker {
     pub asks: Vec<Ask>,
     pub busy: Option<String>,
     pub said: Option<Said>,
+    /// The account (id, name) the last Link or Confirm was about: Home's "Report a problem with this link" names it.
+    pub about: Option<(String, String)>,
     /// The last account played: another one is read for at once.
     pub played: Option<String>,
     pub store: Option<PathBuf>,
@@ -233,6 +237,7 @@ impl Linker {
             session: seen.session.as_ref().map(|p| p.vrchat_id.clone()),
             busy: self.busy.clone(),
             said: self.said.clone(),
+            about: self.about.as_ref().map(|(id, _)| id.clone()),
         }
     }
 
@@ -259,14 +264,17 @@ impl Linker {
                 self.remember(|a| {
                     a.popped.insert(vrchat_id.clone());
                 });
+                self.about = Some((p.vrchat_id.clone(), p.name.clone()));
                 self.said = Some(self.link(&p, remote, now));
             }
             Ask::LinkSession { vrchat_id } => {
                 let Some(p) = now().session.filter(|p| p.vrchat_id == vrchat_id) else { return };
+                self.about = Some((p.vrchat_id.clone(), p.name.clone()));
                 self.said = Some(self.link(&p, remote, now));
             }
             Ask::Confirm { vrchat_id } => {
                 let Some(p) = now().session.filter(|p| p.vrchat_id == vrchat_id) else { return };
+                self.about = Some((p.vrchat_id.clone(), p.name.clone()));
                 self.said = Some(match self.proof(&p, remote, now) {
                     Ok(true) => Said::Linked { name: p.name.clone(), proven: true },
                     Ok(false) => Said::Failed { message: orbiters_i18n::tr(NO_PROOF).to_string() },
@@ -280,6 +288,15 @@ impl Linker {
                     Err(e) => Said::Failed { message: e.to_string() },
                 });
                 self.read_at = None;
+            }
+            Ask::Report { vrchat_id } => {
+                let name = self.about.as_ref().filter(|(id, _)| *id == vrchat_id).map(|(_, n)| n.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| self.name_of(&vrchat_id));
+                self.said = Some(match remote.report(&vrchat_id) {
+                    Ok(()) => Said::Reported { name },
+                    Err(e) => Said::Failed { message: e.to_string() },
+                });
+                // Reported once: the button goes with it.
+                self.about = None;
             }
             Ask::Primary { vrchat_id } => {
                 if let Err(e) = remote.primary(&vrchat_id) {
@@ -368,6 +385,9 @@ impl Remote for Real {
     fn remove(&self, vrchat_id: &str) -> anyhow::Result<()> {
         self.api.vrchat_link_remove(&self.token, vrchat_id)
     }
+    fn report(&self, vrchat_id: &str) -> anyhow::Result<()> {
+        self.api.vrchat_link_report(&self.token, vrchat_id)
+    }
     fn send_proof(&self, vrchat_id: &str, to: &str) -> Option<anyhow::Result<String>> {
         let client = self.client.as_ref()?;
         let mut c = client.locked();
@@ -417,10 +437,11 @@ impl super::Controller {
             if changed {
                 l.read_at = None;
                 l.said = None;
+                l.about = None;
             }
             let asks = std::mem::take(&mut l.asks);
             l.busy = asks.iter().find_map(|a| match a {
-                Ask::Link { vrchat_id } | Ask::LinkSession { vrchat_id } | Ask::Confirm { vrchat_id } | Ask::Unlink { vrchat_id } | Ask::Primary { vrchat_id } => Some(vrchat_id.clone()),
+                Ask::Link { vrchat_id } | Ask::LinkSession { vrchat_id } | Ask::Confirm { vrchat_id } | Ask::Unlink { vrchat_id } | Ask::Report { vrchat_id } | Ask::Primary { vrchat_id } => Some(vrchat_id.clone()),
                 _ => None,
             });
             (asks, l.due(Instant::now()))

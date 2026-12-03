@@ -621,6 +621,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             session: session.then(|| "usr_00000000-0000-4000-8000-0000000000a2".into()),
             busy: None,
             said: None,
+            about: None,
         };
         s
     };
@@ -636,7 +637,13 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         session: Some("usr_00000000-0000-4000-8000-0000000000a2".into()),
         busy: None,
         said: Some(crate::parts::vrchat_link::Said::Linked { name: "Nova Alt".into(), proven: false }),
+        about: None,
     };
+    // b1203 r3: after Yes, the account was linked to another Orbiters account: "Report a problem with this link" on Home.
+    let mut link_elsewhere = vrchat_link(false, false, vec![]);
+    link_elsewhere.vrchat_link.offer = None;
+    link_elsewhere.vrchat_link.said = Some(crate::parts::vrchat_link::Said::Elsewhere { name: "Nova Alt".into() });
+    link_elsewhere.vrchat_link.about = Some("usr_00000000-0000-4000-8000-0000000000a2".into());
     // The app's VRChat session is an account not linked, and not the one played: Settings' explicit Link (review L10).
     let mut links_session = links_settings.clone();
     links_session.vrchat_link.accounts.truncate(1);
@@ -691,6 +698,20 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             name: "settings-vrchat-links",
             page: Page::Settings,
             snapshot: links_settings.clone(),
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "home-vrchat-link-report",
+            page: Page::Home,
+            snapshot: link_elsewhere,
             frames: 90,
             splash: false,
             open_detail: false,

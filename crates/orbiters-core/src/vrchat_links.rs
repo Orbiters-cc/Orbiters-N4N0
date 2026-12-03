@@ -137,6 +137,17 @@ impl Api {
         )
     }
 
+    /// "Report a problem with this link": a case for Orbiters staff about `vrchat_id` (held by the member, or once linked
+    /// to them, or one they tried to link), with how it was linked and its record.
+    pub fn vrchat_link_report(&self, token: &str, vrchat_id: &str) -> anyhow::Result<()> {
+        let response = self
+            .agent()
+            .post(&self.url("age-verification/me/accounts/report"))
+            .header("Authorization", &format!("Bearer {token}"))
+            .send_json(json!({ "vrchatId": vrchat_id }))?;
+        Self::json::<serde_json::Value>(response).map(drop)
+    }
+
     /// Makes `vrchat_id` the member's primary VRChat account.
     pub fn vrchat_link_primary(&self, token: &str, vrchat_id: &str) -> anyhow::Result<()> {
         let response = self.agent().put(&self.url(&format!("age-verification/me/accounts/{}/primary", path(vrchat_id)))).header("Authorization", &format!("Bearer {token}")).send_empty()?;
@@ -230,6 +241,9 @@ mod tests {
         assert!(request.starts_with(&format!("PUT /age-verification/me/accounts/{ME}/primary ")));
         let request = answered(200, r#"{"status":"verified"}"#, |api| api.vrchat_link_remove("t", "usr_x/../../admin").unwrap());
         assert!(request.starts_with("DELETE /age-verification/me/accounts/usr_xadmin "), "an id never walks out of its path: {request}");
+        let request = answered(200, r#"{"reported":true,"caseId":4}"#, |api| api.vrchat_link_report("t", ME).unwrap());
+        assert!(request.starts_with("POST /age-verification/me/accounts/report "));
+        assert_eq!(body(&request), json!({ "vrchatId": ME }), "{request}");
         let request = answered(200, LIST, |api| assert_eq!(api.vrchat_links("t").unwrap().accounts.len(), 1));
         assert!(request.starts_with("GET /age-verification/me/accounts "));
     }

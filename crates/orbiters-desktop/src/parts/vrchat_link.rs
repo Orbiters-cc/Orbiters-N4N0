@@ -23,6 +23,8 @@ pub enum Said {
     /// Linked to another Orbiters account: never taken by a claim. Signing in to VRChat here with it proves it.
     Elsewhere { name: String },
     Unlinked { name: String },
+    /// "Report a problem with this link" went to Orbiters staff.
+    Reported { name: String },
     /// Orbiters refused or could not be reached: its words.
     Failed { message: String },
 }
@@ -46,6 +48,9 @@ pub struct Status {
     /// The account a press is under way for.
     pub busy: Option<String>,
     pub said: Option<Said>,
+    /// The account `said` is about (Home's and Settings' "Report a problem with this link" after a press).
+    #[serde(default)]
+    pub about: Option<String>,
 }
 
 impl Status {
@@ -71,6 +76,8 @@ pub enum Ask {
     /// Prove a claimed account with this app's VRChat session of it (Settings).
     Confirm { vrchat_id: String },
     Unlink { vrchat_id: String },
+    /// "Report a problem with this link": a case for Orbiters staff (b1203 r3).
+    Report { vrchat_id: String },
     Primary { vrchat_id: String },
     /// Read the list again (Settings opened).
     Refresh,

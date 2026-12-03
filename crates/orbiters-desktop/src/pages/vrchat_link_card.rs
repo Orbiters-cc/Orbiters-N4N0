@@ -23,6 +23,9 @@ pub const LINKED: &str = mark("{name} is linked to your Orbiters account.");
 pub const LINKED_PROVEN: &str = mark("{name} is linked to your Orbiters account and confirmed.");
 pub const ELSEWHERE: &str = mark("{name} is linked to another Orbiters account. Sign in to VRChat with it in Settings › VRChat account to prove it's yours: it then moves here.");
 pub const UNLINKED: &str = mark("{name} was unlinked.");
+/// b1203 r3: "Report a problem with this link" (Home's outcome, Settings' rows), a case for Orbiters staff.
+pub const REPORT: &str = mark("Report a problem with this link");
+pub const REPORTED: &str = mark("Reported: Orbiters staff will look at the link of {name} and can undo a wrong one.");
 pub const CARD: &str = mark("Linked VRChat accounts");
 pub const PRIMARY: &str = mark("Primary");
 pub const MAKE_PRIMARY: &str = mark("Make primary");
@@ -65,6 +68,7 @@ pub fn said(said: &Said) -> String {
         Said::Linked { name, .. } => fill(tr(LINKED), &[("name", name)]),
         Said::Elsewhere { name } => fill(tr(ELSEWHERE), &[("name", name)]),
         Said::Unlinked { name } => fill(tr(UNLINKED), &[("name", name)]),
+        Said::Reported { name } => fill(tr(REPORTED), &[("name", name)]),
         Said::Failed { message } => message.clone(),
     }
 }
@@ -94,7 +98,9 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
     let text_w = (w - 64.0 - 24.0).max(160.0);
     let line = offer.as_ref().map(body).or(outcome.clone()).unwrap_or_default();
     let measured = ui.painter().layout_job(Txt::new(&line, 12.5).line_height(17.5).job(text_w)).size().y;
-    let height = 20.0 + if offer.is_some() { 24.0 } else { 0.0 } + measured + if offer.is_some() { 48.0 } else { 18.0 };
+    // After a Yes or Confirm: the link can be reported from here (b1203 r3).
+    let report = (offer.is_none() && matches!(status.said, Some(Said::Linked { .. } | Said::Elsewhere { .. }))).then_some(status.about.clone()).flatten();
+    let height = 20.0 + if offer.is_some() { 24.0 } else { 0.0 } + measured + if offer.is_some() { 48.0 } else { 18.0 } + if report.is_some() { 42.0 } else { 0.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(w, height), Sense::hover());
     let (rect, alpha) = super::entering(ui, cx, index, rect);
     let mut p = ui.painter().clone();
@@ -124,7 +130,14 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
             }
         }
         None => {
-            words(&p, pos2(x, y + 4.0), &line, 12.5, theme::fg_2(), text_w);
+            y += words(&p, pos2(x, y + 4.0), &line, 12.5, theme::fg_2(), text_w) + 14.0;
+            if let Some(vrchat_id) = report {
+                let b = Button::new(tr(REPORT)).icon(icons::WARNING_CIRCLE).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("home-vrchat-link-report");
+                let bw = b.desired_width(ui);
+                if b.show_at(ui, Rect::from_min_size(pos2(x - 8.0, y), vec2(bw, 32.0))).clicked() {
+                    cx.ctl.vrchat_link(Ask::Report { vrchat_id });
+                }
+            }
         }
     }
 }
@@ -218,6 +231,10 @@ pub fn settings_card(ui: &mut Ui, cx: &Cx, unlinking: &mut Option<String>) {
                 if Button::new(tr(UNLINK)).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt(("vrchat-link-unlink", account.vrchat_id.as_str())).show(ui).clicked() {
                     *unlinking = Some(account.vrchat_id.clone());
                 }
+                // An icon with its words as the hint: a row already holds up to three buttons.
+                if Button::new("").icon(icons::WARNING_CIRCLE).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).hint(tr(REPORT)).id_salt(("vrchat-link-report", account.vrchat_id.as_str())).show(ui).clicked() {
+                    cx.ctl.vrchat_link(Ask::Report { vrchat_id: account.vrchat_id.clone() });
+                }
             });
         }
         if let Some(offer) = &status.offer {
@@ -246,6 +263,12 @@ pub fn settings_card(ui: &mut Ui, cx: &Cx, unlinking: &mut Option<String>) {
         }
         if let Some(said) = &status.said {
             note(ui, &self::said(said));
+            // An account linked to another Orbiters account, after Yes: reported from here too.
+            if let (Said::Elsewhere { .. }, Some(vrchat_id)) = (said, &status.about) {
+                if Button::new(tr(REPORT)).icon(icons::WARNING_CIRCLE).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("settings-vrchat-link-report").show(ui).clicked() {
+                    cx.ctl.vrchat_link(Ask::Report { vrchat_id: vrchat_id.clone() });
+                }
+            }
         }
     });
 }

@@ -33,5 +33,7 @@
   "Confirmed with a code in its VRChat bio": "Confirmada com um código na bio do VRChat",
   "Link {name}, signed in to VRChat here?": "Vincular {name}, conectada ao VRChat aqui?",
   "Orbiters - N4N0 is signed in to VRChat as {name}. Linking it also confirms it's yours, with a friend request from it to Orbiters' VRChat account.": "O Orbiters - N4N0 está conectado ao VRChat como {name}. Vincular também confirma que ela é sua, com um pedido de amizade dela para a conta do VRChat do Orbiters.",
-  "Link this account": "Vincular esta conta"
+  "Link this account": "Vincular esta conta",
+  "Report a problem with this link": "Relatar um problema com este vínculo",
+  "Reported: Orbiters staff will look at the link of {name} and can undo a wrong one.": "Relatado: a equipe do Orbiters verá o vínculo de {name} e pode desfazer um vínculo errado."
 }

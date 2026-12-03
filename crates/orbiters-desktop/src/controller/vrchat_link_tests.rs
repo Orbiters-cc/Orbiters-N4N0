@@ -84,6 +84,10 @@ impl Remote for Fake {
         self.calls.borrow_mut().push(format!("primary {vrchat_id}"));
         Ok(())
     }
+    fn report(&self, vrchat_id: &str) -> anyhow::Result<()> {
+        self.calls.borrow_mut().push(format!("report {vrchat_id}"));
+        Ok(())
+    }
     fn remove(&self, vrchat_id: &str) -> anyhow::Result<()> {
         self.calls.borrow_mut().push(format!("remove {vrchat_id}"));
         self.linked.borrow_mut().retain(|a| a.vrchat_id != vrchat_id);
@@ -205,6 +209,12 @@ fn an_account_linked_elsewhere_is_never_taken_by_a_claim_and_moves_only_with_pro
     l.read(&fake, Instant::now());
     l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &still(seen_as(NOVA, false)));
     assert_eq!(l.said, Some(Said::Elsewhere { name: "Nova".into() }));
+    // b1203 r3: the account taken elsewhere can be reported from there, once.
+    assert_eq!(l.status(&seen_as(NOVA, false)).about.as_deref(), Some(NOVA));
+    l.press(Ask::Report { vrchat_id: NOVA.into() }, &fake, &still(Seen::default()));
+    assert_eq!(l.said, Some(Said::Reported { name: "Nova".into() }));
+    assert_eq!(l.status(&seen_as(NOVA, false)).about, None);
+    assert!(fake.called().ends_with(&[format!("report {NOVA}")]));
     assert!(!fake.called().iter().any(|c| c.starts_with("prove") || c.starts_with("send") || c.starts_with("challenge")));
     let proving = Fake { open: true, elsewhere: vec![NOVA.into()], session: Some(NOVA.into()), ..Default::default() };
     let mut l = linker("elsewhere-proof", "m");

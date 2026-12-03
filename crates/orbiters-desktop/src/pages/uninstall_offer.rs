@@ -10,6 +10,9 @@
 //! Orbiters' data and quit" quits the app and has `--remove-data-after` (`crate::remove_data`) take away the login item, the
 //! VRChat bridge's entries in other tools and the app's own folders once it has quit. The person's captures in their own
 //! folders stay, as does a Unity cache a project's Library may lead to.
+//!
+//! Linux has neither yet: the row draws nothing there.
+#![cfg_attr(not(any(windows, target_os = "macos")), allow(unused))]
 
 use crate::backend::Ctl;
 use crate::state::Snapshot;
@@ -19,7 +22,6 @@ use orbiters_ui::dialog::{self, Dialog, Part};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -93,7 +95,7 @@ impl Offer {
 
 /// This install's folder and uninstaller, when the setup installed this very program.
 #[cfg(windows)]
-fn uninstaller() -> Option<PathBuf> {
+fn uninstaller() -> Option<std::path::PathBuf> {
     let (dir, _) = orbiters_update::InstallRecord::of_this_program()?;
     Some(dir.join(orbiters_update::SETUP_EXE)).filter(|p| p.is_file())
 }

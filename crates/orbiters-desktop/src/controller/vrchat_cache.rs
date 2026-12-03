@@ -34,6 +34,14 @@ use std::time::{Duration, Instant};
 /// The folders' names, directly in VRChat's own folder, and what each holds. Round 4 (Enzo: "I don't want it to be possible to
 /// delete vrchat pictures from this feature"): only the worlds and avatars; VRChat's picture and web caches are never cleaned here.
 const FOLDERS: [(&str, Kind); 1] = [("Cache-WindowsPlayer", Kind::WorldsAndAvatars)];
+/// Quick clean's checklist (round 6) also offers VRChat's image and web caches, each its own row, never ticked before the person
+/// chooses. VRChat's pictures are not among them (they are in the person's Pictures folder, never cleaned from here).
+const EVERY_FOLDER: [(&str, Kind); 4] = [
+    ("Cache-WindowsPlayer", Kind::WorldsAndAvatars),
+    ("TextureCache-WindowsPlayer", Kind::Pictures),
+    ("TextureDiskCache-WindowsPlayer", Kind::Pictures),
+    ("HTTPCache-WindowsPlayer", Kind::Web),
+];
 
 /// How often a clean asks the system again whether VRChat runs.
 const RUNNING_EVERY: Duration = Duration::from_millis(1500);
@@ -176,6 +184,11 @@ fn canonical(path: &Path) -> std::io::Result<PathBuf> {
 /// identity. A `cache_directory` in its `config.json` takes the worlds and avatars away from here: then they are left out,
 /// and the second value says so.
 pub fn roots(data: &Path) -> (Vec<Root>, bool) {
+    roots_in(data, &FOLDERS)
+}
+
+/// [`roots`] of `folders`.
+pub fn roots_in(data: &Path, folders: &[(&str, Kind)]) -> (Vec<Root>, bool) {
     let moved = std::fs::read_to_string(data.join("config.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
@@ -183,7 +196,7 @@ pub fn roots(data: &Path) -> (Vec<Root>, bool) {
         .unwrap_or(false);
     let Ok(base) = canonical(data) else { return (Vec::new(), moved) };
     let mut out = Vec::new();
-    for (name, kind) in FOLDERS {
+    for &(name, kind) in folders {
         if moved && kind == Kind::WorldsAndAvatars {
             continue;
         }
@@ -355,7 +368,16 @@ pub fn bytes_said(bytes: u64) -> String {
 
 /// A measure of VRChat's folder `data`: its sizes, kept as the plan a clean may confirm.
 pub(super) fn measure_into_plan(data: &Path) -> (Vec<(Kind, u64)>, u64, bool) {
-    let (roots, moved) = roots(data);
+    measure_into_plan_of(data, &FOLDERS)
+}
+
+/// The same for Quick clean's checklist: every part of VRChat's it offers ([`EVERY_FOLDER`]).
+pub(super) fn measure_every_into_plan(data: &Path) -> (Vec<(Kind, u64)>, u64, bool) {
+    measure_into_plan_of(data, &EVERY_FOLDER)
+}
+
+fn measure_into_plan_of(data: &Path, folders: &[(&str, Kind)]) -> (Vec<(Kind, u64)>, u64, bool) {
+    let (roots, moved) = roots_in(data, folders);
     let sizes = measure(&roots);
     let id = NEXT_PLAN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     *PLAN.locked() = Some(Plan { id, roots });
@@ -546,5 +568,19 @@ mod tests {
         assert_eq!(bytes_said(3 * 1024 * 1024 * 1024 + 300 * 1024 * 1024), "3.3 GB");
         assert_eq!(bytes_said(45 * 1024 * 1024), "45 MB");
         assert_eq!(bytes_said(2048), "2 KB");
+    }
+
+    /// Round 6: Quick clean's checklist reads VRChat's image and web caches as parts of their own, each cleaned alone; VRChat's
+    /// own feature still reads only its downloads.
+    #[test]
+    fn the_checklist_reads_each_part_of_vrchat_s_folder() {
+        let (_s, data) = stand_in();
+        let (every, _) = roots_in(&data, &EVERY_FOLDER);
+        let kinds: Vec<Kind> = every.iter().map(|r| r.kind).collect();
+        assert!(kinds.contains(&Kind::WorldsAndAvatars) && kinds.contains(&Kind::Pictures) && kinds.contains(&Kind::Web), "{kinds:?}");
+        assert_eq!(roots(&data).0.iter().map(|r| r.kind).collect::<Vec<_>>(), [Kind::WorldsAndAvatars]);
+        let web = Plan { id: 9, roots: every.into_iter().filter(|r| r.kind == Kind::Web).collect() };
+        assert_eq!(clean(&web, &mut never()).freed, 50);
+        assert!(!data.join("HTTPCache-WindowsPlayer/h1").exists() && data.join("TextureCache-WindowsPlayer/t1").is_file() && data.join("Cache-WindowsPlayer").is_dir());
     }
 }

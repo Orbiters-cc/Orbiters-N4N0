@@ -7,6 +7,7 @@
 //! person shows if there is one, and their initial otherwise. Pictures never go through Orbiters' servers.
 
 use egui::ColorImage;
+use orbiters_core::locks::Locked as _;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -108,7 +109,7 @@ impl Faces {
             let spawned = std::thread::Builder::new().name(format!("overlay-faces-{i}")).spawn(move || loop {
                 let job = {
                     let (lock, ready) = &*queue;
-                    let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut q = lock.locked();
                     loop {
                         if stopped.load(Ordering::Acquire) {
                             return;
@@ -120,7 +121,7 @@ impl Faces {
                     }
                 };
                 let (user, url, done) = (job.user.clone(), job.url.clone(), done.clone());
-                let deliver: Deliver = Arc::new(move |image, interim| done.lock().unwrap_or_else(|e| e.into_inner()).push((user.clone(), url.clone(), image, interim)));
+                let deliver: Deliver = Arc::new(move |image, interim| done.locked().push((user.clone(), url.clone(), image, interim)));
                 // A decoder that panics on a file of any origin ends this face, not the loader.
                 let fallback = deliver.clone();
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loader(&job, deliver))).is_err() {
@@ -135,7 +136,7 @@ impl Faces {
 
     /// Takes what the loaders read since the last turn. `true` when something new can show.
     pub fn arrived(&mut self) -> bool {
-        let done = std::mem::take(&mut *self.done.lock().unwrap_or_else(|e| e.into_inner()));
+        let done = std::mem::take(&mut *self.done.locked());
         for (user, url, image, interim) in done {
             // An answer for an address no longer theirs (a new picture since): dropped.
             let Some(known) = self.known.get_mut(&user).filter(|k| k.url == url) else { continue };
@@ -204,7 +205,7 @@ impl Faces {
         if ask {
             self.start();
             let (lock, ready) = &*self.queue;
-            lock.lock().unwrap_or_else(|e| e.into_inner()).push_back(Job { user: user.to_string(), url: url.to_string(), scope: scope.cloned() });
+            lock.locked().push_back(Job { user: user.to_string(), url: url.to_string(), scope: scope.cloned() });
             ready.notify_one();
             self.trim();
         }

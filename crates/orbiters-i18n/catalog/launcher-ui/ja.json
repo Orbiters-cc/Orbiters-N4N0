@@ -151,5 +151,10 @@
   "VRChat does not show this world to your account, or it is not available on your platform.": "このワールドはあなたのアカウントに表示されないか、お使いのプラットフォームでは利用できません。",
   "VRChat does not let your account make this kind of instance here.": "VRChatはあなたのアカウントにここでこの種類のインスタンスを作ることを許可していません。",
   "VRChat does not let your account make this kind of instance here ({reason}).": "VRChatはあなたのアカウントにここでこの種類のインスタンスを作ることを許可していません（{reason}）。",
-  "Your VRChat session ended: sign in to VRChat again in Settings, or choose a Public one.": "VRChatのセッションが終了しました：設定でVRChatにもう一度サインインするか、「公開」のインスタンスを選んでください。"
+  "Your VRChat session ended: sign in to VRChat again in Settings, or choose a Public one.": "VRChatのセッションが終了しました：設定でVRChatにもう一度サインインするか、「公開」のインスタンスを選んでください。",
+  "VRChat opened {name}'s page: press Join there.": "VRChatが{name}のページを開きました：そこで「Join」を押してください。",
+  "VRChat's profile {profile} was last signed in as {other}, not {me}: this instance is {me}'s. Choose {me}'s profile, or a New · Public instance.": "VRChatのプロファイル{profile}は前回{me}ではなく{other}でサインインしていました：このインスタンスは{me}のものです。{me}のプロファイルか、「新規 · 公開」インスタンスを選んでください。",
+  "Press Join in VRChat": "VRChatで「Join」を押してください",
+  "VRChat opened this world's page in its menu: press Join there to go. A running VRChat does not move on its own.": "VRChatがメニューにこのワールドのページを開きました：そこで「Join」を押すと移動します。起動中のVRChatは自動では移動しません。",
+  "VRChat opened the world: press Join there": "VRChatがワールドを開きました：そこで「Join」を押してください"
 }

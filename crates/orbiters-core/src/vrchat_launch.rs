@@ -646,7 +646,9 @@ pub fn way(private: bool, owner: Option<&str>, to: To) -> Way {
     let owner = owner.filter(|id| !id.is_empty());
     match (private, to) {
         (false, _) | (true, To::Start { several: false } | To::Running { several: false, .. }) => Way::Direct,
-        (true, To::Start { several: true }) => if owner.is_some() { Way::AfterProof } else { Way::NoOwner },
+        // Owner's rule 1 (2026-12-03): the game starts IN the place, never at home first. A place of the account `owner` goes with
+        // the start of any profile; a profile known to be another account's is said before the start (the launcher's check).
+        (true, To::Start { several: true }) => if owner.is_some() { Way::Direct } else { Way::NoOwner },
         (true, To::Running { several: true, proven }) => match (owner, proven.filter(|id| !id.is_empty())) {
             (None, _) => Way::NoOwner,
             (Some(_), None) => Way::UnknownAccount,
@@ -913,8 +915,8 @@ mod tests {
         assert_eq!(profile_of(&args(&["VRChat.exe"])), 0);
     }
 
-    /// A private destination never goes with a start where VRChat has several profiles, and to no game that runs but its
-    /// account's own, known by its id; where it has one, it goes with the start as it always did; a public one goes anywhere.
+    /// A private destination goes with every start (owner's rule 1, 2026-12-03), and to no game that runs but its account's own,
+    /// known by its id, where VRChat has several profiles; a public one goes anywhere.
     #[test]
     fn a_private_destination_waits_for_its_account_where_there_are_several_profiles() {
         let (a, b) = (Some("usr_a"), Some("usr_b"));
@@ -924,7 +926,8 @@ mod tests {
                 assert_eq!(way(false, owner, To::Start { several }), Way::Direct);
             }
             assert_eq!(way(true, owner, To::Start { several: false }), Way::Direct, "one profile: as before there were several");
-            assert_eq!(way(true, owner, To::Start { several: true }), if owned { Way::AfterProof } else { Way::NoOwner }, "{owner:?}");
+            // Owner's rule 1 (2026-12-03): a start carries its place on any number of profiles.
+            assert_eq!(way(true, owner, To::Start { several: true }), if owned { Way::Direct } else { Way::NoOwner }, "{owner:?}");
             for proven in [None, Some(""), a, b] {
                 assert_eq!(way(false, owner, To::Running { several: true, proven }), Way::Direct);
                 assert_eq!(way(true, owner, To::Running { several: false, proven }), Way::Direct, "one profile: whatever its log says, or does not");

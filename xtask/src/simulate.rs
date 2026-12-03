@@ -38,6 +38,14 @@ fn read(folder: Option<&PathBuf>, relative: &str) -> anyhow::Result<Option<Vec<u
     }
 }
 
+/// The first build with channels. Every version below it (0.2.0 .. 0.3.13-dev.68) reads `stable.json` alone, takes a release
+/// signed for the stable channel when it is newer, and knows of no policy: simulated by that rule, not by `choose`.
+pub const FIRST_WITH_CHANNELS: &str = "0.3.13-nightly.69";
+
+pub fn before_channels(running: &str) -> bool {
+    matches!((semver::Version::parse(running), semver::Version::parse(FIRST_WITH_CHANNELS)), (Ok(r), Ok(first)) if r < first)
+}
+
 /// What simulating said: the choice and, with `--staged`, the hand-over's answer.
 #[derive(Debug, PartialEq)]
 pub struct Outcome {
@@ -62,6 +70,27 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let key = orbiters_update::public_key().context("this build of xtask has no release key")?;
     let feed = folder.as_ref().map(|d| d.display().to_string()).unwrap_or_else(orbiters_update::feed);
 
+    if before_channels(&running) {
+        anyhow::ensure!(value(args, "--staged").is_none(), "--staged: {running} is from before channels, whose hand-over checks the version only");
+        let relative = format!("{}{}.json", orbiters_update::PLATFORM_FOLDER, orbiters_update::STABLE);
+        println!("Feed {feed}: an install of {running}, a build from before channels: it reads stable.json alone (no policy, no chosen channel)");
+        let choice = match read(folder.as_ref(), &relative)? {
+            None => {
+                println!("  stable.json: none");
+                "stay".to_string()
+            }
+            Some(bytes) => {
+                let release = SignedRelease::open(&bytes, &key, orbiters_update::STABLE).with_context(|| format!("{feed}/{relative}"))?;
+                println!("  stable.json: {} (signed for {})", release.version, release.channel);
+                if orbiters_update::is_newer(&release.version, &running) { format!("update:{}", release.version) } else { "stay".to_string() }
+            }
+        };
+        println!("DECISION {choice}");
+        if let Some(expected) = value(args, "--expect") {
+            anyhow::ensure!(choice == expected, "expected {expected}, the install would {choice}");
+        }
+        return Ok(());
+    }
     let fetched = match read(folder.as_ref(), channels::POLICY_FILE) {
         Ok(Some(bytes)) => match channels::SignedPolicy::open(&bytes, &key) {
             Ok(policy) => Fetched::Signed { policy, bytes },
@@ -140,4 +169,20 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         anyhow::ensure!(got == expected, "expected the staged build {expected}, it would be {got}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 0.3.12 and the 0.3.13-dev builds are simulated by their own rule (stable.json alone), the nightlies by `choose`.
+    #[test]
+    fn builds_from_before_channels_are_told_apart() {
+        for old in ["0.2.0", "0.3.12", "0.3.13-dev.1", "0.3.13-dev.68"] {
+            assert!(before_channels(old), "{old}");
+        }
+        for new in ["0.3.13-nightly.69", "0.3.13-nightly.72", "0.3.13", "0.3.14-nightly.1"] {
+            assert!(!before_channels(new), "{new}");
+        }
+    }
 }

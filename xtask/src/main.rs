@@ -69,6 +69,10 @@ cargo xtask <command>
                                to; without it they wait for a fixed build). Each change raises its serial, below which
                                no install goes. Without options: what it says now
   promote <nightly version>    checks a nightly may become the next stable (out on nightly, not withdrawn) and says how
+  old-installs --dev | --to <folder>
+                     Where the feed's stable.json names no stable version yet (the development feed: 0.3.13-dev.68), writes its
+                     newest nightly there too, signed for stable: builds from before channels read stable.json alone. Done by
+                     every nightly publish on such a feed; nothing once a stable version is there; never production.
   simulate --running <version> [--channel <name>] [--format <n>] [--to <folder> | --dev]
            [--staged <version> [--purpose update|rollback|stable]] [--expect <outcome>] [--expect-staged <installed|dropped>]
                                what an install of that version would do with the feed (read-only, decided by the app's
@@ -430,6 +434,21 @@ fn value(args: &[String], name: &str) -> Option<String> {
 
 /// Refuses, before anything is read or written, an option `command` does not know, one given twice, and one of `valued`
 /// without its value (review CH-07: `--to` without its folder, or a misspelt one, must never fall back to production).
+/// `cargo xtask old-installs`: [`publish::carry_old_installs`] on the development feed or a folder, never production.
+fn old_installs(rest: &[String]) -> anyhow::Result<()> {
+    let config = Config::load()?;
+    let folder = match value(rest, "--to") {
+        Some(folder) => PathBuf::from(folder),
+        None if flag(rest, "--dev") => config.dev_feed()?.context("this computer has no development feed")?,
+        None => anyhow::bail!("old-installs --dev or --to <folder>: production's stable.json is the stable bridge's, never this"),
+    };
+    match publish::carry_old_installs(&folder.join(orbiters_update::PLATFORM_FOLDER), &private_key(&config)?)? {
+        Some(note) => println!("{note}"),
+        None => println!("Nothing to write in {}: its stable.json names a stable version, or nothing older than its nightly.", folder.display()),
+    }
+    Ok(())
+}
+
 const PUBLISH_FLAGS: &[&str] = &["--force", "--dev", "--nightly"];
 const PUBLISH_VALUED: &[&str] = &["--to", "--channel"];
 const CHANNELS_VALUED: &[&str] = &["--default", "--withdraw", "--restore", "--back-to", "--channel", "--to"];
@@ -517,6 +536,7 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
             },
         )),
         Some("simulate") => strict(rest, simulate::FLAGS, simulate::VALUED).and_then(|()| simulate::run(rest)),
+        Some("old-installs") => strict(rest, &["--dev"], &["--to"]).and_then(|()| old_installs(rest)),
         Some("promote") => promote(rest.first().context("cargo xtask promote <nightly version>")?),
         Some("release") => release(&Config::load()?, &channel, notes()?, flag(rest, "--unsigned")),
         Some("github") => publish::github(&release_version()?, &notes()?, flag(rest, "--unsigned")),

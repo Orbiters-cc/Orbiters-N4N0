@@ -207,6 +207,15 @@ pub fn authorize(release: &Release, purpose: Purpose, at: &Install) -> Result<()
     }
 }
 
+/// On stable with a newer build: the latest stable release to offer as "Install Stable now", never a withdrawn one, nor a
+/// nightly version a feed's `stable.json` carries for the installs from before channels (xtask `carry_old_installs`).
+pub fn stable_behind<'a>(channel: &str, current: &str, offered: &'a [Release], policy: &Policy) -> Option<&'a Release> {
+    if channel != crate::STABLE {
+        return None;
+    }
+    offered.iter().find(|r| r.channel == crate::STABLE && is_stable_version(&r.version) && crate::is_newer(current, &r.version) && !policy.is_withdrawn(&r.version))
+}
+
 /// The policies an install accepted last, one per feed (`{feed: signed policy}`), in `store`: what [`continue_policy`]
 /// starts from, and what a hand-over to the setup reads (without the network).
 #[cfg(feature = "signing")]
@@ -367,6 +376,24 @@ mod tests {
 
     fn policy(default: &str, withdrawn: &[&str]) -> Policy {
         Policy { default_channel: default.into(), withdrawn: withdrawn.iter().map(|w| w.to_string()).collect(), ..Policy::fallback() }
+    }
+
+    /// The development feed's stable.json carries the newest nightly, signed for stable, for the installs from before
+    /// channels (xtask `carry_old_installs`): builds with channels never take it, nor offer it as "Install Stable now".
+    #[test]
+    fn a_nightly_carried_in_stable_json_for_old_installs_is_never_taken_by_newer_builds() {
+        let carried = release(STABLE, "0.3.13-nightly.71", DATA_FORMAT);
+        let nightly = release(NIGHTLY, "0.3.13-nightly.71", DATA_FORMAT);
+        let p = policy(NIGHTLY, &[]);
+        assert_eq!(choose(STABLE, "0.3.13-nightly.70", DATA_FORMAT, std::slice::from_ref(&carried), &p), Choice::Stay);
+        assert_eq!(stable_behind(STABLE, "0.3.14-nightly.1", std::slice::from_ref(&carried), &p), None, "not offered to go back to");
+        let real = [release(STABLE, "0.3.13", DATA_FORMAT)];
+        assert_eq!(stable_behind(STABLE, "0.3.14-nightly.1", &real, &p).map(|r| r.version.as_str()), Some("0.3.13"));
+        assert_eq!(stable_behind(NIGHTLY, "0.3.14-nightly.1", &real, &p), None, "only an install on stable is offered it");
+        let at = Install { current: "0.3.14-nightly.1", format: DATA_FORMAT, channel: STABLE, chosen: true, policy: &p };
+        assert!(authorize(&carried, Purpose::Stable, &at).is_err());
+        // A nightly install reads both files: the build named in nightly.json is the one taken.
+        assert_eq!(choose(NIGHTLY, "0.3.13-nightly.70", DATA_FORMAT, &[nightly.clone(), carried], &p), Choice::Update(nightly));
     }
 
     #[test]

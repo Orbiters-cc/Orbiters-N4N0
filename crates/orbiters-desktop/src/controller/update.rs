@@ -446,10 +446,7 @@ impl Controller {
         let signed_of = |release: &Release| offered.iter().find(|(r, _)| r == release).map(|(_, s)| s.clone());
         // On stable with a newer (nightly) build: the latest stable, for "Install Stable now", and why not when it cannot.
         // (Never a withdrawn one: the button installs what it shows, checked again at the hand-over, CH-04.)
-        let behind = releases
-            .iter()
-            .find(|r| r.channel == orbiters_update::STABLE && channel == orbiters_update::STABLE && orbiters_update::is_newer(current, &r.version) && !policy.is_withdrawn(&r.version))
-            .cloned();
+        let behind = channels::stable_behind(&channel, current, &releases, &policy).cloned();
         self.update(|s| {
             s.update.checked = Some(checked);
             s.update.stable_behind = behind.as_ref().map(|r| r.version.clone());

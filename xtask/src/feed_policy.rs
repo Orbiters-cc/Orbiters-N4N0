@@ -112,12 +112,20 @@ pub fn apply(mut policy: Policy, asked: &Asked) -> anyhow::Result<Policy> {
     Ok(policy)
 }
 
+/// Whether `policy` is to be signed and written: it changes the feed's, or the feed has none yet. Asking a feed with none for
+/// the built-in default writes serial 1, from which every install counts (rehearsal: `channels --default nightly` on a
+/// feed without one wrote nothing, and the checklist's "serial 1" never came).
+fn needs_writing(had_one: bool, current: &Policy, policy: &Policy) -> bool {
+    !had_one || policy != current
+}
+
 pub fn run(config: &Config, asked: &Asked) -> anyhow::Result<()> {
     let feed = match &asked.to {
         Some(dir) => Feed::Folder(dir.clone()),
         None => Feed::Server { host: config.host(), remote: config.remote_dir() },
     };
     let key = orbiters_update::public_key().context("this build of xtask has no release key (crates/orbiters-update/update-key.pub)")?;
+    let had_one = feed.read(channels::POLICY_FILE)?.is_some();
     let current = match feed.read(channels::POLICY_FILE)? {
         Some(bytes) => SignedPolicy::open(&bytes, &key).with_context(|| format!("{}/{} cannot be read", feed.named(), channels::POLICY_FILE))?,
         None => {
@@ -144,7 +152,7 @@ pub fn run(config: &Config, asked: &Asked) -> anyhow::Result<()> {
         feed.write(&format!("{platform}{channel}.json"), &bytes)?;
         println!("{channel}.json names {good} again (its release file of {}).", release.released);
     }
-    if policy != current {
+    if needs_writing(had_one, &current, &policy) {
         // One more than the policy it replaces: installs never take one of a lower serial (review CH-03).
         policy.serial = current.serial + 1;
         policy.issued = time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?;
@@ -164,6 +172,13 @@ pub fn run(config: &Config, asked: &Asked) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_policy_is_written_even_when_it_asks_for_the_built_in_default() {
+        let fallback = Policy::fallback();
+        assert!(needs_writing(false, &fallback, &fallback.clone()), "a feed with none gets serial 1");
+        assert!(!needs_writing(true, &fallback, &fallback.clone()), "the same policy again: nothing to write");
+    }
 
     #[test]
     fn the_default_flips_and_versions_are_withdrawn_and_restored() {

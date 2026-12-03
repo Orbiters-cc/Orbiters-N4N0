@@ -171,6 +171,7 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     };
     if let Some(key) = key {
         let release = Release {
+            data_format: orbiters_update::channels::DATA_FORMAT,
             product: PRODUCT.into(),
             channel: options.channel.clone(),
             version: version.clone(),

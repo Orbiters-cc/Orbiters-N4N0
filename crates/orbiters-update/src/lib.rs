@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
+pub mod channels;
 #[cfg(feature = "net")]
 pub mod net;
 #[cfg(feature = "payload")]
@@ -162,6 +163,10 @@ pub struct Release {
     pub notes: String,
     /// The setup that installs it (and updates an install to it).
     pub installer: Artifact,
+    /// The format of the data its programs keep ([`channels::DATA_FORMAT`] when it was built; 0 for releases from before):
+    /// a build of a newer format is never replaced by it ([`channels::downgrade`]).
+    #[serde(default)]
+    pub data_format: u32,
 }
 
 /// A published file, checked against its size and SHA-256 once downloaded.
@@ -254,8 +259,13 @@ pub struct InstallRecord {
     /// Always [`PRODUCT`].
     pub product: String,
     pub version: String,
-    /// The channel the app looks for updates on.
+    /// The channel the app looks for updates on, when [`channel_chosen`](Self::channel_chosen); otherwise the one the
+    /// feed's policy names ([`channels::effective_channel`]).
     pub channel: String,
+    /// The person chose [`channel`](Self::channel) (in the setup or in Settings › Updates). Records from before the
+    /// channels say no: those installs follow the feed's default (nightly, for now).
+    #[serde(default)]
+    pub channel_chosen: bool,
     /// The installed files, relative to the install folder with `/` between folders: what an update replaces and an
     /// uninstall removes. Nothing else in the folder is touched (it may be one the person chose, with their files).
     pub files: Vec<String>,
@@ -432,6 +442,7 @@ mod tests {
     #[cfg(feature = "signing")]
     fn release(channel: &str) -> Release {
         Release {
+            data_format: 0,
             product: PRODUCT.into(),
             channel: channel.into(),
             version: "1.2.3".into(),
@@ -515,6 +526,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orbiters-update-record-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let record = InstallRecord {
+            channel_chosen: false,
             product: PRODUCT.into(),
             version: "1.2.3".into(),
             channel: STABLE.into(),

@@ -2575,6 +2575,9 @@ impl Controller {
             self.world_feedback_environment_changed();
             self.update(|s| s.update.state = crate::state::UpdateState::Idle);
             self.update_action(crate::ipc::UpdateAction::Check);
+        } else if previous.update_channel != settings.update_channel {
+            // Another channel: its releases are asked at once (a download of the other channel's is dropped).
+            self.update_action(crate::ipc::UpdateAction::Check);
         }
         let (osc_changed, sessions_changed) = (previous.osc != settings.osc, previous.sessions_dir != settings.sessions_dir);
         if osc_changed || sessions_changed {

@@ -1504,6 +1504,7 @@ fn about_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, state: &
         }
         widgets::separator(ui);
         updates(ui, cx.ctl, snap);
+        apply |= channel_row(ui, cx.ctl, snap, draft);
         widgets::separator(ui);
         let note = if draft.development {
             tr("On: the Orbiters server running on this computer, its account and its builds of Orbiters - N4N0 as updates.")
@@ -1615,6 +1616,55 @@ fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
             ui.painter().galley(r.min, g, theme::fg_3());
         }
     }
+}
+
+/// The update channel (CHANNELS.md, batch 1203): Nightly or Stable, applied at once with a look. On Stable with a build
+/// newer than the latest stable release, the choice between waiting for Stable to catch up (nothing to do) and
+/// installing the latest Stable now, or why that cannot be.
+fn channel_row(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, draft: &mut Settings) -> bool {
+    use orbiters_update::channels::NIGHTLY;
+    use orbiters_update::STABLE;
+    let u = &snap.update;
+    if !u.enabled {
+        return false;
+    }
+    let mut channel: &str = draft.update_channel.as_deref().filter(|c| orbiters_update::channels::is_channel(c)).unwrap_or(&u.channel);
+    channel = if channel == STABLE { STABLE } else { NIGHTLY };
+    let mut picked = channel;
+    let about = if channel == NIGHTLY { tr("New builds as they are made: may have rough edges.") } else { tr("Tested releases, less often.") };
+    let about = if u.chosen || draft.update_channel.is_some() { about.to_string() } else { tr!("{about} (the default for now)", about = about) };
+    let options = [widgets::SegOption::new(NIGHTLY, tr("Nightly")), widgets::SegOption::new(STABLE, tr("Stable"))];
+    let width = widgets::segmented_width(ui, &options, true);
+    widgets::separator(ui);
+    widgets::field(ui, tr("Update channel"), Some(&about), width, |ui| {
+        widgets::segmented(ui, "update-channel", &mut picked, &options, true);
+    });
+    let changed = picked != channel;
+    if changed {
+        draft.update_channel = Some(picked.to_string());
+    }
+    if channel == STABLE && !changed {
+        if let Some(stable) = &u.stable_behind {
+            let older_ready = matches!(&u.state, UpdateState::Ready { older: true, .. });
+            let text = match &u.stable_refused {
+                Some(why) => why.clone(),
+                None => tr!(
+                    "This build ({version}) is newer than Stable ({stable}): it stays until Stable catches up, or Stable {stable} can be installed now in its place.",
+                    version = snap.version,
+                    stable = stable
+                ),
+            };
+            widgets::field(ui, tr("Stable"), Some(&text), 200.0, |ui| {
+                if u.stable_refused.is_none() && !older_ready {
+                    let label = tr!("Install Stable {stable} now", stable = stable);
+                    if Button::new(&label).size(Size::Sm).confirm(ui) {
+                        ctl.updates(UpdateAction::InstallStable);
+                    }
+                }
+            });
+        }
+    }
+    changed
 }
 
 fn pick(ctx: &egui::Context, current: &std::path::Path) -> Job<Option<PathBuf>> {

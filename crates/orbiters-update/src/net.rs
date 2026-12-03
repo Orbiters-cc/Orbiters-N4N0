@@ -50,6 +50,20 @@ pub fn fetch_release(channel: &str, key: &[u8; 32]) -> anyhow::Result<Release> {
     SignedRelease::open(&bytes, key, channel)
 }
 
+/// The feed's channel policy ([`crate::channels::Policy`]: the default channel, the withdrawn versions), once its
+/// signature checks out against `key`; a feed that has none gives the built-in fallback.
+pub fn fetch_policy(key: &[u8; 32]) -> anyhow::Result<crate::channels::Policy> {
+    let url = format!("{}/{}", feed().trim_end_matches('/'), crate::channels::POLICY_FILE);
+    anyhow::ensure!(allowed(&url), "{}", orbiters_i18n::tr!("{url}: not an HTTPS address", url = url));
+    let response = match agent().get(&url).header("Cache-Control", "no-cache").call() {
+        Ok(response) => response,
+        Err(ureq::Error::StatusCode(404)) => return Ok(crate::channels::Policy::fallback()),
+        Err(e) => return Err(anyhow::Error::new(e).context(url)),
+    };
+    let bytes = response.into_body().with_config().limit(MAX_RELEASE).read_to_vec().with_context(|| url.clone())?;
+    crate::channels::SignedPolicy::open(&bytes, key)
+}
+
 /// Whether asking for a release failed only because the channel has none here yet (`fetch_release`'s error), which is no
 /// fault: a platform's first release is not out, say.
 pub fn none_published(error: &anyhow::Error) -> bool {
@@ -210,6 +224,7 @@ mod tests {
         let setup: Vec<u8> = (0..700_000u32).map(|i| (i % 251) as u8).collect();
         let (private, public) = generate_key().unwrap();
         let release = Release {
+            data_format: 0,
             product: crate::PRODUCT.into(),
             channel: STABLE.into(),
             version: "1.2.3".into(),

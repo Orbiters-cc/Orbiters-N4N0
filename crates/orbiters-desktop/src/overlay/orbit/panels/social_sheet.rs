@@ -298,12 +298,14 @@ pub fn message_of(snap: &Snapshot, open: SocialKey, sel: SocialSel) -> Option<cr
             let e = thread.get(at)?;
             let text_of = |e: &orbiters_core::social::Entry| match &e.kind {
                 Kind::Invite { message, .. } | Kind::Request { message, .. } => message.clone(),
+                Kind::Message { text } => text.clone(),
                 _ => String::new(),
             };
             let kind = match &e.kind {
                 Kind::Invite { .. } => ReportKind::Invite,
                 Kind::Request { .. } => ReportKind::Request,
                 Kind::Boop { .. } => ReportKind::Boop,
+                Kind::Message { .. } => ReportKind::Orbiters,
                 Kind::Alert { .. } => return None,
             };
             let around = thread
@@ -388,8 +390,11 @@ pub struct SocialFacts {
     pub can_request: bool,
     /// The composer can send now (for a friend: signed in, and in an instance for an invite; for N4N0: its assistant is on).
     pub can_write: bool,
-    /// What a message goes with: an invite (else an invite request).
+    /// What a message goes with: an invite (else an invite request, or an Orbiters message when [`Self::orbiters`]).
     pub with_invite: bool,
+    /// The open friend can get Orbiters messages (batch 1204): what is written goes through Orbiters unless it goes with
+    /// an invite.
+    pub orbiters: bool,
     /// A send under way to the open one.
     pub busy: bool,
     /// The last send's outcome, for the open one: sent or not, what to say.
@@ -689,11 +694,12 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
             f.can_boop = f.friend && signed;
             f.can_request = f.friend && signed;
             f.can_invite = f.friend && signed && inside;
-            f.can_write = f.friend && signed && (!state.with_invite || inside);
+            f.orbiters = f.friend && orbiters_to(snap, &id);
+            f.can_write = f.friend && ((signed && (!state.with_invite || inside)) || (f.orbiters && !state.with_invite));
             f.can_dictate = f.friend && assistant;
             // A picture with an invite or a request (Enzo, 2026-12-02): VRChat carries one for VRChat Plus members; the window's
             // composer's sending (`Action::InviteWithPicture`, `controller::invite_picture`) makes it ready and sends it on Send only.
-            f.can_attach = f.friend && signed && snap.launcher.me.as_ref().is_some_and(|me| me.look.supporter);
+            f.can_attach = f.friend && signed && snap.launcher.me.as_ref().is_some_and(|me| me.look.supporter) && !(f.orbiters && !state.with_invite);
             f.busy = state.sending.as_ref().is_some_and(|s| s.0 == id);
             f.said = state.said.as_ref().filter(|s| s.0 == id && s.3.elapsed() < std::time::Duration::from_secs(8)).map(|s| (s.1, s.2.clone()));
             let thread = snap.social.threads.get(&id).cloned().unwrap_or_default();
@@ -714,10 +720,20 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
                         Kind::Request { message, .. } if out => (icons::ENVELOPE_SIMPLE, tr!("You asked {name} for an invite", name = name), message.clone()),
                         Kind::Request { message, .. } => (icons::ENVELOPE_SIMPLE, tr!("{name} asked you for an invite", name = name), message.clone()),
                         Kind::Alert { text } => (icons::BELL, text.clone(), String::new()),
+                        // An Orbiters message (batch 1204): its text alone, no icon (what VRChat carried has one).
+                        Kind::Message { text } => ("", text.clone(), String::new()),
                     };
                     SocialLine { out, system: matches!(e.kind, Kind::Alert { .. }), icon, words, quote, when: ago(e.at, now), ack: ack_of(snap, &e.id) }
                 })
                 .collect();
+            // Orbiters messages on their way or not sent (batch 1204), after what passed (Retry and Discard are the window's).
+            for p in snap.social.orbiters.pending.iter().filter(|p| p.to == id) {
+                let (when, ack) = match &p.failed {
+                    None => (tr("Sending…").to_string(), None),
+                    Some(why) => (tr("Not sent").to_string(), Some((why.clone(), true))),
+                };
+                f.lines.push(SocialLine { out: true, system: false, icon: "", words: p.text.clone(), quote: String::new(), when, ack });
+            }
             if let Some(h) = snap.social.history.as_ref().filter(|h| h.person == id) {
                 f.visits = h
                     .visits
@@ -780,9 +796,16 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
 pub fn most_typed(f: &SocialFacts) -> usize {
     if f.open == SocialKey::N4n0 {
         ASK_MOST
+    } else if f.orbiters && !f.with_invite {
+        crate::parts::social::ORBITERS_TEXT_MAX
     } else {
         MESSAGE_MOST
     }
+}
+
+/// Whether `id` can get Orbiters messages now (batch 1204: both run N4N0 signed in to Orbiters).
+pub fn orbiters_to(snap: &Snapshot, id: &str) -> bool {
+    snap.social.orbiters.open && snap.social.orbiters.reachable.contains(id)
 }
 
 /// The open conversation has a composer: N4N0's, and a friend's while showing what passed between you.
@@ -1427,10 +1450,14 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         if f.selected == Some(SocialSel::Line(n)) {
             clip.rect_stroke(b, look::radius(16.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
         }
-        widgets::icon(&clip, pos2(b.left() + 21.0, b.top() + 20.0), l.icon, 16.0, if l.out { look::accent() } else { look::muted() });
-        clip.text(pos2(b.left() + 40.0, b.top() + 20.0), Align2::LEFT_CENTER, words, words_font, look::label());
+        // An Orbiters message has no icon: its text starts where the icon would be.
+        let x = if l.icon.is_empty() { b.left() + 18.0 } else { b.left() + 40.0 };
+        if !l.icon.is_empty() {
+            widgets::icon(&clip, pos2(b.left() + 21.0, b.top() + 20.0), l.icon, 16.0, if l.out { look::accent() } else { look::muted() });
+        }
+        clip.text(pos2(x, b.top() + 20.0), Align2::LEFT_CENTER, words, words_font, look::label());
         if let Some(q) = quote {
-            clip.text(pos2(b.left() + 40.0, b.top() + 40.0), Align2::LEFT_CENTER, q, quote_font, look::muted());
+            clip.text(pos2(x, b.top() + 40.0), Align2::LEFT_CENTER, q, quote_font, look::muted());
         }
         // Its time under it, at its side (as the window's Social has it).
         // Its time under it, and what its report came to (the window's words).
@@ -1503,7 +1530,13 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         Look::SocialWith(invite) => {
             let rect = item.rect;
             let on = f.with_invite == invite;
-            let (icon, words) = if invite { (icons::PAPER_PLANE_TILT, tr("Invite")) } else { (icons::ENVELOPE_SIMPLE, tr_ctx("request invite, short", "Request")) };
+            let (icon, words) = if invite {
+                (icons::PAPER_PLANE_TILT, tr("Invite"))
+            } else if f.orbiters {
+                (icons::CHAT_TEARDROP_TEXT, tr_ctx("Orbiters message, short", "Message"))
+            } else {
+                (icons::ENVELOPE_SIMPLE, tr_ctx("request invite, short", "Request"))
+            };
             let ink = if idle && !on { theme::alpha(look::muted(), 0.45) } else if on { look::label() } else { look::muted() };
             if on {
                 p.rect_filled(rect.shrink(2.0), look::radius(rect.height() / 2.0), look::TILE_DOWN);

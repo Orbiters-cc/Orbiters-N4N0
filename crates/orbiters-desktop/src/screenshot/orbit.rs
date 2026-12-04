@@ -2880,6 +2880,25 @@ fn social_shots(out: &Path, client: Vec2, idle: &Facts) -> anyhow::Result<()> {
     qm_scene("orbit-sheet-social-instances", out, client, &sheet(on(SocialState { open: friend, instances: true, ..Default::default() })), None, Some(Sheet::Social))?;
     qm_scene("orbit-sheet-social-n4n0", out, client, &sheet(on(SocialState::default())), None, Some(Sheet::Social))?;
     qm_scene("orbit-sheet-social-room", out, client, &sheet(on(SocialState { open: SocialKey::Room, ..Default::default() })), None, Some(Sheet::Social))?;
+    // Batch 1204: Nova runs N4N0 signed in to Orbiters too, so her conversation carries Orbiters messages (no icon) and one on its way.
+    let mut orb = snap.clone();
+    {
+        use orbiters_core::social::{Entry, Kind, Way};
+        let mut social = (*orb.social).clone();
+        let a = person_id(0);
+        let now = orbiters_core::launcher_seen::now();
+        let thread = social.threads.entry(a.clone()).or_default();
+        // i18n: not shown (made-up messages in a screenshot)
+        thread.push(Entry { id: "orb-AAAAAAAAAAAAAAAAAAAAA1".into(), at: now - 120, way: Way::In, kind: Kind::Message { text: "Saw your 3D picture, it looks unreal".into() } });
+        // i18n: not shown (made-up messages in a screenshot)
+        thread.push(Entry { id: "orb-AAAAAAAAAAAAAAAAAAAAA2".into(), at: now - 60, way: Way::Out, kind: Kind::Message { text: "Thanks! Three tries for the lights".into() } });
+        social.orbiters.open = true;
+        social.orbiters.reachable.insert(a.clone());
+        // i18n: not shown (made-up messages in a screenshot)
+        social.orbiters.pending.push(crate::parts::social::Pending { op: "BBBBBBBBBBBBBBBBBBBBB2".into(), to: a, text: "Movie night at nine?".into(), at: now - 5, failed: None });
+        orb.social.set(social);
+    }
+    qm_scene("orbit-sheet-social-orbiters", out, client, &sheet(social_facts(&orb, &SocialState { open: friend, ..Default::default() }, true, idle)), None, Some(Sheet::Social))?;
     // The quick menu itself: its row over Now playing.
     qm_scene("orbit-qm-social", out, client, &on(SocialState::default()), None, None)?;
     Ok(())

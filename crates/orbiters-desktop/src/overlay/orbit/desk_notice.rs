@@ -12,8 +12,9 @@
 //!   hears it is held, [`Command::NoticeHeld`], as the headset's band does behind a menu). It went before: with the Quick
 //!   Menu open the foot of our wing ("Share 3D capture", Stop) reached the corner at 16:9 and wider, our strip did in
 //!   narrower windows, and any page of ours or VRChat's wheel put it away. Now it lies where nothing is ([`place`]): its
-//!   corner, a little smaller in it when a part reaches down to it, else the bottom left corner (a top one last, in a small
-//!   window). Only VRChat's camera panel (or no room anywhere) still puts it away, held.
+//!   corner, a little smaller in it when a part reaches down to it, else the bottom left corner, else lifted over what holds
+//!   it up in either column (a top corner last, in a small window). Only VRChat's camera panel (or no room anywhere) still
+//!   puts it away, held.
 //! - Windows' pointer clicks it (the Quick Menu, a page of ours opened from it); over VRChat's wheel, the pointer that Left
 //!   Alt gives does.
 //! - Its keys, with no pointer at all: Left Alt and 1, 2, 3 press its buttons in reading order, the cross last. As on the
@@ -24,7 +25,7 @@ use super::desktop::PanelWindow;
 use crate::backend::Ctl;
 use crate::controller::explorer::{Command, WorldNotice};
 use crate::world_notice::{self, Part, CARD};
-use egui::{pos2, Pos2, Rect, Vec2};
+use egui::{pos2, vec2, Pos2, Rect, Vec2};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::POINT;
 
@@ -63,14 +64,22 @@ fn corner_at(client: Vec2, card: Vec2, shrink: f32, right: bool, bottom: bool) -
 const SHRINK: [f32; 4] = [1.0, 0.88, 0.77, 0.67];
 
 /// Where the card lies with `parts` over VRChat's window (window pixels): in the bottom right corner at its size; else there a little
-/// smaller, under what reaches down to it; else in the bottom left corner the same way; last, in a top corner (where VRChat's own
-/// hints show, only when nothing else is left: a small window with a menu open). None: no room anywhere.
+/// smaller, under what reaches down to it; else in the bottom left corner the same way; else in either of those columns lifted right
+/// over what holds it up (the menu mismatch corner, a strip's words), in the window's lower half; last, in a top corner (where
+/// VRChat's own hints show, only when nothing else is left: a small window with a menu open). None: no room anywhere.
 pub(crate) fn place(client: Vec2, card: Vec2, parts: &[Rect]) -> Option<(Rect, f32)> {
     let window = Rect::from_min_size(Pos2::ZERO, client);
-    [(true, true), (false, true), (true, false), (false, false)]
-        .into_iter()
-        .flat_map(|(right, bottom)| SHRINK.into_iter().map(move |shrink| corner_at(client, card, shrink, right, bottom)))
-        .find(|(r, _)| window.contains_rect(*r) && clear(*r, parts))
+    let fits = |r: &Rect| window.contains_rect(*r) && clear(*r, parts);
+    let corners = |bottom: bool| [true, false].into_iter().flat_map(move |right| SHRINK.into_iter().map(move |shrink| corner_at(client, card, shrink, right, bottom)));
+    let lifted = corners(true).filter_map(|(r, zoom)| {
+        let step = 8.0;
+        (1..)
+            .map(|i| r.translate(vec2(0.0, -step * i as f32)))
+            .take_while(|r| r.top() >= client.y * 0.5)
+            .find(fits)
+            .map(|r| (r, zoom))
+    });
+    corners(true).filter(|(r, _)| fits(r)).chain(lifted).chain(corners(false).filter(|(r, _)| fits(r))).next()
 }
 
 /// VRChat's wheel in a window of `client` pixels: its disc.
@@ -521,7 +530,7 @@ mod tests {
 
     /// With VRChat's Quick Menu open (the wing with all its rows, or the strip; a page of ours on it or not), its wheel with our ring
     /// around it, or nothing, every corner card finds a place over VRChat's window in every shape of it: clear of all of it and of the
-    /// menu mismatch corner, whole inside the window, at no less than two thirds of its size, in a bottom corner but in a small window.
+    /// menu mismatch corner, whole inside the window, at no less than two thirds of its size, in its lower half but in a small window.
     #[test]
     fn with_a_menu_open_every_card_finds_room() {
         use super::super::zones::{self, Around};
@@ -545,7 +554,7 @@ mod tests {
                     };
                     assert!(window.contains_rect(r) && clear(r, &parts), "{w}x{h} {menu}: {r:?}");
                     assert!(zoom >= base * 0.66, "{w}x{h} {menu}: {zoom} of {base}");
-                    if r.bottom() < h * 0.8 {
+                    if r.top() < h * 0.5 {
                         top.push(format!("{w}x{h} {menu}: {card:?}"));
                     }
                     if menu == "nothing" {
@@ -556,7 +565,7 @@ mod tests {
         }
         // Only the avatar gun's first change with its hint (the tallest card) in a 4:3 window with the Quick Menu open: put away until it closes, as before.
         assert!(missing.iter().all(|m| (m.starts_with("800x600") || m.starts_with("1024x768")) && m.ends_with("[344.0 186.0]")), "no room: {missing:#?}");
-        // In a top corner only in a small window (VRChat's own hints are there).
+        // In the window's upper half (a top corner, where VRChat's own hints are) only in a small window.
         assert!(top.iter().all(|t| t.starts_with("800x600") || t.starts_with("1024x768")), "top corner: {top:#?}");
     }
 

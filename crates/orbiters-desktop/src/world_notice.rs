@@ -101,6 +101,7 @@ pub enum Part {
 
 /// Its parts that take a press, in reading order, the cross last, each with where its button starts (desktop keys, batch 1203):
 /// "Take a 3D picture", the avatar switch while it can be pressed, the cross.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn keyed(switch: Option<&Switch>) -> Vec<(Part, Rect)> {
     let card = if switch.is_some() { CARD_TALL } else { CARD };
     let pill = |top: f32| Rect::from_min_size(pos2(PAD - 3.0, top), vec2(130.0, 22.0));

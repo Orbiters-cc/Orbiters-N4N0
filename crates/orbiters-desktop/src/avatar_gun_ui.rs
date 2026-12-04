@@ -88,6 +88,7 @@ fn hint_pills(card: &Card) -> Option<(Rect, Rect)> {
 
 /// Its parts that take a press, in reading order, the cross last, each with its place (desktop keys, batch 1203): its two pills
 /// (Allow, Not now) or its main one, the hint's two, then the cross.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn keyed(card: &Card) -> Vec<(Part, Rect)> {
     let (main, other) = parts(&card.kind);
     let cross = has_cross(&card.kind);

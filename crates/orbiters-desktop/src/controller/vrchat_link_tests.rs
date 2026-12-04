@@ -24,6 +24,8 @@ struct Fake {
     used: bool,
     /// The challenges given, by id: the account each is for.
     challenges: RefCell<Vec<String>>,
+    /// The list read fails: with this HTTP status (and Orbiters' words), or (0) with no answer at all.
+    read_fails: RefCell<Option<u16>>,
     calls: RefCell<Vec<String>>,
 }
 
@@ -45,7 +47,11 @@ impl Remote for Fake {
         Ok(self.open)
     }
     fn accounts(&self) -> anyhow::Result<Accounts> {
-        Ok(self.list())
+        match *self.read_fails.borrow() {
+            Some(0) => Err(anyhow::anyhow!("connection refused")),
+            Some(status) => Err(ApiError { status, message: "Made-up refusal".into(), code: None }.into()),
+            None => Ok(self.list()),
+        }
     }
     fn claim(&self, vrchat_id: &str, name: &str) -> anyhow::Result<Accounts> {
         self.calls.borrow_mut().push(format!("claim {vrchat_id} {name}"));
@@ -361,3 +367,42 @@ fn a_press_acts_on_what_is_seen_when_it_runs_not_when_it_was_shown() {
     assert_eq!(proving.called(), [format!("claim {NOVA} Nova"), format!("challenge {NOVA} ch1")]);
     assert_eq!(l.said, Some(Said::Linked { name: "Nova".into(), proven: false }));
 }
+
+/// b1203 (Enzo's card stayed on "Reading your linked accounts…" against a server without the route): a read that fails
+/// says why (a server without linked accounts, a refused credential, Orbiters' refusal in its words, no answer), never
+/// "still reading"; a server without them is asked again every two minutes and the card follows once it answers.
+#[test]
+fn a_list_that_cannot_be_read_says_why_and_follows_the_server_once_it_answers() {
+    let fake = Fake { open: true, read_fails: RefCell::new(Some(404)), ..Default::default() };
+    let mut l = linker("unread", "m");
+    let start = Instant::now();
+    assert_eq!(l.status(&Seen::default()).unread, None, "before the first answer: reading (a read waits 10 s at most)");
+    l.read(&fake, start);
+    let status = l.status(&Seen::default());
+    assert_eq!((status.read, status.unread), (false, Some(Unread::NotOffered)));
+    assert_eq!(l.due(start), NOT_OFFERED_EVERY, "asked again in two minutes, quietly");
+    l.read(&fake, start + NOT_OFFERED_EVERY);
+    assert_eq!(l.due(start + NOT_OFFERED_EVERY), NOT_OFFERED_EVERY, "never longer for a server without them");
+    // The server gains the route: the list, and nothing said of a failure.
+    *fake.read_fails.borrow_mut() = None;
+    l.read(&fake, start + NOT_OFFERED_EVERY * 2);
+    let status = l.status(&Seen::default());
+    assert_eq!((status.read, status.unread), (true, None));
+    // Each other failure, in its own words.
+    // A 401 or 425 on this route is no sign-out (b1203 link-401): "not available here yet", asked again in two minutes.
+    for (fails, unread) in [(401, Unread::NotOffered), (425, Unread::NotOffered), (403, Unread::Refused { message: "Made-up refusal".into() }), (503, Unread::Unreachable), (0, Unread::Unreachable)] {
+        let fake = Fake { open: true, read_fails: RefCell::new(Some(fails)), ..Default::default() };
+        let mut l = linker("unread-each", "m");
+        l.read(&fake, start);
+        assert_eq!(l.status(&Seen::default()).unread, Some(unread), "{fails}");
+    }
+    // A list read before stays shown when a later read fails (asked again quietly).
+    let fake = Fake { open: true, ..Default::default() };
+    let mut l = linker("unread-after", "m");
+    l.read(&fake, start);
+    *fake.read_fails.borrow_mut() = Some(0);
+    l.read(&fake, start + EVERY);
+    let status = l.status(&Seen::default());
+    assert_eq!((status.read, status.unread), (true, None));
+}
+

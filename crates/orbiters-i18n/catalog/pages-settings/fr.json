@@ -577,7 +577,7 @@
   "{size} in {count} session": "{size} dans {count} session",
   "{size} in {count} sessions": "{size} dans {count} sessions",
   "{size}: nothing of them stays": "{size} : il n’en reste rien",
-  "{source} says this computer uses {account}. Confirm it's yours on Orbiters (a friend request, once) so friends can call you.": "{source} indique que cet ordinateur utilise {account}. Confirme sur Orbiters que c’est le tien (une demande d’ami, une seule fois) pour que tes amis puissent t’appeler.",
+  "{source} says this computer uses {account}. Link it on the Orbiters website, in your browser (a code in its VRChat bio, once), so friends can call you.": "{source} indique que cet ordinateur utilise {account}. Lie-le sur le site d’Orbiters, dans ton navigateur (un code dans sa bio VRChat, une fois), pour que tes amis puissent t’appeler.",
   "{status} · development server": "{status} · serveur de développement",
   "{text} at {time}": "{text} à {time}",
   "{text} on {date}": "{text} le {date}",

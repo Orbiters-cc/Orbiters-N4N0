@@ -356,6 +356,9 @@ pub enum ToService {
     },
     /// A footprint panel shows (window or overlay): the GPU is measured while these keep coming (every two seconds).
     WatchFootprint,
+    /// The Translation page shows (window or overlay): the processes are measured every second while these keep coming,
+    /// for its model's memory line (batch 1203).
+    WatchTranslation,
     /// VRChat's caches: measured, or cleaned while VRChat is closed (batch 1201 C).
     VrchatCache {
         ask: VrchatCacheAsk,

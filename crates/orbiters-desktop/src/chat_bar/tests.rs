@@ -396,7 +396,8 @@ impl Window {
         let ctl: Ctl = backend.clone();
         let mut app = App::offline(ctl);
         app.skip_splash();
-        app.set_page(Page::Social, 0.0);
+        // A quiet page with the bar (on Social the bar is Social's N4N0 row: `the_bar_becomes_socials_n4n0_row_and_back`).
+        app.set_page(Page::Videos, 0.0);
         if let Some(gpu) = &gpu {
             app.set_gpu(crate::gpu::Handles::of_offscreen(gpu));
         }
@@ -568,7 +569,7 @@ fn esc_and_a_press_beside_the_chat_shrink_it_back_and_keep_what_was_typed() {
     w.settle();
     assert!(!w.chat().shows() && !w.focused());
     assert_eq!(w.chat().draft(), "half a thought", "kept for later");
-    assert_eq!(w.app.shown_page(), Page::Social, "Esc was the chat's, not the page's");
+    assert_eq!(w.app.shown_page(), Page::Videos, "Esc was the chat's, not the page's");
     // Back, then a press on the page beside it.
     w.press(w.bar().center());
     w.type_text("!");
@@ -701,7 +702,7 @@ fn signed_out_and_assistant_off_say_so_and_lead_to_the_fix() {
     assert!(w.chat().is_open(), "the bar opens on why N4N0 cannot answer");
     w.type_text("ignored");
     assert_eq!(w.chat().draft(), "", "nothing is typed for nobody");
-    let (sign_in, _) = orbiters_ui::widgets::control(&w.ctx, orbiters_i18n::tr("Sign in")).expect("Sign in is offered");
+    let (sign_in, _) = orbiters_ui::widgets::control(&w.ctx, orbiters_i18n::tr(crate::pages::sign_in_words::SIGN_IN_ORBITERS)).expect("Sign in to Orbiters is offered");
     w.press(sign_in.center());
     assert_eq!(*w.backend.signed_in.lock().unwrap(), 1);
 
@@ -1647,4 +1648,37 @@ fn a_world_s_card_has_the_favourites_star() {
     there.world_favorites.worlds = vec![orbiters_core::vrchat_api::WorldFavorite { id: "fvrt_1".into(), world: WORLD.into(), group: "worlds1".into() }];
     let w = opened(there);
     assert!(orbiters_ui::widgets::control(&w.ctx, "In your favorites: Chill").is_some());
+}
+
+/// Batch 1201 D round 4 (owner, 2026-12-03: "the N4N0 text field from the top bar [should] morph into becoming the N4N0 user
+/// selection button here. Then when switching out of the Socials tab, it morphs back"). On Social the bar travels to the
+/// N4N0 row and becomes it (one N4N0 at a time: the row is drawn once it has arrived); leaving, it travels back. With the
+/// chat open (typing grows the bar into it), never the chat and the row at once; closed on Social, the bar docks.
+#[test]
+fn the_bar_becomes_socials_n4n0_row_and_back() {
+    let mut w = Window::new(ready(), 1280.0);
+    let t = w.time;
+    w.app.set_page(Page::Social, t);
+    w.frame(Vec::new());
+    let early = crate::chat_bar::dock_progress(&w.ctx);
+    assert!(early < 0.5, "on its way, not there at once: {early}");
+    assert!(!crate::chat_bar::docked(&w.ctx), "no N4N0 row while the bar travels");
+    w.settle();
+    assert!(crate::chat_bar::docked(&w.ctx), "it became the row");
+    let t = w.time;
+    w.app.set_page(Page::Videos, t);
+    w.frame(Vec::new());
+    assert!(crate::chat_bar::dock_progress(&w.ctx) > 0.5, "on its way back from the row");
+    w.settle();
+    assert_eq!(crate::chat_bar::dock_progress(&w.ctx), 0.0, "the bar again");
+    // The chat open as Social opens: it stays; closed, the bar docks.
+    w.key(Key::J, Modifiers::COMMAND);
+    w.settle();
+    let t = w.time;
+    w.app.set_page(Page::Social, t);
+    w.settle();
+    assert!(!(w.chat().is_open() && crate::chat_bar::docked(&w.ctx)), "never the chat and the row at once");
+    w.key(Key::Escape, Modifiers::NONE);
+    w.settle();
+    assert!(crate::chat_bar::docked(&w.ctx), "closed on Social: the bar becomes the row");
 }

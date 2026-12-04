@@ -140,9 +140,9 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
                     ui.add_space(8.0);
                 }
                 if let CallLink::NotLinked { account, source } = &calls.link {
-                    let desc = tr!("{source} says this computer uses {account}. Confirm it's yours on Orbiters (a friend request, once) so friends can call you.", source = source, account = account);
+                    let desc = tr!("{source} says this computer uses {account}. Link it on the Orbiters website, in your browser (a code in its VRChat bio, once), so friends can call you.", source = source, account = account);
                     widgets::field(ui, tr("Link your VRChat account"), Some(&desc), 160.0, |ui| {
-                        if Button::new(tr("Link on Orbiters")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).size(Size::Sm).show(ui).clicked() {
+                        if Button::new(tr("Link on Orbiters")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).size(Size::Sm).hint(tr(super::sign_in_words::IN_BROWSER)).show(ui).clicked() {
                             let site = if snap.account.development { orbiters_core::account::Server::Development } else { orbiters_core::account::Server::Production };
                             let _ = crate::controller::open_url(&format!("{}account?tab=overview", site.website()));
                         }

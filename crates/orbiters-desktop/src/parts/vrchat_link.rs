@@ -29,6 +29,18 @@ pub enum Said {
     Failed { message: String },
 }
 
+/// Why the list of linked accounts could not be read (b1203: Enzo's card stayed on "Reading your linked accounts…" for
+/// ever against a server without the route): each said in its own words, never a "Reading…" that stays.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unread {
+    /// This Orbiters server has no linked accounts yet (an older one: 404). Asked again every few minutes.
+    NotOffered,
+    /// Orbiters refused, in its own words.
+    Refused { message: String },
+    /// Orbiters could not be reached, or did not answer in time.
+    Unreachable,
+}
+
 /// What every surface shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
@@ -51,6 +63,9 @@ pub struct Status {
     /// The account `said` is about (Home's and Settings' "Report a problem with this link" after a press).
     #[serde(default)]
     pub about: Option<String>,
+    /// Why the list is not read, once a read failed (none while the first read is under way, or after one succeeded).
+    #[serde(default)]
+    pub unread: Option<Unread>,
 }
 
 impl Status {

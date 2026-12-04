@@ -142,6 +142,11 @@ fn bar_id(salt: &str) -> Id {
     Id::unique(("composer", salt))
 }
 
+/// Gives the keyboard to the field of the composer of `salt` (the top bar's field had it as Social opened).
+pub fn focus(ctx: &egui::Context, salt: &str) {
+    ctx.memory_mut(|m| m.request_focus(bar_id(salt).with("field")));
+}
+
 /// Says `words` under the composer of `salt` for a moment, in the warning's colour (a picture dropped that cannot go, a
 /// press on the picture button without VRChat Plus).
 pub fn hint(ctx: &egui::Context, salt: &str, words: impl Into<String>) {

@@ -38,6 +38,10 @@ pub struct Status {
     /// shows as signed out meanwhile (r20).
     #[serde(default)]
     pub waiting: bool,
+    /// Orbiters' last answer for this Orbiters account was an explicit no (b1203): the surfaces say so in words, never
+    /// lead elsewhere. False while it is not known yet (that is not a no).
+    #[serde(default)]
+    pub refused: bool,
     /// The VRChat account of the session while it is not usable: the one waiting, or the one VRChat ended (then `error`
     /// says so and the card offers to sign in again).
     #[serde(default)]
@@ -676,7 +680,7 @@ impl Controller {
     /// Never touches what a command under way will say.
     fn settle_vrchat_status(self: &Shared, orbiters_gone: bool) {
         let account = self.vrchat_ready();
-        let (granted, waiting, busy, pending, generation, client) = {
+        let (granted, waiting, refused, busy, pending, generation, client) = {
             let mut rt = self.vrchat_login.locked();
             // The grant of the very account `account` names, or none.
             let granted = account.as_ref().is_some_and(|(api, token, _)| rt.allowed_for(&(api.url(""), token.clone())));
@@ -687,7 +691,7 @@ impl Controller {
             let waiting = !granted && !orbiters_gone && !refused && saved;
             // The saved session is still to be read, is being read, or got no answer yet (r21).
             let pending = saved && (!rt.restored || rt.restoring_now || rt.restore_again.is_some());
-            (granted, waiting, rt.busy, pending, rt.generation, rt.client.clone())
+            (granted, waiting, refused, rt.busy, pending, rt.generation, rt.client.clone())
         };
         let Some(c) = client.try_locked() else { return };
         let user = c.signed_in_user();
@@ -743,7 +747,7 @@ impl Controller {
                     *st = if waiting {
                         Status { revision: st.revision, waiting: true, restoring: true, known, picture: st.picture.take(), upload: st.upload.take(), verified_for: st.verified_for.take(), ..Status::default() }
                     } else {
-                        Status { revision: st.revision, known, upload: st.upload.take(), verified_for: st.verified_for.take(), error: st.error.take().filter(|_| st.recovery == Recovery::RemoveSavedSession), recovery: if st.recovery == Recovery::RemoveSavedSession { Recovery::RemoveSavedSession } else { Recovery::None }, ..Status::default() }
+                        Status { revision: st.revision, refused: refused && !orbiters_gone, known, upload: st.upload.take(), verified_for: st.verified_for.take(), error: st.error.take().filter(|_| st.recovery == Recovery::RemoveSavedSession), recovery: if st.recovery == Recovery::RemoveSavedSession { Recovery::RemoveSavedSession } else { Recovery::None }, ..Status::default() }
                     };
                 };
                 match stamp {

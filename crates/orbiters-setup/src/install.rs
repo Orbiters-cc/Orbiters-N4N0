@@ -376,10 +376,21 @@ impl Surroundings for Windows {
     }
 }
 
+/// Whether `dir` (a real folder, not a link) holds an install of Orbiters - N4N0: its record, of this product, listing the
+/// app, and the app there.
+fn ours_already_in(dir: &Path) -> bool {
+    real_dir(dir) && InstallRecord::load(dir).ok().flatten().is_some_and(|r| r.files.iter().any(|f| f == orbiters_update::APP_EXE)) && dir.join(orbiters_update::APP_EXE).is_file()
+}
+
 fn install_with(bytes: &[u8], options: &Options, progress: &Progress, silent: bool, fresh: bool, windows: &dyn Surroundings) -> anyhow::Result<()> {
     let dir = &options.dir;
-    if let Some(theirs) = crate::companions::holding(dir, &windows.companions()) {
-        // An install from before this rule, updated there: what to do instead, since no folder is chosen in an update.
+    // Nothing new is put in Creator Companion's or ALCOM's folders. An install of ours already there (0.2.0's setup
+    // offered such a folder) is updated in place: its own folder, its own files, which is all an update replaces and all
+    // the uninstaller ever removes there (the record's files and their emptied folders, never the folder itself). Every
+    // installed version updates by itself (the owner, 2026-12-03).
+    if let Some(theirs) = crate::companions::holding(dir, &windows.companions()).filter(|_| !ours_already_in(dir)) {
+        // Something of ours there that is not a whole install (no record of ours, or no program): what to do instead,
+        // since no folder is chosen in an update.
         if dir.join(RECORD_FILE).is_file() {
             anyhow::bail!("{}", tr!("Orbiters - N4N0 is installed in {folder}, inside a folder of Creator Companion or ALCOM, and can no longer be updated there. Uninstall it without removing its settings, then install it again in another folder.", folder = dir.display()));
         }
@@ -551,6 +562,10 @@ fn integrate(dir: &Path, record: &InstallRecord, previous: Option<&InstallRecord
 
 /// Updates the install in `dir` to the payload, keeping its options and channel.
 pub fn update(bytes: &[u8], dir: &Path, progress: &Progress, silent: bool) -> anyhow::Result<InstallRecord> {
+    update_with(bytes, dir, progress, silent, &Windows)
+}
+
+fn update_with(bytes: &[u8], dir: &Path, progress: &Progress, silent: bool, windows: &dyn Surroundings) -> anyhow::Result<InstallRecord> {
     let record = InstallRecord::load(dir).map_err(|e| crate::swap::unreadable(&dir.join(RECORD_FILE), e))?.with_context(|| tr!("Orbiters - N4N0 is not installed in {folder}.", folder = dir.display()))?;
     let options = Options {
         dir: dir.to_path_buf(),
@@ -560,7 +575,7 @@ pub fn update(bytes: &[u8], dir: &Path, progress: &Progress, silent: bool) -> an
         channel: record.channel,
         channel_chosen: record.channel_chosen,
     };
-    install(bytes, &options, progress, silent, false)?;
+    install_with(bytes, &options, progress, silent, false, windows)?;
     InstallRecord::load(dir).map_err(|e| crate::swap::unreadable(&dir.join(RECORD_FILE), e))?.with_context(|| tr("The install record is missing after the update."))
 }
 
@@ -1078,6 +1093,39 @@ pub(crate) mod tests {
         Options { dir: dir.to_path_buf(), desktop_shortcut: false, start_with_windows: false, start_with_steamvr: false, channel: STABLE.into(), channel_chosen: false }
     }
 
+    /// The owner, 2026-12-03: nobody who has any build installed does anything by hand. Every earlier setup's record
+    /// (0.2.0 .. 0.3.13-dev.68: no channel choice, no manifest, some without the SteamVR start; the round-1 nightlies':
+    /// both) is updated in place by this setup, run as all those apps run it (`--update --dir <install> --relaunch`):
+    /// its options and channel kept, the person's files in the folder kept.
+    #[test]
+    fn an_install_of_any_earlier_version_updates_in_place() {
+        let earlier = [
+            ("0.2.0 .. 0.3.13-dev.68", r#""channel":"stable","files":["APP"],"desktop_shortcut":true,"start_with_windows":true,"start_with_steamvr":true,"installed":"2026-11-30T12:00:00Z""#),
+            ("before the SteamVR start", r#""channel":"stable","files":["APP"],"desktop_shortcut":false,"start_with_windows":true,"installed":"2026-10-01T12:00:00Z""#),
+            ("0.3.13-nightly.69 .. 71", r#""channel":"nightly","channel_chosen":true,"files":["APP"],"desktop_shortcut":true,"start_with_windows":false,"start_with_steamvr":false,"installed":"2026-12-03T12:00:00Z","made":[],"app_cleanup":true"#),
+        ];
+        for (which, fields) in earlier {
+            let dir = scratch("earlier-version");
+            let json = format!(r#"{{"product":"{PRODUCT}","version":"0.3.12",{}}}"#, fields.replace("APP", APP_EXE));
+            let before: InstallRecord = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{which}: {e}"));
+            std::fs::write(dir.join(RECORD_FILE), &json).unwrap();
+            std::fs::write(dir.join(APP_EXE), "earlier").unwrap();
+            std::fs::write(dir.join("the persons notes.txt"), "mine").unwrap();
+            let args = crate::Args::parse(["--update", "--dir", &dir.display().to_string(), "--relaunch"].map(String::from));
+            assert!(args.mode == crate::Mode::Update && args.relaunch && args.dir.as_deref() == Some(dir.as_path()), "{which}: the command line its app runs");
+            let after = update_with(&one_program("0.3.13", "the bridge"), &dir, &Progress::default(), true, &Quiet).unwrap_or_else(|e| panic!("{which}: {e:#}"));
+            assert_eq!(after.version, "0.3.13", "{which}");
+            assert_eq!(std::fs::read_to_string(dir.join(APP_EXE)).unwrap(), "the bridge", "{which}");
+            assert_eq!(std::fs::read_to_string(dir.join("the persons notes.txt")).unwrap(), "mine", "{which}");
+            assert_eq!(
+                (after.channel.as_str(), after.channel_chosen, after.desktop_shortcut, after.start_with_windows, after.start_with_steamvr),
+                (before.channel.as_str(), before.channel_chosen, before.desktop_shortcut, before.start_with_windows, before.start_with_steamvr),
+                "{which}: its options and channel"
+            );
+            remove_tree(&dir);
+        }
+    }
+
     /// V2-1: an install folder deep enough that its markers' paths pass Windows' 260 characters installs and updates, as every
     /// other file move of the setup (std's) does there: both names of each marker's move, the journal's (which replaces
     /// nothing) and the record's (which replaces the one there).
@@ -1500,13 +1548,34 @@ pub(crate) mod tests {
         }
         let beside = scratch("companions-beside");
         install(&beside.join("Orbiters - N4N0")).unwrap();
-        let old = theirs.join("Orbiters - N4N0");
-        std::fs::create_dir_all(&old).unwrap();
+        // Something of ours there that is no whole install (a record without the app) is still refused, and told what to do.
+        let half = theirs.join("Orbiters - N4N0");
+        std::fs::create_dir_all(&half).unwrap();
+        record(&[APP_EXE]).write(&half).unwrap();
+        let refused = install(&half).unwrap_err().to_string();
+        assert!(refused.contains("Creator Companion") && refused.contains("Uninstall it"), "{refused}");
+        // An install of ours made there before the rule (0.2.0's setup offered the folder) takes the update in place, run as
+        // its app runs the setup: the app replaced, its options kept, their files untouched.
+        let old = half;
         std::fs::write(old.join(APP_EXE), b"old").unwrap();
-        record(&[APP_EXE]).write(&old).unwrap();
-        let refused = install(&old).unwrap_err().to_string();
-        assert!(refused.contains("Creator Companion") && refused.contains("Uninstall it"), "an install of before is told what to do: {refused}");
-        assert_eq!(std::fs::read(old.join(APP_EXE)).unwrap(), b"old");
+        let mut before = record(&[APP_EXE]);
+        before.desktop_shortcut = true;
+        before.write(&old).unwrap();
+        let after = update_with(&packed, &old, &Progress::default(), true, &Companion(theirs.clone())).expect("an install of before updates where it is");
+        assert_eq!(std::fs::read(old.join(APP_EXE)).unwrap(), b"new");
+        assert_eq!((after.version.as_str(), after.desktop_shortcut), ("1.0.0", true));
+        assert_eq!(std::fs::read(theirs.join("settings.json")).unwrap(), b"{}", "theirs untouched");
+        let mut names: Vec<String> = std::fs::read_dir(&theirs).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["Orbiters - N4N0", "settings.json"], "nothing else made there");
+        // A new install there is still refused, beside the one there (a folder of its own to be made, or theirs itself).
+        assert!(install(&theirs.join("Another")).is_err() && install(&theirs).is_err());
+        // The uninstaller there removes the record's files and nothing of theirs.
+        std::fs::write(old.join("the persons notes.txt"), b"mine").unwrap();
+        assert!(remove_program_files(&old, &InstallRecord::load(&old).unwrap().unwrap(), &mut |_, _| {}).is_empty());
+        assert!(!old.join(APP_EXE).exists() && !old.join(RECORD_FILE).exists());
+        assert_eq!(std::fs::read(old.join("the persons notes.txt")).unwrap(), b"mine");
+        assert_eq!(std::fs::read(theirs.join("settings.json")).unwrap(), b"{}");
         for dir in [theirs, build, beside] {
             remove_tree(&dir);
         }

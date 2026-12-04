@@ -22,7 +22,7 @@ use super::Shared;
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use orbiters_core::vrchat_links::{self as links, Accounts};
-pub use crate::parts::vrchat_link::{Ask, Offer, Said, Status};
+pub use crate::parts::vrchat_link::{Ask, Offer, Said, Status, Unread};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -34,6 +34,23 @@ const EVERY: Duration = Duration::from_secs(5 * 60);
 const GATE_EVERY: Duration = Duration::from_secs(30 * 60);
 /// The longest wait after reads that failed.
 const AFTER_FAILURES_MOST: Duration = Duration::from_secs(30 * 60);
+/// How often a server without linked accounts is asked again: the card updates itself soon after it gains them (b1203).
+const NOT_OFFERED_EVERY: Duration = Duration::from_secs(2 * 60);
+
+/// What a failed read of the list means, for its own line (b1203).
+pub(crate) fn unread_of(e: &anyhow::Error) -> Unread {
+    match e.downcast_ref::<orbiters_core::account::ApiError>() {
+        // A 401 (or 425) here while the app's own account check succeeds is no sign-out: a server without the route
+        // answers it from the website-only /age-verification router, and a server that knows the route did, to a
+        // credential shared with the Unity tools (b1203 link-401). Whether the member is still signed in is the account
+        // check's to say (Settings' Orbiters account card); this card never asks them to sign in again.
+        Some(a) if matches!(a.status, 401 | 404 | 425) => Unread::NotOffered,
+        Some(a) if a.status >= 500 => Unread::Unreachable,
+        Some(a) => Unread::Refused { message: a.message.clone() },
+        // No answer at all: the network, a timeout, a proxy.
+        None => Unread::Unreachable,
+    }
+}
 /// A proof is looked for this many times (VRChat's list can lag a few seconds behind the send).
 const PROOF_TRIES: u32 = 4;
 const PROOF_PAUSE: Duration = Duration::from_secs(3);
@@ -141,6 +158,8 @@ pub(crate) struct Linker {
     pub open_at: Option<Instant>,
     pub read_at: Option<Instant>,
     pub failures: u32,
+    /// Why the last read failed (none after one that succeeded).
+    pub unread: Option<Unread>,
     /// "Not now" in this run of the app.
     pub not_now: BTreeSet<String>,
     pub asks: Vec<Ask>,
@@ -185,7 +204,11 @@ impl Linker {
         if self.accounts.is_none() && self.failures == 0 {
             return Duration::ZERO;
         }
-        let every = if self.failures == 0 { EVERY } else { (EVERY / 5 * 2u32.saturating_pow(self.failures.min(6))).min(AFTER_FAILURES_MOST) };
+        let every = match (&self.unread, self.failures) {
+            (_, 0) => EVERY,
+            (Some(Unread::NotOffered), _) => NOT_OFFERED_EVERY,
+            _ => (EVERY / 5 * 2u32.saturating_pow(self.failures.min(6))).min(AFTER_FAILURES_MOST),
+        };
         self.read_at.map_or(Duration::ZERO, |at| every.saturating_sub(now.saturating_duration_since(at)))
     }
 
@@ -202,8 +225,23 @@ impl Linker {
             Ok(accounts) => {
                 self.accounts = Some(accounts);
                 self.failures = 0;
+                self.unread = None;
             }
-            Err(_) => self.failures += 1,
+            Err(e) => {
+                let unread = unread_of(&e);
+                if self.unread.as_ref() != Some(&unread) {
+                    // Each change of why, in the log (its kind; Orbiters' words stay on the card).
+                    // Its kind in the line's own words (a named value is elided in the log), with Orbiters' status.
+                    let status = e.downcast_ref::<orbiters_core::account::ApiError>().map_or(0, |a| a.status);
+                    match unread {
+                        Unread::NotOffered => orbiters_core::log_info!("VRChat links: the list could not be read: not offered by this server (HTTP {status})", status = status), // i18n: not shown (the log)
+                        Unread::Refused { .. } => orbiters_core::log_info!("VRChat links: the list could not be read: refused (HTTP {status})", status = status), // i18n: not shown (the log)
+                        Unread::Unreachable => orbiters_core::log_info!("VRChat links: the list could not be read: unreachable (HTTP {status})", status = status), // i18n: not shown (the log)
+                    }
+                }
+                self.unread = Some(unread);
+                self.failures += 1;
+            }
         }
         self.read_at = Some(now);
     }
@@ -238,6 +276,8 @@ impl Linker {
             busy: self.busy.clone(),
             said: self.said.clone(),
             about: self.about.as_ref().map(|(id, _)| id.clone()),
+            // Said only while there is no list to show (a list read before stays, with the next read retried quietly).
+            unread: self.unread.clone().filter(|_| self.accounts.is_none()),
         }
     }
 

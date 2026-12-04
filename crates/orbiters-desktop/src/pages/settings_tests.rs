@@ -18,6 +18,10 @@ struct Recorder {
     n4n0: Mutex<Vec<N4n0Command>>,
     /// The worker's log as the service keeps it.
     worker: Mutex<Option<Vec<String>>>,
+    /// Orbiters sign-ins asked for (each opens the browser in the app).
+    sign_ins: Mutex<u32>,
+    /// What the linked accounts' card asked (b1203).
+    links: Mutex<Vec<crate::parts::vrchat_link::Ask>>,
 }
 
 impl Backend for Recorder {
@@ -48,7 +52,12 @@ impl Backend for Recorder {
     fn stop_reconstruction(&self) {}
     fn unqueue_reconstruction(&self, _dir: PathBuf) {}
     fn send_to_mixer(&self, _dir: PathBuf, _title: String) {}
-    fn sign_in(&self) {}
+    fn sign_in(&self) {
+        *self.sign_ins.lock().unwrap() += 1;
+    }
+    fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
+        self.links.lock().unwrap().push(ask);
+    }
     fn reopen_sign_in(&self) {}
     fn cancel_sign_in(&self) {}
     fn sign_out(&self) {}
@@ -1008,6 +1017,8 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("avatar_gun.rs"),
         include_str!("settings_devices.rs"),
         include_str!("vrchat_link_card.rs"),
+        // The words of the Orbiters sign-in, the VRChat sign-in and linking (b1203).
+        include_str!("sign_in_words.rs"),
         include_str!("vr_audio.rs"),
         include_str!("mic.rs"),
         include_str!("mic_grid.rs"),
@@ -1208,3 +1219,80 @@ fn the_camera_s_line_up_and_reset_work_from_settings() {
     assert_ne!(Fits::load().for_avatar(Some(id)).map(|(_, from)| from), Some(FitFrom::Person));
     assert!(!orbiters_ui::widgets::control(&h.ctx, "Reset lining up").unwrap().1, "nothing left to reset: greyed");
 }
+
+/// b1203 (Enzo's friend: "Sign in to VRChat" led here, and the only button then opened the website): Settings › VRChat
+/// account always shows, and says what stands in the way. Not signed in to Orbiters: the Orbiters sign-in, said as such
+/// (pressed: the Orbiters sign-in, which opens the browser); Orbiters said no: said; not answered yet: asked; yes: the
+/// VRChat form itself.
+#[test]
+fn the_vrchat_account_card_says_what_stands_in_the_way_and_never_hides() {
+    use super::super::sign_in_words as words;
+    orbiters_ui::widgets::watch_controls();
+    let case = |account: AccountState, allowed: bool, refused: bool| {
+        let mut h = Harness::new();
+        h.snap.account.state = account;
+        h.snap.vrchat_login.allowed = allowed;
+        h.snap.vrchat_login.refused = refused;
+        let texts = super::super::rest::texts(&h.open("account.vrchat"));
+        (h, texts)
+    };
+    // The form's own control (its fields are not noted as controls).
+    let form = |h: &Harness| orbiters_ui::widgets::control(&h.ctx, "Show the password").is_some();
+
+    let (mut h, texts) = case(AccountState::SignedOut, false, false);
+    assert!(texts.contains(orbiters_i18n::tr(words::ORBITERS_FIRST)), "{texts}");
+    assert!(!form(&h), "no VRChat form without an Orbiters account");
+    assert!(!texts.contains("Sign in to VRChat"), "nothing under VRChat's name leads to the browser");
+    let (r, on) = orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr(words::SIGN_IN_ORBITERS)).expect("the Orbiters sign-in, by its name");
+    assert!(on);
+    h.press(r.center());
+    assert_eq!(*h.recorder.sign_ins.lock().unwrap(), 1, "that press is the Orbiters sign-in, as it says");
+
+    let (h, texts) = case(AccountState::SigningIn, false, false);
+    assert!(texts.contains(orbiters_i18n::tr(words::FINISH_IN_BROWSER)), "{texts}");
+    assert!(!form(&h));
+
+    let (h, texts) = case(AccountState::SignedIn { username: "TestMember".into() }, false, true);
+    assert!(texts.contains(orbiters_i18n::tr(words::NOT_OPEN_WHY)), "{texts}");
+    assert!(!form(&h) && *h.recorder.sign_ins.lock().unwrap() == 0);
+
+    let (h, texts) = case(AccountState::SignedIn { username: "TestMember".into() }, false, false);
+    assert!(texts.contains(orbiters_i18n::tr(words::CHECKING)), "not answered yet: asked, never a no: {texts}");
+    assert!(!form(&h));
+
+    let (h, _) = case(AccountState::SignedIn { username: "TestMember".into() }, true, false);
+    assert!(form(&h), "allowed: the VRChat form, in this app");
+}
+
+/// b1203: the linked accounts' card never stays on "Reading your linked accounts…" once a read failed: each outcome has
+/// its own line, and Try again where pressing can help (not reached, refused).
+#[test]
+fn the_linked_accounts_card_says_why_it_has_no_list() {
+    use crate::pages::vrchat_link_card as card;
+    use crate::parts::vrchat_link::Unread;
+    orbiters_ui::widgets::watch_controls();
+    let case = |unread: Option<Unread>| {
+        let mut h = Harness::new();
+        h.snap.vrchat_link = crate::parts::vrchat_link::Status { read: false, unread, ..Default::default() };
+        let texts = super::super::rest::texts(&h.open("account.vrchat-links"));
+        (h, texts)
+    };
+    let try_again = |h: &Harness| orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr(card::TRY_AGAIN));
+    let (h, texts) = case(None);
+    assert!(texts.contains(orbiters_i18n::tr(card::LOADING)) && try_again(&h).is_none(), "the first read under way: {texts}");
+    for (unread, retry) in [
+        (Unread::NotOffered, false),
+        (Unread::Refused { message: "Made-up refusal".into() }, true),
+        (Unread::Unreachable, true),
+    ] {
+        let (mut h, texts) = case(Some(unread.clone()));
+        assert!(texts.contains(&card::unread_line(&unread)), "{unread:?}: {texts}");
+        assert!(!texts.contains(orbiters_i18n::tr(card::LOADING)), "{unread:?}: no Reading… left");
+        assert_eq!(try_again(&h).is_some(), retry, "{unread:?}");
+        if let Some((r, _)) = try_again(&h) {
+            h.press(r.center());
+            assert_eq!(h.recorder.links.lock().unwrap().last(), Some(&crate::parts::vrchat_link::Ask::Refresh));
+        }
+    }
+}
+

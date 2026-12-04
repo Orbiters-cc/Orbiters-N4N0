@@ -121,11 +121,18 @@ pub fn parse_public_key(text: &str) -> Option<[u8; 32]> {
 /// The feed releases are read from: [`DEFAULT_FEED`], or `ORBITERS_UPDATE_FEED` when set (a test server; what it
 /// serves is checked against the same key).
 pub fn feed() -> String {
+    feed_of(development())
+}
+
+/// The feed of the development environment (`development`) or of orbiters.cc, unless `ORBITERS_UPDATE_FEED` names
+/// another: what [`feed`] is once the app follows that environment (read before it does, at the start: a hand-over to
+/// the setup checks the download came from the environment the settings name).
+pub fn feed_of(development: bool) -> String {
     std::env::var("ORBITERS_UPDATE_FEED")
         .ok()
         .map(|f| f.trim().trim_end_matches('/').to_string())
         .filter(|f| !f.is_empty())
-        .unwrap_or_else(|| if development() { DEVELOPMENT_FEED } else { DEFAULT_FEED }.into())
+        .unwrap_or_else(|| if development { DEVELOPMENT_FEED } else { DEFAULT_FEED }.into())
 }
 
 /// Where the development environment publishes its builds: the development server on this computer (the server
@@ -430,6 +437,12 @@ pub fn default_install_dir() -> PathBuf {
 /// its cache (`orbiters_core::paths::cache_dir`).
 pub fn updates_dir() -> PathBuf {
     local_data_dir().unwrap_or_else(std::env::temp_dir).join("Orbiters").join("Desktop").join("updates")
+}
+
+/// Where the app keeps the channel policy it accepted last, per feed (`orbiters_update::channels::remembered`): beside
+/// the updates folder, not in it (that one is emptied of what it does not need).
+pub fn policy_store() -> PathBuf {
+    updates_dir().with_file_name("update-policy.json")
 }
 
 /// The file a release's setup is downloaded to (on the Mac, its archive).

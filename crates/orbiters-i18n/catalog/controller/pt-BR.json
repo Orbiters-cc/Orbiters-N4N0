@@ -358,5 +358,7 @@
   "Point and click, with no key: VRChat's Quick Menu leaves you the mouse. Around its wheel, push past the edge to a tool, then scroll one notch or rest on it.": "Aponte e clique, sem nenhuma tecla: o Menu Rápido do VRChat deixa o mouse com você. Ao redor da roda dele, empurre além da borda até uma ferramenta e role um passo ou pare sobre ela.",
   "Hold Left Option to point: the engine this VRChat started with keeps the mouse for it. With Obelisk's engine 0.1.15 or later and Use VRChat's mouse and camera on, no key is needed.": "Segure Option esquerdo para apontar: o motor com que este VRChat foi iniciado fica com o mouse. Com o motor do Obelisk 0.1.15 ou mais recente e “Usar o mouse e a câmera do VRChat” ligado, nenhuma tecla é necessária.",
   "VRChat on this Mac": "VRChat neste Mac",
-  "This version was taken back because of a problem. {why}": "Esta versão foi retirada por causa de um problema. {why}"
+  "This version was taken back because of a problem. {why}": "Esta versão foi retirada por causa de um problema. {why}",
+  "Version {version} is no longer for this install: Orbiters looks for updates again.": "A versão {version} não é mais para esta instalação: o Orbiters procura atualizações de novo.",
+  "Version {version} is not installed: the settings could not be kept aside first ({error}).": "A versão {version} não foi instalada: não foi possível guardar antes uma cópia das configurações ({error})."
 }

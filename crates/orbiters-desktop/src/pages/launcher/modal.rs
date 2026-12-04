@@ -16,6 +16,10 @@ const W: f32 = 580.0;
 const H: f32 = 700.0;
 const BANNER_H: f32 = 156.0;
 const PICTURE: f32 = 104.0;
+/// The banner's corners: the panel's at the top (its frame is the theme's squircle of this radius), none at its foot.
+const BANNER_CORNERS: [f32; 4] = [RADIUS, RADIUS, 0.0, 0.0];
+/// The panel's corner radius.
+const RADIUS: f32 = 24.0;
 
 fn layer() -> LayerId {
     LayerId::new(Order::Foreground, Id::unique("launcher-profile"))
@@ -39,8 +43,14 @@ fn profile(state: &State, id: &str) -> Option<Profile> {
             }
             Some(p)
         }
-        _ => state.data.friend(id).map(|f| Profile { friend: f.clone(), loading: true, ..Default::default() }),
+        // The account's own (its row at the top of the column) until its profile comes, as a friend's.
+        _ => state.data.friend(id).or_else(|| state.data.me.as_ref().filter(|m| m.id == id)).map(|f| Profile { friend: f.clone(), loading: true, ..Default::default() }),
     }
+}
+
+/// Whether the profile shown is the account's own: no boop, invite or note of its own; its status and VRChat instead.
+fn own(state: &State, friend: &Friend) -> bool {
+    state.data.me.as_ref().is_some_and(|m| m.id == friend.id)
 }
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, clock: f64) {
@@ -129,12 +139,12 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
             let zoom = 1.0 + 0.06 * (1.0 - settle);
             let uv = cover_uv(texture.size_vec2(), band.size());
             let uv = Rect::from_center_size(uv.center(), uv.size() / zoom);
-            paint::squircle_texture(&p, band, [24.0, 24.0, 0.0, 0.0], texture.id(), uv, Color32::WHITE);
+            paint::squircle_texture(&p, band, BANNER_CORNERS.map(theme::squircle), texture.id(), uv, Color32::WHITE);
         }
         None => {
             // Their banner's colour, else their own colour, as a soft wash.
             let c = friend.look.banner_colour.map_or_else(|| widgets::name_color(&friend.name), |[r, g, b]| Color32::from_rgb(r, g, b));
-            paint::fill_convex(&p, &paint::rounded_rect_points_corners(band, [24.0, 24.0, 0.0, 0.0]), |at| {
+            paint::fill_convex(&p, &paint::squircle_points_corners(band, BANNER_CORNERS.map(theme::squircle)), |at| {
                 let x = (at.x - band.left()) / band.width();
                 let y = (at.y - band.top()) / band.height();
                 theme::mix(theme::alpha(c, 0.55), theme::alpha(theme::mix(c, theme::VIOLET, 0.5), 0.25), (x * 0.7 + y * 0.3).clamp(0.0, 1.0))
@@ -204,8 +214,13 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
                 c.multiply_opacity(k.clamp(0.0, 1.0));
                 f(&mut c, r);
             };
-            section(ui, 104.0, &mut |ui, r| place_card(ui, cx, state, r, friend, clock));
-            section(ui, 44.0, &mut |ui, r| boop_row(ui, cx, state, r, friend, clock));
+            if own(state, friend) {
+                // One's own profile (owner, 2026-12-03): no place card to ask oneself to, no boop; the status and VRChat.
+                section(ui, 44.0, &mut |ui, r| own_row(ui, state, r, friend, clock));
+            } else {
+                section(ui, 104.0, &mut |ui, r| place_card(ui, cx, state, r, friend, clock));
+                section(ui, 44.0, &mut |ui, r| boop_row(ui, cx, state, r, friend, clock));
+            }
             if profile.loading {
                 section(ui, 58.0, &mut shimmer);
             }
@@ -229,7 +244,7 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
             if !profile.badges.is_empty() {
                 section(ui, 58.0, &mut |ui, r| badges(ui, state, r, profile));
             }
-            if !friend.note.trim().is_empty() {
+            if !friend.note.trim().is_empty() && !own(state, friend) {
                 section(ui, 52.0, &mut |ui, r| {
                     let p = ui.painter();
                     widgets::frame(p, r, 12.0, theme::alpha(theme::WARN, 0.08));
@@ -449,6 +464,21 @@ fn boop_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Frien
         }
     } else if let Some((at, emoji)) = booped.filter(|b| clock - b.0 < states::BOOP_FOR) {
         burst(&p, c, ((clock - at) / states::BOOP_FOR) as f32, emoji.as_deref());
+    }
+}
+
+/// The account's own profile: Edit status (the menu of its row in the column, opened here) and Open on VRChat.
+fn own_row(ui: &mut Ui, state: &mut State, r: Rect, friend: &Friend, clock: f64) {
+    let edit = widgets::Button::new(tr("Edit status")).icon(icons::PENCIL_SIMPLE).variant(widgets::Variant::Secondary).size(widgets::Size::Sm).id_salt("launcher-own-edit-status");
+    let ew = edit.desired_width(ui);
+    let er = Rect::from_min_size(pos2(r.left(), r.center().y - 16.0), vec2(ew, 32.0));
+    if edit.show_at(ui, er).clicked() {
+        state.mine.open_status(er, clock);
+    }
+    let open = widgets::Button::new(tr("Open on VRChat")).icon(icons::ARROW_SQUARE_OUT).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).id_salt("launcher-own-open-vrchat");
+    let ow = open.desired_width(ui);
+    if open.show_at(ui, Rect::from_min_size(pos2(er.right() + 8.0, r.center().y - 16.0), vec2(ow, 32.0))).clicked() && orbiters_core::vrchat_accounts::is_user_id(&friend.id) {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://vrchat.com/home/user/{}", friend.id)));
     }
 }
 

@@ -50,18 +50,53 @@ pub fn fetch_release(channel: &str, key: &[u8; 32]) -> anyhow::Result<Release> {
     SignedRelease::open(&bytes, key, channel)
 }
 
-/// The feed's channel policy ([`crate::channels::Policy`]: the default channel, the withdrawn versions), once its
-/// signature checks out against `key`; a feed that has none gives the built-in fallback.
-pub fn fetch_policy(key: &[u8; 32]) -> anyhow::Result<crate::channels::Policy> {
+/// The feed's channel policy ([`crate::channels::Policy`]: the default channel, the withdrawn versions, its serial), once
+/// its signature checks out against `key`, with the file's bytes; [`Fetched::Missing`](crate::channels::Fetched) for a
+/// feed that has none (404), and [`Fetched::Failed`](crate::channels::Fetched) for anything else: what the install does
+/// then is [`crate::channels::continue_policy`]'s.
+pub fn fetch_policy(key: &[u8; 32]) -> crate::channels::Fetched {
+    use crate::channels::Fetched;
     let url = format!("{}/{}", feed().trim_end_matches('/'), crate::channels::POLICY_FILE);
-    anyhow::ensure!(allowed(&url), "{}", orbiters_i18n::tr!("{url}: not an HTTPS address", url = url));
+    if !allowed(&url) {
+        return Fetched::Failed(orbiters_i18n::tr!("{url}: not an HTTPS address", url = url));
+    }
     let response = match agent().get(&url).header("Cache-Control", "no-cache").call() {
         Ok(response) => response,
-        Err(ureq::Error::StatusCode(404)) => return Ok(crate::channels::Policy::fallback()),
-        Err(e) => return Err(anyhow::Error::new(e).context(url)),
+        Err(ureq::Error::StatusCode(404)) => return Fetched::Missing,
+        Err(e) => return Fetched::Failed(format!("{url}: {e}")),
     };
+    let bytes = match response.into_body().with_config().limit(MAX_RELEASE).read_to_vec() {
+        Ok(bytes) => bytes,
+        Err(e) => return Fetched::Failed(format!("{url}: {e}")),
+    };
+    match crate::channels::SignedPolicy::open(&bytes, key) {
+        Ok(policy) => Fetched::Signed { policy, bytes },
+        Err(e) => Fetched::Failed(format!("{url}: {e:#}")),
+    }
+}
+
+/// A file of the feed (`relative` to it), as served; `None` when the feed has none (404). Checking it is the caller's
+/// (`cargo xtask simulate`).
+pub fn fetch_file(relative: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    let url = format!("{}/{}", feed().trim_end_matches('/'), relative.trim_start_matches('/'));
+    anyhow::ensure!(allowed(&url), "{}", orbiters_i18n::tr!("{url}: not an HTTPS address", url = url));
+    match agent().get(&url).header("Cache-Control", "no-cache").call() {
+        Ok(response) => Ok(Some(response.into_body().with_config().limit(MAX_RELEASE).read_to_vec().with_context(|| url.clone())?)),
+        Err(ureq::Error::StatusCode(404)) => Ok(None),
+        Err(e) => Err(anyhow::Error::new(e).context(url)),
+    }
+}
+
+/// A channel's release as [`fetch_release`] checks it, with the signed file it came in (kept with a download, so that the
+/// hand-over to the setup can check it again: review CH-02).
+pub fn fetch_signed_release(channel: &str, key: &[u8; 32]) -> anyhow::Result<(Release, SignedRelease)> {
+    let url = release_url(&feed(), channel);
+    anyhow::ensure!(allowed(&url), "{}", orbiters_i18n::tr!("{url}: not an HTTPS address", url = url));
+    let response = agent().get(&url).header("Cache-Control", "no-cache").call().with_context(|| url.clone())?;
     let bytes = response.into_body().with_config().limit(MAX_RELEASE).read_to_vec().with_context(|| url.clone())?;
-    crate::channels::SignedPolicy::open(&bytes, key)
+    let release = SignedRelease::open(&bytes, key, channel)?;
+    let signed: SignedRelease = serde_json::from_slice(&bytes).with_context(|| url.clone())?;
+    Ok((release, signed))
 }
 
 /// Whether asking for a release failed only because the channel has none here yet (`fetch_release`'s error), which is no

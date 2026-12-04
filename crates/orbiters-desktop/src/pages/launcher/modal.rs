@@ -99,7 +99,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
         if scrim.clicked() && pointer.is_some_and(|p| !rect.contains(p)) {
             close = true;
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        if !state.mine.writing_bio() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             close = true;
         }
     }
@@ -114,6 +114,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
         if body(&mut inner, cx, state, f, &profile, opened, clock) {
             close = true;
         }
+        paint::stroke_squircle(over.painter(), rect, theme::squircle(RADIUS), theme::hairline());
     }
     if close {
         if let Some(m) = state.modal.as_mut() {
@@ -224,7 +225,11 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
             if profile.loading {
                 section(ui, 58.0, &mut shimmer);
             }
-            if !profile.bio.trim().is_empty() {
+            if own(state, friend) {
+                // Owner, 2026-12-04: "make it so I can also change my bio from my own profile page modal".
+                let h = super::mine::own_bio_height(ui, state, ui.available_width(), &profile.bio);
+                section(ui, h, &mut |ui, r| super::mine::own_bio(ui, cx, state, r, &profile.bio, clock));
+            } else if !profile.bio.trim().is_empty() {
                 let txt = Txt::new(profile.bio.trim(), 13.5).color(theme::fg_2()).line_height(20.0);
                 let galley = ui.painter().layout_job(txt.job(ui.available_width()));
                 let h = galley.size().y + 24.0;
@@ -255,10 +260,11 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
             }
         });
     });
-    // What scrolls on fades out at the panel's foot instead of being cut.
-    let fade = Rect::from_min_max(pos2(body.left(), body.bottom() - 28.0), pos2(body.right() - 10.0, body.bottom() - 1.0));
-    paint::fill_convex(&p, &[fade.left_top(), fade.right_top(), fade.right_bottom(), fade.left_bottom()], |at| {
-        theme::alpha(theme::surface_strong(), ((at.y - fade.top()) / fade.height()).clamp(0.0, 1.0))
+    // What scrolls on fades out at the panel's foot instead of being cut: in the panel's own foot shape (owner, 2026-12-04:
+    // "the corners are still glitched": a rectangle here put square corners over the panel's rounded ones).
+    let fade = Rect::from_min_max(pos2(f.left(), body.bottom() - 28.0), f.max);
+    paint::fill_convex(&p, &paint::squircle_points_corners(fade, [0.0, 0.0, RADIUS, RADIUS].map(theme::squircle)), |at| {
+        theme::alpha(theme::surface_strong(), ((at.y - fade.top()) / 27.0).clamp(0.0, 1.0))
     });
     closed
 }

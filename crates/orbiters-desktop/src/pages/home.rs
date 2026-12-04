@@ -4302,4 +4302,35 @@ mod tests {
             assert_eq!(play(&h), before, "the wheel at {at:?} with the profile up: Home behind it does not move");
         }
     }
+
+    /// Batch 1201 D round 5 (owner, 2026-12-04: "make it so I can also change my bio from my own profile page modal"). In his
+    /// own profile, the bio is written in place; Save sends it as the account's own change (recorded here: nothing reaches
+    /// VRChat). Escape while writing puts the writing away and leaves the window open.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_own_profile_writes_the_bio_and_sends_it_as_the_accounts_own() {
+        use orbiters_core::launcher::{Action, ProfileEdit};
+        orbiters_ui::widgets::watch_controls();
+        let mut h = where_signed_in(Vec::new());
+        let me = h.state.launcher_mut().data.me.clone().expect("the sample has its own account").id;
+        let ctx = h.ctx.clone();
+        h.state.launcher_mut().open_profile(&ctx, &me, Rect::from_min_size(pos2(800.0, 40.0), vec2(200.0, 50.0)));
+        h.settle();
+        click(&mut h, "Change your bio");
+        assert!(h.state.launcher_mut().mine.writing_bio(), "pressed, the bio is written in place");
+        h.frame(vec![Event::Text(" Say hi.".into())]);
+        click(&mut h, "Save");
+        assert!(!h.state.launcher_mut().mine.writing_bio());
+        let sent = h.recorder.launcher.lock().unwrap().clone();
+        assert!(
+            sent.iter().any(|a| matches!(a, Action::As { account, action } if *account == me && matches!(&**action, Action::EditProfile(ProfileEdit::Bio(t)) if t.ends_with("Say hi.")))),
+            "{sent:?}"
+        );
+        // Escape while writing: the writing goes, the window stays.
+        click(&mut h, "Change your bio");
+        h.frame(vec![key(Key::Escape)]);
+        h.settle();
+        assert!(!h.state.launcher_mut().mine.writing_bio());
+        assert_eq!(h.state.launcher_mut().modal_open(), Some(me.as_str()), "the window is still open");
+    }
 }

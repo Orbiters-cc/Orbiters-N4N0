@@ -91,6 +91,8 @@ pub struct Mine {
     status_pop: Option<(Rect, f64)>,
     /// The status text being typed in it.
     status_draft: Option<String>,
+    /// The bio being written in his own profile window.
+    modal_bio: Option<String>,
 }
 
 impl Mine {
@@ -98,6 +100,16 @@ impl Mine {
     pub fn open_status(&mut self, anchor: Rect, clock: f64) {
         self.status_pop = if self.status_pop.is_some() { None } else { Some((anchor, clock)) };
         self.status_draft = None;
+    }
+
+    /// Whether his bio is being written in his own profile window (Escape is the writing's then).
+    pub fn writing_bio(&self) -> bool {
+        self.modal_bio.is_some()
+    }
+
+    /// Pictures of the page: his bio being written in his own profile.
+    pub fn stand_in_writing_bio(&mut self, text: &str) {
+        self.modal_bio = Some(text.to_string());
     }
 
     /// Whether the status menu is open.
@@ -438,8 +450,9 @@ fn draw(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect) {
             });
         }
     }
-    // A veil at its foot, so the picture and the name read over any banner.
-    paint::fill_convex(&p, &[banner.left_top(), banner.right_top(), banner.right_bottom(), banner.left_bottom()], |at| theme::black(0.32 * ((at.y - banner.top()) / banner.height()).powi(2) + 0.12 * banner_hover));
+    // A veil at its foot, so the picture and the name read over any banner (in the banner's shape: its top corners are the
+    // card's, and pointed at, the veil darkens them too).
+    paint::fill_convex(&p, &paint::squircle_points_corners(banner, radii), |at| theme::black(0.32 * ((at.y - banner.top()) / banner.height()).powi(2) + 0.12 * banner_hover));
     let change = Txt::new(tr("Change banner"), 12.0).weight(weight::MEDIUM).color(theme::fg());
     let cw = widgets::text_size(ui, &change).x + 36.0;
     let change_rect = Rect::from_min_size(pos2(banner.right() - 12.0 - cw, banner.top() + 12.0), vec2(cw, 26.0));
@@ -734,6 +747,92 @@ fn status_list_id() -> Id {
 fn status_items() -> Vec<popup::Item<'static>> {
     let details = status_details();
     SETTABLE_STATUSES.iter().zip(details).map(|(s, d)| popup::Item::new(status_name(*s)).detail(d).dot(status_color(*s))).collect()
+}
+
+/// The bio shown for the account: the one on its way to VRChat, else VRChat's (its own profile's read, else the profile
+/// window's).
+fn shown_bio(state: &State, read: &str) -> String {
+    match pending_of(state, ProfilePart::Bio) {
+        Some(ProfileEdit::Bio(t)) => t.clone(),
+        _ => state.data.mine.as_ref().filter(|m| m.loaded).map_or_else(|| read.to_string(), |m| m.bio.clone()),
+    }
+}
+
+/// The height of [`own_bio`] at `width`.
+pub(super) fn own_bio_height(ui: &Ui, state: &State, width: f32, read: &str) -> f32 {
+    let failed = if failed(state).is_some() { FAILED_H } else { 0.0 };
+    if state.mine.modal_bio.is_some() {
+        return 22.0 + BIO_EDIT_H + 8.0 + BUTTONS_H + 4.0 + failed;
+    }
+    let shown = shown_bio(state, read);
+    let text = if shown.trim().is_empty() { tr("Write a few words about you").to_string() } else { shown.trim().to_string() };
+    let galley = ui.painter().layout_job(Txt::new(text, 13.5).line_height(20.0).job(width - 40.0));
+    22.0 + galley.size().y + 16.0 + failed
+}
+
+/// His bio in his own profile window (owner, 2026-12-04: "make it so I can also change my bio from my own profile page
+/// modal"), as the status menu he liked: pressed, it is written in place (512 characters, VRChat's; lines as typed); Save
+/// or Ctrl+Enter sends it through the app's VRChat session (the Home card's own path, [`send`]); it shows at once, and
+/// VRChat's reason when it refuses, with Try again. Without the app's VRChat sign-in it is only read.
+pub(super) fn own_bio(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, read: &str, clock: f64) {
+    sync_account(state);
+    settle(state, clock);
+    let can = signed_in(state).is_some() && !state.held();
+    let (data, none) = (state.data.clone(), MyProfile::default());
+    let mine = data.mine.as_ref().unwrap_or(&none);
+    let p = ui.painter().clone();
+    widgets::text(&p, r.left_top() + vec2(0.0, 6.0), Align2::LEFT_CENTER, &Txt::caps(tr("Bio")));
+    saving_line(ui, state, mine, Rect::from_min_max(pos2(r.left() + 80.0, r.top() - 8.0), pos2(r.right(), r.top() + 20.0)), cx, clock);
+    let failed_room = if failed(state).is_some() { FAILED_H } else { 0.0 };
+    let body = Rect::from_min_max(pos2(r.left(), r.top() + 22.0), pos2(r.right(), r.bottom() - failed_room));
+    let shown = shown_bio(state, read);
+    match state.mine.modal_bio.clone() {
+        Some(mut draft) if can => {
+            let field = Rect::from_min_size(body.min, vec2(body.width(), BIO_EDIT_H));
+            let done = bio_editor(ui, field, &mut draft);
+            let by = field.bottom() + 8.0;
+            let count = Txt::new(format!("{} / {BIO_MAX}", draft.chars().count()), 12.0).color(theme::fg_4());
+            widgets::text(&p, pos2(body.left() + 4.0, by + BUTTONS_H * 0.5), Align2::LEFT_CENTER, &count);
+            let save = widgets::Button::new(tr("Save")).icon(icons::CHECK).variant(widgets::Variant::Primary).size(widgets::Size::Sm).id_salt("own-bio-save");
+            let sw = save.desired_width(ui);
+            let cancel = widgets::Button::new(tr("Cancel")).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).id_salt("own-bio-cancel");
+            let cw = cancel.desired_width(ui);
+            let saved = save.show_at(ui, Rect::from_min_size(pos2(body.right() - sw, by), vec2(sw, BUTTONS_H))).clicked();
+            let cancelled = cancel.show_at(ui, Rect::from_min_size(pos2(body.right() - sw - 8.0 - cw, by), vec2(cw, BUTTONS_H))).clicked();
+            match (done, saved, cancelled) {
+                (Some(true), ..) | (_, true, _) => {
+                    state.mine.modal_bio = None;
+                    if draft != shown {
+                        send(state, cx, clock, ProfileEdit::Bio(draft));
+                    }
+                }
+                (Some(false), ..) | (_, _, true) => state.mine.modal_bio = None,
+                _ => state.mine.modal_bio = Some(draft),
+            }
+        }
+        _ => {
+            state.mine.modal_bio = None;
+            let empty = shown.trim().is_empty();
+            let txt = if empty { Txt::new(tr("Write a few words about you"), 13.5).color(theme::fg_4()) } else { Txt::new(shown.trim(), 13.5).color(theme::fg_2()).line_height(20.0) };
+            let galley = p.layout_job(txt.job(body.width() - 40.0));
+            let area = Rect::from_min_size(body.min, vec2(body.width(), galley.size().y + 16.0));
+            if can {
+                let id = Id::unique("own-bio");
+                let resp = ui.interact(area, id, Sense::click());
+                let hover = anim::toggle(&ui.ctx().clone(), id.with("hover"), resp.hovered(), Spring::SNAPPY);
+                p.rect_filled(area, theme::radius(10.0), theme::white(0.03 + 0.04 * hover));
+                widgets::icon(&p, pos2(area.right() - 16.0, area.top() + 16.0), icons::PENCIL_SIMPLE, 14.0, theme::mix(theme::fg_4(), theme::fg_2(), hover));
+                widgets::note_control(ui.ctx(), tr("Change your bio"), area, true);
+                if widgets::activated(&resp.on_hover_cursor(CursorIcon::Text).on_hover_text(tr("Change your bio"))) {
+                    state.mine.modal_bio = Some(shown.clone());
+                }
+            }
+            p.galley(area.min + vec2(10.0, 8.0), galley, theme::fg_2());
+        }
+    }
+    if let Some(why) = failed(state) {
+        failed_line(ui, cx, state, Rect::from_min_max(pos2(r.left(), r.bottom() - FAILED_H + 4.0), r.max), &why, clock);
+    }
 }
 
 /// What each of [`SETTABLE_STATUSES`] means, in its order.

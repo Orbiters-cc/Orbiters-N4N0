@@ -95,11 +95,13 @@ pub enum Page {
 pub struct PageMotion {
     pub shift: egui::Vec2,
     pub opacity: f32,
+    /// The opacity of what the page is drawn in, before its own fade (what stays put is drawn at it).
+    pub base: f32,
 }
 
 impl Default for PageMotion {
     fn default() -> Self {
-        PageMotion { shift: egui::Vec2::ZERO, opacity: 1.0 }
+        PageMotion { shift: egui::Vec2::ZERO, opacity: 1.0, base: 1.0 }
     }
 }
 

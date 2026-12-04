@@ -491,6 +491,10 @@ pub struct CallsStatus {
     pub link: CallLink,
     /// Friends who can be called now.
     pub contacts: Vec<CallContact>,
+    /// Orbiters said who can be called (its contacts were read for this account and link): `contacts` is then a real
+    /// answer, an empty one included. False before the first answer, after a sign-out or another account.
+    #[serde(default)]
+    pub contacts_known: bool,
     pub call: Option<CallView>,
     /// N4N0's panel lists the contacts, and which one is chosen.
     pub menu_open: bool,
@@ -574,6 +578,19 @@ impl CallsStatus {
         }
     }
 
+    /// Whether the VRChat friend shown as `name` can get an N4N0 call now (Enzo, 2026-12-04: Call greyed out for a friend
+    /// who does not run Orbiters - N4N0 signed in to Orbiters): `Some` only once Orbiters answered who can be called for
+    /// this linked account ([`Self::contacts_known`]), `None` while that is not known (calls not linked here, not asked
+    /// yet, a server that cannot tell), where Call stays as it was. Contacts carry no VRChat id, only the display name of
+    /// their verified link: compared as VRChat shows names, ignoring case and outer spaces.
+    pub fn callable(&self, name: &str) -> Option<bool> {
+        if !matches!(self.link, CallLink::Linked { .. }) || !self.contacts_known {
+            return None;
+        }
+        let name = name.trim().to_lowercase();
+        Some(!name.is_empty() && self.contacts.iter().any(|c| c.name.trim().to_lowercase() == name))
+    }
+
     /// The friends who can be called, as N4N0's menu lists them.
     pub fn menu_contacts(&self) -> Vec<orbiters_n4n0_core::menu::Contact> {
         self.contacts.iter().map(|c| orbiters_n4n0_core::menu::Contact { id: c.id.clone(), name: c.name.clone() }).collect()
@@ -589,5 +606,32 @@ impl CallsStatus {
                 Call::Connected { name: c.name.clone(), seconds: c.connected_at_ms.map_or(0, |at| now_ms.saturating_sub(at) / 1000), muted: c.muted }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn linked(known: bool, names: &[&str]) -> CallsStatus {
+        let contacts = names.iter().enumerate().map(|(i, n)| CallContact { id: format!("c_{i}"), name: n.to_string() }).collect();
+        CallsStatus { link: CallLink::Linked { account: "usr_1".into() }, contacts, contacts_known: known, ..Default::default() }
+    }
+
+    /// Enzo, 2026-12-04: Call is greyed out only on Orbiters' real "no" for that friend; while calls cannot tell (not linked
+    /// here, not asked yet), nothing is said and Call stays as it was.
+    #[test]
+    fn a_friend_is_callable_only_by_orbiters_answer_and_unknown_until_it_comes() {
+        assert_eq!(CallsStatus::default().callable("Nova Sample"), None, "calls not open here");
+        let signed_out = CallsStatus { link: CallLink::SignedOut, contacts_known: true, ..Default::default() };
+        assert_eq!(signed_out.callable("Nova Sample"), None);
+        assert_eq!(linked(false, &[]).callable("Nova Sample"), None, "not asked yet");
+        assert_eq!(linked(true, &["Pixel Fox", " nova sample "]).callable("Nova Sample"), Some(true), "as VRChat shows names");
+        assert_eq!(linked(true, &["Pixel Fox"]).callable("Nova Sample"), Some(false));
+        assert_eq!(linked(true, &[]).callable("Nova Sample"), Some(false), "nobody can be called: a real answer");
+        assert_eq!(linked(true, &[""]).callable(""), Some(false), "a friend without a name is never matched");
+        // An older service's status (no such field) reads as not known.
+        let old: CallsStatus = serde_json::from_value(serde_json::json!({ "link": { "state": "linked", "account": "usr_1" }, "contacts": [], "call": null, "menu_open": false, "picked": 0 })).unwrap();
+        assert_eq!(old.callable("Nova Sample"), None);
     }
 }

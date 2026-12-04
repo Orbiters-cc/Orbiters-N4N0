@@ -3345,6 +3345,10 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Page(Target::History) => (tr("Your captures").into(), tr("Your 3D pictures and scenes: see them, share them.").into()),
         Action::Page(Target::YouTube) => ("YouTube".into(), tr("Find a video, and put its link in the world's video player.").into()),
         Action::Page(Target::Call) if facts.calls_soon => (tr!("{tool} · Coming soon", tool = tr_ctx("voice call", "Call")), tr(CALLS_SOON_WHY).into()),
+        // A friend's conversation, the friend not among those Orbiters can ring (greyed out there): why.
+        Action::Page(Target::Call) if facts.sheet == Some(Sheet::Social) && facts.social.call_no.is_some() => {
+            (tr_ctx("voice call", "Call").into(), facts.social.call_no.clone().unwrap_or_default())
+        }
         Action::Page(Target::Call) => (tr_ctx("voice call", "Call").into(), tr("Talk with a friend, wherever they are in VRChat.").into()),
         Action::Page(Target::Music) => (tr("Now playing").into(), tr("What your computer plays, and its volume.").into()),
         Action::Page(Target::Light) => (tr_ctx("lamp", "Light").into(), tr("N4N0 as a light that follows you.").into()),

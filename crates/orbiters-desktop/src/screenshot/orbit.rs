@@ -2899,6 +2899,18 @@ fn social_shots(out: &Path, client: Vec2, idle: &Facts) -> anyhow::Result<()> {
         orb.social.set(social);
     }
     qm_scene("orbit-sheet-social-orbiters", out, client, &sheet(social_facts(&orb, &SocialState { open: friend, ..Default::default() }, true, idle)), None, Some(Sheet::Social))?;
+    // Enzo, 2026-12-04: Call for a friend Orbiters can ring, one it cannot (greyed out in its place, pointed at: why), and
+    // before Orbiters said who can be called (as it always was).
+    let name = snap.launcher.friends.iter().find(|f| f.id == person_id(0)).map(|f| f.name.clone()).unwrap_or_default();
+    for (scene, known, names) in [("orbit-sheet-social-call-yes", true, vec![name.clone()]), ("orbit-sheet-social-call-no", true, vec!["Someone Else".to_string()]), ("orbit-sheet-social-call-unknown", false, Vec::new())] {
+        let mut s = snap.clone();
+        let contacts = names.into_iter().enumerate().map(|(i, name)| crate::state::CallContact { id: format!("c_{i}"), name }).collect();
+        s.n4n0.calls.set(crate::state::CallsStatus { link: crate::state::CallLink::Linked { account: "usr_sample".into() }, contacts, contacts_known: known, ..Default::default() });
+        let pointed = (scene == "orbit-sheet-social-call-no").then_some(panels::Action::Page(orbiters_n4n0_core::menu::Target::Call));
+        // Pointed at in a headset: the sheet's band says why.
+        let f = Facts { can_call: true, pointed, hint_band: pointed.is_some(), beside_wing: pointed.is_some(), ..sheet(social_facts(&s, &SocialState { open: friend, ..Default::default() }, true, idle)) };
+        qm_scene(scene, out, client, &f, None, Some(Sheet::Social))?;
+    }
     // The quick menu itself: its row over Now playing.
     qm_scene("orbit-qm-social", out, client, &on(SocialState::default()), None, None)?;
     Ok(())

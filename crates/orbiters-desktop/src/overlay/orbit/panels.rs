@@ -404,6 +404,9 @@ pub enum Action {
     SocialType(char),
     SocialBackspace,
     SocialKeysAway,
+    /// The search over Social's people (batch 1202 round 5): typing in it, and emptying it.
+    SocialFind,
+    SocialFindClear,
     SocialSend,
     SocialMic,
     SocialAttach,
@@ -1212,6 +1215,9 @@ pub enum Look {
     SocialButton(SocialButton),
     SocialWith(bool),
     SocialField,
+    /// The search over the people and its clear button.
+    SocialFind,
+    SocialFindClear,
     SocialMic,
     SocialSend,
     SocialAttach,
@@ -3428,6 +3434,8 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         | Action::SocialInvite
         | Action::SocialRequest
         | Action::SocialWrite
+        | Action::SocialFind
+        | Action::SocialFindClear
         | Action::SocialSend
         | Action::SocialMic
         | Action::SocialAttach
@@ -5011,7 +5019,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::StatusButton(_) => status_sheet::draw_item(p, item, hovered, pressed),
         Look::PublicAvatarTile(_) | Look::PublicAvatarField | Look::PublicAvatarChip | Look::PublicAvatarKey | Look::PublicAvatarButton => public_avatars_sheet::draw_item(p, item, facts, hovered, pressed),
-        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) => {
+        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialFind | Look::SocialFindClear | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) => {
             social_sheet::draw_item(p, item, facts, hovered, pressed)
         }
         Look::SocialLive | Look::SocialLiveFace(_) => social_sheet::draw_tile(p, item, facts, hovered, pressed),

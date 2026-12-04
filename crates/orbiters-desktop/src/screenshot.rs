@@ -3607,6 +3607,17 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         missing.extend(orbiters_ui::front::missing(&ctx).into_iter().map(|layer| format!("{} (frame {f}): {}", sc.name, layer.short_debug_format()))); // i18n: not shown
         if f + 1 == sc.frames {
             println!("scene {}: the foreground is held: {}", sc.name, orbiters_ui::front::held(&ctx)); // i18n: not shown
+            // Batch 1201 D round 4 (owner: a modal "scrolls the elements behind instead"): with a layer holding the
+            // foreground, the wheel anywhere in the window goes to it or to what floats over it, never to the page.
+            if let Some(holder) = orbiters_ui::front::holder(&ctx) {
+                let screen = ctx.content_rect();
+                let grid = (0..16).flat_map(|i| (0..10).map(move |j| egui::pos2(screen.left() + (i as f32 + 0.5) * screen.width() / 16.0, screen.top() + (j as f32 + 0.5) * screen.height() / 10.0)));
+                let leaks: Vec<egui::Pos2> = grid.filter(|p| ctx.layer_id_at(*p).is_none_or(|l| l.order < holder.order)).collect();
+                match leaks.first() {
+                    Some(p) => println!("scene {}: the wheel at {p:?} goes under {} to the page", sc.name, holder.short_debug_format()), // i18n: not shown
+                    None => println!("scene {}: the wheel stays over {}", sc.name, holder.short_debug_format()), // i18n: not shown
+                }
+            }
         }
         if let Some(image) = image {
             if f + run.sequence >= total {
@@ -4747,6 +4758,12 @@ mod dashboard_tests {
             }
         }).collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
+        // Round 4 of batch 1201 D: in every scene with a modal, popup, list or sheet up, the wheel never reaches the page
+        // under it (the Previous instances list and the friend's profile did); at least the scenes of the table above.
+        let leaks: Vec<&str> = said.lines().filter(|l| l.contains(" to the page")).collect();
+        assert!(leaks.is_empty(), "{leaks:#?}");
+        let covered = said.lines().filter(|l| l.contains(": the wheel stays over ")).count();
+        assert!(covered >= held.len(), "{covered} scenes with a layer holding the foreground probed");
     }
 
     /// The walk of [`every_layer_over_the_page_says_it_is_shown`], alone in its process.

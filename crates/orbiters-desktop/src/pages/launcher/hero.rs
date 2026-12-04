@@ -86,6 +86,8 @@ pub(crate) fn joining_line(joining: &Joining) -> String {
         JoinStep::Entering => tr!("VRChat is opening its first world: joining {name} as soon as it is in…", name = name),
         JoinStep::Arriving => tr!("Joining {name}…", name = name),
         JoinStep::PressJoin => tr!("VRChat opened {name}'s page: press Join there.", name = name),
+        JoinStep::AcceptInvite => tr!("Invite to {name} sent to you: accept it in VRChat's notifications.", name = name),
+        JoinStep::Failed(JoinFailure::InviteNotAccepted) => tr!("The invite to {name} was not accepted in VRChat. Send it again?", name = name),
         JoinStep::Failed(JoinFailure::WentElsewhere(other)) => tr!("{name} was not joined: VRChat went to {other} instead.", name = name, other = other),
         JoinStep::Failed(JoinFailure::Ignored) => tr!("{name} was not joined: VRChat ignored it while it was loading a world. Press Try again.", name = name),
         // VRChat's "Bad response data": it could not find the instance as named (2026-12-02).
@@ -101,7 +103,11 @@ fn joining(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, joining: &Joinin
     let line = joining_line(joining);
     let close = Rect::from_center_size(pos2(rect.right() - 26.0, rect.center().y), vec2(30.0, 30.0));
     // Whose the VRChat is cannot be told: the account's own invite is what is left.
-    let again = if matches!(&joining.step, JoinStep::Failed(why) if why.unproven()) { tr("Invite me") } else { tr("Try again") };
+    let again = match &joining.step {
+        JoinStep::Failed(why) if why.unproven() => tr("Invite me"),
+        JoinStep::Failed(JoinFailure::InviteNotAccepted) => tr("Send it again"),
+        _ => tr("Try again"),
+    };
     let button = failed.then(|| widgets::Button::new(again).variant(widgets::Variant::Primary).id_salt("launcher-join-again"));
     let bw = button.as_ref().map_or(0.0, |b| b.desired_width(ui));
     let at = Rect::from_min_size(pos2(close.left() - 8.0 - bw, rect.center().y - 16.0), vec2(bw, 32.0));
@@ -369,8 +375,10 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
         });
         // A Mac: one button, the desktop game.
         let buttons = if VR_HERE { vec![(vr, LaunchMode::Vr), (desk, LaunchMode::Desktop)] } else { vec![(row, LaunchMode::Desktop)] };
+        // While VRChat runs on the chosen profile, a place chosen in Where goes into that game (owner's decision, 2026-12-03).
+        let in_game = super::destinations::in_game_label(state);
         for (r, mode) in buttons {
-            if play_button(ui, r, mode, play, true, whose.as_deref(), state.places.held()) {
+            if play_button(ui, r, mode, play, true, whose.as_deref(), state.places.held(), in_game) {
                 // The choice stays on the profile just started, so the buttons say it starts, then runs.
                 state.chosen_profile = Some(next);
                 // Into the place chosen above (Where), or VRChat's own start.
@@ -434,7 +442,8 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
 /// A big Play button: VR in Orbiters green, desktop in grey, an icon, a name and what it uses. While it starts, a
 /// turning ring and "Starting…"; the other one waits. Returns whether it was pressed.
 /// `held`: why it starts nothing now (the place chosen is closed, or nobody can be asked about it): greyed, with that.
-fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, play: PlayState, big: bool, whose: Option<&str>, held: Option<&str>) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, play: PlayState, big: bool, whose: Option<&str>, held: Option<&str>, in_game: Option<&str>) -> bool {
     let ctx = ui.ctx().clone();
     let (label, sub, glyph) = match mode {
         LaunchMode::Vr => (tr("Play in VR"), tr("With your headset, through SteamVR"), icons::VIRTUAL_REALITY),
@@ -444,7 +453,12 @@ fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, play: PlayState, big: 
     let starting = play == PlayState::Starting(mode);
     // The big buttons stay while VRChat runs on the chosen profile: the one of its mode says so, neither starts a second.
     let running = big && play == PlayState::Running(mode);
-    let enabled = (play == PlayState::Ready && held.is_none()) || (!big && matches!(play, PlayState::Running(m) if m == mode));
+    // A place chosen in Where while VRChat runs in this mode: the button goes into the game ("Invite me there", "Join there").
+    let in_game = in_game.filter(|_| running && held.is_none());
+    let running = running && in_game.is_none();
+    let enabled = (play == PlayState::Ready && held.is_none()) || (!big && matches!(play, PlayState::Running(m) if m == mode)) || in_game.is_some();
+    let label = in_game.unwrap_or(label);
+    let sub = if in_game.is_some() { tr("In the VRChat running now") } else { sub };
     let id = Id::unique(("launcher-play", mode == LaunchMode::Vr, big));
     let resp = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
     widgets::note_control(&ctx, label, rect, enabled);
@@ -616,17 +630,17 @@ fn invite_card(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, invite: &Inv
             let gap = 10.0;
             let bw = ((right - x - gap) * 0.5).min(220.0);
             if !VR_HERE {
-                if play_button(ui, Rect::from_min_size(pos2(x, by), vec2(bw, bh)), LaunchMode::Desktop, play, false, None, None) {
+                if play_button(ui, Rect::from_min_size(pos2(x, by), vec2(bw, bh)), LaunchMode::Desktop, play, false, None, None, None) {
                     let profile = states::next_here(&states::profiles(&state.data, state.added_profile), state.chosen_profile);
                     state.act(cx, clock, Action::AcceptInviteOn { invite: invite.id.clone(), mode: LaunchMode::Desktop, profile });
                 }
             } else {
             let vr = Rect::from_min_size(pos2(x, by), vec2(bw, bh));
             let desk = Rect::from_min_size(pos2(vr.right() + gap, by), vec2(bw, bh));
-            if play_button(ui, vr, LaunchMode::Vr, play, false, None, None) {
+            if play_button(ui, vr, LaunchMode::Vr, play, false, None, None, None) {
                 state.act(cx, clock, Action::AcceptInvite { invite: invite.id.clone(), mode: LaunchMode::Vr });
             }
-            if play_button(ui, desk, LaunchMode::Desktop, play, false, None, None) {
+            if play_button(ui, desk, LaunchMode::Desktop, play, false, None, None, None) {
                 state.act(cx, clock, Action::AcceptInvite { invite: invite.id.clone(), mode: LaunchMode::Desktop });
             }
             }

@@ -12,6 +12,7 @@ pub mod block;
 pub mod camera_frames;
 pub mod camera_share;
 pub mod camera_reckon;
+pub mod camera_session;
 pub mod camera_track;
 pub mod camera_web;
 pub mod vrchat_grip;
@@ -30,6 +31,7 @@ pub mod desk_notice;
 #[cfg(windows)]
 pub mod paint_bench;
 pub mod panels;
+pub mod pose_timer;
 pub mod qm_buttons;
 mod page_painter;
 pub mod retro;
@@ -54,7 +56,7 @@ use egui::{pos2, vec2, ColorImage, Pos2, TextureHandle, TextureId, TextureOption
 use orbiters_core::settings::MenuLook;
 use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_n4n0_core::menu::layout::{self, ScreenPage};
-use orbiters_n4n0_core::menu::{Effect, Page, PlayingVolume, Target};
+use orbiters_n4n0_core::menu::{Effect, Page, PlayingVolume, Target, TIMERS};
 use panels::{Action, Facts, Item, Recent, Sheet};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -965,6 +967,8 @@ pub struct Panels {
     note: PictureNote,
     /// A 3D picture is being taken: its end is said.
     was_flying: bool,
+    /// How far the person went during a 3D picture's flight (in a headset, `vr.rs` tells it the tracked poses): said at its end.
+    pub stillness: pose_timer::Stillness,
     /// Where the gallery is going to, as its wheel said.
     gallery_to: f32,
     /// What was last asked for YouTube's results' pictures, and how many there were.
@@ -1215,6 +1219,7 @@ impl Panels {
             takeover: None,
             note: PictureNote::default(),
             was_flying: false,
+            stillness: pose_timer::Stillness::default(),
             gallery_to: 0.0,
             videos_asked: None,
             videos_had: 0,
@@ -2069,7 +2074,9 @@ impl Panels {
         // The flight's end, which nothing else says: the camera just stops.
         let flying = snap.capture.photo_3d && !matches!(snap.capture.state, CaptureState::Idle);
         if self.was_flying && !flying {
-            said = Some(Some(flight_words(snap.capture.error.as_deref())));
+            // Only a picture of people asks the person to stay still: one of the world is taken without them.
+            let moved = self.stillness.take().filter(|_| self.facts.picture_mode == Some(orbiters_n4n0_core::menu::PhotoMode::People));
+            said = Some(Some(flight_words(snap.capture.error.as_deref(), moved)));
             self.note.until = Some(now + NOTE_FOR);
         }
         self.was_flying = flying;
@@ -3016,7 +3023,8 @@ impl Panels {
             music_by: menu.media.as_ref().map_or(String::new(), |m| m.artist.clone()),
             art: None,
             no_kit: snap.worn_kit == Some(false),
-            timer: snap.settings.photo_3d_timer,
+            // The menu's copy: a press shows at once, the setting following (`MenuHost`'s echoes).
+            timer: menu.photo_timer,
             // The length just chosen here, until the settings say it back.
             length: self.length_held.filter(|(_, at)| at.elapsed() < LENGTH_HELD_FOR).map_or(snap.settings.photo_3d, |(length, _)| length),
             can_call: menu.calls_ready,
@@ -3082,7 +3090,7 @@ impl Panels {
             tracking: snap.n4n0.tracking.as_ref().map(|t| (snap.settings.tracking.enabled, snap.settings.tracking.ms, t.note.clone())),
             tracking_note: snap.n4n0.tracking_note.clone(),
             smoothing_held: self.smoothing_held,
-            social: panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now(), self.facts.desktop, self.stage.host.menu.layout, self.assistant_now(snap)),
+            social: panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now(), self.facts.desktop, self.stage.host.menu.layout, self.assistant_now(snap), self.social_list_at()),
             avatar_gun: if self.facts.sheet == Some(Sheet::AvatarGun) { panels::avatar_gun_sheet::facts(&self.gun_store, snap, self.gun_picked.as_ref().map(|(id, _)| id.as_str())) } else { Default::default() },
             can_avatar_gun: snap.avatar_gun.gun,
             public_avatars: if self.facts.sheet == Some(Sheet::PublicAvatars) { panels::public_avatars_sheet::facts(&self.avatars, snap, self.avatars_typing, self.stage.host.menu.layout) } else { Default::default() },
@@ -3935,6 +3943,17 @@ impl Panels {
                     self.backend.n4n0(crate::ipc::N4n0Command::Photo3DWhenCamera { seconds });
                 }
             }
+            // Off, 3, 5, 10 s, then off again: the timer of N4N0's menu and of every 3D picture's button, kept (Enzo 2026-12-03).
+            Action::PictureTimer => {
+                let host = &mut self.stage.host;
+                let next = (TIMERS.iter().position(|t| *t == host.menu.photo_timer).unwrap_or(0) + 1) % TIMERS.len();
+                let effects = host.press(Target::Timer(next as u8));
+                host.effects(effects, snap, &self.backend);
+                self.facts.timer = TIMERS[next];
+                for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
+                    panel.dirty = true;
+                }
+            }
             // 1, 4, 8 s, then 1 s again: the Capture page's setting, shown on both 3D tiles.
             Action::PictureLength => {
                 let length = panels::next_length(self.facts.length);
@@ -4387,8 +4406,36 @@ impl Panels {
                     self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap);
                 }
                 self.social.typing = true;
+                self.social.finding = false;
                 self.social_keys_seen = snap.n4n0.keys.last().map(|(n, _)| *n).or(Some(0));
                 self.report_menu();
+                self.dirty_takeover();
+            }
+            // The search over the people (batch 1202 round 5): the keys type in it, the computer's on the desktop and the page's in a headset,
+            // until a person is opened, Esc, the keys put away or the composer's field pressed.
+            Action::SocialFind => {
+                self.social.typing = true;
+                self.social.finding = true;
+                (self.social.selected, self.social.report) = (None, None);
+                self.social_keys_seen = snap.n4n0.keys.last().map(|(n, _)| *n).or(Some(0));
+                self.report_menu();
+                self.dirty_takeover();
+            }
+            Action::SocialFindClear => {
+                self.social.search.clear();
+                self.social_list_to_top();
+                self.dirty_takeover();
+            }
+            Action::SocialType(c) if self.social.finding => {
+                if self.social.search.chars().count() < panels::social_sheet::MESSAGE_MOST && !(c == ' ' && (self.social.search.is_empty() || self.social.search.ends_with(' '))) {
+                    self.social.search.push(c);
+                    self.social_list_to_top();
+                }
+                self.dirty_takeover();
+            }
+            Action::SocialBackspace if self.social.finding => {
+                self.social.search.pop();
+                self.social_list_to_top();
                 self.dirty_takeover();
             }
             Action::SocialType(c) => {
@@ -5461,6 +5508,10 @@ impl Panels {
         if self.social.open != key {
             self.social.instances = false;
         }
+        if std::mem::take(&mut self.social.finding) && self.social.typing {
+            self.social.typing = false;
+            self.report_menu();
+        }
         let on_page = self.facts.sheet == Some(Sheet::Social);
         if self.social.open == panels::SocialKey::N4n0 && key != panels::SocialKey::N4n0 && self.ask_open {
             self.stop_talking();
@@ -5556,23 +5607,26 @@ impl Panels {
         let newest = snap.n4n0.keys.last().map_or(0, |(n, _)| *n);
         let seen = self.social_keys_seen.replace(newest);
         if let (true, Some(seen)) = (self.social.typing, seen) {
-            let most = panels::social_sheet::most_typed(&self.facts.social);
-            let mut send = false;
+            let finding = self.social.finding;
+            let most = if finding { panels::social_sheet::MESSAGE_MOST } else { panels::social_sheet::most_typed(&self.facts.social) };
+            let (mut send, mut found) = (false, false);
             for (n, key) in &snap.n4n0.keys {
                 if n.wrapping_sub(seen) as i32 <= 0 {
                     continue;
                 }
+                let into = if finding { &mut self.social.search } else { &mut self.social.draft };
                 match key {
                     orbiters_n4n0_core::menu::KeyInput::Text(t) => {
                         for c in t.chars().filter(|c| !c.is_control()) {
-                            if self.social.draft.chars().count() < most {
-                                self.social.draft.push(c);
+                            if into.chars().count() < most {
+                                into.push(c);
                             }
                         }
                     }
                     orbiters_n4n0_core::menu::KeyInput::Backspace => {
-                        self.social.draft.pop();
+                        into.pop();
                     }
+                    orbiters_n4n0_core::menu::KeyInput::Enter if finding => found = true,
                     orbiters_n4n0_core::menu::KeyInput::Enter => send = true,
                     orbiters_n4n0_core::menu::KeyInput::Escape => {
                         self.social.typing = false;
@@ -5580,10 +5634,23 @@ impl Panels {
                     }
                     orbiters_n4n0_core::menu::KeyInput::Paste => {}
                 }
+                if finding {
+                    self.social_list_to_top();
+                }
                 self.dirty_takeover();
             }
             if send {
                 self.social_send_draft(snap);
+            }
+            // Enter in the search: the first friend it finds, opened (the keys let go).
+            if found {
+                match Some(&self.social.search).filter(|s| !s.trim().is_empty()).and_then(|s| panels::social_sheet::first_found(snap, s)) {
+                    Some(key) => self.social_pick(key, snap),
+                    None => {
+                        self.social.typing = false;
+                        self.report_menu();
+                    }
+                }
             }
         }
         // What N4N0 heard for the field.
@@ -5617,6 +5684,23 @@ impl Panels {
             self.social.talk_from_end = 0.0;
         }
         self.social_talk_max = max;
+    }
+
+    /// How far Social's people's list is scrolled: the sheet's scroll while the list has it, else its own place.
+    fn social_list_at(&self) -> f32 {
+        if self.facts.sheet == Some(Sheet::Social) && self.social.scroll_on == panels::social_sheet::SocialList::People {
+            self.facts.gallery_scroll
+        } else {
+            self.social.list_scroll
+        }
+    }
+
+    /// The people's list back at its top, its search changed: what it finds shows from the first.
+    fn social_list_to_top(&mut self) {
+        if self.facts.sheet == Some(Sheet::Social) && self.social.scroll_on == panels::social_sheet::SocialList::People {
+            (self.facts.gallery_scroll, self.gallery_to, self.throw) = (0.0, 0.0, 0.0);
+        }
+        self.social.list_scroll = 0.0;
     }
 
     /// Social's two lists share the sheet's one scroll: the list under the pointer takes it, at rest, and the other keeps its place.
@@ -6153,19 +6237,23 @@ fn talk_now(snap: &Snapshot) -> panels::TalkNow {
 /// What must be said with no menu up: a 3D picture under way or waiting, or what stopped one. With VRChat's camera open on the desktop no menu can be.
 fn away_words(snap: &Snapshot, note: &Option<(String, String)>, mode: Option<orbiters_n4n0_core::menu::PhotoMode>) -> Option<(String, String)> {
     if let Some(seconds) = snap.n4n0.photo_countdown {
-        return Some((tr!("3D picture in {seconds}", seconds = seconds), tr("VRChat's camera then flies around by itself.").into()));
+        return Some(panels::countdown_words(seconds, mode));
     }
     if snap.capture.photo_3d && !matches!(snap.capture.state, CaptureState::Idle) {
-        return Some((tr("3D picture in progress").into(), tr("The camera is flying. Stay where you are for a moment.").into()));
+        return Some(panels::flying_words(mode));
     }
     note.clone().or_else(|| snap.n4n0.photo_wait.map(|wait| panels::wait_words(wait, mode, tr("R, then 6, calls it off")))).or_else(|| snap.n4n0.panel.clone().map(|said| ("N4N0".to_string(), said)))
 }
 
-/// What the end of a flight says.
-fn flight_words(error: Option<&str>) -> (String, String) {
-    match error {
-        Some(error) => (tr("The 3D picture stopped").into(), error.to_string()),
-        None => (tr("3D picture saved").into(), tr("It is in your captures. Orbiters makes it 3D next.").into()),
+/// What the end of a flight says: with how far the person went during it, when that shows in a picture of people (Enzo 2026-12-03: "you moved N cm: retake?").
+pub(crate) fn flight_words(error: Option<&str>, moved: Option<pose_timer::Moved>) -> (String, String) {
+    match (error, moved.filter(pose_timer::Moved::said)) {
+        (Some(error), _) => (tr("The 3D picture stopped").into(), error.to_string()),
+        (None, Some(moved)) => (
+            if moved.most_m >= pose_timer::MOVED_SAID_M { tr!("3D picture saved, but you moved {cm} cm", cm = moved.cm()) } else { tr("3D picture saved, but you moved").into() },
+            tr("You may look blurred in it. To take it again, press 3D of people again.").into(),
+        ),
+        (None, None) => (tr("3D picture saved").into(), tr("It is in your captures. Orbiters makes it 3D next.").into()),
     }
 }
 
@@ -6773,9 +6861,16 @@ mod tests {
 
     #[test]
     fn the_end_of_a_flight_is_said_either_way() {
-        assert_eq!(flight_words(None).0, "3D picture saved");
-        let failed = flight_words(Some("no frames"));
+        assert_eq!(flight_words(None, None).0, "3D picture saved");
+        let failed = flight_words(Some("no frames"), None);
         assert!(failed.0.contains("stopped") && failed.1 == "no frames");
+        // How far the person went: said past 5 cm, or when VRChat saw the avatar go; a little sway is not.
+        let moved = |m: f32, walked| Some(pose_timer::Moved { most_m: m, walked });
+        assert_eq!(flight_words(None, moved(0.02, false)).0, "3D picture saved");
+        assert_eq!(flight_words(None, moved(0.123, false)).0, "3D picture saved, but you moved 12 cm");
+        assert!(flight_words(None, moved(0.123, false)).1.contains("press 3D of people again"));
+        assert_eq!(flight_words(None, moved(0.0, true)).0, "3D picture saved, but you moved");
+        assert!(flight_words(Some("no frames"), moved(0.3, true)).0.contains("stopped"), "what stopped it goes first");
     }
 
     #[test]
@@ -6880,6 +6975,67 @@ mod tests {
 #[cfg(test)]
 mod flows;
 
+/// Social's search (batch 1202 round 5) as the overlay takes presses and keys.
+#[cfg(test)]
+mod social_search {
+    use super::*;
+    use orbiters_core::launcher::{Friend, LauncherState, Presence, Source, Whereabouts};
+
+    fn snapshot() -> Snapshot {
+        let mut snap = crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings::default(), &[]);
+        let mut l = LauncherState { source: Source::SignedIn { user_id: "usr_cccccccc-cccc-cccc-cccc-cccccccccccc".into(), name: "Me".into() }, ..Default::default() };
+        for (i, name) in ["Amber Sample", "Quiet Kite", "Nova Sample", "Kite Runner"].iter().enumerate() {
+            let presence = if i % 2 == 0 { Presence::InGame } else { Presence::Offline };
+            l.friends.push(Friend { id: format!("usr_00000000-0000-4000-8000-{i:012}"), name: (*name).into(), presence, whereabouts: if i % 2 == 0 { Whereabouts::Private } else { Whereabouts::Offline }, ..Default::default() });
+        }
+        orbiters_core::launcher_feed::regroup(&mut l, &[]);
+        snap.launcher.set(l);
+        snap
+    }
+
+    #[test]
+    fn the_search_takes_the_keys_until_someone_is_opened() {
+        let _one = super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let mut panels = Panels::new(std::sync::Arc::new(crate::screenshot::Still), 2.0, false);
+        let mut snap = snapshot();
+        panels.open = Some(Around::QuickMenu);
+        panels.facts.sheet = Some(Sheet::Social);
+        panels.facts.gallery_scroll = 300.0;
+        let act = |panels: &mut Panels, action: Action, snap: &Snapshot| panels.act(action, snap, &mut Pressed::default());
+        act(&mut panels, Action::SocialFind, &snap);
+        assert!(panels.social.typing && panels.social.finding);
+        for c in "kitx".chars() {
+            act(&mut panels, Action::SocialType(c), &snap);
+        }
+        act(&mut panels, Action::SocialBackspace, &snap);
+        assert_eq!(panels.social.search, "kit", "the page's keys type in the search, as they are");
+        assert!(panels.social.draft.is_empty(), "not in the message");
+        assert_eq!(panels.facts.gallery_scroll, 0.0, "what it finds shows from the first");
+        let found: Vec<String> = panels.facts_of(&snap).social.rows.iter().filter(|r| r.header.is_none()).map(|r| r.name.clone()).collect();
+        assert_eq!(found, vec!["Kite Runner".to_string(), "Quiet Kite".into()], "both found, in the window's sections (offline both)");
+        // The composer's field pressed: the keys write the message again.
+        act(&mut panels, Action::SocialWrite, &snap);
+        act(&mut panels, Action::SocialType('h'), &snap);
+        assert_eq!((panels.social.search.as_str(), panels.social.draft.as_str()), ("kit", "H"));
+        // Back in the search, cleared, then the computer's keys: a name and Enter opens the first found, and lets the keys go.
+        act(&mut panels, Action::SocialFind, &snap);
+        act(&mut panels, Action::SocialFindClear, &snap);
+        assert!(panels.social.search.is_empty() && panels.social.typing);
+        let seen = panels.social_keys_seen.unwrap_or(0);
+        snap.n4n0.keys = vec![(seen + 1, orbiters_n4n0_core::menu::KeyInput::Text("nova".into())), (seen + 2, orbiters_n4n0_core::menu::KeyInput::Enter)];
+        panels.social_turn(&snap);
+        assert_eq!(panels.social.search, "nova");
+        assert_eq!(panels.social.open, panels::SocialKey::Person(panels::share_sheet::person_key("usr_00000000-0000-4000-8000-000000000002")));
+        assert!(!panels.social.typing && !panels.social.finding, "the conversation shows, the keys let go");
+        assert_eq!(panels.facts_of(&snap).social.head.0, "Nova Sample");
+        // A person picked from what was found lets the keys go too, the search kept.
+        act(&mut panels, Action::SocialFind, &snap);
+        act(&mut panels, Action::SocialPick(panels::SocialKey::N4n0), &snap);
+        assert!(!panels.social.typing && !panels.social.finding);
+        assert_eq!(panels.social.search, "nova");
+    }
+}
+
 #[cfg(test)]
 mod review_gallery_follow {
     use super::*;
@@ -6948,6 +7104,7 @@ fn social_faces(
 ) {
     let faces = faces.get_or_insert_with(|| faces::Faces::new(Some(backend.clone())));
     let mut ready = Vec::new();
+    let mut shown: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (key, (url, user)) in panels::social_sheet::faces_wanted(social, sheet, wing, tile) {
         let Some((version, image)) = faces.want(scope, &user, &url) else { continue };
         let name = format!("face {user} {version}"); // i18n: not shown (a key of the picture cache)
@@ -6960,6 +7117,12 @@ fn social_faces(
         if let Some(texture) = pictures.get(&name) {
             ready.push((key, texture.id(), size));
         }
+        shown.insert(name);
+    }
+    // Only the faces near the view are asked for (round 5: the whole friends list scrolls by): the part's textures of the others go
+    // once they far outnumber them, and come back from the loader's kept pictures if scrolled to again.
+    if pictures.len() > shown.len() * 2 + 64 {
+        pictures.retain(|k, _| !k.starts_with("face ") || shown.contains(k)); // i18n: not shown (a key of the picture cache)
     }
     social.pictures = ready;
 }

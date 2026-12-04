@@ -137,6 +137,8 @@ pub(super) fn spot(panel: &Panel, origin: Pos2) -> (Zone, [i32; 2], u8) {
 pub(super) struct Clicks {
     output: orbiters_sound::Output,
     click: Arc<std::sync::OnceLock<Arc<orbiters_sound::Sound>>>,
+    /// A 3D picture's timer: a tick each second, a last beat at zero.
+    timer: super::pose_timer::CountdownSounds,
 }
 
 impl Clicks {
@@ -147,7 +149,12 @@ impl Clicks {
             use orbiters_sound::{render, sounds, RATE};
             let _ = slot.set(Arc::new(render(&sounds::ROCKER, RATE)));
         }).or_log("a thread could not be started");
-        Self { output: orbiters_sound::Output::new(), click }
+        Self { output: orbiters_sound::Output::new(), click, timer: super::pose_timer::CountdownSounds::start() }
+    }
+
+    /// Each turn, with the service's countdown of a 3D picture.
+    pub(super) fn countdown(&mut self, countdown: Option<u32>) {
+        self.timer.hear(countdown, &self.output);
     }
 
     pub(super) fn play(&self) {

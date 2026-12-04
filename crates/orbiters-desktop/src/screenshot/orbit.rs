@@ -1202,6 +1202,12 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
         ("orbit-camera-length-8-right", Facts { length: orbiters_core::settings::Photo3dLength::Full, ..camera(&|c| c.on_the_right = true) }, true),
         ("orbit-camera-finding", camera(&|c| c.finding = true), false),
         ("orbit-camera-countdown", Facts { countdown: Some(3), picture_mode: Some(PhotoMode::People), capture_busy: true, ..idle.clone() }, false),
+        // Round 4 of batch 1201 G: the timer over the column, its seconds large over the camera, hold still as it flies, and how far the person went.
+        ("orbit-camera-timer-off", Facts { timer: 0, ..idle.clone() }, false),
+        ("orbit-camera-point-timer", Facts { pointed: Some(Action::PictureTimer), timer: 10, ..idle.clone() }, false),
+        ("orbit-camera-countdown-10-right", Facts { countdown: Some(10), timer: 10, picture_mode: Some(PhotoMode::People), capture_busy: true, ..camera(&|c| c.on_the_right = true) }, true),
+        ("orbit-camera-hold-still", Facts { picture_flying: true, picture_mode: Some(PhotoMode::People), capture_busy: true, ..idle.clone() }, false),
+        ("orbit-camera-moved", Facts { note: Some(crate::overlay::orbit::flight_words(None, Some(crate::overlay::orbit::pose_timer::Moved { most_m: 0.12, walked: false }))), picture_mode: Some(PhotoMode::People), ..idle.clone() }, false),
         ("orbit-camera-no-kit", no_kit(Some(DemoSwitch::Offered)), false),
         ("orbit-camera-no-kit-right", Facts { camera: CameraNow { on_the_right: true, ..no_kit(Some(DemoSwitch::Offered)).camera }, ..no_kit(Some(DemoSwitch::Offered)) }, true),
         ("orbit-camera-no-kit-signed-out", no_kit(None), false),
@@ -2854,6 +2860,8 @@ pub(super) fn social_snap(w: &SocialWorld) -> crate::state::Snapshot {
             l.friends.push(f);
         }
     }
+    // In the window's sections, as the launcher makes them of what VRChat answers (Social lists them so since round 5).
+    orbiters_core::launcher_feed::regroup(&mut l, &[]);
     s.launcher.set(l);
     if w.signed_in && w.online > 0 {
         let mut social = (*s.social).clone();
@@ -2914,7 +2922,7 @@ pub(super) fn social_snap(w: &SocialWorld) -> crate::state::Snapshot {
 /// The overlay's facts for Social on `snap`, as the overlay makes them, faces to show as pictures (every fifth still loading: its
 /// initial) once [`picture`] or [`sheet_picture`] paints them.
 pub(super) fn social_facts(snap: &crate::state::Snapshot, state: &panels::SocialState, desktop: bool, idle: &Facts) -> Facts {
-    let mut social = panels::social_sheet::facts(snap, state, orbiters_core::launcher_seen::now(), desktop, orbiters_n4n0_core::menu::KeyboardLayout::Qwerty, true);
+    let mut social = panels::social_sheet::facts(snap, state, orbiters_core::launcher_seen::now(), desktop, orbiters_n4n0_core::menu::KeyboardLayout::Qwerty, true, state.list_scroll);
     social.pictures = vec![(panels::SocialKey::N4n0, egui::TextureId::default(), [1, 1])];
     // N4N0's conversation is the old Ask page's (batch 1202): its lines as the overlay gives them there.
     let n4n0 = state.open == panels::SocialKey::N4n0;
@@ -2952,6 +2960,68 @@ fn social_pictures(ctx: &egui::Context, facts: &mut Facts) -> Vec<egui::TextureH
 /// Batch 1202 round 3: the standalone menu a headset shows in front of the person (the wrist's N4N0 button), its parts laid as the
 /// headset lays them (the wing as around the right hand's Quick Menu, All tools first), over a made-up world, at the page's sizes
 /// 100 %, 115 % and 130 %. Made-up people only.
+/// A made-up name for the `i`th friend of a long list, none twice in its first 300.
+fn made_up_name(i: usize) -> String {
+    const FIRST: [&str; 20] = ["Nova", "Pebble", "Marble", "Velvet", "Pixel", "Mochi", "Juniper", "Rune", "Cobalt", "Saffron", "Tidal", "Quartz", "Ember", "Lumen", "Olive", "Hazel", "Basil", "Coral", "Dune", "Fern"];
+    const LAST: [&str; 15] = ["Comet", "Otter", "Static", "Fox", "Byte", "Vale", "Lantern", "Wren", "Echo", "Moth", "Finch", "Kite", "Drift", "Sprocket", "Orbit"];
+    format!("{} {}", FIRST[i % FIRST.len()], LAST[(i / FIRST.len() + i % FIRST.len()) % LAST.len()])
+}
+
+/// Batch 1202 round 5 (Enzo: a search at the top left, friends sorted by online / on the website / offline as in the window, the whole
+/// list scrolling): Social's people with the window's sections, at their top, scrolled across the sections and to the very end of a
+/// long list; searching on the desktop and in a headset (the page's keys), nobody found, friends still being read, long names. Made-up
+/// people only. The language is the run's (`--language`).
+pub(super) fn b1202_r5_shots(out: &Path) -> anyhow::Result<()> {
+    use orbiters_core::launcher::{Presence, Status, Whereabouts};
+    use panels::{Sheet, SocialKey, SocialList, SocialState};
+    let hd = vec2(1280.0, 720.0);
+    let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, music: Some(("Sample Band - Night Drive".into(), true)), ..Default::default() };
+    // `n` friends: the first `in_game` in the game, the next `website` on the website, the rest offline.
+    let crowd = |n: usize, in_game: usize, website: usize, long: bool, loading: bool| {
+        let mut snap = social_snap(&SocialWorld { online: in_game, offline: n - in_game, long, signed_in: true, room: true, n4n0: true });
+        let mut l = (*snap.launcher).clone();
+        for (i, f) in l.friends.iter_mut().enumerate() {
+            if !(long && i < MADE_UP_LONG.len()) {
+                f.name = made_up_name(i);
+            }
+            if i >= in_game && i < in_game + website {
+                (f.presence, f.whereabouts, f.status) = (Presence::Website, Whereabouts::Website, Status::Active);
+            }
+        }
+        l.loading = loading;
+        orbiters_core::launcher_feed::regroup(&mut l, &[]);
+        snap.launcher.set(l);
+        snap
+    };
+    let big = crowd(240, 18, 12, false, false);
+    let long = crowd(40, 8, 6, true, false);
+    let reading = crowd(30, 9, 4, false, true);
+    let friend = SocialKey::Person(panels::share_sheet::person_key(&person_id(0)));
+    let open = |extra: SocialState| SocialState { open: friend, ..extra };
+    let finding = |search: &str| open(SocialState { search: search.into(), typing: true, finding: true, ..Default::default() });
+    // The list scrolled to `scroll` (past its end: to its end), as the sheet's scroll and the facts have it.
+    let scene = |name: &str, snap: &crate::state::Snapshot, state: SocialState, desktop: bool, scroll: f32| -> anyhow::Result<()> {
+        let state = SocialState { scroll_on: SocialList::People, list_scroll: scroll, ..state };
+        let max = panels::social_sheet::list_max(&social_facts(snap, &state, desktop, &idle).social);
+        let state = SocialState { list_scroll: scroll.min(max), ..state };
+        let f = Facts { sheet: Some(Sheet::Social), sheet_title: "Social".into(), gallery_scroll: scroll.min(max), ..social_facts(snap, &state, desktop, &idle) };
+        qm_scene(name, out, hd, &f, None, Some(Sheet::Social))
+    };
+    scene("social-r5-list-screen", &big, open(SocialState::default()), true, 0.0)?;
+    scene("social-r5-list-headset", &big, open(SocialState::default()), false, 0.0)?;
+    scene("social-r5-in-game-to-website-screen", &big, open(SocialState::default()), true, 1150.0)?;
+    scene("social-r5-website-to-offline-screen", &big, open(SocialState::default()), true, 1800.0)?;
+    scene("social-r5-end-of-240-screen", &big, open(SocialState::default()), true, f32::MAX)?;
+    scene("social-r5-search-screen", &big, finding("nova"), true, 0.0)?;
+    scene("social-r5-search-headset", &big, finding("nova"), false, 0.0)?;
+    scene("social-r5-search-kept-screen", &big, open(SocialState { search: "kite".into(), ..Default::default() }), true, 0.0)?;
+    scene("social-r5-nobody-screen", &big, finding("zebra crossing"), true, 0.0)?;
+    scene("social-r5-reading-screen", &reading, open(SocialState::default()), true, f32::MAX)?;
+    scene("social-r5-long-names-screen", &long, open(SocialState::default()), true, 0.0)?;
+    scene("social-r5-long-search-screen", &long, finding("Bartholomew Starlight-Vanguard of the Northern"), true, 0.0)?;
+    Ok(())
+}
+
 pub(super) fn b1202_r3_shots(out: &Path) -> anyhow::Result<()> {
     use crate::overlay::orbit::vr::{clear_of_sheet_at, quick_menu_places, sheet_place_at};
     use panels::{Sheet, SocialState};

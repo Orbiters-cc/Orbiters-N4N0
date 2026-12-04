@@ -99,7 +99,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // When VRChat's camera panel was last seen, as said to the service (it is part of what proves a live camera before a recording), at most twice a second.
     let mut panel_seen_ns: Option<u64> = None;
     let mut frames_seen = FrameRate::default();
-    let clicks = Clicks::start();
+    let mut clicks = Clicks::start();
     let mut corner = Corner::default();
     let mut noted = MismatchNoted::default();
     // What the person said with the corner's buttons (batch 1130 L): "Wrong menu showing" shows the other menu's parts while VRChat's window shows what the
@@ -368,6 +368,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         panels.serve_menu(&snap);
         panels.serve_assistant(&snap);
         panels.serve_avatar_gun(&snap);
+        clicks.countdown(snap.n4n0.photo_countdown);
         panels.follow_note(&snap);
         // "No 3D picture of this world yet" (Request20): in the bottom right corner while nothing is in its way. One of our
         // pages, VRChat's wheel (it holds the pointer) or its camera panel puts it away; VRChat's Quick Menu or a part of
@@ -2989,7 +2990,7 @@ mod tests {
                 for (p, zone) in &seen {
                     if zone.is_some() {
                         assert!(hit(&panels, *p).is_some(), "{client:?}: {p:?} goes to {zone:?}, where nothing of ours is pressed");
-                        assert!(column.contains(&zone.unwrap()) || zone == &Some(Zone::CameraAct), "{client:?}: {p:?} goes to {zone:?}");
+                        assert!(column.contains(&zone.unwrap()) || matches!(zone, Some(Zone::CameraAct | Zone::CameraTimer)), "{client:?}: {p:?} goes to {zone:?}");
                     }
                     if panel.expand(2.0).contains(*p) || buttons.contains(*p) {
                         assert_eq!(*zone, None, "{client:?}: {p:?}, on VRChat's camera, goes to ours");

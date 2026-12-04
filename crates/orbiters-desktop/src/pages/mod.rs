@@ -91,6 +91,36 @@ pub enum Page {
     Settings,
 }
 
+/// How the page shows this frame: it comes in from the right and fades up (`crate::app`'s page transition). What stays put
+/// across a switch (the friends column between Home and Social, [`launcher::steady_column`]) takes it back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageMotion {
+    pub shift: egui::Vec2,
+    pub opacity: f32,
+    /// The opacity of what the page is drawn in, before its own fade (what stays put is drawn at it).
+    pub base: f32,
+}
+
+impl Default for PageMotion {
+    fn default() -> Self {
+        PageMotion { shift: egui::Vec2::ZERO, opacity: 1.0, base: 1.0 }
+    }
+}
+
+fn page_motion_id() -> egui::Id {
+    egui::Id::unique("orbiters-page-motion")
+}
+
+/// The window says how the page shows this frame.
+pub fn set_page_motion(ctx: &egui::Context, motion: PageMotion) {
+    ctx.data_mut(|d| d.insert_temp(page_motion_id(), motion));
+}
+
+/// How the page shows this frame (at rest when nothing said).
+pub fn page_motion(ctx: &egui::Context) -> PageMotion {
+    ctx.data(|d| d.get_temp(page_motion_id())).unwrap_or_default()
+}
+
 /// What a page gets each frame.
 pub struct Cx<'a> {
     pub ctl: &'a Ctl,

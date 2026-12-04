@@ -94,17 +94,31 @@ pub struct Roots {
 impl Roots {
     /// This Windows account's.
     pub fn real() -> Self {
-        let local = dirs::data_local_dir().unwrap_or_default();
+        // The setup sandbox: every folder of the account inside it, no other disk.
+        if let Some(s) = orbiters_update::setup_sandbox() {
+            return Roots {
+                local: s.join("Local"),
+                config: s.join("Roaming"),
+                temp: s.join("Temp"),
+                start_menu: crate::system::start_menu_folder(),
+                desktop: crate::system::desktop_folder(),
+                documents: Some(s.join("Documents")),
+                pictures: Some(s.join("Pictures")),
+                home: Some(s.join("Home")),
+                other_disks: Vec::new(),
+            };
+        }
+        let local = orbiters_home::data_local_dir().unwrap_or_default();
         let system = local.components().take(2).collect::<PathBuf>();
         Roots {
             local,
-            config: dirs::config_dir().unwrap_or_default(),
+            config: orbiters_home::config_dir().unwrap_or_default(),
             temp: std::env::temp_dir(),
             start_menu: crate::system::start_menu_folder(),
             desktop: crate::system::desktop_folder(),
-            documents: dirs::document_dir(),
-            pictures: dirs::picture_dir(),
-            home: dirs::home_dir(),
+            documents: orbiters_home::document_dir(),
+            pictures: orbiters_home::picture_dir(),
+            home: orbiters_home::home_dir(),
             other_disks: crate::system::fixed_disks().into_iter().filter(|d| !d.starts_with(&system)).collect(),
         }
     }
@@ -186,6 +200,7 @@ const SETTINGS_NAMES: &[&str] = &[
     "camera-panel-fit.json",
     "avatars-worn.json",
     "avatars-worn-history.json",
+    "vrchat-link-asked.json",
 ];
 
 /// Lists of [`install::OWN_LISTS`] that hold the person's choices.
@@ -389,6 +404,8 @@ pub struct Log {
 impl Log {
     pub fn open(temp: &Path) -> Self {
         let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
+        // (The folder may not be there yet: a setup sandbox's stand-in, or a Temp cleared meanwhile.)
+        let _ = std::fs::create_dir_all(temp);
         let path = temp.join(format!("Orbiters-N4N0-uninstall-{stamp}.log"));
         let made = std::fs::write(&path, format!("Orbiters - N4N0 uninstall, {}\n", env!("ORBITERS_VERSION"))).is_ok(); // i18n: not shown (a log)
         Self { path: made.then_some(path) }
@@ -770,19 +787,29 @@ impl Machine for Windows {
     fn close_app(&self, dir: &Path, programs: &[PathBuf], progress: &Progress, silent: bool) -> anyhow::Result<()> {
         install::close_app(dir, programs, progress, silent)
     }
+    // In the setup sandbox, what is the person's own stays untouched: the FPS booster's journal, SteamVR, its driver
+    // list and settings, and the other tools' settings the app's cleanup would change.
     fn finish_booster(&self, progress: &Progress, silent: bool) {
-        install::finish_booster(progress, silent)
+        if orbiters_update::setup_sandbox().is_none() {
+            install::finish_booster(progress, silent)
+        }
     }
     fn forget_steamvr_app(&self) {
         crate::system::forget_steamvr();
     }
     fn remove_driver(&self) -> Result<(), String> {
+        if orbiters_update::setup_sandbox().is_some() {
+            return Ok(());
+        }
         orbiters_smooth::uninstall().map_err(|e| format!("{e:#}"))
     }
     fn steamvr_settings(&self) -> Option<PathBuf> {
-        orbiters_booster::vrsettings::settings_path_for_user()
+        orbiters_update::setup_sandbox().is_none().then(orbiters_booster::vrsettings::settings_path_for_user).flatten()
     }
     fn app_cleanup(&self, dir: &Path) -> Result<Vec<String>, String> {
+        if orbiters_update::setup_sandbox().is_some() {
+            return Ok(vec!["kept\tthe VRChat bridge in Claude Code and Codex\tthe setup sandbox changes no other tool".into()]); // i18n: not shown (a test's sandbox)
+        }
         crate::system::run_for_lines(&dir.join(APP_EXE), &["--uninstall-cleanup"], Duration::from_secs(60))
     }
     fn refresh_shell(&self) {

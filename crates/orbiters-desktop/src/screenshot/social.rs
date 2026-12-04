@@ -11,7 +11,7 @@ use orbiters_core::social::{Entry, Kind, Read, SeenVideo, Seen, Visit, Way};
 use crate::pages::social_composer::Way as Way3;
 use std::collections::BTreeMap;
 
-pub(super) const NAMES: [&str; 16] = [
+pub(super) const NAMES: [&str; 34] = [
     "launcher-social-n4n0",
     "launcher-social-friend",
     "launcher-social-friend-sending",
@@ -30,7 +30,42 @@ pub(super) const NAMES: [&str; 16] = [
     "launcher-social-picture-noplus",
     "launcher-social-picker",
     "launcher-social-photos",
+    // Round 4: the account's own row (its status menu, its own profile, the menu opened from there), and the switch from
+    // Home to Social and back at 0, 25, 50, 75 and 100 % of the tab's transition (the N4N0 field becoming the N4N0 row, the
+    // friends column only moving).
+    "launcher-social-status-menu",
+    "launcher-social-own-profile",
+    "launcher-social-own-profile-status",
+    "launcher-switch-social-000",
+    "launcher-switch-social-025",
+    "launcher-switch-social-050",
+    "launcher-switch-social-075",
+    "launcher-switch-social-100",
+    "launcher-switch-home-000",
+    "launcher-switch-home-025",
+    "launcher-switch-home-050",
+    "launcher-switch-home-075",
+    "launcher-switch-home-100",
+    // Round 5: every window's four corners over a busy background (the app's picture background), and his bio written in
+    // his own profile.
+    "launcher-social-busy-profile",
+    "launcher-social-busy-own-bio",
+    "launcher-social-busy-report",
+    "launcher-social-busy-status",
+    "launcher-social-own-bio",
 ];
+
+/// The switch scenes: the page switched to, and how many frames before the scene's last (its picture) the switch was.
+fn switch_of(name: &str) -> Option<(Page, u32)> {
+    let (to, pct) = match (name.strip_prefix("launcher-switch-social-"), name.strip_prefix("launcher-switch-home-")) {
+        (Some(pct), _) => (Page::Social, pct),
+        (_, Some(pct)) => (Page::Home, pct),
+        _ => return None,
+    };
+    // The tab's spring (SOFT) is a quarter of the way after about 4 frames, half after 8, three quarters after 12, at rest
+    // after half a second.
+    Some((to, match pct { "000" => 2, "025" => 6, "050" => 10, "075" => 14, _ => 45 }))
+}
 
 /// The made-up picture a received photo invite carried (an address of the form VRChat's servers give).
 const THEIR_PHOTO: &str = "https://api.vrchat.cloud/api/1/file/file_00000000-0000-4000-8000-0000000000aa/1/file";
@@ -89,6 +124,10 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let base = scenarios.iter().find(|s| s.name == "n4n0").map(|s| s.snapshot.clone()).unwrap_or_else(|| scenarios[0].snapshot.clone());
     for name in NAMES {
         let mut snapshot = base.clone();
+        if name.contains("-busy-") {
+            snapshot.settings.appearance.background = orbiters_core::appearance::Background::Picture;
+            snapshot.settings.appearance.picture = super::appearance::sample_picture().unwrap_or_default();
+        }
         let mut data = super::launcher::data(name);
         data.source = orbiters_core::launcher::Source::SignedIn { user_id: ME.into(), name: "Sample Me".into() };
         let friend = data.friends[0].clone();
@@ -136,7 +175,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         *snapshot.launcher = data;
         scenarios.push(Scenario {
             name,
-            page: Page::Social,
+            page: if name.starts_with("launcher-switch-social") { Page::Home } else { Page::Social },
             snapshot,
             frames: 90,
             splash: false,
@@ -153,6 +192,25 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
 
 /// The scene's conversation, on its first frame.
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
+    if let Some((to, before)) = switch_of(name) {
+        if to == Page::Home && f == 1 {
+            app.set_page(Page::Social, f as f64 / 60.0);
+        }
+        if f + before == 90 {
+            app.set_page(to, f as f64 / 60.0);
+        }
+    }
+    // The status menu, once the account on show is the row's (its first frame syncs it).
+    // His bio being written, once the account on show is the row's (the first frame syncs it).
+    if f == 30 && matches!(name, "launcher-social-busy-own-bio" | "launcher-social-own-bio") {
+        let launcher = app.home_mut().launcher_mut();
+            launcher.mine.stand_in_writing_bio("Made-up account for drawing the page.
+Builds quiet worlds, mostly at night."); // i18n: not shown (made-up words)
+    }
+    if f == 30 && matches!(name, "launcher-social-status-menu" | "launcher-social-own-profile-status" | "launcher-social-busy-status") {
+        let anchor = if name != "launcher-social-own-profile-status" { egui::Rect::from_min_size(egui::pos2(1012.0, 212.0), egui::vec2(140.0, 20.0)) } else { egui::Rect::from_min_size(egui::pos2(490.0, 332.0), egui::vec2(108.0, 32.0)) };
+        app.home_mut().launcher_mut().mine.open_status(anchor, f as f64 / 60.0);
+    }
     if f != 0 || !NAMES.contains(&name) {
         return;
     }
@@ -197,6 +255,31 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
             for (i, (path, _)) in list.iter().enumerate() {
                 let tex = painted(ctx, &format!("pick-{i}"), (i as u8) * 30, 320, 180);
                 app.home_mut().launcher_mut().provide_picture(&path.to_string_lossy(), tex);
+            }
+        }
+        "launcher-social-busy-profile" => {
+            social.stand_in(Conv::N4n0, false, "");
+            app.home_mut().launcher_mut().open_profile(ctx, &friend, egui::Rect::from_min_size(egui::pos2(960.0, 600.0), egui::vec2(300.0, 60.0)));
+        }
+        "launcher-social-busy-own-bio" | "launcher-social-own-bio" => {
+            social.stand_in(Conv::N4n0, false, "");
+            let me = super::launcher::data(name).me.map(|m| m.id).unwrap_or_default();
+            let launcher = app.home_mut().launcher_mut();
+            launcher.open_profile(ctx, &me, egui::Rect::from_min_size(egui::pos2(960.0, 128.0), egui::vec2(300.0, 60.0)));
+        }
+        "launcher-social-busy-report" => {
+            social.stand_in(Conv::Person(friend.clone()), false, "");
+            use crate::parts::social::{ReportKind};
+            let m = crate::pages::message_actions::Message { key: "not_c".into(), kind: ReportKind::Request, from: friend, from_name: "Nova Sample".into(), text: "Can I join you?".into(), at: NOW - 40 * 60, around: vec![], own: false }; // i18n: not shown (made-up words)
+            crate::pages::message_actions::open(ctx, m, egui::Rect::from_center_size(egui::pos2(400.0, 540.0), egui::vec2(10.0, 10.0)));
+        }
+        "launcher-social-busy-status" => social.stand_in(Conv::N4n0, false, ""),
+        "launcher-social-status-menu" | "launcher-social-own-profile" | "launcher-social-own-profile-status" => {
+            social.stand_in(Conv::N4n0, false, "");
+            let me = super::launcher::data(name).me.map(|m| m.id).unwrap_or_default();
+            let launcher = app.home_mut().launcher_mut();
+            if name != "launcher-social-status-menu" {
+                launcher.open_profile(ctx, &me, egui::Rect::from_min_size(egui::pos2(960.0, 128.0), egui::vec2(300.0, 60.0)));
             }
         }
         "launcher-social-photos" => {

@@ -39,7 +39,6 @@ pub const SIGNED_OUT: &str = mark("Sign in to Orbiters to see the VRChat account
 pub const LOADING: &str = mark("Reading your linked accounts…");
 /// b1203: why the list is not shown, once a read failed (never a "Reading…" that stays: a read waits 10 s at most).
 pub const NOT_OFFERED: &str = mark("Linked VRChat accounts aren't available on this Orbiters server yet. This card updates by itself once they are.");
-pub const LIST_SIGNED_OUT: &str = mark("Orbiters no longer accepts this sign-in. Sign in to Orbiters again to see your linked accounts.");
 pub const LIST_REFUSED: &str = mark("Orbiters refused to show your linked accounts: {reason}");
 pub const LIST_UNREACHABLE: &str = mark("Orbiters could not be reached. Your linked accounts show here once it answers.");
 pub const TRY_AGAIN: &str = mark("Try again");
@@ -48,7 +47,6 @@ pub const TRY_AGAIN: &str = mark("Try again");
 pub fn unread_line(unread: &Unread) -> String {
     match unread {
         Unread::NotOffered => tr(NOT_OFFERED).to_string(),
-        Unread::SignedOut => tr(LIST_SIGNED_OUT).to_string(),
         Unread::Refused { message } => fill(tr(LIST_REFUSED), &[("reason", message)]),
         Unread::Unreachable => tr(LIST_UNREACHABLE).to_string(),
     }
@@ -243,7 +241,8 @@ pub fn settings_card(ui: &mut Ui, cx: &Cx, unlinking: &mut Option<String>) {
             let label = if account.primary && status.accounts.len() > 1 { format!("{name} · {}", tr(PRIMARY)) } else { name };
             widgets::field(ui, &label, Some(how(account)), 300.0, |ui| {
                 if unlinking.as_deref() == Some(account.vrchat_id.as_str()) {
-                    if Button::new(tr(UNLINK_SURE)).icon(icons::TRASH).variant(Variant::Danger).size(Size::Sm).enabled(!busy).id_salt(("vrchat-link-unlink-sure", account.vrchat_id.as_str())).show(ui).clicked() {
+                    // It unlinks for good (Orbiters is told at once): a press of its own, never a held key's or the Unlink before it.
+                    if widgets::activated_fresh(&Button::new(tr(UNLINK_SURE)).icon(icons::TRASH).variant(Variant::Danger).size(Size::Sm).enabled(!busy).id_salt(("vrchat-link-unlink-sure", account.vrchat_id.as_str())).show(ui)) {
                         cx.ctl.vrchat_link(Ask::Unlink { vrchat_id: account.vrchat_id.clone() });
                         *unlinking = None;
                     }

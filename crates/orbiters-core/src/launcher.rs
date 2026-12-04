@@ -398,6 +398,9 @@ pub enum Saving {
 /// The account's own profile as Home's card edits it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MyProfile {
+    /// The account's recent status texts, newest first, as VRChat keeps them (`statusHistory`), when it said them.
+    #[serde(default)]
+    pub recent_texts: Vec<String>,
     /// Read from VRChat (`launcher_mine`): until then the card holds a placeholder (made by a list or a change) whose
     /// empty bio is not the account's, and no bio can be saved from it.
     #[serde(default)]
@@ -652,8 +655,10 @@ pub enum JoinStep {
     /// Handed to VRChat: until its log shows it there.
     Arriving,
     /// Handed to a VRChat that runs: it opened the world's page and waits for the person's Join (owner's rule 2, measured
-    /// 2026-12-03: a running VRChat never travels on a link by itself).
+    /// 2026-12-03 for private instances).
     PressJoin,
+    /// An invite to oneself was sent to the game that runs: until the person accepts it in VRChat (owner's decision, 2026-12-03).
+    AcceptInvite,
     /// It was not delivered. The place is kept: [`Action::JoinAgain`].
     Failed(JoinFailure),
 }
@@ -681,6 +686,8 @@ pub enum JoinFailure {
     Refused(String),
     /// VRChat's log did not show it there in time.
     NotArrived,
+    /// The invite to oneself was not accepted in time: Send it again.
+    InviteNotAccepted,
 }
 
 impl JoinFailure {

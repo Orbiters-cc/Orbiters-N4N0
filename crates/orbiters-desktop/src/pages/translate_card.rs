@@ -2,7 +2,7 @@
 //! Translation sheet, plus what needs a keyboard there (an AI server's address, the model to ask).
 
 use super::{section, Cx};
-use crate::overlay::orbit::panels::{memory_line, on_button, orbiters_notice_both, small_model_advice, status_words, target_name, world_words, OnButton, OnTone, TranslateFacts, TARGETS};
+use crate::translate_words::{memory_line, on_button, orbiters_notice_both, small_model_advice, status_words, target_name, world_words, OnButton, OnTone, TranslateFacts, TARGETS};
 use egui::{vec2, Sense, Ui};
 use orbiters_core::settings::{Settings, TranslateProvider, TranslateShow};
 use orbiters_i18n::tr;
@@ -177,7 +177,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
         // Two minutes of how translations follow the world, recorded from the headset (batch 1130 M round 11): a file in the logs
         // folder asks the overlay, which records while it translates and removes it at the end.
         if t.enabled {
-            let flag = orbiters_core::paths::logs_dir().join(crate::overlay::translate::RECORD_FLAG);
+            let flag = orbiters_core::paths::logs_dir().join(crate::translate_words::RECORD_FLAG);
             match status.recording_s {
                 Some(left) => wrapped(ui, &orbiters_i18n::tr!("Recording how translations follow the world: {seconds} s left. Walk, turn and jump as usual.", seconds = left), 12.0, theme::fg(), false),
                 None if flag.is_file() => wrapped(ui, tr("The recording starts as soon as Translation runs in your headset."), 12.0, theme::fg_3(), false),

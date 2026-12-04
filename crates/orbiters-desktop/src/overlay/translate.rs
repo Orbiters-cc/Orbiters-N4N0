@@ -61,10 +61,9 @@ pub(crate) const ROLE: &str = "overlay"; // i18n: not shown (a process's role)
 const FAST_TURN: f32 = 70.0;
 /// Held this long with no reading of N4N0's world anchor: the avatar has none ([`WorldFollow::NoAnchor`]).
 const NO_ANCHOR_AFTER: Duration = Duration::from_secs(4);
-/// A file of that name in the app's logs folder asks for a recording of how translations follow the world (the Settings card's
-/// "Record two minutes" writes it): the next [`RECORD_FOR`] of translating in VR go to `translation-record-<time>.jsonl` there
-/// (`orbiters_translate::replay::Record`, as the world motion's recordings), and the file goes.
-pub const RECORD_FLAG: &str = "translation-record.on";
+// The file asking for a recording of how translations follow the world: the next `RECORD_FOR` of translating in VR go to
+// `translation-record-<time>.jsonl` there (`orbiters_translate::replay::Record`, as the world motion's recordings), and the file goes.
+use crate::translate_words::RECORD_FLAG;
 const RECORD_FOR: Duration = Duration::from_secs(120);
 
 /// A recording of a real session (batch 1130 M round 11): every turn's head and sticks, every value VRChat said, the world's
@@ -145,7 +144,7 @@ fn through(camera_seen: bool, everywhere: bool, show: TranslateShow) -> Through 
 
 /// VRChat's camera panel where our tools last laid it (standing space), while that is fresh.
 fn camera_panel(now: Instant) -> Option<Pane> {
-    let (at, pose, size) = (*super::orbit::vr::CAMERA_PANEL.lock().unwrap_or_else(|e| e.into_inner()))?;
+    let (at, pose, size) = (*super::orbit::vr::CAMERA_PANEL.locked())?;
     (now.saturating_duration_since(at) <= CAMERA_FRESH).then_some(Pane { pose, size })
 }
 
@@ -415,8 +414,8 @@ impl TranslateHost {
             if self.thread.is_some() {
                 self.stop_thread();
             }
-            self.hide_frame(cx.overlay);
-            self.fade_all(cx.overlay, 0.0);
+            self.hide_frame(cx.overlay, cx.presenter);
+            self.fade_all(cx.overlay, cx.presenter, 0.0);
             // The model is let go once the thread ends (within a look and a decoder step): the page sees it go (batch 1203).
             let model = self.shared.locked().model.now(ROLE);
             self.report(cx.backend, TranslateStatus { model, ..Default::default() });
@@ -541,7 +540,7 @@ impl TranslateHost {
         // The world moved through tracking space: every translation with it.
         if self.motion.to_tracking != self.placed_with {
             self.placed_with = self.motion.to_tracking;
-            for slot in self.slots.iter().filter(|s| s.visible || s.to > 0.0) {
+            for slot in self.slots.iter().filter(|s| s.handle != 0 && (s.visible || s.to > 0.0)) {
                 let _ = cx.overlay.set_transform_absolute(slot.handle, &matrix(&self.motion.tracking(&slot.pose)));
             }
         }
@@ -560,9 +559,9 @@ impl TranslateHost {
             let translating = matches!(status.state, TranslateState::Translating(_) | TranslateState::Waking);
             self.show_frame(cx.overlay, cx.presenter, frame_device, steady, translating);
         } else {
-            self.hide_frame(cx.overlay);
+            self.hide_frame(cx.overlay, cx.presenter);
         }
-        self.animate(cx.overlay, dt);
+        self.animate(cx.overlay, cx.presenter, dt);
         let shown: Vec<Shown> =
             self.slots.iter().filter(|s| s.visible && s.track.is_some()).map(|s| Shown { pose: s.pose, width: s.width, height: s.picture.as_ref().map_or(0.0, |p| p.quad_height), track: s.track }).collect();
         self.shared.locked().shown = shown;
@@ -666,7 +665,11 @@ impl TranslateHost {
             let Some(i) = at else { continue };
             let slot = &mut self.slots[i];
             if slot.handle == 0 {
-                continue;
+                // Given back when its last line went: made again under its key, or no line here for now (asked again next time).
+                let Ok(handle) = super::slots::create(overlay, &format!("{}.translate.{i}", super::KEY), "Orbiters translation") else { continue }; // i18n: not shown (a name for SteamVR)
+                let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
+                let _ = overlay.set_sort_order(handle, SORT_ORDER);
+                *slot = Slot { handle, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false };
             }
             let new_line = slot.track != Some(q.track);
             if new_line || !slot.picture.as_ref().is_some_and(|p| Arc::ptr_eq(p, &q.picture)) {
@@ -778,7 +781,9 @@ impl TranslateHost {
         self.motion_logged = Some(Instant::now());
     }
 
-    fn animate(&mut self, overlay: &vr::Overlay, dt: f32) {
+    /// A line faded out and not wanted any more gives its overlay back to SteamVR (its 128 slots are shared by every overlay app,
+    /// main's camera round 5): made again under the same key when a line needs it. One faded out by the pane keeps it.
+    fn animate(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, dt: f32) {
         let step = dt / FADE.as_secs_f32();
         for slot in &mut self.slots {
             // Outside the pane: faded out, its line kept.
@@ -796,6 +801,10 @@ impl TranslateHost {
                 slot.visible = false;
                 if slot.to <= 0.0 {
                     slot.track = None;
+                    let _ = overlay.destroy(slot.handle);
+                    presenter.forget(slot.handle);
+                    slot.handle = 0;
+                    slot.picture = None;
                 }
             }
         }
@@ -804,7 +813,7 @@ impl TranslateHost {
     /// The hand-held frame on the controller `device`: made the first time, drawn again when how it looks changes.
     fn show_frame(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, device: Option<u32>, steady: bool, translating: bool) {
         let Some(device) = device else {
-            self.hide_frame(overlay);
+            self.hide_frame(overlay, presenter);
             return;
         };
         if self.frame.is_none() {
@@ -833,18 +842,20 @@ impl TranslateHost {
         }
     }
 
-    fn hide_frame(&mut self, overlay: &vr::Overlay) {
-        if let Some(f) = self.frame.as_mut().filter(|f| f.shown) {
+    /// The frame put away gives its overlay back to SteamVR (like the menus' parts, main's camera round 5): made again when it next shows.
+    fn hide_frame(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter) {
+        if let Some(f) = self.frame.take() {
             let _ = overlay.hide(f.handle);
-            f.shown = false;
+            let _ = overlay.destroy(f.handle);
+            presenter.forget(f.handle);
         }
     }
 
-    fn fade_all(&mut self, overlay: &vr::Overlay, dt: f32) {
+    fn fade_all(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, dt: f32) {
         for slot in &mut self.slots {
             slot.to = 0.0;
         }
-        self.animate(overlay, dt.max(FADE.as_secs_f32()));
+        self.animate(overlay, presenter, dt.max(FADE.as_secs_f32()));
     }
 
     fn report(&mut self, backend: &Ctl, mut status: TranslateStatus) {
@@ -864,7 +875,7 @@ impl TranslateHost {
             let _ = t.join();
         }
         self.retired.join_all();
-        for slot in self.slots.drain(..) {
+        for slot in self.slots.drain(..).filter(|s| s.handle != 0) {
             let _ = overlay.destroy(slot.handle);
         }
         if let Some(f) = self.frame.take() {

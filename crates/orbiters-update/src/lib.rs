@@ -52,16 +52,53 @@ pub const STEAMVR_APP_KEY: &str = "cc.orbiters.n4n0";
 pub const STEAMVR_ARGUMENTS: &str = "--hidden";
 pub const STEAMVR_DESCRIPTION: &str = "N4N0's menu for VRChat: fast walk, YouTube, calls, 3D pictures, music and the light"; // i18n: not shown (written into the file SteamVR reads, in English)
 
+/// The account sandbox (`orbiters_home::sandbox`, `ORBITERS_SETUP_SANDBOX`): a test of the real setup programs (install,
+/// update, uninstall), or the app's sandboxed service, that must touch nothing of the person's. Its registry is then a
+/// private hive in that folder ([`enter_registry_sandbox`]), and every folder of the account lies inside it. Never set in a
+/// normal run.
+pub fn setup_sandbox() -> Option<PathBuf> {
+    orbiters_home::sandbox()
+}
+
+/// `%LOCALAPPDATA%`, or the sandbox's stand-in for it.
+pub fn local_data_dir() -> Option<PathBuf> {
+    orbiters_home::data_local_dir()
+}
+
+/// `%APPDATA%`, or the sandbox's stand-in for it.
+pub fn roaming_data_dir() -> Option<PathBuf> {
+    orbiters_home::config_dir()
+}
+
+/// From here on, this process's `HKEY_CURRENT_USER` is the private hive `<sandbox>/registry.hive` (`RegLoadAppKey`: no
+/// administrator rights, nothing of the person's registry opened, nor seen by any other program), when the account
+/// sandbox is set; nothing otherwise. Called first, before anything reads or writes the registry. `Ok(true)`: entered.
+#[cfg(windows)]
+pub fn enter_registry_sandbox() -> std::io::Result<bool> {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Registry::{RegLoadAppKeyW, RegOverridePredefKey, HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS};
+    let Some(folder) = setup_sandbox() else { return Ok(false) };
+    std::fs::create_dir_all(&folder)?;
+    let hive = folder.join("registry.hive");
+    let mut key = HKEY::default();
+    // SAFETY: the out-handle is ours, and is kept open for the process's life (it is HKEY_CURRENT_USER from now on).
+    unsafe {
+        RegLoadAppKeyW(&HSTRING::from(hive.as_os_str()), &mut key, KEY_ALL_ACCESS.0, 0, None).ok().map_err(std::io::Error::other)?;
+        RegOverridePredefKey(HKEY_CURRENT_USER, Some(key)).ok().map_err(std::io::Error::other)?;
+    }
+    Ok(true)
+}
+
 /// The app's SteamVR manifest, in its settings folder (`%APPDATA%\Orbiters\Desktop`), where SteamVR reads it from:
 /// the app and the setup write it there (the install folder's files are only the setup's payload).
 pub fn steamvr_manifest_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("Orbiters").join("Desktop").join("orbiters-n4n0.vrmanifest"))
+    roaming_data_dir().map(|d| d.join("Orbiters").join("Desktop").join("orbiters-n4n0.vrmanifest"))
 }
 
 /// The app's settings file (`orbiters_core::paths::settings_file` in the app), where the setup leaves its "Start with
 /// SteamVR" for the app when SteamVR could not be told at once.
 pub fn app_settings_file() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("Orbiters").join("Desktop").join("settings.json"))
+    roaming_data_dir().map(|d| d.join("Orbiters").join("Desktop").join("settings.json"))
 }
 
 /// The public half of the release key (`update-key.pub`, written by `cargo xtask keygen`).
@@ -393,13 +430,13 @@ impl InstallRecord {
 /// Where the setup installs by default: `%LOCALAPPDATA%\Programs\Orbiters - N4N0`, the person's own programs
 /// folder (no administrator rights, to install or to update).
 pub fn default_install_dir() -> PathBuf {
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Programs").join(DISPLAY_NAME)
+    local_data_dir().unwrap_or_else(std::env::temp_dir).join("Programs").join(DISPLAY_NAME)
 }
 
 /// Where the app keeps a downloaded setup until it installs it: `%LOCALAPPDATA%\Orbiters\Desktop\updates`, beside
 /// its cache (`orbiters_core::paths::cache_dir`).
 pub fn updates_dir() -> PathBuf {
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Orbiters").join("Desktop").join("updates")
+    local_data_dir().unwrap_or_else(std::env::temp_dir).join("Orbiters").join("Desktop").join("updates")
 }
 
 /// Where the app keeps the channel policy it accepted last, per feed (`orbiters_update::channels::remembered`): beside

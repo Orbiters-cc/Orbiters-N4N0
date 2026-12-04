@@ -27,12 +27,45 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
     let p = ui.painter().clone();
     match me {
         Some(me) => {
+            let ctx = ui.ctx().clone();
+            // The account the status menu changes is the one on show (Home's card may not be drawn: Social).
+            super::mine::sync_account(state);
+            // Owner, 2026-12-03: "if I click on the rest of the element, it opens a modal with my profile, like for all the
+            // other users in the list". The row, but its status and its buttons.
+            let whole = Rect::from_min_max(rect.min, pos2(rect.right() - right_room, rect.bottom()));
+            let row_id = Id::unique("launcher-me-row");
+            let row_resp = ui.interact(whole, row_id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Your profile"));
+            let row_hover = anim::toggle(&ctx, row_id.with("hover"), row_resp.hovered(), Spring::SNAPPY);
+            if row_hover > 0.01 {
+                p.rect_filled(whole.shrink(2.0), theme::radius(12.0), theme::white(0.05 * row_hover));
+            }
             let picture = state.picture(&me.look.icon);
             let frame = state.picture(&me.look.icon_frame);
-            person_picture(&p, pic, picture.as_ref(), frame.as_ref(), me, column_fill());
+            // What is on its way to VRChat shows at once.
+            let mut shown = me.clone();
+            shown.status = super::mine::shown_status(state, me);
+            shown.status_text = super::mine::shown_text(state, me);
+            person_picture(&p, pic, picture.as_ref(), frame.as_ref(), &shown, column_fill());
             widgets::text_truncated(&p, pos2(text_x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(&me.name, 15.0).weight(weight::SEMIBOLD), max_w);
-            let line = if me.status_text.is_empty() { status_name(me.status).to_string() } else { me.status_text.clone() };
-            widgets::text_truncated(&p, pos2(text_x, rect.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_2()), max_w);
+            // Owner, same day: "Make it so I can change my status directly from there": the status line is its menu.
+            let line = if shown.status_text.is_empty() { status_name(shown.status).to_string() } else { shown.status_text.clone() };
+            let lt = Txt::new(line, 12.0).color(theme::fg_2());
+            let lw = widgets::text_size(ui, &lt).x.min((max_w - 34.0).max(40.0));
+            let pill = Rect::from_min_size(pos2(text_x - 6.0, rect.center().y + 1.0), vec2(lw + 36.0, 20.0));
+            let status_id = Id::unique("launcher-me-status");
+            let status_resp = ui.interact(pill, status_id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Change your status"));
+            let lit = anim::toggle(&ctx, status_id.with("hover"), status_resp.hovered() || state.mine.status_open(), Spring::SNAPPY);
+            p.rect_filled(pill, theme::radius(10.0), theme::white(0.04 + 0.08 * lit));
+            p.circle_filled(pos2(pill.left() + 11.0, pill.center().y), 4.0, super::status_color(shown.status));
+            widgets::text_truncated(&p, pos2(pill.left() + 21.0, pill.center().y), Align2::LEFT_CENTER, &lt, lw);
+            widgets::icon(&p, pos2(pill.right() - 9.0, pill.center().y + 0.5), icons::CARET_DOWN, 10.0, theme::mix(theme::fg_4(), theme::fg_2(), lit));
+            widgets::note_control(&ctx, tr("Change your status"), pill, true);
+            if widgets::activated(&status_resp) {
+                state.mine.open_status(pill, clock);
+            } else if widgets::activated(&row_resp) {
+                state.open_profile(&ctx, &me.id, rect);
+                state.act(cx, clock, Action::OpenProfile { id: me.id.clone() });
+            }
         }
         None => {
             p.circle_filled(pic.center(), 21.0, theme::control());
@@ -64,6 +97,7 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
     let bell = Rect::from_center_size(pos2(x, rect.center().y), vec2(32.0, 32.0));
     crate::pages::friend_alerts::bell(ui, cx, bell);
     crate::pages::friend_alerts::show(ui, cx);
+    super::mine::status_popover(ui, cx, state);
 }
 
 /// The Friends header's line while the list is VRCX's or VRCNext's copy (stream V): "Through VRCX", and how old it is only

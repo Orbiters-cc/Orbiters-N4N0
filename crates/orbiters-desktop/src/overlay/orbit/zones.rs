@@ -173,6 +173,10 @@ pub enum Zone {
     CameraCaption,
     CameraAct,
     CameraScan,
+    /// A 3D picture's timer, over the column: off, 3, 5 or 10 s (Enzo 2026-12-03).
+    CameraTimer,
+    /// The timer's seconds, large, over the camera's top edge: read from the lens side as well while posing.
+    CameraCount,
     /// While the person lines our tools up with VRChat's camera (batch 1129 J): the corners round where we have its picture, which a laser drags.
     CameraLineUp,
     CameraWebBar,
@@ -263,8 +267,10 @@ impl Zone {
         [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingSocial, Zone::WingPlaying, Zone::QmCaption, Zone::QmStop, Zone::QmShare];
 
     /// The zones around a menu.
-    pub const CAMERA: [Zone; 14] = [
+    pub const CAMERA: [Zone; 16] = [
         Zone::CameraScan,
+        Zone::CameraTimer,
+        Zone::CameraCount,
         Zone::CameraLineUp,
         Zone::CameraPeople,
         Zone::CameraWorld,
@@ -342,13 +348,13 @@ impl Zone {
 
     /// Nothing is pressed here: the pointer and a click pass through to what is under it.
     pub fn passes_clicks(self) -> bool {
-        matches!(self, Zone::WheelCaption | Zone::QmCaption | Zone::CameraCaption | Zone::CameraScan | Zone::WheelVeil | Zone::SheetHint)
+        matches!(self, Zone::WheelCaption | Zone::QmCaption | Zone::CameraCaption | Zone::CameraScan | Zone::CameraCount | Zone::WheelVeil | Zone::SheetHint)
     }
 
     /// A part that shows only while it has something to do (a recording to stop, a code being looked for, a page opened, a button to offer): it joins the menu's
     /// parts and leaves them as that changes ([`super::Panels::set_open`]).
     pub fn only_while_needed(self) -> bool {
-        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::CameraTranslate | Zone::CameraAct | Zone::CameraScan | Zone::CameraLineUp | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
+        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::CameraTranslate | Zone::CameraAct | Zone::CameraScan | Zone::CameraTimer | Zone::CameraCount | Zone::CameraLineUp | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
     }
 
     /// Its place in the menu's units from the menu's centre, y down: around the wheel in hundredths of its radius (a 1280 x 720 window's pixels, nearly), around the Quick
@@ -409,6 +415,10 @@ impl Zone {
             Zone::CameraAct => r(72.0, CAMERA_UNDER[0], 296.0, CAMERA_UNDER[0] + 34.0),
             // Corners just off the picture's own while a code is looked for: outside it, clear of the column and of VRChat's buttons.
             Zone::CameraScan => r(-CAMERA_HALF[0] - CAMERA_SCAN_OUT, -CAMERA_HALF[1] - CAMERA_SCAN_OUT, CAMERA_HALF[0] + CAMERA_SCAN_OUT, CAMERA_HALF[1] + CAMERA_SCAN_OUT),
+            // Right over the column, as wide as it: what the two 3D tiles under it wait before they start.
+            Zone::CameraTimer => r(CAMERA_COLUMN_OUT, -CAMERA_HALF[1] - CAMERA_TIMER[0] - CAMERA_TIMER[1], CAMERA_COLUMN_OUT + CAMERA_TILE[0], -CAMERA_HALF[1] - CAMERA_TIMER[0]),
+            // Over the camera's middle, above its top edge (never on its picture): as tall as a hand, for the person posing a few steps off.
+            Zone::CameraCount => r(-CAMERA_COUNT[0] / 2.0, -CAMERA_HALF[1] - 16.0 - CAMERA_COUNT[1], CAMERA_COUNT[0] / 2.0, -CAMERA_HALF[1] - 16.0),
             // The same corners, while they are lined up by hand: the person matches them to VRChat's picture.
             Zone::CameraLineUp => r(-CAMERA_HALF[0] - CAMERA_SCAN_OUT, -CAMERA_HALF[1] - CAMERA_SCAN_OUT, CAMERA_HALF[0] + CAMERA_SCAN_OUT, CAMERA_HALF[1] + CAMERA_SCAN_OUT),
             // Over the camera's top edge, never in front of it: its bar nearest the camera, the page above. Stood up on that edge in a headset ([`super::vr`]).
@@ -451,6 +461,10 @@ pub const CAMERA_HALF: [f32; 2] = [205.0, 110.0];
 /// The gap between the picture's edge and the column: about 13 mm at the panel's usual size, so that they never touch as tracking moves them a little.
 pub const CAMERA_GAP: f32 = 18.0;
 const CAMERA_TILE: [f32; 2] = [92.0, 60.0];
+/// The timer over the column: its gap to the column's top, and how tall it is.
+const CAMERA_TIMER: [f32; 2] = [8.0, 34.0];
+/// The timer's seconds over the camera: wide and tall (about 17 by 12 cm at the panel's usual size).
+const CAMERA_COUNT: [f32; 2] = [240.0, 160.0];
 /// The column's outer edge.
 pub const CAMERA_COLUMN_OUT: f32 = -CAMERA_HALF[0] - CAMERA_GAP - CAMERA_TILE[0];
 /// VRChat's row of buttons under its picture, in the panel's units, measured on Enzo's headset pictures of 2026-11-20 (Request 18; within about 10
@@ -516,6 +530,7 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
     let caption = Rect::from_min_size(pos2(column_left, under), vec2(CAMERA_COLUMN_OUT.abs() + 64.0, CAMERA_UNDER[1] - CAMERA_UNDER[0]) * unit);
     let act = Rect::from_min_size(pos2(caption.right() + 8.0 * unit, under), vec2(224.0, 34.0) * unit);
     let scan = panel.expand(CAMERA_SCAN_OUT * k);
+    let timer = Rect::from_min_size(pos2(column_left, panel.top() - (CAMERA_TIMER[0] + CAMERA_TIMER[1]) * unit), vec2(CAMERA_TILE[0], CAMERA_TIMER[1]) * unit);
     // Past VRChat's arrow to its next buttons, which hangs about 25 px (at 720) past the panel's right edge.
     let share = Rect::from_min_size(pos2(panel.right() + DESK_CAMERA_ARROW * k + CAMERA_GAP * unit, panel.top()), Zone::CameraShareDesk.units().size() * unit);
     [
@@ -526,6 +541,7 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
         (Zone::CameraCaption, caption),
         (Zone::CameraAct, act),
         (Zone::CameraScan, scan),
+        (Zone::CameraTimer, timer),
         (Zone::CameraShareDesk, share),
     ]
     .into_iter()

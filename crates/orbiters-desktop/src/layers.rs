@@ -11,12 +11,15 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("state", &[
         "audio_devices", "booster", "device", "devices", "device_link_view", "gpu", "ipc", "keys", "language", "linux", "mac_display", "mailbox", "media", "member", "perf", "single", "startup", "state", "steamvr_start", "streams", "tracking", "views",
         "words", "worker", "children", "world_favorites", "system_notice", "parts",
+        // Batch 1203: starting the app again once it has quit (only `single` and std), and which developer run this is.
+        "relaunch", "developer_run",
     ]),
     ("bridge", &["bridge"]),
     // What the service does, with no interface.
-    ("service", &["capture_picture", "controller", "device_link", "device_pictures", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage"]),
+    // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
+    ("service", &["capture_picture", "controller", "device_link", "device_pictures", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage", "uninstall_cleanup", "remove_data"]),
     // What the window and the overlay share.
-    ("surface", &["appearance", "footprint_view", "status_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds"]),
+    ("surface", &["translate_words", "appearance", "footprint_view", "status_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds", "restart_ask"]),
     ("overlay", &["coverage_window", "menu_host", "overlay", "qr"]),
     ("pages", &["chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.
@@ -53,6 +56,7 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("overlay/orbit/mod.rs", "pages", 2),
     ("overlay/orbit/paint_bench.rs", "screenshot", 2),
     ("overlay/orbit/panels/mic_sheet.rs", "pages", 1),
+    ("overlay/orbit/panels/social_sheet.rs", "pages", 1),
     ("overlay/tab.rs", "pages", 3),
     ("pages/avatar_gun.rs", "app", 1),
     ("pages/community.rs", "app", 2),
@@ -66,7 +70,6 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("pages/sessions.rs", "app", 2),
     ("pages/sharing.rs", "app", 2),
     ("pages/states.rs", "overlay", 1),
-    ("pages/translate_card.rs", "overlay", 6),
     ("pages/worlds.rs", "app", 1),
     ("state.rs", "bridge", 1),
     ("state.rs", "controller", 9),

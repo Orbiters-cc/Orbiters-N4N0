@@ -248,6 +248,8 @@ pub enum Action {
     Picture(PhotoMode),
     /// The next 3D picture's length, the next of 1, 4 and 8 s (Enzo, 2026-11-16: from the camera's tools, without the Capture page).
     PictureLength,
+    /// A 3D picture's timer, to the next of off, 3, 5 and 10 s (Enzo 2026-12-03).
+    PictureTimer,
     /// Starts a recording: only beside VRChat's camera, whose picture it records (Enzo, F14 and F15).
     Record,
     /// Stops the recording under way. Nothing that shows it ever starts one (Enzo, F13).
@@ -402,6 +404,9 @@ pub enum Action {
     SocialType(char),
     SocialBackspace,
     SocialKeysAway,
+    /// The search over Social's people (batch 1202 round 5): typing in it, and emptying it.
+    SocialFind,
+    SocialFindClear,
     SocialSend,
     SocialMic,
     SocialAttach,
@@ -1066,6 +1071,10 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::CameraScan => camera.qr != CameraQr::Off,
         // In a headset: on the desktop VRChat's whole window is read by the desktop's Translation.
         Zone::CameraTranslate => !facts.desktop,
+        // Not where the tiles are locked (no capture kit), as their length.
+        Zone::CameraTimer => !facts.no_kit,
+        // While the timer counts, and while a picture of people flies (hold still); in a headset, where no page lies over the camera's top edge.
+        Zone::CameraCount => count_shown(facts) && !facts.desktop && camera.web.is_none() && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
         Zone::CameraLineUp => camera.line_up == LineUp::On && !facts.desktop,
         Zone::CameraWebBar | Zone::CameraWeb => camera.web.is_some(),
         // One of the two places, by where the camera is.
@@ -1077,6 +1086,20 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::CameraChooser => camera.web.is_none() && camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
         _ => true,
     }
+}
+
+/// What the timer's chip says, pointed at: what it does now, and what a press makes it.
+fn timer_words(timer: u32) -> (String, String) {
+    let timers = orbiters_n4n0_core::menu::TIMERS;
+    let next = timers[(timers.iter().position(|t| *t == timer).unwrap_or(0) + 1) % timers.len()];
+    let now = if timer == 0 { tr("3D pictures start at once").to_string() } else { tr!("3D pictures start after {seconds} s", seconds = timer) };
+    let then = if next == 0 { tr("Press for no timer.").to_string() } else { tr!("Press for {seconds} s: time to take a pose before the camera flies.", seconds = next) };
+    (now, then)
+}
+
+/// The large count over the camera has something to say: the timer's seconds, or hold still as a picture of people is taken.
+pub fn count_shown(facts: &Facts) -> bool {
+    facts.countdown.is_some() || (facts.picture_flying && facts.picture_mode == Some(PhotoMode::People))
 }
 
 /// The demo avatar's button takes the line under VRChat's buttons.
@@ -1194,6 +1217,9 @@ pub enum Look {
     SocialButton(SocialButton),
     SocialWith(bool),
     SocialField,
+    /// The search over the people and its clear button.
+    SocialFind,
+    SocialFindClear,
     SocialMic,
     SocialSend,
     SocialAttach,
@@ -1294,6 +1320,10 @@ pub enum Look {
     CameraPicture(PhotoMode),
     /// The 3D pictures' length on a 3D tile: 1, 4 or 8 s, the next one when pressed.
     CameraLength(PhotoMode),
+    /// The timer over the camera's column.
+    CameraTimer,
+    /// The timer's seconds, large, over the camera.
+    CameraCount,
     CameraRecord,
     CameraQr,
     /// The Translate tile by VRChat's camera (batch 1130 M round 10).
@@ -1408,6 +1438,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
             _ => Vec::new(),
         },
         Zone::CameraScan => vec![Item { action: Action::Idle, rect: whole, look: Look::Scan }],
+        Zone::CameraTimer => vec![Item { action: Action::PictureTimer, rect: whole, look: Look::CameraTimer }],
+        Zone::CameraCount => vec![Item { action: Action::Idle, rect: whole, look: Look::CameraCount }],
         // All of it is what a laser drags (`vr.rs`): the press is not a button's.
         Zone::CameraLineUp => vec![Item { action: Action::Idle, rect: whole, look: Look::LineUp }],
         Zone::CameraShare | Zone::CameraShareDesk => facts.camera.share.as_ref().map_or_else(Vec::new, |s| share_sheet::share_items(w, h, s)),
@@ -3243,9 +3275,9 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Picture(_) if facts.picture_wait.is_some() => (if facts.digits && facts.sheet.is_none() { tr("Press 6 to call it off") } else { tr("Press to call it off") }.into(), tr("Or open VRChat's camera: it then starts by itself.").into()),
         Action::Picture(mode) => {
             if let Some(s) = facts.countdown {
-                (tr!("3D picture in {seconds}", seconds = s), tr("VRChat's camera then flies around by itself.").into())
+                countdown_words(s, facts.picture_mode.or(Some(mode)))
             } else if facts.picture_flying {
-                (tr("3D picture in progress").into(), tr("The camera is flying. Stay where you are for a moment.").into())
+                flying_words(facts.picture_mode.or(Some(mode)))
             } else if mode == PhotoMode::People {
                 (tr("3D picture of people").into(), tr("Keeps those around you in 3D: look around them afterwards.").into())
             } else {
@@ -3289,6 +3321,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Pictures if facts.no_camera() => (tr("Pictures").into(), tr("Your pictures and 3D captures.").into()),
         Action::Pictures => (tr("Pictures").into(), tr("Take a 3D picture, record a scene, see your captures.").into()),
         Action::All => (tr("All tools").into(), tr("Everything Orbiters can do from here.").into()),
+        Action::PictureTimer => timer_words(facts.timer),
         Action::PictureLength => (
             tr!("3D pictures of {seconds} s", seconds = length_seconds(facts.length)),
             tr!("Press for {seconds} s. Longer flies around more, and takes longer to make.", seconds = length_seconds(next_length(facts.length))),
@@ -3406,6 +3439,8 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         | Action::SocialInvite
         | Action::SocialRequest
         | Action::SocialWrite
+        | Action::SocialFind
+        | Action::SocialFindClear
         | Action::SocialSend
         | Action::SocialMic
         | Action::SocialAttach
@@ -4648,6 +4683,43 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 p.circle_filled(at, if k == lit { 2.0 } else { 1.4 }, if k == lit { Color32::WHITE } else { theme::alpha(Color32::WHITE, 0.35) });
             }
         }
+        Look::CameraTimer => {
+            // A chip as the lengths' (no tile: it is the 3D tiles' setting), lit while it counts.
+            let tint = look::accent();
+            let on = facts.timer > 0;
+            let chip = rect.shrink2(vec2(3.0, 3.0));
+            let round = look::radius(chip.height() / 2.0);
+            let fill = if facts.countdown.is_some() { 0.5 } else if pressed { 0.45 } else if hovered { 0.32 } else if on { 0.2 } else { 0.0 };
+            p.rect_filled(chip, round, theme::mix(look::TILE, tint, fill));
+            p.rect_stroke(chip, round, Stroke::new(if hovered { 1.5 } else { 1.0 }, theme::alpha(if on { tint } else { Color32::WHITE }, if hovered { 0.95 } else if on { 0.6 } else { 0.25 })), egui::StrokeKind::Inside);
+            let words = if on { format!("{} s", facts.timer) } else { tr_ctx("timer", "Off").to_string() };
+            let font = look::font(12.0, weight::BOLD);
+            let wide = measure(&words, &font) + 18.0;
+            let left = chip.center().x - wide / 2.0;
+            let y = chip.center().y - 2.5;
+            widgets::icon(p, pos2(left + 7.0, y), icons::TIMER, 13.0, if on { Color32::WHITE } else { look::muted() });
+            p.text(pos2(left + 18.0, y), Align2::LEFT_CENTER, words, font, if on { Color32::WHITE } else { look::label() });
+            // Four marks for off, 3, 5 and 10 s, this one lit: it goes round them.
+            let lit = orbiters_n4n0_core::menu::TIMERS.iter().position(|t| *t == facts.timer).unwrap_or(0);
+            for k in 0..orbiters_n4n0_core::menu::TIMERS.len() {
+                let at = pos2(chip.center().x + (k as f32 - 1.5) * 6.0, chip.bottom() - 4.5);
+                p.circle_filled(at, if k == lit { 2.0 } else { 1.4 }, if k == lit { Color32::WHITE } else { theme::alpha(Color32::WHITE, 0.35) });
+            }
+        }
+        Look::CameraCount => {
+            // Floating over the camera's top edge with nothing round it: white, held off any background by a soft dark edge.
+            let (words, size) = match facts.countdown {
+                Some(seconds) => (seconds.to_string(), rect.height() * 0.78),
+                None => (tr("Hold still").to_string(), rect.height() * 0.24),
+            };
+            let font = look::font(size, weight::BOLD);
+            let fitted = fit(p, &words, &font, rect.width());
+            let at = rect.center();
+            for (dx, dy) in [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0), (0.0, 3.0)] {
+                p.text(at + vec2(dx, dy), Align2::CENTER_CENTER, &fitted, font.clone(), theme::alpha(Color32::BLACK, 0.45));
+            }
+            p.text(at, Align2::CENTER_CENTER, fitted, font, Color32::WHITE);
+        }
         Look::CameraRecord => {
             let tint = theme::REC;
             let live = stop_shown(facts);
@@ -4959,7 +5031,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::StatusButton(_) => status_sheet::draw_item(p, item, hovered, pressed),
         Look::PublicAvatarTile(_) | Look::PublicAvatarField | Look::PublicAvatarChip | Look::PublicAvatarKey | Look::PublicAvatarButton => public_avatars_sheet::draw_item(p, item, facts, hovered, pressed),
-        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) => {
+        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialFind | Look::SocialFindClear | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) => {
             social_sheet::draw_item(p, item, facts, hovered, pressed)
         }
         Look::SocialLive | Look::SocialLiveFace(_) => social_sheet::draw_tile(p, item, facts, hovered, pressed),
@@ -6317,13 +6389,25 @@ fn said_now(facts: &Facts) -> Option<(String, String)> {
     facts.note.clone().or_else(|| facts.picture_wait.map(|wait| wait_words(wait, facts.picture_mode, wait_off(facts)))).or_else(|| facts.n4n0_says.clone().map(|said| ("N4N0".to_string(), said)))
 }
 
+/// What a 3D picture's timer says while it counts: of people, the pose to take (Enzo 2026-12-03: "so the user can take a pose").
+pub fn countdown_words(seconds: u32, mode: Option<PhotoMode>) -> (String, String) {
+    let then = if mode == Some(PhotoMode::People) { tr("Take your pose and hold it until the camera stops.") } else { tr("VRChat's camera then flies around by itself.") };
+    (tr!("3D picture in {seconds}", seconds = seconds), then.into())
+}
+
+/// What a 3D picture says as the camera flies: of people, hold the pose.
+pub fn flying_words(mode: Option<PhotoMode>) -> (String, String) {
+    let then = if mode == Some(PhotoMode::People) { tr("Hold your pose: the camera is flying around you.") } else { tr("The camera is flying. Stay where you are for a moment.") };
+    (tr("3D picture in progress").into(), then.into())
+}
+
 /// What a sheet's head says of what is going on.
 fn status_now(facts: &Facts) -> Option<(String, String)> {
     if let Some(seconds) = facts.countdown {
-        return Some((tr!("3D picture in {seconds}", seconds = seconds), tr("VRChat's camera then flies around by itself.").into()));
+        return Some(countdown_words(seconds, facts.picture_mode));
     }
     if facts.picture_flying {
-        return Some((tr("3D picture in progress").into(), tr("The camera is flying. Stay where you are for a moment.").into()));
+        return Some(flying_words(facts.picture_mode));
     }
     said_now(facts)
         .or_else(|| facts.invite_said.clone().map(|said| (sheet_name(&facts.sheet_title).to_string(), said)))

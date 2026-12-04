@@ -2707,6 +2707,7 @@ impl N4n0 {
             }
             Command::ToggleScreen => self.menu_open(true),
             Command::Photo3DIn { seconds } => self.photo_3d_in(seconds),
+            Command::Photo3DCancel => self.photo_3d_cancel(),
             Command::Photo3DWhenCamera { seconds } => self.photo_3d_when_camera(seconds),
             Command::Light { on, color, level } => {
                 if let Err(e) = self.set_light(orbiters_n4n0_core::menu::Light { on, color, level }) {

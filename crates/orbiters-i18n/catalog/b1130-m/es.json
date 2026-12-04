@@ -1,5 +1,7 @@
 {
   "A 3D capture stays in VRChat's world": "Una captura 3D se queda en el mundo de VRChat",
   "In a headset: walking, turning, jumping or being moved in VRChat moves you through a capture shown around you, or left small in the room, as through the world itself. Off, it stays in your room.": "En un visor: caminar, girar, saltar o ser movido en VRChat te lleva por una captura mostrada a tu alrededor, o dejada en pequeño en la habitación, como por el propio mundo. Desactivado, se queda en tu habitación.",
-  "turning stick snap smooth rotate walk jump locomotion world": "girar stick por pasos suave rotación caminar saltar desplazamiento mundo"
+  "turning stick snap smooth rotate walk jump locomotion world": "girar stick por pasos suave rotación caminar saltar desplazamiento mundo",
+  "translate frame hand world pane": "traducir marco mano mundo panel",
+  "translate camera tile picture": "traducir cámara mosaico imagen"
 }

@@ -88,7 +88,7 @@ pub fn checksum(text: &str) -> Option<String> {
 
 /// The home of the person at this Mac.
 pub fn home() -> PathBuf {
-    dirs::home_dir().unwrap_or_default()
+    orbiters_home::home_dir().unwrap_or_default()
 }
 
 /// The program's library of the person whose home is `home` (its own default): the games, the engine, the receipts,

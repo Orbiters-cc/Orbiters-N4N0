@@ -1037,6 +1037,7 @@ impl App {
         // Enter: slide in from the right and fade up with a soft spring.
         let v = anim::spring_from(&ctx, Id::unique(("orbiters-page", self.visit)), [0.0], [1.0], Spring::SOFT)[0];
         let shifted = rect.translate(vec2(24.0 * (1.0 - v), 0.0));
+        pages::set_page_motion(&ctx, pages::PageMotion { shift: vec2(24.0 * (1.0 - v), 0.0), opacity: v.clamp(0.0, 1.0), base: ui.opacity() });
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(shifted).id_salt(("page", self.visit)));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         child.multiply_opacity(v.clamp(0.0, 1.0));

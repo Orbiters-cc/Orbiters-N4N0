@@ -756,6 +756,9 @@ pub const SETTLED: std::time::Duration = std::time::Duration::from_millis(100);
 /// VRChat said nothing new for this long (two of its frames) and the hands are still (under 1 cm/s, 2°/s over 90 ms): its last pose is exact, and the copy is put on
 /// it to the millimetre ([`Resync::settle`]).
 pub const SETTLE_EXACT: std::time::Duration = std::time::Duration::from_millis(45);
+/// Hands still enough for a pair to learn VRChat's world from (m/s, °/s over 90 ms).
+pub const STILL_M_S: f32 = 0.02;
+pub const STILL_DEG_S: f32 = 4.0;
 /// How far around [`OSC_POSE_LATE`] a pose is matched to the copy (VRChat's frame against ours: one of its frames either way).
 pub const MATCH_SPREAD: std::time::Duration = std::time::Duration::from_millis(20);
 /// VRChat's pose jumping this far between two poses while the copy and both hands stay put: the world moved (a teleport or respawn), not the
@@ -801,20 +804,14 @@ impl World {
 /// Fits VRChat's world to pairs of (VRChat's pose of its panel, our copy of it in the room), and the copy's own offset in its frame (what
 /// separates where we laid it from where VRChat did, carried rigidly since: J's opening error): `world = World(copy moved by offset)`. The
 /// pairs must span 5 cm, and the copy have turned 15° among them. With the residual (room metres).
-pub fn fit_world(pairs: &[(Matrix34, Matrix34)]) -> Option<(World, [f32; 3], f32)> {
+///
+/// `places_only`: VRChat's poses may be levelled (Auto Level, or not known: VRChat says its camera's switches only when they change, so a
+/// session that never touched them never hears them, batch 1201 G round 5): only their places are used, the yaw found as the one whose
+/// fit of the places is closest. Otherwise the yaw comes from the turns.
+pub fn fit_world(pairs: &[(Matrix34, Matrix34)], places_only: bool) -> Option<(World, [f32; 3], f32)> {
     if pairs.len() < 6 {
         return None;
     }
-    // The yaw from the turns alone: VRChat's pose turns as the copy does.
-    let (mut s, mut c) = (0.0f32, 0.0f32);
-    for (w, r) in pairs {
-        // R = W Rᵀ: its first row's x and z give the yaw.
-        let row0 = [dot([w.m[0][0], w.m[0][1], w.m[0][2]], [r.m[0][0], r.m[0][1], r.m[0][2]]), 0.0, dot([w.m[0][0], w.m[0][1], w.m[0][2]], [r.m[2][0], r.m[2][1], r.m[2][2]])];
-        let yaw = f32::atan2(row0[2], row0[0]);
-        s += yaw.sin();
-        c += yaw.cos();
-    }
-    let yaw = f32::atan2(s, c);
     let turned_most = pairs.iter().map(|(_, r)| { let tr: f32 = (0..3).map(|k| dot(column(r, k), column(&pairs[0].1, k))).sum(); ((tr - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees() }).fold(0.0f32, f32::max);
     // Not before the copy turned: an offset of its own would hide in where the world lies, and show again at its first turn.
     if turned_most < 15.0 {
@@ -824,6 +821,27 @@ pub fn fit_world(pairs: &[(Matrix34, Matrix34)]) -> Option<(World, [f32; 3], f32
     if pairs.iter().map(|(_, r)| dot(sub(column(r, 3), centre), sub(column(r, 3), centre)).sqrt()).fold(0.0f32, f32::max) < 0.05 {
         return None;
     }
+    if !places_only {
+        // The yaw from the turns alone: VRChat's pose turns as the copy does.
+        let (mut s, mut c) = (0.0f32, 0.0f32);
+        for (w, r) in pairs {
+            // R = W Rᵀ: its first row's x and z give the yaw.
+            let row0 = [dot([w.m[0][0], w.m[0][1], w.m[0][2]], [r.m[0][0], r.m[0][1], r.m[0][2]]), 0.0, dot([w.m[0][0], w.m[0][1], w.m[0][2]], [r.m[2][0], r.m[2][1], r.m[2][2]])];
+            let yaw = f32::atan2(row0[2], row0[0]);
+            s += yaw.sin();
+            c += yaw.cos();
+        }
+        return fit_world_at(pairs, f32::atan2(s, c));
+    }
+    // Every 2°, then to a tenth of a degree about the best: each a linear fit of the places.
+    let best = |yaws: &mut dyn Iterator<Item = f32>| yaws.filter_map(|yaw| fit_world_at(pairs, yaw)).min_by(|a, b| a.2.total_cmp(&b.2));
+    let coarse = best(&mut (0..180).map(|i| (i as f32 * 2.0).to_radians()))?;
+    let around = coarse.0.yaw;
+    best(&mut (-20..=20).map(|i| around + (i as f32 * 0.1).to_radians())).or(Some(coarse))
+}
+
+/// [`fit_world`] with the yaw given: linear in the rest.
+fn fit_world_at(pairs: &[(Matrix34, Matrix34)], yaw: f32) -> Option<(World, [f32; 3], f32)> {
     // With the yaw known, linear in the scale s, the turned offset f = s·offset and the place t: Rᵀ(w − t) = s·copy + turn(copy, f).
     let world0 = World { yaw, scale: 1.0, at: [0.0; 3] };
     let mut normal = [[0.0f64; 8]; 7];
@@ -932,6 +950,8 @@ pub struct Resync {
     settled_exactly: bool,
     /// VRChat's Auto Level was on (or not known) for the last pose: only its place is used, never its turn.
     level: bool,
+    /// VRChat's last pose, until it is used to learn its world from the hands at rest ([`Resync::settle`]).
+    still_candidate: Option<(std::time::Instant, [f32; 6])>,
     /// VRChat's avatar eye height as last said ([`Resync::eye_height`]).
     eye: Option<f32>,
     /// The hands when the last pose was matched (a teleport moves VRChat's pose with them still).
@@ -996,8 +1016,20 @@ impl Resync {
         self.eye = Some(height).filter(|h| h.is_finite() && *h > 0.05);
     }
 
+    /// Where VRChat's pose `seen` says its panel is in the room, the copy being `copy`. Under Auto Level (or its switch not known) VRChat's
+    /// pose is levelled, not (as far as was seen) its panel: its place only, the copy's turn kept.
+    fn truth_of(&self, world: &World, seen: &Matrix34, copy: &Matrix34) -> Matrix34 {
+        let room = world.to_room(seen);
+        if !self.level {
+            return then(&room, &moved_by(self.kept_offset.map(|v| -v)));
+        }
+        let at = sub(column(&room, 3), turn(copy, self.kept_offset));
+        Matrix34 { m: std::array::from_fn(|i| [copy.m[i][0], copy.m[i][1], copy.m[i][2], at[i]]) }
+    }
+
     /// VRChat's world where `seen` (VRChat's pose) puts the copy's `copy` (yaw and place from this one pose, the scale kept).
     fn reanchor(&mut self, seen: &Matrix34, copy: &Matrix34) -> Option<Resynced> {
+        let level = self.level;
         let world = self.world.as_mut()?;
         let truth_frame = then(copy, &moved_by(self.kept_offset));
         let r = [column(seen, 0), column(seen, 1), column(seen, 2)];
@@ -1005,6 +1037,11 @@ impl Resync {
         // R = W Cᵀ: the yaw from its first row's x and z.
         let row = |i: usize, j: usize| (0..3).map(|k| r[k][i] * c[k][j]).sum::<f32>();
         world.yaw = f32::atan2(row(0, 2), row(0, 0));
+        if level {
+            // A levelled pose keeps its heading only: the turn that best carries the copy's sideways and forward axes, seen from above, onto VRChat's.
+            let (s, c2) = [0usize, 2].iter().fold((0.0f32, 0.0f32), |(s, c2), &k| (s + r[k][0] * c[k][2] - r[k][2] * c[k][0], c2 + r[k][0] * c[k][0] + r[k][2] * c[k][2]));
+            world.yaw = f32::atan2(s, c2);
+        }
         world.at = sub(column(seen, 3), world.turned(column(&truth_frame, 3)).map(|v| v * world.scale));
         Some(Resynced::WorldMoved)
     }
@@ -1068,20 +1105,35 @@ impl Resync {
     /// (or not knowing) a pose waits for [`Resync::settle`] to say it settled.
     pub fn heard(&mut self, received: std::time::Instant, pose: [f32; 6], options: PoseOptions, reckon: &mut Reckon) -> Option<Resynced> {
         self.heard_at = Some(received);
+        self.still_candidate = Some((received, pose));
         self.level = options.level != Some(false);
         if options.smooth != Some(false) {
             self.pending = Some((received, pose));
             return None;
         }
         self.pending = None;
-        self.sample(received, pose, false, reckon)
+        self.sample(received, pose, false, None, reckon)
     }
 
     /// Each turn: a pose that waited and settled is used; and VRChat's silence while the copy moved puts the copy down.
     pub fn settle(&mut self, now: std::time::Instant, reckon: &mut Reckon) -> Option<Resynced> {
+        // VRChat's world not learnt yet: its last pose, once nothing newer came and the hands have stopped since, is where its panel is now, and
+        // the copy now is the pair to learn from. VRChat sends a pose only when it changes, so its last one of a move was sent while the hand
+        // still moved: compared at that moment it never passed for still, and nothing was ever learnt (round 5's live replays: learnt in 2 of
+        // 11 recordings, the copy then 5 to 30 cm off at rest, as Enzo saw).
+        if self.world.is_none() {
+            if let Some((received, pose)) = self.still_candidate.filter(|(at, _)| now.saturating_duration_since(*at) >= SETTLED) {
+                let (speed, spin) = self.speed_over(now, std::time::Duration::from_millis(90));
+                if speed < STILL_M_S && spin < STILL_DEG_S {
+                    self.still_candidate = None;
+                    self.pending = None;
+                    return self.sample(received, pose, true, Some(now), reckon);
+                }
+            }
+        }
         if let Some((received, pose)) = self.pending.filter(|(at, _)| now.saturating_duration_since(*at) >= SETTLED) {
             self.pending = None;
-            return self.sample(received, pose, true, reckon);
+            return self.sample(received, pose, true, None, reckon);
         }
         let heard = self.heard_at?;
         let (_, truth) = (self.world?, self.last_truth?);
@@ -1119,23 +1171,27 @@ impl Resync {
         Some(Resynced::Silence)
     }
 
-    fn sample(&mut self, received: std::time::Instant, pose: [f32; 6], settled: bool, reckon: &mut Reckon) -> Option<Resynced> {
+    /// `still_at`: VRChat said nothing since and the hands are still at this moment ([`Resync::settle`]): the copy then is the pair.
+    fn sample(&mut self, received: std::time::Instant, pose: [f32; 6], settled: bool, still_at: Option<std::time::Instant>, reckon: &mut Reckon) -> Option<Resynced> {
         self.settled_exactly = false;
         let mut when = received.checked_sub(OSC_POSE_LATE)?;
+        if let Some(at) = still_at {
+            when = self.at(at)?.at;
+        }
         let mut turn = *self.at(when)?;
         let mut copy = turn.panel?;
         let seen = unity_pose(pose);
-        let (speed, spin) = self.speed(when);
+        let (speed, spin) = if still_at.is_some() { self.speed_over(when, std::time::Duration::from_millis(90)) } else { self.speed(when) };
         let quiet = self.quiet_from.is_none_or(|q| when >= q);
-        if self.world.is_some() && self.moving_until.is_some_and(|u| when < u) && !self.level {
+        if self.world.is_some() && self.moving_until.is_some_and(|u| when < u) {
             // Walking, turning, falling: VRChat's world moves under the room, the copy does not.
             self.last_copy = Some(copy);
             let done = self.reanchor(&seen, &copy);
-            self.last_truth = self.world.map(|w| then(&w.to_room(&seen), &moved_by(self.kept_offset.map(|v| -v))));
+            self.last_truth = self.world.map(|w| self.truth_of(&w, &seen, &copy));
             return done;
         }
         if let Some(world) = self.world {
-            let mut truth = then(&world.to_room(&seen), &moved_by(self.kept_offset.map(|v| -v)));
+            let mut truth = self.truth_of(&world, &seen, &copy);
             // VRChat's frame time is not ours: the instant whose copy matches best.
             if let Some((at, matched, hands, grips, _)) = self.matched(received, &truth) {
                 when = at;
@@ -1155,13 +1211,13 @@ impl Resync {
                     self.note(when, "teleport", dot(jumped, jumped).sqrt());
                     self.last_copy = Some(copy);
                     let done = self.reanchor(&seen, &copy);
-                    self.last_truth = self.world.map(|w| then(&w.to_room(&seen), &moved_by(self.kept_offset.map(|v| -v))));
+                    self.last_truth = self.world.map(|w| self.truth_of(&w, &seen, &copy));
                     return done;
                 }
             }
             if self.level {
-                // Auto Level turns VRChat's pose level, not (as far as was seen) its panel: its place only.
-                truth = Matrix34 { m: std::array::from_fn(|i| [copy.m[i][0], copy.m[i][1], copy.m[i][2], truth.m[i][3]]) };
+                // Matched in time to another copy: its turn.
+                truth = self.truth_of(&world, &seen, &copy);
             }
             self.last_truth = Some(truth);
             let copy_before = self.last_copy.replace(copy);
@@ -1202,9 +1258,10 @@ impl Resync {
         } else if !(quiet && speed < 0.1 && spin < 15.0) {
             return None;
         }
-        // Learning VRChat's world: from moments the copy is surely right (and VRChat's pose turns with its panel).
-        if self.level || self.world.is_some() {
-            return if self.world.is_some() { Some(Resynced::Agreed) } else { None };
+        // Learning VRChat's world: from moments the copy is surely right. Levelled poses (Auto Level, or its switch never heard) by their places
+        // alone (round 5: a person who never touched the camera's switches never had a world learnt, so nothing was ever put right).
+        if self.world.is_some() {
+            return Some(Resynced::Agreed);
         }
         self.pairs.push_back((seen, copy));
         if self.pairs.len() > 150 {
@@ -1216,11 +1273,12 @@ impl Resync {
         if self.world.is_some() {
             return Some(Resynced::Agreed);
         }
-        let (world, offset, residual) = fit_world(&pairs)?;
+        let (world, offset, residual) = fit_world(&pairs, self.level)?;
         if residual >= 0.004 {
             return None;
         }
         self.world = Some(world);
+        self.note(received, "learnt", residual);
         Some(Resynced::Learnt { offset, residual_m: residual })
     }
 
@@ -1965,12 +2023,18 @@ mod tests {
             let truth = then(&copy, &moved_by(offset));
             pairs.push((world.to_world(&truth), copy));
         }
-        let (fit, found, residual) = fit_world(&pairs).unwrap();
+        let (fit, found, residual) = fit_world(&pairs, false).unwrap();
         assert!((fit.yaw - world.yaw).abs() < 1e-3 && (fit.scale - world.scale).abs() < 1e-3, "{fit:?}");
         assert!((0..3).all(|i| (found[i] - offset[i]).abs() < 1e-3) && residual < 1e-3, "{found:?} {residual}");
+        // Round 5: VRChat's poses levelled (Auto Level, or its switches never heard): their places alone give the same world.
+        let levelled: Vec<_> = pairs.iter().map(|(w, c)| ({ let at = column(w, 3); Matrix34 { m: [[1.0, 0.0, 0.0, at[0]], [0.0, 1.0, 0.0, at[1]], [0.0, 0.0, 1.0, at[2]]] } }, *c)).collect();
+        let (fit, found, residual) = fit_world(&levelled, true).unwrap();
+        let dyaw = (fit.yaw - world.yaw).sin().abs();
+        assert!(dyaw < 2e-3 && (fit.scale - world.scale).abs() < 2e-3, "{fit:?}");
+        assert!((0..3).all(|i| (found[i] - offset[i]).abs() < 2e-3) && residual < 1e-3, "{found:?} {residual}");
         // Not before the copy turned: no world.
         let still: Vec<_> = pairs.iter().map(|(w, c)| { let mut c = *c; let mut w = *w; for i in 0..3 { for j in 0..3 { c.m[i][j] = pairs[0].1.m[i][j]; w.m[i][j] = pairs[0].0.m[i][j]; } } (w, c) }).collect();
-        assert!(fit_world(&still).is_none());
+        assert!(fit_world(&still, false).is_none() && fit_world(&still, true).is_none());
     }
 
     fn rotation_about(axis: [f32; 3], angle: f32) -> Matrix34 {
@@ -2144,11 +2208,17 @@ mod tests {
     /// its panel as it came) through the copy, before and after batch 1201 G, and measures it against VRChat's panel: at each rest, and at each
     /// pose VRChat sent while moving (its frame matched to ours within [`MATCH_SPREAD`], as the re-sync does, and at a fixed [`OSC_POSE_LATE`]).
     fn replay(path: &std::path::Path, after: bool) -> (Vec<Off>, Vec<Off>, Vec<Off>) {
-        replay_with(path, after, false).0
+        replay_with(path, after, false, false).0
     }
 
-    /// [`replay`], with the teleport rule off when asked; and what the re-sync did.
-    fn replay_with(path: &std::path::Path, after: bool, no_jump: bool) -> ((Vec<Off>, Vec<Off>, Vec<Off>), Vec<(f64, &'static str, f32)>) {
+    /// [`replay`], with the teleport rule off when asked; and what the re-sync did. `live`: as in a person's session (round 5), VRChat's world
+    /// not given but learnt, and VRChat's Smooth Movement and Auto Level not known (it says them only when they change).
+    /// `known`: with `live`, VRChat's switches known as it had them (read from its OSCQuery tree, round 5) rather than not known.
+    fn replay_with(path: &std::path::Path, after: bool, no_jump: bool, live: bool) -> ((Vec<Off>, Vec<Off>, Vec<Off>), Vec<(f64, &'static str, f32)>) {
+        replay_live(path, after, no_jump, live, false)
+    }
+
+    fn replay_live(path: &std::path::Path, after: bool, no_jump: bool, live: bool, known: bool) -> ((Vec<Off>, Vec<Off>, Vec<Off>), Vec<(f64, &'static str, f32)>) {
         use super::super::vrchat_grip::{Click, Grips};
         let data: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let w = &data["world"];
@@ -2167,7 +2237,7 @@ mod tests {
             reckon.put(Some(h as usize), start, hands_of(&frames[0])[h as usize]);
         }
         reckon.step_at(at(0.0), hands_of(&frames[0]), first, [false; 2]);
-        let mut resync = Resync::with_world(world);
+        let mut resync = if live { Resync::default() } else { Resync::with_world(world) };
         resync.no_jump = no_jump;
         resync.log_from = Some(clock);
         let osc = data["osc"].as_array().unwrap();
@@ -2196,10 +2266,15 @@ mod tests {
                 while next < osc.len() && osc[next]["t"].as_f64().unwrap() <= t {
                     let o = &osc[next];
                     let pose: [f32; 6] = std::array::from_fn(|i| o["v"][i].as_f64().unwrap() as f32);
-                    moved |= matches!(resync.heard(at(o["t"].as_f64().unwrap()), pose, PoseOptions { smooth: Some(o["s"].as_bool().unwrap()), level: Some(false) }, &mut reckon), Some(Resynced::Put { .. } | Resynced::Settled { .. }));
+                    let options = if live && !known { PoseOptions { smooth: None, level: None } } else { PoseOptions { smooth: Some(o["s"].as_bool().unwrap()), level: Some(false) } };
+                    let r = resync.heard(at(o["t"].as_f64().unwrap()), pose, options, &mut reckon);
+                    moved |= matches!(r, Some(Resynced::Put { .. } | Resynced::Settled { .. }));
+                    moved |= learnt(&mut reckon, &mut resync, r);
                     next += 1;
                 }
-                moved |= matches!(resync.settle(at(t), &mut reckon), Some(Resynced::Put { .. } | Resynced::Silence | Resynced::Settled { .. }));
+                let r = resync.settle(at(t), &mut reckon);
+                moved |= matches!(r, Some(Resynced::Put { .. } | Resynced::Silence | Resynced::Settled { .. }));
+                moved |= learnt(&mut reckon, &mut resync, r);
                 if moved {
                     panel = reckon.where_now(hands);
                 }
@@ -2247,6 +2322,17 @@ mod tests {
         ((rests, matched, fixed), resync.log)
     }
 
+    /// What the overlay does when VRChat's world was learnt: the copy moves by its own offset.
+    fn learnt(reckon: &mut Reckon, resync: &mut Resync, r: Option<Resynced>) -> bool {
+        let Some(Resynced::Learnt { offset, .. }) = r else { return false };
+        if dot(offset, offset).sqrt() < CORRECTION_DEADBAND_M {
+            return false;
+        }
+        reckon.shift(offset, None);
+        resync.shifted();
+        true
+    }
+
     fn quantiles(v: &mut [f32]) -> (f32, f32, f32) {
         v.sort_by(f32::total_cmp);
         let q = |p: f32| v.get(((v.len() as f32 - 1.0) * p).round() as usize).copied().unwrap_or(f32::NAN);
@@ -2261,8 +2347,12 @@ mod tests {
 
     fn report(path: &std::path::Path) -> String {
         let (rb, mb, fb) = replay(path, false);
-        let ((ra, ma, fa), log) = replay_with(path, true, false);
-        let ((rj, mj, _), _) = replay_with(path, true, true);
+        let ((ra, ma, fa), log) = replay_with(path, true, false, false);
+        let ((rj, mj, _), _) = replay_with(path, true, true, false);
+        let ((rl, ml, _), live_log) = replay_with(path, true, false, true);
+        let learnt_at = live_log.iter().find(|l| l.1 == "learnt").map_or("never".to_string(), |l| format!("{:.1} s ({:.1} mm)", l.0, l.2 * 1000.0));
+        let ((rk, mk, _), known_log) = replay_live(path, true, false, true, true);
+        let known_at = known_log.iter().find(|l| l.1 == "learnt").map_or("never".to_string(), |l| format!("{:.1} s ({:.1} mm)", l.0, l.2 * 1000.0));
         let mut kinds: std::collections::BTreeMap<&str, (usize, f32)> = Default::default();
         for (_, what, by) in &log {
             let e = kinds.entry(what).or_default();
@@ -2274,7 +2364,11 @@ mod tests {
   re-sync did: {kinds:?}; first: {}
   no teleport rule: at rest {}
                     moving {}
-", path.display(), first.join(", "), summary(&rj), summary(&mj)) + &format!("{}\n  at rest   before: {}\n            after:  {}\n  moving    before: {}\n  (matched) after:  {}\n  moving    before: {}\n  (30 ms)   after:  {}", path.display(), summary(&rb), summary(&ra), summary(&mb), summary(&ma), summary(&fb), summary(&fa))
+  live (world learnt, switches unknown): learnt {learnt_at}; at rest {}
+                    moving {}
+  live (world learnt, switches known): learnt {known_at}; at rest {}
+                    moving {}
+", path.display(), first.join(", "), summary(&rj), summary(&mj), summary(&rl), summary(&ml), summary(&rk), summary(&mk)) + &format!("{}\n  at rest   before: {}\n            after:  {}\n  moving    before: {}\n  (matched) after:  {}\n  moving    before: {}\n  (30 ms)   after:  {}", path.display(), summary(&rb), summary(&ra), summary(&mb), summary(&ma), summary(&fb), summary(&fa))
     }
 
     /// The owner's complaints, replayed (40 s of each run in the repository): fast takes and let-gos while the hand sweeps, and the two hands

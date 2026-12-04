@@ -1103,6 +1103,21 @@ impl crate::addon::manager::App for OfTheApp {
             ctl.show_addon(status);
         }
     }
+
+    fn signed_out(&self) -> bool {
+        self.ctl.upgrade().is_some_and(|ctl| ctl.signed_as() == orbiters_n4n0::status::SignedAs::Nobody)
+    }
+
+    fn refused(&self, epoch: u64) -> bool {
+        let inner = self.core.inner.locked();
+        inner.epoch == epoch && inner.grant.refused()
+    }
+
+    fn member(&self, epoch: u64) -> Option<String> {
+        use sha2::Digest as _;
+        let key = self.ctl.upgrade()?.member_key_of(epoch)?;
+        Some(sha2::Sha256::digest(key.as_bytes()).iter().map(|b| format!("{b:02x}")).collect())
+    }
 }
 
 #[cfg(test)]

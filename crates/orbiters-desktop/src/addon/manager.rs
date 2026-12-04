@@ -9,7 +9,7 @@ use orbiters_core::locks::*;
 use super::door::{Door, For};
 use super::fetch::{self, Account, NotFetched};
 use super::run::{self, Ends, Running, Starts};
-use super::store::{self, Kept, Store};
+use super::store::{self, Granted, Kept, Store};
 use super::Manages;
 use orbiters_addon::front_door::clients::Registrations;
 use orbiters_addon::front_door::closed::Closed;
@@ -41,6 +41,15 @@ const FETCH_AGAIN: Duration = Duration::from_secs(300);
 /// How often the route is asked where nothing else asks it: an account granted it that has none yet (a release published since), and
 /// one installed that does not run (an update, or the grant withdrawn).
 const LOOK_AGAIN: Duration = Duration::from_secs(300);
+/// How long what is installed stays on this computer while Orbiters cannot be reached, after its last yes (review #3): a developer
+/// offline is not stranded for a weekend, and a copy that no answer keeps is never kept for longer. A no, a sign-out, another account
+/// or the other environment takes it off at once.
+pub const OFFLINE_KEEP: Duration = Duration::from_secs(72 * 60 * 60);
+/// How often a yes still coming is written down again.
+const YES_KEPT_EVERY: i64 = 60 * 60 * 1000;
+/// How long the app's end waits for a start or an end under way to settle (review #5): past it, Windows ends the program with the
+/// service's job anyway.
+const SETTLE_WITHIN: Duration = Duration::from_secs(6);
 
 /// What the manager asks of the app.
 pub trait App: Send + Sync {
@@ -52,6 +61,12 @@ pub trait App: Send + Sync {
     fn account(&self, epoch: u64) -> Option<Account>;
     fn environment(&self) -> Environment;
     fn publish(&self, status: Status);
+    /// Nobody is signed in to Orbiters (known so: not while who it is is still being found out).
+    fn signed_out(&self) -> bool;
+    /// Orbiters said no for the identity of `epoch` (the feature withdrawn, its credential refused): an answer, not "no answer".
+    fn refused(&self, epoch: u64) -> bool;
+    /// The member of `epoch`, as a digest of their key (nothing that names them).
+    fn member(&self, epoch: u64) -> Option<String>;
 }
 
 /// The time, for tests.
@@ -177,6 +192,12 @@ struct Inner {
     /// Package folders that are not the installed one may be left (one taken off, or replaced, while its program still ended):
     /// removed as soon as nothing runs from them or is fetched.
     leftovers: bool,
+    /// The other environment's store is not empty yet.
+    elsewhere: bool,
+    /// Orbiters' last yes to what is installed, as kept.
+    granted: Option<Granted>,
+    /// The member of the identity there is, by its epoch.
+    member: Option<(u64, Option<String>)>,
     looked: Instant,
 }
 
@@ -255,6 +276,9 @@ impl Manager {
             rest_until: None,
             ending: Arc::default(),
             leftovers: true,
+            elsewhere: true,
+            granted: None,
+            member: None,
             looked: Instant::now(),
         }));
         let answering = Arc::downgrade(&inner);
@@ -291,6 +315,18 @@ impl Manager {
             Kept::Lost(kept) => drop(self.happens(inner, &Event::StateLost { kept })),
         }
         inner.leftovers = !inner.store.tidy(&inner.state);
+        inner.granted = inner.store.granted();
+        if inner.state.installed.is_some() && inner.granted.is_none() {
+            // (installed before the last yes was written down: from now)
+            let granted = Granted { at: self.parts.clock.now(), member: None };
+            inner.granted = inner.store.grant_seen(&granted).is_ok().then_some(granted);
+        }
+        inner.elsewhere = !self.purge_elsewhere(environment);
+    }
+
+    /// What the other environment has on this computer is taken off it: never kept for next time. Whether all of it is gone.
+    fn purge_elsewhere(&self, environment: Environment) -> bool {
+        [Environment::Dev, Environment::Prod].into_iter().filter(|e| *e != environment).all(|other| (self.parts.store)(other).purge())
     }
 
     /// What comes of `event`, kept before it is acted on. What cannot be kept is not gone by: nothing runs and nothing is installed.
@@ -329,6 +365,9 @@ impl Manager {
         inner.install_failed = None;
         (inner.not, inner.rest_until) = (None, None);
         inner.ended.clear();
+        // Installed on a yes (the server hands it to no one else).
+        let granted = Granted { at: self.parts.clock.now(), member: inner.member.as_ref().and_then(|(_, m)| m.clone()) };
+        inner.granted = inner.store.grant_seen(&granted).is_ok().then_some(granted);
         // The one before it ends: the new one starts in its place, and the old one's files go once it has.
         self.stop(inner);
         inner.leftovers = true;
@@ -375,16 +414,21 @@ impl Manager {
         }
     }
 
+    /// The start under way comes to an end: it runs, admitted under the lock the app's end takes, or it is ended before the start is
+    /// said to be over (the app's end waits for that).
     fn begun(&self, who: Option<u64>, digest: &str, manifest: &Manifest) {
         let store = (self.parts.store)(manifest.environment);
         let met = self.meet(&store, digest, manifest);
         let mut inner = self.lock();
-        inner.starting = false;
         match met {
-            Err(why) => self.ended_early(&mut inner, why),
+            Err(why) => {
+                inner.starting = false;
+                self.ended_early(&mut inner, why);
+            }
             Ok((id, link, mut program, said)) => {
                 let still = inner.who == who && inner.state.installed.as_ref().is_some_and(|i| i.package_digest == digest) && !self.over.load(Ordering::SeqCst);
                 if still && self.happens(&mut inner, &Event::Check).run && link.alive() {
+                    inner.starting = false;
                     inner.not = None;
                     inner.running = Some(Now { id, link: Arc::new(link), program, said });
                 } else {
@@ -393,6 +437,7 @@ impl Manager {
                     link.quit();
                     program.end();
                     link.ended();
+                    self.lock().starting = false;
                 }
             }
         }
@@ -402,6 +447,9 @@ impl Manager {
         let held = store.held(digest, manifest).ok_or(Why::Files)?;
         if !run::signed(&held.folder, manifest.mac.as_ref()) {
             return Err(Why::Files);
+        }
+        if self.over.load(Ordering::SeqCst) {
+            return Err(Why::NotAllowed);
         }
         let Running { from, out, mut program } = self.parts.starts.start(&held).map_err(|e| Why::Ends { said: e.to_string() })?;
         let id = self.starts.fetch_add(1, Ordering::SeqCst) + 1;
@@ -583,6 +631,7 @@ impl Manager {
             let mut inner = self.lock();
             let inner = &mut *inner;
             self.follow(inner, word, environment);
+            self.entitled(inner, word);
             self.go_on(inner, word);
             (self.door_for(inner, word), self.status(inner, word))
         };
@@ -597,6 +646,10 @@ impl Manager {
         let slept = inner.looked.elapsed() > SLEPT;
         inner.looked = Instant::now();
         let moved = inner.here.as_ref().is_some_and(|h| h.environment != environment);
+        if moved && inner.state.installed.is_some() {
+            log_info!("Orbiters' environment changed: the VRChat bridge add-on is taken off this computer");
+            self.take_off(inner);
+        }
         if inner.who != word.epoch || moved {
             self.leave_off(inner);
             self.stop(inner);
@@ -611,6 +664,51 @@ impl Manager {
             self.leave_off(inner);
             self.happens(inner, &Event::Sleep);
             inner.ask_now = true;
+        }
+    }
+
+    /// Whether what is on this computer may stay (review #3): a sign-out, Orbiters' no, another account, or no yes for
+    /// [`OFFLINE_KEEP`] takes it off at once; a server out of reach alone does not, before then.
+    fn entitled(&self, inner: &mut Inner, word: Authority) {
+        if inner.state.installed.is_none() && inner.getting.is_none() {
+            return;
+        }
+        let now = self.parts.clock.now();
+        let member = match (word.epoch, &inner.member) {
+            (None, _) => None,
+            (Some(epoch), Some((of, member))) if *of == epoch => member.clone(),
+            (Some(epoch), _) => {
+                let member = self.parts.app.member(epoch);
+                inner.member = Some((epoch, member.clone()));
+                member
+            }
+        };
+        let was = inner.granted.as_ref().and_then(|g| g.member.clone());
+        let installed = inner.state.installed.is_some();
+        let gone = if self.parts.app.signed_out() {
+            Some("nobody is signed in") // i18n: not shown (a log's reason)
+        } else if word.epoch.is_some_and(|epoch| self.parts.app.refused(epoch)) {
+            Some("Orbiters said it is not this account's") // i18n: not shown (a log's reason)
+        } else if member.is_some() && was.is_some() && member != was {
+            Some("another account is signed in") // i18n: not shown (a log's reason)
+        } else if installed && !word.allowed && inner.granted.as_ref().is_none_or(|g| now.saturating_sub(g.at) > OFFLINE_KEEP.as_millis() as i64) {
+            Some("Orbiters has not said yes for too long") // i18n: not shown (a log's reason)
+        } else {
+            None
+        };
+        if let Some(why) = gone {
+            log_info!("the VRChat bridge add-on is taken off this computer: {why}", why = why); // i18n: not shown (a log's line)
+            self.take_off(inner);
+            return;
+        }
+        if word.allowed && installed {
+            let fresh = inner.granted.as_ref().is_some_and(|g| g.member == member && g.at <= now && now - g.at < YES_KEPT_EVERY);
+            if !fresh {
+                let granted = Granted { at: now, member };
+                if inner.store.grant_seen(&granted).is_ok() {
+                    inner.granted = Some(granted);
+                }
+            }
         }
     }
 
@@ -658,6 +756,11 @@ impl Manager {
         // an account it is no longer granted to).
         if inner.leftovers && inner.getting.is_none() && !inner.starting && inner.ending.load(Ordering::SeqCst) == 0 {
             inner.leftovers = !inner.store.tidy(&inner.state);
+        }
+        if inner.elsewhere && inner.ending.load(Ordering::SeqCst) == 0 {
+            if let Some(here) = &inner.here {
+                inner.elsewhere = !self.purge_elsewhere(here.environment);
+            }
         }
     }
 
@@ -757,19 +860,21 @@ impl Manager {
         inner.wanted = false;
         self.leave_off(inner);
         self.stop(inner);
-        let before = inner.state.clone();
         if let Some(installed) = inner.state.installed.take() {
-            if inner.store.keep(&inner.state).is_ok() {
-                inner.memory = Memory::default();
-                inner.not = None;
-                // Its files may be in use a moment longer (a program's own file cannot be removed while it runs): what is left is
-                // removed once it has ended.
-                let _ = inner.store.remove(&installed.package_digest);
-                inner.leftovers = true;
-            } else {
-                inner.state = before;
+            // What is kept says nothing is installed first: a start after this one finishes what is left (`load`'s tidy). Its files go
+            // even when that cannot be written: nothing is kept for next time.
+            if inner.store.keep(&inner.state).is_err() {
                 inner.install_failed = Some(tr("It could not be taken off this computer.").into());
             }
+            inner.memory = Memory::default();
+            inner.not = None;
+            // Its files may be in use a moment longer (a program's own file cannot be removed while it runs): what is left is
+            // removed once it has ended.
+            let _ = inner.store.remove(&installed.package_digest);
+            inner.leftovers = true;
+        }
+        if inner.store.forget_grant().is_ok() {
+            inner.granted = None;
         }
     }
 
@@ -823,9 +928,12 @@ impl Manages for Manager {
         self.tick();
     }
 
+    /// Ends what runs, and waits (for [`SETTLE_WITHIN`] at most) for a start or an end under way to settle: no start is admitted
+    /// once this began (`begun` looks under the same lock), and one under way ends its program itself.
     fn shutdown(&self) {
         self.over.store(true, Ordering::SeqCst);
         self.door.keep(For::Nobody);
+        let until = Instant::now() + SETTLE_WITHIN;
         let running = {
             let mut inner = self.lock();
             self.leave_off(&mut inner);
@@ -833,12 +941,25 @@ impl Manages for Manager {
         };
         if let Some(mut now) = running {
             now.link.quit();
-            let until = Instant::now() + END_WITHIN;
-            while !now.program.ended() && Instant::now() < until {
+            let ends = Instant::now() + END_WITHIN;
+            while !now.program.ended() && Instant::now() < ends {
                 std::thread::sleep(Duration::from_millis(20));
             }
             now.program.end();
             now.link.ended();
+        }
+        loop {
+            let settled = {
+                let inner = self.lock();
+                !inner.starting && inner.running.is_none() && inner.ending.load(Ordering::SeqCst) == 0
+            };
+            if settled || Instant::now() >= until {
+                if !settled {
+                    log_warn!("the add-on's start or end did not settle before the app's end: Windows ends it with the app"); // i18n: not shown (a log's line)
+                }
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }

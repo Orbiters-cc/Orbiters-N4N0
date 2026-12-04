@@ -44,6 +44,15 @@ The contract with the server is `CONTRACT.md` 1.1 of the server's add-on routes;
   route within 30 s and so removes it. Granted again, it comes back by itself. A running program's own file cannot be removed until it
   has ended: what is left of a package taken off or replaced is removed at the next look after its program ends
   (`Inner::leftovers`, `Store::tidy`), never only at the next start.
+- **Nothing kept for next time** (`Manager::entitled`). It is also taken off at once on a sign-out, on the feature service's no
+  (`App::refused`: an answer, not "no answer"), when another member signs in (a digest of the member's key is kept beside it in
+  `granted.json`), and on an environment switch (the other environment's store is emptied at every load). Orbiters out of reach alone
+  keeps it for `OFFLINE_KEEP` (72 h) after the last yes, across restarts, then it goes. The uninstaller always removes
+  `<local data>/N4N0 add-on`, its programs ended first.
+- **Removal stays inside.** Every removal (`Store::clear`) first holds every folder from the local data root down (real folders only),
+  checks the canonical way, and removes a link itself, never what it leads to.
+- **Its lifetime is the app's.** The program is created suspended, put in the service's kill-on-close job, then let run: it never
+  outlives the app, even one killed. The app's end waits (6 s at most) for a start or an end under way.
 - **Refused, and said.** An offer that is not taken is said in Settings with why: not signed by a key the app believes (or changed
   since), for the other environment, for another kind of computer, for another protocol, not newer than the one this computer had
   (a downgrade), or not allowed by the policy now (`decide::Here::refused`, vectors `refusals.json`). Bytes that are not the signed

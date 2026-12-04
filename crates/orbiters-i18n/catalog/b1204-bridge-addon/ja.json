@@ -8,5 +8,6 @@
   "Orbiters adds it to this installation for your account and keeps it up to date. It is taken off this computer if that ends.": "Orbitersがあなたのアカウントのためにこのインストールに追加し、最新の状態に保ちます。それが終わると、このコンピューターから取り除かれます。",
   "Added by Orbiters": "Orbitersが追加",
   "Install it again": "もう一度インストール",
-  "Its files are not the ones that were checked: install it again, and they are fetched and checked anew.": "ファイルが確認済みのものと異なります。もう一度インストールすると、改めて取得して確認します。"
+  "Its files are not the ones that were checked: install it again, and they are fetched and checked anew.": "ファイルが確認済みのものと異なります。もう一度インストールすると、改めて取得して確認します。",
+  "The VRChat bridge add-on": "VRChatブリッジのアドオン"
 }

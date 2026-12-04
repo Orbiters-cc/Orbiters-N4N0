@@ -166,6 +166,12 @@ struct TheApp {
     account: Mutex<Option<Account>>,
     environment: Mutex<Environment>,
     status: Mutex<Status>,
+    /// Nobody is signed in, as the app knows.
+    signed_out: AtomicBool,
+    /// Orbiters said no to the identity there is.
+    refused: AtomicBool,
+    /// Whose identity it is.
+    member: Mutex<Option<String>>,
 }
 
 impl App for TheApp {
@@ -186,6 +192,15 @@ impl App for TheApp {
     }
     fn publish(&self, status: Status) {
         *self.status.lock().unwrap() = status;
+    }
+    fn signed_out(&self) -> bool {
+        self.signed_out.load(Ordering::SeqCst)
+    }
+    fn refused(&self, epoch: u64) -> bool {
+        self.authority().epoch == Some(epoch) && self.refused.load(Ordering::SeqCst)
+    }
+    fn member(&self, epoch: u64) -> Option<String> {
+        (self.authority().epoch == Some(epoch)).then(|| self.member.lock().unwrap().clone()).flatten()
     }
 }
 
@@ -211,6 +226,8 @@ struct StandIn {
     /// The pipe the running one speaks on.
     speaks: Mutex<Option<std::io::PipeWriter>>,
     ended: Mutex<Vec<Arc<AtomicBool>>>,
+    /// The next start waits for this before it goes on.
+    slow: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 struct Serves(Arc<Mutex<Vec<(Order, Standing)>>>);
@@ -246,6 +263,10 @@ impl Ends for Ending {
 impl Starts for Arc<StandIn> {
     fn start(&self, held: &super::super::store::Held) -> std::io::Result<Running> {
         self.started.lock().unwrap().push(std::fs::read(&held.program)?);
+        let slow = self.slow.lock().unwrap().take();
+        if let Some(slow) = slow {
+            let _ = slow.recv_timeout(Duration::from_secs(8));
+        }
         // Held: nobody puts another in its place between its verification and its start.
         #[cfg(windows)]
         assert!(std::fs::write(&held.program, b"another").is_err() && std::fs::remove_file(&held.program).is_err() && std::fs::rename(&held.program, held.folder.join("x")).is_err());
@@ -361,6 +382,9 @@ impl Bench {
             account: Mutex::new(Some(Account { api, token: "orbit-a-test".into() })),
             environment: Mutex::new(Environment::Dev),
             status: Mutex::default(),
+            signed_out: AtomicBool::new(false),
+            refused: AtomicBool::new(false),
+            member: Mutex::new(Some("member one".into())),
         });
         let (addon, agent, time) = (Arc::new(StandIn::default()), Arc::new(Agent::default()), Arc::new(Time(AtomicU64::new(NOW as u64), AtomicU64::new(5_000_000))));
         let key = pair(7);
@@ -824,7 +848,8 @@ fn one_that_ends_is_started_again_and_then_left_alone() {
     }
 }
 
-/// Another account, or signing out, ends it at once; and another environment is another add-on's altogether.
+/// Another identity of the same member goes on with it, in a session of its own. Signing out, another account, or another environment
+/// ends it and takes it off this computer at once: nothing is kept for next time (review #3).
 #[test]
 fn another_account_or_environment_has_none_of_it() {
     let b = Bench::new(IN);
@@ -834,14 +859,75 @@ fn another_account_or_environment_has_none_of_it() {
     b.until("asked as the other", |_| b.serving.manifests() > asked);
     b.until("running for the other", |_| b.addon.started.lock().unwrap().len() == 2 && b.addon.running() == 1);
     assert_eq!(b.app.sessions.lock().unwrap().len(), 2, "a session of its own");
+    assert!(b.kept(&package).exists());
+    b.app.signed_out.store(true, Ordering::SeqCst);
     b.word(|w| (w.epoch, w.allowed) = (None, false));
-    b.until("signed out", |_| b.addon.running() == 0);
+    b.until("signed out: taken off", |s| !s.part.installed() && b.addon.running() == 0 && !b.kept(&package).exists());
+
+    let b = Bench::new(IN);
+    let package = b.installed("1.2.0", 4);
+    *b.app.member.lock().unwrap() = Some("member two".into());
+    b.word(|w| w.epoch = Some(2));
+    b.until("another account: taken off", |s| !s.part.installed() && b.addon.running() == 0 && !b.kept(&package).exists());
+
+    let b = Bench::new(IN);
+    let package = b.installed("1.2.0", 4);
     *b.app.environment.lock().unwrap() = Environment::Prod;
     b.word(|w| (w.epoch, w.allowed) = (Some(3), true));
-    let shown = b.until("the other environment", |s| !s.part.installed());
-    assert!(!shown.part.installed() && b.kept(&package).exists(), "its own stays where it is");
+    b.until("the other environment: taken off", |s| !s.part.installed() && b.addon.running() == 0 && !b.kept(&package).exists());
     b.looks();
     assert_eq!(b.addon.running(), 0);
+    assert!(!b.dir.join("add-on/Dev/packages").exists() && !b.dir.join("add-on/Dev/granted.json").exists(), "nothing of the other environment's is left");
+}
+
+/// Review #3: Orbiters' no (the feature service's, the manifest route out of reach) takes it off this computer at once, and a start
+/// after that finds nothing. No answer alone keeps it for [`OFFLINE_KEEP`] after the last yes, across a restart, and no longer.
+#[test]
+fn a_no_takes_it_off_at_once_and_no_answer_only_after_a_while() {
+    let b = Bench::new(IN);
+    let package = b.installed("1.2.0", 4);
+    b.serving.says(503);
+    b.app.refused.store(true, Ordering::SeqCst);
+    b.word(|w| w.allowed = false);
+    b.until("a no: taken off", |s| !s.part.installed() && b.addon.running() == 0 && !b.kept(&package).exists());
+    let mut b = b;
+    b.again();
+    b.looks();
+    assert!(!b.status().part.installed() && !b.kept(&package).exists());
+
+    let mut b = Bench::new(IN);
+    let package = b.installed("1.2.0", 4);
+    b.serving.says(503);
+    b.word(|w| w.allowed = false);
+    b.until("no answer: ended", |_| b.addon.running() == 0);
+    b.later(OFFLINE_KEEP.as_millis() as u64 - 60_000);
+    b.again();
+    b.looks();
+    assert!(b.status().part.installed() && b.kept(&package).exists(), "kept a while without an answer");
+    b.later(120_000);
+    b.until("no yes for too long: taken off", |s| !s.part.installed() && !b.kept(&package).exists());
+}
+
+/// Review #5: the app's end while a start is under way waits for it (a while at most), and what that start made is ended, never let
+/// run on.
+#[test]
+fn a_start_under_way_at_the_end_is_ended_with_the_app() {
+    let b = Bench::new(IN);
+    b.installed("1.2.0", 4);
+    let (go, slow) = std::sync::mpsc::channel();
+    *b.addon.slow.lock().unwrap() = Some(slow);
+    b.addon.raves();
+    b.until("ended", |_| b.addon.running() == 0);
+    b.manager.lock().rest_until = None;
+    b.until("starting again", |_| b.manager.lock().starting && b.addon.started.lock().unwrap().len() == 2);
+    let manager = b.manager.clone();
+    let ending = std::thread::spawn(move || manager.shutdown());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!ending.is_finished(), "the end waits for the start under way");
+    go.send(()).unwrap();
+    ending.join().unwrap();
+    assert!(!b.manager.lock().starting && b.manager.lock().running.is_none());
+    assert_eq!(b.addon.running(), 0, "what the start made was ended");
 }
 
 /// A newer one is offered beside the one that runs, and takes its place when the person says so; never a lower one.

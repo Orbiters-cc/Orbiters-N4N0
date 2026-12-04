@@ -190,7 +190,9 @@ fn program(ui: &mut Ui, cx: &Cx) {
     let said = format!("{} {} {newer}
 {}", tr!("Version {version}.", version = version), run_said(run), tr("Orbiters adds it to this installation for your account and keeps it up to date. It is taken off this computer if that ends."));
     let spoilt = matches!(run, Run::Not { why: Why::Files });
-    widgets::field(ui, tr("Added by Orbiters"), Some(said.trim_end()), 300.0, |ui| {
+    // The text has the whole row when there is no button beside it (review: it wrapped at half the width).
+    let buttons = if spoilt || update.is_some() { 300.0 } else { 0.0 };
+    widgets::field(ui, tr("Added by Orbiters"), Some(said.trim_end()), buttons, |ui| {
         if spoilt && Button::new(tr("Install it again")).icon(icons::ARROW_CLOCKWISE).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
             cx.ctl.bridge_command(Command::Uninstall);
         }

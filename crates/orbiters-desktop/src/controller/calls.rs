@@ -295,6 +295,8 @@ pub struct CallsRuntime {
     link: CallLink,
     contacts: Vec<CallContact>,
     contacts_read: Option<Instant>,
+    /// Orbiters said who can be called, for this identity and link (`contacts` is its answer, not a list not read yet).
+    contacts_known: bool,
     presence_sent: Option<Instant>,
     available_sent: Option<bool>,
     call: Option<Call>,
@@ -863,6 +865,7 @@ impl super::Controller {
             rt.friends_digest = 0;
             rt.contacts.clear();
             rt.contacts_read = None;
+            rt.contacts_known = false;
             rt.presence_sent = None;
             rt.available_sent = None;
             rt.friends_sent = None;
@@ -980,6 +983,7 @@ impl super::Controller {
             self.calls_publish(|rt| {
                 rt.link = link.clone();
                 rt.contacts.clear();
+                rt.contacts_known = false;
             });
             return;
         };
@@ -1615,6 +1619,7 @@ impl super::Controller {
             rt.link = CallLink::ComingSoon;
             rt.contacts.clear();
             rt.contacts_read = None;
+            rt.contacts_known = false;
             rt.available_sent = None;
             rt.presence_sent = None;
             self.calls_act(rt, acts);
@@ -1638,6 +1643,7 @@ impl super::Controller {
         }
         rt.contacts = contacts;
         rt.contacts_read = Some(Instant::now());
+        rt.contacts_known = true;
         true
     }
 
@@ -1648,6 +1654,7 @@ impl super::Controller {
             crate::state::CallsStatus {
                 link: rt.link.clone(),
                 contacts: rt.contacts.clone(),
+                contacts_known: rt.contacts_known,
                 call: rt.call.as_ref().map(|c| CallView {
                     number: c.number,
                     name: c.name.clone(),
@@ -1870,6 +1877,7 @@ mod tests {
             rt.friend_hashes = vec!["a-friend".into()];
             rt.menu_open = true;
             rt.contacts = contacts(1);
+            rt.contacts_known = true;
         }
         // B signs in (with calls).
         ctl.account_runtime.lock().unwrap().account =
@@ -1888,11 +1896,14 @@ mod tests {
             assert_eq!(rt.identity.as_ref(), Some(&b));
             assert!(rt.local_read.is_none() && rt.friend_hashes.is_empty(), "this computer's VRChat friends are read again for B");
             assert!(rt.contacts.is_empty() && !rt.menu_open);
+            // Who can be called is not known for B (Call stays as it is, never greyed on A's answer: Enzo, 2026-12-04).
+            assert!(!rt.contacts_known);
         }
         // A's late refusal leaves B's state alone; B's own data is taken.
         assert!(ctl.calls_take_contacts(&b, contacts(2)));
         assert!(!ctl.calls_access_denied("orbit-test"));
         assert_eq!(ctl.calls.lock().unwrap().contacts.len(), 2);
+        assert!(ctl.calls.lock().unwrap().contacts_known, "B's answer: known");
         ring(&ctl, "k_10");
         ctl.on_call_event("incoming", ringing("k_10"), "orbit-b");
         assert!(ctl.call_ringing_in(), "B's own ring");

@@ -4020,6 +4020,14 @@ impl Panels {
                     panel.dirty = true;
                 }
             }
+            // Call in the conversation of a friend Orbiters cannot ring (greyed out): why, for a few seconds; nothing opens.
+            Action::Page(Target::Call) if self.facts.sheet == Some(Sheet::Social) && self.facts.social.call_no.is_some() => {
+                self.facts.note = Some((tr_ctx("voice call", "Call").to_string(), self.facts.social.call_no.clone().unwrap_or_default()));
+                self.note.until = Some(Instant::now() + NOTE_FOR);
+                for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
+                    panel.dirty = true;
+                }
+            }
             Action::Page(target) => self.open_page(target, snap),
             // A previous instance's world: its page on the 3D worlds sheet (F10). Nothing is sent to VRChat: only the chips invite.
             Action::WorldInfo(group) => {

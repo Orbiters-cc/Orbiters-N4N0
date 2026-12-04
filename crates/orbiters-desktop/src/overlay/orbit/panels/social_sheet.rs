@@ -395,6 +395,10 @@ pub struct SocialFacts {
     /// The open friend can get Orbiters messages (batch 1204): what is written goes through Orbiters unless it goes with
     /// an invite.
     pub orbiters: bool,
+    /// Why the open friend cannot be called (Enzo, 2026-12-04): Orbiters answered who can get an N4N0 call and they are not
+    /// among them (nor reachable by Orbiters messages, which also says they run N4N0 signed in). Call stays in its place,
+    /// greyed out, and says this when pointed at or pressed. `None` when they can, or while that is not known.
+    pub call_no: Option<String>,
     /// A send under way to the open one.
     pub busy: bool,
     /// The last send's outcome, for the open one: sent or not, what to say.
@@ -695,6 +699,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
             f.can_request = f.friend && signed;
             f.can_invite = f.friend && signed && inside;
             f.orbiters = f.friend && orbiters_to(snap, &id);
+            f.call_no = (f.friend && call_refused(snap, &id, &name)).then(|| tr!("{name} doesn't use Orbiters - N4N0", name = name));
             f.can_write = f.friend && ((signed && (!state.with_invite || inside)) || (f.orbiters && !state.with_invite));
             f.can_dictate = f.friend && assistant;
             // A picture with an invite or a request (Enzo, 2026-12-02): VRChat carries one for VRChat Plus members; the window's
@@ -801,6 +806,13 @@ pub fn most_typed(f: &SocialFacts) -> usize {
     } else {
         MESSAGE_MOST
     }
+}
+
+/// Whether Orbiters said `name` (the friend `id`) cannot get an N4N0 call now: a real "no" only, never while calls do not
+/// know (not linked here, not asked yet), and not for a friend Orbiters messages reach (they run N4N0 signed in to Orbiters:
+/// a renamed friend whose link still has the old name is not greyed out for it).
+pub fn call_refused(snap: &Snapshot, id: &str, name: &str) -> bool {
+    snap.n4n0.calls.callable(name) == Some(false) && !orbiters_to(snap, id)
 }
 
 /// Whether `id` can get Orbiters messages now (batch 1204: both run N4N0 signed in to Orbiters).
@@ -1513,6 +1525,8 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         Look::SocialButton(which) => {
             let rect = item.rect;
             let (icon, words) = which.words();
+            // Call for a friend who cannot get an N4N0 call: greyed out as the others are, still pointed at and pressed for why.
+            let idle = idle || (which == SocialButton::Call && f.call_no.is_some());
             let lit = matches!(which, SocialButton::Conversation | SocialButton::Assistant(true) | SocialButton::Log(true, _));
             let ink = if idle { theme::alpha(look::muted(), 0.45) } else { look::label() };
             p.rect_filled(rect, look::radius(rect.height() / 2.0), if idle { look::TILE } else { fill(lit) });
@@ -2358,6 +2372,56 @@ mod tests {
         assert_eq!(typed("See you ", 't'), "t");
         assert_eq!(typed("Done. ", 'n'), "N");
         assert_eq!(typed("Done.", 'n'), "n", "no space yet: a decimal or an address");
+    }
+
+    /// Enzo, 2026-12-04: "The call button should be grayed out when the user doesn't have Orbiters N4N0 and logged in on it".
+    /// Orbiters' calls answer says who can be called; Call is greyed out in its place (nothing in the head moves), says why
+    /// when pointed at, and is as it was while that answer has not come (or calls are not linked here). A friend Orbiters
+    /// messages reach runs N4N0 signed in: never greyed out.
+    #[test]
+    fn call_is_greyed_out_in_place_for_a_friend_orbiters_cannot_ring_and_only_then() {
+        use crate::state::{CallContact, CallLink, CallsStatus};
+        let base = snap(3, 3);
+        let id = base.launcher.friends[1].id.clone();
+        let key = SocialKey::Person(share_sheet::person_key(&id));
+        let state = SocialState { open: key, ..Default::default() };
+        let with = |link: CallLink, known: bool, names: &[&str]| {
+            let mut s = base.clone();
+            let contacts = names.iter().enumerate().map(|(i, n)| CallContact { id: format!("c_{i}"), name: n.to_string() }).collect();
+            s.n4n0.calls.set(CallsStatus { link, contacts, contacts_known: known, ..Default::default() });
+            s
+        };
+        let linked = || CallLink::Linked { account: ME.into() };
+        let shown = |s: &Snapshot| Facts { can_call: true, ..of(s, &state) };
+        let call = |f: &Facts| items(f).into_iter().find(|i| i.look == Look::SocialButton(SocialButton::Call)).expect("Call stays in the head");
+        // Not known: calls not linked here, or Orbiters not asked yet: as it always was.
+        for s in [with(CallLink::SignedOut, false, &[]), with(linked(), false, &[])] {
+            let f = shown(&s);
+            assert_eq!(f.social.call_no, None);
+            assert_eq!(call(&f).action, Action::Page(Target::Call));
+        }
+        let unknown = call(&shown(&with(linked(), false, &[]))).rect;
+        // On Orbiters' list (named as VRChat shows them): as it always was.
+        let yes = shown(&with(linked(), true, &["Pixel Fox", "friend 01"]));
+        assert_eq!(yes.social.call_no, None);
+        // Not on it, or nobody: greyed out, in the same place, and why.
+        for names in [&["Pixel Fox"][..], &[]] {
+            let f = shown(&with(linked(), true, names));
+            assert_eq!(f.social.call_no.as_deref(), Some("Friend 01 doesn't use Orbiters - N4N0"));
+            let button = call(&f);
+            assert_eq!(button.rect, unknown, "nothing in the head moves");
+            assert_eq!(super::super::caption(button.action, &f), Some(("Call".to_string(), "Friend 01 doesn't use Orbiters - N4N0".to_string())));
+        }
+        // Outside the Social sheet, Call (All tools) says what it always said.
+        let elsewhere = Facts { sheet: Some(Sheet::All), ..shown(&with(linked(), true, &[])) };
+        assert_eq!(super::super::caption(Action::Page(Target::Call), &elsewhere).map(|c| c.1), Some(tr("Talk with a friend, wherever they are in VRChat.").to_string()));
+        // Orbiters messages reach them: they run N4N0 signed in, so Call is not greyed out for them (a renamed friend).
+        let mut s = with(linked(), true, &["Pixel Fox"]);
+        let mut social = (*s.social).clone();
+        social.orbiters.open = true;
+        social.orbiters.reachable.insert(id.clone());
+        s.social.set(social);
+        assert_eq!(shown(&s).social.call_no, None);
     }
 
     #[test]

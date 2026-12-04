@@ -14,6 +14,6 @@
   "Nothing yet with {name}. What you write goes through Orbiters, end-to-end encrypted.": "Nada ainda com {name}. O que você escreve passa pelo Orbiters, criptografado de ponta a ponta.",
   "Goes through Orbiters to their N4N0, end-to-end encrypted. Text only.": "Passa pelo Orbiters até o N4N0 da pessoa, criptografado de ponta a ponta. Só texto.",
   "{name} has N4N0 too: messages go through Orbiters, end-to-end encrypted.": "{name} também tem o N4N0: as mensagens passam pelo Orbiters, criptografadas de ponta a ponta.",
-  "{name} can't get Orbiters messages yet: messages go through VRChat.": "{name} ainda não pode receber mensagens do Orbiters: as mensagens passam pelo VRChat.",
+  "{name} can't get Orbiters messages yet: messages go through VRChat.": "{name} ainda não tem mensagens do Orbiters: vão pelo VRChat.",
   "Discard": "Descartar"
 }

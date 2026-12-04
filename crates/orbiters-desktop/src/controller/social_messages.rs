@@ -107,7 +107,8 @@ pub struct Refusal {
     pub code: Option<String>,
     /// Orbiters' words, in the language asked for (empty when it gave none).
     pub message: String,
-    pub body: Value,
+    /// (Boxed: a refusal travels in every `Result` of the protocol.)
+    pub body: Box<Value>,
 }
 
 impl Refusal {
@@ -166,7 +167,7 @@ fn digest(ids: &BTreeSet<String>) -> u64 {
 // ---- Orbiters' routes --------------------------------------------------------------------------------------------------
 
 fn answer(response: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, Refusal> {
-    let response = response.map_err(|e| Refusal { message: String::new(), body: json!({ "transport": e.to_string() }), ..Refusal::default() })?;
+    let response = response.map_err(|e| Refusal { message: String::new(), body: Box::new(json!({ "transport": e.to_string() })), ..Refusal::default() })?;
     let status = response.status().as_u16();
     let text = response.into_body().with_config().limit(4 * 1024 * 1024).read_to_string().unwrap_or_default();
     let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -174,7 +175,7 @@ fn answer(response: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Re
         return Ok(body);
     }
     let said = |k: &str| body.get(k).and_then(Value::as_str).map(str::to_string);
-    Err(Refusal { status, code: said("code"), message: said("message").or_else(|| said("error")).unwrap_or_default(), body })
+    Err(Refusal { status, code: said("code"), message: said("message").or_else(|| said("error")).unwrap_or_default(), body: Box::new(body) })
 }
 
 fn get(api: &Api, token: &str, path: &str) -> Result<Value, Refusal> {
@@ -244,7 +245,7 @@ pub fn send(api: &Api, token: &str, keys: &Keys, plain: &Plain, devices: &[Devic
     for attempt in 0..2 {
         let mut sealed = Vec::new();
         for d in &devices {
-            let b = seal::seal(&d.key, plain).map_err(|e| Refusal { message: String::new(), body: json!({ "seal": e.to_string() }), status: 400, code: Some("bad_request".into()) })?;
+            let b = seal::seal(&d.key, plain).map_err(|e| Refusal { message: String::new(), body: Box::new(json!({ "seal": e.to_string() })), status: 400, code: Some("bad_request".into()) })?;
             sealed.push(json!({ "device": d.device, "box": b }));
         }
         let body = json!({ "device": keys.device, "op": plain.op, "to": plain.to, "sealed": sealed });
@@ -364,9 +365,7 @@ impl super::Controller {
     fn messages_rests(&self) -> Option<Duration> {
         let rt = self.social_messages.locked();
         // Signed out: nothing until the account changes (the rest watches it).
-        if rt.identity.is_none() {
-            return None;
-        }
+        rt.identity.as_ref()?;
         let mut due = Some(rt.gate_due.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now())));
         if rt.open == Some(true) {
             due = sooner(due, Some(rt.report_due.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()))));

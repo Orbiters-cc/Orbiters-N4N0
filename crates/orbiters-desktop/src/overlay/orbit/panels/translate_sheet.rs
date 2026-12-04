@@ -95,7 +95,7 @@ pub(super) fn translate_items(facts: &Facts) -> Vec<Item> {
             ROW_WHERE,
             vec![
                 (TranslatePick::Show(TranslateShow::World), icons::GLOBE, tr("In the world"), f.show == TranslateShow::World),
-                (TranslatePick::Show(TranslateShow::Hand), icons::FRAME_CORNERS, tr("Hand-held frame"), f.show == TranslateShow::Hand),
+                (TranslatePick::Show(TranslateShow::Hand), icons::DEVICE_MOBILE, tr("Held screen"), f.show == TranslateShow::Hand),
             ],
         );
     }
@@ -227,7 +227,7 @@ pub(super) fn translate_caption(action: Action, desktop: bool) -> Option<(String
         Action::Set(Pick::Translate(TranslatePick::Camera(false))) => (tr("Stop translating"), tr("The camera goes back to being only a camera.")),
         Action::Set(Pick::Translate(TranslatePick::Show(TranslateShow::World))) => (tr("In the world"), tr("Every text in view is read, its translation laid over it where it is.")),
         Action::Set(Pick::Translate(TranslatePick::Show(TranslateShow::Hand))) => {
-            (tr("Hand-held frame"), tr("A frame in your free hand: aim it at a sign and hold it still. Only what you see through it is translated."))
+            (tr("Held screen"), tr("A screen in front of you: aim it at a sign and hold it still, and its picture shows the translations over the text. Point at it and hold grip to move it."))
         }
         _ => return None,
     };
@@ -293,7 +293,7 @@ mod tests {
         f.status.world = crate::state::WorldFollow::Eyes;
         assert!(world_words(&f).is_some_and(|w| w.contains("eyes anchor")));
         f.status.state = TranslateState::Aim { camera: false };
-        assert!(status_words(&f).contains("frame"));
+        assert!(status_words(&f).contains("screen"));
         f.enabled = false;
         assert!(status_words(&f).starts_with("Off"));
         assert_eq!(world_words(&f), None, "nothing to follow while off");
@@ -358,7 +358,7 @@ mod tests {
         assert_eq!(stage(&f).0, "On: paused");
         // Round 10: through a pane, on and waiting for it to be held still on text.
         f.status.state = TranslateState::Aim { camera: false };
-        assert_eq!((stage(&f).0, stage(&f).2), ("On: through the frame".into(), OnTone::On));
+        assert_eq!((stage(&f).0, stage(&f).2), ("On: on the held screen".into(), OnTone::On));
         f.status.state = TranslateState::Aim { camera: true };
         assert!(stage(&f).1.contains("VRChat's camera"));
     }

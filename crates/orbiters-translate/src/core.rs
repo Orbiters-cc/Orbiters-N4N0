@@ -297,6 +297,20 @@ impl Core {
         self.warm
     }
 
+    /// Every line followed forgotten, their translations kept (batch 1205): what is read changed kind (the view in VR, a flat picture: VRChat's
+    /// camera's, the held screen's) and no place of one means anything in the other. `snap`: the new kind is a flat picture, places exact
+    /// ([`Tracker::snap`]). Lines go on being numbered from the last.
+    pub fn forget_lines(&mut self, snap: bool) {
+        self.tracker.tracks.clear();
+        self.tracker.head_locked.clear();
+        self.tracker.snap = snap;
+        self.shown.clear();
+        self.painted.clear();
+        self.born.clear();
+        self.ever_shown.clear();
+        self.read_at = None;
+    }
+
     pub fn set_reader(&mut self, reader: Reader) {
         if reader != self.reader {
             self.reader = reader;

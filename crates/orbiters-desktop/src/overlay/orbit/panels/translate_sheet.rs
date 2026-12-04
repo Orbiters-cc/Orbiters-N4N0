@@ -234,6 +234,9 @@ pub fn on_button(f: &TranslateFacts) -> OnButton {
         }
         TranslateState::Waking => busy(tr("Waking the translator…").to_string(), tr("The AI app is loading its model: its first answer takes longer.").to_string()),
         TranslateState::Paused => on(mark("On: paused"), Some(tr("While a menu covers the view.").to_string())),
+        // Through a pane (batch 1130 M round 10): on, waiting for it to be aimed and held still.
+        TranslateState::Aim { camera: false } => on(mark("On: through the frame"), Some(tr("Aim the frame in your free hand at text and hold it still.").to_string())),
+        TranslateState::Aim { camera: true } => on(mark("On: by VRChat's camera"), Some(tr("Hold VRChat's camera still on the text: what its picture shows is translated on it.").to_string())),
         TranslateState::NeedsAgreement => problem(mark("Waiting for you"), tr("Agree below to translate with Orbiters, or choose This computer.").to_string()),
         TranslateState::NeedsAddress => problem(mark("No AI server address"), tr("Type it in Orbiters' Settings, Translation, or choose This computer.").to_string()),
         TranslateState::NoLocalTranslator => problem(mark("No translator on this computer"), tr("Start LM Studio or Ollama with a model, or choose Orbiters.").to_string()),
@@ -634,6 +637,11 @@ mod tests {
         assert_eq!(stage(&f).1, "First found: “Bienvenue au club”");
         f.status.state = TranslateState::Paused;
         assert_eq!(stage(&f).0, "On: paused");
+        // Round 10: through a pane, on and waiting for it to be held still on text.
+        f.status.state = TranslateState::Aim { camera: false };
+        assert_eq!((stage(&f).0, stage(&f).2), ("On: through the frame".into(), OnTone::On));
+        f.status.state = TranslateState::Aim { camera: true };
+        assert!(stage(&f).1.contains("VRChat's camera"));
     }
 
     /// Batch 1203: the model's memory line reads the process that holds it from the footprint's rows (a fake sampler here):

@@ -58,7 +58,7 @@ pub fn run(_args: &[String]) -> anyhow::Result<()> {
         orbiters_core::log_warn!("the login item: {e:#}", e = e);
     }
     {
-        use crate::bridge::clients::{ClaudeCli, CodexCli};
+        use orbiters_addon::front_door::clients::{ClaudeCli, CodexCli};
         let (claude, codex) = (ClaudeCli { config_dir: None }, CodexCli { home: None });
         for line in crate::uninstall_cleanup::clean(&[&claude, &codex]) {
             orbiters_core::log_info!("{line}", line = line.text());

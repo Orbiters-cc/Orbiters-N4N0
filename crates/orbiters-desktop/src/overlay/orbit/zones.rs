@@ -182,7 +182,7 @@ pub enum Zone {
     /// goes and what it earned. Never on the camera's picture or its buttons.
     CameraShare,
     /// The same on a screen, as a column at the panel's right: under the panel is VRChat's row of buttons, the caption
-    /// and the window's foot (no room at 720 tall), and where the bridge clicks.
+    /// and the window's foot (no room at 720 tall), and where the add-on clicks.
     CameraShareDesk,
     /// "Share to …" in a headset: the friends to choose, over the camera's top edge where a code's page goes (never both).
     CameraChooser,
@@ -1022,7 +1022,7 @@ mod tests {
     }
 
     /// Enzo, 2026-11-15 (L-desk-camera): on the desktop the camera's tools are a column at the left of VRChat's camera panel, about its height, where he drew it. Nothing
-    /// of it lies on the panel's picture or on VRChat's buttons under it, nor where the bridge clicks (the Quick Menu's camera icon and its Stream Camera tile), at
+    /// of it lies on the panel's picture or on VRChat's buttons under it, nor where the add-on clicks (the Quick Menu's camera icon and its Stream Camera tile), at
     /// the sizes the panel was measured at and at a window just wide enough.
     #[test]
     fn on_the_desktop_the_camera_s_column_is_left_of_its_panel_and_clear_of_vrchat_s_parts() {
@@ -1050,10 +1050,10 @@ mod tests {
                 assert!(!p.rect.intersects(buttons), "{client:?}: {:?} on VRChat's buttons", p.zone);
                 assert!((p.logical() - p.zone.units().size()).length() < 2.5, "{client:?}: {:?} is drawn at the headset's own size in units", p.zone);
             }
-            // The bridge's clicks, on the Quick Menu (the camera column is not up then, but nothing of it may ever be there).
+            // The add-on's clicks, on the Quick Menu (the camera column is not up then, but nothing of it may ever be there).
             let (sx, sy) = (client.x / 1280.0, client.y / 720.0);
             for click in [pos2(640.0 * sx, 620.0 * sy), pos2(597.0 * sx, 345.0 * sy)] {
-                assert!(!placed.iter().any(|p| !p.zone.passes_clicks() && p.rect.contains(click)), "{client:?}: something of ours where the bridge clicks {click:?}");
+                assert!(!placed.iter().any(|p| !p.zone.passes_clicks() && p.rect.contains(click)), "{client:?}: something of ours where the add-on clicks {click:?}");
             }
             // One column at its left with a real gap, from its top, in order, about its height, its tiles about as tall as VRChat's buttons.
             for zone in column {

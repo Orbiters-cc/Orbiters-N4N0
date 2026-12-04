@@ -1,0 +1,574 @@
+{
+ "note": "`files`: the bytes of one file as they came (`refused`: why the attempt is refused; its bytes are thrown away and a new attempt starts at 0, except that 'incomplete' may be resumed with Range and If-Range). `unpacked`: what the archive of `manifest` unpacked to. `acceptance`: what only the app's own tests can show.",
+ "file": {
+  "size": 18,
+  "sha256": "e2833f33df29d5ccffd3a3431101e845b27f831d976d5dfba8f06c25a0a3bee5"
+ },
+ "files": [
+  {
+   "name": "whole",
+   "parts": [
+    {
+     "status": 200,
+     "bytes": "the program itself"
+    }
+   ],
+   "refused": null
+  },
+  {
+   "name": "resumed",
+   "parts": [
+    {
+     "status": 200,
+     "bytes": "the p"
+    },
+    {
+     "status": 206,
+     "from": 5,
+     "contentRange": "bytes 5-17/18",
+     "bytes": "rogram itself"
+    }
+   ],
+   "refused": null
+  },
+  {
+   "name": "the right size, other bytes",
+   "parts": [
+    {
+     "status": 200,
+     "bytes": "THE PROGRAM ITSELF"
+    }
+   ],
+   "refused": "not the bytes the manifest names"
+  },
+  {
+   "name": "cut short",
+   "parts": [
+    {
+     "status": 200,
+     "bytes": "the p"
+    }
+   ],
+   "refused": "incomplete"
+  },
+  {
+   "name": "cut short again when resumed",
+   "parts": [
+    {
+     "status": 200,
+     "bytes": "the p"
+    },
+    {
+     "status": 206,
+     "from": 5,
+     "contentRange": "bytes 5-17/18",
+     "bytes": "rog"
+    }
+   ],
+   "refused": "incomplete"
+  },
+  {
+   "name": "longer than signed",
+   "parts": [
+    {
+     "status": 200,
+     "bytes": "the program itself!"
+    }
+   ],
+   "refused": "more bytes than the manifest says"
+  },
+  {
+   "name": "another first byte",
+   "parts": [
+    {
+     "status": 200,
+     "bytes": "the p"
+    },
+    {
+     "status": 206,
+     "from": 5,
+     "contentRange": "bytes 4-17/18",
+     "bytes": "rogram itself"
+    }
+   ],
+   "refused": "a wrong Content-Range"
+  },
+  {
+   "name": "another total",
+   "parts": [
+    {
+     "status": 200,
+     "bytes": "the p"
+    },
+    {
+     "status": 206,
+     "from": 5,
+     "contentRange": "bytes 5-17/19",
+     "bytes": "rogram itself"
+    }
+   ],
+   "refused": "a wrong Content-Range"
+  },
+  {
+   "name": "another last byte",
+   "parts": [
+    {
+     "status": 200,
+     "bytes": "the p"
+    },
+    {
+     "status": 206,
+     "from": 5,
+     "contentRange": "bytes 5-18/18",
+     "bytes": "rogram itself"
+    }
+   ],
+   "refused": "a wrong Content-Range"
+  },
+  {
+   "name": "no Content-Range",
+   "parts": [
+    {
+     "status": 200,
+     "bytes": "the p"
+    },
+    {
+     "status": 206,
+     "from": 5,
+     "bytes": "rogram itself"
+    }
+   ],
+   "refused": "a wrong Content-Range"
+  },
+  {
+   "name": "the whole file in place of the part that was asked for",
+   "parts": [
+    {
+     "status": 200,
+     "bytes": "the p"
+    },
+    {
+     "status": 200,
+     "from": 5,
+     "bytes": "the program itself"
+    }
+   ],
+   "refused": "not the part that was asked for"
+  },
+  {
+   "name": "resumed over bytes that went bad",
+   "parts": [
+    {
+     "status": 200,
+     "bytes": "THE P"
+    },
+    {
+     "status": 206,
+     "from": 5,
+     "contentRange": "bytes 5-17/18",
+     "bytes": "rogram itself"
+    }
+   ],
+   "refused": "not the bytes the manifest names"
+  },
+  {
+   "name": "a refusal",
+   "parts": [
+    {
+     "status": 404,
+     "bytes": ""
+    }
+   ],
+   "refused": "not the file"
+  },
+  {
+   "name": "an encoded body",
+   "parts": [
+    {
+     "status": 200,
+     "encoding": "gzip",
+     "bytes": "the program itself"
+    }
+   ],
+   "refused": "an encoded body"
+  }
+ ],
+ "manifest": {
+  "schema": 1,
+  "purpose": "n4n0-bridge-addon-manifest",
+  "product": "n4n0-bridge-addon",
+  "environment": "dev",
+  "platform": "macos-arm64",
+  "version": "1.3.0",
+  "sequence": 5,
+  "released": "2026-11-23T10:00:00Z",
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "hostProtocol": {
+   "min": 1,
+   "max": 2
+  },
+  "files": [
+   {
+    "name": "Orbiters-Bridge.zip",
+    "role": "archive",
+    "size": 3,
+    "sha256": "4a70fe9aa6436e02c2dea340fbd1e352e4ef2d8ce6ca52ad25d4b95471fc8bf2"
+   },
+   {
+    "name": "THIRD-PARTY.txt",
+    "role": "notices",
+    "size": 23,
+    "sha256": "dfef55dcf65e08129081d88285db99c116a56a0eba0fbe961c9b427caa8394d6"
+   }
+  ],
+  "inventory": [
+   {
+    "path": "Orbiters Bridge.app/Contents/MacOS/orbiters-bridge",
+    "size": 5,
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   }
+  ],
+  "entry": "Orbiters Bridge.app/Contents/MacOS/orbiters-bridge",
+  "mac": {
+   "bundle": "Orbiters Bridge.app",
+   "executable": "orbiters-bridge",
+   "designatedRequirement": "identifier \"cc.orbiters.n4n0.bridge\" and anchor apple generic",
+   "bundleId": "cc.orbiters.n4n0.bridge",
+   "teamId": "ABCDE12345",
+   "notarizationId": "0f6e1b2a-1111-4222-8333-444455556666",
+   "stapled": true,
+   "verified": "2026-11-23T09:59:00Z"
+  }
+ },
+ "unpacked": [
+  {
+   "name": "what the manifest names",
+   "entries": [
+    {
+     "path": "Orbiters Bridge.app/Contents/MacOS/orbiters-bridge",
+     "type": "file",
+     "size": 5,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   ],
+   "mac": {
+    "teamId": "ABCDE12345",
+    "bundleId": "cc.orbiters.n4n0.bridge",
+    "executable": "orbiters-bridge",
+    "meetsDesignatedRequirement": true,
+    "notarized": true
+   },
+   "refused": null
+  },
+  {
+   "name": "a symbolic link",
+   "entries": [
+    {
+     "path": "Orbiters Bridge.app/Contents/MacOS/orbiters-bridge",
+     "type": "symlink",
+     "size": 5,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   ],
+   "mac": {
+    "teamId": "ABCDE12345",
+    "bundleId": "cc.orbiters.n4n0.bridge",
+    "executable": "orbiters-bridge",
+    "meetsDesignatedRequirement": true,
+    "notarized": true
+   },
+   "refused": "a link or special file"
+  },
+  {
+   "name": "a junction or other reparse point",
+   "entries": [
+    {
+     "path": "Orbiters Bridge.app/Contents/MacOS/orbiters-bridge",
+     "type": "reparse",
+     "size": 5,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   ],
+   "mac": {
+    "teamId": "ABCDE12345",
+    "bundleId": "cc.orbiters.n4n0.bridge",
+    "executable": "orbiters-bridge",
+    "meetsDesignatedRequirement": true,
+    "notarized": true
+   },
+   "refused": "a link or special file"
+  },
+  {
+   "name": "a hard link",
+   "entries": [
+    {
+     "path": "Orbiters Bridge.app/Contents/MacOS/orbiters-bridge",
+     "type": "file",
+     "size": 5,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "links": 2
+    }
+   ],
+   "mac": {
+    "teamId": "ABCDE12345",
+    "bundleId": "cc.orbiters.n4n0.bridge",
+    "executable": "orbiters-bridge",
+    "meetsDesignatedRequirement": true,
+    "notarized": true
+   },
+   "refused": "a link or special file"
+  },
+  {
+   "name": "a device",
+   "entries": [
+    {
+     "path": "Orbiters Bridge.app/Contents/MacOS/orbiters-bridge",
+     "type": "device",
+     "size": 5,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   ],
+   "mac": {
+    "teamId": "ABCDE12345",
+    "bundleId": "cc.orbiters.n4n0.bridge",
+    "executable": "orbiters-bridge",
+    "meetsDesignatedRequirement": true,
+    "notarized": true
+   },
+   "refused": "a link or special file"
+  },
+  {
+   "name": "a path that escapes",
+   "entries": [
+    {
+     "path": "Orbiters Bridge.app/Contents/MacOS/orbiters-bridge",
+     "type": "file",
+     "size": 5,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+     "path": "../x",
+     "type": "file",
+     "size": 5,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   ],
+   "mac": {
+    "teamId": "ABCDE12345",
+    "bundleId": "cc.orbiters.n4n0.bridge",
+    "executable": "orbiters-bridge",
+    "meetsDesignatedRequirement": true,
+    "notarized": true
+   },
+   "refused": "an unsafe path"
+  },
+  {
+   "name": "a path under another case",
+   "entries": [
+    {
+     "path": "Orbiters Bridge.app/Contents/MacOS/orbiters-bridge",
+     "type": "file",
+     "size": 5,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+     "path": "ORBITERS BRIDGE.APP/CONTENTS/MACOS/ORBITERS-BRIDGE",
+     "type": "file",
+     "size": 5,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   ],
+   "mac": {
+    "teamId": "ABCDE12345",
+    "bundleId": "cc.orbiters.n4n0.bridge",
+    "executable": "orbiters-bridge",
+    "meetsDesignatedRequirement": true,
+    "notarized": true
+   },
+   "refused": "two files under one name"
+  },
+  {
+   "name": "a file that is not named",
+   "entries": [
+    {
+     "path": "Orbiters Bridge.app/Contents/MacOS/orbiters-bridge",
+     "type": "file",
+     "size": 5,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+     "path": "Orbiters Bridge.app/Contents/extra",
+     "type": "file",
+     "size": 5,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   ],
+   "mac": {
+    "teamId": "ABCDE12345",
+    "bundleId": "cc.orbiters.n4n0.bridge",
+    "executable": "orbiters-bridge",
+    "meetsDesignatedRequirement": true,
+    "notarized": true
+   },
+   "refused": "a file the manifest does not name"
+  },
+  {
+   "name": "a file that was replaced (also checked at each launch)",
+   "entries": [
+    {
+     "path": "Orbiters Bridge.app/Contents/MacOS/orbiters-bridge",
+     "type": "file",
+     "size": 5,
+     "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    }
+   ],
+   "mac": {
+    "teamId": "ABCDE12345",
+    "bundleId": "cc.orbiters.n4n0.bridge",
+    "executable": "orbiters-bridge",
+    "meetsDesignatedRequirement": true,
+    "notarized": true
+   },
+   "refused": "not the file the manifest names"
+  },
+  {
+   "name": "a missing file",
+   "entries": [],
+   "mac": {
+    "teamId": "ABCDE12345",
+    "bundleId": "cc.orbiters.n4n0.bridge",
+    "executable": "orbiters-bridge",
+    "meetsDesignatedRequirement": true,
+    "notarized": true
+   },
+   "refused": "a file is missing"
+  },
+  {
+   "name": "another team's bundle",
+   "entries": [
+    {
+     "path": "Orbiters Bridge.app/Contents/MacOS/orbiters-bridge",
+     "type": "file",
+     "size": 5,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   ],
+   "mac": {
+    "teamId": "ZZZZZ99999",
+    "bundleId": "cc.orbiters.n4n0.bridge",
+    "executable": "orbiters-bridge",
+    "meetsDesignatedRequirement": true,
+    "notarized": true
+   },
+   "refused": "not the signed bundle"
+  },
+  {
+   "name": "another bundle id",
+   "entries": [
+    {
+     "path": "Orbiters Bridge.app/Contents/MacOS/orbiters-bridge",
+     "type": "file",
+     "size": 5,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   ],
+   "mac": {
+    "teamId": "ABCDE12345",
+    "bundleId": "com.example.other",
+    "executable": "orbiters-bridge",
+    "meetsDesignatedRequirement": true,
+    "notarized": true
+   },
+   "refused": "not the signed bundle"
+  },
+  {
+   "name": "another CFBundleExecutable",
+   "entries": [
+    {
+     "path": "Orbiters Bridge.app/Contents/MacOS/orbiters-bridge",
+     "type": "file",
+     "size": 5,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   ],
+   "mac": {
+    "teamId": "ABCDE12345",
+    "bundleId": "cc.orbiters.n4n0.bridge",
+    "executable": "helper",
+    "meetsDesignatedRequirement": true,
+    "notarized": true
+   },
+   "refused": "not the signed bundle"
+  },
+  {
+   "name": "a bundle that does not meet the designated requirement",
+   "entries": [
+    {
+     "path": "Orbiters Bridge.app/Contents/MacOS/orbiters-bridge",
+     "type": "file",
+     "size": 5,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   ],
+   "mac": {
+    "teamId": "ABCDE12345",
+    "bundleId": "cc.orbiters.n4n0.bridge",
+    "executable": "orbiters-bridge",
+    "meetsDesignatedRequirement": false,
+    "notarized": true
+   },
+   "refused": "not the signed bundle"
+  },
+  {
+   "name": "a bundle that is not notarized",
+   "entries": [
+    {
+     "path": "Orbiters Bridge.app/Contents/MacOS/orbiters-bridge",
+     "type": "file",
+     "size": 5,
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+   ],
+   "mac": {
+    "teamId": "ABCDE12345",
+    "bundleId": "cc.orbiters.n4n0.bridge",
+    "executable": "orbiters-bridge",
+    "meetsDesignatedRequirement": true,
+    "notarized": false
+   },
+   "refused": "not notarized"
+  }
+ ],
+ "acceptance": [
+  {
+   "name": "The verified file stays the started one",
+   "given": "the installed executable is replaced between its verification and the creation of its process",
+   "expect": "the replaced file is never started: the verified file is held (no write or delete shared; on a Mac started from a path whose folder only the app writes) from verification until the process exists, and the process's image is the held file"
+  },
+  {
+   "name": "An installation replaced while the add-on runs",
+   "given": "files of the installation are replaced during a run",
+   "expect": "they are found at the next launch and repaired; the running one is stopped by its next check only if its package is not allowed any more"
+  },
+  {
+   "name": "No library from elsewhere",
+   "given": "a library with a needed name lies in the working folder, the PATH and the user's folder",
+   "expect": "it is not loaded: the process starts with the system folder and its own folder only (SetDefaultDllDirectories; on a Mac hardened runtime with library validation)"
+  },
+  {
+   "name": "The host channel is the child's alone",
+   "given": "another process of the same person looks for the channel",
+   "expect": "there is none to open: it is an inherited, anonymous handle, named nowhere, closed in the parent after the child started"
+  },
+  {
+   "name": "The Mac bundle is verified by the system",
+   "given": "the bundle is changed, re-signed ad hoc, signed by another team, or its ticket taken away",
+   "expect": "it is not started: the static code is checked against designatedRequirement with all nested code, strictly, and the notarization asked of the system"
+  },
+  {
+   "name": "Signing out while a download runs",
+   "given": "the person signs out, changes the account or the environment during a check, a download, an installation or a start",
+   "expect": "it is cancelled before its next write, nothing of it is started, what is left of it on the disk is removed or never used, and nothing of it is remembered as accepted: the acceptance and the installed package are written once, as a whole, after the whole installation was verified in the same session"
+  }
+ ]
+}

@@ -117,6 +117,20 @@ pub fn program(tools: &Path) -> Option<PathBuf> {
         .map(|(_, program)| program)
 }
 
+/// The version of the obelisk-cli at `program`, from its release folder's name (`obelisk-cli-<version>-arm64`).
+pub fn program_version(program: &Path) -> Option<String> {
+    program.parent()?.file_name()?.to_str()?.strip_prefix("obelisk-cli-")?.strip_suffix("-arm64").map(str::to_owned)
+}
+
+/// No frame presented for this long (seconds) after the engine's graphics server dropped the game: the loss is confirmed.
+pub const PICTURE_LOST_AFTER: f64 = 10.0;
+
+/// Whether obelisk-cli `version` is `least` or later.
+pub fn version_at_least(version: &str, least: (u32, u32, u32)) -> bool {
+    let parts: Vec<u32> = version.split('.').map(|p| p.parse().ok()).collect::<Option<_>>().unwrap_or_default();
+    parts.len() >= 3 && (parts[0], parts[1], parts[2]) >= least
+}
+
 /// The folders one receipt file (`steam-installations-<steam id>.json`: an array of installations, each with Steam's
 /// `appId` and its `directory`) says VRChat is installed in. A text that is not such a file gives none.
 pub fn vrchat_directories(receipts: &str) -> Vec<PathBuf> {
@@ -259,7 +273,7 @@ pub const NO_FRAMES_FOR: std::time::Duration = std::time::Duration::from_secs(60
 /// A game that ends this soon after it started did not start for the person (the engine, or VRChat in it, crashed).
 pub const EARLY_END: std::time::Duration = std::time::Duration::from_secs(150);
 /// How long VRChat is not started again after a start that ended early: one within about 80 s of an early end is what makes
-/// Easy Anti-Cheat fail (AGENTS.md, the VR sandbox's rules), whoever starts it (Home's Play or the bridge).
+/// Easy Anti-Cheat fail (AGENTS.md, the VR sandbox's rules), whoever starts it (Home's Play or the add-on).
 pub const AFTER_EARLY_END: std::time::Duration = std::time::Duration::from_secs(80);
 
 /// Reads a session record; anything else gives none.
@@ -775,7 +789,7 @@ pub fn game_arguments(desktop: Vec<String>) -> Vec<String> {
 
 /// The render scale of Home's Play on a Mac when the person chose none: 45 % per side, a fifth of the pixels the Mac
 /// draws (the owner's choice, 2026-11-23: about 39 frames a second in VRChat Home on an M3 Air, 31 at 58 %, 19 at 100 %). The
-/// bridge's own starts take none (`render_percent`).
+/// add-on's own starts take none (`render_percent`).
 pub const DEFAULT_RENDER_PERCENT: u32 = 45;
 /// The default of before (0.3.9-dev.30 to dev.44), which the settings saved as any other value: one of those saved then is
 /// [`DEFAULT_RENDER_PERCENT`], once (`settings::migrated`).
@@ -1223,6 +1237,14 @@ mod tests {
         assert_eq!(game_arguments(args(&["--no-vr"])), args(&whole));
     }
 
+    #[test]
+    fn the_program_s_version_is_its_folder_s() {
+        assert_eq!(program_version(Path::new("/T/obelisk-cli/obelisk-cli-0.1.5-arm64/obelisk-cli")).as_deref(), Some("0.1.5"));
+        assert_eq!(program_version(Path::new("/T/obelisk-cli/other/obelisk-cli")), None);
+        assert!(version_at_least("0.1.5", (0, 1, 3)) && version_at_least("0.2.0", (0, 1, 3)));
+        assert!(!version_at_least("0.1.1", (0, 1, 3)) && !version_at_least("x", (0, 1, 3)) && !version_at_least("0.1.x", (0, 1, 3)));
+    }
+
     /// One profile at a time on a Mac: VRChat gets exactly `--profile=N` for one that is not the default, nothing for the
     /// default, before the link; none of the PC's options with it.
     #[test]
@@ -1253,5 +1275,4 @@ mod tests {
         assert_eq!(presents_last(log), Some(60));
         assert_eq!(presents_said(log), Some(9000));
     }
-
 }

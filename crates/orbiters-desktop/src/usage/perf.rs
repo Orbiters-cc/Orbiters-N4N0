@@ -294,7 +294,7 @@ fn hardware(cores: u32) -> Hardware {
 #[derive(Default)]
 pub struct Windows {
     open: Vec<Sample>,
-    /// The bridge drove VRChat or the app at some point of the open window.
+    /// The add-on drove VRChat or the app at some point of the open window.
     agent: bool,
 }
 
@@ -362,7 +362,7 @@ impl Windows {
     }
 }
 
-/// The VRChat bridge (an AI agent) drives VRChat or the app now.
+/// The add-on (an AI agent) drives VRChat or the app now.
 pub fn agent_driving(snap: &crate::state::Snapshot) -> bool {
     let b = &snap.bridge;
     b.acting || !b.driven.is_empty() || b.client.as_ref().is_some_and(|c| c.connected)

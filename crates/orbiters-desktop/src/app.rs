@@ -510,6 +510,13 @@ impl App {
         // "No 3D picture of this world yet" (REQUEST13), over both when they are up, each card 12 above the one under it.
         let shared_up = snap.shared_view.offer.as_ref().is_some_and(|o| o.until_ms > crate::wake_offer::now_ms());
         let lift = if talk_up { crate::wake_offer::HEIGHT + 12.0 } else { 0.0 } + if shared_up { crate::shared_view_ui::HEIGHT + 12.0 } else { 0.0 };
+        let lift = {
+            let (height, look) = crate::addon_ask::window(&ctx, &self.ctl, &snap.addon_consent, lift);
+            if look {
+                self.open_settings("vrchat.bridge", anim::time(&ctx));
+            }
+            lift + height
+        };
         crate::world_notice::window(&ctx, &self.ctl, snap.explorer.notice.as_ref(), lift);
         // The avatar gun's question or notice (`crate::avatar_gun_ui`), over all of them.
         let notice_up = snap.explorer.notice.as_ref().filter(|n| n.up(crate::controller::explorer::now_ms()));

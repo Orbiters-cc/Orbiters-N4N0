@@ -576,8 +576,8 @@ pub fn arguments_on(mode: LaunchMode, settings: &LaunchSettings, window: Vec<Str
     out
 }
 
-/// The highest profile VRChat's main start is made on, whoever makes it: Home's choice, its arguments and the bridge's main
-/// session (a person keeps a few accounts). The bridge's side sessions have a range of their own (to 99: their OSC ports).
+/// The highest profile VRChat's main start is made on, whoever makes it: Home's choice, its arguments and the add-on's main
+/// session (a person keeps a few accounts). Its side sessions have a range of their own (to 99: their OSC ports).
 pub const PROFILE_MAX: u32 = 15;
 
 /// `profile` as one the main start is made on: none other is turned into another one, whose account it is not.

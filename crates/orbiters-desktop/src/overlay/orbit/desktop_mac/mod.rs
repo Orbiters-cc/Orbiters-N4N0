@@ -288,7 +288,7 @@ impl Windows {
             Layer::With(id) if self.looked.is_none_or(|t| now.duration_since(t) >= ORDER_EVERY) => {
                 self.looked = Some(now);
                 let ours: Vec<u32> = self.shown().iter().filter_map(|w| u32::try_from(w.number()).ok()).collect();
-                crate::bridge::mac::on_screen().is_some_and(|list| !panel::holds(&list.iter().map(|w| (w.id, w.layer)).collect::<Vec<_>>(), id, &ours))
+                orbiters_core::mac_windows::on_screen().is_some_and(|list| !panel::holds(&list.iter().map(|w| (w.id, w.layer)).collect::<Vec<_>>(), id, &ours))
             }
             _ => false,
         };
@@ -739,7 +739,7 @@ impl Desk {
         let allowed_every = if keys.menu.is_some() { ALLOWED_AT_A_KEY } else { ALLOWED_EVERY };
         if front && self.allowed.1.is_none_or(|t| now.duration_since(t) >= allowed_every) {
             let was = self.allowed.0;
-            self.allowed = (!self.refused && crate::bridge::mac::screen_recording() != Some(false), Some(now));
+            self.allowed = (!self.refused && orbiters_core::mac_windows::screen_recording() != Some(false), Some(now));
             if was != self.allowed.0 {
                 super::super::vr_log::line(&format!("desk: Screen Recording allowed {}", self.allowed.0)); // i18n: not shown (a log's line)
             }

@@ -2490,12 +2490,24 @@ impl Controller {
         let generation = self.vrchat_login.lock().unwrap().generation;
         self.finish_vrchat(generation, &(api.url(""), token), &stamp, result, None);
     }
+    /// Another VRChat account is the one signed in, as far as what is shown goes.
+    pub(super) fn test_vrchat_user(&self, id: &str) {
+        self.update(|s| s.vrchat_login.user = Some(User { id: id.into(), ..Default::default() }));
+    }
     pub(crate) fn test_vrchat(&self, replies: Vec<(u16, serde_json::Value)>) -> (Arc<ClientLock>, Arc<Mutex<Vec<(String, String)>>>) {
         self.test_vrchat_as("usr_test", replies)
     }
     /// [`Self::test_vrchat`] signed in as `user`.
     pub(super) fn test_vrchat_as(&self, user: &str, replies: Vec<(u16, serde_json::Value)>) -> (Arc<ClientLock>, Arc<Mutex<Vec<(String, String)>>>) {
         self.test_account();
+        self.test_vrchat_here_as(user, replies)
+    }
+    /// [`Self::test_vrchat`], as whoever is signed in on Orbiters already.
+    pub(super) fn test_vrchat_here(&self, replies: Vec<(u16, serde_json::Value)>) -> (Arc<ClientLock>, Arc<Mutex<Vec<(String, String)>>>) {
+        self.test_vrchat_here_as("usr_test", replies)
+    }
+    /// [`Self::test_vrchat_here`] signed in as `user`.
+    pub(super) fn test_vrchat_here_as(&self, user: &str, replies: Vec<(u16, serde_json::Value)>) -> (Arc<ClientLock>, Arc<Mutex<Vec<(String, String)>>>) {
         let identity = self.vrchat_identity().unwrap();
         let mut rt = self.vrchat_login.lock().unwrap();
         assert!(rt.grant(Duration::from_secs(3600)));

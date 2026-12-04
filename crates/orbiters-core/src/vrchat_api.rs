@@ -923,6 +923,8 @@ struct Request {
     body: Option<String>,
     /// Bytes for a storage address VRChat handed out: sent alone, with their type and MD5 and no cookie.
     upload: Option<Upload>,
+    /// Asked as it is handed to the network, when it changes something.
+    handoff: Option<crate::handoff::Handoff>,
     /// A `multipart/form-data` body (`/file/image`), sent with the session's cookie.
     form: Option<Form>,
 }
@@ -1078,7 +1080,13 @@ impl Transport for Http {
                 }
                 q.call()
             }
-            ("POST", _) => self.0.post(&r.url).header("Cookie", &r.cookie).header("Content-Type", "application/json").send(r.body.unwrap_or_default()),
+            ("POST", _) => {
+                let (post, body) = (self.0.post(&r.url).header("Cookie", &r.cookie).header("Content-Type", "application/json"), r.body.unwrap_or_default().into_bytes());
+                match r.handoff {
+                    Some(handoff) => post.header("Content-Length", &body.len().to_string()).send(ureq::SendBody::from_owned_reader(handoff.body(std::io::Cursor::new(body)))),
+                    None => post.send(body),
+                }
+            }
             // A picture can take longer than an API answer on a slow connection.
             ("PUT", Some(u)) => self
                 .0
@@ -1326,6 +1334,7 @@ pub struct Client {
     cookies: Cookies,
     allowed: Arc<Gate>,
     operation: Option<Operation>,
+    handoff: Option<crate::handoff::Handoff>,
     #[cfg(test)]
     pacing_pause: Option<Arc<std::sync::Barrier>>,
     limiter: Arc<Mutex<Limiter>>,
@@ -1377,6 +1386,7 @@ impl Client {
             cookies: Cookies::default(),
             allowed,
             operation: None,
+            handoff: None,
             #[cfg(test)]
             pacing_pause: None,
             limiter: process_limiter(),
@@ -1406,6 +1416,13 @@ impl Client {
         self.operation = Some(operation);
         let result = self.permitted().and_then(|_| work(self));
         self.operation = None;
+        result
+    }
+    /// `work`, each request of it that changes something asked about as it is handed to the network.
+    pub fn with_handoff<T>(&mut self, handoff: crate::handoff::Handoff, work: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.handoff = Some(handoff);
+        let result = work(self);
+        self.handoff = None;
         result
     }
     fn permitted(&self) -> Result<()> {
@@ -1579,6 +1596,7 @@ impl Client {
             cookies: std::mem::take(&mut self.cookies),
             allowed: gate,
             operation: None,
+            handoff: None,
             #[cfg(test)]
             pacing_pause: None,
             limiter: self.limiter.clone(),
@@ -1630,7 +1648,7 @@ impl Client {
         self.pace("auth")?;
         let cookie = self.cookies.header();
         self.permitted()?;
-        let r = self.transport.send(Request { method: "GET", url: format!("{BASE}/auth/user"), cookie, basic: None, body: None, upload: None, form: None })?;
+        let r = self.transport.send(Request { method: "GET", url: format!("{BASE}/auth/user"), cookie, basic: None, body: None, upload: None, handoff: None, form: None })?;
         if r.status == 429 {
             return Err(self.back_off(&r));
         }
@@ -1752,7 +1770,16 @@ impl Client {
         let shape_url = url.clone();
         // The groups' own policy (verify-r22 Major 2): an invite or an instance VRChat rate-limits says so, as before.
         let group_write = method != "GET" && family == groups::WRITES;
-        let request = Request { method, url, cookie, basic, body, upload: None, form };
+        let handoff = self.handoff.clone().filter(|_| method != "GET");
+        // Whoever asked may have been told to stop while this waited its turn: asked here, and again as its first byte goes.
+        if let Some(handoff) = &handoff {
+            handoff.at_wire();
+        }
+        if handoff.as_ref().is_some_and(|h| h.now().is_err()) {
+            return Err(Error::Disabled);
+        }
+        let called_off = || handoff.as_ref().is_some_and(|h| h.refused());
+        let request = Request { method, url, cookie, basic, body, upload: None, handoff: handoff.clone(), form };
         // The last thing before it is the network's: nothing is waited for between, and what is given is held meanwhile.
         let held = match leave {
             Some(leave) => Some(leave().ok_or(Error::Disabled)?),
@@ -1760,7 +1787,7 @@ impl Client {
         };
         let sent = self.transport.send(request);
         drop(held);
-        let response = sent.map_err(|e| if unknown { Error::OutcomeUnknown } else { e })?;
+        let response = sent.map_err(|e| if called_off() { Error::Disabled } else if unknown { Error::OutcomeUnknown } else { e })?;
         // Backoff survives a revoked grant. No response data or cookies do. A 429 that came back to a group write that went out
         // proves nothing about what the server did with it: unknown, the back-off kept (verify-r22 Major 2).
         if response.status == 429 {
@@ -1989,7 +2016,7 @@ impl Client {
         // One look, apart from this client's own session (which stays as it is until the given one is taken).
         self.pace("auth")?;
         self.permitted()?;
-        let r = self.transport.send(Request { method: "GET", url: format!("{BASE}/auth/user"), cookie: cookies.header(), basic: None, body: None, upload: None, form: None })?;
+        let r = self.transport.send(Request { method: "GET", url: format!("{BASE}/auth/user"), cookie: cookies.header(), basic: None, body: None, upload: None, handoff: None, form: None })?;
         if r.status == 429 {
             return Err(self.back_off(&r));
         }
@@ -2057,7 +2084,7 @@ impl Client {
         if cookie.is_empty() {
             return Told::Nothing;
         }
-        let asked = self.pace("auth").and_then(|()| self.transport.send(Request { method: "PUT", url: format!("{BASE}/logout"), cookie, basic: None, body: None, upload: None, form: None }));
+        let asked = self.pace("auth").and_then(|()| self.transport.send(Request { method: "PUT", url: format!("{BASE}/logout"), cookie, basic: None, body: None, upload: None, handoff: None, form: None }));
         match asked {
             Err(e) => Told::Failed(e),
             Ok(r) if r.status == 429 => Told::Failed(self.back_off(&r)),
@@ -2609,7 +2636,7 @@ fn put_part(client: &ClientLock, url: &str, part: &Part) -> Result<()> {
         (c.transport.clone(), c.allowed.clone())
     };
     let upload = Upload { mime: part.mime, md5: part.md5.clone(), bytes: part.bytes.to_vec() };
-    let r = transport.send(Request { method: "PUT", url: url.into(), cookie: String::new(), basic: None, body: None, upload: Some(upload), form: None })?;
+    let r = transport.send(Request { method: "PUT", url: url.into(), cookie: String::new(), basic: None, body: None, upload: Some(upload), handoff: None, form: None })?;
     if !gate.allowed() {
         return Err(Error::Disabled);
     }

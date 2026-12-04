@@ -212,8 +212,6 @@ mod tests {
         // Readers of what no process of ours pipes: (file, why).
         const OTHERS: &[(&str, &str)] = &[
             ("ipc.rs", "the link's own socket: what is not UTF-8 there is no message of ours, and the link ends"),
-            ("bridge/guard.rs", "its own standard input, a line the service writes"),
-            ("bridge/lab.rs", "a developer's command, its own standard input"),
         ];
         let mut found = Vec::new();
         for (name, text) in orbiters_core::source::named(&src) {

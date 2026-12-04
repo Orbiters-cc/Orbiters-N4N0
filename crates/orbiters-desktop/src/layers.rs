@@ -1,5 +1,5 @@
 //! The layers of this crate, and that no file reaches above its own (XCT-2). The crate is to be split along them (XCT-1:
-//! state, service and bridge, surface, overlay | pages, the programs); the compiler will hold them then. Until it does,
+//! state, service, surface, overlay | pages, the programs); the compiler will hold them then. Until it does,
 //! this test does: what already reaches up is listed, and the list only shrinks.
 
 use std::collections::BTreeMap;
@@ -9,19 +9,18 @@ use std::collections::BTreeMap;
 const LAYERS: &[(&str, &[&str])] = &[
     // Data and what is on this computer: no service, no window.
     ("state", &[
-        "audio_devices", "booster", "device", "devices", "device_link_view", "gpu", "ipc", "keys", "language", "linux", "mac_display", "mailbox", "media", "member", "perf", "single", "startup", "state", "steamvr_start", "streams", "tracking", "views",
+        "addon", "audio_devices", "booster", "device", "devices", "device_link_view", "gpu", "ipc", "keys", "language", "linux", "mac_display", "mailbox", "media", "member", "perf", "roster", "single", "startup", "state", "steamvr_start", "streams", "tracking", "views",
         "words", "worker", "children", "world_favorites", "system_notice", "parts",
         // Batch 1203: starting the app again once it has quit (only `single` and std), and which developer run this is.
         "relaunch", "developer_run",
     ]),
-    ("bridge", &["bridge"]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
     ("service", &["capture_picture", "controller", "device_link", "device_pictures", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage", "uninstall_cleanup", "remove_data"]),
     // What the window and the overlay share.
     ("surface", &["translate_words", "appearance", "footprint_view", "status_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds", "restart_ask"]),
     ("overlay", &["coverage_window", "menu_host", "overlay", "qr"]),
-    ("pages", &["chat_bar", "pages", "splat_export"]),
+    ("pages", &["addon_ask", "chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.
     ("programs", &["app", "mac", "service", "tray", "window"]),
     // What developers run.
@@ -36,8 +35,8 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("chat_bar/panel.rs", "overlay", 3),
     ("controller.rs", "pages", 2),
     ("controller/assistant.rs", "overlay", 1),
+    ("controller/addon_host/outside.rs", "worlds", 1),
     ("controller/assistant.rs", "pages", 2),
-    ("controller/bridge_game.rs", "worlds", 1),
     ("controller/camera_tools.rs", "qr", 1),
     ("controller/launcher.rs", "pages", 1),
     ("controller/launcher.rs", "worlds", 2),
@@ -47,7 +46,6 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("controller/shares.rs", "worlds", 14),
     ("device.rs", "controller", 1),
     ("ipc.rs", "backend", 1),
-    ("ipc.rs", "bridge", 1),
     ("ipc.rs", "controller", 32),
     ("ipc.rs", "usage", 1),
     ("linux/tray.rs", "service", 1),
@@ -56,6 +54,7 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("overlay/orbit/mod.rs", "pages", 2),
     ("overlay/orbit/paint_bench.rs", "screenshot", 2),
     ("overlay/orbit/panels/mic_sheet.rs", "pages", 1),
+    ("overlay/orbit/panels/social_sheet.rs", "pages", 1),
     ("overlay/tab.rs", "pages", 3),
     ("pages/avatar_gun.rs", "app", 1),
     ("pages/community.rs", "app", 2),
@@ -70,7 +69,6 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("pages/sharing.rs", "app", 2),
     ("pages/states.rs", "overlay", 1),
     ("pages/worlds.rs", "app", 1),
-    ("state.rs", "bridge", 1),
     ("state.rs", "controller", 9),
     ("usage/mod.rs", "backend", 3),
     ("window_rest.rs", "overlay", 3),

@@ -7,7 +7,7 @@ use crate::link_smoke::Scratch;
 pub const PRIVATE: &[&str] = &[
     "--screenshot", "--gpu-bench", "--idle-frames", "--idle-service", "--publish-cost", "--link-smoke",
     "--orbit-bench", "--orbit-paint-bench", "--n4n0-menu", "--world-view", "--world-timing", "--world-sequence",
-    "--n4n0-menu-strings", "--eye-picture", "--bridge-lab", "--orbit-lab", "--overlay-soak",
+    "--n4n0-menu-strings", "--eye-picture", "--orbit-lab", "--overlay-soak",
 ];
 
 /// Screenshot inputs are captured before private roots replace the platform paths. Keep documents private for
@@ -24,7 +24,7 @@ pub const REAL_DATA: &str = "--real-data";
 #[cfg(test)]
 const RUNTIME: &[&str] = &[
     "--window", "--overlay", "--orbit-desktop", "--prepare-upload", "--apply-update",
-    "--bridge-shot", "--bridge-guard", "--quit", "--show", "--hidden",
+    "--quit", "--show", "--hidden",
     // Repairs the pictures of the person's own captures (controller::picture_repair), on purpose in place.
     "--repair-capture-pictures",
 ];

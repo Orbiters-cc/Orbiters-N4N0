@@ -1,6 +1,6 @@
 //! `--uninstall-cleanup` (batch 1203 A): what only the app knows how to undo, run by its uninstaller (`orbiters-setup`) once
 //! the app has closed, before its files go. Today that is the VRChat bridge's entry in other tools' settings (Claude Code's
-//! `claude mcp`, Codex's `config.toml`), taken away through the same commands Settings' Remove uses (`bridge/clients.rs`):
+//! `claude mcp`, Codex's `config.toml`), taken away through the same commands Settings' Remove uses (`orbiters_addon::front_door::clients`):
 //! only an entry under the bridge's name that leads to this computer (the bridge listens on its loopback), never one that
 //! leads elsewhere, and nothing else of those tools. Each outcome is one line on standard output, which the uninstaller
 //! keeps in its log and summary: `removed\t<what>` or `kept\t<what>\t<why>`.
@@ -8,7 +8,7 @@
 //! The uninstaller calls this only for an install whose record says its app has it (`InstallRecord::app_cleanup`): an
 //! older app would take an unknown argument as an ordinary start.
 
-use crate::bridge::clients::{ClaudeCli, ClientCli, CodexCli, Entry};
+use orbiters_addon::front_door::clients::{ClaudeCli, ClientCli, CodexCli, Entry};
 
 /// The argument.
 pub const ARGUMENT: &str = "--uninstall-cleanup";
@@ -74,7 +74,7 @@ pub fn run(_args: &[String]) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::clients::Client;
+    use orbiters_addon::front_door::clients::Client;
     use std::sync::Mutex;
 
     struct Fake {

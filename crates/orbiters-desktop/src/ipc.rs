@@ -436,9 +436,9 @@ pub enum ToService {
     Booster {
         command: crate::booster::Command,
     },
-    /// The VRChat bridge: Stop, Pause, Resume, a new token.
+    /// The add-on: Stop, Pause, Resume, a new token.
     Bridge {
-        command: crate::bridge::Command,
+        command: crate::addon::shown::Command,
     },
     /// Updates of an installed app (controller/update.rs).
     Updates {
@@ -1532,6 +1532,7 @@ pub(crate) mod tests {
         s.cleanup = Some(CleanupJob::default());
         s.vr_audio.last = Some(crate::controller::vr_audio::Event { utc_ms: 1, text: "Set to the headset's".into(), error: false });
         s.bridge.allowed = true;
+        s.addon_consent.held = true;
         s.orbit.note = Some("in the way".into());
         s.worn_kit = Some(true);
         s.n4n0.avatar_read = true;

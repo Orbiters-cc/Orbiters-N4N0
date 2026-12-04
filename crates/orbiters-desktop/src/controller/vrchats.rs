@@ -1,16 +1,18 @@
 //! Every VRChat running on this computer (the roster), and the one the app follows: its **capture target**.
 //!
-//! Several VRChats run at once when the VRChat bridge drives sessions of its own beside the person's (bridge/sessions.rs),
-//! or when a session's VRChat is left running. 2026-11-15 13:48: the world tour's VRChat (profile 1, PID 8244, left by an
-//! earlier run of the app and held by no session after the update) ran beside Enzo's own; every watcher of the app took
-//! "a VRChat that is no session's" for his, and its datagrams reached the app unfiltered. Here each VRChat is known by its
-//! own evidence: its process, its own log (created with the process), that log's command line (`--profile`, `--osc`, which
-//! only the bridge passes to a side session), who signed in, the world, desktop or VR, its OSCQuery service and its camera.
+//! Several VRChats run at once when one was started beside the person's (`crate::roster`), or is left running. 2026-11-15
+//! 13:48: An agent's VRChat (profile 1, PID 8244, left by an earlier run of the app and held by no session after the
+//! update) ran beside Enzo's own; every watcher of the app took "a VRChat that is no session's" for his, and its datagrams
+//! reached the app unfiltered. Here each VRChat is known by its own evidence: its process, its own log (created with the
+//! process), that log's command line (`--profile`, `--osc`, marks no person's start has), who signed in, the world, desktop
+//! or VR, its OSCQuery service and its camera.
 //! The app's process watcher, log watcher, OSC (input port, tree, the datagrams it takes) and capture then follow one of
 //! them: the person's own by default, or the one they choose on the Capture page ([`super::Controller::choose_vrchat`]).
 
 use orbiters_core::locks::*;
-use crate::bridge::sessions::{self, Driver, VrchatRun};
+use crate::roster::{self, Driver, VrchatRun};
+use orbiters_booster::vrchat::BornNs;
+use orbiters_core::vrchat_head as head;
 use orbiters_core::vrchat_log::{Lines, LogEvent, LogWatcher};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -86,7 +88,7 @@ impl LogFacts {
     /// Takes in a new part of the log (whole lines).
     pub(crate) fn read(&mut self, text: &str) {
         if self.args.is_none() {
-            self.args = sessions::complete_args(text);
+            self.args = head::complete_args(text);
         }
         self.account.read(text);
         self.travels.read(text);
@@ -94,7 +96,7 @@ impl LogFacts {
             self.world = Some(world);
         }
         if self.query.is_none() {
-            self.query = sessions::query_port(text);
+            self.query = head::query_port(text);
         }
         if self.osc_in.is_none() {
             self.osc_in = text.lines().find_map(|l| l.split_once(" of type OSC on ").and_then(|(_, p)| p.trim().parse().ok()));
@@ -102,7 +104,7 @@ impl LogFacts {
         self.vr_disabled |= text.contains("VR Disabled");
     }
 
-    /// Its profile, its `--osc` ports, and whether the bridge started it for a side session.
+    /// Its profile, its `--osc` ports, and whether it was started beside others (with that profile's own ports).
     pub(crate) fn marks(&self) -> (u32, Option<(u16, u16)>, bool) {
         let args = self.args.as_deref().unwrap_or_default();
         let profile = args.iter().find_map(|a| a.strip_prefix("--profile=").and_then(|p| p.parse().ok())).unwrap_or(0);
@@ -113,8 +115,8 @@ impl LogFacts {
             let out = parts.nth(1)?.parse().ok()?;
             Some((into, out))
         });
-        let bridge = osc.is_some_and(|o| sessions::started_for(args, profile, o));
-        (profile, osc, bridge)
+        let beside = osc.is_some_and(|o| head::started_for(args, profile, o));
+        (profile, osc, beside)
     }
 
     pub(crate) fn desktop(&self) -> Option<bool> {
@@ -138,6 +140,57 @@ fn shown_by(start: u64, created: u64) -> bool {
 /// When the file was made (Unix nanoseconds), as precisely as the system says.
 pub(super) fn made_at(meta: &std::fs::Metadata) -> Option<u64> {
     u64::try_from(meta.created().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos()).ok()
+}
+
+/// The VRChats in the Windows process inventory, with their full-precision birth times. No process is opened for it.
+#[cfg(windows)]
+pub(super) fn vrchat_births(processes: &[orbiters_booster::programs::Seen]) -> Vec<(u32, BornNs)> {
+    // FILETIME (100 ns since 1601) to Unix nanoseconds.
+    const UNIX_FROM_1601: u64 = 116_444_736_000_000_000;
+    processes
+        .iter()
+        .filter(|p| p.name.eq_ignore_ascii_case("vrchat.exe") || p.name.eq_ignore_ascii_case("vrchat"))
+        .map(|p| (p.pid, BornNs::of_ns(p.created.saturating_sub(UNIX_FROM_1601).saturating_mul(100))))
+        .collect()
+}
+
+/// The VRChats among `processes` with when each started (as precisely as the kernel keeps it).
+#[cfg(target_os = "linux")]
+pub(super) fn vrchat_births(processes: &[orbiters_core::processes::Process]) -> Vec<(u32, BornNs)> {
+    processes.iter().filter(|p| p.is_vrchat()).map(|p| (p.pid, BornNs::of_ns(p.started_ns))).collect()
+}
+
+/// The VRChats that run now, with when each started ([`vrchat_births`]).
+#[cfg(windows)]
+pub(super) fn vrchats_now() -> Vec<(u32, BornNs)> {
+    vrchat_births(&orbiters_booster::programs::scan())
+}
+
+/// The VRChats that run now, with when each started ([`vrchat_births`]).
+#[cfg(target_os = "linux")]
+pub(super) fn vrchats_now() -> Vec<(u32, BornNs)> {
+    vrchat_births(&orbiters_core::processes::all())
+}
+
+/// The VRChats that run now, with when each started (to the second).
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(super) fn vrchats_now() -> Vec<(u32, BornNs)> {
+    let mut system = sysinfo::System::new();
+    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
+    system
+        .processes()
+        .values()
+        .filter(|p| orbiters_booster::vrchat::is_vrchat(p.name().to_string_lossy().to_lowercase().as_str()))
+        .map(|p| (p.pid().as_u32(), BornNs::of_ns(p.start_time().saturating_mul(1_000_000_000))))
+        .collect()
+}
+
+/// The VRChats that run now, by process id.
+pub(super) fn vrchat_pids() -> Vec<u32> {
+    #[cfg(target_os = "linux")]
+    return vrchats_now().into_iter().map(|(pid, _)| pid).collect();
+    #[cfg(not(target_os = "linux"))]
+    orbiters_booster::vrchat::pids()
 }
 
 /// Which log is which VRChat's: a process keeps the log it was matched with while both last (and it is that process's: a number
@@ -293,18 +346,18 @@ pub(crate) fn certain(procs: &[(u32, u64)], logs: &[(PathBuf, u64)], matched: &H
     proven_logs(&lives, logs).into_iter().filter(|((pid, _), log)| matched.get(pid) == Some(log)).map(|((pid, _), _)| pid).collect()
 }
 
-/// One VRChat from what its log said (the driver the bridge's sessions know is put in by [`sessions::Sides::set_roster`]).
-pub(crate) fn run_of(pid: u32, started_ns: u64, log: Option<&Path>, facts: Option<&LogFacts>) -> VrchatRun {
+/// One VRChat from what its log said (the driver its mark names is put in by [`roster::Sides::set_roster`]).
+pub(crate) fn run_of(pid: u32, started: BornNs, log: Option<&Path>, facts: Option<&LogFacts>) -> VrchatRun {
     let empty = LogFacts::default();
     let facts = facts.unwrap_or(&empty);
-    let (profile, osc, bridge) = facts.marks();
+    let (profile, osc, beside) = facts.marks();
     VrchatRun {
         pid,
-        started_ns,
+        started_ns: started,
         profile,
         profile_known: facts.args.is_some(),
         log: log.map(Path::to_path_buf),
-        osc_in: osc.map(|o| o.0).or(facts.osc_in).unwrap_or(sessions::VRCHAT_OSC_IN),
+        osc_in: osc.map(|o| o.0).or(facts.osc_in).unwrap_or(head::VRCHAT_OSC_IN),
         query: facts.query.map(|p| SocketAddr::from(([127, 0, 0, 1], p))),
         account: facts.account.who.clone(),
         account_sure: facts.account.sure && !facts.behind,
@@ -315,7 +368,7 @@ pub(crate) fn run_of(pid: u32, started_ns: u64, log: Option<&Path>, facts: Optio
         travels: facts.travels.clone(),
         desktop: facts.desktop(),
         camera: None,
-        driver: if bridge { Driver::Bridge } else { Driver::Person },
+        driver: if beside { Driver::Left } else { Driver::Person },
     }
 }
 
@@ -330,6 +383,11 @@ pub(crate) struct Roster {
     seen: Arc<Seen>,
 }
 
+/// Processes with the moment each was born, in nanoseconds.
+fn in_ns(procs: &[(u32, BornNs)]) -> Vec<(u32, u64)> {
+    procs.iter().map(|(pid, born)| (*pid, born.ns())).collect()
+}
+
 impl Roster {
     /// One that shares what `seen` saw (the looks at the VRChats here are several: the watcher's, and one right before a private
     /// place is handed over).
@@ -342,7 +400,8 @@ impl Roster {
     }
 
     /// [`Self::scan`] until every log is read up to its end, or it is too much to read now.
-    pub(crate) fn scan_whole(&mut self, procs: &[(u32, u64)], dir: Option<&Path>) -> Vec<VrchatRun> {
+    pub(crate) fn scan_whole(&mut self, procs: &[(u32, BornNs)], dir: Option<&Path>) -> Vec<VrchatRun> {
+        let procs = &in_ns(procs)[..];
         self.look(procs, dir);
         for _ in 0..WHOLE_LOOKS {
             if !self.read_on() {
@@ -354,7 +413,8 @@ impl Roster {
 
     /// Every VRChat in `procs` (process, start), with what its log in `dir` said. `camera` asks a VRChat's OSCQuery tree
     /// whether its camera is open (only asked with two VRChats or more: the picker's mark).
-    pub(crate) fn scan(&mut self, procs: &[(u32, u64)], dir: Option<&Path>, camera: impl Fn(SocketAddr) -> Option<bool>) -> Vec<VrchatRun> {
+    pub(crate) fn scan(&mut self, procs: &[(u32, BornNs)], dir: Option<&Path>, camera: impl Fn(SocketAddr) -> Option<bool>) -> Vec<VrchatRun> {
+        let procs = &in_ns(procs)[..];
         self.look(procs, dir);
         self.read_on();
         self.runs(procs, camera)
@@ -425,7 +485,7 @@ impl Roster {
             .iter()
             .map(|(pid, start)| {
                 let log = self.matched.get(pid);
-                let mut run = run_of(*pid, *start, log.map(PathBuf::as_path), log.and_then(|l| self.logs.get(l)).map(|l| &l.facts));
+                let mut run = run_of(*pid, BornNs::of_ns(*start), log.map(PathBuf::as_path), log.and_then(|l| self.logs.get(l)).map(|l| &l.facts));
                 run.log_sure = self.certain.contains(&(*pid, *start));
                 run
             })
@@ -440,22 +500,22 @@ impl Roster {
     }
 }
 
-/// VRChat's log as the app follows it: its target's ([`sessions::Sides::target`]), never a side session's or another VRChat's.
+/// VRChat's log as the app follows it: its target's ([`roster::Sides::target`]), never a side session's or another VRChat's.
 /// Whatever the app reads of the world it is in, it reads through one of these.
 pub(crate) struct TargetLog {
     log: LogWatcher,
     dir: Option<PathBuf>,
-    sides: Arc<sessions::Sides>,
+    sides: Arc<roster::Sides>,
     target: Option<(u32, Option<PathBuf>)>,
 }
 
 impl TargetLog {
     /// Of the logs in `dir` (`None`: VRChat's own folder).
-    pub(crate) fn new(dir: Option<PathBuf>, sides: Arc<sessions::Sides>) -> Self {
+    pub(crate) fn new(dir: Option<PathBuf>, sides: Arc<roster::Sides>) -> Self {
         Self { log: Self::watcher(&dir, &sides), dir, sides, target: None }
     }
 
-    fn watcher(dir: &Option<PathBuf>, sides: &Arc<sessions::Sides>) -> LogWatcher {
+    fn watcher(dir: &Option<PathBuf>, sides: &Arc<roster::Sides>) -> LogWatcher {
         let mut log = LogWatcher::new(dir.clone());
         let sides = sides.clone();
         log.set_skip(Arc::new(move |path: &Path| sides.skips_log(path)));
@@ -532,9 +592,9 @@ pub(crate) fn shown(run: &VrchatRun, target: Option<u32>, chosen: Option<u32>) -
         camera: run.camera,
         driver: match &run.driver {
             Driver::Person => VrchatDriverShown::Person,
-            Driver::Main => VrchatDriverShown::Agent { session: "main".into() }, // i18n: not shown (the session's name, as the bridge calls it)
+            Driver::Main => VrchatDriverShown::Agent { session: "main".into() }, // i18n: not shown (the session's name)
             Driver::Session(id) => VrchatDriverShown::Agent { session: short_session(id) },
-            Driver::Bridge => VrchatDriverShown::Left,
+            Driver::Left => VrchatDriverShown::Left,
         },
         target: target == Some(run.pid),
         chosen: chosen == Some(run.pid),
@@ -562,7 +622,9 @@ impl super::Controller {
         if let Some(pid) = pid {
             anyhow::ensure!(self.sides.roster().iter().any(|r| r.pid == pid), "{}", orbiters_i18n::tr("That VRChat is not running any more."));
         }
-        let default = sessions::default_target(&self.sides.roster()).map(|r| r.pid);
+        // Their choice comes before anybody's loan.
+        self.person_takes_camera();
+        let default = roster::default_target(&self.sides.roster()).map(|r| r.pid);
         // Choosing their own again is the default, which follows them when it restarts.
         self.sides.choose(pid.filter(|p| Some(*p) != default));
         self.follow_target();
@@ -570,7 +632,7 @@ impl super::Controller {
         Ok(())
     }
 
-    /// Points the app at the VRChat it follows now ([`sessions::Sides::target`]), when that changed: OSC goes to its input
+    /// Points the app at the VRChat it follows now ([`roster::Sides::target`]), when that changed: OSC goes to its input
     /// port and its tree, only its datagrams are taken, and what is known of its camera is its own (heard while it was not
     /// followed, or asked of its tree), never the last VRChat's. The process and log watchers follow it on their next look.
     pub(crate) fn follow_target(&self) {
@@ -720,7 +782,7 @@ mod tests {
         let born = made_at(&std::fs::metadata(&path).unwrap()).unwrap();
         let mut roster = Roster::default();
         let look = |roster: &mut Roster| {
-            let run = shown(&roster.scan_whole(&[(7, born)], Some(&dir))[0], None, None);
+            let run = shown(&roster.scan_whole(&[(7, BornNs::of_ns(born))], Some(&dir))[0], None, None);
             (run.world, run.account_id)
         };
         let me = || Some("usr_1339e525-d75d-4832-9104-98dd89287681".to_string());
@@ -748,7 +810,7 @@ mod tests {
         for fake in ["[Authentication - x] Preforming post login checks for Other (usr_2)", "Preforming post login checks for Other (usr_2)", "x [Authentication - x] Preforming post login checks for Other (usr_2)"] {
             std::fs::write(&path, format!("{OWN_LOG}2026.11.15 13:50:00 Debug      -  [World] a message\n{fake}\n")).unwrap();
             let born = made_at(&std::fs::metadata(&path).unwrap()).unwrap();
-            let run = shown(&Roster::default().scan_whole(&[(7, born)], Some(&dir))[0], None, None);
+            let run = shown(&Roster::default().scan_whole(&[(7, BornNs::of_ns(born))], Some(&dir))[0], None, None);
             assert_eq!((run.account_id, run.account.as_deref()), (None, Some("blackorbit")), "{fake}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
@@ -784,41 +846,41 @@ mod tests {
 
     #[test]
     fn each_vrchat_is_known_by_its_own_log() {
-        let tour = run_of(8244, 1_794_745_513, None, Some(&facts(TOUR_LOG)));
-        assert_eq!((tour.profile, tour.osc_in, tour.driver.clone()), (1, 9010, Driver::Bridge), "left by the bridge, never the person's");
+        let tour = run_of(8244, BornNs::of_ns(1_794_745_513), None, Some(&facts(TOUR_LOG)));
+        assert_eq!((tour.profile, tour.osc_in, tour.driver.clone()), (1, 9010, Driver::Left), "left by an agent, never the person's");
         assert_eq!(tour.account.as_ref().map(|a| a.1.as_str()), Some("Orbiters"));
         assert_eq!(tour.world.as_deref(), Some("Audience Anarchy"));
         assert_eq!(tour.query, Some(SocketAddr::from(([127, 0, 0, 1], 50361))));
         assert_eq!(tour.desktop, Some(true));
-        let own = run_of(37076, 1_794_749_922, None, Some(&facts(OWN_LOG)));
+        let own = run_of(37076, BornNs::of_ns(1_794_749_922), None, Some(&facts(OWN_LOG)));
         assert_eq!((own.profile, own.osc_in, own.driver.clone()), (0, 9000, Driver::Person));
         assert_eq!(own.account.as_ref().map(|a| a.1.as_str()), Some("blackorbit"));
         assert_eq!(own.world.as_deref(), Some("FRONTLINE KIZUNA"));
         // His own is the target among the two, whichever started first.
         let runs = [tour.clone(), own.clone()];
-        assert_eq!(sessions::default_target(&runs).map(|r| r.pid), Some(37076));
+        assert_eq!(roster::default_target(&runs).map(|r| r.pid), Some(37076));
         let runs = [own, tour];
-        assert_eq!(sessions::default_target(&runs).map(|r| r.pid), Some(37076));
+        assert_eq!(roster::default_target(&runs).map(|r| r.pid), Some(37076));
     }
 
-    /// A VR session of the bridge's (nofocus, on the VR sandbox): its VRChat starts without `--no-vr` but with its profile's
-    /// `--profile` and `--osc`, as `LaunchPlan` writes them. It is an agent's, in VR, never the person's: held by a session or
+    /// A marked VRChat in VR (nofocus): it starts without `--no-vr` but with its profile's `--profile` and `--osc`. It is an
+    /// agent's, in VR, never the person's: held by a session or
     /// left by one, it is never the default target, even when it is the only VRChat in VR or the only one running.
     #[test]
     fn a_vr_sessions_vrchat_is_an_agents_in_vr_never_the_persons() {
-        let plan = crate::bridge::game::LaunchPlan { world_id: String::new(), instance: String::new(), width: 1280, height: 720, profile: Some(2), osc: sessions::ports_of(2), vr: true };
-        let mut log = format!("2026.11.15 15:40:00 Debug      -  Launching with args: {}\n", plan.args().len() + 1);
+        let args = ["-screen-fullscreen".to_string(), "0".into(), "-screen-width".into(), "1280".into(), "-screen-height".into(), "720".into(), "--profile=2".into(), head::osc_arg(9020, 9021)];
+        let mut log = format!("2026.11.15 15:40:00 Debug      -  Launching with args: {}\n", args.len() + 1);
         log.push_str("2026.11.15 15:40:00 Debug      -  Arg: C:\\Program Files (x86)\\Steam\\steamapps\\common\\VRChat\\VRChat.exe\n");
-        for arg in plan.args() {
+        for arg in &args {
             log.push_str(&format!("2026.11.15 15:40:00 Debug      -  Arg: {arg}\n"));
         }
-        let vr = run_of(51000, 1_794_757_200, None, Some(&facts(&log)));
+        let vr = run_of(51000, BornNs::of_ns(1_794_757_200), None, Some(&facts(&log)));
         assert!(vr.one_profile);
-        assert_eq!((vr.profile, vr.osc_in, vr.desktop, vr.driver.clone()), (2, 9020, Some(false), Driver::Bridge));
-        assert_eq!(sessions::default_target(std::slice::from_ref(&vr)).map(|r| r.pid), None, "alone, still not the person's");
-        let own = run_of(37076, 1_794_749_922, None, Some(&facts(OWN_LOG)));
-        let sides = sessions::Sides::default();
-        sides.put(sessions::SideMark { session: "p2-0123456789ab".into(), profile: 2, osc_in: 9020, osc_out: 9021, pid: Some(51000), log: None, query: None });
+        assert_eq!((vr.profile, vr.osc_in, vr.desktop, vr.driver.clone()), (2, 9020, Some(false), Driver::Left));
+        assert_eq!(roster::default_target(std::slice::from_ref(&vr)).map(|r| r.pid), None, "alone, still not the person's");
+        let own = run_of(37076, BornNs::of_ns(1_794_749_922), None, Some(&facts(OWN_LOG)));
+        let sides = roster::Sides::default();
+        sides.put(roster::SideMark { session: "p2-0123456789ab".into(), profile: 2, osc_in: 9020, osc_out: 9021, pid: Some(51000), log: None, query: None });
         sides.set_roster(vec![vr, own]);
         let runs = sides.roster();
         assert_eq!(runs.iter().find(|r| r.pid == 51000).map(|r| r.driver.clone()), Some(Driver::Session("p2-0123456789ab".into())));
@@ -832,7 +894,7 @@ mod tests {
     #[test]
     fn an_account_is_proven_by_its_id_while_signed_in_on_one_profile() {
         let id = |f: &LogFacts| {
-            let run = run_of(37076, 1_794_749_922, None, Some(f));
+            let run = run_of(37076, BornNs::of_ns(1_794_749_922), None, Some(f));
             assert_eq!(shown(&run, None, None).account_id, None, "a log that is not its own for certain says nothing of whose it is");
             let shown = shown(&VrchatRun { log_sure: true, ..run }, None, None);
             (shown.account_id, shown.signed_out)
@@ -870,7 +932,7 @@ mod tests {
             }
             log
         };
-        let run = |pid: u32, log: &str, text: &str| VrchatRun { log_sure: true, ..run_of(pid, 1_794_749_922, Some(Path::new(log)), Some(&facts(text))) };
+        let run = |pid: u32, log: &str, text: &str| VrchatRun { log_sure: true, ..run_of(pid, BornNs::of_ns(1_794_749_922), Some(Path::new(log)), Some(&facts(text))) };
         let own = run(37076, "logs/own.txt", OWN_LOG);
         let proven = |runs: &[VrchatRun]| shown_all(runs, None, None).into_iter().map(|r| r.account_id).collect::<Vec<_>>();
 
@@ -890,7 +952,7 @@ mod tests {
 
     #[test]
     fn a_process_takes_the_log_made_as_it_started() {
-        // 12:24:58 a start that failed; 12:25:13 the tour's VRChat, log 12:25:15; 13:38:42 his own, log 13:38:44.
+        // 12:24:58 a start that failed; 12:25:13 the agent's VRChat, log 12:25:15; 13:38:42 his own, log 13:38:44.
         let logs = vec![(PathBuf::from("a-12-24-58"), 1000), (PathBuf::from("b-12-25-15"), 1017), (PathBuf::from("c-13-38-44"), 5446)];
         let procs = [(8244, 1015), (37076, 5444)];
         let m = match_logs(&procs, &logs, &HashMap::new());
@@ -957,7 +1019,7 @@ mod tests {
         let path = dir.join("output_log_2026-11-15_13-38-44.txt");
         std::fs::write(&path, OWN_LOG).unwrap();
         let made = made_at(&std::fs::metadata(&path).unwrap()).unwrap();
-        let proven = |born: u64| shown(&Roster::default().scan_whole(&[(7, born)], Some(&dir))[0], None, None).account_id.is_some();
+        let proven = |born: u64| shown(&Roster::default().scan_whole(&[(7, BornNs::of_ns(born))], Some(&dir))[0], None, None).account_id.is_some();
         assert!(proven(made) && proven(made - 2 * SECOND) && !proven(made + 100));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -974,7 +1036,7 @@ mod tests {
         let made = made_at(&std::fs::metadata(&path).unwrap()).unwrap();
         let (first, second) = ((1, made - SECOND), (2, made - SECOND / 2));
         let mut roster = Roster::default();
-        let proven = |roster: &mut Roster, procs: &[(u32, u64)]| roster.scan(procs, Some(&dir), |_| None).iter().filter_map(|run| shown(run, None, None).account_id.map(|_| run.pid)).collect::<Vec<_>>();
+        let proven = |roster: &mut Roster, procs: &[(u32, u64)]| roster.scan(&procs.iter().map(|(pid, ns)| (*pid, BornNs::of_ns(*ns))).collect::<Vec<_>>(), Some(&dir), |_| None).iter().filter_map(|run| shown(run, None, None).account_id.map(|_| run.pid)).collect::<Vec<_>>();
         assert!(proven(&mut roster, &[first, second]).is_empty(), "either's");
         assert!(proven(&mut roster, &[second]).is_empty(), "still either's");
         // (A look that found none, as one that failed would.)
@@ -1049,7 +1111,7 @@ mod tests {
         let path = dir.join("output_log_2026-11-15_13-38-44.txt");
         std::fs::write(&path, OWN_LOG).unwrap();
         let made = made_at(&std::fs::metadata(&path).unwrap()).unwrap();
-        let look = |born: u64| shown(&Roster::default().scan_whole(&[(7, born)], Some(&dir))[0], None, None);
+        let look = |born: u64| shown(&Roster::default().scan_whole(&[(7, BornNs::of_ns(born))], Some(&dir))[0], None, None);
         for after in [1, SECOND / 2, 3 * SECOND, 5 * SECOND - made % SECOND] {
             let run = look(made + after);
             assert_eq!((run.account.as_deref(), run.world.as_deref(), run.profile_known), (Some("blackorbit"), Some("FRONTLINE KIZUNA"), true), "{after}");
@@ -1070,7 +1132,7 @@ mod tests {
         std::fs::write(&path, [OWN_LOG, &filler, "2026.11.15 13:39:00 Debug      -  [Authentication - x] Preforming post login checks for Sample (usr_00000000-0000-4000-8000-00000000000b)\n"].concat()).unwrap();
         let born = made_at(&std::fs::metadata(&path).unwrap()).unwrap();
         let mut roster = Roster::default();
-        let mut look = |whole: bool| shown(&if whole { roster.scan_whole(&[(7, born)], Some(&dir)) } else { roster.scan(&[(7, born)], Some(&dir), |_| None) }[0], None, None).account_id;
+        let mut look = |whole: bool| shown(&if whole { roster.scan_whole(&[(7, BornNs::of_ns(born))], Some(&dir)) } else { roster.scan(&[(7, BornNs::of_ns(born))], Some(&dir), |_| None) }[0], None, None).account_id;
         assert_eq!(look(false), None, "not its end yet");
         assert_eq!(look(true).as_deref(), Some("usr_00000000-0000-4000-8000-00000000000b"));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1086,7 +1148,7 @@ mod tests {
         let start = std::fs::metadata(&log).unwrap().created().unwrap().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos() as u64 - 1_000_000_000;
         let mut roster = Roster::default();
         let mut look = || {
-            let run = roster.scan(&[(37076, start)], Some(&dir), |_| None).remove(0);
+            let run = roster.scan(&[(37076, BornNs::of_ns(start))], Some(&dir), |_| None).remove(0);
             let shown = shown(&run, None, None);
             (shown.account_id, shown.logged)
         };

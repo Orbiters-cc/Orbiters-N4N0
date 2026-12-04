@@ -52,7 +52,7 @@ use crate::controller::NoticeKind;
 use crate::state::NoStrip;
 use orbiters_contracts::avatar::AvatarManifest;
 use orbiters_core::clock;
-use orbiters_core::osc::{OscValue, AVATAR_CHANGE, HIDE_SELF_PARAMETER, PARAMETERS_PREFIX, RECORD_PARAMETER};
+use orbiters_core::osc::{OscValue, AVATAR_CHANGE, HIDE_SELF_PARAMETER, PARAMETERS_PREFIX};
 use orbiters_core::picture::Left;
 use orbiters_i18n::{mark, tr, tr_latin};
 use serde::{Deserialize, Serialize};
@@ -250,15 +250,7 @@ fn parameter(name: &str) -> String {
 
 /// What VRChat's tree says about the worn avatar: whether it has the kit (`None`: no tree, or no answer), and the layer.
 fn avatar_support(vrchat: &[(String, OscValue)]) -> (Option<bool>, bool) {
-    let says = vrchat.iter().any(|(p, _)| p.starts_with(PARAMETERS_PREFIX));
-    let kit = says.then(|| value_of(vrchat, &parameter(RECORD_PARAMETER)).is_some());
-    (kit, value_of(vrchat, &parameter(HIDE_SELF_PARAMETER)).is_some())
-}
-
-/// Whether the avatar in this VRChat tree has the capture kit (`None`: the tree says nothing of the avatar): a side session
-/// of the bridge's reads its own VRChat's tree.
-pub(crate) fn kit_in(vrchat: &[(String, OscValue)]) -> Option<bool> {
-    avatar_support(vrchat).0
+    (orbiters_core::osc::capture_kit_in(vrchat), value_of(vrchat, &parameter(HIDE_SELF_PARAMETER)).is_some())
 }
 
 impl super::Controller {
@@ -634,10 +626,10 @@ impl super::Controller {
             (std::mem::take(&mut hide.turned_on), std::mem::take(&mut hide.others_off))
         };
         if others_off {
-            let _ = self.with_osc(|o| o.send(REMOTE_PLAYER, vec![rosc::OscType::Bool(true)]));
+            self.restore_osc(|o| o.send(REMOTE_PLAYER, vec![rosc::OscType::Bool(true)]));
         }
         if turned_on {
-            let _ = self.with_osc(|o| o.send(LOCAL_PLAYER, vec![rosc::OscType::Bool(false)]));
+            self.restore_osc(|o| o.send(LOCAL_PLAYER, vec![rosc::OscType::Bool(false)]));
         }
         if turned_on || others_off {
             self.note_masks();
@@ -731,6 +723,7 @@ impl super::Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orbiters_core::osc::RECORD_PARAMETER;
     use crate::controller::Controller;
     use crate::state::CaptureState;
     use orbiters_core::settings::Settings;

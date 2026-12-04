@@ -30,6 +30,10 @@ fn older(name: &str) -> Option<&'static str> {
         "settings-camera-line-up" => "vr.camera-line-up",
         "network-settings" => "vrchat.network",
         "vrchat-bridge" => "vrchat.bridge",
+        // A build without the add-on, an account without it, and the card as it was made for.
+        n if n.starts_with("settings-experimental-absent") => "vrchat.bridge-absent",
+        "settings-experimental-member" => "vrchat",
+        n if n.starts_with("settings-experimental") => "vrchat.bridge",
         n if n.starts_with("vrchat-login") || n.starts_with("launcher-") || n.starts_with("settings-vrchat-") && !n.starts_with("settings-vrchat-links") => "account.vrchat",
         _ => return None,
     })

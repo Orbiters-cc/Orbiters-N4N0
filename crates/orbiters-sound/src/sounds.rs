@@ -55,6 +55,30 @@ pub const REVEAL: Recipe = Recipe {
     ],
 };
 
+/// A 3D picture's timer, each second it counts (Enzo 2026-12-03: "a soft tick per second"): one short, high, quiet sine, under a press's click.
+pub const TICK: Recipe = Recipe {
+    duration: 0.12,
+    seed: 7,
+    loudness_db: -27.0,
+    lowpass: 7000.0,
+    highpass: 200.0,
+    drive: 0.0,
+    reverb: Some(Reverb { mix: 0.08, decay: 0.25, predelay: 0.005, damp: 5000.0 }),
+    layers: &[bell(1046.5, 0.0, 0.0, 0.05)],
+};
+
+/// The timer at zero, as the 3D picture starts: two notes a fifth apart, brighter and longer than [`TICK`], so the last beat is told from the others.
+pub const BEAT: Recipe = Recipe {
+    duration: 0.5,
+    seed: 11,
+    loudness_db: -21.0,
+    lowpass: 8000.0,
+    highpass: 200.0,
+    drive: 0.0,
+    reverb: Some(Reverb { mix: 0.15, decay: 0.5, predelay: 0.01, damp: 5000.0 }),
+    layers: &[bell(1046.5, 0.0, -2.0, 0.22), bell(1567.98, 0.0, -4.0, 0.25)],
+};
+
 /// Played on a button press in the SteamVR overlay.
 pub const ROCKER: Recipe = Recipe {
     duration: 0.1,
@@ -301,6 +325,15 @@ mod tests {
         let ratio = base.frames.len() as f64 / up.frames.len() as f64;
         assert!((ratio - 2f64.powf(80.0 / 1200.0)).abs() < 0.01, "{ratio}");
         assert_eq!(SENT.played(&SENT.render(48_000), 0.9).frames, SENT.render(48_000).frames, "no variation: as rendered");
+    }
+
+    #[test]
+    fn the_timer_s_last_beat_is_told_from_its_ticks() {
+        let (tick, beat) = (render(&TICK, 48_000), render(&BEAT, 48_000));
+        let ((tp, _), (bp, _)) = (stats(&tick), stats(&beat));
+        assert!(tp <= 0.892 && tp > 0.01 && bp <= 0.892, "tick {tp} beat {bp}");
+        // Louder and longer: the beat is what says "now".
+        assert!(bp > tp && beat.seconds() > tick.seconds() * 1.5, "tick {tp} {}s, beat {bp} {}s", tick.seconds(), beat.seconds());
     }
 
     #[test]

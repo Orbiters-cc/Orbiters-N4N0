@@ -802,7 +802,7 @@ pub(crate) fn identity() -> Identity {
 pub(crate) fn basic_identity() -> Identity {
     let host = crate::account::Server::current().api().split("://").nth(1).and_then(|r| r.split(['/', ':']).next()).map(str::to_string);
     Identity {
-        user_folder: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()),
+        user_folder: orbiters_home::home_dir().map(|h| h.to_string_lossy().into_owned()),
         user_name: std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok(),
         computer_name: computer_name(),
         api_host: host,

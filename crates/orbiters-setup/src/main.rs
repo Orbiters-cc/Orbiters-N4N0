@@ -1,7 +1,8 @@
 //! Orbiters - N4N0's setup: one program that installs it for the person (in `%LOCALAPPDATA%\Programs`, no
 //! administrator rights), updates it, and uninstalls it, in the Orbiters look.
 //!
-//! - `OrbitersSetup-<version>.exe`: the programs inside ([`payload`]); installs them, or updates an install.
+//! - `OrbitersSetup-<version>.exe`: this program with the programs appended after it ([`payload`], [`overlay`]); installs
+//!   them, or updates an install.
 //! - `--update [--dir <folder>] [--relaunch] [--hidden]`: what the app runs to update itself, once it has quit: a
 //!   small window while the files are replaced, then the app again (in the tray with `--hidden`).
 //! - `--uninstall [--dir <folder>]`: what Windows' installed apps run (`orbiters-setup.exe`, the setup without
@@ -20,6 +21,7 @@
 mod companions;
 #[cfg(windows)]
 mod install;
+mod overlay;
 #[cfg(windows)]
 mod swap;
 #[cfg(windows)]
@@ -86,16 +88,20 @@ impl Args {
     }
 }
 
-/// The programs inside this setup (`cargo xtask dist`); none in the uninstaller kept in the install folder.
+/// The programs this setup installs, appended after it by `cargo xtask dist` ([`overlay`]), read once; none in the
+/// uninstaller kept in the install folder (the same program, with nothing appended).
 pub fn payload() -> Option<&'static [u8]> {
-    #[cfg(payload)]
-    {
-        Some(include_bytes!(env!("ORBITERS_SETUP_PAYLOAD_FILE")))
-    }
-    #[cfg(not(payload))]
-    {
-        None
-    }
+    static PAYLOAD: std::sync::OnceLock<Option<&'static [u8]>> = std::sync::OnceLock::new();
+    *PAYLOAD.get_or_init(|| {
+        use std::io::{Read as _, Seek as _};
+        let mut file = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+        let (start, len) = overlay::locate(&mut file).ok()??;
+        let mut bytes = vec![0u8; usize::try_from(len).ok()?];
+        file.seek(std::io::SeekFrom::Start(start)).ok()?;
+        file.read_exact(&mut bytes).ok()?;
+        // Kept for the life of the process, as the bytes compiled into it were.
+        Some(&*Box::leak(bytes.into_boxed_slice()))
+    })
 }
 
 /// The language the setup speaks, for its window and its message boxes: the one the app saved when it is installed here (what the account gave or the
@@ -144,6 +150,11 @@ fn test_load(running: Option<PathBuf>) {
 #[cfg(windows)]
 fn main() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    // A test's sandbox (`ORBITERS_SETUP_SANDBOX`): its private registry before anything reads one.
+    if let Err(e) = system::enter_sandbox() {
+        eprintln!("the setup sandbox could not open: {e:#}"); // i18n: not shown (a test's log line)
+        std::process::exit(1);
+    }
     // What an uninstall left to do at the next sign-in, from a copy of this program: no window, and nothing else.
     if raw.first().map(String::as_str) == Some(orbiters_booster::system::RESTORE_ARGUMENT) {
         let copy = orbiters_booster::system::restorer_copy_path();
@@ -430,6 +441,11 @@ pub fn relaunch(dir: &std::path::Path, hidden: bool) {
 /// [`relaunch`], with what starts a program (`launch`: Windows', or a test's that starts nothing).
 #[cfg(windows)]
 pub(crate) fn relaunch_with(dir: &std::path::Path, hidden: bool, launch: impl FnOnce(&std::path::Path, &[&str]) -> std::io::Result<()>) {
+    // The setup sandbox starts no app: one started from there would be the person's (`--sandbox` is the app's own).
+    if orbiters_update::setup_sandbox().is_some() {
+        eprintln!("setup sandbox: the app is not started again"); // i18n: not shown (a test's log line)
+        return;
+    }
     if !swap::whole(dir) {
         eprintln!("Orbiters - N4N0 is not started again: {} holds no whole version", dir.display()); // i18n: not shown (a log line)
         return;
@@ -499,6 +515,27 @@ fn fallback(args: &Args, payload: Option<&'static [u8]>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The real archive, through the real reader: what the setup installs is what was appended.
+    #[cfg(windows)]
+    #[test]
+    fn the_appended_archive_reads_as_the_payload() {
+        let bytes = crate::install::tests::one_program("9.8.7", "a program");
+        let mut program = vec![0u8; 0x600];
+        program[..2].copy_from_slice(b"MZ");
+        program[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        program[0x80..0x84].copy_from_slice(b"PE\0\0");
+        program[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+        program[0x94..0x96].copy_from_slice(&240u16.to_le_bytes());
+        program[0x98..0x9a].copy_from_slice(&0x20bu16.to_le_bytes());
+        let table = 0x98 + 240;
+        program[table + 16..table + 20].copy_from_slice(&0x200u32.to_le_bytes());
+        program[table + 20..table + 24].copy_from_slice(&0x400u32.to_le_bytes());
+        let file = overlay::appended(&program, &bytes);
+        let (start, len) = overlay::locate(&mut std::io::Cursor::new(&file)).unwrap().unwrap();
+        let index = orbiters_update::payload::read_index(&file[start as usize..(start + len) as usize]).unwrap();
+        assert_eq!(index.version, "9.8.7");
+    }
 
     /// The retry a waiting automatic update schedules is the same update, silent, with what it was asked for.
     #[cfg(windows)]

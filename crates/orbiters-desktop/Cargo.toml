@@ -10,6 +10,7 @@ name = "orbiters-desktop"
 path = "src/main.rs"
 
 [dependencies]
+orbiters-home = { workspace = true }
 # Draws the Steam sign-in's QR code on a Mac (Home), and the codes the scanner's tests read.
 qrcode = { version = "0.14", default-features = false }
 orbiters-version = { workspace = true }
@@ -94,7 +95,6 @@ objc2-core-foundation = { version = "0.3", features = ["CFCGTypes", "CFString"] 
 [dev-dependencies]
 orbiters-core = { workspace = true, features = ["test-support"] }
 orbiters-sync = { workspace = true, features = ["fake"] }
-dirs = { workspace = true }
 # Reads back the SPZ files Export writes (version 3: one gzip stream).
 flate2 = { workspace = true }
 

@@ -129,7 +129,7 @@ pub fn vrchat() -> Option<Vrchat> {
         return None;
     }
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|d| d.is_absolute());
-    vrchat_in(&dirs::home_dir()?, data.as_deref())
+    vrchat_in(&orbiters_home::home_dir()?, data.as_deref())
 }
 
 impl Prefix {

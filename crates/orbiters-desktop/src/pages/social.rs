@@ -301,13 +301,17 @@ fn pinned(ui: &mut Ui, cx: &Cx, state: &mut State, column: Rect, side: Side, peo
     for (conv, title, line) in rows {
         let h = if rail { 52.0 } else { PIN_H };
         let r = Rect::from_min_size(pos2(column.left(), y), vec2(column.width(), h - 6.0));
-        // N4N0's row is the top bar's field arrived here (owner, 2026-12-03): until it has, its place stays empty.
+        // N4N0's row is the top bar's field arrived here (owner, 2026-12-03): until it has, its place stays empty (the
+        // travelling shape is drawn there instead, with this row's look).
         if conv == Conv::N4n0 {
-            crate::chat_bar::dock_at(&ctx, r.translate(-super::page_motion(&ctx).shift));
+            let lit = state.conv == conv;
+            let fill = theme::mix(launcher::column_fill(), theme::ink_800(), if lit { 1.0 } else { 0.0 });
+            crate::chat_bar::dock_at(&ctx, crate::chat_bar::DockRow { rect: r.translate(-super::page_motion(&ctx).shift), fill, lit });
             if !crate::chat_bar::docked(&ctx) {
                 y += h;
                 continue;
             }
+            crate::chat_bar::row_drawn(&ctx);
         }
         let id = Id::unique(("social-pin", matches!(conv, Conv::Room)));
         let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);

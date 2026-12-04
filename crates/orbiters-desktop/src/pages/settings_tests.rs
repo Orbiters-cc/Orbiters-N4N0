@@ -1282,7 +1282,6 @@ fn the_linked_accounts_card_says_why_it_has_no_list() {
     assert!(texts.contains(orbiters_i18n::tr(card::LOADING)) && try_again(&h).is_none(), "the first read under way: {texts}");
     for (unread, retry) in [
         (Unread::NotOffered, false),
-        (Unread::SignedOut, false),
         (Unread::Refused { message: "Made-up refusal".into() }, true),
         (Unread::Unreachable, true),
     ] {

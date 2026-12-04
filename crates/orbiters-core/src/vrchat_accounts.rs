@@ -49,7 +49,7 @@ pub(crate) fn open(path: &Path) -> Option<Connection> {
 fn roaming() -> Option<PathBuf> {
     match crate::paths::others_folders_in_roots() {
         Some(r) => Some(r.config.clone()),
-        None => dirs::config_dir(),
+        None => orbiters_home::config_dir(),
     }
 }
 

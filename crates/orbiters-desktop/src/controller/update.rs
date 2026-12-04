@@ -163,9 +163,21 @@ fn tidy(keep: Option<&str>) {
     }
 }
 
+/// A sandboxed service (`--hidden --sandbox`, `children::sandboxed_service`) never updates itself: the updates folder, the
+/// update ready in it and the setup it would start are the person's own install's (`orbiters_update` keeps them by Windows
+/// account, not by the app's sandbox). 2026-12-04: a test's service started from a copy of an older install found the
+/// person's downloaded update ready, marked it started and ran that real setup over the copy, which pointed the person's
+/// installed-apps entry and shortcuts at the copy.
+fn sandboxed() -> bool {
+    crate::children::sandboxed_service().is_some()
+}
+
 /// The setup to install before the app starts: one that was ready, newer than this app and never started; it is
 /// marked started. Returns it and the install folder.
 pub fn pending_setup() -> Option<(PathBuf, PathBuf)> {
+    if sandboxed() {
+        return None;
+    }
     let (dir, record) = InstallRecord::of_this_program()?;
     let ready = read_ready()?;
     if ready.started {
@@ -250,7 +262,7 @@ fn keep_settings_before(settings: &Path, version: &str) -> std::io::Result<()> {
 impl Controller {
     /// Starts looking for updates, for an app the setup installed.
     pub(super) fn start_updates(self: &Shared) {
-        if !orbiters_core::here::HERE.updates {
+        if !orbiters_core::here::HERE.updates || sandboxed() {
             return;
         }
         let Some((dir, record)) = InstallRecord::of_this_program() else { return };
@@ -323,6 +335,9 @@ impl Controller {
     }
 
     pub fn update_action(self: &Shared, action: UpdateAction) {
+        if sandboxed() {
+            return;
+        }
         match action {
             UpdateAction::Check => {
                 if let Some(wake) = &self.updates.locked().wake {
@@ -639,6 +654,22 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
+    /// Every way the app reaches an update (the one ready at start, the updates loop, a person's Check, Restart and Install
+    /// Stable) stops first in a sandboxed service: none of them may read the person's updates folder or start a setup.
+    #[test]
+    fn a_sandboxed_service_never_updates() {
+        let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/update.rs")).unwrap();
+        for (entry, guard) in [
+            ("pub fn pending_setup() -> Option<(PathBuf, PathBuf)> {", "if sandboxed() {"),
+            ("pub(super) fn start_updates(self: &Shared) {", "|| sandboxed() {"),
+            ("pub fn update_action(self: &Shared, action: UpdateAction) {", "if sandboxed() {"),
+        ] {
+            let at = source.find(entry).unwrap_or_else(|| panic!("{entry} is gone: guard what replaced it"));
+            let first = source[at + entry.len()..].lines().map(str::trim).find(|l| !l.is_empty()).unwrap();
+            assert!(first.contains(guard), "{entry} must stop first in a sandboxed service, not: {first}");
+        }
+    }
+
     use super::*;
     use crate::state::{CaptureState, Snapshot};
 

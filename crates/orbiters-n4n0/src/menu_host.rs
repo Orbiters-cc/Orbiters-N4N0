@@ -658,6 +658,7 @@ impl<P: Pictures> MenuHost<P> {
                 Effect::CallContact { id } => service.command(Command::Call { contact: id, stamp: None }),
                 Effect::Answer => service.command(Command::AnswerCall { call: self.menu.call_number, stamp: None }),
                 Effect::HangUp => service.command(Command::EndCall { call: self.menu.call_number, stamp: None }),
+                Effect::PhotoCancel => service.command(Command::Photo3DCancel),
                 Effect::PhotoChoice { timer, length, mode } | Effect::Photo3d { timer, length, mode } => {
                     let take = matches!(effect, Effect::Photo3d { .. });
                     let base = self.asked_settings(settings);

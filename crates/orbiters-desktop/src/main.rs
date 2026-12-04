@@ -28,6 +28,8 @@ mod controller;
 mod coverage_window;
 mod device;
 mod devices;
+mod developer_run;
+mod translate_words;
 mod device_link;
 mod device_pictures;
 mod device_link_view;
@@ -103,6 +105,8 @@ mod worker;
 mod layers;
 #[cfg(test)]
 mod quit_tests;
+#[cfg(test)]
+mod sandbox_reach;
 #[cfg(test)]
 mod unseen;
 #[cfg(test)]

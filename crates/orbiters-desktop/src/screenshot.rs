@@ -325,6 +325,11 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("quiet-prompt") {
         return quiet_prompt::shots(&out);
     }
+    // Batch 1203: the corner cards over desktop VRChat with a menu open, and their keys' caps.
+    #[cfg(windows)]
+    if only.as_deref() == Some("notice-desk") {
+        return quiet_prompt::notice_desk_shots(&out);
+    }
     if only.as_deref() == Some("explorer") {
         return orbit::explorer_shots(&out);
     }
@@ -365,6 +370,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1202: All tools, the fused Social screen, the quick menu's row, Settings' FPS booster (made-up people only).
     if only.as_deref() == Some("b1202-overlay") {
         return orbit::b1202_overlay_shots(&out);
+    }
+    // Batch 1202 round 5: Social's search over the friends, the window's sections, the whole list scrolling (made-up people only).
+    if only.as_deref() == Some("b1202-r5") {
+        return orbit::b1202_r5_shots(&out);
     }
     // Batch 1202 round 3: the standalone menu in front of the person, at three page sizes.
     if only.as_deref() == Some("b1202-r3") {
@@ -2950,7 +2959,6 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     for (name, unread) in [
         ("settings-vrchat-links-reading", None),
         ("settings-vrchat-links-not-offered", Some(crate::parts::vrchat_link::Unread::NotOffered)),
-        ("settings-vrchat-links-signed-out", Some(crate::parts::vrchat_link::Unread::SignedOut)),
         ("settings-vrchat-links-refused", Some(crate::parts::vrchat_link::Unread::Refused { message: "Made-up refusal from the server.".into() })),
         ("settings-vrchat-links-unreachable", Some(crate::parts::vrchat_link::Unread::Unreachable)),
     ] {

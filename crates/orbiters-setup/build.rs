@@ -1,6 +1,10 @@
-//! The setup's icon and manifest, and the programs it installs when `ORBITERS_SETUP_PAYLOAD` names a payload
-//! (`orbiters_update::payload`). `cargo xtask dist` builds it twice: without (the uninstaller left in the install
-//! folder, `orbiters-setup.exe`), then with that one inside the payload (the setup people download).
+//! The setup's icon, version resource and manifest (`../build_resources.rs`: what every file of Orbiters - N4N0 says of
+//! itself). One program for both: the uninstaller left in the install folder (`orbiters-setup.exe`), and, with the
+//! programs it installs appended after it as Windows installers carry them (`cargo xtask dist`, `payload.rs`), the setup
+//! people download.
+
+#[path = "../build_resources.rs"]
+mod resources;
 
 /// Runs as the person who started it: Windows would otherwise ask for administrator rights for a program whose name
 /// says "setup" (its installer detection), and a per-user install needs none. Per-monitor DPI, Windows 10 and 11.
@@ -34,31 +38,14 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 "#;
 
 fn main() {
-    println!("cargo::rustc-check-cfg=cfg(payload)");
-    println!("cargo:rerun-if-env-changed=ORBITERS_SETUP_PAYLOAD");
-    if let Some(path) = std::env::var_os("ORBITERS_SETUP_PAYLOAD").filter(|p| !p.is_empty()) {
-        let path = std::path::absolute(std::path::PathBuf::from(path)).expect("ORBITERS_SETUP_PAYLOAD: not a path");
-        assert!(path.is_file(), "ORBITERS_SETUP_PAYLOAD: no file at {}", path.display());
-        println!("cargo:rerun-if-changed={}", path.display());
-        println!("cargo:rustc-cfg=payload");
-        println!("cargo:rustc-env=ORBITERS_SETUP_PAYLOAD_FILE={}", path.display());
-    }
-
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../build_resources.rs");
+    // A release without its manifest would ask for administrator rights: not one to ship.
     #[cfg(windows)]
-    {
-        let mut res = winresource::WindowsResource::new();
-        res.set_icon("../orbiters-desktop/assets/icon.ico");
-        res.set("ProductName", "Orbiters - N4N0");
-        res.set("FileDescription", "Orbiters - N4N0 setup"); // i18n: not shown (the file properties the build writes into the program)
-        res.set("CompanyName", "Orbiters");
-        res.set("LegalCopyright", "Copyright (c) 2026 Enzo DUTRA / blackorbit"); // i18n: not shown (the file properties the build writes into the program)
-        res.set_manifest(MANIFEST);
-        if let Err(e) = res.compile() {
-            // A release without its manifest would ask for administrator rights: not one to ship.
-            if std::env::var("PROFILE").as_deref() == Ok("release") {
-                panic!("could not embed the setup's icon and manifest: {e}");
-            }
-            println!("cargo:warning=could not embed the icon and manifest: {e}");
-        }
-    }
+    resources::embed_or_stop(resources::Resources {
+        file: "orbiters-setup.exe",
+        description: "Orbiters - N4N0 setup", // i18n: not shown (the file properties the build writes into the program)
+        icon: Some("../orbiters-desktop/assets/icon.ico"),
+        manifest: Some(MANIFEST),
+    });
 }

@@ -60,17 +60,17 @@ fn persons(dir: &Path) -> bool {
         return true;
     }
     let usual = [
-        dirs::home_dir(),
-        dirs::desktop_dir(),
-        dirs::document_dir(),
-        dirs::download_dir(),
-        dirs::data_local_dir(),
-        dirs::data_dir(),
-        dirs::config_dir(),
-        dirs::picture_dir(),
-        dirs::video_dir(),
-        dirs::audio_dir(),
-        dirs::public_dir(),
+        orbiters_home::home_dir(),
+        orbiters_home::desktop_dir(),
+        orbiters_home::document_dir(),
+        orbiters_home::download_dir(),
+        orbiters_home::data_local_dir(),
+        orbiters_home::data_dir(),
+        orbiters_home::config_dir(),
+        orbiters_home::picture_dir(),
+        orbiters_home::video_dir(),
+        orbiters_home::audio_dir(),
+        orbiters_home::public_dir(),
         Some(std::env::temp_dir()),
     ];
     usual.into_iter().flatten().any(|u| u.canonicalize().is_ok_and(|u| u == real)) || is_project(&real) || projects(&real, true)
@@ -86,7 +86,7 @@ pub(crate) fn folders() -> Vec<PathBuf> {
         others.extend(installed());
         others.extend(commands().iter().filter_map(|c| of_command(c)));
         if cfg!(target_os = "macos") {
-            others.extend([Some(PathBuf::from("/Applications")), dirs::home_dir().map(|h| h.join("Applications"))].into_iter().flatten().map(|d| d.join("ALCOM.app"))); // i18n: not shown (a name of a folder's, a program's or the registry's)
+            others.extend([Some(PathBuf::from("/Applications")), orbiters_home::home_dir().map(|h| h.join("Applications"))].into_iter().flatten().map(|d| d.join("ALCOM.app"))); // i18n: not shown (a name of a folder's, a program's or the registry's)
         }
     }
     // The one the person pointed at, for a trial.

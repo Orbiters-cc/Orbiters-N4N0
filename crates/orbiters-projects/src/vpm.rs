@@ -356,7 +356,7 @@ pub async fn view(root: &Path, project: Option<&Path>, refresh: bool) -> anyhow:
         default_path: settings
             .default_project_path()
             .map(PathBuf::from)
-            .unwrap_or_else(|| dirs::document_dir().unwrap_or_else(std::env::temp_dir).join("VRChat Projects")),
+            .unwrap_or_else(|| orbiters_home::document_dir().unwrap_or_else(std::env::temp_dir).join("VRChat Projects")),
         warnings: vec![],
     })
 }

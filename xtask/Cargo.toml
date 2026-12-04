@@ -6,6 +6,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+# `crates/build_resources.rs`, which `dist` reads its expectations from, names it.
+winresource = "0.1"
 orbiters-update = { workspace = true, features = ["net", "payload-mt"] }
 anyhow = { workspace = true }
 serde = { workspace = true }
@@ -16,3 +18,5 @@ base64 = "0.22"
 semver = "1"
 # Finding the payload's frame inside a setup (`check-dist`): the zstd orbiters-update packs with.
 zstd = "0.13"
+# The SHA-256 `check-dist` prints of the payload appended after the setup.
+sha2 = "0.10"

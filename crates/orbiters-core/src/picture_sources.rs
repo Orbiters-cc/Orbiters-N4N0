@@ -83,7 +83,7 @@ impl OtherCaches {
         if crate::paths::others_folders_in_roots().is_some() {
             return Self::at(None, None);
         }
-        let roaming = dirs::config_dir();
+        let roaming = orbiters_home::config_dir();
         Self::at(roaming.as_ref().map(|d| d.join("VRCX").join("ImageCache")), roaming.map(|d| d.join("VRCNext")))
     }
 

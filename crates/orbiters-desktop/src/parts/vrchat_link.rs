@@ -35,8 +35,6 @@ pub enum Said {
 pub enum Unread {
     /// This Orbiters server has no linked accounts yet (an older one: 404). Asked again every few minutes.
     NotOffered,
-    /// Orbiters refused the credential (expired, signed out everywhere).
-    SignedOut,
     /// Orbiters refused, in its own words.
     Refused { message: String },
     /// Orbiters could not be reached, or did not answer in time.

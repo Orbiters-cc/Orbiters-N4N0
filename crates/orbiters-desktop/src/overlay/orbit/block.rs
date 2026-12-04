@@ -64,6 +64,27 @@ pub fn stuck(blocked: bool, silent: Duration) -> bool {
     blocked && silent >= STUCK_AFTER
 }
 
+/// What the overlay's loop is doing now ([`step`]), for the line [`Stuck`] leaves when it ends the process.
+static STEP: std::sync::Mutex<&'static str> = std::sync::Mutex::new("starting"); // i18n: not shown (a log's word)
+
+/// The overlay's loop is at `now` (a part of its turn): never waits (a turn whose word could not be set keeps the last).
+pub fn step(now: &'static str) {
+    use orbiters_core::locks::Locked as _;
+    if let Some(mut at) = STEP.try_locked() {
+        *at = now;
+    }
+}
+
+fn step_now() -> &'static str {
+    use orbiters_core::locks::Locked as _;
+    STEP.try_locked().map_or("unknown", |at| *at) // i18n: not shown (a log's word)
+}
+
+/// The line the watch leaves before it ends the process.
+pub fn stuck_line(silent: Duration, at: &str) -> String {
+    format!("the overlay's loop was silent {} ms in \"{at}\" with a trigger or grip taken from VRChat: ending the process gives it back", silent.as_millis()) // i18n: not shown (a log's line)
+}
+
 /// Watches the overlay's loop while a block is on: should it hang, the process ends, and SteamVR frees the trigger with it (the service starts a
 /// new overlay). The rest of the time it costs a sleeping thread.
 #[derive(Clone)]
@@ -81,7 +102,14 @@ impl Stuck {
             std::thread::sleep(Duration::from_millis(250));
             let silent = Duration::from_millis((watch.started.elapsed().as_millis() as u64).saturating_sub(watch.beat_ms.load(Ordering::Relaxed)));
             if stuck(watch.blocked.load(Ordering::Relaxed), silent) {
-                log_info!("the overlay's loop stopped with the trigger blocked: ending it frees the trigger");
+                // Said where the overlay's other lines are, and written before the end (batch 1205: `exit` dropped the line, and the
+                // only mark left of Enzo's crash was the service's "ended (exit code 1)").
+                let line = stuck_line(silent, step_now());
+                log_warn!("ending the overlay: {line}", line = line);
+                crate::overlay::vr_log::append("vr-test.log", Some(crate::overlay::vr_log::ROTATE_AT), format!("{} {line}
+", orbiters_core::now_utc_iso()));
+                crate::overlay::vr_log::flush_queued(Duration::from_millis(500));
+                orbiters_core::app_log::flush(Duration::from_millis(500));
                 std::process::exit(1);
             }
         }).or_log("a thread could not be started");
@@ -143,6 +171,14 @@ mod tests {
         assert_eq!(b.blocked(), [true, true]);
         b.release();
         assert_eq!(b.blocked(), [false, false], "the overlay going");
+    }
+
+    /// Batch 1205: the watch's line says how long the loop was silent and in which part of its turn (Enzo's crash left no such line).
+    #[test]
+    fn the_watch_says_where_the_loop_stopped() {
+        step("live translation");
+        let line = stuck_line(Duration::from_millis(1750), step_now());
+        assert!(line.contains("1750 ms") && line.contains("\"live translation\""), "{line}");
     }
 
     #[test]

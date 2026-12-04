@@ -409,6 +409,16 @@ impl ModelWatch {
         self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
+    /// As [`Self::now`], but `None` rather than a wait while another thread has it: for a loop that must never wait on the
+    /// translator's threads (the overlay's turn, batch 1205: a wait there with a trigger taken from VRChat ends the overlay).
+    pub fn try_now(&self) -> Option<Held> {
+        match self.0.try_lock() {
+            Ok(held) => Some(held.clone()),
+            Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner().clone()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
     fn set(&self, held: Held) {
         *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = held;
     }

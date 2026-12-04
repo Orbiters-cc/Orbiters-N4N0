@@ -276,6 +276,13 @@ pub struct TranslateHost {
     steady: Steady,
     camera_seen: Option<Instant>,
     frame: Option<FrameOverlay>,
+    /// What the turn last took from the reading thread, kept here so that a turn never waits on it (batch 1205: Off pressed
+    /// while a starved reading thread held [`Shared`] left the loop silent with the trigger taken, and the watch ended the
+    /// overlay, `orbit::block::Stuck`): its status, its built-in model and what that last said, VRChat's frame load.
+    status: TranslateStatus,
+    model: ModelTrack,
+    model_seen: Option<crate::state::TranslateModel>,
+    load: FrameLoad,
 }
 
 impl Default for TranslateHost {
@@ -309,6 +316,10 @@ impl Default for TranslateHost {
             steady: Steady::default(),
             camera_seen: None,
             frame: None,
+            status: TranslateStatus::default(),
+            model: ModelTrack::default(),
+            model_seen: None,
+            load: FrameLoad::default(),
         }
     }
 }
@@ -408,17 +419,10 @@ impl TranslateHost {
         let on = (everywhere || by_camera) && orbiters_core::here::HERE.eye_picture;
         self.watch_frames(cx.frames, on, on || measuring);
         if !on {
-            self.end_record("translation turned off"); // i18n: not shown (a recording's mark)
-            self.follow = WorldFollow::Unknown;
-            self.held_since = None;
-            if self.thread.is_some() {
-                self.stop_thread();
-            }
+            let status = self.turn_off();
             self.hide_frame(cx.overlay, cx.presenter);
             self.fade_all(cx.overlay, cx.presenter, 0.0);
-            // The model is let go once the thread ends (within a look and a decoder step): the page sees it go (batch 1203).
-            let model = self.shared.locked().model.now(ROLE);
-            self.report(cx.backend, TranslateStatus { model, ..Default::default() });
+            self.report(cx.backend, status);
             return;
         }
         if self.thread.is_none() {
@@ -488,8 +492,9 @@ impl TranslateHost {
         }
         let steady = self.steady.steady();
         let covered = if through == Through::Camera { cx.covered_but_camera } else { cx.covered };
-        let (scene, status) = {
-            let mut s = self.shared.locked();
+        // Never waits on the reading thread (batch 1205): busy, this turn's exchange is skipped and the next one makes it.
+        let exchanged = self.shared.clone();
+        let exchanged = exchanged.try_locked().map(|mut s| {
             s.through = through;
             s.steady = steady;
             match &pane {
@@ -532,8 +537,21 @@ impl TranslateHost {
             }
             s.paused = covered;
             s.settings = Some((settings.clone(), target(&cx.snap.settings)));
-            (s.scene.take(), TranslateStatus { model: s.model.now(ROLE), ..s.status.clone() })
+            s.load = self.load;
+            (s.scene.take(), s.status.clone(), s.model.clone())
+        });
+        let scene = match exchanged {
+            Some((scene, status, model)) => {
+                self.status = status;
+                self.model = model;
+                scene
+            }
+            None => None,
         };
+        if let Some(seen) = self.model.try_now(ROLE) {
+            self.model_seen = seen;
+        }
+        let status = TranslateStatus { model: self.model_seen.clone(), ..self.status.clone() };
         if let Some(scene) = scene {
             self.place(cx.overlay, cx.presenter, &scene);
         }
@@ -564,10 +582,12 @@ impl TranslateHost {
         self.animate(cx.overlay, cx.presenter, dt);
         let shown: Vec<Shown> =
             self.slots.iter().filter(|s| s.visible && s.track.is_some()).map(|s| Shown { pose: s.pose, width: s.width, height: s.picture.as_ref().map_or(0.0, |p| p.quad_height), track: s.track }).collect();
-        self.shared.locked().shown = shown;
         let shown_now = self.slots.iter().filter(|s| s.visible && s.to > 0.5).count() as u32;
-        // What the turn shows, for the reading thread's log line too.
-        self.shared.locked().status.shown = shown_now;
+        // What the turn shows, masked out of what is read, and for the reading thread's log line too (never waited for either).
+        if let Some(mut s) = self.shared.try_locked() {
+            s.shown = shown;
+            s.status.shown = shown_now;
+        }
         self.record_placed(now);
         let recording_s = self.record.as_ref().map(|r| RECORD_FOR.saturating_sub(now.saturating_duration_since(r.began)).as_secs() as u32);
         let status = TranslateStatus { shown: shown_now, world: follow, recording_s, ..status };
@@ -580,8 +600,8 @@ impl TranslateHost {
         let now = Instant::now();
         self.frames.extend_from_slice(fresh);
         if self.frames_since.is_none_or(|t| now - t >= Duration::from_secs(2)) {
-            let load = FrameLoad::of(&self.frames);
-            self.shared.locked().load = load;
+            // Handed to the reading thread at the turn's exchange (never waited for here).
+            self.load = FrameLoad::of(&self.frames);
             self.frames.clear();
             self.frames_since = Some(now);
         }
@@ -616,7 +636,7 @@ impl TranslateHost {
         self.stop = Arc::new(AtomicBool::new(false));
         // Each reading thread its own shared state: one turned off a moment ago, still in a look, publishes where nobody
         // reads (OVERLAY-28), and SteamVR's eyes are read again for this activation (OVERLAY-15).
-        self.shared = Arc::new(Mutex::new(fresh_shared(&self.shared)));
+        self.shared = Arc::new(Mutex::new(fresh_shared(self.load)));
         let (shared, stop) = (self.shared.clone(), self.stop.clone());
         #[cfg(windows)]
         let from = (steamvr.compositor().ok().map(|c| c.mirror_source()), steamvr.dxgi_adapter_index());
@@ -635,9 +655,28 @@ impl TranslateHost {
             self.retired.push(t);
         }
         self.retired.reap();
-        let mut s = self.shared.locked();
-        s.scene = None;
-        s.shown.clear();
+        // Its shared state goes with it, untouched: a thread still in a look may hold it (and below normal priority, with every
+        // processor busy, hold it for seconds). It publishes where nobody reads; the next thread gets its own ([`Self::start`]).
+        self.shared = Arc::new(Mutex::new(fresh_shared(self.load)));
+        self.status = TranslateStatus::default();
+    }
+
+    /// Translation off, what needs no SteamVR (`update` hides the overlays then): the reading thread told to stop and left to end
+    /// by itself, the recording ended, and the status the page shows. Never waits on the reading thread, nor on the
+    /// translator's (batch 1205): the built-in model, let go once the thread ends, is said as last seen until its watch is free.
+    fn turn_off(&mut self) -> TranslateStatus {
+        self.end_record("translation turned off"); // i18n: not shown (a recording's mark)
+        self.follow = WorldFollow::Unknown;
+        self.held_since = None;
+        if self.thread.is_some() {
+            self.stop_thread();
+        }
+        self.retired.reap();
+        // The model is let go once the thread ends (within a look and a decoder step): the page sees it go (batch 1203).
+        if let Some(seen) = self.model.try_now(ROLE) {
+            self.model_seen = seen;
+        }
+        TranslateStatus { model: self.model_seen.clone(), ..Default::default() }
     }
 
     /// The scene's quads onto the pooled overlays: a line keeps its overlay while it shows.
@@ -901,8 +940,7 @@ pub(crate) fn note(line: &str) {
 
 /// The shared state a new reading thread starts with: nothing of the last one's but VRChat's frame load (the turn
 /// measures it every two seconds and the thread paces itself by it).
-fn fresh_shared(last: &Mutex<Shared>) -> Shared {
-    let load = last.locked().load;
+fn fresh_shared(load: FrameLoad) -> Shared {
     Shared { load, status: TranslateStatus { state: TranslateState::Starting, ..Default::default() }, ..Default::default() }
 }
 
@@ -1031,6 +1069,21 @@ impl ModelTrack {
             Held::Failed(_) => return None,
         };
         Some(crate::state::TranslateModel { role: role.to_string(), before_mb: self.before_mb, held })
+    }
+
+    /// As [`Self::now`] without waiting on the translator's threads: `None` while one of them has the watch (the overlay's turn
+    /// then says what it last saw, batch 1205).
+    pub(crate) fn try_now(&self, role: &str) -> Option<Option<crate::state::TranslateModel>> {
+        use crate::state::ModelHeld;
+        use orbiters_translate::builtin::Held;
+        let Some(watch) = self.watch.as_ref() else { return Some(None) };
+        let held = match watch.try_now()? {
+            Held::None | Held::Loading => ModelHeld::Loading,
+            Held::InMemory => ModelHeld::InMemory,
+            Held::Released => ModelHeld::Released,
+            Held::Failed(_) => return Some(None),
+        };
+        Some(Some(crate::state::TranslateModel { role: role.to_string(), before_mb: self.before_mb, held }))
     }
 
     /// The model is being read into memory (the reading goes on meanwhile).
@@ -1684,7 +1737,7 @@ mod tests {
             s.eyes = Some(([[[0.0; 4]; 3]; 2], [[0.0; 4]; 2]));
             s.corrections.push(([1.0, 0.0, 0.0], None));
         }
-        let fresh = super::fresh_shared(&old);
+        let fresh = super::fresh_shared(old.lock().unwrap().load);
         assert_eq!(fresh.load, old.lock().unwrap().load);
         assert!(fresh.eyes.is_none() && fresh.scene.is_none() && fresh.corrections.is_empty());
         assert!(matches!(fresh.status.state, super::TranslateState::Starting));
@@ -1692,6 +1745,75 @@ mod tests {
 
     use super::*;
     use orbiters_translate::geometry::{rotation, IDENTITY};
+
+    /// A reading thread "in a look" that holds the shared state for `hold` (below normal priority with every processor busy, as
+    /// on Enzo's computer at 12:15 on 2026-12-04: 99-100 % from agents' builds), then ends.
+    fn starved_reader(host: &mut TranslateHost, hold: Duration) -> std::sync::mpsc::Receiver<()> {
+        let shared = host.shared.clone();
+        let (held, is_held) = std::sync::mpsc::channel();
+        host.thread = Some(std::thread::spawn(move || {
+            let s = shared.lock().unwrap();
+            held.send(()).unwrap();
+            std::thread::sleep(hold);
+            drop(s);
+        }));
+        is_held
+    }
+
+    /// Batch 1205, Enzo: "turning off the translation made Orbiters N4N0 crash and restart". Off was pressed on the Translate page,
+    /// the laser on it, so that hand's trigger was taken from VRChat and `orbit::block::Stuck` watched the loop; Off's turn waited
+    /// on the shared state a starved reading thread held, the loop was silent past [`super::super::orbit::block::STUCK_AFTER`], and
+    /// the watch ended the overlay (exit code 1, `vr-test.log` 12:15:37Z). Off never waits on it now, pressed once or twice, while
+    /// the reader is still starting or in a look.
+    #[test]
+    fn turning_off_never_waits_on_a_reading_thread_that_holds_the_state() {
+        let mut host = TranslateHost::default();
+        let held = starved_reader(&mut host, Duration::from_secs(3));
+        held.recv().unwrap();
+        let old = host.shared.clone();
+        let began = Instant::now();
+        let status = host.turn_off();
+        assert!(began.elapsed() < Duration::from_millis(100), "Off waited {:?} on the reading thread", began.elapsed());
+        assert_eq!(status.state, TranslateState::Off);
+        assert!(host.thread.is_none() && host.retired.0.len() == 1, "the thread is left to end by itself, joined later");
+        assert!(!Arc::ptr_eq(&old, &host.shared), "the next reader gets state of its own");
+        assert!(host.shared.try_lock().is_ok(), "and nothing holds it: turning on again does not wait either");
+        // Pressed again at once (a second press, or the camera tile's Stop): nothing to wait on either.
+        let began = Instant::now();
+        let status = host.turn_off();
+        assert!(began.elapsed() < Duration::from_millis(100));
+        assert_eq!(status.state, TranslateState::Off);
+        assert!(old.try_lock().is_err(), "the old reader still holds its own state: Off never needed it");
+        host.retired.join_all();
+    }
+
+    /// The frame load the turn measures goes to the next reader without the last one's state (which a reader still in a look
+    /// may hold).
+    #[test]
+    fn a_new_reader_gets_the_frame_load_without_asking_the_last_one() {
+        let mut host = TranslateHost::default();
+        host.load = FrameLoad { frames: 60, cpu_bound: 0.5, ..Default::default() };
+        let held = starved_reader(&mut host, Duration::from_secs(2));
+        held.recv().unwrap();
+        let began = Instant::now();
+        host.turn_off();
+        let fresh = fresh_shared(host.load);
+        assert!(began.elapsed() < Duration::from_millis(100));
+        assert_eq!(fresh.load.frames, 60);
+        host.retired.join_all();
+    }
+
+    /// Off while the built-in model is still loading (the camera tile's Stop a moment after it was pressed): the page is told what
+    /// the model's watch last said, never waited for.
+    #[test]
+    fn off_while_the_model_loads_says_it_as_last_seen() {
+        let mut host = TranslateHost::default();
+        host.model = ModelTrack { watch: Some(orbiters_translate::builtin::ModelWatch::default()), before_mb: Some(120.0) };
+        let status = host.turn_off();
+        assert_eq!(status.model.map(|m| m.held), Some(crate::state::ModelHeld::Loading));
+        let status = host.turn_off();
+        assert_eq!(status.state, TranslateState::Off);
+    }
 
     #[test]
     fn the_head_at_a_look_is_the_nearest_recorded() {

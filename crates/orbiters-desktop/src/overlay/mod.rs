@@ -909,6 +909,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         let turn = Instant::now();
         let mut part = turn;
         let mut pane_seen = false;
+        orbit::block::step("SteamVR's events"); // i18n: not shown (a log's word)
         t.menu.worlds.view.input_turn(turn);
         if client.should_close() {
             vr_log::line(&format!("overlay: its link to the service ended: {}", client.ended_because().unwrap_or_else(|| "no reason given".into()))); // i18n: not shown (a log's line)
@@ -1047,6 +1048,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         // taken for new ones (a press counted twice, a stick still pushed).
         meter.add(crate::perf::Part::Frames, part);
         part = Instant::now();
+        orbit::block::step("actions and walking"); // i18n: not shown (a log's word)
         let input_read = actions.update(&steamvr);
         let moment = walk::Moment {
             settings: &snap.settings.walk_boost,
@@ -1108,6 +1110,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         // (overlay/floating): first, so that the menu reads this turn's laser events, and the watch opens it now.
         meter.add(crate::perf::Part::Walk, part);
         part = Instant::now();
+        orbit::block::step("the watch and the lasers"); // i18n: not shown (a log's word)
         let mut watch = false;
         if let Some(floating) = t.floating.as_mut() {
             let pointables = t.menu.pointables();
@@ -1185,6 +1188,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 world_status: t.menu.worlds.view_status(),
                 prediction: (frame - since).clamp(0.0, 0.05),
             };
+            orbit::block::step("the panels round VRChat's menus"); // i18n: not shown (a log's word)
             let began = Instant::now();
             let turn = orbit.update(cx);
             stall.note(began.elapsed(), || orbit.doing());
@@ -1195,6 +1199,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             t.menu.worlds.from_elsewhere(turn.worlds);
             t.menu.worlds.small_place(turn.small_place);
             t.menu.worlds.small_opening(turn.small_opening);
+            orbit::block::step("after the panels: sticks and the small 3D view"); // i18n: not shown (a log's word)
             let menu_up = !turn.menus_up.is_empty();
             menus_up = menu_up;
             camera_only = turn.camera_only;
@@ -1285,6 +1290,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         part = Instant::now();
         // The wrist's N4N0 button (and N4N0's menu button, the service's request) open the standalone menu while the panels around VRChat's can
         // show (batch 1202 round 3: N4N0's play-space menu is no longer opened); otherwise that menu, as before.
+        orbit::block::step("N4N0's menu"); // i18n: not shown (a log's word)
         t.menu.standalone = t.orbit.is_some() && snap.settings.orbit.any() && snap.vrchat.running;
         if t.menu.update(&overlay, &steamvr, &mut presenter, &snap, &backend, button, watch) {
             sounds.click();
@@ -1312,7 +1318,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             None
         };
         let walk_hand = if snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left { 0 } else { 1 };
+        orbit::block::step("live translation"); // i18n: not shown (a log's word)
         t.translate.update(translate::Cx { overlay: &overlay, steamvr: &steamvr, presenter: &mut presenter, snap: &snap, backend: &backend, covered, covered_but_camera, frames: frames.fresh(), sticks, walk_hand, dashboard, locomotion: &locomotion });
+        orbit::block::step("the dashboard tab and the frame's end"); // i18n: not shown (a log's word)
         stall.note(began.elapsed(), || t.translate.doing());
         meter.add(crate::perf::Part::Translate, began);
         part = Instant::now();

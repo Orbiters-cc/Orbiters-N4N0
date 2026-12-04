@@ -55,6 +55,9 @@ pub enum Kind {
     },
     /// A friend alert that fired (its words, as the alert said them).
     Alert { text: String },
+    /// An Orbiters message (batch 1204, contracts `Docs/n4n0-messages.md`): text carried by Orbiters between two people who
+    /// both run Orbiters - N4N0, end to end encrypted; its id is `orb-<op>` (the sender's id for it, the same on both sides).
+    Message { text: String },
 }
 
 /// One thing in a conversation.
@@ -126,6 +129,12 @@ pub struct Log {
     /// Each person's videos seen together, oldest first.
     #[serde(default)]
     pub videos: BTreeMap<String, Vec<SeenVideo>>,
+    /// The people whose Orbiters messages are muted on this computer (batch 1204): nothing of theirs is kept or notified.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub muted: std::collections::BTreeSet<String>,
+    /// Each conversation's newest entry the person saw (Unix seconds): what came in after it is unread.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub read: BTreeMap<String, i64>,
 }
 
 impl Log {
@@ -192,6 +201,28 @@ impl Log {
         true
     }
 
+    /// The Orbiters messages from each person newer than what the person saw of that conversation.
+    pub fn unread(&self) -> BTreeMap<String, usize> {
+        self.entries
+            .iter()
+            .filter_map(|(p, list)| {
+                let seen = self.read.get(p).copied().unwrap_or(i64::MIN);
+                let n = list.iter().filter(|e| e.way == Way::In && e.at > seen && matches!(e.kind, Kind::Message { .. })).count();
+                (n > 0).then(|| (p.clone(), n))
+            })
+            .collect()
+    }
+
+    /// Marks `person`'s conversation as seen up to its newest entry: false when nothing changed.
+    pub fn mark_read(&mut self, person: &str) -> bool {
+        let Some(newest) = self.entries.get(person).and_then(|l| l.last()).map(|e| e.at) else { return false };
+        if self.read.get(person).is_some_and(|&at| at >= newest) {
+            return false;
+        }
+        self.read.insert(person.to_string(), newest);
+        true
+    }
+
     /// The people of the log by the time of their newest entry, newest first.
     pub fn recent(&self) -> Vec<(&str, i64)> {
         let mut out: Vec<(&str, i64)> = self.entries.iter().filter_map(|(p, e)| Some((p.as_str(), e.last()?.at))).collect();
@@ -222,6 +253,7 @@ impl Log {
             self.places.remove(&p);
             self.names.remove(&p);
             self.videos.remove(&p);
+            self.read.remove(&p);
         }
     }
 }
@@ -393,11 +425,20 @@ pub fn file_in(dir: &Path, account: &str) -> PathBuf {
 
 /// The account's log as kept (a new one when none is, or it cannot be read).
 pub fn load(path: &Path, account: &str) -> Log {
-    std::fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Log>(&b).ok())
-        .filter(|l| l.account == account)
-        .unwrap_or_else(|| Log::new(account))
+    let Ok(bytes) = std::fs::read(path) else { return Log::new(account) };
+    match serde_json::from_slice::<Log>(&bytes) {
+        Ok(log) if log.account == account => log,
+        Ok(_) => Log::new(account),
+        Err(_) => {
+            // Written by a newer build (or damaged): set aside whole, never written over by the next save (review 1204 #6).
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let aside = path.with_extension(format!("unreadable-{stamp}.json"));
+            if let Err(e) = std::fs::rename(path, &aside) {
+                crate::log_warn!("social: {path} could not be set aside ({e})", path = path.display(), e = e); // i18n: not shown (the log)
+            }
+            Log::new(account)
+        }
+    }
 }
 
 /// Keeps the log, whole or not at all (a temporary file put in its place).
@@ -419,6 +460,27 @@ pub fn message(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::launcher::{Boop, Friend, Invite};
+
+    #[test]
+    fn orbiters_messages_newer_than_what_was_seen_are_unread() {
+        let mut log = Log::new(ME);
+        let msg = |id: &str, at: i64, way: Way| Entry { id: id.into(), at, way, kind: Kind::Message { text: "hi".into() } };
+        assert!(log.add(A, msg("orb-1", 10, Way::In)));
+        assert!(log.add(A, msg("orb-2", 20, Way::In)));
+        assert!(log.add(A, msg("orb-3", 25, Way::Out)));
+        assert!(log.add(A, Entry { id: "not_1".into(), at: 30, way: Way::In, kind: Kind::Boop { emoji: None } }));
+        assert_eq!(log.unread().get(A), Some(&2), "only messages in, not boops or the person's own");
+        assert!(log.mark_read(A));
+        assert!(!log.mark_read(A), "nothing new");
+        assert!(log.unread().is_empty());
+        assert!(log.add(A, msg("orb-4", 40, Way::In)));
+        assert_eq!(log.unread().get(A), Some(&1));
+        // Kept as written, read back the same (an older file without these fields reads as none).
+        let back: Log = serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
+        assert_eq!(back, log);
+        let old: Log = serde_json::from_str(&format!("{{\"account\":\"{ME}\"}}")).unwrap();
+        assert!(old.muted.is_empty() && old.read.is_empty());
+    }
 
     const A: &str = "usr_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
     const B: &str = "usr_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
@@ -586,5 +648,23 @@ mod tests {
     fn messages_are_cut_to_vrchat_s_length() {
         assert_eq!(message("  hi  "), "hi");
         assert_eq!(message(&"é".repeat(100)).chars().count(), MESSAGE_MAX);
+    }
+
+    /// Review 1204 #6: a file this build cannot read (a newer build's kind of entry) is set aside whole, never written over.
+    #[test]
+    fn a_file_this_build_cannot_read_is_set_aside_never_written_over() {
+        let dir = std::env::temp_dir().join(format!("orbiters-social-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = file_in(&dir, ME);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let newer = format!(r#"{{"account":"{ME}","entries":{{"{A}":[{{"id":"x","at":1,"way":"In","kind":{{"Postcard":{{"text":"hi"}}}}}}]}}}}"#);
+        std::fs::write(&path, &newer).unwrap();
+        let log = load(&path, ME);
+        assert!(log.entries.is_empty(), "nothing of it is read");
+        save(&path, &log).unwrap();
+        let aside: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".unreadable-")).collect();
+        assert_eq!(aside.len(), 1, "set aside");
+        assert_eq!(std::fs::read_to_string(aside[0].path()).unwrap(), newer, "whole, as it was");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

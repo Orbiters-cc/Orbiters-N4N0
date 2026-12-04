@@ -832,6 +832,15 @@ impl App {
                 p.circle_filled(at, 5.5, theme::ink_950());
                 widgets::status_dot(&p, at, tone, true);
             }
+            // Social: the Orbiters messages not seen yet (batch 1204), in the accent, while Orbiters carries them.
+            let unread: usize = if page == Page::Social && snap.social.orbiters.open { snap.social.unread.values().sum() } else { 0 };
+            if unread > 0 {
+                let t = Txt::new(if unread > 99 { "99+".to_string() } else { unread.to_string() }, 11.0).weight(weight::SEMIBOLD).color(theme::on_accent());
+                let s = widgets::text_size(ui, &t);
+                let badge = Rect::from_min_size(pos2(r.right() - 12.0 - s.x.max(8.0) - 12.0, r.center().y - 10.0), vec2(s.x.max(8.0) + 12.0, 20.0));
+                p.rect_filled(badge, theme::radius(10.0), theme::accent());
+                widgets::text(&p, badge.center(), Align2::CENTER_CENTER, &t);
+            }
             if page == Page::Sessions && snap.storage.sessions > 0 {
                 let t = Txt::new(snap.storage.sessions.to_string(), 11.0).color(theme::fg_3());
                 let s = widgets::text_size(ui, &t);

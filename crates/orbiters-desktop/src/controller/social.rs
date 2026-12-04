@@ -40,6 +40,25 @@ pub(super) struct Runtime {
     asked: u64,
     /// When Orbiters was last asked whether it takes reports of messages from this member.
     reports_checked: Option<Instant>,
+    /// Changes made to the held log (never reset), and the newest of them on disk: what is acknowledged to Orbiters, or
+    /// shown as kept, is only what was written (review 1204 #5).
+    rev: u64,
+    saved: u64,
+}
+
+/// One writer of Social files at a time, each writing the newest state held: an older copy never replaces a newer one, and
+/// two writers never share the temporary file (review 1204 #5).
+static DISK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The log of `account` held in `rt`: read first when another account's is held (what is read is what is on disk).
+fn hold<'a>(rt: &'a mut Runtime, path: &std::path::Path, account: &str) -> &'a mut Log {
+    if rt.log.as_ref().is_none_or(|l| l.account != account) {
+        rt.log = Some(social::load(path, account));
+        rt.places_dirty = false;
+        rt.written = None;
+        rt.saved = rt.rev;
+    }
+    rt.log.get_or_insert_with(|| Log::new(account))
 }
 
 /// How often the app asks again whether reporting is open to the member.
@@ -60,6 +79,7 @@ pub fn report_body(r: &crate::parts::social::MessageReport) -> serde_json::Value
         ReportKind::Request => ("request", "n4n0_vrchat_message"),
         ReportKind::Boop => ("boop", "n4n0_vrchat_message"),
         ReportKind::Answer => ("answer", "n4n0_assistant_answer"),
+        ReportKind::Orbiters => ("orbiters", "n4n0_orbiters_message"),
     };
     let context: Vec<serde_json::Value> = r
         .context
@@ -100,6 +120,13 @@ fn now() -> i64 {
 fn keep_reports(mut status: Status, was: &Status) -> Status {
     status.reports_open = was.reports_open;
     status.reports = was.reports.clone();
+    // Orbiters messages' state is `social_messages`' (it publishes it again for another account).
+    if status.account == was.account {
+        status.orbiters.open = was.orbiters.open;
+        status.orbiters.reachable = was.orbiters.reachable.clone();
+        status.orbiters.pending = was.orbiters.pending.clone();
+        status.orbiters.problem = was.orbiters.problem.clone();
+    }
     status
 }
 
@@ -107,7 +134,8 @@ fn keep_reports(mut status: Status, was: &Status) -> Status {
 fn status_of(log: &Log, history: Option<History>) -> Status {
     let threads = log.entries.iter().map(|(p, e)| (p.clone(), e[e.len().saturating_sub(THREAD_SHOWN)..].to_vec())).collect();
     let recent = log.recent().into_iter().map(|(p, at)| (p.to_string(), at)).collect();
-    Status { account: Some(log.account.clone()), threads, recent, names: log.names.clone(), history, ..Status::default() }
+    let orbiters = crate::parts::social::Orbiters { muted: log.muted.clone(), ..Default::default() };
+    Status { account: Some(log.account.clone()), threads, recent, names: log.names.clone(), history, orbiters, unread: log.unread(), ..Status::default() }
 }
 
 /// Looks at a published state: what came in, where friends are, who is in the room, an alert that fired. Returns whether
@@ -174,9 +202,7 @@ impl Controller {
         let (entries, write) = {
             let mut rt = self.social.locked();
             if rt.log.as_ref().is_none_or(|l| l.account != account) {
-                rt.log = Some(social::load(&path, &account));
-                rt.places_dirty = false;
-                rt.written = None;
+                hold(&mut rt, &path, &account);
                 rt.alert = published.friend_watch.alert.as_ref().map(|a| a.id);
             }
             let Runtime { log, alert, .. } = &mut *rt;
@@ -184,15 +210,16 @@ impl Controller {
             let (entries, places) = observe_with(log, published, alert, now(), &mut arrived);
             rt.places_dirty |= places;
             let due = rt.written.is_none_or(|t| t.elapsed() >= PLACES_EVERY);
-            let write = (entries || (rt.places_dirty && due)).then(|| rt.log.clone()).flatten();
-            if write.is_some() {
+            let write = entries || (rt.places_dirty && due);
+            if write {
                 rt.places_dirty = false;
                 rt.written = Some(Instant::now());
+                rt.rev += 1;
             }
             (entries.then(|| rt.log.clone()).flatten(), write)
         };
-        if let Some(log) = write {
-            self.social_write(&path, &log);
+        if write {
+            let _ = self.social_commit(&account);
         }
         // Round 8: one sound for what came in now (see `notify_sounds`).
         if let Some((person, cue)) = super::notify_sounds::pick(&arrived, now(), super::notify_sounds::looking().as_deref()) {
@@ -209,9 +236,30 @@ impl Controller {
         }
     }
 
-    fn social_write(&self, path: &std::path::Path, log: &Log) {
-        if let Err(e) = social::save(path, log) {
-            orbiters_core::log_warn!("social: {path} could not be written ({e})", path = path.display(), e = e); // i18n: not shown (the log)
+    /// Writes the log of `account` held now when it has changes not on disk yet: under [`DISK`], the newest state at that
+    /// moment. `Ok`: everything held of it is on disk (or another account's log is held now, which was read from disk).
+    pub(super) fn social_commit(&self, account: &str) -> Result<(), ()> {
+        let _disk = DISK.locked();
+        let (log, rev) = {
+            let rt = self.social.locked();
+            match rt.log.as_ref() {
+                Some(log) if log.account == account && rt.rev > rt.saved => (log.clone(), rt.rev),
+                _ => return Ok(()),
+            }
+        };
+        let path = social::file(account);
+        match social::save(&path, &log) {
+            Ok(()) => {
+                let mut rt = self.social.locked();
+                if rt.log.as_ref().is_some_and(|l| l.account == account) {
+                    rt.saved = rt.saved.max(rev);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                orbiters_core::log_warn!("social: {path} could not be written ({e})", path = path.display(), e = e); // i18n: not shown (the log)
+                Err(())
+            }
         }
     }
 
@@ -223,18 +271,16 @@ impl Controller {
         let at = now();
         let log = {
             let mut rt = self.social.locked();
-            if rt.log.as_ref().is_none_or(|l| l.account != account) {
-                rt.log = Some(social::load(&path, account));
-                rt.places_dirty = false;
-            }
-            let Some(log) = rt.log.as_mut() else { return };
+            let log = hold(&mut rt, &path, account);
             let id = format!("out-{}-{}", super::unix_ms(), log.entries.get(to).map_or(0, Vec::len));
             if !log.add(to, Entry { id, at, way: Way::Out, kind }) {
                 return;
             }
-            log.clone()
+            let log = log.clone();
+            rt.rev += 1;
+            log
         };
-        self.social_write(&path, &log);
+        let _ = self.social_commit(account);
         self.update(|s| {
             let history = s.social.history.clone();
             s.social.set(keep_reports(status_of(&log, history), &s.social));
@@ -245,9 +291,46 @@ impl Controller {
         }
     }
 
+    /// Changes the log of `account` with `f` (read first when another account's is held); written, and shown when it is the
+    /// account on show, when `f` says it changed. `Ok(false)`: nothing changed, and everything held is on disk; `Err`: it
+    /// could not be written (a change that `f` finds already made, after a failed write, is written again first).
+    pub(super) fn social_edit(&self, account: &str, f: impl FnOnce(&mut Log) -> bool) -> Result<bool, ()> {
+        let path = social::file(account);
+        let changed = {
+            let mut rt = self.social.locked();
+            let changed = f(hold(&mut rt, &path, account));
+            if changed {
+                rt.rev += 1;
+            }
+            changed
+        };
+        self.social_commit(account)?;
+        if !changed {
+            return Ok(false);
+        }
+        let Some(log) = self.social.locked().log.clone().filter(|l| l.account == account) else { return Ok(true) };
+        self.update(|s| {
+            if s.social.account.as_deref().is_some_and(|a| a != account) {
+                return;
+            }
+            let history = s.social.history.clone();
+            s.social.set(keep_reports(status_of(&log, history), &s.social));
+        });
+        Ok(true)
+    }
+
+    /// The people muted on this computer for `account`'s Orbiters messages.
+    pub(super) fn social_muted(&self, account: &str) -> std::collections::BTreeSet<String> {
+        if let Some(log) = self.social.locked().log.as_ref().filter(|l| l.account == account) {
+            return log.muted.clone();
+        }
+        social::load(&social::file(account), account).muted
+    }
+
     /// A press of the Social tab or window.
     pub fn social_command(self: &super::Shared, command: Command) {
         match command {
+            Command::Message { .. } | Command::Retry { .. } | Command::Discard { .. } | Command::Mute { .. } | Command::Read { .. } => self.messages_command(command),
             Command::ReportsOpen { epoch } => self.social_reports_open(epoch),
             Command::Report { report, epoch } => self.social_report(report, epoch),
             Command::CloseHistory => {
@@ -442,6 +525,43 @@ mod tests {
         launcher.friends.push(Friend { id: A.into(), name: "Nova".into(), ..Default::default() });
         s.launcher.set(launcher);
         s
+    }
+
+    /// Review 1204 #5: two writers at once (the friends list's sends and Orbiters messages) never lose each other's entries;
+    /// a change that could not be written is never taken as kept, even when it arrives again; written once the disk takes
+    /// it, and there after a restart.
+    #[test]
+    fn overlapping_writers_lose_nothing_and_a_failed_write_is_never_taken_as_kept() {
+        let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
+        let account = format!("usr_{}", uuid::Uuid::new_v4());
+        let path = social::file(&account);
+        let message = |id: String, at: i64| Entry { id, at, way: Way::In, kind: Kind::Message { text: "hi".into() } };
+        std::thread::scope(|sc| {
+            sc.spawn(|| {
+                for _ in 0..40 {
+                    ctl.social_sent(&account, A, Kind::Boop { emoji: None });
+                }
+            });
+            sc.spawn(|| {
+                for i in 0..40 {
+                    assert_eq!(ctl.social_edit(&account, |log| log.add(A, message(format!("orb-{i}"), 100 + i))), Ok(true));
+                }
+            });
+        });
+        assert_eq!(social::load(&path, &account).entries[A].len(), 80, "every entry of both writers is on disk");
+
+        // The disk refuses (the temporary file cannot be made).
+        let tmp = path.with_extension("json.tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let late = message("orb-late".into(), 900);
+        assert!(ctl.social_edit(&account, |log| log.add(A, late.clone())).is_err(), "not written: not kept (not acknowledged)");
+        assert!(ctl.social_edit(&account, |log| log.add(A, late.clone())).is_err(), "delivered again, already held: still not kept");
+        std::fs::remove_dir(&tmp).unwrap();
+        assert_eq!(ctl.social_edit(&account, |log| log.add(A, late.clone())), Ok(false), "delivered again: written now, then kept");
+        // A restart reads it.
+        assert!(social::load(&path, &account).entries[A].iter().any(|e| e.id == "orb-late"));
+        assert_eq!(social::load(&path, &account).entries[A].len(), 81);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

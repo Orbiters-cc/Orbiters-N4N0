@@ -5550,6 +5550,17 @@ impl Panels {
             }
             panels::SocialKey::Person(_) => {
                 let Some(to) = self.social_person(snap) else { return };
+                // An Orbiters message (batch 1204) when they can get one and it goes with no invite and no picture.
+                if picture.is_none() && !self.social.with_invite && panels::social_sheet::orbiters_to(snap, &to) {
+                    let text: String = text.chars().take(crate::parts::social::ORBITERS_TEXT_MAX).collect();
+                    self.backend.social(crate::controller::social::Command::Message { to, text, op: crate::controller::social_seal::new_op(), epoch: snap.n4n0.account_epoch });
+                    self.social.draft.clear();
+                    self.social.typing &= self.facts.desktop;
+                    self.social_to_end = true;
+                    self.report_menu();
+                    self.dirty_takeover();
+                    return;
+                }
                 let text: String = text.chars().take(panels::social_sheet::MESSAGE_MOST).collect();
                 // A picture joined goes with it (VRChat Plus): made ready and sent on this press only, as the window's composer does.
                 let action = if let Some(picture) = picture {
@@ -5773,7 +5784,10 @@ impl Panels {
                     self.social.open = panels::SocialKey::N4n0;
                 }
                 _ => {
-                    if let Some(to) = self.social_person(snap) {
+                    if let Some(to) = self.social_person(snap).filter(|to| !self.social.with_invite && panels::social_sheet::orbiters_to(snap, to)) {
+                        let text: String = text.chars().take(crate::parts::social::ORBITERS_TEXT_MAX).collect();
+                        self.backend.social(crate::controller::social::Command::Message { to, text, op: crate::controller::social_seal::new_op(), epoch: snap.n4n0.account_epoch });
+                    } else if let Some(to) = self.social_person(snap) {
                         let action = if self.social.with_invite {
                             orbiters_core::launcher::Action::Invite { to: to.clone(), message: Some(text) }
                         } else {

@@ -284,6 +284,8 @@ pub struct Controller {
     friend_watch: Mutex<friend_watch::Runtime>,
     /// Social (controller/social.rs): the account's conversations and places, the friend alert written last.
     social: Mutex<social::Runtime>,
+    /// Orbiters messages (controller/social_messages.rs): the member, the gate, this app's key, the contacts, what waits.
+    social_messages: Mutex<social_messages::Runtime>,
     /// My devices (controller/devices.rs): the replica of this device, what waits to be written, the stream's number.
     devices: Mutex<devices::Runtime>,
     world_favorites: Mutex<world_favorites::Runtime>,
@@ -664,6 +666,10 @@ mod cleanup;
 mod dolly;
 pub mod friend_watch;
 pub mod social;
+pub mod social_messages;
+#[cfg(test)]
+mod social_messages_tests;
+pub mod social_seal;
 pub mod invite_picture;
 pub mod devices;
 pub mod groups;
@@ -839,6 +845,7 @@ impl Controller {
             avatar_cache: Mutex::new(avatar_cache::AvatarCache::here()),
             friend_watch: Mutex::new(friend_watch::Runtime::default()),
             social: Mutex::new(social::Runtime::default()),
+            social_messages: Mutex::new(social_messages::Runtime::default()),
             devices: Mutex::new(devices::Runtime::default()),
             world_favorites: Mutex::new(world_favorites::Runtime::default()),
             shared_view: Mutex::new(shared_view::SharedRuntime::default()),
@@ -951,6 +958,7 @@ impl Controller {
         self.start_n4n0();
         self.start_perf();
         self.start_calls();
+        self.start_social_messages();
         self.start_avatar_gun();
         self.start_devices();
         // Every end of a VRChat session told to the diagnostics, whatever the switches say (sync 1130 S).

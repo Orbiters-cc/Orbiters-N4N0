@@ -118,6 +118,7 @@ crates/orbiters-projects/src/copies/tests.rs
 # VRChat groups' service tests (made-up groups and replies).
 crates/orbiters-desktop/src/controller/avatar_gun_tests.rs
 crates/orbiters-desktop/src/controller/groups_tests.rs
+crates/orbiters-desktop/src/controller/social_messages_tests.rs
 crates/orbiters-desktop/src/controller/groups_world.rs
 crates/orbiters-desktop/src/pages/groups/window_tests.rs
 # Installing the Unity editor: its tests (made-up programs and their words).

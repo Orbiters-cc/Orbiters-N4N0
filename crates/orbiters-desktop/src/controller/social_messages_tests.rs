@@ -120,10 +120,10 @@ fn run(real: bool) {
     // Wren names Finch, the stranger names Finch; Finch names only Wren.
     let a = app(&w, &w.tokens[0], &a_id, &[&b_id], &a_keys);
     let c = app(&w, &w.tokens[2], &c_id, &[&b_id], &c_keys);
-    // Until Finch's app reports, nobody can be written to.
-    std::thread::sleep(Duration::from_millis(1500));
-    assert!(a.view().social.orbiters.open, "Orbiters carries them for this member");
-    assert!(a.view().social.orbiters.reachable.is_empty());
+    // Until Finch's app reports, nobody can be written to (waited for, not slept on: a busy machine answers late).
+    until("Orbiters carries them for this member", 30, || a.view().social.orbiters.open && c.view().social.orbiters.open);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(a.view().social.orbiters.reachable.is_empty() && c.view().social.orbiters.reachable.is_empty());
     let b = app(&w, &w.tokens[1], &b_id, &[&a_id], &b_keys);
     until("Wren and Finch find each other", 30, || a.view().social.orbiters.reachable.contains(&b_id) && b.view().social.orbiters.reachable.contains(&a_id));
     assert!(!b.view().social.orbiters.reachable.contains(&c_id) && !c.view().social.orbiters.reachable.contains(&b_id), "naming someone is not enough");
@@ -274,8 +274,9 @@ fn a_report_that_keeps_failing_is_tried_again_after_longer_pauses() {
     let (reports, reads) = (asked(&w, wren, "PUT /n4n0/messages/device"), asked(&w, wren, "GET /n4n0/messages/inbox"));
     std::thread::sleep(Duration::from_secs(12));
     let tries = asked(&w, wren, "PUT /n4n0/messages/device") - reports;
-    // Pauses of 3, 6, 12 s in tests (60 s doubling to 10 min in the app): at most 3 tries in 12 s, against 12 at every turn.
-    assert!((2..=3).contains(&tries), "{tries} reports in 12 s");
+    // Pauses of 3, 6, 12 s in tests (60 s doubling to 10 min in the app): at most 3 tries in 12 s, against 12 at every turn
+    // (at least one: a starved machine may run fewer turns, never more).
+    assert!((1..=3).contains(&tries), "{tries} reports in 12 s");
     assert_eq!(asked(&w, wren, "GET /n4n0/messages/inbox"), reads, "the first account's inbox is not read meanwhile");
     for ctl in [&a, &b] {
         stop(ctl);

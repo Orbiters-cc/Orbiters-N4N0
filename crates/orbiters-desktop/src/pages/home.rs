@@ -423,7 +423,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // Down to where the content starts (its top margin).
     super::under_top(ui, cx, "home", from, ui.max_rect().top() + cx.top + 8.0);
     if let (Some(column), Some(side)) = (right_margin, side) {
-        super::launcher::side_panel(ui, cx, launcher, column, side);
+        let (mut cu, column) = super::launcher::steady_column(ui, cx.visit, column);
+        super::launcher::side_panel(&mut cu, cx, launcher, column, side);
         super::launcher::over_page(ui, cx, launcher, full);
     }
     cx.visit = visit;
@@ -1915,6 +1916,8 @@ mod tests {
         alive_by: Mutex<std::collections::HashMap<String, (Option<bool>, Duration)>>,
         /// By address: the picture VRChat answers with (none: it fails) and how long it takes.
         images: Mutex<std::collections::HashMap<String, (Option<Vec<u8>>, Duration)>>,
+        /// Orbiters sign-ins asked for (each opens the browser in the app).
+        sign_ins: Mutex<u32>,
     }
 
     /// The instance VRChat makes in these tests.
@@ -1987,7 +1990,9 @@ mod tests {
         fn stop_reconstruction(&self) {}
         fn unqueue_reconstruction(&self, _dir: PathBuf) {}
         fn send_to_mixer(&self, _dir: PathBuf, _title: String) {}
-        fn sign_in(&self) {}
+        fn sign_in(&self) {
+            *self.sign_ins.lock().unwrap() += 1;
+        }
         fn reopen_sign_in(&self) {}
         fn cancel_sign_in(&self) {}
         fn sign_out(&self) {}
@@ -2963,6 +2968,61 @@ mod tests {
             assert!(why.greyed() && why.says().contains("Unity projects"), "{why:?}: says how to add it");
         }
         assert!(!DropWhy::NoAvatarYet.greyed() && !DropWhy::Can.greyed());
+    }
+
+    /// b1203 (Enzo's friend pressed "Sign in to VRChat" here and ended on the Orbiters website): Home's "Your VRChat
+    /// profile" card without a VRChat session offers what can be done now, by its name. Not signed in to Orbiters: the
+    /// Orbiters sign-in, said as such (pressed: that sign-in, which opens the browser); waiting in the browser, or Orbiters
+    /// said no: said, nothing to press; signed in (answered or not yet: yes by default): "Sign in to VRChat", which never
+    /// starts the Orbiters sign-in.
+    #[test]
+    fn the_vrchat_profile_card_never_sends_to_the_browser_under_vrchat_s_name() {
+        use crate::pages::sign_in_words as words;
+        use crate::state::AccountState;
+        orbiters_ui::widgets::watch_controls();
+        let fresh = |account: AccountState, refused: bool| {
+            let mut h = Harness::new();
+            let mut data = orbiters_core::launcher::sample();
+            data.source = orbiters_core::launcher::Source::Nothing;
+            data.possible.play = true;
+            {
+                let l = h.state.launcher_mut();
+                l.set_data(Arc::new(data));
+                l.stand_in(1_795_000_000, "");
+            }
+            h.snap.account.state = account;
+            h.snap.vrchat_login.refused = refused;
+            h.settle();
+            h
+        };
+        let drawn = |h: &Harness, label: &str| orbiters_ui::widgets::control(&h.ctx, label).is_some();
+        let vrchat = orbiters_i18n::tr("Sign in to VRChat");
+        let orbiters = orbiters_i18n::tr(words::SIGN_IN_ORBITERS);
+
+        // (Home's friends column and Where keep their own "Sign in to VRChat", which open Settings' VRChat card: it says
+        // what stands in the way. This card is the one the friend pressed.)
+        let card_line = orbiters_i18n::tr("Sign in to change your status, bio, picture and banner from here.");
+        let mut h = fresh(AccountState::SignedOut, false);
+        assert!(drawn(&h, orbiters), "not signed in to Orbiters: the Orbiters sign-in, by its name");
+        assert!(!h.texts().contains(card_line));
+        assert!(h.texts().contains(orbiters_i18n::tr(words::HOME_ORBITERS_FIRST)));
+        click(&mut h, orbiters);
+        assert_eq!(*h.recorder.sign_ins.lock().unwrap(), 1);
+
+        let mut h = fresh(AccountState::SigningIn, false);
+        assert!(!drawn(&h, orbiters));
+        assert!(h.texts().contains(orbiters_i18n::tr(words::HOME_FINISH)));
+
+        let mut h = fresh(AccountState::SignedIn { username: "TestMember".into() }, true);
+        assert!(!drawn(&h, orbiters));
+        assert!(h.texts().contains(orbiters_i18n::tr(words::HOME_NOT_OPEN)));
+
+        let mut h = fresh(AccountState::SignedIn { username: "TestMember".into() }, false);
+        assert!(drawn(&h, vrchat) && !drawn(&h, orbiters), "signed in, Orbiters not answered yet: the VRChat sign-in (yes by default)");
+        assert!(h.texts().contains(card_line));
+        // Every "Sign in to VRChat" of the page (the card's, Where's, the friends column's): none starts the Orbiters sign-in.
+        click(&mut h, vrchat);
+        assert_eq!(*h.recorder.sign_ins.lock().unwrap(), 0, "Sign in to VRChat never starts the Orbiters sign-in");
     }
 
     fn click(h: &mut Harness, label: &str) {
@@ -4188,5 +4248,58 @@ mod tests {
         open_profile_of(&mut h, "Nova Sample");
         assert!(orbiters_ui::widgets::control(&h.ctx, "Select").is_none(), "no Select while VRChat runs on the profile");
         assert!(orbiters_ui::widgets::control(&h.ctx, "Request invite").is_some());
+    }
+
+    /// Batch 1201 D round 4 (owner, 2026-12-03). His own row at the top of the column: its status line opens the menu of
+    /// VRChat's statuses, and a choice goes as the account's own change (recorded here: nothing reaches VRChat); the rest of
+    /// the row opens his own profile in the modal everyone's opens in, with Edit status instead of boop and invite. With that
+    /// modal up, the wheel never scrolls Home behind it, over the modal or beside it ("it scrolls the elements behind instead").
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_own_row_sets_the_status_and_opens_the_own_profile_over_which_home_never_scrolls() {
+        use orbiters_core::launcher::{Action, ProfileEdit, Status};
+        orbiters_ui::widgets::watch_controls();
+        let mut h = where_signed_in(Vec::new());
+        let me = h.state.launcher_mut().data.me.clone().expect("the sample has its own account").id;
+        let wheel = |at: Pos2| vec![Event::PointerMoved(at), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -240.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE, source: egui::MouseWheelSource::Wheel }];
+        let play = |h: &Harness| orbiters_ui::widgets::control(&h.ctx, "Play in VR").map(|(r, _)| r.top());
+        // Home scrolls under the wheel by itself (what the check below needs).
+        let home_at = play(&h).expect("Play in VR is drawn");
+        h.frame(wheel(pos2(300.0, 500.0)));
+        h.settle();
+        let scrolled = play(&h);
+        assert_ne!(scrolled, Some(home_at), "Home scrolls under the wheel");
+
+        // The status: its menu, a choice sent as the account's own.
+        click(&mut h, "Change your status");
+        assert!(h.state.launcher_mut().mine.status_open(), "the status line opens the status menu");
+        click(&mut h, crate::pages::launcher::status_name(Status::Busy));
+        let sent = h.recorder.launcher.lock().unwrap().clone();
+        assert!(
+            sent.iter().any(|a| matches!(a, Action::As { account, action } if *account == me && **action == Action::EditProfile(ProfileEdit::Status(Status::Busy)))),
+            "{sent:?}"
+        );
+        h.frame(vec![key(Key::Escape)]);
+        h.settle();
+        assert!(!h.state.launcher_mut().mine.status_open(), "Escape puts the menu away");
+
+        // The rest of the row: his own profile, in the same modal.
+        let (pill, _) = orbiters_ui::widgets::control(&h.ctx, "Change your status").expect("the status line");
+        let on_name = pos2(pill.left() + 20.0, pill.top() - 10.0);
+        h.press(on_name);
+        h.release(on_name);
+        h.settle();
+        assert_eq!(h.state.launcher_mut().modal_open(), Some(me.as_str()), "the own profile opens");
+        assert!(h.recorder.launcher.lock().unwrap().iter().any(|a| matches!(a, Action::As { action, .. } if **action == Action::OpenProfile { id: me.clone() })));
+        assert!(orbiters_ui::widgets::control(&h.ctx, "Edit status").is_some(), "Edit status in one's own profile");
+        assert!(orbiters_ui::widgets::control(&h.ctx, "Request invite").is_none(), "nothing to ask oneself");
+
+        // The wheel over the modal, then beside it: Home stays where it was.
+        let before = play(&h);
+        for at in [pos2(524.0, 520.0), pos2(60.0, 600.0)] {
+            h.frame(wheel(at));
+            h.settle();
+            assert_eq!(play(&h), before, "the wheel at {at:?} with the profile up: Home behind it does not move");
+        }
     }
 }

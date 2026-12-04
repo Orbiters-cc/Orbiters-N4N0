@@ -359,6 +359,22 @@ mod review_texture_registration {
         assert_eq!(arrived.expect("cache accounting waited for page layout"), expected);
         assert_eq!(old_received.recv().unwrap(), expected);
     }
+    /// Batch 1202 round 4: a painter made anew for an interface that already ran (it was sent the fonts' atlas whole once, and only what changes after) still
+    /// draws every letter and shape, as the first painter did.
+    #[test]
+    fn a_new_painter_for_an_interface_that_ran_draws_its_letters() {
+        let draw = |p: &egui::Painter| {
+            p.rect_filled(egui::Rect::from_min_size(egui::pos2(4.0, 4.0), egui::vec2(20.0, 10.0)), 2.0, egui::Color32::WHITE);
+            p.text(egui::pos2(30.0, 4.0), egui::Align2::LEFT_TOP, "Settings", egui::FontId::proportional(14.0), egui::Color32::WHITE);
+        };
+        let mut canvas = Canvas::new(120, 24);
+        let first = canvas.paint(1.0, draw).to_vec();
+        assert!(first.chunks_exact(4).filter(|p| p[3] != 0).count() > 200);
+        canvas.painter = Software::new(120, 24);
+        let again = canvas.paint(1.0, draw).to_vec();
+        assert_eq!(again, first, "the same frame, with its letters and its shape");
+    }
+
     #[test]
     fn review_texture_arrival_does_not_wait_for_the_font_context() {
         use std::sync::mpsc;
@@ -495,6 +511,7 @@ impl Canvas {
         self.pictures_now();
         let phase = Instant::now();
         self.painter.set_textures(&mut full.textures_delta);
+        self.fonts_whole();
         let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
         record_phase(1, phase.elapsed());
         let phase = Instant::now();
@@ -526,6 +543,7 @@ impl Canvas {
         self.pictures_now();
         let phase = Instant::now();
         self.painter.set_textures(&mut full.textures_delta);
+        self.fonts_whole();
         let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
         record_phase(1, phase.elapsed());
         let phase = Instant::now();
@@ -533,6 +551,21 @@ impl Canvas {
         record_phase(2, phase.elapsed());
         self.painter.free_textures(&mut full.textures_delta);
         self.painter.pixels()
+    }
+
+    /// The fonts' atlas given whole to its painter where it has none (batch 1202 round 4). egui sends it whole at an interface's first frame and only what
+    /// changes in it after (also when the zoom changes: one atlas holds every size); a painter made anew for an interface that already ran wrote those
+    /// changes nowhere, and drew no letter and no filled shape (every one is drawn from the atlas's white texel) until egui started its atlas over:
+    /// a page of another size had nothing on it but its pictures. A look-up a frame; the atlas is read only when it is missing.
+    fn fonts_whole(&mut self) {
+        if self.painter.has_texture(egui::TextureId::default()) {
+            return;
+        }
+        let atlas = self.ctx.fonts(|f| f.image());
+        vr_log::line(&format!("canvas: its painter lacked its fonts' atlas; given whole ({}x{})", atlas.size[0], atlas.size[1])); // i18n: not shown (a log's line)
+        let mut delta = egui::TexturesDelta::default();
+        delta.set.entry(egui::TextureId::default()).or_default().push(egui::epaint::ImageDelta::full(atlas, egui::TextureOptions::LINEAR));
+        self.painter.set_textures(&mut delta);
     }
 
     /// The last frame (RGBA, premultiplied).

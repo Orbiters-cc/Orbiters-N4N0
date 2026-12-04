@@ -29,6 +29,8 @@ use std::time::{Duration, Instant};
 
 /// How often Orbiters' own listings are asked again while a project is shown.
 const OURS_EVERY: Duration = Duration::from_secs(60);
+/// How often the shown project's avatars are looked at again for N4N0 (two small local files).
+const N4N0_EVERY: Duration = Duration::from_secs(10);
 /// How often the gallery is asked again about a shown project's avatar assets.
 const GALLERY_EVERY: Duration = Duration::from_secs(10 * 60);
 
@@ -102,6 +104,24 @@ impl State {
             }
         }
         let Some(path) = self.selected.clone() else { return };
+        // Which avatars carry N4N0: local files only (My Avatar's ledger, the avatar manifests), read again often, as Unity may
+        // change them at any time.
+        if let Some((p, on)) = self.n4n0_job.take() {
+            self.n4n0_on = Some((p, on));
+        }
+        let n4n0_due = self.n4n0_checked.as_ref().is_none_or(|(p, at)| *p != path || at.elapsed() >= N4N0_EVERY);
+        if n4n0_due && !self.n4n0_job.running() {
+            if let Some(project) = self.scan.projects.iter().find(|p| p.path == path) {
+                self.n4n0_checked = Some((path.clone(), Instant::now()));
+                let avatars: Vec<(String, String)> = project.avatars.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
+                let at = path.clone();
+                self.n4n0_job = Job::spawn(ctx, move || {
+                    use orbiters_core::account::Server;
+                    let ids: Vec<u64> = [Server::Development, Server::Production].into_iter().filter_map(Server::n4n0_gallery_asset_id).collect();
+                    (at.clone(), gallery_updates::n4n0_on(&orbiters_core::paths::avatars_dir(), &at, &avatars, &ids))
+                });
+            }
+        }
         let due = self.gallery_checked.as_ref().is_none_or(|(p, at)| *p != path || at.elapsed() >= GALLERY_EVERY);
         if due && !self.gallery_job.running() {
             self.gallery_checked = Some((path.clone(), Instant::now()));
@@ -116,6 +136,22 @@ impl State {
         self.ours_checked = Some(Instant::now());
         self.gallery_checked = None;
         self.load_view(ctx, true);
+    }
+
+    /// Whether the avatar `id` of the project at `path` carries N4N0, as last looked (screenshot scenes: what they set, else none).
+    pub(super) fn n4n0_of(&self, path: &std::path::Path, id: &str) -> gallery_updates::N4n0On {
+        match self.n4n0_on.as_ref().filter(|(p, _)| p == path).and_then(|(_, on)| on.get(id)) {
+            Some(on) => on.clone(),
+            None if self.fixture => gallery_updates::N4n0On::No,
+            None => gallery_updates::N4n0On::Unknown,
+        }
+    }
+
+    /// The gallery's newer N4N0 for the avatar `id` of the project at `path`, when there is one.
+    pub(super) fn n4n0_update_of(&self, path: &std::path::Path, id: &str) -> Option<Update> {
+        use orbiters_core::account::Server;
+        let ids: Vec<u64> = [Server::Development, Server::Production].into_iter().filter_map(Server::n4n0_gallery_asset_id).collect();
+        self.gallery_of(path)?.updates.iter().find(|u| u.carried.avatar_id == id && ids.contains(&u.carried.asset_id)).cloned()
     }
 
     /// The selected project's avatar asset updates, as last looked.
@@ -391,6 +427,25 @@ mod tests {
 
     /// 2026-12-01: an asset the avatar carries has a newer release: its card, with Update & upload, which opens the set-up dialog in
     /// its update words; with a My Avatar too old and none newer, nothing starts. The Packages card has Check now.
+    #[test]
+    fn an_avatar_that_carries_n4n0_is_never_offered_add_n4n0() {
+        // Batch 1203, the owner's case: the avatar with N4N0 shows its version, not Add N4N0; one with nothing known says so; one
+        // without N4N0 keeps Add N4N0 and My Avatar only.
+        let mut h = Harness::new("projects-n4n0-on");
+        h.bring("n4n0-on-0");
+        let has = |h: &Harness, k: &str| h.state.anchors.contains_key(k);
+        assert!(!has(&h, "add-n4n0-0"), "it has N4N0 1.0.26");
+        assert!(has(&h, "add-n4n0-1") && has(&h, "n4n0-unknown-1"), "not known: said, Add left (My Avatar updates what is there)");
+        assert!(has(&h, "add-n4n0-2") && !has(&h, "n4n0-unknown-2"), "none: Add N4N0");
+        // With a newer N4N0 on the gallery, its row offers the update, which goes the way of Update & upload.
+        let mut h = Harness::new("projects-asset-update");
+        h.bring("update-n4n0-0");
+        assert!(!has(&h, "add-n4n0-0"));
+        h.press("update-n4n0-0");
+        assert!(matches!(h.state.modal, Some(Modal::Setup)));
+        assert_eq!(h.state.pending_update.as_ref().map(|u| (u.asset_id, u.to.as_str())), Some((30, "1.0.25")));
+    }
+
     #[test]
     fn an_avatar_asset_update_is_offered_with_update_and_upload() {
         let mut h = Harness::new("projects-asset-update");

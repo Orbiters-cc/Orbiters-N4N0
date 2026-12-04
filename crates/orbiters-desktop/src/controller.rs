@@ -621,6 +621,7 @@ mod lan;
 mod mac_game;
 #[cfg(target_os = "linux")]
 mod linux_vrchat;
+pub mod dismissals;
 pub mod launcher;
 mod obelisk_cli;
 mod identity;
@@ -663,6 +664,7 @@ pub mod world_favorites;
 pub mod vrchat_service;
 pub mod vrchat_cache;
 pub mod quick_clean;
+pub mod notify_sounds;
 pub mod vrchat_link;
 pub mod cleanable;
 pub mod move_pictures;
@@ -2573,10 +2575,14 @@ impl Controller {
             self.account_environment_changed();
             // What was read of worlds' feedback is the other environment's.
             self.world_feedback_environment_changed();
+            // A download from the other environment's feed may not be installed any more: dropped at once (review CH-02).
+            self.revalidate_ready(settings.update_channel.as_deref(), settings.development);
             self.update(|s| s.update.state = crate::state::UpdateState::Idle);
             self.update_action(crate::ipc::UpdateAction::Check);
         } else if previous.update_channel != settings.update_channel {
-            // Another channel: its releases are asked at once (a download of the other channel's is dropped).
+            // Another channel: a download that is not of it is dropped at once (a restart now would not install it either),
+            // then its releases are asked.
+            self.revalidate_ready(settings.update_channel.as_deref(), settings.development);
             self.update_action(crate::ipc::UpdateAction::Check);
         }
         let (osc_changed, sessions_changed) = (previous.osc != settings.osc, previous.sessions_dir != settings.sessions_dir);

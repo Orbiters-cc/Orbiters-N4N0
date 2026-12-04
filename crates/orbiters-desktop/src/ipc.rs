@@ -356,6 +356,9 @@ pub enum ToService {
     },
     /// A footprint panel shows (window or overlay): the GPU is measured while these keep coming (every two seconds).
     WatchFootprint,
+    /// The Translation page shows (window or overlay): the processes are measured every second while these keep coming,
+    /// for its model's memory line (batch 1203).
+    WatchTranslation,
     /// VRChat's caches: measured, or cleaned while VRChat is closed (batch 1201 C).
     VrchatCache {
         ask: VrchatCacheAsk,
@@ -379,6 +382,11 @@ pub enum ToService {
     /// Social: an instances history asked for, or put away.
     Social {
         command: SocialCommand,
+    },
+    /// The conversation shown in front of the person (said every two seconds while it is): its notifications make no sound
+    /// (batch 1201 C round 8).
+    SocialLooking {
+        person: Option<String>,
     },
     /// My devices: a press (the code, joining, adding, removing, leaving, answering a start over), on the view of its generation.
     Devices {

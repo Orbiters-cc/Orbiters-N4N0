@@ -622,6 +622,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             busy: None,
             said: None,
             about: None,
+            unread: None,
         };
         s
     };
@@ -638,6 +639,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         busy: None,
         said: Some(crate::parts::vrchat_link::Said::Linked { name: "Nova Alt".into(), proven: false }),
         about: None,
+        unread: None,
     };
     // b1203 r3: after Yes, the account was linked to another Orbiters account: "Report a problem with this link" on Home.
     let mut link_elsewhere = vrchat_link(false, false, vec![]);
@@ -1447,6 +1449,26 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             home: None,
             library: None,
         },
+        // Batch 1201 C round 8: the notification sounds' card (the boop's switch off, the volume lowered).
+        Scenario {
+            name: "settings-sounds-c8",
+            page: Page::Settings,
+            snapshot: {
+                let mut s = n4n0_busy.clone();
+                s.settings.sounds.boop = false;
+                s.settings.sounds.volume = 0.6;
+                s
+            },
+            frames: 120,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
         // Batch 1201 C round 5: the Footprint card with the graphics card and the whole computer (made-up figures; the voice worker holding its models).
         Scenario {
             name: "n4n0-footprint-c5",
@@ -1862,6 +1884,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                     waited_s: None,
                     // The advice a too small model gets.
                     small_model: Some("qwen3.5-2b".into()),
+                    ..Default::default()
                 });
                 s
             },
@@ -1870,7 +1893,74 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             open_detail: false,
             toasts: vec![],
             pointer: None,
-            scroll: 760.0,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "settings-translate-loading",
+            page: Page::Settings,
+            // Batch 1203: the built-in translator's model loading, the screen read meanwhile. Sample figures.
+            snapshot: {
+                let mut s = idle.clone();
+                s.steamvr.running = true;
+                s.settings.translate.enabled = true;
+                s.translate.set(crate::state::TranslateStatus { state: crate::state::TranslateState::LoadingTranslator, state_s: 2, looks: 1, model: Some(crate::state::TranslateModel { role: "overlay".into(), before_mb: Some(212.0), held: crate::state::ModelHeld::Loading }), ..Default::default() });
+                *s.n4n0.resources = vec![crate::state::ProcessUsage { name: "SteamVR overlay".into(), role: "overlay".into(), memory_mb: 690.0, cpu_percent: 160.0, part: true, gpu_percent: Some(3.0), ..Default::default() }];
+                s
+            },
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "settings-translate-model",
+            page: Page::Settings,
+            // Batch 1203: on and translating with the built-in model, its memory and shares measured. Sample figures.
+            snapshot: {
+                let mut s = idle.clone();
+                s.steamvr.running = true;
+                s.settings.translate.enabled = true;
+                s.translate.set(crate::state::TranslateStatus { state: crate::state::TranslateState::Translating(2), shown: 3, lines: 5, looks: 12, first_line: Some("Bienvenue au club".into()), model: Some(crate::state::TranslateModel { role: "overlay".into(), before_mb: Some(212.0), held: crate::state::ModelHeld::InMemory }), ..Default::default() });
+                *s.n4n0.resources = vec![crate::state::ProcessUsage { name: "SteamVR overlay".into(), role: "overlay".into(), memory_mb: 1174.0, cpu_percent: 96.0, part: true, gpu_percent: Some(3.0), ..Default::default() }];
+                s
+            },
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "settings-translate-stopped",
+            page: Page::Settings,
+            // Batch 1203: turned off, the model let go and its memory back to the system. Sample figures.
+            snapshot: {
+                let mut s = idle.clone();
+                s.steamvr.running = true;
+                s.settings.translate.enabled = true;
+                s.settings.translate.enabled = false;
+                s.translate.set(crate::state::TranslateStatus { model: Some(crate::state::TranslateModel { role: "overlay".into(), before_mb: Some(212.0), held: crate::state::ModelHeld::Released }), ..Default::default() });
+                *s.n4n0.resources = vec![crate::state::ProcessUsage { name: "SteamVR overlay".into(), role: "overlay".into(), memory_mb: 224.0, cpu_percent: 1.0, part: true, gpu_percent: Some(3.0), ..Default::default() }];
+                s
+            },
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
             world: None,
             home: None,
             library: None,
@@ -1920,7 +2010,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             open_detail: false,
             toasts: vec![],
             pointer: None,
-            scroll: 760.0,
+            scroll: 0.0,
             world: None,
             home: None,
             library: None,
@@ -2526,6 +2616,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         "projects-asset-updating-lost",
         "projects-asset-updating-working",
         "projects-asset-updating-reached",
+        "projects-n4n0-on",
         "projects-packages-check",
         "projects-busy",
         "projects-search",
@@ -2853,6 +2944,32 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     avatar_gun::append(&mut scenarios);
     public_avatars::append(&mut scenarios);
     social::append(&mut scenarios);
+    // b1203: the linked accounts' card without a list: the first read under way, then why (a server without them, a
+    // refused credential, Orbiters' refusal, no answer: Try again).
+    let links_base = scenarios.iter().find(|s| s.name == "settings-vrchat-links").map(|s| s.snapshot.clone()).expect("settings-vrchat-links");
+    for (name, unread) in [
+        ("settings-vrchat-links-reading", None),
+        ("settings-vrchat-links-not-offered", Some(crate::parts::vrchat_link::Unread::NotOffered)),
+        ("settings-vrchat-links-signed-out", Some(crate::parts::vrchat_link::Unread::SignedOut)),
+        ("settings-vrchat-links-refused", Some(crate::parts::vrchat_link::Unread::Refused { message: "Made-up refusal from the server.".into() })),
+        ("settings-vrchat-links-unreachable", Some(crate::parts::vrchat_link::Unread::Unreachable)),
+    ] {
+        let mut snapshot = links_base.clone();
+        snapshot.vrchat_link = crate::parts::vrchat_link::Status { read: false, open: true, unread, ..Default::default() };
+        scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
+    // b1203: Settings › VRChat account when its form cannot be offered (it always shows now): not signed in to Orbiters,
+    // Orbiters said no, its answer not known yet. Home's card in the same states: launcher-vrchat-sign-in-* (launcher.rs).
+    let signed_in = scenarios.iter().find(|s| s.name == "settings").map(|s| s.snapshot.clone()).expect("settings");
+    for (name, account, refused) in [
+        ("settings-vrchat-orbiters-first", crate::state::AccountState::SignedOut, false),
+        ("settings-vrchat-not-open", signed_in.account.state.clone(), true),
+        ("settings-vrchat-checking", signed_in.account.state.clone(), false),
+    ] {
+        let mut snapshot = with_account(&signed_in, account, None);
+        (snapshot.vrchat_login.allowed, snapshot.vrchat_login.refused, snapshot.vrchat_login.user) = (false, refused, None);
+        scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
     // REQUEST20 4: Previous instances' Invite me answered: sent from the person's own VRChat account, the instance closed,
     // full, VRChat's pace, its session expired (Connect VRChat), and Orbiters' account unable without one (Connect VRChat).
     for name in INVITE_SHOTS {
@@ -3164,6 +3281,14 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // Round 5: the Footprint card, in Settings' N4N0 group.
             if sc.name == "n4n0-footprint-c5" {
                 app.open_settings("n4n0.footprint", t);
+            }
+            // Translation's card, in Settings' Language & translation (its On button and memory line, batch 1203).
+            if sc.name.starts_with("settings-translate") {
+                app.open_settings("translate.on", t);
+            }
+            // Batch 1201 C round 8: Settings' Sounds card.
+            if sc.name == "settings-sounds-c8" {
+                app.open_settings("voice.sounds", t);
             }
             // The Capture tab's scenes: Photos & captures, its capture element open where the tab showed it (REQUEST21 5).
             if let Some(part) = capture_part(sc.name) {
@@ -3482,6 +3607,17 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         missing.extend(orbiters_ui::front::missing(&ctx).into_iter().map(|layer| format!("{} (frame {f}): {}", sc.name, layer.short_debug_format()))); // i18n: not shown
         if f + 1 == sc.frames {
             println!("scene {}: the foreground is held: {}", sc.name, orbiters_ui::front::held(&ctx)); // i18n: not shown
+            // Batch 1201 D round 4 (owner: a modal "scrolls the elements behind instead"): with a layer holding the
+            // foreground, the wheel anywhere in the window goes to it or to what floats over it, never to the page.
+            if let Some(holder) = orbiters_ui::front::holder(&ctx) {
+                let screen = ctx.content_rect();
+                let grid = (0..16).flat_map(|i| (0..10).map(move |j| egui::pos2(screen.left() + (i as f32 + 0.5) * screen.width() / 16.0, screen.top() + (j as f32 + 0.5) * screen.height() / 10.0)));
+                let leaks: Vec<egui::Pos2> = grid.filter(|p| ctx.layer_id_at(*p).is_none_or(|l| l.order < holder.order)).collect();
+                match leaks.first() {
+                    Some(p) => println!("scene {}: the wheel at {p:?} goes under {} to the page", sc.name, holder.short_debug_format()), // i18n: not shown
+                    None => println!("scene {}: the wheel stays over {}", sc.name, holder.short_debug_format()), // i18n: not shown
+                }
+            }
         }
         if let Some(image) = image {
             if f + run.sequence >= total {
@@ -4622,6 +4758,12 @@ mod dashboard_tests {
             }
         }).collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
+        // Round 4 of batch 1201 D: in every scene with a modal, popup, list or sheet up, the wheel never reaches the page
+        // under it (the Previous instances list and the friend's profile did); at least the scenes of the table above.
+        let leaks: Vec<&str> = said.lines().filter(|l| l.contains(" to the page")).collect();
+        assert!(leaks.is_empty(), "{leaks:#?}");
+        let covered = said.lines().filter(|l| l.contains(": the wheel stays over ")).count();
+        assert!(covered >= held.len(), "{covered} scenes with a layer holding the foreground probed");
     }
 
     /// The walk of [`every_layer_over_the_page_says_it_is_shown`], alone in its process.

@@ -1,0 +1,83 @@
+{
+  "sessions_dir": "C:\\Users\\Enzo\\Documents\\Orbiters\\Sessions",
+  "raw_captures_dir": "C:\\Users\\Enzo\\Documents\\Orbiters\\Raw captures",
+  "capture_mode": "record_only",
+  "storage_quality": "high",
+  "spout_sender": "",
+  "keyframes": {
+    "min_translation": 0.3,
+    "min_rotation_deg": 15.0,
+    "max_interval_s": 2.0
+  },
+  "storage_limit_gb": 200.0,
+  "osc": {
+    "enabled": true,
+    "record_parameter": "OrbitersRecord",
+    "vrchat_port": 9000,
+    "record_parameters": true,
+    "drive_camera": true
+  },
+  "performance": {
+    "record_mic": false,
+    "mic_device": "",
+    "record_game_audio": false,
+    "record_tracking": true,
+    "tracking_rate_hz": 90.0
+  },
+  "split_on_world_change": true,
+  "consent_acknowledged": false,
+  "reduce_motion": false,
+  "steamvr_overlay": true,
+  "orb": {
+    "enabled": true,
+    "assistant": true,
+    "wake_word": false,
+    "wake_words": [
+      "nano"
+    ],
+    "mute_while_talking": true,
+    "mic_device": "",
+    "text_step_ms": 300,
+    "afk_message_enabled": false,
+    "afk_message": "Away for a moment, back soon!",
+    "carry_parameters": [
+      "VRCEmote",
+      "Go/Stationary",
+      "Go/StandIdle",
+      "Go/CrouchIdle",
+      "Go/ProneIdle",
+      "Go/Float",
+      "Go/Height",
+      "Go/PuppetX",
+      "Go/PuppetY",
+      "Go/Horizon",
+      "Go/Locomotion",
+      "Go/PoseRadius",
+      "Go/PoseY"
+    ],
+    "pins": [],
+    "calls": false,
+    "direct_calls": false,
+    "menu": {
+      "button": true,
+      "wake_word": true,
+      "touch": true,
+      "keyboard": "auto",
+      "look": "modern"
+    }
+  },
+  "world_performance": false,
+  "walk_boost": {
+    "enabled": false,
+    "strength": 0.5,
+    "hand": "left",
+    "follow": "head"
+  },
+  "photo_3d": "standard",
+  "photo_3d_timer": 0,
+  "reconstruct_while_playing": "graphics_card",
+  "startup": {
+    "steamvr": false,
+    "steamvr_pending": false
+  }
+}

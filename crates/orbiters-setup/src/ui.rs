@@ -48,7 +48,7 @@ fn ask_default_channel() -> mpsc::Receiver<&'static str> {
     let (tx, rx) = mpsc::channel();
     let _ = std::thread::Builder::new().name("setup-channel-policy".into()).spawn(move || {
         let Some(key) = orbiters_update::public_key() else { return };
-        if let Ok(policy) = orbiters_update::net::fetch_policy(&key) {
+        if let orbiters_update::channels::Fetched::Signed { policy, .. } = orbiters_update::net::fetch_policy(&key) {
             let _ = tx.send(if policy.default_channel == orbiters_update::STABLE { orbiters_update::STABLE } else { orbiters_update::channels::NIGHTLY });
         }
     });

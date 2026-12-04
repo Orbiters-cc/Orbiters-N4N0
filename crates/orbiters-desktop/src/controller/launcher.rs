@@ -40,12 +40,13 @@ const LOOKUP_AGAIN: Duration = Duration::from_secs(10 * 60);
 const PROFILE_FOR: Duration = Duration::from_secs(5 * 60);
 const PROFILES_KEPT: usize = 64;
 /// Boops put away, remembered this long (VRChat may list them again on every full read).
-const DISMISSED_FOR: i64 = 30 * 24 * 3600;
 /// A local copy caught busy is read again after this.
 const LOCAL_RETRY: Duration = Duration::from_secs(10);
 /// VRCX / VRCNext wrote since the last read: read again, at most this often (stream V: as fresh as their files).
 const LOCAL_SOON: Duration = Duration::from_secs(15);
 const FULL_EVERY: Duration = Duration::from_secs(30 * 60);
+/// How long "Dismiss all" can be taken back (its Undo, batch 1203).
+pub const UNDO_FOR: Duration = Duration::from_secs(8);
 /// A device that follows another's VRChat events (sync 1130 S) reads its list in full this rarely; the host reads every
 /// [`FULL_EVERY`] and says when its pipeline missed messages (this device then reads at once).
 const FOLLOWER_FULL_EVERY: Duration = Duration::from_secs(6 * 3600);
@@ -1367,8 +1368,10 @@ pub(super) struct Runtime {
     lookup_failed: HashMap<String, Instant>,
     /// Profiles' details read, by person: `/profile`, `/users`, mutuals.
     profiles: HashMap<String, (Instant, serde_json::Value, serde_json::Value, Option<(u32, u32)>)>,
-    /// Boops put away here (id → when), kept in `launcher-dismissed.json`; read once.
-    dismissed: Option<BTreeMap<String, i64>>,
+    /// What was put away here, kept in `launcher-dismissed.json` (`super::dismissals`); read once, before the first list shows.
+    dismissed: Option<super::dismissals::Dismissals>,
+    /// The boops "Dismiss all" just put away, and when: its Undo brings them back for [`UNDO_FOR`].
+    undo: Option<(Vec<orbiters_core::launcher::Boop>, Instant, Source)>,
     pipeline: Option<Arc<AtomicBool>>,
     /// Whose messages the pipeline's are.
     pipeline_by: Option<By>,
@@ -1529,6 +1532,7 @@ impl Default for Runtime {
             lookup_failed: HashMap::new(),
             profiles: HashMap::new(),
             dismissed: None,
+            undo: None,
             pipeline: None,
             pipeline_client: None,
             accepted: Vec::new(),
@@ -1942,7 +1946,7 @@ impl Controller {
                     kept_list = seed.list;
                     let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
                     if let Some(list) = kept_list.as_mut() {
-                        list.boops.retain(|b| !dismissed.contains_key(&b.id));
+                        list.boops.retain(|b| !dismissed.has_boop(b));
                     }
                 }
             }
@@ -2795,8 +2799,7 @@ impl Controller {
             let mut rt = self.launcher.locked();
             // What was put away here stays away (the copy's files still list it).
             let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
-            state.invites.retain(|i| !dismissed.contains_key(&i.id));
-            state.boops.retain(|b| !dismissed.contains_key(&b.id));
+            keep_away(&mut state, dismissed, true);
             rt.loaded_for = Some(None);
             rt.loaded_at = Some(Instant::now());
             rt.retry_at = None;
@@ -2843,7 +2846,7 @@ impl Controller {
                     // Accepted here and on the way: VRChat still lists them until the account arrives.
                     state.invites.retain(|i| !rt.accepted.iter().any(|a| a.invite.id == i.id));
                     let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
-                    state.boops.retain(|b| !dismissed.contains_key(&b.id));
+                    keep_away(&mut state, dismissed, false);
                     for f in &mut state.friends {
                         if let Some(d) = rt.worn.get(&f.id) {
                             apply_pictures(&rt.pictures, d, &mut f.look);
@@ -3132,7 +3135,7 @@ impl Controller {
             },
             _ => return false,
         };
-        let dismissed: Vec<String> = rt.dismissed.get_or_insert_with(load_dismissed).keys().cloned().collect();
+        let dismissed = rt.dismissed.get_or_insert_with(load_dismissed).clone();
         // A clear or hide from VRChat (another device) also ends an accepted invite waiting here: its card never comes
         // back. Seen by applying the message to the accepted ones alone.
         if !rt.accepted.is_empty() {
@@ -3146,7 +3149,7 @@ impl Controller {
         let mut applied = None;
         self.publish_launcher(&by, |state| {
             let a = launcher_feed::apply(state, &groups, message, now());
-            state.boops.retain(|b| !dismissed.contains(&b.id));
+            state.boops.retain(|b| !dismissed.has_boop(b));
             // An invite accepted here and on the way does not come back with a repeated notification.
             state.invites.retain(|i| !accepted.contains(&i.id));
             applied = Some(a);
@@ -3287,6 +3290,14 @@ impl Controller {
             Action::AcceptInviteRunning { invite, mode } => Some(self.launcher_accept(&invite, Errand { running_only: true, ..Errand::plain(mode, None) }, account, stamp)),
             Action::Dismiss { id } => {
                 self.launcher_dismiss(&id, account, stamp);
+                None
+            }
+            Action::DismissBoops { ids } => {
+                self.launcher_dismiss_boops(&ids, account, stamp);
+                None
+            }
+            Action::UndoDismiss { ids } => {
+                self.launcher_undo_dismiss(&ids);
                 None
             }
             Action::RequestInvite { to } => Some(self.launcher_send(false, &to, None, account)),
@@ -4195,12 +4206,12 @@ impl Controller {
             if !self.devices_dismissed(id, stamp.clone()) {
                 return;
             }
-            // VRChat lists a boop again at each full read: remembered here, so that it does not come back.
+            // VRChat lists a boop again at each full read (and VRCX's and VRCNext's copies keep it): remembered here, on disk, so
+            // that it does not come back, after a restart too (batch 1203).
+            let boop = self.view().launcher.boops.iter().find(|b| b.id == id).cloned();
             let mut rt = self.launcher.locked();
-            let at = now();
             let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
-            dismissed.retain(|_, t| at - *t < DISMISSED_FOR);
-            dismissed.insert(id.to_string(), at);
+            dismissed.add(account.unwrap_or_default(), id, boop.as_ref(), now());
             save_dismissed(dismissed);
             drop(rt);
         }
@@ -4216,6 +4227,66 @@ impl Controller {
         if was_invite && self.launcher_hide_at_vrchat(id, account) {
             self.devices_invite_hidden(id, true, account.map(str::to_string), stamp);
         }
+    }
+
+    /// "Dismiss all" (batch 1203): the boops `ids` listed now put away here as each one's cross would, in one write; kept a moment for
+    /// its Undo. A press made on another account's list does nothing. With My devices on, each goes to the other devices as a cross
+    /// would; one that could not be kept for them stays (as with its cross).
+    fn launcher_dismiss_boops(&self, ids: &[String], account: Option<&str>, stamp: Option<super::devices::DevicesStamp>) {
+        let shown = match &self.view().launcher.source {
+            Source::SignedIn { user_id, .. } => Some(user_id.clone()),
+            _ => None,
+        };
+        if (shown.is_some() && shown.as_deref() != account) || (shown.is_some() && !self.launcher_live(account)) {
+            return;
+        }
+        let listed: Vec<orbiters_core::launcher::Boop> = self.view().launcher.boops.iter().filter(|b| ids.contains(&b.id)).cloned().collect();
+        let gone: Vec<orbiters_core::launcher::Boop> = listed.into_iter().filter(|b| self.devices_dismissed(&b.id, stamp.clone())).collect();
+        if gone.is_empty() {
+            return;
+        }
+        {
+            let mut rt = self.launcher.locked();
+            let at = now();
+            let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
+            for b in &gone {
+                dismissed.add(account.unwrap_or_default(), &b.id, Some(b), at);
+            }
+            save_dismissed(dismissed);
+            rt.undo = Some((gone.clone(), Instant::now(), self.view().launcher.source.clone()));
+        }
+        let ids: Vec<&str> = gone.iter().map(|b| b.id.as_str()).collect();
+        self.forget_launcher(|l| l.boops.retain(|b| !ids.contains(&b.id.as_str())));
+    }
+
+    /// "Dismiss all"'s Undo: what it just put away, back on the list and no longer kept as put away, within [`UNDO_FOR`]. (With My devices
+    /// on, the other devices keep them put away: there is no taking back there.)
+    fn launcher_undo_dismiss(&self, ids: &[String]) {
+        let (back, source) = {
+            let mut rt = self.launcher.locked();
+            let Some((boops, at, source)) = rt.undo.take() else { return };
+            if at.elapsed() > UNDO_FOR {
+                return;
+            }
+            let (back, keep): (Vec<_>, Vec<_>) = boops.into_iter().partition(|b| ids.contains(&b.id));
+            if !keep.is_empty() {
+                rt.undo = Some((keep, at, source.clone()));
+            }
+            let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
+            dismissed.remove(&back);
+            save_dismissed(dismissed);
+            (back, source)
+        };
+        if !back.is_empty() {
+            self.publish_boops_back(&source, &back);
+        }
+    }
+
+    /// Takes out of `list` the boops put away here: the list kept from the last run, before it shows (batch 1203: nothing flashes back).
+    pub(super) fn launcher_without_dismissed(&self, list: &mut LauncherState) {
+        let mut rt = self.launcher.locked();
+        let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
+        list.boops.retain(|b| !dismissed.has_boop(b));
     }
 
     /// Whether this computer has a session to hide something at VRChat as `account` (nothing is sent).
@@ -4256,12 +4327,13 @@ impl Controller {
     /// Whether they were kept (the file written): only then does My devices acknowledge them (B3).
     pub(super) fn launcher_dismissed_elsewhere(&self, ids: &[String]) -> bool {
         let saved = {
+            let view = self.view();
+            let account = super::social::account_of(&view).unwrap_or_default().to_string();
             let mut rt = self.launcher.locked();
             let at = now();
             let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
-            dismissed.retain(|_, t| at - *t < DISMISSED_FOR);
             for id in ids {
-                dismissed.entry(id.clone()).or_insert(at);
+                dismissed.add(&account, id, view.launcher.boops.iter().find(|b| &b.id == id), at);
             }
             save_dismissed(dismissed)
         };
@@ -4539,19 +4611,18 @@ impl Controller {
     }
 }
 
-fn dismissed_file() -> Option<std::path::PathBuf> {
-    // Tests keep it in memory: never the person's own file.
-    if cfg!(test) {
-        return None;
+/// What was put away here taken out of a list just read: its boops (by id, or by who sent it and when, whichever source read it),
+/// and with `invites` (a copy of VRCX's or VRCNext's, whose files still list them) its invites and requests.
+pub(super) fn keep_away(state: &mut LauncherState, dismissed: &super::dismissals::Dismissals, invites: bool) {
+    state.boops.retain(|b| !dismissed.has_boop(b));
+    if invites {
+        state.invites.retain(|i| !dismissed.has_id(&i.id));
     }
-    orbiters_core::paths::roots().map(|r| r.config.join("launcher-dismissed.json"))
 }
 
-fn load_dismissed() -> BTreeMap<String, i64> {
-    let at = now();
-    let mut kept: BTreeMap<String, i64> = dismissed_file().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    kept.retain(|_, t| at - *t < DISMISSED_FOR);
-    kept
+/// The record of what was put away, read from its file (`super::dismissals`).
+fn load_dismissed() -> super::dismissals::Dismissals {
+    super::dismissals::Dismissals::load(super::dismissals::file().as_deref(), now())
 }
 
 #[cfg(test)]
@@ -4560,12 +4631,9 @@ thread_local! {
     pub(super) static HIDE_SPY: std::cell::RefCell<Option<Vec<(String, String)>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Whether it was written (tests keep it in memory: always).
-fn save_dismissed(kept: &BTreeMap<String, i64>) -> bool {
-    let Some(file) = dismissed_file() else { return true };
-    let Ok(bytes) = serde_json::to_vec(kept) else { return false };
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &file).map_err(|e| orbiters_core::log_warn!("launcher: the dismissals could not be kept ({e})", e = e)).is_ok() // i18n: not shown (the log)
+/// Whether it was written (tests without a file of their own keep it in memory: always).
+fn save_dismissed(kept: &super::dismissals::Dismissals) -> bool {
+    kept.save(super::dismissals::file().as_deref())
 }
 
 /// The places of the list: the invites', then the friends' in the list's order.

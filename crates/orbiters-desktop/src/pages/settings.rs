@@ -425,13 +425,11 @@ fn open_here(cx: &Cx) -> Open {
 
 /// [`open_here`] for a snapshot, and whether the window's GPU can be chosen (and is the integrated one).
 fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
-    let status = &snap.vrchat_login;
-    let orbiters = matches!(snap.account.state, AccountState::SignedIn { .. } | AccountState::Checking { .. } | AccountState::Offline { .. });
-    // As `vrchat_account` decides to draw its card (a saved session being restored shows too).
-    let connecting = status.presence() == crate::controller::vrchat_login::Presence::Connecting && status.methods.is_empty();
     Open {
         bridge: snap.bridge.allowed && orbiters_core::here::HERE.bridge,
-        vrchat_login: (status.allowed || status.waiting || connecting) && orbiters,
+        // b1203: the card always shows; when its form cannot be offered it says why in words (`vrchat_account_blocked`),
+        // so Home's "Sign in to VRChat" never lands on a page whose only button is another sign-in.
+        vrchat_login: true,
         gpu_choice: gpu_integrated.is_some(),
         gpu_split: gpu_integrated == Some(false),
         avatar_gun: snap.settings.avatar_gun.changed_once,
@@ -883,6 +881,8 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
                     false
                 });
             }
+            // Round 8: the notification sounds.
+            apply |= place(&mut m, c, 4, mark("Sounds"), |ui| super::settings_sounds::card(ui, cx, 4, draft));
         }
         Group::Vr => {
             let mut smoothing_reset = false;
@@ -1706,8 +1706,9 @@ fn account(ui: &mut Ui, cx: &Cx, confirm_sign_out: &mut bool) {
             }
             AccountState::SignedOut | AccountState::Expired { .. } | AccountState::Unknown => {
                 let desc = tr("One sign-in for Orbiters - N4N0 and your Unity tools: MCB, My Avatar, ReFit and the Logger. Uploads to the Map explorer use it.");
-                widgets::field(ui, tr("Sign in"), Some(desc), 140.0, |ui| {
-                    if Button::new(tr("Sign in")).icon(icons::SIGN_IN).variant(Variant::Primary).size(Size::Sm).show(ui).clicked() {
+                widgets::field(ui, tr("Sign in"), Some(desc), 200.0, |ui| {
+                    // The Orbiters sign-in opens the browser: said by its words and its mark (b1203, sign_in_words.rs).
+                    if Button::new(tr(super::sign_in_words::SIGN_IN_ORBITERS)).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).size(Size::Sm).hint(tr(super::sign_in_words::IN_BROWSER)).show(ui).clicked() {
                         cx.ctl.sign_in();
                     }
                 });
@@ -1919,6 +1920,34 @@ fn vrchat_identity(ui: &mut Ui, name: &str, picture: Option<&egui::TextureHandle
     vrchat_pressed(b.show_at(ui, Rect::from_min_size(pos2(row.right() - bw, row.center().y - 16.0), vec2(bw, 32.0))))
 }
 
+/// The VRChat account card while its form cannot be offered (b1203): what stands in the way, in words, never a button
+/// that leads to a website under VRChat's name. Not signed in to Orbiters: the Orbiters sign-in, marked as opening the
+/// browser; Orbiters said no: said so; its answer not known yet: asked, with a spinner (it is a yes by default).
+fn vrchat_account_blocked(ui: &mut Ui, cx: &Cx, orbiters: bool, refused: bool) {
+    use super::sign_in_words as words;
+    let signing_in = cx.snap.account.state == AccountState::SigningIn;
+    // What stands in the way is the row's own title: the card keeps its usual subtitle.
+    section(ui, cx, 2, icons::VIRTUAL_REALITY, tr("VRChat account"), Some(tr("Your own account, kept on this computer")), |ui| {
+        ui.add_space(6.0);
+        if signing_in {
+            super::sharing::working(ui, tr(words::FINISH_IN_BROWSER));
+        } else if cx.snap.account.state == AccountState::Unknown {
+            // The account not read yet at start: not "signed out", it settles in a moment.
+            super::sharing::working(ui, tr(words::CHECKING));
+        } else if !orbiters {
+            widgets::field(ui, tr(words::ORBITERS_FIRST), Some(tr(words::ORBITERS_FIRST_WHY)), 200.0, |ui| {
+                if Button::new(tr(words::SIGN_IN_ORBITERS)).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Secondary).size(Size::Sm).hint(tr(words::IN_BROWSER)).id_salt("vrchat-orbiters-first").show(ui).clicked() {
+                    cx.ctl.sign_in();
+                }
+            });
+        } else if refused {
+            widgets::field(ui, tr(words::NOT_OPEN), Some(tr(words::NOT_OPEN_WHY)), 0.0, |_| {});
+        } else {
+            super::sharing::working(ui, tr(words::CHECKING));
+        }
+    });
+}
+
 fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
     use crate::controller::vrchat_login::{Command, Recovery};
     use orbiters_core::vrchat_api::{Secret, TwoFactor};
@@ -1929,6 +1958,7 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
     let connecting = status.presence() == crate::controller::vrchat_login::Presence::Connecting && status.methods.is_empty();
     if !(status.allowed || status.waiting || connecting) || !orbiters {
         *state = VrchatForm::default();
+        vrchat_account_blocked(ui, cx, orbiters, status.refused);
         return;
     }
     if status.busy {

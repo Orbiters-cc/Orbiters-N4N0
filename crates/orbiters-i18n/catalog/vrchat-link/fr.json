@@ -48,7 +48,6 @@
   "Finish signing in to Orbiters in your browser.": "Termine ta connexion à Orbiters dans ton navigateur.",
   "VRChat sign-in is not open to your Orbiters account yet.": "La connexion VRChat n’est pas encore ouverte à ton compte Orbiters.",
   "Linked VRChat accounts aren't available on this Orbiters server yet. This card updates by itself once they are.": "Les comptes VRChat liés ne sont pas encore disponibles sur ce serveur Orbiters. Cette carte se met à jour d’elle-même dès qu’ils le sont.",
-  "Orbiters no longer accepts this sign-in. Sign in to Orbiters again to see your linked accounts.": "Orbiters n’accepte plus cette connexion. Reconnecte-toi à Orbiters pour voir tes comptes liés.",
   "Orbiters refused to show your linked accounts: {reason}": "Orbiters a refusé d’afficher tes comptes liés : {reason}",
   "Orbiters could not be reached. Your linked accounts show here once it answers.": "Impossible de joindre Orbiters. Tes comptes liés s’afficheront ici dès qu’il répondra.",
   "Try again": "Réessayer"

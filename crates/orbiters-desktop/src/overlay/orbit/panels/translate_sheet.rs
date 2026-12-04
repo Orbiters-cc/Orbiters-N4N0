@@ -363,11 +363,23 @@ pub(super) fn draw_translate(p: &Painter, facts: &Facts) {
     let y = row(ROW_STATUS);
     let mut job = egui::text::LayoutJob::simple(status_words(f), look::font(19.0, weight::SEMIBOLD), look::label(), 1000.0 - X);
     job.wrap.max_rows = 2;
-    p.galley(pos2(X, y + 6.0), p.layout_job(job), look::label());
+    let status = p.layout_job(job);
+    let under_status = y + 6.0 + status.size().y + 4.0;
+    p.galley(pos2(X, y + 6.0), status, look::label());
     if let Some(advice) = small_model_advice(f) {
-        let mut job = egui::text::LayoutJob::simple(advice, look::font(16.0, weight::MEDIUM), look::muted(), 1000.0 - X);
-        job.wrap.max_rows = 2;
-        p.galley(pos2(X, y + 66.0), p.layout_job(job), look::muted());
+        // Under the status, whole, above the memory row (batch 1130 M: at the status's +66 its two lines ran into the memory
+        // line): the largest size from 16 down to 13 at which it fits there.
+        let room = row(ROW_MEMORY) + 2.0 - under_status;
+        let galley = [16.0, 15.0, 14.0, 13.0]
+            .into_iter()
+            .map(|size| p.layout_job(egui::text::LayoutJob::simple(advice.clone(), look::font(size, weight::MEDIUM), look::muted(), 1000.0 - X)))
+            .find(|g| g.size().y <= room)
+            .unwrap_or_else(|| {
+                let mut job = egui::text::LayoutJob::simple(advice.clone(), look::font(13.0, weight::MEDIUM), look::muted(), 1000.0 - X);
+                job.wrap.max_rows = 2;
+                p.layout_job(job)
+            });
+        p.galley(pos2(X, under_status), galley, look::muted());
     }
     let mut job = egui::text::LayoutJob::simple(memory_line(f), look::font(17.0, weight::MEDIUM), look::label(), 1000.0 - X);
     job.wrap.max_rows = 2;

@@ -139,7 +139,7 @@ pub fn frame_interval(mtm: MainThreadMarker, game: &Game) -> std::time::Duration
 }
 
 fn to_appkit(x: f64, y: f64, w: f64, h: f64) -> NSRect {
-    let high = crate::bridge::mac::main_display_height();
+    let high = orbiters_core::mac_windows::main_display_height();
     NSRect::new(NSPoint::new(x, high - y - h), NSSize::new(w, h))
 }
 
@@ -672,7 +672,7 @@ mod tests {
 
     #[test]
     fn ours_are_one_above_the_game_in_front_and_with_it_behind_another_app() {
-        let window = |layer| crate::bridge::mac::MacWindow { id: 1, owner: 2, x: 0.0, y: 0.0, width: 1470.0, height: 956.0, layer, on_screen: true, alpha: None };
+        let window = |layer| orbiters_core::mac_windows::MacWindow { id: 1, owner: 2, x: 0.0, y: 0.0, width: 1470.0, height: 956.0, layer, on_screen: true, alpha: None };
         let game = |layer| Game::of(window(layer), 2.0, Some((0.0, 0.0, 1470.0, 956.0)));
         assert_eq!(level(&game(25), true), 26, "full screen, over the menu bar's level");
         assert_eq!(level(&game(0), true), 1, "in a window");

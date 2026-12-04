@@ -10,6 +10,7 @@ name = "orbiters-desktop"
 path = "src/main.rs"
 
 [dependencies]
+parking_lot = "0.12"
 orbiters-home = { workspace = true }
 # Draws the Steam sign-in's QR code on a Mac (Home), and the codes the scanner's tests read.
 qrcode = { version = "0.14", default-features = false }
@@ -17,6 +18,7 @@ orbiters-version = { workspace = true }
 orbiters-i18n = { workspace = true }
 orbiters-projects = { workspace = true }
 orbiters-core = { workspace = true }
+orbiters-addon = { workspace = true, features = ["package"] }
 orbiters-booster = { workspace = true }
 orbiters-contracts = { workspace = true }
 orbiters-ui = { workspace = true }
@@ -45,6 +47,8 @@ serde_json = { workspace = true }
 sha2 = "0.10"
 base64 = "0.22"
 uuid = { workspace = true }
+# Unpacks the add-on a Mac is given (addon/store.rs).
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
 anyhow = { workspace = true }
 time = { workspace = true }
 egui = { workspace = true }
@@ -71,8 +75,7 @@ windows = { workspace = true, features = ["Win32_Graphics_Dwm", "Win32_Graphics_
 raw-window-handle = "0.6"
 tray-icon = "0.26"
 
-# Waiting on a pipe (controller/obelisk_cli.rs); on the Mac, statfs's MNT_LOCAL: whether a folder is on a disk of this Mac
-# (bridge/projects.rs).
+# Waiting on a pipe (controller/obelisk_cli.rs).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -94,6 +97,9 @@ objc2-core-foundation = { version = "0.3", features = ["CFCGTypes", "CFString"] 
 
 [dev-dependencies]
 orbiters-core = { workspace = true, features = ["test-support"] }
+orbiters-addon = { workspace = true, features = ["package", "fake"] }
+# Signs what the add-on's manager is tested with.
+ring = "0.17"
 orbiters-sync = { workspace = true, features = ["fake"] }
 # Reads back the SPZ files Export writes (version 3: one gzip stream).
 flate2 = { workspace = true }

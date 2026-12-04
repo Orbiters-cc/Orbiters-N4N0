@@ -31,7 +31,6 @@ fn command(file: &str) -> bool {
         "idle_frames.rs",
         "link_between.rs",
         "link_smoke.rs",
-        "bridge/lab.rs",
         "controller/publish_cost.rs",
         "controller/picture_repair.rs",
         "overlay/eye_picture.rs",
@@ -123,7 +122,7 @@ fn no_message_goes_to_a_stderr_nobody_has() {
         .collect();
     assert!(wrong.is_empty(), "an installed build has no stderr: log_error!, log_warn! or log_info! (python scripts/visible_failures.py moves them):\n{}", wrong.join("\n"));
     // The list of commands has no file that is gone.
-    for file in ["bench.rs", "bridge/lab.rs", "overlay/worlds/shots.rs", "screenshot.rs"] {
+    for file in ["bench.rs", "overlay/worlds/shots.rs", "screenshot.rs"] {
         assert!(command(file) && files.iter().any(|(f, _)| f == file), "{file}");
     }
 }

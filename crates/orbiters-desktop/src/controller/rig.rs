@@ -193,7 +193,7 @@ impl super::Controller {
             messages.push(follow(false));
         }
         if !messages.is_empty() {
-            let _ = self.with_osc(|o| o.send_bundle(messages));
+            self.restore_osc(|o| o.send_bundle(messages));
         }
     }
 

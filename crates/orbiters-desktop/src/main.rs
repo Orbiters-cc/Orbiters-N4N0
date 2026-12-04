@@ -9,6 +9,8 @@
 #[macro_use(log_error, log_info, log_warn)]
 extern crate orbiters_core;
 
+mod addon;
+mod addon_ask;
 mod app;
 mod appearance;
 mod footprint_view;
@@ -21,7 +23,6 @@ mod backend;
 mod background_bench;
 mod booster;
 mod bench;
-mod bridge;
 mod camera_fits;
 mod capture_picture;
 mod controller;
@@ -67,6 +68,7 @@ mod perf;
 mod pages;
 mod qr;
 mod reconstruct;
+mod roster;
 mod relaunch;
 mod remove_data;
 mod restart_ask;
@@ -216,10 +218,6 @@ fn main() -> anyhow::Result<()> {
         Some("--overlay-soak") => overlay_soak::run(&args[1..]),
         #[cfg(target_os = "macos")]
         Some("--apply-update") => mac_update::run(&args[1..]),
-        // The VRChat bridge's helpers: a window's picture, what releases input if this app dies, and its lab.
-        Some("--bridge-shot") => bridge::capture::run(&args[1..]),
-        Some("--bridge-guard") => bridge::guard::run(),
-        Some("--bridge-lab") => bridge::lab::run(&args[1..]),
         // "Restart N4N0": waits for the app to have quit, then starts it again (relaunch.rs).
         Some(relaunch::ARGUMENT) => relaunch::run(&args[1..]),
         // Run by the uninstaller once the app has closed: what only the app knows how to undo (uninstall_cleanup.rs).
@@ -230,6 +228,8 @@ fn main() -> anyhow::Result<()> {
             single::signal(single::Request::Quit);
             Ok(())
         }
+        // (What was the add-on's own in this program once: nothing is started in its place.)
+        Some(other) if other.starts_with("--bridge-") => Err(anyhow::anyhow!("{other}: that is not in this program any more")), // i18n: not shown (a command line's answer)
         // As a second launch does: the running app's window (a sandboxed service's, with `--sandbox`).
         Some("--show") => {
             single::signal(single::Request::Show);

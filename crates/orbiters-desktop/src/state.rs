@@ -266,9 +266,9 @@ pub enum VrchatDriverShown {
     /// The person's own.
     #[default]
     Person,
-    /// An agent through the VRChat bridge, in this session (shortened id, `main` for the bridge's main session).
+    /// An agent through the add-on, in this session (shortened id, `main` for the add-on's main session).
     Agent { session: String },
-    /// Started by the bridge for an agent, held by no session now.
+    /// Started by the add-on for an agent, held by no session now.
     Left,
 }
 
@@ -410,7 +410,7 @@ impl NoStrip {
         tr(self.message_english())
     }
 
-    /// The same in English, for what AI clients read (the bridge's state): never translated.
+    /// The same in English, for what AI clients read (the add-on's state): never translated.
     pub fn message_english(self) -> &'static str {
         match self {
             Self::MaskOff => mark("VRChat's camera has Local User off, which hides your avatar from the camera and N4N0's capture kit with it, so there is no camera pose and there are no keyframes. Turn Local User on in the camera's Mask menu."),
@@ -867,9 +867,12 @@ pub struct Snapshot {
     /// What "When SteamVR starts" last did to Windows' sound devices (Settings).
     #[serde(default)]
     pub vr_audio: Slice<crate::controller::vr_audio::Status>,
-    /// The experimental VRChat bridge (`crate::bridge`): only filled in for an account the server says has it.
+    /// The experimental add-on, the app's add-on (`crate::addon`): only filled in for an account the server says has it.
     #[serde(default)]
-    pub bridge: crate::bridge::Status,
+    pub bridge: crate::addon::shown::Status,
+    /// What the person allowed the add-on, what it asks them, and what it did with it.
+    #[serde(default)]
+    pub addon_consent: crate::addon::shown::Consent,
     /// What the panels around VRChat's menus last said of themselves.
     #[serde(default)]
     pub orbit: Slice<OrbitStatus>,
@@ -917,7 +920,7 @@ pub struct Snapshot {
     /// What friends share with the member (controller/shared_inbox.rs): Photos & captures follows it.
     #[serde(default)]
     pub shared_inbox: crate::controller::shared_inbox::Status,
-    /// Bumped each time the VRChat bridge's Unity projects tools change something the Unity projects tab shows: the tab
+    /// Bumped each time the add-on's Unity projects tools change something the Unity projects tab shows: the tab
     /// looks again.
     #[serde(default)]
     pub projects_changed: u64,
@@ -1108,7 +1111,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices, vrchat_service, vrchat_cache, quit_all, quick_clean, vrchat_link, picture_move, footprint],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices, vrchat_service, vrchat_cache, quit_all, quick_clean, vrchat_link, picture_move, footprint],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1224,6 +1227,7 @@ impl Snapshot {
             cleanup: None,
             vr_audio: Default::default(),
             bridge: Default::default(),
+            addon_consent: Default::default(),
         }
     }
 

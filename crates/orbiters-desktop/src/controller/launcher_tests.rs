@@ -1154,7 +1154,7 @@ impl super::super::travel::Travel for Flicker {
         if *n == 1 { vec![10, 20] } else { vec![20] }
     }
     fn whose(&self, pid: u32) -> super::super::travel::Side {
-        if pid == 20 { super::super::travel::Side::Bridge } else { super::super::travel::Side::Person }
+        if pid == 20 { super::super::travel::Side::Agent } else { super::super::travel::Side::Person }
     }
     fn connect(&self) -> std::io::Result<(Box<dyn super::super::travel::LinkPipe>, Option<u32>)> {
         Err(std::io::ErrorKind::NotFound.into())
@@ -1378,13 +1378,13 @@ fn presses_at_the_same_moment_start_one_vrchat_on_a_profile() {
 }
 
 #[test]
-fn the_bridge_and_go_there_claim_the_profiles_home_starts_on() {
-    // A bridge session holds profile 2 (its mark is put before its VRChat starts): Home never starts there.
+fn an_agent_and_go_there_claim_the_profiles_home_starts_on() {
+    // A marked VRChat holds profile 2 (its mark is put before its VRChat starts): Home never starts there.
     let (machine, c) = running_profile_0();
-    c.sides.put(crate::bridge::sessions::SideMark { session: "p2-test".into(), profile: 2, osc_in: 9020, osc_out: 9021, pid: None, log: None, query: None });
+    c.sides.put(crate::roster::SideMark { session: "p2-test".into(), profile: 2, osc_in: 9020, osc_out: 9021, pid: None, log: None, query: None });
     assert!(matches!(c.launcher_do(Action::PlayOn { mode: LaunchMode::Desktop, profile: 2 }), Some(Notice::Error(_))));
     assert!(machine.beside.lock().unwrap().is_empty());
-    // Another of Orbiters' starts (the bridge's main session, Go there) claimed profile 0 while none runs: Home's Play and
+    // Another of Orbiters' starts (an agent's, Go there) claimed profile 0 while none runs: Home's Play and
     // profile choice both wait, whatever the clock of the last Play says.
     let machine = Arc::new(Pretend { installed: true, ..Default::default() });
     let c = controller(machine.clone());
@@ -1556,7 +1556,7 @@ fn a_start_not_seen_after_three_minutes_needs_the_persons_second_press() {
     // Not for another profile.
     assert_eq!(c.launcher_do(Action::PlayOn { mode: LaunchMode::Desktop, profile: 2 }), Some(Notice::Sent { to: String::new(), action: SentKind::Launch }));
     c.launcher.lock().unwrap().starting.retain(|held| held.profile == 1);
-    // The bridge, which no person drives, never overrides it.
+    // An agent's, which no person presses, never overrides it.
     assert!(c.launcher_claim_unattended(1, LaunchMode::Desktop).is_err());
     assert!(c.launcher_claim_unattended(1, LaunchMode::Desktop).is_err());
     // The person: told first, nothing started; a second press goes.
@@ -1665,8 +1665,7 @@ fn join_says_a_lapsed_start_and_go_there_never_arms_the_second_press() {
     let machine = Arc::new(Pretend { installed: true, ..Default::default() });
     machine.running.lock().unwrap().push((20, false));
     let c = controller(machine.clone());
-    // Only a bridge side session runs (on another profile): a Join starts the person's own VRChat (profile 0) through
-    // travel.
+    // Only a marked VRChat runs (on another profile): a Join starts the person's own VRChat (profile 0) through travel.
     chips(&c, &[1]);
     let fake = Arc::new(super::super::travel::tests::Fake { running: vec![20], side_args: vec![20], ..Default::default() });
     *c.travel.lock().unwrap() = Some(fake.clone() as Arc<dyn super::super::travel::Travel>);
@@ -1702,7 +1701,7 @@ fn a_start_unseen_for_twenty_minutes_still_asks_the_person_before_another() {
     c.launcher_game(machine.as_ref());
     assert!(matches!(c.launcher_do(Action::PlayOn { mode: LaunchMode::Desktop, profile: 1 }), Some(Notice::Error(t)) if t.contains("press Play again")));
     assert!(machine.beside.lock().unwrap().is_empty(), "no second start without the person's say");
-    // The bridge (nobody pressing) may take it after its lapse.
+    // An agent (nobody pressing) may take it after its lapse.
     assert!(c.launcher_claim_unattended(1, LaunchMode::Desktop).is_ok());
 }
 
@@ -2912,7 +2911,7 @@ fn several_profiles_are_those_on_the_choice_or_running_now() {
         assert!(several(&|on| on.remembers(&[1])));
         assert!(several(&|on| on.runs(&[(10, 2, None, true)])));
         assert!(several(&|on| assert!(matches!(on.c.launcher_do(Action::PlayOn { mode: LaunchMode::Desktop, profile: 1 }), Some(Notice::Sent { .. })))), "it starts");
-        assert!(several(&|on| on.c.sides.put(crate::bridge::sessions::SideMark { session: "p20-0123456789ab".into(), profile: 20, osc_in: 9200, osc_out: 9201, pid: None, log: None, query: None })));
+        assert!(several(&|on| on.c.sides.put(crate::roster::SideMark { session: "p20-0123456789ab".into(), profile: 20, osc_in: 9200, osc_out: 9201, pid: None, log: None, query: None })));
         if !mac {
             assert!(!several(&|on| { on.runs(&[(10, 0, None, false)]); on.pc.unread.lock().unwrap().push(10); }), "not said: no evidence");
         }
@@ -2976,7 +2975,7 @@ fn a_join_whose_game_goes_between_two_looks_starts_nothing() {
             let on = Computer::new(false);
             on.runs(&[(10, 0, Some("usr_test"), true)]);
             if sides {
-                on.c.sides.put(crate::bridge::sessions::SideMark { session: "p1-0123456789ab".into(), profile: 1, osc_in: 9010, osc_out: 9011, pid: Some(10), log: None, query: None });
+                on.c.sides.put(crate::roster::SideMark { session: "p1-0123456789ab".into(), profile: 1, osc_in: 9010, osc_out: 9011, pid: Some(10), log: None, query: None });
             } else {
                 let fake = super::super::travel::tests::Fake::default();
                 *on.c.travel.lock().unwrap() = Some(Arc::new(fake) as Arc<dyn super::super::travel::Travel>);

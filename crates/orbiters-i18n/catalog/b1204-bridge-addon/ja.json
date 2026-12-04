@@ -1,0 +1,13 @@
+{
+  "What Orbiters offered is not signed as Orbiters signs the add-on, or was changed since: it is not installed.": "Orbitersが提供したものは、Orbitersがアドオンに付ける署名がないか、署名後に変更されています。インストールされません。",
+  "What Orbiters offered is for its other environment: it is not installed.": "Orbitersが提供したものは、もう一方の環境向けです。インストールされません。",
+  "What Orbiters offered is not made for this kind of computer: it is not installed.": "Orbitersが提供したものは、この種類のコンピューター向けではありません。インストールされません。",
+  "What Orbiters offered does not fit this Orbiters - N4N0: it is not installed. A newer one of either may.": "Orbitersが提供したものは、このOrbiters - N4N0に対応していません。インストールされません。どちらかの新しいバージョンなら対応しているかもしれません。",
+  "What Orbiters offered is not newer than the one this computer already had: it is not installed.": "Orbitersが提供したものは、このコンピューターにすでにあったものより新しくありません。インストールされません。",
+  "What Orbiters offered is not allowed to run now: it is not installed.": "Orbitersが提供したものは、現在動かすことが許可されていません。インストールされません。",
+  "Orbiters adds it to this installation for your account and keeps it up to date. It is taken off this computer if that ends.": "Orbitersがあなたのアカウントのためにこのインストールに追加し、最新の状態に保ちます。それが終わると、このコンピューターから取り除かれます。",
+  "Added by Orbiters": "Orbitersが追加",
+  "Install it again": "もう一度インストール",
+  "Its files are not the ones that were checked: install it again, and they are fetched and checked anew.": "ファイルが確認済みのものと異なります。もう一度インストールすると、改めて取得して確認します。",
+  "The VRChat bridge add-on": "VRChatブリッジのアドオン"
+}

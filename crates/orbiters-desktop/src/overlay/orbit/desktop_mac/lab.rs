@@ -394,7 +394,7 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                 ["top"] => {
                     let (x, y) = panel::pointer_at();
                     let server = desk.finder.server();
-                    let top = crate::bridge::mac::on_screen().unwrap_or_default().into_iter().find(|w| {
+                    let top = orbiters_core::mac_windows::on_screen().unwrap_or_default().into_iter().find(|w| {
                         (0..1000).contains(&w.layer) && w.width > 40.0 && w.height > 40.0 && x >= w.x && x < w.x + w.width && y >= w.y && y < w.y + w.height
                     });
                     let whose = top.map_or("none", |w| if w.owner == std::process::id() { "ours" } else if Some(w.owner) == server { "game" } else { "other" });
@@ -509,7 +509,7 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                     let ours = desk.doing().shown;
                     let game = desk.last.map(|g| g.window.id);
                     let mut list = Vec::new();
-                    for w in crate::bridge::mac::on_screen().unwrap_or_default() {
+                    for w in orbiters_core::mac_windows::on_screen().unwrap_or_default() {
                         let who = if Some(w.id) == game { "game" } else if ours.contains(&w.id) { "ours" } else if w.owner == std::process::id() { "own" } else { "other" };
                         list.push(serde_json::json!([who, w.layer, w.width, w.height]));
                         if who == "game" {
@@ -611,10 +611,19 @@ fn control(desk: &mut Desk, zone: &str, action: &str) -> bool {
     place(desk, zone, Some(action)).is_some_and(|at| panel::put_pointer(&desk.hold, at))
 }
 
+/// A picture of one of ours, as macOS draws it, as a PNG.
+fn picture_of(window: u32) -> Option<Vec<u8>> {
+    let file = std::env::temp_dir().join(format!("orbiters-overlay-lab-{}-{window}.png", std::process::id()));
+    let done = std::process::Command::new("/usr/sbin/screencapture").args(["-l", &window.to_string(), "-o", "-x", "-t", "png"]).arg(&file).status();
+    let picture = std::fs::read(&file).ok().filter(|_| done.is_ok_and(|status| status.success()));
+    let _ = std::fs::remove_file(file);
+    picture
+}
+
 fn seen_of(desk: &Desk, zone: &str) -> serde_json::Value {
     let Some(window) = desk.windows.list.iter().find(|(z, w)| format!("{z:?}") == zone && w.shown()).map(|(_, w)| w) else { return serde_json::Value::Null };
     let number = u32::try_from(window.number()).unwrap_or(0);
-    let list = crate::bridge::mac::on_screen().unwrap_or_default();
+    let list = orbiters_core::mac_windows::on_screen().unwrap_or_default();
     let ours = desk.doing().shown;
     let me = list.iter().find(|w| w.id == number).copied();
     let over: Vec<u32> = list
@@ -625,7 +634,7 @@ fn seen_of(desk: &Desk, zone: &str) -> serde_json::Value {
         .filter(|w| me.is_some_and(|m| w.width * w.height > m.width * m.height / 4.0))
         .map(|w| w.id)
         .collect();
-    let picture = crate::bridge::mac::capture_png(number).ok().and_then(|png| image::load_from_memory(&png).ok()).map(|i| i.to_rgba8());
+    let picture = picture_of(number).and_then(|png| image::load_from_memory(&png).ok()).map(|i| i.to_rgba8());
     let (opaque, spread) = picture.map_or((0.0, 0.0), |p| {
         let n = (p.width() * p.height()).max(1) as f64;
         let grey = |p: &image::Rgba<u8>| (f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2])) / 3.0;
@@ -682,7 +691,7 @@ mod tests {
 
     /// A Mac's screen (points, scale) with the game over the whole of it.
     fn screen(w: f64, h: f64, scale: f64) -> Game {
-        let window = crate::bridge::mac::MacWindow { id: 1, owner: 2, x: 0.0, y: 0.0, width: w, height: h, layer: 25, on_screen: true, alpha: Some(1.0) };
+        let window = orbiters_core::mac_windows::MacWindow { id: 1, owner: 2, x: 0.0, y: 0.0, width: w, height: h, layer: 25, on_screen: true, alpha: Some(1.0) };
         Game::of(window, scale, Some((0.0, 0.0, w, h)))
     }
 

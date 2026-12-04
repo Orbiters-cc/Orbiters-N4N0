@@ -33,7 +33,7 @@ pub fn failure_words(e: &WorldError) -> String {
         WorldError::Full => tr("Nothing was sent: that instance is full. Pick another one, or make a new one.").into(),
         WorldError::Closed => tr("Nothing was sent: that instance has closed. Pick another one.").into(),
         WorldError::NotJoinable => tr("Nothing was sent: that instance takes only invited people or a group's members.").into(),
-        WorldError::BridgeBusy => e.words(),
+        WorldError::AgentBusy => e.words(),
         WorldError::NotStarted(_) => e.words(),
         WorldError::Api(api) => api_words(api),
     }

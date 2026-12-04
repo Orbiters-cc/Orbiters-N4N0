@@ -220,7 +220,7 @@ A script cannot type in the search: the keyboard's hook (`keys.rs`) leaves out i
 
 - `cargo test -p orbiters-desktop overlay::orbit`: placement, hover, the block's state machine, the detector on real frames (`orbit/testdata`, made by `scripts/orbit-fixtures.py`).
 - `orbiters-desktop --screenshot <folder> --only orbit`: every panel's state.
-- The real game: `docs/vrchat-bridge.md`, "Running it live". The bridge's screenshot shows VRChat's window only, so what the panels draw is checked by capturing that screen region.
+- The real game: a picture of VRChat's window alone does not show the panels: what they draw is checked by capturing that screen region.
 
 ## Reading a headset test
 

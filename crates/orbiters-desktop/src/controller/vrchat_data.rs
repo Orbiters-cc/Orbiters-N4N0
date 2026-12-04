@@ -270,8 +270,8 @@ fn scope_user(s: &Snapshot) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorldError {
     AccountChanged, SignInRequired, InvalidWorld, NotListed, Full, Closed, NotJoinable,
-    /// Only Orbiters' AI bridge's own VRChat runs, with the person's account: none of the person's to take there.
-    BridgeBusy,
+    /// Only an agent's own VRChat runs, with the person's account: none of the person's to take there.
+    AgentBusy,
     /// VRChat could not be started in the instance, in its launcher's words.
     NotStarted(String),
     Api(orbiters_core::vrchat_api::Error),
@@ -289,7 +289,7 @@ impl WorldError {
             WorldError::Full => tr("That instance is full now."),
             WorldError::Closed => tr("That instance has closed."),
             WorldError::NotJoinable => tr("You cannot join that instance."),
-            WorldError::BridgeBusy => tr("Orbiters' AI bridge is using VRChat with your account on this computer: go there once it is done."),
+            WorldError::AgentBusy => tr("An agent is using VRChat with your account on this computer: go there once it is done."),
             WorldError::NotStarted(e) => return orbiters_i18n::tr!("VRChat could not be started there: {error}", error = e),
             WorldError::Api(e) => return e.to_string(),
         }
@@ -669,14 +669,14 @@ impl Controller {
                     let detour = if direct {
                         let travel: std::sync::Arc<dyn super::travel::Travel> = self.travel.locked().clone().unwrap_or_else(|| std::sync::Arc::new(super::travel::Real));
                         let machine = self.launcher_machine_now();
-                        let bridge = self.launcher_bridges(machine.as_ref());
+                        let agents = self.launcher_agents(machine.as_ref());
                         // The person's VRChat is started under Home's one start lock: never two at once, and while one
                         // is starting the invite to oneself goes instead (that VRChat shows it once up).
                         let remote = self.view().vrchat.remote;
                         let started = self.launcher_started.locked();
                         // The route decided once, from one look at the processes, is the one taken.
                         let processes = travel.running();
-                        let chosen = super::travel::route(remote, &processes, &bridge, |p| travel.whose(p));
+                        let chosen = super::travel::route(remote, &processes, &agents, |p| travel.whose(p));
                         // A start claims profile 0 for itself, as Home's do (REQUEST15 fix B4). Go there says nothing of a
                         // start that never showed (it sends an invite instead): its claim never arms Home's second press.
                         let start = chosen == super::travel::Route::Start;
@@ -715,11 +715,11 @@ impl Controller {
                                 let went = if invited {
                                     Ok(super::travel::Went::Invited(super::travel::Detour::InGame))
                                 } else {
-                                    super::travel::go_on(travel.as_ref(), chosen, &processes, &bridge, &world, &instance, &short, &options, &may)
+                                    super::travel::go_on(travel.as_ref(), chosen, &processes, &agents, &world, &instance, &short, &options, &may)
                                 };
                                 // Followed by its VRChat's own log until it is there, as Home's are.
                                 if let Ok(went) = &went {
-                                    self.launcher_follow_go(&world, &instance, bound, user, went, &processes, &bridge, travel.as_ref(), &roster);
+                                    self.launcher_follow_go(&world, &instance, bound, user, went, &processes, &agents, travel.as_ref(), &roster);
                                 }
                                 went
                             }
@@ -730,7 +730,7 @@ impl Controller {
                         }
                         match went {
                             Ok(went) => return Ok(Response::Went(went)),
-                            Err(super::travel::GoFailure::BridgeBusy) => return Err(WorldError::BridgeBusy),
+                            Err(super::travel::GoFailure::AgentBusy) => return Err(WorldError::AgentBusy),
                             Err(super::travel::GoFailure::Start(words)) => return Err(WorldError::NotStarted(words)),
                             Err(super::travel::GoFailure::BadDestination) => return Err(WorldError::InvalidWorld),
                             Err(super::travel::GoFailure::Invite(why)) => why,
@@ -1617,7 +1617,7 @@ mod tests {
         assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::Went(Went::Invited(Detour::OtherVrchat | Detour::InGame))));
         assert!(pc.written.lock().unwrap().is_empty());
         assert!(calls.lock().unwrap().last().unwrap().1.contains("/invite/myself/to/"));
-        // The bridge's main VRChat alone: nothing moved, nothing sent.
+        // The add-on's main VRChat alone: nothing moved, nothing sent.
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         let world = DIRECT_WORLDS[2];
         let (_, calls) = ctl.test_vrchat(vec![(200, made_answer(DIRECT_WORLDS[2])), (200, made_answer(DIRECT_WORLDS[2]))]);
@@ -1625,7 +1625,7 @@ mod tests {
         fake_pc(&ctl, Fake { running: vec![30], server: Some(30), ..Default::default() });
         let scope = Scope::of(&ctl.view());
         ctl.vrchat_data(scope.clone(), make(world)).unwrap();
-        assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::WorldError(WorldError::BridgeBusy)));
+        assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::WorldError(WorldError::AgentBusy)));
         assert!(!calls.lock().unwrap().iter().any(|(_, u)| u.contains("/invite/")));
     }
 

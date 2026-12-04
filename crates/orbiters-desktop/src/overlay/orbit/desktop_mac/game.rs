@@ -1,12 +1,12 @@
 //! The game's window on a Mac: the engine's window server (`wsd`) of the person's own VRChat, which of its windows is the game's, and where its picture lies on the
 //! screen. Only macOS's own lists are read (processes, windows): nothing of the game's process is opened.
 
-use crate::bridge::mac::{Frame, MacWindow, TITLE_BAR_POINTS};
+use orbiters_core::mac_windows::{Frame, MacWindow, TITLE_BAR_POINTS};
 use egui::{pos2, vec2, Pos2, Vec2};
 
 /// The game's window among the window server `owner`'s: the largest on screen at least 320 x 200 points, in a window (layer 0, or 3 while the game asked to be topmost)
-/// or over the whole screen with the menu bar and the Dock under it (layer 25 while the game is in front). Never the engine's 400 x 225 splash. (The VRChat bridge's
-/// own rule, `bridge::mac::game_window`, knows the bridge's windows alone: layer 0.)
+/// or over the whole screen with the menu bar and the Dock under it (layer 25 while the game is in front). Never the engine's 400 x 225 splash. (The agents'
+/// own rule, `orbiters_core::mac_sight::game_window`, knows the agents' windows alone: layer 0.)
 pub fn pick(windows: &[MacWindow], owner: u32) -> Option<MacWindow> {
     windows
         .iter()
@@ -28,7 +28,7 @@ pub struct Game {
 
 impl Game {
     pub fn of(window: MacWindow, scale: f64, display: Option<Frame>) -> Self {
-        Self { window, scale: scale.max(0.5), title: crate::bridge::mac::title_points(&window, display) }
+        Self { window, scale: scale.max(0.5), title: orbiters_core::mac_windows::title_points(&window, display) }
     }
 
     /// The same, its picture where the engine says it is (`frame`, in points of macOS's global coordinates): in the window, as wide as it, at its foot. Anything else it says
@@ -86,7 +86,7 @@ impl Shot {
         let content = (game.window.height - game.title).max(1.0);
         let k = game.scale.min(LOOKED_AT_HIGH / content);
         let (width, height) = ((game.window.width * k).round().max(2.0) as u32, (game.window.height * k).round().max(2.0) as u32);
-        Self { width, height, title: crate::bridge::mac::title_rows(height, game.window.height, game.title) }
+        Self { width, height, title: orbiters_core::mac_windows::title_rows(height, game.window.height, game.title) }
     }
 
     /// The size of the game's own picture in it.
@@ -162,7 +162,7 @@ impl Finder {
         }
         if let Some(last) = self.last {
             // The one window, asked alone: far less than the whole list.
-            match crate::bridge::mac::window(last.window.id).filter(|w| Some(w.owner) == self.server && w.on_screen) {
+            match orbiters_core::mac_windows::window(last.window.id).filter(|w| Some(w.owner) == self.server && w.on_screen) {
                 Some(w) if pick(&[w], w.owner).is_some() => {
                     let same = (w.x, w.y, w.width, w.height) == (last.window.x, last.window.y, last.window.width, last.window.height);
                     // (a display's scale may change under a window that stays: it is asked again a few times a second)
@@ -185,7 +185,7 @@ impl Finder {
             self.server = window_server(launcher);
         }
         let server = self.server?;
-        let windows = crate::bridge::mac::windows();
+        let windows = orbiters_core::mac_windows::windows();
         let named = told.filter(|id| *id != 0).and_then(|id| windows.iter().find(|w| w.id == id)).and_then(|w| pick(&[*w], server));
         self.last = named.or_else(|| pick(&windows, server)).map(measured);
         self.last
@@ -193,7 +193,7 @@ impl Finder {
 }
 
 fn measured(window: MacWindow) -> Game {
-    Game::of(window, crate::bridge::mac::scale_of(&window), crate::bridge::mac::display_frame(&window))
+    Game::of(window, orbiters_core::mac_windows::scale_of(&window), orbiters_core::mac_windows::display_frame(&window))
 }
 
 #[cfg(test)]

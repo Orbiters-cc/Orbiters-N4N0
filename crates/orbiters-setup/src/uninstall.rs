@@ -361,6 +361,35 @@ pub trait Machine {
     fn app_cleanup(&self, dir: &Path) -> Result<Vec<String>, String>;
     /// Explorer is told the shortcuts changed.
     fn refresh_shell(&self) {}
+    /// Ends `programs`, each by its process whose whole path is one of them (never by name); whether none runs any more.
+    fn end_programs(&self, programs: &[PathBuf]) -> bool;
+}
+
+/// The VRChat bridge add-on's folder in the local data (`orbiters-desktop`'s `addon/store.rs`): the app's entirely, and removed with
+/// it whatever is chosen (its program is a private one, never left on a computer).
+pub const ADDON_FOLDER: &str = "N4N0 add-on";
+
+/// The add-on's programs under `folder`, found through real folders only (none is looked for through a link).
+fn addon_programs(top: &Path, folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    if pinned_way(top, &folder.join("x")).is_none() {
+        return found;
+    }
+    let mut folders = vec![(folder.to_path_buf(), 0)];
+    while let Some((at, depth)) = folders.pop() {
+        for entry in std::fs::read_dir(&at).into_iter().flatten().flatten() {
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+            if is_reparse(&meta) {
+                continue;
+            }
+            if meta.is_dir() && depth < 8 {
+                folders.push((entry.path(), depth + 1));
+            } else if meta.is_file() && entry.path().extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+                found.push(entry.path());
+            }
+        }
+    }
+    found
 }
 
 /// The notifications' name and icon for Windows (`orbiters-desktop`'s `system_notice.rs`).
@@ -443,6 +472,7 @@ pub fn leftovers(roots: &Roots, machine: &dyn Machine) -> bool {
         || roots.config.join("Orbiters").join("Desktop").exists()
         || roots.shared().join("Desktop").exists()
         || roots.shared().join("Models").exists()
+        || roots.shared().join(ADDON_FOLDER).exists()
 }
 
 /// How long the uninstall waits for SteamVR and VRChat to close, in the window, before it says it still waits.
@@ -473,6 +503,12 @@ pub fn uninstall_with(dir: Option<&Path>, choices: Choices, progress: &Progress,
         progress.step(0.04, tr("Closing Orbiters - N4N0…"));
         machine.close_app(dir, &install::own_programs(dir, record.files.iter().map(String::as_str)), progress, silent)?;
         log.line("the app is closed"); // i18n: not shown (a log)
+    }
+    // 1b. The VRChat bridge add-on's program, should one still run (the app ends it with itself; an older one may not have): its
+    // folder goes below.
+    let addon_running = addon_programs(&roots.local, &roots.shared().join(ADDON_FOLDER));
+    if !addon_running.is_empty() && !machine.end_programs(&addon_running) {
+        log.line("the add-on's program still runs"); // i18n: not shown (a log)
     }
     // 2. SteamVR and VRChat: never a driver or an overlay pulled out of a live session. The window waits for them to close
     // (the person may go on at once); a quiet run goes on, and SteamVR lets go of the driver when it closes.
@@ -630,6 +666,15 @@ pub fn uninstall_with(dir: Option<&Path>, choices: Choices, progress: &Progress,
         remove_target(&Target { part: Part::Caches, top: roots.local.clone(), path: shared.join("Desktop").join("updates"), kind: Kind::Folder }, &mut summary, &log);
     }
     remove_temporaries(&roots.temp, &log);
+    // The VRChat bridge add-on, all of it, whatever was chosen; through real folders only, and what is in use is said.
+    let addon = shared.join(ADDON_FOLDER);
+    if std::fs::symlink_metadata(&addon).is_ok() {
+        let before = summary.left.len();
+        remove_target(&Target { part: Part::Caches, top: roots.local.clone(), path: addon, kind: Kind::Folder }, &mut summary, &log);
+        if summary.left.len() == before {
+            summary.removed.push(tr("The VRChat bridge add-on").into());
+        }
+    }
 
     // 11. What the person chose.
     let programs: Vec<String> = record.iter().flat_map(|r| r.files.iter()).filter_map(|f| f.strip_suffix(".exe")).filter(|s| !s.contains(['/', '\\'])).map(str::to_string).collect();
@@ -786,6 +831,13 @@ impl Machine for Windows {
     }
     fn close_app(&self, dir: &Path, programs: &[PathBuf], progress: &Progress, silent: bool) -> anyhow::Result<()> {
         install::close_app(dir, programs, progress, silent)
+    }
+    fn end_programs(&self, programs: &[PathBuf]) -> bool {
+        if crate::system::processes_of(programs).is_empty() {
+            return true;
+        }
+        crate::system::terminate_programs(programs);
+        crate::system::wait_for_programs(programs, Duration::from_secs(5), || false)
     }
     // In the setup sandbox, what is the person's own stays untouched: the FPS booster's journal, SteamVR, its driver
     // list and settings, and the other tools' settings the app's cleanup would change.

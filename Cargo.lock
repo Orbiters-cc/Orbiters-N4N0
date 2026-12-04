@@ -5362,6 +5362,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbiters-addon"
+version = "0.3.12"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "libc",
+ "orbiters-core",
+ "orbiters-i18n",
+ "ring",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "time",
+ "uuid",
+]
+
+[[package]]
 name = "orbiters-audio"
 version = "0.3.12"
 dependencies = [
@@ -5495,6 +5513,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
+ "orbiters-addon",
  "orbiters-booster",
  "orbiters-contracts",
  "orbiters-core",
@@ -5517,12 +5536,14 @@ dependencies = [
  "orbiters-update",
  "orbiters-version",
  "orbiters-web",
+ "parking_lot",
  "png",
  "qrcode",
  "rand_core 0.6.4",
  "raw-window-handle",
  "regex",
  "rfd",
+ "ring",
  "rosc",
  "serde",
  "serde_json",
@@ -5538,6 +5559,7 @@ dependencies = [
  "winit",
  "winresource",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

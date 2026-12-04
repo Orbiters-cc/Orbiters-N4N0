@@ -58,7 +58,7 @@ const STARTING_FOR: Duration = Duration::from_secs(60);
 const PROFILE_HELD: Duration = Duration::from_secs(180);
 /// A start past [`PROFILE_HELD`] whose VRChat was never seen is not forgotten: its profile takes no new start from a
 /// person until they, told so, press again within [`CONFIRM_WITHIN`] (VRChat may still come: a long Steam update), however
-/// long that is; a start nobody pressed (the bridge's) may take the profile after this long.
+/// long that is; a start nobody pressed (an agent's) may take the profile after this long.
 const PROFILE_LAPSED: Duration = Duration::from_secs(10 * 60);
 const CONFIRM_WITHIN: Duration = Duration::from_secs(20);
 /// How long a VRChat whose profile is not known holds every start before the person may override it.
@@ -122,7 +122,7 @@ pub trait Machine: Send + Sync {
     /// On a Mac, whether Home's starts ask the engine for the mouse and the camera (Settings); nothing elsewhere.
     fn set_mouse_and_camera(&self, _on: bool) {}
     /// Starts one more VRChat beside those running, with these arguments (`--profile=N` among them): through VRChat's own
-    /// launcher, as the bridge does, since Steam starts a game once.
+    /// launcher, since Steam starts a game once.
     fn start_beside(&self, args: &[String]) -> Result<(), String> {
         self.start(args)
     }
@@ -195,7 +195,7 @@ pub trait Machine: Send + Sync {
     fn install_engine(&self, _progress: &dyn Fn(EngineSetup), _stop: &AtomicBool) -> Result<(), String> {
         Err(tr("VRChat could not be started: nothing to install on this computer.").into())
     }
-    /// A Mac's machine, whose start the VRChat bridge shares (`None` elsewhere, and for a test's).
+    /// A Mac's machine, whose one start others share (`None` elsewhere, and for a test's).
     fn as_mac(&self) -> Option<&MacMachine> {
         None
     }
@@ -288,8 +288,8 @@ impl RealMachine {
 
     #[cfg(not(target_os = "linux"))]
     fn route_now() -> Route {
-        let steam_has_vrchat = crate::bridge::win::steam_exe().and_then(|exe| exe.parent().map(|d| d.to_path_buf())).and_then(|steam| orbiters_core::vrchat_launch::vrchat_dir(&steam)).is_some();
-        route(steam_has_vrchat, crate::bridge::win::vrchat_launcher().is_some())
+        let steam_has_vrchat = orbiters_core::vrchat_start::steam_exe().and_then(|exe| exe.parent().map(|d| d.to_path_buf())).and_then(|steam| orbiters_core::vrchat_launch::vrchat_dir(&steam)).is_some();
+        route(steam_has_vrchat, orbiters_core::vrchat_start::vrchat_launcher().is_some())
     }
 
     fn route(&self, fresh: bool) -> Route {
@@ -314,7 +314,7 @@ pub struct MacMachine {
     play: Arc<super::obelisk_cli::Play>,
     /// Steam refused the saved sign-in at the last start: the set-up is offered again until it ran.
     signed_out: AtomicBool,
-    /// Home's own starts not told yet: each failure is told by its launch id, never another start's (the bridge's), and a
+    /// Home's own starts not told yet: each failure is told by its launch id, never another start's (an agent's), and a
     /// later start does not hide an earlier one's. Each with what it was asked with, to start that very one again.
     home_launch: std::sync::Mutex<Vec<HomeLaunch>>,
     /// The render scale Home's next Play asks for (Settings, `LaunchSettings::mac_render_percent`).
@@ -390,6 +390,29 @@ impl MacMachine {
     }
 }
 
+#[cfg(test)]
+impl MacMachine {
+    /// One whose program (nothing that runs) and records are in a test's folder.
+    pub(super) fn in_folder(root: &std::path::Path) -> Self {
+        let folder = root.join("tools/obelisk-cli-9.9.9-arm64");
+        std::fs::create_dir_all(folder.join("SteamNative")).unwrap();
+        std::fs::write(folder.join("SteamNative/obelisk-steam-host"), "").unwrap();
+        std::fs::write(folder.join("obelisk-cli"), "").unwrap();
+        MacMachine {
+            tools: root.join("tools"),
+            library: root.join("library"),
+            play: Arc::new(super::obelisk_cli::Play::default()),
+            signed_out: AtomicBool::new(false),
+            home_launch: std::sync::Mutex::new(Vec::new()),
+            render: std::sync::atomic::AtomicU32::new(100),
+            mouse_and_camera: AtomicBool::new(true),
+            host_options: std::sync::Mutex::new(None),
+            restarting: std::sync::Mutex::new(None),
+            repairing: AtomicBool::new(false),
+        }
+    }
+}
+
 impl MacMachine {
     /// Whether Game session `session` is one Home started here and it still runs (the program's word on that launch).
     fn home_session_running(&self, session: &str) -> bool {
@@ -406,7 +429,7 @@ impl MacMachine {
     /// really given, whoever started it), else as the launch it is of was made. `None`: not known.
     fn profile_of(&self, pid: u32) -> Option<u32> {
         #[cfg(target_os = "macos")]
-        let said = super::bridge_mac::born(pid).and_then(|birth| super::bridge_mac::started_with(pid, birth)).and_then(|(command, _)| super::incident::game_arguments(&command));
+        let said = orbiters_core::mac_process::born(pid).and_then(|birth| orbiters_core::mac_process::started_with(pid, birth)).and_then(|(command, _)| super::incident::game_arguments(&command));
         #[cfg(not(target_os = "macos"))]
         let said: Option<Vec<String>> = None;
         match said {
@@ -514,7 +537,7 @@ impl MacMachine {
         Err(tr("VRChat could not be started again yet: press Play in a moment.").into())
     }
 
-    /// The start shared by Home's Play and the VRChat bridge (the bridge's `controller/bridge_mac.rs`).
+    /// The one start of this Mac's VRChat, shared by Home's Play and whoever else starts it.
     pub fn play(&self) -> &Arc<super::obelisk_cli::Play> {
         &self.play
     }
@@ -531,7 +554,7 @@ impl MacMachine {
 
     /// Home's start of VRChat with `args` through the shared start, at the render scale chosen in Settings (`render`,
     /// 25 to 100 % of the display's drawing resolution, the panel's pixels at most): its launch id, or why not. The
-    /// bridge's starts (`start_launch_reserved`) keep the engine's own size, which its coordinates are measured in.
+    /// add-on's starts (`start_launch_reserved`) keep the engine's own size, which its coordinates are measured in.
     /// For the Steam account `steam` or not at all, when one is named.
     fn start_launch(&self, args: &[String], steam: Option<u64>) -> Result<u64, super::obelisk_cli::Refused> {
         let program = self.program_to_start()?;
@@ -561,7 +584,7 @@ impl MacMachine {
         options.unwrap_or_default()
     }
 
-    /// The same, with the reservation `token` the bridge took before it created the instance (`Play::reserve`).
+    /// The same, with a reservation's `token` (`Play::reserve`).
     pub fn start_launch_reserved(&self, args: &[String], token: Option<u64>) -> Result<u64, super::obelisk_cli::Refused> {
         let program = self.program().ok_or_else(|| super::obelisk_cli::Refused::Failed(tr("VRChat is not set up on this Mac yet.").to_string()))?;
         self.play.start_reserved(&program, &self.library, args, token)
@@ -569,14 +592,14 @@ impl MacMachine {
 }
 
 impl MacMachine {
-    /// The newest launch of the one start, which is Home's and the bridge's alike, runs and is the bridge's: none of Home's.
-    fn newest_is_the_bridges(&self) -> bool {
+    /// The newest launch of the one start, which is Home's and an agent's alike, runs and is an agent's: none of Home's.
+    fn newest_is_an_agents(&self) -> bool {
         self.play.newest().is_some_and(|l| l.running && !l.over && !self.home_launch.locked().iter().any(|home| home.id == l.id))
     }
 
-    /// Whether the game under launcher `pid` is the bridge's.
-    fn bridges(&self, pid: u32) -> bool {
-        self.newest_is_the_bridges() && self.play.newest().is_some_and(|l| l.launcher == Some(pid))
+    /// Whether the game under launcher `pid` is an agent's.
+    fn agents(&self, pid: u32) -> bool {
+        self.newest_is_an_agents() && self.play.newest().is_some_and(|l| l.launcher == Some(pid))
     }
 }
 
@@ -609,7 +632,7 @@ impl Machine for MacMachine {
         use crate::state::{VrchatDriverShown, VrchatRunShown};
         // Only what its own log said of the very process that runs (its birth with its number).
         let Some(player) = super::incident::player().filter(|p| still_born(p.launcher, Some(p.birth))) else { return Some(Vec::new()) };
-        let bridges = self.bridges(player.launcher);
+        let agents = self.agents(player.launcher);
         Some(vec![VrchatRunShown {
             pid: player.launcher,
             profile: player.profile.unwrap_or(0),
@@ -619,7 +642,7 @@ impl Machine for MacMachine {
             signed_out: player.signed_out,
             logged: player.logged,
             desktop: Some(true),
-            driver: if bridges { VrchatDriverShown::Agent { session: "main".into() } } else { VrchatDriverShown::Person }, // i18n: not shown (the session's name, as the bridge calls it)
+            driver: if agents { VrchatDriverShown::Agent { session: "main".into() } } else { VrchatDriverShown::Person }, // i18n: not shown (the session's name, as an agent has it)
             ..VrchatRunShown::default()
         }])
     }
@@ -634,8 +657,8 @@ impl Machine for MacMachine {
     }
 
     fn desktop_game(&self, running: &[u32]) -> Option<u32> {
-        // (before the engine's record names the game, a launch is known by its program alone: not the bridge's either)
-        running.iter().copied().find(|pid| !self.bridges(*pid) && !(self.play.program() == Some(*pid) && self.newest_is_the_bridges()))
+        // (before the engine's record names the game, a launch is known by its program alone: not an agent's either)
+        running.iter().copied().find(|pid| !self.agents(*pid) && !(self.play.program() == Some(*pid) && self.newest_is_an_agents()))
     }
 
     fn camera(&self, game: Option<u32>) -> bool {
@@ -795,7 +818,7 @@ fn log_trouble(dir: &std::path::Path) -> Option<LogTrouble> {
 fn still_born(pid: u32, birth: Option<(u64, u32)>) -> bool {
     #[cfg(target_os = "macos")]
     {
-        let born = super::bridge_mac::born(pid);
+        let born = orbiters_core::mac_process::born(pid);
         match birth {
             Some(birth) => born == Some(birth),
             None => born.is_some(),
@@ -1276,20 +1299,20 @@ impl Machine for RealMachine {
             #[cfg(target_os = "linux")]
             _ => super::linux_vrchat::start(args),
             #[cfg(not(target_os = "linux"))]
-            Route::Steam => crate::bridge::win::start_vrchat(args).map_err(|f| f.message),
+            Route::Steam => orbiters_core::vrchat_start::start(args).map_err(|e| e.to_string()),
             #[cfg(not(target_os = "linux"))]
-            Route::Launcher => crate::bridge::win::start_vrchat_beside(args).map_err(|f| f.message),
+            Route::Launcher => orbiters_core::vrchat_start::start_beside(args).map_err(|e| e.to_string()),
             #[cfg(not(target_os = "linux"))]
             Route::NotInstalled => Err(tr("VRChat was not found on this computer. Install it from Steam, or start it once.").into()),
         }
     }
 
     fn start_beside(&self, args: &[String]) -> Result<(), String> {
-        // VRChat's own launch.exe with `--profile`: a process of its own every time (measured 2026-11-15, bridge).
+        // VRChat's own launch.exe with `--profile`: a process of its own every time (measured 2026-11-15).
         #[cfg(target_os = "linux")]
         return super::linux_vrchat::start_beside(args);
         #[cfg(not(target_os = "linux"))]
-        crate::bridge::win::start_vrchat_beside(args).map_err(|f| f.message)
+        orbiters_core::vrchat_start::start_beside(args).map_err(|e| e.to_string())
     }
 
     fn saved_window(&self) -> Option<SavedWindow> {
@@ -1297,7 +1320,7 @@ impl Machine for RealMachine {
     }
 
     fn roster_now(&self) -> Option<Vec<crate::state::VrchatRunShown>> {
-        let vrchats = super::bridge_side::vrchats_now();
+        let vrchats = super::vrchats::vrchats_now();
         let runs = self.roster.locked().scan_whole(&vrchats, self.log_dir().as_deref());
         Some(super::vrchats::shown_all(&runs, None, None))
     }
@@ -1406,7 +1429,7 @@ pub(super) struct Runtime {
     queued: Option<(Errand, Instant)>,
     /// What the Mac's engine is made of is being installed again: how far, when known.
     repairing: Option<Option<u8>>,
-    /// Starts under way, by profile (Home's Play and profile choice, Go there, the VRChat bridge): each claims its
+    /// Starts under way, by profile (Home's Play and profile choice, Go there, an agent's): each claims its
     /// profile from before the start until a VRChat on it is seen, or [`PROFILE_HELD`] passed (REQUEST15 fix B4).
     starting: Vec<Claim>,
     claims_made: u64,
@@ -1487,7 +1510,7 @@ impl Claim {
         self.at.elapsed() < PROFILE_HELD
     }
 
-    /// Still barring its profile to a start nobody pressed (the bridge's): holding, or lapsed for less than
+    /// Still barring its profile to a start nobody pressed (an agent's): holding, or lapsed for less than
     /// [`PROFILE_LAPSED`]. A person is asked about it however old it is (see [`Controller::launcher_claim`]).
     fn kept(&self) -> bool {
         self.at.elapsed() < PROFILE_HELD + PROFILE_LAPSED
@@ -2426,17 +2449,17 @@ impl Controller {
             return self.launcher_invite_self(place, errand.account.as_deref());
         }
         let travel: Arc<dyn super::travel::Travel> = self.travel.locked().clone().unwrap_or_else(|| Arc::new(super::travel::Real));
-        let bridge = self.launcher_bridges(machine.as_ref());
+        let agents = self.launcher_agents(machine.as_ref());
         let processes = travel.running();
-        let chosen = super::travel::route(false, &processes, &bridge, |p| travel.whose(p));
+        let chosen = super::travel::route(false, &processes, &agents, |p| travel.whose(p));
         if chosen == super::travel::Route::Start {
             return no_longer_running();
         }
         let roster = machine.roster_now().unwrap_or_else(|| self.view().vrchat.runs.clone());
-        let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &bridge, errand, to);
+        let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &agents, errand, to);
         match &went {
-            Ok(super::travel::Went::Direct) => self.launcher_follow_arrival(errand, to.or_else(|| super::travel::the_persons(&processes, &bridge, travel.as_ref())), Vec::new(), &roster, true),
-            Ok(super::travel::Went::Invited(super::travel::Detour::InGame)) => self.launcher_follow_invite(errand, to.or_else(|| super::travel::the_persons(&processes, &bridge, travel.as_ref())), &roster),
+            Ok(super::travel::Went::Direct) => self.launcher_follow_arrival(errand, to.or_else(|| super::travel::the_persons(&processes, &agents, travel.as_ref())), Vec::new(), &roster, true),
+            Ok(super::travel::Went::Invited(super::travel::Detour::InGame)) => self.launcher_follow_invite(errand, to.or_else(|| super::travel::the_persons(&processes, &agents, travel.as_ref())), &roster),
             Ok(super::travel::Went::Started) => self.launcher_follow_arrival(errand, None, processes.clone(), &roster, true),
             _ => {}
         }
@@ -2464,14 +2487,14 @@ impl Controller {
     /// Go there's place (Worlds, 3D worlds, events, the assistant, the overlay), handed to the person's VRChat or gone with a
     /// start: followed as Home's are ([`Arriving`]), and said on Home when it does not arrive.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn launcher_follow_go(&self, world: &str, instance: &str, bound: bool, account: &str, went: &super::travel::Went, processes: &[u32], bridge: &super::travel::Bridge, travel: &dyn super::travel::Travel, roster: &[crate::state::VrchatRunShown]) {
+    pub(super) fn launcher_follow_go(&self, world: &str, instance: &str, bound: bool, account: &str, went: &super::travel::Went, processes: &[u32], agents: &super::travel::Agents, travel: &dyn super::travel::Travel, roster: &[crate::state::VrchatRunShown]) {
         let name = self.launcher.locked().worlds.get(world).cloned().flatten().map(|(name, _)| name).unwrap_or_default();
         let Some(place) = launcher_feed::place(&format!("{world}:{instance}"), &name) else { return };
         let errand = Errand { bound, asked: self.vrchat_now(), ..Errand::plain(self.view().settings.launch.last_mode, Some(0)).to(Some(place), Some(account)) };
         match went {
-            super::travel::Went::Direct => self.launcher_follow_arrival(&errand, super::travel::the_persons(processes, bridge, travel), Vec::new(), roster, true),
+            super::travel::Went::Direct => self.launcher_follow_arrival(&errand, super::travel::the_persons(processes, agents, travel), Vec::new(), roster, true),
             super::travel::Went::Started => self.launcher_follow_arrival(&errand, None, processes.to_vec(), &[], true),
-            super::travel::Went::Invited(super::travel::Detour::InGame) => self.launcher_follow_invite(&errand, super::travel::the_persons(processes, bridge, travel), roster),
+            super::travel::Went::Invited(super::travel::Detour::InGame) => self.launcher_follow_invite(&errand, super::travel::the_persons(processes, agents, travel), roster),
             super::travel::Went::Invited(_) => {}
         }
     }
@@ -2555,9 +2578,9 @@ impl Controller {
                     // Once more, now that VRChat is in a world: the very game it went to, and only while it may have it.
                     let machine = ctl.launcher.locked().machine.clone();
                     let travel: Arc<dyn super::travel::Travel> = ctl.travel.locked().clone().unwrap_or_else(|| Arc::new(super::travel::Real));
-                    let bridge = ctl.launcher_bridges(machine.as_ref());
+                    let agents = ctl.launcher_agents(machine.as_ref());
                     let processes = travel.running();
-                    let went = ctl.launcher_hand(machine.as_ref(), travel.as_ref(), super::travel::Route::Pipe, &processes, &bridge, &arriving.errand, Some(pid));
+                    let went = ctl.launcher_hand(machine.as_ref(), travel.as_ref(), super::travel::Route::Pipe, &processes, &agents, &arriving.errand, Some(pid));
                     if went.is_err() {
                         ctl.launcher.locked().arriving = None;
                         ctl.launcher_join_failed(arriving.errand, JoinFailure::Ignored);
@@ -2567,22 +2590,22 @@ impl Controller {
         }
     }
 
-    /// The VRChats the bridge runs, and whether this computer uses several profiles, for [`super::travel`].
-    pub(super) fn launcher_bridges(&self, machine: &dyn Machine) -> super::travel::Bridge {
-        super::travel::Bridge { main: self.sides.main_pid(), sides: self.sides.side_pids(), several: self.launcher_several(machine, None) }
+    /// The VRChats agents run, and whether this computer uses several profiles, for [`super::travel`].
+    pub(super) fn launcher_agents(&self, machine: &dyn Machine) -> super::travel::Agents {
+        super::travel::Agents { main: self.sides.main_pid(), sides: self.sides.side_pids(), several: self.launcher_several(machine, None) }
     }
 
     /// The place of `errand` along the route `chosen`: how it went. Whoever takes the link is asked whose it is as it does, and
     /// whether it is the one named (`to`): never a private link of one account's to another's game.
     #[allow(clippy::too_many_arguments)]
-    fn launcher_hand(&self, machine: &dyn Machine, travel: &dyn super::travel::Travel, chosen: super::travel::Route, processes: &[u32], bridge: &super::travel::Bridge, errand: &Errand, to: Option<u32>) -> Result<super::travel::Went, HandFailure> {
+    fn launcher_hand(&self, machine: &dyn Machine, travel: &dyn super::travel::Travel, chosen: super::travel::Route, processes: &[u32], agents: &super::travel::Agents, errand: &Errand, to: Option<u32>) -> Result<super::travel::Went, HandFailure> {
         let Some(place) = errand.destination.as_ref() else { return Err(HandFailure::Said(no_longer_running())) };
         let account = errand.account.as_deref();
         if errand.scoped() && !self.launcher_live(account) {
             return Err(HandFailure::Said(changed_account()));
         }
         let may = |pid: Option<u32>| (to.is_none() || pid == to) && self.launcher_may_hand(machine, pid, &place.instance_id, errand.bound, account);
-        // A start is Home's Play in the errand's mode, with the default profile's Options (VRChat started beside the bridge's).
+        // A start is Home's Play in the errand's mode, with the default profile's Options (VRChat started beside the agents').
         let options = orbiters_core::vrchat_launch::arguments(errand.mode, &self.view().settings.launch, None);
         // Into a running VRChat a place that is not public goes as the account's own invite to itself, sent now (owner's decision,
         // 2026-12-03): he accepts it in VRChat. Where it cannot be sent, the link goes, and VRChat shows the world's page with Join.
@@ -2598,7 +2621,7 @@ impl Controller {
         }
         // Into a running VRChat, an instance that is not public goes with its short name, read now for the account it is for.
         let short = || self.launcher_short_name(account, place);
-        super::travel::go_on(travel, chosen, processes, bridge, &place.world_id, &place.instance_id, &short, &options, &may).map_err(HandFailure::Not)
+        super::travel::go_on(travel, chosen, processes, agents, &place.world_id, &place.instance_id, &short, &options, &may).map_err(HandFailure::Not)
     }
 
     /// The short name of `place` for the link into a running VRChat, read with `account`'s session (an instance that is not
@@ -2645,7 +2668,7 @@ impl Controller {
                     },
                     _ => Notice::Error(tr("VRChat did not take the link. Sign in to VRChat in Settings so an invite can be sent instead.").into()),
                 },
-                GoFailure::BridgeBusy => Notice::Error(tr("Only the assistant's VRChat is running. Close it first.").into()),
+                GoFailure::AgentBusy => Notice::Error(tr("Only the assistant's VRChat is running. Close it first.").into()),
                 GoFailure::Start(words) => Notice::Error(tr!("VRChat could not be started: {reason}", reason = words)),
                 GoFailure::BadDestination => Notice::Error(tr("VRChat does not know this world.").into()),
             },
@@ -2664,7 +2687,7 @@ impl Controller {
     }
 
     /// Whether this computer uses several VRChat profiles: one other than the default one is on Home's choice, or runs or starts now
-    /// (Home's or the bridge's), the one a start is about to be made on (`starting`) among them. Nothing else says so. What runs is
+    /// (Home's or an agent's), the one a start is about to be made on (`starting`) among them. Nothing else says so. What runs is
     /// what its command line says and what its log does: one that says the default profile takes nothing from the other.
     pub(super) fn launcher_several(&self, machine: &dyn Machine, starting: Option<u32>) -> bool {
         let view = self.view();
@@ -3353,6 +3376,7 @@ impl Controller {
                 if machine.picture_lost().as_deref() != Some(session.as_str()) {
                     return Some(Notice::Error(tr("VRChat draws again, or is no longer the one Home started: nothing was done.").into()));
                 }
+                self.addon_yields_start();
                 let ctl = self.clone();
                 let asked = self.vrchat_now();
                 std::thread::Builder::new().name("launcher-restart-lost".into()).spawn(move || {
@@ -3549,6 +3573,7 @@ impl Controller {
     /// Play: VRChat started, or the running one sent to the destination. With a profile (a Mac's start on a profile chosen,
     /// where one game runs at a time) it only starts: a game that runs, on that profile or another, refuses it.
     fn launcher_play(self: &Shared, errand: Errand) -> Notice {
+        self.addon_yields_start();
         let (mode, profile, scoped) = (errand.mode, errand.profile, errand.scoped());
         let (destination, account) = (errand.destination.clone(), errand.account.clone());
         let account = account.as_deref();
@@ -3590,12 +3615,12 @@ impl Controller {
                 return self.launcher_invite_self(&place, account);
             }
             let travel: Arc<dyn super::travel::Travel> = self.travel.locked().clone().unwrap_or_else(|| Arc::new(super::travel::Real));
-            let bridge = self.launcher_bridges(machine.as_ref());
-            // Only the bridge's side sessions run: travel starts the person's own VRChat. That start is under the same
+            let agents = self.launcher_agents(machine.as_ref());
+            // Only marked VRChats run: travel starts the person's own VRChat. That start is under the same
             // start lock (two Joins at once start one), and none while one is starting.
             // The route is decided once, from one look at the processes, and that route is the one taken.
             let processes = travel.running();
-            let chosen = super::travel::route(false, &processes, &bridge, |p| travel.whose(p));
+            let chosen = super::travel::route(false, &processes, &agents, |p| travel.whose(p));
             if chosen == super::travel::Route::Start && errand.running_only {
                 // (The person's is gone, or only the assistant's run.)
                 return no_longer_running();
@@ -3619,11 +3644,11 @@ impl Controller {
             let held = (chosen == super::travel::Route::Start).then_some(started);
             let errand = Errand { destination: Some(place), ..errand };
             let roster = machine.roster_now().unwrap_or_else(|| self.view().vrchat.runs.clone());
-            let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &bridge, &errand, None);
+            let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &agents, &errand, None);
             // Followed by its VRChat's own log until it is there ([`Arriving`]).
             match &went {
-                Ok(super::travel::Went::Direct) => self.launcher_follow_arrival(&errand, super::travel::the_persons(&processes, &bridge, travel.as_ref()), Vec::new(), &roster, true),
-                Ok(super::travel::Went::Invited(super::travel::Detour::InGame)) => self.launcher_follow_invite(&errand, super::travel::the_persons(&processes, &bridge, travel.as_ref()), &roster),
+                Ok(super::travel::Went::Direct) => self.launcher_follow_arrival(&errand, super::travel::the_persons(&processes, &agents, travel.as_ref()), Vec::new(), &roster, true),
+                Ok(super::travel::Went::Invited(super::travel::Detour::InGame)) => self.launcher_follow_invite(&errand, super::travel::the_persons(&processes, &agents, travel.as_ref()), &roster),
                 Ok(super::travel::Went::Started) => self.launcher_follow_arrival(&errand, None, processes.clone(), &[], true),
                 _ => {}
             }
@@ -3711,14 +3736,14 @@ impl Controller {
     }
 
     /// Claims `profile` for a start that is about to be made, called under the start lock (`launcher_started`): refused
-    /// while another start holds any profile (one start at a time) or a VRChat bridge session holds this one. The claim
+    /// while another start holds any profile (one start at a time) or a marked VRChat holds this one. The claim
     /// keeps every other start of Orbiters off that profile until a VRChat on it is seen (REQUEST15 fix B4).
-    /// This computer's machine now (a Mac's shares its start with the VRChat bridge: `bridge_mac.rs`).
+    /// This computer's machine now.
     pub(super) fn launcher_machine_now(&self) -> Arc<dyn Machine> {
         self.launcher.locked().machine.clone()
     }
 
-    /// The lock Home's starts are made under, for the bridge's start on a Mac.
+    /// The lock starts are made under.
     pub(super) fn launcher_started_lock(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
         self.launcher_started.locked()
     }
@@ -3727,7 +3752,7 @@ impl Controller {
         self.launcher_claim_as(profile, mode, true)
     }
 
-    /// [`Self::launcher_claim`] for a start nobody pressed (the VRChat bridge's): a lapsed start on the profile is never
+    /// [`Self::launcher_claim`] for a start nobody pressed (an agent's): a lapsed start on the profile is never
     /// overridden by it.
     pub(super) fn launcher_claim_unattended(&self, profile: u32, mode: LaunchMode) -> Result<u64, Notice> {
         self.launcher_claim_as(profile, mode, false)
@@ -3744,7 +3769,7 @@ impl Controller {
         // A start on this profile that never showed (past its time): not started again behind its back. The person is
         // told once; a press again within a few seconds says it is not coming, and starts.
         let now = Instant::now();
-        // Past its lapse, the bridge's start may take the profile; a person is always asked first.
+        // Past its lapse, an agent's start may take the profile; a person is always asked first.
         if !person {
             rt.starting.retain(|c| c.profile != profile || c.kept());
         }
@@ -3813,6 +3838,7 @@ impl Controller {
     ///
     /// [`vrchat_launch::arguments_on`]: orbiters_core::vrchat_launch::arguments_on
     fn launcher_play_on(self: &Shared, errand: Errand) -> Notice {
+        self.addon_yields_start();
         let (mode, profile, scoped) = (errand.mode, errand.profile.unwrap_or(0), errand.scoped());
         let (destination, account) = (errand.destination.clone(), errand.account.clone());
         let account = account.as_deref();
@@ -3917,7 +3943,7 @@ impl Controller {
         if scoped && !self.launcher_live(account) {
             return changed_account();
         }
-        // The claim is made before the start and while the start lock is held: a second press, Go there or the bridge
+        // The claim is made before the start and while the start lock is held: a second press, Go there or an agent
         // sees it from the moment this one decided (REQUEST15 fix B4).
         let claim = match self.launcher_claim(profile, mode) {
             Ok(id) => id,
@@ -4721,7 +4747,7 @@ pub(super) use tests::pretend_this_computer;
 #[test]
 fn a_recorded_game_is_running_only_as_the_process_recorded() {
     let me = std::process::id();
-    let birth = super::bridge_mac::born(me).expect("this test's own process");
+    let birth = orbiters_core::mac_process::born(me).expect("this test's own process");
     assert!(still_born(me, Some(birth)));
     assert!(!still_born(me, Some((birth.0, birth.1.wrapping_add(1)))), "the same number, another birth");
     assert!(still_born(me, None), "an older record without a birth: by its number");

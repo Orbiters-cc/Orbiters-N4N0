@@ -60,7 +60,7 @@ pub struct State {
     vr_audio: super::vr_audio::State,
     /// VRChat on the network, where it does not run on this computer.
     network: super::network::State,
-    /// Experimental: the VRChat bridge.
+    /// Experimental: the add-on.
     experimental: super::experimental::State,
     /// The FPS booster's card.
     booster: super::booster_card::State,
@@ -426,7 +426,8 @@ fn open_here(cx: &Cx) -> Open {
 /// [`open_here`] for a snapshot, and whether the window's GPU can be chosen (and is the integrated one).
 fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
     Open {
-        bridge: snap.bridge.allowed && orbiters_core::here::HERE.bridge,
+        bridge: orbiters_core::here::HERE.bridge && snap.bridge.shown() && snap.bridge.part.installed(),
+        bridge_absent: orbiters_core::here::HERE.bridge && snap.bridge.shown() && !snap.bridge.part.installed(),
         // b1203: the card always shows; when its form cannot be offered it says why in words (`vrchat_account_blocked`),
         // so Home's "Sign in to VRChat" never lands on a page whose only button is another sign-in.
         vrchat_login: true,
@@ -937,8 +938,8 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
                 });
             }
             // Only for an account the server says has it: nobody else sees a trace of it. On a Mac too, where VRChat runs
-            // under Obelisk's engine: what it can do there is its capabilities' to say (bridge/caps.rs).
-            if snap.bridge.allowed && here.bridge {
+            // under Obelisk's engine: what it can do there is its capabilities' to say. In a build without it, that it is not included.
+            if snap.bridge.shown() && here.bridge {
                 apply |= place(&mut m, c, 4, mark("Experimental"), |ui| super::experimental::show(ui, cx, 4, &mut state.experimental, &mut draft.experimental));
             }
             // A Mac: how Home's Play starts VRChat there (its picture detail).
@@ -2286,7 +2287,7 @@ fn orbit_now(snap: &Snapshot) -> (Option<String>, Option<crate::state::OrbitNeed
         let allowed = match *asked {
             Some((at, allowed)) if at.elapsed().as_secs() < 2 => allowed,
             _ => {
-                let allowed = crate::bridge::mac::screen_recording() != Some(false);
+                let allowed = orbiters_core::mac_windows::screen_recording() != Some(false);
                 *asked = Some((std::time::Instant::now(), allowed));
                 allowed
             }

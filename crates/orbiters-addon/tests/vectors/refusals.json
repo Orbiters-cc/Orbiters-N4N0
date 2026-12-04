@@ -1,0 +1,135 @@
+{
+ "note": "Why the package a good answer names is not installed (orbiters_addon::package::decide::Here::refused), on the signed files of documents.json by name: each case's app (development, windows-x64, protocol 1, documents.json's key, unless `here` says otherwise), the highest version this computer had, whether the policy vector 'policy, valid for exactly 90 days' was taken, and the time. `expect` null: nothing is refused. Added 2026-12-04 (batch 1204) to the contract 1.1 vectors.",
+ "cases": [
+  {
+   "name": "the signed package, allowed by the signed policy",
+   "manifest": "manifest",
+   "policy": true,
+   "now": 1796083200000,
+   "expect": null
+  },
+  {
+   "name": "the package offered already",
+   "manifest": "manifest",
+   "pending": true,
+   "now": 1796083200000,
+   "expect": null
+  },
+  {
+   "name": "signed by another key",
+   "manifest": "signed by another key",
+   "policy": true,
+   "now": 1796083200000,
+   "expect": "signature"
+  },
+  {
+   "name": "one character changed after it was signed",
+   "manifest": "one character of the text changed",
+   "policy": true,
+   "now": 1796083200000,
+   "expect": "signature"
+  },
+  {
+   "name": "signed without the prefix",
+   "manifest": "signature of the bare text, without the prefix",
+   "policy": true,
+   "now": 1796083200000,
+   "expect": "signature"
+  },
+  {
+   "name": "a policy presented as the package",
+   "manifest": "a policy presented as a manifest",
+   "policy": true,
+   "now": 1796083200000,
+   "expect": "signature"
+  },
+  {
+   "name": "a Mac's package, on Windows",
+   "manifest": "Mac manifest",
+   "policy": true,
+   "now": 1796083200000,
+   "expect": "platform"
+  },
+  {
+   "name": "the development package, in production",
+   "manifest": "manifest",
+   "here": {
+    "environment": "prod"
+   },
+   "policy": true,
+   "now": 1796083200000,
+   "expect": "environment"
+  },
+  {
+   "name": "protocols 1 to 2, for an app of protocol 3",
+   "manifest": "manifest",
+   "here": {
+    "protocol": 3
+   },
+   "policy": true,
+   "now": 1796083200000,
+   "expect": "protocol"
+  },
+  {
+   "name": "an older version than the one this computer had",
+   "manifest": "manifest",
+   "highest": {
+    "version": "1.0.1",
+    "sequence": 2,
+    "packageDigest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+   },
+   "policy": true,
+   "now": 1796083200000,
+   "expect": "downgrade"
+  },
+  {
+   "name": "the same version as before, another package",
+   "manifest": "manifest",
+   "highest": {
+    "version": "1.0.0",
+    "sequence": 1,
+    "packageDigest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+   },
+   "policy": true,
+   "now": 1796083200000,
+   "expect": "downgrade"
+  },
+  {
+   "name": "a newer version under an older sequence",
+   "manifest": "manifest",
+   "highest": {
+    "version": "0.9.0",
+    "sequence": 7,
+    "packageDigest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+   },
+   "policy": true,
+   "now": 1796083200000,
+   "expect": "downgrade"
+  },
+  {
+   "name": "the one taken off this computer, again",
+   "manifest": "manifest",
+   "highest": {
+    "version": "1.0.0",
+    "sequence": 1,
+    "packageDigest": "99e0f8b21a253da9da57a5a120e319632bab4ba55e274ab819759ea249a974d3"
+   },
+   "policy": true,
+   "now": 1796083200000,
+   "expect": null
+  },
+  {
+   "name": "no policy taken",
+   "manifest": "manifest",
+   "now": 1796083200000,
+   "expect": "not-allowed"
+  },
+  {
+   "name": "its policy over",
+   "manifest": "manifest",
+   "policy": true,
+   "now": 1803859200000,
+   "expect": "not-allowed"
+  }
+ ]
+}

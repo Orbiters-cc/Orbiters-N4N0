@@ -18,7 +18,7 @@ LOCKS = ["orbiters-desktop", "orbiters-core", "orbiters-n4n0", "orbiters-n4n0-co
 LINES = ["orbiters-desktop"]
 # What a developer's command line writes is its output, not the app's log.
 COMMANDS = {
-    "background_bench.rs", "bench.rs", "harness.rs", "idle_frames.rs", "link_between.rs", "link_smoke.rs", "bridge/lab.rs", "controller/publish_cost.rs",
+    "background_bench.rs", "bench.rs", "harness.rs", "idle_frames.rs", "link_between.rs", "link_smoke.rs", "controller/publish_cost.rs",
     "controller/picture_repair.rs", "overlay/orbit/paint_bench.rs", "overlay/orbit/desktop_mac/lab.rs", "overlay/worlds/shots.rs", "overlay/worlds/timing_lab.rs",
     "overlay/worlds/sequence.rs", "overlay/eye_picture.rs",
 }

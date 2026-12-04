@@ -34,9 +34,18 @@ The contract with the server is `CONTRACT.md` 1.1 of the server's add-on routes;
 
 - `package`: the strict JSON, the two kinds of signed document (a manifest, a policy; Ed25519, over a prefix and the text, read only
   once the signature holds), and `decide::step`, which says what comes of an answer, a download's end, a start, the clock. Pure.
-- `manager`: asks with the account's own credential, offers, fetches when the person presses **Install** (or accepts an update), checks
-  every byte, asks once more, puts it in its place, keeps what it accepted in `state.json` before it acts on it. Nothing is installed
-  or updated by itself.
+- `manager`: asks with the account's own credential; for an account Orbiters grants it to (the feature `n4n0-vrchat-bridge`; owners
+  always pass) it fetches what is offered by itself, the first one and each update, checks every byte, asks once more, puts it in its
+  place, keeps what it accepted in `state.json` before it acts on it. A failed fetch is tried again after 5 minutes (**Install** in
+  Settings tries at once). The route is asked again every 5 minutes where nothing asks it sooner (a release published since, an
+  update while the switch is off).
+- **Taken off.** The route's no (404: the feature withdrawn, the release called off, the add-on stopped; the same answer for every
+  reason) ends it and removes its files from this computer. An account whose grant the app hears is gone, with one installed, asks the
+  route within 30 s and so removes it. Granted again, it comes back by itself.
+- **Refused, and said.** An offer that is not taken is said in Settings with why: not signed by a key the app believes (or changed
+  since), for the other environment, for another kind of computer, for another protocol, not newer than the one this computer had
+  (a downgrade), or not allowed by the policy now (`decide::Here::refused`, vectors `refusals.json`). Bytes that are not the signed
+  ones are thrown away and said too.
 - `store`: `<local data>/…/packages/<digest>/`, by environment; a package is never written over another, and its files are held against
   writing and renaming from their check until the program runs.
 - `run`: starts the manifest's one program with no argument, without a window, and ends it: asked, then after 4 s made to. One that
@@ -45,8 +54,12 @@ The contract with the server is `CONTRACT.md` 1.1 of the server's add-on routes;
   good answer, by the monotonic clock; a computer that slept asks first.
 
 **The keys.** `orbiters_addon::package::PRODUCTION_KEYS` and `DEVELOPMENT_KEYS` hold the raw Ed25519 public keys, in base64, whose
-signature is believed. Both are empty today: nothing is then asked, offered, fetched or started. The private keys are in neither
-repository nor on the server.
+signature is believed: one each since 2026-12-04 (key ids `8abc346f479c8951` and `9f952e0f7364e57d`). Empty, nothing is asked, offered,
+fetched or started. The private keys are in neither repository nor on the server: the owner's, offline.
+
+**A sandboxed service** (`--hidden --sandbox <folder>`, a developer's test) never edits the agents' configuration files (Claude Code's,
+Codex's), takes a port of its own for its door (never the one the person's agents were given), gives its folder to the add-on
+(`ORBITERS_SANDBOX_ROOT`, so the add-on's own files stay in it too), and never updates the app.
 
 **When the server has none** for an account it answers 404, the same for every reason, and Settings says that none is available. An
 answer that did not come is said as such, and asked again.

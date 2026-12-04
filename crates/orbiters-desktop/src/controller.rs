@@ -1655,7 +1655,7 @@ impl Controller {
         let vrchat = if record_parameters || drive_camera || drive_avatar { self.vrchat_values() } else { Vec::new() };
         // What is changed of a camera and an avatar from here is that one's, and goes back there.
         if !rollover {
-            *self.recording_camera.lock().unwrap() = Some(self.camera_owner());
+            *self.recording_camera.locked() = Some(self.camera_owner());
         }
         let setup = camera_loan::addon_start().filter(|_| !rollover).is_none_or(|start| (start.leave)(camera_loan::StartStep::Setup(number)).is_ok());
         let (drive_camera, drive_avatar) = (drive_camera && setup, drive_avatar && setup);
@@ -1785,7 +1785,7 @@ impl Controller {
     /// app follows, which cannot change meanwhile. Whether it was done: the person may have taken the camera, or chosen another
     /// VRChat, and what comes after is theirs.
     pub(super) fn on_recording_camera(&self, effect: impl FnOnce()) -> bool {
-        let _one = self.lend_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.lend_gate.locked();
         let same = self.recording_camera.locked().is_none_or(|camera| camera.still(self.camera_owner()));
         if same {
             effect();
@@ -3005,7 +3005,7 @@ impl Controller {
     /// Reconstructions wait for VRChat to close (settings' `reconstruct_while_playing`), or for a break: the headset off
     /// for a minute.
     fn held_for_vrchat(&self) -> bool {
-        if self.reconstructions_held_until.lock().unwrap().is_some_and(|until| until > Instant::now()) {
+        if self.reconstructions_held_until.locked().is_some_and(|until| until > Instant::now()) {
             return true;
         }
         // The FPS booster's step 2. Headset off for a minute is a break here too: nothing has to wait through it.

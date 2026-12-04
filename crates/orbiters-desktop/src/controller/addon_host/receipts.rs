@@ -112,7 +112,7 @@ impl Receipts {
         if let Some(file) = &self.file {
             let written = serde_json::to_vec(&next).map_err(|e| e.to_string()).and_then(|b| orbiters_core::write_atomic(file, &b).map_err(|e| e.to_string()));
             if let Err(e) = written {
-                eprintln!("the add-on's own record could not be kept: {e}"); // i18n: not shown (diagnostics)
+                log_warn!("the add-on's own record could not be kept: {e}", e = e); // i18n: not shown (diagnostics)
                 return false;
             }
         }

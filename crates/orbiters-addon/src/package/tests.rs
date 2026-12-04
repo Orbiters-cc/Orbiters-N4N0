@@ -161,3 +161,54 @@ fn the_keys_are_keys_or_there_are_none() {
     let file = STANDARD.decode(vector["file"].as_str().unwrap()).unwrap();
     assert!(open_manifest(&file, &Keys::default()).is_none() && open_manifest(&file, &Keys::of(&[key])).is_some());
 }
+
+/// Why an offered package is not installed, said for each way it can be wrong: its signature, its environment, its platform, its
+/// protocol, a downgrade, its policy (refusals.json, on the signed files of documents.json).
+#[test]
+fn what_is_refused_is_refused_for_its_reason() {
+    let documents = read("documents.json");
+    let keys = keys(&documents);
+    let file = |name: &str| documents["vectors"].as_array().unwrap().iter().find(|v| v["name"] == name).unwrap_or_else(|| panic!("{name}"))["file"].as_str().unwrap().to_string();
+    let policy = STANDARD.decode(file("policy, valid for exactly 90 days")).unwrap();
+    let policy = open_policy(&policy, &keys).unwrap();
+    let cases = read("refusals.json");
+    let cases = cases["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 15);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let here = Here {
+            environment: if case["here"]["environment"] == "prod" { Environment::Prod } else { Environment::Dev },
+            platform: Platform::WindowsX64,
+            protocol: case["here"]["protocol"].as_u64().unwrap_or(1) as u32,
+            keys: keys.clone(),
+        };
+        let manifest = file(case["manifest"].as_str().unwrap());
+        let digest = STANDARD.decode(&manifest).ok().and_then(|bytes| open_manifest(&bytes, &keys)).map(|o| o.digest);
+        let state = State {
+            policy: (case["policy"] == true).then(|| Accepted { epoch: policy.value.epoch, generation: policy.value.generation, digest: policy.digest.clone(), value: policy.value.clone(), signed: String::new(), ended: false }),
+            seen: 0,
+            highest: serde_json::from_value(case["highest"].clone()).unwrap(),
+            installed: None,
+        };
+        let pending = (case["pending"] == true).then(|| Pending { package_digest: digest.clone().unwrap(), manifest: manifest.clone(), verified: false });
+        let memory = Memory { good: Some(0), pending, running: false };
+        let body = serde_json::json!({ "status": "available", "platform": "windows-x64", "policy": "", "manifest": manifest });
+        let refused = here.refused(&state, &memory, &body, case["now"].as_i64().unwrap());
+        let expected = match case["expect"].as_str() {
+            None => None,
+            Some("signature") => Some(Refused::Signature),
+            Some("environment") => Some(Refused::Environment),
+            Some("platform") => Some(Refused::Platform),
+            Some("protocol") => Some(Refused::Protocol),
+            Some("downgrade") => Some(Refused::Downgrade),
+            Some("not-allowed") => Some(Refused::NotAllowed),
+            Some(other) => panic!("{other}"),
+        };
+        assert_eq!(refused, expected, "{name}");
+    }
+    // An answer whose policy was not taken says nothing of its package; one without a package neither.
+    let here = Here { environment: Environment::Dev, platform: Platform::WindowsX64, protocol: 1, keys: keys.clone() };
+    let body = serde_json::json!({ "manifest": file("signed by another key") });
+    assert_eq!(here.refused(&State::default(), &Memory::default(), &body, 0), None);
+    assert_eq!(here.refused(&State::default(), &Memory { good: Some(0), ..Memory::default() }, &serde_json::json!({ "manifest": null }), 0), None);
+}

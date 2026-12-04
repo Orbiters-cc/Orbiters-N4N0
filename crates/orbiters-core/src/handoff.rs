@@ -2,6 +2,7 @@
 //! whatever was prepared, waited for or connected. What may have been taken back meanwhile is asked there, and a request that is
 //! refused sends nothing of itself.
 
+use crate::locks::*;
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex};
 use ureq::http::{header, HeaderValue, Method, Request, Response};
@@ -40,19 +41,19 @@ impl Handoff {
     /// Asked now: refused, nothing is to be sent.
     pub fn now(&self) -> io::Result<()> {
         (self.ask)().map_err(|why| {
-            *self.refused.lock().unwrap() = Some(why);
+            *self.refused.locked() = Some(why);
             io::Error::other("called off") // i18n: not shown (said as why it was refused)
         })
     }
 
     /// Whether it was refused.
     pub fn refused(&self) -> bool {
-        self.refused.lock().unwrap().is_some()
+        self.refused.locked().is_some()
     }
 
     /// Why it was, taken.
     pub fn why(&self) -> Option<anyhow::Error> {
-        self.refused.lock().unwrap().take()
+        self.refused.locked().take()
     }
 
     /// `inner` as a request's body, asked as its first byte is.

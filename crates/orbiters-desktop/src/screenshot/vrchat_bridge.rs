@@ -43,6 +43,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         ("settings-experimental-unknown", Part::Unknown, None),
         ("settings-experimental-offered", Part::Offered { version: "1.2.0".into(), bytes: 18_400_000 }, Some("It could not be fetched, or what came was not it.")),
         ("settings-experimental-getting", Part::Getting { version: "1.2.0".into(), bytes: 7_000_000, of: 18_400_000 }, None),
+        ("settings-experimental-refused", Part::None, Some("What Orbiters offered is not signed as Orbiters signs the add-on, or was changed since: it is not installed.")),
     ] {
         let mut shot = base.clone();
         shot.bridge = Status { part, install_failed: failed.map(str::to_string), allowed: true, ..Default::default() };

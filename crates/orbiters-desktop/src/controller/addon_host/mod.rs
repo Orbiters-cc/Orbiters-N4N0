@@ -21,6 +21,7 @@ mod tests;
 #[cfg(test)]
 mod tests_permit;
 
+use orbiters_core::locks::*;
 use super::paced_publish::{May, Pacer};
 use super::{Controller, NoticeKind, Shared};
 use crate::addon::host::*;
@@ -234,7 +235,7 @@ impl Core {
     /// A new session of the add-on's.
     pub(super) fn open(self: &Arc<Self>) -> Session {
         let id = self.sessions.fetch_add(1, Ordering::Relaxed) + 1;
-        self.inner.lock().unwrap().sessions.push(id);
+        self.inner.locked().sessions.push(id);
         Session::of(self.clone(), id)
     }
 
@@ -249,7 +250,7 @@ impl Core {
         let ctl = self.ctl.upgrade()?;
         let epoch = ctl.identity_epoch();
         let changed = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.locked();
             let changed = inner.epoch != epoch;
             if changed {
                 inner.epoch = epoch;
@@ -269,7 +270,7 @@ impl Core {
     /// under one lock, so a later number is never an older word.
     fn authority(&self) -> Authority {
         self.sync();
-        self.word(&mut self.said.lock().unwrap())
+        self.word(&mut self.said.locked())
     }
 
     fn word(&self, said: &mut Authority) -> Authority {
@@ -280,7 +281,7 @@ impl Core {
         });
         let enabled = ctl.is_some_and(|ctl| ctl.with_settings(|s| s.experimental.vrchat_bridge));
         let mut now = {
-            let inner = self.inner.lock().unwrap();
+            let inner = self.inner.locked();
             // An identity nothing here was told of yet has no grant of its own.
             let known = epoch == Some(inner.epoch);
             Authority { revision: said.revision, withdrawn: said.withdrawn, epoch, allowed: known && inner.grant.allowed(Instant::now()), asked: known && inner.asked, enabled, paused: self.is_held() }
@@ -299,7 +300,7 @@ impl Core {
     /// The person's Pause, or its end, as `to` makes of what it is: the word from here on, numbered.
     fn pause(&self, to: impl FnOnce(bool) -> bool) -> Authority {
         self.sync();
-        let mut said = self.said.lock().unwrap();
+        let mut said = self.said.locked();
         self.held.store(to(self.is_held()), Ordering::SeqCst);
         self.word(&mut said)
     }
@@ -308,7 +309,7 @@ impl Core {
     fn enter(&self, session: u64) -> Result<(Shared, Ticket), Refusal> {
         let ctl = self.ctl()?;
         let authority = self.authority();
-        if !self.inner.lock().unwrap().sessions.contains(&session) {
+        if !self.inner.locked().sessions.contains(&session) {
             return Err(Refusal::SessionOver);
         }
         match authority.epoch.filter(|_| authority.allowed && authority.enabled) {
@@ -326,7 +327,7 @@ impl Core {
 
     /// Whether that session and that identity are still there.
     fn there(&self, ctl: &Controller, ticket: Ticket) -> bool {
-        ctl.identity_epoch() == ticket.epoch && self.inner.lock().unwrap().sessions.contains(&ticket.session)
+        ctl.identity_epoch() == ticket.epoch && self.inner.locked().sessions.contains(&ticket.session)
     }
 
     fn member(ctl: &Controller, epoch: u64) -> Result<String, Refusal> {
@@ -336,7 +337,7 @@ impl Core {
     fn show_consent(&self) {
         let Some(ctl) = self.ctl.upgrade() else { return };
         let member = ctl.member_key_of(ctl.identity_epoch());
-        let shown = crate::addon::shown::Consent { held: self.is_held(), ..self.book.lock().unwrap().shown(member.as_deref()) };
+        let shown = crate::addon::shown::Consent { held: self.is_held(), ..self.book.locked().shown(member.as_deref()) };
         ctl.update_if(|s| {
             let changed = s.addon_consent != shown;
             if changed {
@@ -354,7 +355,7 @@ impl Core {
         match command {
             Command::Permission { class, on } => {
                 if let Some(member) = ctl.member_key_of(epoch) {
-                    let kept = self.book.lock().unwrap().permit(&member, class, on);
+                    let kept = self.book.locked().permit(&member, class, on);
                     if kept.is_err() {
                         ctl.notify(NoticeKind::Error, if on { tr("This permission could not be saved, so it stays off.").to_string() } else { tr("This permission is off now, but that could not be saved: switch it off again after Orbiters restarts.").to_string() });
                     }
@@ -366,7 +367,7 @@ impl Core {
                 None
             }
             Command::Answer { request, allow } => {
-                self.book.lock().unwrap().answer(epoch, request, allow);
+                self.book.locked().answer(epoch, request, allow);
                 self.show_consent();
                 None
             }
@@ -402,7 +403,7 @@ impl Core {
 
     /// The VRChats that are the add-on's, as the app itself found them.
     fn driven(&self) -> Vec<u32> {
-        let mut pids: Vec<u32> = self.inner.lock().unwrap().games.iter().filter_map(|g| g.pid).collect();
+        let mut pids: Vec<u32> = self.inner.locked().games.iter().filter_map(|g| g.pid).collect();
         pids.sort_unstable();
         pids
     }
@@ -417,7 +418,7 @@ impl Core {
     /// A session ended: everything it held goes back, everything it asked for that is not done is not done any more.
     pub(super) fn close(&self, session: u64) {
         let was_open = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.locked();
             let was = inner.sessions.contains(&session);
             inner.sessions.retain(|s| *s != session);
             was
@@ -430,11 +431,11 @@ impl Core {
     /// The person's word, or the server's, is over: what was asked, allowed, lent, reserved, queued or begun is too. A game still
     /// running keeps its handle, so that it can be closed.
     fn call_off(&self, ctl: &Shared) {
-        self.book.lock().unwrap().forget(|_, _| false);
+        self.book.locked().forget(|_, _| false);
         self.release_leases(ctl, |_, _| false);
         self.pacer.cancel(|_, _| false);
         self.outside.unlabel(&self.taking_back(), ctl, &|_, _| false);
-        let labels = std::mem::take(&mut self.inner.lock().unwrap().labels);
+        let labels = std::mem::take(&mut self.inner.locked().labels);
         for label in labels {
             self.over(label.approval.as_ref(), Outcome::Stopped);
         }
@@ -444,7 +445,7 @@ impl Core {
     /// beside it stays the add-on's, to be closed.
     fn give_main_back(&self, ctl: &Shared) {
         let mains: Vec<Game> = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.locked();
             let (mains, stay) = std::mem::take(&mut inner.games).into_iter().partition(|g| matches!(g.seat, Seat::Main { .. }));
             inner.games = stay;
             mains
@@ -459,10 +460,10 @@ impl Core {
         self.barrier();
         self.release_leases(ctl, &keep);
         self.pacer.cancel(&keep);
-        self.book.lock().unwrap().forget(&keep);
+        self.book.locked().forget(&keep);
         self.outside.unlabel(&self.taking_back(), ctl, &keep);
         let (gone, labels) = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.locked();
             let (stay, gone): (Vec<Game>, Vec<Game>) = std::mem::take(&mut inner.games).into_iter().partition(|g| keep(g.session, g.epoch));
             inner.games = stay;
             inner.instances.retain(|i| keep(i.session, i.epoch));
@@ -478,7 +479,7 @@ impl Core {
             self.forget(ctl, &game);
         }
         for label in labels {
-            self.book.lock().unwrap().over_if(label.approval.as_ref(), Outcome::Stopped);
+            self.book.locked().over_if(label.approval.as_ref(), Outcome::Stopped);
         }
         self.hold(ctl);
         self.show_consent();
@@ -487,7 +488,7 @@ impl Core {
     /// Gives back the reservations, the camera and the recordings of what `keep` says no to.
     fn release_leases(&self, ctl: &Shared, keep: impl Fn(u64, u64) -> bool) {
         let (tokens, loan, stop) = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.locked();
             let (stay, go): (Vec<Lease>, Vec<Lease>) = std::mem::take(&mut inner.leases).into_iter().partition(|l| keep(l.session, l.epoch));
             inner.leases = stay;
             let lent = inner.loan.as_ref().is_some_and(|l| !inner.games.iter().any(|g| g.handle == l.game && keep(g.session, g.epoch)));
@@ -513,7 +514,7 @@ impl Core {
 
     /// The person starts a VRChat: a start reserved for the add-on and not made yet is theirs.
     fn yield_start(&self) {
-        let tokens: Vec<u64> = std::mem::take(&mut self.inner.lock().unwrap().leases).into_iter().map(|l| l.token).collect();
+        let tokens: Vec<u64> = std::mem::take(&mut self.inner.locked().leases).into_iter().map(|l| l.token).collect();
         for token in tokens {
             self.unreserve(token);
         }
@@ -537,7 +538,7 @@ impl Core {
     pub(super) fn tick(&self) {
         let Some(ctl) = self.ctl.upgrade() else { return };
         let authority = self.authority();
-        if authority.epoch.is_some() && self.inner.lock().unwrap().grant.due(Instant::now()) {
+        if authority.epoch.is_some() && self.inner.locked().grant.due(Instant::now()) {
             self.ask_server(&ctl);
         }
         if !(authority.allowed && authority.enabled && authority.epoch.is_some()) {
@@ -548,7 +549,7 @@ impl Core {
             }
         }
         let lapsed: Vec<u64> = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.locked();
             let now = Instant::now();
             let lapsed = inner.leases.iter().filter(|l| l.ends <= now).map(|l| l.token).collect();
             inner.leases.retain(|l| l.ends > now);
@@ -579,7 +580,7 @@ impl Core {
             };
             let Some(me) = me.upgrade() else { return };
             {
-                let mut inner = me.inner.lock().unwrap();
+                let mut inner = me.inner.locked();
                 // Of an identity since left: dropped.
                 if inner.epoch == epoch {
                     inner.grant.answered(&answer, Instant::now());
@@ -597,7 +598,7 @@ impl Core {
     fn look(&self, ctl: &Shared, only: Option<&GameHandle>) {
         let roster = ctl.sides.roster();
         // A Mac's shared starts, by their launches.
-        let shared: Vec<(GameHandle, u64, bool)> = self.inner.lock().unwrap().games.iter().filter_map(|g| Some((g.handle.clone(), g.launch?, g.settled_as_started()))).collect();
+        let shared: Vec<(GameHandle, u64, bool)> = self.inner.locked().games.iter().filter_map(|g| Some((g.handle.clone(), g.launch?, g.settled_as_started()))).collect();
         let library = self.mac(|mac| mac.library().to_path_buf());
         let up: Vec<(GameHandle, games::Sight)> = shared
             .into_iter()
@@ -609,7 +610,7 @@ impl Core {
             })
             .collect();
         let log_dir = self.mac(|mac| orbiters_core::obelisk::vrchat_log_dir(mac.library()));
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.locked();
         let Inner { games, accounts, spawned, .. } = &mut *inner;
         let pids: Vec<(GameHandle, Option<u32>)> = games.iter().map(|g| (g.handle.clone(), g.pid)).collect();
         let main = ctl.sides.main_pid();
@@ -663,7 +664,7 @@ impl Core {
             ctl.sides.launching(false);
         }
         drop(inner);
-        let mut receipts = self.receipts.lock().unwrap();
+        let mut receipts = self.receipts.locked();
         for (epoch, profile, found) in starts {
             match found.zip(ctl.member_key_of(epoch)) {
                 Some((started, member)) => drop(receipts.start(receipts::Started { member, ..started })),
@@ -703,7 +704,7 @@ impl Core {
         let authority = self.authority();
         let allowed = !self.is_held() && authority.epoch.is_some() && authority.allowed && authority.enabled;
         let held = allowed && {
-            let inner = self.inner.lock().unwrap();
+            let inner = self.inner.locked();
             // A trip: a start reserved for one, a game on its way to the place it was started into, or one that went from there a
             // moment ago, to be started again in the next. A profile's own start (to its home, to sign in) is none.
             !inner.leases.is_empty()
@@ -713,7 +714,7 @@ impl Core {
                 })
         };
         let was = {
-            let mut until = ctl.reconstructions_held_until.lock().unwrap();
+            let mut until = ctl.reconstructions_held_until.locked();
             std::mem::replace(&mut *until, held.then(|| Instant::now() + LOOK_EVERY * 5)).is_some()
         };
         if was && !held {
@@ -734,7 +735,7 @@ impl Core {
     /// Whether recording `serial` may go on (in another folder, in another world, or as it is): one that is not the add-on's
     /// is the person's, and always may.
     fn may_go_on(&self, serial: u64) -> bool {
-        let of = self.inner.lock().unwrap().captures.iter().find(|c| serial > 0 && c.serial == serial).map(|c| Ticket { session: c.session, epoch: c.epoch });
+        let of = self.inner.locked().captures.iter().find(|c| serial > 0 && c.serial == serial).map(|c| Ticket { session: c.session, epoch: c.epoch });
         of.map_or_else(
             || self.persons(serial),
             |ticket| {
@@ -753,7 +754,7 @@ impl Core {
     fn withhold(&self, ticket: Ticket, serial: u64) {
         let Some(ctl) = self.ctl.upgrade() else { return };
         let game = {
-            let inner = self.inner.lock().unwrap();
+            let inner = self.inner.locked();
             inner.captures.iter().find(|c| c.serial == serial && !c.left).and_then(|c| c.game.clone())
         };
         let Some(game) = game else { return };
@@ -762,14 +763,14 @@ impl Core {
             return;
         }
         let dir = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.locked();
             let Some(capture) = inner.captures.iter_mut().find(|c| c.serial == serial) else { return };
             capture.left = true;
             capture.dirs.pop()
         };
         if let Some(dir) = dir {
-            self.receipts.lock().unwrap().disown(&dir);
-            self.inner.lock().unwrap().captures.retain(|c| c.serial > 0 || c.dirs.last() != Some(&dir));
+            self.receipts.locked().disown(&dir);
+            self.inner.locked().captures.retain(|c| c.serial > 0 || c.dirs.last() != Some(&dir));
         }
     }
 
@@ -784,13 +785,13 @@ impl Core {
         use crate::state::UploadState;
         // Those registered first, then how they go: a job is on show before it is registered, so one that is not (any more) was
         // taken off the list when it had ended, however it did.
-        let registered: Vec<u64> = self.inner.lock().unwrap().uploads.iter().filter(|(_, _, a)| a.is_some()).map(|(_, id, _)| *id).collect();
+        let registered: Vec<u64> = self.inner.locked().uploads.iter().filter(|(_, _, a)| a.is_some()).map(|(_, id, _)| *id).collect();
         if registered.is_empty() {
             return;
         }
         let shown = ctl.view().uploads.clone();
         let ended: Vec<(Option<Approval>, Outcome)> = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.locked();
             let mut ended = Vec::new();
             for (_, id, approval) in inner.uploads.iter_mut().filter(|(_, id, a)| a.is_some() && registered.contains(id)) {
                 let outcome = match shown.iter().find(|u| u.id == *id).map(|u| &u.state) {
@@ -812,7 +813,7 @@ impl Core {
     /// Labels of the add-on's were sent, refused by Orbiters, or dropped: those asked for as `asks`, and no others.
     fn labels_went(&self, asks: &[u64], outcome: Outcome) {
         let went = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.locked();
             let (went, stay): (Vec<LabelAsked>, Vec<LabelAsked>) = std::mem::take(&mut inner.labels).into_iter().partition(|l| asks.contains(&l.ask));
             inner.labels = stay;
             went
@@ -825,7 +826,7 @@ impl Core {
     /// The camera goes back once the picture it was lent for is saved.
     fn follow_loan(&self, ctl: &Shared) {
         let (id, serial) = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.locked();
             let Some(loan) = &inner.loan else { return };
             if !ctl.loan_is(loan.id) {
                 // The person took it, or its time was up: what it recorded by then is kept, and recorded no further.
@@ -842,7 +843,7 @@ impl Core {
             (loan.id, serial)
         };
         if ctl.recording_number() != serial || ctl.view().capture.state == CaptureState::Idle {
-            self.inner.lock().unwrap().loan = None;
+            self.inner.locked().loan = None;
             self.outside.return_camera(&self.taking_back(), ctl, id);
         }
     }
@@ -850,11 +851,11 @@ impl Core {
     /// Whether the worker may be sent start `segment` of recording `serial`: anybody's but the add-on's, always; the add-on's, as
     /// it may go on now, and the start is its own from here.
     fn segment_may_start(&self, serial: u64, segment: u64) -> bool {
-        let of = self.inner.lock().unwrap().captures.iter().find(|c| serial > 0 && c.serial == serial).map(|c| Ticket { session: c.session, epoch: c.epoch });
+        let of = self.inner.locked().captures.iter().find(|c| serial > 0 && c.serial == serial).map(|c| Ticket { session: c.session, epoch: c.epoch });
         let Some(ticket) = of else { return self.persons(serial) };
         let Some(ctl) = self.ctl.upgrade() else { return false };
         let may = self.effect(ticket, &What::GoOn { serial }, None, |permit| {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.locked();
             let Some(capture) = inner.captures.iter_mut().find(|c| c.serial == serial) else { return Err(Refusal::NotYours) };
             // It begins: in the world the app will say it is of.
             if capture.segments.is_empty() {
@@ -875,7 +876,7 @@ impl Core {
     pub(super) fn began(&self, segment: u64, dir: &Path) {
         let Some(ctl) = self.ctl.upgrade() else { return };
         let found = {
-            let inner = self.inner.lock().unwrap();
+            let inner = self.inner.locked();
             inner.captures.iter().find(|c| segment > 0 && c.segments.contains(&segment)).map(|c| {
                 // Where its game is now; the first, else, where it was as it began.
                 let place = c.game.as_ref().and_then(|h| inner.games.iter().find(|g| g.handle == *h)).map(|g| g.place()).unwrap_or_default();
@@ -887,16 +888,16 @@ impl Core {
         let Some((ticket, serial, recording, member, world)) = found else { return };
         // Judged, and bound under that judgement.
         let bound = self.effect(ticket, &What::GoOn { serial }, None, |_| {
-            if !self.receipts.lock().unwrap().picture(&recording, &member, dir, world.clone()) {
+            if !self.receipts.locked().picture(&recording, &member, dir, world.clone()) {
                 return Err(Refusal::RecordsUnkept);
             }
-            if let Some(capture) = self.inner.lock().unwrap().captures.iter_mut().find(|c| c.serial == serial) {
+            if let Some(capture) = self.inner.locked().captures.iter_mut().find(|c| c.serial == serial) {
                 capture.dirs.push(dir.to_path_buf());
             }
             Ok(())
         });
         if let Err(refusal) = bound {
-            eprintln!("a recording of the add-on's may not go on ({refusal:?}): stopped"); // i18n: not shown (diagnostics)
+            log_info!("a recording of the add-on's may not go on ({refusal:?}): stopped", refusal = refusal); // i18n: not shown (diagnostics)
             self.withhold(ticket, serial);
             self.outside.stop_recording(&self.taking_back(), &ctl, serial);
         }
@@ -939,7 +940,7 @@ impl Controller {
         }
         let pacer = Pacer::for_controller(Arc::downgrade(self));
         let core = Core::new(Arc::downgrade(self), Arc::new(games::Real), Arc::new(outside::Real), Arc::new(outside::Here), pacer, Some(&orbiters_core::paths::config_dir()));
-        *self.addon_host.lock().unwrap() = Some(core.clone());
+        *self.addon_host.locked() = Some(core.clone());
         let weak = Arc::downgrade(&core);
         let _ = std::thread::Builder::new().name("addon-host".into()).spawn(move || {
             while let Some(core) = weak.upgrade() {
@@ -949,14 +950,14 @@ impl Controller {
             }
         });
         let manager = crate::addon::manager::Manager::start(Arc::new(OfTheApp { ctl: Arc::downgrade(self), core }));
-        *self.addon.lock().unwrap() = Some(manager);
+        *self.addon.locked() = Some(manager);
     }
 
     /// What Settings shows of the add-on, with what is the host's to say: whether the account has it, which VRChats are its, and that
     /// the person paused it.
     fn show_addon(&self, status: crate::addon::shown::Status) {
         use crate::addon::shown::{Paused, Status};
-        let host = self.addon_host.lock().unwrap().clone();
+        let host = self.addon_host.locked().clone();
         let Some(host) = host else { return };
         // Paused is what the app refuses its add-on, whatever the add-on says; their own input is the add-on's to wait for.
         let paused = if host.is_held() { Some(Paused::Held) } else { status.paused.clone().filter(|p| *p != Paused::Held) };
@@ -972,7 +973,7 @@ impl Controller {
 
     /// What Settings asks of the add-on: the app does its own part first, whatever the add-on does with the rest.
     pub fn bridge_command(&self, command: Command) {
-        let host = self.addon_host.lock().unwrap().clone();
+        let host = self.addon_host.locked().clone();
         let word = match host {
             Some(host) => host.command(command),
             None => Some(Standing::default()),
@@ -983,7 +984,7 @@ impl Controller {
     }
 
     fn tell_addon(&self, command: Command, word: Standing) {
-        let addon = self.addon.lock().unwrap().clone();
+        let addon = self.addon.locked().clone();
         if let Some(addon) = addon {
             addon.command(command, word);
         }
@@ -999,13 +1000,13 @@ impl Controller {
 
     /// The app quits: what the add-on holds is released while OSC still works.
     pub fn stop_bridge(&self) {
-        let addon = self.addon.lock().unwrap().take();
+        let addon = self.addon.locked().take();
         if let Some(addon) = addon {
             addon.shutdown();
         }
-        let host = self.addon_host.lock().unwrap().take();
+        let host = self.addon_host.locked().take();
         if let Some(host) = host {
-            let sessions = host.inner.lock().unwrap().sessions.clone();
+            let sessions = host.inner.locked().sessions.clone();
             for session in sessions {
                 host.close(session);
             }
@@ -1014,7 +1015,7 @@ impl Controller {
 
     /// The worker began to write in `dir`, answering start `segment`.
     pub(super) fn recording_began(&self, segment: u64, dir: &Path) {
-        let host = self.addon_host.lock().unwrap().clone();
+        let host = self.addon_host.locked().clone();
         if let Some(host) = host {
             host.began(segment, dir);
         }
@@ -1022,7 +1023,7 @@ impl Controller {
 
     /// Whether VRChat told where its camera is: a 3D picture starts from there.
     pub(super) fn camera_pose_known(&self) -> bool {
-        let osc = self.osc_values.lock().unwrap();
+        let osc = self.osc_values.locked();
         osc.latest.get(super::burst::POSE).is_some_and(|(values, _)| {
             let floats = super::burst::floats(values);
             floats.len() == 6 && floats.iter().any(|f| *f != 0.0)
@@ -1031,19 +1032,19 @@ impl Controller {
 
     /// Whether recording `serial` may go on in another folder or world: the add-on's only while it may; anybody else's, always.
     pub(super) fn recording_may_go_on(&self, serial: u64) -> bool {
-        let host = self.addon_host.lock().unwrap().clone();
+        let host = self.addon_host.locked().clone();
         host.is_none_or(|host| host.may_go_on(serial))
     }
 
     /// Whether the worker may be sent start `segment` of recording `serial` (asked under the recording's start gate).
     pub(super) fn segment_may_start(&self, serial: u64, segment: u64) -> bool {
-        let host = self.addon_host.lock().unwrap().clone();
+        let host = self.addon_host.locked().clone();
         host.is_none_or(|host| host.segment_may_start(serial, segment))
     }
 
     /// The person starts a VRChat: nothing reserved for the add-on is in their way.
     pub(super) fn addon_yields_start(&self) {
-        let host = self.addon_host.lock().unwrap().clone();
+        let host = self.addon_host.locked().clone();
         if let Some(host) = host {
             host.yield_start();
         }
@@ -1051,18 +1052,18 @@ impl Controller {
 
     /// Leave to send the label changes of `world` the add-on asked for (`from`); else whether they may go later, or never.
     pub(super) fn addon_label_leave(&self, from: orbiters_core::world_feedback::Origin, world: &str) -> Result<super::through::Sending, May> {
-        let host = self.addon_host.lock().unwrap().clone().ok_or(May::Drop)?;
+        let host = self.addon_host.locked().clone().ok_or(May::Drop)?;
         host.step(Ticket { session: from.session, epoch: from.epoch }, &What::SendLabel { world }, None)
     }
 
     /// What a test wants done as a request of the add-on's is about to go.
     pub(super) fn addon_wire(&self) -> super::through::Wire {
-        self.addon_host.lock().unwrap().clone().and_then(|host| host.wire())
+        self.addon_host.locked().clone().and_then(|host| host.wire())
     }
 
     /// What came of those asked for as `asks`.
     pub(super) fn addon_labels_went(&self, asks: &[u64], outcome: Outcome) {
-        let host = self.addon_host.lock().unwrap().clone();
+        let host = self.addon_host.locked().clone();
         if let Some(host) = host {
             host.labels_went(asks, outcome);
         }

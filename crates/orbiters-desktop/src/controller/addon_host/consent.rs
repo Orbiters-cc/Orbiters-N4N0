@@ -214,7 +214,7 @@ impl Book {
         match self.keep(next) {
             Ok(()) => Said::Yes(Approval { class, key: key.into(), member: member.into(), session, epoch, once, used }),
             Err(e) => {
-                eprintln!("what the add-on does could not be kept: {e}"); // i18n: not shown (diagnostics)
+                log_warn!("what the add-on does could not be kept: {e}", e = e); // i18n: not shown (diagnostics)
                 Said::Unkept
             }
         }
@@ -242,7 +242,7 @@ impl Book {
         let Some(line) = line.filter(|u| u.outcome == Outcome::Begun) else { return };
         line.outcome = outcome;
         if let Err(e) = self.keep(next) {
-            eprintln!("what came of the add-on's work could not be kept: {e}"); // i18n: not shown (diagnostics)
+            log_warn!("what came of the add-on's work could not be kept: {e}", e = e); // i18n: not shown (diagnostics)
         }
     }
 
@@ -277,7 +277,7 @@ impl Book {
         }
         let forgotten = next.clone();
         self.keep(next).inspect_err(|e| {
-            eprintln!("what the add-on may do could not be kept: {e}"); // i18n: not shown (diagnostics)
+            log_warn!("what the add-on may do could not be kept: {e}", e = e); // i18n: not shown (diagnostics)
             // Taken away, it is taken away now whatever the file says.
             if !on {
                 self.kept = forgotten;

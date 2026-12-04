@@ -3,6 +3,7 @@
 //! nobody watches. The library and the Map explorer are refreshed after each all the same.
 
 
+use orbiters_core::locks::*;
 use super::Controller;
 use super::through::{Leave, Sending};
 use crate::addon::host::PublishSeen;
@@ -103,12 +104,12 @@ impl Pacer {
 
     /// Whether anything is queued or under way.
     pub fn busy(&self) -> bool {
-        self.jobs.lock().unwrap().values().any(|(_, _, seen)| matches!(seen, PublishSeen::Running { .. } | PublishSeen::RateLimited { .. }))
+        self.jobs.locked().values().any(|(_, _, seen)| matches!(seen, PublishSeen::Running { .. } | PublishSeen::RateLimited { .. }))
     }
 
     /// Seconds Orbiters still asked to wait, in that environment.
     fn wait_s(&self, server: Server) -> Option<u64> {
-        let until = self.hold.lock().unwrap().iter().find(|(s, _)| *s == server)?.1;
+        let until = self.hold.locked().iter().find(|(s, _)| *s == server)?.1;
         let left = until.saturating_duration_since(Instant::now());
         (!left.is_zero()).then(|| left.as_secs().max(1))
     }
@@ -116,17 +117,17 @@ impl Pacer {
     /// Whether that picture is queued or under way already, as asked.
     pub fn has(&self, member: &str, dir: &Path, server: Server, public: bool) -> bool {
         let of = (member.to_string(), dir.to_path_buf());
-        matches!(self.jobs.lock().unwrap().get(&of), Some((s, p, PublishSeen::Running { .. } | PublishSeen::RateLimited { .. })) if *s == server && *p == public)
+        matches!(self.jobs.locked().get(&of), Some((s, p, PublishSeen::Running { .. } | PublishSeen::RateLimited { .. })) if *s == server && *p == public)
     }
 
     fn set(&self, job: &Job, seen: PublishSeen) {
-        self.jobs.lock().unwrap().insert((job.member.clone(), job.dir.clone()), (job.server, job.public, seen));
+        self.jobs.locked().insert((job.member.clone(), job.dir.clone()), (job.server, job.public, seen));
     }
 
     /// Queued: published in its turn. A picture already queued or under way is not queued twice.
     pub fn add(self: &Arc<Self>, job: Job) {
         {
-            let jobs = self.jobs.lock().unwrap();
+            let jobs = self.jobs.locked();
             if matches!(jobs.get(&(job.member.clone(), job.dir.clone())), Some((_, _, PublishSeen::Running { .. } | PublishSeen::RateLimited { .. }))) {
                 drop(jobs);
                 (job.over)(Outcome::Stopped);
@@ -134,8 +135,8 @@ impl Pacer {
             }
         }
         self.set(&job, stage(super::shares::Stage::Waiting));
-        self.queue.lock().unwrap().push_back(job);
-        let mut working = self.working.lock().unwrap();
+        self.queue.locked().push_back(job);
+        let mut working = self.working.locked();
         if !*working {
             *working = true;
             let me = self.clone();
@@ -148,11 +149,11 @@ impl Pacer {
     fn work(self: Arc<Self>) {
         loop {
             let job = {
-                let mut queue = self.queue.lock().unwrap();
+                let mut queue = self.queue.locked();
                 match queue.pop_front() {
                     Some(job) => job,
                     None => {
-                        *self.working.lock().unwrap() = false;
+                        *self.working.locked() = false;
                         return;
                     }
                 }
@@ -160,7 +161,7 @@ impl Pacer {
             match job.may() {
                 May::Go => {}
                 May::Wait => {
-                    self.queue.lock().unwrap().push_front(job);
+                    self.queue.locked().push_front(job);
                     std::thread::sleep(self.paused_for);
                     continue;
                 }
@@ -171,7 +172,7 @@ impl Pacer {
             }
             // Orbiters asked to wait: nothing goes until then.
             if let Some(wait) = self.wait_s(job.server) {
-                self.queue.lock().unwrap().push_front(job);
+                self.queue.locked().push_front(job);
                 std::thread::sleep(Duration::from_secs(wait.min(5)));
                 continue;
             }
@@ -192,17 +193,17 @@ impl Pacer {
                     // What it was asked under ended while it was sent: nothing more of it goes, now or later.
                     (_, May::Drop) => self.dropped(&job),
                     (Some(limited), _) => {
-                        let mut hold = self.hold.lock().unwrap();
+                        let mut hold = self.hold.locked();
                         hold.retain(|(s, _)| *s != server);
                         hold.push((server, Instant::now() + Duration::from_secs(limited.retry_after_s)));
                         drop(hold);
                         self.set(&job, PublishSeen::RateLimited { retry_after_s: limited.retry_after_s, ahead: 0 });
-                        self.queue.lock().unwrap().push_front(job);
+                        self.queue.locked().push_front(job);
                     }
                     // The person paused it: it goes on from there (what was taken of it is not sent again).
                     (None, May::Wait) => {
                         self.set(&job, stage(super::shares::Stage::Waiting));
-                        self.queue.lock().unwrap().push_front(job);
+                        self.queue.locked().push_front(job);
                     }
                     (None, May::Go) => {
                         self.set(&job, PublishSeen::Failed { message: format!("{e:#}"), explicit });
@@ -223,7 +224,7 @@ impl Pacer {
     /// Nothing queued by what `keep` (session, identity) says no to is published any more.
     pub fn cancel(&self, keep: impl Fn(u64, u64) -> bool) {
         let gone: Vec<Job> = {
-            let mut queue = self.queue.lock().unwrap();
+            let mut queue = self.queue.locked();
             let (stay, gone): (VecDeque<Job>, VecDeque<Job>) = std::mem::take(&mut *queue).into_iter().partition(|j| keep(j.owner.0, j.owner.1));
             *queue = stay;
             gone.into()
@@ -235,8 +236,8 @@ impl Pacer {
 
     /// Where a picture publishing from here stands, a wait said with the seconds left now and its place in the queue.
     pub fn seen(&self, member: &str, dir: &Path) -> Option<(Server, PublishSeen)> {
-        let (server, _, seen) = self.jobs.lock().unwrap().get(&(member.to_string(), dir.to_path_buf())).cloned()?;
-        let queued = self.queue.lock().unwrap().iter().filter(|j| j.server == server).position(|j| j.dir == dir && j.member == member);
+        let (server, _, seen) = self.jobs.locked().get(&(member.to_string(), dir.to_path_buf())).cloned()?;
+        let queued = self.queue.locked().iter().filter(|j| j.server == server).position(|j| j.dir == dir && j.member == member);
         match (self.wait_s(server), queued, seen) {
             (Some(wait), Some(ahead), PublishSeen::Running { .. } | PublishSeen::RateLimited { .. }) => Some((server, PublishSeen::RateLimited { retry_after_s: wait, ahead })),
             (None, Some(_), PublishSeen::RateLimited { .. }) => Some((server, stage(super::shares::Stage::Waiting))),

@@ -10,14 +10,14 @@ const LAYERS: &[(&str, &[&str])] = &[
     // Data and what is on this computer: no service, no window.
     ("state", &[
         "addon", "audio_devices", "booster", "device", "devices", "device_link_view", "gpu", "ipc", "keys", "language", "linux", "mac_display", "mailbox", "media", "member", "perf", "roster", "single", "startup", "state", "steamvr_start", "streams", "tracking", "views",
-        "words", "worker", "children", "world_favorites", "system_notice", "parts",
+        "words", "worker", "children", "world_favorites", "system_notice", "parts", "relaunch", "remove_data", "uninstall_cleanup",
     ]),
     // What the service does, with no interface.
     ("service", &["capture_picture", "controller", "device_link", "device_pictures", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage"]),
     // What the window and the overlay share.
     ("surface", &["appearance", "footprint_view", "status_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds"]),
     ("overlay", &["coverage_window", "menu_host", "overlay", "qr"]),
-    ("pages", &["addon_ask", "chat_bar", "pages", "splat_export"]),
+    ("pages", &["addon_ask", "chat_bar", "pages", "restart_ask", "splat_export"]),
     // The programs: the service's process, the window's.
     ("programs", &["app", "mac", "service", "tray", "window"]),
     // What developers run.

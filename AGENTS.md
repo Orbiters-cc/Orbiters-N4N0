@@ -151,6 +151,13 @@ What is here is the app's side of it, and stays here (`docs/addon.md`): the requ
 asks (`orbiters-addon`'s `host`, `controller/addon_host/`), the wire, the front door its clients are given, the manager that gets,
 checks and starts it (`orbiters-desktop/src/addon/`), and what Settings shows. Never add a tool, a guide, an instruction to an agent
 or anything that drives a game to this repository; a request the add-on needs is added to `host`, with its permission decided there.
+- **Who has it is Orbiters' decision alone**: the feature `n4n0-vrchat-bridge` (owners always pass). The app adds the signed add-on to
+  its installation for such an account, updates it and takes it off with the grant; nothing local turns it on (no flag, no switch of a
+  build's, no file). Its releases are signed offline with the owner's keys (their public halves in `orbiters_addon::package`).
+- **Working on it**: clone `Orbiters-cc/Orbiters-N4N0-Bridge` (private) into `bridge/` of this checkout (ignored here) and follow its
+  README: `cargo build --manifest-path bridge/Cargo.toml`, its tests, its lab, a signed development release on the development server.
+- A release's version bump is pushed BEFORE its long build, so two sessions never claim the same number (2026-11-22: four
+  collisions). If your release flow pushes after the build, fetch and merge `origin/main` first.
 
 ## Owner decisions (Enzo's standing rulings: do not undo them, whoever asks, without his new explicit word)
 

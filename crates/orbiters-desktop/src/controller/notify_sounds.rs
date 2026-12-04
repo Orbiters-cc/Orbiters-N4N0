@@ -13,6 +13,7 @@
 //! Windows' "Do not disturb" (focus) or presentation mode is on, or while the person's VRChat status is "Do not disturb".
 //! Never two sounds closer than [`GAP`]; one sound for whatever arrived together.
 
+use orbiters_core::locks::*;
 use orbiters_core::settings::SoundSettings;
 use orbiters_core::social::{Kind, Way};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -129,7 +130,7 @@ static LAST: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// The person whose conversation is in front of the person now.
 pub fn looking() -> Option<String> {
-    LOOKING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(_, until)| Instant::now() < *until).map(|(p, _)| p.clone())
+    LOOKING.locked().as_ref().filter(|(_, until)| Instant::now() < *until).map(|(p, _)| p.clone())
 }
 
 /// The player: Windows' default output, the four sounds rendered once.
@@ -171,7 +172,7 @@ impl super::Controller {
     /// The window or the overlay shows `person`'s conversation (or none): their notifications are already in front of the
     /// person for the next five seconds.
     pub fn social_looking(&self, person: Option<String>) {
-        *LOOKING.lock().unwrap_or_else(|e| e.into_inner()) = person.map(|p| (p, Instant::now() + Duration::from_secs(5)));
+        *LOOKING.locked() = person.map(|p| (p, Instant::now() + Duration::from_secs(5)));
     }
 
     /// `cue` happened (about `person`, when it came from someone): played if the rules let it (see the module).
@@ -184,7 +185,7 @@ impl super::Controller {
         };
         drop(snap);
         let looked_at = person.is_some() && looking().as_deref() == person;
-        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut last = LAST.locked();
         if allowed(cue, &settings, quiet, looked_at, last.map(|t| t.elapsed())) {
             *last = Some(Instant::now());
             drop(last);

@@ -2,6 +2,7 @@
 //! done here and now, a [`Handoff`] for what is sent (asked as it goes), a [`TakingBack`] for what only ends or gives back what is the add-on's
 //! own. Nothing else of the host does any of it (`tests_permit.rs` holds the source to that).
 
+use orbiters_core::locks::*;
 use super::permit::{Live, Permit, TakingBack};
 use super::*;
 use crate::controller::launcher::{MacMachine, Machine};
@@ -160,7 +161,7 @@ impl Outside for Real {
 
     fn stop_recording(&self, _back: &TakingBack, ctl: &Shared, serial: u64) {
         if let Err(e) = ctl.stop_capture(super::super::StopOf::Recording(serial)) {
-            eprintln!("a recording of the add-on's could not be stopped: {e:#}"); // i18n: not shown (diagnostics)
+            log_warn!("a recording of the add-on's could not be stopped: {e:#}", e = e); // i18n: not shown (diagnostics)
         }
     }
 
@@ -224,11 +225,11 @@ impl Library for Here {
         static READ: Mutex<Vec<(PathBuf, Read)>> = Mutex::new(Vec::new());
         let meta = std::fs::symlink_metadata(path).ok().filter(|m| m.is_file())?;
         let (id, length, modified) = (orbiters_projects::owned::id_of(path).ok()?, meta.len(), meta.modified().ok()?);
-        if let Some((_, (.., hash))) = READ.lock().unwrap().iter().find(|(p, (i, l, m, _))| p == path && (*i, *l, *m) == (id, length, modified)) {
+        if let Some((_, (.., hash))) = READ.locked().iter().find(|(p, (i, l, m, _))| p == path && (*i, *l, *m) == (id, length, modified)) {
             return Some(hash.clone());
         }
         let hash = orbiters_core::visited::sha256_file(path).ok()?;
-        let mut read = READ.lock().unwrap();
+        let mut read = READ.locked();
         read.retain(|(p, _)| p != path);
         if read.len() >= 200 {
             read.remove(0);
@@ -260,14 +261,14 @@ impl Controller {
     /// says it back: it says where its camera is when it moves; what it does for a pose sent to it is not measured); else to
     /// where that game's own start said it takes input. `false`, and nothing: not sent, or it records.
     fn place_camera(&self, game: &Live, pose: [f32; 6]) -> bool {
-        let _one = self.lend_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.lend_gate.locked();
         let args = || pose.iter().map(|v| rosc::OscType::Float(*v)).collect::<Vec<_>>();
         if self.sides.target().map(|t| t.pid) == Some(game.pid) {
             if self.is_capturing() || !self.with_osc(|o| o.send(super::super::burst::POSE, args())).is_some_and(|sent| sent.is_ok()) {
                 return false;
             }
             let values = pose.iter().map(|v| OscValue::Float(*v)).collect();
-            self.osc_values.lock().unwrap().latest.record(super::super::burst::POSE.to_string(), values, orbiters_core::clock::now_ns());
+            self.osc_values.locked().latest.record(super::super::burst::POSE.to_string(), values, orbiters_core::clock::now_ns());
             return true;
         }
         if !matches!(game.seat, Seat::Beside { .. }) {

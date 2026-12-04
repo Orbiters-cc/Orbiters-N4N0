@@ -41,11 +41,17 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>, base: &Snapshot) {
     on.bridge = running.clone();
     scenarios.push(scenario("settings-experimental-owner", on.clone()));
 
+    // Running, and what Orbiters offered next was refused: why, and the one installed goes on.
+    let mut refused = on.clone();
+    refused.bridge.install_failed = Some("What Orbiters offered is not newer than the one this computer already had: it is not installed.".into());
+    scenarios.push(scenario("settings-experimental-owner-refused", refused));
+
     // Installed, and it does not run: why; and a newer one.
     for (name, run, update) in [
         ("settings-experimental-starting", Run::Starting, None),
         ("settings-experimental-not-allowed", Run::Not { why: Why::NotAllowed }, Some("1.3.0")),
         ("settings-experimental-ends", Run::Not { why: Why::Ends { said: "it ended by itself".into() } }, None),
+        ("settings-experimental-files", Run::Not { why: Why::Files }, None),
     ] {
         let mut shot = base.clone();
         shot.settings.experimental.vrchat_bridge = true;

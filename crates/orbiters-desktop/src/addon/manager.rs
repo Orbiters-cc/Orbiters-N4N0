@@ -1,9 +1,11 @@
-//! The add-on's manager: asks Orbiters whether this account may have it, fetches, checks and installs it when the person says so, runs
-//! the one that was verified, and keeps it running while it may. What an answer, a file or a clock comes to is decided by
+//! The add-on's manager: asks Orbiters whether this account may have it, fetches, checks and installs it (by itself for an account
+//! Orbiters grants it to, as an add-on of the installation; when the person says so otherwise), runs the one that was verified, keeps
+//! it running while it may, and takes it off this computer when Orbiters says it is not this account's any more. What an answer, a file or a clock comes to is decided by
 //! `orbiters_addon::package`; what is kept is [`super::store`]'s; what the add-on may do is the host's, never decided here.
 //!
 //! One session of the host's for each program started: over as the program is.
 
+use orbiters_core::locks::*;
 use super::door::{Door, For};
 use super::fetch::{self, Account, NotFetched};
 use super::run::{self, Ends, Running, Starts};
@@ -12,7 +14,7 @@ use super::Manages;
 use orbiters_addon::front_door::clients::Registrations;
 use orbiters_addon::front_door::closed::Closed;
 use orbiters_addon::host::{Authority, Host, Standing};
-use orbiters_addon::package::decide::{step, Answer, Event, Here, Memory, Outcome, State};
+use orbiters_addon::package::decide::{step, Answer, Event, Here, Memory, Outcome, Refused, State};
 use orbiters_addon::package::documents::{Environment, Keys, Manifest, Platform};
 use orbiters_addon::shown::{Command, Part, Run, Said, Status, Why};
 use orbiters_addon::wire::{app, PROTOCOL};
@@ -34,6 +36,11 @@ const END_WITHIN: Duration = Duration::from_secs(4);
 const ENDS_MOST: usize = 3;
 const ENDS_IN: Duration = Duration::from_secs(120);
 const REST: Duration = Duration::from_secs(300);
+/// How soon a fetch that failed is tried again by itself.
+const FETCH_AGAIN: Duration = Duration::from_secs(300);
+/// How often the route is asked where nothing else asks it: an account granted it that has none yet (a release published since), and
+/// one installed that does not run (an update, or the grant withdrawn).
+const LOOK_AGAIN: Duration = Duration::from_secs(300);
 
 /// What the manager asks of the app.
 pub trait App: Send + Sync {
@@ -74,8 +81,36 @@ pub struct Parts {
     pub keys: Arc<dyn Fn(Environment) -> Keys + Send + Sync>,
     pub store: Arc<dyn Fn(Environment) -> Store + Send + Sync>,
     pub platform: Option<Platform>,
+    /// Installed and updated by itself for an account it is granted to (the app's); only at the person's Install otherwise.
+    pub automatic: bool,
     pub keys_file: PathBuf,
     pub clients: Arc<Registrations>,
+}
+
+/// Why what Orbiters offered is not installed, in a sentence.
+fn refused_said(refused: Refused) -> String {
+    match refused {
+        Refused::Signature => tr("What Orbiters offered is not signed as Orbiters signs the add-on, or was changed since: it is not installed."),
+        Refused::Environment => tr("What Orbiters offered is for its other environment: it is not installed."),
+        Refused::Platform => tr("What Orbiters offered is not made for this kind of computer: it is not installed."),
+        Refused::Protocol => tr("What Orbiters offered does not fit this Orbiters - N4N0: it is not installed. A newer one of either may."),
+        Refused::Downgrade => tr("What Orbiters offered is not newer than the one this computer already had: it is not installed."),
+        Refused::NotAllowed => tr("What Orbiters offered is not allowed to run now: it is not installed."),
+    }
+    .into()
+}
+
+/// A sandboxed service's keys, made before its door first opens: any free port but the one the person's own app uses
+/// ([`orbiters_addon::front_door::keys::FIRST_PORT`]), so that an agent of the person's never reaches the test's add-on.
+fn sandbox_keys(file: &Path) {
+    use orbiters_addon::front_door::keys::{Keys, FIRST_PORT};
+    if !matches!(Keys::load(file), Ok(None)) {
+        return;
+    }
+    let free = (0..20).find_map(|_| std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).ok().map(|a| a.port()).filter(|p| *p != FIRST_PORT));
+    if let Some(port) = free {
+        let _ = Keys { port, token: Keys::new_token() }.save(file);
+    }
 }
 
 /// A package being fetched.
@@ -101,12 +136,12 @@ struct Now {
 
 impl Now {
     fn said(&self) -> Said {
-        self.said.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.said.locked().clone()
     }
 
     /// It is there, and takes what clients ask.
     fn open(&self) -> bool {
-        self.link.alive() && self.said.lock().unwrap_or_else(|e| e.into_inner()).open
+        self.link.alive() && self.said.locked().open
     }
 }
 
@@ -126,6 +161,10 @@ struct Inner {
     wanted: bool,
     getting: Option<Getting>,
     install_failed: Option<String>,
+    /// A fetch failed: not tried again by itself before then.
+    fetch_again: Option<Instant>,
+    /// `install_failed` says why the last offer was refused (until an answer refuses nothing).
+    refused: bool,
     starting: bool,
     running: Option<Now>,
     /// Programs told to end that have not yet: the next one waits for them.
@@ -159,6 +198,15 @@ impl Manager {
                 Environment::Dev => orbiters_addon::package::DEVELOPMENT_KEYS,
             })
         };
+        let keys_file = orbiters_addon::front_door::keys::Keys::file();
+        // A sandboxed service (`--hidden --sandbox`, a developer's test of the add-on) is not the person's app: it never edits
+        // the agents' own configuration (`~/.claude.json`, Codex's `config.toml`, which are the person's), and its door is never
+        // at the port the person's agents were given.
+        let sandboxed = crate::children::sandboxed_service().is_some();
+        if sandboxed {
+            sandbox_keys(&keys_file);
+        }
+        let clients = if sandboxed { Registrations::new(Vec::new(), Box::new(|_, _| {})) } else { Registrations::real(Box::new(|_, _| {})) };
         let manager = Self::new(Parts {
             app,
             starts: Arc::new(run::Verified),
@@ -166,8 +214,9 @@ impl Manager {
             keys: Arc::new(keys),
             store: Arc::new(Store::of),
             platform: Platform::here(),
-            keys_file: orbiters_addon::front_door::keys::Keys::file(),
-            clients: Registrations::real(Box::new(|_, _| {})),
+            automatic: true,
+            keys_file,
+            clients,
         });
         let weak = Arc::downgrade(&manager);
         let _ = std::thread::Builder::new().name("addon-manager".into()).spawn(move || loop {
@@ -194,6 +243,8 @@ impl Manager {
             wanted: false,
             getting: None,
             install_failed: None,
+            fetch_again: None,
+            refused: false,
             starting: false,
             running: None,
             not: None,
@@ -205,7 +256,7 @@ impl Manager {
         let answering = Arc::downgrade(&inner);
         let who = Box::new(move || {
             let inner = answering.upgrade().ok_or(Closed::NotRunning)?;
-            let inner = inner.lock().unwrap();
+            let inner = inner.locked();
             match &inner.running {
                 Some(now) if now.open() => Ok(now.link.clone()),
                 _ if inner.state.installed.is_some() => Err(Closed::NotRunning),
@@ -219,7 +270,7 @@ impl Manager {
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.locked()
     }
 
     /// What is kept for `environment`, read: nothing of another's is gone by.
@@ -411,8 +462,17 @@ impl Manager {
             return;
         }
         let no = matches!(answer, Some(Answer { status: 401 | 403 | 404, .. }));
+        let body = answer.as_ref().filter(|a| a.status == 200).and_then(|a| a.body.clone());
         let good = inner.memory.good;
         let out = self.happens(&mut inner, &Event::Answer(answer));
+        // What it offers and is not taken is said, with why: never installed, never run.
+        let refused = body.as_ref().zip(inner.here.as_ref()).and_then(|(body, here)| here.refused(&inner.state, &inner.memory, body, self.parts.clock.now()));
+        if let Some(refused) = refused {
+            log_warn!("the VRChat bridge add-on offered is not installed: {refused:?}", refused = refused); // i18n: not shown (a log's line)
+            (inner.install_failed, inner.refused) = (Some(refused_said(refused)), true);
+        } else if body.is_some() && inner.refused {
+            (inner.install_failed, inner.refused) = (None, false);
+        }
         inner.answered = no || inner.memory.good != good;
         let offered = inner.memory.pending.as_ref().map(|p| p.package_digest.clone());
         if inner.getting.as_ref().is_some_and(|g| Some(&g.digest) != offered.as_ref()) {
@@ -421,6 +481,11 @@ impl Manager {
         }
         if !out.run && inner.running.is_some() {
             self.stop(&mut inner);
+        }
+        // Not this account's (the feature withdrawn, the release called off): what is installed is taken off this computer.
+        if no && inner.state.installed.is_some() {
+            log_info!("the VRChat bridge add-on is not this account's any more: it is taken off this computer");
+            self.take_off(&mut inner);
         }
         if inner.wanted {
             if inner.memory.pending.is_some() {
@@ -485,6 +550,7 @@ impl Manager {
             Err(not) => {
                 inner.getting = None;
                 inner.wanted = false;
+                inner.fetch_again = (!matches!(not, NotFetched::Cancelled)).then(|| Instant::now() + FETCH_AGAIN);
                 let _ = inner.store.discard(staging);
                 inner.install_failed = match not {
                     NotFetched::Gone => {
@@ -531,7 +597,7 @@ impl Manager {
             self.stop(inner);
             self.happens(inner, &Event::SignedOut);
             (inner.who, inner.asked, inner.answered, inner.wanted, inner.ask_now) = (word.epoch, None, false, false, false);
-            (inner.install_failed, inner.not, inner.rest_until) = (None, None, None);
+            (inner.install_failed, inner.not, inner.rest_until, inner.fetch_again) = (None, None, None, None);
             inner.ended.clear();
             if moved {
                 self.load(inner, environment);
@@ -575,6 +641,11 @@ impl Manager {
                 }
             }
         }
+        // Granted to this account: what is offered is fetched without a press (a failure waits a while), the first one or an update.
+        let offered = inner.memory.pending.as_ref().is_some_and(|p| !p.verified);
+        if self.parts.automatic && word.allowed && offered && inner.getting.is_none() && inner.fetch_again.is_none_or(|t| Instant::now() >= t) {
+            self.get(inner);
+        }
         if self.due(inner, word, wants) {
             self.ask(inner);
         }
@@ -583,7 +654,12 @@ impl Manager {
     /// Whether the manifest route is to be asked now: at the start and after a sign-in, as often as the policy says while it runs, and
     /// when something waits for the answer.
     fn due(&self, inner: &Inner, word: Authority, wants: bool) -> bool {
-        if !word.allowed || inner.asking || inner.who.is_none() {
+        if inner.asking || inner.who.is_none() {
+            return false;
+        }
+        let installed = inner.state.installed.is_some();
+        // Not granted: asked only while one is installed, which the answer takes off when it is not this account's.
+        if !word.allowed && !installed {
             return false;
         }
         let Some(asked) = inner.asked else { return true };
@@ -593,8 +669,10 @@ impl Manager {
             // Sooner than it has to be known, so that an answer is never too late for what runs.
             return since >= every.mul_f32(0.8) || inner.ask_now;
         }
-        let waits = wants && inner.state.installed.is_some() || inner.getting.is_some();
-        inner.ask_now && since >= Duration::from_secs(1) || waits && since >= ASK_AGAIN
+        // One installed that is not granted any more (as far as the app knows) is asked of sooner: the answer takes it off.
+        let waits = wants && installed || inner.getting.is_some() || !word.allowed && installed;
+        let looks = (self.parts.automatic && word.allowed || installed) && since >= LOOK_AGAIN;
+        inner.ask_now && since >= Duration::from_secs(1) || waits && since >= ASK_AGAIN || looks
     }
 
     /// Why what is installed may not run now.
@@ -664,6 +742,25 @@ impl Manager {
         }
     }
 
+    /// Ends it and takes it off this computer: what is kept says nothing is installed, then its files go.
+    fn take_off(&self, inner: &mut Inner) {
+        inner.wanted = false;
+        self.leave_off(inner);
+        self.stop(inner);
+        let before = inner.state.clone();
+        if let Some(installed) = inner.state.installed.take() {
+            if inner.store.keep(&inner.state).is_ok() {
+                inner.memory = Memory::default();
+                inner.not = None;
+                // (its files may be in use a moment longer: what is left is none at the next start)
+                let _ = inner.store.remove(&installed.package_digest);
+            } else {
+                inner.state = before;
+                inner.install_failed = Some(tr("It could not be taken off this computer.").into());
+            }
+        }
+    }
+
     fn act(&self, command: Command) {
         match command {
             Command::Stop => self.door.keep(For::Nobody),
@@ -695,21 +792,8 @@ impl Manager {
             }
             Command::Uninstall => {
                 let mut inner = self.lock();
-                inner.wanted = false;
-                self.leave_off(&mut inner);
-                self.stop(&mut inner);
-                let before = inner.state.clone();
-                if let Some(installed) = inner.state.installed.take() {
-                    if inner.store.keep(&inner.state).is_ok() {
-                        inner.memory = Memory::default();
-                        (inner.not, inner.ask_now) = (None, true);
-                        // (its files may be in use a moment longer: what is left is none at the next start)
-                        let _ = inner.store.remove(&installed.package_digest);
-                    } else {
-                        inner.state = before;
-                        inner.install_failed = Some(tr("It could not be taken off this computer.").into());
-                    }
-                }
+                self.take_off(&mut inner);
+                inner.ask_now = true;
             }
             Command::Pause | Command::Resume | Command::AllowScreenRecording | Command::Permission { .. } | Command::Answer { .. } => {}
         }
@@ -756,13 +840,13 @@ struct Hears {
 
 impl app::Hears for Hears {
     fn said(&self, said: Said) {
-        *self.said.lock().unwrap_or_else(|e| e.into_inner()) = said;
+        *self.said.locked() = said;
     }
     /// (The next look finds it.)
     fn over(&self) {}
     fn stuck(&self) {
         let Some(inner) = self.inner.upgrade() else { return };
-        let mut inner = inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = inner.locked();
         if let Some(now) = inner.running.as_mut().filter(|now| now.id == self.id) {
             now.program.end();
         }

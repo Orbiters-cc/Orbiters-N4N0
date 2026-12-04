@@ -32,6 +32,7 @@
 //! the effects shared; whoever takes something away changes the state first and then passes the gate alone
 //! ([`Core::barrier`]), so that what they clean up next has nothing added to it.
 
+use orbiters_core::locks::*;
 use super::consent::{told, Approval, Said};
 use super::games::{self, Game};
 use super::*;
@@ -225,7 +226,7 @@ impl Core {
             // word taken back would keep what it took back.
             return if ctl.identity_epoch() == ticket.epoch { Ok(Judged { found: Found::Nothing, demand: None }) } else { Err(Refusal::NotAuthorised) };
         }
-        if !self.inner.lock().unwrap().sessions.contains(&ticket.session) {
+        if !self.inner.locked().sessions.contains(&ticket.session) {
             return Err(Refusal::SessionOver);
         }
         if what.ends() {
@@ -235,7 +236,7 @@ impl Core {
             return Ok(Judged { found: self.ending(ctl, ticket, what)?, demand: None });
         }
         let allowed = {
-            let inner = self.inner.lock().unwrap();
+            let inner = self.inner.locked();
             inner.epoch == ticket.epoch && inner.grant.allowed(Instant::now())
         };
         if !allowed || ctl.identity_epoch() != ticket.epoch || !ctl.with_settings(|s| s.experimental.vrchat_bridge) {
@@ -254,7 +255,7 @@ impl Core {
             What::StopCapture { capture } => Found::Recording(self.resolve_capture(ctl, ticket, capture, |c| c.serial)?),
             What::CloseGame { game } => Found::Launch(self.resolve_game(ctl, ticket, game, |g| g.launch)?.ok_or(Refusal::NotHere)?),
             What::AbandonStart { lease } => {
-                let inner = self.inner.lock().unwrap();
+                let inner = self.inner.locked();
                 Found::Lease(inner.leases.iter().find(|l| l.handle == **lease && l.session == ticket.session && l.epoch == ticket.epoch).map(|l| l.token).ok_or(Refusal::NotYours)?)
             }
             What::ReleaseGame { game } => {
@@ -293,14 +294,14 @@ impl Core {
                 plain(Found::Destination(self.may_start(ctl, ticket, start)?))
             }
             What::Resume { profile } => {
-                let started = self.receipts.lock().unwrap().started(member, ticket.epoch, *profile).ok_or(Refusal::NotYours)?;
+                let started = self.receipts.locked().started(member, ticket.epoch, *profile).ok_or(Refusal::NotYours)?;
                 self.may_resume(ctl, &started)?;
                 plain(Found::Started(started))
             }
             What::Lend { game } => {
                 let live = self.live(ctl, ticket, game)?;
                 self.may_record(ctl, &live, None)?;
-                if self.inner.lock().unwrap().loan.as_ref().is_some_and(|l| ctl.loan_is(l.id)) {
+                if self.inner.locked().loan.as_ref().is_some_and(|l| ctl.loan_is(l.id)) {
                     return Err(Refusal::Lent);
                 }
                 plain(Found::Game(live))
@@ -313,13 +314,13 @@ impl Core {
             }
             What::GoOn { serial } => {
                 let game = {
-                    let inner = self.inner.lock().unwrap();
+                    let inner = self.inner.locked();
                     let capture = inner.captures.iter().find(|c| *serial > 0 && c.serial == *serial && c.session == ticket.session && c.epoch == ticket.epoch && !c.left);
                     capture.and_then(|c| c.game.clone()).ok_or(Refusal::NotYours)?
                 };
                 let live = self.live(ctl, ticket, &game)?;
                 self.may_record(ctl, &live, Some(*serial))?;
-                let loan = self.inner.lock().unwrap().loan.as_ref().filter(|l| l.serial == Some(*serial)).map(|l| l.id);
+                let loan = self.inner.locked().loan.as_ref().filter(|l| l.serial == Some(*serial)).map(|l| l.id);
                 Self::routed(ctl, &live, loan)?;
                 plain(Found::Game(live))
             }
@@ -388,7 +389,7 @@ impl Core {
             What::SendLabel { world } => {
                 self.labelled(member, world)?;
                 // Asked for a while ago: the permission is looked for again, whatever was then.
-                if !self.book.lock().unwrap().shown(Some(member)).allowed.contains(&Class::Labels) {
+                if !self.book.locked().shown(Some(member)).allowed.contains(&Class::Labels) {
                     return Err(Refusal::NeedsPermission(Class::Labels));
                 }
                 plain(Found::Nothing)
@@ -408,7 +409,7 @@ impl Core {
                     paths.iter().map(|p| self.library.hash_of(p).ok_or(Refusal::NotYours)).collect::<Result<_, _>>()?
                 };
                 let (class, about) = if capture {
-                    let record = self.receipts.lock().unwrap().of(member).into_iter().find(|p| p.dir() == paths[0]);
+                    let record = self.receipts.locked().of(member).into_iter().find(|p| p.dir() == paths[0]);
                     let picture = record.map(|r| picture_name(&r)).unwrap_or_else(|| told(&name));
                     (Class::Publish, tr!("share the 3D view of {world} on {environment} for everyone, in place of the world's view there now", world = picture, environment = environment))
                 } else {
@@ -429,7 +430,7 @@ impl Core {
         let ctl = self.ctl()?;
         let Some(Demand { class, key, about, items }) = self.judged(&ctl, ticket, what)?.demand else { return Ok(None) };
         let member = Self::member(&ctl, ticket.epoch)?;
-        let said = self.book.lock().unwrap().ask(&member, ticket.session, ticket.epoch, class, &key, &about, &items);
+        let said = self.book.locked().ask(&member, ticket.session, ticket.epoch, class, &key, &about, &items);
         if said == Said::Asked(true) {
             ctl.notify(NoticeKind::Info, tr!("An agent asks you: {what}", what = about));
         }
@@ -457,7 +458,7 @@ impl Core {
         let Judged { found, demand } = self.judged(&ctl, ticket, what)?;
         if let Some(Demand { class, key, .. }) = demand {
             let member = Self::member(&ctl, ticket.epoch)?;
-            let holds = approval.is_some_and(|a| self.book.lock().unwrap().holds(a, &member, ticket.session, ticket.epoch, class, &key));
+            let holds = approval.is_some_and(|a| self.book.locked().holds(a, &member, ticket.session, ticket.epoch, class, &key));
             if !holds {
                 return Err(Refusal::NeedsPermission(class));
             }
@@ -487,7 +488,7 @@ impl Core {
         let handoff = Handoff::new(move || {
             let judged = me.upgrade().ok_or(Refusal::Closing).and_then(|core| judge(&core));
             judged.map(drop).map_err(|refusal| {
-                *said.lock().unwrap() = Some(refusal);
+                *said.locked() = Some(refusal);
                 super::super::paced_publish::over()
             })
         })
@@ -506,7 +507,7 @@ impl Core {
     /// What `approval` was for is over, as `outcome` says.
     pub(super) fn over(&self, approval: Option<&Approval>, outcome: Outcome) {
         if let Some(approval) = approval {
-            self.book.lock().unwrap().over(approval, outcome);
+            self.book.locked().over(approval, outcome);
             self.show_consent();
         }
     }
@@ -521,7 +522,7 @@ impl Core {
 
     /// Runs `with` on the game `handle` names, when it was issued for `ticket`.
     pub(super) fn resolve_game<R>(&self, ctl: &Controller, ticket: Ticket, handle: &GameHandle, with: impl FnOnce(&mut Game) -> R) -> Result<R, Refusal> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.locked();
         if !inner.sessions.contains(&ticket.session) {
             return Err(Refusal::SessionOver);
         }
@@ -532,7 +533,7 @@ impl Core {
     }
 
     pub(super) fn resolve_capture<R>(&self, ctl: &Controller, ticket: Ticket, handle: &CaptureHandle, with: impl FnOnce(&Capture) -> R) -> Result<R, Refusal> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.locked();
         if !inner.sessions.contains(&ticket.session) {
             return Err(Refusal::SessionOver);
         }
@@ -550,7 +551,7 @@ impl Core {
         if Self::member(ctl, ticket.epoch)? != member {
             return Err(Refusal::NotYours);
         }
-        let record = self.receipts.lock().unwrap().of(&member).into_iter().find(|p| p.dir() == dir).ok_or(Refusal::NotYours)?;
+        let record = self.receipts.locked().of(&member).into_iter().find(|p| p.dir() == dir).ok_or(Refusal::NotYours)?;
         match record.here() {
             Some(dir) => Ok((dir, record)),
             None => Err(Refusal::NotACapture),
@@ -565,7 +566,7 @@ impl Core {
             return Err(if media.is_empty() { Refusal::NotYours } else { Refusal::TooMany(SHARED_AT_ONCE) });
         }
         let chosen: Vec<(String, String, PathBuf, bool)> = {
-            let inner = self.inner.lock().unwrap();
+            let inner = self.inner.locked();
             let of = |h: &MediaHandle| inner.media.iter().find(|m| m.handle == *h && m.session == ticket.session && m.epoch == ticket.epoch);
             media.iter().map(|h| of(h).map(|m| (m.world.clone(), m.world_name.clone(), m.path.clone(), m.capture)).ok_or(Refusal::NotYours)).collect::<Result<_, _>>()?
         };
@@ -576,7 +577,7 @@ impl Core {
         }
         let paths: Vec<PathBuf> = chosen.into_iter().map(|(_, _, p, _)| p).collect();
         if step {
-            let own = |dir: &PathBuf| self.receipts.lock().unwrap().of(member).iter().any(|p| p.dir() == *dir && p.here().is_some());
+            let own = |dir: &PathBuf| self.receipts.locked().of(member).iter().any(|p| p.dir() == *dir && p.here().is_some());
             let still = self.library.is_projects_world(&world) && (!capture || paths.iter().all(own));
             return if still { Ok((world, name, paths, capture)) } else { Err(Refusal::NotYours) };
         }
@@ -595,7 +596,7 @@ impl Core {
             return None;
         }
         let found = self.library.world(ctl, world)?;
-        let own = self.receipts.lock().unwrap().of(member);
+        let own = self.receipts.locked().of(member);
         let of_own = |dir: &Path| own.iter().any(|p| p.dir() == dir && p.world.as_ref().is_some_and(|(w, _)| w.eq_ignore_ascii_case(world)) && p.here().is_some());
         let captures = found.sessions.iter().filter(|s| of_own(&s.dir)).map(|s| (s.dir.clone(), s.manifest.created_utc.clone(), s.reconstruction.as_ref().map(|r| r.gaussians as u64))).collect();
         Some(Offered { name: found.name.clone(), captures, pictures: found.shots.iter().map(|s| s.path.clone()).collect() })
@@ -611,7 +612,7 @@ impl Core {
 
     /// Whether `world` (as labels name it) is one of those one of the add-on's games was seen in.
     pub(super) fn labelled(&self, member: &str, world: &str) -> Result<(), Refusal> {
-        if !is_world_id(world) || world != world.to_ascii_lowercase() || !self.receipts.lock().unwrap().been(member, world) {
+        if !is_world_id(world) || world != world.to_ascii_lowercase() || !self.receipts.locked().been(member, world) {
             return Err(Refusal::NotOffered);
         }
         Ok(())
@@ -624,7 +625,7 @@ impl Core {
         self.resolve_game(ctl, ticket, game, |g| g.look_again())?;
         self.look(ctl, Some(game));
         let eyes = self.eyes.clone();
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.locked();
         if !inner.sessions.contains(&ticket.session) {
             return Err(Refusal::SessionOver);
         }
@@ -708,7 +709,7 @@ impl Core {
         }
         let eyes = self.eyes.as_ref();
         let here = |g: &Game| g.profile() == profile && std::mem::discriminant(&g.seat) == std::mem::discriminant(&start.seat);
-        if self.inner.lock().unwrap().games.iter().any(|g| here(g) && (g.still(eyes) || g.is_starting() || g.session != ticket.session)) {
+        if self.inner.locked().games.iter().any(|g| here(g) && (g.still(eyes) || g.is_starting() || g.session != ticket.session)) {
             return Err(Refusal::StartUnderWay);
         }
         self.room(ctl, None)?;
@@ -732,7 +733,7 @@ impl Core {
         let eyes = self.eyes.as_ref();
         let limit = Self::limits(ctl).sessions;
         let left: Vec<u32> = ctl.sides.roster().into_iter().filter(|r| r.driver == Driver::Left).map(|r| r.pid).filter(|p| eyes.identity(*p) != orbiters_booster::vrchat::Identity::Gone).collect();
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.locked();
         inner.spawned.retain(|(pid, born)| eyes.identity(*pid) == orbiters_booster::vrchat::Identity::Running(*born));
         let of_games = inner.games.iter().filter(|g| g.still(eyes)).filter_map(|g| g.pid);
         let mut pids: Vec<u32> = inner.spawned.iter().map(|(pid, _)| *pid).chain(left).chain(of_games).filter(|p| Some(*p) != but).collect();
@@ -747,7 +748,7 @@ impl Core {
 
     /// Where a start goes: its launch link (`None`: home).
     fn destination(&self, ticket: Ticket, start: &Start) -> Result<Option<String>, Refusal> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.locked();
         match &start.to {
             // On the app's own account nothing would tell its VRChat from the person's.
             To::Home => matches!(start.seat, Seat::Beside { .. }).then_some(None).ok_or(Refusal::NotYours),
@@ -775,7 +776,7 @@ impl Core {
     fn may_resume(&self, ctl: &Shared, started: &receipts::Started) -> Result<(), Refusal> {
         seat_here(ctl.launcher_machine_now().as_mac().is_some(), Seat::Beside { profile: started.profile, vr: false })?;
         // Held by a session there is, or marked already: not one that was left.
-        let held = self.inner.lock().unwrap().games.iter().any(|g| g.profile() == started.profile && matches!(g.seat, Seat::Beside { .. }) && g.gone.is_none());
+        let held = self.inner.locked().games.iter().any(|g| g.profile() == started.profile && matches!(g.seat, Seat::Beside { .. }) && g.gone.is_none());
         if held || ctl.sides.marks().iter().any(|m| m.profile == started.profile) {
             return Err(Refusal::StartUnderWay);
         }
@@ -800,7 +801,7 @@ impl Core {
         }
         let made = orbiters_core::reconstruction::read_report(dir).is_some();
         let stats = orbiters_core::bundle::read_manifest(dir).map(|m| m.stats).ok();
-        let failed = ctl.reconstruction_failures.lock().unwrap().contains_key(dir);
+        let failed = ctl.reconstruction_failures.locked().contains_key(dir);
         let nothing_to_publish = failed || stats.is_some_and(|s| s.frames > 0 && s.keyframes == 0);
         if !everything && !made {
             return Err(Refusal::NotMade);

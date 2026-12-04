@@ -113,7 +113,7 @@ fn why_said(why: &Why) -> String {
         Why::Protocol => tr("This version does not fit this Orbiters - N4N0. A newer one of either may.").into(),
         Why::Over => tr("What allows this version is over, and Orbiters gave nothing newer yet.").into(),
         Why::Clock => tr("This computer's clock is wrong: it is before a time already seen.").into(),
-        Why::Files => tr("Its files are not the ones that were checked. Take it off this computer, then install it again.").into(),
+        Why::Files => tr("Its files are not the ones that were checked: install it again, and they are fetched and checked anew.").into(),
         Why::Ends { said } => tr!("It does not stay running: {reason}", reason = said),
     }
 }

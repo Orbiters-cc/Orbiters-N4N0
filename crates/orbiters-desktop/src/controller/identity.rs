@@ -12,6 +12,7 @@
 //! [`Controller::install_account`], which asks it. The epoch is kept in a file, so that one given before a restart is
 //! never given to another member after it (a window left open stamps what it sends with the epoch it saw).
 
+use orbiters_core::locks::*;
 use super::Controller;
 use orbiters_core::account::{Account, Api, Server};
 use serde::{Deserialize, Serialize};
@@ -185,7 +186,7 @@ impl Controller {
     /// ([`Identity::key`]).
     pub(super) fn member_key_of(&self, epoch: u64) -> Option<String> {
         self.member_of(epoch)?;
-        let rt = self.account_runtime.lock().unwrap();
+        let rt = self.account_runtime.locked();
         rt.epochs.identity.key().filter(|_| rt.epochs.epoch() == epoch)
     }
 

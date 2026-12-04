@@ -219,6 +219,54 @@ impl Here {
     }
 }
 
+/// Why the package a good answer names was not offered to this app ([`Here::refused`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// Not signed by a key this app believes, or changed since it was signed (or not a manifest at all).
+    Signature,
+    /// Of the other environment.
+    Environment,
+    /// For another kind of computer.
+    Platform,
+    /// For another protocol than this app's.
+    Protocol,
+    /// Not newer than the one this computer already had.
+    Downgrade,
+    /// Not allowed by the policy now (not in its list, revoked, under its least version, disabled, over).
+    NotAllowed,
+}
+
+impl Here {
+    /// Why the package `body` (a 200 answer's body, after [`step`] took it) names was not offered: `None` where it names none, where
+    /// its policy was not taken, or where the package is offered or is the one installed. Only says; decides nothing.
+    pub fn refused(&self, state: &State, memory: &Memory, body: &serde_json::Value, now: i64) -> Option<Refused> {
+        let signed = body.get("manifest")?.as_str()?;
+        // An answer whose policy was not taken says nothing of its package.
+        memory.good?;
+        let Some(opened) = STANDARD.decode(signed).ok().and_then(|bytes| open_manifest(&bytes, &self.keys)) else { return Some(Refused::Signature) };
+        if memory.pending.as_ref().is_some_and(|p| p.package_digest == opened.digest) || state.installed.as_ref().is_some_and(|i| i.package_digest == opened.digest) {
+            return None;
+        }
+        let m = &opened.value;
+        if m.environment != self.environment {
+            return Some(Refused::Environment);
+        }
+        if m.platform != self.platform {
+            return Some(Refused::Platform);
+        }
+        if !(m.host_protocol.min..=m.host_protocol.max).contains(&self.protocol) {
+            return Some(Refused::Protocol);
+        }
+        let found = Found { digest: opened.digest, manifest: opened.value };
+        let newer = state.highest.as_ref().is_none_or(|high| version(&found.manifest.version) > version(&high.version) && found.manifest.sequence > high.sequence);
+        let again = state.installed.is_none() && state.highest.as_ref().is_some_and(|h| h.package_digest == found.digest);
+        if !(newer || again) {
+            return Some(Refused::Downgrade);
+        }
+        (!self.permitted(state, &found, clock_of(state, now))).then_some(Refused::NotAllowed)
+    }
+}
+
 /// The time it is; `None` while the clock is before a time already seen.
 pub fn clock_of(state: &State, now: i64) -> Option<i64> {
     (now >= state.seen - CLOCK_TOLERANCE_MS).then(|| now.max(state.seen))

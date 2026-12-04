@@ -627,7 +627,7 @@ impl super::Controller {
         let (Some(_), stamp) = self.account_api_for() else { return false };
         let Some((world, action @ Action::Set(_))) = menu_action(&ask) else { return false };
         {
-            let mut rt = self.world_feedback.lock().unwrap();
+            let mut rt = self.world_feedback.locked();
             rt.set_stamp(stamp);
             let world = world.to_ascii_lowercase();
             rt.menu_errors.remove(&world);
@@ -642,7 +642,7 @@ impl super::Controller {
     /// person's stay, whatever they are.
     pub(super) fn keep_labels_from(self: &Shared, keep: &dyn Fn(u64, u64) -> bool) {
         {
-            let mut rt = self.world_feedback.lock().unwrap();
+            let mut rt = self.world_feedback.locked();
             if !rt.queue.keep_from(|o| keep(o.session, o.epoch)) {
                 return;
             }
@@ -661,14 +661,14 @@ impl super::Controller {
             orbiters_core::handoff::Handoff::new(move || {
                 let leave = ctl.upgrade().map_or(Err(super::paced_publish::May::Drop), |ctl| ctl.addon_label_leave(from, &world));
                 leave.map(drop).map_err(|may| {
-                    *not.lock().unwrap() = Some(may);
+                    *not.locked() = Some(may);
                     super::paced_publish::over()
                 })
             })
             .with_wire(self.addon_wire())
         };
         let result = perform(call, Some(handoff), api);
-        let not = not.lock().unwrap().take();
+        let not = not.locked().take();
         let Some(not) = not else {
             if matches!(result, Ok(_) | Err(Failure::Refused { .. })) {
                 self.addon_labels_went(asks, if result.is_ok() { crate::addon::shown::Outcome::Done } else { crate::addon::shown::Outcome::Failed });
@@ -676,7 +676,7 @@ impl super::Controller {
             return Some(result);
         };
         let dropped = {
-            let mut rt = self.world_feedback.lock().unwrap();
+            let mut rt = self.world_feedback.locked();
             let mut dropped = Vec::new();
             if let Some(i) = rt.queue.items.iter().position(|p| p.op == *op) {
                 match not {

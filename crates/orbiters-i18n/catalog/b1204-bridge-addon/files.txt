@@ -1,0 +1,2 @@
+# Batch 1204 (b1204/bridge-loader): the add-on added and taken off with the grant, and why an offer is refused. Its texts are in files
+# other areas cover (addon/manager.rs, pages/experimental*): this area holds only their translations.

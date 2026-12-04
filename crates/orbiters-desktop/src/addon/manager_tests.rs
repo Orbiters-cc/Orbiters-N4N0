@@ -331,6 +331,7 @@ struct Bench {
     time: Arc<Time>,
     key: Ed25519KeyPair,
     manager: Arc<Manager>,
+    automatic: bool,
 }
 
 const IN: Authority = Authority { revision: 1, withdrawn: 0, epoch: Some(1), allowed: true, asked: true, enabled: true, paused: false };
@@ -341,7 +342,16 @@ impl Bench {
         Self::with(word, true)
     }
 
+    /// As the app has it: installed and updated by itself where it is granted.
+    fn automatic(word: Authority) -> Self {
+        Self::of(word, true, true)
+    }
+
     fn with(word: Authority, believes: bool) -> Self {
+        Self::of(word, believes, false)
+    }
+
+    fn of(word: Authority, believes: bool, automatic: bool) -> Self {
         let dir = std::env::temp_dir().join(format!("orbiters-addon-manager-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let (api, serving) = serve();
@@ -354,11 +364,11 @@ impl Bench {
         });
         let (addon, agent, time) = (Arc::new(StandIn::default()), Arc::new(Agent::default()), Arc::new(Time(AtomicU64::new(NOW as u64), AtomicU64::new(5_000_000))));
         let key = pair(7);
-        let manager = Self::manager(&dir, &app, &addon, &agent, &time, believes.then(|| public(&key)));
-        Self { dir, app, serving, addon, agent, time, key, manager }
+        let manager = Self::manager(&dir, &app, &addon, &agent, &time, believes.then(|| public(&key)), automatic);
+        Self { dir, app, serving, addon, agent, time, key, manager, automatic }
     }
 
-    fn manager(dir: &std::path::Path, app: &Arc<TheApp>, addon: &Arc<StandIn>, agent: &Arc<Agent>, time: &Arc<Time>, key: Option<String>) -> Arc<Manager> {
+    fn manager(dir: &std::path::Path, app: &Arc<TheApp>, addon: &Arc<StandIn>, agent: &Arc<Agent>, time: &Arc<Time>, key: Option<String>, automatic: bool) -> Arc<Manager> {
         let root = dir.join("add-on");
         Manager::new(Parts {
             app: app.clone(),
@@ -367,6 +377,7 @@ impl Bench {
             keys: Arc::new(move |_| Keys::of(&key.iter().map(String::as_str).collect::<Vec<_>>())),
             store: Arc::new(move |environment| Store::at(root.join(format!("{environment:?}")))),
             platform: Some(Platform::WindowsX64),
+            automatic,
             keys_file: dir.join("vrchat-bridge.dat"),
             clients: Registrations::new(vec![agent.clone()], Box::new(|_, _| {})),
         })
@@ -375,7 +386,7 @@ impl Bench {
     /// The app again, on what is kept.
     fn again(&mut self) {
         self.manager.shutdown();
-        self.manager = Self::manager(&self.dir, &self.app, &self.addon, &self.agent, &self.time, Some(public(&self.key)));
+        self.manager = Self::manager(&self.dir, &self.app, &self.addon, &self.agent, &self.time, Some(public(&self.key)), self.automatic);
     }
 
     fn status(&self) -> Status {
@@ -686,8 +697,7 @@ fn called_off_and_asked_for_again_it_is_installed() {
 #[test]
 fn what_may_not_run_any_more_ends() {
     type Does = fn(&Bench, &Package);
-    let cases: [(&str, Does, Why); 5] = [
-        ("not for this account", |b, _| b.serving.says(403), Why::NotAnswered),
+    let cases: [(&str, Does, Why); 4] = [
         ("disabled", |b, p| b.serving.offers(&policy(2, &[p], &b.key, |v| v["disabled"] = json!(true)), None), Why::NotAllowed),
         ("revoked", |b, p| b.serving.offers(&policy(2, &[], &b.key, |v| v["revoked"] = json!([p.digest])), None), Why::NotAllowed),
         ("under the least version", |b, p| b.serving.offers(&policy(2, &[p], &b.key, |v| v["minimumVersions"] = json!({ "windows-x64": "2.0.0" })), None), Why::NotAllowed),
@@ -943,13 +953,14 @@ fn an_agent_added_before_still_finds_its_address_until_it_is_turned_off() {
     assert!(b.file().exists(), "the keys stay for when it is there again");
 }
 
-/// Installed, and it does not run: a client is told that, and not that there is none.
+/// Installed, and it does not run (its policy disabled it; a no of the route would take it off): a client is told that, and not that
+/// there is none.
 #[test]
 fn a_client_is_told_when_it_is_installed_and_does_not_run() {
     let b = Bench::new(IN);
-    b.installed("1.2.0", 4);
+    let package = b.installed("1.2.0", 4);
     let (port, token) = (b.manager.door.port().unwrap(), b.status().token.unwrap());
-    b.serving.says(403);
+    b.serving.offers(&policy(2, &[&package], &b.key, |v| v["disabled"] = json!(true)), None);
     b.ask_again();
     b.until("ended", |s| b.addon.running() == 0 && s.address.is_none());
     assert_eq!(b.manager.door.port(), Some(port), "the same address");
@@ -1024,4 +1035,95 @@ fn a_sleep_asks_again_before_anything_goes_on() {
     b.serving.says(503);
     b.manager.lock().looked = Instant::now() - Duration::from_secs(60);
     b.until("asleep since", |_| b.addon.running() == 0);
+}
+
+/// Granted to the account, it is added to the installation by itself: fetched, checked, installed and started with no press; an update
+/// takes its place the same way, and never a lower one.
+#[test]
+fn granted_it_is_added_and_updated_by_itself() {
+    let b = Bench::automatic(IN);
+    let first = b.package("1.2.0", 4);
+    b.serving.offers(&b.policy(1, &[&first]), Some(&first));
+    let shown = b.until("running", |s| matches!(&s.part, Part::Installed { run: Run::Running, .. }) && s.listening && s.token.is_some());
+    assert_eq!(shown.part, Part::Installed { version: "1.2.0".into(), run: Run::Running, update: None });
+    assert_eq!(b.addon.started.lock().unwrap().as_slice(), [first.files[0].clone()]);
+    assert_eq!(mcp(&shown, "tools/call", json!({ "name": "x", "arguments": {} })).1["result"]["structuredContent"]["called"], "x");
+    let newer = b.package("1.3.0", 5);
+    b.serving.offers(&b.policy(2, &[&first, &newer]), Some(&newer));
+    b.ask_again();
+    b.until("updated", |s| s.part == Part::Installed { version: "1.3.0".into(), run: Run::Running, update: None } && b.addon.running() == 1);
+    assert_eq!(b.addon.started.lock().unwrap().last(), Some(&newer.files[0]));
+    let lower = b.package("1.2.5", 6);
+    b.serving.offers(&b.policy(3, &[&newer, &lower]), Some(&lower));
+    b.ask_again();
+    b.looks();
+    assert_eq!(b.status().part, Part::Installed { version: "1.3.0".into(), run: Run::Running, update: None });
+    assert_eq!(b.addon.started.lock().unwrap().last(), Some(&newer.files[0]), "never a lower one");
+}
+
+/// Not granted to the account (as the app knows it), nothing is asked or fetched, whatever a server would offer.
+#[test]
+fn not_granted_nothing_is_asked_or_fetched() {
+    let b = Bench::automatic(Authority { allowed: false, ..IN });
+    let package = b.package("1.2.0", 4);
+    b.serving.offers(&b.policy(1, &[&package]), Some(&package));
+    b.looks();
+    assert_eq!((b.serving.manifests(), b.serving.fetched(), b.addon.running()), (0, 0, 0));
+    assert_eq!(b.status().part, Part::None);
+}
+
+/// Withdrawn (the feature taken back, the release called off: the route's one answer, a no), it ends and is taken off this computer,
+/// whether the app still believed it granted or had heard the grant was gone.
+#[test]
+fn withdrawn_it_is_taken_off_this_computer() {
+    for (what, status, granted) in [("the route says no", 404, true), ("not for this account", 403, true), ("the grant gone first", 404, false)] {
+        let b = Bench::automatic(IN);
+        let package = b.package("1.2.0", 4);
+        b.serving.offers(&b.policy(1, &[&package]), Some(&package));
+        b.until("running", |s| matches!(&s.part, Part::Installed { run: Run::Running, .. }));
+        assert!(b.kept(&package).exists());
+        if !granted {
+            b.word(|w| w.allowed = false);
+            b.until("ended", |_| b.addon.running() == 0);
+        }
+        b.serving.says(status);
+        b.ask_again();
+        b.until(what, |s| s.part == Part::None && s.address.is_none() && b.addon.running() == 0);
+        b.until("its files are gone", |_| {
+            let _ = b.manager.lock().store.remove(&package.digest);
+            !b.kept(&package).exists()
+        });
+        // And it stays off: nothing comes back by itself while the answer is no.
+        b.looks();
+        assert_eq!((b.status().part, b.addon.started.lock().unwrap().len()), (Part::None, 1), "{what}");
+        // Granted again later, it comes back.
+        b.word(|w| w.allowed = true);
+        b.serving.offers(&b.policy(2, &[&package]), Some(&package));
+        b.ask_again();
+        b.until("back", |s| matches!(&s.part, Part::Installed { run: Run::Running, .. }));
+    }
+}
+
+/// What is offered and not taken is said, with why, and nothing of it is fetched or started: a package not signed by the key the app
+/// believes, then (once one runs) a lower one.
+#[test]
+fn what_is_refused_is_said() {
+    let b = Bench::automatic(IN);
+    let stranger = package("1.2.0", 4, &pair(9), |_| {});
+    b.serving.offers(&b.policy(1, &[&stranger]), Some(&stranger));
+    let shown = b.until("said", |s| s.install_failed.is_some());
+    assert!(shown.install_failed.unwrap().contains("not signed"));
+    b.looks();
+    assert_eq!((b.serving.fetched(), b.addon.started.lock().unwrap().len()), (0, 0));
+    // A good one next: the refusal is no longer said, and it is installed.
+    let good = b.package("1.2.0", 4);
+    b.serving.offers(&b.policy(2, &[&good]), Some(&good));
+    b.ask_again();
+    b.until("installed", |s| matches!(&s.part, Part::Installed { run: Run::Running, .. }) && s.install_failed.is_none());
+    let lower = b.package("1.1.0", 5);
+    b.serving.offers(&b.policy(3, &[&good, &lower]), Some(&lower));
+    b.ask_again();
+    let shown = b.until("the lower one said", |s| s.install_failed.is_some());
+    assert!(shown.install_failed.as_deref().unwrap().contains("not newer"), "{shown:?}");
+    assert_eq!(shown.part, Part::Installed { version: "1.2.0".into(), run: Run::Running, update: None });
 }

@@ -45,6 +45,9 @@ impl Ends for Child {
     }
 }
 
+/// The variable that gives a sandboxed service's folder to its add-on.
+pub const SANDBOX_ROOT: &str = "ORBITERS_SANDBOX_ROOT";
+
 /// Starts `program`, its folder its own. Its standard input and output are the two pipes: made for it, inherited by it alone, named
 /// nowhere, and closed here but for this end.
 pub fn start(program: &Path, folder: &Path) -> std::io::Result<Running> {
@@ -53,6 +56,11 @@ pub fn start(program: &Path, folder: &Path) -> std::io::Result<Running> {
     let (from, its_out) = std::io::pipe()?;
     let mut command = Command::new(program);
     command.current_dir(folder).stdin(its_in).stdout(its_out).stderr(Stdio::null());
+    // A sandboxed service's add-on keeps its own files in the sandbox too (its journal, its maps): `ORBITERS_SANDBOX_ROOT`, the
+    // folder whose `config`, `local`, `cache` and `documents` are this app's (`link_smoke::sandbox`).
+    if let Some(root) = crate::children::sandboxed_service() {
+        command.env(SANDBOX_ROOT, root);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;

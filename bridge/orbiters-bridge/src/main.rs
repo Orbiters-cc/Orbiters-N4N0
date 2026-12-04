@@ -63,9 +63,21 @@ mod words;
 fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
     prepare();
+    sandboxed()?;
     orbiters_core::panic_log::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     service::run(&args)
+}
+
+/// Started by a sandboxed app (`--hidden --sandbox <folder>`, a developer's test), this program and its helpers keep their files in
+/// that folder too: its `config`, `local`, `cache` and `documents`, as the app's own (`ORBITERS_SANDBOX_ROOT`).
+fn sandboxed() -> anyhow::Result<()> {
+    let Some(root) = std::env::var_os("ORBITERS_SANDBOX_ROOT").filter(|r| !r.is_empty()).map(std::path::PathBuf::from) else { return Ok(()) };
+    let roots = orbiters_core::paths::Roots { config: root.join("config"), local_data: root.join("local"), cache: root.join("cache"), documents: root.join("documents") };
+    for dir in [&roots.config, &roots.local_data, &roots.cache, &roots.documents] {
+        std::fs::create_dir_all(dir)?;
+    }
+    orbiters_core::paths::set_roots(roots)
 }
 
 /// Only Windows' own libraries are looked for from here on, and the process's multithreaded COM apartment is held until it ends

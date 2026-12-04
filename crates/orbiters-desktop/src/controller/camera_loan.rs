@@ -2,6 +2,7 @@
 //! the person's: whose process, log, OSC and camera the app follows meanwhile.
 
 
+use orbiters_core::locks::*;
 use super::Controller;
 use crate::roster::SideMark;
 use orbiters_core::osc::Latest;
@@ -90,19 +91,19 @@ impl Controller {
     /// loan's number; `None` while it is lent already. It ends by itself after `lasts`.
     pub(super) fn lend_camera(&self, mark: &SideMark, values: Latest, camera: Option<bool>, lasts: Duration) -> Option<u64> {
         // One lend or give-back at a time, whole: two threads never interleave their steps (CTL2-5).
-        let _one = self.lend_gate.lock().unwrap_or_else(|e| e.into_inner());
-        if self.camera_loan.lock().unwrap().is_some() || !self.sides.lend(Some(&mark.session)) {
+        let _one = self.lend_gate.locked();
+        if self.camera_loan.locked().is_some() || !self.sides.lend(Some(&mark.session)) {
             return None;
         }
         let id = self.camera_loans.fetch_add(1, Ordering::Relaxed) + 1;
-        *self.camera_loan.lock().unwrap() = Some(Loan { id, ends: Instant::now() + lasts });
+        *self.camera_loan.locked() = Some(Loan { id, ends: Instant::now() + lasts });
         self.route_camera(Some(mark), Some(values), camera);
         Some(id)
     }
 
     /// Whether loan `id` is the one there is, and in its time (looked at or not since).
     pub(super) fn loan_is(&self, id: u64) -> bool {
-        self.camera_loan.lock().unwrap().is_some_and(|l| l.id == id && l.ends > Instant::now())
+        self.camera_loan.locked().is_some_and(|l| l.id == id && l.ends > Instant::now())
     }
 
     /// Ends loan `id`, that one only: the app follows the person's VRChat again. One ended already, and another made since,
@@ -114,22 +115,22 @@ impl Controller {
     /// The person records, or chooses a VRChat: the camera is theirs at once, whoever it is lent to.
     pub(super) fn person_takes_camera(&self) {
         if self.end_loan(|_| true) {
-            eprintln!("the camera was lent, and the person takes it"); // i18n: not shown (diagnostics)
+            log_info!("the camera was lent, and the person takes it"); // i18n: not shown (diagnostics)
         }
     }
 
     /// A loan not given back in its time is over, whatever became of its holder.
     pub(super) fn end_lapsed_loan(&self) {
         if self.end_loan(|l| l.ends <= Instant::now()) {
-            eprintln!("the camera was lent and not given back in time: taken back"); // i18n: not shown (diagnostics)
+            log_info!("the camera was lent and not given back in time: taken back"); // i18n: not shown (diagnostics)
         }
     }
 
     fn end_loan(&self, ends: impl Fn(&Loan) -> bool) -> bool {
-        let _one = self.lend_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.lend_gate.locked();
         {
             // Compared and cleared inside the gate: never another's loan.
-            let mut loan = self.camera_loan.lock().unwrap();
+            let mut loan = self.camera_loan.locked();
             if !loan.as_ref().is_some_and(&ends) {
                 return false;
             }
@@ -146,7 +147,7 @@ impl Controller {
         let _ = self.with_osc(|o| o.lend(route));
         // Another VRChat's camera from here: an answer asked before the loan (or the give-back) is not this one's.
         self.camera_route_changed();
-        let mut osc = self.osc_values.lock().unwrap();
+        let mut osc = self.osc_values.locked();
         osc.camera_received = camera;
         osc.camera_command = None;
         osc.camera_commanded.clear();
@@ -163,10 +164,10 @@ impl Controller {
         self.update(|s| s.camera_open_said = camera);
         match to.and_then(|m| m.pid) {
             // What was just put in is this VRChat's: followed as it stands.
-            Some(pid) => *self.followed.lock().unwrap() = Some(pid),
+            Some(pid) => *self.followed.locked() = Some(pid),
             // Back to the VRChat the person's capture follows (theirs, or the one they chose), with its own camera state.
             None => {
-                *self.followed.lock().unwrap() = None;
+                *self.followed.locked() = None;
                 self.follow_target();
             }
         }

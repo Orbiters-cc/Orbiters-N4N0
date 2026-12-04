@@ -7,6 +7,7 @@
 //!   have of it can be looked at and taken away, never added. A port that moved, or keys the person had made anew, are the only
 //!   things told to the clients that have it.
 
+use orbiters_core::locks::*;
 use orbiters_addon::front_door::behind::{Behind, Who};
 use orbiters_addon::front_door::clients::{Change, Client, Registrations, Wanted};
 use orbiters_addon::front_door::keys::{Keys, FIRST_PORT};
@@ -66,7 +67,7 @@ impl Door {
     /// Open for `to`, or closed. What its clients have is put right when it moved or is there again.
     pub fn keep(&self, to: For) {
         let moved = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.locked();
             if inner.open.as_ref().map_or(For::Nobody, |o| o.to) == to {
                 return;
             }
@@ -95,7 +96,7 @@ impl Door {
     fn open(&self, inner: &mut Inner, to: For) -> Option<Wanted> {
         inner.tried = Some((Instant::now(), to));
         let loaded = {
-            let _one = self.making.lock().unwrap();
+            let _one = self.making.locked();
             // Keys are made for an add-on that answers, and for nothing else.
             if to == For::AddOn { Keys::load_or_create(&self.keys_file).map(Some) } else { Keys::load(&self.keys_file) }
         };
@@ -145,12 +146,12 @@ impl Door {
 
     /// What a client's entry should say. Where nothing answers, what was given before, and `None` where nothing ever was.
     fn wanted(&self) -> Option<Wanted> {
-        let open = self.inner.lock().unwrap().open.as_ref().map(|o| Self::wanted_of(&o.keys, true));
+        let open = self.inner.locked().open.as_ref().map(|o| Self::wanted_of(&o.keys, true));
         open.or_else(|| Keys::load(&self.keys_file).ok().flatten().map(|keys| Self::wanted_of(&keys, false)))
     }
 
     fn for_add_on(&self) -> bool {
-        self.inner.lock().unwrap().open.as_ref().is_some_and(|o| o.to == For::AddOn)
+        self.inner.locked().open.as_ref().is_some_and(|o| o.to == For::AddOn)
     }
 
     pub fn change(&self, client: Client, change: Change) {
@@ -179,12 +180,12 @@ impl Door {
         if !self.for_add_on() {
             return;
         }
-        let _one = self.making.lock().unwrap();
+        let _one = self.making.locked();
         let made = Keys::load(&self.keys_file).and_then(|keys| {
             let keys = Keys { token: Keys::new_token(), ..keys.unwrap_or(Keys { port: FIRST_PORT, token: String::new() }) };
             keys.save(&self.keys_file)
         });
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.locked();
         match made {
             // Closed: whoever was connected with the old one is gone. Opened again at the next look.
             Ok(()) => *inner = Inner::default(),
@@ -194,23 +195,23 @@ impl Door {
 
     /// Keys that are there and cannot be read are kept aside, and others made: never a way to make keys where there are none.
     pub fn reset(&self) {
-        let _one = self.making.lock().unwrap();
-        if !self.inner.lock().unwrap().keys_unreadable || Keys::load(&self.keys_file).is_ok() {
+        let _one = self.making.locked();
+        if !self.inner.locked().keys_unreadable || Keys::load(&self.keys_file).is_ok() {
             return;
         }
         match Keys::reset(&self.keys_file) {
             Ok((keys, _)) => {
-                *self.inner.lock().unwrap() = Inner::default();
+                *self.inner.locked() = Inner::default();
                 self.clients.repair(Self::wanted_of(&keys, false));
             }
-            Err(e) => self.inner.lock().unwrap().problem = Some(tr!("The bridge's keys could not be reset: {error}", error = e)),
+            Err(e) => self.inner.locked().problem = Some(tr!("The bridge's keys could not be reset: {error}", error = e)),
         }
     }
 
     /// Tells `status` what it shows of the door.
     pub fn status(&self, status: &mut Status) {
         {
-            let inner = self.inner.lock().unwrap();
+            let inner = self.inner.locked();
             status.listening = inner.open.is_some();
             status.keys_unreadable = inner.keys_unreadable;
             status.saved = self.keys_file.exists();

@@ -4,7 +4,7 @@
 use super::super::{section, Cx};
 use super::{clients, not_installed, run_said, row_shown, Row, State};
 use crate::addon::front_door::clients::{ClientStatus, Old, Registration};
-use crate::addon::shown::{Class, Command, Consent, Item, Outcome, Part, Paused, HOTKEY};
+use crate::addon::shown::{Class, Command, Consent, Item, Outcome, Part, Paused, Run, Why, HOTKEY};
 use egui::{pos2, vec2, Sense, Ui};
 use orbiters_core::settings::ExperimentalSettings;
 use orbiters_i18n::{mark, tr};
@@ -180,14 +180,18 @@ fn may_do(ui: &mut Ui, cx: &Cx, consent: &Consent, width: f32) {
     ui.add_space(6.0);
 }
 
-/// The program itself: which version, whether it runs, the newer one, and taking it off this computer.
+/// The program itself: which version, whether it runs, the newer one, and how it came and goes. Orbiters adds it to the installation
+/// of an account it is granted to, updates it and takes it off with the grant (`addon::manager`), so the person has nothing to install
+/// or take off: only files that are not the checked ones are taken off here, and come again by themselves.
 fn program(ui: &mut Ui, cx: &Cx) {
     let status = &cx.snap.bridge;
     let Part::Installed { version, run, update } = &status.part else { return };
     let newer = update.as_ref().map(|v| tr!("Version {version} is available.", version = v)).unwrap_or_default();
-    let said = format!("{} {} {newer}", tr!("Version {version}.", version = version), run_said(run));
-    widgets::field(ui, tr("Installed on this computer"), Some(said.trim_end()), 300.0, |ui| {
-        if Button::new(tr("Take it off this computer")).variant(Variant::Ghost).size(Size::Sm).show(ui).clicked() {
+    let said = format!("{} {} {newer}
+{}", tr!("Version {version}.", version = version), run_said(run), tr("Orbiters adds it to this installation for your account and keeps it up to date. It is taken off this computer if that ends."));
+    let spoilt = matches!(run, Run::Not { why: Why::Files });
+    widgets::field(ui, tr("Added by Orbiters"), Some(said.trim_end()), 300.0, |ui| {
+        if spoilt && Button::new(tr("Install it again")).icon(icons::ARROW_CLOCKWISE).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
             cx.ctl.bridge_command(Command::Uninstall);
         }
         if update.is_some() {

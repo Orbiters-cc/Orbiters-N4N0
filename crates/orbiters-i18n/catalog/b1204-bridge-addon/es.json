@@ -1,0 +1,12 @@
+{
+  "What Orbiters offered is not signed as Orbiters signs the add-on, or was changed since: it is not installed.": "Lo que ofreció Orbiters no está firmado como Orbiters firma el complemento, o se modificó después: no se instala.",
+  "What Orbiters offered is for its other environment: it is not installed.": "Lo que ofreció Orbiters es para su otro entorno: no se instala.",
+  "What Orbiters offered is not made for this kind of computer: it is not installed.": "Lo que ofreció Orbiters no está hecho para este tipo de ordenador: no se instala.",
+  "What Orbiters offered does not fit this Orbiters - N4N0: it is not installed. A newer one of either may.": "Lo que ofreció Orbiters no es compatible con este Orbiters - N4N0: no se instala. Quizá lo sea una versión más reciente de cualquiera de los dos.",
+  "What Orbiters offered is not newer than the one this computer already had: it is not installed.": "Lo que ofreció Orbiters no es más reciente que el que ya tenía este ordenador: no se instala.",
+  "What Orbiters offered is not allowed to run now: it is not installed.": "Lo que ofreció Orbiters no tiene permiso para funcionar ahora: no se instala.",
+  "Orbiters adds it to this installation for your account and keeps it up to date. It is taken off this computer if that ends.": "Orbiters lo añade a esta instalación para tu cuenta y lo mantiene actualizado. Se quita de este ordenador si eso termina.",
+  "Added by Orbiters": "Añadido por Orbiters",
+  "Install it again": "Volver a instalarlo",
+  "Its files are not the ones that were checked: install it again, and they are fetched and checked anew.": "Sus archivos no son los que se comprobaron: vuelve a instalarlo y se descargarán y comprobarán de nuevo."
+}

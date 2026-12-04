@@ -1,6 +1,7 @@
 //! One session of the add-on's: every request there is ([`Host`]), each refused here whatever the caller checked. One with an
 //! effect is done under a permit (`permit.rs`), by `outside.rs`; nothing here does one by itself.
 
+use orbiters_core::locks::*;
 use super::super::camera_loan::{AddonStart, CameraNotOpen, StartStep};
 use super::super::paced_publish::{Job, May};
 use super::super::through::{Leave, Sending, Through};
@@ -199,7 +200,7 @@ impl Session {
             let id = core.effect(ticket, &What::Lend { game: handle }, None, |permit| {
                 let Found::Game(live) = &permit.found else { return Err(Refusal::NotYours) };
                 let id = core.outside.lend(permit, ctl, &live.mark, values, camera, LOAN_LASTS).ok_or(Refusal::Lent)?;
-                core.inner.lock().unwrap().loan = Some(Loan { id, game: handle.clone(), followed: false, serial: None });
+                core.inner.locked().loan = Some(Loan { id, game: handle.clone(), followed: false, serial: None });
                 Ok(id)
             })?;
             Some(id)
@@ -211,7 +212,7 @@ impl Session {
         loop {
             let there = core.effect(ticket, &What::Record { game: handle, loan }, None, |permit| {
                 let there = Core::followed(ctl, &permit.found).is_ok();
-                if let Some(l) = core.inner.lock().unwrap().loan.as_mut().filter(|l| there && Some(l.id) == loan) {
+                if let Some(l) = core.inner.locked().loan.as_mut().filter(|l| there && Some(l.id) == loan) {
                     l.followed = true;
                 }
                 Ok(there)
@@ -246,12 +247,12 @@ impl Session {
                         Core::followed(&ctl, &permit.found)?;
                         let Found::Game(live) = &permit.found else { return Err(Refusal::NotYours) };
                         // Nothing is taken that could not be told from the person's afterwards.
-                        if !core.receipts.lock().unwrap().keeps() {
+                        if !core.receipts.locked().keeps() {
                             return Err(Refusal::RecordsUnkept);
                         }
                         let world = live.place.world_id.clone().map(|id| (id, live.place.world_name.clone().unwrap_or_default()));
                         let recording = uuid::Uuid::new_v4().simple().to_string();
-                        let mut inner = core.inner.lock().unwrap();
+                        let mut inner = core.inner.locked();
                         let new = Capture { handle: capture.clone(), session: ticket.session, epoch: ticket.epoch, member: member.clone(), serial, recording, game: Some(game.clone()), segments: Vec::new(), world, dirs: Vec::new(), left: false };
                         keep(&mut inner.captures, new);
                         if let Some(l) = inner.loan.as_mut().filter(|l| Some(l.id) == loan) {
@@ -276,7 +277,7 @@ impl Session {
         match started {
             Ok(_) => Ok(capture),
             Err(e) => {
-                self.core.inner.lock().unwrap().captures.retain(|c| c.handle != capture);
+                self.core.inner.locked().captures.retain(|c| c.handle != capture);
                 Err(match (why.borrow_mut().take(), loan) {
                     (Some(refusal), _) => refusal,
                     (None, Some(id)) if !ctl.loan_is(id) => Refusal::TakenByPerson,
@@ -290,7 +291,7 @@ impl Session {
     /// Forgets an earlier start of this session's on that seat, which ended: its logs.
     fn cleared(&self, ctl: &Shared, seat: Seat) -> Vec<PathBuf> {
         let here = |g: &Game| g.profile() == games::profile_of(seat) && std::mem::discriminant(&g.seat) == std::mem::discriminant(&seat);
-        let mut inner = self.core.inner.lock().unwrap();
+        let mut inner = self.core.inner.locked();
         let (gone, stay): (Vec<Game>, Vec<Game>) = std::mem::take(&mut inner.games).into_iter().partition(|g| here(g) && (g.session == self.id || !matches!(seat, Seat::Shared { .. })));
         inner.games = stay;
         drop(inner);
@@ -303,14 +304,14 @@ impl Session {
 
     fn start_here(&self, ctl: &Shared, ticket: Ticket, start: &Start, mut reserved: Reserved, lease: Option<Instant>) -> Result<GameHandle, Refusal> {
         let core = &self.core;
-        let _one = core.starting.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = core.starting.locked();
         // The start lock Home's starts are made under too: what is looked at under it (its claims, the roster) stands until this
         // start is made.
         let _started = ctl.launcher_started_lock();
         core.effect(ticket, &What::Start { start, lease }, None, |permit| {
             let Found::Destination(link) = &permit.found else { return Err(Refusal::NotYours) };
             let machine = ctl.launcher_machine_now();
-            let sides = core.inner.lock().unwrap().games.iter().any(|g| matches!(g.seat, Seat::Beside { .. }) && g.running());
+            let sides = core.inner.locked().games.iter().any(|g| matches!(g.seat, Seat::Beside { .. }) && g.running());
             let args = games::arguments(start.seat, sides, start.width, start.height, link.as_deref());
             let mut game = Game::new(ticket.session, ticket.epoch, start.seat);
             game.link.clone_from(link);
@@ -323,9 +324,9 @@ impl Session {
                     if ctl.sides.marks().iter().any(|m| m.profile == profile) || ctl.launcher_profile_barred(profile) {
                         return Err(Refusal::StartUnderWay);
                     }
-                    core.receipts.lock().unwrap().start_over(profile);
+                    core.receipts.locked().start_over(profile);
                     // Another session's word on who signs in there ends with this start.
-                    core.inner.lock().unwrap().accounts.retain(|(t, p), _| *p != profile || *t == ticket);
+                    core.inner.locked().accounts.retain(|(t, p), _| *p != profile || *t == ticket);
                     ctl.sides.put(SideMark { session: game.mark.clone(), profile, osc_in, osc_out, pid: None, log: None, query: None });
                     ctl.sides.launching(true);
                     game.starting(core.eyes.as_ref(), old_logs);
@@ -359,14 +360,14 @@ impl Session {
                 }
             }
             let handle = game.handle.clone();
-            keep(&mut core.inner.lock().unwrap().games, game);
+            keep(&mut core.inner.locked().games, game);
             Ok(handle)
         })
     }
 
     /// The handle of the add-on's own picture in `dir`, issued when it has none yet.
     fn handle_of(&self, epoch: u64, member: &str, dir: &Path) -> CaptureHandle {
-        let mut inner = self.core.inner.lock().unwrap();
+        let mut inner = self.core.inner.locked();
         if let Some(c) = inner.captures.iter().find(|c| c.session == self.id && c.epoch == epoch && c.dirs.last().is_some_and(|d| d == dir)) {
             return c.handle.clone();
         }
@@ -380,7 +381,7 @@ impl Session {
 impl Host for Session {
     fn authority(&self) -> Authority {
         let authority = self.core.authority();
-        let open = self.core.inner.lock().unwrap().sessions.contains(&self.id);
+        let open = self.core.inner.locked().sessions.contains(&self.id);
         if open { authority } else { Authority::default() }
     }
 
@@ -389,7 +390,7 @@ impl Host for Session {
     }
 
     fn pause_pressed(&self) -> Standing {
-        let open = self.core.inner.lock().unwrap().sessions.contains(&self.id);
+        let open = self.core.inner.locked().sessions.contains(&self.id);
         if let (Ok(ctl), true) = (self.core.ctl(), open) {
             // The one transition there is, whichever way the person asked for it.
             return ctl.addon_pause_pressed(&self.core);
@@ -402,11 +403,11 @@ impl Host for Session {
         let Ok(member) = Core::member(&ctl, epoch) else { return State::default() };
         let snap = ctl.view();
         let mine: Vec<(u32, GameHandle)> = {
-            let inner = self.core.inner.lock().unwrap();
+            let inner = self.core.inner.locked();
             inner.games.iter().filter(|g| g.session == self.id && g.epoch == epoch).filter_map(|g| Some((g.pid?, g.handle.clone()))).collect()
         };
         let lent = {
-            let inner = self.core.inner.lock().unwrap();
+            let inner = self.core.inner.locked();
             inner.loan.as_ref().filter(|l| ctl.loan_is(l.id) && inner.games.iter().any(|g| g.handle == l.game && g.session == self.id)).map(|l| CameraLease {
                 number: l.id,
                 game: l.game.clone(),
@@ -441,7 +442,7 @@ impl Host for Session {
             // A Mac's game is the engine's: whose it is, its launch says.
             known = true;
             let own: Vec<(u32, GameHandle)> = {
-                let inner = self.core.inner.lock().unwrap();
+                let inner = self.core.inner.locked();
                 inner.games.iter().filter(|g| g.session == self.id && g.epoch == epoch).filter_map(|g| Some((g.launch?, g.handle.clone()))).collect::<Vec<_>>()
             }
             .into_iter()
@@ -451,11 +452,11 @@ impl Host for Session {
             others = pids.iter().map(|(pid, _)| *pid).filter(|p| whose(*p).is_none()).collect();
             games = pids.into_iter().filter_map(|(pid, desktop)| Some(GameLine { pid, profile: 0, desktop: Some(desktop), camera: None, mine: whose(pid)?, target: false, chosen: false })).collect();
         }
-        let records = self.core.receipts.lock().unwrap().of(&member);
+        let records = self.core.receipts.locked().of(&member);
         let own = |dir: &Path| records.iter().any(|p| p.dir() == dir && p.here().is_some());
         let recording = {
             let number = ctl.recording_number();
-            let inner = self.core.inner.lock().unwrap();
+            let inner = self.core.inner.locked();
             snap.is_capturing() && inner.captures.iter().any(|c| c.serial == number && c.session == self.id)
         };
         State {
@@ -521,7 +522,7 @@ impl Host for Session {
         let account = ctl.view().vrchat_login.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
         // The turn is taken as it is looked at: two requests at once are one, and one that comes to nothing gives it back.
         let (turn, before) = {
-            let mut inner = core.inner.lock().unwrap();
+            let mut inner = core.inner.locked();
             if let Some(since) = inner.last_instance.map(|t| t.elapsed()).filter(|t| *t < INSTANCE_EVERY) {
                 return Err(Refusal::TooSoon(INSTANCE_EVERY - since));
             }
@@ -529,7 +530,7 @@ impl Host for Session {
             (turn, inner.last_instance.replace(turn))
         };
         let give_back = || {
-            let mut inner = core.inner.lock().unwrap();
+            let mut inner = core.inner.locked();
             if inner.last_instance == Some(turn) {
                 inner.last_instance = before;
             }
@@ -541,7 +542,7 @@ impl Host for Session {
             core.handoff(move |core| core.effect(ticket, &What::Instance { world: &world, region: &region, account: &account }, approval.as_ref(), |permit| Ok(permit.sending())))
         };
         let made = core.outside.make_instance(handoff, &ctl, &account, world, region);
-        if let Some(refusal) = why.lock().unwrap().take() {
+        if let Some(refusal) = why.locked().take() {
             // Called off as it was to go: nothing was asked of VRChat.
             give_back();
             core.over(approval.as_ref(), Outcome::Stopped);
@@ -556,7 +557,7 @@ impl Host for Session {
         }
         let handle = InstanceHandle::issue();
         let new = Instance { handle: handle.clone(), session: self.id, epoch: ticket.epoch, world: world.into(), instance: instance.clone(), made: Instant::now() };
-        keep(&mut core.inner.lock().unwrap().instances, new);
+        keep(&mut core.inner.locked().instances, new);
         Ok(Made { handle, instance })
     }
 
@@ -576,7 +577,7 @@ impl Host for Session {
                 .unwrap_or(Err(Refusal::NotHere))?;
             let handle = LeaseHandle::issue();
             let new = Lease { handle: handle.clone(), session: self.id, epoch: ticket.epoch, token, ends: Instant::now() + LEASE_LASTS };
-            core.inner.lock().unwrap().leases.push(new);
+            core.inner.locked().leases.push(new);
             Ok(handle)
         })
     }
@@ -585,7 +586,7 @@ impl Host for Session {
         let (_, ticket) = self.core.enter_to_end(self.id)?;
         self.core.effect(ticket, &What::AbandonStart { lease }, None, |permit| {
             let Found::Lease(token) = permit.found else { return Err(Refusal::NotYours) };
-            self.core.inner.lock().unwrap().leases.retain(|l| l.token != token);
+            self.core.inner.locked().leases.retain(|l| l.token != token);
             self.core.mac(|mac| self.core.outside.unreserve(&permit.taking_back(), mac, token));
             Ok(())
         })
@@ -619,7 +620,7 @@ impl Host for Session {
     fn resume_game(&self, profile: u32) -> Result<GameHandle, Refusal> {
         let (ctl, ticket) = self.enter()?;
         let core = &self.core;
-        let _one = core.starting.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = core.starting.locked();
         let _started = ctl.launcher_started_lock();
         let handle = core.effect(ticket, &What::Resume { profile }, None, |permit| {
             let Found::Started(started) = &permit.found else { return Err(Refusal::NotYours) };
@@ -628,11 +629,11 @@ impl Host for Session {
             let (osc_in, osc_out) = game.osc.ok_or(Refusal::NotYours)?;
             core.outside.bind(permit, &ctl, SideMark { session: game.mark.clone(), profile, osc_in, osc_out, pid: game.pid, log: game.log.clone(), query: None });
             // Its record is this session's from here.
-            let mut receipts = core.receipts.lock().unwrap();
+            let mut receipts = core.receipts.locked();
             receipts.start_over(profile);
             receipts.start(receipts::Started { run: core.run.clone(), epoch: ticket.epoch, ..started.clone() });
             drop(receipts);
-            let mut inner = core.inner.lock().unwrap();
+            let mut inner = core.inner.locked();
             inner.spawned.retain(|(pid, _)| *pid != started.pid);
             inner.spawned.push((started.pid, started.born));
             let handle = game.handle.clone();
@@ -693,7 +694,7 @@ impl Host for Session {
         seen.chosen = ctl.sides.chosen() == seen.pid;
         seen.recorded_by_person = seen.chosen && snap.is_capturing() && {
             let number = ctl.recording_number();
-            !self.core.inner.lock().unwrap().captures.iter().any(|c| c.serial == number)
+            !self.core.inner.locked().captures.iter().any(|c| c.serial == number)
         };
         Ok(seen)
     }
@@ -721,7 +722,7 @@ impl Host for Session {
         let core = &self.core;
         core.effect(ticket, &What::ReleaseGame { game }, None, |permit| {
             let (gone, loan) = {
-                let mut inner = core.inner.lock().unwrap();
+                let mut inner = core.inner.locked();
                 let loan = if inner.loan.as_ref().is_some_and(|l| l.game == *game) { inner.loan.take() } else { None };
                 let (gone, stay): (Vec<Game>, Vec<Game>) = std::mem::take(&mut inner.games).into_iter().partition(|g| g.handle == *game && g.session == self.id);
                 inner.games = stay;
@@ -753,7 +754,7 @@ impl Host for Session {
         let taken = self.record(&ctl, ticket, game, length, mode);
         if taken.is_err() {
             let loan = {
-                let mut inner = self.core.inner.lock().unwrap();
+                let mut inner = self.core.inner.locked();
                 if inner.loan.as_ref().is_some_and(|l| l.game == *game && l.serial.is_none_or(|s| !inner.captures.iter().any(|c| c.serial == s))) { inner.loan.take() } else { None }
             };
             if let Some(loan) = loan {
@@ -781,7 +782,7 @@ impl Host for Session {
         // Its folder while it is that very one, and what became of it there.
         let dir = self.core.own_dir(&ctl, ticket, capture).ok().map(|(dir, _)| dir);
         let snap = ctl.view();
-        let failed = dir.as_ref().and_then(|d| ctl.reconstruction_failures.lock().unwrap().get(d).cloned());
+        let failed = dir.as_ref().and_then(|d| ctl.reconstruction_failures.locked().get(d).cloned());
         let now = serial > 0 && ctl.recording_number() == serial && !matches!(snap.capture.state, CaptureState::Idle);
         let stats = snap.capture.stats.as_ref().filter(|_| now);
         Ok(CaptureSeen {
@@ -798,9 +799,9 @@ impl Host for Session {
     fn captures(&self) -> Vec<OwnCapture> {
         let Ok((ctl, Ticket { epoch, .. })) = self.enter() else { return Vec::new() };
         let Ok(member) = Core::member(&ctl, epoch) else { return Vec::new() };
-        let records = self.core.receipts.lock().unwrap().of(&member);
+        let records = self.core.receipts.locked().of(&member);
         let here: Vec<PathBuf> = records.iter().filter_map(receipts::Picture::here).collect();
-        let mut inner = self.core.inner.lock().unwrap();
+        let mut inner = self.core.inner.locked();
         let known: HashMap<PathBuf, CaptureHandle> =
             inner.captures.iter().filter(|c| c.session == self.id && c.epoch == epoch).filter_map(|c| Some((c.dirs.last()?.clone(), c.handle.clone()))).collect();
         here.into_iter()
@@ -844,7 +845,7 @@ impl Host for Session {
         let Ok(ctl) = self.core.ctl() else { return EnvironmentSeen::default() };
         let server = server_of(&ctl);
         let Ok((_, ticket)) = self.enter() else {
-            if !self.core.inner.lock().unwrap().sessions.contains(&self.id) {
+            if !self.core.inner.locked().sessions.contains(&self.id) {
                 return EnvironmentSeen::default();
             }
             // Which one the app is on is no secret (a switch is followed by it); the rest waits for the grant.
@@ -936,7 +937,7 @@ impl Host for Session {
             let Found::Picture(dir, _) = &permit.found else { return Err(Refusal::NotACapture) };
             let freed = core.outside.delete(permit, &ctl, dir, everything);
             if everything && freed.is_ok() {
-                core.receipts.lock().unwrap().gone(dir);
+                core.receipts.locked().gone(dir);
             }
             freed.map_err(|_| Refusal::Failed("Its files could not all be deleted.".into())) // i18n: not shown (an AI client reads it)
         });
@@ -979,7 +980,7 @@ impl Host for Session {
                 Ok(())
             })?;
         }
-        let known = ctl.world_feedback.lock().unwrap().feedback_of(&world);
+        let known = ctl.world_feedback.locked().feedback_of(&world);
         Ok(LabelsSeen {
             loading: known.loading,
             labels: known.labels.iter().map(|l| (l.id.clone(), l.count, l.mine)).collect(),
@@ -998,9 +999,9 @@ impl Host for Session {
             let ask = FeedbackAsk::Label { world: world.clone(), label: label.to_string(), on, text: reason.clone() };
             // Registered before it is queued: whatever becomes of it finds it.
             let number = core.asks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            core.inner.lock().unwrap().labels.push(LabelAsked { ticket, ask: number, approval: approval.clone() });
+            core.inner.locked().labels.push(LabelAsked { ticket, ask: number, approval: approval.clone() });
             if !core.outside.label(permit, &ctl, Origin { session: ticket.session, epoch: ticket.epoch }, number, ask) {
-                core.inner.lock().unwrap().labels.retain(|l| l.ask != number);
+                core.inner.locked().labels.retain(|l| l.ask != number);
                 return Err(Refusal::OrbitersSignedOut);
             }
             Ok(())
@@ -1015,7 +1016,7 @@ impl Host for Session {
         let (ctl, ticket) = self.enter()?;
         let member = Core::member(&ctl, ticket.epoch)?;
         let Some(found) = self.core.media_of(&ctl, &member, world) else { return Ok(MediaSeen { shares: self.shares_of(&ctl, world), ..Default::default() }) };
-        let mut inner = self.core.inner.lock().unwrap();
+        let mut inner = self.core.inner.locked();
         let (id, epoch) = (self.id, ticket.epoch);
         let mut issue = |path: &Path, capture: bool| {
             if let Some(m) = inner.media.iter().find(|m| m.session == id && m.epoch == epoch && m.path == path && m.world == world && m.capture == capture) {
@@ -1054,7 +1055,7 @@ impl Host for Session {
             let undo = core.undo(ticket);
             let to = Through::new(api, token, Leave::Asked { send: Arc::new(leave), undo: Arc::new(move || undo().map_err(|_| super::super::paced_publish::over())), wire: core.wire() });
             let upload = core.outside.share(permit, &ctl, to, world.clone(), name.clone(), paths.clone(), hashes.clone(), *capture).map_err(|e| Refusal::Failed(plain(e.to_string())))?;
-            core.inner.lock().unwrap().uploads.push((ticket, upload, approval.clone()));
+            core.inner.locked().uploads.push((ticket, upload, approval.clone()));
             Ok(())
         });
         if done.is_err() {
@@ -1077,7 +1078,7 @@ impl Session {
     /// Takes the lease `handle` names out of the table, when it is this session's under this identity: what was reserved, and
     /// until when.
     fn take_lease(&self, handle: &LeaseHandle) -> Result<(u64, Instant), Refusal> {
-        let mut inner = self.core.inner.lock().unwrap();
+        let mut inner = self.core.inner.locked();
         if !inner.sessions.contains(&self.id) {
             return Err(Refusal::SessionOver);
         }
@@ -1088,7 +1089,7 @@ impl Session {
     }
 
     fn shares_of(&self, ctl: &Controller, world: &str) -> Vec<ShareSeen> {
-        let mine: Vec<u64> = self.core.inner.lock().unwrap().uploads.iter().filter(|(t, ..)| t.session == self.id).map(|(_, u, _)| *u).collect();
+        let mine: Vec<u64> = self.core.inner.locked().uploads.iter().filter(|(t, ..)| t.session == self.id).map(|(_, u, _)| *u).collect();
         let view = ctl.view();
         view.uploads
             .iter()

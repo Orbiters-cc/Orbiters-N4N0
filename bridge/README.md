@@ -26,10 +26,13 @@ The app starts only what is signed with a key it believes (`orbiters_addon::pack
 Orbiters to an account granted `n4n0-vrchat-bridge`. A development build of the app in the development environment believes the
 development key (`~/.orbiters-release/bridge-addon-dev-signing-key.pem`, the owner's: used where it is, never copied):
 
-1. Commit and push, tag the commit (`v<version>-dev.<n>`), build it in release from that very commit.
+1. Commit and push, tag the commit (`v<version>`: batch 1204 used `v1.0.0` and `v1.0.1`; push tags to this repository only, by
+   refspec, never as local tags a `git push --tags` elsewhere could carry), build it in release from that very commit.
 2. Sign: `node bridge/scripts/sign-release.mjs --env dev --key <dev key> --out <folder> --version <x.y.z> --sequence <n> --epoch <n>
    --tag <tag> --exe <target>/release/orbiters-bridge.exe --notices <THIRD-PARTY.txt> --commit <the tag's commit>` (a later one adds
-   `--also <the folder of the release before>` so that its policy goes on allowing that one too, for apps not updated yet).
+   `--also <the folder of the release before>` so that its policy goes on allowing that one too, for apps not updated yet). Each
+   release's policy needs a higher `--epoch` than the active one's (and each package a higher version and `--sequence`): the server
+   refuses the next one otherwise ("Its policy is 1; the active one is 1").
 3. A pre-release of this repository at that tag with every file of the folder (`gh release create <tag> --prerelease <folder>/*`).
 4. On the development server (127.0.0.1:4100): `node scripts/publish-bridge-addon.mjs <tag> --env dev` (a dry check), then with
    `--publish` and an owner's session, then **Activate** in Admin, N4N0, VRChat bridge add-on. Without an owner's session on this
@@ -49,4 +52,5 @@ app's real front door against the fake VRChat (`e2e.rs`, `flow_tests.rs`, `order
    `docs/mac-notes.md`).
 3. The signed manifest and policy, with the owner's production key, offline (`scripts/sign-release.mjs --env prod`).
 4. A release of this repository with those files, then the server's `scripts/publish-bridge-addon.mjs <tag> --env prod --publish`,
-   then **Activate** in Admin (production). Policies last 90 days at most: renew before (`--packages-dir`).
+   then **Activate** in Admin (production). Policies last 90 days at most (`--days 90` is the most): renew before (`--packages-dir`).
+   Production's epoch, sequence and version go on from its own last release, not from development's.

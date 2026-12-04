@@ -91,8 +91,11 @@ for (const folder of o.also) {
         allowed.push(sha256(text));
     }
 }
-const policy = { schema: 1, purpose: 'n4n0-bridge-addon-policy', product: PRODUCT, environment: o.env, epoch, generation, issued: utc(now - 60000),
-    expires: utc(now + days * DAY), recheckAfterSeconds: 60, offlineSeconds: 300, disabled: false, minimumVersions: {}, allowed: { 'windows-x64': [...new Set(allowed)] },
+// Issued a minute back (a clock a little behind still takes it); it lasts `days` from then, so 90 is accepted (2026-12-04: it lasted
+// 90 days and a minute, which the server refused).
+const issued = now - 60000;
+const policy = { schema: 1, purpose: 'n4n0-bridge-addon-policy', product: PRODUCT, environment: o.env, epoch, generation, issued: utc(issued),
+    expires: utc(issued + days * DAY),recheckAfterSeconds: 60, offlineSeconds: 300, disabled: false, minimumVersions: {}, allowed: { 'windows-x64': [...new Set(allowed)] },
     revoked: [], release: { tag, packages: [digest] } };
 writeFileSync(path.join(o.out, `${tag}.${o.env}.policy.json`), envelope('policy', POLICY_PREFIX, JSON.stringify(policy)));
 

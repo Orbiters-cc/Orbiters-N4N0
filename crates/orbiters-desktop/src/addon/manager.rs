@@ -174,6 +174,9 @@ struct Inner {
     /// When it ended by itself lately, and until when it is left alone.
     ended: Vec<Instant>,
     rest_until: Option<Instant>,
+    /// Package folders that are not the installed one may be left (one taken off, or replaced, while its program still ended):
+    /// removed as soon as nothing runs from them or is fetched.
+    leftovers: bool,
     looked: Instant,
 }
 
@@ -251,6 +254,7 @@ impl Manager {
             ended: Vec::new(),
             rest_until: None,
             ending: Arc::default(),
+            leftovers: true,
             looked: Instant::now(),
         }));
         let answering = Arc::downgrade(&inner);
@@ -286,7 +290,7 @@ impl Manager {
             }
             Kept::Lost(kept) => drop(self.happens(inner, &Event::StateLost { kept })),
         }
-        inner.store.tidy(&inner.state);
+        inner.leftovers = !inner.store.tidy(&inner.state);
     }
 
     /// What comes of `event`, kept before it is acted on. What cannot be kept is not gone by: nothing runs and nothing is installed.
@@ -325,8 +329,9 @@ impl Manager {
         inner.install_failed = None;
         (inner.not, inner.rest_until) = (None, None);
         inner.ended.clear();
-        // The one before it ends: the new one starts in its place.
+        // The one before it ends: the new one starts in its place, and the old one's files go once it has.
         self.stop(inner);
+        inner.leftovers = true;
         out
     }
 
@@ -649,6 +654,11 @@ impl Manager {
         if self.due(inner, word, wants) {
             self.ask(inner);
         }
+        // What was taken off or replaced is gone from this computer as soon as nothing of it runs (no copy is left behind for
+        // an account it is no longer granted to).
+        if inner.leftovers && inner.getting.is_none() && !inner.starting && inner.ending.load(Ordering::SeqCst) == 0 {
+            inner.leftovers = !inner.store.tidy(&inner.state);
+        }
     }
 
     /// Whether the manifest route is to be asked now: at the start and after a sign-in, as often as the policy says while it runs, and
@@ -752,8 +762,10 @@ impl Manager {
             if inner.store.keep(&inner.state).is_ok() {
                 inner.memory = Memory::default();
                 inner.not = None;
-                // (its files may be in use a moment longer: what is left is none at the next start)
+                // Its files may be in use a moment longer (a program's own file cannot be removed while it runs): what is left is
+                // removed once it has ended.
                 let _ = inner.store.remove(&installed.package_digest);
+                inner.leftovers = true;
             } else {
                 inner.state = before;
                 inner.install_failed = Some(tr("It could not be taken off this computer.").into());

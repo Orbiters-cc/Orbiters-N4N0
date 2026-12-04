@@ -41,7 +41,9 @@ The contract with the server is `CONTRACT.md` 1.1 of the server's add-on routes;
   update while the switch is off).
 - **Taken off.** The route's no (404: the feature withdrawn, the release called off, the add-on stopped; the same answer for every
   reason) ends it and removes its files from this computer. An account whose grant the app hears is gone, with one installed, asks the
-  route within 30 s and so removes it. Granted again, it comes back by itself.
+  route within 30 s and so removes it. Granted again, it comes back by itself. A running program's own file cannot be removed until it
+  has ended: what is left of a package taken off or replaced is removed at the next look after its program ends
+  (`Inner::leftovers`, `Store::tidy`), never only at the next start.
 - **Refused, and said.** An offer that is not taken is said in Settings with why: not signed by a key the app believes (or changed
   since), for the other environment, for another kind of computer, for another protocol, not newer than the one this computer had
   (a downgrade), or not allowed by the policy now (`decide::Here::refused`, vectors `refusals.json`). Bytes that are not the signed

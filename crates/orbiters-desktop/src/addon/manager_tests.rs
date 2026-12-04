@@ -1053,12 +1053,27 @@ fn granted_it_is_added_and_updated_by_itself() {
     b.ask_again();
     b.until("updated", |s| s.part == Part::Installed { version: "1.3.0".into(), run: Run::Running, update: None } && b.addon.running() == 1);
     assert_eq!(b.addon.started.lock().unwrap().last(), Some(&newer.files[0]));
+    b.until("the older one's files are gone", |_| !b.kept(&first).exists());
+    assert!(b.kept(&newer).exists());
     let lower = b.package("1.2.5", 6);
     b.serving.offers(&b.policy(3, &[&newer, &lower]), Some(&lower));
     b.ask_again();
     b.looks();
     assert_eq!(b.status().part, Part::Installed { version: "1.3.0".into(), run: Run::Running, update: None });
     assert_eq!(b.addon.started.lock().unwrap().last(), Some(&newer.files[0]), "never a lower one");
+}
+
+/// One file of `folder`, opened as a running program's own file is: nobody removes it while it is held (on Windows).
+fn hold(folder: &std::path::Path) -> Option<std::fs::File> {
+    let file = std::fs::read_dir(folder).ok()?.flatten().map(|e| e.path()).find(|p| p.is_file())?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // FILE_SHARE_READ only: no delete.
+        std::fs::OpenOptions::new().read(true).share_mode(1).open(file).ok()
+    }
+    #[cfg(not(windows))]
+    std::fs::File::open(file).ok()
 }
 
 /// Not granted to the account (as the app knows it), nothing is asked or fetched, whatever a server would offer.
@@ -1086,13 +1101,17 @@ fn withdrawn_it_is_taken_off_this_computer() {
             b.word(|w| w.allowed = false);
             b.until("ended", |_| b.addon.running() == 0);
         }
+        // A program's own file cannot be removed while it runs: held here as Windows holds it, the folder outlives the taking off,
+        // and goes by itself once let go (2026-12-04: the add-on's program was left on a computer after the grant was withdrawn).
+        let held = hold(&b.kept(&package));
         b.serving.says(status);
         b.ask_again();
         b.until(what, |s| s.part == Part::None && s.address.is_none() && b.addon.running() == 0);
-        b.until("its files are gone", |_| {
-            let _ = b.manager.lock().store.remove(&package.digest);
-            !b.kept(&package).exists()
-        });
+        b.looks();
+        #[cfg(windows)]
+        assert!(held.is_some() && b.kept(&package).exists(), "{what}: held, it is still there");
+        drop(held);
+        b.until("its files are gone", |_| !b.kept(&package).exists());
         // And it stays off: nothing comes back by itself while the answer is no.
         b.looks();
         assert_eq!((b.status().part, b.addon.started.lock().unwrap().len()), (Part::None, 1), "{what}");

@@ -143,15 +143,18 @@ impl Store {
     }
 
     /// What an earlier run staged is never gone by, and a folder that is not the package installed is none (an installation that
-    /// was interrupted before it was kept, one uninstalled).
-    pub fn tidy(&self, state: &State) {
-        let _ = std::fs::remove_dir_all(self.root.join("staging"));
+    /// was interrupted before it was kept, one uninstalled or replaced). Whether all of that is gone (a running program's own
+    /// file is not, until it ends).
+    pub fn tidy(&self, state: &State) -> bool {
+        let gone = |removed: std::io::Result<()>| !matches!(removed, Err(e) if e.kind() != std::io::ErrorKind::NotFound);
+        let mut all = gone(std::fs::remove_dir_all(self.root.join("staging")));
         let installed = state.installed.as_ref().map(|i| i.package_digest.as_str());
         for entry in std::fs::read_dir(self.root.join("packages")).into_iter().flatten().flatten() {
             if entry.file_name().to_str() != installed {
-                let _ = std::fs::remove_dir_all(entry.path());
+                all &= gone(std::fs::remove_dir_all(entry.path()));
             }
         }
+        all
     }
 
     /// What was staged and verified, put in its place: named by its digest, never over another.

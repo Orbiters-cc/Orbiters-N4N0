@@ -404,6 +404,8 @@ pub struct Log {
 impl Log {
     pub fn open(temp: &Path) -> Self {
         let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
+        // (The folder may not be there yet: a setup sandbox's stand-in, or a Temp cleared meanwhile.)
+        let _ = std::fs::create_dir_all(temp);
         let path = temp.join(format!("Orbiters-N4N0-uninstall-{stamp}.log"));
         let made = std::fs::write(&path, format!("Orbiters - N4N0 uninstall, {}\n", env!("ORBITERS_VERSION"))).is_ok(); // i18n: not shown (a log)
         Self { path: made.then_some(path) }

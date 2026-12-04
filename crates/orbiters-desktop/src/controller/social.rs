@@ -60,6 +60,7 @@ pub fn report_body(r: &crate::parts::social::MessageReport) -> serde_json::Value
         ReportKind::Request => ("request", "n4n0_vrchat_message"),
         ReportKind::Boop => ("boop", "n4n0_vrchat_message"),
         ReportKind::Answer => ("answer", "n4n0_assistant_answer"),
+        ReportKind::Orbiters => ("orbiters", "n4n0_orbiters_message"),
     };
     let context: Vec<serde_json::Value> = r
         .context
@@ -100,6 +101,13 @@ fn now() -> i64 {
 fn keep_reports(mut status: Status, was: &Status) -> Status {
     status.reports_open = was.reports_open;
     status.reports = was.reports.clone();
+    // Orbiters messages' state is `social_messages`' (it publishes it again for another account).
+    if status.account == was.account {
+        status.orbiters.open = was.orbiters.open;
+        status.orbiters.reachable = was.orbiters.reachable.clone();
+        status.orbiters.pending = was.orbiters.pending.clone();
+        status.orbiters.problem = was.orbiters.problem.clone();
+    }
     status
 }
 
@@ -107,7 +115,8 @@ fn keep_reports(mut status: Status, was: &Status) -> Status {
 fn status_of(log: &Log, history: Option<History>) -> Status {
     let threads = log.entries.iter().map(|(p, e)| (p.clone(), e[e.len().saturating_sub(THREAD_SHOWN)..].to_vec())).collect();
     let recent = log.recent().into_iter().map(|(p, at)| (p.to_string(), at)).collect();
-    Status { account: Some(log.account.clone()), threads, recent, names: log.names.clone(), history, ..Status::default() }
+    let orbiters = crate::parts::social::Orbiters { muted: log.muted.clone(), ..Default::default() };
+    Status { account: Some(log.account.clone()), threads, recent, names: log.names.clone(), history, orbiters, unread: log.unread(), ..Status::default() }
 }
 
 /// Looks at a published state: what came in, where friends are, who is in the room, an alert that fired. Returns whether
@@ -245,9 +254,48 @@ impl Controller {
         }
     }
 
+    /// Changes the log of `account` with `f` (read first when another account's is held); written, and shown when it is the
+    /// account on show, when `f` says it changed. `Ok(false)`: nothing changed; `Err`: it could not be written.
+    pub(super) fn social_edit(&self, account: &str, f: impl FnOnce(&mut Log) -> bool) -> Result<bool, ()> {
+        let path = social::file(account);
+        let log = {
+            let mut rt = self.social.locked();
+            if rt.log.as_ref().is_none_or(|l| l.account != account) {
+                rt.log = Some(social::load(&path, account));
+                rt.places_dirty = false;
+            }
+            let Some(log) = rt.log.as_mut() else { return Ok(false) };
+            if !f(log) {
+                return Ok(false);
+            }
+            log.clone()
+        };
+        if let Err(e) = social::save(&path, &log) {
+            orbiters_core::log_warn!("social: {path} could not be written ({e})", path = path.display(), e = e); // i18n: not shown (the log)
+            return Err(());
+        }
+        self.update(|s| {
+            if s.social.account.as_deref().is_some_and(|a| a != account) {
+                return;
+            }
+            let history = s.social.history.clone();
+            s.social.set(keep_reports(status_of(&log, history), &s.social));
+        });
+        Ok(true)
+    }
+
+    /// The people muted on this computer for `account`'s Orbiters messages.
+    pub(super) fn social_muted(&self, account: &str) -> std::collections::BTreeSet<String> {
+        if let Some(log) = self.social.locked().log.as_ref().filter(|l| l.account == account) {
+            return log.muted.clone();
+        }
+        social::load(&social::file(account), account).muted
+    }
+
     /// A press of the Social tab or window.
     pub fn social_command(self: &super::Shared, command: Command) {
         match command {
+            Command::Message { .. } | Command::Retry { .. } | Command::Discard { .. } | Command::Mute { .. } | Command::Read { .. } => self.messages_command(command),
             Command::ReportsOpen { epoch } => self.social_reports_open(epoch),
             Command::Report { report, epoch } => self.social_report(report, epoch),
             Command::CloseHistory => {

@@ -6,7 +6,7 @@
 //! What plays (see [`cue_of`]): a request or an invite the person sent (with or without a picture, from Social, the
 //! overlay, the assistant or Invite me: they all go through the friends list's sends, `Controller::social_sent`) — never a
 //! boop sent; a boop received; an invite, an invite request or a friend alert ("Notify when…") received; an Orbiters message
-//! received ([`Controller::sound_message_received`], wired for when messages exist: nothing calls it yet). What stays silent:
+//! received (batch 1204, `controller::social_messages`, through [`pick`] as the rest). What stays silent:
 //! anything else the person did, friend requests (the app does not see them), the app's own notices (they are the person's
 //! own actions' results or status, not news), what came in before the app looked (older than [`FRESH`]: a catch-up after a
 //! start), a friend's notification while that conversation is open in front of the person, everything received while
@@ -71,6 +71,7 @@ pub const FRESH: i64 = 120;
 pub fn cue_of(kind: &Kind, way: Way) -> Option<Cue> {
     match (way, kind) {
         (Way::In, Kind::Boop { .. }) => Some(Cue::Boop),
+        (Way::In, Kind::Message { .. }) => Some(Cue::Message),
         (Way::In, Kind::Invite { .. } | Kind::Request { .. } | Kind::Alert { .. }) => Some(Cue::Other),
         (Way::Out, Kind::Invite { .. } | Kind::Request { .. }) => Some(Cue::Sent),
         (Way::Out, _) => None,
@@ -192,12 +193,6 @@ impl super::Controller {
         }
     }
 
-    /// An Orbiters message received from `from`: the message sound. Wired for Orbiters' direct messages, which do not exist
-    /// yet; nothing calls it until they do.
-    #[allow(dead_code)]
-    pub(super) fn sound_message_received(&self, from: &str) {
-        self.notify_sound(Cue::Message, Some(from));
-    }
 }
 
 #[cfg(test)]

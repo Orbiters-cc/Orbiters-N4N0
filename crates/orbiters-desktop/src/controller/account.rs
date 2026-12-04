@@ -348,7 +348,10 @@ impl Controller {
         if next.is_some_and(|(s, t)| s == server && t == token) {
             return false;
         }
-        self.calls_leave(Some((Api::new(server).url(""), token)));
+        let stamp = (Api::new(server).url(""), token);
+        self.calls_leave(Some(stamp.clone()));
+        // Orbiters messages: this app leaves the member's apps (with their credential, still valid now).
+        self.messages_leave(Some(stamp));
         true
     }
 

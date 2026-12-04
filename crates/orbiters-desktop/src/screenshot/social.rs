@@ -11,7 +11,7 @@ use orbiters_core::social::{Entry, Kind, Read, SeenVideo, Seen, Visit, Way};
 use crate::pages::social_composer::Way as Way3;
 use std::collections::BTreeMap;
 
-pub(super) const NAMES: [&str; 29] = [
+pub(super) const NAMES: [&str; 34] = [
     "launcher-social-n4n0",
     "launcher-social-friend",
     "launcher-social-friend-sending",
@@ -46,7 +46,39 @@ pub(super) const NAMES: [&str; 29] = [
     "launcher-switch-home-050",
     "launcher-switch-home-075",
     "launcher-switch-home-100",
+    // Batch 1204: Orbiters messages. With a friend who has N4N0 too (one on its way), with a friend who cannot get them,
+    // what came in while the app was closed (unread on the tab, one not sent with Retry and Discard), the report of one,
+    // and an Orbiters message being written.
+    "launcher-social-orbiters",
+    "launcher-social-orbiters-other",
+    "launcher-social-orbiters-offline",
+    "launcher-social-orbiters-report",
+    "launcher-social-orbiters-typing",
 ];
+
+/// The scenes of Orbiters messages.
+fn orbiters_scene(name: &str) -> bool {
+    name.starts_with("launcher-social-orbiters")
+}
+
+/// The made-up conversation of the Orbiters messages scenes: what VRChat carried (with its icon) beside Orbiters messages
+/// (text alone). `offline`: three came in overnight.
+fn orbiters_thread(offline: bool) -> Vec<Entry> {
+    let e = |id: &str, ago: i64, way, kind| Entry { id: id.into(), at: NOW - ago, way, kind };
+    let m = |t: &str| Kind::Message { text: t.into() };
+    let mut out = vec![
+        e("not_a", 26 * 3600, Way::In, Kind::Boop { emoji: None }),
+        e("out-2", 5 * 3600 - 60, Way::Out, Kind::Request { message: "Room for one more?".into(), photo: None }), // i18n: not shown (made-up words)
+        e("orb-AAAAAAAAAAAAAAAAAAAAA1", 50 * 60, Way::In, m("Saw your 3D picture of the rooftop, it looks unreal")), // i18n: not shown (made-up words)
+        e("orb-AAAAAAAAAAAAAAAAAAAAA2", 45 * 60, Way::Out, m("Thanks! It took three tries to get the lights right")), // i18n: not shown (made-up words)
+        e("orb-AAAAAAAAAAAAAAAAAAAAA3", 10 * 60, Way::In, m("Are you around tonight? Movie night at nine in my home world, bring whoever you like")), // i18n: not shown (made-up words)
+    ];
+    if offline {
+        out.push(e("orb-AAAAAAAAAAAAAAAAAAAAA4", 7 * 60, Way::In, m("Starting with the first one, the sequel after"))); // i18n: not shown (made-up words)
+        out.push(e("orb-AAAAAAAAAAAAAAAAAAAAA5", 3 * 60, Way::In, m("Saved you a seat on the left couch"))); // i18n: not shown (made-up words)
+    }
+    out
+}
 
 /// The switch scenes: the page switched to, and how many frames before the scene's last (its picture) the switch was.
 fn switch_of(name: &str) -> Option<(Page, u32)> {
@@ -125,7 +157,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             me.look.supporter = name != "launcher-social-picture-noplus";
         }
         let mut threads = BTreeMap::new();
-        threads.insert(friend.id.clone(), if name == "launcher-social-photos" { photo_thread() } else { thread() });
+        threads.insert(friend.id.clone(), if name == "launcher-social-photos" { photo_thread() } else if orbiters_scene(name) { orbiters_thread(name == "launcher-social-orbiters-offline") } else { thread() });
         // In an instance with two friends and someone met there.
         let mut world = (*snapshot.vrchat.world).clone();
         world.world_id = Some("wrld_00000000-0000-4000-8000-000000000202".into());
@@ -160,7 +192,25 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         if name == "launcher-social-reported" {
             reports.insert("not_c".to_string(), crate::parts::social::ReportState::Sent);
         }
-        snapshot.social.set(Status { reports_open: Some(true), reports, account: Some(ME.into()), recent: vec![(friend.id.clone(), NOW - 40 * 60)], threads, names: BTreeMap::new(), history });
+        // Orbiters messages (batch 1204): carried for this member; the list's first friend has N4N0 too.
+        let mut orbiters = crate::parts::social::Orbiters::default();
+        let mut unread = BTreeMap::new();
+        if orbiters_scene(name) {
+            orbiters.open = true;
+            orbiters.reachable.insert(friend.id.clone());
+            orbiters.reachable.insert(data.friends[2].id.clone());
+            let pending = |text: &str, failed: Option<&str>| crate::parts::social::Pending { op: "BBBBBBBBBBBBBBBBBBBBB1".into(), to: friend.id.clone(), text: text.into(), at: NOW - 30, failed: failed.map(str::to_string) };
+            match name {
+                "launcher-social-orbiters" => orbiters.pending.push(pending("Sounds good, I'll bring the snacks", None)), // i18n: not shown (made-up words)
+                "launcher-social-orbiters-offline" => {
+                    orbiters.pending.push(pending("On my way!", Some(orbiters_i18n::tr("Orbiters couldn't be reached. Try again.")))); // i18n: not shown (made-up words)
+                    unread.insert(friend.id.clone(), 3);
+                    unread.insert(data.friends[2].id.clone(), 1);
+                }
+                _ => {}
+            }
+        }
+        snapshot.social.set(Status { reports_open: Some(true), reports, account: Some(ME.into()), recent: vec![(friend.id.clone(), NOW - 40 * 60)], threads, names: BTreeMap::new(), history, orbiters, unread });
         *snapshot.launcher = data;
         scenarios.push(Scenario {
             name,
@@ -254,6 +304,28 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
             let launcher = app.home_mut().launcher_mut();
             launcher.provide_picture(THEIR_PHOTO, theirs);
             launcher.provide_picture(SENT_PHOTO, sent);
+        }
+        "launcher-social-orbiters" | "launcher-social-orbiters-offline" => social.stand_in(Conv::Person(friend), false, ""),
+        "launcher-social-orbiters-typing" => social.stand_in(Conv::Person(friend), false, "Count me in, can I bring two friends from the rooftop?"), // i18n: not shown (made-up words)
+        // A friend who cannot get Orbiters messages: the list's second (the first and third have N4N0 here).
+        "launcher-social-orbiters-other" => {
+            let other = super::launcher::data(name).friends[1].id.clone();
+            social.stand_in(Conv::Person(other), false, "");
+        }
+        "launcher-social-orbiters-report" => {
+            social.stand_in(Conv::Person(friend.clone()), false, "");
+            use crate::parts::social::{Party, ReportKind, ReportLine};
+            let m = crate::pages::message_actions::Message {
+                key: "orb-AAAAAAAAAAAAAAAAAAAAA3".into(),
+                kind: ReportKind::Orbiters,
+                from: friend,
+                from_name: "Nova Sample".into(),
+                text: "Are you around tonight? Movie night at nine in my home world, bring whoever you like".into(), // i18n: not shown (made-up words)
+                at: NOW - 10 * 60,
+                around: vec![ReportLine { from: Party::You, text: "Thanks! It took three tries to get the lights right".into(), at: NOW - 45 * 60 }], // i18n: not shown (made-up words)
+                own: false,
+            };
+            crate::pages::message_actions::open(ctx, m, egui::Rect::from_center_size(egui::pos2(400.0, 540.0), egui::vec2(10.0, 10.0)));
         }
         "launcher-social-composer-limit" => social.stand_in(Conv::Person(friend), false, "Rooftop at nine, bring the snacks and the good camera too"), // i18n: not shown (made-up words)
         "launcher-social-composer-failed" => {

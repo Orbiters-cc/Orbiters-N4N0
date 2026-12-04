@@ -55,6 +55,9 @@ pub enum Kind {
     },
     /// A friend alert that fired (its words, as the alert said them).
     Alert { text: String },
+    /// An Orbiters message (batch 1204, contracts `Docs/n4n0-messages.md`): text carried by Orbiters between two people who
+    /// both run Orbiters - N4N0, end to end encrypted; its id is `orb-<op>` (the sender's id for it, the same on both sides).
+    Message { text: String },
 }
 
 /// One thing in a conversation.
@@ -126,6 +129,12 @@ pub struct Log {
     /// Each person's videos seen together, oldest first.
     #[serde(default)]
     pub videos: BTreeMap<String, Vec<SeenVideo>>,
+    /// The people whose Orbiters messages are muted on this computer (batch 1204): nothing of theirs is kept or notified.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub muted: std::collections::BTreeSet<String>,
+    /// Each conversation's newest entry the person saw (Unix seconds): what came in after it is unread.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub read: BTreeMap<String, i64>,
 }
 
 impl Log {
@@ -192,6 +201,28 @@ impl Log {
         true
     }
 
+    /// The Orbiters messages from each person newer than what the person saw of that conversation.
+    pub fn unread(&self) -> BTreeMap<String, usize> {
+        self.entries
+            .iter()
+            .filter_map(|(p, list)| {
+                let seen = self.read.get(p).copied().unwrap_or(i64::MIN);
+                let n = list.iter().filter(|e| e.way == Way::In && e.at > seen && matches!(e.kind, Kind::Message { .. })).count();
+                (n > 0).then(|| (p.clone(), n))
+            })
+            .collect()
+    }
+
+    /// Marks `person`'s conversation as seen up to its newest entry: false when nothing changed.
+    pub fn mark_read(&mut self, person: &str) -> bool {
+        let Some(newest) = self.entries.get(person).and_then(|l| l.last()).map(|e| e.at) else { return false };
+        if self.read.get(person).is_some_and(|&at| at >= newest) {
+            return false;
+        }
+        self.read.insert(person.to_string(), newest);
+        true
+    }
+
     /// The people of the log by the time of their newest entry, newest first.
     pub fn recent(&self) -> Vec<(&str, i64)> {
         let mut out: Vec<(&str, i64)> = self.entries.iter().filter_map(|(p, e)| Some((p.as_str(), e.last()?.at))).collect();
@@ -222,6 +253,7 @@ impl Log {
             self.places.remove(&p);
             self.names.remove(&p);
             self.videos.remove(&p);
+            self.read.remove(&p);
         }
     }
 }
@@ -419,6 +451,27 @@ pub fn message(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::launcher::{Boop, Friend, Invite};
+
+    #[test]
+    fn orbiters_messages_newer_than_what_was_seen_are_unread() {
+        let mut log = Log::new(ME);
+        let msg = |id: &str, at: i64, way: Way| Entry { id: id.into(), at, way, kind: Kind::Message { text: "hi".into() } };
+        assert!(log.add(A, msg("orb-1", 10, Way::In)));
+        assert!(log.add(A, msg("orb-2", 20, Way::In)));
+        assert!(log.add(A, msg("orb-3", 25, Way::Out)));
+        assert!(log.add(A, Entry { id: "not_1".into(), at: 30, way: Way::In, kind: Kind::Boop { emoji: None } }));
+        assert_eq!(log.unread().get(A), Some(&2), "only messages in, not boops or the person's own");
+        assert!(log.mark_read(A));
+        assert!(!log.mark_read(A), "nothing new");
+        assert!(log.unread().is_empty());
+        assert!(log.add(A, msg("orb-4", 40, Way::In)));
+        assert_eq!(log.unread().get(A), Some(&1));
+        // Kept as written, read back the same (an older file without these fields reads as none).
+        let back: Log = serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
+        assert_eq!(back, log);
+        let old: Log = serde_json::from_str(&format!("{{\"account\":\"{ME}\"}}")).unwrap();
+        assert!(old.muted.is_empty() && old.read.is_empty());
+    }
 
     const A: &str = "usr_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
     const B: &str = "usr_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";

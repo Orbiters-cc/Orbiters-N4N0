@@ -11,8 +11,12 @@
 //!
 //! Pictures (owner, round 3: "add a picture button to be able to join picture(s) to a message"): the composer holds paths
 //! only. Nothing is read, made ready or sent until Send ([`crate::controller::invite_picture`]); a thumbnail taken away
-//! sends nothing. [`Pictures::most`] is per way: VRChat's photo invite takes one, a boop none; messages hosted by Orbiters
-//! (phase 2, off) will take several. The overlay's composer is to adopt [`show`] and these types as they are.
+//! sends nothing. [`Way::pictures`] is per way: VRChat's photo invite takes one, a boop and an Orbiters message none (batch
+//! 1204: text only). The overlay's composer is to adopt [`show`] and these types as they are.
+//!
+//! Orbiters messages (batch 1204): when the friend runs Orbiters - N4N0 signed in to Orbiters too, [`Way::Message`] is the
+//! chip's first way and the one a conversation opens on; the text goes through Orbiters, end to end encrypted, up to 1000
+//! characters. Where they cannot get it, the way shows in the menu, off, with why in a few words.
 
 use egui::{pos2, vec2, Align2, CursorIcon, FontId, Id, Key, Rect, Sense, Stroke, TextEdit, Ui, UiBuilder};
 use orbiters_i18n::tr;
@@ -27,6 +31,8 @@ pub enum Way {
     /// With an invite request (its message one of VRChat's saved ones).
     #[default]
     Request,
+    /// An Orbiters message (batch 1204): text only, through Orbiters, to a friend who has N4N0 too.
+    Message,
     /// With an invite into the instance the person is in.
     Invite,
     /// A boop: no text.
@@ -37,6 +43,7 @@ impl Way {
     pub fn icon(self) -> &'static str {
         match self {
             Way::Request => icons::ENVELOPE_SIMPLE,
+            Way::Message => icons::CHAT_TEARDROP_TEXT,
             Way::Invite => icons::PAPER_PLANE_TILT,
             Way::Boop => icons::HAND_WAVING,
         }
@@ -46,6 +53,7 @@ impl Way {
     pub fn short(self) -> &'static str {
         match self {
             Way::Request => orbiters_i18n::tr_ctx("request invite, short", "Request"),
+            Way::Message => orbiters_i18n::tr_ctx("Orbiters message, short", "Message"),
             Way::Invite => tr("Invite"),
             Way::Boop => tr("Boop"),
         }
@@ -55,7 +63,7 @@ impl Way {
     pub fn pictures(self) -> usize {
         match self {
             Way::Request | Way::Invite => 1,
-            Way::Boop => 0,
+            Way::Boop | Way::Message => 0,
         }
     }
 }
@@ -64,6 +72,9 @@ impl Way {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ways {
     pub invite: bool,
+    /// Orbiters messages: `None` where Orbiters does not carry them (nothing of them shows), else whether this friend can
+    /// get them now.
+    pub orbiters: Option<bool>,
 }
 
 /// What the composer offers for pictures (`None` in [`Props::pictures`]: no picture button, as N4N0's).
@@ -157,6 +168,9 @@ pub fn hint(ctx: &egui::Context, salt: &str, words: impl Into<String>) {
 /// Whether `chosen` can take another picture going `way` with `pictures` offered; why not, in words, when it cannot.
 pub fn can_add(pictures: Option<&Pictures>, way: Way, chosen: usize) -> Result<(), String> {
     let Some(pictures) = pictures else { return Err(String::new()) };
+    if way == Way::Message {
+        return Err(tr("Orbiters messages carry text only: choose Request or Invite to send a picture.").into());
+    }
     if let Some(why) = &pictures.why_not {
         return Err(why.clone());
     }
@@ -226,26 +240,34 @@ pub fn show(ui: &mut Ui, rect: Rect, props: &Props, draft: &mut String, way: &mu
             widgets::icon(&p, pos2(chip.left() + 16.0, chip.center().y), way.icon(), 14.0, theme::accent());
             widgets::text(&p, pos2(chip.left() + 29.0, chip.center().y), Align2::LEFT_CENTER, &label);
             widgets::icon(&p, pos2(chip.right() - 13.0, chip.center().y), icons::CARET_UP, 11.0, theme::fg_3());
-            let items = [
-                popup::Item::new(tr("Invite request")).icon(Way::Request.icon()).detail(tr("Ask them to invite you, with your message")),
+            let mut offered = Vec::new();
+            match ways.orbiters {
+                Some(true) => offered.push((Way::Message, popup::Item::new(tr("Orbiters message")).icon(Way::Message.icon()).detail(tr("Text, end-to-end encrypted")))),
+                Some(false) => offered.push((Way::Message, popup::Item::new(tr("Orbiters message")).icon(Way::Message.icon()).detail(tr("They need N4N0 signed in to Orbiters")).disabled())),
+                None => {}
+            }
+            offered.push((Way::Request, popup::Item::new(tr("Invite request")).icon(Way::Request.icon()).detail(tr("Ask them to invite you, with your message"))));
+            offered.push((
+                Way::Invite,
                 if ways.invite {
                     popup::Item::new(tr("Invite to my instance")).icon(Way::Invite.icon()).detail(tr("Invite them where you are, with your message"))
                 } else {
                     popup::Item::new(tr("Invite to my instance")).icon(Way::Invite.icon()).detail(tr("Join an instance first")).disabled()
                 },
-                popup::Item::new(tr("Boop")).icon(Way::Boop.icon()).detail(tr("No text, just a boop")),
-            ];
-            let selected = [Way::Request, Way::Invite, Way::Boop].iter().position(|w| w == way);
+            ));
+            offered.push((Way::Boop, popup::Item::new(tr("Boop")).icon(Way::Boop.icon()).detail(tr("No text, just a boop"))));
+            let (order, items): (Vec<Way>, Vec<popup::Item<'_>>) = offered.into_iter().unzip();
+            let selected = order.iter().position(|w| w == way);
             let width = popup::list_width(ui, &items).max(240.0);
             if let Some(i) = popup::list_from(&ctx, id.with("menu"), chip, resp.clicked() && !blocked, &items, selected, width) {
-                *way = [Way::Request, Way::Invite, Way::Boop][i];
+                *way = order[i];
             }
             chip.right() + 6.0
         }
     };
 
-    // The picture button and the pictures chosen (not for a boop).
-    if let (Some(pictures), false) = (&props.pictures, boop) {
+    // The picture button and the pictures chosen (not for a boop, nor an Orbiters message).
+    if let (Some(pictures), true) = (&props.pictures, way.pictures() > 0) {
         let r = Rect::from_min_size(pos2(lead_right, bar.center().y - 16.0), vec2(32.0, 32.0));
         let resp = ui.interact(r, id.with("picture"), if blocked { Sense::hover() } else { Sense::click() }).on_hover_cursor(CursorIcon::PointingHand);
         let allowed = can_add(Some(pictures), *way, chosen.len());
@@ -426,7 +448,7 @@ mod tests {
 
     #[test]
     fn a_way_says_what_it_is_in_a_word() {
-        for w in [Way::Request, Way::Invite, Way::Boop] {
+        for w in [Way::Request, Way::Message, Way::Invite, Way::Boop] {
             assert!(!w.short().is_empty() && w.short().chars().count() <= 14, "{w:?}");
         }
     }
@@ -438,6 +460,7 @@ mod tests {
         assert_eq!(can_add(Some(&open), Way::Invite, 0), Ok(()));
         assert!(can_add(Some(&open), Way::Request, 1).is_err(), "VRChat takes one per invite");
         assert!(can_add(Some(&open), Way::Boop, 0).is_err(), "a boop carries none");
+        assert!(can_add(Some(&open), Way::Message, 0).is_err(), "an Orbiters message carries text only (batch 1204)");
         assert!(can_add(None, Way::Request, 0).is_err(), "no button where pictures are not offered");
         let no_plus = Pictures { why_not: Some("needs VRChat Plus".into()), ..Default::default() };
         assert_eq!(can_add(Some(&no_plus), Way::Request, 0), Err("needs VRChat Plus".into()), "said before anything is chosen");

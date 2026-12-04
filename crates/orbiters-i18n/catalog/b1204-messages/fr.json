@@ -1,0 +1,19 @@
+{
+  "Orbiters couldn't be reached. Try again.": "Impossible de joindre Orbiters. Réessaie.",
+  "Orbiters didn't take it. Try again in a moment.": "Orbiters ne l’a pas pris. Réessaie dans un instant.",
+  "Orbiters messages can't start on this computer: its message key can't be read.": "Les messages Orbiters ne peuvent pas démarrer sur cet ordinateur : sa clé de messages est illisible.",
+  "Link this VRChat account to your Orbiters account to use Orbiters messages.": "Associe ce compte VRChat à ton compte Orbiters pour utiliser les messages Orbiters.",
+  "They can't get Orbiters messages right now.": "Cette personne ne peut pas recevoir de messages Orbiters pour l’instant.",
+  "Orbiters message, short\u0004Message": "Message",
+  "Orbiters messages carry text only: choose Request or Invite to send a picture.": "Les messages Orbiters ne transportent que du texte : choisis Demander ou Invitation pour envoyer une image.",
+  "Orbiters message": "Message Orbiters",
+  "Text, end-to-end encrypted": "Texte, chiffré de bout en bout",
+  "They need N4N0 signed in to Orbiters": "Il lui faut N4N0 connecté à Orbiters",
+  "Show {name}'s Orbiters messages again": "Réafficher les messages Orbiters de {name}",
+  "Mute {name}'s Orbiters messages": "Masquer les messages Orbiters de {name}",
+  "Nothing yet with {name}. What you write goes through Orbiters, end-to-end encrypted.": "Rien pour l’instant avec {name}. Ce que tu écris passe par Orbiters, chiffré de bout en bout.",
+  "Goes through Orbiters to their N4N0, end-to-end encrypted. Text only.": "Passe par Orbiters jusqu’à son N4N0, chiffré de bout en bout. Texte uniquement.",
+  "{name} has N4N0 too: messages go through Orbiters, end-to-end encrypted.": "{name} a N4N0 aussi : les messages passent par Orbiters, chiffrés de bout en bout.",
+  "{name} can't get Orbiters messages yet: messages go through VRChat.": "{name} ne peut pas encore recevoir de messages Orbiters : les messages passent par VRChat.",
+  "Discard": "Abandonner"
+}

@@ -145,11 +145,10 @@ pub fn is_open(ctx: &egui::Context) -> bool {
 /// The report dialog, when one is up: call each frame after the page.
 pub fn show(ctx: &egui::Context, ctl: &crate::backend::Ctl, snap: &crate::state::Snapshot) {
     let Some(mut open) = ctx.data(|d| d.get_temp::<Option<Open>>(open_id())).flatten() else { return };
-    let vrchat = open.message.kind.vrchat();
     let mut send = false;
     let id = open.id;
     let title = tr("Report this message");
-    let sub = if vrchat { tr("To Orbiters' trust and safety team") } else { tr("Feedback on N4N0's assistant, to Orbiters' team") };
+    let sub = if open.message.kind != ReportKind::Answer { tr("To Orbiters' trust and safety team") } else { tr("Feedback on N4N0's assistant, to Orbiters' team") };
     let response = Dialog::new(id, open.origin, title).glyph(icons::SHIELD_WARNING).subtitle(sub).width(560.0).footer(true).show(ctx, |ui, part| match part {
         Part::Body => body(ui, &mut open),
         Part::Footer => {

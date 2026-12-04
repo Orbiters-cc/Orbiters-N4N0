@@ -1,0 +1,19 @@
+{
+  "Orbiters couldn't be reached. Try again.": "Orbiters に接続できませんでした。もう一度お試しください。",
+  "Orbiters didn't take it. Try again in a moment.": "Orbiters に受け付けられませんでした。少し待ってからもう一度お試しください。",
+  "Orbiters messages can't start on this computer: its message key can't be read.": "このパソコンでは Orbiters メッセージを開始できません。メッセージ用の鍵を読み取れません。",
+  "Link this VRChat account to your Orbiters account to use Orbiters messages.": "Orbiters メッセージを使うには、この VRChat アカウントを Orbiters アカウントに連携してください。",
+  "They can't get Orbiters messages right now.": "この相手は今、Orbiters メッセージを受け取れません。",
+  "Orbiters message, short\u0004Message": "メッセージ",
+  "Orbiters messages carry text only: choose Request or Invite to send a picture.": "Orbiters メッセージはテキストのみです。画像を送るには「リクエスト」か「招待」を選んでください。",
+  "Orbiters message": "Orbiters メッセージ",
+  "Text, end-to-end encrypted": "テキスト・エンドツーエンド暗号化",
+  "They need N4N0 signed in to Orbiters": "相手も N4N0 で Orbiters にサインインしている必要があります",
+  "Show {name}'s Orbiters messages again": "{name} の Orbiters メッセージを再表示",
+  "Mute {name}'s Orbiters messages": "{name} の Orbiters メッセージを非表示",
+  "Nothing yet with {name}. What you write goes through Orbiters, end-to-end encrypted.": "{name} とのやり取りはまだありません。書いたメッセージは Orbiters を通り、エンドツーエンドで暗号化されます。",
+  "Goes through Orbiters to their N4N0, end-to-end encrypted. Text only.": "Orbiters を通って相手の N4N0 に届きます。エンドツーエンド暗号化、テキストのみ。",
+  "{name} has N4N0 too: messages go through Orbiters, end-to-end encrypted.": "{name} も N4N0 を使っています。メッセージは Orbiters を通り、エンドツーエンドで暗号化されます。",
+  "{name} can't get Orbiters messages yet: messages go through VRChat.": "{name} はまだ Orbiters メッセージを受け取れません。メッセージは VRChat 経由で届きます。",
+  "Discard": "破棄"
+}

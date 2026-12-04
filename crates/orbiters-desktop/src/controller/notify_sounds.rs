@@ -13,7 +13,7 @@
 //! Windows' "Do not disturb" (focus) or presentation mode is on, or while the person's VRChat status is "Do not disturb".
 //! Never two sounds closer than [`GAP`]; one sound for whatever arrived together.
 
-use orbiters_core::locks::*;
+use orbiters_core::locks::Locked as _;
 use orbiters_core::settings::SoundSettings;
 use orbiters_core::social::{Kind, Way};
 use std::sync::{Arc, Mutex, OnceLock};

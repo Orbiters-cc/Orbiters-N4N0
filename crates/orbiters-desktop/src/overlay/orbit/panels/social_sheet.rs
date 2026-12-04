@@ -1,7 +1,7 @@
 //! Social in the overlay (batch 1201 D; one chat screen since batch 1202, Enzo: "Fuse those two screens [the separate Message page and
 //! the Social window] to make it look closer to what we have in the desktop window"). The window's Social tab (`crate::pages::social`)
-//! made for a laser and a mouse: the people on the left as ONE list that scrolls (N4N0 pinned first, the people in your instance, then
-//! friends: here with you, the ones you talked with lately, online), the open one on the right as a chat: its head with compact Boop,
+//! made for a laser and a mouse: the people on the left as ONE list that scrolls (N4N0 first, the people in your instance, then every
+//! friend in the window's friends column's sections and order, a search over it: [`Listing`]), the open one on the right as a chat: its head with compact Boop,
 //! Invite, Request and Instances, what passed between you as bubbles filling the rest (`controller/social.rs`), scrolling on its own
 //! (never one inside the other), and the composer at the foot: what a message goes with, the field, the microphone and Send. Typing
 //! never leaves the screen: the computer's keyboard types in the field (the service hands its keys over, as Worlds' search has them),
@@ -16,8 +16,11 @@
 //! pictures ([`super::super::faces`]), their initial while one loads.
 
 use super::*;
+use crate::pages::launcher::list as column;
 use crate::state::Snapshot;
-use orbiters_core::launcher::{Friend, InviteKind, Presence, Source, Whereabouts};
+use orbiters_core::launcher::{Friend, InviteKind, LauncherState, Presence, Source, Whereabouts};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use orbiters_core::social::{Kind, Way};
 use orbiters_n4n0_core::menu::KeyboardLayout;
 
@@ -37,6 +40,18 @@ const LIST_TOP: f32 = 8.0;
 const LIST_BOTTOM: f32 = 568.0;
 const ROW_H: f32 = 58.0;
 const ROW_GAP: f32 = 6.0;
+/// The search over the people (batch 1202 round 5, Enzo: "Put a search bar on the top left of this window"), and where the people's
+/// list starts under it.
+const FIND_H: f32 = 44.0;
+const PEOPLE_TOP: f32 = LIST_TOP + FIND_H + 8.0;
+/// A section's header in the list (the window's friends column's: in the game, on the website, offline; a favourite group's).
+const SECTION_H: f32 = 34.0;
+/// The list's foot: friends still being read, nobody found, signed out.
+const FOOT_H: f32 = 64.0;
+/// The rows a turn hands to the painter: the ones within this much of the view, the view taken by steps of [`WINDOW_STEP`] (so the
+/// facts change once a step while scrolling, not every pixel).
+const WINDOW_MARGIN: f32 = 640.0;
+const WINDOW_STEP: f32 = 512.0;
 /// The people's list's scroll bar, between it and the conversation.
 pub const LIST_BAR_X: f32 = LIST_X + LIST_W + 2.0;
 const PANE_X: f32 = 344.0;
@@ -88,6 +103,148 @@ pub struct SocialRow {
     pub dot: Option<Color32>,
     pub lit: bool,
     pub face: Face,
+    /// Its top in the list (0: the list's top, scrolled or not).
+    pub top: f32,
+    /// A section's header, not a person: how many it holds, and whether it is a favourite group's inside the favourites. Its words are
+    /// [`SocialRow::name`]; it is not pressed.
+    pub header: Option<(usize, bool)>,
+}
+
+/// What the people's list ends with, under its last row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ListFoot {
+    #[default]
+    None,
+    /// The friends are being read from VRChat: more come.
+    Reading,
+    /// The search finds nobody.
+    Nobody,
+    SignedOut,
+    /// Signed in, read, and no friend at all.
+    Empty,
+}
+
+/// One entry of the people's list.
+#[derive(Clone, Debug)]
+enum Entry {
+    N4n0,
+    Room,
+    Header { section: column::Section, name: String, count: usize },
+    /// A friend, by their index in [`LauncherState::friends`].
+    Person(usize),
+}
+
+impl Entry {
+    fn height(&self) -> f32 {
+        match self {
+            Entry::Header { .. } => SECTION_H,
+            _ => ROW_H + ROW_GAP,
+        }
+    }
+}
+
+/// The list laid for one friends list, search and room.
+struct Laid {
+    launcher: Arc<LauncherState>,
+    query: String,
+    room: bool,
+    /// Each entry with its top.
+    entries: Vec<(Entry, f32)>,
+    /// Where the entries end, and how many friends they hold.
+    end: f32,
+    people: usize,
+    /// Each friend's index by their key.
+    keys: HashMap<u64, usize>,
+}
+
+impl Laid {
+    fn new(launcher: Arc<LauncherState>, query: String, room: bool, keys: HashMap<u64, usize>) -> Self {
+        let mut laid: Vec<Entry> = Vec::new();
+        // N4N0 and the room while nothing is searched; then the window's own sections, in its order, nothing folded.
+        if query.is_empty() {
+            laid.push(Entry::N4n0);
+            if room {
+                laid.push(Entry::Room);
+            }
+        }
+        for row in column::rows(&launcher, &query, &HashSet::new()) {
+            match row {
+                column::Row::Header { section, name, count, .. } => laid.push(Entry::Header { section, name, count }),
+                column::Row::Person { friend, .. } => laid.push(Entry::Person(friend)),
+                _ => {}
+            }
+        }
+        let people = laid.iter().filter(|e| matches!(e, Entry::Person(_))).count();
+        let mut y = 0.0;
+        let entries = laid
+            .into_iter()
+            .map(|e| {
+                let top = y;
+                y += e.height();
+                (e, top)
+            })
+            .collect();
+        Laid { launcher, query, room, entries, end: y, people, keys }
+    }
+}
+
+/// Social's people as the window's friends column orders them ([`column::rows`]: favourites in the game, in the game, on the website,
+/// offline), found by its search ([`column::matches`]) over every friend the list holds, read or not yet shown. Laid once for each new
+/// friends list or search and kept between turns: a turn takes only the rows near the view from it, so a list of thousands is never
+/// copied, measured or painted whole on the overlay's turn. The copies of a [`SocialState`] share it.
+#[derive(Clone, Default)]
+pub struct Listing(Arc<Mutex<Option<Laid>>>);
+
+impl PartialEq for Listing {
+    /// What is kept to save work: never what tells two states apart.
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Listing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Listing") // i18n: not shown (a debug name)
+    }
+}
+
+impl Listing {
+    /// `see` reads the list for `snap`'s friends, `query` and the room, laid again only when one of them changed.
+    fn with<R>(&self, snap: &Snapshot, query: &str, room: bool, see: impl FnOnce(&Laid) -> R) -> R {
+        let launcher = snap.launcher.arc();
+        let query = query.trim().to_lowercase();
+        let mut held = self.0.locked();
+        let fresh = held.as_ref().is_some_and(|l| Arc::ptr_eq(&l.launcher, &launcher) && l.query == query && l.room == room);
+        if !fresh {
+            let keys = match held.take() {
+                Some(l) if Arc::ptr_eq(&l.launcher, &launcher) => l.keys,
+                _ => launcher.friends.iter().enumerate().map(|(i, f)| (share_sheet::person_key(&f.id), i)).collect(),
+            };
+            *held = Some(Laid::new(launcher, query, room, keys));
+        }
+        see(held.as_ref().expect("laid just now"))
+    }
+}
+
+/// A section's words, as the window's friends column says them.
+fn section_words(section: column::Section, name: &str) -> String {
+    use column::Section;
+    match section {
+        Section::Favourites => tr_ctx("friends section", "Favourites").to_string(),
+        Section::FavouriteGroup => name.to_string(),
+        Section::OtherFavourites => tr_ctx("favourite group", "Other").to_string(),
+        Section::InGame => tr_ctx("friends section", "In game").to_string(),
+        Section::Website => tr_ctx("friends section", "On the website").to_string(),
+        Section::Offline => tr_ctx("friends section", "Offline").to_string(),
+    }
+}
+
+/// The first friend `query` finds, in the list's order (what Enter opens).
+pub fn first_found(snap: &Snapshot, query: &str) -> Option<SocialKey> {
+    column::rows(&snap.launcher, query, &HashSet::new()).into_iter().find_map(|r| match r {
+        column::Row::Person { friend, .. } => snap.launcher.friends.get(friend).map(|f| SocialKey::Person(share_sheet::person_key(&f.id))),
+        _ => None,
+    })
 }
 
 /// One line of the open conversation.
@@ -202,7 +359,15 @@ pub struct SocialTile {
 /// What the page draws.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SocialFacts {
+    /// The list's rows near its view only ([`Listing`]), each at its [`SocialRow::top`].
     pub rows: Vec<SocialRow>,
+    /// How tall the whole list is, where its rows end (its foot under them), and its foot.
+    pub list_h: f32,
+    pub list_end: f32,
+    pub foot: ListFoot,
+    /// What the search holds, and whether the keys type in it now (else in the composer's field).
+    pub search: String,
+    pub finding: bool,
     pub open: SocialKey,
     /// The open one's name and line, and their face.
     pub head: (String, String),
@@ -278,6 +443,11 @@ pub struct SocialState {
     pub said: Option<(String, bool, String, std::time::Instant)>,
     pub draft: String,
     pub typing: bool,
+    /// The search over the people, and whether what is typed goes there (while [`SocialState::typing`]).
+    pub search: String,
+    pub finding: bool,
+    /// The people's list as laid for the search (kept between turns).
+    pub listing: Listing,
     /// Listening for the field since then (N4N0's dictation).
     pub dictating: Option<std::time::Instant>,
     pub scroll_on: SocialList,
@@ -350,9 +520,9 @@ pub fn people(snap: &Snapshot) -> Vec<String> {
     out
 }
 
-/// The id of the person a key names, among those the page can show.
+/// The id of the person a key names, among those the page can show: a friend (the list holds them all), or someone in your instance.
 pub fn person_of(snap: &Snapshot, key: u64) -> Option<String> {
-    people(snap).into_iter().chain(room(snap).into_iter().map(|(id, _)| id)).find(|id| share_sheet::person_key(id) == key)
+    snap.launcher.friends.iter().map(|f| f.id.clone()).chain(room(snap).into_iter().map(|(id, _)| id)).find(|id| share_sheet::person_key(id) == key)
 }
 
 fn friend<'a>(snap: &'a Snapshot, id: &str) -> Option<&'a Friend> {
@@ -409,39 +579,73 @@ fn tile(snap: &Snapshot, people: &[String], now: i64) -> SocialTile {
 }
 
 /// The page's facts, from the snapshot and what the overlay keeps. `desktop`: the mouse and the computer's keyboard (no keys on the page).
-pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyboard: KeyboardLayout, assistant_now: bool) -> SocialFacts {
+/// `list_at`: how far the people's list is scrolled now (the rows near it are the ones given).
+#[allow(clippy::too_many_arguments)]
+pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyboard: KeyboardLayout, assistant_now: bool, list_at: f32) -> SocialFacts {
     let room = room(snap);
     let people = people(snap);
-    let mut keys: Vec<SocialKey> = vec![SocialKey::N4n0];
-    if !room.is_empty() {
-        keys.push(SocialKey::Room);
-    }
-    keys.extend(people.iter().map(|id| SocialKey::Person(share_sheet::person_key(id))));
-    let open_id = match state.open {
-        SocialKey::Person(k) => person_of(snap, k),
-        _ => None,
-    };
-    let rows = keys
-        .iter()
-        .map(|key| {
-            let (name, line, dot, face) = match key {
-                SocialKey::N4n0 => ("N4N0".to_string(), tr("Your assistant").to_string(), None, Face::default()),
-                SocialKey::Room => (tr("In your instance").to_string(), orbiters_i18n::fill(&orbiters_i18n::tr_n("{count} person", "{count} people", room.len() as u64), &[("count", &room.len())]), None, Face::default()),
-                SocialKey::Person(k) => {
-                    let id = people.iter().find(|id| share_sheet::person_key(id) == *k).cloned().unwrap_or_default();
-                    match friend(snap, &id) {
-                        Some(f) => (f.name.clone(), where_words(f), status_dot(f), face_of(snap, &id)),
-                        None => (id.clone(), String::new(), None, Face::default()),
+    let searching = !state.search.trim().is_empty();
+    let (rows, list_h, list_end, foot, open_friend) = state.listing.with(snap, &state.search, !room.is_empty(), |laid| {
+        let foot = if laid.launcher.loading {
+            ListFoot::Reading
+        } else if searching && laid.people == 0 {
+            ListFoot::Nobody
+        } else if laid.launcher.friends.is_empty() && signed_in(snap).is_none() {
+            ListFoot::SignedOut
+        } else if laid.launcher.friends.is_empty() {
+            ListFoot::Empty
+        } else {
+            ListFoot::None
+        };
+        let list_h = laid.end + if foot == ListFoot::None { 0.0 } else { FOOT_H } + 14.0;
+        let view = LIST_BOTTOM - PEOPLE_TOP;
+        let at = list_at.clamp(0.0, (list_h - view).max(0.0));
+        let step = (at / WINDOW_STEP).floor() * WINDOW_STEP;
+        let (from, to) = (step - WINDOW_MARGIN, step + WINDOW_STEP + view + WINDOW_MARGIN);
+        let first = laid.entries.partition_point(|(e, top)| top + e.height() <= from);
+        let rows: Vec<SocialRow> = laid.entries[first..]
+            .iter()
+            .take_while(|(_, top)| *top < to)
+            .map(|(e, top)| {
+                let top = *top;
+                match e {
+                    Entry::N4n0 => SocialRow { key: SocialKey::N4n0, name: "N4N0".into(), line: tr("Your assistant").into(), lit: state.open == SocialKey::N4n0, top, ..Default::default() },
+                    Entry::Room => SocialRow {
+                        key: SocialKey::Room,
+                        name: tr("In your instance").into(),
+                        line: orbiters_i18n::fill(&orbiters_i18n::tr_n("{count} person", "{count} people", room.len() as u64), &[("count", &room.len())]),
+                        lit: state.open == SocialKey::Room,
+                        top,
+                        ..Default::default()
+                    },
+                    Entry::Header { section, name, count } => SocialRow { name: section_words(*section, name), header: Some((*count, section.nested())), top, ..Default::default() },
+                    Entry::Person(i) => {
+                        let f = &laid.launcher.friends[*i];
+                        let key = SocialKey::Person(share_sheet::person_key(&f.id));
+                        SocialRow { key, name: f.name.clone(), line: where_words(f), dot: status_dot(f), lit: key == state.open, face: (f.look.icon.clone(), f.id.clone()), top, header: None }
                     }
                 }
-            };
-            SocialRow { key: *key, name, line, dot, lit: *key == state.open, face }
-        })
-        .collect();
+            })
+            .collect();
+        let open_friend = match state.open {
+            SocialKey::Person(k) => laid.keys.get(&k).and_then(|&i| laid.launcher.friends.get(i)).map(|f| f.id.clone()),
+            _ => None,
+        };
+        (rows, list_h, laid.end, foot, open_friend)
+    });
+    let open_id = match state.open {
+        SocialKey::Person(k) => open_friend.or_else(|| room.iter().map(|(id, _)| id).find(|id| share_sheet::person_key(id) == k).cloned()),
+        _ => None,
+    };
     // As the switch was last pressed, before the settings say it back (`Panels::assistant_now`).
     let assistant = snap.settings.n4n0.enabled && assistant_now;
     let mut f = SocialFacts {
         rows,
+        list_h,
+        list_end,
+        foot,
+        search: state.search.clone(),
+        finding: state.typing && state.finding,
         open: state.open,
         instances: state.instances,
         with_invite: state.with_invite,
@@ -592,10 +796,10 @@ pub fn composer(f: &SocialFacts) -> bool {
 
 /// Where the conversation's list ends: over the composer, over the page's keys while they show, or at the page's foot.
 pub fn talk_bottom(f: &SocialFacts) -> f32 {
-    if !composer(f) {
-        LIST_BOTTOM
-    } else if f.keys {
+    if f.keys {
         KEYS_TOP - 10.0
+    } else if !composer(f) {
+        LIST_BOTTOM
     } else if f.attached.is_some() || f.selected.is_some() {
         // A picture's chip, or a message's Copy and Report…, over the composer.
         ATTACHED_TOP - 8.0
@@ -609,7 +813,26 @@ fn talk_view(f: &SocialFacts) -> Rect {
 }
 
 fn list_view() -> Rect {
-    Rect::from_min_max(pos2(LIST_X - 4.0, LIST_TOP), pos2(LIST_X + LIST_W + 4.0, LIST_BOTTOM))
+    Rect::from_min_max(pos2(LIST_X - 4.0, PEOPLE_TOP), pos2(LIST_X + LIST_W + 4.0, LIST_BOTTOM))
+}
+
+/// The search over the people, and its clear button inside its right end.
+fn find_rect() -> Rect {
+    r(LIST_X, LIST_TOP, LIST_W, FIND_H)
+}
+
+fn find_clear_rect() -> Rect {
+    r(LIST_X + LIST_W - FIND_H, LIST_TOP, FIND_H, FIND_H)
+}
+
+/// The end of `s` that fits in `room` (the caret's side), and how wide it is.
+fn tail_fit(p: &Painter, s: &str, font: &FontId, room: f32) -> (String, f32) {
+    let mut shown = s.to_string();
+    while shown.chars().count() > 1 && p.layout_no_wrap(shown.clone(), font.clone(), look::label()).size().x > room {
+        shown = shown.chars().skip(1).collect();
+    }
+    let wide = p.layout_no_wrap(shown.clone(), font.clone(), look::label()).size().x;
+    (shown, wide)
 }
 
 /// A line's height in the conversation, its time under its bubble.
@@ -666,9 +889,9 @@ pub fn talk_max(facts: &Facts) -> f32 {
     (talk_height(f) - (talk_bottom(f) - TALK_TOP)).max(0.0)
 }
 
-/// How far the people's list scrolls.
+/// How far the people's list scrolls: the whole list, not only the rows given.
 pub fn list_max(f: &SocialFacts) -> f32 {
-    (f.rows.len() as f32 * (ROW_H + ROW_GAP) + 70.0 - (LIST_BOTTOM - LIST_TOP)).max(0.0)
+    (f.list_h - (LIST_BOTTOM - PEOPLE_TOP)).max(0.0)
 }
 
 /// How far the people's list is scrolled now.
@@ -705,13 +928,13 @@ pub fn scroll_span(facts: &Facts) -> (f32, f32, f32, f32) {
     let f = &facts.social;
     let bottom = if f.open == SocialKey::N4n0 { super::talk_bottom(facts).min(talk_bottom(f)) } else { talk_bottom(f) };
     match f.scroll_on {
-        SocialList::People => (list_max(f), LIST_TOP, LIST_BOTTOM - LIST_TOP, LIST_BAR_X),
+        SocialList::People => (list_max(f), PEOPLE_TOP, LIST_BOTTOM - PEOPLE_TOP, LIST_BAR_X),
         SocialList::Talk => (talk_max(facts), TALK_TOP, bottom - TALK_TOP, 1024.0 - 34.0),
     }
 }
 
-fn row_rect(i: usize, offset: f32) -> Rect {
-    r(LIST_X, LIST_TOP + i as f32 * (ROW_H + ROW_GAP) - offset, LIST_W, ROW_H)
+fn row_rect(row: &SocialRow, offset: f32) -> Rect {
+    r(LIST_X, PEOPLE_TOP + row.top - offset, LIST_W, if row.header.is_some() { SECTION_H } else { ROW_H })
 }
 
 fn person_rect(i: usize, offset: f32) -> Rect {
@@ -937,11 +1160,15 @@ fn keys(layout: KeyboardLayout) -> Vec<(Action, Rect, Look)> {
 /// the composer and, while typing in a headset, the keys.
 pub fn items(facts: &Facts) -> Vec<Item> {
     let f = &facts.social;
-    let mut out = Vec::new();
+    let mut out = vec![Item { action: Action::SocialFind, rect: find_rect(), look: Look::SocialFind }];
+    // Inside the field, at its right end: after it, so a press there clears.
+    if !f.search.is_empty() {
+        out.push(Item { action: Action::SocialFindClear, rect: find_clear_rect(), look: Look::SocialFindClear });
+    }
     let offset = list_offset(facts);
-    for i in 0..f.rows.len() {
-        if let Some(rect) = shown_in(row_rect(i, offset), list_view()) {
-            out.push(Item { action: Action::SocialPick(f.rows[i].key), rect, look: Look::SocialRow(i) });
+    for (i, row) in f.rows.iter().enumerate().filter(|(_, row)| row.header.is_none()) {
+        if let Some(rect) = shown_in(row_rect(row, offset), list_view()) {
+            out.push(Item { action: Action::SocialPick(row.key), rect, look: Look::SocialRow(i) });
         }
     }
     for (action, button, rect) in head_buttons(facts) {
@@ -1000,9 +1227,10 @@ pub fn items(facts: &Facts) -> Vec<Item> {
         }
         let can_send = f.can_write && !f.busy && (!f.draft.trim().is_empty() || (f.attached.is_some() && f.open != SocialKey::N4n0));
         out.push(Item { action: if can_send { Action::SocialSend } else { Action::Idle }, rect: send, look: Look::SocialSend });
-        if f.keys {
-            out.extend(keys(f.keyboard).into_iter().map(|(action, rect, look)| Item { action, rect, look }));
-        }
+    }
+    // In a headset, the keys type in the composer's field, or in the search (over a room's page too).
+    if f.keys {
+        out.extend(keys(f.keyboard).into_iter().map(|(action, rect, look)| Item { action, rect, look }));
     }
     out
 }
@@ -1041,13 +1269,42 @@ fn dot(p: &Painter, c: Pos2, radius: f32, colour: Color32, ground: Color32) {
 /// came to, the list's notes.
 pub fn draw_page(p: &Painter, facts: &Facts) {
     let f = &facts.social;
-    // The list's foot: why it holds no friend.
-    let below = LIST_TOP + f.rows.len() as f32 * (ROW_H + ROW_GAP) - list_offset(facts) + 14.0;
-    if below < LIST_BOTTOM - 30.0 && f.rows.iter().all(|row| !matches!(row.key, SocialKey::Person(_))) {
-        let words = if !f.tile.signed_in { tr("Sign in to VRChat in Orbiters to see your friends here.") } else { tr("No friend is online right now.") };
-        let mut job = egui::text::LayoutJob::simple(words.to_string(), look::font(14.5, weight::MEDIUM), look::muted(), LIST_W - 16.0);
+    // The sections' headers (the window's friends column's), then the list's foot: still reading, nobody found, signed out.
+    let offset = list_offset(facts);
+    let list = p.with_clip_rect(list_view());
+    for row in f.rows.iter() {
+        let Some((count, nested)) = row.header else { continue };
+        let rect = row_rect(row, offset);
+        if !rect.intersects(list_view()) {
+            continue;
+        }
+        let y = rect.bottom() - 11.0;
+        let x = rect.left() + if nested { 18.0 } else { 8.0 };
+        let font = look::font(13.0, weight::SEMIBOLD);
+        let count = count.to_string();
+        let wide = p.layout_no_wrap(count.clone(), font.clone(), look::muted()).size().x;
+        list.text(pos2(rect.right() - 8.0, y), Align2::RIGHT_CENTER, count, font, look::muted());
+        let (words, font, colour) = if nested { (row.name.clone(), look::font(14.0, weight::SEMIBOLD), look::label()) } else { (row.name.to_uppercase(), look::font(13.0, weight::BOLD), look::muted()) };
+        list.text(pos2(x, y), Align2::LEFT_CENTER, fit(p, &words, &font, rect.right() - 20.0 - wide - x), font, colour);
+    }
+    let foot = match f.foot {
+        ListFoot::None => None,
+        ListFoot::Reading => Some((Some(icons::CIRCLE_NOTCH), tr("Reading your friends…").to_string())),
+        ListFoot::Nobody => Some((Some(icons::MAGNIFYING_GLASS), tr!("Nobody matches “{text}”", text = f.search.trim()))),
+        ListFoot::SignedOut => Some((None, tr("Sign in to VRChat in Orbiters to see your friends here.").to_string())),
+        ListFoot::Empty => Some((None, tr("No friends yet").to_string())),
+    };
+    if let Some((icon, words)) = foot {
+        let y = PEOPLE_TOP + f.list_end - offset + 12.0;
+        let mut x = LIST_X + 8.0;
+        if let Some(icon) = icon {
+            widgets::icon(&list, pos2(x + 10.0, y + 10.0), icon, 18.0, look::muted());
+            x += 30.0;
+        }
+        let mut job = egui::text::LayoutJob::simple(words, look::font(14.5, weight::MEDIUM), look::muted(), LIST_X + LIST_W - 8.0 - x);
         job.halign = egui::Align::LEFT;
-        p.with_clip_rect(list_view()).galley(pos2(LIST_X + 8.0, below), p.layout_job(job), look::muted());
+        job.wrap.max_rows = 2;
+        list.galley(pos2(x, y), p.layout_job(job), look::muted());
     }
     // The head: face, name, where they are.
     let (name, line) = &f.head;
@@ -1078,7 +1335,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
             (tr("Sending…").to_string(), look::accent())
         } else if f.dictating || (f.open == SocialKey::N4n0 && f.listening) {
             (tr("Listening…").to_string(), look::accent())
-        } else if f.typing && facts.desktop {
+        } else if f.typing && !f.finding && facts.desktop {
             (tr("Type on your keyboard · Enter sends · Esc stops").to_string(), look::muted())
         } else if f.open == SocialKey::N4n0 && super::talk_bottom(facts) >= super::TALK_FOOT {
             // (Under a question, Doing or Retry the line is theirs.)
@@ -1087,7 +1344,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
             (String::new(), look::muted())
         };
         p.text(pos2(PANE_X + 16.0, STATUS_Y), Align2::LEFT_CENTER, fit(p, &words, &font, 520.0), font.clone(), colour);
-        if f.typing || !f.draft.is_empty() {
+        if (f.typing && !f.finding) || !f.draft.is_empty() {
             let count = format!("{}/{}", f.draft.chars().count(), most_typed(f));
             p.text(pos2(PANE_R - 16.0, STATUS_Y), Align2::RIGHT_CENTER, count, font, look::muted());
         }
@@ -1196,7 +1453,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
     match item.look {
         Look::SocialRow(i) => {
             let Some(row) = f.rows.get(i) else { return };
-            let rect = row_rect(i, list_offset(facts));
+            let rect = row_rect(row, list_offset(facts));
             let p = p.with_clip_rect(list_view());
             p.rect_filled(rect, look::radius(14.0), fill(row.lit));
             if row.lit {
@@ -1262,7 +1519,8 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         }
         Look::SocialField => {
             let rect = item.rect;
-            if f.typing {
+            let writing = f.typing && !f.finding;
+            if writing {
                 p.rect_filled(rect, look::radius(rect.height() / 2.0), look::TILE_DOWN);
                 p.rect_stroke(rect, look::radius(rect.height() / 2.0), Stroke::new(1.5, theme::alpha(look::accent(), 0.7)), egui::StrokeKind::Inside);
             } else if hovered && !idle {
@@ -1280,7 +1538,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                     _ => tr!("Message {name}…", name = f.head.0),
                 };
                 p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, fit(p, &words, &font, room), font.clone(), look::muted());
-                if f.typing {
+                if writing {
                     p.rect_filled(r(x - 1.0, rect.center().y - 10.0, 2.0, 20.0), look::radius(1.0), look::label());
                 }
             } else {
@@ -1291,10 +1549,42 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                 }
                 let wide = p.layout_no_wrap(shown.clone(), font.clone(), look::label()).size().x;
                 p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, shown, font, look::label());
-                if f.typing {
+                if writing {
                     p.rect_filled(r(x + wide + 1.0, rect.center().y - 10.0, 2.0, 20.0), look::radius(1.0), look::label());
                 }
             }
+        }
+        // The search over the people (round 5): the desktop column's hint, what is typed with its caret while it takes the keys.
+        Look::SocialFind => {
+            let rect = item.rect;
+            let radius = look::radius(rect.height() / 2.0);
+            p.rect_filled(rect, radius, if f.finding { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            if f.finding {
+                p.rect_stroke(rect, radius, Stroke::new(1.5, theme::alpha(look::accent(), 0.7)), egui::StrokeKind::Inside);
+            }
+            widgets::icon(p, pos2(rect.left() + 22.0, rect.center().y), icons::MAGNIFYING_GLASS, 18.0, if f.finding { look::label() } else { look::muted() });
+            let x = rect.left() + 40.0;
+            let room = rect.right() - x - if f.search.is_empty() { 14.0 } else { FIND_H + 4.0 };
+            let font = look::font(15.0, weight::MEDIUM);
+            if f.search.is_empty() {
+                p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("Search friends, worlds, notes"), &font, room), font, look::muted());
+                if f.finding {
+                    p.rect_filled(r(x - 1.0, rect.center().y - 10.0, 2.0, 20.0), look::radius(1.0), look::label());
+                }
+            } else {
+                let (shown, wide) = tail_fit(p, &f.search, &font, room);
+                p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, shown, font, look::label());
+                if f.finding {
+                    p.rect_filled(r(x + wide + 1.0, rect.center().y - 10.0, 2.0, 20.0), look::radius(1.0), look::label());
+                }
+            }
+        }
+        Look::SocialFindClear => {
+            let rect = item.rect;
+            if hovered || pressed {
+                p.circle_filled(rect.center(), rect.height() / 2.0 - 5.0, if pressed { look::TILE_HOVER } else { theme::alpha(look::TILE_HOVER, 0.8) });
+            }
+            widgets::icon(p, rect.center(), icons::X, 17.0, look::label());
         }
         Look::SocialMic => {
             let rect = item.rect;
@@ -1412,7 +1702,9 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                 '\u{1b}' => widgets::icon(p, rect.center(), icons::CARET_DOWN, 22.0, look::label()),
                 ' ' => {}
                 c => {
-                    let shown: String = if f.draft.is_empty() || f.draft.ends_with(['.', '!', '?']) || f.draft.ends_with(". ") || f.draft.ends_with("! ") || f.draft.ends_with("? ") { c.to_uppercase().collect() } else { c.to_string() };
+                    let shown: String = if f.finding {
+                        c.to_string()
+                    } else if f.draft.is_empty() || f.draft.ends_with(['.', '!', '?']) || f.draft.ends_with(". ") || f.draft.ends_with("! ") || f.draft.ends_with("? ") { c.to_uppercase().collect() } else { c.to_string() };
                     p.text(rect.center(), Align2::CENTER_CENTER, shown, look::font(20.0, weight::SEMIBOLD), look::label());
                 }
             }
@@ -1444,6 +1736,8 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::SocialBoop => (tr("Boop").into(), tr!("A boop for {name}, through VRChat.", name = name)),
         Action::SocialInvite => (tr("Invite").into(), tr!("Invites {name} into your instance.", name = name)),
         Action::SocialRequest => (tr("Invite request").into(), tr!("Asks {name} for an invite.", name = name)),
+        Action::SocialFind => (tr("Search friends, worlds, notes").into(), String::new()),
+        Action::SocialFindClear => (tr("Clear the search").into(), String::new()),
         Action::SocialWrite => (tr("Write").into(), tr("Type here: what you write goes with an invite or an invite request (64 characters), or to N4N0.").into()),
         Action::SocialSend => (tr_ctx("social", "Send").into(), String::new()),
         Action::SocialMic => (tr("Speak your message").into(), tr("N4N0 listens and writes what you say in the field.").into()),
@@ -1641,32 +1935,207 @@ mod tests {
             f.look.icon = format!("https://example.invalid/face-{i}.png");
             l.friends.push(f);
         }
+        // Sectioned as the launcher sections what VRChat answers (in the game, on the website, offline).
+        orbiters_core::launcher_feed::regroup(&mut l, &[]);
+        s.launcher.set(l);
+        s
+    }
+
+    /// `n` made-up friends, the first `in_game` in the game, the next `website` on the website, the rest offline: a list as long as
+    /// VRChat's longest, sectioned as the launcher does.
+    fn crowd(n: usize, in_game: usize, website: usize) -> Snapshot {
+        let mut s = Snapshot::new(Default::default());
+        let mut l = LauncherState { source: Source::SignedIn { user_id: ME.into(), name: "Me".into() }, ..Default::default() };
+        for i in 0..n {
+            let (presence, whereabouts) = if i < in_game {
+                (Presence::InGame, Whereabouts::World(Place { world_id: format!("wrld_{i}"), world_name: format!("Sample World {}", i % 7), world_picture: String::new(), instance_id: String::new(), access: orbiters_core::vrchat_api::InstanceAccess::Public, region: String::new() }))
+            } else if i < in_game + website {
+                (Presence::Website, Whereabouts::Website)
+            } else {
+                (Presence::Offline, Whereabouts::Offline)
+            };
+            let mut f = Friend { id: format!("usr_00000000-0000-4000-8000-{i:012}"), name: format!("Sample {i:04}"), presence, whereabouts, status: Status::Active, ..Default::default() };
+            f.look.icon = format!("https://example.invalid/face-{i}.png");
+            l.friends.push(f);
+        }
+        orbiters_core::launcher_feed::regroup(&mut l, &[]);
         s.launcher.set(l);
         s
     }
 
     fn of(s: &Snapshot, state: &SocialState) -> Facts {
-        Facts { sheet: Some(Sheet::Social), social: facts(s, state, 0, true, KeyboardLayout::Qwerty, true), ..Facts::default() }
+        at(s, state, 0.0)
     }
 
-    /// One list that scrolls: every person in it (no pages), N4N0 first; what shows of it is laid, and nothing past the page.
+    /// The facts with the people's list scrolled to `scroll`.
+    fn at(s: &Snapshot, state: &SocialState, scroll: f32) -> Facts {
+        Facts { sheet: Some(Sheet::Social), gallery_scroll: scroll, social: facts(s, state, 0, true, KeyboardLayout::Qwerty, true, scroll), ..Facts::default() }
+    }
+
+    fn names(f: &Facts) -> Vec<String> {
+        f.social.rows.iter().map(|r| if r.header.is_some() { format!("# {}", r.name) } else { r.name.clone() }).collect()
+    }
+
+    /// One list that scrolls: N4N0 first, then every friend in the window's sections (in the game, then offline here); what shows of it
+    /// is laid, and nothing past the page.
     #[test]
     fn the_people_are_one_list_that_scrolls() {
         let s = snap(30, 20);
         let f = of(&s, &SocialState::default());
         assert_eq!(f.social.rows[0].key, SocialKey::N4n0);
         assert!(f.social.rows[0].lit, "N4N0's open when nothing else is");
-        assert_eq!(f.social.rows.len(), 21, "N4N0 and the 20 online, all of them");
+        assert_eq!(f.social.rows[1].header, Some((20, false)), "the window's first section, in the game, with its count");
         assert!(list_max(&f.social) > 0.0, "more than fit: it scrolls");
         let laid = items(&f);
         let rows: Vec<&Item> = laid.iter().filter(|i| matches!(i.look, Look::SocialRow(_))).collect();
-        assert!(rows.len() < 21 && rows.len() >= 8, "only what shows: {}", rows.len());
+        assert!(rows.len() < 31 && rows.len() >= 7, "only what shows: {}", rows.len());
         assert!(laid.iter().all(|i| i.rect.bottom() <= 576.0 && i.rect.right() <= 1024.0 && i.rect.top() >= 0.0), "on the page");
-        // Scrolled to its end, the last person shows.
-        let end = Facts { gallery_scroll: list_max(&f.social), ..f.clone() };
-        assert!(items(&end).iter().any(|i| i.look == Look::SocialRow(20)));
+        assert!(rows.iter().all(|i| i.rect.top() >= PEOPLE_TOP - 0.1), "under the search");
+        // Scrolled to its end, the last friend offline shows, pressable.
+        let end = at(&s, &SocialState::default(), list_max(&f.social));
+        let last = end.social.rows.iter().rposition(|r| r.header.is_none()).unwrap();
+        assert_eq!(end.social.rows[last].name, "Friend 29");
+        assert!(items(&end).iter().any(|i| i.look == Look::SocialRow(last) && i.action == Action::SocialPick(end.social.rows[last].key)));
         // Laser-sized.
-        assert!(laid.iter().filter(|i| matches!(i.look, Look::SocialButton(_) | Look::SocialSend | Look::SocialMic | Look::SocialField)).all(|i| i.rect.height() >= 44.0));
+        assert!(laid.iter().filter(|i| matches!(i.look, Look::SocialButton(_) | Look::SocialSend | Look::SocialMic | Look::SocialField | Look::SocialFind)).all(|i| i.rect.height() >= 44.0));
+    }
+
+    /// Round 5 (Enzo: "sort the list of friends by online / on website / offline, like on the desktop window"): the overlay's list is the
+    /// window's friends column's own rows, its sections and its order (`pages::launcher::list::rows`), nothing folded; talking with someone
+    /// lately no longer lifts them out of their section (his picture had an offline friend between two on the website).
+    #[test]
+    fn the_list_is_the_window_s_sections_in_its_order() {
+        let mut s = crowd(9, 3, 3);
+        let mut social = (*s.social).clone();
+        let offline = s.launcher.friends[8].id.clone();
+        social.recent = vec![(offline, 10)];
+        s.social.set(social);
+        let f = of(&s, &SocialState::default());
+        let column: Vec<String> = crate::pages::launcher::list::rows(&s.launcher, "", &HashSet::new())
+            .into_iter()
+            .map(|r| match r {
+                crate::pages::launcher::list::Row::Header { section, name, .. } => format!("# {}", section_words(section, &name)),
+                crate::pages::launcher::list::Row::Person { friend, .. } => s.launcher.friends[friend].name.clone(),
+                _ => String::new(),
+            })
+            .collect();
+        let shown = names(&f);
+        assert_eq!(shown[0], "N4N0");
+        assert_eq!(shown[1..].to_vec(), column, "the window's rows, in its order");
+        assert_eq!(shown.iter().filter(|n| n.starts_with("# ")).cloned().collect::<Vec<_>>(), vec!["# In game", "# On the website", "# Offline"]);
+        let website = shown.iter().position(|n| n == "# On the website").unwrap();
+        let off = shown.iter().position(|n| n == "# Offline").unwrap();
+        assert!(shown[website + 1..off].iter().all(|n| ["Sample 0003", "Sample 0004", "Sample 0005"].contains(&n.as_str())), "nobody offline among the website's: {shown:?}");
+        assert_eq!(shown.last().unwrap(), "Sample 0008", "talked with lately, still offline, still in its place");
+        // Headers are not pressed; the people are, by their key; the rows say where each is.
+        let laid = items(&f);
+        assert!(laid.iter().all(|i| !matches!(i.look, Look::SocialRow(n) if f.social.rows[n].header.is_some())));
+        let web = &f.social.rows[website + 1];
+        assert_eq!(web.line, "On the website");
+        assert!(web.dot.is_some() && f.social.rows[off + 1].dot.is_none() && f.social.rows[off + 1].line == "Offline");
+    }
+
+    /// The search (round 5): over every friend the list holds, however far down (the window's search: name, status, world, note), the
+    /// sections kept, N4N0 and the room out of the way; nobody found says so; a friend found far down opens, the head says who.
+    #[test]
+    fn the_search_finds_every_friend_and_says_when_nobody() {
+        let s = crowd(3000, 200, 300);
+        let state = SocialState { search: "  SAMPLE 2999 ".into(), ..Default::default() };
+        let f = of(&s, &state);
+        assert_eq!(names(&f), vec!["# Offline".to_string(), "Sample 2999".into()], "found at the very end of a long list, in its section");
+        assert_eq!(f.social.foot, ListFoot::None);
+        let laid = items(&f);
+        assert!(laid.iter().any(|i| i.action == Action::SocialFind && i.look == Look::SocialFind));
+        let clear = laid.iter().find(|i| i.action == Action::SocialFindClear).expect("a search to clear");
+        assert!(find_rect().contains_rect(clear.rect), "inside the field");
+        assert_eq!(hit(&laid, clear.rect.center()).map(|n| laid[n].action), Some(Action::SocialFindClear), "a press there clears");
+        let key = f.social.rows[1].key;
+        assert_eq!(first_found(&s, &state.search), Some(key), "Enter opens them");
+        let open = of(&s, &SocialState { open: key, ..state.clone() });
+        assert_eq!(open.social.head.0, "Sample 2999");
+        assert!(open.social.friend && open.social.rows[1].lit);
+        // By the world they are in, as the window finds them.
+        let world = of(&s, &SocialState { search: "sample world 3".into(), ..Default::default() });
+        assert!(world.social.rows.iter().filter(|r| r.header.is_none()).count() >= 20 && world.social.rows[0].header.is_some());
+        // Nobody: no row, and the foot says what was looked for.
+        let none = of(&s, &SocialState { search: "zz top".into(), ..Default::default() });
+        assert!(none.social.rows.is_empty());
+        assert_eq!(none.social.foot, ListFoot::Nobody);
+        assert!(!items(&none).iter().any(|i| matches!(i.look, Look::SocialRow(_))));
+        // Nothing typed: no clear button, N4N0 first again.
+        let back = of(&s, &SocialState::default());
+        assert!(!items(&back).iter().any(|i| i.action == Action::SocialFindClear));
+        assert_eq!(back.social.rows[0].key, SocialKey::N4n0);
+    }
+
+    /// The whole list scrolls (round 5: "an infinite scroll so we can go through the whole friend list"): one list, its height the whole
+    /// list's, and a turn hands the painter only the rows near the view, with no hole wherever it is scrolled; faces are asked for those
+    /// rows only.
+    #[test]
+    fn a_long_list_hands_only_the_rows_near_the_view() {
+        let s = crowd(5000, 400, 600);
+        let state = SocialState::default();
+        let f = of(&s, &state);
+        let view = LIST_BOTTOM - PEOPLE_TOP;
+        assert!(list_max(&f.social) > 5000.0 * (ROW_H + ROW_GAP) - view, "the whole list scrolls: {}", list_max(&f.social));
+        let mut at_scroll = 0.0;
+        while at_scroll <= list_max(&f.social) {
+            let g = at(&s, &state, at_scroll);
+            let rows = &g.social.rows;
+            assert!(rows.len() < 60, "only near the view: {} at {at_scroll}", rows.len());
+            let first = rows.first().unwrap();
+            let last = rows.last().unwrap();
+            assert!(first.top <= at_scroll && last.top + ROW_H >= (at_scroll + view).min(g.social.list_end - SECTION_H), "the view covered at {at_scroll}: {}..{}", first.top, last.top);
+            assert!(rows.windows(2).all(|w| w[0].top < w[1].top), "in order");
+            let wanted = faces_wanted(&g.social, true, false, false);
+            assert!(wanted.len() <= rows.len() && !wanted.is_empty(), "faces near the view only: {}", wanted.len());
+            at_scroll += 7919.0;
+        }
+        // At its end: the last friend, then nothing more to read.
+        let end = at(&s, &state, list_max(&f.social));
+        assert_eq!(end.social.rows.last().unwrap().name, "Sample 4999");
+        assert!(items(&end).iter().any(|i| i.action == Action::SocialPick(end.social.rows.last().unwrap().key)));
+        // A turn scrolled a little within its step hands the same rows (nothing changes for the painter).
+        assert_eq!(at(&s, &state, 1030.0).social.rows, at(&s, &state, 1100.0).social.rows);
+    }
+
+    /// While VRChat's friends are still being read, the list's foot says so (more come), under what is known.
+    #[test]
+    fn friends_still_read_show_at_the_foot() {
+        let mut s = crowd(40, 10, 0);
+        let mut l = (*s.launcher).clone();
+        l.loading = true;
+        s.launcher.set(l);
+        let f = of(&s, &SocialState::default());
+        assert_eq!(f.social.foot, ListFoot::Reading);
+        assert!(f.social.list_h >= f.social.list_end + FOOT_H);
+        let out = of(&snap(0, 0), &SocialState::default());
+        assert_eq!(out.social.foot, ListFoot::Empty);
+        let mut signed_out = snap(0, 0);
+        let mut l = (*signed_out.launcher).clone();
+        l.source = Source::Nothing;
+        signed_out.launcher.set(l);
+        assert_eq!(of(&signed_out, &SocialState::default()).social.foot, ListFoot::SignedOut);
+    }
+
+    /// Typing in the search: in a headset the page's keys come up (over a room's page too) and type it as it is; the composer's field is
+    /// not the one lit; on the desktop no keys show.
+    #[test]
+    fn the_search_types_with_the_page_s_keys_in_a_headset() {
+        let s = crowd(20, 5, 5);
+        let state = SocialState { typing: true, finding: true, search: "sam".into(), ..Default::default() };
+        let headset = Facts { social: facts(&s, &state, 0, false, KeyboardLayout::Qwerty, true, 0.0), ..of(&s, &state) };
+        assert!(headset.social.finding && headset.social.keys);
+        let laid = items(&headset);
+        assert!(laid.iter().filter(|i| matches!(i.action, Action::SocialType(_))).count() >= 40);
+        let room = Facts { social: facts(&s, &SocialState { open: SocialKey::Room, ..state.clone() }, 0, false, KeyboardLayout::Qwerty, true, 0.0), ..headset.clone() };
+        assert!(items(&room).iter().any(|i| matches!(i.action, Action::SocialType(_))), "keys over a room's page");
+        let desktop = of(&s, &state);
+        assert!(desktop.social.finding && !desktop.social.keys);
+        assert!(!items(&desktop).iter().any(|i| matches!(i.action, Action::SocialType(_))));
+        // Writing a message: the search is not what takes the keys.
+        let writing = of(&s, &SocialState { typing: true, ..Default::default() });
+        assert!(!writing.social.finding);
     }
 
     /// The two lists keep their own places: the conversation's scroll is the sheet's only while the pointer is over it.
@@ -1707,7 +2176,7 @@ mod tests {
         let typed = of(&s, &SocialState { open: key, draft: "See you there".into(), typing: true, ..Default::default() });
         assert!(items(&typed).iter().any(|i| i.action == Action::SocialSend));
         // No separate Write page: the field is Write, and in a headset the keys come on the same page.
-        let headset = Facts { social: facts(&s, &SocialState { open: key, typing: true, ..Default::default() }, 0, false, KeyboardLayout::Qwerty, true), ..f.clone() };
+        let headset = Facts { social: facts(&s, &SocialState { open: key, typing: true, ..Default::default() }, 0, false, KeyboardLayout::Qwerty, true, 0.0), ..f.clone() };
         let keys: Vec<Item> = items(&headset).into_iter().filter(|i| matches!(i.action, Action::SocialType(_))).collect();
         assert!(keys.len() >= 40, "every letter: {}", keys.len());
         assert!(keys.iter().all(|k| k.rect.left() >= PANE_X - 0.1 && k.rect.bottom() <= BAR_TOP && k.rect.height() >= 44.0));

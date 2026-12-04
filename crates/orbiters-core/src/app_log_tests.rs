@@ -42,7 +42,7 @@ fn a_line_holds_no_name_no_token_no_id_no_path_and_no_text() {
     let error = anyhow::anyhow!("{name} is not in {}", world.as_ref().unwrap()).context(format!("asking {url}"));
     let io = std::io::Error::from_raw_os_error(5);
     let io_text = std::io::Error::other(format!("{name} could not be read"));
-    let home = dirs::home_dir().unwrap().join("Documents").join("My secret project").join("notes.txt");
+    let home = orbiters_home::home_dir().unwrap().join("Documents").join("My secret project").join("notes.txt");
     let session = crate::paths::documents_root().join("Sessions").join("The Great Pug 2026-11-25").join("frames.bin");
     let lines = [
         kept!("could not invite {name}: {e:#}", name = name, e = error),
@@ -61,7 +61,7 @@ fn a_line_holds_no_name_no_token_no_id_no_path_and_no_text() {
         for never in ["Mira", "Vale", "friend", "Pug", "authcookie", "0f1e2d3c", "usr_", "apiKey", "JlE5", "OnPlayerJoined", "Behaviour", "usual place", "secret", "notes", "Documents", "Sessions", "vrchat.cloud"] {
             assert!(!line.contains(never), "{never} in {line}");
         }
-        if let Some(user) = dirs::home_dir().and_then(|h| h.file_name().map(|n| n.to_string_lossy().into_owned())) {
+        if let Some(user) = orbiters_home::home_dir().and_then(|h| h.file_name().map(|n| n.to_string_lossy().into_owned())) {
             assert!(!line.contains(&user), "{line}");
         }
     }
@@ -111,7 +111,7 @@ fn a_line_says_kinds_codes_counts_and_the_app_s_own_files() {
 /// The second look, on what a mistake in a line's making would let through.
 #[test]
 fn what_looks_like_a_secret_or_a_person_s_is_taken_out() {
-    let home = dirs::home_dir().unwrap().to_string_lossy().into_owned();
+    let home = orbiters_home::home_dir().unwrap().to_string_lossy().into_owned();
     for (from, to) in [
         ("Authorization: Bearer abc.def", "Authorization: Bearer …"),
         ("token: s3cr3t and more", "token: … and more"),

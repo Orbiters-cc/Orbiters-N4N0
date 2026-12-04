@@ -63,11 +63,13 @@ pub fn went_words(gone: &GoneTo) -> (&'static str, String) {
     }
     let invite = tr("In VRChat, open the Quick Menu's notifications and accept the invite. It takes you there.");
     match gone.how {
-        // Owner's rule 2 (2026-12-03), measured in the sandbox that day: a running VRChat handed an instance's link opens that world's
-        // page and waits for its Join; it never travels on its own. Nothing here says it takes you there.
-        Went::Direct => (tr("Press Join in VRChat"), tr("VRChat opened this world's page in its menu: press Join there to go. A running VRChat does not move on its own.").to_string()),
+        // A running VRChat handed an instance's link either travels or opens the world's page and waits for its Join (measured 2026-12-03
+        // for private instances; public ones are the owner's test): said as both, until it is there.
+        Went::Direct => (tr("Sent to your VRChat"), tr("VRChat takes you there, or opens this world's page in its menu: then press Join there.").to_string()),
         Went::Started => (tr("Starting VRChat"), tr("VRChat is starting, right in this instance.").to_string()),
         Went::Invited(Detour::Asked) => (tr("Invite sent"), invite.to_string()),
+        // The owner's decision for a game that runs (2026-12-03): a place that is not public comes as an invite to oneself.
+        Went::Invited(Detour::InGame) => (tr("Invite sent to you"), invite.to_string()),
         Went::Invited(why) => {
             let because = match why {
                 Detour::OtherVrchat => tr("Another VRChat on this computer receives VRChat's links: going there directly would move it, not yours."),
@@ -75,7 +77,7 @@ pub fn went_words(gone: &GoneTo) -> (&'static str, String) {
                 Detour::Remote => tr("Your VRChat runs on another device: Orbiters cannot take it there directly."),
                 Detour::Unidentified => tr("The VRChat on this computer is not known to be yours: its log cannot be read."),
                 Detour::OtherAccount => tr("This place is private, and the VRChat on this computer is not known to be signed in with your account."),
-                Detour::Asked => "",
+                Detour::Asked | Detour::InGame => "",
             };
             (tr("Invite sent"), format!("{because} {invite}"))
         }

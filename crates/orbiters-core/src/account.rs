@@ -194,11 +194,11 @@ fn unity_preferences() -> Option<PathBuf> {
         return Some(r.config.join("Unity").join("Preferences"));
     }
     if cfg!(windows) {
-        dirs::config_dir().map(|d| d.join("Unity").join("Editor-5.x").join("Preferences"))
+        orbiters_home::config_dir().map(|d| d.join("Unity").join("Editor-5.x").join("Preferences"))
     } else if cfg!(target_os = "macos") {
-        dirs::home_dir().map(|d| d.join("Library").join("Preferences").join("Unity").join("Editor-5.x"))
+        orbiters_home::home_dir().map(|d| d.join("Library").join("Preferences").join("Unity").join("Editor-5.x"))
     } else {
-        dirs::data_dir().map(|d| d.join("unity3d").join("Unity").join("Editor-5.x").join("Preferences"))
+        orbiters_home::data_dir().map(|d| d.join("unity3d").join("Unity").join("Editor-5.x").join("Preferences"))
     }
 }
 

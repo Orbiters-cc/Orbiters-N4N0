@@ -51,7 +51,7 @@ impl Level {
 /// `%LOCALAPPDATA%\Orbiters\Desktop`, which an uninstall that removes data takes away, and the journal must outlive that
 /// while it has entries.
 pub fn data_dir() -> std::path::PathBuf {
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Orbiters").join("booster")
+    orbiters_home::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Orbiters").join("booster")
 }
 
 /// When this happened, for the journal and the logs: only ever read by people.

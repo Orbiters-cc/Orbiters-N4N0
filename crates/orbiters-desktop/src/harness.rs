@@ -12,11 +12,8 @@ pub const PRIVATE: &[&str] = &[
 
 /// Screenshot inputs are captured before private roots replace the platform paths. Keep documents private for
 /// everything else; only the screenshot Settings receive these two large read-in-place libraries.
-static SCREENSHOT_LIBRARY: std::sync::OnceLock<(std::path::PathBuf, std::path::PathBuf)> = std::sync::OnceLock::new();
-
-pub fn screenshot_library() -> Option<&'static (std::path::PathBuf, std::path::PathBuf)> {
-    SCREENSHOT_LIBRARY.get()
-}
+/// (Kept in `developer_run`, below the pages that also read it: layers.rs.)
+pub use crate::developer_run::screenshot_library;
 
 /// `--screenshot <out> --real-data`: the scenes that show the person's own captures, pictures and VRChat's folders
 /// read them in place (and copy the small settings and caches into the private folders). Off by default: a run then
@@ -32,6 +29,22 @@ const RUNTIME: &[&str] = &[
     "--repair-capture-pictures",
 ];
 
+/// A `--sandbox` process stands in for the whole account too (`orbiters_home`): the folders every crate asks
+/// `orbiters_home` for, the environment's own folder variables, and (Windows) its registry, a private hive in `account`.
+/// Every program it starts inherits it, a setup too (2026-12-04: a sandboxed service ran the person's ready update, a real
+/// setup, which wrote the person's installed-apps entry and shortcuts). Fails closed: no sandbox, no run.
+fn enter_account_sandbox(account: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(account)?;
+    std::env::set_var(orbiters_home::SANDBOX_VARIABLE, account);
+    for (name, folder) in orbiters_home::environment_stand_ins(account) {
+        std::fs::create_dir_all(&folder)?;
+        std::env::set_var(name, &folder);
+    }
+    #[cfg(windows)]
+    anyhow::ensure!(orbiters_update::enter_registry_sandbox()?, "the sandbox's registry could not be entered"); // i18n: not shown (a developer's command line)
+    Ok(())
+}
+
 /// Runs once in main. Holding the returned guard through dispatch also cleans up early errors and panics.
 pub fn prepare(args: &[String]) -> anyhow::Result<Option<Scratch>> {
     let mode = args.first().map_or("", String::as_str);
@@ -41,6 +54,8 @@ pub fn prepare(args: &[String]) -> anyhow::Result<Option<Scratch>> {
             "--sandbox is only for harness client processes and a sandboxed service"
         );
         let root = args.get(at + 1).ok_or_else(|| anyhow::anyhow!("--sandbox needs a directory"))?;
+        // The whole account first, before anything reads a folder or the registry (sandbox_reach.rs).
+        enter_account_sandbox(&std::path::absolute(Path::new(root))?.join("account"))?;
         crate::link_smoke::sandbox(Path::new(root))?;
         if ["--hidden", "--quit", "--show"].contains(&mode) {
             crate::children::set_sandboxed_service(Path::new(root).to_path_buf())?;
@@ -67,7 +82,7 @@ pub fn prepare(args: &[String]) -> anyhow::Result<Option<Scratch>> {
             (None, true) => (orbiters_core::paths::default_sessions_dir(), orbiters_core::paths::default_raw_captures_dir()),
             (None, false) => (scratch.path.join("documents/Sessions"), scratch.path.join("documents/Raw captures")),
         };
-        SCREENSHOT_LIBRARY.set(library).map_err(|_| anyhow::anyhow!("screenshot inputs were given already"))?;
+        anyhow::ensure!(crate::developer_run::set_screenshot_library(library), "screenshot inputs were given already"); // i18n: not shown (a developer's command line)
         // The person's settings folder, caches and Unity data are copied in only with `--real-data`.
         if seed.is_some() || real {
             seed_screenshot(seed.as_deref().map(Path::new), &scratch.path)?;
@@ -215,10 +230,10 @@ mod tests {
     fn a_test_never_resolves_the_persons_folders() {
         let root = orbiters_core::paths::test_roots().config.parent().unwrap().to_path_buf();
         let real: Vec<std::path::PathBuf> = [
-            dirs::config_dir().map(|d| d.join("Orbiters")),
-            dirs::data_local_dir().map(|d| d.join("Orbiters")),
-            dirs::document_dir().map(|d| d.join("Orbiters")),
-            dirs::picture_dir(),
+            orbiters_home::config_dir().map(|d| d.join("Orbiters")),
+            orbiters_home::data_local_dir().map(|d| d.join("Orbiters")),
+            orbiters_home::document_dir().map(|d| d.join("Orbiters")),
+            orbiters_home::picture_dir(),
         ]
         .into_iter()
         .flatten()

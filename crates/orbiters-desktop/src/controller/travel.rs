@@ -40,6 +40,9 @@ pub enum Detour {
     OtherAccount,
     /// Whose the VRChat that runs is cannot be told (its log cannot be read).
     Unidentified,
+    /// The owner's decision for a game that runs (2026-12-03): a place that is not public goes as an invite to oneself, which he
+    /// accepts in VRChat (a running VRChat handed its link only opens the world's page).
+    InGame,
 }
 
 /// What the computer is asked, real or a test's.
@@ -127,6 +130,12 @@ pub fn the_persons(running: &[u32], agents: &Agents, travel: &dyn Travel) -> Opt
         (Some(one), None) => Some(one),
         _ => None,
     }
+}
+
+/// Whether a place goes into a running VRChat as the account's invite to itself (owner's decision, 2026-12-03): anything but a public
+/// instance. A public one goes as its link.
+pub fn invite_in_game(instance: &str) -> bool {
+    !orbiters_core::vrchat_launch::is_public_instance(instance)
 }
 
 /// Takes the person to `world`'s `instance`: the way taken, or why there is none (words for the page).

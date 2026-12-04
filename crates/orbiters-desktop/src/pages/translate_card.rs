@@ -2,7 +2,7 @@
 //! Translation sheet, plus what needs a keyboard there (an AI server's address, the model to ask).
 
 use super::{section, Cx};
-use crate::overlay::orbit::panels::{memory_line, on_button, orbiters_notice_both, small_model_advice, status_words, target_name, OnButton, OnTone, TranslateFacts, TARGETS};
+use crate::translate_words::{memory_line, on_button, orbiters_notice_both, small_model_advice, status_words, target_name, OnButton, OnTone, TranslateFacts, TARGETS};
 use egui::{vec2, Sense, Ui};
 use orbiters_core::settings::{Settings, TranslateProvider};
 use orbiters_i18n::tr;

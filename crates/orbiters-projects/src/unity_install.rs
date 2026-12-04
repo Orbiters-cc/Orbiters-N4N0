@@ -318,7 +318,7 @@ mod mac {
                 open: Box::new(|what| crate::mac::open_command().arg(what).status().is_ok_and(|s| s.success())),
                 hub_feed: HUB_FEED.into(),
                 releases: RELEASES.into(),
-                applications: [Some(PathBuf::from("/Applications")), dirs::home_dir().map(|h| h.join("Applications"))].into_iter().flatten().collect(),
+                applications: [Some(PathBuf::from("/Applications")), orbiters_home::home_dir().map(|h| h.join("Applications"))].into_iter().flatten().collect(),
                 install_at: budget::editor_install_folder(),
                 download_at: hub_data.unwrap_or_else(std::env::temp_dir),
                 folder: folder(),
@@ -340,7 +340,7 @@ mod mac {
 
     /// The files Unity keeps a licence in: each written by its own licensing once one is active.
     fn licence_files() -> Vec<PathBuf> {
-        let home = dirs::home_dir().unwrap_or_default();
+        let home = orbiters_home::home_dir().unwrap_or_default();
         vec![
             home.join("Library/Unity/licenses/UnityEntitlementLicense.xml"),
             PathBuf::from("/Library/Unity/licenses/UnityEntitlementLicense.xml"),

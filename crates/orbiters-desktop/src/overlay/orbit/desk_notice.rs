@@ -1,17 +1,31 @@
-//! "No 3D picture of this world yet" in desktop mode (Request20), and the avatar gun's card the same way (`crate::avatar_gun_ui`): the card of [`crate::world_notice`] in the bottom right
+//! "No 3D picture of this world yet" in desktop mode (Request20), and the avatar gun's card and the card of a 3D picture just taken
+//! the same way (`crate::avatar_gun_ui`, `crate::overlay::offer_card`): the card of [`crate::world_notice`] in the bottom right
 //! corner of VRChat's window (VRChat's own hints are in its top corners, the menu mismatch corner in its bottom left), a
 //! window of its own as the panels are: it never takes the focus, and only its card's pixels take the mouse, everything
-//! around it goes to the game. It shows only with nothing in its way: not while one of our pages is open, nor VRChat's
-//! wheel (it holds the pointer) or camera panel, nor while VRChat's Quick Menu or a part of ours lies on its place; held
-//! back, it tells the service, which keeps its time waiting ([`Command::NoticeHeld`], as the headset's band does). A click
-//! on the card takes a 3D picture, on its cross closes it (that world is not told again). It fades in and out at its
-//! window's alpha: no new picture for that.
+//! around it goes to the game. A click on the card takes a 3D picture, on its cross closes it (that world is not told again).
+//! It fades in and out at its window's alpha: no new picture for that.
+//!
+//! **Reachable on a screen** (batch 1203, Enzo: "This popup is not clickable on desktop because if I open the quick menu to
+//! get the mouse pointer, the popup disappears"). In desktop VRChat the mouse is the game's until a menu frees it, so a card
+//! with buttons must stay while one is open:
+//! - It stays while VRChat's Quick Menu or wheel or one of our pages is open, and its time waits meanwhile (the service
+//!   hears it is held, [`Command::NoticeHeld`], as the headset's band does behind a menu). It went before: with the Quick
+//!   Menu open the foot of our wing ("Share 3D capture", Stop) reached the corner at 16:9 and wider, our strip did in
+//!   narrower windows, and any page of ours or VRChat's wheel put it away. Now it lies where nothing is ([`place`]): its
+//!   corner, a little smaller in it when a part reaches down to it, else the bottom left corner, else lifted over what holds
+//!   it up in either column (a top corner last, in a small window). Only VRChat's camera panel (or no room anywhere) still
+//!   puts it away, held.
+//! - Windows' pointer clicks it (the Quick Menu, a page of ours opened from it); over VRChat's wheel, the pointer that Left
+//!   Alt gives does.
+//! - Its keys, with no pointer at all: Left Alt and 1, 2, 3 press its buttons in reading order, the cross last. As on the
+//!   wheel (Enzo: its key caps show only while Alt is held), the card shows them only while Left Alt is held, each on its
+//!   button. With VRChat's wheel open the numbers stay the wheel's, so the card has no keys then.
 
 use super::desktop::PanelWindow;
 use crate::backend::Ctl;
 use crate::controller::explorer::{Command, WorldNotice};
 use crate::world_notice::{self, Part, CARD};
-use egui::{pos2, Pos2, Rect, Vec2};
+use egui::{pos2, vec2, Pos2, Rect, Vec2};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::POINT;
 
@@ -27,10 +41,51 @@ pub(crate) fn rect(client: Vec2) -> (Rect, f32) {
 
 /// [`rect`] for a card of `card` units (the avatar gun's is a little larger).
 pub(crate) fn rect_of(client: Vec2, card: Vec2) -> (Rect, f32) {
-    let zoom = (client.y / 800.0).min(client.x / 1100.0).clamp(0.7, 2.0);
+    corner_of(client, card, 1.0, true)
+}
+
+/// The card at `shrink` of its size in the bottom right corner (`right`) or the bottom left one.
+fn corner_of(client: Vec2, card: Vec2, shrink: f32, right: bool) -> (Rect, f32) {
+    corner_at(client, card, shrink, right, true)
+}
+
+/// The card at `shrink` of its size in a corner: right or left, bottom or top.
+fn corner_at(client: Vec2, card: Vec2, shrink: f32, right: bool, bottom: bool) -> (Rect, f32) {
+    let zoom = (client.y / 800.0).min(client.x / 1100.0).clamp(0.7, 2.0) * shrink;
     let size = card * zoom;
     let m = MARGIN * zoom;
-    (Rect::from_min_size(pos2(client.x - m - size.x, client.y - m - size.y), size), zoom)
+    let x = if right { client.x - m - size.x } else { m };
+    let y = if bottom { client.y - m - size.y } else { m };
+    (Rect::from_min_size(pos2(x, y), size), zoom)
+}
+
+/// How much smaller the card may be to stay in its corner when a part of a menu reaches down to it (at 1080 high, its smallest is
+/// still as large as the window's own card).
+const SHRINK: [f32; 4] = [1.0, 0.88, 0.77, 0.67];
+
+/// Where the card lies with `parts` over VRChat's window (window pixels): in the bottom right corner at its size; else there a little
+/// smaller, under what reaches down to it; else in the bottom left corner the same way; else in either of those columns lifted right
+/// over what holds it up (the menu mismatch corner, a strip's words), in the window's lower half; last, in a top corner (where
+/// VRChat's own hints show, only when nothing else is left: a small window with a menu open). None: no room anywhere.
+pub(crate) fn place(client: Vec2, card: Vec2, parts: &[Rect]) -> Option<(Rect, f32)> {
+    let window = Rect::from_min_size(Pos2::ZERO, client);
+    let fits = |r: &Rect| window.contains_rect(*r) && clear(*r, parts);
+    let corners = |bottom: bool| [true, false].into_iter().flat_map(move |right| SHRINK.into_iter().map(move |shrink| corner_at(client, card, shrink, right, bottom)));
+    let lifted = corners(true).filter_map(|(r, zoom)| {
+        let step = 8.0;
+        (1..)
+            .map(|i| r.translate(vec2(0.0, -step * i as f32)))
+            .take_while(|r| r.top() >= client.y * 0.5)
+            .find(fits)
+            .map(|r| (r, zoom))
+    });
+    corners(true).filter(|(r, _)| fits(r)).chain(lifted).chain(corners(false).filter(|(r, _)| fits(r))).next()
+}
+
+/// VRChat's wheel in a window of `client` pixels: its disc.
+pub(crate) fn wheel_rect(client: Vec2) -> Rect {
+    let (center, radius) = super::zones::wheel(client);
+    Rect::from_center_size(center, Vec2::splat(radius * 2.0))
 }
 
 /// VRChat's Quick Menu itself in a window of `client` pixels: its panels and its row of icons under them (in its units
@@ -69,6 +124,33 @@ pub(crate) trait Shown {
         true
     }
     fn opacity(&self, now_ms: u64) -> f32;
+    /// What its keys press (Left Alt and 1, 2, …): its parts that take a press now, in reading order, the cross last, each with
+    /// its place in its units (where its key's cap shows).
+    fn keyed(&self) -> Vec<(Self::Part, Rect)>;
+}
+
+/// Where a part's key cap shows: on a cross's middle, at a button's start (over its icon).
+fn cap_at(r: Rect) -> Pos2 {
+    if r.width() <= 60.0 {
+        r.center()
+    } else if r.height() >= 40.0 {
+        // A tall slot (the share card's): at its edge, before what it says.
+        pos2(r.left() + 12.0, r.center().y)
+    } else {
+        pos2(r.left() + 16.0, r.center().y)
+    }
+}
+
+/// The key caps of a card's parts (`keyed`), at `zoom`: what Left Alt and that number presses.
+pub(crate) fn paint_caps(p: &egui::Painter, zoom: f32, keyed: &[Rect]) {
+    use orbiters_ui::theme;
+    for (i, r) in keyed.iter().enumerate().take(9) {
+        let cap = Rect::from_center_size(cap_at(*r) * zoom, Vec2::splat(18.0 * zoom));
+        p.rect_filled(cap, 5.0 * zoom, theme::alpha(theme::ink_950(), 0.94));
+        p.rect_stroke(cap, 5.0 * zoom, egui::Stroke::new(1.2 * zoom, theme::white(0.7)), egui::StrokeKind::Inside);
+        let digit = (i + 1).to_string();
+        orbiters_ui::widgets::text(p, cap.center(), egui::Align2::CENTER_CENTER, &orbiters_ui::theme::Txt::new(&digit, 12.0 * zoom).weight(orbiters_ui::theme::weight::SEMIBOLD).color(theme::fg()));
+    }
 }
 
 impl Shown for WorldNotice {
@@ -105,6 +187,9 @@ impl Shown for WorldNotice {
     }
     fn opacity(&self, now_ms: u64) -> f32 {
         world_notice::opacity(self, now_ms)
+    }
+    fn keyed(&self) -> Vec<(Part, Rect)> {
+        world_notice::keyed(self.switch.as_ref())
     }
 }
 
@@ -144,11 +229,18 @@ impl Shown for crate::overlay::offer_card::OfferCard {
     fn pointed(&self, backend: &Ctl) {
         backend.explorer(Command::OfferPointed { offer: self.offer.id });
     }
+    /// Behind a menu, or one open: its time starts again, as with the mouse on it.
+    fn held(&self, backend: &Ctl) {
+        backend.explorer(Command::OfferPointed { offer: self.offer.id });
+    }
     fn goes_on_press(&self, part: Self::Part) -> bool {
         part == crate::overlay::offer_card::Part::Close
     }
     fn opacity(&self, _now_ms: u64) -> f32 {
         1.0
+    }
+    fn keyed(&self) -> Vec<(Self::Part, Rect)> {
+        crate::overlay::offer_card::parts(self)
     }
 }
 
@@ -179,6 +271,42 @@ impl Shown for crate::controller::avatar_gun::Card {
     fn opacity(&self, now_ms: u64) -> f32 {
         crate::avatar_gun_ui::opacity(self, now_ms)
     }
+    // No `held`: whoever fired waits for the answer, and its line of time left says how long.
+    fn keyed(&self) -> Vec<(Self::Part, Rect)> {
+        crate::avatar_gun_ui::keyed(self)
+    }
+}
+
+/// The part that Left Alt and number `key` (an index) presses on `n`, when its keys are `live`.
+fn key_part<T: Shown>(n: &T, key: Option<usize>, live: bool) -> Option<T::Part> {
+    n.keyed().into_iter().nth(key.filter(|_| live)?).map(|(part, _)| part)
+}
+
+/// What is over VRChat's window this turn, and how the person reaches a card there.
+pub(crate) struct Room<'a> {
+    /// VRChat's camera panel is up: the card goes away (held) until it closes.
+    pub away: bool,
+    /// What lies over VRChat's window (window pixels): its Quick Menu or wheel, parts of ours, the menu mismatch corner.
+    pub parts: &'a [Rect],
+    /// VRChat's window at `origin` (screen pixels), `client` pixels large.
+    pub origin: Pos2,
+    pub client: Vec2,
+    /// A menu is open (VRChat's or ours), or Left Alt is held: its time waits.
+    pub hold: bool,
+    /// Its keys are live (VRChat in front with the keyboard, the numbers not the wheel's), and Left Alt is held (its caps show).
+    pub keys: bool,
+    pub alt: bool,
+}
+
+/// What the person did at a card this turn.
+#[derive(Default)]
+pub(crate) struct Input {
+    /// The card window's buttons since the last turn (down or up), or the buttons of the pointer Left Alt gives over the wheel.
+    pub clicks: Vec<bool>,
+    /// Where the pointer is (screen pixels).
+    pub cursor: (i32, i32),
+    /// Left Alt and a number just pressed, as an index.
+    pub key: Option<usize>,
 }
 
 /// A card in the bottom right corner of VRChat's window, a window of its own.
@@ -186,8 +314,8 @@ pub(crate) struct Card<T: Shown> {
     pub(super) window: Option<PanelWindow>,
     canvas: Option<crate::overlay::Canvas>,
     px: [u32; 2],
-    /// What its picture shows: what it is, its look, the part under the pointer, the language.
-    drawn: Option<(u64, u64, Option<T::Part>, orbiters_i18n::Language)>,
+    /// What its picture shows: what it is, its look, the part under the pointer, the language, its key caps.
+    drawn: Option<(u64, u64, Option<T::Part>, orbiters_i18n::Language, bool)>,
     /// A button went down on this part of this card.
     down: Option<(u64, T::Part)>,
     /// The card pressed here: it goes at once, before the service's word.
@@ -195,11 +323,13 @@ pub(crate) struct Card<T: Shown> {
     /// When the service last heard that it is held back; that the mouse is on it.
     held_said: Option<Instant>,
     pointed_said: Option<Instant>,
+    /// Where it lies now (screen pixels), while it shows.
+    at: Option<Rect>,
 }
 
 impl<T: Shown> Default for Card<T> {
     fn default() -> Self {
-        Self { window: None, canvas: None, px: [0, 0], drawn: None, down: None, gone: None, held_said: None, pointed_said: None }
+        Self { window: None, canvas: None, px: [0, 0], drawn: None, down: None, gone: None, held_said: None, pointed_said: None, at: None }
     }
 }
 
@@ -208,11 +338,17 @@ impl<T: Shown> Card<T> {
         self.window.as_ref().is_some_and(|w| w.id() == id)
     }
 
+    /// Whether it shows at the screen's point `p`.
+    pub(super) fn covers(&self, p: Pos2) -> bool {
+        self.at.is_some_and(|r| r.contains(p))
+    }
+
     pub(super) fn hide(&mut self) {
         if let Some(w) = self.window.as_mut() {
             w.hide();
         }
         self.down = None;
+        self.at = None;
     }
 
     pub(super) fn raise(&self) {
@@ -221,25 +357,40 @@ impl<T: Shown> Card<T> {
         }
     }
 
-    /// One turn: `shown` the service's, `in_the_way` one of our pages or VRChat's wheel or camera panel, `parts` what else
-    /// lies over VRChat's window now (its Quick Menu, parts of ours), VRChat's window at `origin` (screen pixels) of `client`
-    /// pixels, `clicks` the card window's buttons since the last turn (down or up), the pointer at `cursor`. Says whether a
-    /// press acted.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn update(&mut self, backend: &Ctl, shown: Option<&T>, in_the_way: bool, parts: &[Rect], origin: Pos2, client: Vec2, clicks: &[bool], cursor: (i32, i32), now: Instant) -> bool {
+    /// The service hears it is held (its time waits), once a second.
+    fn hold(&mut self, n: &T, backend: &Ctl, now: Instant) {
+        if self.held_said.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1)) {
+            self.held_said = Some(now);
+            n.held(backend);
+        }
+    }
+
+    /// One turn: `shown` the service's, `room` what is over VRChat's window, `input` what the person did. Says whether a press acted.
+    pub(super) fn update(&mut self, backend: &Ctl, shown: Option<&T>, room: &Room, input: &Input, now: Instant) -> bool {
         let now_ms = crate::controller::unix_ms();
         let Some(n) = shown.filter(|n| n.up(now_ms) && self.gone != Some(n.id())) else {
             self.hide();
             return false;
         };
-        let (rect, zoom) = rect_of(client, n.size());
-        if in_the_way || !clear(rect, parts) {
+        let placed = (!room.away).then(|| place(room.client, n.size(), room.parts)).flatten();
+        let Some((rect, zoom)) = placed else {
             self.hide();
-            if self.held_said.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1)) {
-                self.held_said = Some(now);
-                n.held(backend);
-            }
+            self.hold(n, backend, now);
             return false;
+        };
+        if room.hold {
+            self.hold(n, backend, now);
+        }
+        // Left Alt and a number: that part pressed, wherever the pointer is.
+        if let Some(part) = key_part(n, input.key, room.keys) {
+            n.press(backend, part);
+            if n.goes_on_press(part) {
+                self.gone = Some(n.id());
+                self.hide();
+            } else {
+                self.drawn = None;
+            }
+            return true;
         }
         let px = [rect.width().ceil() as u32, rect.height().ceil() as u32];
         if self.px != px || self.window.is_none() {
@@ -248,14 +399,14 @@ impl<T: Shown> Card<T> {
             self.px = px;
             self.drawn = None;
         }
-        let screen = rect.translate(origin.to_vec2());
-        let c = pos2(cursor.0 as f32, cursor.1 as f32);
+        let screen = rect.translate(room.origin.to_vec2());
+        let c = pos2(input.cursor.0 as f32, input.cursor.1 as f32);
         let over = screen.contains(c).then(|| n.part_at(((c - screen.min) / zoom).to_pos2())).flatten();
         if world_notice::pointed_due(&mut self.pointed_said, over.is_some(), now) {
             n.pointed(backend);
         }
         let mut acted = false;
-        for &down in clicks {
+        for &down in &input.clicks {
             if down {
                 self.down = over.map(|p| (n.id(), p));
             } else if let Some((id, part)) = self.down.take() {
@@ -277,17 +428,23 @@ impl<T: Shown> Card<T> {
             return true;
         }
         let (Some(window), Some(canvas)) = (self.window.as_mut(), self.canvas.as_mut()) else { return false };
-        let look = (n.id(), n.look(now_ms), over, orbiters_i18n::language());
+        let caps = room.keys && room.alt;
+        let look = (n.id(), n.look(now_ms), over, orbiters_i18n::language(), caps);
         if self.drawn != Some(look) {
+            let keyed: Vec<Rect> = if caps { n.keyed().into_iter().map(|(_, r)| r).collect() } else { Vec::new() };
             // The first paint loads the fonts.
             for _ in 0..if self.drawn.is_none() { 2 } else { 1 } {
-                canvas.paint(0.0, |p| n.paint(p, zoom, over, now_ms));
+                canvas.paint(0.0, |p| {
+                    n.paint(p, zoom, over, now_ms);
+                    paint_caps(p, zoom, &keyed);
+                });
             }
             window.picture(canvas.pixels(), [0, 0, px[0], px[1]]);
             self.drawn = Some(look);
         }
         let alpha = (n.opacity(now_ms) * 255.0).round() as u8;
         window.place_if_changed(POINT { x: screen.min.x.round() as i32, y: screen.min.y.round() as i32 }, alpha);
+        self.at = Some(screen);
         false
     }
 }
@@ -340,5 +497,107 @@ mod tests {
         assert!(clear(card, &[]));
         assert!(!clear(card, &[Rect::from_center_size(card.center(), vec2(10.0, 10.0))]));
         assert!(clear(card, &[Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))]));
+    }
+
+    /// Every part the Quick Menu's layouts (the wing with its foot rows, the strip) and a page of ours on it may lay over VRChat's window.
+    fn quick_menu_parts(client: Vec2, strip: bool, sheet: bool) -> Vec<Rect> {
+        use super::super::zones::{self, Around, Zone};
+        let mut parts: Vec<Rect> = zones::layout_as(Around::QuickMenu, client, strip).into_iter().map(|p| p.rect).collect();
+        parts.push(quick_menu_rect(client));
+        if sheet {
+            let (take, back) = zones::sheet_places(client, 1.0);
+            parts.extend(take.into_iter().chain(back).chain(zones::place(Zone::SheetHint, client)).chain(zones::place(Zone::SheetPeek, client)).map(|p| p.rect));
+        }
+        parts
+    }
+
+    /// Every card that shows in the corner: the world notice (with and without its switch), the card of a 3D picture just taken, the avatar
+    /// gun's (with and without its hint).
+    const CARDS: [Vec2; 5] = [world_notice::CARD, world_notice::CARD_TALL, crate::overlay::offer_card::CARD, crate::avatar_gun_ui::CARD, crate::avatar_gun_ui::TALL];
+
+    /// Batch 1203, why the card went (Enzo: "if I open the quick menu to get the mouse pointer, the popup disappears"): at its corner and
+    /// size, the foot of our wing ("Share 3D capture") lies on it with the Quick Menu open, in a 1920 x 1080 window as in a 1440p
+    /// screen's maximized window (2560 x 1369), and the strip does in a squarish one; any page of ours put it away besides.
+    #[test]
+    fn the_wing_s_foot_lay_on_the_card_s_corner() {
+        use super::super::zones::{self, Zone};
+        for (w, h) in [(1920.0, 1080.0), (2560.0, 1369.0)] {
+            let client = vec2(w, h);
+            let share = zones::place(Zone::QmShare, client).expect("the wing fits").rect;
+            assert!(!clear(rect(client).0, &[share]), "{w}x{h}");
+        }
+    }
+
+    /// With VRChat's Quick Menu open (the wing with all its rows, or the strip; a page of ours on it or not), its wheel with our ring
+    /// around it, or nothing, every corner card finds a place over VRChat's window in every shape of it: clear of all of it and of the
+    /// menu mismatch corner, whole inside the window, at no less than two thirds of its size, in its lower half but in a small window.
+    #[test]
+    fn with_a_menu_open_every_card_finds_room() {
+        use super::super::zones::{self, Around};
+        let (mut missing, mut top) = (Vec::new(), Vec::new());
+        for (w, h) in SIZES.into_iter().chain([(2560.0, 1369.0), (1920.0, 1009.0), (1920.0, 1200.0)]) {
+            let client = vec2(w, h);
+            let window = Rect::from_min_size(Pos2::ZERO, client);
+            let (corner, _) = super::super::desktop::Corner::rect(client);
+            let mut menus: Vec<(&str, Vec<Rect>)> = vec![("nothing", Vec::new())];
+            for (strip, sheet) in [(false, false), (false, true), (true, false), (true, true)] {
+                menus.push((["wing", "wing + page", "strip", "strip + page"][strip as usize * 2 + sheet as usize], quick_menu_parts(client, strip, sheet)));
+            }
+            menus.push(("wheel", zones::layout(Around::Wheel, client).into_iter().map(|p| p.rect).chain([wheel_rect(client)]).collect()));
+            for (menu, mut parts) in menus {
+                parts.push(corner);
+                for card in CARDS {
+                    let base = rect_of(client, card).1;
+                    let Some((r, zoom)) = place(client, card, &parts) else {
+                        missing.push(format!("{w}x{h} {menu}: no room for {card:?}"));
+                        continue;
+                    };
+                    assert!(window.contains_rect(r) && clear(r, &parts), "{w}x{h} {menu}: {r:?}");
+                    assert!(zoom >= base * 0.66, "{w}x{h} {menu}: {zoom} of {base}");
+                    if r.top() < h * 0.5 {
+                        top.push(format!("{w}x{h} {menu}: {card:?}"));
+                    }
+                    if menu == "nothing" {
+                        assert_eq!((r, zoom), rect_of(client, card), "{w}x{h}: with nothing open, its corner and size as before");
+                    }
+                }
+            }
+        }
+        // Only the avatar gun's first change with its hint (the tallest card) in a 4:3 window with the Quick Menu open: put away until it closes, as before.
+        assert!(missing.iter().all(|m| (m.starts_with("800x600") || m.starts_with("1024x768")) && m.ends_with("[344.0 186.0]")), "no room: {missing:#?}");
+        // In the window's upper half (a top corner, where VRChat's own hints are) only in a small window.
+        assert!(top.iter().all(|t| t.starts_with("800x600") || t.starts_with("1024x768")), "top corner: {top:#?}");
+    }
+
+    /// The keys press the card's parts in reading order, the cross last: the world notice's "Take a 3D picture", its switch, its cross;
+    /// the share card's two slots then its cross (Not now / Share while it asks); the avatar gun's two answers.
+    #[test]
+    fn its_keys_follow_its_buttons() {
+        use crate::controller::explorer::WorldNotice;
+        let notice = WorldNotice { id: 7, world_id: "wrld_x".into(), world_name: "A world".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: 12_000, switch: None };
+        assert_eq!(key_part(&notice, Some(0), true), Some(Part::Take));
+        assert_eq!(key_part(&notice, Some(1), true), Some(Part::Close));
+        assert_eq!(key_part(&notice, Some(2), true), None, "no third");
+        assert_eq!(key_part(&notice, Some(0), false), None, "keys not live (the wheel's numbers, another program in front)");
+        assert_eq!(key_part(&notice, None, true), None);
+        for (k, (part, r)) in notice.keyed().into_iter().enumerate() {
+            assert_eq!(notice.part_at(cap_at(r)), Some(part), "cap {} lies on its part", k + 1);
+        }
+        let gun = crate::controller::avatar_gun::Card {
+            id: 1,
+            kind: crate::controller::avatar_gun::CardKind::Ask,
+            from: "Kite".into(),
+            avatar_id: "avtr_x".into(),
+            avatar: "Robot".into(),
+            thumbnail: String::new(),
+            until_ms: u64::MAX,
+            for_ms: 20_000,
+            hint: crate::controller::avatar_gun::Hint::None,
+        };
+        use crate::avatar_gun_ui::Part as G;
+        assert_eq!(gun.keyed().into_iter().map(|(p, _)| p).collect::<Vec<_>>(), vec![G::Main, G::Other]);
+        for (part, r) in gun.keyed() {
+            assert_eq!(gun.part_at(cap_at(r)), Some(part));
+        }
     }
 }

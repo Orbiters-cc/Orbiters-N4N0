@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 parking_lot = "0.12"
+orbiters-home = { workspace = true }
 # Draws the Steam sign-in's QR code on a Mac (Home), and the codes the scanner's tests read.
 qrcode = { version = "0.14", default-features = false }
 orbiters-version = { workspace = true }
@@ -100,7 +101,6 @@ orbiters-addon = { workspace = true, features = ["package", "fake"] }
 # Signs what the add-on's manager is tested with.
 ring = "0.17"
 orbiters-sync = { workspace = true, features = ["fake"] }
-dirs = { workspace = true }
 # Reads back the SPZ files Export writes (version 3: one gzip stream).
 flate2 = { workspace = true }
 

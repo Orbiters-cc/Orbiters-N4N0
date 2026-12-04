@@ -16,7 +16,7 @@ orbiters-contracts = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
-dirs = { workspace = true }
+orbiters-home = { workspace = true }
 uuid = { workspace = true }
 time = { workspace = true }
 rosc = { workspace = true }

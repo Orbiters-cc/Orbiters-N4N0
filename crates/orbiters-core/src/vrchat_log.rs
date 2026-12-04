@@ -171,6 +171,10 @@ pub struct Travels {
     /// How many instances VRChat could not make or open, and the last one's place and VRChat's words.
     pub refused: u32,
     pub refused_at: Option<(String, String)>,
+    /// How many times VRChat opened a world's page in its main menu (`VP MainMenuWorlds OnPageAddedToStack()`): what a running VRChat
+    /// does with a link it does not travel to by itself (measured 2026-12-03); the person then presses its Join.
+    #[serde(default)]
+    pub world_pages: u32,
 }
 
 impl Travels {
@@ -179,7 +183,7 @@ impl Travels {
         self.read = true;
         for line in text.lines() {
             let Some(message) = message(line.as_bytes()) else { continue };
-            if ![&b"[Behaviour] "[..], b"VRCNP: received instance '", b"Failed creating world instance "].iter().any(|p| message.starts_with(p)) {
+            if ![&b"[Behaviour] "[..], b"VRCNP: received instance '", b"Failed creating world instance ", b"VP MainMenuWorlds OnPageAddedToStack"].iter().any(|p| message.starts_with(p)) {
                 continue;
             }
             let message = String::from_utf8_lossy(message);
@@ -208,6 +212,8 @@ impl Travels {
                 self.ignored += 1;
                 self.ignored_at = Some(place.to_string());
             }
+        } else if message.starts_with("VP MainMenuWorlds OnPageAddedToStack") {
+            self.world_pages += 1;
         } else if let Some(rest) = message.strip_prefix("Failed creating world instance ") {
             if let Some((place, words)) = rest.split_once(": ") {
                 self.refused += 1;
@@ -959,6 +965,11 @@ mod tests {
         let bad = format!("{WORLD_B}:7~private({ME})~region(eu)~nonce(x)");
         t.read(&format!("2026.10.18 20:24:00 Error      -  Failed creating world instance {bad}: Bad response data.\r\n"));
         assert_eq!((t.refused, t.refused_at.clone()), (1, Some((bad, "Bad response data.".to_string()))));
+        // A running VRChat that does not travel on a link opens the world's page instead (sandbox, 2026-12-03).
+        t.read("2026.10.18 20:24:00 Warning    -  VP MainMenuWorlds OnPageAddedToStack()
+2026.10.18 20:24:00 Warning    -  VP MainMenuWorlds AboutToNavigate() MainMenuWorlds
+");
+        assert_eq!(t.world_pages, 1);
         // Nothing else moves them: not a friend's join, not a line of another shape, not an id outside VRChat's grammar.
         let before = t.clone();
         t.read(&[line(&format!("[Behaviour] OnPlayerJoined Sample Friend ({FRIEND})")), "VRCNP: received instance 'x' while not in a room".into(), line("[Behaviour] Joining wrld_../../x:1")].join("\n"));

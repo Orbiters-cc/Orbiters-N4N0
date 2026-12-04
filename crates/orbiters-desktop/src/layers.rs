@@ -56,6 +56,7 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("overlay/orbit/mod.rs", "pages", 2),
     ("overlay/orbit/paint_bench.rs", "screenshot", 2),
     ("overlay/orbit/panels/mic_sheet.rs", "pages", 1),
+    ("overlay/orbit/panels/social_sheet.rs", "pages", 1),
     ("overlay/tab.rs", "pages", 3),
     ("pages/avatar_gun.rs", "app", 1),
     ("pages/community.rs", "app", 2),

@@ -55,6 +55,23 @@ pub enum SocialCommand {
         #[serde(default)]
         epoch: u64,
     },
+    /// An Orbiters message to the friend `to` (batch 1204), as the member of `epoch`: `op` is its own id, made where it was
+    /// written, so that sending it again is never a second message.
+    Message {
+        to: String,
+        text: String,
+        op: String,
+        #[serde(default)]
+        epoch: u64,
+    },
+    /// A message not sent, sent again (the same id).
+    Retry { op: String },
+    /// A message not sent, dropped.
+    Discard { op: String },
+    /// Orbiters messages from `person` muted on this computer, or not any more.
+    Mute { person: String, on: bool },
+    /// `person`'s conversation was seen: what came in is read.
+    Read { person: String },
 }
 
 /// Which kind of process is talking.

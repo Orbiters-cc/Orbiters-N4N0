@@ -1,0 +1,23 @@
+{
+  "Orbiters couldn't be reached. Try again.": "Não foi possível conectar ao Orbiters. Tente de novo.",
+  "Orbiters didn't take it. Try again in a moment.": "O Orbiters não aceitou. Tente de novo em instantes.",
+  "Orbiters messages can't start on this computer: its message key can't be read.": "As mensagens do Orbiters não podem iniciar neste computador: a chave de mensagens não pode ser lida.",
+  "Link this VRChat account to your Orbiters account to use Orbiters messages.": "Vincule esta conta do VRChat à sua conta do Orbiters para usar as mensagens do Orbiters.",
+  "They can't get Orbiters messages right now.": "Essa pessoa não pode receber mensagens do Orbiters agora.",
+  "Orbiters message, short\u0004Message": "Mensagem",
+  "Orbiters messages carry text only: choose Request or Invite to send a picture.": "Mensagens do Orbiters levam só texto: escolha Pedir ou Convite para enviar uma imagem.",
+  "Orbiters message": "Mensagem do Orbiters",
+  "Text, end-to-end encrypted": "Texto, criptografado de ponta a ponta",
+  "They need N4N0 signed in to Orbiters": "Precisa do N4N0 conectado ao Orbiters",
+  "Show {name}'s Orbiters messages again": "Mostrar de novo as mensagens do Orbiters de {name}",
+  "Mute {name}'s Orbiters messages": "Ocultar as mensagens do Orbiters de {name}",
+  "Nothing yet with {name}. What you write goes through Orbiters, end-to-end encrypted.": "Nada ainda com {name}. O que você escreve passa pelo Orbiters, criptografado de ponta a ponta.",
+  "Goes through Orbiters to their N4N0, end-to-end encrypted. Text only.": "Passa pelo Orbiters até o N4N0 da pessoa, criptografado de ponta a ponta. Só texto.",
+  "{name} has N4N0 too: messages go through Orbiters, end-to-end encrypted.": "{name} também tem o N4N0: as mensagens passam pelo Orbiters, criptografadas de ponta a ponta.",
+  "{name} can't get Orbiters messages yet: messages go through VRChat.": "{name} ainda não tem mensagens do Orbiters: vão pelo VRChat.",
+  "Discard": "Descartar",
+  "Orbiters messages are off right now.": "As mensagens do Orbiters estão desativadas no momento.",
+  "Sign in to Orbiters to send it.": "Entre no Orbiters para enviá-la.",
+  "Sign in to VRChat to send it.": "Entre no VRChat para enviá-la.",
+  "Your VRChat friends list is still loading. Try again in a moment.": "Sua lista de amigos do VRChat ainda está carregando. Tente de novo em um instante."
+}

@@ -25,7 +25,45 @@ pub struct Status {
     /// The reports of this run, by the reported message's key: what each bubble says of it.
     #[serde(default)]
     pub reports: BTreeMap<String, ReportState>,
+    /// Orbiters messages for the account on show (batch 1204, contracts `Docs/n4n0-messages.md`).
+    #[serde(default)]
+    pub orbiters: Orbiters,
+    /// Each person's Orbiters messages the person has not seen yet.
+    #[serde(default)]
+    pub unread: BTreeMap<String, usize>,
 }
+
+/// Where Orbiters messages stand (`controller::social_messages`). Nothing of them shows while `open` is false.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Orbiters {
+    /// Orbiters carries them for this member (its gate answered), Orbiters - N4N0 is signed in and its VRChat account is known.
+    pub open: bool,
+    /// The friends (VRChat ids) who can get them now: they run Orbiters - N4N0 signed in to Orbiters too.
+    pub reachable: std::collections::BTreeSet<String>,
+    /// Messages on their way, or not sent (with why), oldest first.
+    pub pending: Vec<Pending>,
+    /// The people muted on this computer.
+    pub muted: std::collections::BTreeSet<String>,
+    /// Why messages cannot go out now although Orbiters carries them (this VRChat account is not linked…), in the person's language.
+    pub problem: Option<String>,
+}
+
+/// A message the person sent that Orbiters has not taken yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pending {
+    /// The message's own id (the same on a retry, so it is never sent twice).
+    pub op: String,
+    /// Their VRChat id.
+    pub to: String,
+    pub text: String,
+    /// Unix seconds.
+    pub at: i64,
+    /// Not sent: why. `None`: on its way.
+    pub failed: Option<String>,
+}
+
+/// The most characters of an Orbiters message (the contract's `text_max`).
+pub const ORBITERS_TEXT_MAX: usize = 1000;
 
 /// What kind of message a report is about (contracts `Docs/n4n0-message-reports.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,12 +76,14 @@ pub enum ReportKind {
     Boop,
     /// An answer of N4N0's assistant.
     Answer,
+    /// An Orbiters message (batch 1204), from a member of Orbiters.
+    Orbiters,
 }
 
 impl ReportKind {
     /// Whether it came through VRChat (Orbiters cannot act on a VRChat account).
     pub fn vrchat(self) -> bool {
-        self != ReportKind::Answer
+        !matches!(self, ReportKind::Answer | ReportKind::Orbiters)
     }
 }
 

@@ -1663,8 +1663,21 @@ fn the_bar_becomes_socials_n4n0_row_and_back() {
     let early = crate::chat_bar::dock_progress(&w.ctx);
     assert!(early < 0.5, "on its way, not there at once: {early}");
     assert!(!crate::chat_bar::docked(&w.ctx), "no N4N0 row while the bar travels");
-    w.settle();
+    // Every frame of the way there: exactly one N4N0 (the bar, the bar travelling, then the row), never two, never none.
+    for n in 0..89 {
+        w.frame(Vec::new());
+        assert_eq!(crate::chat_bar::n4n0_shown(&w.ctx), 1, "frame {n} on the way to Social");
+    }
     assert!(crate::chat_bar::docked(&w.ctx), "it became the row");
+    let t = w.time;
+    w.app.set_page(Page::Videos, t);
+    for n in 0..60 {
+        w.frame(Vec::new());
+        assert_eq!(crate::chat_bar::n4n0_shown(&w.ctx), 1, "frame {n} on the way back");
+    }
+    let t = w.time;
+    w.app.set_page(Page::Social, t);
+    w.settle();
     let t = w.time;
     w.app.set_page(Page::Videos, t);
     w.frame(Vec::new());

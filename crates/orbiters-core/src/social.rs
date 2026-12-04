@@ -425,11 +425,20 @@ pub fn file_in(dir: &Path, account: &str) -> PathBuf {
 
 /// The account's log as kept (a new one when none is, or it cannot be read).
 pub fn load(path: &Path, account: &str) -> Log {
-    std::fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Log>(&b).ok())
-        .filter(|l| l.account == account)
-        .unwrap_or_else(|| Log::new(account))
+    let Ok(bytes) = std::fs::read(path) else { return Log::new(account) };
+    match serde_json::from_slice::<Log>(&bytes) {
+        Ok(log) if log.account == account => log,
+        Ok(_) => Log::new(account),
+        Err(_) => {
+            // Written by a newer build (or damaged): set aside whole, never written over by the next save (review 1204 #6).
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let aside = path.with_extension(format!("unreadable-{stamp}.json"));
+            if let Err(e) = std::fs::rename(path, &aside) {
+                crate::log_warn!("social: {path} could not be set aside ({e})", path = path.display(), e = e); // i18n: not shown (the log)
+            }
+            Log::new(account)
+        }
+    }
 }
 
 /// Keeps the log, whole or not at all (a temporary file put in its place).
@@ -639,5 +648,23 @@ mod tests {
     fn messages_are_cut_to_vrchat_s_length() {
         assert_eq!(message("  hi  "), "hi");
         assert_eq!(message(&"é".repeat(100)).chars().count(), MESSAGE_MAX);
+    }
+
+    /// Review 1204 #6: a file this build cannot read (a newer build's kind of entry) is set aside whole, never written over.
+    #[test]
+    fn a_file_this_build_cannot_read_is_set_aside_never_written_over() {
+        let dir = std::env::temp_dir().join(format!("orbiters-social-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = file_in(&dir, ME);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let newer = format!(r#"{{"account":"{ME}","entries":{{"{A}":[{{"id":"x","at":1,"way":"In","kind":{{"Postcard":{{"text":"hi"}}}}}}]}}}}"#);
+        std::fs::write(&path, &newer).unwrap();
+        let log = load(&path, ME);
+        assert!(log.entries.is_empty(), "nothing of it is read");
+        save(&path, &log).unwrap();
+        let aside: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".unreadable-")).collect();
+        assert_eq!(aside.len(), 1, "set aside");
+        assert_eq!(std::fs::read_to_string(aside[0].path()).unwrap(), newer, "whole, as it was");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

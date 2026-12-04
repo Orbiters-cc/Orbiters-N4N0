@@ -15,5 +15,9 @@
   "Goes through Orbiters to their N4N0, end-to-end encrypted. Text only.": "Passe par Orbiters jusqu’à son N4N0, chiffré de bout en bout. Texte uniquement.",
   "{name} has N4N0 too: messages go through Orbiters, end-to-end encrypted.": "{name} a N4N0 aussi : les messages passent par Orbiters, chiffrés de bout en bout.",
   "{name} can't get Orbiters messages yet: messages go through VRChat.": "{name} n'a pas encore les messages Orbiters : ils passent par VRChat.",
-  "Discard": "Abandonner"
+  "Discard": "Abandonner",
+  "Orbiters messages are off right now.": "Les messages Orbiters sont désactivés pour le moment.",
+  "Sign in to Orbiters to send it.": "Connecte-toi à Orbiters pour l'envoyer.",
+  "Sign in to VRChat to send it.": "Connecte-toi à VRChat pour l'envoyer.",
+  "Your VRChat friends list is still loading. Try again in a moment.": "Ta liste d'amis VRChat est encore en chargement. Réessaie dans un instant."
 }

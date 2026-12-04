@@ -176,6 +176,113 @@ fn two_apps_write_to_each_other_through_orbiters_end_to_end() {
     run(false);
 }
 
+/// How many times the app signed in with `token` asked `what` ("METHOD route").
+fn asked(w: &World, token: &str, what: &str) -> usize {
+    w.fake.as_ref().unwrap().lock().unwrap().asked.get(&format!("{token} {what}")).copied().unwrap_or(0)
+}
+
+fn pending_of(ctl: &Shared) -> Vec<(String, Option<String>)> {
+    ctl.view().social.orbiters.pending.iter().map(|p| (p.text.clone(), p.failed.clone())).collect()
+}
+
+/// Review 1204 #1 and #7: a friends list kept from the last run is never used for Orbiters (nothing reported, nothing
+/// taken in: the mail waits), and every message on its way ends sent or not sent with why, whatever closes the way: the
+/// list not read yet, the gate shutting with one queued, writing while it is shut, signing out. The words stay for Retry.
+#[test]
+fn every_message_on_its_way_ends_sent_or_not_sent_with_why() {
+    let w = world(false);
+    let fake = w.fake.clone().unwrap();
+    let [a_id, b_id, _] = w.ids.clone();
+    forget_logs(&w.ids);
+    let (a_keys, b_keys) = (Scratch::new("a"), Scratch::new("b"));
+    let a = app(&w, &w.tokens[0], &a_id, &[&b_id], &a_keys);
+    let b = app(&w, &w.tokens[1], &b_id, &[&a_id], &b_keys);
+    let wren = w.tokens[0].as_str();
+    until("they find each other", 30, || a.view().social.orbiters.reachable.contains(&b_id) && b.view().social.orbiters.reachable.contains(&a_id));
+
+    // Wren's app shows the list kept from the last run (VRChat not read yet).
+    a.update(|s| s.launcher.kept = Some(1));
+    std::thread::sleep(Duration::from_millis(1500));
+    let (reports, reads) = (asked(&w, wren, "PUT /n4n0/messages/device"), asked(&w, wren, "GET /n4n0/messages/inbox"));
+    write(&b, &a_id, "Waiting for you");
+    until("Orbiters took Finch's", 10, || b.view().social.orbiters.pending.is_empty());
+    write(&a, &b_id, "Typed while the list loads");
+    until("not sent, with why", 10, || pending_of(&a).first().is_some_and(|(_, why)| why.as_deref().is_some_and(|t| t.contains("friends list"))));
+    assert!(a.view().social.orbiters.reachable.is_empty(), "nobody is reachable on a kept list");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!((asked(&w, wren, "PUT /n4n0/messages/device"), asked(&w, wren, "GET /n4n0/messages/inbox")), (reports, reads), "no report and no inbox read on a kept list");
+    assert!(texts(&a, &b_id).is_empty() && !fake.lock().unwrap().mail.is_empty(), "Finch's message waits on Orbiters");
+    // VRChat answers: the list is live, the message comes in, and Retry sends the one that was not sent.
+    a.update(|s| s.launcher.kept = None);
+    until("it comes in", 30, || texts(&a, &b_id) == vec![(orbiters_core::social::Way::In, "Waiting for you".to_string())]);
+    let op = a.view().social.orbiters.pending[0].op.clone();
+    a.social_command(Command::Retry { op });
+    until("sent on Retry", 30, || a.view().social.orbiters.pending.is_empty() && texts(&b, &a_id).len() == 2);
+
+    // The gate shuts with a message queued: not sent, with why; and nothing more is asked while it is shut.
+    fake.lock().unwrap().closed = true;
+    a.messages_ask_gate_now();
+    write(&a, &b_id, "Queued as it shuts");
+    until("not sent: off", 10, || pending_of(&a) == vec![("Queued as it shuts".to_string(), Some(orbiters_i18n::tr("Orbiters messages are off right now.").to_string()))]);
+    let before = (asked(&w, wren, "PUT /n4n0/messages/device"), asked(&w, wren, "GET /n4n0/messages/inbox"), asked(&w, wren, "GET /n4n0/messages/events"), asked(&w, wren, "POST /n4n0/messages"));
+    // Written while it is shut: kept at once, not sent.
+    write(&a, &b_id, "Written while shut");
+    until("kept, not sent", 5, || pending_of(&a).len() == 2 && pending_of(&a).iter().all(|(_, why)| why.is_some()));
+    std::thread::sleep(Duration::from_secs(3));
+    let after = (asked(&w, wren, "PUT /n4n0/messages/device"), asked(&w, wren, "GET /n4n0/messages/inbox"), asked(&w, wren, "GET /n4n0/messages/events"), asked(&w, wren, "POST /n4n0/messages"));
+    assert_eq!(before, after, "no report, inbox, stream or send while Orbiters says it does not carry them");
+    for op in a.view().social.orbiters.pending.iter().map(|p| p.op.clone()).collect::<Vec<_>>() {
+        a.social_command(Command::Discard { op });
+    }
+    until("discarded", 5, || a.view().social.orbiters.pending.is_empty());
+
+    // Open again; signed out with one on its way: kept, not sent, with why.
+    fake.lock().unwrap().closed = false;
+    a.messages_ask_gate_now();
+    until("open again", 30, || a.view().social.orbiters.reachable.contains(&b_id));
+    fake.lock().unwrap().down = true;
+    a.messages_queue_for_tests(&a_id, crate::parts::social::Pending { op: crate::controller::social_seal::new_op(), to: b_id.clone(), text: "As I sign out".into(), at: 0, failed: None });
+    a.messages_leave(None);
+    assert_eq!(pending_of(&a), vec![("As I sign out".to_string(), Some(orbiters_i18n::tr("Sign in to Orbiters to send it.").to_string()))]);
+    for ctl in [&a, &b] {
+        stop(ctl);
+    }
+    forget_logs(&w.ids);
+}
+
+/// Review 1204 #8: the member switches to another VRChat account while Orbiters fails: its report is tried again after
+/// longer and longer pauses (never at every turn), and nothing of the first account's inbox runs meanwhile.
+#[test]
+fn a_report_that_keeps_failing_is_tried_again_after_longer_pauses() {
+    let w = world(false);
+    let fake = w.fake.clone().unwrap();
+    let [a_id, b_id, c_id] = w.ids.clone();
+    forget_logs(&w.ids);
+    let (a_keys, b_keys) = (Scratch::new("a"), Scratch::new("b"));
+    let a = app(&w, &w.tokens[0], &a_id, &[&b_id], &a_keys);
+    let b = app(&w, &w.tokens[1], &b_id, &[&a_id], &b_keys);
+    let wren = w.tokens[0].as_str();
+    until("they find each other", 30, || a.view().social.orbiters.reachable.contains(&b_id));
+    fake.lock().unwrap().down = true;
+    // Wren's app now plays another account.
+    a.update(|s| {
+        s.launcher.source = orbiters_core::launcher::Source::SignedIn { user_id: c_id.clone(), name: "Sample".into() };
+        let mut social = (*s.social).clone();
+        social.account = Some(c_id.clone());
+        s.social.set(social);
+    });
+    let (reports, reads) = (asked(&w, wren, "PUT /n4n0/messages/device"), asked(&w, wren, "GET /n4n0/messages/inbox"));
+    std::thread::sleep(Duration::from_secs(12));
+    let tries = asked(&w, wren, "PUT /n4n0/messages/device") - reports;
+    // Pauses of 3, 6, 12 s in tests (60 s doubling to 10 min in the app): at most 3 tries in 12 s, against 12 at every turn.
+    assert!((2..=3).contains(&tries), "{tries} reports in 12 s");
+    assert_eq!(asked(&w, wren, "GET /n4n0/messages/inbox"), reads, "the first account's inbox is not read meanwhile");
+    for ctl in [&a, &b] {
+        stop(ctl);
+    }
+    forget_logs(&w.ids);
+}
+
 /// The same against a real backend of the test's own (`ORBITERS_MESSAGES_E2E`): run by hand.
 #[test]
 #[ignore]

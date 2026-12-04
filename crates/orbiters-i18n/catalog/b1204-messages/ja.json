@@ -15,5 +15,9 @@
   "Goes through Orbiters to their N4N0, end-to-end encrypted. Text only.": "Orbiters を通って相手の N4N0 に届きます。エンドツーエンド暗号化、テキストのみ。",
   "{name} has N4N0 too: messages go through Orbiters, end-to-end encrypted.": "{name} も N4N0 を使っています。メッセージは Orbiters を通り、エンドツーエンドで暗号化されます。",
   "{name} can't get Orbiters messages yet: messages go through VRChat.": "{name} はまだ Orbiters メッセージを受け取れません。メッセージは VRChat 経由で届きます。",
-  "Discard": "破棄"
+  "Discard": "破棄",
+  "Orbiters messages are off right now.": "Orbiters メッセージは現在オフになっています。",
+  "Sign in to Orbiters to send it.": "送信するには Orbiters にサインインしてください。",
+  "Sign in to VRChat to send it.": "送信するには VRChat にサインインしてください。",
+  "Your VRChat friends list is still loading. Try again in a moment.": "VRChat のフレンドリストを読み込み中です。少し待ってからもう一度お試しください。"
 }

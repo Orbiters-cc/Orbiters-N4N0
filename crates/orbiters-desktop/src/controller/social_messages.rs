@@ -35,8 +35,11 @@ const GATE_EVERY: Duration = Duration::from_secs(600);
 const GATE_RETRY: Duration = Duration::from_secs(60);
 /// How often this app reports itself (what keeps it reachable: the server forgets an app after 14 days).
 const REPORT_EVERY: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 600 });
-/// After a report that did not go through.
-const REPORT_RETRY: Duration = Duration::from_secs(60);
+/// After a report that did not go through: this, doubling at each failure in a row up to [`REPORT_EVERY`] (review 1204 #8).
+const REPORT_RETRY: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
+const REPORT_RETRY_MOST: Duration = Duration::from_secs(if cfg!(test) { 24 } else { 600 });
+/// A message not taken by Orbiters within this is not sent, with why (review 1204 #7): never "Sending…" for ever.
+const SENDING_MOST: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 45 });
 /// The inbox is read this often while the stream is down, and at least this often anyway.
 const INBOX_EVERY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 const INBOX_ANYWAY: Duration = Duration::from_secs(600);
@@ -79,6 +82,14 @@ pub(super) struct Runtime {
     reported: Option<String>,
     friends_sent: Option<u64>,
     report_due: Option<Instant>,
+    /// The account and friends' digest last tried (taken or not), and the failures in a row: another try of the same waits
+    /// for `report_due`, whatever else is due (review 1204 #8).
+    attempt: Option<(String, u64)>,
+    report_failures: u32,
+    /// The VRChat account on show in Social at the last turn: the inbox, the stream and the queue only run for a report of it.
+    current: Option<String>,
+    /// When each message of the queue was written or tried again (its op).
+    queued: BTreeMap<String, Instant>,
     /// The account was refused (not a proven link): why, in the person's language.
     problem: Option<String>,
     /// The friends who can get messages now, with their apps.
@@ -369,16 +380,17 @@ impl super::Controller {
         let mut due = Some(rt.gate_due.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now())));
         if rt.open == Some(true) {
             due = sooner(due, Some(rt.report_due.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()))));
-            if rt.reported.is_some() {
+            if rt.reported.is_some() && rt.reported == rt.current {
                 let every = if rt.streaming.is_some() { INBOX_ANYWAY } else { INBOX_EVERY };
                 due = sooner(due, Some(if rt.inbox_now { Duration::ZERO } else { until(rt.inbox_at, every) }));
                 if rt.streaming.is_none() {
                     due = sooner(due, Some(rt.stream_retry_at.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()))));
                 }
-                if rt.pending.iter().any(|(_, p)| p.failed.is_none()) {
-                    due = Some(Duration::ZERO);
-                }
             }
+        }
+        // Something on its way: looked at every turn until it is sent or not sent, with why.
+        if rt.pending.iter().any(|(_, p)| p.failed.is_none()) {
+            due = Some(Duration::ZERO);
         }
         due.map(|d| d.max(TURN))
     }
@@ -416,7 +428,12 @@ impl super::Controller {
             let kept_keys = rt.keys.take();
             #[cfg(test)]
             let kept_test = (rt.test_api.take(), rt.test_keys.take());
-            *rt = Runtime { keys: kept_keys, streams: rt.streams, ..Runtime::default() };
+            // What was written and not sent stays, not sent, with why: the person keeps their words (review 1204 #7).
+            let mut pending = std::mem::take(&mut rt.pending);
+            for (_, p) in pending.iter_mut().filter(|(_, p)| p.failed.is_none()) {
+                p.failed = Some(tr("Sign in to Orbiters to send it.").to_string());
+            }
+            *rt = Runtime { keys: kept_keys, streams: rt.streams, pending, ..Runtime::default() };
             #[cfg(test)]
             {
                 (rt.test_api, rt.test_keys) = kept_test;
@@ -477,6 +494,21 @@ impl super::Controller {
         self.account_api()
     }
 
+    /// Tests: `p` on its way, as a press of Send leaves it.
+    #[cfg(test)]
+    pub(super) fn messages_queue_for_tests(&self, account: &str, p: Pending) {
+        let mut rt = self.social_messages.locked();
+        rt.queued.insert(p.op.clone(), Instant::now());
+        rt.pending.push((account.to_string(), p));
+    }
+
+    /// Tests: Orbiters is asked again at once whether it carries them.
+    #[cfg(test)]
+    pub(super) fn messages_ask_gate_now(&self) {
+        self.social_messages.locked().gate_due = None;
+        self.rests.wake(LOOP);
+    }
+
     /// Tests: this controller's messages go to `api` with `token`, its key in `keys`.
     #[cfg(test)]
     pub(super) fn messages_for_tests(&self, api: Api, token: &str, keys: std::path::PathBuf) {
@@ -496,9 +528,11 @@ impl super::Controller {
             self.social_messages.locked().identity = stamp.clone();
         }
         let (Some((api, token)), Some(stamp)) = (signed, stamp) else {
+            self.messages_settle(&tr("Sign in to Orbiters to send it."));
             self.messages_publish();
             return;
         };
+        self.messages_overdue();
         // Whether Orbiters carries them for this member.
         let gate_due = self.social_messages.locked().gate_due.is_none_or(|t| Instant::now() >= t);
         if gate_due {
@@ -523,29 +557,42 @@ impl super::Controller {
             rt.contacts.clear();
             rt.streaming = None;
             drop(rt);
+            self.messages_settle(&tr("Orbiters messages are off right now."));
             self.messages_publish();
             return;
         }
         let Ok(keys) = self.messages_keys() else {
-            self.social_messages.locked().problem = Some(tr("Orbiters messages can't start on this computer: its message key can't be read.").to_string());
+            let why = tr("Orbiters messages can't start on this computer: its message key can't be read.").to_string();
+            self.social_messages.locked().problem = Some(why.clone());
+            self.messages_settle(&why);
             self.messages_publish();
             return;
         };
         // The VRChat account on show in Social, and its friends.
         let view = self.view();
-        let Some(account) = super::social::account_of(&view).map(str::to_string) else {
+        let account = super::social::account_of(&view).map(str::to_string);
+        self.social_messages.locked().current = account.clone();
+        let Some(account) = account else {
             self.social_messages.locked().contacts.clear();
+            self.messages_settle(&tr("Sign in to VRChat to send it."));
             self.messages_publish();
             return;
         };
+        // Only a list VRChat gave in this run (review 1204 #1): the one kept from the last run is for showing while it is read
+        // again, never for telling Orbiters who the friends are or for taking a message in. Mail waits on Orbiters meanwhile.
+        let live = view.launcher.kept.is_none() && !(view.launcher.friends.is_empty() && view.launcher.loading);
         let friends: BTreeSet<String> = view.launcher.friends.iter().map(|f| f.id.clone()).filter(|id| id != &account).collect();
-        if friends.is_empty() && view.launcher.loading {
+        drop(view);
+        if !live {
+            self.social_messages.locked().contacts.clear();
+            self.messages_settle(&tr("Your VRChat friends list is still loading. Try again in a moment."));
             self.messages_publish();
             return;
         }
-        drop(view);
         self.messages_report(&api, &token, &stamp, &keys, &account, &friends);
         if self.social_messages.locked().reported.as_deref() != Some(account.as_str()) {
+            let why = self.social_messages.locked().problem.clone().unwrap_or_else(|| tr("Orbiters couldn't be reached. Try again.").to_string());
+            self.messages_settle(&why);
             self.messages_publish();
             return;
         }
@@ -562,7 +609,9 @@ impl super::Controller {
             let rt = self.social_messages.locked();
             let other = rt.reported.as_deref() != Some(account);
             let changed = rt.friends_sent != Some(digest);
-            (other || changed || rt.report_due.is_none_or(|t| Instant::now() >= t), other || changed)
+            // Something not tried yet goes at once; the same again only when its time comes.
+            let tried = rt.attempt.as_ref().is_some_and(|(a, d)| a == account && *d == digest);
+            (!tried || rt.report_due.is_none_or(|t| Instant::now() >= t), other || changed)
         };
         if !due {
             return;
@@ -572,8 +621,13 @@ impl super::Controller {
             return;
         }
         let mut rt = self.social_messages.locked();
+        rt.attempt = Some((account.to_string(), digest));
+        let failures = std::mem::take(&mut rt.report_failures);
         match answer {
             Ok(r) => {
+                if failures > 0 {
+                    orbiters_core::log_info!("messages: the report went through again"); // i18n: not shown (the log)
+                }
                 if rt.reported.as_deref() != Some(account) {
                     // Another VRChat account: what waits for this one is read at once.
                     rt.inbox_at = None;
@@ -604,8 +658,12 @@ impl super::Controller {
                 rt.streaming = None;
             }
             Err(r) => {
-                orbiters_core::log_warn!("messages: the report did not go through ({status})", status = r.status); // i18n: not shown (the log)
-                rt.report_due = Some(Instant::now() + REPORT_RETRY);
+                // Tried again after a pause doubling at each failure in a row; said once per run of failures.
+                rt.report_failures = failures.saturating_add(1);
+                if rt.report_failures == 1 {
+                    orbiters_core::log_warn!("messages: the report did not go through ({status}); trying again with longer pauses", status = r.status); // i18n: not shown (the log)
+                }
+                rt.report_due = Some(Instant::now() + REPORT_RETRY.saturating_mul(1 << (rt.report_failures - 1).min(8)).min(REPORT_RETRY_MOST));
             }
         }
     }
@@ -742,6 +800,26 @@ impl super::Controller {
         }
     }
 
+    /// Everything on its way is not sent, with `why` (Orbiters closed, signed out, no friends list…): never "Sending…" for
+    /// ever (review 1204 #7). Retry puts it back on its way.
+    fn messages_settle(&self, why: &str) {
+        let mut rt = self.social_messages.locked();
+        for (_, p) in rt.pending.iter_mut().filter(|(_, p)| p.failed.is_none()) {
+            p.failed = Some(why.to_string());
+        }
+    }
+
+    /// What was on its way longer than [`SENDING_MOST`] is not sent: Orbiters did not take it in time.
+    fn messages_overdue(&self) {
+        let mut rt = self.social_messages.locked();
+        let Runtime { pending, queued, .. } = &mut *rt;
+        for (_, p) in pending.iter_mut().filter(|(_, p)| p.failed.is_none()) {
+            if queued.get(&p.op).is_none_or(|t| t.elapsed() >= SENDING_MOST) {
+                p.failed = Some(tr("Orbiters couldn't be reached. Try again.").to_string());
+            }
+        }
+    }
+
     /// Sends what waits, oldest first.
     fn messages_send(self: &Shared, api: &Api, token: &str, stamp: &Stamp, keys: &Keys, account: &str) {
         loop {
@@ -770,6 +848,7 @@ impl super::Controller {
                     {
                         let mut rt = self.social_messages.locked();
                         rt.pending.retain(|(_, q)| q.op != p.op);
+                        rt.queued.remove(&p.op);
                         rt.contacts.insert(p.to.clone(), went_to);
                     }
                     let entry = Entry { id: format!("orb-{}", p.op), at: p.at, way: Way::Out, kind: Kind::Message { text: p.text.clone() } };
@@ -804,27 +883,36 @@ impl super::Controller {
                 }
                 {
                     let mut rt = self.social_messages.locked();
-                    if rt.open != Some(true) || rt.pending.iter().any(|(_, p)| p.op == op) {
+                    if rt.pending.iter().any(|(_, p)| p.op == op) {
                         return;
                     }
+                    // Closed meanwhile: kept, not sent, with why (the person keeps their words; Discard takes it away).
+                    let failed = (rt.open != Some(true)).then(|| tr("Orbiters messages are off right now.").to_string());
                     // Not a contact as last heard: reported again first (they may have just started N4N0), refused after that.
                     if !rt.contacts.contains_key(&to) {
                         rt.report_due = None;
                     }
-                    rt.pending.push((account, Pending { op, to, text, at: now(), failed: None }));
+                    rt.queued.insert(op.clone(), Instant::now());
+                    rt.pending.push((account, Pending { op, to, text, at: now(), failed }));
                 }
                 self.messages_publish();
                 self.rests.wake(LOOP);
             }
             Command::Retry { op } => {
-                if let Some((_, p)) = self.social_messages.locked().pending.iter_mut().find(|(_, p)| p.op == op) {
+                let mut rt = self.social_messages.locked();
+                if let Some((_, p)) = rt.pending.iter_mut().find(|(_, p)| p.op == op) {
                     p.failed = None;
+                    rt.queued.insert(op, Instant::now());
                 }
+                drop(rt);
                 self.messages_publish();
                 self.rests.wake(LOOP);
             }
             Command::Discard { op } => {
-                self.social_messages.locked().pending.retain(|(_, p)| p.op != op || p.failed.is_none());
+                let mut rt = self.social_messages.locked();
+                rt.pending.retain(|(_, p)| p.op != op || p.failed.is_none());
+                rt.queued.remove(&op);
+                drop(rt);
                 self.messages_publish();
             }
             Command::Mute { person, on } => {
@@ -906,6 +994,11 @@ pub(super) mod tests {
         next: u64,
         /// Every request body, as the server got it.
         pub(in crate::controller) seen: Vec<String>,
+        /// The gate shut (every route answers 404), or the device route failing (503).
+        pub(in crate::controller) closed: bool,
+        pub(in crate::controller) down: bool,
+        /// How many times each "<credential> METHOD route" was asked.
+        pub(in crate::controller) asked: BTreeMap<String, usize>,
     }
 
     impl Fake {
@@ -923,6 +1016,13 @@ pub(super) mod tests {
         fn handle(&mut self, token: &str, method: &str, path: &str, body: &Value) -> (u16, Value) {
             let (route, query) = path.split_once('?').unwrap_or((path, ""));
             let q = |k: &str| query.split('&').find_map(|p| p.strip_prefix(&format!("{k}="))).unwrap_or("").to_string();
+            *self.asked.entry(format!("{token} {method} {route}")).or_default() += 1;
+            if self.closed {
+                return (404, json!({ "code": "not_found" }));
+            }
+            if self.down && route == "/n4n0/messages/device" {
+                return (503, json!({ "code": "unavailable" }));
+            }
             match (method, route) {
                 ("GET", "/n4n0/messages") => (200, json!({ "open": true, "text_max": 1000 })),
                 ("PUT", "/n4n0/messages/device") => {

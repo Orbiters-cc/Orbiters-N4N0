@@ -697,6 +697,10 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
     let thread = cx.snap.social.threads.get(id).cloned().unwrap_or_default();
     // What came in through Orbiters is read once its conversation shows.
     let unread = cx.snap.social.unread.get(id).copied().unwrap_or(0);
+    if unread == 0 && state.read_told.as_ref().is_some_and(|(p, _)| p == id) {
+        // Seen: the next one, even a single one again, is told read too (review 1204).
+        state.read_told = None;
+    }
     if unread > 0 && state.read_told.as_ref() != Some(&(id.to_string(), unread)) {
         state.read_told = Some((id.to_string(), unread));
         cx.ctl.social(Command::Read { person: id.into() });
@@ -789,10 +793,13 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
     let pictures = super::social_composer::Pictures { why_not: (!plus).then(|| tr("Sending a picture with an invite needs VRChat Plus.").to_string()), thumbs };
     // An Orbiters message when they can get one, unless the person chose otherwise here; never when they cannot.
     use super::social_composer::Way as CW;
-    if !state.way_chosen {
+    // A message being written stays one when they stop being reachable meanwhile: never cut to VRChat's 64 characters behind
+    // the person's back (sent, it is not sent, with why, and their words stay); the person changes the way themself (review 1204).
+    let writing = state.way == CW::Message && state.drafts.get(id).is_some_and(|d| !d.trim().is_empty());
+    if !state.way_chosen && !writing {
         state.way = if reachable { CW::Message } else { CW::Request };
     }
-    if state.way == CW::Message && !reachable {
+    if state.way == CW::Message && !reachable && !writing {
         state.way = CW::Request;
     }
     let way = state.way;

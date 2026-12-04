@@ -31,8 +31,9 @@ pub const POLICY_FILE: &str = "channels.json";
 /// The format of what the app keeps (settings, sign-ins, libraries) that a build can read. A release whose
 /// [`Release::data_format`] is lower cannot read what a build of this format wrote: switching to it (a downgrade) is
 /// refused. Bump it in the build that first writes something an older build would misread or lose, never otherwise.
-/// Releases from before it existed say 0.
-pub const DATA_FORMAT: u32 = 1;
+/// Releases from before it existed say 0. 2 (batch 1204): Social files can hold Orbiters messages, which a build of 1 cannot
+/// read: it would start an empty history and write it over the whole account's (review 1204 #6).
+pub const DATA_FORMAT: u32 = 2;
 
 /// The channels there are, in the order Settings shows them.
 pub const CHANNELS: [&str; 2] = [NIGHTLY, crate::STABLE];
@@ -522,6 +523,19 @@ mod tests {
         let promoted = release(STABLE, "0.3.14", 1);
         assert_eq!(choose(NIGHTLY, "0.3.14-nightly.3", 2, &[promoted.clone()], &none), Choice::Stay);
         assert_eq!(choose(NIGHTLY, "0.3.14-nightly.3", 1, &[promoted.clone()], &none), Choice::Update(promoted));
+    }
+
+    /// Review 1204 #6: a build whose Social files hold Orbiters messages is never replaced by one of format 1 (0.3.13-nightly.79
+    /// and before), neither by "Install Stable now" nor by a rollback, nor by a newer number of that format.
+    #[test]
+    fn a_build_keeping_orbiters_messages_never_goes_back_to_a_build_that_cannot_read_them() {
+        assert!(DATA_FORMAT >= 2);
+        let before = release(NIGHTLY, "0.3.13-nightly.79", 1);
+        assert!(downgrade(&before, DATA_FORMAT).is_err(), "never installed in its place");
+        let none = policy(NIGHTLY, &[]);
+        assert_eq!(choose(NIGHTLY, "0.3.13-nightly.80", DATA_FORMAT, &[release(STABLE, "0.3.14", 1)], &none), Choice::Stay, "not even a newer number");
+        let withdrawn = back(policy(NIGHTLY, &["0.3.13-nightly.80"]), "0.3.13-nightly.80", "0.3.13-nightly.79");
+        assert!(matches!(choose(NIGHTLY, "0.3.13-nightly.80", DATA_FORMAT, &[before], &withdrawn), Choice::RollbackRefused(..)), "a withdrawal does not take it back there either");
     }
 
     fn signed(p: &Policy) -> Fetched {

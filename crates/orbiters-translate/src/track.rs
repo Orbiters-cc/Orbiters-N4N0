@@ -190,6 +190,11 @@ pub struct Tracker {
     pub moving: bool,
     /// The head at this look (anchor space), set by the caller: a turn misjudged is undone about it.
     pub head: Option<V3>,
+    /// One picture, places exact (the desktop: VRChat's window read as both eyes, nothing measured): a line read again is where it was read, not
+    /// part of the way there; and a line not found near where it was is the line of the same text elsewhere in view, when it alone has that text in
+    /// the look and among the lines followed (the view turned faster than its translation was followed). Before (batch 1130 M round 12), it was a new
+    /// line that showed two looks later while the old one stayed where its text had been.
+    pub snap: bool,
 }
 
 /// The signed angle about up (+Y) from `a` to `b`, seen from `about`, in the horizontal plane; `None` too near it.
@@ -248,8 +253,10 @@ impl Tracker {
         }
         let mut matched = vec![false; self.tracks.len()];
         let mut fresh = Vec::new();
+        let read: Vec<String> = sightings.iter().map(|s| key(&s.text)).collect();
         for s in sightings {
             let k = key(&s.text);
+            let alone = self.snap && read.iter().filter(|r| **r == k).count() == 1;
             let best = self
                 .tracks
                 .iter()
@@ -260,13 +267,17 @@ impl Tracker {
                     let d = geometry::norm(sub(t.placed.centre(), s.placed.centre()));
                     (d < tolerance(&t.placed, &s.placed) && one_line(&t.key, &k)).then_some((i, d))
                 })
-                .min_by(|a, b| a.1.total_cmp(&b.1));
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .or_else(|| {
+                    let same: Vec<usize> = self.tracks.iter().enumerate().filter(|(i, t)| !matched[*i] && t.key == k).map(|(i, _)| i).collect();
+                    (alone && same.len() == 1 && self.tracks.iter().filter(|t| t.key == k).count() == 1).then(|| (same[0], 0.0))
+                });
             match best {
                 Some((i, _)) => {
                     matched[i] = true;
                     let t = &mut self.tracks[i];
                     // A first measurement from both eyes replaces a guess outright.
-                    let follow = if s.placed.measured && !t.placed.measured { 1.0 } else if !s.placed.measured && t.placed.measured { 0.1 } else { FOLLOW };
+                    let follow = if self.snap || (s.placed.measured && !t.placed.measured) { 1.0 } else if !s.placed.measured && t.placed.measured { 0.1 } else { FOLLOW };
                     t.placed = blend(&t.placed, &s.placed, follow);
                     if s.confidence > t.confidence && t.key != k {
                         // A clearer read of the same line: its translation is asked for anew.
@@ -561,6 +572,26 @@ mod tests {
         assert!((other.placed.centre()[0] - 1.6).abs() < 1e-4, "the line not looked at moved too");
         let exit = t.tracks.iter().find(|x| x.text == "出口").unwrap();
         assert!((exit.placed.centre()[0] - 0.6).abs() < 1e-4);
+    }
+
+    #[test]
+    fn on_one_picture_a_line_read_again_is_where_it_is_read_and_found_by_its_text() {
+        let mut t = Tracker { snap: true, ..Tracker::default() };
+        t.update(0.0, vec![seen("Flight Tool", 0.0), seen("Respawn", 0.3)], &|_| Seen::Open);
+        let id = t.tracks[0].id;
+        // A little further: where it is read, not part of the way.
+        t.update(0.5, vec![seen("Flight Tool", 0.05), seen("Respawn", 0.35)], &|_| Seen::Open);
+        assert!((t.tracks[0].placed.centre()[0] - 0.05).abs() < 1e-4, "{:?}", t.tracks[0].placed.centre());
+        // Far away after a fast turn: the same line, there at once.
+        t.update(1.0, vec![seen("Flight Tool", -0.8)], &|_| Seen::Open);
+        let line = t.tracks.iter().find(|l| l.key == key("Flight Tool")).unwrap();
+        assert_eq!(line.id, id, "the same line");
+        assert!((line.placed.centre()[0] + 0.8).abs() < 1e-4 && line.sightings == 3);
+        // Two of that text in the look: neither is taken for it from afar.
+        let mut t = Tracker { snap: true, ..Tracker::default() };
+        t.update(0.0, vec![seen("Exit", 0.0)], &|_| Seen::Open);
+        t.update(0.5, vec![seen("Exit", -0.8), seen("Exit", 0.8)], &|_| Seen::Open);
+        assert!(t.tracks.iter().all(|l| l.sightings == 1), "new lines");
     }
 
     #[test]

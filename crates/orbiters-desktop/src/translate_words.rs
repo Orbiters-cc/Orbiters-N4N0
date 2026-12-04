@@ -1,0 +1,267 @@
+//! Live translation's facts and words, shared by the orbit menu's Translation sheet (overlay) and the Settings page's
+//! card (pages): what is drawn, the On button's words and tone, the status and memory lines, the notices. Moved down from
+//! `overlay/orbit/panels/translate_sheet.rs`, which re-exports it, so the page no longer reaches into the overlay (layers).
+
+use crate::state::{ModelHeld, ProcessUsage, TranslateState, TranslateStatus};
+use orbiters_core::settings::TranslateProvider;
+use orbiters_i18n::{mark, tr, tr_ctx};
+
+/// What the sheet draws.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TranslateFacts {
+    pub enabled: bool,
+    pub provider: TranslateProvider,
+    /// The language translated into, a website tag.
+    pub target: String,
+    pub keep_english: bool,
+    pub agreed: bool,
+    pub status: TranslateStatus,
+    /// Orbiters' processes as the footprint measures them (`crate::footprint_view`; every second while the page shows):
+    /// the model's memory line reads its process's row (batch 1203).
+    pub usage: Vec<ProcessUsage>,
+}
+
+/// The languages one can translate into: the app's five, then others common around VRChat. Each in its own name.
+pub const TARGETS: [(&str, &str); 10] = [("en", "English"), ("fr", "Français"), ("ja", "日本語"), ("es", "Español"), ("pt-BR", "Português (Brasil)"), ("de", "Deutsch"), ("ko", "한국어"), ("zh-Hans", "简体中文"), ("ru", "Русский"), ("it", "Italiano")]; // i18n: not shown (languages in their own names)
+
+/// The language after (or before) `now` in [`TARGETS`].
+pub fn target_after(now: &str, after: bool) -> &'static str {
+    let at = TARGETS.iter().position(|(t, _)| t.eq_ignore_ascii_case(now)).unwrap_or(0);
+    let n = TARGETS.len();
+    TARGETS[if after { (at + 1) % n } else { (at + n - 1) % n }].0
+}
+
+pub fn target_name(tag: &str) -> &'static str {
+    TARGETS.iter().find(|(t, _)| t.eq_ignore_ascii_case(tag)).map_or(TARGETS[0].1, |(_, n)| n)
+}
+
+/// When the page last asked (Unix ms).
+static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The page shows: the service measures Orbiters' processes every second while this keeps coming (at most every second).
+pub fn watch(backend: &dyn crate::backend::Backend) {
+    use std::sync::atomic::Ordering;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    if now.saturating_sub(ASKED.load(Ordering::Relaxed)) >= 1_000 {
+        ASKED.store(now, Ordering::Relaxed);
+        backend.watch_translation();
+    }
+}
+
+/// How the On button looks: off (a plain choice), on its way, on, or stopped by a problem.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnTone {
+    Off,
+    Busy,
+    On,
+    Problem,
+}
+
+/// What the On button says (batch 1203, Enzo: "people are always confused when they don't see the translations
+/// automatically appearing"): the stage starting is at, as it happens, with what it usually takes beside it, then that it is
+/// on and what it found; or what stopped it and what to do.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnButton {
+    pub title: String,
+    pub detail: Option<String>,
+    pub tone: OnTone,
+}
+
+/// What each stage usually takes on this computer of record (`examples/translate_start.rs --parallel --cycles 3`, batch
+/// 1203), seconds: the text reader read into memory (0.7-1.5 s with the runtime), the built-in translator's model (2.7 s
+/// quiet, 4.6-5.2 s with builds running), a first look at the screen (0.5-0.7 s for a sign of five lines; 9.6 s for 162
+/// lines in a busy world, Enzo's log of 2026-12-03).
+pub const USUAL_READER_S: u32 = 1;
+pub const USUAL_MODEL_S: u32 = 4;
+pub const USUAL_LOOK_S: u32 = 1;
+
+/// A stage's name with the seconds it has taken so far, once that is worth saying (two or more).
+fn with_seconds(title: String, seconds: u32) -> String {
+    if seconds >= 2 {
+        orbiters_i18n::tr!("{what} {seconds} s", what = title, seconds = seconds)
+    } else {
+        title
+    }
+}
+
+fn percent(done: u64, total: u64) -> u32 {
+    if total > 0 {
+        (done as f64 / total as f64 * 100.0).round().min(100.0) as u32
+    } else {
+        0
+    }
+}
+
+/// The On button now.
+pub fn on_button(f: &TranslateFacts) -> OnButton {
+    let busy = |title: String, detail: String| OnButton { title: with_seconds(title, f.status.state_s), detail: Some(detail), tone: OnTone::Busy };
+    // A download says its percentage instead of its seconds.
+    let downloading = |title: String, detail: String| OnButton { title, detail: Some(detail), tone: OnTone::Busy };
+    let on = |title: &str, detail: Option<String>| OnButton { title: tr(title).to_string(), detail, tone: OnTone::On };
+    let problem = |title: &str, detail: String| OnButton { title: tr(title).to_string(), detail: Some(detail), tone: OnTone::Problem };
+    if !f.enabled {
+        return OnButton { title: tr_ctx("switch", "On").to_string(), detail: None, tone: OnTone::Off };
+    }
+    let s = &f.status;
+    match &s.state {
+        TranslateState::Off | TranslateState::Starting => busy(tr("Starting…").to_string(), orbiters_i18n::tr!("Loading the text reader: about {seconds} s", seconds = USUAL_READER_S)),
+        TranslateState::Downloading { done, total } => downloading(
+            orbiters_i18n::tr!("Downloading the text reader · {pct} %", pct = percent(*done, *total)),
+            tr("Once only, about 40 MB: under a minute on most connections").to_string(),
+        ),
+        TranslateState::DownloadingTranslator { done, total } => downloading(
+            orbiters_i18n::tr!("Downloading the translator · {pct} %", pct = percent(*done, *total)),
+            tr("Once only, 632 MB: a few minutes. The screen is read meanwhile.").to_string(),
+        ),
+        TranslateState::LoadingTranslator => busy(
+            tr("Loading the translator…").to_string(),
+            orbiters_i18n::tr!("About 1 GB into memory: usually {seconds} s. Reading the screen meanwhile.", seconds = USUAL_MODEL_S),
+        ),
+        TranslateState::Looking if s.looks == 0 => busy(tr("Reading the screen…").to_string(), orbiters_i18n::tr!("A first look: about {seconds} s, longer with much text in view", seconds = USUAL_LOOK_S)),
+        TranslateState::Looking if s.shown == 0 && s.lines == 0 => on(mark("On: no text found yet"), Some(tr("Look at a sign or the chat: text in view is translated.").to_string())),
+        TranslateState::Looking | TranslateState::Translating(_) => {
+            let detail = match &s.first_line {
+                Some(line) if s.shown == 0 => orbiters_i18n::tr!("Found “{line}”: its translation is on its way", line = line),
+                Some(line) => orbiters_i18n::tr!("First found: “{line}”", line = line),
+                None => orbiters_i18n::tr_n("{count} translation shown", "{count} translations shown", s.shown as u64),
+            };
+            on(mark("On: translating"), Some(detail))
+        }
+        TranslateState::Waking => busy(tr("Waking the translator…").to_string(), tr("The AI app is loading its model: its first answer takes longer.").to_string()),
+        TranslateState::Paused => on(mark("On: paused"), Some(tr("While a menu covers the view.").to_string())),
+        TranslateState::NeedsAgreement => problem(mark("Waiting for you"), tr("Agree below to translate with Orbiters, or choose This computer.").to_string()),
+        TranslateState::NeedsAddress => problem(mark("No AI server address"), tr("Type it in Orbiters' Settings, Translation, or choose This computer.").to_string()),
+        TranslateState::NoLocalTranslator => problem(mark("No translator on this computer"), tr("Start LM Studio or Ollama with a model, or choose Orbiters.").to_string()),
+        TranslateState::NoMemory { free_mb, needs_mb } => problem(
+            mark("Not enough memory"),
+            orbiters_i18n::tr!("{free} free, the translator needs {needs}: close a program, or choose Orbiters.", free = crate::footprint_view::mb(*free_mb as f32), needs = crate::footprint_view::mb(*needs_mb as f32)),
+        ),
+        TranslateState::NoVrchat => problem(mark("VRChat not found"), tr("Start VRChat on the desktop, its window on the screen: it is read from there.").to_string()),
+        TranslateState::Problem { key, .. } => {
+            let k = key.as_str();
+            if k == mark("The text reader could not be downloaded.") || k == mark("The built-in translator could not be downloaded.") {
+                problem(mark("Download failed"), tr("Check the connection, then turn it Off and On again.").to_string())
+            } else if k == mark("SteamVR does not show the headset's view.") {
+                problem(mark("No view to read"), tr("SteamVR shows no headset view: restart SteamVR, then turn it Off and On again.").to_string())
+            } else if k == mark("VRChat's window cannot be read here.") {
+                problem(mark("No window to read"), tr("Windows does not let VRChat's window be captured here.").to_string())
+            } else {
+                problem(mark("Stopped by a problem"), tr(k).to_string())
+            }
+        }
+    }
+}
+
+/// The translation model's memory line (batch 1203, Enzo: "show the memory usage when the local translation model is running
+/// and make it easy [...] to see it go to 0% 0mb usage when he turns the translation off"): what the process that holds it
+/// has taken beyond its own memory before translation was turned on, with that process's processor and graphics card shares
+/// while it works; "0 MB · stopped" once it was let go. Who translates elsewhere is said instead: no memory here.
+pub fn memory_line(f: &TranslateFacts) -> String {
+    use crate::footprint_view::mb;
+    match f.provider {
+        TranslateProvider::Orbiters => return tr("Translated on Orbiters' server: no translation model in this computer's memory.").to_string(),
+        TranslateProvider::Address => return tr("Translated by the AI server at its address: its model is in that computer's memory.").to_string(),
+        TranslateProvider::ThisComputer if f.enabled && f.status.server.is_some() => {
+            return tr("Translated by the AI app on this computer: its model is in the app's memory, not Orbiters'.").to_string();
+        }
+        TranslateProvider::ThisComputer => {}
+    }
+    let Some(model) = &f.status.model else {
+        return tr("Translation model: 0 MB · stopped").to_string();
+    };
+    let row = f.usage.iter().find(|u| u.role == model.role);
+    let held = match (row, model.before_mb) {
+        (Some(r), Some(before)) => Some((r.memory_mb - before).max(0.0)),
+        _ => None,
+    };
+    let process = if model.role == "overlay" { tr("the SteamVR overlay") } else { tr("the panels beside VRChat's menus") }; // i18n: not shown (a process's role)
+    match model.held {
+        ModelHeld::Released if held.is_none_or(|m| m < RELEASED_MB) => tr("Translation model: 0 MB · stopped").to_string(),
+        ModelHeld::Released => orbiters_i18n::tr!("Translation model: stopped, {size} still going back to the system", size = mb(held.unwrap_or(0.0))),
+        ModelHeld::Loading => match held {
+            Some(m) => orbiters_i18n::tr!("Translation model: loading, {size} in memory so far", size = mb(m)),
+            None => tr("Translation model: loading into memory").to_string(),
+        },
+        ModelHeld::InMemory => {
+            let size = held.map_or_else(|| tr("measuring…").to_string(), mb);
+            let cores = crate::footprint_view::cores();
+            match row {
+                Some(r) => orbiters_i18n::tr!(
+                    "Translation model: {size} in memory · CPU {cpu} % · GPU {gpu} ({process})",
+                    size = size,
+                    cpu = format!("{:.0}", r.cpu_percent / cores.max(1.0)),
+                    gpu = r.gpu_percent.map_or_else(|| crate::footprint_view::NONE.to_string(), |g| format!("{g:.0} %")),
+                    process = process
+                ),
+                None => orbiters_i18n::tr!("Translation model: {size} in memory", size = size),
+            }
+        }
+    }
+}
+
+/// What the process keeps after the model went that is not the model: ONNX Runtime's library and what it sets up once,
+/// 20 MB after the first Off and within 1.1 MB of that after every later one (`examples/translate_start.rs --cycles 3
+/// --off-within-mb 8`, batch 1203). Below this, the model's memory reads as nothing.
+pub const RELEASED_MB: f32 = 32.0;
+
+/// The status in plain words: what it does now, or what it waits for.
+pub fn status_words(f: &TranslateFacts) -> String {
+    if !f.enabled {
+        return tr("Off. Turn it on to see signs and chat in your language.").to_string();
+    }
+    let s = &f.status;
+    match &s.state {
+        TranslateState::Off | TranslateState::Starting => tr("Starting…").to_string(),
+        TranslateState::Downloading { done, total } => {
+            let pct = if *total > 0 { (*done as f64 / *total as f64 * 100.0).round() as u32 } else { 0 };
+            orbiters_i18n::tr!("Downloading the text reader: {pct} %", pct = pct)
+        }
+        TranslateState::DownloadingTranslator { done, total } => {
+            let pct = if *total > 0 { (*done as f64 / *total as f64 * 100.0).round() as u32 } else { 0 };
+            orbiters_i18n::tr!("No AI app answers here: downloading the built-in translator, {pct} %", pct = pct)
+        }
+        TranslateState::Looking if s.shown > 0 => orbiters_i18n::tr_n("{count} translation shown", "{count} translations shown", s.shown as u64),
+        TranslateState::Looking => tr("Looking for text to translate.").to_string(),
+        TranslateState::Translating(n) => {
+            let words = orbiters_i18n::tr_n("Translating {count} line…", "Translating {count} lines…", *n as u64);
+            match s.waited_s.filter(|w| *w >= 2) {
+                Some(w) => orbiters_i18n::tr!("{what} ({seconds} s)", what = words, seconds = w),
+                None => words,
+            }
+        }
+        TranslateState::Waking => tr("Waking the translator: the AI app is loading its model.").to_string(),
+        TranslateState::Paused => tr("Paused while a menu is open.").to_string(),
+        TranslateState::NeedsAgreement => tr("Orbiters translates once you agree below.").to_string(),
+        TranslateState::NeedsAddress => tr("Type the AI server's address in Orbiters' Settings, Translation.").to_string(),
+        TranslateState::NoLocalTranslator => tr("No AI app answers on this computer. Start LM Studio or Ollama with a model, or choose Orbiters.").to_string(),
+        TranslateState::LoadingTranslator => tr("Loading the translator…").to_string(),
+        TranslateState::NoMemory { .. } => tr("Not enough memory").to_string(),
+        TranslateState::NoVrchat => tr("VRChat not found").to_string(),
+        TranslateState::Problem { key, .. } => tr(key).to_string(),
+    }
+}
+
+/// Advice when the AI server's model is too small to translate signs well.
+pub fn small_model_advice(f: &TranslateFacts) -> Option<String> {
+    let model = f.status.small_model.as_ref().filter(|_| f.enabled && f.provider != TranslateProvider::Orbiters)?;
+    Some(orbiters_i18n::tr!("{model} is a small model and translates signs poorly. TranslateGemma 4B or Qwen3 8B translate better.", model = model))
+}
+
+/// The notice shown before Orbiters translates.
+pub fn orbiters_notice() -> &'static str {
+    tr("With Orbiters, the text you see in VR, other people's chat included, is sent to Orbiters to be translated.")
+}
+
+/// The notice of the app's own Settings, which agrees for both: VR, and VRChat's window on the desktop.
+pub fn orbiters_notice_both() -> &'static str {
+    tr("With Orbiters, the text you see in VR or in VRChat's window, other people's chat included, is sent to Orbiters to be translated.")
+}
+
+/// The same where it is said: on the desktop it is VRChat's window that is read (REQUEST15 item 2).
+pub fn orbiters_notice_on(desktop: bool) -> &'static str {
+    if desktop {
+        tr("With Orbiters, the text VRChat's window shows, other people's chat included, is sent to Orbiters to be translated.")
+    } else {
+        orbiters_notice()
+    }
+}

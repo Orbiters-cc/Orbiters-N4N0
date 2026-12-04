@@ -364,7 +364,7 @@ impl Plain for Path {
                 _ => format!("<{name}>/…{kind}"),
             };
         }
-        let of_the_person = dirs::home_dir().is_some_and(|home| self.starts_with(home));
+        let of_the_person = orbiters_home::home_dir().is_some_and(|home| self.starts_with(home));
         format!("{}/…{kind}", if of_the_person { "~" } else { "" })
     }
 }
@@ -807,7 +807,7 @@ pub fn redacted(text: &str) -> String {
 /// A person's own folder as `~`: this one's, and anyone's (another account's, another computer's text).
 fn without_folders(text: &str) -> String {
     let mut text = text.to_string();
-    if let Some(home) = dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).filter(|h| h.len() > 3) {
+    if let Some(home) = orbiters_home::home_dir().map(|h| h.to_string_lossy().into_owned()).filter(|h| h.len() > 3) {
         let back = home.replace('/', "\\");
         for home in [home.replace('\\', "/"), back.replace('\\', "\\\\"), back] {
             let mut from = 0;

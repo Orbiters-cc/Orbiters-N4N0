@@ -5377,7 +5377,7 @@ dependencies = [
 name = "orbiters-booster"
 version = "0.3.12"
 dependencies = [
- "dirs 6.0.0",
+ "orbiters-home",
  "orbiters-version",
  "serde",
  "serde_json",
@@ -5403,6 +5403,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "webrtc",
+ "winresource",
 ]
 
 [[package]]
@@ -5421,6 +5422,7 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+ "winresource",
 ]
 
 [[package]]
@@ -5440,7 +5442,6 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "core-foundation 0.10.1",
- "dirs 6.0.0",
  "flate2",
  "if-addrs",
  "libc",
@@ -5450,6 +5451,7 @@ dependencies = [
  "native-tls",
  "orbiters-booster",
  "orbiters-contracts",
+ "orbiters-home",
  "orbiters-i18n",
  "orbiters-version",
  "regex",
@@ -5482,7 +5484,6 @@ dependencies = [
  "block2 0.6.2",
  "bytemuck",
  "crypto_box",
- "dirs 6.0.0",
  "ed25519-dalek",
  "eframe",
  "egui",
@@ -5497,6 +5498,7 @@ dependencies = [
  "orbiters-booster",
  "orbiters-contracts",
  "orbiters-core",
+ "orbiters-home",
  "orbiters-i18n",
  "orbiters-link",
  "orbiters-n4n0",
@@ -5553,6 +5555,13 @@ dependencies = [
  "serde_json",
  "ureq 3.4.2",
  "zeroize",
+]
+
+[[package]]
+name = "orbiters-home"
+version = "0.3.12"
+dependencies = [
+ "dirs 6.0.0",
 ]
 
 [[package]]
@@ -5670,7 +5679,6 @@ version = "0.3.12"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
- "dirs 6.0.0",
  "flate2",
  "futures",
  "image",
@@ -5683,6 +5691,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "orbiters-core",
+ "orbiters-home",
  "orbiters-i18n",
  "orbiters-update",
  "plist",
@@ -5742,6 +5751,7 @@ dependencies = [
  "sysinfo",
  "wgpu",
  "windows 0.62.2",
+ "winresource",
  "zstd",
 ]
 
@@ -5750,10 +5760,10 @@ name = "orbiters-setup"
 version = "0.3.12"
 dependencies = [
  "anyhow",
- "dirs 6.0.0",
  "eframe",
  "egui",
  "orbiters-booster",
+ "orbiters-home",
  "orbiters-i18n",
  "orbiters-openvr",
  "orbiters-smooth",
@@ -5784,6 +5794,7 @@ name = "orbiters-smooth-driver"
 version = "0.3.12"
 dependencies = [
  "orbiters-smooth",
+ "winresource",
 ]
 
 [[package]]
@@ -5870,7 +5881,7 @@ version = "0.3.12"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
- "dirs 6.0.0",
+ "orbiters-home",
  "orbiters-i18n",
  "orbiters-version",
  "ring",
@@ -5905,6 +5916,7 @@ dependencies = [
  "sherpa-onnx",
  "tar",
  "ureq 3.4.2",
+ "winresource",
 ]
 
 [[package]]
@@ -10563,7 +10575,9 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "time",
+ "winresource",
  "zstd",
 ]
 

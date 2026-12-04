@@ -616,26 +616,6 @@ fn pin(path: &Path) -> Option<std::fs::File> {
     (meta.is_dir() && meta.file_attributes() & 0x400 == 0).then_some(file)
 }
 
-/// Removes the folder `path` with all in it (a link there: the link only), when everything from `top` to it is real
-/// and held; links inside are removed as links. What could not be, named.
-fn remove_owned_tree(top: &Path, path: &Path) -> Option<String> {
-    let Some(_pins) = pinned_way(top, path) else {
-        return std::fs::symlink_metadata(path).is_ok().then(|| tr!("{path} is reached through a link to another folder: nothing in it was removed", path = path.display()));
-    };
-    match std::fs::symlink_metadata(path) {
-        Err(_) => None,
-        Ok(_) if !real_dir(path) => std::fs::remove_dir(path).or_else(|_| std::fs::remove_file(path)).err().map(|e| format!("{} ({e})", path.display())),
-        Ok(_) => remove_dir_all_retrying(path).err().map(|e| format!("{} ({e})", path.display())),
-    }
-}
-
-fn remove_dir_all_retrying(path: &Path) -> std::io::Result<()> {
-    retrying(|| match std::fs::remove_dir_all(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        other => other,
-    })
-}
-
 /// The program files of the install in `dir` once the app is closed and Windows was told: the record's files (through real
 /// folders only, `dir` held), its now empty folders, the record, and the folder once empty (setup's scratch folders, whose
 /// files may be the only copy of something, stay as they are). The paths that could not be removed (or were refused), named.

@@ -16,6 +16,12 @@
 //! signing is set up: on GitHub only, since installed apps update only to signed releases. `dist`, `publish` and
 //! `github` also run on their own (`publish` or `github` again after a cut upload). See docs/releasing.md.
 
+// What every file of Orbiters - N4N0 says of itself (its version resource): `dist` checks the files against it.
+#[path = "../../crates/build_resources.rs"]
+mod build_resources;
+// Where the setup keeps its payload, the setup's own reader: `dist` appends by it, `check-dist` finds it with it.
+#[path = "../../crates/orbiters-setup/src/overlay.rs"]
+mod overlay;
 mod commit;
 mod dist;
 mod feed_policy;
@@ -664,7 +670,14 @@ fn check_dist(version: &str, channel: &str, keep: Option<PathBuf>) -> anyhow::Re
     println!("{channel}.json: signed with the release key, {version}, made of {}, naming the setup beside it ({} bytes, SHA-256 {}).", release.commit, release.installer.size, release.installer.sha256);
     let setup = target_dir().join("dist").join(version).join(format!("OrbitersSetup-{version}.exe"));
     let bytes = std::fs::read(&setup).with_context(|| setup.display().to_string())?;
-    let (at, len) = payload_in(&bytes, version).with_context(|| format!("{} holds no payload of {version}", setup.display()))?;
+    let (at, len) = payload_in(&bytes, version)?;
+    println!(
+        "The payload: appended after the setup program at byte {at}, {len} bytes, exactly one zstd frame of {version}, SHA-256 {}.",
+        orbiters_update::hex(&{
+            use sha2::Digest as _;
+            sha2::Sha256::digest(&bytes[at..at + len])
+        })
+    );
     // Without --keep, the programs go to a temp folder that is removed afterwards (247 MB at every release otherwise).
     let kept = keep.is_some();
     let into = keep.unwrap_or_else(|| std::env::temp_dir().join(format!("orbiters-check-dist-{}", std::process::id())));
@@ -683,17 +696,18 @@ fn check_dist(version: &str, channel: &str, keep: Option<PathBuf>) -> anyhow::Re
     Ok(())
 }
 
-/// Where in a setup its payload is (start, length): the zstd frame whose archive is of `version`, as the setup holds it.
-fn payload_in(setup: &[u8], version: &str) -> Option<(usize, usize)> {
-    const MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
-    let mut from = 0;
-    while let Some(i) = setup[from..].windows(4).position(|w| w == MAGIC).map(|i| from + i) {
-        if orbiters_update::payload::read_index(&setup[i..]).is_ok_and(|index| index.version == version) {
-            return zstd::zstd_safe::find_frame_compressed_size(&setup[i..]).ok().map(|len| (i, len));
-        }
-        from = i + 1;
-    }
-    None
+/// Where in a setup its payload is (start, length), found as the setup finds it (`overlay::locate`, after the program and
+/// before any signature), and refused unless it is exactly one whole zstd frame (the length the setup reads is the
+/// frame's: nothing before it, nothing after) whose archive is of `version`.
+fn payload_in(setup: &[u8], version: &str) -> anyhow::Result<(usize, usize)> {
+    let (at, len) = overlay::locate(&mut std::io::Cursor::new(setup))?.context("the setup has no payload appended after it (or its mark is broken)")?;
+    let (at, len) = (at as usize, len as usize);
+    let payload = &setup[at..at + len];
+    let frame = zstd::zstd_safe::find_frame_compressed_size(payload).map_err(|e| anyhow::anyhow!("the payload is not one zstd frame: {e}"))?;
+    anyhow::ensure!(frame == len, "the setup reads {len} bytes of payload, its zstd frame is {frame}");
+    let index = orbiters_update::payload::read_index(payload)?;
+    anyhow::ensure!(index.version == version, "the payload is of {}, not {version}", index.version);
+    Ok((at, len))
 }
 
 /// Whether a `release` already in `dist/` may go out as the release of `commit` with `notes`: made of that very commit (not

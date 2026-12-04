@@ -176,13 +176,16 @@ pub enum GroupKind {
     InGame,
     Website,
     Offline,
+    /// The VRChat accounts of organisations and bots ([`crate::service_accounts`]), whatever their presence: last, under
+    /// Offline, and in no other section (batch 1205).
+    Service,
 }
 
 /// One section of the list, in the order to draw: the account's favourite groups first (in VRChat's order), then in
-/// game, on the website, offline. A favourite friend appears in their favourite group and in their presence section.
+/// game, on the website, offline, and the service accounts last. A favourite friend appears in their favourite group and in their presence section.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FriendGroup {
-    /// VRChat's group name (`group_0`…) for favourites; `in-game` / `website` / `offline` for the others.
+    /// VRChat's group name (`group_0`…) for favourites; `in-game` / `website` / `offline` / `service` for the others.
     pub id: String,
     /// Shown name ("noice bois"); empty for the presence sections (the page names them in its language).
     pub name: String,
@@ -742,8 +745,8 @@ impl LauncherState {
 
     /// The friends by section exactly as Home lists them (batch 1201 A: the assistant said "only offline friends" while Home
     /// showed some in the game): the sections' own members ([`GroupKind::InGame`], [`GroupKind::Website`],
-    /// [`GroupKind::Offline`]) in their order, each friend once; a friend no section holds (a list whose sections were not
-    /// made) goes by their presence. Whoever tells the owner who is online reads this, never a count of their own.
+    /// [`GroupKind::Offline`], [`GroupKind::Service`]) in their order, each friend once; a friend no section holds (a list
+    /// whose sections were not made) goes by their presence, a service account among the service accounts. Whoever tells the owner who is online reads this, never a count of their own.
     pub fn sections(&self) -> Sections<'_> {
         let mut out = Sections::default();
         let by_id: std::collections::HashMap<&str, &Friend> = self.friends.iter().map(|f| (f.id.as_str(), f)).collect();
@@ -753,6 +756,7 @@ impl LauncherState {
                 GroupKind::InGame => &mut out.in_game,
                 GroupKind::Website => &mut out.website,
                 GroupKind::Offline => &mut out.offline,
+                GroupKind::Service => &mut out.service,
                 GroupKind::Favourite => continue,
             };
             for id in &group.members {
@@ -765,6 +769,10 @@ impl LauncherState {
         }
         for f in &self.friends {
             if seen.insert(f.id.as_str()) {
+                if crate::service_accounts::is_service(&f.id) {
+                    out.service.push(f);
+                    continue;
+                }
                 match f.presence {
                     Presence::InGame => out.in_game.push(f),
                     Presence::Website => out.website.push(f),
@@ -778,9 +786,9 @@ impl LauncherState {
     /// How many are in the game and on the website by [`LauncherState::sections`]' rule, without gathering them (Home's
     /// header asks every frame).
     pub fn online_counts(&self) -> (usize, usize) {
-        let made = self.groups.iter().any(|g| matches!(g.kind, GroupKind::InGame | GroupKind::Website | GroupKind::Offline));
+        let made = self.groups.iter().any(|g| matches!(g.kind, GroupKind::InGame | GroupKind::Website | GroupKind::Offline | GroupKind::Service));
         if !made {
-            let n = |p: Presence| self.friends.iter().filter(|f| f.presence == p).count();
+            let n = |p: Presence| self.friends.iter().filter(|f| f.presence == p && !crate::service_accounts::is_service(&f.id)).count();
             return (n(Presence::InGame), n(Presence::Website));
         }
         let n = |k: GroupKind| self.groups.iter().filter(|g| g.kind == k).map(|g| g.members.len()).sum();
@@ -788,12 +796,14 @@ impl LauncherState {
     }
 }
 
-/// [`LauncherState::sections`]: who is in the game, on the website, offline, as Home's list has them.
+/// [`LauncherState::sections`]: who is in the game, on the website, offline, as Home's list has them, and the service
+/// accounts (never online, whatever VRChat says of them).
 #[derive(Clone, Debug, Default)]
 pub struct Sections<'a> {
     pub in_game: Vec<&'a Friend>,
     pub website: Vec<&'a Friend>,
     pub offline: Vec<&'a Friend>,
+    pub service: Vec<&'a Friend>,
 }
 
 /// Made-up people for drawing the page with no account (and for pictures in release notes). Nobody real.

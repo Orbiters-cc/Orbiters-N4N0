@@ -1382,9 +1382,11 @@ fn card_ui(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, pic_h: f32, card
     } else if hover > 0.01 {
         paint::stroke_squircle(&p, rect, theme::squircle(RADIUS), egui::Stroke::new(1.0, theme::white(0.08 * hover)));
     }
-    if widgets::pressed_fresh(&resp) {
+    if widgets::pressed_fresh(&resp) && !popup::any_open(&ctx) {
         choose(state, cx, card);
     }
+    // A right press copies the instance's invite link (the world's, for a new one), its name or its ID (batch 1205).
+    crate::pages::copy_menu::context(ui, &resp, ("where-card", card.key.as_str()), &copy_target(card));
     let tip = match &card.reason {
         Reason::Invite { message, from } if !message.trim().is_empty() => format!("{from}: “{}”", message.trim()),
         Reason::Frequent { visits } => orbiters_i18n::tr_n("Visited once in the last 60 days", "Visited {count} times in the last 60 days", *visits as u64),
@@ -1393,6 +1395,15 @@ fn card_ui(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, pic_h: f32, card
         _ => card.name.clone(),
     };
     resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
+}
+
+/// What a card's menu copies: the instance it goes to, else its world (nothing for Home).
+fn copy_target(card: &Suggestion) -> crate::pages::copy_menu::Target {
+    use crate::pages::copy_menu::Target;
+    match &card.go {
+        Go::Instance(place) | Go::Held(place) | Go::Invite { place, .. } if !place.instance_id.is_empty() => Target::instance(&place.world_id, &place.instance_id, &card.name),
+        _ => Target::world(&card.world_id, &card.name),
+    }
 }
 
 /// The kind of a new instance on its card's picture: a pill whose list chooses among VRChat's kinds. Where VRChat cannot

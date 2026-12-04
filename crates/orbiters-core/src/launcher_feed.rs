@@ -291,12 +291,15 @@ pub fn favourites(list: &Value) -> BTreeMap<String, Vec<String>> {
 }
 
 /// Rebuilds [`LauncherState::groups`] from the friends: the favourite groups (kept in their order, with their names),
-/// then in game, website, offline. Sorted as VRCNext sorts its friends list (REQUEST20 3): in the game and on the
+/// then in game, website, offline, and last the service accounts ([`crate::service_accounts`]), who are in no other. Sorted as VRCNext sorts its friends list (REQUEST20 3): in the game and on the
 /// website by status (join me, active, ask me, busy), then by name; offline by name. In a favourite group, those in
 /// game come first, then those on the website, then the others (by status and name each).
 pub fn regroup(state: &mut LauncherState, favourite_groups: &[(String, String)]) {
     let mut by_name: Vec<&Friend> = state.friends.iter().collect();
     by_name.sort_by_key(|f| f.name.to_lowercase());
+    // The service accounts (batch 1205) are in their own group only, last, by name.
+    let service: Vec<String> = by_name.iter().filter(|f| crate::service_accounts::is_service(&f.id)).map(|f| f.id.clone()).collect();
+    by_name.retain(|f| !service.contains(&f.id));
     let mut groups: Vec<FriendGroup> = favourite_groups
         .iter()
         .map(|(id, name)| FriendGroup {
@@ -321,6 +324,10 @@ pub fn regroup(state: &mut LauncherState, favourite_groups: &[(String, String)])
             members.sort_by_key(|f| status_rank(f.status));
         }
         groups.push(FriendGroup { id: id.into(), name: String::new(), kind, members: members.into_iter().map(|f| f.id.clone()).collect() });
+    }
+    // Only when one is a friend: no empty last header.
+    if !service.is_empty() {
+        groups.push(FriendGroup { id: "service".into(), name: String::new(), kind: GroupKind::Service, members: service });
     }
     state.groups = groups;
 }

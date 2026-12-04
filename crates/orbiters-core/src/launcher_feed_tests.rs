@@ -96,6 +96,36 @@ fn favourite_groups_keep_their_names_and_members() {
     assert_eq!(state.groups[1].members, [A, B], "Nova (in game) before aaa (offline)");
 }
 
+/// A service account (batch 1205: Orbiters' here) is in no favourite and no presence group, only in the last one, whatever
+/// VRChat says of it; it is not counted online. An admin taking it off the list makes it a friend like any other again.
+#[test]
+fn a_service_account_is_only_in_the_last_group_and_never_online() {
+    crate::service_accounts::reset();
+    let orbiters = crate::service_accounts::BUILT_IN[0].0;
+    let groups = vec![("group_0".to_string(), "best".to_string())];
+    let mut a = friend(&online_friend(), true).unwrap();
+    a.favourite_groups = vec!["group_0".into()];
+    let mut bot = friend(&json!({"id": orbiters, "displayName": "Orbiters", "location": format!("{W}:1~region(eu)"), "status": "join me"}), true).unwrap();
+    bot.favourite_groups = vec!["group_0".into()];
+    let mut state = LauncherState { friends: vec![a, bot], ..Default::default() };
+    regroup(&mut state, &groups);
+    let names: Vec<_> = state.groups.iter().map(|g| (g.id.as_str(), g.members.clone())).collect();
+    assert_eq!(names, [("group_0", vec![A.to_string()]), ("in-game", vec![A.to_string()]), ("website", vec![]), ("offline", vec![]), ("service", vec![orbiters.to_string()])]);
+    assert_eq!(state.groups.last().unwrap().kind, GroupKind::Service);
+    assert_eq!(state.online_counts(), (1, 0), "the bot in a world is not counted");
+    let sections = state.sections();
+    assert_eq!((sections.in_game.len(), sections.service.iter().map(|f| f.id.as_str()).collect::<Vec<_>>()), (1, vec![orbiters]));
+    // Not grouped yet (a list just read): still not counted.
+    let ungrouped = LauncherState { friends: state.friends.clone(), ..Default::default() };
+    assert_eq!(ungrouped.online_counts(), (1, 0));
+    // Taken off the list by an admin: a friend again, in the game.
+    crate::service_accounts::set(Default::default());
+    regroup(&mut state, &groups);
+    assert!(state.groups.iter().all(|g| g.kind != GroupKind::Service), "no empty last group");
+    assert_eq!(state.online_counts(), (2, 0));
+    crate::service_accounts::reset();
+}
+
 #[test]
 fn invites_requests_and_boops_from_notifications() {
     let v1 = json!({

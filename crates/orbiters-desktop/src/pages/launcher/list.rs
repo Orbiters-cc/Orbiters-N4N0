@@ -2,7 +2,8 @@
 //! the game), the web active friends and the offline friends to be separated, in the same exact way it is in VRCNext"):
 //! first the favourites who are in the game (one section, split by favourite group when two or more groups have someone
 //! in it), then the others in the game, those active on the website (or the companion app) but not in the game, and the
-//! offline ones. A favourite who is not in the game is in their presence section only, and nobody shows twice. Each
+//! offline ones, and last the service accounts (batch 1205: Orbiters', Furality's), in that section only whatever their
+//! presence. A favourite who is not in the game is in their presence section only, and nobody shows twice. Each
 //! section is a header with its count and its people unless folded (remembered; Offline starts folded, as VRCNext's
 //! does); a section with nobody says nothing. A search keeps the people it finds in the sections they are in, opens the
 //! folded ones and drops the sections left empty. Only the rows in view are drawn ([`visible`]); a refresh keeps the
@@ -27,6 +28,8 @@ pub const OTHER_FAVOURITES: &str = "favourites-other";
 pub const IN_GAME: &str = "in-game";
 pub const WEBSITE: &str = "website";
 pub const OFFLINE: &str = "offline";
+/// The VRChat accounts of organisations and bots (batch 1205): last, under Offline.
+pub const SERVICE: &str = "service";
 
 /// What a section is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +43,8 @@ pub enum Section {
     InGame,
     Website,
     Offline,
+    /// The service accounts ([`orbiters_core::service_accounts`]): in no other section, whatever their presence.
+    Service,
 }
 
 impl Section {
@@ -148,7 +153,7 @@ pub fn rows(state: &LauncherState, query: &str, folded: &HashSet<String>) -> Vec
     let other: Vec<usize> = state
         .groups
         .iter()
-        .filter(|g| g.kind != GroupKind::Favourite)
+        .filter(|g| !matches!(g.kind, GroupKind::Favourite | GroupKind::Service))
         .flat_map(|g| g.members.iter())
         .filter_map(|id| index.get(id.as_str()).copied())
         .filter(|&i| in_favourites(&state.friends[i]) && home(&state.friends[i]).is_none() && matches(&state.friends[i], &query))
@@ -179,7 +184,13 @@ pub fn rows(state: &LauncherState, query: &str, folded: &HashSet<String>) -> Vec
             }
         }
     }
-    for (key, kind, section) in [(IN_GAME, GroupKind::InGame, Section::InGame), (WEBSITE, GroupKind::Website, Section::Website), (OFFLINE, GroupKind::Offline, Section::Offline)] {
+    let sections = [
+        (IN_GAME, GroupKind::InGame, Section::InGame),
+        (WEBSITE, GroupKind::Website, Section::Website),
+        (OFFLINE, GroupKind::Offline, Section::Offline),
+        (SERVICE, GroupKind::Service, Section::Service),
+    ];
+    for (key, kind, section) in sections {
         let found: Vec<usize> = state
             .groups
             .iter()
@@ -315,6 +326,7 @@ mod tests {
                 GroupKind::InGame => presence == Presence::InGame,
                 GroupKind::Website => presence == Presence::Website,
                 GroupKind::Offline => presence == Presence::Offline,
+                GroupKind::Service => false,
             };
             if here {
                 g.members.push(id.clone());
@@ -462,6 +474,30 @@ mod tests {
         assert!(people(&rows(&state, "meetup", &folded), &state).contains(&"Pixel Fox".to_string()));
         assert_eq!(people(&rows(&state, "e", &folded), &state).iter().filter(|r| r.starts_with('[')).count(), 6, "{:?}", people(&rows(&state, "e", &folded), &state));
         assert!(rows(&state, "nobody by this name", &folded).is_empty());
+    }
+
+    /// Batch 1205: a service account (Orbiters' own here) is listed last, under Offline, in "Service accounts", even in a
+    /// world and in a favourite group; it is not counted in the header's line; a search still finds it.
+    #[test]
+    fn a_service_account_is_listed_last_under_offline_and_found_by_a_search() {
+        orbiters_core::service_accounts::reset();
+        let mut state = sample();
+        let mut bot = state.friends[0].clone();
+        bot.id = orbiters_core::service_accounts::BUILT_IN[0].0.into();
+        bot.name = "Orbiters".into();
+        bot.favourite_groups = vec!["group_0".into()];
+        state.friends.push(bot);
+        let favourites: Vec<(String, String)> = state.groups.iter().filter(|g| g.kind == GroupKind::Favourite).map(|g| (g.id.clone(), g.name.clone())).collect();
+        let before = counts(&state);
+        orbiters_core::launcher_feed::regroup(&mut state, &favourites);
+        let shown = rows(&state, "", &HashSet::new());
+        assert_eq!(people(&shown, &state)[people(&shown, &state).len() - 5..], ["[offline 2]", "Quiet Kite", "Sample Seven", "[service 1]", "Orbiters"]);
+        assert_eq!(headers(&shown).last().map(|h| h.1), Some(Section::Service));
+        assert_eq!(people(&shown, &state).iter().filter(|p| *p == "Orbiters").count(), 1, "not among the favourites too");
+        let (in_game, web, _) = counts(&state);
+        assert_eq!((in_game, web), (before.0, before.1), "never counted online");
+        let folded: HashSet<String> = [SERVICE.to_string()].into();
+        assert_eq!(people(&rows(&state, "orbit", &folded), &state), ["[in-game 1]", "Orbit Tester", "[service 1]", "Orbiters"], "found, its section opened");
     }
 
     /// Exactly one scrolling region in the panel (Enzo 2026-11-20, never a scroll area inside another): the list's own,

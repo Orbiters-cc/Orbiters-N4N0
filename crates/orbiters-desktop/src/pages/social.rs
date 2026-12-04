@@ -635,6 +635,13 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
     let inside = crate::controller::social::own_instance(cx.snap).is_some();
     let signed_in = matches!(data.source, orbiters_core::launcher::Source::SignedIn { .. });
     let mut x = h.right();
+    // Their link, name and ID (batch 1205): the rightmost of the head's buttons.
+    let copy_target = super::copy_menu::Target::user(id, &name);
+    if !super::copy_menu::picks(&copy_target).is_empty() {
+        x -= 32.0;
+        super::copy_menu::button(ui, ("social-copy", id), Rect::from_min_size(pos2(x, h.center().y - 16.0), vec2(32.0, 32.0)), &copy_target);
+        x -= 8.0;
+    }
     let mut button = |ui: &mut Ui, b: Button<'_>| -> bool {
         let w = b.desired_width(ui);
         x -= w;
@@ -836,7 +843,8 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
             _ if has_n4n0(cx, &f.name) && !orb.open => tr!("{name} has Orbiters - N4N0 too. Messages go through VRChat for now.", name = f.name),
             _ => tr("Messages go through VRChat.").to_string(),
         }),
-        aside: (!reachable && !has_n4n0(cx, &f.name)).then(|| if state.copied.is_some_and(|t| clock - t < 2.0) { tr("Copied").to_string() } else { tr("Tell them about N4N0").to_string() }),
+        // Not to an organisation's or a bot's account (batch 1205).
+        aside: (!reachable && !has_n4n0(cx, &f.name) && !orbiters_core::service_accounts::is_service(id)).then(|| if state.copied.is_some_and(|t| clock - t < 2.0) { tr("Copied").to_string() } else { tr("Tell them about N4N0").to_string() }),
         pictures: Some(pictures),
     };
     let draft = state.drafts.entry(id.to_string()).or_default();

@@ -87,9 +87,24 @@ pub struct Mine {
     go_points: bool,
     /// The connecting account's picture (r21), by what it was made from.
     face: Option<(String, egui::TextureHandle)>,
+    /// The status menu of the account's own row (owner, 2026-12-03), opened from `Rect` at the time.
+    status_pop: Option<(Rect, f64)>,
+    /// The status text being typed in it.
+    status_draft: Option<String>,
 }
 
 impl Mine {
+    /// Opens the status menu from `anchor` (the row's status, the own profile's Edit status); pressed again, closes it.
+    pub fn open_status(&mut self, anchor: Rect, clock: f64) {
+        self.status_pop = if self.status_pop.is_some() { None } else { Some((anchor, clock)) };
+        self.status_draft = None;
+    }
+
+    /// Whether the status menu is open.
+    pub fn status_open(&self) -> bool {
+        self.status_pop.is_some()
+    }
+
     /// Read again (the list's Read again): the profile and the lists are asked for anew.
     pub fn read_again(&mut self) {
         self.asked_for = None;
@@ -127,7 +142,7 @@ impl Mine {
 
 /// The account whose card this is: the launcher's signed-in account, and only while the sign-in says the same. Signing
 /// out (or into another account) masks the card at once, before the launcher's next look replaces its list.
-fn signed_in(state: &State) -> Option<String> {
+pub(super) fn signed_in(state: &State) -> Option<String> {
     match &state.data.source {
         Source::SignedIn { user_id, .. } if !user_id.is_empty() => match &state.login {
             Some(login) if login.as_deref() != Some(user_id.as_str()) => None,
@@ -159,7 +174,7 @@ fn height(ui: &Ui, state: &State, width: f32) -> f32 {
 }
 
 /// Why the last change did not go, while it is said (none while another is on its way).
-fn failed(state: &State) -> Option<String> {
+pub(super) fn failed(state: &State) -> Option<String> {
     match state.data.mine.as_ref().and_then(|m| m.saving.as_ref()) {
         Some(Saving::Failed(_, why)) if state.mine.pending.is_none() => Some(why.clone()),
         _ => None,
@@ -248,7 +263,7 @@ fn bound(state: &State, edit: ProfileEdit) -> Option<Action> {
 }
 
 /// A press answered: the text goes back to its field when VRChat refused it.
-fn settle(state: &mut State, clock: f64) {
+pub(super) fn settle(state: &mut State, clock: f64) {
     let Some(mine) = state.data.mine.as_ref() else { return };
     if let Some((edit, at, _)) = &state.mine.pending {
         if mine.answered > *at {
@@ -268,7 +283,7 @@ fn settle(state: &mut State, clock: f64) {
 }
 
 /// Sends a change the person pressed, shown at once.
-fn send(state: &mut State, cx: &Cx, clock: f64, edit: ProfileEdit) {
+pub(super) fn send(state: &mut State, cx: &Cx, clock: f64, edit: ProfileEdit) {
     let Some(action) = bound(state, edit.clone()) else {
         // Typed on an account no longer on show: dropped.
         state.mine = Mine { account: signed_in(state), ..Mine::default() };
@@ -335,7 +350,7 @@ fn connecting(ui: &mut Ui, rect: Rect, name: Option<&str>, face: Option<&egui::T
 }
 
 /// What a part shows while its change is on the way: the change, at once.
-fn pending_of<'a>(state: &'a State, part: ProfilePart) -> Option<&'a ProfileEdit> {
+pub(super) fn pending_of<'a>(state: &'a State, part: ProfilePart) -> Option<&'a ProfileEdit> {
     state.mine.pending.as_ref().map(|(e, ..)| e).filter(|e| e.part() == part)
 }
 
@@ -678,8 +693,185 @@ fn status_list_id() -> Id {
 /// The status list's rows: each status's name, what it means, and its dot in its own colour ([`status_color`], as on the pill, the
 /// picture's corner and the friends list).
 fn status_items() -> Vec<popup::Item<'static>> {
-    let details = [tr("Friends join you without asking"), tr("Friends can join you"), tr("Friends ask before they join"), tr("No invites and no requests")];
+    let details = status_details();
     SETTABLE_STATUSES.iter().zip(details).map(|(s, d)| popup::Item::new(status_name(*s)).detail(d).dot(status_color(*s))).collect()
+}
+
+/// What each of [`SETTABLE_STATUSES`] means, in its order.
+fn status_details() -> [&'static str; 4] {
+    [tr("Friends join you without asking"), tr("Friends can join you"), tr("Friends ask before they join"), tr("No invites and no requests")]
+}
+
+/// The status shown for the account: the one on its way to VRChat, else VRChat's.
+pub(super) fn shown_status(state: &State, me: &orbiters_core::launcher::Friend) -> Status {
+    match pending_of(state, ProfilePart::Status) {
+        Some(ProfileEdit::Status(s)) => *s,
+        _ => me.status,
+    }
+}
+
+/// The status text shown for the account: the one on its way to VRChat, else VRChat's.
+pub(super) fn shown_text(state: &State, me: &orbiters_core::launcher::Friend) -> String {
+    match pending_of(state, ProfilePart::StatusText) {
+        Some(ProfileEdit::StatusText(t)) => t.clone(),
+        _ => me.status_text.clone(),
+    }
+}
+
+/// The status menu of the account's own row in the friends column (owner, 2026-12-03: "Make it so I can change my
+/// status directly from there"): VRChat's four statuses a person may set, the status text, the recent texts VRChat keeps.
+/// Each change goes to VRChat on its press, through the app's VRChat session, as the Home card's do ([`send`]): the row
+/// and the menu show it at once, and VRChat's reason when it refuses (the row then shows what VRChat has).
+pub(super) fn status_popover(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
+    let Some((anchor, opened)) = state.mine.status_pop else { return };
+    let ctx = ui.ctx().clone();
+    let clock = anim::time(&ctx);
+    sync_account(state);
+    settle(state, clock);
+    let data = state.data.clone();
+    let Some(me) = data.me.as_ref() else {
+        state.mine.status_pop = None;
+        return;
+    };
+    let none = MyProfile::default();
+    let mine = data.mine.as_ref().unwrap_or(&none);
+    let can = signed_in(state).is_some() && !state.held();
+    let status = shown_status(state, me);
+    let text_now = shown_text(state, me);
+    let recent: Vec<String> = mine.recent_texts.iter().filter(|t| **t != text_now).take(4).cloned().collect();
+    let why = failed(state).or_else(|| (!can).then(|| tr("Sign in to VRChat in N4N0 to change your status.").to_string()));
+    const W: f32 = 340.0;
+    const ROW: f32 = 44.0;
+    let h = 16.0 + 26.0 + 8.0 + ROW * 4.0 + 14.0 + 18.0 + 6.0 + 36.0 + if recent.is_empty() { 0.0 } else { 10.0 + 28.0 } + if why.is_some() { 10.0 + 34.0 } else { 0.0 } + 16.0;
+    let screen = ctx.content_rect();
+    let x = anchor.left().min(screen.right() - W - 12.0).max(screen.left() + 12.0);
+    let below = anchor.bottom() + 6.0;
+    let y = if below + h > screen.bottom() - 12.0 { (anchor.top() - 6.0 - h).max(screen.top() + 12.0) } else { below };
+    let base = Rect::from_min_size(pos2(x, y), vec2(W, h));
+    let id = Id::unique("mine-status-menu");
+    let pop = popup::popover(&ctx, id.with(opened.to_bits()), anchor, base, true);
+    // Over the own profile too (opened from its Edit status): the order of lists.
+    let layer = egui::LayerId::new(Order::Tooltip, id);
+    orbiters_ui::front::layer(&ctx, layer, true);
+    let mut over = ui.new_child(UiBuilder::new().max_rect(screen).layer_id(layer));
+    over.set_clip_rect(screen);
+    over.multiply_opacity(pop.opacity);
+    let rect = pop.rect;
+    let p = over.painter().clone();
+    paint::shadow(&p, rect, 18.0, vec2(0.0, 14.0), 36.0, -6.0, theme::black(0.5));
+    widgets::frame(&p, rect, 18.0, theme::surface_strong());
+    paint::stroke_squircle(&p, rect, theme::squircle(18.0), theme::hairline());
+    let panel = over.interact(rect, id.with("panel"), Sense::click());
+    let inner = rect.shrink(16.0);
+    widgets::text(&p, pos2(inner.left(), inner.top() + 13.0), Align2::LEFT_CENTER, &Txt::new(tr("Your status"), 15.0).weight(weight::SEMIBOLD));
+    let close = Rect::from_center_size(pos2(inner.right() - 12.0, inner.top() + 13.0), vec2(28.0, 28.0));
+    let closed = widgets::activated(&widgets::IconButton::new(icons::X, orbiters_i18n::mark("Close")).size(28.0, 13.0).id_salt("mine-status-menu-close").show_at(&mut over, close));
+    saving_line(&mut over, state, mine, Rect::from_min_max(pos2(inner.left() + 110.0, inner.top()), pos2(close.left() - 8.0, inner.top() + 26.0)), cx, clock);
+    let mut y = inner.top() + 26.0 + 8.0;
+    for (i, (s, detail)) in SETTABLE_STATUSES.iter().zip(status_details()).enumerate() {
+        let r = Rect::from_min_size(pos2(inner.left() - 6.0, y), vec2(inner.width() + 12.0, ROW - 4.0));
+        let rid = id.with(("status", i));
+        let resp = over.interact(r, rid, if can { Sense::click() } else { Sense::hover() });
+        let hover = anim::toggle(&ctx, rid.with("hover"), can && resp.hovered(), Spring::SNAPPY);
+        let chosen = *s == status;
+        let fill = if chosen { theme::alpha(status_color(*s), 0.16) } else { theme::white(0.06 * hover) };
+        p.rect_filled(r, theme::radius(10.0), fill);
+        p.circle_filled(pos2(r.left() + 18.0, r.center().y), 5.5, status_color(*s));
+        let name_color = if can { theme::fg() } else { theme::fg_3() };
+        widgets::text(&p, pos2(r.left() + 34.0, r.center().y - 8.0), Align2::LEFT_CENTER, &Txt::new(status_name(*s), 13.5).weight(weight::SEMIBOLD).color(name_color));
+        widgets::text_truncated(&p, pos2(r.left() + 34.0, r.center().y + 9.0), Align2::LEFT_CENTER, &Txt::new(detail, 11.5).color(theme::fg_3()), r.width() - 70.0);
+        if chosen {
+            widgets::icon(&p, pos2(r.right() - 18.0, r.center().y), icons::CHECK, 14.0, theme::accent());
+        }
+        widgets::note_control(&ctx, status_name(*s), r, can);
+        if can && widgets::activated(&resp.on_hover_cursor(CursorIcon::PointingHand)) && *s != status {
+            send(state, cx, clock, ProfileEdit::Status(*s));
+        }
+        y += ROW;
+    }
+    y += 14.0;
+    widgets::text(&p, pos2(inner.left(), y + 9.0), Align2::LEFT_CENTER, &Txt::caps(tr("Status text")));
+    y += 18.0 + 6.0;
+    let field = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 36.0));
+    if can {
+        let mut draft = state.mine.status_draft.clone().unwrap_or_else(|| text_now.clone());
+        let fid = Id::unique("mine-status-menu-text");
+        let focused = ctx.memory(|m| m.has_focus(fid));
+        p.rect_filled(field, theme::radius(10.0), theme::ink_750());
+        if focused {
+            p.rect_stroke(field, theme::radius(10.0), egui::Stroke::new(1.5, theme::alpha(theme::accent(), 0.8)), egui::StrokeKind::Outside);
+        }
+        let save = Rect::from_center_size(pos2(field.right() - 18.0, field.center().y), vec2(28.0, 28.0));
+        let count = Txt::new(format!("{}/{STATUS_TEXT_MAX}", draft.chars().count()), 11.0).color(theme::fg_4());
+        let count_w = widgets::text_size(&over, &count).x;
+        widgets::text(&p, pos2(save.left() - 6.0, field.center().y), Align2::RIGHT_CENTER, &count);
+        let edit_rect = Rect::from_min_max(pos2(field.left() + 10.0, field.top() + 4.0), pos2(save.left() - 12.0 - count_w, field.bottom() - 4.0));
+        let mut fu = over.new_child(UiBuilder::new().max_rect(edit_rect));
+        let font = theme::font(13.5, weight::REGULAR);
+        let resp = fu.add(
+            egui::TextEdit::singleline(&mut draft)
+                .id(fid)
+                .frame(egui::Frame::NONE)
+                .char_limit(STATUS_TEXT_MAX)
+                .font(font.clone())
+                .text_color(theme::fg())
+                .hint_text(egui::RichText::new(tr("What you are up to")).color(theme::fg_4()).font(font))
+                .desired_width(edit_rect.width())
+                .min_size(edit_rect.size()),
+        );
+        let enter = resp.lost_focus() && over.input(|i| i.key_pressed(Key::Enter));
+        let saved = widgets::activated(&widgets::IconButton::new(icons::CHECK, orbiters_i18n::mark("Save")).size(28.0, 13.0).id_salt("mine-status-menu-save").show_at(&mut over, save));
+        if (enter || saved) && draft.trim() != me.status_text.trim() {
+            send(state, cx, clock, ProfileEdit::StatusText(draft.trim().to_string()));
+        }
+        state.mine.status_draft = Some(draft);
+    } else {
+        p.rect_filled(field, theme::radius(10.0), theme::white(0.03));
+        let shown = if text_now.is_empty() { tr("No status text").to_string() } else { text_now.clone() };
+        widgets::text_truncated(&p, pos2(field.left() + 12.0, field.center().y), Align2::LEFT_CENTER, &Txt::new(shown, 13.5).color(theme::fg_3()), field.width() - 24.0);
+    }
+    y += 36.0;
+    if !recent.is_empty() {
+        // The texts used lately, a press puts one back.
+        y += 10.0;
+        let mut cx_ = inner.left();
+        for (i, t) in recent.iter().enumerate() {
+            let txt = Txt::new(t, 12.0).color(theme::fg_2());
+            let cw = (widgets::text_size(&over, &txt).x + 24.0).min(inner.right() - cx_);
+            if cw < 48.0 {
+                break;
+            }
+            let chip = Rect::from_min_size(pos2(cx_, y), vec2(cw, 28.0));
+            let cid = id.with(("recent", i));
+            let resp = over.interact(chip, cid, if can { Sense::click() } else { Sense::hover() });
+            let hover = anim::toggle(&ctx, cid.with("hover"), can && resp.hovered(), Spring::SNAPPY);
+            p.rect_filled(chip, theme::radius(14.0), theme::white(0.06 + 0.06 * hover));
+            widgets::text_truncated(&p, pos2(chip.left() + 12.0, chip.center().y), Align2::LEFT_CENTER, &txt, cw - 24.0);
+            if can && widgets::activated(&resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(t.as_str())) {
+                state.mine.status_draft = Some(t.clone());
+                send(state, cx, clock, ProfileEdit::StatusText(t.clone()));
+            }
+            cx_ += cw + 6.0;
+        }
+        y += 28.0;
+    }
+    if let Some(why) = why {
+        // Why it cannot be done, or why VRChat refused the last change: in full on pointing.
+        y += 10.0;
+        let band = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 34.0));
+        let tint = if can { theme::DANGER } else { theme::fg_3() };
+        p.rect_filled(band, theme::radius(8.0), theme::alpha(tint, 0.1));
+        widgets::icon(&p, pos2(band.left() + 16.0, band.center().y), icons::WARNING_CIRCLE, 14.0, tint);
+        let r = widgets::text_truncated(&p, pos2(band.left() + 30.0, band.center().y), Align2::LEFT_CENTER, &Txt::new(&why, 12.5).color(theme::mix(tint, theme::fg(), 0.35)), band.width() - 38.0);
+        over.interact(r.expand(4.0), id.with("why"), Sense::hover()).on_hover_text(why);
+    }
+    // Away: a press outside (not on what opened it), Escape (this menu's, not the profile's under it).
+    let outside = ctx.input(|i| i.pointer.any_pressed()) && !panel.hovered() && !ctx.pointer_interact_pos().is_some_and(|p| rect.contains(p) || anchor.contains(p));
+    let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+    if closed || outside || escape {
+        state.mine.status_pop = None;
+        state.mine.status_draft = None;
+    }
 }
 
 /// Saving…, Saved, or why a change did not go, with Try again.

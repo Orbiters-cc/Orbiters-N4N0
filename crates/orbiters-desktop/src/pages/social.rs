@@ -222,6 +222,24 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher
         _ => None,
     };
     follow_send(state, cx, launcher, clock);
+    // The top bar's field had the keyboard as Social opened: the composer here takes it, and the words typed when this is
+    // N4N0's conversation too (the same one they were for); a friend's conversation leaves them in the top bar for later.
+    if let Some(typed) = crate::chat_bar::take_handover(&ctx) {
+        let salt = match &state.conv {
+            Conv::N4n0 => {
+                if !typed.trim().is_empty() {
+                    state.drafts.insert(String::new(), typed);
+                    crate::chat_bar::draft_taken(&ctx);
+                }
+                Some("social-n4n0".to_string())
+            }
+            Conv::Person(id) => Some(format!("social-{id}")),
+            Conv::Room => None,
+        };
+        if let Some(salt) = salt {
+            super::social_composer::focus(&ctx, &salt);
+        }
+    }
 
     let side = launcher::side(full.width());
     let column = Rect::from_min_max(pos2(full.right() - launcher::GAP - side.width(), full.top() + cx.top + 8.0), pos2(full.right() - launcher::GAP, full.bottom() - launcher::GAP));
@@ -232,7 +250,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher
     let list_top = pinned(ui, cx, state, column, side, people.len());
     let list = Rect::from_min_max(pos2(column.left(), list_top), column.max);
     if launcher.shown() {
-        let mut lu = ui.new_child(UiBuilder::new().max_rect(list).id_salt("social-friends"));
+        let (mut lu, list) = launcher::steady_column(ui, cx.visit, list);
         launcher::side_panel(&mut lu, cx, launcher, list, side);
     } else {
         let p = ui.painter();
@@ -267,6 +285,14 @@ fn pinned(ui: &mut Ui, cx: &Cx, state: &mut State, column: Rect, side: Side, peo
     for (conv, title, line) in rows {
         let h = if rail { 52.0 } else { PIN_H };
         let r = Rect::from_min_size(pos2(column.left(), y), vec2(column.width(), h - 6.0));
+        // N4N0's row is the top bar's field arrived here (owner, 2026-12-03): until it has, its place stays empty.
+        if conv == Conv::N4n0 {
+            crate::chat_bar::dock_at(&ctx, r.translate(-super::page_motion(&ctx).shift));
+            if !crate::chat_bar::docked(&ctx) {
+                y += h;
+                continue;
+            }
+        }
         let id = Id::unique(("social-pin", matches!(conv, Conv::Room)));
         let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered(), anim::Spring::SNAPPY);

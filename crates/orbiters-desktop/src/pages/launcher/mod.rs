@@ -858,6 +858,44 @@ fn local_play(action: &Action) -> bool {
 }
 
 /// The column (or the rail) beside Home's content, at `rect`.
+/// Home and Social both show the friends column (owner, 2026-12-03: "when I switch between the two, this element just
+/// slightly moves up or down to accommodate the N4N0 element above it and doesn't completely disappear and reappear"). It
+/// is drawn in a Ui of its own scope, so its scroll and what it holds are one across pages and visits. On a switch between
+/// two pages that both show it (it was drawn the pass before), it takes back the page's slide and fade and its top edge
+/// springs to `column`'s, at the page transition's pace; shown after a page without it, it comes in with its page, as before.
+/// The Ui to draw it in, and the rect it has now.
+pub fn steady_column(ui: &mut Ui, visit: u64, column: Rect) -> (Ui, Rect) {
+    let ctx = ui.ctx().clone();
+    let pass = ctx.cumulative_pass_nr();
+    let key = Id::unique("launcher-steady-column");
+    // (pass drawn last, the page visit it was drawn for, its spring's generation, whether this visit carries it over)
+    let (last, was_visit, generation, steady) = ctx.data(|d| d.get_temp::<(u64, u64, u64, bool)>(key)).unwrap_or((u64::MAX, u64::MAX, 0, false));
+    let (generation, steady) = if visit == was_visit {
+        (generation, steady)
+    } else {
+        // (A pass or two between the pages may draw neither: a switch's own frame, a pass egui discards.)
+        let carried = last != u64::MAX && last + 3 >= pass;
+        (if carried { generation } else { generation + 1 }, carried)
+    };
+    ctx.data_mut(|d| d.insert_temp(key, (pass, visit, generation, steady)));
+    let top = anim::spring_from(&ctx, key.with(generation), [column.top()], [column.top()], Spring::SOFT)[0];
+    let mut rect = Rect::from_min_max(pos2(column.left(), top), column.max);
+    let motion = super::page_motion(&ctx);
+    if steady {
+        rect = rect.translate(-motion.shift);
+    }
+    let mut child = ui.new_child(UiBuilder::new().id(Id::unique("launcher-steady-column-ui")).max_rect(rect));
+    if steady && motion.opacity > 0.0 && motion.opacity < 1.0 {
+        child.set_opacity((ui.opacity() / motion.opacity).min(1.0));
+    }
+    (child, rect)
+}
+
+/// Whether the column shown for `visit` was carried over from the page before ([`steady_column`]).
+fn carried_over(ctx: &egui::Context, visit: u64) -> bool {
+    ctx.data(|d| d.get_temp::<(u64, u64, u64, bool)>(Id::unique("launcher-steady-column"))).is_some_and(|(_, v, _, steady)| v == visit && steady)
+}
+
 pub fn side_panel(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, side: Side) {
     state.wanted.clear();
     if state.stale() {
@@ -903,7 +941,8 @@ pub fn over_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
 fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer: bool) {
     let ctx = ui.ctx().clone();
     let clock = anim::time(&ctx);
-    let (alpha, dy) = widgets::entrance(ui, Id::unique(("launcher-column", cx.visit)), cx.entered, 1);
+    // Carried over from the page before (Home and Social): it stays as it was, no entrance of its own.
+    let (alpha, dy) = if !drawer && carried_over(&ctx, cx.visit) { (1.0, 0.0) } else { widgets::entrance(ui, Id::unique(("launcher-column", cx.visit)), cx.entered, 1) };
     let rect = rect.translate(vec2(0.0, dy * 0.5));
     let mut ui = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("launcher-column"));
     ui.multiply_opacity(alpha);
@@ -1169,5 +1208,63 @@ mod tests {
         data.possible.play = true;
         state.set_data(Arc::new(data));
         assert!(state.shown(), "VRChat to start, nobody signed in: the list says how to sign in");
+    }
+
+    /// Batch 1201 D round 4 (owner, 2026-12-03: the friends column "just slightly moves up or down to accommodate the N4N0
+    /// element above it and doesn't completely disappear and reappear"). Home then Social: one Ui scope (its scroll and
+    /// state), the page's slide and fade taken back, its top springing from Home's place to Social's. After a page without
+    /// it, it comes in with its page at its place.
+    #[test]
+    fn the_column_carries_over_a_switch_between_its_pages_and_comes_in_with_any_other() {
+        use crate::pages::PageMotion;
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let column = |top: f32| Rect::from_min_max(pos2(700.0, top), pos2(980.0, 780.0));
+        let mut run = |visit: u64, top: f32, motion: PageMotion, draw: bool| -> Option<(Rect, f32, Id)> {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))), time: Some(time), ..Default::default() };
+            let mut out = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                crate::pages::set_page_motion(ui.ctx(), motion);
+                if draw {
+                    // As the window draws a page: its own Ui, salted by its visit, sliding and fading.
+                    let mut page = ui.new_child(UiBuilder::new().id_salt(("page", visit)));
+                    page.multiply_opacity(motion.opacity);
+                    let (child, rect) = steady_column(&mut page, visit, column(top).translate(motion.shift));
+                    out = Some((rect, child.opacity(), child.id()));
+                }
+            });
+            // Nothing paints these frames.
+            output.textures_delta.clear();
+            out
+        };
+        let rest = PageMotion::default();
+        let entering = PageMotion { shift: vec2(24.0, 0.0), opacity: 0.2 };
+        // Home, settled.
+        let mut home = None;
+        for _ in 0..40 {
+            home = run(1, 48.0, rest, true);
+        }
+        let (home_rect, _, home_id) = home.unwrap();
+        assert_eq!(home_rect.top(), 48.0);
+        // Social's first frame: where Home had it, not slid in, not faded, the same Ui scope.
+        let (r, opacity, id) = run(2, 180.0, entering, true).unwrap();
+        assert!((r.top() - 48.0).abs() < 8.0, "it starts from Home's place: {}", r.top());
+        assert_eq!(r.left(), 700.0, "the page's slide is taken back");
+        assert_eq!(opacity, 1.0, "the page's fade is taken back");
+        assert_eq!(id, home_id, "one Ui scope across the pages: its scroll and state carry over");
+        // Then it settles at Social's place.
+        let mut last = None;
+        for _ in 0..60 {
+            last = run(2, 180.0, rest, true);
+        }
+        assert!((last.unwrap().0.top() - 180.0).abs() < 0.5);
+        // A page without it (Settings) for a while, then Home: it comes in with Home at Home's place.
+        for _ in 0..5 {
+            run(3, 0.0, rest, false);
+        }
+        let (r, opacity, _) = run(4, 48.0, entering, true).unwrap();
+        assert_eq!((r.top(), r.left()), (48.0, 724.0), "no spring from where it was before; it slides in with its page");
+        assert!(opacity < 0.5, "it fades in with its page");
     }
 }

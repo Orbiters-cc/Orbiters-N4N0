@@ -423,7 +423,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // Down to where the content starts (its top margin).
     super::under_top(ui, cx, "home", from, ui.max_rect().top() + cx.top + 8.0);
     if let (Some(column), Some(side)) = (right_margin, side) {
-        super::launcher::side_panel(ui, cx, launcher, column, side);
+        let (mut cu, column) = super::launcher::steady_column(ui, cx.visit, column);
+        super::launcher::side_panel(&mut cu, cx, launcher, column, side);
         super::launcher::over_page(ui, cx, launcher, full);
     }
     cx.visit = visit;
@@ -4188,5 +4189,58 @@ mod tests {
         open_profile_of(&mut h, "Nova Sample");
         assert!(orbiters_ui::widgets::control(&h.ctx, "Select").is_none(), "no Select while VRChat runs on the profile");
         assert!(orbiters_ui::widgets::control(&h.ctx, "Request invite").is_some());
+    }
+
+    /// Batch 1201 D round 4 (owner, 2026-12-03). His own row at the top of the column: its status line opens the menu of
+    /// VRChat's statuses, and a choice goes as the account's own change (recorded here: nothing reaches VRChat); the rest of
+    /// the row opens his own profile in the modal everyone's opens in, with Edit status instead of boop and invite. With that
+    /// modal up, the wheel never scrolls Home behind it, over the modal or beside it ("it scrolls the elements behind instead").
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_own_row_sets_the_status_and_opens_the_own_profile_over_which_home_never_scrolls() {
+        use orbiters_core::launcher::{Action, ProfileEdit, Status};
+        orbiters_ui::widgets::watch_controls();
+        let mut h = where_signed_in(Vec::new());
+        let me = h.state.launcher_mut().data.me.clone().expect("the sample has its own account").id;
+        let wheel = |at: Pos2| vec![Event::PointerMoved(at), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -240.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE, source: egui::MouseWheelSource::Wheel }];
+        let play = |h: &Harness| orbiters_ui::widgets::control(&h.ctx, "Play in VR").map(|(r, _)| r.top());
+        // Home scrolls under the wheel by itself (what the check below needs).
+        let home_at = play(&h).expect("Play in VR is drawn");
+        h.frame(wheel(pos2(300.0, 500.0)));
+        h.settle();
+        let scrolled = play(&h);
+        assert_ne!(scrolled, Some(home_at), "Home scrolls under the wheel");
+
+        // The status: its menu, a choice sent as the account's own.
+        click(&mut h, "Change your status");
+        assert!(h.state.launcher_mut().mine.status_open(), "the status line opens the status menu");
+        click(&mut h, crate::pages::launcher::status_name(Status::Busy));
+        let sent = h.recorder.launcher.lock().unwrap().clone();
+        assert!(
+            sent.iter().any(|a| matches!(a, Action::As { account, action } if *account == me && **action == Action::EditProfile(ProfileEdit::Status(Status::Busy)))),
+            "{sent:?}"
+        );
+        h.frame(vec![key(Key::Escape)]);
+        h.settle();
+        assert!(!h.state.launcher_mut().mine.status_open(), "Escape puts the menu away");
+
+        // The rest of the row: his own profile, in the same modal.
+        let (pill, _) = orbiters_ui::widgets::control(&h.ctx, "Change your status").expect("the status line");
+        let on_name = pos2(pill.left() + 20.0, pill.top() - 10.0);
+        h.press(on_name);
+        h.release(on_name);
+        h.settle();
+        assert_eq!(h.state.launcher_mut().modal_open(), Some(me.as_str()), "the own profile opens");
+        assert!(h.recorder.launcher.lock().unwrap().iter().any(|a| matches!(a, Action::As { action, .. } if **action == Action::OpenProfile { id: me.clone() })));
+        assert!(orbiters_ui::widgets::control(&h.ctx, "Edit status").is_some(), "Edit status in one's own profile");
+        assert!(orbiters_ui::widgets::control(&h.ctx, "Request invite").is_none(), "nothing to ask oneself");
+
+        // The wheel over the modal, then beside it: Home stays where it was.
+        let before = play(&h);
+        for at in [pos2(524.0, 520.0), pos2(60.0, 600.0)] {
+            h.frame(wheel(at));
+            h.settle();
+            assert_eq!(play(&h), before, "the wheel at {at:?} with the profile up: Home behind it does not move");
+        }
     }
 }

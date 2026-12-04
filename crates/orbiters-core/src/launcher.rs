@@ -398,6 +398,9 @@ pub enum Saving {
 /// The account's own profile as Home's card edits it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MyProfile {
+    /// The account's recent status texts, newest first, as VRChat keeps them (`statusHistory`), when it said them.
+    #[serde(default)]
+    pub recent_texts: Vec<String>,
     /// Read from VRChat (`launcher_mine`): until then the card holds a placeholder (made by a list or a change) whose
     /// empty bio is not the account's, and no bio can be saved from it.
     #[serde(default)]

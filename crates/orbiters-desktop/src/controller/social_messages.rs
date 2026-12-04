@@ -991,6 +991,9 @@ pub(super) mod tests {
         devices: BTreeMap<String, (String, String, String, BTreeSet<String>)>,
         /// (id, recipient device, op, from, to, box)
         pub(in crate::controller) mail: Vec<(u64, String, String, String, String, String)>,
+        /// When it took each one (by id): Orbiters' time, which the app keeps (a fixed time here made the order of a
+        /// conversation depend on the hour the tests ran).
+        taken: BTreeMap<u64, i64>,
         next: u64,
         /// Every request body, as the server got it.
         pub(in crate::controller) seen: Vec<String>,
@@ -1052,6 +1055,7 @@ pub(super) mod tests {
                     let from = self.devices[from_device].1.clone();
                     for s in sealed {
                         self.next += 1;
+                        self.taken.insert(self.next, now());
                         self.mail.push((self.next, s["device"].as_str().unwrap().into(), body["op"].as_str().unwrap().into(), from.clone(), to.clone(), s["box"].as_str().unwrap().into()));
                     }
                     (200, json!({ "id": body["op"], "duplicate": false }))
@@ -1063,7 +1067,7 @@ pub(super) mod tests {
                         .mail
                         .iter()
                         .filter(|m| m.1 == device && m.0 > after)
-                        .map(|m| json!({ "id": m.0.to_string(), "op": m.2, "from": m.3, "to": m.4, "at": "2026-12-04T10:00:00Z", "box": m.5 }))
+                        .map(|m| json!({ "id": m.0.to_string(), "op": m.2, "from": m.3, "to": m.4, "at": rfc3339(self.taken.get(&m.0).copied().unwrap_or_else(now)), "box": m.5 }))
                         .collect();
                     let cursor = page.last().map(|m| m["id"].clone()).unwrap_or(Value::Null);
                     (200, json!({ "messages": page, "cursor": cursor, "more": false }))

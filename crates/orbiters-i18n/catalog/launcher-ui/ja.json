@@ -156,5 +156,15 @@
   "VRChat's profile {profile} was last signed in as {other}, not {me}: this instance is {me}'s. Choose {me}'s profile, or a New · Public instance.": "VRChatのプロファイル{profile}は前回{me}ではなく{other}でサインインしていました：このインスタンスは{me}のものです。{me}のプロファイルか、「新規 · 公開」インスタンスを選んでください。",
   "Press Join in VRChat": "VRChatで「Join」を押してください",
   "VRChat opened this world's page in its menu: press Join there to go. A running VRChat does not move on its own.": "VRChatがメニューにこのワールドのページを開きました：そこで「Join」を押すと移動します。起動中のVRChatは自動では移動しません。",
-  "VRChat opened the world: press Join there": "VRChatがワールドを開きました：そこで「Join」を押してください"
+  "VRChat opened the world: press Join there": "VRChatがワールドを開きました：そこで「Join」を押してください",
+  "Invite to {name} sent to you: accept it in VRChat's notifications.": "{name}への招待を自分に送りました：VRChatの通知で承認してください。",
+  "The invite to {name} was not accepted in VRChat. Send it again?": "{name}への招待はVRChatで承認されませんでした。もう一度送りますか？",
+  "Send it again": "もう一度送る",
+  "Invite sent to you": "自分に招待を送りました",
+  "Sent to your VRChat": "あなたのVRChatに送りました",
+  "VRChat takes you there, or opens this world's page in its menu: then press Join there.": "VRChatがそこへ移動するか、メニューにこのワールドのページを開きます：その場合は「Join」を押してください。",
+  "Sent to your VRChat: it goes there, or shows the world: press Join": "VRChatに送りました：移動するか、ワールドを表示します：「Join」を押してください",
+  "Join there": "そこへ行く",
+  "Invite me there": "そこへ招待する",
+  "In the VRChat running now": "起動中のVRChatで"
 }

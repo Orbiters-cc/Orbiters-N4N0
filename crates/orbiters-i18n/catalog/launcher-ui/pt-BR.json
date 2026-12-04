@@ -156,5 +156,15 @@
   "VRChat's profile {profile} was last signed in as {other}, not {me}: this instance is {me}'s. Choose {me}'s profile, or a New · Public instance.": "O perfil {profile} do VRChat estava conectado como {other}, não {me}: esta instância é de {me}. Escolha o perfil de {me}, ou uma instância Nova · Público.",
   "Press Join in VRChat": "Aperte Entrar no VRChat",
   "VRChat opened this world's page in its menu: press Join there to go. A running VRChat does not move on its own.": "O VRChat abriu a página deste mundo no menu: aperte Entrar lá para ir. Um VRChat já aberto não se move sozinho.",
-  "VRChat opened the world: press Join there": "O VRChat abriu o mundo: aperte Entrar lá"
+  "VRChat opened the world: press Join there": "O VRChat abriu o mundo: aperte Entrar lá",
+  "Invite to {name} sent to you: accept it in VRChat's notifications.": "Convite para {name} enviado para você: aceite nas notificações do VRChat.",
+  "The invite to {name} was not accepted in VRChat. Send it again?": "O convite para {name} não foi aceito no VRChat. Enviar de novo?",
+  "Send it again": "Enviar de novo",
+  "Invite sent to you": "Convite enviado para você",
+  "Sent to your VRChat": "Enviado para o seu VRChat",
+  "VRChat takes you there, or opens this world's page in its menu: then press Join there.": "O VRChat leva você até lá, ou abre a página deste mundo no menu: então aperte Entrar.",
+  "Sent to your VRChat: it goes there, or shows the world: press Join": "Enviado para o seu VRChat: ele vai até lá, ou mostra o mundo: aperte Entrar",
+  "Join there": "Ir para lá",
+  "Invite me there": "Me convidar para lá",
+  "In the VRChat running now": "No VRChat aberto agora"
 }

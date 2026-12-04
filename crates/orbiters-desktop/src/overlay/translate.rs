@@ -267,6 +267,8 @@ pub struct TranslateHost {
     /// Since when the service says N4N0's world anchor is held, how the estimate follows the world (as last logged), a recording
     /// under way, and when its flag was last looked for.
     held_since: Option<Instant>,
+    /// The anchor's last avatar change as this turn saw it ([`orbiters_translate::motion::AnchorFix::avatar_at`]).
+    avatar_seen: Option<f64>,
     follow: WorldFollow,
     record: Option<SessionRecord>,
     record_checked: Option<Instant>,
@@ -302,6 +304,7 @@ impl Default for TranslateHost {
             no_motion: cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_NO_MOTION").is_some(),
             log_osc: cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_LOG_TEXT").is_some(),
             held_since: None,
+            avatar_seen: None,
             follow: WorldFollow::Unknown,
             record: None,
             record_checked: None,
@@ -455,16 +458,24 @@ impl TranslateHost {
             });
         }
         self.log_motion();
-        // How the world is followed: N4N0's anchor held (the service says so as it tells the avatar), readings come or not.
-        let held = self.motion.anchor.held;
-        if !held {
+        // How the world is followed: N4N0's anchor asked for (held, as the service says as it tells the avatar, or another avatar
+        // worn since it was), readings come or not. A drop anew (a moment let go) changes nothing of it; another avatar starts it
+        // again from nothing read (batch 1205: the last avatar's anchor was still said after an avatar without one was put on).
+        let anchor = &self.motion.anchor;
+        let held = anchor.held;
+        let asked = held || anchor.heard || anchor.avatar_at.is_some();
+        if anchor.avatar_at != self.avatar_seen {
+            self.avatar_seen = anchor.avatar_at;
+            self.held_since = None;
+        }
+        if !asked {
             self.held_since = None;
         } else if self.held_since.is_none() {
             self.held_since = Some(now);
         }
-        let follow = world_follow(self.held_since.map(|t| now.duration_since(t)), self.motion.anchor.heard, self.motion.anchor.frame);
+        let follow = world_follow(self.held_since.map(|t| now.duration_since(t)), anchor.heard, anchor.frame);
         if follow != self.follow {
-            note(&format!("world followed: {} (anchor held {held}, readings {}, used {}, scale {:?})", follow_name(follow), self.motion.anchor.heard, self.motion.anchor.used, self.motion.anchor.scale)); // i18n: not shown (a log's line)
+            note(&format!("world followed: {} (anchor held {held}, readings {}, used {}, scale {:?} learnt {}, readings' head {:.0} ms after they came)", follow_name(follow), anchor.heard, anchor.used, anchor.scale, anchor.learnt, 1000.0 * anchor.lead)); // i18n: not shown (a log's line)
             self.follow = follow;
         }
         self.record_turn(now, &poses, &cx, follow);
@@ -766,7 +777,7 @@ impl TranslateHost {
         let moved = self.motion.total;
         if self.motion_logged.is_some() && (moved[0] > 0.0 || moved[1] > 0.0 || self.osc_count > 0) {
             note(&format!(
-                "sticks moved the player {:.1} m and {:.0} degrees in all; {} OSC speeds in 10 s, last {:?}; world scale {:.2}, walking speed x{:.2}, turning speed x{:.2}, turning in steps {}", // i18n: not shown (a log's line)
+                "sticks moved the player {:.1} m and {:.0} degrees in all; {} OSC speeds in 10 s, last {:?}; world scale {:.2}, walking speed x{:.2}, turning speed x{:.2}, turning in steps {}; anchor scale {:?} learnt {}, readings' head {:.0} ms after they came (head turned {:.1} rad to learn it), {} readings used", // i18n: not shown (a log's line)
                 moved[0],
                 moved[1].to_degrees(),
                 self.osc_count,
@@ -774,7 +785,12 @@ impl TranslateHost {
                 self.motion.world_scale(),
                 self.motion.gain,
                 self.motion.turn_gain,
-                self.turn_in_steps
+                self.turn_in_steps,
+                self.motion.anchor.scale,
+                self.motion.anchor.learnt,
+                1000.0 * self.motion.anchor.lead,
+                self.motion.anchor.lead_turned,
+                self.motion.anchor.used
             ));
         }
         self.osc_count = 0;
@@ -1770,6 +1786,32 @@ mod tests {
         assert_eq!(world_follow(Some(s(5)), false, AnchorFrame::Body), WorldFollow::NoAnchor, "held, nothing ever read");
         assert_eq!(world_follow(Some(s(5)), true, AnchorFrame::Eyes), WorldFollow::Eyes);
         assert_eq!(world_follow(Some(s(0)), true, AnchorFrame::Body), WorldFollow::Head);
+    }
+
+    /// Batch 1205: after an avatar change the path said is the new avatar's, from nothing: waiting, then "no anchor" when it reads
+    /// nothing (an avatar without N4N0), or the eyes anchor as soon as its readings come; the last avatar's readings say nothing.
+    #[test]
+    fn after_another_avatar_the_path_said_is_the_new_one_s() {
+        use orbiters_translate::motion::{anchor_name, AnchorFrame, Locomotion, ANCHOR_AVATAR, ANCHOR_HOLD};
+        let s = Duration::from_secs;
+        let mut l = Locomotion::default();
+        l.osc_value(0.0, ANCHOR_HOLD, 1.0);
+        for i in 0..8 {
+            l.osc_value(0.1, &anchor_name(AnchorFrame::Eyes, i), 0.9);
+        }
+        assert_eq!(world_follow(Some(s(1)), l.anchor.heard, l.anchor.frame), WorldFollow::Eyes);
+        // The service: another avatar, not held until it reads.
+        l.osc_value(1.0, ANCHOR_AVATAR, 1.0);
+        l.osc_value(1.0, ANCHOR_HOLD, 0.0);
+        let a = &l.anchor;
+        assert!(!a.held && !a.heard && a.values.iter().all(Option::is_none) && a.scale.is_none(), "nothing of the last avatar's anchor is kept");
+        assert!(a.held || a.heard || a.avatar_at.is_some(), "still asked for: its path is said");
+        assert_eq!(world_follow(Some(s(1)), a.heard, a.frame), WorldFollow::Waiting);
+        assert_eq!(world_follow(Some(s(5)), a.heard, a.frame), WorldFollow::NoAnchor, "an avatar without N4N0: said so");
+        // Back to one with it: its first readings say it at once.
+        l.osc_value(9.0, ANCHOR_AVATAR, 1.0);
+        l.osc_value(9.2, &anchor_name(AnchorFrame::Eyes, 0), 1.0);
+        assert_eq!(world_follow(Some(s(0)), l.anchor.heard, l.anchor.frame), WorldFollow::Eyes);
     }
 
     #[test]

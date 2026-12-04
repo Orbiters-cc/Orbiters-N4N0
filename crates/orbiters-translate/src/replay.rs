@@ -184,6 +184,100 @@ pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
     track
 }
 
+/// What a translation 2 m before the head did while nothing moved VRChat's world (the sticks at rest, VRChat saying the avatar
+/// stands still, no menu): it should not move at all in the room (batch 1205, the owner's "moving my head around seems to move a
+/// bit the 3D space"). How far it moved from one turn to the next (millimetres), by how fast the head turned then: slower than 10
+/// degrees a second, 10 to 40, faster; and how many seconds of such stillness there were.
+#[derive(Clone, Debug, Default)]
+pub struct IdleDrift {
+    pub slow: Vec<f32>,
+    pub mid: Vec<f32>,
+    pub fast: Vec<f32>,
+    pub seconds: f64,
+    /// Summed over the stillness (millimetres): what a translation drifted in all, and how much of it went with the head's turns.
+    pub total_mm: f32,
+}
+
+impl IdleDrift {
+    /// Millimetres a second of stillness, in all.
+    pub fn per_second(&self) -> f32 {
+        if self.seconds > 0.0 {
+            self.total_mm / self.seconds as f32
+        } else {
+            0.0
+        }
+    }
+}
+
+/// [`IdleDrift`] of a mapping of the world to the play space at each turn (time, anchor space to tracking space, the head): the
+/// overlay's own (its recording's `mapped`, [`mapped_track`]) or a replay's ([`run`]).
+pub fn idle_drift(records: &[Record], turns: &[(f64, M34, M34)]) -> IdleDrift {
+    // Which turns nothing moved the world in: the sticks at rest, VRChat's last speed about zero.
+    let mut still_at: Vec<(f64, bool)> = Vec::new();
+    let mut speed = [0.0f32; 3];
+    for r in records {
+        match r {
+            Record::Osc { n, v, .. } => match n.as_str() {
+                "VelocityX" => speed[0] = *v,
+                "VelocityY" => speed[1] = *v,
+                "VelocityZ" => speed[2] = *v,
+                _ => {}
+            },
+            Record::Turn { t, walk, turn, menu, .. } => {
+                let still = walk[0].hypot(walk[1]) < crate::motion::STICK_REST && turn.abs() < 0.2 && !*menu && norm(speed) < 0.05;
+                still_at.push((*t, still));
+            }
+            _ => {}
+        }
+    }
+    let still = |t: f64| {
+        let i = still_at.partition_point(|(at, _)| *at <= t + 1e-9);
+        i > 0 && still_at[i - 1].1
+    };
+    let mut out = IdleDrift::default();
+    for w in turns.windows(2) {
+        let ((t0, m0, h0), (t1, m1, h1)) = (&w[0], &w[1]);
+        let dt = t1 - t0;
+        if !(dt > 0.0 && dt < 0.1) || !still(*t0) || !still(*t1) {
+            continue;
+        }
+        let ahead = {
+            let z = axis(h1, 2);
+            geometry::normalized([-z[0], 0.0, -z[2]])
+        };
+        let p = add(origin(h1), scale(ahead, 2.0));
+        let moved = 1000.0 * norm(sub(apply(m1, apply(&inverse(m0), p)), p));
+        let (z0, z1) = (axis(h0, 2), axis(h1, 2));
+        let turning = geometry::dot(z0, z1).clamp(-1.0, 1.0).acos().to_degrees() / dt as f32;
+        out.seconds += dt;
+        out.total_mm += moved;
+        match turning {
+            x if x < 10.0 => out.slow.push(moved),
+            x if x <= 40.0 => out.mid.push(moved),
+            _ => out.fast.push(moved),
+        }
+    }
+    out
+}
+
+/// The overlay's own mapping as it recorded it (`mapped`), each with the head of its turn.
+pub fn mapped_track(records: &[Record]) -> Vec<(f64, M34, M34)> {
+    let mut head: Option<M34> = None;
+    let mut out = Vec::new();
+    for r in records {
+        match r {
+            Record::Turn { head: h, .. } => head = Some(*h),
+            Record::Mapped { t, to_tracking, .. } => {
+                if let Some(h) = head {
+                    out.push((*t, *to_tracking, h));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// How many of a walk's first camera samples fix the yaw (about 0.2 s, half a metre to a metre).
 const YAW_FROM_SAMPLES: usize = 8;
 
@@ -539,6 +633,54 @@ pub fn evaluate(records: &[Record], truth: &Truth, track: &Track) -> Report {
 
 #[cfg(test)]
 mod tests {
+    /// Batch 1205: his "Record two minutes" file (`ORBITERS_TRANSLATION_RECORD=<translation-record-*.jsonl>`): what his overlay
+    /// did live (its `mapped`) against this build's estimate on the same values, while nothing moved the world.
+    /// `cargo test -p orbiters-translate --lib his_translation_recording -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn his_translation_recording_is_measured() {
+        let Some(path) = std::env::var_os("ORBITERS_TRANSLATION_RECORD") else { return };
+        let records = super::parse(&std::fs::read_to_string(path).expect("the recording"));
+        let live = super::idle_drift(&records, &super::mapped_track(&records));
+        let replayed = super::run(&records, super::Tuning::default(), false);
+        let now = super::idle_drift(&records, &replayed.turns);
+        for (label, d) in [("live, as recorded", &live), ("replayed through this build", &now)] {
+            let s = |v: &[f32]| crate::anchor_sim::stats(v);
+            println!(
+                "{label:<28} {:.1} s still: {:.0} mm/s; per turn median/p95 mm: head still {:?}, turning 10-40 deg/s {:?}, faster {:?}",
+                d.seconds,
+                d.per_second(),
+                s(&d.slow),
+                s(&d.mid),
+                s(&d.fast)
+            );
+        }
+    }
+
+    /// The measure: a mapping that turns with the head while nothing moves (what a reading read with the head of the wrong moment
+    /// does) is seen, in the turns with the head turning, and a mapping that stays put is not.
+    #[test]
+    fn a_drift_with_the_head_s_turns_is_seen_and_a_still_world_is_not() {
+        use crate::geometry::IDENTITY;
+        use crate::motion::turn_about;
+        let mut records = Vec::new();
+        let (mut drifting, mut still) = (Vec::new(), Vec::new());
+        for i in 0..100 {
+            let t = i as f64 * 0.01;
+            let yaw = (0.8 * (3.0 * t).sin()) as f32;
+            let head = crate::geometry::rotation([0.0, 1.0, 0.0], yaw, [0.0, 1.6, 0.0]);
+            records.push(super::Record::Turn { t, head, walk: [0.0; 2], turn: 0.0, menu: false, grip: false });
+            drifting.push((t, turn_about([0.0, 1.6, 0.0], 0.05 * yaw), head));
+            still.push((t, IDENTITY, head));
+        }
+        let d = super::idle_drift(&records, &drifting);
+        let s = super::idle_drift(&records, &still);
+        assert!(d.seconds > 0.9 && s.seconds > 0.9);
+        assert!(s.total_mm < 1e-3, "{}", s.total_mm);
+        assert!(d.per_second() > 100.0, "{}", d.per_second());
+        assert!(!d.fast.is_empty() && crate::anchor_sim::stats(&d.fast).0 > crate::anchor_sim::stats(&d.slow).0);
+    }
+
     use super::*;
     use crate::motion::IDENTITY_TUNING;
 

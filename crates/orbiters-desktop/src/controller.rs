@@ -539,6 +539,48 @@ fn world_moved_said(s: &mut Snapshot, name: &str, value: f32, now: u64) -> bool 
 /// When the service last handed out VRChat's pose of its camera ([`camera_pose_said`]).
 static CAMERA_POSE_HANDED: AtomicU64 = AtomicU64::new(0);
 
+/// When the camera's switches were last asked of VRChat's OSCQuery tree ([`Controller::ask_camera_switches`]), ns.
+static CAMERA_SWITCHES_ASKED_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// VRChat's camera switches the copy of its panel needs (Smooth Movement, Auto Level), of what its OSCQuery tree says, to be kept as if
+/// VRChat had sent them; only those not heard yet (`heard`).
+fn camera_switches_found(found: &[(String, OscValue)], heard: impl Fn(&str) -> bool) -> Vec<(String, OscValue)> {
+    found.iter().filter(|(path, _)| (path == burst::SMOOTH || AUTO_LEVEL.contains(&path.as_str())) && !heard(path)).cloned().collect()
+}
+
+impl Controller {
+    /// VRChat sends its camera's switches only when they change, so a person who never touched them never has them said (batch 1201 G round 5:
+    /// Enzo's session had Auto Level unknown all day, taken as on, and the copy of the panel never learnt VRChat's world). They are read from
+    /// VRChat's OSCQuery tree instead, off this thread, at most every 5 s while one is unknown.
+    fn ask_camera_switches(self: &Shared) {
+        use std::sync::atomic::Ordering;
+        let now = orbiters_core::clock::now_ns();
+        let last = CAMERA_SWITCHES_ASKED_NS.load(Ordering::Relaxed);
+        if now.saturating_sub(last) < 5_000_000_000 || CAMERA_SWITCHES_ASKED_NS.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+            return;
+        }
+        let ctl = self.clone();
+        std::thread::Builder::new().name("camera-switches".into()).spawn(move || {
+            let found = ctl.camera_values();
+            let kept = {
+                let mut osc = ctl.osc_values.locked();
+                let kept = camera_switches_found(&found, |path| osc.latest.get(path).is_some());
+                for (path, value) in &kept {
+                    // Timestamped 1: older than anything VRChat sends, which replaces it.
+                    osc.latest.record(path.clone(), vec![value.clone()], 1);
+                }
+                kept
+            };
+            static SAID_NONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if kept.is_empty() && SAID_NONE.swap(true, Ordering::Relaxed) {
+                return;
+            }
+            let said: Vec<String> = kept.iter().map(|(path, value)| format!("{path} {}", u8::from(value.truthy()))).collect();
+            log_info!("camera switches read from VRChat's OSCQuery tree ({} camera values): {}", found.len(), if said.is_empty() { "none of Smooth Movement or Auto Level" .to_string() } else { said.join(", ") }); // i18n: not shown (diagnostics)
+        }).or_log("a thread could not be started");
+    }
+}
+
 /// VRChat's pose of its camera panel (it sends it each frame the camera moves, `/usercamera/Pose`): kept in the state always, handed out at most
 /// about 66 times a second (round 3: a take VRChat decided otherwise is seen at its next pose, not up to 40 ms later) and only as the wrists are (its camera said open in VR): the overlay's copy of the panel is put back on VRChat's with it
 /// whenever they part (`camera_reckon::Resync`, batch 1201 G).
@@ -2279,6 +2321,9 @@ impl Controller {
                                 let level = match (said(AUTO_LEVEL[0]), said(AUTO_LEVEL[1])) { (Some(a), Some(b)) => Some(a || b), (Some(true), _) | (_, Some(true)) => Some(true), _ => None };
                                 (said(burst::SMOOTH), level)
                             };
+                            if smooth.is_none() || level.is_none() {
+                                self.ask_camera_switches();
+                            }
                             let now = orbiters_core::clock::now_ns();
                             self.update_if(|s| camera_pose_said(s, pose, smooth, level, now));
                         }
@@ -4122,6 +4167,21 @@ fn write_settings_in_order(rx: mpsc::Receiver<(u64, Settings)>, quiet: Duration,
 
 #[cfg(test)]
 mod tests {
+    /// Round 5 (batch 1201 G): VRChat's tree gives the camera's switches never sent; one VRChat did send is never overwritten.
+    #[test]
+    fn the_camera_s_switches_are_read_when_never_said() {
+        use super::{burst, camera_switches_found, AUTO_LEVEL};
+        use orbiters_core::osc::OscValue;
+        let found = vec![
+            ("/usercamera/Mode".to_string(), OscValue::Int(1)),
+            (burst::SMOOTH.to_string(), OscValue::Bool(true)),
+            (AUTO_LEVEL[0].to_string(), OscValue::Bool(false)),
+            (AUTO_LEVEL[1].to_string(), OscValue::Bool(false)),
+        ];
+        let kept = camera_switches_found(&found, |path| path == burst::SMOOTH);
+        assert_eq!(kept.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), AUTO_LEVEL.to_vec());
+        assert!(camera_switches_found(&[], |_| false).is_empty());
+    }
     /// CTL-1 / audit F10: two threads that applied A then B (B holding both changes) can queue B then A. The file
     /// must get B, whether A arrives in the same burst or after B was already written.
     #[test]

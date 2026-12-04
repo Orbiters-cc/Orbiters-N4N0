@@ -75,6 +75,9 @@ pub struct Challenge {
     pub orbiters_account: Option<OrbitersAccount>,
 }
 
+/// The longest a read of the list waits for Orbiters.
+pub const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Orbiters' reasons the app acts on (the answer's `code`).
 pub const LINKED_ELSEWHERE: &str = "LINKED_ELSEWHERE";
 pub const PROOF_PENDING: &str = "PROOF_PENDING";
@@ -102,9 +105,10 @@ impl Api {
         Ok(accounts)
     }
 
-    /// The member's linked VRChat accounts.
+    /// The member's linked VRChat accounts. Answered within [`READ_TIMEOUT`], or not at all: what shows "Reading…" waits no
+    /// longer than that (b1203).
     pub fn vrchat_links(&self, token: &str) -> anyhow::Result<Accounts> {
-        self.authed_json(self.agent().get(&self.url("age-verification/me/accounts")).header("Authorization", &format!("Bearer {token}")).call())
+        self.authed_json(self.agent().get(&self.url("age-verification/me/accounts")).config().timeout_global(Some(READ_TIMEOUT)).build().header("Authorization", &format!("Bearer {token}")).call())
     }
 
     /// Links `vrchat_id` (the account played here, `display_name` as VRChat's log says it) at once, as the app's claim.

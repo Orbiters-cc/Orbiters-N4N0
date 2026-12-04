@@ -195,7 +195,8 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     }
     settle(state, anim::time(ui.ctx()));
     let h = height(ui, state, ui.available_width());
-    let mut go = false;
+    let mut go = None;
+    let ask = sign_in_state(cx.snap);
     // r21: a saved session being restored (or signed in, its profile not read yet) is not "signed out".
     let vrchat = cx.snap.vrchat_login.presence();
     let shown = cx.snap.vrchat_login.shown_user().map(|u| u.display_name.clone()).filter(|n| !n.trim().is_empty());
@@ -204,13 +205,16 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
         if signed_in(state).is_none() && vrchat != Presence::SignedOut {
             connecting(ui, rect, shown.as_deref(), face.as_ref(), vrchat == Presence::SignedIn, cx.snap.account.connecting());
         } else if signed_in(state).is_none() {
-            go = sign_in(ui, rect);
+            go = sign_in(ui, rect, ask);
         } else {
             draw(ui, cx, state, rect);
         }
     });
-    if go {
-        cx.go = Some(super::super::Go::VrchatAccount);
+    match go {
+        Some(SignIn::Vrchat) => cx.go = Some(super::super::Go::VrchatAccount),
+        // The Orbiters sign-in, in the browser, as its button says.
+        Some(SignIn::Orbiters) => cx.ctl.sign_in(),
+        _ => {}
     }
     if std::mem::take(&mut state.mine.go_points) {
         cx.go = Some(super::super::Go::ExplorerPoints);
@@ -283,8 +287,35 @@ fn send(state: &mut State, cx: &Cx, clock: f64, edit: ProfileEdit) {
     }
 }
 
-/// The card without a VRChat sign-in: what it would do, and the way to sign in (pressed: true).
-fn sign_in(ui: &mut Ui, rect: Rect) -> bool {
+/// What the card without a VRChat session offers (b1203: Enzo's friend pressed "Sign in to VRChat" while not signed in to
+/// Orbiters, landed on Settings whose only button was the Orbiters "Sign in", and the website opened).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SignIn {
+    /// The VRChat form, in this app (Settings › VRChat account): Orbiters said yes, or has not answered yet (yes by default).
+    Vrchat,
+    /// Nobody is signed in to Orbiters here: the Orbiters sign-in first, which opens the browser and says so.
+    Orbiters,
+    /// The Orbiters sign-in waits in the browser: said, nothing to press.
+    FinishInBrowser,
+    /// Orbiters said no for this account: said, nothing to press.
+    NotOpen,
+}
+
+/// [`SignIn`] for the snapshot.
+pub(crate) fn sign_in_state(snap: &crate::state::Snapshot) -> SignIn {
+    use crate::state::AccountState;
+    match snap.account.state {
+        AccountState::SigningIn => SignIn::FinishInBrowser,
+        // (Unknown is the account not read yet at start: not "signed out", it settles in a moment.)
+        AccountState::SignedOut | AccountState::Expired { .. } => SignIn::Orbiters,
+        _ if snap.vrchat_login.refused && !snap.vrchat_login.allowed => SignIn::NotOpen,
+        _ => SignIn::Vrchat,
+    }
+}
+
+/// The card without a VRChat sign-in: what it would do, and the way there for `ask` (what was pressed).
+fn sign_in(ui: &mut Ui, rect: Rect, ask: SignIn) -> Option<SignIn> {
+    use crate::pages::sign_in_words as words;
     let p = ui.painter().clone();
     widgets::frame(&p, rect, theme::CARD_RADIUS, theme::surface());
     paint::stroke_squircle(&p, rect, theme::squircle(theme::CARD_RADIUS), theme::hairline());
@@ -292,12 +323,20 @@ fn sign_in(ui: &mut Ui, rect: Rect) -> bool {
     p.circle_filled(c, 24.0, theme::control());
     widgets::icon(&p, c, icons::USER_CIRCLE, 24.0, theme::fg_3());
     let x = c.x + 40.0;
-    let b = widgets::Button::new(tr("Sign in to VRChat")).icon(icons::SIGN_IN).variant(widgets::Variant::Primary).size(widgets::Size::Sm).id_salt("mine-sign-in");
-    let bw = b.desired_width(ui);
+    let (line, button) = match ask {
+        SignIn::Vrchat => (tr("Sign in to change your status, bio, picture and banner from here."), Some(widgets::Button::new(tr("Sign in to VRChat")).icon(icons::SIGN_IN).variant(widgets::Variant::Primary))),
+        // Said as what it is: Orbiters, in the browser (its mark, its hint).
+        SignIn::Orbiters => (tr(words::HOME_ORBITERS_FIRST), Some(widgets::Button::new(tr(words::SIGN_IN_ORBITERS)).icon(icons::ARROW_SQUARE_OUT).variant(widgets::Variant::Secondary).hint(tr(words::IN_BROWSER)))),
+        SignIn::FinishInBrowser => (tr(words::HOME_FINISH), None),
+        SignIn::NotOpen => (tr(words::HOME_NOT_OPEN), None),
+    };
+    let button = button.map(|b| b.size(widgets::Size::Sm).id_salt(("mine-sign-in", ask as u8)));
+    let bw = button.as_ref().map_or(0.0, |b| b.desired_width(ui));
     let room = rect.right() - PAD - bw - 16.0 - x;
     widgets::text_truncated(&p, pos2(x, rect.center().y - 11.0), Align2::LEFT_CENTER, &Txt::new(tr("Your VRChat profile"), 15.0).weight(weight::SEMIBOLD), room);
-    widgets::text_truncated(&p, pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(tr("Sign in to change your status, bio, picture and banner from here."), 12.5).color(theme::fg_3()), room);
-    b.show_at(ui, Rect::from_min_size(pos2(rect.right() - PAD - bw, rect.center().y - 16.0), vec2(bw, 32.0))).clicked()
+    widgets::text_truncated(&p, pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(line, 12.5).color(theme::fg_3()), room);
+    let pressed = button.is_some_and(|b| b.show_at(ui, Rect::from_min_size(pos2(rect.right() - PAD - bw, rect.center().y - 16.0), vec2(bw, 32.0))).clicked());
+    pressed.then_some(ask)
 }
 
 /// The account's picture the sign-in has (its last known one while connecting), made once per picture.
@@ -1006,6 +1045,27 @@ mod tests {
         }
         let colours: std::collections::HashSet<_> = items.iter().filter_map(|i| i.dot).map(|c| c.to_array()).collect();
         assert_eq!(colours.len(), items.len(), "four different colours");
+    }
+
+    /// b1203: what Home's card without a VRChat session offers, by state.
+    #[test]
+    fn the_card_without_a_vrchat_session_offers_what_can_be_done_now() {
+        use crate::state::{AccountState, Snapshot};
+        let at = |account: AccountState, allowed: bool, refused: bool| {
+            let mut s = Snapshot::new(Default::default());
+            s.account.state = account;
+            (s.vrchat_login.allowed, s.vrchat_login.refused) = (allowed, refused);
+            sign_in_state(&s)
+        };
+        let member = || AccountState::SignedIn { username: "TestMember".into() };
+        assert_eq!(at(AccountState::SignedOut, false, false), SignIn::Orbiters);
+        assert_eq!(at(AccountState::Expired { username: None }, false, false), SignIn::Orbiters);
+        assert_eq!(at(AccountState::SigningIn, false, false), SignIn::FinishInBrowser);
+        assert_eq!(at(member(), false, true), SignIn::NotOpen);
+        assert_eq!(at(member(), false, false), SignIn::Vrchat, "not answered yet: the VRChat sign-in (yes by default)");
+        assert_eq!(at(member(), true, false), SignIn::Vrchat);
+        assert_eq!(at(AccountState::Unknown, false, false), SignIn::Vrchat, "the account not read yet is not signed out");
+        assert_eq!(at(AccountState::Checking { username: None }, false, false), SignIn::Vrchat);
     }
 
     #[test]

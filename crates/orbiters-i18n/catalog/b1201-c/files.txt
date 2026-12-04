@@ -17,3 +17,5 @@ crates/orbiters-desktop/src/status_view.rs
 crates/orbiters-desktop/src/parts/footprint.rs
 crates/orbiters-desktop/src/overlay/orbit/panels/status_sheet.rs
 crates/orbiters-desktop/src/overlay/orbit/panels/footprint_sheet.rs
+crates/orbiters-desktop/src/controller/notify_sounds.rs
+crates/orbiters-desktop/src/pages/settings_sounds.rs

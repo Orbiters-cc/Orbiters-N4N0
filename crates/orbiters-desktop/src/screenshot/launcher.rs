@@ -10,7 +10,7 @@ use orbiters_core::launcher::*;
 
 const NOW: i64 = 1_795_000_000;
 
-pub(super) const NAMES: [&str; 35] = [
+pub(super) const NAMES: [&str; 36] = [
     "launcher-list",
     "launcher-invite",
     "launcher-hover",
@@ -47,6 +47,8 @@ pub(super) const NAMES: [&str; 35] = [
     // request), at the list's top ("launcher-boops-30-scrolled": the same list scrolled past them).
     "launcher-boops-6",
     "launcher-boops-30",
+    // Batch 1203: "Dismiss all" just pressed on four boops (two left from another moment): its Undo at the list's top.
+    "launcher-boops-2-undone",
     // REQUEST20 3: the friends in VRCNext's sections (favourites in the game by group, in game, on the website, offline):
     // some folded; one favourite group in the game (one Favourites section); a search across the sections; the same list
     // scrolled down to the website and offline ones ("launcher-sections-scrolled" below). "launcher-list" is all open.
@@ -334,6 +336,18 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             home: None,
             library: None,
         });
+    }
+    // b1203: Home's "Your VRChat profile" card without a VRChat session, by state: not signed in to Orbiters (the Orbiters
+    // sign-in, said as such), its sign-in waiting in the browser, Orbiters said no, and signed in (Sign in to VRChat).
+    for (name, account, refused) in [
+        ("launcher-vrchat-sign-in-orbiters", crate::state::AccountState::SignedOut, false),
+        ("launcher-vrchat-sign-in-finish", crate::state::AccountState::SigningIn, false),
+        ("launcher-vrchat-sign-in-not-open", base.account.state.clone(), true),
+        ("launcher-vrchat-sign-in", base.account.state.clone(), false),
+    ] {
+        let mut snapshot = super::with_account(&base, account, None);
+        (snapshot.vrchat_login.allowed, snapshot.vrchat_login.refused, snapshot.vrchat_login.user) = (false, refused, None);
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
     // REQUEST20 2: Where, above Home's Play buttons (made-up places only). Run with --width 1040 --height 700 and
     // --width 900 too, and --language fr / ja. REQUEST21 6 and 7: All tools, Where's previous instances.
@@ -856,6 +870,13 @@ pub(super) fn data(name: &str) -> LauncherState {
             s.invites.retain(|i| i.kind != InviteKind::Request);
         }
     }
+    // b1203: nobody signed in to VRChat here, Play alone (Home's "Your VRChat profile" card asks for a sign-in).
+    if name.starts_with("launcher-vrchat-sign-in") {
+        s.source = Source::Nothing;
+        s.possible = Possible { play: true, ..Default::default() };
+        s.invites.clear();
+        s.boops.clear();
+    }
     if name == "launcher-starting" {
         // A Mac has the desktop game alone (its one button says that Obelisk is open).
         s.game = Game::Starting(if orbiters_core::vrchat_launch::VR_HERE { LaunchMode::Vr } else { LaunchMode::Desktop });
@@ -1238,6 +1259,9 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
             for id in invites {
                 state.stand_in_dismiss(&id);
             }
+        }
+        if name.ends_with("-undone") {
+            state.stand_in_undone(4);
         }
     }
     let nova = "usr_00000000-0000-4000-8000-000000000001";

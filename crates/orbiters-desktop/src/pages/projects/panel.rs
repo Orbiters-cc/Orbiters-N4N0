@@ -521,25 +521,70 @@ fn avatars(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project) {
                 }
                 widgets::text_truncated(p, pos2(x, thumb.top() + 30.0), Align2::LEFT_CENTER, &Txt::new(&a.scene, 11.5).color(theme::fg_3()), link.left() - 8.0 - x);
                 let enabled = project.registered && !state.running() && !state.u6.waiting(&project.path);
-                let nano = Button::new(tr("Add N4N0")).icon(icons::N4N0_MARK).size(Size::Sm).enabled(enabled).id_salt(("add-n4n0", &a.id, &a.scene));
-                let nw = nano.desired_width(ui);
-                let nr = Rect::from_min_size(pos2(x, thumb.top() + 46.0), vec2(nw, 32.0));
-                state.anchors.insert(format!("add-n4n0-{i}"), nr);
-                let hint = if project.registered { tr("My Avatar, Toolkit and N4N0: Unity asks you to confirm") } else { tr("Add the project to your list first") };
-                if widgets::activated(&nano.show_at(ui, nr).on_hover_text(hint)) {
-                    state.modal_fill = theme::control();
-                    state.install(&ctx, project.clone(), a.clone(), true, server(cx), nr);
-                }
-                let mine = Button::new(tr("My Avatar only")).icon(icons::PERSON).variant(Variant::Ghost).size(Size::Sm).enabled(enabled).id_salt((
-                    "add-my-avatar",
-                    &a.id,
-                    &a.scene,
-                ));
-                let mw = mine.desired_width(ui);
-                let mr = Rect::from_min_size(pos2(nr.right() + 6.0, nr.top()), vec2(mw, 32.0));
-                if mr.right() <= r.right() + 1.0 && widgets::activated(&mine.show_at(ui, mr).on_hover_text(tr("Installs My Avatar in the project, without N4N0"))) {
-                    state.modal_fill = theme::ink_850();
-                    state.install(&ctx, project.clone(), a.clone(), false, server(cx), mr);
+                // Add N4N0 only where it is not (batch 1203: it was offered on an avatar that had it): what it carries, from the
+                // freshest record there is; its update when the gallery has a newer one; "not known yet" rather than a guess.
+                let on = state.n4n0_of(&project.path, &a.id);
+                let row_top = thumb.top() + 46.0;
+                if let orbiters_projects::gallery_updates::N4n0On::Yes { version } = &on {
+                    let words = match version {
+                        Some(v) => tr!("N4N0 {version} on it", version = v),
+                        None => tr("N4N0 on it").to_string(),
+                    };
+                    match state.n4n0_update_of(&project.path, &a.id) {
+                        // A newer one on the gallery: its update in the place of Add N4N0 (what it has now, in the hint; the row has
+                        // no room for both).
+                        Some(update) => {
+                            let label = tr!("Update N4N0 to {version}", version = update.latest);
+                            let b = Button::new(&label).icon(icons::CLOUD_ARROW_UP).size(Size::Sm).enabled(enabled).id_salt(("update-n4n0", &a.id, &a.scene));
+                            let br = Rect::from_min_size(pos2(x, row_top), vec2(b.desired_width(ui).min(r.right() - x), 32.0));
+                            state.anchors.insert(format!("update-n4n0-{i}"), br);
+                            let hint = format!("{words} · {}", tr("Opens the project, updates N4N0 on the avatar with My Avatar, and opens the VRChat SDK's panel to upload it again"));
+                            if widgets::activated(&b.show_at(ui, br).on_hover_text(hint)) {
+                                state.update_item(&ctx, project, &update, server(cx), br);
+                            }
+                        }
+                        None => {
+                            let t = Txt::new(words, 11.5).weight(weight::SEMIBOLD).color(theme::accent());
+                            let tw = widgets::text_size(ui, &t).x + 34.0;
+                            let pr = Rect::from_min_size(pos2(x, row_top + 4.0), vec2(tw, 24.0));
+                            state.anchors.insert(format!("n4n0-on-{i}"), pr);
+                            let p = ui.painter();
+                            p.rect_filled(pr, theme::radius(12.0), theme::alpha(theme::accent(), 0.14));
+                            widgets::icon(p, pos2(pr.left() + 13.0, pr.center().y), icons::N4N0_MARK, 12.0, theme::accent());
+                            widgets::text(p, pos2(pr.left() + 24.0, pr.center().y), Align2::LEFT_CENTER, &t);
+                        }
+                    }
+                } else {
+                    let nano = Button::new(tr("Add N4N0")).icon(icons::N4N0_MARK).size(Size::Sm).enabled(enabled).id_salt(("add-n4n0", &a.id, &a.scene));
+                    let nw = nano.desired_width(ui);
+                    let nr = Rect::from_min_size(pos2(x, row_top), vec2(nw, 32.0));
+                    state.anchors.insert(format!("add-n4n0-{i}"), nr);
+                    let hint = if project.registered { tr("My Avatar, Toolkit and N4N0: Unity asks you to confirm") } else { tr("Add the project to your list first") };
+                    if widgets::activated(&nano.show_at(ui, nr).on_hover_text(hint)) {
+                        state.modal_fill = theme::control();
+                        state.install(&ctx, project.clone(), a.clone(), true, server(cx), nr);
+                    }
+                    if on == orbiters_projects::gallery_updates::N4n0On::Unknown {
+                        // Nothing to read yet: said, not guessed. Pressed anyway, My Avatar updates what is there rather than adding it twice.
+                        let t = Txt::new(tr("Not known yet if it has N4N0: open the project in Unity once."), 11.0).color(theme::fg_3());
+                        let tr_ = Rect::from_min_max(pos2(nr.right() + 10.0, nr.top()), pos2(r.right(), nr.bottom()));
+                        state.anchors.insert(format!("n4n0-unknown-{i}"), tr_);
+                        let g = ui.painter().layout_job(t.job(tr_.width()));
+                        let at = pos2(tr_.left(), tr_.center().y - g.size().y * 0.5);
+                        ui.painter().galley(at, g, theme::fg_3());
+                    } else {
+                        let mine = Button::new(tr("My Avatar only")).icon(icons::PERSON).variant(Variant::Ghost).size(Size::Sm).enabled(enabled).id_salt((
+                            "add-my-avatar",
+                            &a.id,
+                            &a.scene,
+                        ));
+                        let mw = mine.desired_width(ui);
+                        let mr = Rect::from_min_size(pos2(nr.right() + 6.0, nr.top()), vec2(mw, 32.0));
+                        if mr.right() <= r.right() + 1.0 && widgets::activated(&mine.show_at(ui, mr).on_hover_text(tr("Installs My Avatar in the project, without N4N0"))) {
+                            state.modal_fill = theme::ink_850();
+                            state.install(&ctx, project.clone(), a.clone(), false, server(cx), mr);
+                        }
+                    }
                 }
                 // Under the avatar's words, beside its picture's column.
                 super::blend::rows(ui, state, a, thumb.width() + 14.0);

@@ -85,6 +85,7 @@ pub(crate) fn joining_line(joining: &Joining) -> String {
         JoinStep::Failed(JoinFailure::NotSent(words)) => tr!("{name} was not joined: {reason}", name = name, reason = words),
         JoinStep::Entering => tr!("VRChat is opening its first world: joining {name} as soon as it is in…", name = name),
         JoinStep::Arriving => tr!("Joining {name}…", name = name),
+        JoinStep::PressJoin => tr!("VRChat opened {name}'s page: press Join there.", name = name),
         JoinStep::Failed(JoinFailure::WentElsewhere(other)) => tr!("{name} was not joined: VRChat went to {other} instead.", name = name, other = other),
         JoinStep::Failed(JoinFailure::Ignored) => tr!("{name} was not joined: VRChat ignored it while it was loading a world. Press Try again.", name = name),
         // VRChat's "Bad response data": it could not find the instance as named (2026-12-02).

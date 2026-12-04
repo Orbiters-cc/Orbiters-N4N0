@@ -4,7 +4,7 @@
 
 use super::Cx;
 use crate::backend::Ctl;
-use crate::parts::vrchat_link::{Ask, Linked, Offer, Said, Status};
+use crate::parts::vrchat_link::{Ask, Linked, Offer, Said, Status, Unread};
 use egui::{pos2, vec2, Align2, Id, Order, Rect, Sense, Ui};
 use orbiters_i18n::{fill, mark, tr};
 use orbiters_ui::anim::{self, Spring};
@@ -37,6 +37,22 @@ pub const ANOTHER: &str = mark("To link another account, play VRChat with it: Or
 pub const PRIMARY_WHY: &str = mark("The primary account is the one Orbiters invites to events and uses where one account is needed.");
 pub const SIGNED_OUT: &str = mark("Sign in to Orbiters to see the VRChat accounts linked to it.");
 pub const LOADING: &str = mark("Reading your linked accounts…");
+/// b1203: why the list is not shown, once a read failed (never a "Reading…" that stays: a read waits 10 s at most).
+pub const NOT_OFFERED: &str = mark("Linked VRChat accounts aren't available on this Orbiters server yet. This card updates by itself once they are.");
+pub const LIST_SIGNED_OUT: &str = mark("Orbiters no longer accepts this sign-in. Sign in to Orbiters again to see your linked accounts.");
+pub const LIST_REFUSED: &str = mark("Orbiters refused to show your linked accounts: {reason}");
+pub const LIST_UNREACHABLE: &str = mark("Orbiters could not be reached. Your linked accounts show here once it answers.");
+pub const TRY_AGAIN: &str = mark("Try again");
+
+/// What the card says while it has no list, once a read failed.
+pub fn unread_line(unread: &Unread) -> String {
+    match unread {
+        Unread::NotOffered => tr(NOT_OFFERED).to_string(),
+        Unread::SignedOut => tr(LIST_SIGNED_OUT).to_string(),
+        Unread::Refused { message } => fill(tr(LIST_REFUSED), &[("reason", message)]),
+        Unread::Unreachable => tr(LIST_UNREACHABLE).to_string(),
+    }
+}
 pub const HOW_CLAIMED: &str = mark("Linked from Orbiters - N4N0, not confirmed yet");
 pub const HOW_SESSION: &str = mark("Confirmed with your VRChat sign-in");
 pub const HOW_FRIEND: &str = mark("Confirmed by friend request");
@@ -202,9 +218,20 @@ pub fn popup(ui: &mut Ui, ctl: &Ctl, status: &Status, page: Rect) {
 pub fn settings_card(ui: &mut Ui, cx: &Cx, unlinking: &mut Option<String>) {
     let status = &cx.snap.vrchat_link;
     let signed_in = matches!(cx.snap.account.state, crate::state::AccountState::SignedIn { .. } | crate::state::AccountState::Offline { username: Some(_) });
-    let sub = if !signed_in { tr(SIGNED_OUT).to_string() } else if !status.read { tr(LOADING).to_string() } else if status.accounts.len() > 1 { tr(PRIMARY_WHY).to_string() } else { String::new() };
+    let sub = match (&status.unread, status.read) {
+        _ if !signed_in => tr(SIGNED_OUT).to_string(),
+        // A read failed: why, in its own words (b1203).
+        (Some(unread), false) => unread_line(unread),
+        (None, false) => tr(LOADING).to_string(),
+        _ if status.accounts.len() > 1 => tr(PRIMARY_WHY).to_string(),
+        _ => String::new(),
+    };
     super::section(ui, cx, 3, icons::LINK_SIMPLE, tr(CARD), (!sub.is_empty()).then_some(sub.as_str()), |ui| {
         if !signed_in || !status.read {
+            // Not reached, or refused: asked again now on a press (it is asked again by itself as well).
+            if signed_in && matches!(status.unread, Some(Unread::Unreachable | Unread::Refused { .. })) && Button::new(tr(TRY_AGAIN)).icon(icons::ARROW_CLOCKWISE).variant(Variant::Secondary).size(Size::Sm).id_salt("vrchat-links-try-again").show(ui).clicked() {
+                cx.ctl.vrchat_link(Ask::Refresh);
+            }
             return;
         }
         if status.accounts.is_empty() {

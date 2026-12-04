@@ -215,6 +215,8 @@ impl Controller {
         });
         if let Some(mut list) = list {
             list.possible = Possible { live_status: true, ..Possible::default() };
+            // What was put away here stays away from the first moment (batch 1203).
+            self.launcher_without_dismissed(&mut list);
             self.publish_kept_list(stamp, user, list);
         }
     }

@@ -701,7 +701,7 @@ fn signed_out_and_assistant_off_say_so_and_lead_to_the_fix() {
     assert!(w.chat().is_open(), "the bar opens on why N4N0 cannot answer");
     w.type_text("ignored");
     assert_eq!(w.chat().draft(), "", "nothing is typed for nobody");
-    let (sign_in, _) = orbiters_ui::widgets::control(&w.ctx, orbiters_i18n::tr("Sign in")).expect("Sign in is offered");
+    let (sign_in, _) = orbiters_ui::widgets::control(&w.ctx, orbiters_i18n::tr(crate::pages::sign_in_words::SIGN_IN_ORBITERS)).expect("Sign in to Orbiters is offered");
     w.press(sign_in.center());
     assert_eq!(*w.backend.signed_in.lock().unwrap(), 1);
 

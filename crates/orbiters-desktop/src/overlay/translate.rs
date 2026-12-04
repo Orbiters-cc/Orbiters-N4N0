@@ -49,6 +49,8 @@ const ZOOM_SIDE: u32 = 960;
 /// faster than 2 (`tests/still.rs`, `the_built_in_translator_translates_lines_together`, sandbox 2026-11-14: 8 lines
 /// together 1.6 s against 2.0 s), and spinning between steps gains nothing.
 const TRANSLATOR_THREADS: usize = 4;
+/// This process's role, as the service names it ([`crate::children::start`]): its footprint row holds the model (batch 1203).
+pub(crate) const ROLE: &str = "overlay"; // i18n: not shown (a process's role)
 /// The head turning faster than this (degrees a second) smears text and the head's pose at capture: no look then.
 const FAST_TURN: f32 = 70.0;
 /// Held this long with no reading of N4N0's world anchor: the avatar has none ([`WorldFollow::NoAnchor`]).
@@ -125,6 +127,8 @@ struct Shared {
     /// What the thread found: the latest scene, and what it is doing.
     scene: Option<Scene>,
     status: TranslateStatus,
+    /// The built-in translator's model, when it is the one translating (batch 1203).
+    model: ModelTrack,
 }
 
 fn m34(m: &Matrix34) -> M34 {
@@ -158,6 +162,8 @@ pub struct TranslateHost {
     slots: Vec<Slot>,
     last_turn: Option<Instant>,
     status_sent: Option<(Instant, TranslateStatus)>,
+    /// How long the state reported has lasted.
+    stage: StageClock,
     /// VRChat's frames gathered for [`FrameLoad`], since when, and since the last line in translate.log.
     frames: Vec<orbiters_booster::frames::Frame>,
     frames_since: Option<Instant>,
@@ -197,6 +203,7 @@ impl Default for TranslateHost {
             slots: Vec::new(),
             last_turn: None,
             status_sent: None,
+            stage: StageClock::default(),
             frames: Vec::new(),
             frames_since: None,
             frames_logged: Vec::new(),
@@ -309,7 +316,9 @@ impl TranslateHost {
                 self.stop_thread();
             }
             self.fade_all(cx.overlay, 0.0);
-            self.report(cx.backend, TranslateStatus::default());
+            // The model is let go once the thread ends (within a look and a decoder step): the page sees it go (batch 1203).
+            let model = self.shared.locked().model.now(ROLE);
+            self.report(cx.backend, TranslateStatus { model, ..Default::default() });
             return;
         }
         if self.thread.is_none() {
@@ -395,7 +404,7 @@ impl TranslateHost {
             }
             s.paused = cx.covered;
             s.settings = Some((settings.clone(), target(&cx.snap.settings)));
-            (s.scene.take(), s.status.clone())
+            (s.scene.take(), TranslateStatus { model: s.model.now(ROLE), ..s.status.clone() })
         };
         if let Some(scene) = scene {
             self.place(cx.overlay, cx.presenter, &scene);
@@ -649,7 +658,8 @@ impl TranslateHost {
         self.animate(overlay, dt.max(FADE.as_secs_f32()));
     }
 
-    fn report(&mut self, backend: &Ctl, status: TranslateStatus) {
+    fn report(&mut self, backend: &Ctl, mut status: TranslateStatus) {
+        self.stage.stamp(&mut status);
         let due = self.status_sent.as_ref().is_none_or(|(at, last)| *last != status && at.elapsed() >= Duration::from_millis(500));
         if due {
             backend.translate_status(status.clone());
@@ -736,6 +746,7 @@ pub(crate) fn lower_priority() {
 /// The translator the settings ask for, with what Settings says of it.
 /// `window`: for the desktop's translation, which reads VRChat's window and has an agreement of its own for Orbiters (verify-r15 B7).
 pub(crate) fn translator(settings: &TranslateSettings, backend_lan: &mut LanFound, window: bool) -> Result<Box<dyn Translator>, TranslateState> {
+    backend_lan.builtin = None;
     match settings.provider {
         TranslateProvider::Orbiters => {
             if !(if window { settings.orbiters_agreed_window } else { settings.orbiters_agreed }) {
@@ -770,10 +781,14 @@ pub(crate) fn translator(settings: &TranslateSettings, backend_lan: &mut LanFoun
                 if !orbiters_translate::builtin::Builtin::installed() {
                     return Err(TranslateState::NoLocalTranslator);
                 }
-                orbiters_translate::builtin::Builtin::load(TRANSLATOR_THREADS).map(|b| Box::new(b) as Box<dyn Translator>).map_err(|e| TranslateState::Problem {
-                    key: orbiters_i18n::mark("The built-in translator could not start.").into(),
-                    detail: Some(e.to_string()),
-                })
+                // Its model and a batch's scratch need about 1.5 GB: with less free it would push VRChat out of memory.
+                if let Some(free_mb) = crate::perf::memory_mb().map(|m| m.1 as u32).filter(|free| *free < BUILTIN_NEEDS_MB) {
+                    return Err(TranslateState::NoMemory { free_mb, needs_mb: BUILTIN_NEEDS_MB });
+                }
+                // Loaded on the translator's own thread (2-4 s): the screen is read meanwhile (batch 1203).
+                let watch = orbiters_translate::builtin::ModelWatch::default();
+                backend_lan.builtin = Some(watch.clone());
+                Ok(Box::new(orbiters_translate::builtin::Lazy::new(TRANSLATOR_THREADS, watch)))
             }
         },
     }
@@ -784,6 +799,103 @@ pub(crate) struct LanFound {
     pub(crate) found: Option<(String, Vec<String>)>,
     /// The model asked.
     pub(crate) model: Option<String>,
+    /// The built-in translator's model, when it is the one chosen ([`translator`]).
+    pub(crate) builtin: Option<orbiters_translate::builtin::ModelWatch>,
+}
+
+/// The memory the built-in translator needs free to load and to translate, MB: its model (about 960 MB in memory) and a
+/// batch's scratch (520 MB to 1 GB, given back two seconds after the last line; batch 1202 footprint).
+pub(crate) const BUILTIN_NEEDS_MB: u32 = 1500;
+
+/// What a reading thread knows of the built-in translator's model (batch 1203): where it is (its translator's watch) and
+/// the process's own memory before translation was turned on, MB.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ModelTrack {
+    pub(crate) watch: Option<orbiters_translate::builtin::ModelWatch>,
+    pub(crate) before_mb: Option<f32>,
+}
+
+impl ModelTrack {
+    /// What the status says of it, `role` the process's ("overlay", "orbit-desktop"); none when no built-in model was asked
+    /// for, or it failed (the state says why).
+    pub(crate) fn now(&self, role: &str) -> Option<crate::state::TranslateModel> {
+        use crate::state::ModelHeld;
+        use orbiters_translate::builtin::Held;
+        let held = match self.watch.as_ref()?.now() {
+            Held::None | Held::Loading => ModelHeld::Loading,
+            Held::InMemory => ModelHeld::InMemory,
+            Held::Released => ModelHeld::Released,
+            Held::Failed(_) => return None,
+        };
+        Some(crate::state::TranslateModel { role: role.to_string(), before_mb: self.before_mb, held })
+    }
+
+    /// The model is being read into memory (the reading goes on meanwhile).
+    pub(crate) fn loading(&self) -> bool {
+        self.watch.as_ref().is_some_and(|w| matches!(w.now(), orbiters_translate::builtin::Held::None | orbiters_translate::builtin::Held::Loading))
+    }
+
+    /// Why it could not be loaded, as the state says it.
+    pub(crate) fn failed(&self) -> Option<TranslateState> {
+        match self.watch.as_ref()?.now() {
+            orbiters_translate::builtin::Held::Failed(why) => Some(TranslateState::Problem { key: orbiters_i18n::mark("The built-in translator could not start.").into(), detail: Some(why) }),
+            _ => None,
+        }
+    }
+}
+
+/// This process's own memory now (Task Manager's "Memory"), MB, from the scan the footprint uses ([`crate::perf::scan`]):
+/// read once when translation is turned on, to tell the model's share of what the process holds afterwards.
+pub(crate) fn own_memory_mb() -> Option<f32> {
+    let me = std::process::id();
+    crate::perf::scan().into_iter().find(|p| p.pid == me).map(|p| p.private_working as f32 / 1048576.0)
+}
+
+/// The first line a look found, a few words of it, for the On button (shown on this computer only, never logged).
+pub(crate) fn first_line(core: &Core) -> Option<String> {
+    let text = core.tracker.tracks.iter().min_by_key(|t| t.id)?.text.trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    Some(if text.chars().count() > 40 { format!("{}…", text.chars().take(39).collect::<String>()) } else { text })
+}
+
+/// How long the state shown has lasted, for [`TranslateStatus::state_s`]: the kind of state, and when it began.
+#[derive(Default)]
+pub(crate) struct StageClock(Option<(std::mem::Discriminant<TranslateState>, Instant)>);
+
+impl StageClock {
+    pub(crate) fn stamp(&mut self, status: &mut TranslateStatus) {
+        let kind = std::mem::discriminant(&status.state);
+        if status.state == TranslateState::Off {
+            self.0 = None;
+            status.state_s = 0;
+            return;
+        }
+        let since = match self.0 {
+            Some((k, at)) if k == kind => at,
+            _ => {
+                self.0 = Some((kind, Instant::now()));
+                Instant::now()
+            }
+        };
+        status.state_s = since.elapsed().as_secs() as u32;
+    }
+}
+
+/// The state a look leaves, from the translator's state (`None`: ready), the built-in model's, and what the core does.
+pub(crate) fn look_state(translator_state: &Option<TranslateState>, model: &ModelTrack, warm: bool, activity: &Activity) -> TranslateState {
+    if let Some(state) = model.failed() {
+        return state;
+    }
+    match (translator_state, activity) {
+        (Some(state), _) => state.clone(),
+        (None, Activity::Failed(f)) => failure_state(f),
+        (None, _) if model.loading() && !warm => TranslateState::LoadingTranslator,
+        (None, Activity::Translating(n)) => TranslateState::Translating(*n as u32),
+        (None, Activity::Waking) => TranslateState::Waking,
+        (None, Activity::Looking) => TranslateState::Looking,
+    }
 }
 
 /// How the overlay reaches Orbiters' translation service (through the desktop service, which holds the account's
@@ -809,6 +921,8 @@ pub(crate) fn failure_state(f: &Failure) -> TranslateState {
 fn run(shared: &Mutex<Shared>, stop: &AtomicBool, from: (Option<vr::compositor::MirrorSource>, Option<u32>)) {
     use orbiters_openvr::mirror::EyeReader;
     lower_priority();
+    // The process's memory before anything of translation is in it: the model's share is told from it (batch 1203).
+    shared.locked().model.before_mb = own_memory_mb();
     // The models first (a download the first time).
     if !orbiters_translate::models::missing().is_empty() {
         set_status(shared, TranslateState::Downloading { done: 0, total: orbiters_translate::models::missing_bytes() });
@@ -854,6 +968,12 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool, from: (Option<vr::compositor::
         Ok(t) => (Core::new(Some(engine), t, reader_of(&settings, &target)), None),
         Err(state) => (Core::new(Some(engine), Box::new(Nobody), reader_of(&settings, &target)), Some(state)),
     };
+    {
+        let mut s = shared.locked();
+        s.model.watch = lan.builtin.clone();
+        // Reading starts now, the built-in model loading meanwhile on the translator's thread.
+        s.status.state = look_state(&translator_state, &s.model, false, &Activity::Looking);
+    }
     let started = Instant::now();
     core.clock = started;
     core.log_text = cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_LOG_TEXT").is_some();
@@ -1053,6 +1173,7 @@ fn reading(
                         translator_state = Some(state);
                     }
                 }
+                shared.locked().model.watch = lan.builtin.clone();
             }
             lock().set_reader(reader_of(&s, &target));
             in_use = s;
@@ -1173,7 +1294,7 @@ fn reading(
             let scene = c.follow(now, &look, lines, timings, gaze);
             let new_lines = c.tracker.tracks.iter().any(|t| t.id > before);
             take_logs(&mut c);
-            (scene, new_lines)
+            (scene, new_lines, first_line(&c), c.warm())
         });
         cost = began.elapsed();
         costs.push_back(cost.as_secs_f32() * 1000.0);
@@ -1182,8 +1303,12 @@ fn reading(
         }
         let mut s = shared.locked();
         match step {
-            Ok((scene, new_lines)) => {
+            Ok((scene, new_lines, first, warm)) => {
                 quiet = (!new_lines).then_some(head);
+                s.status.looks += 1;
+                if s.status.first_line.is_none() {
+                    s.status.first_line = first;
+                }
                 let t = &scene.timings;
                 for (p, v) in parts.iter_mut().zip([pictures_ms, t.detect, t.read, t.place]) {
                     *p += v;
@@ -1201,11 +1326,7 @@ fn reading(
                         key: orbiters_i18n::mark("The built-in translator could not be downloaded.").into(),
                         detail: fetch.and_then(|f| f.2).and_then(|r| r.err()),
                     },
-                    (Some(state), _) => state.clone(),
-                    (None, Activity::Failed(f)) => failure_state(f),
-                    (None, Activity::Translating(n)) => TranslateState::Translating(*n as u32),
-                    (None, Activity::Waking) => TranslateState::Waking,
-                    (None, Activity::Looking) => TranslateState::Looking,
+                    _ => look_state(&translator_state, &s.model, warm, &scene.activity),
                 };
                 s.status.lines = scene.lines as u32;
                 s.status.look_ms = Some((costs.iter().sum::<f32>() / costs.len() as f32).round() as u32);
@@ -1427,5 +1548,43 @@ mod tests {
         let mut s = orbiters_core::settings::Settings::default();
         s.translate.target = Some("ja".into());
         assert_eq!(target(&s), "ja");
+    }
+
+    /// Batch 1203: the reading starts at once and says the built-in model is loading until it is in memory (lines found
+    /// meanwhile wait for it); a model that could not load says why; a translator not ready says its own state.
+    #[test]
+    fn a_look_says_the_model_is_loading_until_it_is_ready() {
+        use super::*;
+        use orbiters_translate::builtin::ModelWatch;
+        let none = ModelTrack::default();
+        assert_eq!(look_state(&None, &none, false, &Activity::Looking), TranslateState::Looking, "no built-in model: looking");
+        assert_eq!(look_state(&None, &none, false, &Activity::Translating(2)), TranslateState::Translating(2));
+        let watch = ModelWatch::default();
+        let track = ModelTrack { watch: Some(watch.clone()), before_mb: Some(200.0) };
+        assert_eq!(look_state(&None, &track, false, &Activity::Looking), TranslateState::LoadingTranslator, "asked for, not loaded yet");
+        assert_eq!(look_state(&None, &track, false, &Activity::Waking), TranslateState::LoadingTranslator, "lines found wait for it");
+        assert_eq!(track.now("overlay").map(|m| (m.held, m.before_mb)), Some((crate::state::ModelHeld::Loading, Some(200.0))));
+        assert_eq!(look_state(&Some(TranslateState::NoLocalTranslator), &none, false, &Activity::Looking), TranslateState::NoLocalTranslator);
+        assert!(matches!(look_state(&None, &none, true, &Activity::Failed(Failure::Busy)), TranslateState::Problem { .. }));
+    }
+
+    /// Batch 1203: the clock beside a stage starts again when the stage changes, and says nothing while off.
+    #[test]
+    fn a_stage_s_seconds_count_from_its_start() {
+        use super::*;
+        let mut clock = StageClock::default();
+        let mut s = TranslateStatus { state: TranslateState::LoadingTranslator, ..Default::default() };
+        clock.stamp(&mut s);
+        assert_eq!(s.state_s, 0);
+        clock.0 = Some((std::mem::discriminant(&s.state), Instant::now() - Duration::from_secs(3)));
+        clock.stamp(&mut s);
+        assert_eq!(s.state_s, 3);
+        s.state = TranslateState::Looking;
+        clock.stamp(&mut s);
+        assert_eq!(s.state_s, 0, "a new stage");
+        s.state = TranslateState::Off;
+        s.state_s = 9;
+        clock.stamp(&mut s);
+        assert_eq!(s.state_s, 0);
     }
 }

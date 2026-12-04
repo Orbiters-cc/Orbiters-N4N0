@@ -38,6 +38,10 @@ pub struct Status {
     /// shows as signed out meanwhile (r20).
     #[serde(default)]
     pub waiting: bool,
+    /// Orbiters' last answer for this Orbiters account was an explicit no (b1203): the surfaces say so in words, never
+    /// lead elsewhere. False while it is not known yet (that is not a no).
+    #[serde(default)]
+    pub refused: bool,
     /// The VRChat account of the session while it is not usable: the one waiting, or the one VRChat ended (then `error`
     /// says so and the card offers to sign in again).
     #[serde(default)]
@@ -178,8 +182,19 @@ fn vrcx_session() -> Option<orbiters_core::vrchat_api::Borrowed> {
     if cfg!(test) { None } else { orbiters_core::vrchat_accounts::vrcx_session() }
 }
 /// How often Orbiters is asked again whether this Orbiters account may use its VRChat sign-in (r20: was three hours, with
-/// the session dropped and read again each time).
-const ASK_EVERY: Duration = Duration::from_secs(30 * 60);
+/// the session dropped and read again each time; b1203: 30 minutes, now 5, so a rule changed in Admin › Features reaches
+/// a running app within minutes either way; a no is asked again every 30 seconds, `Grant::RETRY`).
+const ASK_EVERY: Duration = Duration::from_secs(5 * 60);
+/// What Orbiters' last answer was, for the log: yes, no, or not answered (unreachable, or not asked yet).
+fn feature_said(grant: &Grant, now: Instant) -> &'static str {
+    if grant.allowed(now) {
+        "yes" // i18n: not shown (the log)
+    } else if grant.refused() {
+        "no" // i18n: not shown (the log)
+    } else {
+        "nothing yet" // i18n: not shown (the log)
+    }
+}
 /// How long Orbiters' last yes holds while Orbiters cannot be reached (its server down, no network, a restart of it): a
 /// no ends it at once, and nothing survives the process.
 const PROOF_LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
@@ -513,7 +528,14 @@ impl Controller {
                 if rt.identity.as_ref() == Some(&id) {
                     let now = Instant::now();
                     let grant = rt.grants.entry(id.clone()).or_insert_with(new_grant);
+                    let before = feature_said(grant, now);
                     grant.answered(&answer, now);
+                    // Each change of Orbiters' answer in the log (b1203: a member without the sign-in could not be told
+                    // apart from one whose app never asked). The answer's kind only: never a credential.
+                    let said = feature_said(grant, now);
+                    if said != before {
+                        orbiters_core::log_info!("VRChat sign-in: Orbiters says {said} for this account", said = said); // i18n: not shown (the log)
+                    }
                     let (allowed, remaining) = (grant.allowed(now), grant.remaining(now));
                     if allowed {
                         self.vrchat_keep_grant(&mut rt, remaining);
@@ -658,7 +680,7 @@ impl Controller {
     /// Never touches what a command under way will say.
     fn settle_vrchat_status(self: &Shared, orbiters_gone: bool) {
         let account = self.vrchat_ready();
-        let (granted, waiting, busy, pending, generation, client) = {
+        let (granted, waiting, refused, busy, pending, generation, client) = {
             let mut rt = self.vrchat_login.locked();
             // The grant of the very account `account` names, or none.
             let granted = account.as_ref().is_some_and(|(api, token, _)| rt.allowed_for(&(api.url(""), token.clone())));
@@ -669,7 +691,7 @@ impl Controller {
             let waiting = !granted && !orbiters_gone && !refused && saved;
             // The saved session is still to be read, is being read, or got no answer yet (r21).
             let pending = saved && (!rt.restored || rt.restoring_now || rt.restore_again.is_some());
-            (granted, waiting, rt.busy, pending, rt.generation, rt.client.clone())
+            (granted, waiting, refused, rt.busy, pending, rt.generation, rt.client.clone())
         };
         let Some(c) = client.try_locked() else { return };
         let user = c.signed_in_user();
@@ -725,7 +747,7 @@ impl Controller {
                     *st = if waiting {
                         Status { revision: st.revision, waiting: true, restoring: true, known, picture: st.picture.take(), upload: st.upload.take(), verified_for: st.verified_for.take(), ..Status::default() }
                     } else {
-                        Status { revision: st.revision, known, upload: st.upload.take(), verified_for: st.verified_for.take(), error: st.error.take().filter(|_| st.recovery == Recovery::RemoveSavedSession), recovery: if st.recovery == Recovery::RemoveSavedSession { Recovery::RemoveSavedSession } else { Recovery::None }, ..Status::default() }
+                        Status { revision: st.revision, refused: refused && !orbiters_gone, known, upload: st.upload.take(), verified_for: st.verified_for.take(), error: st.error.take().filter(|_| st.recovery == Recovery::RemoveSavedSession), recovery: if st.recovery == Recovery::RemoveSavedSession { Recovery::RemoveSavedSession } else { Recovery::None }, ..Status::default() }
                     };
                 };
                 match stamp {
@@ -1257,6 +1279,29 @@ mod picture_wire_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// b1203: how a rule changed in Admin › Features reaches a running app. A no is asked again within 30 seconds (a grant
+    /// made now shows by then), a yes within five minutes (a switch-off reaches it), and nothing of either survives the
+    /// process: a restart asks at once, whatever the last run was told. Nothing is kept on disk.
+    #[test]
+    fn a_change_in_admin_reaches_a_running_app_within_minutes_and_a_restart_asks_at_once() {
+        let start = Instant::now();
+        let mut grant = new_grant();
+        assert!(grant.due(start), "a new run asks at once");
+        assert_eq!(feature_said(&grant, start), "nothing yet");
+        grant.answered(&Ok(false), start);
+        assert_eq!(feature_said(&grant, start), "no");
+        assert!(!grant.due(start + Duration::from_secs(29)) && grant.due(start + Duration::from_secs(30)), "a no is asked again after 30 s");
+        let granted = start + Duration::from_secs(30);
+        grant.answered(&Ok(true), granted);
+        assert_eq!(feature_said(&grant, granted), "yes");
+        assert!(grant.allowed(granted) && !grant.due(granted + Duration::from_secs(299)) && grant.due(granted + Duration::from_secs(300)), "a yes is asked again after 5 min");
+        grant.answered(&Ok(false), granted + Duration::from_secs(300));
+        assert!(!grant.allowed(granted + Duration::from_secs(300)), "a switch-off ends it at that answer");
+        // A restart: a new runtime holds no grant (nothing is read back from anywhere).
+        assert!(Runtime::default().grants.is_empty());
+        assert!(new_grant().due(Instant::now()));
+    }
 
     #[test]
     fn unrelated_snapshot_changes_share_the_profile_pixels() {

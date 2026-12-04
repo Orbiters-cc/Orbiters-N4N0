@@ -21,7 +21,7 @@ fn older(name: &str) -> Option<&'static str> {
         "settings-vr-audio" => "vr.audio-output",
         "settings-diagnostics" => "privacy.diagnostics",
         // b1203: the VRChat accounts linked (screenshot.rs makes the scene).
-        "settings-vrchat-links" | "settings-vrchat-links-session" => "account.vrchat-links",
+        n if n.starts_with("settings-vrchat-links") => "account.vrchat-links",
         // REQUEST21: the smoothing's Reset, the values moved off the measured ones (photos_capture.rs makes the scene).
         "settings-smoothing-reset" => "vr.smoothing-reset",
         // Batch 2026-11-29 C: the hold time of VRChat's menu button, at its default (photos_capture.rs makes the scene).
@@ -30,7 +30,7 @@ fn older(name: &str) -> Option<&'static str> {
         "settings-camera-line-up" => "vr.camera-line-up",
         "network-settings" => "vrchat.network",
         "vrchat-bridge" => "vrchat.bridge",
-        n if n.starts_with("vrchat-login") || n.starts_with("launcher-") => "account.vrchat",
+        n if n.starts_with("vrchat-login") || n.starts_with("launcher-") || n.starts_with("settings-vrchat-") && !n.starts_with("settings-vrchat-links") => "account.vrchat",
         _ => return None,
     })
 }

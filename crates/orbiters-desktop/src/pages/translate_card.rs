@@ -2,7 +2,7 @@
 //! Translation sheet, plus what needs a keyboard there (an AI server's address, the model to ask).
 
 use super::{section, Cx};
-use crate::overlay::orbit::panels::{orbiters_notice_both, small_model_advice, status_words, target_name, world_words, TranslateFacts, TARGETS};
+use crate::overlay::orbit::panels::{memory_line, on_button, orbiters_notice_both, small_model_advice, status_words, target_name, world_words, OnButton, OnTone, TranslateFacts, TARGETS};
 use egui::{vec2, Sense, Ui};
 use orbiters_core::settings::{Settings, TranslateProvider};
 use orbiters_i18n::tr;
@@ -21,6 +21,44 @@ fn wrapped(ui: &mut Ui, text: &str, size: f32, color: egui::Color32, strong: boo
     ui.painter().galley(rect.min, galley, color);
 }
 
+/// Where starting is, beside the switch (batch 1203, the On button of the menus): the stage in bold and what it usually takes,
+/// or that it is on and what it found, or what stopped it and what to do.
+fn stage(ui: &mut Ui, b: &OnButton) {
+    // The switch after it, at the control's right edge.
+    let width = (ui.available_width() - 56.0).max(120.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+    let p = ui.painter();
+    let (icon, tint) = match b.tone {
+        OnTone::Off => return,
+        OnTone::Busy => (icons::HOURGLASS_MEDIUM, theme::fg()),
+        OnTone::On => (icons::CHECK_CIRCLE, theme::accent()),
+        OnTone::Problem => (icons::WARNING_CIRCLE, theme::WARN),
+    };
+    widgets::icon(p, egui::pos2(rect.left() + 10.0, rect.center().y), icon, 18.0, tint);
+    let w = rect.width() - 26.0;
+    let title = Txt::new(&b.title, 13.0).weight(weight::SEMIBOLD).color(if b.tone == OnTone::Problem { theme::WARN } else { theme::fg() });
+    let mut job = title.job(w);
+    job.wrap.max_rows = 1;
+    p.galley(egui::pos2(rect.left() + 26.0, rect.top()), p.layout_job(job), theme::fg());
+    if let Some(detail) = &b.detail {
+        let mut job = Txt::new(detail, 11.5).color(theme::fg_2()).job(w);
+        job.wrap.max_rows = 1;
+        p.galley(egui::pos2(rect.left() + 26.0, rect.top() + 19.0), p.layout_job(job), theme::fg_2());
+    }
+}
+
+/// The card is on the screen: the service measures the processes every second for the memory line (at most every second).
+fn watch(ui: &Ui, cx: &Cx) {
+    let id = egui::Id::new("translate-watch-asked");
+    let now = ui.ctx().input(|i| i.time);
+    let last = ui.ctx().data(|d| d.get_temp::<f64>(id));
+    if last.is_none_or(|t| now - t >= 1.0 || now < t) {
+        ui.ctx().data_mut(|d| d.insert_temp(id, now));
+        cx.ctl.watch_translation();
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+}
+
 /// The card. Whether the settings changed.
 pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
     let mut changed = false;
@@ -28,8 +66,21 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
     section(ui, cx, index, icons::GLOBE, tr("Translation in VR"), Some(tr("Signs and chat in your language, laid over the text where it is.")), |ui| {
         ui.spacing_mut().item_spacing.y = 10.0;
         let t = &mut draft.translate;
-        widgets::field(ui, tr("Translation"), Some(tr("Reads the text your headset shows, a few times a second. Off, nothing of it runs.")), 48.0, |ui| {
-            changed |= widgets::toggle(ui, "translate-on", &mut t.enabled);
+        let facts_of = |t: &orbiters_core::settings::TranslateSettings| TranslateFacts {
+            enabled: t.enabled,
+            provider: t.provider,
+            target: t.target.clone().unwrap_or_else(|| orbiters_i18n::language().tag().to_string()),
+            keep_english: t.keep_english,
+            agreed: t.orbiters_agreed,
+            status: (*snap.translate).clone(),
+            usage: (*snap.n4n0.resources).clone(),
+        };
+        let button = on_button(&facts_of(t));
+        widgets::field(ui, tr("Translation"), Some(tr("Reads the text your headset shows, a few times a second. Off, nothing of it runs.")), 420.0, |ui| {
+            ui.horizontal(|ui| {
+                stage(ui, &button);
+                changed |= widgets::toggle(ui, "translate-on", &mut t.enabled);
+            });
         });
         widgets::field(ui, tr("Into"), Some(tr("The language translations are written in.")), 260.0, |ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(260.0, 30.0), Sense::hover());
@@ -100,8 +151,14 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
             changed |= widgets::toggle(ui, "translate-english", &mut t.keep_english);
         });
         widgets::separator(ui);
-        let facts = TranslateFacts { enabled: t.enabled, provider: t.provider, target: t.target.clone().unwrap_or_else(|| orbiters_i18n::language().tag().to_string()), keep_english: t.keep_english, agreed: t.orbiters_agreed, status: (**status).clone() };
+        let facts = facts_of(t);
         wrapped(ui, &status_words(&facts), 14.0, theme::fg(), true);
+        // The model's memory, measured every second while the card shows (batch 1203).
+        let top = ui.cursor().min;
+        wrapped(ui, &memory_line(&facts), 13.0, theme::fg(), false);
+        if ui.is_rect_visible(egui::Rect::from_min_size(top, vec2(ui.available_width(), 20.0))) {
+            watch(ui, cx);
+        }
         if let Some(advice) = small_model_advice(&facts) {
             wrapped(ui, &advice, 13.0, theme::fg_2(), false);
         }

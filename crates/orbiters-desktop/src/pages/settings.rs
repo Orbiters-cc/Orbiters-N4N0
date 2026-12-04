@@ -425,13 +425,11 @@ fn open_here(cx: &Cx) -> Open {
 
 /// [`open_here`] for a snapshot, and whether the window's GPU can be chosen (and is the integrated one).
 fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
-    let status = &snap.vrchat_login;
-    let orbiters = matches!(snap.account.state, AccountState::SignedIn { .. } | AccountState::Checking { .. } | AccountState::Offline { .. });
-    // As `vrchat_account` decides to draw its card (a saved session being restored shows too).
-    let connecting = status.presence() == crate::controller::vrchat_login::Presence::Connecting && status.methods.is_empty();
     Open {
         bridge: snap.bridge.allowed && orbiters_core::here::HERE.bridge,
-        vrchat_login: (status.allowed || status.waiting || connecting) && orbiters,
+        // b1203: the card always shows; when its form cannot be offered it says why in words (`vrchat_account_blocked`),
+        // so Home's "Sign in to VRChat" never lands on a page whose only button is another sign-in.
+        vrchat_login: true,
         gpu_choice: gpu_integrated.is_some(),
         gpu_split: gpu_integrated == Some(false),
         avatar_gun: snap.settings.avatar_gun.changed_once,
@@ -883,6 +881,8 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
                     false
                 });
             }
+            // Round 8: the notification sounds.
+            apply |= place(&mut m, c, 4, mark("Sounds"), |ui| super::settings_sounds::card(ui, cx, 4, draft));
         }
         Group::Vr => {
             let mut smoothing_reset = false;
@@ -1504,6 +1504,7 @@ fn about_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, state: &
         }
         widgets::separator(ui);
         updates(ui, cx.ctl, snap);
+        apply |= channel_row(ui, cx.ctl, snap, draft);
         widgets::separator(ui);
         let note = if draft.development {
             tr("On: the Orbiters server running on this computer, its account and its builds of Orbiters - N4N0 as updates.")
@@ -1617,6 +1618,55 @@ fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
     }
 }
 
+/// The update channel (CHANNELS.md, batch 1203): Nightly or Stable, applied at once with a look. On Stable with a build
+/// newer than the latest stable release, the choice between waiting for Stable to catch up (nothing to do) and
+/// installing the latest Stable now, or why that cannot be.
+fn channel_row(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, draft: &mut Settings) -> bool {
+    use orbiters_update::channels::NIGHTLY;
+    use orbiters_update::STABLE;
+    let u = &snap.update;
+    if !u.enabled {
+        return false;
+    }
+    let mut channel: &str = draft.update_channel.as_deref().filter(|c| orbiters_update::channels::is_channel(c)).unwrap_or(&u.channel);
+    channel = if channel == STABLE { STABLE } else { NIGHTLY };
+    let mut picked = channel;
+    let about = if channel == NIGHTLY { tr("New builds as they are made: may have rough edges.") } else { tr("Tested releases, less often.") };
+    let about = if u.chosen || draft.update_channel.is_some() { about.to_string() } else { tr!("{about} (the default for now)", about = about) };
+    let options = [widgets::SegOption::new(NIGHTLY, tr("Nightly")), widgets::SegOption::new(STABLE, tr("Stable"))];
+    let width = widgets::segmented_width(ui, &options, true);
+    widgets::separator(ui);
+    widgets::field(ui, tr("Update channel"), Some(&about), width, |ui| {
+        widgets::segmented(ui, "update-channel", &mut picked, &options, true);
+    });
+    let changed = picked != channel;
+    if changed {
+        draft.update_channel = Some(picked.to_string());
+    }
+    if channel == STABLE && !changed {
+        if let Some(stable) = &u.stable_behind {
+            let older_ready = matches!(&u.state, UpdateState::Ready { older: true, .. });
+            let text = match &u.stable_refused {
+                Some(why) => why.clone(),
+                None => tr!(
+                    "This build ({version}) is newer than Stable ({stable}): it stays until Stable catches up, or Stable {stable} can be installed now in its place.",
+                    version = snap.version,
+                    stable = stable
+                ),
+            };
+            widgets::field(ui, tr("Stable"), Some(&text), 200.0, |ui| {
+                if u.stable_refused.is_none() && !older_ready {
+                    let label = tr!("Install Stable {stable} now", stable = stable);
+                    if Button::new(&label).size(Size::Sm).confirm(ui) {
+                        ctl.updates(UpdateAction::InstallStable);
+                    }
+                }
+            });
+        }
+    }
+    changed
+}
+
 fn pick(ctx: &egui::Context, current: &std::path::Path) -> Job<Option<PathBuf>> {
     let start = current.to_path_buf();
     Job::spawn(ctx, move || rfd::FileDialog::new().set_directory(&start).pick_folder())
@@ -1656,8 +1706,9 @@ fn account(ui: &mut Ui, cx: &Cx, confirm_sign_out: &mut bool) {
             }
             AccountState::SignedOut | AccountState::Expired { .. } | AccountState::Unknown => {
                 let desc = tr("One sign-in for Orbiters - N4N0 and your Unity tools: MCB, My Avatar, ReFit and the Logger. Uploads to the Map explorer use it.");
-                widgets::field(ui, tr("Sign in"), Some(desc), 140.0, |ui| {
-                    if Button::new(tr("Sign in")).icon(icons::SIGN_IN).variant(Variant::Primary).size(Size::Sm).show(ui).clicked() {
+                widgets::field(ui, tr("Sign in"), Some(desc), 200.0, |ui| {
+                    // The Orbiters sign-in opens the browser: said by its words and its mark (b1203, sign_in_words.rs).
+                    if Button::new(tr(super::sign_in_words::SIGN_IN_ORBITERS)).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).size(Size::Sm).hint(tr(super::sign_in_words::IN_BROWSER)).show(ui).clicked() {
                         cx.ctl.sign_in();
                     }
                 });
@@ -1869,6 +1920,34 @@ fn vrchat_identity(ui: &mut Ui, name: &str, picture: Option<&egui::TextureHandle
     vrchat_pressed(b.show_at(ui, Rect::from_min_size(pos2(row.right() - bw, row.center().y - 16.0), vec2(bw, 32.0))))
 }
 
+/// The VRChat account card while its form cannot be offered (b1203): what stands in the way, in words, never a button
+/// that leads to a website under VRChat's name. Not signed in to Orbiters: the Orbiters sign-in, marked as opening the
+/// browser; Orbiters said no: said so; its answer not known yet: asked, with a spinner (it is a yes by default).
+fn vrchat_account_blocked(ui: &mut Ui, cx: &Cx, orbiters: bool, refused: bool) {
+    use super::sign_in_words as words;
+    let signing_in = cx.snap.account.state == AccountState::SigningIn;
+    // What stands in the way is the row's own title: the card keeps its usual subtitle.
+    section(ui, cx, 2, icons::VIRTUAL_REALITY, tr("VRChat account"), Some(tr("Your own account, kept on this computer")), |ui| {
+        ui.add_space(6.0);
+        if signing_in {
+            super::sharing::working(ui, tr(words::FINISH_IN_BROWSER));
+        } else if cx.snap.account.state == AccountState::Unknown {
+            // The account not read yet at start: not "signed out", it settles in a moment.
+            super::sharing::working(ui, tr(words::CHECKING));
+        } else if !orbiters {
+            widgets::field(ui, tr(words::ORBITERS_FIRST), Some(tr(words::ORBITERS_FIRST_WHY)), 200.0, |ui| {
+                if Button::new(tr(words::SIGN_IN_ORBITERS)).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Secondary).size(Size::Sm).hint(tr(words::IN_BROWSER)).id_salt("vrchat-orbiters-first").show(ui).clicked() {
+                    cx.ctl.sign_in();
+                }
+            });
+        } else if refused {
+            widgets::field(ui, tr(words::NOT_OPEN), Some(tr(words::NOT_OPEN_WHY)), 0.0, |_| {});
+        } else {
+            super::sharing::working(ui, tr(words::CHECKING));
+        }
+    });
+}
+
 fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
     use crate::controller::vrchat_login::{Command, Recovery};
     use orbiters_core::vrchat_api::{Secret, TwoFactor};
@@ -1879,6 +1958,7 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
     let connecting = status.presence() == crate::controller::vrchat_login::Presence::Connecting && status.methods.is_empty();
     if !(status.allowed || status.waiting || connecting) || !orbiters {
         *state = VrchatForm::default();
+        vrchat_account_blocked(ui, cx, orbiters, status.refused);
         return;
     }
     if status.busy {

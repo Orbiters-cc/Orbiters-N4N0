@@ -293,9 +293,12 @@ pub fn backoff(failures: u32) -> Duration {
     (FIRST_BACKOFF * factor).min(LONGEST_BACKOFF)
 }
 
-/// `dev` for a development build (`0.3.13-dev.36`), `stable` otherwise.
+/// `nightly` for a nightly build (`0.3.13-nightly.68`), `dev` for a development build of before (`0.3.13-dev.36`),
+/// `stable` otherwise (the server keeps it as text: `issueReportContext.js`).
 pub fn channel(version: &str) -> &'static str {
-    if version.contains("-dev") {
+    if version.contains("-nightly.") {
+        "nightly"
+    } else if version.contains("-dev") {
         "dev"
     } else {
         "stable"

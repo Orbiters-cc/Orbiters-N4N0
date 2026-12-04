@@ -224,6 +224,11 @@ impl HistoryView {
     fn keep(&self, file: &std::path::Path) {
         if let Ok(bytes) = serde_json::to_vec(self) {
             if std::fs::read(file).ok().as_deref() != Some(&bytes) {
+                // On a first start the cache folder may not be there yet (production, 2026-12-02: "a file could not be
+                // written: NotFound (os 3)" a minute after an install).
+                if let Some(folder) = file.parent() {
+                    std::fs::create_dir_all(folder).or_log("a folder could not be made");
+                }
                 orbiters_core::write_atomic(file, &bytes).or_log("a file could not be written");
             }
         }
@@ -1757,6 +1762,18 @@ mod tests {
 
     const NOW: i64 = 1_795_000_000;
     const ME: &str = "usr_00000000-0000-4000-8000-0000000000ff";
+
+    /// Production, 2026-12-02: on a first start Where's last view was written before the cache folder existed, and failed.
+    #[test]
+    fn the_view_is_kept_where_no_folder_was_yet() {
+        let root = std::env::temp_dir().join(format!("orbiters-where-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = root.join("cache").join("where.json");
+        let view = HistoryView { frequent: Vec::new(), last: None };
+        view.keep(&file);
+        assert_eq!(HistoryView::before(&file), Some(view));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn world(n: u32) -> String {
         format!("wrld_00000000-0000-4000-8000-{n:012}")

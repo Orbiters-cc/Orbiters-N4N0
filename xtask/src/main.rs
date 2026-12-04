@@ -18,6 +18,8 @@
 
 mod commit;
 mod dist;
+mod feed_policy;
+mod simulate;
 mod licenses;
 mod macos;
 mod pe;
@@ -35,23 +37,51 @@ cargo xtask <command>
   keygen [--force]             a new release key: the private half in ~/.orbiters-release, the public half in
                                crates/orbiters-update/update-key.pub (commit it)
   bump <version>               sets the workspace's version (Cargo.toml, Cargo.lock)
-  bump --dev                   the next development build's version (0.3.2-dev.1 after 0.3.1, then dev.2 ...)
+  bump --nightly                the next nightly build's version (0.3.2-nightly.1 after 0.3.1, then nightly.2 ...;
+                               after 0.3.13-dev.67, 0.3.13-nightly.68). --dev is the same
   dist [--unsigned] [--notes <file>] [--channel <name>] [--programs <folder>] [--dev]
                                builds, signs and packs target/dist/<version>/: the setup and the signed release
                                (--programs: packs the programs already built there instead, a test build;
                                --dev: compiled as development builds are, much faster to build, and only
                                for a development version)
-  publish [--channel <name>] [--force] [--dev]
+  publish [--channel <name>] [--force] [--dev | --to <folder>]
                                uploads target/dist/<version>/ to orbiters.cc and makes it the channel's release
-                               (--dev: copies it to the development environment's feed on this computer)
+                               (--dev: copies it to the development environment's feed on this computer; --to: writes
+                               the feed files in <folder>, as the server holds them, and reads them back: a dry run)
   release [--notes <file>] [--channel <name>] [--unsigned]
                                names and checks the commit, then dist, the desktop-v<version> tag, publish and the
                                GitHub release with the setup (--unsigned: no Authenticode signature yet)
-  release --dev [--notes <file>]
+  release --dev [--notes <file>] [--reuse-dist]
                                a development build (bump --dev first, committed): pushes the commit, then dist --dev,
                                the tag, publish --dev and a GitHub pre-release. Installed apps switched to the
                                development environment update to it. From a worktree on no branch too, once origin has
-                               the commit
+                               the commit (--reuse-dist: puts out the setup `dist --dev --unsigned --notes <file>` made
+                               of this very commit already, built while the tests ran, instead of building it again)
+  release --nightly [--notes <file>] [--reuse-dist] [--unsigned] [--server-behind]
+                               a nightly build on orbiters.cc (bump --nightly first, committed): as release --dev, but
+                               published to production's nightly.json, after checking that production's server already
+                               runs the server's main (--server-behind: publish anyway, when every route this build
+                               needs that production lacks reads a 404 as not available yet)
+  channels [--default <nightly|stable>] [--withdraw <version> [--back-to <version> --channel <name>]] [--restore <version>] [--to <folder>]
+                               the feed's signed channel policy: the channel of installs that chose none, and the kill
+                               switch (no install takes a withdrawn version; --back-to puts the good build's release file
+                               back and names it, for this platform, as the build installs on the withdrawn one go back
+                               to; without it they wait for a fixed build). Each change raises its serial, below which
+                               no install goes. Without options: what it says now
+  promote <nightly version>    checks a nightly may become the next stable (out on nightly, not withdrawn) and says how
+  old-installs --dev | --to <folder>
+                     Where the feed's stable.json names no stable version yet (the development feed: 0.3.13-dev.68), writes its
+                     newest nightly there too, signed for stable: builds from before channels read stable.json alone. Done by
+                     every nightly publish on such a feed; nothing once a stable version is there; never production.
+  simulate --running <version> [--channel <name>] [--format <n>] [--to <folder> | --dev]
+           [--staged <version> [--purpose update|rollback|stable]] [--expect <outcome>] [--expect-staged <installed|dropped>]
+                               what an install of that version would do with the feed (read-only, decided by the app's
+                               own functions, every file checked with the release key); --expect fails on another outcome
+  check-dist [--channel <name>] [--keep <folder>]
+                               checks target/dist/<version>/ as an installed app checks an update (the release file's
+                               signature, the setup's size and SHA-256), then unpacks the setup's payload with the
+                               setup's own code into a temporary folder (--keep: into <folder>, kept): nothing is
+                               installed, no registry or install folder is touched
   github [--notes <file>] [--unsigned]
                                the GitHub release of target/dist/<version>/'s setup (its tag pushed already)
 
@@ -165,9 +195,17 @@ pub enum Profile {
     /// The dev-release profile, for the builds Enzo tries (`release --dev`): the same optimisation level without the
     /// two settings that make a build slow. One codegen unit compiles each crate on a single core, and thin LTO
     /// optimises every dependency again at the link of each of the five programs and of the setup, at every version
-    /// bump. Without them a crate's code is generated on sixteen cores and a link is only a link. The programs come out
+    /// bump. Without them a crate's code is generated on many cores and a link is only a link. The programs come out
     /// larger and at most a few percent slower (the reconstruction's time is the GPU's: the lab's "process speed"
     /// report put every compiler setting together at about 1 % of a run).
+    ///
+    /// Our own crates, which almost every release compiles again (the i18n catalog changes in most of them, and every
+    /// program takes it), get 256 codegen units; the dependencies, which it never compiles again, keep 16
+    /// (`package."*"` names every package outside the workspace, and their compiled files stay the ones of before).
+    /// orbiters-desktop alone is most of every development build, and more units let its code generation use more of
+    /// the cores (RELEASE-SPEED.md, batch-1203, the same change of the catalog: 380-405 s for the five programs with
+    /// 16, 353-374 s with 256, orbiters-desktop 325 s then 291 s). `CARGO_INCREMENTAL=1` takes it to 290-335 s, for
+    /// about 9 GB of incremental cache in the target: whoever runs the build chooses (cargo's variable is passed on).
     ///
     /// It is the release profile with those two settings replaced on cargo's command line, not a
     /// `[profile.dev-release]` of its own in Cargo.toml. A named profile builds into `target/dev-release`, and
@@ -185,13 +223,20 @@ impl Profile {
     pub fn cargo_args(self) -> &'static [&'static str] {
         match self {
             Profile::Stable => &[],
-            Profile::Dev => &["--config", "profile.release.lto=false", "--config", "profile.release.codegen-units=16"],
+            Profile::Dev => &[
+                "--config",
+                "profile.release.lto=false",
+                "--config",
+                "profile.release.codegen-units=256",
+                "--config",
+                r#"profile.release.package."*".codegen-units=16"#,
+            ],
         }
     }
 
     /// From a command's arguments: `--dev` asks for the development builds' profile.
     fn of(args: &[String]) -> Self {
-        if flag(args, "--dev") {
+        if flag(args, "--dev") || flag(args, "--nightly") {
             Profile::Dev
         } else {
             Profile::Stable
@@ -218,7 +263,8 @@ impl Profile {
 /// holds `-dev.` in its build metadata and is the stable 1.0.0, and looking for the text let it be built, and released,
 /// as a development build.
 pub fn is_development(version: &str) -> bool {
-    semver::Version::parse(version).is_ok_and(|v| v.pre.as_str().strip_prefix("dev.").is_some_and(|n| n.parse::<u64>().is_ok()))
+    // Nightly builds are the development builds made public (CHANNELS.md): `-nightly.N`, and the `-dev.N` of before.
+    orbiters_update::channels::is_nightly_version(version)
 }
 
 /// The repository's root (this crate's parent): of the checkout `cargo xtask` was run in, which `cargo run` says. Where this
@@ -386,6 +432,47 @@ fn value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }
 
+/// Refuses, before anything is read or written, an option `command` does not know, one given twice, and one of `valued`
+/// without its value (review CH-07: `--to` without its folder, or a misspelt one, must never fall back to production).
+/// `cargo xtask old-installs`: [`publish::carry_old_installs`] on the development feed or a folder, never production.
+fn old_installs(rest: &[String]) -> anyhow::Result<()> {
+    let config = Config::load()?;
+    let folder = match value(rest, "--to") {
+        Some(folder) => PathBuf::from(folder),
+        None if flag(rest, "--dev") => config.dev_feed()?.context("this computer has no development feed")?,
+        None => anyhow::bail!("old-installs --dev or --to <folder>: production's stable.json is the stable bridge's, never this"),
+    };
+    match publish::carry_old_installs(&folder, &private_key(&config)?)? {
+        Some(note) => println!("{note}"),
+        None => println!("Nothing to write in {}: its stable.json names a stable version, or nothing older than its nightly.", folder.display()),
+    }
+    Ok(())
+}
+
+const PUBLISH_FLAGS: &[&str] = &["--force", "--dev", "--nightly"];
+const PUBLISH_VALUED: &[&str] = &["--to", "--channel"];
+const CHANNELS_VALUED: &[&str] = &["--default", "--withdraw", "--restore", "--back-to", "--channel", "--to"];
+
+fn strict(args: &[String], flags: &[&str], valued: &[&str]) -> anyhow::Result<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if valued.contains(&a) {
+            let v = args.get(i + 1).filter(|v| !v.starts_with("--"));
+            anyhow::ensure!(v.is_some(), "{a} needs a value");
+            i += 1;
+        } else if a.starts_with("--") {
+            anyhow::ensure!(flags.contains(&a), "{a}: no such option here");
+        }
+        if a.starts_with("--") {
+            anyhow::ensure!(seen.insert(a), "{a} is given twice");
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Err(e) = run_command(&args) {
@@ -401,7 +488,10 @@ fn run_command(args: &[String]) -> anyhow::Result<()> {
 /// A command, on the workspace whose version `version` reads.
 fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> anyhow::Result<()> {
     let rest = args.get(1..).unwrap_or_default();
-    let channel = value(rest, "--channel").unwrap_or_else(|| orbiters_update::STABLE.into());
+    // A nightly build's channel is nightly (in production's feed and in the development environment's alike).
+    let nightly = flag(rest, "--dev") || flag(rest, "--nightly");
+    let default_channel = if nightly { orbiters_update::channels::NIGHTLY } else { orbiters_update::STABLE };
+    let channel = value(rest, "--channel").unwrap_or_else(|| default_channel.into());
     let notes = || -> anyhow::Result<String> {
         match value(rest, "--notes") {
             Some(file) => Ok(std::fs::read_to_string(&file).with_context(|| file.clone())?.trim().to_string()),
@@ -410,7 +500,7 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
     };
     match args.first().map(String::as_str) {
         Some("keygen") => keygen(&Config::load()?, flag(rest, "--force")),
-        Some("bump") if flag(rest, "--dev") => bump(&next_dev_version(&release_version()?)?),
+        Some("bump") if flag(rest, "--dev") || flag(rest, "--nightly") => bump(&next_dev_version(&release_version()?, newest_stable().as_deref())?),
         Some("bump") => bump(rest.first().context("cargo xtask bump <version>")?),
         Some("dist") => {
             // On Windows and on a Mac alike, before a setting is read or a program built.
@@ -421,14 +511,36 @@ fn command(args: &[String], version: &dyn Fn() -> anyhow::Result<String>) -> any
             let source = commit::Source::any(root())?;
             make(&config, &source, flag(rest, "--unsigned"), &channel, notes()?, programs, profile).map(drop)
         }
+        Some("publish") if strict(rest, PUBLISH_FLAGS, PUBLISH_VALUED).is_err() => strict(rest, PUBLISH_FLAGS, PUBLISH_VALUED),
+        Some("publish") if value(rest, "--to").is_some() => {
+            publish::publish_to(&PathBuf::from(value(rest, "--to").unwrap_or_default()), &release_version()?, &channel, flag(rest, "--force"))
+        }
         Some("publish") if flag(rest, "--dev") => publish::publish_dev(&Config::load()?, &release_version()?, &channel, flag(rest, "--force"))?.served(),
         Some("publish") => publish::publish(&Config::load()?, &release_version()?, &channel, flag(rest, "--force"))?.served(),
         Some("release") if flag(rest, "--allow-dirty") => {
             anyhow::bail!("a release is a commit: there is no --allow-dirty (cargo xtask dist builds what is not committed)")
         }
-        Some("release") if flag(rest, "--dev") => release_dev(&Config::load()?, &channel, notes()?),
+        Some("release") if flag(rest, "--dev") => release_dev(&Config::load()?, &channel, notes()?, flag(rest, "--reuse-dist")),
+        Some("release") if flag(rest, "--nightly") => {
+            release_nightly(&Config::load()?, notes()?, flag(rest, "--reuse-dist"), flag(rest, "--unsigned"), flag(rest, "--server-behind"))
+        }
+        Some("channels") => strict(rest, &[], CHANNELS_VALUED).and_then(|()| feed_policy::run(
+            &Config::load()?,
+            &feed_policy::Asked {
+                default: value(rest, "--default"),
+                withdraw: value(rest, "--withdraw"),
+                restore: value(rest, "--restore"),
+                back_to: value(rest, "--back-to"),
+                channel: value(rest, "--channel"),
+                to: value(rest, "--to").map(PathBuf::from),
+            },
+        )),
+        Some("simulate") => strict(rest, simulate::FLAGS, simulate::VALUED).and_then(|()| simulate::run(rest)),
+        Some("old-installs") => strict(rest, &["--dev"], &["--to"]).and_then(|()| old_installs(rest)),
+        Some("promote") => promote(rest.first().context("cargo xtask promote <nightly version>")?),
         Some("release") => release(&Config::load()?, &channel, notes()?, flag(rest, "--unsigned")),
         Some("github") => publish::github(&release_version()?, &notes()?, flag(rest, "--unsigned")),
+        Some("check-dist") => check_dist(&release_version()?, &channel, value(rest, "--keep").map(PathBuf::from)),
         _ => {
             println!("{HELP}");
             Ok(())
@@ -478,11 +590,14 @@ fn keygen(config: &Config, force: bool) -> anyhow::Result<()> {
 fn bump(version: &str) -> anyhow::Result<()> {
     let version = version.trim_start_matches('v');
     anyhow::ensure!(orbiters_update::is_newer(version, &release_version()?), "{version} is not after the current version, {}", release_version()?);
+    if let (true, Some(stable)) = (orbiters_update::channels::is_nightly_version(version), newest_stable()) {
+        anyhow::ensure!(orbiters_update::is_newer(version, &stable), "{version} is not after the stable {stable}: no nightly install would take it (cargo xtask bump --nightly)");
+    }
     let config = root().join(".cargo").join("config.toml");
     std::fs::write(&config, with_release_version(&std::fs::read_to_string(&config)?, version)?)?;
     if is_development(version) {
         // The crates keep the last stable version: only the programs, which read ORBITERS_VERSION, recompile.
-        println!("Version {version}. Commit .cargo/config.toml, then: cargo xtask release --dev");
+        println!("Version {version}. Commit .cargo/config.toml, then: cargo xtask release --nightly (production) or --dev (this computer's development feed)");
     } else {
         let path = root().join("Cargo.toml");
         std::fs::write(&path, with_crate_version(&std::fs::read_to_string(&path)?, version)?)?;
@@ -527,20 +642,115 @@ fn release(config: &Config, channel: &str, notes: String, unsigned: bool) -> any
     publish::github(&version, &notes, unsigned)?;
     published.served()?;
     println!("\nOrbiters - N4N0 {version} is released on {channel} and GitHub ({}), from {}.", dist.display(), source.commit);
+    mirror_to_development(config, &version, channel);
     Ok(())
 }
 
-/// The next development build's version after `current`: `0.3.2-dev.1` after `0.3.1`, `0.3.2-dev.5` after
-/// `0.3.2-dev.4`.
-fn next_dev_version(current: &str) -> anyhow::Result<String> {
+/// Production's releases go to the development environment's feed on this computer too, when it has one: installs
+/// switched to the development environment (the owner's) read only that feed, and would otherwise stay on its last
+/// build for ever (review CH-01: the stable bridge first of all). Its failure is said, not fatal: production has it.
+fn mirror_to_development(config: &Config, version: &str, channel: &str) {
+    println!("\n== The development environment's feed");
+    match publish::publish_dev(config, version, channel, false).and_then(|p| p.served()) {
+        Ok(()) => println!("{version} is on the development feed's {channel}.json too."),
+        Err(e) => println!("Not on the development feed ({e:#}): `cargo xtask publish --dev --channel {channel}` once its server runs."),
+    }
+}
+
+/// `cargo xtask check-dist`: what `dist` made, checked as the app checks an update before running it, and its payload
+/// unpacked as the setup unpacks it (every file against the payload's index), into a folder of its own.
+fn check_dist(version: &str, channel: &str, keep: Option<PathBuf>) -> anyhow::Result<()> {
+    let release = publish::built(version, channel)?;
+    println!("{channel}.json: signed with the release key, {version}, made of {}, naming the setup beside it ({} bytes, SHA-256 {}).", release.commit, release.installer.size, release.installer.sha256);
+    let setup = target_dir().join("dist").join(version).join(format!("OrbitersSetup-{version}.exe"));
+    let bytes = std::fs::read(&setup).with_context(|| setup.display().to_string())?;
+    let (at, len) = payload_in(&bytes, version).with_context(|| format!("{} holds no payload of {version}", setup.display()))?;
+    // Without --keep, the programs go to a temp folder that is removed afterwards (247 MB at every release otherwise).
+    let kept = keep.is_some();
+    let into = keep.unwrap_or_else(|| std::env::temp_dir().join(format!("orbiters-check-dist-{}", std::process::id())));
+    if into.exists() {
+        std::fs::remove_dir_all(&into).with_context(|| format!("{} cannot be emptied", into.display()))?;
+    }
+    let started = std::time::Instant::now();
+    let unpacked = orbiters_update::payload::unpack(&bytes[at..at + len], &into, |_, _, _| {});
+    let seconds = started.elapsed().as_secs_f64();
+    if !kept {
+        let _ = std::fs::remove_dir_all(&into);
+    }
+    let index = unpacked?;
+    let place = if kept { format!("into {}", into.display()) } else { "into a temp folder, removed since".to_string() };
+    println!("The payload unpacks: {} files, {} MB, each as its index says, in {seconds:.1} s, {place}.", index.files.len(), index.total() >> 20);
+    Ok(())
+}
+
+/// Where in a setup its payload is (start, length): the zstd frame whose archive is of `version`, as the setup holds it.
+fn payload_in(setup: &[u8], version: &str) -> Option<(usize, usize)> {
+    const MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+    let mut from = 0;
+    while let Some(i) = setup[from..].windows(4).position(|w| w == MAGIC).map(|i| from + i) {
+        if orbiters_update::payload::read_index(&setup[i..]).is_ok_and(|index| index.version == version) {
+            return zstd::zstd_safe::find_frame_compressed_size(&setup[i..]).ok().map(|len| (i, len));
+        }
+        from = i + 1;
+    }
+    None
+}
+
+/// Whether a `release` already in `dist/` may go out as the release of `commit` with `notes`: made of that very commit (not
+/// `<commit>+changes`, which a checkout changed during the build gets) and announcing what this release announces.
+fn reusable(release: &orbiters_update::Release, commit: &str, notes: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(release.commit == commit, "the setup there was made of {:?}, not of {commit}", release.commit);
+    anyhow::ensure!(release.notes == notes, "the setup there was made with other notes");
+    Ok(())
+}
+
+/// The newest stable version released: the highest `desktop-vX.Y.Z` tag here or at origin (asked, when it answers).
+fn newest_stable() -> Option<String> {
+    let here = Command::new("git").current_dir(root()).args(["tag", "-l", "desktop-v*"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let origin = Command::new("git")
+        .current_dir(root())
+        .args(["ls-remote", "--tags", "origin", "desktop-v*"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    here.lines()
+        .chain(origin.lines())
+        .filter_map(|l| l.rsplit("desktop-v").next())
+        .map(|v| v.trim_end_matches("^{}").trim().to_string())
+        .filter(|v| orbiters_update::channels::is_stable_version(v))
+        .max_by(|a, b| semver::Version::parse(a).unwrap().cmp(&semver::Version::parse(b).unwrap()))
+}
+
+/// The next nightly build's version after `current`, above `stable` (the newest stable released): `0.3.2-nightly.1` after
+/// `0.3.1`, `0.3.2-nightly.5` after `0.3.2-nightly.4`; once a stable of that version or a later one exists, the patch
+/// after it, `.1` (0.3.14-nightly.1 once 0.3.13 is out: review CH-01, a nightly below the stable reaches no one).
+fn next_dev_version(current: &str, stable: Option<&str>) -> anyhow::Result<String> {
+    let next = next_after(current)?;
+    match stable.and_then(|s| semver::Version::parse(s).ok()) {
+        Some(stable) if !orbiters_update::is_newer(&next, &stable.to_string()) => {
+            let word = orbiters_update::channels::NIGHTLY_PRE;
+            Ok(format!("{}.{}.{}-{word}.1", stable.major, stable.minor, stable.patch + 1))
+        }
+        _ => Ok(next),
+    }
+}
+
+fn next_after(current: &str) -> anyhow::Result<String> {
     let mut v = semver::Version::parse(current).with_context(|| format!("{current} is not a version"))?;
-    let n = v.pre.as_str().strip_prefix("dev.").and_then(|n| n.parse::<u64>().ok());
+    let pre = v.pre.as_str().to_string();
+    let n = [orbiters_update::channels::NIGHTLY_PRE, orbiters_update::channels::DEV_PRE]
+        .iter()
+        .find_map(|word| pre.strip_prefix(word).and_then(|n| n.strip_prefix('.')).and_then(|n| n.parse::<u64>().ok()));
+    // The numbers go on across the rename (`-dev.67`, then `-nightly.68`): one sequence of builds.
+    let word = orbiters_update::channels::NIGHTLY_PRE;
     match n {
-        Some(n) => v.pre = semver::Prerelease::new(&format!("dev.{}", n + 1))?,
+        Some(n) => v.pre = semver::Prerelease::new(&format!("{word}.{}", n + 1))?,
         None => {
-            anyhow::ensure!(v.pre.is_empty(), "{current} is a pre-release that is not a development build");
+            anyhow::ensure!(v.pre.is_empty(), "{current} is a pre-release that is not a nightly build");
             v.patch += 1;
-            v.pre = semver::Prerelease::new("dev.1")?;
+            v.pre = semver::Prerelease::new(&format!("{word}.1"))?;
         }
     }
     Ok(v.to_string())
@@ -549,7 +759,12 @@ fn next_dev_version(current: &str) -> anyhow::Result<String> {
 /// A development build (`cargo xtask bump --dev` first, committed): its commit is named and pushed, built with
 /// [`Profile::Dev`] and packed as a release, tagged, put in the development environment's feed on this computer, where
 /// installed apps switched to the development environment find it within two minutes, and made a GitHub pre-release.
-fn release_dev(config: &Config, channel: &str, notes: String) -> anyhow::Result<()> {
+///
+/// `reuse_dist`: when `target/dist/<version>/` already holds a setup and a signed release file made of this very commit, with
+/// nothing changed in the checkout while it was built (`dist` names such a build `<commit>+changes`), with these notes and for
+/// this channel, that setup goes out instead of a new build. The release scripts build it while the tests run, before they
+/// know whether it is to go out at all; anything else about it, and it is built again here.
+fn release_dev(config: &Config, channel: &str, notes: String, reuse_dist: bool) -> anyhow::Result<()> {
     let version = release_version()?;
     anyhow::ensure!(is_development(&version), "{version} is not a development version: cargo xtask bump --dev, commit, then release --dev");
     let tag = format!("desktop-v{version}");
@@ -561,7 +776,21 @@ fn release_dev(config: &Config, channel: &str, notes: String) -> anyhow::Result<
     source.push_contracts()?;
     source.push()?;
     let notes = if notes.is_empty() { format!("Development build {version} ({})", source.short()) } else { notes };
-    let dist = make(config, &source, true, channel, notes.clone(), None, Profile::Dev)?;
+    let built = if reuse_dist { publish::built(&version, channel).and_then(|release| reusable(&release, &source.commit, &notes).map(|()| release)) } else { Err(anyhow::anyhow!("not asked")) };
+    let dist = match built {
+        Ok(release) => {
+            println!("
+== Programs {version}
+The setup made at {} of {} is the one released: nothing is built again.", release.released, source.short());
+            target_dir().join("dist").join(&version)
+        }
+        Err(why) => {
+            if reuse_dist {
+                println!("No setup to reuse, so it is built now: {why:#}");
+            }
+            make(config, &source, true, channel, notes.clone(), None, Profile::Dev)?
+        }
+    };
     // Every build Enzo is to try is also on GitHub's releases (a pre-release), tagged on that commit.
     source.tag(&tag, &format!("Orbiters - N4N0 {version}"))?;
     let published = publish::publish_dev(config, &version, channel, false)?;
@@ -571,9 +800,136 @@ fn release_dev(config: &Config, channel: &str, notes: String) -> anyhow::Result<
     Ok(())
 }
 
+/// A nightly build on production's feed (`cargo xtask bump --nightly` first, committed): as [`release_dev`] (pushes
+/// first, builds with [`Profile::Dev`] or puts out the setup built beside the tests, tags, GitHub pre-release), published to
+/// `nightly.json` on orbiters.cc, where every install on the nightly channel finds it within 30 minutes. Before anything
+/// is pushed: production's server must already run the server's main ([`publish::server_runs_main`]), since a nightly
+/// talks to production.
+fn release_nightly(config: &Config, notes: String, reuse_dist: bool, unsigned: bool, server_behind: bool) -> anyhow::Result<()> {
+    let channel = orbiters_update::channels::NIGHTLY;
+    let version = release_version()?;
+    publish::fits(&version, channel)?;
+    let tag = format!("desktop-v{version}");
+    let source = commit::Source::clean(root())?;
+    println!("Releasing {version} on nightly from {}", source.named());
+    source.may_tag(&tag)?;
+    publish::ensure_newer(&version, channel)?;
+    // Above production's stable too, or no nightly install takes it (they read stable.json as well): review CH-01.
+    if let Some(stable) = publish::served_release(orbiters_update::STABLE)? {
+        anyhow::ensure!(orbiters_update::is_newer(&version, &stable.version), "{version} is not after the stable {} out: cargo xtask bump --nightly", stable.version);
+    }
+    match publish::server_runs_main(config) {
+        Ok(said) => println!("{said}"),
+        Err(e) if server_behind => println!("Published although production's server may be behind (--server-behind): {e:#}"),
+        Err(e) => return Err(e.context("not published (--server-behind publishes anyway, when every new route this build uses has its fallback)")),
+    }
+    source.push_contracts()?;
+    source.push()?;
+    let notes = if notes.is_empty() { format!("Nightly build {version} ({})", source.short()) } else { notes };
+    let built = if reuse_dist { publish::built(&version, channel).and_then(|release| reusable(&release, &source.commit, &notes).map(|()| release)) } else { Err(anyhow::anyhow!("not asked")) };
+    let dist = match built {
+        Ok(release) => {
+            println!("\n== Programs {version}\nThe setup made at {} of {} is the one released: nothing is built again.", release.released, source.short());
+            target_dir().join("dist").join(&version)
+        }
+        Err(why) => {
+            if reuse_dist {
+                println!("No setup to reuse, so it is built now: {why:#}");
+            }
+            make(config, &source, unsigned, channel, notes.clone(), None, Profile::Dev)?
+        }
+    };
+    source.tag(&tag, &format!("Orbiters - N4N0 {version}"))?;
+    let published = publish::publish(config, &version, channel, false)?;
+    publish::github(&version, &notes, unsigned)?;
+    published.served()?;
+    println!("\nOrbiters - N4N0 {version} is out on nightly ({}) and on GitHub's releases (a pre-release), from {}.", dist.display(), source.commit);
+    mirror_to_development(config, &version, channel);
+    Ok(())
+}
+
+/// `cargo xtask promote <nightly version>`: whether that nightly may become the next stable release, and how. A stable
+/// release is not the nightly's setup put on another channel: it carries its own version (`X.Y.Z`, which the programs
+/// are built with) and the full profile (thin LTO, one codegen unit), so it is built again, from the nightly's very
+/// commit with only the version changed.
+fn promote(nightly: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(orbiters_update::channels::is_nightly_version(nightly), "{nightly} is not a nightly version");
+    let key = orbiters_update::public_key().context("no release key in this build")?;
+    let (policy, _) = orbiters_update::channels::continue_policy(None, orbiters_update::net::fetch_policy(&key)).map_err(|why| anyhow::anyhow!("the channel policy: {why}"))?;
+    anyhow::ensure!(!policy.is_withdrawn(nightly), "{nightly} was withdrawn");
+    let out = orbiters_update::net::fetch_release(orbiters_update::channels::NIGHTLY, &key)?;
+    anyhow::ensure!(!orbiters_update::is_newer(nightly, &out.version), "{nightly} is not out on nightly (it has {})", out.version);
+    let stable = semver::Version::parse(nightly)?;
+    let stable = format!("{}.{}.{}", stable.major, stable.minor, stable.patch);
+    let tag = format!("desktop-v{nightly}");
+    println!(
+        "{nightly} is out on nightly and not withdrawn. To release it as {stable}, built again from the same commit with only the version changed:\n\n  \
+         git worktree add --detach ../promote-{stable} {tag} && cd ../promote-{stable} && git submodule update --init contracts\n  \
+         cargo xtask bump {stable} && git add .cargo/config.toml Cargo.toml Cargo.lock && git commit -m \"Orbiters - N4N0 {stable}\" && git push origin HEAD:refs/heads/release/{stable}\n  \
+         cargo xtask release --notes <file>\n\n\
+         `release` takes a stable commit that is main's, or one whose parent is a nightly's tagged commit on main and that changes \
+         only the version (Source::on_main)."
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review CH-07: a missing value, an unknown or a repeated option stops `channels` before anything is read or written
+    /// (`--to` without its folder must never mean production).
+    #[test]
+    fn options_are_checked_before_anything_is_done() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let valued = ["--default", "--withdraw", "--to"];
+        assert!(strict(&args(&["--withdraw", "0.3.13-nightly.70", "--to", "F"]), &[], &valued).is_ok());
+        assert!(strict(&args(&["--withdraw", "0.3.13-nightly.70", "--to"]), &[], &valued).is_err(), "--to without its folder");
+        assert!(strict(&args(&["--to", "--withdraw", "0.3.13-nightly.70"]), &[], &valued).is_err(), "an option taken for the folder");
+        assert!(strict(&args(&["--withdraw", "0.3.13-nightly.70", "--tO", "F"]), &[], &valued).is_err(), "a misspelt one");
+        assert!(strict(&args(&["--default", "stable", "--default", "nightly"]), &[], &valued).is_err(), "twice");
+    }
+
+    /// Every command line the go-live checklist and the rehearsal run passes the very option lists the commands check
+    /// with (the first rehearsal stopped on `simulate --expect`, an option its list had left out).
+    #[test]
+    fn the_checklist_command_lines_are_accepted() {
+        let args = |line: &str| line.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        for line in [
+            "--running 0.3.12 --format 0 --channel stable --expect stay",
+            "--dev --running 0.3.13-dev.68 --format 0 --channel stable --expect update:0.3.13",
+            "--to F --running 0.3.14-nightly.2 --channel stable --staged 0.3.13 --purpose stable --expect stay --expect-staged installed",
+        ] {
+            assert!(strict(&args(line), simulate::FLAGS, simulate::VALUED).is_ok(), "simulate {line}");
+        }
+        for line in ["--default nightly", "--to F --default nightly", "--withdraw A --back-to B --channel nightly", "--restore A"] {
+            assert!(strict(&args(line), &[], CHANNELS_VALUED).is_ok(), "channels {line}");
+        }
+        for line in ["--channel nightly --to F", "--dev --channel stable", "--dev --nightly", "--force --channel stable"] {
+            assert!(strict(&args(line), PUBLISH_FLAGS, PUBLISH_VALUED).is_ok(), "publish {line}");
+        }
+        assert!(strict(&args("--running 0.3.12 --expcet stay"), simulate::FLAGS, simulate::VALUED).is_err());
+    }
+
+    /// A setup built beside the tests goes out only as the release of the very commit it was made of, with its notes.
+    #[test]
+    fn only_a_setup_of_this_commit_and_these_notes_is_reused() {
+        let release = |commit: &str, notes: &str| orbiters_update::Release {
+            data_format: 0,
+            product: orbiters_update::PRODUCT.into(),
+            channel: "stable".into(),
+            version: "0.3.13-dev.66".into(),
+            released: "2026-12-03T15:00:00Z".into(),
+            commit: commit.into(),
+            notes: notes.into(),
+            installer: orbiters_update::Artifact { url: "0.3.13-dev.66/OrbitersSetup-0.3.13-dev.66.exe".into(), sha256: "00".into(), size: 1 },
+        };
+        let commit = "d22079be6a3892a204ff4faba98fda5a58001721";
+        assert!(reusable(&release(commit, "Notes"), commit, "Notes").is_ok());
+        assert!(reusable(&release(&format!("{commit}+changes"), "Notes"), commit, "Notes").is_err(), "a checkout that changed during the build");
+        assert!(reusable(&release("0ac5616c0e2d18103c5890a9b595ce234bfbe6be", "Notes"), commit, "Notes").is_err(), "another commit");
+        assert!(reusable(&release(commit, "Other notes"), commit, "Notes").is_err(), "other notes");
+    }
 
     /// The cargo started for a release does not hand this program's package variables to build scripts (ring reran at
     /// every version bump), and keeps cargo's own settings.
@@ -658,21 +1014,21 @@ mod tests {
         let crates = |v: &str| format!("[workspace]\nmembers = []\n[workspace.package]\nversion = \"{v}\"\nedition = \"2021\"\n");
         // Both in step on the new scheme.
         let now = current_version(&config("0.3.6-dev.8"), &crates("0.3.6-dev.7")).unwrap();
-        assert_eq!(next_dev_version(&now).unwrap(), "0.3.6-dev.9");
+        assert_eq!(next_dev_version(&now, None).unwrap(), "0.3.6-nightly.9");
         // The stale config of 2026-11-16: the crates' dev.7 wins, the next is dev.8.
         let now = current_version(&config("0.3.5"), &crates("0.3.6-dev.7")).unwrap();
         assert_eq!(now, "0.3.6-dev.7");
-        let next = next_dev_version(&now).unwrap();
-        assert_eq!(next, "0.3.6-dev.8");
+        let next = next_dev_version(&now, None).unwrap();
+        assert_eq!(next, "0.3.6-nightly.8");
         // A dev bump writes the config alone, and the next bump continues from it.
         let after = with_release_version(&config("0.3.5"), &next).unwrap();
         assert!(after.contains("CMAKE_POLICY_VERSION_MINIMUM = \"3.5\"") && after.contains("xtask = "));
-        assert_eq!(next_dev_version(&current_version(&after, &crates("0.3.6-dev.7")).unwrap()).unwrap(), "0.3.6-dev.9");
+        assert_eq!(next_dev_version(&current_version(&after, &crates("0.3.6-dev.7")).unwrap(), None).unwrap(), "0.3.6-nightly.9");
         // A stable bump sets both; they agree, and the next development version is the next patch's first.
         let (config_after, crates_after) = (with_release_version(&after, "0.3.6").unwrap(), with_crate_version(&crates("0.3.6-dev.7"), "0.3.6").unwrap());
         assert_eq!(current_version(&config_after, &crates_after).unwrap(), "0.3.6");
         assert_eq!(version_line(&crates_after).unwrap().1, "0.3.6");
-        assert_eq!(next_dev_version("0.3.6").unwrap(), "0.3.7-dev.1");
+        assert_eq!(next_dev_version("0.3.6", None).unwrap(), "0.3.7-nightly.1");
         assert!(orbiters_update::is_newer("0.3.6", "0.3.6-dev.8"));
     }
 
@@ -701,10 +1057,19 @@ mod tests {
 
     #[test]
     fn development_builds_count_up_after_a_release() {
-        assert_eq!(next_dev_version("0.3.1").unwrap(), "0.3.2-dev.1");
-        assert_eq!(next_dev_version("0.3.2-dev.1").unwrap(), "0.3.2-dev.2");
-        assert_eq!(next_dev_version("0.3.2-dev.9").unwrap(), "0.3.2-dev.10");
-        assert!(next_dev_version("0.4.0-beta.1").is_err(), "another pre-release is not a development build");
+        assert_eq!(next_dev_version("0.3.1", None).unwrap(), "0.3.2-nightly.1");
+        assert_eq!(next_dev_version("0.3.2-nightly.1", None).unwrap(), "0.3.2-nightly.2");
+        assert_eq!(next_dev_version("0.3.2-nightly.9", None).unwrap(), "0.3.2-nightly.10");
+        // The numbers go on across the rename, and order after the development builds of before.
+        assert_eq!(next_dev_version("0.3.13-dev.67", None).unwrap(), "0.3.13-nightly.68");
+        assert!(orbiters_update::is_newer("0.3.13-nightly.68", "0.3.13-dev.67"));
+        assert!(next_dev_version("0.4.0-beta.1", None).is_err(), "another pre-release is not a development build");
+        // Review CH-01: once a stable is out, the next nightly is above it (a nightly below a stable reaches no one).
+        assert_eq!(next_dev_version("0.3.13-nightly.69", Some("0.3.12")).unwrap(), "0.3.13-nightly.70", "stable behind: numbering goes on");
+        assert_eq!(next_dev_version("0.3.13-nightly.69", Some("0.3.13")).unwrap(), "0.3.14-nightly.1", "after the stable bridge");
+        assert_eq!(next_dev_version("0.3.13", Some("0.3.13")).unwrap(), "0.3.14-nightly.1", "main on the stable version");
+        assert_eq!(next_dev_version("0.3.14-nightly.1", Some("0.3.13")).unwrap(), "0.3.14-nightly.2");
+        assert_eq!(next_dev_version("0.3.13-nightly.69", Some("0.4.0")).unwrap(), "0.4.1-nightly.1");
         assert!(orbiters_update::is_newer("0.3.2-dev.2", "0.3.2-dev.1") && orbiters_update::is_newer("0.3.2", "0.3.2-dev.9"));
     }
 
@@ -716,7 +1081,7 @@ mod tests {
         let dev = Profile::Dev.cargo_args();
         assert!(dev.chunks(2).all(|pair| pair[0] == "--config"));
         let settings: Vec<&str> = dev.chunks(2).map(|pair| pair[1]).collect();
-        assert_eq!(settings, ["profile.release.lto=false", "profile.release.codegen-units=16"]);
+        assert_eq!(settings, ["profile.release.lto=false", "profile.release.codegen-units=256", r#"profile.release.package."*".codegen-units=16"#]);
         let toml = std::fs::read_to_string(root().join("Cargo.toml")).unwrap();
         let release: Vec<&str> = toml.lines().skip_while(|l| l.trim() != "[profile.release]").skip(1).take_while(|l| !l.trim().starts_with('[')).map(str::trim).collect();
         for kept in [r#"lto = "thin""#, "codegen-units = 1", "strip = true"] {
@@ -753,7 +1118,7 @@ mod tests {
             assert_eq!(Profile::Stable.for_version(development).unwrap(), Profile::Stable);
         }
         // What `bump --dev` writes is what the guards take.
-        assert!(is_development(&next_dev_version("0.3.5").unwrap()) && is_development(&next_dev_version("0.3.5-dev.33").unwrap()));
+        assert!(is_development(&next_dev_version("0.3.5", None).unwrap()) && is_development(&next_dev_version("0.3.5-dev.33", None).unwrap()));
         assert!(!is_development("not a version") && !is_development("1.0.0+build-dev.1"));
     }
 

@@ -2611,12 +2611,15 @@ fn a_3d_picture_can_wait_for_vrchat_s_camera_and_be_called_off() {
 #[test]
 fn a_3d_picture_s_timer_starts_it_at_zero_or_is_called_off() {
     let (t, n) = n4n0(Settings::default());
+    // N4N0's own steps count it down (the plain fixture does not run them).
+    n.start();
     *t.camera.lock().unwrap() = Some(true);
+    // Timed from before the ask: the count's own start is after it, so the picture is a second or more later.
+    let asked = std::time::Instant::now();
     n.command(Command::Photo3DIn { seconds: 1 });
     assert!(until(|| t.view().photo_countdown == Some(1)));
-    let asked = std::time::Instant::now();
     assert!(until(|| t.photos.load(Ordering::Relaxed) == 1), "taken at zero");
-    assert!(asked.elapsed() >= std::time::Duration::from_millis(800), "not before zero: {:?}", asked.elapsed());
+    assert!(asked.elapsed() >= std::time::Duration::from_millis(990), "not before zero: {:?}", asked.elapsed());
     assert!(t.view().photo_countdown.is_none(), "no count left at zero");
     // Called off a moment in: nothing at zero, nor after.
     n.command(Command::Photo3DIn { seconds: 1 });

@@ -667,6 +667,12 @@ impl ScreenRuntime {
         let mut at = |t: Instant| due = Some(due.map_or(t, |d: Instant| d.min(t)));
         if let Some(t) = self.photo_at {
             at(t);
+            // Each second of the count, so the number shown (the menus', the camera's tools') goes down while nothing else happens.
+            let left = t.saturating_duration_since(now);
+            let into = Duration::from_nanos((left.as_nanos() % 1_000_000_000) as u64);
+            if !into.is_zero() {
+                at(now + into);
+            }
         }
         // The Menu toggle is put in step once a loaded avatar settled, or once the overlay did not answer.
         if let Some(t) = self.menu_settle_until.filter(|t| *t > now) {
@@ -1630,7 +1636,13 @@ impl N4n0 {
             if n.host.camera_open() == Some(false) {
                 return n.photo_stopped(crate::platform::CAMERA_CLOSED.to_string());
             }
-            n.n4n0.locked().screen.photo_at = Some(Instant::now() + Duration::from_secs(seconds as u64));
+            {
+                // The N4N0 thread is woken to count it: asleep, it would see the deadline only at its next step (a timer from the
+                // camera's tools fired late, or in a quiet test not at all: batch 1201 G round 4).
+                let mut rt = n.n4n0.locked();
+                rt.screen.photo_at = Some(Instant::now() + Duration::from_secs(seconds as u64));
+                rt.wake();
+            }
             n.publish();
         });
     }

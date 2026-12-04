@@ -2990,7 +2990,7 @@ mod tests {
                 for (p, zone) in &seen {
                     if zone.is_some() {
                         assert!(hit(&panels, *p).is_some(), "{client:?}: {p:?} goes to {zone:?}, where nothing of ours is pressed");
-                        assert!(column.contains(&zone.unwrap()) || zone == &Some(Zone::CameraAct), "{client:?}: {p:?} goes to {zone:?}");
+                        assert!(column.contains(&zone.unwrap()) || matches!(zone, Some(Zone::CameraAct | Zone::CameraTimer)), "{client:?}: {p:?} goes to {zone:?}");
                     }
                     if panel.expand(2.0).contains(*p) || buttons.contains(*p) {
                         assert_eq!(*zone, None, "{client:?}: {p:?}, on VRChat's camera, goes to ours");

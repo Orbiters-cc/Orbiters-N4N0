@@ -1100,7 +1100,7 @@ pub fn column_clear(found: &Found, size: [f32;2], mirror: &Mirror, eye: &Matrix3
     let inverse = undone(eye);
     // The opaque parts beside and under the camera: not the scanning corners (round the picture by design, transparent but for their strokes off it) nor the page,
     // which stands on the top edge in a plane of its own.
-    let opaque = [super::zones::Zone::CameraPeople, super::zones::Zone::CameraWorld, super::zones::Zone::CameraRecord, super::zones::Zone::CameraQr, super::zones::Zone::CameraCaption, super::zones::Zone::CameraAct];
+    let opaque = [super::zones::Zone::CameraPeople, super::zones::Zone::CameraWorld, super::zones::Zone::CameraRecord, super::zones::Zone::CameraQr, super::zones::Zone::CameraTranslate, super::zones::Zone::CameraCaption, super::zones::Zone::CameraAct];
     let mut places: Vec<_> = opaque.into_iter().map(super::zones::in_units).collect();
     if side == Side::Right { for placed in &mut places { *placed=placed.mirrored(); } }
     super::vr::camera_column_out(&mut places,clearance,side==Side::Right);

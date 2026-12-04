@@ -931,6 +931,10 @@ fn near(zone: Zone, sheet_up: bool) -> f32 {
 /// Overlays' order: over N4N0's menu, under the lasers.
 const SORT_ORDER: u32 = 15;
 
+/// VRChat's camera panel as last laid here (its middle, +Z facing the eyes, standing space), its size in metres, and when: the Translate
+/// control by VRChat's camera reads what its viewfinder shows and lays the translations on it (`overlay::translate`, batch 1130 M round 10).
+pub static CAMERA_PANEL: std::sync::Mutex<Option<(Instant, [[f32; 4]; 3], [f32; 2])>> = std::sync::Mutex::new(None);
+
 /// A plane the panels sit on, its +Z facing the eyes, and what one unit is there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plane {
@@ -1008,7 +1012,7 @@ pub fn camera_column_out(places: &mut [Placed], clearance: f32, right: bool) {
     // On the right, VRChat's arrow beyond its row of buttons reaches past its picture (Request 18): the column stands clear of it too.
     let arrow = if right { (zones::VRCHAT_CAMERA_ROW[1] - zones::CAMERA_HALF[0] - zones::CAMERA_GAP + 8.0).max(0.0) } else { 0.0 };
     let out = ((clearance + 10.0 - zones::CAMERA_GAP).max(0.0) + arrow) * if right { 1.0 } else { -1.0 };
-    for placed in places.iter_mut().filter(|p| matches!(p.zone, Zone::CameraTimer | Zone::CameraPeople | Zone::CameraWorld | Zone::CameraRecord | Zone::CameraQr | Zone::CameraCaption | Zone::CameraAct | Zone::CameraShare)) {
+    for placed in places.iter_mut().filter(|p| matches!(p.zone, Zone::CameraTimer | Zone::CameraPeople | Zone::CameraWorld | Zone::CameraRecord | Zone::CameraQr | Zone::CameraTranslate | Zone::CameraCaption | Zone::CameraAct | Zone::CameraShare)) {
         placed.rect = placed.rect.translate(egui::vec2(out, 0.0));
     }
 }
@@ -1137,6 +1141,8 @@ pub struct Turn {
     pub(in crate::overlay) worlds: Vec<super::super::worlds::Relayed>,
     /// The menus up now: what a capture must not show over. None with no menu.
     pub(in crate::overlay) menus_up: Vec<super::super::worlds::stereo::MenuBox>,
+    /// Those are only VRChat's camera and our tools round it: translating what the camera shows goes on then (batch 1130 M round 10).
+    pub camera_only: bool,
     /// Where the sheet has a place for a capture standing small: the middle of its hole, its Z towards who looks, and how far it can reach there.
     pub(in crate::overlay) small_place: Option<(Matrix34, f32)>,
     /// That hole as the backdrop behind the capture needs it: its size, and the sheet's opaque picture around it (worlds/opening.rs).
@@ -1775,6 +1781,7 @@ impl OrbitVr {
         }
         placed.map(|(frame, unit)| {
             self.camera_follow.record_submission(frame,unit,Instant::now());
+            *orbiters_core::locks::Locked::locked(&CAMERA_PANEL) = Some((Instant::now(), frame.m, [unit * camera_track::PANEL_SIZE[0], unit * camera_track::PANEL_SIZE[1]]));
             Plane { frame, unit }
         })
     }
@@ -3220,6 +3227,7 @@ impl OrbitVr {
             };
             turn.menus_up.push(super::super::worlds::stereo::MenuBox { place: plane.frame, width: width * plane.unit, height: height * plane.unit });
         }
+        turn.camera_only = menu == Some(Around::Camera) && self.panels.all().all(|p| !p.shown || Zone::CAMERA.contains(&p.zone));
         turn.small_place = self.panels.small_place_on_sheet().and_then(|hole| small_place_in(&turn_zones, &quads, &placing, hole));
         // Our layer between the capture and VRChat's menu (G1): drawn behind the capture in its own pictures, through the hole and under the sheet round it.
         turn.small_opening = turn.small_place.zip(self.panels.small_place_on_sheet()).and_then(|((at, radius), hole)| {

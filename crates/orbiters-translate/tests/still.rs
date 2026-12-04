@@ -6,6 +6,7 @@
 use orbiters_translate::core::{Activity, Core, Reader};
 use orbiters_translate::geometry::{self, compose, dot, norm, rotation, scale, sub, EyeView, Mirror, M34, V3};
 use orbiters_translate::ocr::TextBox;
+use orbiters_translate::pane::{self, Pane};
 use orbiters_translate::picture::{draw_text, plain_room, render_eye, Picture, Sign, Text};
 use orbiters_translate::pipeline::{self, Look, Shown};
 use orbiters_translate::place::{self, Pair, FALLBACK_DISTANCE};
@@ -670,4 +671,89 @@ fn memory_of_the_reader_and_the_built_in_translator() {
         k += 1;
     }
     println!("eyes {size:?}, arena {arena}: {before:.0} MB before, {loaded:.0} MB loaded, {most:.0} MB at most over {k} looks, {:.0} MB at the end", working_set_mb());
+}
+
+// Batch 1130 M round 10: what translation reads and shows through a pane (`orbiters_translate::pane`).
+
+/// Two signs side by side 3 m ahead, the right one with words of its own, 2.2 m apart.
+fn two_signs() -> (Sign, Sign) {
+    let left = sign(3.0, 0.0, 0.0);
+    let mut right = Sign { picture: draw_text(900, 600, [235, 228, 210], &[Text { text: "Second sign here".into(), at: [40.0, 250.0], size: LINE_SIZE, colour: [20, 20, 20] }]), ..sign(3.0, 0.0, 0.0) };
+    right.pose[0][3] += 2.2;
+    (left, right)
+}
+
+/// The hand-held frame at arm's length (45 cm from the left eye), aimed at `target`: a controller held so, and the frame
+/// ahead of it as `pane::frame_in_hand` puts it.
+fn frame_aimed_at(eye: V3, target: V3) -> Pane {
+    let z = geometry::normalized(sub(eye, target));
+    let x = geometry::normalized(geometry::cross([0.0, 1.0, 0.0], z));
+    let y = geometry::cross(z, x);
+    let middle = geometry::add(eye, scale(z, -0.45));
+    let o = pane::FRAME_IN_HAND;
+    let hand = sub(sub(sub(middle, scale(x, o[0])), scale(y, o[1])), scale(z, o[2]));
+    pane::frame_in_hand(&geometry::from_axes(x, y, z, hand))
+}
+
+#[test]
+fn a_frame_aimed_at_one_sign_reads_it_and_not_the_one_beside() {
+    let views = views(&head_at(0.0, 0.0));
+    let (left, right) = two_signs();
+    let eye = geometry::origin(&views[0].eye);
+    let frame = frame_aimed_at(eye, line_centre(&left, 2));
+    let area = frame.read_area(&views[0]).expect("the frame is in view");
+    let inside = |p: [f32; 2]| p[0] >= area[0] as f32 && p[1] >= area[1] as f32 && p[0] <= (area[0] + area[2]) as f32 && p[1] <= (area[1] + area[3]) as f32;
+    for i in 1..4 {
+        assert!(inside(views[0].project(line_centre(&left, i)).unwrap()), "line {i} of the sign aimed at is read: {area:?}");
+        assert!(frame.sees(eye, line_centre(&left, i), 0.02), "and its translation shows");
+    }
+    for p in [[450.0, 280.0], [40.0, 280.0], [860.0, 280.0]] {
+        let at = right.at(p);
+        assert!(views[0].project(at).is_none_or(|q| !inside(q)), "the sign beside is not read");
+        assert!(!frame.sees(eye, at, 0.02), "nor shown");
+    }
+    // A small part of the eye: about a tenth of what a look reads without a frame (the middle 70 %).
+    let whole_look = 1134.0 * 1260.0;
+    assert!((area[2] * area[3]) as f32 <= whole_look / 6.0, "{area:?}");
+}
+
+#[test]
+#[ignore]
+fn through_the_frame_only_the_sign_aimed_at_is_read() {
+    let mut engine = engine();
+    let views = views(&head_at(0.0, 0.0));
+    let (left, right) = two_signs();
+    let pictures = render(&views, &[left.clone(), right.clone()]);
+    let frame = frame_aimed_at(geometry::origin(&views[0].eye), line_centre(&left, 2));
+    let area = frame.read_area(&views[0]).unwrap();
+    let look = Look { pair: pair(&pictures, views), area, shown: &[], zoom: None };
+    let (lines, timings) = engine.read(&look).unwrap();
+    println!("through the frame {area:?}: {:?} {timings:?}", lines.iter().map(|l| (&l.text, l.confidence)).collect::<Vec<_>>());
+    assert!(lines.iter().any(|l| l.text.replace(' ', "") == LINES[2].replace(' ', "")), "the line aimed at is read");
+    assert!(!lines.iter().any(|l| l.text.contains("Second")), "the sign beside is not");
+}
+
+/// VRChat's camera panel 50 cm before the eyes, 30 cm wide, its picture showing a sign: what it shows is read, and placed on
+/// the panel itself (both eyes see it there), where its translation shows through it.
+#[test]
+#[ignore]
+fn what_vrchat_s_camera_shows_is_read_and_laid_on_it() {
+    let mut engine = engine();
+    let head = head_at(0.0, 0.0);
+    let views = views(&head);
+    let panel = Sign { width: 0.30, pose: rotation([1.0, 0.0, 0.0], (-15f32).to_radians(), [0.0, 1.45, -0.5]), picture: sign_picture() };
+    let pane = Pane { pose: panel.pose, size: [panel.width, panel.height()] };
+    let pictures = render(&views, std::slice::from_ref(&panel));
+    let area = pane.read_area(&views[0]).expect("the panel is in view");
+    let look = Look { pair: pair(&pictures, views), area, shown: &[], zoom: None };
+    let (lines, timings) = engine.read(&look).unwrap();
+    println!("on the camera {area:?}: {:?} {timings:?}", lines.iter().map(|l| (&l.text, l.confidence)).collect::<Vec<_>>());
+    assert!(lines.len() >= 3, "most lines of the viewfinder are read");
+    let eye = geometry::origin(&views[0].eye);
+    for s in pipeline::sightings(&look, &lines) {
+        let at = s.placed.centre();
+        let off = dot(sub(at, geometry::origin(&panel.pose)), geometry::axis(&panel.pose, 2)).abs();
+        assert!(off < 0.03, "{} lies on the panel: {off:.3} m off it", s.text);
+        assert!(pane.sees(eye, at, 0.02), "{} shows through it", s.text);
+    }
 }

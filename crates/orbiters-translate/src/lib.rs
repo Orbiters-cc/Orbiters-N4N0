@@ -26,6 +26,7 @@ pub mod models;
 pub mod motion;
 pub mod ocr;
 pub mod paint;
+pub mod pane;
 pub mod picture;
 pub mod pipeline;
 pub mod place;

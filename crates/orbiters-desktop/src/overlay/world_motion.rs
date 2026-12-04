@@ -26,6 +26,9 @@ use std::time::{Duration, Instant};
 pub struct Turn<'a> {
     /// A 3D capture shows that follows the world.
     pub following: bool,
+    /// Live translation reads the headset's view: its translations follow the world too, so N4N0's world anchor is held for
+    /// them as for a capture (batch 1130 M round 11: it was held only for a capture, and translation alone never had it).
+    pub translating: bool,
     /// The head in the standing space, when tracked.
     pub head: Option<M34>,
     /// Both hands' sticks (x right, y forward), a stick taken from VRChat at rest; and which hand walks in VRChat.
@@ -48,6 +51,12 @@ fn record_to() -> Option<PathBuf> {
     std::env::var_os("ORBITERS_VR_SANDBOX_ROOT")?;
     let logs = PathBuf::from(std::env::var_os("ORBITERS_SANDBOX_LOGS")?);
     logs.join("world-motion.on").is_file().then(|| logs.join("world-motion.jsonl"))
+}
+
+/// Whether the service is asked for VRChat's values and N4N0's world anchor is held: while a capture follows the world, while live
+/// translation reads the headset's view, and while a development build records.
+fn anchor_wanted(following: bool, translating: bool, recording: bool) -> bool {
+    following || translating || recording
 }
 
 struct Recorder {
@@ -115,7 +124,7 @@ impl WorldMotion {
 
     /// One turn: how the world moved through the play space since the last (tracking space), while a capture follows it.
     pub fn turn(&mut self, backend: &Ctl, turn: Turn) -> Option<M34> {
-        let wanted = turn.following || self.recorder.is_some();
+        let wanted = anchor_wanted(turn.following, turn.translating, self.recorder.is_some());
         if self.told != Some(wanted) {
             backend.world_motion(wanted);
             self.told = Some(wanted);
@@ -154,5 +163,17 @@ impl WorldMotion {
         }
         let moved = self.motion.step(&input);
         (turn.following && moved != IDENTITY).then_some(moved)
+    }
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    /// Batch 1130 M round 11: the owner translated in his headset with an avatar carrying both anchors, and they were never held:
+    /// only a capture following the world asked for them, so translation ran on the sticks alone. Translation alone holds them now.
+    #[test]
+    fn translation_alone_holds_the_world_anchor() {
+        assert!(super::anchor_wanted(false, true, false));
+        assert!(super::anchor_wanted(true, false, false));
+        assert!(!super::anchor_wanted(false, false, false), "nothing that follows the world: the avatar's anchor follows the head");
     }
 }

@@ -21,7 +21,7 @@ fn vrpath_for_user() -> Option<PathBuf> {
         panic!("tests never look for the real SteamVR's files");
     }
     #[cfg(not(test))]
-    Some(dirs::data_local_dir()?.join("openvr").join("openvrpaths.vrpath"))
+    Some(orbiters_home::data_local_dir()?.join("openvr").join("openvrpaths.vrpath"))
 }
 
 /// The real `steamvr.vrsettings`.

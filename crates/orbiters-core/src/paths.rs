@@ -87,14 +87,14 @@ pub fn others_folders_in_roots() -> Option<&'static Roots> {
 pub fn pictures_dir() -> Option<PathBuf> {
     match others_folders_in_roots() {
         Some(r) => Some(r.documents.join("Pictures")),
-        None => dirs::picture_dir(),
+        None => orbiters_home::picture_dir(),
     }
 }
 
 /// A folder for when the system names none: never a relative path, which would land wherever the app was started
 /// from (System32 for a program started at sign-in).
 fn fallback_dir() -> PathBuf {
-    dirs::home_dir().unwrap_or_else(std::env::temp_dir)
+    orbiters_home::home_dir().unwrap_or_else(std::env::temp_dir)
 }
 
 /// `Documents/Orbiters`.
@@ -109,7 +109,7 @@ fn documents_root_in(roots: Option<&Roots>) -> PathBuf {
         // Windows, below), and the app would ask for permission before it could show anything.
         // (Nor in Linux's, which Nextcloud and others sync.)
         None if cfg!(any(target_os = "macos", target_os = "linux")) => fallback_dir().join("Orbiters"),
-        None => dirs::document_dir().unwrap_or_else(fallback_dir).join("Orbiters"),
+        None => orbiters_home::document_dir().unwrap_or_else(fallback_dir).join("Orbiters"),
     }
 }
 
@@ -132,7 +132,7 @@ pub fn default_sessions_dir() -> PathBuf {
     if cfg!(any(target_os = "macos", target_os = "linux")) {
         return documents_root().join("Sessions");
     }
-    match (dirs::document_dir(), dirs::home_dir()) {
+    match (orbiters_home::document_dir(), orbiters_home::home_dir()) {
         (Some(documents), Some(home)) if synced_by_onedrive(&documents) && !synced_by_onedrive(&home) => home.join("Orbiters").join("Sessions"),
         _ => documents_root().join("Sessions"),
     }
@@ -151,7 +151,7 @@ fn config_dir_in(roots: Option<&Roots>) -> PathBuf {
     if let Some(r) = roots {
         return r.config.clone();
     }
-    let base = dirs::config_dir().unwrap_or_else(fallback_dir);
+    let base = orbiters_home::config_dir().unwrap_or_else(fallback_dir);
     if cfg!(windows) {
         base.join("Orbiters").join("Desktop")
     } else {
@@ -171,7 +171,7 @@ pub fn mixer_inbox_dir() -> PathBuf {
 pub fn shared_with_unity_root() -> PathBuf {
     #[cfg(target_os = "macos")]
     if roots().is_none() {
-        let data = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| dirs::home_dir().map(|home| home.join(".local").join("share")));
+        let data = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| orbiters_home::home_dir().map(|home| home.join(".local").join("share")));
         if let Some(data) = data {
             return data.join("Orbiters");
         }
@@ -188,7 +188,7 @@ pub fn local_data_root() -> PathBuf {
 fn local_data_root_in(roots: Option<&Roots>) -> PathBuf {
     match roots {
         Some(r) => r.local_data.clone(),
-        None => dirs::data_local_dir().unwrap_or_else(fallback_dir).join("Orbiters"),
+        None => orbiters_home::data_local_dir().unwrap_or_else(fallback_dir).join("Orbiters"),
     }
 }
 
@@ -202,7 +202,7 @@ fn cache_dir_in(roots: Option<&Roots>) -> PathBuf {
     match roots {
         Some(r) => r.cache.clone(),
         // `$XDG_CACHE_HOME/orbiters`: what a Linux desktop's cleaners may take.
-        None if cfg!(target_os = "linux") => dirs::cache_dir().unwrap_or_else(|| fallback_dir().join(".cache")).join("orbiters"),
+        None if cfg!(target_os = "linux") => orbiters_home::cache_dir().unwrap_or_else(|| fallback_dir().join(".cache")).join("orbiters"),
         None => local_data_root_in(None).join("Desktop").join("cache"),
     }
 }
@@ -260,6 +260,9 @@ pub fn logs_dir() -> PathBuf {
 /// read once.
 #[cfg(windows)]
 fn local_low() -> Option<PathBuf> {
+    if let Some(stand_in) = orbiters_home::local_low_stand_in() {
+        return Some(stand_in);
+    }
     use std::os::windows::ffi::OsStringExt;
     use std::sync::OnceLock;
     #[repr(C)]
@@ -296,7 +299,7 @@ fn local_low() -> Option<PathBuf> {
             }
         })
         .clone()
-        .or_else(|| dirs::home_dir().map(|home| home.join("AppData").join("LocalLow")))
+        .or_else(|| orbiters_home::home_dir().map(|home| home.join("AppData").join("LocalLow")))
 }
 
 /// VRChat's log folder on this machine, when it exists.
@@ -312,7 +315,7 @@ pub fn vrchat_log_dir() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     candidates.extend(crate::proton::vrchat().map(|v| v.prefix.log_dir()));
     #[cfg(not(any(windows, target_os = "linux")))]
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = orbiters_home::home_dir() {
         // Steam Proton prefix (default library and Flatpak Steam).
         for steam in [".steam/steam", ".local/share/Steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"] {
             candidates.push(home.join(steam).join("steamapps/compatdata/438100/pfx/drive_c/users/steamuser/AppData/LocalLow/VRChat/VRChat"));
@@ -367,11 +370,11 @@ mod tests {
         let root = test_roots().config.parent().unwrap().to_path_buf();
         assert!(root.starts_with(std::env::temp_dir()), "{}", root.display());
         let real: Vec<PathBuf> = [
-            dirs::config_dir().map(|d| d.join("Orbiters")),
-            dirs::data_local_dir().map(|d| d.join("Orbiters")),
-            dirs::document_dir().map(|d| d.join("Orbiters")),
-            dirs::picture_dir(),
-            dirs::home_dir().map(|h| h.join("Orbiters")),
+            orbiters_home::config_dir().map(|d| d.join("Orbiters")),
+            orbiters_home::data_local_dir().map(|d| d.join("Orbiters")),
+            orbiters_home::document_dir().map(|d| d.join("Orbiters")),
+            orbiters_home::picture_dir(),
+            orbiters_home::home_dir().map(|h| h.join("Orbiters")),
         ]
         .into_iter()
         .flatten()

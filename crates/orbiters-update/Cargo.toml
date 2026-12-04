@@ -22,7 +22,7 @@ orbiters-i18n = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
-dirs = { workspace = true }
+orbiters-home = { workspace = true }
 semver = "1"
 sha2 = "0.10"
 base64 = { version = "0.22", optional = true }

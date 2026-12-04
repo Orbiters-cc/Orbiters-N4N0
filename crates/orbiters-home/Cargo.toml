@@ -1,0 +1,9 @@
+[package]
+name = "orbiters-home"
+description = "The person's own folders (home, roaming and local data, documents, pictures...), or a sandbox's stand-ins for them: the only crate that asks the system where they are."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+dirs = { workspace = true }

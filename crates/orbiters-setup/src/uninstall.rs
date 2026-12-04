@@ -108,17 +108,17 @@ impl Roots {
                 other_disks: Vec::new(),
             };
         }
-        let local = dirs::data_local_dir().unwrap_or_default();
+        let local = orbiters_home::data_local_dir().unwrap_or_default();
         let system = local.components().take(2).collect::<PathBuf>();
         Roots {
             local,
-            config: dirs::config_dir().unwrap_or_default(),
+            config: orbiters_home::config_dir().unwrap_or_default(),
             temp: std::env::temp_dir(),
             start_menu: crate::system::start_menu_folder(),
             desktop: crate::system::desktop_folder(),
-            documents: dirs::document_dir(),
-            pictures: dirs::picture_dir(),
-            home: dirs::home_dir(),
+            documents: orbiters_home::document_dir(),
+            pictures: orbiters_home::picture_dir(),
+            home: orbiters_home::home_dir(),
             other_disks: crate::system::fixed_disks().into_iter().filter(|d| !d.starts_with(&system)).collect(),
         }
     }

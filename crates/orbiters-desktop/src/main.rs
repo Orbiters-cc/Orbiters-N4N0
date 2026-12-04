@@ -105,6 +105,8 @@ mod layers;
 #[cfg(test)]
 mod quit_tests;
 #[cfg(test)]
+mod sandbox_reach;
+#[cfg(test)]
 mod unseen;
 #[cfg(test)]
 mod test_alloc;

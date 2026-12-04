@@ -150,7 +150,7 @@ pub fn inspect(project: &Path) -> Health {
 /// The cache folder of one disk: the local application-data folder's on the system disk, `Orbiters/UnityCache` at the
 /// top of any other.
 fn cache_root_of(disk: &Path) -> PathBuf {
-    let local = dirs::data_local_dir();
+    let local = orbiters_home::data_local_dir();
     local.filter(|p| p.starts_with(disk)).unwrap_or_else(|| disk.to_path_buf()).join("Orbiters/UnityCache")
 }
 
@@ -208,7 +208,7 @@ fn destinations(library: &Path) -> Vec<(PathBuf, u64)> {
     }
     // With no Library yet, the disk it would be made on.
     let own = disk_of(library).or_else(|| library.parent().and_then(disk_of)).map(|d| crate::discovery::key(&d));
-    let local = dirs::data_local_dir();
+    let local = orbiters_home::data_local_dir();
     let mut disks: Vec<(PathBuf, u64)> = crate::discovery::fixed_disks()
         .into_iter()
         .filter(|d| own.as_deref() != Some(crate::discovery::key(d).as_str()))

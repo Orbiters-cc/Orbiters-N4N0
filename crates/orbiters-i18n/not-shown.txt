@@ -152,3 +152,7 @@ crates/orbiters-setup/src/uninstall_tests.rs
 crates/orbiters-desktop/src/controller/vrchat_link_tests.rs
 # What the build writes into each program's file properties (batch 1203 trust).
 crates/build_resources.rs
+# The account folders and their sandbox stand-ins (folder and variable names, never shown).
+crates/orbiters-home
+# A test of where a sandbox reaches.
+crates/orbiters-desktop/src/sandbox_reach.rs

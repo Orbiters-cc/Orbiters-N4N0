@@ -29,6 +29,22 @@ const RUNTIME: &[&str] = &[
     "--repair-capture-pictures",
 ];
 
+/// A `--sandbox` process stands in for the whole account too (`orbiters_home`): the folders every crate asks
+/// `orbiters_home` for, the environment's own folder variables, and (Windows) its registry, a private hive in `account`.
+/// Every program it starts inherits it, a setup too (2026-12-04: a sandboxed service ran the person's ready update, a real
+/// setup, which wrote the person's installed-apps entry and shortcuts). Fails closed: no sandbox, no run.
+fn enter_account_sandbox(account: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(account)?;
+    std::env::set_var(orbiters_home::SANDBOX_VARIABLE, account);
+    for (name, folder) in orbiters_home::environment_stand_ins(account) {
+        std::fs::create_dir_all(&folder)?;
+        std::env::set_var(name, &folder);
+    }
+    #[cfg(windows)]
+    anyhow::ensure!(orbiters_update::enter_registry_sandbox()?, "the sandbox's registry could not be entered"); // i18n: not shown (a developer's command line)
+    Ok(())
+}
+
 /// Runs once in main. Holding the returned guard through dispatch also cleans up early errors and panics.
 pub fn prepare(args: &[String]) -> anyhow::Result<Option<Scratch>> {
     let mode = args.first().map_or("", String::as_str);
@@ -38,6 +54,8 @@ pub fn prepare(args: &[String]) -> anyhow::Result<Option<Scratch>> {
             "--sandbox is only for harness client processes and a sandboxed service"
         );
         let root = args.get(at + 1).ok_or_else(|| anyhow::anyhow!("--sandbox needs a directory"))?;
+        // The whole account first, before anything reads a folder or the registry (sandbox_reach.rs).
+        enter_account_sandbox(&std::path::absolute(Path::new(root))?.join("account"))?;
         crate::link_smoke::sandbox(Path::new(root))?;
         if ["--hidden", "--quit", "--show"].contains(&mode) {
             crate::children::set_sandboxed_service(Path::new(root).to_path_buf())?;
@@ -212,10 +230,10 @@ mod tests {
     fn a_test_never_resolves_the_persons_folders() {
         let root = orbiters_core::paths::test_roots().config.parent().unwrap().to_path_buf();
         let real: Vec<std::path::PathBuf> = [
-            dirs::config_dir().map(|d| d.join("Orbiters")),
-            dirs::data_local_dir().map(|d| d.join("Orbiters")),
-            dirs::document_dir().map(|d| d.join("Orbiters")),
-            dirs::picture_dir(),
+            orbiters_home::config_dir().map(|d| d.join("Orbiters")),
+            orbiters_home::data_local_dir().map(|d| d.join("Orbiters")),
+            orbiters_home::document_dir().map(|d| d.join("Orbiters")),
+            orbiters_home::picture_dir(),
         ]
         .into_iter()
         .flatten()

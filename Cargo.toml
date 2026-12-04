@@ -2,7 +2,7 @@
 resolver = "2"
 # vendor/: published crates with a change of ours (each says which in its ORBITERS.md), taken through [patch] below.
 exclude = ["vendor"]
-members = ["crates/orbiters-web", "crates/orbiters-qr", "crates/orbiters-projects", "crates/orbiters-booster", "crates/orbiters-core", "crates/orbiters-i18n", "crates/orbiters-spout", "crates/orbiters-capture", "crates/orbiters-ui", "crates/orbiters-desktop", "crates/orbiters-openvr", "crates/orbiters-reconstruct", "crates/orbiters-sound", "crates/orbiters-n4n0-core", "crates/orbiters-n4n0", "crates/orbiters-n4n0-mobile", "crates/orbiters-audio", "crates/orbiters-voice", "crates/orbiters-call", "crates/orbiters-update", "crates/orbiters-setup", "crates/orbiters-smooth", "crates/orbiters-smooth-driver", "crates/orbiters-translate", "crates/orbiters-version", "crates/orbiters-sync", "crates/orbiters-link", "crates/orbiters-pictures", "crates/orbiters-devices-peer", "xtask"]
+members = ["crates/orbiters-web", "crates/orbiters-qr", "crates/orbiters-projects", "crates/orbiters-booster", "crates/orbiters-core", "crates/orbiters-i18n", "crates/orbiters-spout", "crates/orbiters-capture", "crates/orbiters-ui", "crates/orbiters-desktop", "crates/orbiters-openvr", "crates/orbiters-reconstruct", "crates/orbiters-sound", "crates/orbiters-n4n0-core", "crates/orbiters-n4n0", "crates/orbiters-n4n0-mobile", "crates/orbiters-audio", "crates/orbiters-voice", "crates/orbiters-call", "crates/orbiters-update", "crates/orbiters-setup", "crates/orbiters-smooth", "crates/orbiters-smooth-driver", "crates/orbiters-translate", "crates/orbiters-version", "crates/orbiters-home", "crates/orbiters-sync", "crates/orbiters-link", "crates/orbiters-pictures", "crates/orbiters-devices-peer", "xtask"]
 
 [workspace.package]
 version = "0.3.12"
@@ -31,6 +31,7 @@ orbiters-reconstruct = { path = "crates/orbiters-reconstruct" }
 orbiters-smooth = { path = "crates/orbiters-smooth" }
 orbiters-translate = { path = "crates/orbiters-translate" }
 orbiters-version = { path = "crates/orbiters-version" }
+orbiters-home = { path = "crates/orbiters-home" }
 orbiters-sync = { path = "crates/orbiters-sync" }
 orbiters-link = { path = "crates/orbiters-link" }
 orbiters-pictures = { path = "crates/orbiters-pictures" }

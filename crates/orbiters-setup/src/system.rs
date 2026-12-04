@@ -20,16 +20,11 @@ use windows::Win32::System::Threading::{
 /// here on (`RegLoadAppKey`, no administrator rights, nothing of the person's registry opened, nor seen by any other
 /// program), as `HKEY_CURRENT_USER` (`RegOverridePredefKey`). Called first, before anything reads or writes it.
 pub fn enter_sandbox() -> anyhow::Result<()> {
-    use windows::Win32::System::Registry::{RegLoadAppKeyW, RegOverridePredefKey, KEY_ALL_ACCESS};
-    let Some(folder) = orbiters_update::setup_sandbox() else { return Ok(()) };
-    std::fs::create_dir_all(&folder)?;
-    let hive = folder.join("registry.hive");
-    let mut key = HKEY::default();
-    unsafe {
-        RegLoadAppKeyW(&HSTRING::from(hive.as_os_str()), &mut key, KEY_ALL_ACCESS.0, 0, None).ok()?;
-        RegOverridePredefKey(HKEY_CURRENT_USER, Some(key)).ok()?;
+    if orbiters_update::enter_registry_sandbox()? {
+        if let Some(folder) = orbiters_update::setup_sandbox() {
+            eprintln!("setup sandbox: {}", folder.display()); // i18n: not shown (a test's log line)
+        }
     }
-    eprintln!("setup sandbox: {}", folder.display()); // i18n: not shown (a test's log line)
     Ok(())
 }
 

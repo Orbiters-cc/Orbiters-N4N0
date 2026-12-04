@@ -1493,6 +1493,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::QmStrip => strip(w, h, facts),
         Zone::SheetHint => Vec::new(),
         Zone::SheetPeek => vec![Item { action: Action::Peek, rect: whole, look: Look::PeekWord }],
+        Zone::SheetCorner => corner_float_items(facts, w, h),
         Zone::SheetBack => {
             // In a headset the head's buttons are of the size of the sheet's own (round 14's judges: tabs much smaller than the buttons under them, for a laser).
             let head = head(facts, w);
@@ -1534,6 +1535,11 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
 
 /// All tools' corner pills, laid from the head's end leftwards: Orbiters' memory last, VRChat's servers before it.
 pub fn corner_items(facts: &Facts, head: &Head) -> Vec<Item> {
+    // In a headset the status and usage pills float over the window ([`corner_place`]): the head keeps Quit everything as its power sign alone, and its room
+    // for what is pointed at (batch 1205).
+    if corner_floats(facts) {
+        return corner_laid(facts, head, true);
+    }
     // Round 8: VRChat's status, the usage pill and Quit everything all in the head when they fit; else Quit everything as its
     // power sign alone first (pointing at it says what it does), so that the status pill stays.
     let full = corner_laid(facts, head, false);
@@ -1569,13 +1575,66 @@ fn corner_laid(facts: &Facts, head: &Head, compact_quit: bool) -> Vec<Item> {
             lay(Action::QuitAll, Look::QuitPill, high);
         }
     }
+    if !corner_floats(facts) {
+        for (action, look, wide) in corner_pills(facts) {
+            lay(action, look, wide);
+        }
+    }
+    out
+}
+
+/// All tools' status and usage pills, with their widths, the last laid rightmost: VRChat's servers, then what Orbiters uses when it is measured.
+fn corner_pills(facts: &Facts) -> Vec<(Action, Look, f32)> {
+    let font = head_pill_font(facts);
+    let mut out = Vec::new();
     if facts.corner.cpu_percent.is_some() {
         // As wide as two-digit figures, whatever they are now: the head does not move as they change.
         let steady = usage_words(88.0, facts.corner.gpu_percent.map(|_| 88.0));
-        lay(Action::Footprint, Look::MemoryPill, (measure(&steady, &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
+        out.push((Action::Footprint, Look::MemoryPill, (measure(&steady, &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil()));
     }
-    lay(Action::ServiceStatus, Look::ServicePill, (measure(facts.corner.service.says(), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
+    out.push((Action::ServiceStatus, Look::ServicePill, (measure(facts.corner.service.says(), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil()));
     out
+}
+
+/// Whether All tools' status and usage pills float over its top edge ([`Zone::SheetCorner`]) rather than lie in its head: in a headset, where the head says what
+/// the laser points at and the pills hid it (Enzo, batch 1205). Around VRChat's window that is said in the band under the tabs, and above the page is VRChat's.
+pub fn corner_floats(facts: &Facts) -> bool {
+    !facts.desktop && facts.sheet == Some(Sheet::All)
+}
+
+/// How far over the window's top edge the floating pills lie, in its head's units.
+pub const CORNER_LIFT: f32 = 10.0;
+const CORNER_GAP: f32 = 6.0;
+
+/// Where All tools' floating pills lie on a sheet's head `head_width` wide, in its units from its top left: their row ends where the head's close does,
+/// [`CORNER_LIFT`] over its top edge, as high as its buttons. None where they do not float ([`corner_floats`]).
+pub fn corner_place(facts: &Facts, head_width: f32) -> Option<Rect> {
+    if !corner_floats(facts) {
+        return None;
+    }
+    let pills = corner_pills(facts);
+    let wide = pills.iter().map(|p| p.2).sum::<f32>() + CORNER_GAP * (pills.len().max(1) - 1) as f32;
+    let close = head(facts, head_width).close;
+    Some(Rect::from_min_max(pos2(close.right() - wide, -CORNER_LIFT - close.height()), pos2(close.right(), -CORNER_LIFT)))
+}
+
+/// The floating pills on their part `w` x `h`, laid from its right end: what Orbiters uses rightmost, VRChat's servers before it.
+pub fn corner_float_items(facts: &Facts, w: f32, h: f32) -> Vec<Item> {
+    let mut end = w;
+    let mut out = Vec::new();
+    for (action, look, wide) in corner_pills(facts) {
+        out.push(Item { action, rect: r(end - wide, 0.0, wide, h), look });
+        end -= wide + CORNER_GAP;
+    }
+    out
+}
+
+/// Where what the head says (a status, what is pointed at) must end on All tools: before what its corner keeps in the head.
+fn said_end(facts: &Facts, head: &Head) -> f32 {
+    if facts.sheet != Some(Sheet::All) {
+        return head.end;
+    }
+    corner_items(facts, head).iter().map(|i| i.rect.left() - 10.0).fold(head.end, f32::min)
 }
 
 /// What the usage pill says: Orbiters' processor share, and its graphics card's when it is known (else the processor alone).
@@ -3769,17 +3828,19 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
             }
             // Well clear of them, in a column of its own.
             let from = x + 12.0;
+            // Never under All tools' corner (batch 1205: the tile pointed at was said under its pills).
+            let end = said_end(facts, &head);
             // The head is where this sheet says what is going on: nothing lies over or under it.
             if let Some((first, second)) = status_now(facts) {
-                let room = head.end - from;
+                let room = end - from;
                 let big = look::font(14.5, weight::BOLD);
                 let small = look::font(12.5, weight::MEDIUM);
                 p.text(pos2(from, if second.is_empty() { 22.0 } else { 13.0 }), Align2::LEFT_CENTER, fit(p, &first, &big, room), big, look::accent());
                 p.text(pos2(from, 31.0), Align2::LEFT_CENTER, fit(p, &second, &small, room), small, look::label());
             // What is pointed at is said in one place: where the band under the tabs is up, there.
-            } else if let Some((first, second)) = facts.pointed.filter(|_| !facts.hint_band && head.end - from >= 80.0 && matches!(facts.sheet, Some(Sheet::All | Sheet::Pictures))).and_then(|a| caption(a, facts)) {
+            } else if let Some((first, second)) = facts.pointed.filter(|_| !facts.hint_band && end - from >= 80.0 && matches!(facts.sheet, Some(Sheet::All | Sheet::Pictures))).and_then(|a| caption(a, facts)) {
                 // What a small tile does, which it does not say itself.
-                let room = head.end - from;
+                let room = end - from;
                 let big = look::font(14.5, weight::BOLD);
                 let small = look::font(12.5, weight::MEDIUM);
                 p.text(pos2(from, 13.0), Align2::LEFT_CENTER, fit(p, &first, &big, room), big, look::label());
@@ -7425,14 +7486,18 @@ mod tests {
                 if item.action == Action::Idle {
                     continue;
                 }
-                // At the smallest page size in Settings (batch 1202 round 3): the page's targets shrink with it, the rest do not.
-                let side = item.rect.width().min(item.rect.height()) * orbiters_core::settings::OrbitSettings::PAGE_SIZES_VR[0];
+                // At today's page size, the default (batch 1202 round 3: the page's targets scale with it, the rest do not). The person may
+                // choose smaller, down to 60 % (Enzo, batch 1205): that is checked below.
+                let side = item.rect.width().min(item.rect.height());
                 if side < smallest.0 {
                     smallest = (side, format!("{:?}", item.look));
                 }
             }
             println!("{sheet:?}: smallest target {} px = {:.1} degrees ({})", smallest.0, degrees(smallest.0), smallest.1);
             assert!(degrees(smallest.0) >= 2.0, "{sheet:?}: {} {} px", smallest.1, smallest.0);
+            // At the smallest size the person can choose (60 %), still over a degree: small, but a steady laser's.
+            let least = smallest.0 * orbiters_core::settings::OrbitSettings::PAGE_SIZES_VR[0];
+            assert!(degrees(least) >= 1.2 * 0.99, "{sheet:?} at 60 %: {} {least} px = {:.2} degrees", smallest.1, degrees(least));
         }
     }
 
@@ -7925,6 +7990,81 @@ mod tests {
             walk(&clipped.shape, &mut out);
         }
         out
+    }
+
+    /// Enzo, batch 1205, in the headset: on All tools the tile pointed at was said in the head under "Servers working" and "CPU 0 % · GPU 0 %". There the two pills
+    /// float over the window's top edge, as wide as their words, ending where its close ends, clear of it; the head keeps Quit everything as its power sign and
+    /// gives the rest to what is pointed at, whose words lie whole before it, in every language and both looks, with a status up or not. On a screen, where that is
+    /// said in the band under the tabs, the pills stay in the head and nothing floats.
+    #[test]
+    fn all_tools_pills_float_over_the_window_and_leave_its_head_to_what_is_pointed_at() {
+        use orbiters_core::settings::MenuLook;
+        use orbiters_i18n::Language;
+        let mut failures = Vec::new();
+        for look in [MenuLook::Modern, MenuLook::Retro] {
+            set_style(&OrbitSettings { theme: look, ..Default::default() });
+            for language in Language::ALL {
+                orbiters_i18n::in_language(language, || {
+                    let back = crate::overlay::orbit::vr::sheet_place(Zone::SheetBack);
+                    let size = back.logical();
+                    for (pointed, cpu) in [(Action::Pictures, Some(3.0)), (Action::Page(Target::YouTube), None), (Action::PublicAvatars, Some(41.0))] {
+                        let at = |what: &str| format!("{look:?} {} {pointed:?} {what}", language.tag());
+                        let vr = Facts { desktop: false, sheet: Some(Sheet::All), sheet_title: "All tools".into(), pointed: Some(pointed), corner: Corner { cpu_percent: cpu, gpu_percent: cpu.map(|c| c * 2.0), ..Default::default() }, ..facts() };
+                        let head_items = items(Zone::SheetBack, size, &vr);
+                        if head_items.iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill)) {
+                            failures.push(at("a pill is still in the head"));
+                        }
+                        // Floating: over the top edge, ending at the close's right, its pills whole and apart inside it.
+                        let Some(place) = corner_place(&vr, size.x) else {
+                            failures.push(at("nothing floats"));
+                            continue;
+                        };
+                        let close = head(&vr, size.x).close;
+                        if place.bottom() > -CORNER_LIFT + 0.01 || (place.right() - close.right()).abs() > 0.01 || place.left() < 0.0 {
+                            failures.push(at(&format!("floats at {place:?}")));
+                        }
+                        let pills = corner_float_items(&vr, place.width(), place.height());
+                        let whole = Rect::from_min_size(pos2(0.0, 0.0), place.size());
+                        if pills.len() != 1 + usize::from(cpu.is_some()) || pills.iter().any(|p| !whole.expand(0.01).contains_rect(p.rect)) || pills.windows(2).any(|w| w[0].rect.intersects(w[1].rect)) {
+                            failures.push(at(&format!("its pills {:?} in {whole:?}", pills.iter().map(|p| p.rect).collect::<Vec<_>>())));
+                        }
+                        // The pointed tile's words lie before every button left in the head (Quit everything, the way to VRChat's menus, close).
+                        let caption = caption(pointed, &vr).expect("a tile says what it does");
+                        let texts = painted_texts(size, |p| paint(p, Zone::SheetBack, size, &vr, None, None));
+                        let buttons: Vec<Rect> = head_items.iter().filter(|i| i.look != Look::HeadBack).map(|i| i.rect).collect();
+                        // (The retro look letters its words in capitals.)
+                        let (name, what) = (caption.0.to_lowercase(), caption.1.to_lowercase());
+                        let said: Vec<&(String, Rect)> = texts
+                            .iter()
+                            .filter(|(t, _)| {
+                                let t = t.trim_end_matches('…').to_lowercase();
+                                !t.trim().is_empty() && (name.starts_with(&t) || what.starts_with(&t))
+                            })
+                            .collect();
+                        if said.is_empty() {
+                            failures.push(at("the pointed tile is not said in the head"));
+                        }
+                        for (t, r) in said {
+                            if let Some(b) = buttons.iter().find(|b| b.intersects(*r)) {
+                                failures.push(at(&format!("{t:?} at {r:?} under a button at {b:?}")));
+                            }
+                        }
+                    }
+                    // On a screen nothing floats; the pills stay in the head.
+                    let desk = Facts { desktop: true, sheet: Some(Sheet::All), sheet_title: "All tools".into(), corner: Corner { cpu_percent: Some(3.0), ..Default::default() }, ..facts() };
+                    if corner_place(&desk, 704.0).is_some() || !items(Zone::SheetBack, vec2(704.0, 445.5), &desk).iter().any(|i| i.look == Look::ServicePill) {
+                        failures.push(format!("{look:?} {} on a screen", language.tag()));
+                    }
+                    // Another page in a headset: none.
+                    let other = Facts { desktop: false, sheet: Some(Sheet::Pictures), sheet_title: "Pictures".into(), ..facts() };
+                    if corner_place(&other, size.x).is_some() {
+                        failures.push(format!("{look:?} {} Pictures has floating pills", language.tag()));
+                    }
+                });
+            }
+        }
+        set_style(&OrbitSettings::default());
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     /// Enzo, 2026-11-11 (F2, IMG1): in French the head's title began under its Back, Hide 3D ran out of its pill into Around you, Search YouTube out of both ends of its

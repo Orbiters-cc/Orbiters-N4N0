@@ -2442,8 +2442,11 @@ fn orbit_headset(ui: &mut egui::Ui, orbit: &mut orbiters_core::settings::OrbitSe
         *apply |= widgets::segmented(ui, "orbit-vr-size", &mut orbit.vr_size, &sizes, true);
     });
     widgets::separator(ui);
-    let pages = [SegOption::new(1.0f32, "100 %"), SegOption::new(1.15f32, "115 %"), SegOption::new(1.3f32, "130 %")]; // i18n: not shown (numbers)
-    widgets::field(ui, tr(registry::PAGE_SIZE_VR), Some(tr(registry::PAGE_SIZE_VR_WHY)), 300.0, |ui| {
+    // Every step the headset's own stepper has, from 60 % (batch 1205: it stopped at 100 %).
+    let words: Vec<String> = orbiters_core::settings::OrbitSettings::PAGE_SIZES_VR.iter().map(|s| format!("{:.0} %", s * 100.0)).collect(); // i18n: not shown (numbers)
+    let pages: Vec<SegOption<f32>> = orbiters_core::settings::OrbitSettings::PAGE_SIZES_VR.iter().zip(&words).map(|(s, w)| SegOption::new(*s, w.as_str())).collect();
+    let wide = widgets::segmented_width(ui, &pages, true).clamp(300.0, 420.0);
+    widgets::field(ui, tr(registry::PAGE_SIZE_VR), Some(tr(registry::PAGE_SIZE_VR_WHY)), wide, |ui| {
         *apply |= widgets::segmented(ui, "orbit-page-size-vr", &mut orbit.page_size_vr, &pages, true);
     });
     widgets::separator(ui);

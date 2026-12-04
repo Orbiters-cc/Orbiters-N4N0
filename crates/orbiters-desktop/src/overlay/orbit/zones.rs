@@ -161,6 +161,10 @@ impl Group {
 pub enum Zone {
     /// Over a corner, while a sheet is up: takes the sheet and all with it away for a moment, to reach VRChat's own menus, and brings them back as they were.
     SheetPeek,
+    /// In a headset, over All tools' top edge at its right end, with nothing around them: VRChat's servers' status and what Orbiters uses, out of its head,
+    /// which says what is pointed at (Enzo, batch 1205: "put the status and resources usage buttons floating above the window to remove the clipping").
+    /// Placed from the sheet's head as [`Zone::SheetPeek`] is ([`super::panels::corner_place`]), it goes wherever the sheet goes.
+    SheetCorner,
     /// Around VRChat's camera panel, in its plane: a column of tiles beside it on the side with room (two 3D pictures, Record, the QR code), what they have to say
     /// under it with a button when there is one to press, four corners round its picture while it looks for a code, and the page a code opened, over its top edge.
     CameraPeople,
@@ -402,6 +406,8 @@ impl Zone {
             // Under the tab row, where VRChat's own tooltip for what lies under the pointer appears.
             Zone::SheetHint => r(-300.0, 268.0, 300.0, 302.0),
             Zone::SheetPeek => r(362.0, -300.0, 512.0, -268.0),
+            // Its real place is the sheet's head's ([`super::panels::corner_place`]): this one is never used as it is.
+            Zone::SheetCorner => r(0.0, -290.0, 352.0, -248.0),
             // In the panel's own units (its picture 410 x 220, from its middle, y down; VRChat's row of buttons hangs under it from about x -165 to 150, y 113 to 158):
             // one column beside its left edge with a real gap, from the picture's top down to the foot of that row, mirrored on the right side ([`Placed::mirrored`]).
             // The pictures and Record together, the QR code apart, level with VRChat's own buttons.

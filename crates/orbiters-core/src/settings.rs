@@ -551,9 +551,10 @@ impl OrbitSettings {
     }
 
     pub const VR_SIZES: [f32; 3] = [0.8, 1.0, 1.25];
-    /// The page's sizes in a headset: today's (smaller would take Now playing's timeline under the 2 degrees a laser needs) to as large as stays
-    /// in view.
-    pub const PAGE_SIZES_VR: [f32; 3] = [1.0, 1.15, 1.3];
+    /// The page's sizes in a headset: from 60 % (Enzo, batch 1205: "I could get the scaling of the quick menu to go above 100% but not
+    /// under it. Make sure we can go down to 60%") to as large as stays in view. Under today's 100 % the smallest targets go under the
+    /// 2 degrees a laser is comfortable with (down to about 1.2 at 60 %): the person's choice, today's size is still the default.
+    pub const PAGE_SIZES_VR: [f32; 7] = [0.6, 0.7, 0.8, 0.9, 1.0, 1.15, 1.3];
     /// Around VRChat's window: no larger than today's, as the page stands between VRChat's Quick Menu's side tiles, which stay (an owner
     /// decision); smaller lets more of the game show.
     pub const PAGE_SIZES_DESKTOP: [f32; 3] = [0.8, 0.9, 1.0];
@@ -568,9 +569,12 @@ impl OrbitSettings {
     pub fn page_size_step(&self, desktop: bool, up: bool) -> f32 {
         let steps: &[f32] = if desktop { &Self::PAGE_SIZES_DESKTOP } else { &Self::PAGE_SIZES_VR };
         let now = self.page_size(desktop);
-        let at = steps.iter().position(|s| (s - now).abs() < 0.001).unwrap_or_else(|| steps.iter().position(|s| *s >= now).unwrap_or(steps.len() - 1));
-        let to = if up { (at + 1).min(steps.len() - 1) } else { at.saturating_sub(1) };
-        steps[to]
+        // The next step past the size now, either way (a size between two steps goes to the nearer one that way); at an end, that end.
+        if up {
+            steps.iter().copied().find(|s| *s > now + 0.001).unwrap_or(steps[steps.len() - 1])
+        } else {
+            steps.iter().rev().copied().find(|s| *s < now - 0.001).unwrap_or(steps[0])
+        }
     }
 
     /// What [`OrbitSettings::vr_wheel_hold_ms`] may be: shorter than the slowest tap, longer than the quickest hold.
@@ -1983,7 +1987,21 @@ mod page_size_tests {
         assert_eq!(o.page_size_step(true, false), OrbitSettings::PAGE_SIZES_DESKTOP[0]);
         o.page_size_vr = 1.0;
         assert_eq!(o.page_size_step(false, true), 1.15);
-        assert_eq!(o.page_size_step(false, false), 1.0, "today's is the smallest");
+        assert_eq!(o.page_size_step(false, false), 0.9, "smaller than today's (batch 1205)");
+        // Down to 60 % in a headset, step by step from today's, and kept there (batch 1205: it stopped at 100 %).
+        let mut steps = vec![o.page_size(false)];
+        while steps.len() < 10 {
+            o.page_size_vr = o.page_size_step(false, false);
+            steps.push(o.page_size(false));
+        }
+        assert_eq!(steps[..6], [1.0, 0.9, 0.8, 0.7, 0.6, 0.6]);
+        o.page_size_vr = 0.6;
+        assert_eq!(o.page_size(false), 0.6, "a saved 60 % is kept, not taken back to 100 %");
+        o.page_size_vr = 0.65;
+        assert_eq!(o.page_size(false), 0.65, "a size between the steps is kept as it is");
+        assert_eq!((o.page_size_step(false, false), o.page_size_step(false, true)), (0.6, 0.7));
+        o.page_size_vr = 0.2;
+        assert_eq!(o.page_size(false), 0.6, "never under 60 %");
         o.page_size_vr = f32::NAN;
         assert_eq!(o.page_size(false), 1.0);
         // An older file without them: today's size.

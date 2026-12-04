@@ -13,7 +13,7 @@ use orbiters_ui::{icons, widgets};
 
 pub const SHARE_TO: &str = mark("Share to …");
 pub const SHARE_PUBLICLY: &str = mark("Share publicly");
-pub const ASK_PUBLIC: &str = mark("Everyone on Orbiters will see it, and it cannot really be taken back.");
+pub const ASK_PUBLIC: &str = mark("Everyone on Orbiters can see it and download its files until you unshare it.");
 pub const YES_PUBLIC: &str = mark("Yes, share publicly");
 pub const CANCEL: &str = mark("Cancel");
 pub const MAKING: &str = mark("Making its 3D view…");
@@ -376,13 +376,14 @@ pub fn draw(p: &Painter, item: &Item, view: &ShareView, hovered: bool, pressed: 
         }
         Look::ShareQuestion => {
             let round = look::radius(14.0);
+            // A calm line beside the two buttons, small and quiet: what sharing publicly means, as on any social network (Enzo, batch 1205: no
+            // warning sign, no "cannot be taken back").
             p.rect_filled(rect, round, look::PANEL);
-            widgets::icon(p, pos2(rect.left() + 22.0, rect.center().y), icons::GLOBE, 18.0, theme::WARN);
             let words = tr(ASK_PUBLIC);
-            let font = look::font(12.5, weight::SEMIBOLD);
-            let galley = p.layout(words.to_string(), font, look::label(), rect.width() - 52.0);
-            let at = pos2(rect.left() + 40.0, rect.center().y - galley.size().y / 2.0);
-            p.galley(at, galley, look::label());
+            let font = look::font(11.0, weight::MEDIUM);
+            let galley = p.layout(words.to_string(), font, look::muted(), rect.width() - 28.0);
+            let at = pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0);
+            p.with_clip_rect(rect).galley(at, galley, look::muted());
         }
         Look::ShareCancel => {
             button_back(p, rect, hovered, pressed, false);

@@ -118,6 +118,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut gun_card = super::desk_notice::Card::<crate::controller::avatar_gun::Card>::default();
     // The card of a 3D picture just taken, with its shares, in the same corner while VRChat's camera does not show them (batch 1201 B round 2).
     let mut capture_card = super::desk_notice::Card::<crate::overlay::offer_card::OfferCard>::default();
+    // The picture whose card was up last turn: a card comes up only while its sharing is undecided (batch 1205, `offer_card::wanted`).
+    let mut capture_up: Option<u64> = None;
     let mut settling = crate::backend::Settling::default();
     loop {
         let turn = Instant::now();
@@ -408,10 +410,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             if gun_card.update(&backend, gun, &room, &input(gun_clicks), turn) {
                 clicks.play();
             }
-            let capture = crate::overlay::offer_card::wanted(&snap, crate::overlay::offer_card::desk_asking()).filter(|_| gun.is_none());
+            let capture = crate::overlay::offer_card::wanted(&snap, crate::overlay::offer_card::desk_asking(), capture_up).filter(|_| gun.is_none());
             if capture.is_none() {
                 crate::overlay::offer_card::desk_ask(None);
             }
+            capture_up = capture.as_ref().map(|c| c.offer.id);
             if capture_card.update(&backend, capture.as_ref(), &room, &input(capture_clicks), turn) {
                 clicks.play();
             }

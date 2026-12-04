@@ -757,7 +757,7 @@ pub fn clear_of_sheet_at(mut placed: Placed, sheet_up: bool, page: f32) -> Place
         let side = if placed.rect.center().x < 0.0 { -1.0 } else { 1.0 };
         let grown = if sheet_up { (page - 1.0).max(0.0) * 352.0 * VR_SHEET_SCALE } else { 0.0 };
         placed.rect = placed.rect.translate(egui::vec2(side * (if sheet_up { WING_OFF_A_SHEET } else { WING_OFF_ITS_PANEL } + grown), 0.0));
-    } else if matches!(placed.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek) {
+    } else if matches!(placed.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner) {
         placed.rect = placed.rect.translate(egui::vec2(0.0, -SHEET_OVER_THE_TABS));
     }
     placed
@@ -1925,7 +1925,7 @@ fn sheet_unshown_after(shown: bool, changed: [u32; 4], pending: &mut Option<[u32
 
 /// Whether a laser on `zone` may point at and press it: not the sheet while its picture is not shown.
 fn sheet_pressable(zone: Zone, sheet_unshown: bool) -> bool {
-    !(sheet_unshown && matches!(zone, Zone::SheetBack | Zone::Takeover | Zone::SheetPeek))
+    !(sheet_unshown && matches!(zone, Zone::SheetBack | Zone::Takeover | Zone::SheetPeek | Zone::SheetCorner))
 }
 
 /// Where the `i`-th part of this turn's snapshot goes, and its quad; `None` past the snapshot (never an index out of bounds).
@@ -2974,7 +2974,7 @@ impl OrbitVr {
             .panels
             .all()
             .map(|p| {
-                let sheet = matches!(p.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek);
+                let sheet = matches!(p.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
                 // The page a code opened, and its bar: stood up on the camera's top edge.
                 if matches!(p.zone, Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser) {
                     return (camera_top_plane(&plane).camera_quad_facing(&on_camera_top(p.placed), &head), p.placed);
@@ -3022,7 +3022,7 @@ impl OrbitVr {
             .all()
             .zip(&quads)
             .map(|(p, _)| {
-                let sheet = matches!(p.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek);
+                let sheet = matches!(p.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
                 // A sheet from the wheel stays in the room. What is being laid on VRChat's menu goes with the other hand.
                 if aligning || (sheet && from_wheel) {
                     return Placing::Room;

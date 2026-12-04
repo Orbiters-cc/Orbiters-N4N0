@@ -1664,9 +1664,14 @@ impl Panels {
             let at = panels::peek_place(&self.facts, back.logical().x);
             Placed { zone: Zone::SheetPeek, rect: egui::Rect::from_min_size(back.rect.min + at.min.to_vec2() * back.unit, at.size() * back.unit), center: back.center, unit: back.unit }
         });
+        // In a headset All tools' status and usage pills float over its top edge, out of its head (batch 1205): placed from the head, as the way back is.
+        let corner = back.and_then(|back| {
+            let at = panels::corner_place(&self.facts, back.logical().x)?;
+            Some(Placed { zone: Zone::SheetCorner, rect: egui::Rect::from_min_size(back.rect.min + at.min.to_vec2() * back.unit, at.size() * back.unit), center: back.center, unit: back.unit })
+        });
         // On the desktop VRChat lights what lies under the pointer, sheet or no sheet. Where the wing leaves the row under its tabs free.
         let band = self.hint_place.filter(|_| back.is_some() && around == Some(Around::QuickMenu) && self.facts.desktop && !places.iter().any(|p| p.zone == Zone::QmStrip));
-        let places: Vec<Placed> = places.into_iter().chain(back).chain(band).chain(peek).collect();
+        let places: Vec<Placed> = places.into_iter().chain(back).chain(band).chain(corner).chain(peek).collect();
         // The page itself first: the head and the band below are placed from where it goes.
         self.follow_page_place();
         // Moved or another size: the parts of a size stay as they are, those changed are made anew.
@@ -1930,7 +1935,7 @@ impl Panels {
         }
         self.facts.sheet = None;
         self.facts.sheet_title.clear();
-        let (stay, leave): (Vec<Panel>, Vec<Panel>) = std::mem::take(&mut self.list).into_iter().partition(|p| !matches!(p.zone, Zone::SheetBack | Zone::SheetHint));
+        let (stay, leave): (Vec<Panel>, Vec<Panel>) = std::mem::take(&mut self.list).into_iter().partition(|p| !matches!(p.zone, Zone::SheetBack | Zone::SheetHint | Zone::SheetCorner));
         self.list = stay;
         for panel in leave {
             self.rest(panel);
@@ -4875,7 +4880,8 @@ impl Panels {
     }
 
     /// Paints what changed and hands each new picture to `show`, with the part that changed. Nothing changed: nothing happens, at no cost.
-    fn native_paint_facts(&mut self, sheet: Sheet) -> Facts {
+    fn native_paint_facts(&mut self, sheet: Sheet, snap: &Snapshot) -> Facts {
+        let now = self.clock.unwrap_or_else(|| self.started.elapsed().as_secs_f64());
         let stage = &mut self.stage;
         let panel = self.takeover.as_mut().expect("a native page");
         let art = &self.art;
@@ -4947,6 +4953,10 @@ impl Panels {
                         facts.art = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture("art", image.clone(), TextureOptions::LINEAR)).id());
                     }
 
+        // The avatar gun's and Public Avatars' avatars in view: their pictures, kept on this computer or read through the service, as on a
+        // screen. Batch 1205 (Enzo: they "load instantly in the desktop window but slowly or not at all in the overlay"): this copy of the
+        // screen's facts had not their two blocks, and the headset's pages never asked for one picture (`flows::public_avatars_kept_pictures_*`).
+        avatar_pictures_into(&mut facts, sheet, &mut self.gun_pictures, &mut self.avatar_pictures, &self.backend, gun_chosen(snap), &stage.painter.ctx, &ctx, now);
         // Both native and shared pages use the stage's one texture context.
         if sheet == Sheet::All {
             if let Some(id) = stage.host.menu.world_video.as_ref().and_then(|v| orbiters_n4n0_core::videos::youtube_id(&v.url)) {
@@ -5118,7 +5128,7 @@ impl Panels {
             || self.list.iter().any(|p| p.zone == Zone::SheetBack && p.dirty)
             || match sheet { Sheet::Menu => self.stage.host.dirty || self.stage.host.menu.listening || self.stage.host.menu.popping().is_some(), Sheet::Worlds => self.stage.worlds.as_ref().is_some_and(|w| w.wants_paint()), _ => self.stage.remote_pictures.loading() };
         if !needs { return; }
-        let mut facts = match sheet { Sheet::Menu | Sheet::Worlds => self.facts.clone(), _ => self.native_paint_facts(sheet) };
+        let mut facts = match sheet { Sheet::Menu | Sheet::Worlds => self.facts.clone(), _ => self.native_paint_facts(sheet, snap) };
         let scene = match sheet {
             Sheet::Menu => {
                 let chosen = self.facts.orbit;
@@ -5392,42 +5402,8 @@ impl Panels {
                         let ctx = &ctx;
                         facts.art = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture("art", image.clone(), TextureOptions::LINEAR)).id());
                     }
-                    // The avatar gun's avatars in view, and the one loaded: their pictures, read through the service.
-                    if sheet == Sheet::AvatarGun {
-                        let pictures = self.gun_pictures.get_or_insert_with(|| crate::worlds::Pictures::with_backend(&ctx, Some(self.backend.clone())).within(super::PICTURES_HOLD));
-                        let gun = &mut facts.avatar_gun;
-                        if let Some(scope) = gun.scope.clone() {
-                            let picture = |id: &str, url: &str, pictures: &mut crate::worlds::Pictures| {
-                                (!url.is_empty()).then(|| pictures.get(&ctx, &crate::worlds::Picture::Avatar { scope: scope.clone(), avatar_id: id.to_string(), url: url.to_string() }).map(|t| t.id())).flatten()
-                            };
-                            for i in panels::avatar_gun_sheet::shown(gun, facts.gallery_scroll) {
-                                let (id, url) = (gun.tiles[i].id.clone(), gun.tiles[i].url.clone());
-                                gun.tiles[i].picture = picture(&id, &url, pictures);
-                            }
-                            if let (Some(loaded), Some(chosen)) = (gun.loaded.as_mut(), snap.settings.avatar_gun.loaded.as_ref()) {
-                                let shown = gun.tiles.iter().find(|t| t.loaded).map(|t| (t.id.clone(), t.url.clone())).unwrap_or_else(|| (chosen.id.clone(), chosen.thumbnail.clone()));
-                                loaded.1 = picture(&shown.0, &shown.1, pictures);
-                            }
-                        }
-                    }
-                    // Public Avatars' avatars in view, and the one picked: their VRChat pictures, read through the service.
-                    if sheet == Sheet::PublicAvatars {
-                        let pictures = self.avatar_pictures.get_or_insert_with(|| crate::worlds::Pictures::with_backend(&ctx, Some(self.backend.clone())).within(super::PICTURES_HOLD));
-                        let scroll = facts.gallery_scroll;
-                        let f = &mut facts.public_avatars;
-                        if let Some(scope) = f.scope.clone() {
-                            let mut picture = |id: &str, url: &str| (!url.is_empty()).then(|| pictures.get(&ctx, &crate::worlds::Picture::Avatar { scope: scope.clone(), avatar_id: id.to_string(), url: url.to_string() }).map(|t| t.id())).flatten();
-                            if !f.typing {
-                                for i in panels::public_avatars_sheet::shown(f, scroll) {
-                                    let (id, url) = (f.tiles[i].avatar.id.clone(), f.tiles[i].avatar.thumbnail.clone());
-                                    f.tiles[i].picture = picture(&id, &url);
-                                }
-                            }
-                            if let Some((a, _, pic)) = f.selected.as_mut() {
-                                *pic = picture(&a.id, &a.thumbnail);
-                            }
-                        }
-                    }
+                    // The avatar gun's and Public Avatars' avatars in view: their pictures (the headset's pages ask the same way, batch 1205).
+                    avatar_pictures_into(&mut facts, sheet, &mut self.gun_pictures, &mut self.avatar_pictures, &self.backend, gun_chosen(snap), &ctx, &crate::overlay::PaintTextures::of(&ctx), ctx.input(|i| i.time));
                     let (hover, pressed) = (panel.hover, panel.pressed);
                     // Results captured the current host data; later arrivals set this flag again.
                     if sheet == Sheet::Results { stage.host.dirty = false; }
@@ -7117,6 +7093,62 @@ mod review_gallery_follow {
 /// made textures of the part's own (`load`), kept in its `pictures` by whose and which version, the versions before let go. The rest show
 /// their initial meanwhile.
 #[allow(clippy::too_many_arguments)]
+/// The avatar the gun holds, as the settings say: its address and picture.
+fn gun_chosen(snap: &Snapshot) -> Option<(String, String)> {
+    snap.settings.avatar_gun.loaded.as_ref().map(|c| (c.id.clone(), c.thumbnail.clone()))
+}
+
+/// The avatar gun's avatars in view and the one loaded, or Public Avatars' in view and the one picked: their VRChat pictures into `facts`,
+/// kept on this computer (the folder the window keeps them in) or read through the service, by the page's own set of pictures, on a
+/// screen's page and a headset's alike. `textures` and `now` are the page's (egui's clock on a screen, the overlay's on the worker's pages).
+#[allow(clippy::too_many_arguments)]
+fn avatar_pictures_into(
+    facts: &mut Facts,
+    sheet: Sheet,
+    gun_pictures: &mut Option<crate::worlds::Pictures>,
+    avatar_pictures: &mut Option<crate::worlds::Pictures>,
+    backend: &Ctl,
+    // The avatar the gun holds as the settings say (its address and picture), for when its tile is not in view.
+    gun_chosen: Option<(String, String)>,
+    ctx: &egui::Context,
+    textures: &crate::overlay::PaintTextures,
+    now: f64,
+) {
+    let set = match sheet {
+        Sheet::AvatarGun => gun_pictures,
+        Sheet::PublicAvatars => avatar_pictures,
+        _ => return,
+    };
+    let pictures = set.get_or_insert_with(|| crate::worlds::Pictures::with_backend(ctx, Some(backend.clone())).within(super::PICTURES_HOLD));
+    let scroll = facts.gallery_scroll;
+    if sheet == Sheet::AvatarGun {
+        let gun = &mut facts.avatar_gun;
+        let Some(scope) = gun.scope.clone() else { return };
+        let mut picture = |id: &str, url: &str| (!url.is_empty()).then(|| pictures.get_at(textures, now, &crate::worlds::Picture::Avatar { scope: scope.clone(), avatar_id: id.to_string(), url: url.to_string() }).map(|t| t.id())).flatten();
+        for i in panels::avatar_gun_sheet::shown(gun, scroll) {
+            let (id, url) = (gun.tiles[i].id.clone(), gun.tiles[i].url.clone());
+            gun.tiles[i].picture = picture(&id, &url);
+        }
+        if let (Some(loaded), Some(chosen)) = (gun.loaded.as_mut(), gun_chosen) {
+            let shown = gun.tiles.iter().find(|t| t.loaded).map(|t| (t.id.clone(), t.url.clone())).unwrap_or(chosen);
+            loaded.1 = picture(&shown.0, &shown.1);
+        }
+        return;
+    }
+    let f = &mut facts.public_avatars;
+    let Some(scope) = f.scope.clone() else { return };
+    let mut picture = |id: &str, url: &str| (!url.is_empty()).then(|| pictures.get_at(textures, now, &crate::worlds::Picture::Avatar { scope: scope.clone(), avatar_id: id.to_string(), url: url.to_string() }).map(|t| t.id())).flatten();
+    if !f.typing {
+        for i in panels::public_avatars_sheet::shown(f, scroll) {
+            let (id, url) = (f.tiles[i].avatar.id.clone(), f.tiles[i].avatar.thumbnail.clone());
+            f.tiles[i].picture = picture(&id, &url);
+        }
+    }
+    if let Some((a, _, pic)) = f.selected.as_mut() {
+        *pic = picture(&a.id, &a.thumbnail);
+    }
+}
+
 fn social_faces(
     faces: &mut Option<faces::Faces>,
     backend: &Ctl,

@@ -258,6 +258,86 @@ fn two_let_goes_before_a_turn_are_two_actions() {
     assert_eq!(runs, 2, "{:?}", heard.said());
 }
 
+/// Enzo, batch 1205: Public Avatars' pictures showed at once in the window and slowly, or never, in the headset's menu. Pictures the window
+/// already keeps on this computer (its avatars' picture folder) are on the overlay's page within a few turns of its opening, the list's and
+/// the picked avatar's alike, whether the page is painted on the overlay's own thread (the desktop's) or by its page worker (the headset's),
+/// and it is measured: how many turns and how long until every tile in view has its picture.
+#[test]
+fn public_avatars_kept_pictures_show_in_the_headset_as_in_the_window() {
+    for worker in [true, false] {
+        let (turns, took) = public_avatars_pictures_shown(worker);
+        println!("public avatars, {}: every kept picture shown after {turns} turns, {took:?}", if worker { "page worker (headset)" } else { "on the overlay's thread (desktop)" });
+        assert!(turns <= 30, "{turns} turns of the overlay's loop for pictures kept on this computer (page worker {worker})");
+    }
+}
+
+/// Turns, and the time, until every Public Avatars tile in view and the picked avatar have their kept pictures on the painted page.
+fn public_avatars_pictures_shown(worker: bool) -> (usize, Duration) {
+    use crate::public_avatars::{Kind, Load, Section, Staged};
+    use crate::worlds::{Look as Slot, Picture};
+    let mut person = Person::new();
+    person.panels.stage.async_pages = worker;
+    let png = {
+        let img = image::RgbaImage::from_fn(256, 192, |x, y| image::Rgba([(x % 200) as u8, (y % 180) as u8, 90, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let mut avatars = crate::public_avatars::sample(&["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"], 500);
+    for a in &mut avatars {
+        a.thumbnail = format!("https://api.vrchat.cloud/api/1/image/file_{}/1/256", &a.id[5..]);
+        let file = crate::worlds::avatar_file_for_test(&a.id, &a.thumbnail);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, &png).unwrap();
+    }
+    let first = avatars[0].id.clone();
+    let featured = Section { kind: Kind::Featured, avatars, load: Load::Ready { more: false }, note: None };
+    person.panels.avatars.stand_in(Staged { featured: Some(featured), selected: Some((first, crate::public_avatars::Checked::Unknown)), ..Staged::default() });
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::All);
+    person.turns(2);
+    let began = Instant::now();
+    person.press(Action::PublicAvatars);
+    let mut turns = 0usize;
+    // The tiles in view and the picked one: whether the page was painted with their pictures (the worker's last page), or, painted on the
+    // overlay's thread, whether their pictures are textures the page drew.
+    let state = |p: &Person| -> (usize, usize, bool, String) {
+        let facts = super::panels::public_avatars_sheet::facts(&p.panels.avatars, &p.snap, false, p.panels.stage.host.menu.layout);
+        let shown = super::panels::public_avatars_sheet::shown(&facts, p.panels.facts.gallery_scroll);
+        let scope = facts.scope.clone().expect("a scope");
+        let slot = |id: &str, url: &str| p.panels.avatar_pictures.as_ref().map_or(Slot::NotAsked, |s| s.look(&Picture::Avatar { scope: scope.clone(), avatar_id: id.into(), url: url.into() }));
+        let ready = |id: &str, url: &str| matches!(slot(id, url), Slot::Ready(_));
+        let painted = p.panels.stage.cache.iter().rev().find(|f| f.sheet == Sheet::PublicAvatars).map(|f| f.facts.public_avatars.clone());
+        let (with, picked) = match (&painted, worker) {
+            (Some(f), true) => (shown.iter().filter(|i| f.tiles.get(**i).is_some_and(|t| t.picture.is_some())).count(), f.selected.as_ref().is_some_and(|s| s.2.is_some())),
+            (None, true) => (0, false),
+            (_, false) => (
+                shown.iter().filter(|i| facts.tiles.get(**i).is_some_and(|t| ready(&t.avatar.id, &t.avatar.thumbnail))).count(),
+                facts.selected.as_ref().is_some_and(|(a, _, _)| ready(&a.id, &a.thumbnail)),
+            ),
+        };
+        let slots: Vec<String> = shown.iter().filter_map(|i| facts.tiles.get(*i)).map(|t| match slot(&t.avatar.id, &t.avatar.thumbnail) { Slot::NotAsked => "-", Slot::Loading => "L", Slot::Ready(_) => "R", Slot::Missing => "M" }.to_string()).collect();
+        (shown.len(), with, picked, format!("slots {}, painted pages {:?}", slots.join(""), p.panels.stage.cache.iter().map(|f| f.sheet).collect::<Vec<_>>()))
+    };
+    loop {
+        let (shown, with, picked, how) = state(&person);
+        if shown > 0 && with == shown && picked {
+            break;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "page worker {worker}: after {turns} turns ({:?}): {with} of {shown} tiles with their pictures, the picked one's {picked}; open {:?}; {how}",
+            began.elapsed(),
+            person.panels.facts.sheet,
+        );
+        std::thread::sleep(Duration::from_millis(11));
+        person.turn();
+        turns += 1;
+    }
+    (turns, began.elapsed())
+}
+
 impl Person {
     fn new() -> Self {
         let alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());

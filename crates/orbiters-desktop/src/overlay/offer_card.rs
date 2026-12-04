@@ -91,11 +91,24 @@ pub fn camera_row_up(snap: &crate::state::Snapshot) -> bool {
     snap.settings.orbit.camera_tiles && snap.camera_open_said == Some(true)
 }
 
-/// The card wanted now, from what the service says: a picture just taken, not shown by the camera's row.
-pub fn wanted(snap: &crate::state::Snapshot, confirming: Option<u64>) -> Option<OfferCard> {
+/// Whether how the picture is shared was already decided: a share asked for (going, done, failed, waiting for its 3D view), with friends or publicly.
+pub fn decided(offer: &Offer) -> bool {
+    !matches!(offer.public, Step::Idle) || !matches!(offer.people, Step::Idle)
+}
+
+/// The card wanted now, from what the service says: a picture just taken, not shown by the camera's row. `up`: the picture whose card is
+/// up there now.
+///
+/// The card comes up only for a picture whose sharing is not decided yet (Enzo, batch 1205: shared from the camera's row, then the camera
+/// closed, "Its 3D view is next in line … Shares when ready" popped up in the world: "It's useless and annoying, please remove it"). A
+/// card already up stays while a share pressed on it goes, as before: that is the answer to its own press.
+pub fn wanted(snap: &crate::state::Snapshot, confirming: Option<u64>, up: Option<u64>) -> Option<OfferCard> {
     let offer = snap.explorer.offer.clone().filter(|o| o.fresh && o.until_ms > ex::now_ms())?;
     // Not over VRChat's camera row, and never during a load (batch 1201 B round 3: what is said in a world waits for the arrival).
     if camera_row_up(snap) || ex::loading(snap) {
+        return None;
+    }
+    if decided(&offer) && up != Some(offer.id) {
         return None;
     }
     let asks_first = !snap.settings.explorer.public_confirmed;
@@ -195,9 +208,11 @@ pub fn paint(p: &Painter, at: Pos2, s: f32, ground: f32, card: &OfferCard, hover
     // Its first line: where the picture stands, or the first time's question.
     let line_room = (CARD.x - CLOSE_W - PAD - 4.0) * s;
     if card.confirming {
-        let job = Txt::new(tr(ASK_PUBLIC), 12.0 * s).weight(weight::SEMIBOLD).color(theme::fg()).line_height(15.0 * s).job(line_room);
+        // A small, quiet line over the two buttons (Enzo, batch 1205: what sharing publicly means, said calmly).
+        let job = Txt::new(tr(ASK_PUBLIC), 11.0 * s).weight(weight::MEDIUM).color(theme::fg_2()).line_height(14.0 * s).job(line_room);
         let galley = p.layout_job(job);
-        p.with_clip_rect(Rect::from_min_size(u(PAD, 6.0), vec2(line_room, 34.0 * s))).galley(u(PAD, 6.0), galley, theme::fg());
+        let top = ((ROW_TOP - 4.0) * s - galley.size().y).max(0.0) / 2.0;
+        p.with_clip_rect(Rect::from_min_size(u(PAD, 4.0), vec2(line_room, 36.0 * s))).galley(at + vec2(PAD * s, top.max(4.0 * s)), galley, theme::fg_2());
     } else {
         let words = ex::stage_words(card.offer.stage);
         widgets::icon(p, u(PAD + 8.0, 22.0), icons::CUBE, 16.0 * s, theme::accent());
@@ -311,6 +326,44 @@ mod tests {
             asks_first,
             confirming,
         }
+    }
+
+    /// Enzo, batch 1205: a 3D picture shared from VRChat's camera (publicly, waiting for its 3D view), then the camera closed: "Its 3D view is
+    /// next in line … Shares when ready" popped up in the world, "useless and annoying". A picture whose sharing is decided brings no card
+    /// up, in a headset or on the desktop; one with nothing decided still gets its first offer; a card already up stays while the share
+    /// pressed on it goes (its own answer).
+    #[test]
+    fn no_card_comes_up_for_a_picture_whose_sharing_was_decided() {
+        let mut snap = crate::state::Snapshot::new(Default::default());
+        snap.settings.orbit.camera_tiles = true;
+        let offer = |public: Step, people: Step| Some(card(public, people, false, false).offer);
+        let done = |people: u32| crate::controller::explorer::Done { people, earned: None, nothing: None, after: None, reached: None };
+        // The camera open: its own row says it all, no card.
+        snap.camera_open_said = Some(true);
+        snap.explorer.offer = offer(Step::Idle, Step::Idle);
+        assert_eq!(wanted(&snap, None, None), None);
+        // The camera closed with nothing decided: the first offer comes up.
+        snap.camera_open_said = Some(false);
+        assert_eq!(wanted(&snap, None, None).map(|c| c.offer.id), Some(7), "the first offer for a picture with no decision");
+        // Decided beside the camera (each way a share can stand), then the camera closed: nothing pops up.
+        let waiting = Step::Busy { making: true, sent: None };
+        for (public, people) in [
+            (waiting.clone(), Step::Idle),
+            (Step::Idle, waiting.clone()),
+            (Step::Busy { making: false, sent: Some(0.4) }, Step::Idle),
+            (Step::Done(done(0)), Step::Idle),
+            (Step::Idle, Step::Done(done(2))),
+            (Step::Failed("offline".into()), Step::Idle),
+        ] {
+            snap.explorer.offer = offer(public.clone(), people.clone());
+            assert!(decided(snap.explorer.offer.as_ref().unwrap()));
+            assert_eq!(wanted(&snap, None, None), None, "{public:?} {people:?}: decided, no card after the camera");
+            // Pressed on the card itself, while it was up: it stays, saying how the share goes.
+            assert_eq!(wanted(&snap, None, Some(7)).map(|c| c.offer.public), Some(public), "the card that was up stays");
+        }
+        // A card up for another picture does not bring this one's.
+        snap.explorer.offer = offer(waiting, Step::Idle);
+        assert_eq!(wanted(&snap, None, Some(8)), None);
     }
 
     /// Batch 1201 B round 2: its two shares and its cross; Share publicly asks first the first time, its Yes shares; nothing shares

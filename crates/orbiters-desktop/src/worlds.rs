@@ -1220,6 +1220,12 @@ fn avatar_file(avatar_id: &str, url: &str) -> PathBuf {
     cache_dir().join("avatars").join(remote_file_name(avatar_id, url, false))
 }
 
+/// Where an avatar's picture is kept (tests: to put one there as the window would have).
+#[cfg(test)]
+pub(crate) fn avatar_file_for_test(avatar_id: &str, url: &str) -> PathBuf {
+    avatar_file(avatar_id, url)
+}
+
 fn kept_avatar(avatar_id: &str, url: &str) -> Option<ColorImage> {
     if !orbiters_contracts::avatar_gun::is_avatar_id(avatar_id) {
         return None;

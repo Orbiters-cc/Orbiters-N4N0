@@ -383,5 +383,9 @@
   "Press to turn it off.": "押すとオフになります。",
   "Keep Walk boost on next time": "次回も歩行ブーストをオンのままにする",
   "Off: Walk boost turns itself off each time SteamVR starts, so you never find it on by surprise.": "オフ：SteamVRを起動するたびに歩行ブーストは自動でオフになるので、知らないうちにオンになっていることはありません。",
-  "fast walk remember stay on session start": "速歩き 記憶 オンのまま 起動 セッション"
+  "fast walk remember stay on session start": "速歩き 記憶 オンのまま 起動 セッション",
+  "{count} translation on the camera": "カメラ上の翻訳 {count} 件",
+  "{count} translations on the camera": "カメラ上の翻訳 {count} 件",
+  "Translating what the camera shows": "カメラに映るものを翻訳中",
+  "translate what the camera shows\u0004Translate": "翻訳"
 }

@@ -100,6 +100,12 @@ pub struct TranslateStatus {
     /// The AI server's model in use, when it is too small to translate well.
     #[serde(default)]
     pub small_model: Option<String>,
+    /// How translations follow VRChat's world as the person moves (batch 1130 M round 11).
+    #[serde(default)]
+    pub world: WorldFollow,
+    /// A recording of how it follows runs: seconds left.
+    #[serde(default)]
+    pub recording_s: Option<u32>,
     /// Looks read since it was turned on, and the first line one found (a few words of it): the On button says "no text found
     /// yet" or that line (batch 1203).
     #[serde(default)]
@@ -114,6 +120,24 @@ pub struct TranslateStatus {
     /// let go, and after, so the page can show its memory going back to nothing.
     #[serde(default)]
     pub model: Option<TranslateModel>,
+}
+
+/// How live translation in VR follows VRChat's world (walking, turning and jumping with the sticks).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldFollow {
+    /// Not translating.
+    #[default]
+    Unknown,
+    /// The avatar was just asked to drop N4N0's world anchor; no reading came yet.
+    Waiting,
+    /// N4N0's anchor at the eyes (N4N0 1.0.26 on, Toolkit 0.5.10 on).
+    Eyes,
+    /// N4N0's first anchor, at the head bone (N4N0 1.0.25, Toolkit 0.5.6 to 0.5.9).
+    Head,
+    /// No reading came: the avatar has no N4N0 world anchor (or VRChat's OSC does not reach the app); the sticks and VRChat's
+    /// speeds alone say how the world moves.
+    NoAnchor,
 }
 
 /// The built-in translator's model in memory ([`TranslateStatus::model`]).
@@ -158,6 +182,8 @@ pub enum TranslateState {
     Waking,
     /// A menu or SteamVR's dashboard covers the view.
     Paused,
+    /// Translations show only through a pane (the hand-held frame, or VRChat's camera with its Translate tile on) and none is aimed: out of view, or not held still.
+    Aim { camera: bool },
     /// Orbiters is chosen, but its notice was not accepted yet.
     NeedsAgreement,
     /// An address is chosen, but none was typed.

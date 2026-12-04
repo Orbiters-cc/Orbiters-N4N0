@@ -3,7 +3,7 @@
 //! `overlay/orbit/panels/translate_sheet.rs`, which re-exports it, so the page no longer reaches into the overlay (layers).
 
 use crate::state::{ModelHeld, ProcessUsage, TranslateState, TranslateStatus};
-use orbiters_core::settings::TranslateProvider;
+use orbiters_core::settings::{TranslateProvider, TranslateShow};
 use orbiters_i18n::{mark, tr, tr_ctx};
 
 /// What the sheet draws.
@@ -15,11 +15,19 @@ pub struct TranslateFacts {
     pub target: String,
     pub keep_english: bool,
     pub agreed: bool,
+    /// Where translations show in a headset, and whether the Translate tile by VRChat's camera is on.
+    pub show: TranslateShow,
+    pub camera: bool,
     pub status: TranslateStatus,
     /// Orbiters' processes as the footprint measures them (`crate::footprint_view`; every second while the page shows):
     /// the model's memory line reads its process's row (batch 1203).
     pub usage: Vec<ProcessUsage>,
 }
+
+/// A file of that name in the app's logs folder asks the overlay for a recording of how translations follow the world (the
+/// Settings card's "Record two minutes" writes it; `overlay::translate` records and removes it). Here so the page does not
+/// reach into the overlay (layers).
+pub const RECORD_FLAG: &str = "translation-record.on";
 
 /// The languages one can translate into: the app's five, then others common around VRChat. Each in its own name.
 pub const TARGETS: [(&str, &str); 10] = [("en", "English"), ("fr", "Français"), ("ja", "日本語"), ("es", "Español"), ("pt-BR", "Português (Brasil)"), ("de", "Deutsch"), ("ko", "한국어"), ("zh-Hans", "简体中文"), ("ru", "Русский"), ("it", "Italiano")]; // i18n: not shown (languages in their own names)
@@ -129,6 +137,9 @@ pub fn on_button(f: &TranslateFacts) -> OnButton {
         }
         TranslateState::Waking => busy(tr("Waking the translator…").to_string(), tr("The AI app is loading its model: its first answer takes longer.").to_string()),
         TranslateState::Paused => on(mark("On: paused"), Some(tr("While a menu covers the view.").to_string())),
+        // Through a pane (batch 1130 M round 10): on, waiting for it to be aimed and held still.
+        TranslateState::Aim { camera: false } => on(mark("On: through the frame"), Some(tr("Aim the frame in your free hand at text and hold it still.").to_string())),
+        TranslateState::Aim { camera: true } => on(mark("On: by VRChat's camera"), Some(tr("Hold VRChat's camera still on the text: what its picture shows is translated on it.").to_string())),
         TranslateState::NeedsAgreement => problem(mark("Waiting for you"), tr("Agree below to translate with Orbiters, or choose This computer.").to_string()),
         TranslateState::NeedsAddress => problem(mark("No AI server address"), tr("Type it in Orbiters' Settings, Translation, or choose This computer.").to_string()),
         TranslateState::NoLocalTranslator => problem(mark("No translator on this computer"), tr("Start LM Studio or Ollama with a model, or choose Orbiters.").to_string()),
@@ -206,7 +217,8 @@ pub const RELEASED_MB: f32 = 32.0;
 
 /// The status in plain words: what it does now, or what it waits for.
 pub fn status_words(f: &TranslateFacts) -> String {
-    if !f.enabled {
+    // Off, but on by VRChat's camera while it is open: what it does there.
+    if !f.enabled && !(f.camera && f.status.state != TranslateState::Off) {
         return tr("Off. Turn it on to see signs and chat in your language.").to_string();
     }
     let s = &f.status;
@@ -231,6 +243,8 @@ pub fn status_words(f: &TranslateFacts) -> String {
         }
         TranslateState::Waking => tr("Waking the translator: the AI app is loading its model.").to_string(),
         TranslateState::Paused => tr("Paused while a menu is open.").to_string(),
+        TranslateState::Aim { camera: true } => tr("Hold VRChat's camera still on the text: what its picture shows is translated on it.").to_string(),
+        TranslateState::Aim { camera: false } => tr("Aim the frame in your free hand at text and hold it still.").to_string(),
         TranslateState::NeedsAgreement => tr("Orbiters translates once you agree below.").to_string(),
         TranslateState::NeedsAddress => tr("Type the AI server's address in Orbiters' Settings, Translation.").to_string(),
         TranslateState::NoLocalTranslator => tr("No AI app answers on this computer. Start LM Studio or Ollama with a model, or choose Orbiters.").to_string(),
@@ -239,6 +253,21 @@ pub fn status_words(f: &TranslateFacts) -> String {
         TranslateState::NoVrchat => tr("VRChat not found").to_string(),
         TranslateState::Problem { key, .. } => tr(key).to_string(),
     }
+}
+
+/// How translations follow VRChat's world as you move, and why they drift when they do (batch 1130 M round 11).
+pub fn world_words(f: &TranslateFacts) -> Option<&'static str> {
+    use crate::state::WorldFollow;
+    if !f.enabled {
+        return None;
+    }
+    Some(match f.status.world {
+        WorldFollow::Unknown => return None,
+        WorldFollow::Waiting => tr("World following: asking your avatar for N4N0's world anchor…"),
+        WorldFollow::Eyes => tr("World following: N4N0's eyes anchor on your avatar."),
+        WorldFollow::Head => tr("World following: N4N0's head anchor on your avatar. Upload it with a newer N4N0 for the eyes anchor."),
+        WorldFollow::NoAnchor => tr("World following: no N4N0 anchor on this avatar. Translations follow your sticks only, and drift as you move."),
+    })
 }
 
 /// Advice when the AI server's model is too small to translate signs well.

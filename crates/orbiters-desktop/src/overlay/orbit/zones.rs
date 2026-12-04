@@ -167,6 +167,9 @@ pub enum Zone {
     CameraWorld,
     CameraRecord,
     CameraQr,
+    /// Translate, in a headset: beside the QR code, out from the column (both read what the camera shows); the column has no room for a fifth tile
+    /// down VRChat's panel (batch 1130 M round 10).
+    CameraTranslate,
     CameraCaption,
     CameraAct,
     CameraScan,
@@ -264,7 +267,7 @@ impl Zone {
         [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingSocial, Zone::WingPlaying, Zone::QmCaption, Zone::QmStop, Zone::QmShare];
 
     /// The zones around a menu.
-    pub const CAMERA: [Zone; 15] = [
+    pub const CAMERA: [Zone; 16] = [
         Zone::CameraScan,
         Zone::CameraTimer,
         Zone::CameraCount,
@@ -273,6 +276,7 @@ impl Zone {
         Zone::CameraWorld,
         Zone::CameraRecord,
         Zone::CameraQr,
+        Zone::CameraTranslate,
         Zone::CameraCaption,
         Zone::CameraAct,
         Zone::CameraWebBar,
@@ -350,7 +354,7 @@ impl Zone {
     /// A part that shows only while it has something to do (a recording to stop, a code being looked for, a page opened, a button to offer): it joins the menu's
     /// parts and leaves them as that changes ([`super::Panels::set_open`]).
     pub fn only_while_needed(self) -> bool {
-        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::CameraAct | Zone::CameraScan | Zone::CameraTimer | Zone::CameraCount | Zone::CameraLineUp | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
+        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::CameraTranslate | Zone::CameraAct | Zone::CameraScan | Zone::CameraTimer | Zone::CameraCount | Zone::CameraLineUp | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
     }
 
     /// Its place in the menu's units from the menu's centre, y down: around the wheel in hundredths of its radius (a 1280 x 720 window's pixels, nearly), around the Quick
@@ -405,6 +409,7 @@ impl Zone {
             Zone::CameraWorld => camera_tile(1),
             Zone::CameraRecord => camera_tile(2),
             Zone::CameraQr => camera_tile(3),
+            Zone::CameraTranslate => camera_tile(3).translate(vec2(-CAMERA_TILE[0] - 6.0, 0.0)),
             // Under VRChat's row of buttons, from the column's outer edge: what the tiles have to say, and a button for it at its end.
             Zone::CameraCaption => r(CAMERA_COLUMN_OUT, CAMERA_UNDER[0], 64.0, CAMERA_UNDER[1]),
             Zone::CameraAct => r(72.0, CAMERA_UNDER[0], 296.0, CAMERA_UNDER[0] + 34.0),

@@ -2,9 +2,9 @@
 //! Translation sheet, plus what needs a keyboard there (an AI server's address, the model to ask).
 
 use super::{section, Cx};
-use crate::translate_words::{memory_line, on_button, orbiters_notice_both, small_model_advice, status_words, target_name, OnButton, OnTone, TranslateFacts, TARGETS};
+use crate::translate_words::{memory_line, on_button, orbiters_notice_both, small_model_advice, status_words, target_name, world_words, OnButton, OnTone, TranslateFacts, TARGETS};
 use egui::{vec2, Sense, Ui};
-use orbiters_core::settings::{Settings, TranslateProvider};
+use orbiters_core::settings::{Settings, TranslateProvider, TranslateShow};
 use orbiters_i18n::tr;
 use orbiters_ui::popup::{self, Item};
 use orbiters_ui::theme::{self, weight, Txt};
@@ -72,6 +72,8 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
             target: t.target.clone().unwrap_or_else(|| orbiters_i18n::language().tag().to_string()),
             keep_english: t.keep_english,
             agreed: t.orbiters_agreed,
+            show: t.show,
+            camera: t.camera,
             status: (*snap.translate).clone(),
             usage: (*snap.n4n0.resources).clone(),
         };
@@ -150,6 +152,13 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
         widgets::field(ui, tr("English"), Some(tr("VRChat's menus and most names are in English.")), 48.0, |ui| {
             changed |= widgets::toggle(ui, "translate-english", &mut t.keep_english);
         });
+        widgets::field(ui, tr("Where translations show"), Some(tr("Over all text in view, or only what a frame in your hand aims at")), 330.0, |ui| {
+            let options = [SegOption::new(TranslateShow::World, tr("In the world")), SegOption::new(TranslateShow::Hand, tr("Hand-held frame"))];
+            changed |= widgets::segmented(ui, "translate-show", &mut t.show, &options, true);
+        });
+        widgets::field(ui, tr("By VRChat's camera"), Some(tr("A Translate tile beside VRChat's camera: what its picture shows is translated on it.")), 48.0, |ui| {
+            changed |= widgets::toggle(ui, "translate-camera", &mut t.camera);
+        });
         widgets::separator(ui);
         let facts = facts_of(t);
         wrapped(ui, &status_words(&facts), 14.0, theme::fg(), true);
@@ -161,6 +170,23 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
         }
         if let Some(advice) = small_model_advice(&facts) {
             wrapped(ui, &advice, 13.0, theme::fg_2(), false);
+        }
+        if let Some(world) = world_words(&facts) {
+            wrapped(ui, world, 13.0, theme::fg_2(), false);
+        }
+        // Two minutes of how translations follow the world, recorded from the headset (batch 1130 M round 11): a file in the logs
+        // folder asks the overlay, which records while it translates and removes it at the end.
+        if t.enabled {
+            let flag = orbiters_core::paths::logs_dir().join(crate::translate_words::RECORD_FLAG);
+            match status.recording_s {
+                Some(left) => wrapped(ui, &orbiters_i18n::tr!("Recording how translations follow the world: {seconds} s left. Walk, turn and jump as usual.", seconds = left), 12.0, theme::fg(), false),
+                None if flag.is_file() => wrapped(ui, tr("The recording starts as soon as Translation runs in your headset."), 12.0, theme::fg_3(), false),
+                None => {
+                    if Button::new(tr("Record two minutes")).size(Size::Sm).id_salt("translate-record").show(ui).clicked() {
+                        let _ = std::fs::write(&flag, b"");
+                    }
+                }
+            }
         }
         if let crate::state::TranslateState::Problem { detail: Some(detail), .. } = &status.state {
             wrapped(ui, detail, 12.0, theme::fg_3(), false);

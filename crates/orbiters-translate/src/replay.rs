@@ -55,12 +55,17 @@ pub enum Record {
     Osc { t: f64, n: String, v: f32 },
     /// The harness's mark: a part of the run begins (`<kind> <words>`), or `end`.
     Mark { t: f64, text: String },
+    /// Live translation's own estimate (a recording of a real session, batch 1130 M round 11): the world (anchor space) to the
+    /// play space as the overlay had it this turn, and how it followed the world then (`eyes`, `head`, `none`, `waiting`).
+    Mapped { t: f64, to_tracking: M34, follow: String },
+    /// A translation placed or moved (anchor space; drawn at `to_tracking` of it): which line, its middle and axes, its width.
+    Placed { t: f64, track: u64, pose: M34, width: f32 },
 }
 
 impl Record {
     pub fn t(&self) -> f64 {
         match self {
-            Record::Start { t, .. } | Record::Turn { t, .. } | Record::Osc { t, .. } | Record::Mark { t, .. } => *t,
+            Record::Start { t, .. } | Record::Turn { t, .. } | Record::Osc { t, .. } | Record::Mark { t, .. } | Record::Mapped { t, .. } | Record::Placed { t, .. } => *t,
         }
     }
 }
@@ -173,7 +178,7 @@ pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
                 l.step(&Input { now: *t, head: *head, walk: *walk, turn: *turn, turn_in_steps: steps, menu_up: *menu, grip: *grip });
                 track.turns.push((*t, l.to_tracking, *head));
             }
-            Record::Mark { .. } => {}
+            Record::Mark { .. } | Record::Mapped { .. } | Record::Placed { .. } => {}
         }
     }
     track

@@ -710,6 +710,12 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
         return round_18_over_the_game(out, &idle);
     }
     let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, music: Some(("The Weeknd - Moth to a Flame".into(), true)), ..Default::default() };
+    // Batch 1130 M round 10 (`ORBIT_ONLY_TRANSLATE`): the Translation sheet's scenes and VRChat's camera with its tiles, these alone.
+    if std::env::var_os("ORBIT_ONLY_TRANSLATE").is_some() {
+        translate_scenes(out, hd, &idle)?;
+        camera_scene(out, &idle)?;
+        return camera_shots(out);
+    }
     // Batch 1201 D: Social's window and the quick menu's row (`ORBIT_ONLY_SOCIAL`: these alone).
     social_shots(out, hd, &idle)?;
     if std::env::var_os("ORBIT_ONLY_SOCIAL").is_some() {
@@ -1191,6 +1197,12 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
     let no_kit = |demo: Option<DemoSwitch>| Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo, ..Default::default() }, ..idle.clone() };
     let page = |state: WebState| Some(WebPage { url: "https://orbiters.cc/w/silent-dawn?from=qr".into(), title: String::new(), state, picture: None, busy: false });
     let recording = Facts { recording: true, recording_seconds: Some(42), capture_busy: true, ..idle.clone() };
+    let translating = {
+        let mut f = idle.clone();
+        f.translate.camera = true;
+        f.translate.status = crate::state::TranslateStatus { state: crate::state::TranslateState::Looking, shown: 2, lines: 3, ..Default::default() };
+        f
+    };
     let states: Vec<(&str, Facts, bool)> = vec![
         ("orbit-camera-idle", idle.clone(), false),
         ("orbit-camera-right", camera(&|c| c.on_the_right = true), true),
@@ -1216,6 +1228,9 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
         ("orbit-camera-demo-failed", no_kit(Some(DemoSwitch::Failed("VRChat did not answer: check your connection, then try again.".into()))), false),
         ("orbit-camera-demo-done", Facts { camera: CameraNow { demo: Some(DemoSwitch::Done), ..idle.camera.clone() }, ..idle.clone() }, false),
         ("orbit-camera-qr-looking", camera(&|c| c.qr = CameraQr::Looking), false),
+        // Batch 1130 M round 10: Translate by the camera, on, two translations on its picture; and on the right.
+        ("orbit-camera-translate", translating.clone(), false),
+        ("orbit-camera-translate-right", Facts { camera: CameraNow { on_the_right: true, ..translating.camera.clone() }, ..translating.clone() }, true),
         ("orbit-camera-qr-no-picture", camera(&|c| c.qr = CameraQr::NoPicture(orbiters_i18n::tr(&orbiters_n4n0_core::qr::no_camera_note(Some(true))).into())), false),
         ("orbit-camera-qr-cut", camera(&|c| c.qr = CameraQr::Cut(Some(orbiters_n4n0::QrSide::Left))), false),
         ("orbit-camera-qr-unclear", camera(&|c| c.qr = CameraQr::Unclear), false),
@@ -1228,8 +1243,15 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
         ("orbit-camera-starting", Facts { rec_starting: true, capture_busy: true, ..idle.clone() }, false),
         ("orbit-camera-stopping", Facts { rec_stopping: true, capture_busy: true, ..idle.clone() }, false),
     ];
+    let only_translate = std::env::var_os("ORBIT_ONLY_TRANSLATE").is_some();
     for (name, facts, right) in &states {
+        if only_translate && !name.contains("translate") && *name != "orbit-camera-idle" {
+            continue;
+        }
         camera_state(name, out, facts, *right)?;
+    }
+    if only_translate {
+        return Ok(());
     }
     // Lining the tools up by hand (batch 1129 J), ours off VRChat's panel as on Enzo's picture of 2026-11-29 (17 units right, 62 down): offered,
     // its button pointed at, under way half-way there with a corner pointed at, and lined up with Done pointed at.
@@ -1328,7 +1350,9 @@ fn camera_state(name: &str, out: &Path, facts: &Facts, right: bool) -> anyhow::R
 /// The same with our parts `off` the stand-in panel by so many of its units (y down): where they stand before they are lined up.
 fn camera_state_at(name: &str, out: &Path, facts: &Facts, right: bool, off: egui::Vec2) -> anyhow::Result<()> {
     const PX: f32 = 2.0;
-    let (x0, y0, x1, y1) = (-340.0f32, -660.0f32, 340.0f32, 350.0f32);
+    // Translate by the camera (batch 1130 M round 10) is a tile outside the column: wider, so that it shows.
+    let wide = if panels::needed(Zone::CameraTranslate, facts) { 110.0 } else { 0.0 };
+    let (x0, y0, x1, y1) = (-340.0f32 - wide, -660.0f32, 340.0f32 + wide, 350.0f32);
     let (w, h) = (((x1 - x0) * PX) as u32, ((y1 - y0) * PX) as u32);
     let at = move |x: f32, y: f32| pos2((x - x0) * PX, (y - y0) * PX);
     let mut ground = Canvas::new(w, h);
@@ -1707,13 +1731,22 @@ fn translate_scenes(out: &std::path::Path, size: egui::Vec2, idle: &Facts) -> an
     let at = |provider: TranslateProvider, agreed: bool, state: TranslateState, shown: u32| Facts {
         sheet: Some(Sheet::Translate),
         sheet_title: "Translation".into(),
-        translate: panels::TranslateFacts { enabled: true, provider, target: orbiters_i18n::language().tag().into(), keep_english: true, agreed, status: TranslateStatus { state, shown, lines: shown + 1, look_ms: Some(214), ..Default::default() }, usage: Vec::new() },
+        translate: panels::TranslateFacts { enabled: true, provider, target: orbiters_i18n::language().tag().into(), keep_english: true, agreed, status: TranslateStatus { state, shown, lines: shown + 1, look_ms: Some(214), ..Default::default() }, ..Default::default() },
         ..idle.clone()
     };
     qm_scene("orbit-sheet-translate", out, size, &at(TranslateProvider::ThisComputer, false, TranslateState::Looking, 3), None, Some(Sheet::Translate))?;
     qm_scene("orbit-translate-orbiters", out, size, &at(TranslateProvider::Orbiters, false, TranslateState::NeedsAgreement, 0), None, Some(Sheet::Translate))?;
     qm_scene("orbit-translate-downloading", out, size, &at(TranslateProvider::ThisComputer, false, TranslateState::Downloading { done: 12_000_000, total: 39_000_000 }, 0), None, Some(Sheet::Translate))?;
     qm_scene("orbit-translate-no-app", out, size, &at(TranslateProvider::ThisComputer, false, TranslateState::NoLocalTranslator, 0), None, Some(Sheet::Translate))?;
+    // Batch 1130 M round 10: "Where translations show" on the hand-held frame, waiting for it to be aimed and held still.
+    let mut hand = at(TranslateProvider::ThisComputer, true, TranslateState::Aim { camera: false }, 0);
+    hand.translate.show = orbiters_core::settings::TranslateShow::Hand;
+    // In a headset: the row is not offered on the desktop, which has no hand to hold a frame.
+    hand.desktop = false;
+    hand.vr_close = true;
+    // With round 11's line under the status: how the world is followed (here by the eyes anchor).
+    hand.translate.status.world = crate::state::WorldFollow::Eyes;
+    qm_scene("orbit-translate-hand", out, size, &hand, None, Some(Sheet::Translate))?;
     // A batch waited for, with a model too small to translate well.
     let mut small = at(TranslateProvider::ThisComputer, false, TranslateState::Translating(3), 2);
     small.translate.status.small_model = Some("qwen3.5-2b".into());
@@ -1761,6 +1794,42 @@ fn translate_scenes(out: &std::path::Path, size: egui::Vec2, idle: &Facts) -> an
         f.translate.provider = TranslateProvider::Orbiters;
         f.translate.agreed = true;
         f.translate.status.looks = 3;
+    })?;
+    // Batch 1130 M round 11: how the world is followed, under the memory line. The eyes anchor; and the fullest the sheet gets,
+    // a model too small, the memory line and no anchor on the avatar.
+    stage("orbit-translate-world-eyes", TranslateState::Translating(2), &|f| {
+        f.translate.status.looks = 14;
+        f.translate.status.lines = 5;
+        f.translate.status.first_line = Some("Bienvenue au club".into());
+        f.translate.status.model = model(crate::state::ModelHeld::InMemory);
+        f.translate.usage = usage(2190.0, 96.0);
+        f.translate.status.world = crate::state::WorldFollow::Eyes;
+    })?;
+    stage("orbit-translate-world-none-small", TranslateState::Translating(3), &|f| {
+        f.translate.status.lines = 3;
+        f.translate.status.small_model = Some("qwen3.5-2b".into());
+        f.translate.status.waited_s = Some(4);
+        f.translate.status.model = model(crate::state::ModelHeld::InMemory);
+        f.translate.usage = usage(2190.0, 96.0);
+        f.translate.status.world = crate::state::WorldFollow::NoAnchor;
+    })?;
+    // Rounds 10 and 11 merged: in a headset, with the Where row, Orbiters asking puts its notice in the memory's row; and the
+    // small model's advice above it on the VR rows.
+    stage("orbit-translate-vr-orbiters", TranslateState::NeedsAgreement, &|f| {
+        f.desktop = false;
+        f.vr_close = true;
+        f.translate.provider = TranslateProvider::Orbiters;
+        f.translate.status.world = crate::state::WorldFollow::Eyes;
+    })?;
+    stage("orbit-translate-vr-small", TranslateState::Translating(3), &|f| {
+        f.desktop = false;
+        f.vr_close = true;
+        f.translate.status.lines = 3;
+        f.translate.status.small_model = Some("qwen3.5-2b".into());
+        f.translate.status.waited_s = Some(4);
+        f.translate.status.model = model(crate::state::ModelHeld::InMemory);
+        f.translate.usage = usage(2190.0, 96.0);
+        f.translate.status.world = crate::state::WorldFollow::NoAnchor;
     })?;
     Ok(())
 }
@@ -2262,7 +2331,7 @@ fn r15_more(out: &Path, client: Vec2, ground: &image::RgbaImage, idle: &Facts) -
         sheet: Some(Sheet::Translate),
         sheet_title: "Translation".into(),
         beside_wing: true,
-        translate: TranslateFacts { enabled: true, provider: orbiters_core::settings::TranslateProvider::Orbiters, target: "en".into(), keep_english: true, agreed: false, status, usage: Vec::new() },
+        translate: TranslateFacts { enabled: true, provider: orbiters_core::settings::TranslateProvider::Orbiters, target: "en".into(), keep_english: true, agreed: false, status, ..Default::default() },
         ..idle.clone()
     };
     over_the_game("r15-translate-sheet", out, client, ground, &translate, |px| Ok(sheet_picture(Sheet::Translate, &translate, px)))?;

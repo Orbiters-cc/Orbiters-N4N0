@@ -1,0 +1,13 @@
+{
+  "Take your pose and hold it until the camera stops.": "ポーズを取って、カメラが止まるまでそのままでいてください。",
+  "Hold your pose: the camera is flying around you.": "ポーズをキープ：カメラがあなたの周りを飛んでいます。",
+  "3D picture saved, but you moved {cm} cm": "3D写真を保存しましたが、{cm} cm 動きました",
+  "3D picture saved, but you moved": "3D写真を保存しましたが、動きがありました",
+  "You may look blurred in it. To take it again, press 3D of people again.": "ぶれて写っているかもしれません。撮り直すには、もう一度「人物を3Dで」を押してください。",
+  "timer\u0004Off": "なし",
+  "Hold still": "動かないで",
+  "3D pictures start at once": "3D写真はすぐに始まります",
+  "3D pictures start after {seconds} s": "3D写真は {seconds} 秒後に始まります",
+  "Press for no timer.": "押すとタイマーなしになります。",
+  "Press for {seconds} s: time to take a pose before the camera flies.": "押すと {seconds} 秒：カメラが飛ぶ前にポーズを取る時間です。"
+}

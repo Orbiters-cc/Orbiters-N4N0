@@ -978,6 +978,8 @@ pub enum Effect {
         length: PhotoLength,
         mode: PhotoMode,
     },
+    /// Call off the 3D picture whose timer counts (its button pressed again, Enzo 2026-12-03: "cancellable by pressing again").
+    PhotoCancel,
     /// Keep the picked timer, length and mode.
     PhotoChoice {
         timer: u32,
@@ -2091,13 +2093,13 @@ impl Menu {
             },
             Target::Take => {
                 if self.countdown.is_some() {
-                    return Vec::new();
+                    return vec![Effect::PhotoCancel];
                 }
                 vec![Effect::Photo3d { timer: self.photo_timer, length: self.photo_length, mode: self.photo_mode }]
             }
             Target::TakeOf(mode) => {
                 if self.countdown.is_some() {
-                    return Vec::new();
+                    return vec![Effect::PhotoCancel];
                 }
                 self.photo_mode = mode;
                 vec![Effect::Photo3d { timer: self.photo_timer, length: self.photo_length, mode }]
@@ -3606,7 +3608,9 @@ mod tests {
         assert_eq!(menu.press(Target::TakeOf(PhotoMode::People)), vec![Effect::Photo3d { timer: 10, length: PhotoLength::Full, mode: PhotoMode::People }]);
         assert_eq!(menu.photo_mode, PhotoMode::People);
         menu.countdown = Some(8);
-        assert!(menu.press(Target::Take).is_empty(), "one picture at a time");
+        // One picture at a time: pressed again while its timer counts, it is called off (Enzo 2026-12-03).
+        assert_eq!(menu.press(Target::Take), vec![Effect::PhotoCancel]);
+        assert_eq!(menu.press(Target::TakeOf(PhotoMode::World)), vec![Effect::PhotoCancel]);
     }
 
     #[test]

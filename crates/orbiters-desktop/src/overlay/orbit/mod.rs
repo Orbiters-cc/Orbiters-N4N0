@@ -31,6 +31,7 @@ pub mod desk_notice;
 #[cfg(windows)]
 pub mod paint_bench;
 pub mod panels;
+pub mod pose_timer;
 pub mod qm_buttons;
 mod page_painter;
 pub mod retro;
@@ -55,7 +56,7 @@ use egui::{pos2, vec2, ColorImage, Pos2, TextureHandle, TextureId, TextureOption
 use orbiters_core::settings::MenuLook;
 use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_n4n0_core::menu::layout::{self, ScreenPage};
-use orbiters_n4n0_core::menu::{Effect, Page, PlayingVolume, Target};
+use orbiters_n4n0_core::menu::{Effect, Page, PlayingVolume, Target, TIMERS};
 use panels::{Action, Facts, Item, Recent, Sheet};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -966,6 +967,8 @@ pub struct Panels {
     note: PictureNote,
     /// A 3D picture is being taken: its end is said.
     was_flying: bool,
+    /// How far the person went during a 3D picture's flight (in a headset, `vr.rs` tells it the tracked poses): said at its end.
+    pub stillness: pose_timer::Stillness,
     /// Where the gallery is going to, as its wheel said.
     gallery_to: f32,
     /// What was last asked for YouTube's results' pictures, and how many there were.
@@ -1216,6 +1219,7 @@ impl Panels {
             takeover: None,
             note: PictureNote::default(),
             was_flying: false,
+            stillness: pose_timer::Stillness::default(),
             gallery_to: 0.0,
             videos_asked: None,
             videos_had: 0,
@@ -2070,7 +2074,9 @@ impl Panels {
         // The flight's end, which nothing else says: the camera just stops.
         let flying = snap.capture.photo_3d && !matches!(snap.capture.state, CaptureState::Idle);
         if self.was_flying && !flying {
-            said = Some(Some(flight_words(snap.capture.error.as_deref())));
+            // Only a picture of people asks the person to stay still: one of the world is taken without them.
+            let moved = self.stillness.take().filter(|_| self.facts.picture_mode == Some(orbiters_n4n0_core::menu::PhotoMode::People));
+            said = Some(Some(flight_words(snap.capture.error.as_deref(), moved)));
             self.note.until = Some(now + NOTE_FOR);
         }
         self.was_flying = flying;
@@ -3017,7 +3023,8 @@ impl Panels {
             music_by: menu.media.as_ref().map_or(String::new(), |m| m.artist.clone()),
             art: None,
             no_kit: snap.worn_kit == Some(false),
-            timer: snap.settings.photo_3d_timer,
+            // The menu's copy: a press shows at once, the setting following (`MenuHost`'s echoes).
+            timer: menu.photo_timer,
             // The length just chosen here, until the settings say it back.
             length: self.length_held.filter(|(_, at)| at.elapsed() < LENGTH_HELD_FOR).map_or(snap.settings.photo_3d, |(length, _)| length),
             can_call: menu.calls_ready,
@@ -3934,6 +3941,17 @@ impl Panels {
                 host.effects(effects, snap, &self.backend);
                 if let Some(seconds) = waits {
                     self.backend.n4n0(crate::ipc::N4n0Command::Photo3DWhenCamera { seconds });
+                }
+            }
+            // Off, 3, 5, 10 s, then off again: the timer of N4N0's menu and of every 3D picture's button, kept (Enzo 2026-12-03).
+            Action::PictureTimer => {
+                let host = &mut self.stage.host;
+                let next = (TIMERS.iter().position(|t| *t == host.menu.photo_timer).unwrap_or(0) + 1) % TIMERS.len();
+                let effects = host.press(Target::Timer(next as u8));
+                host.effects(effects, snap, &self.backend);
+                self.facts.timer = TIMERS[next];
+                for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
+                    panel.dirty = true;
                 }
             }
             // 1, 4, 8 s, then 1 s again: the Capture page's setting, shown on both 3D tiles.
@@ -6154,19 +6172,23 @@ fn talk_now(snap: &Snapshot) -> panels::TalkNow {
 /// What must be said with no menu up: a 3D picture under way or waiting, or what stopped one. With VRChat's camera open on the desktop no menu can be.
 fn away_words(snap: &Snapshot, note: &Option<(String, String)>, mode: Option<orbiters_n4n0_core::menu::PhotoMode>) -> Option<(String, String)> {
     if let Some(seconds) = snap.n4n0.photo_countdown {
-        return Some((tr!("3D picture in {seconds}", seconds = seconds), tr("VRChat's camera then flies around by itself.").into()));
+        return Some(panels::countdown_words(seconds, mode));
     }
     if snap.capture.photo_3d && !matches!(snap.capture.state, CaptureState::Idle) {
-        return Some((tr("3D picture in progress").into(), tr("The camera is flying. Stay where you are for a moment.").into()));
+        return Some(panels::flying_words(mode));
     }
     note.clone().or_else(|| snap.n4n0.photo_wait.map(|wait| panels::wait_words(wait, mode, tr("R, then 6, calls it off")))).or_else(|| snap.n4n0.panel.clone().map(|said| ("N4N0".to_string(), said)))
 }
 
-/// What the end of a flight says.
-fn flight_words(error: Option<&str>) -> (String, String) {
-    match error {
-        Some(error) => (tr("The 3D picture stopped").into(), error.to_string()),
-        None => (tr("3D picture saved").into(), tr("It is in your captures. Orbiters makes it 3D next.").into()),
+/// What the end of a flight says: with how far the person went during it, when that shows in a picture of people (Enzo 2026-12-03: "you moved N cm: retake?").
+pub(crate) fn flight_words(error: Option<&str>, moved: Option<pose_timer::Moved>) -> (String, String) {
+    match (error, moved.filter(pose_timer::Moved::said)) {
+        (Some(error), _) => (tr("The 3D picture stopped").into(), error.to_string()),
+        (None, Some(moved)) => (
+            if moved.most_m >= pose_timer::MOVED_SAID_M { tr!("3D picture saved, but you moved {cm} cm", cm = moved.cm()) } else { tr("3D picture saved, but you moved").into() },
+            tr("You may look blurred in it. To take it again, press 3D of people again.").into(),
+        ),
+        (None, None) => (tr("3D picture saved").into(), tr("It is in your captures. Orbiters makes it 3D next.").into()),
     }
 }
 
@@ -6774,9 +6796,16 @@ mod tests {
 
     #[test]
     fn the_end_of_a_flight_is_said_either_way() {
-        assert_eq!(flight_words(None).0, "3D picture saved");
-        let failed = flight_words(Some("no frames"));
+        assert_eq!(flight_words(None, None).0, "3D picture saved");
+        let failed = flight_words(Some("no frames"), None);
         assert!(failed.0.contains("stopped") && failed.1 == "no frames");
+        // How far the person went: said past 5 cm, or when VRChat saw the avatar go; a little sway is not.
+        let moved = |m: f32, walked| Some(pose_timer::Moved { most_m: m, walked });
+        assert_eq!(flight_words(None, moved(0.02, false)).0, "3D picture saved");
+        assert_eq!(flight_words(None, moved(0.123, false)).0, "3D picture saved, but you moved 12 cm");
+        assert!(flight_words(None, moved(0.123, false)).1.contains("press 3D of people again"));
+        assert_eq!(flight_words(None, moved(0.0, true)).0, "3D picture saved, but you moved");
+        assert!(flight_words(Some("no frames"), moved(0.3, true)).0.contains("stopped"), "what stopped it goes first");
     }
 
     #[test]

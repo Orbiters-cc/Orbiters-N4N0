@@ -1008,7 +1008,7 @@ pub fn camera_column_out(places: &mut [Placed], clearance: f32, right: bool) {
     // On the right, VRChat's arrow beyond its row of buttons reaches past its picture (Request 18): the column stands clear of it too.
     let arrow = if right { (zones::VRCHAT_CAMERA_ROW[1] - zones::CAMERA_HALF[0] - zones::CAMERA_GAP + 8.0).max(0.0) } else { 0.0 };
     let out = ((clearance + 10.0 - zones::CAMERA_GAP).max(0.0) + arrow) * if right { 1.0 } else { -1.0 };
-    for placed in places.iter_mut().filter(|p| matches!(p.zone, Zone::CameraPeople | Zone::CameraWorld | Zone::CameraRecord | Zone::CameraQr | Zone::CameraCaption | Zone::CameraAct | Zone::CameraShare)) {
+    for placed in places.iter_mut().filter(|p| matches!(p.zone, Zone::CameraTimer | Zone::CameraPeople | Zone::CameraWorld | Zone::CameraRecord | Zone::CameraQr | Zone::CameraCaption | Zone::CameraAct | Zone::CameraShare)) {
         placed.rect = placed.rect.translate(egui::vec2(out, 0.0));
     }
 }
@@ -2775,6 +2775,19 @@ impl OrbitVr {
         if self.told.as_ref()!=Some(&status) {
             cx.backend.orbit_status(status.clone());
             self.told=Some(status);
+        }
+        // How far the head and the hands go while a 3D picture's camera flies, said at its end (Enzo 2026-12-03: hold still for the whole capture). Read
+        // whatever is up, since the camera's tools may not show during the flight.
+        let flying = cx.snap.capture.photo_3d && !matches!(cx.snap.capture.state, crate::state::CaptureState::Idle);
+        if flying || self.panels.stillness.during() {
+            let mut tracked = [Pose::default(); MAX_DEVICES];
+            cx.steamvr.predicted_poses(Universe::Standing, 0.0, &mut tracked);
+            let at = |d: Option<u32>| d.filter(|&d| (d as usize) < MAX_DEVICES && tracked[d as usize].pose_is_valid).map(|d| {
+                let m = &tracked[d as usize].device_to_absolute.m;
+                [m[0][3], m[1][3], m[2][3]]
+            });
+            let points = [at(Some(0)), at(cx.steamvr.controller_index(ControllerRole::LeftHand)), at(cx.steamvr.controller_index(ControllerRole::RightHand))];
+            self.panels.stillness.see(flying, points, cx.snap.vrchat_world_moved_ns);
         }
         // The standalone menu (batch 1202 round 3): placed from the head when asked, then fixed in the play space; placed again when far or
         // behind. While it is up, VRChat's own menus do not move it and nothing is laid around them as well.

@@ -1202,6 +1202,12 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
         ("orbit-camera-length-8-right", Facts { length: orbiters_core::settings::Photo3dLength::Full, ..camera(&|c| c.on_the_right = true) }, true),
         ("orbit-camera-finding", camera(&|c| c.finding = true), false),
         ("orbit-camera-countdown", Facts { countdown: Some(3), picture_mode: Some(PhotoMode::People), capture_busy: true, ..idle.clone() }, false),
+        // Round 4 of batch 1201 G: the timer over the column, its seconds large over the camera, hold still as it flies, and how far the person went.
+        ("orbit-camera-timer-off", Facts { timer: 0, ..idle.clone() }, false),
+        ("orbit-camera-point-timer", Facts { pointed: Some(Action::PictureTimer), timer: 10, ..idle.clone() }, false),
+        ("orbit-camera-countdown-10-right", Facts { countdown: Some(10), timer: 10, picture_mode: Some(PhotoMode::People), capture_busy: true, ..camera(&|c| c.on_the_right = true) }, true),
+        ("orbit-camera-hold-still", Facts { picture_flying: true, picture_mode: Some(PhotoMode::People), capture_busy: true, ..idle.clone() }, false),
+        ("orbit-camera-moved", Facts { note: Some(crate::overlay::orbit::flight_words(None, Some(crate::overlay::orbit::pose_timer::Moved { most_m: 0.12, walked: false }))), picture_mode: Some(PhotoMode::People), ..idle.clone() }, false),
         ("orbit-camera-no-kit", no_kit(Some(DemoSwitch::Offered)), false),
         ("orbit-camera-no-kit-right", Facts { camera: CameraNow { on_the_right: true, ..no_kit(Some(DemoSwitch::Offered)).camera }, ..no_kit(Some(DemoSwitch::Offered)) }, true),
         ("orbit-camera-no-kit-signed-out", no_kit(None), false),

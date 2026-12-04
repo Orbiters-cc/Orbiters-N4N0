@@ -389,7 +389,8 @@ fn a_list_that_cannot_be_read_says_why_and_follows_the_server_once_it_answers() 
     let status = l.status(&Seen::default());
     assert_eq!((status.read, status.unread), (true, None));
     // Each other failure, in its own words.
-    for (fails, unread) in [(401, Unread::SignedOut), (425, Unread::SignedOut), (403, Unread::Refused { message: "Made-up refusal".into() }), (503, Unread::Unreachable), (0, Unread::Unreachable)] {
+    // A 401 or 425 on this route is no sign-out (b1203 link-401): "not available here yet", asked again in two minutes.
+    for (fails, unread) in [(401, Unread::NotOffered), (425, Unread::NotOffered), (403, Unread::Refused { message: "Made-up refusal".into() }), (503, Unread::Unreachable), (0, Unread::Unreachable)] {
         let fake = Fake { open: true, read_fails: RefCell::new(Some(fails)), ..Default::default() };
         let mut l = linker("unread-each", "m");
         l.read(&fake, start);

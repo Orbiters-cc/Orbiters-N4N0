@@ -40,8 +40,11 @@ const NOT_OFFERED_EVERY: Duration = Duration::from_secs(2 * 60);
 /// What a failed read of the list means, for its own line (b1203).
 pub(crate) fn unread_of(e: &anyhow::Error) -> Unread {
     match e.downcast_ref::<orbiters_core::account::ApiError>() {
-        Some(a) if a.status == 404 => Unread::NotOffered,
-        Some(a) if matches!(a.status, 401 | 425) => Unread::SignedOut,
+        // A 401 (or 425) here while the app's own account check succeeds is no sign-out: a server without the route
+        // answers it from the website-only /age-verification router, and a server that knows the route did, to a
+        // credential shared with the Unity tools (b1203 link-401). Whether the member is still signed in is the account
+        // check's to say (Settings' Orbiters account card); this card never asks them to sign in again.
+        Some(a) if matches!(a.status, 401 | 404 | 425) => Unread::NotOffered,
         Some(a) if a.status >= 500 => Unread::Unreachable,
         Some(a) => Unread::Refused { message: a.message.clone() },
         // No answer at all: the network, a timeout, a proxy.
@@ -228,7 +231,13 @@ impl Linker {
                 let unread = unread_of(&e);
                 if self.unread.as_ref() != Some(&unread) {
                     // Each change of why, in the log (its kind; Orbiters' words stay on the card).
-                    orbiters_core::log_info!("VRChat links: the list could not be read ({kind})", kind = match unread { Unread::NotOffered => "not offered by this server", Unread::SignedOut => "credential refused", Unread::Refused { .. } => "refused", Unread::Unreachable => "unreachable" }); // i18n: not shown (the log)
+                    // Its kind in the line's own words (a named value is elided in the log), with Orbiters' status.
+                    let status = e.downcast_ref::<orbiters_core::account::ApiError>().map_or(0, |a| a.status);
+                    match unread {
+                        Unread::NotOffered => orbiters_core::log_info!("VRChat links: the list could not be read: not offered by this server (HTTP {status})", status = status), // i18n: not shown (the log)
+                        Unread::Refused { .. } => orbiters_core::log_info!("VRChat links: the list could not be read: refused (HTTP {status})", status = status), // i18n: not shown (the log)
+                        Unread::Unreachable => orbiters_core::log_info!("VRChat links: the list could not be read: unreachable (HTTP {status})", status = status), // i18n: not shown (the log)
+                    }
                 }
                 self.unread = Some(unread);
                 self.failures += 1;

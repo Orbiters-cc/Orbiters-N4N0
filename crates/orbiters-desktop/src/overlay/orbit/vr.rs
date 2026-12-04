@@ -1008,7 +1008,7 @@ pub fn camera_column_out(places: &mut [Placed], clearance: f32, right: bool) {
     // On the right, VRChat's arrow beyond its row of buttons reaches past its picture (Request 18): the column stands clear of it too.
     let arrow = if right { (zones::VRCHAT_CAMERA_ROW[1] - zones::CAMERA_HALF[0] - zones::CAMERA_GAP + 8.0).max(0.0) } else { 0.0 };
     let out = ((clearance + 10.0 - zones::CAMERA_GAP).max(0.0) + arrow) * if right { 1.0 } else { -1.0 };
-    for placed in places.iter_mut().filter(|p| matches!(p.zone, Zone::CameraPeople | Zone::CameraWorld | Zone::CameraRecord | Zone::CameraQr | Zone::CameraCaption | Zone::CameraAct | Zone::CameraShare)) {
+    for placed in places.iter_mut().filter(|p| matches!(p.zone, Zone::CameraTimer | Zone::CameraPeople | Zone::CameraWorld | Zone::CameraRecord | Zone::CameraQr | Zone::CameraCaption | Zone::CameraAct | Zone::CameraShare)) {
         placed.rect = placed.rect.translate(egui::vec2(out, 0.0));
     }
 }
@@ -1340,6 +1340,7 @@ impl OrbitVr {
                     None => "by the guess, to be measured by the picture", // i18n: not shown (diagnostics)
                 };
                 super::super::vr_log::line(&format!("camera reckon: opened by the left hand ({}), {how} {fit:?}, panel {panel:?}", if wrist.is_some() { "VRChat's wrist" } else { "controller" })); // i18n: not shown (diagnostics)
+                self.camera_session.event(Instant::now(), if by_person { "opened_lined_up" } else if wrist.is_some() { "opened_wrist" } else { "opened_controller" }, None, None); // i18n: not shown (a record's field)
             }
         }
         let held = self.camera_reckon.held_hand();
@@ -1352,7 +1353,22 @@ impl OrbitVr {
         let triggers = if input_read { actions.orbit_triggers(steamvr, self.block.blocked()) } else { [false; 2] };
         self.camera_measure();
         let (frame, happened) = self.camera_reckon.step(hands, grips, triggers);
+        let stepped = frame;
         let frame = if self.camera_lining { frame } else { self.camera_resync_turn(frame, hands, grips, &happened) };
+        if self.camera_session.on() {
+            let now = Instant::now();
+            let h = &happened;
+            // i18n: not shown (a record's fields)
+            for (what, hand) in [("taken", h.taken), ("let_go", h.let_go), ("ignored", h.ignored), ("passed_from", h.passed_from), ("pressed", h.pressed.map(|p| p.0))] {
+                if hand.is_some() {
+                    self.camera_session.event(now, what, None, hand);
+                }
+            }
+            if h.closed {
+                self.camera_session.event(now, "closed", None, None); // i18n: not shown (a record's field)
+            }
+            self.camera_session.turn(now, head, hands, grips, pulls, triggers, stepped, frame, prediction);
+        }
         if happened != Default::default() {
             super::super::vr_log::line(&format!("camera reckon: {happened:?}, grips {grips:?}, pulls {pulls:?}, triggers {triggers:?}, predicted {:.1} ms", prediction * 1000.0)); // i18n: not shown (diagnostics)
             if sandbox {
@@ -1404,9 +1420,23 @@ impl OrbitVr {
         if let Some((ns, pose, options)) = camera_pose_since(self.camera_pose_seen_ns) {
             self.camera_pose_seen_ns = ns;
             let received = now.checked_sub(Duration::from_nanos(orbiters_core::clock::now_ns().saturating_sub(ns))).unwrap_or(now);
+            self.camera_session.vrchat(now, received, pose, options.smooth, options.level);
             done.extend(self.camera_resync.heard(received, pose, options, &mut self.camera_reckon));
         }
         done.extend(self.camera_resync.settle(now, &mut self.camera_reckon));
+        // i18n: not shown (a record's fields)
+        for what in &done {
+            let (name, by, hand) = match *what {
+                Resynced::Agreed => continue,
+                Resynced::Learnt { residual_m, .. } => ("learnt", Some(residual_m), None),
+                Resynced::Put { held, by_m } => ("put", Some(by_m), held),
+                Resynced::Settled { by_m } => ("settled", Some(by_m), None),
+                Resynced::WorldMoved => ("world_moved", None, None),
+                Resynced::Silence => ("silence", None, None),
+            };
+            self.camera_session.event(now, name, by, hand);
+        }
+        self.camera_session.world(now, self.camera_resync.world.as_ref());
         let mut moved = false;
         for what in done {
             match what {
@@ -1786,7 +1816,8 @@ fn hand_still(heads: &std::collections::VecDeque<(Instant, Matrix34, [Option<Mat
 /// A part's overlay, made the first time it shows. Its order is said to SteamVR and read back into the VR test log: Enzo's IMG2 had a pane of order 0 drawn over the
 /// sheet's head (15) and page (16), which only an order by distance does, and the log says what SteamVR took.
 /// One SteamVR refused (its slots all taken: `overlay::slots`) is not kept as 0 for good, as it was: it is asked for again a moment later.
-fn part_handle(handles: &mut HashMap<Zone, vr::OverlayHandle>, refused: &mut HashMap<Zone, Instant>, overlay: &vr::Overlay, key: &str, zone: Zone) -> vr::OverlayHandle {
+/// `short`: set when SteamVR said its slots are all taken (the caller then makes room: [`make_room`]).
+fn part_handle(handles: &mut HashMap<Zone, vr::OverlayHandle>, refused: &mut HashMap<Zone, Instant>, overlay: &vr::Overlay, key: &str, zone: Zone, short: &mut bool) -> vr::OverlayHandle {
     match part_made(handles, refused, overlay, key, zone, Instant::now()) {
         Ok((made, true)) => {
             let _ = overlay.set_flag(made, vr::overlay_flag::IS_PREMULTIPLIED, true);
@@ -1797,6 +1828,7 @@ fn part_handle(handles: &mut HashMap<Zone, vr::OverlayHandle>, refused: &mut Has
         }
         Ok((made, false)) => made,
         Err(Some(code)) => {
+            *short |= code == super::super::slots::LIMIT_EXCEEDED;
             super::super::vr_log::line(&format!("overlay {zone:?}: SteamVR refused it (overlay error {code}); asked again in a moment")); // i18n: not shown (a log's line)
             0
         }
@@ -1828,6 +1860,24 @@ fn part_made(
             Err(Some(code))
         }
     }
+}
+
+/// SteamVR's slots were all taken when a part that is up asked for one (Enzo, 2026-12-03: the camera's tools never showed, the pointer
+/// stopping on buttons that were not there, until N4N0 was restarted; his log had 372 refusals, error 13, while 22 parts of ours, the wheel's,
+/// the bloom's, the Quick Menu's, kept their slots hidden). The parts neither up nor seen give theirs back at once, and the refused ones ask
+/// again next turn, not a second later. Returns the overlays to let go.
+fn make_room(handles: &mut HashMap<Zone, vr::OverlayHandle>, refused: &mut HashMap<Zone, Instant>, up: &[Zone], visible: impl Fn(vr::OverlayHandle) -> bool) -> Vec<vr::OverlayHandle> {
+    let gone = hidden_parts(handles, up, visible);
+    if !gone.is_empty() {
+        refused.clear();
+    }
+    gone
+}
+
+/// Whether SteamVR has an overlay to show part `zone` on (a page shows on its sheet's back). A part refused one is not seen, so no laser
+/// stops on it (Enzo, 2026-12-03: the pointer hit the camera's buttons, which were not there).
+fn has_overlay(handles: &HashMap<Zone, vr::OverlayHandle>, zone: Zone) -> bool {
+    handles.contains_key(&zone) || (zone == Zone::Takeover && handles.contains_key(&Zone::SheetBack))
 }
 
 /// The parts whose overlays are neither up (`up`) nor seen: taken out of `handles`, to be let go. Each is made again when it next shows, and
@@ -2230,6 +2280,8 @@ pub struct OrbitVr {
     /// Keeps `camera_reckon` on VRChat's own pose of its panel (batch 1201 G), and the newest pose of it already used (the shared clock's ns).
     camera_resync: super::camera_reckon::Resync,
     camera_pose_seen_ns: u64,
+    /// A real session's record of the camera's copy (dev builds: `camera_session`).
+    camera_session: super::camera_session::Recorder,
     /// A put of the copy being slid in: when it began, and how far it was from where it went (room metres).
     camera_blend: Option<(Instant, [f32; 3])>,
     /// The newest `vrchat_world_moved_ns` already told to `camera_resync`.
@@ -2351,6 +2403,7 @@ impl OrbitVr {
             camera_reckon: Default::default(),
             camera_resync: Default::default(),
             camera_pose_seen_ns: 0,
+            camera_session: super::camera_session::Recorder::for_app(),
             camera_blend: None,
             camera_world_moved_seen_ns: 0,
             camera_grab_clicks: None,
@@ -2405,7 +2458,7 @@ impl OrbitVr {
     /// camera's, a page's, while they are away). Says how many.
     pub fn give_back_hidden(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter) -> usize {
         let up: Vec<Zone> = self.panels.all().map(|p| p.zone).collect();
-        let gone = hidden_parts(&mut self.handles, &up, |h| overlay.is_visible(h));
+        let gone = make_room(&mut self.handles, &mut self.refused, &up, |h| overlay.is_visible(h));
         for h in &gone {
             let _ = overlay.destroy(*h);
             presenter.forget(*h);
@@ -2669,6 +2722,7 @@ impl OrbitVr {
             self.camera_world_moved_seen_ns = self.camera_world_moved_seen_ns.max(cx.snap.vrchat_world_moved_ns);
             if pushed || said {
                 self.camera_resync.world_moving(Instant::now() + Duration::from_millis(400));
+                self.camera_session.event(Instant::now(), if said { "vrchat_moves" } else { "stick" }, None, None); // i18n: not shown (a record's field)
             }
             if let Some(height) = cx.snap.vrchat_eye_height {
                 self.camera_resync.eye_height(height, Instant::now());
@@ -2721,6 +2775,19 @@ impl OrbitVr {
         if self.told.as_ref()!=Some(&status) {
             cx.backend.orbit_status(status.clone());
             self.told=Some(status);
+        }
+        // How far the head and the hands go while a 3D picture's camera flies, said at its end (Enzo 2026-12-03: hold still for the whole capture). Read
+        // whatever is up, since the camera's tools may not show during the flight.
+        let flying = cx.snap.capture.photo_3d && !matches!(cx.snap.capture.state, crate::state::CaptureState::Idle);
+        if flying || self.panels.stillness.during() {
+            let mut tracked = [Pose::default(); MAX_DEVICES];
+            cx.steamvr.predicted_poses(Universe::Standing, 0.0, &mut tracked);
+            let at = |d: Option<u32>| d.filter(|&d| (d as usize) < MAX_DEVICES && tracked[d as usize].pose_is_valid).map(|d| {
+                let m = &tracked[d as usize].device_to_absolute.m;
+                [m[0][3], m[1][3], m[2][3]]
+            });
+            let points = [at(Some(0)), at(cx.steamvr.controller_index(ControllerRole::LeftHand)), at(cx.steamvr.controller_index(ControllerRole::RightHand))];
+            self.panels.stillness.see(flying, points, cx.snap.vrchat_world_moved_ns);
         }
         // The standalone menu (batch 1202 round 3): placed from the head when asked, then fixed in the play space; placed again when far or
         // behind. While it is up, VRChat's own menus do not move it and nothing is laid around them as well.
@@ -2982,7 +3049,7 @@ impl OrbitVr {
         let lasers = self.pointers;
         let triggers = cx.actions.orbit_triggers(cx.steamvr, self.block.blocked());
         // Where each part is seen, smoothed or on its spring, and not where it is going: a pointer on what it sees is on it.
-        let where_seen: Vec<(Quad, Placed)> = quads.iter().zip(self.panels.all()).zip(&placing).map(|((q, p), place)| (seen_at(q.0, place, p.shown), q.1)).collect();
+        let where_seen: Vec<(Quad, Placed)> = quads.iter().zip(self.panels.all()).zip(&placing).map(|((q, p), place)| (seen_at(q.0, place, p.shown && has_overlay(&self.handles, p.zone)), q.1)).collect();
         // VRChat's camera panel, while our tools stand around it: a laser by its X is VRChat's alone (`camera_reckon::by_the_close`).
         let camera_panel = self.plane.filter(|_| menu == Some(Around::Camera));
         let mut by_the_x = [false; 2];
@@ -3283,6 +3350,7 @@ impl OrbitVr {
             sheet.leave();
         }
         let mut not_shown = Vec::new();
+        let mut short = false;
         self.panels.paint(cx.snap, |panel, changed| {
             if let (Some(top), Zone::SheetBack | Zone::Takeover) = (page_at, panel.zone) {
                 if worker_sheet { return; }
@@ -3295,7 +3363,7 @@ impl OrbitVr {
             // A newly opened sheet gets its back on the next layout turn; wait for that
             // rather than submitting its page as a second, overlapping overlay.
             if panel.zone == Zone::Takeover { return; }
-            let handle = part_handle(&mut *handles, &mut *refused, overlay, key, panel.zone);
+            let handle = part_handle(&mut *handles, &mut *refused, overlay, key, panel.zone, &mut short);
             if handle == 0 || !presenter.show_part(overlay, handle, panel.pixels(), panel.px[0], panel.px[1], changed) {
                 not_shown.push(panel.zone);
             }
@@ -3310,11 +3378,15 @@ impl OrbitVr {
             }
         }
         if let Some(changed) = self.sheet.changed.take() {
-            let handle = part_handle(&mut self.handles, &mut self.refused, overlay, &self.key, Zone::SheetBack);
+            let handle = part_handle(&mut self.handles, &mut self.refused, overlay, &self.key, Zone::SheetBack, &mut short);
             let shown = handle != 0 && presenter.show_part(overlay, handle, self.sheet.pixels(), self.sheet.px[0], self.sheet.px[1], changed);
             // Not taken: what changed is kept and handed over again next turn, and until it shows the sheet takes no press (its
             // controls are the new picture's, what shows is the old one: verify2).
             self.sheet_unshown = sheet_unshown_after(shown, changed, &mut self.sheet.changed);
+        }
+        if short {
+            let gone = self.give_back_hidden(overlay, presenter);
+            super::super::vr_log::line(&format!("overlay: SteamVR's slots are all taken; {gone} hidden parts of ours gave theirs back")); // i18n: not shown (a log's line)
         }
         // Width, place, alpha and whether it shows told only when they differ from what this overlay was last told (SteamVR keeps
         // them, hidden or not: LIGHT-VR-5, DOV-27).
@@ -3700,6 +3772,50 @@ mod tests {
         // The refused one comes once room is there and its moment passed; one given back is made again (no key left in use).
         assert!(matches!(part_made(&mut handles, &mut refused, &us, key, Zone::WheelPictures, t0 + REFUSED_WAITS), Ok((_, true))));
         assert!(matches!(part_made(&mut handles, &mut refused, &us, key, Zone::WheelWorlds, t0 + REFUSED_WAITS), Ok((_, true))));
+    }
+
+    /// Enzo, 2026-12-03 (0.3.13-dev.65, his headset): the camera's tools never showed, the pointer stopping on buttons that were not there,
+    /// until N4N0 was restarted: SteamVR's slots were all taken (error 13 ×372 in his log) while the wheel's and the Quick Menu's parts kept
+    /// theirs, hidden. Now a part refused for want of room makes room at once and shows the next turn, without a restart; and until it has
+    /// an overlay no laser stops on it.
+    #[test]
+    fn the_camera_s_tools_show_when_slots_run_out_and_are_never_pressed_unseen() {
+        use crate::overlay::slots::fake::{Process, World, ALL};
+        use crate::overlay::slots::Slots as _;
+        let world = std::cell::RefCell::new(World::default());
+        let (others, us) = (Process { world: &world, id: 1 }, Process { world: &world, id: 2 });
+        let (mut handles, mut refused) = (HashMap::new(), HashMap::new());
+        let t0 = Instant::now();
+        let key = "cc.orbiters.desktop.orbit";
+        // The wheel, its bloom and the Quick Menu's tiles were up earlier; other programs took the rest.
+        let earlier = [Zone::WheelWorlds, Zone::WheelAll, Zone::WheelCaption, Zone::WingWorlds];
+        for zone in earlier {
+            assert!(matches!(part_made(&mut handles, &mut refused, &us, key, zone, t0), Ok((_, true))));
+        }
+        let taken = world.borrow().overlays.len();
+        others.take(ALL - taken);
+        // The camera opens: its tiles are refused, and are seen nowhere (a laser passes through).
+        let camera = [Zone::CameraPeople, Zone::CameraWorld, Zone::CameraQr];
+        for zone in camera {
+            assert_eq!(part_made(&mut handles, &mut refused, &us, key, zone, t0), Err(Some(crate::overlay::slots::LIMIT_EXCEEDED)));
+            assert!(!has_overlay(&handles, zone));
+            let quad = Quad { transform: Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, -0.5]] }, width: 0.1, height: 0.1 };
+            assert_eq!(seen_at(quad, &Placing::Room, has_overlay(&handles, zone)).width, 0.0);
+        }
+        // Room is made from the hidden parts at once; the same turn's refusal does not hold the camera's tiles back a second.
+        let gone = make_room(&mut handles, &mut refused, &camera, |_| false);
+        for h in &gone {
+            us.destroy(*h).unwrap();
+        }
+        assert_eq!(gone.len(), earlier.len());
+        for zone in camera {
+            assert!(matches!(part_made(&mut handles, &mut refused, &us, key, zone, t0 + Duration::from_millis(11)), Ok((_, true))), "{zone:?}");
+            assert!(has_overlay(&handles, zone));
+        }
+        // A page shows on its sheet's back.
+        assert!(!has_overlay(&handles, Zone::Takeover));
+        handles.insert(Zone::SheetBack, 99);
+        assert!(has_overlay(&handles, Zone::Takeover));
     }
 
     /// Round 5's judges: the wing's tiles ran into a sheet's right edge. It moves away, and only with a sheet up.

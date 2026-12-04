@@ -230,6 +230,9 @@ pub enum Command {
     Photo3DIn {
         seconds: u32,
     },
+    /// The 3D picture whose timer counts is called off (its button pressed again).
+    #[serde(rename = "photo_3d_cancel")]
+    Photo3DCancel,
     /// A 3D picture after `seconds` from when VRChat's camera is ready: pressed again while it waits, it is called off.
     #[serde(rename = "photo_3d_when_camera")]
     Photo3DWhenCamera {
@@ -379,6 +382,7 @@ impl Command {
             | Command::MenuState { .. }
             | Command::ToggleScreen
             | Command::Photo3DIn { .. }
+            | Command::Photo3DCancel
             | Command::Photo3DWhenCamera { .. }
             | Command::Light { .. }
             | Command::States { .. }

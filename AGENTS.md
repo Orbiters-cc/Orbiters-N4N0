@@ -173,13 +173,16 @@ in one piece when no other session is landing bridge changes. Until Enzo says it
   to be another account is said before the start (choose that account's profile, or a Public instance); not signed in to VRChat in the
   app: a new instance is a Public one (which needs no API), said on the card. Measured 2026-12-03 in the sandbox (profile 1, test
   account): a cold start with the link joined the new private instance directly, every time.
-- **Rule 2, switching worlds while in game: what VRChat really does** (Enzo, 2026-12-03, same message). The way is the instance's link
-  handed to the running game (VRChat's link pipe, what `launch.exe` does), never an invite to oneself unless asked or nothing else can
-  work, and then labelled as one. Measured 2026-12-03 in the sandbox (`docs/vrchat-bridge.md` had it on 2026-11-13 too): **a running
-  VRChat handed a link opens that world's page in its menu and waits for the person's Join; it never travels by itself**, with or
-  without `shortName`, `ref` or `attach=1`. So the UI says "VRChat opened the world: press Join there" and never promises a jump it
-  cannot do (`overlay/worlds/panel/go.rs`, `chat_bar/cards.rs`, Home's `JoinStep::PressJoin`); the arrival check follows it.
-
+- **Rule 2, in game: Join public directly, Create an instance with an automatic invite to oneself; never restart-and-join** (Enzo,
+  2026-12-03: "I don't want to have a 'restart and join' feature, it's way too much friction"). While VRChat runs, a **public** place goes
+  as its `vrchat://launch` link into the running game (the route of 0.3.4-dev.4's Go to world, which he remembers jumping with no click;
+  measured only for private instances, where VRChat opens the world's page instead: the arrival check says which happened). Any
+  **other** place (a new Friends+, Friends, Invite+, Invite instance made through the API with the app's session, a friend's, a previous
+  one) goes as the account's **invite to itself**, sent the moment it is made (`travel::invite_in_game`, `Detour::InGame`): Home says
+  "Invite to X sent to you: accept it in VRChat's notifications", waits for the join in his log, and offers **Send it again** if it is not
+  accepted. Where the invite cannot be sent (not signed in, refused), the link goes and VRChat shows the world's page with its Join.
+  Home's Where is useful in game: with VRChat running on the chosen profile, its main button reads "Invite me there" (or "Join there"
+  for a public place) and does the above. No route ever restarts VRChat to change worlds.
 - **The Quick Menu's side tiles stay while a page is open.** In VR and on the desktop, the Orbiters tiles beside VRChat's
   Quick Menu (the wing on either hand's side, or the strip under the menu in that layout, with their caption and Stop)
   stay visible and pressable while one of our pages (sheet) is up; the page stands clear of them. Enzo asked for this

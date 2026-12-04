@@ -2598,10 +2598,36 @@ fn a_3d_picture_can_wait_for_vrchat_s_camera_and_be_called_off() {
     assert!(until(|| t.view().photo_wait == Some(PhotoWait::Camera)));
     *t.camera.lock().unwrap() = Some(true);
     assert!(until(|| t.view().photo_countdown.is_some() && t.view().photo_wait.is_none()));
-    // During a countdown a press changes nothing.
+    // During a countdown, asked again (N4N0's assistant too) changes nothing.
     n.command(Command::Photo3DWhenCamera { seconds: 5 });
     std::thread::sleep(std::time::Duration::from_millis(100));
     assert!(t.view().photo_wait.is_none() && t.view().photo_countdown.is_some());
+    // Its button pressed again calls it off (`Effect::PhotoCancel`, Enzo 2026-12-03).
+    n.command(Command::Photo3DCancel);
+    assert!(until(|| t.view().photo_countdown.is_none()));
+}
+
+/// The timer counts to zero and the picture starts then, not before; called off, none starts at all.
+#[test]
+fn a_3d_picture_s_timer_starts_it_at_zero_or_is_called_off() {
+    let (t, n) = n4n0(Settings::default());
+    // N4N0's own steps count it down (the plain fixture does not run them).
+    n.start();
+    *t.camera.lock().unwrap() = Some(true);
+    // Timed from before the ask: the count's own start is after it, so the picture is a second or more later.
+    let asked = std::time::Instant::now();
+    n.command(Command::Photo3DIn { seconds: 1 });
+    assert!(until(|| t.view().photo_countdown == Some(1)));
+    assert!(until(|| t.photos.load(Ordering::Relaxed) == 1), "taken at zero");
+    assert!(asked.elapsed() >= std::time::Duration::from_millis(990), "not before zero: {:?}", asked.elapsed());
+    assert!(t.view().photo_countdown.is_none(), "no count left at zero");
+    // Called off a moment in: nothing at zero, nor after.
+    n.command(Command::Photo3DIn { seconds: 1 });
+    assert!(until(|| t.view().photo_countdown.is_some()));
+    n.command(Command::Photo3DCancel);
+    assert!(until(|| t.view().photo_countdown.is_none()));
+    std::thread::sleep(std::time::Duration::from_millis(1300));
+    assert_eq!(t.photos.load(Ordering::Relaxed), 1, "none after the timer was called off");
 }
 
 /// The Action Menu's two pictures (`N4N0/Photo3DPeople`, `N4N0/Photo3DWorld`): a press takes that picture, whatever was last

@@ -19,6 +19,7 @@ use super::input::Input;
 use super::mac::{self as native, MacWindow};
 use super::real_game::{common_failure, RealGame};
 use orbiters_addon::host::{GameHandle, Host, LaunchSeen, LeaseHandle, Refusal, Seat, Start, To};
+use orbiters_core::locks::*;
 use orbiters_core::mac_process::process;
 use orbiters_core::obelisk;
 use orbiters_core::settings::{Photo3dLength, PictureMode};

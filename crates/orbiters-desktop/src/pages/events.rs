@@ -1603,7 +1603,8 @@ fn note(ui: &mut Ui, id: Id, tone: Tone, text: &str, actions: &[NoteAction]) -> 
             NoteAction::Url(l, _) => tr(l).to_string(),
             NoteAction::Connect => tr("Connect on Orbiters").into(),
             NoteAction::Check => tr("Check again").into(),
-            NoteAction::SignIn => tr("Sign in").into(),
+            // The Orbiters sign-in, in the browser (b1203).
+            NoteAction::SignIn => tr(crate::pages::sign_in_words::SIGN_IN_ORBITERS).into(),
         })
         .collect();
     let bws: Vec<f32> = labels.iter().map(|l| Button::new(l).size(Size::Sm).desired_width(ui)).collect();

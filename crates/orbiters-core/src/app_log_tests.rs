@@ -247,3 +247,18 @@ fn the_macros_take_what_eprintln_takes() {
     failed.or_log("a file of a test could not be written");
     Ok::<(), std::io::Error>(()).or_log("nothing is said");
 }
+
+/// Production, 2026-12-02: Orbiters refusing the shared view's presence was logged as "an error of words alone", so nobody
+/// could tell a VRChat account that is not linked from a broken server. Its status and code are kept; its message (words for
+/// the person, which may name them) never is, nor a code that is not one of the contract's identifiers.
+#[test]
+fn orbiters_refusal_says_its_status_and_code_and_never_its_message() {
+    use crate::account::ApiError;
+    let refused = |code: Option<&str>| anyhow::Error::from(ApiError { status: 403, message: "Link Mira Vale's VRChat account".into(), code: code.map(str::to_string) });
+    let e = refused(Some("not_linked"));
+    assert_eq!(kept!("shared view presence: {e:#}", e = e), "controller::shares:12 shared view presence: HTTP 403 not linked");
+    let e = refused(None).context("the presence");
+    assert_eq!(kept!("shared view presence: {e:#}", e = e), "controller::shares:12 shared view presence: HTTP 403");
+    let e = refused(Some("Mira Vale"));
+    assert_eq!(kept!("shared view presence: {e:#}", e = e), "controller::shares:12 shared view presence: HTTP 403");
+}

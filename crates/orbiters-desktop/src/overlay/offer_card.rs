@@ -94,7 +94,8 @@ pub fn camera_row_up(snap: &crate::state::Snapshot) -> bool {
 /// The card wanted now, from what the service says: a picture just taken, not shown by the camera's row.
 pub fn wanted(snap: &crate::state::Snapshot, confirming: Option<u64>) -> Option<OfferCard> {
     let offer = snap.explorer.offer.clone().filter(|o| o.fresh && o.until_ms > ex::now_ms())?;
-    if camera_row_up(snap) {
+    // Not over VRChat's camera row, and never during a load (batch 1201 B round 3: what is said in a world waits for the arrival).
+    if camera_row_up(snap) || ex::loading(snap) {
         return None;
     }
     let asks_first = !snap.settings.explorer.public_confirmed;

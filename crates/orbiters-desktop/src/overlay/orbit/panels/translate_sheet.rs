@@ -3,15 +3,20 @@
 //! what it is about down the left, its choices on the right), so it reads as one family with it.
 
 use super::*;
-use crate::state::{TranslateState, TranslateStatus};
+use crate::state::{ModelHeld, ProcessUsage, TranslateState, TranslateStatus};
 use orbiters_core::settings::TranslateProvider;
-use orbiters_i18n::{tr, tr_ctx};
+use orbiters_i18n::{mark, tr, tr_ctx};
 
 const ROW_ON: usize = 0;
 const ROW_WHO: usize = 1;
 const ROW_INTO: usize = 2;
 const ROW_ENGLISH: usize = 3;
 const ROW_STATUS: usize = 4;
+const ROW_MEMORY: usize = 5;
+/// Orbiters' notice and its I agree, under the rows.
+const ROW_NOTICE: usize = 6;
+/// The On button's width: it says how starting goes on it (batch 1203), Off the rest.
+const ON_W: f32 = 522.0;
 
 fn row(i: usize) -> f32 {
     8.0 + i as f32 * 76.0
@@ -41,6 +46,9 @@ pub struct TranslateFacts {
     pub keep_english: bool,
     pub agreed: bool,
     pub status: TranslateStatus,
+    /// Orbiters' processes as the footprint measures them (`crate::footprint_view`; every second while the page shows):
+    /// the model's memory line reads its process's row (batch 1203).
+    pub usage: Vec<ProcessUsage>,
 }
 
 /// The languages one can translate into: the app's five, then others common around VRChat. Each in its own name.
@@ -60,13 +68,16 @@ pub fn target_name(tag: &str) -> &'static str {
 pub(super) fn translate_items(facts: &Facts) -> Vec<Item> {
     let f = &facts.translate;
     let mut out = Vec::new();
+    // On says how starting goes, on the button itself (batch 1203); Off beside it.
+    let y = row(ROW_ON) + 4.0;
+    out.push(Item { action: Action::Set(Pick::Translate(TranslatePick::On(true))), rect: r(X, y, ON_W, HIGH), look: Look::TranslateOn });
+    out.push(Item { action: Action::Set(Pick::Translate(TranslatePick::On(false))), rect: r(X + ON_W + 12.0, y, 1000.0 - X - ON_W - 12.0, HIGH), look: Look::Choice { icon: icons::PROHIBIT, label: tr_ctx("switch", "Off"), on: !f.enabled } });
     let mut choices = |i: usize, list: Vec<(TranslatePick, &'static str, &'static str, bool)>| {
         let w = (1000.0 - X - 12.0 * (list.len() as f32 - 1.0)) / list.len() as f32;
         for (n, (pick, icon, label, on)) in list.into_iter().enumerate() {
             out.push(Item { action: Action::Set(Pick::Translate(pick)), rect: r(X + n as f32 * (w + 12.0), row(i) + 4.0, w, HIGH), look: Look::Choice { icon, label, on } });
         }
     };
-    choices(ROW_ON, vec![(TranslatePick::On(true), icons::GLOBE, tr_ctx("switch", "On"), f.enabled), (TranslatePick::On(false), icons::PROHIBIT, tr_ctx("switch", "Off"), !f.enabled)]);
     choices(
         ROW_WHO,
         vec![
@@ -81,10 +92,179 @@ pub(super) fn translate_items(facts: &Facts) -> Vec<Item> {
     out.push(Item { action: Action::Idle, rect: r(X + 64.0, y, 1000.0 - X - 128.0, HIGH), look: Look::TranslateTarget });
     out.push(Item { action: Action::Set(Pick::Translate(TranslatePick::Into(true))), rect: r(1000.0 - 56.0, y + 1.0, 56.0, 56.0), look: Look::Step(true) });
     if f.provider == TranslateProvider::Orbiters && !f.agreed {
-        out.push(Item { action: Action::Set(Pick::Translate(TranslatePick::Agree)), rect: r(1000.0 - 220.0, row(ROW_STATUS) + 70.0, 220.0, HIGH), look: Look::Choice { icon: icons::CHECK, label: tr("I agree"), on: false } });
+        out.push(Item { action: Action::Set(Pick::Translate(TranslatePick::Agree)), rect: r(1000.0 - 220.0, row(ROW_NOTICE), 220.0, HIGH), look: Look::Choice { icon: icons::CHECK, label: tr("I agree"), on: false } });
     }
     out
 }
+
+/// When the page last asked (Unix ms).
+static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The page shows: the service measures Orbiters' processes every second while this keeps coming (at most every second).
+pub fn watch(backend: &dyn crate::backend::Backend) {
+    use std::sync::atomic::Ordering;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    if now.saturating_sub(ASKED.load(Ordering::Relaxed)) >= 1_000 {
+        ASKED.store(now, Ordering::Relaxed);
+        backend.watch_translation();
+    }
+}
+
+/// How the On button looks: off (a plain choice), on its way, on, or stopped by a problem.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnTone {
+    Off,
+    Busy,
+    On,
+    Problem,
+}
+
+/// What the On button says (batch 1203, Enzo: "people are always confused when they don't see the translations
+/// automatically appearing"): the stage starting is at, as it happens, with what it usually takes beside it, then that it is
+/// on and what it found; or what stopped it and what to do.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnButton {
+    pub title: String,
+    pub detail: Option<String>,
+    pub tone: OnTone,
+}
+
+/// What each stage usually takes on this computer of record (`examples/translate_start.rs --parallel --cycles 3`, batch
+/// 1203), seconds: the text reader read into memory (0.7-1.5 s with the runtime), the built-in translator's model (2.7 s
+/// quiet, 4.6-5.2 s with builds running), a first look at the screen (0.5-0.7 s for a sign of five lines; 9.6 s for 162
+/// lines in a busy world, Enzo's log of 2026-12-03).
+pub const USUAL_READER_S: u32 = 1;
+pub const USUAL_MODEL_S: u32 = 4;
+pub const USUAL_LOOK_S: u32 = 1;
+
+/// A stage's name with the seconds it has taken so far, once that is worth saying (two or more).
+fn with_seconds(title: String, seconds: u32) -> String {
+    if seconds >= 2 {
+        orbiters_i18n::tr!("{what} {seconds} s", what = title, seconds = seconds)
+    } else {
+        title
+    }
+}
+
+fn percent(done: u64, total: u64) -> u32 {
+    if total > 0 {
+        (done as f64 / total as f64 * 100.0).round().min(100.0) as u32
+    } else {
+        0
+    }
+}
+
+/// The On button now.
+pub fn on_button(f: &TranslateFacts) -> OnButton {
+    let busy = |title: String, detail: String| OnButton { title: with_seconds(title, f.status.state_s), detail: Some(detail), tone: OnTone::Busy };
+    // A download says its percentage instead of its seconds.
+    let downloading = |title: String, detail: String| OnButton { title, detail: Some(detail), tone: OnTone::Busy };
+    let on = |title: &str, detail: Option<String>| OnButton { title: tr(title).to_string(), detail, tone: OnTone::On };
+    let problem = |title: &str, detail: String| OnButton { title: tr(title).to_string(), detail: Some(detail), tone: OnTone::Problem };
+    if !f.enabled {
+        return OnButton { title: tr_ctx("switch", "On").to_string(), detail: None, tone: OnTone::Off };
+    }
+    let s = &f.status;
+    match &s.state {
+        TranslateState::Off | TranslateState::Starting => busy(tr("Starting…").to_string(), orbiters_i18n::tr!("Loading the text reader: about {seconds} s", seconds = USUAL_READER_S)),
+        TranslateState::Downloading { done, total } => downloading(
+            orbiters_i18n::tr!("Downloading the text reader · {pct} %", pct = percent(*done, *total)),
+            tr("Once only, about 40 MB: under a minute on most connections").to_string(),
+        ),
+        TranslateState::DownloadingTranslator { done, total } => downloading(
+            orbiters_i18n::tr!("Downloading the translator · {pct} %", pct = percent(*done, *total)),
+            tr("Once only, 632 MB: a few minutes. The screen is read meanwhile.").to_string(),
+        ),
+        TranslateState::LoadingTranslator => busy(
+            tr("Loading the translator…").to_string(),
+            orbiters_i18n::tr!("About 1 GB into memory: usually {seconds} s. Reading the screen meanwhile.", seconds = USUAL_MODEL_S),
+        ),
+        TranslateState::Looking if s.looks == 0 => busy(tr("Reading the screen…").to_string(), orbiters_i18n::tr!("A first look: about {seconds} s, longer with much text in view", seconds = USUAL_LOOK_S)),
+        TranslateState::Looking if s.shown == 0 && s.lines == 0 => on(mark("On: no text found yet"), Some(tr("Look at a sign or the chat: text in view is translated.").to_string())),
+        TranslateState::Looking | TranslateState::Translating(_) => {
+            let detail = match &s.first_line {
+                Some(line) if s.shown == 0 => orbiters_i18n::tr!("Found “{line}”: its translation is on its way", line = line),
+                Some(line) => orbiters_i18n::tr!("First found: “{line}”", line = line),
+                None => orbiters_i18n::tr_n("{count} translation shown", "{count} translations shown", s.shown as u64),
+            };
+            on(mark("On: translating"), Some(detail))
+        }
+        TranslateState::Waking => busy(tr("Waking the translator…").to_string(), tr("The AI app is loading its model: its first answer takes longer.").to_string()),
+        TranslateState::Paused => on(mark("On: paused"), Some(tr("While a menu covers the view.").to_string())),
+        TranslateState::NeedsAgreement => problem(mark("Waiting for you"), tr("Agree below to translate with Orbiters, or choose This computer.").to_string()),
+        TranslateState::NeedsAddress => problem(mark("No AI server address"), tr("Type it in Orbiters' Settings, Translation, or choose This computer.").to_string()),
+        TranslateState::NoLocalTranslator => problem(mark("No translator on this computer"), tr("Start LM Studio or Ollama with a model, or choose Orbiters.").to_string()),
+        TranslateState::NoMemory { free_mb, needs_mb } => problem(
+            mark("Not enough memory"),
+            orbiters_i18n::tr!("{free} free, the translator needs {needs}: close a program, or choose Orbiters.", free = crate::footprint_view::mb(*free_mb as f32), needs = crate::footprint_view::mb(*needs_mb as f32)),
+        ),
+        TranslateState::NoVrchat => problem(mark("VRChat not found"), tr("Start VRChat on the desktop, its window on the screen: it is read from there.").to_string()),
+        TranslateState::Problem { key, .. } => {
+            let k = key.as_str();
+            if k == mark("The text reader could not be downloaded.") || k == mark("The built-in translator could not be downloaded.") {
+                problem(mark("Download failed"), tr("Check the connection, then turn it Off and On again.").to_string())
+            } else if k == mark("SteamVR does not show the headset's view.") {
+                problem(mark("No view to read"), tr("SteamVR shows no headset view: restart SteamVR, then turn it Off and On again.").to_string())
+            } else if k == mark("VRChat's window cannot be read here.") {
+                problem(mark("No window to read"), tr("Windows does not let VRChat's window be captured here.").to_string())
+            } else {
+                problem(mark("Stopped by a problem"), tr(k).to_string())
+            }
+        }
+    }
+}
+
+/// The translation model's memory line (batch 1203, Enzo: "show the memory usage when the local translation model is running
+/// and make it easy [...] to see it go to 0% 0mb usage when he turns the translation off"): what the process that holds it
+/// has taken beyond its own memory before translation was turned on, with that process's processor and graphics card shares
+/// while it works; "0 MB · stopped" once it was let go. Who translates elsewhere is said instead: no memory here.
+pub fn memory_line(f: &TranslateFacts) -> String {
+    use crate::footprint_view::mb;
+    match f.provider {
+        TranslateProvider::Orbiters => return tr("Translated on Orbiters' server: no translation model in this computer's memory.").to_string(),
+        TranslateProvider::Address => return tr("Translated by the AI server at its address: its model is in that computer's memory.").to_string(),
+        TranslateProvider::ThisComputer if f.enabled && f.status.server.is_some() => {
+            return tr("Translated by the AI app on this computer: its model is in the app's memory, not Orbiters'.").to_string();
+        }
+        TranslateProvider::ThisComputer => {}
+    }
+    let Some(model) = &f.status.model else {
+        return tr("Translation model: 0 MB · stopped").to_string();
+    };
+    let row = f.usage.iter().find(|u| u.role == model.role);
+    let held = match (row, model.before_mb) {
+        (Some(r), Some(before)) => Some((r.memory_mb - before).max(0.0)),
+        _ => None,
+    };
+    let process = if model.role == "overlay" { tr("the SteamVR overlay") } else { tr("the panels beside VRChat's menus") }; // i18n: not shown (a process's role)
+    match model.held {
+        ModelHeld::Released if held.is_none_or(|m| m < RELEASED_MB) => tr("Translation model: 0 MB · stopped").to_string(),
+        ModelHeld::Released => orbiters_i18n::tr!("Translation model: stopped, {size} still going back to the system", size = mb(held.unwrap_or(0.0))),
+        ModelHeld::Loading => match held {
+            Some(m) => orbiters_i18n::tr!("Translation model: loading, {size} in memory so far", size = mb(m)),
+            None => tr("Translation model: loading into memory").to_string(),
+        },
+        ModelHeld::InMemory => {
+            let size = held.map_or_else(|| tr("measuring…").to_string(), mb);
+            let cores = crate::footprint_view::cores();
+            match row {
+                Some(r) => orbiters_i18n::tr!(
+                    "Translation model: {size} in memory · CPU {cpu} % · GPU {gpu} ({process})",
+                    size = size,
+                    cpu = format!("{:.0}", r.cpu_percent / cores.max(1.0)),
+                    gpu = r.gpu_percent.map_or_else(|| crate::footprint_view::NONE.to_string(), |g| format!("{g:.0} %")),
+                    process = process
+                ),
+                None => orbiters_i18n::tr!("Translation model: {size} in memory", size = size),
+            }
+        }
+    }
+}
+
+/// What the process keeps after the model went that is not the model: ONNX Runtime's library and what it sets up once,
+/// 20 MB after the first Off and within 1.1 MB of that after every later one (`examples/translate_start.rs --cycles 3
+/// --off-within-mb 8`, batch 1203). Below this, the model's memory reads as nothing.
+pub const RELEASED_MB: f32 = 32.0;
 
 /// The status in plain words: what it does now, or what it waits for.
 pub fn status_words(f: &TranslateFacts) -> String {
@@ -116,6 +296,9 @@ pub fn status_words(f: &TranslateFacts) -> String {
         TranslateState::NeedsAgreement => tr("Orbiters translates once you agree below.").to_string(),
         TranslateState::NeedsAddress => tr("Type the AI server's address in Orbiters' Settings, Translation.").to_string(),
         TranslateState::NoLocalTranslator => tr("No AI app answers on this computer. Start LM Studio or Ollama with a model, or choose Orbiters.").to_string(),
+        TranslateState::LoadingTranslator => tr("Loading the translator…").to_string(),
+        TranslateState::NoMemory { .. } => tr("Not enough memory").to_string(),
+        TranslateState::NoVrchat => tr("VRChat not found").to_string(),
         TranslateState::Problem { key, .. } => tr(key).to_string(),
     }
 }
@@ -152,6 +335,7 @@ pub(super) fn draw_translate(p: &Painter, facts: &Facts) {
         (ROW_INTO, tr("Into"), tr("The language you read")),
         (ROW_ENGLISH, tr("English"), tr("VRChat's menus and most names")),
         (ROW_STATUS, tr("Now"), tr("What it is doing")),
+        (ROW_MEMORY, tr("Memory"), tr("What translation holds on this computer")),
     ];
     for (i, name, about) in rows {
         let y = row(i);
@@ -170,11 +354,49 @@ pub(super) fn draw_translate(p: &Painter, facts: &Facts) {
         job.wrap.max_rows = 2;
         p.galley(pos2(X, y + 66.0), p.layout_job(job), look::muted());
     }
+    let mut job = egui::text::LayoutJob::simple(memory_line(f), look::font(17.0, weight::MEDIUM), look::label(), 1000.0 - X);
+    job.wrap.max_rows = 2;
+    p.galley(pos2(X, row(ROW_MEMORY) + 6.0), p.layout_job(job), look::label());
     if f.provider == TranslateProvider::Orbiters && !f.agreed {
         let mut job = egui::text::LayoutJob::simple(orbiters_notice_on(facts.desktop).to_string(), look::font(16.0, weight::MEDIUM), look::muted(), 1000.0 - X - 240.0);
         job.wrap.max_rows = 3;
-        p.galley(pos2(X, y + 72.0), p.layout_job(job), look::muted());
+        p.galley(pos2(X, row(ROW_NOTICE) + 2.0), p.layout_job(job), look::muted());
     }
+}
+
+/// The On button: lit while on (or on its way), the stage it is at in bold and what it usually takes, or what it found, below.
+pub(super) fn draw_on(p: &Painter, rect: Rect, facts: &Facts, hovered: bool, pressed: bool) {
+    let b = on_button(&facts.translate);
+    let radius = look::radius(14.0);
+    let (fill, ink, icon) = match b.tone {
+        OnTone::Off => (if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE }, look::label(), icons::GLOBE),
+        OnTone::Busy => (look::ACCENT_SOFT, look::label(), icons::HOURGLASS_MEDIUM),
+        OnTone::On => (look::accent(), look::on_accent(), icons::GLOBE),
+        OnTone::Problem => (theme::mix(theme::WARN, look::TILE, 0.72), look::label(), icons::WARNING_CIRCLE),
+    };
+    p.rect_filled(rect, radius, fill);
+    if b.tone == OnTone::Problem {
+        p.rect_stroke(rect, radius, Stroke::new(2.0, theme::WARN), egui::StrokeKind::Inside);
+    }
+    let title_font = look::font(19.0, weight::SEMIBOLD);
+    let Some(detail) = &b.detail else {
+        let wide = p.layout_no_wrap(b.title.clone(), title_font.clone(), ink).size().x;
+        let left = rect.center().x - (wide + 34.0) / 2.0;
+        widgets::icon(p, pos2(left + 12.0, rect.center().y), icon, 24.0, ink);
+        p.text(pos2(left + 34.0, rect.center().y), Align2::LEFT_CENTER, &b.title, title_font, ink);
+        return;
+    };
+    let tint = if b.tone == OnTone::Problem { theme::WARN } else { ink };
+    widgets::icon(p, pos2(rect.left() + 26.0, rect.center().y), icon, 24.0, tint);
+    let text_w = rect.width() - 56.0;
+    p.text(pos2(rect.left() + 48.0, rect.top() + 19.0), Align2::LEFT_CENTER, fit(p, &b.title, &title_font, text_w), title_font, ink);
+    // The detail steps down to 12 px before it is cut: what a stage usually takes is the point of it.
+    let small = [14.0, 13.0, 12.0]
+        .into_iter()
+        .map(|size| look::font(size, weight::MEDIUM))
+        .find(|font| p.layout_no_wrap(detail.clone(), font.clone(), ink).size().x <= text_w)
+        .unwrap_or_else(|| look::font(12.0, weight::MEDIUM));
+    p.text(pos2(rect.left() + 48.0, rect.top() + 41.0), Align2::LEFT_CENTER, fit(p, detail, &small, text_w), small, ink.gamma_multiply(0.82));
 }
 
 pub(super) fn draw_target(p: &Painter, rect: Rect, facts: &Facts) {
@@ -208,7 +430,7 @@ mod tests {
     #[test]
     fn the_sheet_offers_each_choice_and_asks_before_orbiters() {
         let mut facts = Facts { sheet: Some(Sheet::Translate), ..Facts::default() };
-        facts.translate = TranslateFacts { enabled: true, provider: TranslateProvider::Orbiters, target: "fr".into(), keep_english: true, agreed: false, status: TranslateStatus::default() };
+        facts.translate = TranslateFacts { enabled: true, provider: TranslateProvider::Orbiters, target: "fr".into(), keep_english: true, agreed: false, status: TranslateStatus::default(), usage: Vec::new() };
         let items = translate_items(&facts);
         let picks: Vec<_> = items.iter().filter_map(|i| if let Action::Set(Pick::Translate(p)) = i.action { Some(p) } else { None }).collect();
         for p in [TranslatePick::On(true), TranslatePick::On(false), TranslatePick::Provider(TranslateProvider::ThisComputer), TranslatePick::Provider(TranslateProvider::Orbiters), TranslatePick::Into(true), TranslatePick::Agree] {
@@ -234,5 +456,109 @@ mod tests {
         assert!(status_words(&f).contains("LM Studio"));
         f.enabled = false;
         assert!(status_words(&f).starts_with("Off"));
+    }
+
+    /// Batch 1203: the On button says each stage of starting as it happens, with what it usually takes, then that it is on
+    /// and what it found (or that nothing was found yet), and every way it can stop with what to do.
+    #[test]
+    fn the_on_button_says_each_stage_and_what_stops_it() {
+        let mut f = TranslateFacts { enabled: false, ..Default::default() };
+        let b = on_button(&f);
+        assert_eq!((b.title.as_str(), b.detail.is_none(), b.tone), ("On", true, OnTone::Off), "off: a plain On");
+        f.enabled = true;
+        let stage = |f: &TranslateFacts| {
+            let b = on_button(f);
+            (b.title, b.detail.unwrap_or_default(), b.tone)
+        };
+        let cases: Vec<(TranslateState, &str, &str, OnTone)> = vec![
+            (TranslateState::Off, "Starting…", "about 1 s", OnTone::Busy),
+            (TranslateState::Starting, "Starting…", "text reader", OnTone::Busy),
+            (TranslateState::Downloading { done: 10, total: 40 }, "text reader · 25 %", "Once only", OnTone::Busy),
+            (TranslateState::DownloadingTranslator { done: 316, total: 632 }, "translator · 50 %", "632 MB", OnTone::Busy),
+            (TranslateState::LoadingTranslator, "Loading the translator…", "usually 4 s", OnTone::Busy),
+            (TranslateState::Looking, "Reading the screen…", "first look", OnTone::Busy),
+            (TranslateState::Waking, "Waking the translator…", "AI app", OnTone::Busy),
+            (TranslateState::NoLocalTranslator, "No translator on this computer", "LM Studio", OnTone::Problem),
+            (TranslateState::NoMemory { free_mb: 900, needs_mb: 1500 }, "Not enough memory", "900 MB free, the translator needs 1.5 GB", OnTone::Problem),
+            (TranslateState::NoVrchat, "VRChat not found", "Start VRChat", OnTone::Problem),
+            (TranslateState::NeedsAgreement, "Waiting for you", "Agree below", OnTone::Problem),
+            (TranslateState::NeedsAddress, "No AI server address", "Settings", OnTone::Problem),
+            (TranslateState::Problem { key: "The built-in translator could not be downloaded.".into(), detail: None }, "Download failed", "Check the connection", OnTone::Problem),
+            (TranslateState::Problem { key: "The text reader could not be downloaded.".into(), detail: None }, "Download failed", "Off and On", OnTone::Problem),
+            (TranslateState::Problem { key: "SteamVR does not show the headset's view.".into(), detail: None }, "No view to read", "restart SteamVR", OnTone::Problem),
+            (TranslateState::Problem { key: "VRChat's window cannot be read here.".into(), detail: None }, "No window to read", "captured", OnTone::Problem),
+            (TranslateState::Problem { key: "The AI server does not answer.".into(), detail: None }, "Stopped by a problem", "does not answer", OnTone::Problem),
+        ];
+        for (state, title, detail, tone) in cases {
+            f.status.state = state.clone();
+            let (t, d, k) = stage(&f);
+            assert!(t.contains(title) && d.contains(detail) && k == tone, "{state:?}: {t:?} / {d:?} / {k:?}");
+        }
+        // A stage that takes long says for how long.
+        f.status.state = TranslateState::LoadingTranslator;
+        f.status.state_s = 5;
+        assert_eq!(stage(&f).0, "Loading the translator… 5 s");
+        f.status.state_s = 0;
+        // Once a look was read: on, and what it found, or that nothing was found yet.
+        f.status.state = TranslateState::Looking;
+        f.status.looks = 4;
+        assert_eq!(stage(&f), ("On: no text found yet".into(), "Look at a sign or the chat: text in view is translated.".into(), OnTone::On));
+        f.status.lines = 2;
+        f.status.first_line = Some("Bienvenue au club".into());
+        f.status.state = TranslateState::Translating(2);
+        assert_eq!(stage(&f), ("On: translating".into(), "Found “Bienvenue au club”: its translation is on its way".into(), OnTone::On));
+        f.status.shown = 1;
+        assert_eq!(stage(&f).1, "First found: “Bienvenue au club”");
+        f.status.state = TranslateState::Paused;
+        assert_eq!(stage(&f).0, "On: paused");
+    }
+
+    /// Batch 1203: the model's memory line reads the process that holds it from the footprint's rows (a fake sampler here):
+    /// what it holds beyond its memory before On, with its shares while it works; loading; back to "0 MB · stopped" once
+    /// let go; and no memory of ours when something else translates.
+    #[test]
+    fn the_memory_line_follows_the_model_to_nothing() {
+        use crate::state::TranslateModel;
+        let sampled = |mb: f32| vec![ProcessUsage { name: "SteamVR overlay".into(), role: "overlay".into(), memory_mb: mb, cpu_percent: 0.0, part: true, gpu_percent: Some(2.0), ..Default::default() }];
+        let model = |held| Some(TranslateModel { role: "overlay".into(), before_mb: Some(210.0), held });
+        let mut f = TranslateFacts { enabled: true, provider: TranslateProvider::ThisComputer, ..Default::default() };
+        assert_eq!(memory_line(&f), "Translation model: 0 MB · stopped", "never loaded");
+        f.status.model = model(ModelHeld::Loading);
+        assert_eq!(memory_line(&f), "Translation model: loading into memory", "nothing measured yet");
+        f.usage = sampled(700.0);
+        assert_eq!(memory_line(&f), "Translation model: loading, 490 MB in memory so far");
+        f.status.model = model(ModelHeld::InMemory);
+        f.usage = sampled(1172.0);
+        let line = memory_line(&f);
+        assert!(line.starts_with("Translation model: 962 MB in memory · CPU 0 % · GPU 2 %"), "{line}");
+        assert!(line.contains("SteamVR overlay"), "says which process holds it: {line}");
+        f.usage = sampled(2238.0);
+        assert!(memory_line(&f).starts_with("Translation model: 2.0 GB in memory"), "a batch's scratch counts while it works");
+        // Off: the model let go, the process's row going back down second by second.
+        f.enabled = false;
+        f.status.model = model(ModelHeld::Released);
+        f.usage = sampled(600.0);
+        assert_eq!(memory_line(&f), "Translation model: stopped, 390 MB still going back to the system");
+        f.usage = sampled(228.0);
+        assert_eq!(memory_line(&f), "Translation model: 0 MB · stopped", "within the reading runtime's 18 MB: nothing");
+        f.status.model = None;
+        assert_eq!(memory_line(&f), "Translation model: 0 MB · stopped");
+        // Someone else translates: no memory of ours to show.
+        f.enabled = true;
+        f.provider = TranslateProvider::Orbiters;
+        assert!(memory_line(&f).contains("Orbiters' server"));
+        f.provider = TranslateProvider::ThisComputer;
+        f.status.server = Some("http://127.0.0.1:1234/v1".into());
+        assert!(memory_line(&f).contains("AI app"));
+    }
+
+    /// The On button and the memory line fit their places in every language.
+    #[test]
+    fn the_on_button_s_sheet_has_room_for_the_memory_row() {
+        let facts = Facts { sheet: Some(Sheet::Translate), ..Facts::default() };
+        let items = translate_items(&facts);
+        let on = items.iter().find(|i| i.look == Look::TranslateOn).expect("an On button");
+        assert!(on.rect.width() >= 400.0, "wide enough for a stage and what it takes");
+        assert!(row(ROW_MEMORY) + HIGH <= row(ROW_NOTICE), "the memory row before the notice");
     }
 }

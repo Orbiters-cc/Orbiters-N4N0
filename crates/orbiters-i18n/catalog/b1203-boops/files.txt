@@ -1,0 +1,2 @@
+# The texts of batch 1203's boops work (dismissals kept across restarts, Dismiss all with Undo), in files of other areas; and the files it adds.
+crates/orbiters-desktop/src/controller/dismissals.rs

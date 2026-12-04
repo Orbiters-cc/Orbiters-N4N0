@@ -2249,6 +2249,9 @@ pub struct OrbitVr {
     /// What was last noted for the menu mismatch reports, to note only changes ([`crate::mismatch::note_change`]).
     noted: Noted,
     block: Block,
+    /// The grips taken from VRChat on the standalone menu, by the trigger's rules (batch 1202 round 4), and each grip as last read.
+    grip_block: Block,
+    grip_was: [bool; 2],
     /// The standalone menu (batch 1202 round 3): asked by the wrist's N4N0 button, fixed in the play space ([`super::standalone`]).
     standalone: super::standalone::Standalone,
     standalone_ask: Option<super::standalone::Ask>,
@@ -2376,6 +2379,8 @@ impl OrbitVr {
             buttons: MenuButtons::default(),
             noted: Noted::default(),
             block: Block::default(),
+            grip_block: Block::default(),
+            grip_was: [false; 2],
             standalone: Default::default(),
             standalone_ask: None,
             stuck: Stuck::start(),
@@ -2592,7 +2597,7 @@ impl OrbitVr {
             self.standalone.close();
             self.standalone_ask = None;
             // Free at once, whatever is held.
-            if self.last_shown || self.block.blocked() != [false; 2] {
+            if self.last_shown || self.block.blocked() != [false; 2] || self.grip_block.blocked() != [false; 2] {
                 self.close(&mut cx);
             }
             self.buttons.reset_because(if !wanted { "turned off, or VRChat not running" } else if cx.dashboard { "SteamVR's dashboard is up" } else { "VRChat shows no scene (loading)" }); // i18n: not shown (a menu mismatch report's line)
@@ -2782,6 +2787,9 @@ impl OrbitVr {
                     let opened = self.standalone.ask(ask, &head);
                     super::super::vr_log::line(&format!("standalone menu: {ask:?} -> {}", if opened { "opened" } else if self.standalone.is_open() { "kept" } else { "closed" })); // i18n: not shown (a log's line)
                 }
+                // Held by a hand (batch 1202 round 4): where the controller carries it this frame, as predicted for the same moment as the head, nothing smoothed.
+                let pose = |role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < MAX_DEVICES && eyes[d as usize].pose_is_valid).map(|d| eyes[d as usize].device_to_absolute);
+                self.standalone.carry([pose(ControllerRole::LeftHand), pose(ControllerRole::RightHand)], &head);
                 if self.standalone.follow(&head) {
                     super::super::vr_log::line("standalone menu: placed again in front (far, or behind)"); // i18n: not shown (a log's line)
                 }
@@ -3066,7 +3074,23 @@ impl OrbitVr {
         let blocked_before = self.block.blocked();
         let blocked = self.block.step(hands, true);
         cx.actions.set_block(blocked);
-        self.stuck.beat(blocked != [false; 2]);
+        // The standalone menu taken by a grip (batch 1202 round 4): that hand's grip is taken from VRChat while its laser is on the menu and while it
+        // holds it, by the trigger's rules (one held when the laser came stays VRChat's; one begun on it stays ours until let go); a grip pulled on it
+        // with the grip already taken takes it.
+        let grips = if cx.input_read { cx.actions.orbit_grips(cx.steamvr, self.grip_block.blocked()) } else { self.grip_was };
+        let grip_taken_before = self.grip_block.blocked();
+        let grip_hands: [HandNow; 2] = std::array::from_fn(|i| HandNow { on_panel: standalone && (hits[i].is_some() || self.standalone.held() == Some(i)), trigger: grips[i] });
+        let grip_taken = self.grip_block.step(grip_hands, standalone);
+        cx.actions.set_grip_block(grip_taken);
+        if standalone {
+            let took: [bool; 2] = std::array::from_fn(|i| grips[i] && !self.grip_was[i] && grip_taken_before[i] && hits[i].is_some());
+            let held_hands: [Option<Matrix34>; 2] = std::array::from_fn(|i| devices[i].map(|d| poses[d as usize].device_to_absolute));
+            if let Some(grabbed) = self.standalone.grip(took, grips, held_hands, &head) {
+                super::super::vr_log::line(&format!("standalone menu: {grabbed:?}")); // i18n: not shown (a log's line)
+            }
+        }
+        self.grip_was = grips;
+        self.stuck.beat(blocked != [false; 2] || grip_taken != [false; 2]);
         if hits.iter().any(Option::is_some) {
             self.pointing_since = now;
         }
@@ -3377,6 +3401,9 @@ impl OrbitVr {
         self.sheet.leave();
         self.block.release();
         cx.actions.set_block([false; 2]);
+        self.grip_block.release();
+        cx.actions.set_grip_block([false; 2]);
+        self.grip_was = [false; 2];
         self.panels.set_open(None, Vec::new(), cx.snap);
         self.panels.menu_turn(cx.snap);
         tell_parts(cx.overlay, &mut self.sent, &self.handles, std::iter::empty());

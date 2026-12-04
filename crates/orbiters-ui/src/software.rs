@@ -40,6 +40,10 @@ struct Texture {
 /// How pictures are drawn instead of as they are.
 pub type PictureLook = fn(&ColorImage) -> ColorImage;
 
+/// The textures a painter holds, handed to another that paints for the same interface ([`Software::take_textures`]): egui sends a texture whole once,
+/// then only what changes in it, so a painter made anew for an interface that already ran has none of them unless it is given them.
+pub struct Textures(HashMap<TextureId, Texture>);
+
 impl Texture {
     /// Whether it is a picture: a whole opaque image of some size. Text and marks have transparency and stay.
     fn is_picture(id: TextureId, image: &ColorImage) -> bool {
@@ -234,6 +238,24 @@ impl Software {
         self.stale = true;
     }
 
+    /// Its textures, for another painter of the same interface ([`Software::give_textures`]); it has none left, and paints its next frame whole.
+    pub fn take_textures(&mut self) -> Textures {
+        self.stale = true;
+        Textures(std::mem::take(&mut self.textures))
+    }
+
+    /// The textures another painter of the same interface had ([`Software::take_textures`]), in its own picture look; the next frame is painted whole.
+    pub fn give_textures(&mut self, textures: Textures) {
+        self.textures = textures.0;
+        for (id, texture) in &mut self.textures {
+            texture.unlook();
+            if let Some(look) = self.picture_look.filter(|_| Texture::is_picture(*id, &texture.image)) {
+                texture.look(look);
+            }
+        }
+        self.stale = true;
+    }
+
     /// Lets go of every texture, for an interface made anew whose textures are other ones under the same numbers: the next frame brings its own, and is painted whole.
     pub fn forget_textures(&mut self) {
         self.textures.clear();
@@ -304,6 +326,11 @@ impl Software {
                 }
             }
         }
+    }
+
+    /// Whether it holds the texture `id` (the fonts' atlas is `TextureId::default()`).
+    pub fn has_texture(&self, id: TextureId) -> bool {
+        self.textures.contains_key(&id)
     }
 
     /// Frees textures egui no longer uses (after painting); takes them out of `delta`.

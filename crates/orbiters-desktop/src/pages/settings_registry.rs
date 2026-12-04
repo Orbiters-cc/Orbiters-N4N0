@@ -242,6 +242,10 @@ pub struct Needs {
     pub unmet: fn(&crate::state::Snapshot) -> Option<&'static str>,
 }
 
+/// Settings › Voice & assistant › Sounds (batch 1201 C round 8): its card's name, and the words its rows are found by.
+const SOUNDS: &str = mark("Sounds");
+const SOUND_WORDS: &str = mark("sound audio notification volume boop invite chime mute");
+
 const fn e(id: &'static str, group: Group, card: &'static str, title: &'static str, about: &'static str, keywords: &'static str) -> Entry {
     Entry { id, group, card, title, rows: &[], about, keywords, context: "", gate: Gate::Always, whole: false, controls: &[], needs: None }
 }
@@ -306,19 +310,19 @@ pub const ROW_HELD: &str = mark("Held parameters");
 pub static ENTRIES: &[Entry] = &[
     // Accounts.
     e("account.orbiters", Account, mark("Orbiters account"), mark("Orbiters account"), mark("One sign-in for Orbiters - N4N0 and your Unity tools: MCB, My Avatar, ReFit and the Logger. Uploads to the Map explorer use it."), mark("sign in log in login sign out website MCB My Avatar"))
-        .rows(&[mark("Sign in"), mark("Connect in your browser"), mark("Shared with your Unity tools")]).controls(&[mark("Sign in"), mark("Cancel"), mark("Open again"), mark("Sign out"), mark("Sign out of every tool")]),
+        .rows(&[mark("Sign in"), mark("Connect in your browser"), mark("Shared with your Unity tools")]).controls(&[super::sign_in_words::SIGN_IN_ORBITERS, mark("Cancel"), mark("Open again"), mark("Sign out"), mark("Sign out of every tool")]),
     e("account.explorer-points", Account, mark("Orbiters account"), EXPLORER_POINTS, mark("Your points and title for sharing the first public 3D pictures of worlds."), mark("points title rank score explorer"))
         .needs("account.orbiters", |s| {
             (!matches!(s.account.state, crate::state::AccountState::SignedIn { .. } | crate::state::AccountState::Offline { username: Some(_) })).then_some(mark("Shown once you are signed in to Orbiters"))
         }),
     e("account.world-notices", Account, mark("Orbiters account"), NOTICES_SWITCH, NOTICES_SWITCH_WHY, mark("notice prompt reminder world 3D picture")).controls(&["explorer-world-notices"]),
     e("account.vrchat", Account, mark("VRChat account"), mark("VRChat account"), mark("Instead of Orbiters' shared account: friends, instances and pictures come from yours."), mark("login password two-factor 2FA code connect friends instances"))
-        .rows(&[mark("Username"), mark("Password"), mark("Authenticator code"), mark("Email code"), mark("Recovery code")])
+        .rows(&[mark("Username"), mark("Password"), mark("Authenticator code"), mark("Email code"), mark("Recovery code"), super::sign_in_words::ORBITERS_FIRST, super::sign_in_words::NOT_OPEN])
         .gate(Gate::VrchatLogin)
-        .whole().controls(&["vrchat-username", "vrchat-factor-code", mark("Show the password"), mark("Hide the password")]),
+        .whole().controls(&["vrchat-username", "vrchat-factor-code", mark("Show the password"), mark("Hide the password"), super::sign_in_words::SIGN_IN_ORBITERS]),
     e("account.vrchat-links", Account, super::vrchat_link_card::CARD, super::vrchat_link_card::CARD, mark("The VRChat accounts linked to your Orbiters account: how each was linked, the primary one, Confirm and Unlink."), mark("link linked accounts alt alternate several primary unlink confirm friend request"))
         .whole()
-        .controls(&[super::vrchat_link_card::CONFIRM, super::vrchat_link_card::MAKE_PRIMARY, super::vrchat_link_card::UNLINK, super::vrchat_link_card::UNLINK_SURE, super::vrchat_link_card::YES, super::vrchat_link_card::SESSION_LINK, super::vrchat_link_card::REPORT]),
+        .controls(&[super::vrchat_link_card::CONFIRM, super::vrchat_link_card::MAKE_PRIMARY, super::vrchat_link_card::UNLINK, super::vrchat_link_card::UNLINK_SURE, super::vrchat_link_card::YES, super::vrchat_link_card::SESSION_LINK, super::vrchat_link_card::REPORT, super::vrchat_link_card::TRY_AGAIN]),
     e("account.devices", Account, mark("My devices"), mark("Use my devices together"), super::settings_devices::WHAT_SERVER_READS, mark("devices computers laptop phone sync together approve add code remove start over key"))
         .rows(&[mark("Use my devices together"), mark("Make this the first device"), mark("Ask to join"), mark("Someone asked to reset your devices"), mark("This device's name"), mark("Leave"), mark("Start over"), mark("Try again")])
         .gate(Gate::Devices)
@@ -397,6 +401,12 @@ pub static ENTRIES: &[Entry] = &[
     e("voice.personality", Voice, mark("Assistant"), mark("Personality and own key"), mark("N4N0's roast level, its language and your own AI key are on the Orbiters website."), mark("roast API key website")).controls(&[mark("Open")]),
     e("voice.models", Voice, mark("N4N0's ears"), mark("Speech models"), mark("Speech to text on this computer, in 25 languages (NVIDIA Parakeet, Silero VAD): about 490 MB to download. Nothing you say leaves it until it is a sentence for N4N0."), mark("speech recognition transcription install download")).controls(&[mark("Install (490 MB)"), mark("Repair (490 MB)"), mark("Downloading…"), mark("Unpacking…"), mark("Cancel")]),
     e("voice.mic", Voice, mark("N4N0's ears"), mark("Microphone"), mark("The one N4N0 listens to."), mark("mic input device test")).controls(&["n4n0-mic"]),
+    e("voice.sounds", Voice, SOUNDS, mark("Notification sounds"), mark("A short sound when a boop, an invite, an invite request or a friend alert comes in, and when your request or invite goes."), SOUND_WORDS).controls(&["sounds-on"]),
+    e("voice.sounds-volume", Voice, SOUNDS, mark("Volume"), mark("How loud the notification sounds play."), SOUND_WORDS).controls(&["sounds-volume"]),
+    e("voice.sounds-sent", Voice, SOUNDS, super::settings_sounds::SENT, super::settings_sounds::SENT_ABOUT, SOUND_WORDS).controls(&["sounds-sent", "sounds-play-sent", mark("Play")]),
+    e("voice.sounds-message", Voice, SOUNDS, super::settings_sounds::MESSAGE, super::settings_sounds::MESSAGE_ABOUT, SOUND_WORDS).controls(&["sounds-message", "sounds-play-message", mark("Play")]),
+    e("voice.sounds-boop", Voice, SOUNDS, super::settings_sounds::BOOP, super::settings_sounds::BOOP_ABOUT, SOUND_WORDS).controls(&["sounds-boop", "sounds-play-boop", mark("Play")]),
+    e("voice.sounds-other", Voice, SOUNDS, super::settings_sounds::OTHER, super::settings_sounds::OTHER_ABOUT, SOUND_WORDS).controls(&["sounds-other", "sounds-play-other", mark("Play")]),
     e("voice.wake", Voice, mark("N4N0's ears"), mark("Wake word"), mark("Start a sentence with “Nano” (N4N0 said aloud) and N4N0 hears it, any time. Every sentence is transcribed on this computer to find it; none is kept."), mark("Nano listen voice hands-free")).controls(&["n4n0-wake"]),
     e("voice.mute", Voice, mark("N4N0's ears"), mark("Mute VRChat while I hold Talk"), mark("The sentence for N4N0 stays out of the world."), mark("mute talk push to talk")).controls(&["n4n0-mute"]),
     e("voice.windows-mics", Voice, mark("Microphones"), mark("Microphones"), mark("Speak: the one that moves is the one hearing you. Press one to make it Windows' default."), mark("default mic input level Windows")).gate(Gate::Windows).whole().controls(&["mic-tile"]),

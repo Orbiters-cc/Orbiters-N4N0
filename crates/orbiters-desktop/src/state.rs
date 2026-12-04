@@ -100,6 +100,43 @@ pub struct TranslateStatus {
     /// The AI server's model in use, when it is too small to translate well.
     #[serde(default)]
     pub small_model: Option<String>,
+    /// Looks read since it was turned on, and the first line one found (a few words of it): the On button says "no text found
+    /// yet" or that line (batch 1203).
+    #[serde(default)]
+    pub looks: u32,
+    #[serde(default)]
+    pub first_line: Option<String>,
+    /// Seconds in the state shown now (the On button says how long a stage usually takes beside it).
+    #[serde(default)]
+    pub state_s: u32,
+    /// The built-in translator's model in this computer's memory, when it is the one translating (batch 1203): which process
+    /// holds it, where it is, and that process's memory before translation was turned on. Kept after Off until the model is
+    /// let go, and after, so the page can show its memory going back to nothing.
+    #[serde(default)]
+    pub model: Option<TranslateModel>,
+}
+
+/// The built-in translator's model in memory ([`TranslateStatus::model`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TranslateModel {
+    /// The role of the process that reads and translates ("overlay" in VR, "orbit-desktop" on the desktop): its row in the
+    /// footprint ([`crate::footprint_view`]) is where its memory is measured.
+    pub role: String,
+    /// That process's own memory (Task Manager's) before translation was turned on, MB: the model's share is what it holds
+    /// beyond this.
+    pub before_mb: Option<f32>,
+    pub held: ModelHeld,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelHeld {
+    /// Being read into memory.
+    #[default]
+    Loading,
+    InMemory,
+    /// Let go (translation turned off): its memory goes back to the system.
+    Released,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -129,6 +166,12 @@ pub enum TranslateState {
     NoLocalTranslator,
     /// Something in the way: `key` is an English text (`mark`ed) the surfaces translate, `detail` a technical detail.
     Problem { key: String, detail: Option<String> },
+    /// The built-in translator's model being read into memory (reading the screen meanwhile).
+    LoadingTranslator,
+    /// Too little memory free for the built-in translator: what is free and what it needs, MB.
+    NoMemory { free_mb: u32, needs_mb: u32 },
+    /// On the desktop: VRChat is not running, or its window is not on the screen to be read.
+    NoVrchat,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -713,8 +756,14 @@ pub struct FrameChunk {
 pub struct UpdateStatus {
     /// The setup installed this copy: it updates itself (a development build does not).
     pub enabled: bool,
-    /// The release channel it follows.
+    /// The release channel it follows (the person's choice, else the feed's default).
     pub channel: String,
+    /// The person chose that channel (in Settings or the setup); else it is the feed's default and follows it.
+    pub chosen: bool,
+    /// On the stable channel with a build newer than the latest stable release: that release, which "Install Stable
+    /// now" puts in place of this build, and why it cannot when it would not read this build's data.
+    pub stable_behind: Option<String>,
+    pub stable_refused: Option<String>,
     pub state: UpdateState,
     /// The last look that reached Orbiters (Unix seconds).
     pub checked: Option<u64>,
@@ -737,6 +786,9 @@ pub enum UpdateState {
     Ready {
         version: String,
         notes: String,
+        /// Older than this build: the latest stable chosen in its place, or the good build that replaces a withdrawn one.
+        #[serde(default)]
+        older: bool,
     },
     Failed {
         message: String,

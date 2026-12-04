@@ -21,6 +21,8 @@ struct Person {
     _alone: std::sync::MutexGuard<'static, ()>,
     /// The time of this person's turns when they keep their own ([`Person::on_a_clock`]).
     at: Option<Instant>,
+    /// The size of the sheet's page and head, as Settings' "Size of All tools" makes it in a headset ([`sized`]): 1, as they are.
+    sheet_size: f32,
 }
 
 /// A turn on a person's own clock: a frame of a Mac's display (120 a second), as its loop has them while a list moves.
@@ -261,7 +263,7 @@ impl Person {
         let alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let panels = Panels::new(Arc::new(crate::screenshot::Still), 2.0, true);
         let snap = Arc::new(crate::screenshot::idle_snapshot(&Settings::default(), &[]));
-        Self { panels, snap, around: None, library: 0, _alone: alone, at: None }
+        Self { panels, snap, around: None, library: 0, _alone: alone, at: None, sheet_size: 1.0 }
     }
 
     /// From now on this person's turns keep a time of their own, each [`CLOCKED_TURN`] after the last, its springs moved as far, and what waits on time in a
@@ -288,7 +290,7 @@ impl Person {
     /// One turn of the overlay's loop, as `vr.rs` takes it; on this person's own clock, a [`CLOCKED_TURN`] after the last, when they keep one.
     fn turn(&mut self) {
         let Some(at) = self.at.as_mut() else {
-            turn_of(&mut self.panels, &self.snap, self.around, self.library);
+            turn_sized(&mut self.panels, &self.snap, self.around, self.library, 0.011, self.sheet_size);
             return;
         };
         *at += CLOCKED_TURN;
@@ -297,7 +299,7 @@ impl Person {
         if let Some(worlds) = self.panels.stage.worlds.as_mut() {
             worlds.clock_for_test(at);
         }
-        turn_by(&mut self.panels, &self.snap, self.around, self.library, CLOCKED_TURN.as_secs_f32());
+        turn_sized(&mut self.panels, &self.snap, self.around, self.library, CLOCKED_TURN.as_secs_f32(), self.sheet_size);
     }
 
     /// A person whose computer plays the menus' sample song, with its picture, whatever this computer plays: for what compares pictures.
@@ -521,10 +523,25 @@ fn turn_of(panels: &mut Panels, snap: &Snapshot, around: Option<Around>, library
 
 /// [`turn_of`], its springs moved `dt` seconds on.
 fn turn_by(panels: &mut Panels, snap: &Snapshot, around: Option<Around>, library: u64, dt: f32) -> Vec<(Zone, [u32; 2], [u32; 4])> {
+    turn_sized(panels, snap, around, library, dt, 1.0)
+}
+
+/// A sheet's page or head (`Zone::Takeover`, `Zone::SheetBack`) at `size` times its size, about the page's foot's middle as `vr::sheet_place_at` makes them.
+fn sized(zone: Zone, size: f32) -> Placed {
+    let mut placed = zones::in_units(zone);
+    if size != 1.0 {
+        let anchor = zones::in_units(Zone::Takeover).rect.center_bottom();
+        placed.rect = egui::Rect::from_min_max(anchor + (placed.rect.min - anchor) * size, anchor + (placed.rect.max - anchor) * size);
+    }
+    placed
+}
+
+/// [`turn_by`] with the sheet at `size` times its size ([`sized`]).
+fn turn_sized(panels: &mut Panels, snap: &Snapshot, around: Option<Around>, library: u64, dt: f32, size: f32) -> Vec<(Zone, [u32; 2], [u32; 4])> {
     let mut places: Vec<Placed> = around.map_or_else(Vec::new, |m| Zone::around(m).iter().map(|z| zones::in_units(*z)).collect());
     panels.way_back(around, &mut places);
-    panels.takeover_place = Some(zones::in_units(Zone::Takeover));
-    panels.back_place = Some(zones::in_units(Zone::SheetBack));
+    panels.takeover_place = Some(sized(Zone::Takeover, size));
+    panels.back_place = Some(sized(Zone::SheetBack, size));
     panels.set_open(around, places, snap);
     panels.serve_menu(snap);
     panels.follow(snap, library);
@@ -3659,6 +3676,94 @@ fn switching_pages_never_shows_no_page() {
         }
         go.send(()).unwrap();
         person.turns_until("the next page shown", |p| { assert!(sheet_seen(p), "no page shown as the next one comes"); settled(p) && p.panels.stage.presented.as_ref().is_some_and(|(_, f, _)| f.sheet == to) });
+    }
+}
+
+/// Batch 1202 round 4. Enzo, in the headset: "I tried to change the scale of the UI in the settings and it made the page crash for a bit where all the pages had no
+/// UI except some pictures in the 'All tools' one. Yeah every time I change the scale, it makes the UI half crash." The page painter made its page's canvas anew at
+/// the new size for the same interface, which had sent its fonts' atlas (and in it the texel every filled shape is drawn from) whole once and only what changed
+/// since: the new canvas never had it, and drew no letter and no shape. Changed again and again with a page open, every picture of the sheet shown is the sheet as
+/// one opened at that size shows it, and every control on its page is painted.
+#[test]
+fn a_size_change_paints_every_control_of_the_page() {
+    const SIZES: [f32; 3] = [1.0, 1.15, 1.3];
+    const CHANGES: [f32; 6] = [1.15, 1.3, 1.0, 1.3, 1.15, 1.0];
+    fn person_at(size: f32) -> Person {
+        let mut person = Person::new();
+        person.panels.stage.async_pages = true;
+        person.around = Some(Around::QuickMenu);
+        person.sheet_size = size;
+        person.turns(3);
+        person
+    }
+    /// The sheet's one picture (its head with its page) as it shows, its size, and where its page's controls lie on it.
+    fn shown(p: &Person) -> Option<([u32; 2], Vec<u8>, Vec<(Action, [u32; 4])>)> {
+        let back = p.panels.list.iter().find(|x| x.zone == Zone::SheetBack).filter(|x| super::vr::part_shows(x) && !x.pixels().is_empty())?;
+        let page = p.panels.takeover.as_ref()?;
+        let top = super::vr::page_row(back, page)?;
+        let scale = page.px[0] as f32 / page.logical.x;
+        let at = |v: f32, most: u32| ((v * scale).round().max(0.0) as u32).min(most);
+        let controls = page.items.iter().map(|item| (item.action, [at(item.rect.min.x, page.px[0]), top + at(item.rect.min.y, page.px[1]), at(item.rect.max.x, page.px[0]), top + at(item.rect.max.y, page.px[1])])).collect();
+        Some((back.px, back.pixels().to_vec(), controls))
+    }
+    fn settled(p: &Person) -> bool {
+        shown(p).is_some() && p.panels.takeover.as_ref().is_some_and(|t| t.painted && !t.dirty) && !p.panels.stage.painter.busy()
+            && p.panels.stage.presented.as_ref().is_some_and(|(_, f, _)| f.sheet == p.panels.facts.sheet)
+    }
+    /// How many pixels of `area` are unlike in `a` and `b` (more than a few levels apart: where a letter lies in the atlas moves its edges a level or two), of how many.
+    fn unlike(a: &[u8], b: &[u8], width: u32, area: [u32; 4]) -> (usize, usize) {
+        let (mut n, mut all) = (0, 0);
+        for y in area[1]..area[3] {
+            for x in area[0]..area[2] {
+                let i = ((y * width + x) * 4) as usize;
+                all += 1;
+                n += usize::from((0..4).any(|c| a[i + c].abs_diff(b[i + c]) > 40));
+            }
+        }
+        (n, all)
+    }
+    for sheet in [Sheet::Settings, Sheet::All] {
+        // What a sheet opened at each size shows.
+        let expected: Vec<([u32; 2], Vec<u8>)> = SIZES.iter().map(|size| {
+            let mut person = person_at(*size);
+            person.panels.open_sheet(sheet, "", &person.snap.clone());
+            person.turns_until("the sheet opened at its size", settled);
+            person.turns_until_at_rest("the sheet opened at its size");
+            let (px, pixels, _) = shown(&person).unwrap();
+            assert!(pixels.chunks_exact(4).filter(|p| p[3] != 0).count() > pixels.len() / 8, "{sheet:?} at {size}: the sheet opened shows");
+            (px, pixels)
+        }).collect();
+        let mut person = person_at(1.0);
+        person.panels.open_sheet(sheet, "", &person.snap.clone());
+        person.turns_until("the sheet opened", settled);
+        person.turns_until_at_rest("the sheet opened");
+        for size in CHANGES {
+            person.sheet_size = size;
+            let want = expected[SIZES.iter().position(|s| *s == size).unwrap()].0;
+            let began = Instant::now();
+            loop {
+                person.turn();
+                // Whatever shows meanwhile is a whole sheet of a size there is: the one before, or the new one.
+                if let Some((px, pixels, _)) = shown(&person) {
+                    let (_, like) = expected.iter().find(|(p, _)| *p == px).unwrap_or_else(|| panic!("{sheet:?} to {size}: a sheet of {px:?} shown"));
+                    let (n, all) = unlike(&pixels, like, px[0], [0, 0, px[0], px[1]]);
+                    assert!(n * 500 < all, "{sheet:?} to {size}: a sheet of {px:?} shown with {n} of its {all} pixels unlike the sheet opened at that size");
+                }
+                if settled(&person) && shown(&person).is_some_and(|(px, _, _)| px == want) {
+                    break;
+                }
+                assert!(began.elapsed() < Duration::from_secs(20), "{sheet:?} to {size}: the sheet at its new size never showed");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            person.turns_until_at_rest("the sheet at its new size");
+            let (px, pixels, controls) = shown(&person).unwrap();
+            let (_, like) = expected.iter().find(|(p, _)| *p == px).unwrap();
+            assert!(!controls.is_empty(), "{sheet:?} at {size}: its page has controls");
+            for (action, area) in controls {
+                let (n, all) = unlike(&pixels, like, px[0], area);
+                assert!(n * 33 < all.max(1), "{sheet:?} at {size}: {action:?} is not painted as on the sheet opened at that size ({n} of its {all} pixels unlike)");
+            }
+        }
     }
 }
 

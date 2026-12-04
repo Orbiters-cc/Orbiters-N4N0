@@ -445,6 +445,25 @@ impl Controller {
         })
     }
 
+    /// Boops "Dismiss all" put away, back on the list it took them from (its Undo, batch 1203): only while that very list (`source`) is
+    /// on show; one there already is left as it is.
+    pub(super) fn publish_boops_back(&self, source: &Source, boops: &[orbiters_core::launcher::Boop]) -> bool {
+        self.update_if(|s| {
+            if s.launcher.source != *source {
+                return false;
+            }
+            let fresh: Vec<_> = boops.iter().filter(|b| !s.launcher.boops.iter().any(|x| x.id == b.id)).cloned().collect();
+            if fresh.is_empty() {
+                return false;
+            }
+            let mut state = (*s.launcher).clone();
+            state.boops.extend(fresh);
+            state.boops.sort_by_key(|b| std::cmp::Reverse(b.received_at));
+            *s.launcher = state;
+            true
+        })
+    }
+
     /// Home's list with something taken away (a profile closed, an invite put away), or whether it is being read.
     pub(super) fn forget_launcher(&self, f: impl FnOnce(&mut LauncherState)) {
         self.update_if(|s| {

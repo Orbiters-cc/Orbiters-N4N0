@@ -435,6 +435,13 @@ pub(super) fn vr_shots(out: &Path, refs: &Path) -> anyhow::Result<()> {
                 Some(sheet) => {
                     let (quad, pixels, px) = vr_sheet(facts, sheet, &plane);
                     eye.quad(&quad, &pixels, px, 1.0);
+                    // All tools' status and usage pills, floating over its top edge as the app places them (batch 1205).
+                    let back = vr::clear_of_sheet(vr::sheet_place(Zone::SheetBack), true);
+                    if let Some(at) = panels::corner_place(facts, back.logical().x) {
+                        let part = zones::Placed { zone: Zone::SheetCorner, rect: egui::Rect::from_min_size(back.rect.min + at.min.to_vec2() * back.unit, at.size() * back.unit), center: back.center, unit: back.unit };
+                        let (pixels, px) = sharp_picture(&part, facts, None, 2.0);
+                        eye.quad(&plane.quad(&part, 0.0, 0.02), &pixels, px, 1.0);
+                    }
                 }
                 None => {}
             }
@@ -3242,49 +3249,91 @@ pub(super) fn b1202_r5_shots(out: &Path) -> anyhow::Result<()> {
 }
 
 pub(super) fn b1202_r3_shots(out: &Path) -> anyhow::Result<()> {
-    use crate::overlay::orbit::vr::{clear_of_sheet_at, quick_menu_places, sheet_place_at};
     use panels::{Sheet, SocialState};
     let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, can_states: true, can_light: true, music: Some(("Sample Band - Night Drive".into(), true)), ..Default::default() };
     let snap = social_snap(&SocialWorld { online: 9, offline: 6, long: false, signed_in: true, room: true, n4n0: true });
     let base = social_facts(&snap, &SocialState::default(), false, &idle);
-    for (name, page) in [("standalone-headset-100", 1.0f32), ("standalone-headset-115", 1.15), ("standalone-headset-130", 1.3)] {
+    // From 60 % since batch 1205 (Enzo: "Make sure we can go down to 60%").
+    for (name, page) in [("standalone-headset-060", 0.6f32), ("standalone-headset-080", 0.8), ("standalone-headset-100", 1.0), ("standalone-headset-115", 1.15), ("standalone-headset-130", 1.3)] {
         let mut facts = Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), ..base.clone() };
         facts.orbit.page_size_vr = page;
-        let parts: Vec<Placed> = quick_menu_places(1).into_iter().map(|p| clear_of_sheet_at(p, true, page)).collect();
-        let back = clear_of_sheet_at(sheet_place_at(Zone::SheetBack, page), true, page);
-        let take = clear_of_sheet_at(sheet_place_at(Zone::Takeover, page), true, page);
-        let all = parts.iter().chain([&back, &take]).fold(egui::Rect::NOTHING, |a, p| a.union(p.rect));
-        let (w, h) = (1600u32, 900u32);
-        // As large as the one at 130 % fills the picture: the three at one scale, to compare.
-        let widest = 1.3f32;
-        let k = ((w as f32 - 60.0) / (all.width() * widest / page)).min((h as f32 - 60.0) / (all.height() * widest / page));
-        let off = vec2(w as f32 / 2.0 - all.center().x * k, h as f32 / 2.0 - all.center().y * k);
-        let px = |p: &Placed| Placed { rect: egui::Rect::from_min_max((p.rect.min.to_vec2() * k + off).to_pos2().round(), (p.rect.max.to_vec2() * k + off).to_pos2().round()), unit: p.unit * k, ..*p };
-        // A made-up world behind it: a dusk gradient.
-        let mut image: Vec<u8> = Vec::with_capacity((w * h * 4) as usize);
-        for y in 0..h {
-            for x in 0..w {
-                let t = y as f32 / h as f32;
-                let glow = 1.0 - ((x as f32 / w as f32 - 0.6).abs() * 1.6).min(1.0);
-                image.extend([(30.0 + 90.0 * glow * (1.0 - t)) as u8, (24.0 + 40.0 * (1.0 - t)) as u8, (48.0 + 70.0 * t) as u8, 255]);
-            }
-        }
-        for part in &parts {
-            let at = px(part);
-            let (pixels, size) = picture(&at, &facts, None, None);
-            blit(&mut image, w, &pixels, size, at.rect.min);
-        }
-        let at = px(&back);
-        let (pixels, size) = picture(&at, &facts, None, None);
-        blit(&mut image, w, &pixels, size, at.rect.min);
-        let at = px(&take);
-        let size = [at.rect.width() as u32, at.rect.height() as u32];
-        let pixels = sheet_picture(Sheet::All, &facts, size);
-        blit(&mut image, w, &pixels, size, at.rect.min);
-        let path = out.join(format!("{name}.png"));
-        save_png(&path, &over_ground(&image, w, h))?;
-        println!("{}", path.display());
+        standalone_scene(out, name, &facts, page, 1.3)?;
     }
+    Ok(())
+}
+
+/// The standalone menu in front of the person at page size `page` with All tools up, as large as one at `widest` would fill the picture (the
+/// scenes of one run at one scale, to compare): its side tiles, the page's head and body, and All tools' pills floating over its top edge.
+fn standalone_scene(out: &Path, name: &str, facts: &Facts, page: f32, widest: f32) -> anyhow::Result<()> {
+    use crate::overlay::orbit::vr::{clear_of_sheet_at, quick_menu_places, sheet_place_at};
+    let parts: Vec<Placed> = quick_menu_places(1).into_iter().map(|p| clear_of_sheet_at(p, true, page)).collect();
+    let back = clear_of_sheet_at(sheet_place_at(Zone::SheetBack, page), true, page);
+    let take = clear_of_sheet_at(sheet_place_at(Zone::Takeover, page), true, page);
+    // All tools' pills over the top edge, placed from the head as the app places them (batch 1205).
+    let corner = panels::corner_place(facts, back.logical().x).map(|at| Placed { zone: Zone::SheetCorner, rect: egui::Rect::from_min_size(back.rect.min + at.min.to_vec2() * back.unit, at.size() * back.unit), ..back });
+    let all = parts.iter().chain([&back, &take]).chain(corner.as_ref()).fold(egui::Rect::NOTHING, |a, p| a.union(p.rect));
+    let (w, h) = (1600u32, 900u32);
+    let k = ((w as f32 - 60.0) / (all.width() * widest / page)).min((h as f32 - 60.0) / (all.height() * widest / page));
+    let off = vec2(w as f32 / 2.0 - all.center().x * k, h as f32 / 2.0 - all.center().y * k);
+    let px = |p: &Placed| Placed { rect: egui::Rect::from_min_max((p.rect.min.to_vec2() * k + off).to_pos2().round(), (p.rect.max.to_vec2() * k + off).to_pos2().round()), unit: p.unit * k, ..*p };
+    // A made-up world behind it: a dusk gradient.
+    let mut image: Vec<u8> = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let t = y as f32 / h as f32;
+            let glow = 1.0 - ((x as f32 / w as f32 - 0.6).abs() * 1.6).min(1.0);
+            image.extend([(30.0 + 90.0 * glow * (1.0 - t)) as u8, (24.0 + 40.0 * (1.0 - t)) as u8, (48.0 + 70.0 * t) as u8, 255]);
+        }
+    }
+    for part in parts.iter().chain([&back]).chain(corner.as_ref()) {
+        let at = px(part);
+        let (pixels, size) = picture(&at, facts, None, None);
+        blit(&mut image, w, &pixels, size, at.rect.min);
+    }
+    let at = px(&take);
+    let size = [at.rect.width() as u32, at.rect.height() as u32];
+    let pixels = sheet_picture(panels::Sheet::All, facts, size);
+    blit(&mut image, w, &pixels, size, at.rect.min);
+    let path = out.join(format!("{name}.png"));
+    save_png(&path, &over_ground(&image, w, h))?;
+    println!("{}", path.display());
+    Ok(())
+}
+
+/// Batch 1205 (Enzo: "put the status and resources usage buttons floating above the window to remove the clipping"): All tools in a headset
+/// with a tile pointed at, its words whole in the head and the two pills floating over the top edge, in every language, at 100 % and 60 %,
+/// a status up and a long tile; on a screen, where they stay in the head. Made-up people only.
+pub(super) fn b1205_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::controller::vrchat_service::Health;
+    use panels::{Action, Corner, Sheet, SocialState};
+    let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, can_states: true, can_light: true, music: Some(("Sample Band - Night Drive".into(), true)), ..Default::default() };
+    let snap = social_snap(&SocialWorld { online: 9, offline: 6, long: false, signed_in: true, room: true, n4n0: true });
+    let base = social_facts(&snap, &SocialState::default(), false, &idle);
+    let usage = Corner { cpu_percent: Some(3.0), gpu_percent: Some(7.0), ..base.corner.clone() };
+    let all = |pointed: Action, corner: Corner, page: f32| {
+        let mut f = Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), pointed: Some(pointed), corner, ..base.clone() };
+        f.orbit.page_size_vr = page;
+        f
+    };
+    for language in orbiters_i18n::Language::ALL {
+        orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
+            let tag = language.tag();
+            standalone_scene(out, &format!("b1205-all-tools-pointed-100-{tag}"), &all(Action::Pictures, usage.clone(), 1.0), 1.0, 1.0)?;
+            standalone_scene(out, &format!("b1205-all-tools-pointed-060-{tag}"), &all(Action::PublicAvatars, usage.clone(), 0.6), 0.6, 1.0)?;
+            Ok(())
+        })?;
+    }
+    // A status up, the longest pill there is, and no usage measured.
+    let incident = Corner { service: Health::Major, incident: Some("Elevated API latency and login issues for some regions".into()), cpu_percent: Some(41.0), gpu_percent: Some(88.0), ..base.corner.clone() };
+    for language in [orbiters_i18n::Language::En, orbiters_i18n::Language::Fr] {
+        orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
+            standalone_scene(out, &format!("b1205-all-tools-incident-{}", language.tag()), &all(Action::Page(orbiters_n4n0_core::menu::Target::YouTube), incident.clone(), 1.0), 1.0, 1.0)
+        })?;
+    }
+    standalone_scene(out, "b1205-all-tools-no-usage-en", &all(Action::Pictures, base.corner.clone(), 1.0), 1.0, 1.0)?;
+    // On a screen: the pills in the head, the tile pointed at said in the band under the tabs.
+    let desk = Facts { desktop: true, ..all(Action::Pictures, usage.clone(), 1.0) };
+    qm_scene("b1205-all-tools-screen-pointed-en", out, vec2(1280.0, 720.0), &desk, None, Some(Sheet::All))?;
     Ok(())
 }
 

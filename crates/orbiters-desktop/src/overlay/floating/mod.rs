@@ -223,6 +223,9 @@ pub struct Floating {
     /// that a laser is on it (batch 1201 B round 2).
     capture_asking: Option<u64>,
     capture_pointed: Option<Instant>,
+    /// The picture whose card was up last turn: a card comes up only for a picture whose sharing is undecided, and once up it stays
+    /// while a share pressed on it goes ([`crate::overlay::offer_card::wanted`]).
+    capture_up: Option<u64>,
     /// The world notice whose "Take a 3D picture" a trigger pulled: it acts when let go on it ([`notice_release`]).
     notice_down: Option<u64>,
     /// When the friend alert was last said to be held back behind a menu (once a second at most).
@@ -250,6 +253,7 @@ impl Floating {
             notice_pointed: None,
             capture_asking: None,
             capture_pointed: None,
+            capture_up: None,
             notice_down: None,
             watch_held: None,
             lasers: laser::Lasers::new(overlay, key)?,
@@ -316,10 +320,11 @@ impl Floating {
         let in_the_way = cx.menu_open || !cx.menu.is_empty() || cx.dashboard;
         // Or, the band free, the card of a 3D picture just taken, with its shares (batch 1201 B round 2), where VRChat's camera
         // does not have them: never over a menu, our panel or SteamVR's dashboard (it waits: its time is minutes).
-        let capture = crate::overlay::offer_card::wanted(cx.snap, self.capture_asking).filter(|_| band.is_none() && self.prompt.is_some() && !in_the_way);
+        let capture = crate::overlay::offer_card::wanted(cx.snap, self.capture_asking, self.capture_up).filter(|_| band.is_none() && self.prompt.is_some() && !in_the_way);
         if capture.is_none() {
             self.capture_asking = None;
         }
+        self.capture_up = capture.as_ref().map(|c| c.offer.id);
         let band = band.or(capture.as_ref().map(|c| capture_band_id(c.offer.id)));
         // Or, the band still free, "No 3D picture of this world yet" (REQUEST13), never over a menu, our panel or SteamVR's
         // dashboard: held back while one is up (its time waits, a little).

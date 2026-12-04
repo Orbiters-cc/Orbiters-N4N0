@@ -379,6 +379,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1202-r3") {
         return orbit::b1202_r3_shots(&out);
     }
+    // Batch 1205: All tools' pills floating over the page in a headset, in every language and at 100 % and 60 % (made-up people only).
+    if only.as_deref() == Some("b1205") {
+        return orbit::b1205_shots(&out);
+    }
     if only.as_deref() == Some("worlds-overlay") {
         return worlds_overlay::shots(&out);
     }

@@ -1068,6 +1068,10 @@ struct Arriving {
     /// When its log first said VRChat could not make or open it: a start goes on to join it all the same (every API-made instance
     /// a start carried logged it, then joined), so it counts only once [`REFUSED_FOR`] passed without the join.
     refused_since: Option<Instant>,
+    /// VRChat opened the world's page for it (a running game that did not travel by itself): said once.
+    paged: bool,
+    /// It went as an invite to oneself: the person accepts it in VRChat ([`JoinStep::AcceptInvite`]).
+    invited: bool,
     /// Home is to say it is on its way, once that VRChat's log is read (where none is, nothing could ever be told).
     show: bool,
     /// Home says so.
@@ -1085,12 +1089,14 @@ enum Arrival {
     Failed(JoinFailure),
     /// Nothing can be told (that VRChat closed, its log is not read): given up without a word.
     Unknown,
+    /// The running VRChat opened the world's page and waits for the person's Join: said, and still followed.
+    Page,
 }
 
 impl Arriving {
     fn new(errand: Errand, pid: Option<u32>, before: Vec<u32>, roster: &[crate::state::VrchatRunShown]) -> Self {
         let seen = pid.and_then(|pid| roster.iter().find(|r| r.pid == pid)).map(|r| r.travels.clone()).unwrap_or_default();
-        Arriving { errand, started: pid.is_none(), pid, before, seen, since: Instant::now(), again: false, refused_since: None, show: false, shown: false }
+        Arriving { errand, started: pid.is_none(), pid, before, seen, since: Instant::now(), again: false, refused_since: None, paged: false, invited: false, show: false, shown: false }
     }
 
     fn place(&self) -> Option<String> {
@@ -1140,13 +1146,18 @@ impl Arriving {
             self.since = Instant::now();
             return Arrival::Again(pid);
         }
+        // A running game that did not travel by itself shows the world's page: the person's Join is what is left (owner's rule 2).
+        if !self.started && !self.paged && now.world_pages > self.seen.world_pages {
+            self.paged = true;
+            return Arrival::Page;
+        }
         // In another world than the one asked, and nothing of this place since: VRChat went there instead.
         if now.joins > self.seen.joins && now.entered {
             let other = now.name.clone().or_else(|| now.at.as_deref().and_then(|at| at.split_once(':')).map(|(world, _)| world.to_string())).unwrap_or_default();
             return Arrival::Failed(JoinFailure::WentElsewhere(other));
         }
         if late {
-            return Arrival::Failed(JoinFailure::NotArrived);
+            return Arrival::Failed(if self.invited { JoinFailure::InviteNotAccepted } else { JoinFailure::NotArrived });
         }
         Arrival::Wait
     }
@@ -2264,7 +2275,7 @@ impl Controller {
                     match &notice {
                         Notice::Error(words) if proof => ctl.launcher_join_failed(errand, JoinFailure::NotSent(words.clone())),
                         // Followed by its own log until it is there ([`Arriving`]), where it went by the link.
-                        _ if proof && ctl.launcher_shows_arriving(&errand) => ctl.joining_goes(Some(JoinStep::PressJoin)),
+                        _ if proof && ctl.launcher_shows_arriving(&errand) => ctl.joining_goes(Some(JoinStep::Arriving)),
                         _ if proof => ctl.joining_goes(None),
                         _ => {}
                     }
@@ -2425,6 +2436,7 @@ impl Controller {
         let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &bridge, errand, to);
         match &went {
             Ok(super::travel::Went::Direct) => self.launcher_follow_arrival(errand, to.or_else(|| super::travel::the_persons(&processes, &bridge, travel.as_ref())), Vec::new(), &roster, true),
+            Ok(super::travel::Went::Invited(super::travel::Detour::InGame)) => self.launcher_follow_invite(errand, to.or_else(|| super::travel::the_persons(&processes, &bridge, travel.as_ref())), &roster),
             Ok(super::travel::Went::Started) => self.launcher_follow_arrival(errand, None, processes.clone(), &roster, true),
             _ => {}
         }
@@ -2459,8 +2471,21 @@ impl Controller {
         match went {
             super::travel::Went::Direct => self.launcher_follow_arrival(&errand, super::travel::the_persons(processes, bridge, travel), Vec::new(), roster, true),
             super::travel::Went::Started => self.launcher_follow_arrival(&errand, None, processes.to_vec(), &[], true),
+            super::travel::Went::Invited(super::travel::Detour::InGame) => self.launcher_follow_invite(&errand, super::travel::the_persons(processes, bridge, travel), roster),
             super::travel::Went::Invited(_) => {}
         }
+    }
+
+    /// An invite to oneself sent for `errand` into the game that runs (owner's decision, 2026-12-03): Home says it waits for him to
+    /// accept it in VRChat, until its log shows him there; else, after a while, that it was not accepted, with Send it again.
+    fn launcher_follow_invite(&self, errand: &Errand, pid: Option<u32>, roster: &[crate::state::VrchatRunShown]) {
+        if errand.destination.is_none() {
+            return;
+        }
+        let mut arriving = Arriving { invited: true, ..Arriving::new(errand.clone(), pid, Vec::new(), roster) };
+        let world = errand.destination.as_ref().map(|place| place.world_name.clone()).unwrap_or_default();
+        arriving.shown = errand.by().is_ok_and(|by| self.publish_joining(by.as_ref(), Joining { world, step: JoinStep::AcceptInvite }));
+        self.launcher.locked().arriving = Some(arriving);
     }
 
     /// The place handed over, as its VRChat's log says now: there (nothing more is said), handed again once where VRChat
@@ -2471,21 +2496,26 @@ impl Controller {
             let Some(arriving) = rt.arriving.as_mut() else { return };
             let arrival = arriving.look(runs, roster);
             let copy = arriving.clone();
-            if !matches!(arrival, Arrival::Wait | Arrival::Again(_)) {
+            if !matches!(arrival, Arrival::Wait | Arrival::Again(_) | Arrival::Page) {
                 rt.arriving = None;
             }
             (arrival, copy)
         };
+        // What each kind of instance did by each route, for the owner's test of what a running VRChat does with a link (batch 1203).
+        if !matches!(arrival, Arrival::Wait) {
+            let kind = arriving.errand.destination.as_ref().map(|p| format!("{:?}", p.access)).unwrap_or_default();
+            let route = if arriving.started { "a start carrying the link" } else { "the link into the running game" }; // i18n: not shown (a log line)
+            log_info!("launch route: {kind} instance by {route}: {arrival:?} after {secs:.0} s", kind = kind, route = route, arrival = arrival, secs = arriving.since.elapsed().as_secs_f32()); // i18n: not shown (a log line)
+        }
         let joining = self.view().launcher.joining.clone();
-        let on_show = joining.as_ref().is_some_and(|j| matches!(j.step, JoinStep::Arriving | JoinStep::PressJoin));
+        let on_show = joining.as_ref().is_some_and(|j| matches!(j.step, JoinStep::Arriving | JoinStep::PressJoin | JoinStep::AcceptInvite));
         match arrival {
             Arrival::Wait => {
                 let read = arriving.pid.is_some_and(|pid| roster.iter().any(|r| r.pid == pid && r.travels.read));
                 if arriving.show && !arriving.shown && read {
                     let world = arriving.errand.destination.as_ref().map(|place| place.world_name.clone()).unwrap_or_default();
-                    // A start joins by itself; a running VRChat shows the world's page and waits for Join (owner's rule 2).
-                    let step = if arriving.started { JoinStep::Arriving } else { JoinStep::PressJoin };
-                    if arriving.errand.by().is_ok_and(|by| self.publish_joining(by.as_ref(), Joining { world, step })) {
+                    // "Joining…" until VRChat's log says what it did: joined, or opened the world's page (then: press Join).
+                    if arriving.errand.by().is_ok_and(|by| self.publish_joining(by.as_ref(), Joining { world, step: JoinStep::Arriving })) {
                         if let Some(a) = self.launcher.locked().arriving.as_mut().filter(|a| a.errand == arriving.errand) {
                             a.shown = true;
                         }
@@ -2505,6 +2535,14 @@ impl Controller {
             Arrival::Unknown => {
                 if on_show {
                     self.joining_goes(None);
+                }
+            }
+            Arrival::Page => {
+                let world = arriving.errand.destination.as_ref().map(|place| place.world_name.clone()).unwrap_or_default();
+                if arriving.errand.by().is_ok_and(|by| self.publish_joining(by.as_ref(), Joining { world, step: JoinStep::PressJoin })) {
+                    if let Some(a) = self.launcher.locked().arriving.as_mut().filter(|a| a.errand == arriving.errand) {
+                        a.shown = true;
+                    }
                 }
             }
             Arrival::Failed(why) => {
@@ -2546,6 +2584,18 @@ impl Controller {
         let may = |pid: Option<u32>| (to.is_none() || pid == to) && self.launcher_may_hand(machine, pid, &place.instance_id, errand.bound, account);
         // A start is Home's Play in the errand's mode, with the default profile's Options (VRChat started beside the bridge's).
         let options = orbiters_core::vrchat_launch::arguments(errand.mode, &self.view().settings.launch, None);
+        // Into a running VRChat a place that is not public goes as the account's own invite to itself, sent now (owner's decision,
+        // 2026-12-03): he accepts it in VRChat. Where it cannot be sent, the link goes, and VRChat shows the world's page with Join.
+        if chosen == super::travel::Route::Pipe && super::travel::invite_in_game(&place.instance_id) {
+            if let Some(account) = account {
+                if let Ok(session) = self.launcher_sender(Some(account)) {
+                    match send_as(&session.client, account, |c| c.invite_self(&place.world_id, &place.instance_id)) {
+                        Ok(()) => return Ok(super::travel::Went::Invited(super::travel::Detour::InGame)),
+                        Err(_) => log_info!("launcher: the invite to oneself could not be sent: the link goes (VRChat's page)"), // i18n: not shown (a log line)
+                    }
+                }
+            }
+        }
         // Into a running VRChat, an instance that is not public goes with its short name, read now for the account it is for.
         let short = || self.launcher_short_name(account, place);
         super::travel::go_on(travel, chosen, processes, bridge, &place.world_id, &place.instance_id, &short, &options, &may).map_err(HandFailure::Not)
@@ -3573,6 +3623,7 @@ impl Controller {
             // Followed by its VRChat's own log until it is there ([`Arriving`]).
             match &went {
                 Ok(super::travel::Went::Direct) => self.launcher_follow_arrival(&errand, super::travel::the_persons(&processes, &bridge, travel.as_ref()), Vec::new(), &roster, true),
+                Ok(super::travel::Went::Invited(super::travel::Detour::InGame)) => self.launcher_follow_invite(&errand, super::travel::the_persons(&processes, &bridge, travel.as_ref()), &roster),
                 Ok(super::travel::Went::Started) => self.launcher_follow_arrival(&errand, None, processes.clone(), &[], true),
                 _ => {}
             }
@@ -3794,6 +3845,13 @@ impl Controller {
         let view = self.view();
         let runs = runs_with_profiles(machine.as_ref(), &view.vrchat.runs);
         if runs.iter().any(|r| r.2 == Some(profile)) {
+            // A place chosen while VRChat runs on this profile goes into that game (owner's decision, 2026-12-03: Where is useful in
+            // game; a public place as its link, another as an invite to oneself); nothing else starts a second game on it.
+            if errand.destination.is_some() {
+                drop(started);
+                // (Play's own way into the game that runs: no profile to start, never a second game.)
+                return self.launcher_play(Errand { profile: None, running_only: true, ..errand });
+            }
             return Notice::Error(tr!("VRChat already runs on profile {n}: choose another profile to start one more.", n = profile));
         }
         // A VRChat whose profile is not known yet could be on this one: wait until it says (a few seconds). One that has

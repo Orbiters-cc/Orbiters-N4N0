@@ -1226,6 +1226,31 @@ fn kind_of(state: &State, card: &Suggestion, can_create: bool) -> CreateAccess {
     kind_for(state, &card.world_id, can_create)
 }
 
+/// What the main button says while VRChat already runs on the chosen profile, for a place chosen in Where (owner's decision,
+/// 2026-12-03: Where is useful in game). A public place: its link into the game ("Join there"); any other: made if new, then the
+/// account's invite to itself ("Invite me there"). Nothing for VRChat's own home, or with Where not shown.
+pub fn in_game_label(state: &State) -> Option<&'static str> {
+    use orbiters_core::vrchat_launch::is_public_instance;
+    if !state.places.showing {
+        return None;
+    }
+    let public = match state.places.desk.selection().destination() {
+        Destination::Home => return None,
+        Destination::Card { key, .. } => {
+            let card = state.places.cards.iter().find(|c| c.key == *key)?;
+            match &card.go {
+                Go::Instance(place) | Go::Held(place) => is_public_instance(&place.instance_id),
+                Go::New => kind_for(state, &card.world_id, true) == CreateAccess::Public,
+                Go::Invite { .. } => false,
+                Go::Home | Go::EventWaiting => return None,
+            }
+        }
+        Destination::Instance { visit, .. } => is_public_instance(&visit.instance),
+        Destination::NewOf { visit, .. } => kind_for(state, &visit.world_id, true) == CreateAccess::Public,
+    };
+    Some(if public { tr("Join there") } else { tr("Invite me there") })
+}
+
 /// [`kind_of`] for a world (the previous instances' rows choose it too, for the same card).
 pub(super) fn kind_for(state: &State, world: &str, can_create: bool) -> CreateAccess {
     if !can_create {

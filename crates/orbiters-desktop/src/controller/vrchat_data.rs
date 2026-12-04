@@ -707,7 +707,16 @@ impl Controller {
                                 let roster = machine.roster_now().unwrap_or_else(|| self.view().vrchat.runs.clone());
                                 // Into a running VRChat, an instance that is not public goes with its short name (VRCX's way).
                                 let short = || source.personal_until(user, || scope == Scope::of(&self.view()), deadline, |c| c.instance_short_name(&world, &instance)).ok().flatten();
-                                let went = super::travel::go_on(travel.as_ref(), chosen, &processes, &bridge, &world, &instance, &short, &options, &may);
+                                // Into a running VRChat a place that is not public goes as the account's invite to itself, sent now (owner's
+                                // decision, 2026-12-03); where it cannot be sent, the link (VRChat's page with Join).
+                                let invited = chosen == super::travel::Route::Pipe
+                                    && super::travel::invite_in_game(&instance)
+                                    && source.personal_until(user, || scope == Scope::of(&self.view()), deadline, |c| c.invite_self(&world, &instance)).is_ok();
+                                let went = if invited {
+                                    Ok(super::travel::Went::Invited(super::travel::Detour::InGame))
+                                } else {
+                                    super::travel::go_on(travel.as_ref(), chosen, &processes, &bridge, &world, &instance, &short, &options, &may)
+                                };
                                 // Followed by its VRChat's own log until it is there, as Home's are.
                                 if let Ok(went) = &went {
                                     self.launcher_follow_go(&world, &instance, bound, user, went, &processes, &bridge, travel.as_ref(), &roster);
@@ -1463,8 +1472,9 @@ mod tests {
         ctl.vrchat_data(scope.clone(), Request::WorldInstances { world: KEEP_WORLD.into() }).unwrap();
         ctl.vrchat_data(scope.clone(), Request::CreateInstance { world: KEEP_WORLD.into(), access: orbiters_core::vrchat_api::CreateAccess::FriendsPlus, region: orbiters_core::vrchat_api::InstanceRegion::Eu }).unwrap();
         let reply = ctl.vrchat_data(scope, Request::GoThere { world: KEEP_WORLD.into(), instance: REVIEW_ID.into() }).unwrap();
-        assert!(matches!(reply, Response::Went(crate::controller::travel::Went::Direct)), "{reply:?}");
-        assert_eq!(pc.written.lock().unwrap().len(), 1);
+        // A private listed instance into the running game: the invite to oneself (owner's decision, 2026-12-03).
+        assert!(matches!(reply, Response::Went(crate::controller::travel::Went::Invited(crate::controller::travel::Detour::InGame))), "{reply:?}");
+        assert_eq!(pc.written.lock().unwrap().len(), 0);
     }
 
     /// Tenth verification: Go there hands a private place to no VRChat that is not known to be signed in with the account it is
@@ -1487,7 +1497,8 @@ mod tests {
                 let scope = Scope::of(&ctl.view());
                 ctl.vrchat_data(scope.clone(), Request::CreateInstance { world: MADE_WORLD.into(), access, region: orbiters_core::vrchat_api::InstanceRegion::Eu }).unwrap();
                 let reply = ctl.vrchat_data(scope, Request::GoThere { world: MADE_WORLD.into(), instance: id.into() }).unwrap();
-                assert!(matches!(reply, Response::Went(Went::Invited(Detour::OtherAccount))), "{reply:?}");
+                // The invite to oneself either way: as the owner's in-game route (2026-12-03), or because that game is not his.
+                assert!(matches!(reply, Response::Went(Went::Invited(Detour::OtherAccount | Detour::InGame))), "{reply:?}");
                 assert!(pc.written.lock().unwrap().is_empty() && pc.started.lock().unwrap().is_empty());
                 assert!(calls.lock().unwrap().last().unwrap().1.contains("/invite/myself/to/"));
             }
@@ -1589,11 +1600,11 @@ mod tests {
         let pc = fake_pc(&ctl, Fake { running: vec![10], server: Some(10), ..Default::default() });
         let scope = Scope::of(&ctl.view());
         ctl.vrchat_data(scope.clone(), make(world)).unwrap();
-        assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::Went(Went::Direct)));
-        // Batch 1202: a Friends+ instance goes into the running VRChat with its short name, read right before (VRCX's way).
-        assert_eq!(*pc.written.lock().unwrap(), [format!("vrchat://launch?ref=orbiters.cc&id={world}:{MADE_ID}&shortName=02u7yz8j")]);
-        assert!(calls.lock().unwrap().last().unwrap().1.ends_with("/shortName"));
-        assert!(!calls.lock().unwrap().iter().any(|(_, u)| u.contains("/invite/")), "no invite to accept");
+        // Owner's decision (2026-12-03): a new Friends+ instance into the running VRChat is the invite to himself, sent at once; nothing
+        // is written into the game (a link there only opens the world's page).
+        assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::Went(Went::Invited(Detour::InGame))));
+        assert!(pc.written.lock().unwrap().is_empty());
+        assert!(calls.lock().unwrap().last().unwrap().1.contains("/invite/myself/to/"));
         // A bridge side session owns the pipe: nothing written there, the invite goes, and says why.
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         ctl.update_settings(|s| drop(s.launch.profiles.insert(1, "Sample Alt".into())));
@@ -1602,7 +1613,8 @@ mod tests {
         let pc = fake_pc(&ctl, Fake { running: vec![20, 10], server: Some(20), side_args: vec![20], ..Default::default() });
         let scope = Scope::of(&ctl.view());
         ctl.vrchat_data(scope.clone(), make(world)).unwrap();
-        assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::Went(Went::Invited(Detour::OtherVrchat))));
+        // (A private place in game is the invite to oneself before any pipe is looked at, owner's decision 2026-12-03.)
+        assert!(matches!(ctl.vrchat_data(scope, go(world)).unwrap(), Response::Went(Went::Invited(Detour::OtherVrchat | Detour::InGame))));
         assert!(pc.written.lock().unwrap().is_empty());
         assert!(calls.lock().unwrap().last().unwrap().1.contains("/invite/myself/to/"));
         // The bridge's main VRChat alone: nothing moved, nothing sent.

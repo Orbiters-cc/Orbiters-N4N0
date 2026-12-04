@@ -1086,8 +1086,9 @@ fn a_join_pressed_on_another_accounts_list_hands_nothing_to_the_running_vrchat()
     assert!(calls.lock().unwrap().is_empty());
     // B's own press does.
     assert_eq!(c.launcher_do(mine(Action::Play { mode: LaunchMode::Desktop, destination: Some(place) })), Some(Notice::Sent { to: W.into(), action: SentKind::Join }));
-    assert_eq!(fake.written.lock().unwrap().len(), 1);
-    assert!(calls.lock().unwrap().iter().all(|(m, url)| m == "GET" && url.ends_with("/shortName")), "a read, nothing sent");
+    // Into the running game, a private place is the account's own invite to itself (owner's decision, 2026-12-03).
+    assert_eq!(fake.written.lock().unwrap().len(), 0);
+    assert!(calls.lock().unwrap().iter().any(|(_, url)| url.contains("/invite/myself/to/")));
 }
 
 #[test]
@@ -1801,7 +1802,9 @@ fn where_starts_the_chosen_profile_in_the_chosen_instance() {
     let c = controller(machine.clone());
     signed(&c);
     let refused = c.launcher_do(mine(Action::PlayAt { mode: LaunchMode::Desktop, profile: 0, destination: place.clone() }));
-    assert_eq!(refused, Some(Notice::Error("VRChat already runs on profile 0: choose another profile to start one more.".into())), "its own account's profile, which runs");
+    // A place chosen while VRChat runs on that profile goes into that game (owner's decision, 2026-12-03), never a second start; this
+    // test's computer has no link pipe to it, so it is said gone.
+    assert!(matches!(refused, Some(Notice::Error(_))), "{refused:?}");
     assert!(machine.started.lock().unwrap().is_empty() && machine.beside.lock().unwrap().is_empty(), "nothing went to the running one");
     signed(&c);
     assert!(matches!(c.launcher_do(mine(Action::PlayAt { mode: LaunchMode::Desktop, profile: 1, destination: place.clone() })), Some(Notice::Sent { .. })));
@@ -3040,10 +3043,11 @@ fn a_running_vrchat_of_another_account_is_handed_no_private_link() {
     assert_eq!(written(), 0);
     runs_as(&c, 10, 0, Some("usr_test"));
     join(place());
-    assert_eq!(written(), 1, "its own");
+    assert_eq!(written(), 0, "its own: the invite to oneself (owner's decision, 2026-12-03)");
+    assert!(calls.lock().unwrap().last().unwrap().1.contains("/invite/myself/to/"));
     runs_as(&c, 10, 0, None);
     join(open_place());
-    assert_eq!(written(), 2, "a public place");
+    assert_eq!(written(), 1, "a public place: its link");
 }
 
 /// A Join for the game that runs, gone by the time it is done (or never there): nothing is started for it, on the default
@@ -3206,12 +3210,10 @@ fn one_account_whose_logs_cannot_be_read_meets_no_dead_end() {
             invited_to(&on.c, private());
             let press = if accept { Action::AcceptInviteRunning { invite: "not_1".into(), mode: LaunchMode::Desktop } } else { Action::JoinRunning { mode: LaunchMode::Desktop, destination: private() } };
             assert_eq!(on.c.launcher_do(mine(press)), joined, "mac {mac}, accept {accept}");
-            if mac {
-                assert_eq!(on.invites_sent(), 1, "the account's own invite, as ever on a Mac");
-            } else {
-                assert_eq!(*fake.written.lock().unwrap(), [link()], "its link, as before there were profiles");
-                assert_eq!(on.invites_sent(), 0);
-            }
+            // The account's own invite, on a Mac as on a PC (owner's decision, 2026-12-03); nothing written into the game.
+            let _ = link();
+            assert_eq!(on.invites_sent(), 1, "mac {mac}");
+            assert!(fake.written.lock().unwrap().is_empty());
             assert!(on.starts().is_empty());
         }
     }
@@ -3268,7 +3270,8 @@ fn nothing_holds_the_start_while_the_network_answers() {
     let held = Arc::new(Mutex::new(Vec::new()));
     *on.c.travel.lock().unwrap() = Some(Arc::new(Watching(Arc::downgrade(&on.c), held.clone())) as Arc<dyn super::super::travel::Travel>);
     on.c.launcher_do(mine(Action::JoinRunning { mode: LaunchMode::Desktop, destination: private_place("friends(usr_x)") }));
-    assert_eq!((held.lock().unwrap().clone(), on.invites_sent()), (vec![false], 1));
+    // (The invite to oneself goes before any connection to VRChat's pipe, and never under the start's lock.)
+    assert_eq!((held.lock().unwrap().clone(), on.invites_sent()), (Vec::<bool>::new(), 1));
     let on = Computer::new(true);
     *on.apple.ctl.lock().unwrap() = Some(Arc::downgrade(&on.c));
     on.at(0, private_place("friends(usr_x)"));
@@ -3362,7 +3365,9 @@ fn an_ordinary_player_s_presses(mac: bool) {
         invited_to(&on.c, room());
         let press = if accept { Action::AcceptInviteRunning { invite: "not_1".into(), mode: LaunchMode::Desktop } } else { Action::JoinRunning { mode: LaunchMode::Desktop, destination: room() } };
         assert_eq!(on.c.launcher_do(mine(press)), joined);
-        assert_eq!((fake.written.lock().unwrap().clone(), on.invites_sent()), if mac { (Vec::new(), 1) } else { (vec![link(&room())], 0) });
+        // A private room into the running game: the invite to oneself, on a PC as on a Mac (owner's decision, 2026-12-03).
+        let _ = link(&room());
+        assert_eq!((fake.written.lock().unwrap().clone(), on.invites_sent()), (Vec::<String>::new(), 1));
         assert!(on.starts().is_empty());
     }
     // An invite accepted, nothing running.
@@ -3984,6 +3989,68 @@ fn place_named() -> Place {
 }
 
 
+
+/// The owner's decision for a game that runs (2026-12-03): a public place goes as its link into the game; a Friends+, Friends, Invite+
+/// or Invite one goes as the account's invite to itself, sent at once, and Home waits for him to accept it in VRChat; refused, the
+/// link goes (VRChat's page with Join); not accepted in time, Send it again. Where's Play on the profile that runs goes into that game,
+/// never a second one, and nothing ever restarts VRChat.
+#[test]
+fn in_game_a_public_place_goes_as_its_link_and_another_as_an_invite_to_oneself() {
+    let join = |place: Place| mine(Action::JoinRunning { mode: LaunchMode::Desktop, destination: place });
+    let running = |on: &Computer, written: &Arc<Mutex<Vec<String>>>| on.runs_where(&[(42, 0, Some("usr_test"), travels(1, HOME, true))], written);
+    // Public: its link, no invite.
+    let on = Computer::new(false);
+    let written = Arc::new(Mutex::new(Vec::new()));
+    running(&on, &written);
+    assert!(matches!(on.c.launcher_do(join(open_place())), Some(Notice::Sent { .. })));
+    assert_eq!(*written.lock().unwrap(), [orbiters_core::vrchat_launch::link(W, &open_place().instance_id)]);
+    assert_eq!((on.invites_sent(), on.starts().len()), (0, 0));
+    // Every other kind: the invite to oneself, nothing written into the game; arrived, nothing more is said.
+    for kind in ["hidden(usr_test)", "friends(usr_test)", "private(usr_test)~canRequestInvite", "private(usr_test)"] {
+        let on = Computer::new(false);
+        let written = Arc::new(Mutex::new(Vec::new()));
+        running(&on, &written);
+        let place = private_place(kind);
+        let asked = format!("{}:{}", place.world_id, place.instance_id);
+        assert!(matches!(on.c.launcher_do(join(place)), Some(Notice::Sent { .. })), "{kind}");
+        assert_eq!((on.invites_sent(), written.lock().unwrap().len(), on.starts().len()), (1, 0, 0), "{kind}");
+        assert_eq!(on.step(), Some(JoinStep::AcceptInvite), "{kind}");
+        on.runs_where(&[(42, 0, Some("usr_test"), travels(2, &asked, false))], &written);
+        on.look();
+        assert!(on.joining().is_none(), "{kind}: there");
+    }
+    // Not accepted in time: said, with Send it again, which sends it again.
+    let on = Computer::new(false);
+    let written = Arc::new(Mutex::new(Vec::new()));
+    running(&on, &written);
+    on.c.launcher_do(join(private_place("hidden(usr_test)")));
+    on.c.launcher.lock().unwrap().arriving.as_mut().unwrap().since = Instant::now().checked_sub(HANDED_WITHIN + Duration::from_secs(1)).unwrap();
+    on.look();
+    assert_eq!(on.step(), Some(JoinStep::Failed(JoinFailure::InviteNotAccepted)));
+    assert!(matches!(on.c.launcher_do(Action::JoinAgain), Some(Notice::Sent { .. })));
+    on.look();
+    eventually_so(|| on.invites_sent() == 2);
+    // The invite refused (VRChat said no): the link goes, and VRChat shows the world's page: then Home says press Join.
+    let on = Computer::new(false);
+    let (_, calls) = on.c.test_vrchat(vec![(403, json!({"error": {"message": "Sample refusal", "status_code": 403}})); 4]);
+    signed_in_list(&on.c);
+    let written = Arc::new(Mutex::new(Vec::new()));
+    running(&on, &written);
+    let place = private_place("hidden(usr_test)");
+    on.c.launcher_do(join(place.clone()));
+    assert!(calls.lock().unwrap().iter().any(|(_, url)| url.contains("/invite/myself/to/")));
+    eventually_so(|| written.lock().unwrap().len() == 1);
+    on.runs_where(&[(42, 0, Some("usr_test"), orbiters_core::vrchat_log::Travels { world_pages: 1, ..travels(1, HOME, true) })], &written);
+    on.look();
+    assert_eq!(on.step(), Some(JoinStep::PressJoin));
+    // Where's Play on the profile that runs: into that game, never a second start.
+    let on = Computer::new(false);
+    let written = Arc::new(Mutex::new(Vec::new()));
+    running(&on, &written);
+    on.pc.profiles.lock().unwrap().insert(42, 0);
+    assert!(matches!(on.at(0, private_place("hidden(usr_test)")), Some(Notice::Sent { .. })));
+    assert_eq!((on.starts().len(), on.invites_sent()), (0, 1));
+}
 
 /// Batch 1203: a temporary file of this test's own for the dismissals (never the person's), dropped with it.
 struct DismissalsFile(std::path::PathBuf);

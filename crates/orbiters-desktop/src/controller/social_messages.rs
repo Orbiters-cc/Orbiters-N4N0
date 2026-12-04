@@ -528,7 +528,7 @@ impl super::Controller {
             self.social_messages.locked().identity = stamp.clone();
         }
         let (Some((api, token)), Some(stamp)) = (signed, stamp) else {
-            self.messages_settle(&tr("Sign in to Orbiters to send it."));
+            self.messages_settle(tr("Sign in to Orbiters to send it."));
             self.messages_publish();
             return;
         };
@@ -557,7 +557,7 @@ impl super::Controller {
             rt.contacts.clear();
             rt.streaming = None;
             drop(rt);
-            self.messages_settle(&tr("Orbiters messages are off right now."));
+            self.messages_settle(tr("Orbiters messages are off right now."));
             self.messages_publish();
             return;
         }
@@ -574,7 +574,7 @@ impl super::Controller {
         self.social_messages.locked().current = account.clone();
         let Some(account) = account else {
             self.social_messages.locked().contacts.clear();
-            self.messages_settle(&tr("Sign in to VRChat to send it."));
+            self.messages_settle(tr("Sign in to VRChat to send it."));
             self.messages_publish();
             return;
         };
@@ -585,7 +585,7 @@ impl super::Controller {
         drop(view);
         if !live {
             self.social_messages.locked().contacts.clear();
-            self.messages_settle(&tr("Your VRChat friends list is still loading. Try again in a moment."));
+            self.messages_settle(tr("Your VRChat friends list is still loading. Try again in a moment."));
             self.messages_publish();
             return;
         }

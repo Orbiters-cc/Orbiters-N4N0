@@ -529,7 +529,7 @@ mod tests {
     /// and before), neither by "Install Stable now" nor by a rollback, nor by a newer number of that format.
     #[test]
     fn a_build_keeping_orbiters_messages_never_goes_back_to_a_build_that_cannot_read_them() {
-        assert!(DATA_FORMAT >= 2);
+        const { assert!(DATA_FORMAT >= 2) };
         let before = release(NIGHTLY, "0.3.13-nightly.79", 1);
         assert!(downgrade(&before, DATA_FORMAT).is_err(), "never installed in its place");
         let none = policy(NIGHTLY, &[]);

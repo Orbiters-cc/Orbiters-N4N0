@@ -3082,7 +3082,7 @@ impl Panels {
             tracking: snap.n4n0.tracking.as_ref().map(|t| (snap.settings.tracking.enabled, snap.settings.tracking.ms, t.note.clone())),
             tracking_note: snap.n4n0.tracking_note.clone(),
             smoothing_held: self.smoothing_held,
-            social: panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now(), self.facts.desktop, self.stage.host.menu.layout, self.assistant_now(snap)),
+            social: panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now(), self.facts.desktop, self.stage.host.menu.layout, self.assistant_now(snap), self.social_list_at()),
             avatar_gun: if self.facts.sheet == Some(Sheet::AvatarGun) { panels::avatar_gun_sheet::facts(&self.gun_store, snap, self.gun_picked.as_ref().map(|(id, _)| id.as_str())) } else { Default::default() },
             can_avatar_gun: snap.avatar_gun.gun,
             public_avatars: if self.facts.sheet == Some(Sheet::PublicAvatars) { panels::public_avatars_sheet::facts(&self.avatars, snap, self.avatars_typing, self.stage.host.menu.layout) } else { Default::default() },
@@ -4387,8 +4387,36 @@ impl Panels {
                     self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap);
                 }
                 self.social.typing = true;
+                self.social.finding = false;
                 self.social_keys_seen = snap.n4n0.keys.last().map(|(n, _)| *n).or(Some(0));
                 self.report_menu();
+                self.dirty_takeover();
+            }
+            // The search over the people (batch 1202 round 5): the keys type in it, the computer's on the desktop and the page's in a headset,
+            // until a person is opened, Esc, the keys put away or the composer's field pressed.
+            Action::SocialFind => {
+                self.social.typing = true;
+                self.social.finding = true;
+                (self.social.selected, self.social.report) = (None, None);
+                self.social_keys_seen = snap.n4n0.keys.last().map(|(n, _)| *n).or(Some(0));
+                self.report_menu();
+                self.dirty_takeover();
+            }
+            Action::SocialFindClear => {
+                self.social.search.clear();
+                self.social_list_to_top();
+                self.dirty_takeover();
+            }
+            Action::SocialType(c) if self.social.finding => {
+                if self.social.search.chars().count() < panels::social_sheet::MESSAGE_MOST && !(c == ' ' && (self.social.search.is_empty() || self.social.search.ends_with(' '))) {
+                    self.social.search.push(c);
+                    self.social_list_to_top();
+                }
+                self.dirty_takeover();
+            }
+            Action::SocialBackspace if self.social.finding => {
+                self.social.search.pop();
+                self.social_list_to_top();
                 self.dirty_takeover();
             }
             Action::SocialType(c) => {
@@ -5461,6 +5489,10 @@ impl Panels {
         if self.social.open != key {
             self.social.instances = false;
         }
+        if std::mem::take(&mut self.social.finding) && self.social.typing {
+            self.social.typing = false;
+            self.report_menu();
+        }
         let on_page = self.facts.sheet == Some(Sheet::Social);
         if self.social.open == panels::SocialKey::N4n0 && key != panels::SocialKey::N4n0 && self.ask_open {
             self.stop_talking();
@@ -5556,23 +5588,26 @@ impl Panels {
         let newest = snap.n4n0.keys.last().map_or(0, |(n, _)| *n);
         let seen = self.social_keys_seen.replace(newest);
         if let (true, Some(seen)) = (self.social.typing, seen) {
-            let most = panels::social_sheet::most_typed(&self.facts.social);
-            let mut send = false;
+            let finding = self.social.finding;
+            let most = if finding { panels::social_sheet::MESSAGE_MOST } else { panels::social_sheet::most_typed(&self.facts.social) };
+            let (mut send, mut found) = (false, false);
             for (n, key) in &snap.n4n0.keys {
                 if n.wrapping_sub(seen) as i32 <= 0 {
                     continue;
                 }
+                let into = if finding { &mut self.social.search } else { &mut self.social.draft };
                 match key {
                     orbiters_n4n0_core::menu::KeyInput::Text(t) => {
                         for c in t.chars().filter(|c| !c.is_control()) {
-                            if self.social.draft.chars().count() < most {
-                                self.social.draft.push(c);
+                            if into.chars().count() < most {
+                                into.push(c);
                             }
                         }
                     }
                     orbiters_n4n0_core::menu::KeyInput::Backspace => {
-                        self.social.draft.pop();
+                        into.pop();
                     }
+                    orbiters_n4n0_core::menu::KeyInput::Enter if finding => found = true,
                     orbiters_n4n0_core::menu::KeyInput::Enter => send = true,
                     orbiters_n4n0_core::menu::KeyInput::Escape => {
                         self.social.typing = false;
@@ -5580,10 +5615,23 @@ impl Panels {
                     }
                     orbiters_n4n0_core::menu::KeyInput::Paste => {}
                 }
+                if finding {
+                    self.social_list_to_top();
+                }
                 self.dirty_takeover();
             }
             if send {
                 self.social_send_draft(snap);
+            }
+            // Enter in the search: the first friend it finds, opened (the keys let go).
+            if found {
+                match Some(&self.social.search).filter(|s| !s.trim().is_empty()).and_then(|s| panels::social_sheet::first_found(snap, s)) {
+                    Some(key) => self.social_pick(key, snap),
+                    None => {
+                        self.social.typing = false;
+                        self.report_menu();
+                    }
+                }
             }
         }
         // What N4N0 heard for the field.
@@ -5617,6 +5665,23 @@ impl Panels {
             self.social.talk_from_end = 0.0;
         }
         self.social_talk_max = max;
+    }
+
+    /// How far Social's people's list is scrolled: the sheet's scroll while the list has it, else its own place.
+    fn social_list_at(&self) -> f32 {
+        if self.facts.sheet == Some(Sheet::Social) && self.social.scroll_on == panels::social_sheet::SocialList::People {
+            self.facts.gallery_scroll
+        } else {
+            self.social.list_scroll
+        }
+    }
+
+    /// The people's list back at its top, its search changed: what it finds shows from the first.
+    fn social_list_to_top(&mut self) {
+        if self.facts.sheet == Some(Sheet::Social) && self.social.scroll_on == panels::social_sheet::SocialList::People {
+            (self.facts.gallery_scroll, self.gallery_to, self.throw) = (0.0, 0.0, 0.0);
+        }
+        self.social.list_scroll = 0.0;
     }
 
     /// Social's two lists share the sheet's one scroll: the list under the pointer takes it, at rest, and the other keeps its place.
@@ -6880,6 +6945,67 @@ mod tests {
 #[cfg(test)]
 mod flows;
 
+/// Social's search (batch 1202 round 5) as the overlay takes presses and keys.
+#[cfg(test)]
+mod social_search {
+    use super::*;
+    use orbiters_core::launcher::{Friend, LauncherState, Presence, Source, Whereabouts};
+
+    fn snapshot() -> Snapshot {
+        let mut snap = crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings::default(), &[]);
+        let mut l = LauncherState { source: Source::SignedIn { user_id: "usr_cccccccc-cccc-cccc-cccc-cccccccccccc".into(), name: "Me".into() }, ..Default::default() };
+        for (i, name) in ["Amber Sample", "Quiet Kite", "Nova Sample", "Kite Runner"].iter().enumerate() {
+            let presence = if i % 2 == 0 { Presence::InGame } else { Presence::Offline };
+            l.friends.push(Friend { id: format!("usr_00000000-0000-4000-8000-{i:012}"), name: (*name).into(), presence, whereabouts: if i % 2 == 0 { Whereabouts::Private } else { Whereabouts::Offline }, ..Default::default() });
+        }
+        orbiters_core::launcher_feed::regroup(&mut l, &[]);
+        snap.launcher.set(l);
+        snap
+    }
+
+    #[test]
+    fn the_search_takes_the_keys_until_someone_is_opened() {
+        let _one = super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let mut panels = Panels::new(std::sync::Arc::new(crate::screenshot::Still), 2.0, false);
+        let mut snap = snapshot();
+        panels.open = Some(Around::QuickMenu);
+        panels.facts.sheet = Some(Sheet::Social);
+        panels.facts.gallery_scroll = 300.0;
+        let act = |panels: &mut Panels, action: Action, snap: &Snapshot| panels.act(action, snap, &mut Pressed::default());
+        act(&mut panels, Action::SocialFind, &snap);
+        assert!(panels.social.typing && panels.social.finding);
+        for c in "kitx".chars() {
+            act(&mut panels, Action::SocialType(c), &snap);
+        }
+        act(&mut panels, Action::SocialBackspace, &snap);
+        assert_eq!(panels.social.search, "kit", "the page's keys type in the search, as they are");
+        assert!(panels.social.draft.is_empty(), "not in the message");
+        assert_eq!(panels.facts.gallery_scroll, 0.0, "what it finds shows from the first");
+        let found: Vec<String> = panels.facts_of(&snap).social.rows.iter().filter(|r| r.header.is_none()).map(|r| r.name.clone()).collect();
+        assert_eq!(found, vec!["Kite Runner".to_string(), "Quiet Kite".into()], "both found, in the window's sections (offline both)");
+        // The composer's field pressed: the keys write the message again.
+        act(&mut panels, Action::SocialWrite, &snap);
+        act(&mut panels, Action::SocialType('h'), &snap);
+        assert_eq!((panels.social.search.as_str(), panels.social.draft.as_str()), ("kit", "H"));
+        // Back in the search, cleared, then the computer's keys: a name and Enter opens the first found, and lets the keys go.
+        act(&mut panels, Action::SocialFind, &snap);
+        act(&mut panels, Action::SocialFindClear, &snap);
+        assert!(panels.social.search.is_empty() && panels.social.typing);
+        let seen = panels.social_keys_seen.unwrap_or(0);
+        snap.n4n0.keys = vec![(seen + 1, orbiters_n4n0_core::menu::KeyInput::Text("nova".into())), (seen + 2, orbiters_n4n0_core::menu::KeyInput::Enter)];
+        panels.social_turn(&snap);
+        assert_eq!(panels.social.search, "nova");
+        assert_eq!(panels.social.open, panels::SocialKey::Person(panels::share_sheet::person_key("usr_00000000-0000-4000-8000-000000000002")));
+        assert!(!panels.social.typing && !panels.social.finding, "the conversation shows, the keys let go");
+        assert_eq!(panels.facts_of(&snap).social.head.0, "Nova Sample");
+        // A person picked from what was found lets the keys go too, the search kept.
+        act(&mut panels, Action::SocialFind, &snap);
+        act(&mut panels, Action::SocialPick(panels::SocialKey::N4n0), &snap);
+        assert!(!panels.social.typing && !panels.social.finding);
+        assert_eq!(panels.social.search, "nova");
+    }
+}
+
 #[cfg(test)]
 mod review_gallery_follow {
     use super::*;
@@ -6948,6 +7074,7 @@ fn social_faces(
 ) {
     let faces = faces.get_or_insert_with(|| faces::Faces::new(Some(backend.clone())));
     let mut ready = Vec::new();
+    let mut shown: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (key, (url, user)) in panels::social_sheet::faces_wanted(social, sheet, wing, tile) {
         let Some((version, image)) = faces.want(scope, &user, &url) else { continue };
         let name = format!("face {user} {version}"); // i18n: not shown (a key of the picture cache)
@@ -6960,6 +7087,12 @@ fn social_faces(
         if let Some(texture) = pictures.get(&name) {
             ready.push((key, texture.id(), size));
         }
+        shown.insert(name);
+    }
+    // Only the faces near the view are asked for (round 5: the whole friends list scrolls by): the part's textures of the others go
+    // once they far outnumber them, and come back from the loader's kept pictures if scrolled to again.
+    if pictures.len() > shown.len() * 2 + 64 {
+        pictures.retain(|k, _| !k.starts_with("face ") || shown.contains(k)); // i18n: not shown (a key of the picture cache)
     }
     social.pictures = ready;
 }

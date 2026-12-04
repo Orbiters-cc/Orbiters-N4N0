@@ -108,7 +108,7 @@ fn note(args: &[&str], code: &str, message: &str) {
 }
 
 /// Runs the program with `args` for at most `limit`, each line of what it says to `each`: for short commands whose events
-/// the caller reads itself (the bridge's quit). Killed past its time.
+/// the caller reads itself (the add-on's quit). Killed past its time.
 pub fn run_for(program: &Path, args: &[&str], limit: Duration, mut each: impl FnMut(&str)) -> Result<(), String> {
     let mut child = spawn(program, args).map_err(|e| e.to_string())?;
     let out = child.stdout.take().expect("piped");
@@ -140,7 +140,7 @@ pub fn run_for(program: &Path, args: &[&str], limit: Duration, mut each: impl Fn
         }
     }
     // Its output ended; the program itself gets what is left of the time, and only its success is one.
-    let status = crate::bridge::mac::wait_until(&mut child, until.saturating_duration_since(std::time::Instant::now()).max(Duration::from_millis(100)))
+    let status = orbiters_core::child::wait_until(&mut child, until.saturating_duration_since(std::time::Instant::now()).max(Duration::from_millis(100)))
         .map_err(|_| tr!("It did not answer within {seconds} s.", seconds = limit.as_secs()))?;
     if status.success() {
         Ok(())
@@ -278,7 +278,7 @@ fn sign_in(program: &Path, progress: &dyn Fn(EngineSetup), stop: &AtomicBool) ->
 }
 
 /// A VRChat being started, or running, by this N4N0: the program stays attached until the game ends. Home's Play and the
-/// VRChat bridge start through the same one (`MacMachine::play`): one start at a time, none for [`obelisk::AFTER_EARLY_END`]
+/// add-on start through the same one (`MacMachine::play`): one start at a time, none for [`obelisk::AFTER_EARLY_END`]
 /// after a start that ended early, and each start's outcome kept by its launch id for whoever made it.
 ///
 /// The wait after an early end has three sources, the longest wins: the moment this run saw one end (a monotonic clock,
@@ -414,7 +414,7 @@ struct Now {
     /// The file could not be read the last time: it held starts for the wait after an early end once, and holds none anew
     /// until it can be read again.
     unreadable: bool,
-    /// A start reserved by the bridge (its token, until when): no other start is made meanwhile, so that an instance it
+    /// A start reserved by the add-on (its token, until when): no other start is made meanwhile, so that an instance it
     /// creates for that start is not lost to one started between.
     reserved: Option<(u64, std::time::Instant)>,
     /// Failures not told yet to whoever started them, by launch id: kept apart from the launches (a few kept), so that later
@@ -428,7 +428,7 @@ struct Now {
 /// How many untold failures are kept.
 const UNREAD_KEPT: usize = 32;
 
-/// How long a reservation holds at most when it is neither used nor given back (the bridge's call ended some other way).
+/// How long a reservation holds at most when it is neither used nor given back (the add-on's call ended some other way).
 const RESERVED_FOR: Duration = Duration::from_secs(150);
 
 /// How long the slot is asked for before another N4N0 is taken to hold it.
@@ -477,7 +477,7 @@ pub enum Refused {
     Failed(String),
 }
 
-/// A record of the engine's that cannot be read, as Home and the bridge tell it.
+/// A record of the engine's that cannot be read, as Home and the add-on tell it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trouble {
     /// The file (or the folder, when it cannot be listed).
@@ -593,7 +593,7 @@ fn alive(pid: u32) -> bool {
 /// Whether the process `pid` born at `birth` is there.
 fn there((pid, birth): (u32, (u64, u32))) -> bool {
     #[cfg(target_os = "macos")]
-    return super::bridge_mac::born(pid) == Some(birth);
+    return orbiters_core::mac_process::born(pid) == Some(birth);
     #[cfg(not(target_os = "macos"))]
     {
         let _ = birth;
@@ -604,7 +604,7 @@ fn there((pid, birth): (u32, (u64, u32))) -> bool {
 /// The process `pid` as one that can be told later: its number and its birth, where that can be read.
 fn named(pid: u32) -> Option<(u32, (u64, u32))> {
     #[cfg(target_os = "macos")]
-    return super::bridge_mac::born(pid).map(|birth| (pid, birth));
+    return orbiters_core::mac_process::born(pid).map(|birth| (pid, birth));
     #[cfg(not(target_os = "macos"))]
     {
         let _ = pid;
@@ -857,7 +857,7 @@ impl Now {
 }
 
 impl Play {
-    /// The start shared by Home and the bridge, keeping its boot-relative deadline in `gate_file`.
+    /// The start shared by Home and the add-on, keeping its boot-relative deadline in `gate_file`.
     pub fn new(gate_file: PathBuf) -> Self {
         Play { now: Mutex::default(), gate_file: Some(gate_file), slot: Arc::default(), evidence: None }
     }
@@ -1125,7 +1125,7 @@ impl Play {
         verdict
     }
 
-    /// Reserves the next start for whoever holds the token returned (the bridge, before it creates an instance for it):
+    /// Reserves the next start for whoever holds the token returned (the add-on, before it creates an instance for it):
     /// refused like a start would be now, except for a game of the reserver's own still attached when `own_attached` is
     /// that launch and the slot is still held for it (it is to be closed first, its end and any wait after it are waited for).
     pub fn reserve(&self, library: &Path, own_attached: Option<u64>) -> Result<u64, Refused> {
@@ -1160,8 +1160,8 @@ impl Play {
 
     /// Starts as [`Play::start`] does, with the reservation `token` (used up by it); without one, a start reserved by
     /// someone else is refused.
-    /// The bridge's start: at 100 % always, said explicitly (fourth verification, finding 10: without the option the
-    /// engine applies the installation's saved percentage, while the bridge measures its coordinates at 100 %).
+    /// The add-on's start: at 100 % always, said explicitly (fourth verification, finding 10: without the option the
+    /// engine applies the installation's saved percentage, while the add-on measures its coordinates at 100 %).
     pub fn start_reserved(self: &Arc<Self>, program: &Path, library: &Path, args: &[String], token: Option<u64>) -> Result<u64, Refused> {
         let full = obelisk::takes_render_percent(program).then_some(100);
         self.start_full(program, library, args, std::time::SystemTime::now(), token, full, None, &[])
@@ -2035,7 +2035,7 @@ mod tests {
     }
 
     #[test]
-    fn each_start_s_outcome_is_kept_by_its_id_for_home_and_the_bridge_alike() {
+    fn each_start_s_outcome_is_kept_by_its_id_for_home_and_another_alike() {
         let dir = std::env::temp_dir().join(format!("orbiters-play-trace-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let library = dir.join("library");
@@ -2259,7 +2259,7 @@ mod tests {
     }
 
     /// Ruling 1 and R7: Home's start asks for its render scale for that launch alone, before the game's arguments, only of a
-    /// program that takes it (0.1.7 and later: an older one would refuse the whole start); the bridge's starts never do (its
+    /// program that takes it (0.1.7 and later: an older one would refuse the whole start); the add-on's starts never do (its
     /// coordinates are the engine's own size).
     #[test]
     fn home_s_start_asks_for_its_render_scale_and_the_bridge_s_for_the_whole_size() {
@@ -2306,20 +2306,20 @@ mod tests {
         let _ = wait_for(&play, id, |l| l.over);
         clear(&play);
         std::fs::remove_file(&new_said).unwrap();
-        let id = play.start_reserved(&new, &library, &args, None).expect("the bridge's start");
-        // Fourth verification, finding 10: the bridge's start says 100 % itself, so that no percentage saved for the
-        // installation applies to the game the bridge measures at 100 %.
-        assert_eq!(said(&new_said), ["steam", "play", "438100", "--render-percent", "100", "--no-saved-arguments", "--", "-screen-fullscreen", "1"], "the bridge's: always the whole size, said");
+        let id = play.start_reserved(&new, &library, &args, None).expect("the add-on's start");
+        // Fourth verification, finding 10: the add-on's start says 100 % itself, so that no percentage saved for the
+        // installation applies to the game the add-on measures at 100 %.
+        assert_eq!(said(&new_said), ["steam", "play", "438100", "--render-percent", "100", "--no-saved-arguments", "--", "-screen-fullscreen", "1"], "the add-on's: always the whole size, said");
         let _ = wait_for(&play, id, |l| l.over);
         clear(&play);
         std::fs::remove_file(&old_said).unwrap();
-        let id = play.start_reserved(&old, &library, &args, None).expect("the bridge's start, older program");
+        let id = play.start_reserved(&old, &library, &args, None).expect("the add-on's start, older program");
         assert_eq!(said(&old_said), ["steam", "play", "438100", "--no-saved-arguments", "--", "-screen-fullscreen", "1"], "an older program has no percent to save or override");
         let _ = wait_for(&play, id, |l| l.over);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// B4: the bridge's reservation, taken before it creates an instance, holds Home's start off until the bridge's launch
+    /// B4: the add-on's reservation, taken before it creates an instance, holds Home's start off until the add-on's launch
     /// uses it or gives it back; a second reservation is refused; the reserver's own launch goes.
     #[test]
     fn a_reserved_start_is_the_reserver_s_alone_until_used_or_given_back() {
@@ -2329,7 +2329,7 @@ mod tests {
         let program = fake_program(&dir, &[r#"{"event":"starting","app_id":438100}"#], 1);
         let play = Arc::new(Play::default());
         let token = play.reserve(&library, None).expect("reserved");
-        assert_eq!(play.start(&program, &library, &[]), Err(Refused::Busy), "Home's start waits for the bridge's");
+        assert_eq!(play.start(&program, &library, &[]), Err(Refused::Busy), "Home's start waits for the add-on's");
         assert_eq!(play.reserve(&library, None), Err(Refused::Busy), "one reservation at a time");
         play.unreserve(token);
         let home = play.start(&program, &library, &[]).expect("given back: Home starts");
@@ -2339,8 +2339,8 @@ mod tests {
         let _ = wait_for(&play, home, |l| l.over);
         clear(&play);
         assert_eq!(play.start(&program, &library, &[]), Err(Refused::Busy), "reserved");
-        let bridge = play.start_reserved(&program, &library, &[], Some(own)).expect("the reserver's launch");
-        let _ = wait_for(&play, bridge, |l| l.over);
+        let reserved = play.start_reserved(&program, &library, &[], Some(own)).expect("the reserver's launch");
+        let _ = wait_for(&play, reserved, |l| l.over);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2597,7 +2597,7 @@ mod tests {
             std::fs::write(&record, text).unwrap();
             std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
         };
-        let (seconds, micros) = super::super::bridge_mac::born(std::process::id()).unwrap();
+        let (seconds, micros) = orbiters_core::mac_process::born(std::process::id()).unwrap();
         let running = |seconds: u64| {
             let me = format!(r#"{{"pid":{},"birth_seconds":{seconds},"birth_microseconds":{micros}}}"#, std::process::id());
             format!(r#"{{"id":"{id}","store":{{"app_id":438100}},"phase":"Running","supervisor":{me},"game":{me}}}"#)
@@ -2799,7 +2799,7 @@ mod tests {
             std::fs::write(&record, text).unwrap();
             std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
         };
-        let (seconds, micros) = super::super::bridge_mac::born(std::process::id()).unwrap();
+        let (seconds, micros) = orbiters_core::mac_process::born(std::process::id()).unwrap();
         let running = |seconds: u64| {
             let me = format!(r#"{{"pid":{},"birth_seconds":{seconds},"birth_microseconds":{micros}}}"#, std::process::id());
             format!(r#"{{"id":"{id}","store":{{"app_id":438100}},"phase":"Running","supervisor":{me},"game":{me}}}"#)

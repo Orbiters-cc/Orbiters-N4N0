@@ -319,7 +319,7 @@ pub struct GameProfile {
     pub running: Option<LaunchMode>,
     /// Started from here a moment ago and not yet seen running.
     pub starting: Option<LaunchMode>,
-    /// The VRChat on it is the assistant's (the VRChat bridge's), not the person's.
+    /// The VRChat on it is the assistant's (the add-on's), not the person's.
     pub assistant: bool,
 }
 

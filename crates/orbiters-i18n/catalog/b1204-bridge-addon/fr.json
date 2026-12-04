@@ -1,0 +1,13 @@
+{
+  "What Orbiters offered is not signed as Orbiters signs the add-on, or was changed since: it is not installed.": "Ce qu’Orbiters a proposé n’est pas signé comme Orbiters signe le module, ou a été modifié depuis : il n’est pas installé.",
+  "What Orbiters offered is for its other environment: it is not installed.": "Ce qu’Orbiters a proposé est pour son autre environnement : il n’est pas installé.",
+  "What Orbiters offered is not made for this kind of computer: it is not installed.": "Ce qu’Orbiters a proposé n’est pas fait pour ce type d’ordinateur : il n’est pas installé.",
+  "What Orbiters offered does not fit this Orbiters - N4N0: it is not installed. A newer one of either may.": "Ce qu’Orbiters a proposé ne correspond pas à cet Orbiters - N4N0 : il n’est pas installé. Une version plus récente de l’un ou de l’autre peut convenir.",
+  "What Orbiters offered is not newer than the one this computer already had: it is not installed.": "Ce qu’Orbiters a proposé n’est pas plus récent que celui que cet ordinateur avait déjà : il n’est pas installé.",
+  "What Orbiters offered is not allowed to run now: it is not installed.": "Ce qu’Orbiters a proposé n’est pas autorisé à fonctionner maintenant : il n’est pas installé.",
+  "Orbiters adds it to this installation for your account and keeps it up to date. It is taken off this computer if that ends.": "Orbiters l’ajoute à cette installation pour votre compte et le tient à jour. Il est retiré de cet ordinateur si cela prend fin.",
+  "Added by Orbiters": "Ajouté par Orbiters",
+  "Install it again": "Le réinstaller",
+  "Its files are not the ones that were checked: install it again, and they are fetched and checked anew.": "Ses fichiers ne sont pas ceux qui ont été vérifiés : réinstallez-le, et ils seront récupérés et vérifiés à nouveau.",
+  "The VRChat bridge add-on": "Le module pont VRChat"
+}

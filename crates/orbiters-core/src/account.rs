@@ -512,18 +512,33 @@ impl Api {
         if let Some((_, agent)) = agents.iter().find(|(b, _)| *b == base) {
             return Self { agent: agent.clone(), base };
         }
-        let tls = crate::http_tls();
-        let agent = ureq::Agent::config_builder()
+        let agent = Self::agent_with(None);
+        agents.push((base.clone(), agent.clone()));
+        Self { agent, base }
+    }
+
+    /// The HTTP client of an `Api`, its requests that change something asked about as they go (`handoff`).
+    fn agent_with(handoff: Option<crate::handoff::Handoff>) -> ureq::Agent {
+        let config = ureq::Agent::config_builder()
             // A credential of another environment is refused here, before anything is sent.
-            .middleware(crate::origin::guard)
-            .tls_config(tls)
+            .middleware(crate::origin::guard);
+        let config = match handoff {
+            Some(handoff) => config.middleware(handoff),
+            None => config,
+        };
+        config
+            .tls_config(crate::http_tls())
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(90)))
             .user_agent(format!("Orbiters-N4N0/{}", crate::app_version()))
             .build()
-            .new_agent();
-        agents.push((base.clone(), agent.clone()));
-        Self { agent, base }
+            .new_agent()
+    }
+
+    /// This one, each request it makes that changes something asked about as it is handed to the network
+    /// ([`crate::handoff`]).
+    pub fn handing(&self, handoff: crate::handoff::Handoff) -> Self {
+        Self { agent: Self::agent_with(Some(handoff)), base: self.base.clone() }
     }
 
     pub(crate) fn with_agent(agent: ureq::Agent, base: String) -> Self {

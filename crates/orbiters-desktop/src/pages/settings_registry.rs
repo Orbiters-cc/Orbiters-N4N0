@@ -141,8 +141,10 @@ pub enum Gate {
     /// VRChat is on the network (a Mac).
     NotVrchatHere,
     Windows,
-    /// The VRChat bridge, for an account the server offers it to (on a Mac too).
+    /// The add-on, for an account the server offers it to (on a Mac too).
     Bridge,
+    /// The same in a build without it: that it is not included.
+    BridgeAbsent,
     /// A VRChat account can be connected (the server allows it).
     VrchatLogin,
     /// The window can choose its GPU.
@@ -160,6 +162,7 @@ pub enum Gate {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Open {
     pub bridge: bool,
+    pub bridge_absent: bool,
     pub vrchat_login: bool,
     pub gpu_choice: bool,
     pub gpu_split: bool,
@@ -191,6 +194,7 @@ impl Open {
             Gate::NotVrchatHere => !HERE.vrchat_runs,
             Gate::Windows => cfg!(windows),
             Gate::Bridge => self.bridge,
+            Gate::BridgeAbsent => self.bridge_absent,
             Gate::VrchatLogin => self.vrchat_login,
             Gate::GpuChoice => self.gpu_choice,
             Gate::GpuSplit => self.gpu_split,
@@ -200,7 +204,7 @@ impl Open {
     }
 
     /// Everything open (the tests, which draw every card).
-    pub const ALL: Open = Open { bridge: true, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true };
+    pub const ALL: Open = Open { bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true };
 }
 
 /// One setting.
@@ -495,8 +499,11 @@ pub static ENTRIES: &[Entry] = &[
         .controls(&[mark("Don't tell me again")])
         .needs("vrchat.perf-report", |s| s.perf.hint.is_none().then_some(mark("Shown while N4N0 has a performance hint for you"))),
     e("vrchat.bridge", Vrchat, mark("Experimental"), mark("VRChat bridge"), mark("Lets an agent such as Claude Code start VRChat in desktop mode, go from private instance to private instance, look around and take 3D pictures, through a service on this computer only. Your own keyboard or mouse pauses it."), mark("agent MCP automation bridge"))
-        .rows(&[mark("VRChat bridge"), mark("Screen recording"), mark("It stays closed"), mark("Address"), mark("Token"), mark("Taking over")])
-        .gate(Gate::Bridge).controls(&["vrchat-bridge", mark("Allow screen recording")]),
+        .rows(&[mark("VRChat bridge"), mark("Added by Orbiters"), mark("That did not work"), mark("Screen recording"), mark("It stays closed"), mark("Address"), mark("Token"), mark("Taking over"), mark("Make private instances"), mark("Label worlds"), mark("Publish to Orbiters"), mark("Delete its own pictures' files"), mark("Switch Orbiters' environment"), mark("Share your VRChat pictures")])
+        .gate(Gate::Bridge).controls(&["vrchat-bridge", mark("Update it"), mark("Install it again"), mark("Allow screen recording"), mark("Allow once"), mark("Refuse"), "agents-may-instances", "agents-may-labels", "agents-may-publish", "agents-may-delete"]),
+    e("vrchat.bridge-absent", Vrchat, mark("Experimental"), mark("VRChat bridge"), mark("An agent drives VRChat through a program of its own, installed here."), mark("agent MCP automation bridge"))
+        .rows(&[mark("VRChat bridge"), mark("That did not work"), mark("It stays closed"), mark("Added before")])
+        .gate(Gate::BridgeAbsent).controls(&[mark("Install"), "bridge-install-cancel", mark("Turn off")]),
     e("vrchat.network", Vrchat, mark("VRChat on your network"), mark("VRChat on your network"), mark("When it is not found by itself (some routers keep devices from finding each other)."), mark("network LAN address headset phone PC"))
         .rows(&[mark("Allow the local network"), mark("Address you typed"), mark("VRChat on a headset or a phone"), mark("VRChat on another PC"), mark("Enter its address")])
         .gate(Gate::NotVrchatHere)
@@ -667,7 +674,7 @@ pub static ACTIONS: &[(&str, &str)] = &[
     ("N4N0", mark("Let go")),
     // N4N0's menu asked to find VRChat's OSC again.
     (mark("N4N0's menu"), mark("Reconnect")),
-    // The bridge: pausing it, its agents' registrations, copying its address and token, a new token.
+    // The add-on: pausing it, its agents' registrations, copying its address and token, a new token.
     (mark("Experimental"), mark("Pause")),
     (mark("Experimental"), mark("Resume")),
     (mark("Experimental"), mark("Stop: take back control")),

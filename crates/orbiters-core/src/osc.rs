@@ -97,6 +97,12 @@ pub const AVATAR_NAME: &str = "/avatar/name";
 /// in the Action Menu, or the app while it records), whose changes start and stop recording, and its depth-frames
 /// toggle. [`CAPTURE_PARAMETERS`] are all of N4N0's capture parameters, the camera rig's included: the app's own.
 pub const RECORD_PARAMETER: &str = crate::contracts::n4n0::params::CAPTURE_RECORD;
+
+/// Whether the avatar in this VRChat tree has the capture kit (`None`: the tree says nothing of the avatar).
+pub fn capture_kit_in(vrchat: &[(String, OscValue)]) -> Option<bool> {
+    let says = vrchat.iter().any(|(p, _)| p.starts_with(PARAMETERS_PREFIX));
+    says.then(|| vrchat.iter().any(|(p, _)| p.strip_prefix(PARAMETERS_PREFIX) == Some(RECORD_PARAMETER)))
+}
 pub const DEPTH_FRAMES_PARAMETER: &str = crate::contracts::n4n0::params::CAPTURE_DEPTH;
 pub const CAPTURE_PARAMETERS: [&str; 9] = crate::contracts::n4n0::params::CAPTURE;
 /// Flipped while recording without the wearer: an avatar uploaded before it could be built has no such parameter.
@@ -126,6 +132,11 @@ impl Latest {
         } else if self.values.len() < Self::MOST {
             self.values.insert(address, (values, at_ns));
         }
+    }
+
+    /// What was said at `address` is not known any more.
+    pub fn forget(&mut self, address: &str) {
+        self.values.remove(address);
     }
 
     /// The first argument VRChat last sent to `address`.
@@ -437,6 +448,13 @@ pub fn vrchat_value(addr: SocketAddr, path: &str, timeout: Duration) -> anyhow::
     value.map(Some).ok_or_else(|| anyhow::anyhow!("{}", tr!("VRChat's {path} has no value", path = path)))
 }
 
+/// Every value of one node of VRChat's OSCQuery tree at `addr`, when they are all numbers (`/usercamera/Pose`: six).
+pub fn vrchat_node_values(addr: SocketAddr, path: &str, timeout: Duration) -> Option<Vec<OscValue>> {
+    let node: serde_json::Value = serde_json::from_str(&http_get(addr, path, timeout).ok()?).ok()?;
+    let values: Option<Vec<OscValue>> = node["VALUE"].as_array()?.iter().map(|v| v.as_f64().map(|f| f as f32).filter(|f| f.is_finite()).map(OscValue::Float)).collect();
+    values.filter(|v| !v.is_empty())
+}
+
 /// Current values of an OSCQuery tree: every node with a `VALUE`, by full path (first value of each node).
 pub fn tree_values(tree: &serde_json::Value, out: &mut Vec<(String, OscValue)>) {
     walk_tree(tree, &mut |node| out.push((node.path, node.value)));
@@ -557,12 +575,12 @@ struct Route {
     target: Mutex<Option<SocketAddr>>,
     /// The VRChat chosen on the network, the only one heard (LAN).
     peer: Mutex<Option<Ipv4Addr>>,
-    /// The input port of this machine's VRChat (loopback): a VRChat whose OSCQuery says another port is one the VRChat
-    /// bridge started beside the person's with ports of its own (`--osc`), never the one this app talks with.
+    /// The input port of this machine's VRChat (loopback): a VRChat whose OSCQuery says another port is one the
+    /// app's add-on has beside the person's with ports of its own (`--osc`), never the one this app talks with.
     local_port: Option<u16>,
-    /// A VRChat of the bridge's the app is lent to for a 3D picture: its input port and its OSCQuery service.
+    /// A VRChat of the add-on's the app is lent to for a 3D picture: its input port and its OSCQuery service.
     lent: Mutex<Option<(SocketAddr, SocketAddr)>>,
-    /// Whose datagrams are taken, by their source (`false`: dropped, a VRChat of the bridge's beside the person's).
+    /// Whose datagrams are taken, by their source (`false`: dropped, a VRChat of the add-on's beside the person's).
     filter: Mutex<Option<FilterSlot>>,
 }
 
@@ -618,7 +636,7 @@ impl Route {
     }
 
     /// Whether the VRChat OSCQuery service at `addr` is one this app talks with: it answers as VRChat and, on this
-    /// machine, takes input on the app's VRChat port (a side session of the bridge's says its own `--osc` port).
+    /// machine, takes input on the app's VRChat port (a side session of the add-on's says its own `--osc` port).
     fn answers(&self, addr: SocketAddr) -> bool {
         vrchat_client_port(addr).is_some_and(|port| self.local_port.is_none_or(|local| port == local))
     }
@@ -1023,7 +1041,7 @@ impl OscService {
         *self.vrchat_query.locked()
     }
 
-    /// Lends the app to another VRChat on this machine for a while (the VRChat bridge's 3D picture in a session of its
+    /// Lends the app to another VRChat on this machine for a while (the add-on's 3D picture in a session of its
     /// own): messages go to `osc` and VRChat's tree is read from `query` until `None` gives it back.
     pub fn lend(&self, to: Option<(SocketAddr, SocketAddr)>) {
         *self.route.lent.locked() = to;
@@ -1034,8 +1052,8 @@ impl OscService {
         *self.route.lent.locked()
     }
 
-    /// Which datagrams are taken, by their source: the VRChat bridge drops those of its own VRChats beside the person's,
-    /// which find these services over mDNS like any VRChat and would mix their avatar's values with the person's.
+    /// Which datagrams are taken, by their source: the app drops those of the VRChats started beside the person's, which
+    /// find these services over mDNS like any VRChat and would mix their avatar's values with the person's.
     pub fn set_datagram_filter(&self, filter: Option<DatagramFilter>) {
         *self.route.filter.locked() = filter.map(FilterSlot);
     }
@@ -2043,7 +2061,7 @@ mod tests {
         assert!(!is_vrchat_client(host(r#"{"NAME":"VRCFT","OSC_IP":"127.0.0.1","OSC_PORT":9010}"#)), "another OSC app");
         assert!(!is_vrchat_client(host(r#"{"NAME":"Orbiters desktop","OSC_PORT":50000}"#)), "this one");
         assert!(!is_vrchat_client(host(r#"{"NAME":"VRChat-Client-A1B2C3"}"#)), "no OSC port");
-        // On this machine, only the VRChat on the app's port is the app's: one the bridge started with `--osc=9010:…`
+        // On this machine, only the VRChat on the app's port is the app's: one the add-on started with `--osc=9010:…`
         // is a side session, and the app never talks with it or reads its tree (measured 2026-11-15: each VRChat
         // advertises its own `VRChat-Client-*` service with its own OSC port).
         let route = Route::of(&Network::Loopback { vrchat_port: 9000 });

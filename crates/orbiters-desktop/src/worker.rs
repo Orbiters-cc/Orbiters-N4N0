@@ -22,8 +22,8 @@ pub fn sibling_exe(name: &str) -> PathBuf {
 /// the service's job: Windows ends it with the service, even when the service is killed or crashes. The reconstruction
 /// would otherwise keep the GPU for minutes and race the one a restarted service starts on the same session; the
 /// others leave once their link closes, unless they hang. What such a process starts in turn (a browser) is not in the
-/// job.
-pub fn keep_with_service(child: &Child) {
+/// job. Whether it is in it (always, elsewhere than on Windows, where nothing is done).
+pub fn keep_with_service(child: &Child) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;
@@ -44,14 +44,18 @@ pub fn keep_with_service(child: &Child) {
             SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const info).cast(), size).ok()?;
             Some(job.0 as usize)
         });
-        if let Some(job) = *job {
-            if let Err(e) = unsafe { AssignProcessToJobObject(HANDLE(job as *mut _), HANDLE(child.as_raw_handle())) } {
-                log_warn!("process {} is not in the service's job: {e}", child.id(), e = e);
-            }
+        let Some(job) = *job else { return false };
+        if let Err(e) = unsafe { AssignProcessToJobObject(HANDLE(job as *mut _), HANDLE(child.as_raw_handle())) } {
+            log_warn!("process {} is not in the service's job: {e}", child.id(), e = e);
+            return false;
         }
+        true
     }
     #[cfg(not(windows))]
-    let _ = child;
+    {
+        let _ = child;
+        true
+    }
 }
 
 /// A child's pipe, line by line until it closes, each line without its `\r\n`: the one reader of every process started
@@ -212,8 +216,6 @@ mod tests {
         // Readers of what no process of ours pipes: (file, why).
         const OTHERS: &[(&str, &str)] = &[
             ("ipc.rs", "the link's own socket: what is not UTF-8 there is no message of ours, and the link ends"),
-            ("bridge/guard.rs", "its own standard input, a line the service writes"),
-            ("bridge/lab.rs", "a developer's command, its own standard input"),
         ];
         let mut found = Vec::new();
         for (name, text) in orbiters_core::source::named(&src) {

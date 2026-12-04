@@ -107,7 +107,7 @@ pub struct Event {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control: Option<String>,
     /// Where the session comes from, for the admin to leave out the team's own testing: a debug build, a run the VR sandbox started,
-    /// the VRChat bridge (an AI agent) driving at that moment. Absent when false.
+    /// the add-on (an AI agent) driving at that moment. Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub debug: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -148,7 +148,7 @@ struct Inner {
     /// The performance windows waiting, and the one being summed.
     perf: VecDeque<super::perf::Window>,
     windows: super::perf::Windows,
-    /// The VRChat bridge drives now.
+    /// The add-on drives now.
     agent: bool,
 }
 
@@ -301,7 +301,7 @@ impl Spool {
         (sessions, screens)
     }
 
-    /// Where what is noted from now on comes from: the VRChat bridge driving.
+    /// Where what is noted from now on comes from: the add-on driving.
     pub fn origin(&self, agent: bool) {
         self.lock().agent = agent;
     }

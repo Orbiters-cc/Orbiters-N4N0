@@ -19,6 +19,10 @@ struct Pretend {
     steamvr_forgotten: RefCell<bool>,
     driver_removed: RefCell<bool>,
     settings: Option<PathBuf>,
+    /// The programs it was asked to end.
+    ended: RefCell<Vec<PathBuf>>,
+    /// They are ended for real (this computer's way: each process whose whole path is one of them, by its id).
+    really_ends: bool,
 }
 
 impl Pretend {
@@ -76,6 +80,10 @@ impl Machine for Pretend {
     fn app_cleanup(&self, _: &Path) -> Result<Vec<String>, String> {
         *self.cleanups.borrow_mut() += 1;
         Ok(vec!["removed\tthe VRChat bridge in Claude Code".into(), "kept\tthe VRChat bridge in Codex\tit leads to another computer".into()])
+    }
+    fn end_programs(&self, programs: &[PathBuf]) -> bool {
+        self.ended.borrow_mut().extend(programs.iter().cloned());
+        !self.really_ends || Windows.end_programs(programs)
     }
 }
 
@@ -481,3 +489,89 @@ fn a_failed_uninstall_speaks_the_language_of_the_person() {
     assert!(said(Language::En).contains("install.json"));
     assert_ne!(said(Language::Fr), said(Language::En));
 }
+
+/// Review #6: the VRChat bridge add-on's folder goes with every uninstall, the safe defaults included, for either environment, its
+/// program ended first; a folder beside it stays. One reached through a link is not emptied and nothing found through it is ended; a
+/// file in use is said.
+#[test]
+fn the_bridge_add_on_always_goes() {
+    const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    for env in ["dev", "prod"] {
+        let account = Account::new(&format!("addon-{env}"));
+        account.install(true);
+        account.fill();
+        let shared = account.roots.shared();
+        let addon = shared.join(ADDON_FOLDER);
+        let package = addon.join(env).join("packages").join(DIGEST);
+        for f in ["orbiters-bridge.exe", "manifest.json", "THIRD-PARTY.txt"] {
+            write(package.join(f));
+        }
+        write(addon.join(env).join("state.json"));
+        write(shared.join("N4N0 add-on beside").join("keep.txt"));
+        let machine = account.machine();
+        let summary = uninstall_with(Some(&account.dir), Choices::SAFE, &Progress::default(), true, &account.roots, &machine).unwrap();
+        assert!(!account.there(addon.clone()), "{env}: the add-on's folder goes");
+        assert_eq!(machine.ended.borrow().as_slice(), [package.join("orbiters-bridge.exe")], "{env}: its program is ended first");
+        assert!(shared.join("N4N0 add-on beside").join("keep.txt").is_file(), "{env}: a folder beside it stays");
+        assert!(summary.removed.iter().any(|r| r == "The VRChat bridge add-on"), "{env}: {:?}", summary.removed);
+        assert!(summary.left.is_empty(), "{env}: {:?}", summary.left);
+    }
+
+    // Reached through a junction: the link goes, never what it leads to.
+    let account = Account::new("addon-redirected");
+    account.install(true);
+    let outside = account.base.join("Elsewhere");
+    write(outside.join("dev").join("packages").join(DIGEST).join("orbiters-bridge.exe"));
+    std::fs::create_dir_all(account.roots.shared()).unwrap();
+    junction(&account.roots.shared().join(ADDON_FOLDER), &outside);
+    let machine = account.machine();
+    uninstall_with(Some(&account.dir), Choices::SAFE, &Progress::default(), true, &account.roots, &machine).unwrap();
+    assert!(outside.join("dev").join("packages").join(DIGEST).join("orbiters-bridge.exe").is_file(), "nothing through a link");
+    assert!(machine.ended.borrow().is_empty(), "nothing found through a link is ended");
+    assert!(!account.there(account.roots.shared().join(ADDON_FOLDER)), "the link itself goes");
+
+    // A file still in use: said, and the uninstall says something is left.
+    let account = Account::new("addon-in-use");
+    account.install(true);
+    let program = account.roots.shared().join(ADDON_FOLDER).join("dev").join("packages").join(DIGEST).join("orbiters-bridge.exe");
+    write(program.clone());
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new().read(true).share_mode(1).open(&program).unwrap()
+    };
+    let machine = account.machine();
+    let summary = uninstall_with(Some(&account.dir), Choices::SAFE, &Progress::default(), true, &account.roots, &machine).unwrap();
+    assert!(summary.left.iter().any(|l| l.contains(ADDON_FOLDER)), "{:?}", summary.left);
+    assert_ne!(exit_code(&Ok(summary)), 0);
+    drop(held);
+}
+
+/// Review #6, end to end (run by hand: `ORBITERS_E2E_ADDON=<a copy of a real add-on folder> cargo test -p orbiters-setup --
+/// --ignored the_real_add_on_goes`): the add-on folder as the app installed it, its program running from it (started here, waiting on
+/// its pipes, as the app's child does), goes with an uninstall's safe defaults: the program ended by this computer's own way, then
+/// every file. Nothing else of this computer is touched (the machine is a pretend one but for ending that program).
+#[test]
+#[ignore = "end to end: needs ORBITERS_E2E_ADDON"]
+fn the_real_add_on_goes() {
+    let Some(from) = std::env::var_os("ORBITERS_E2E_ADDON").map(PathBuf::from) else { return };
+    let account = Account::new("addon-e2e");
+    account.install(true);
+    let addon = account.roots.shared().join(ADDON_FOLDER);
+    let copied = std::process::Command::new("robocopy").arg(&from).arg(&addon).args(["/E", "/NFL", "/NDL", "/NJH", "/NJS"]).status().unwrap();
+    assert!(copied.code().is_some_and(|c| c < 8), "robocopy {copied:?}");
+    let program = addon_programs(&account.roots.local, &addon).into_iter().next().expect("a program in the copy");
+    let mut running = std::process::Command::new(&program).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(running.try_wait().unwrap().is_none(), "the program runs from the add-on's folder");
+    let machine = Pretend { really_ends: true, ..account.machine() };
+    let summary = uninstall_with(Some(&account.dir), Choices::SAFE, &Progress::default(), true, &account.roots, &machine).unwrap();
+    let ended = running.try_wait().unwrap();
+    if ended.is_none() {
+        let _ = running.kill();
+    }
+    assert!(ended.is_some(), "its program was ended");
+    assert!(!account.there(addon.clone()), "the add-on's folder is gone: {:?}", summary.left);
+    assert!(summary.removed.iter().any(|r| r == "The VRChat bridge add-on"), "{:?}", summary.removed);
+    println!("e2e: {} ended, {} gone, left {:?}", program.display(), addon.display(), summary.left);
+}
+

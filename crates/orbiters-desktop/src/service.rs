@@ -703,7 +703,7 @@ impl Service {
             // Asked by this process, the app macOS names: the panels' own is its child, and has what it has.
             #[cfg(target_os = "macos")]
             ToService::OrbitAllow { needs } => match needs {
-                crate::state::OrbitNeeds::ScreenRecording => crate::bridge::mac::ask_screen_recording(),
+                crate::state::OrbitNeeds::ScreenRecording => orbiters_core::mac_windows::ask_screen_recording(),
                 crate::state::OrbitNeeds::InputMonitoring => crate::overlay::orbit::desktop_mac::keyboard::ask_listening(),
             },
             #[cfg(not(target_os = "macos"))]

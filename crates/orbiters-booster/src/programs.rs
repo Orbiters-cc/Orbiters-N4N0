@@ -65,7 +65,7 @@ pub fn slows(value: i64) -> bool {
 
 /// The programs step 1 may slow down, by exact exe name without `.exe`: browsers, editors and compilers. None is a host for
 /// what VR needs while someone plays. Left out on purpose: general hosts (Python, Node, .NET, Docker), which run trackers,
-/// face tracking, OSC and voice tools; recorders (ffmpeg); AI agents (Claude, Codex), which run Orbiters' own bridge.
+/// face tracking, OSC and voice tools; recorders (ffmpeg); AI agents (Claude, Codex), which run Orbiters' own add-on.
 pub const ALLOWLIST: [&str; 15] =
     ["chrome", "msedge", "firefox", "brave", "opera", "code", "devenv", "rider64", "Unity", "blender", "rustc", "cargo", "link", "cl", "msbuild"];
 
@@ -735,7 +735,7 @@ pub(crate) mod tests {
             "com.docker.backend.exe",
             "java.exe",
         ] {
-            assert!(!may_lower(name), "{name}: hosts trackers, OSC or voice tools, records, or runs Orbiters' bridge");
+            assert!(!may_lower(name), "{name}: hosts trackers, OSC or voice tools, records, or runs Orbiters' add-on");
         }
         for name in ["Discord.exe", "obs64.exe", "explorer.exe", "audiodg.exe", "Spotify.exe", "svchost.exe", "chrome2.exe", "notchrome.exe", ""] {
             assert!(!may_lower(name), "{name}: only exact names");

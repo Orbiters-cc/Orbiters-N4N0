@@ -1108,7 +1108,7 @@ fn vrchat_picker(ui: &mut Ui, cx: &mut Cx) {
     }
     let target = runs.iter().find(|r| r.target);
     let note = target.and_then(|t| match &t.driver {
-        VrchatDriverShown::Agent { .. } => Some(tr("An agent drives this VRChat through the bridge. While you take a picture here, it waits, and its own pictures wait for you.")),
+        VrchatDriverShown::Agent { .. } => Some(tr("An agent drives this VRChat. While you take a picture here, it waits, and its own pictures wait for you.")),
         VrchatDriverShown::Left => Some(tr("An agent started this VRChat and is gone: nobody drives it.")),
         VrchatDriverShown::Person => None,
     });

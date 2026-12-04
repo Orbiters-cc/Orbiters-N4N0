@@ -9,6 +9,7 @@ pub mod avatar_search;
 pub mod bundle;
 pub mod call;
 pub mod cleanup;
+pub mod child;
 pub mod clock;
 pub mod community;
 pub mod diagnostics;
@@ -31,10 +32,16 @@ pub mod lan;
 pub mod launcher;
 pub mod launcher_feed;
 pub mod launcher_local;
+pub mod handoff;
 pub mod launcher_seen;
 #[cfg(test)]
 mod launcher_live;
 pub mod locks;
+#[cfg(target_os = "macos")]
+pub mod mac_process;
+pub mod mac_sight;
+pub mod mac_windows;
+
 pub mod maps;
 pub mod measured;
 pub mod notice_log;
@@ -68,10 +75,13 @@ pub mod visited;
 pub mod voice;
 pub mod vrchat_accounts;
 pub mod vrchat_api;
+pub mod vrchat_head;
 pub mod vrchat_launch;
 pub mod vrchat_links;
 pub mod vrchat_log;
+pub mod vrchat_pipe;
 pub mod vrchat_source;
+pub mod vrchat_start;
 pub mod vrchat_store;
 pub mod world_feedback;
 

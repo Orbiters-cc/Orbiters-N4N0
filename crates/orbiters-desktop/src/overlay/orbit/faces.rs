@@ -6,6 +6,7 @@
 //! that is ready into its own textures (each part has its own, as what plays's cover does). While one loads, an older picture of the
 //! person shows if there is one, and their initial otherwise. Pictures never go through Orbiters' servers.
 
+use orbiters_core::locks::*;
 use egui::ColorImage;
 use orbiters_core::locks::Locked as _;
 use std::collections::{HashMap, VecDeque};
@@ -117,7 +118,7 @@ impl Faces {
                         if let Some(job) = q.pop_front() {
                             break job;
                         }
-                        q = ready.wait(q).unwrap_or_else(|e| e.into_inner());
+                        q = ready.wait_locked(q);
                     }
                 };
                 let (user, url, done) = (job.user.clone(), job.url.clone(), done.clone());

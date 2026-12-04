@@ -355,12 +355,12 @@ pub enum TranslateProvider {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExperimentalSettings {
-    /// The MCP bridge to VRChat, for an agent to start and control the game (`docs/vrchat-bridge.md`).
+    /// The app's add-on (`crate::addon` in the desktop), for an agent to start and control the game.
     pub vrchat_bridge: bool,
-    /// How many VRChats the bridge may run at once (its sessions, `docs/vrchat-bridge.md`); 0: the default, 2.
+    /// How many VRChats the add-on may run at once (its sessions); 0: the default, 2.
     pub vrchat_bridge_sessions: u8,
-    /// The developer VR sandbox's folder (`tools/vr-sandbox` of a checkout of this repository, with Python and psutil), for the
-    /// bridge's VR sessions (`open_session` with `vr`, docs/vrchat-bridge.md): empty, none. Not shown in Settings.
+    /// The developer VR sandbox's folder (with Python and psutil), for the
+    /// bridge's VR sessions: empty, none. Not shown in Settings.
     pub vrchat_bridge_vr_sandbox: String,
     /// The direct link between this member's own devices (crate `orbiters-link`, its `LINK.md`): off, and not shown in
     /// Settings, until the device list and its approval (sync stream F) are wired to it. Until then it admits nobody.

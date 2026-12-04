@@ -36,6 +36,8 @@ fn workspace_files() -> Vec<(String, String)> {
         .into_iter()
         .map(|p| (p.strip_prefix(&crates).unwrap().to_string_lossy().replace('\\', "/"), std::fs::read_to_string(&p).unwrap_or_default()))
         .collect();
+    // (This file names what it looks for.)
+    files.retain(|(name, _)| name != "orbiters-desktop/src/sandbox_reach.rs");
     files.sort();
     assert!(files.len() > 300, "the workspace's sources are read: {}", files.len());
     files
@@ -59,8 +61,10 @@ fn only_orbiters_home_asks_where_the_accounts_folders_are() {
             if (manifest && code.trim_start().starts_with("dirs")) || (!manifest && names(code, "dirs::")) {
                 wrong.push(format!("{name}:{}: {}", n + 1, line.trim()));
             }
-            // The known-folder calls: only LocalLow's, which asks for the sandbox's stand-in first.
-            if !manifest && (code.contains("SHGetKnownFolderPath") || code.contains("SHGetFolderPath")) && name != "orbiters-core/src/paths.rs" {
+            // The known-folder calls: only LocalLow's and the setup's Start menu and desktop, each asking for the sandbox's
+            // stand-in first (below).
+            const KNOWN_FOLDERS: [&str; 2] = ["orbiters-core/src/paths.rs", "orbiters-setup/src/system.rs"];
+            if !manifest && (code.contains("SHGetKnownFolderPath") || code.contains("SHGetFolderPath")) && !KNOWN_FOLDERS.contains(&name.as_str()) {
                 wrong.push(format!("{name}:{}: {}", n + 1, line.trim()));
             }
         }
@@ -69,6 +73,16 @@ fn only_orbiters_home_asks_where_the_accounts_folders_are() {
     let paths = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../orbiters-core/src/paths.rs")).unwrap();
     let local_low = &paths[paths.find("fn local_low()").unwrap()..];
     assert!(local_low[..local_low.find("SHGetKnownFolderPath").unwrap()].contains("orbiters_home::local_low_stand_in()"), "LocalLow asks for the sandbox's stand-in before Windows");
+    let system = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../orbiters-setup/src/system.rs")).unwrap();
+    let lines: Vec<&str> = system.lines().collect();
+    let mut calls = 0;
+    for (n, line) in lines.iter().enumerate() {
+        if line.contains("known_folder(&") && !line.contains("fn known_folder") {
+            calls += 1;
+            assert!(lines[n.saturating_sub(4)..n].iter().any(|l| l.contains("setup_sandbox()")), "orbiters-setup/src/system.rs:{}: the sandbox's stand-in is asked for first", n + 1);
+        }
+    }
+    assert!(calls >= 2, "the setup's Start menu and desktop are read: {calls}");
 }
 
 #[test]

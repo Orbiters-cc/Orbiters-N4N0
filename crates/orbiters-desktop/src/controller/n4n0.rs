@@ -405,6 +405,15 @@ fn footprint_watched() -> bool {
     FOOTPRINT_WATCHED_UNTIL.load(std::sync::atomic::Ordering::Relaxed) > unix_ms()
 }
 
+/// Until when (Unix ms) the Translation page asked for its model's memory line ([`Controller::watch_translation`]).
+static TRANSLATION_WATCHED_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The Translation page shows (it asks every second while it does): the same rows, every second, the graphics card with
+/// them (batch 1203: "Translation model: N MB in memory", its processor and graphics card shares).
+fn translation_watched() -> bool {
+    TRANSLATION_WATCHED_UNTIL.load(std::sync::atomic::Ordering::Relaxed) > unix_ms()
+}
+
 /// The whole computer now: its processor since `times` (the last look's, kept for the next), memory, graphics card.
 fn machine_now(times: &mut Option<(u64, u64)>, gpu: Option<&crate::perf::gpu::GpuNow>, gpu_missing: bool) -> crate::parts::footprint::Machine {
     let now = crate::perf::system_times();
@@ -431,6 +440,12 @@ impl Controller {
     /// measured for the next six seconds; the panel asks again every two while it shows.
     pub fn watch_footprint(&self) {
         FOOTPRINT_WATCHED_UNTIL.store(unix_ms() + 6_000, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The Translation page shows: its process rows are read every second for the next three seconds; the page asks again
+    /// every second while it shows.
+    pub fn watch_translation(&self) {
+        TRANSLATION_WATCHED_UNTIL.store(unix_ms() + 3_000, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -507,8 +522,9 @@ impl Controller {
                 (games, Part::of(&s.capture), s.reconstruction.is_some(), Part::of(&s.reconstruct_queue), Part::of(&s.capture_shares), s.settings.world_performance)
             });
             while !ctl.n4n0.stopped() {
-                let shown = ctl.shown();
-                let watched = footprint_watched();
+                let fast = translation_watched();
+                let shown = ctl.shown() || fast;
+                let watched = footprint_watched() || fast;
                 if !watched && (gpu.is_some() || gpu_missing) {
                     gpu = None;
                     gpu_missing = false;
@@ -517,8 +533,8 @@ impl Controller {
                 }
                 // Read while something shows it. (Elsewhere than on Windows every process is asked: less often beside a game.)
                 // A footprint panel: every two seconds, the graphics card with it.
-                let every = Duration::from_secs(if ctl.game_on_this_mac() { 15 } else if watched { 2 } else { 3 });
-                if shown && read.is_none_or(|at| at.elapsed() + Duration::from_millis(500) >= every) {
+                let every = Duration::from_secs(if ctl.game_on_this_mac() { 15 } else if fast { 1 } else if watched { 2 } else { 3 });
+                if shown && read.is_none_or(|at| at.elapsed() + Duration::from_millis(if fast { 150 } else { 500 }) >= every) {
                     if watched && gpu.is_none() && !gpu_missing {
                         gpu = crate::perf::gpu::Gpu::open();
                         gpu_missing = gpu.is_none();
@@ -551,7 +567,7 @@ impl Controller {
                     sent = Some(Instant::now());
                     ctl.performance_send_if_due(false);
                 }
-                rest.wait(if busy { Some(Duration::from_secs(1)) } else { (performance && ctl.performance_waits()).then_some(PERFORMANCE_EVERY) });
+                rest.wait(if fast { Some(Duration::from_millis(250)) } else if busy { Some(Duration::from_secs(1)) } else { (performance && ctl.performance_waits()).then_some(PERFORMANCE_EVERY) });
             }
         }).or_log("a thread could not be started");
     }

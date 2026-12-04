@@ -71,6 +71,8 @@ pub enum Row {
     GotHead { count: usize, boops: usize },
     /// A boop or an invite request received, by its notification id.
     Got { id: String },
+    /// "Dismiss all" just put this many boops away: its Undo, for a few seconds (batch 1203).
+    Undone { count: usize },
 }
 
 impl Row {
@@ -78,7 +80,7 @@ impl Row {
         match self {
             Row::Header { .. } => HEADER_H,
             Row::Person { .. } => PERSON_H,
-            Row::GotHead { .. } => GOT_HEAD_H,
+            Row::GotHead { .. } | Row::Undone { .. } => GOT_HEAD_H,
             Row::Got { .. } => GOT_H,
         }
     }
@@ -89,6 +91,7 @@ impl Row {
             Row::Header { group, .. } => format!("h:{group}"),
             Row::Person { group, friend } => format!("p:{group}:{}", state.friends.get(*friend).map_or("", |f| f.id.as_str())),
             Row::GotHead { .. } => "gh".into(),
+            Row::Undone { .. } => "undone".into(),
             Row::Got { id } => format!("g:{id}"),
         }
     }
@@ -288,6 +291,7 @@ mod tests {
                 Row::Header { group, count, .. } => format!("[{group} {count}]"),
                 Row::Person { friend, .. } => state.friends[*friend].name.clone(),
                 Row::GotHead { count, .. } => format!("<{count} received>"),
+                Row::Undone { count } => format!("<{count} dismissed>"),
                 Row::Got { id } => format!("<{id}>"),
             })
             .collect()

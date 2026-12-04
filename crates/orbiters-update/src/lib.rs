@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
+pub mod channels;
 #[cfg(feature = "net")]
 pub mod net;
 #[cfg(feature = "payload")]
@@ -83,11 +84,18 @@ pub fn parse_public_key(text: &str) -> Option<[u8; 32]> {
 /// The feed releases are read from: [`DEFAULT_FEED`], or `ORBITERS_UPDATE_FEED` when set (a test server; what it
 /// serves is checked against the same key).
 pub fn feed() -> String {
+    feed_of(development())
+}
+
+/// The feed of the development environment (`development`) or of orbiters.cc, unless `ORBITERS_UPDATE_FEED` names
+/// another: what [`feed`] is once the app follows that environment (read before it does, at the start: a hand-over to
+/// the setup checks the download came from the environment the settings name).
+pub fn feed_of(development: bool) -> String {
     std::env::var("ORBITERS_UPDATE_FEED")
         .ok()
         .map(|f| f.trim().trim_end_matches('/').to_string())
         .filter(|f| !f.is_empty())
-        .unwrap_or_else(|| if development() { DEVELOPMENT_FEED } else { DEFAULT_FEED }.into())
+        .unwrap_or_else(|| if development { DEVELOPMENT_FEED } else { DEFAULT_FEED }.into())
 }
 
 /// Where the development environment publishes its builds: the development server on this computer (the server
@@ -162,6 +170,10 @@ pub struct Release {
     pub notes: String,
     /// The setup that installs it (and updates an install to it).
     pub installer: Artifact,
+    /// The format of the data its programs keep ([`channels::DATA_FORMAT`] when it was built; 0 for releases from before):
+    /// a build of a newer format is never replaced by it ([`channels::downgrade`]).
+    #[serde(default)]
+    pub data_format: u32,
 }
 
 /// A published file, checked against its size and SHA-256 once downloaded.
@@ -254,8 +266,13 @@ pub struct InstallRecord {
     /// Always [`PRODUCT`].
     pub product: String,
     pub version: String,
-    /// The channel the app looks for updates on.
+    /// The channel the app looks for updates on, when [`channel_chosen`](Self::channel_chosen); otherwise the one the
+    /// feed's policy names ([`channels::effective_channel`]).
     pub channel: String,
+    /// The person chose [`channel`](Self::channel) (in the setup or in Settings › Updates). Records from before the
+    /// channels say no: those installs follow the feed's default (nightly, for now).
+    #[serde(default)]
+    pub channel_chosen: bool,
     /// The installed files, relative to the install folder with `/` between folders: what an update replaces and an
     /// uninstall removes. Nothing else in the folder is touched (it may be one the person chose, with their files).
     pub files: Vec<String>,
@@ -385,6 +402,12 @@ pub fn updates_dir() -> PathBuf {
     dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Orbiters").join("Desktop").join("updates")
 }
 
+/// Where the app keeps the channel policy it accepted last, per feed (`orbiters_update::channels::remembered`): beside
+/// the updates folder, not in it (that one is emptied of what it does not need).
+pub fn policy_store() -> PathBuf {
+    updates_dir().with_file_name("update-policy.json")
+}
+
 /// The file a release's setup is downloaded to (on the Mac, its archive).
 pub fn setup_file(version: &str) -> PathBuf {
     if cfg!(target_os = "macos") {
@@ -432,6 +455,7 @@ mod tests {
     #[cfg(feature = "signing")]
     fn release(channel: &str) -> Release {
         Release {
+            data_format: 0,
             product: PRODUCT.into(),
             channel: channel.into(),
             version: "1.2.3".into(),
@@ -515,6 +539,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orbiters-update-record-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let record = InstallRecord {
+            channel_chosen: false,
             product: PRODUCT.into(),
             version: "1.2.3".into(),
             channel: STABLE.into(),

@@ -356,6 +356,9 @@ pub enum ToService {
     },
     /// A footprint panel shows (window or overlay): the GPU is measured while these keep coming (every two seconds).
     WatchFootprint,
+    /// The Translation page shows (window or overlay): the processes are measured every second while these keep coming,
+    /// for its model's memory line (batch 1203).
+    WatchTranslation,
     /// VRChat's caches: measured, or cleaned while VRChat is closed (batch 1201 C).
     VrchatCache {
         ask: VrchatCacheAsk,
@@ -379,6 +382,11 @@ pub enum ToService {
     /// Social: an instances history asked for, or put away.
     Social {
         command: SocialCommand,
+    },
+    /// The conversation shown in front of the person (said every two seconds while it is): its notifications make no sound
+    /// (batch 1201 C round 8).
+    SocialLooking {
+        person: Option<String>,
     },
     /// My devices: a press (the code, joining, adding, removing, leaving, answering a start over), on the view of its generation.
     Devices {
@@ -453,6 +461,9 @@ pub enum UpdateAction {
     Restart { now: bool },
     /// No restart once the running work ends after all.
     CancelRestart,
+    /// Switched to stable on a newer nightly: download the latest stable release now, to install it in place of this
+    /// build (refused when it would not read this build's data: `orbiters_update::channels::downgrade`).
+    InstallStable,
 }
 
 /// What the window and the overlay ask of N4N0 (`orbiters_n4n0::Command`, the phone app's too).

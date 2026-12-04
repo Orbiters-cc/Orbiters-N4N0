@@ -200,7 +200,7 @@ fn gated(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, thread: Rect, g: Gate) {
             icons::SIGN_IN,
             tr("Sign in to Orbiters to talk to N4N0."),
             tr("N4N0 answers with Orbiters' assistant: sign in with your Orbiters account, in your browser."),
-            tr("Sign in"),
+            tr(crate::pages::sign_in_words::SIGN_IN_ORBITERS),
         ),
         _ if !snap.settings.n4n0.enabled => (icons::POWER, tr("N4N0 is off"), tr("Turn N4N0 on to talk to it here."), tr("Turn on N4N0")),
         _ => (icons::POWER, tr("N4N0's assistant is off"), tr("Turn it on to talk to N4N0 here. Without it, N4N0 stays a tool without AI."), tr("Turn on the assistant")),

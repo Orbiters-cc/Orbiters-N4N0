@@ -291,5 +291,10 @@
   "a PNG chunk this copy cannot keep": "un bloc PNG que cette copie ne peut pas garder",
   "the key file is being written: try again": "le fichier de la clé est en cours d’écriture : réessaie",
   "the key file could not be read: try again": "le fichier de clé n’a pas pu être lu : réessayez",
-  "the frame was gone before it was read": "l’image avait disparu avant d’être lue"
+  "the frame was gone before it was read": "l’image avait disparu avant d’être lue",
+  "Nightly": "Nightly",
+  "Stable": "Stable",
+  "New builds as they are made: may have rough edges.": "Les nouvelles versions dès qu’elles sont prêtes : elles peuvent avoir des défauts.",
+  "Tested releases, less often.": "Des versions testées, moins souvent.",
+  "{version} cannot read what this build keeps (its settings and sign-ins are of a newer format): installing it would lose them. Stay on this build until the new version comes.": "{version} ne sait pas lire ce que garde cette version (ses réglages et connexions sont d’un format plus récent) : l’installer les ferait perdre. Reste sur cette version jusqu’à la prochaine."
 }

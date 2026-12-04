@@ -88,6 +88,9 @@ struct Modal {
 #[cfg(test)]
 thread_local!(static ROSTER_IDS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
+/// How long "Dismiss all"'s Undo shows (seconds of the page's clock; the service takes it back for a little longer).
+pub(in crate::pages) const UNDO_SHOWN: f64 = 6.0;
+
 pub struct State {
     pub(in crate::pages) data: Arc<LauncherState>,
     friend_ids: std::cell::RefCell<Option<(Arc<LauncherState>, HashSet<String>)>>,
@@ -109,6 +112,10 @@ pub struct State {
     booped: HashMap<String, (f64, Option<String>)>,
     /// Invites, requests and boops put away here.
     dismissed: HashSet<String>,
+    /// The boops "Dismiss all" just put away and when (the page's clock): their Undo shows at the list's top for [`UNDO_SHOWN`]
+    /// (batch 1203); the count shown now, for the rows.
+    undo: Option<(Vec<String>, f64)>,
+    undo_shown: Option<usize>,
     modal: Option<Modal>,
     /// The list over the page on a narrow window, and since when.
     drawer: Option<f64>,
@@ -175,6 +182,8 @@ impl Default for State {
             requested: HashMap::new(),
             booped: HashMap::new(),
             dismissed: HashSet::new(),
+            undo: None,
+            undo_shown: None,
             modal: None,
             drawer: None,
             pictures: HashMap::new(),
@@ -405,6 +414,11 @@ impl State {
         self.dismissed.insert(id.to_string());
     }
 
+    /// Pictures of the page: "Dismiss all" just put `count` boops away (its Undo showing, whatever the picture's clock).
+    pub fn stand_in_undone(&mut self, count: usize) {
+        self.undo = Some(((0..count).map(|i| format!("not_undone_{i}")).collect(), f64::INFINITY));
+    }
+
     /// Pictures of the page: these sections folded (never saved).
     pub fn stand_in_folded(&mut self, sections: &[&str]) {
         self.folded = sections.iter().map(|s| s.to_string()).collect();
@@ -537,7 +551,7 @@ impl State {
                 if !account.is_empty()
                     && matches!(
                         action,
-                        Action::AcceptInvite { .. } | Action::AcceptInviteOn { .. } | Action::AcceptInviteRunning { .. } | Action::PlayAt { .. } | Action::JoinRunning { .. } | Action::Play { destination: Some(_), .. } | Action::Dismiss { .. }
+                        Action::AcceptInvite { .. } | Action::AcceptInviteOn { .. } | Action::AcceptInviteRunning { .. } | Action::PlayAt { .. } | Action::JoinRunning { .. } | Action::Play { destination: Some(_), .. } | Action::Dismiss { .. } | Action::DismissBoops { .. } | Action::UndoDismiss { .. }
                     ) =>
             {
                 Action::As { account: account.clone(), action: Box::new(action) }
@@ -558,6 +572,12 @@ impl State {
             Action::Dismiss { id } => {
                 self.dismissed.remove(id);
             }
+            Action::DismissBoops { ids } => {
+                for id in ids {
+                    self.dismissed.remove(id);
+                }
+                self.undo = None;
+            }
             _ => {}
         }
     }
@@ -574,8 +594,36 @@ impl State {
             Action::Dismiss { id } => {
                 self.dismissed.insert(id.clone());
             }
+            Action::DismissBoops { ids } => {
+                self.dismissed.extend(ids.iter().cloned());
+                self.undo = Some((ids.clone(), clock));
+            }
+            Action::UndoDismiss { ids } => {
+                for id in ids {
+                    self.dismissed.remove(id);
+                }
+                self.undo = None;
+            }
             _ => {}
         }
+    }
+
+    /// How many "Dismiss all" just put away while its Undo still shows at `clock` (batch 1203).
+    pub(in crate::pages) fn undo_count(&mut self, clock: f64) -> Option<usize> {
+        if self.undo.as_ref().is_some_and(|(_, at)| clock - at > UNDO_SHOWN) {
+            self.undo = None;
+        }
+        self.undo.as_ref().map(|(ids, _)| ids.len())
+    }
+
+    /// The boops of the received rows listed now (the search applied): what "Dismiss all" puts away.
+    pub(in crate::pages) fn listed_boops(&self) -> Vec<String> {
+        list::received(&self.data, &self.dismissed, &self.query).into_iter().filter(|(_, boop)| *boop).map(|(id, _)| id).collect()
+    }
+
+    /// "Dismiss all"'s Undo pressed: those boops back.
+    pub(in crate::pages) fn undo_ids(&self) -> Vec<String> {
+        self.undo.as_ref().map(|(ids, _)| ids.clone()).unwrap_or_default()
     }
 
     pub(in crate::pages) fn picture(&mut self, url: &str) -> Option<egui::TextureHandle> {
@@ -663,7 +711,7 @@ impl State {
             self.folded = load_folded();
         }
         // What was put away (its received rows go), whatever the order the set gives it in.
-        let put_away = self.dismissed.iter().fold(self.dismissed.len() as u64, |sum, id| {
+        let put_away = self.dismissed.iter().fold(self.dismissed.len() as u64 ^ (self.undo_shown.map_or(0, |n| n as u64 + 1) << 40), |sum, id| {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             id.hash(&mut h);
@@ -675,6 +723,10 @@ impl State {
         let same_search = self.made_for.as_ref().is_some_and(|m| m.1 == self.query);
         self.made_for = Some((self.data.clone(), self.query.clone(), self.folds, put_away));
         self.rows = list::with_received(&self.data, &self.query, &self.folded, &self.dismissed);
+        // "Dismiss all" just pressed: its Undo at the list's top (batch 1203).
+        if let Some(count) = self.undo_shown {
+            self.rows.insert(0, list::Row::Undone { count });
+        }
         self.keys = self.rows.iter().map(|r| r.key(&self.data)).collect();
         self.tops = list::tops(&self.rows);
         // A new search starts at the top; new data keeps the row in view.

@@ -211,6 +211,8 @@ pub trait Backend: Send + Sync {
     fn vrchat_status(&self, _force: bool) {}
     /// A footprint panel shows: the GPU is measured while this keeps coming (controller/n4n0.rs).
     fn watch_footprint(&self) {}
+    /// The Translation page shows: the processes are measured every second while this keeps coming (controller/n4n0.rs).
+    fn watch_translation(&self) {}
     /// Quick clean: measured, cleaned at the second press, a capture kept (Home, All tools: controller/quick_clean.rs).
     fn quick_clean(&self, _ask: crate::parts::quick_clean::Ask) {}
     /// Linking VRChat accounts: Yes, Not now, Don't ask again, Confirm, Unlink, Primary (controller/vrchat_link.rs).
@@ -223,6 +225,8 @@ pub trait Backend: Send + Sync {
     fn cancel_quit(&self) {}
     /// Social: an instances history asked for, or put away (controller/social.rs).
     fn social(&self, _command: controller::social::Command) {}
+    /// The conversation shown in front of the person: its notifications make no sound (controller/notify_sounds.rs).
+    fn social_looking(&self, _person: Option<String>) {}
     /// My devices: rename, approve, remove, start over (controller/devices.rs).
     fn devices(&self, _command: crate::devices::Command) {}
     /// VRChat's frames the overlay saw, for world performance statistics.
@@ -557,6 +561,9 @@ impl Backend for Remote {
     fn watch_footprint(&self) {
         self.0.send(&ToService::WatchFootprint);
     }
+    fn watch_translation(&self) {
+        self.0.send(&ToService::WatchTranslation);
+    }
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.0.send(&ToService::QuickClean { ask });
     }
@@ -574,6 +581,9 @@ impl Backend for Remote {
     }
     fn social(&self, command: controller::social::Command) {
         self.0.send(&ToService::Social { command });
+    }
+    fn social_looking(&self, person: Option<String>) {
+        self.0.send(&ToService::SocialLooking { person });
     }
     fn devices(&self, command: crate::devices::Command) {
         self.0.send(&ToService::Devices { command });
@@ -848,6 +858,9 @@ impl Backend for Local {
     fn watch_footprint(&self) {
         self.ctl.watch_footprint();
     }
+    fn watch_translation(&self) {
+        self.ctl.watch_translation();
+    }
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.ctl.quick_clean(ask);
     }
@@ -869,6 +882,10 @@ impl Backend for Local {
 
     fn social(&self, command: controller::social::Command) {
         self.ctl.social_command(command);
+    }
+
+    fn social_looking(&self, person: Option<String>) {
+        self.ctl.social_looking(person);
     }
 
     fn devices(&self, command: crate::devices::Command) {

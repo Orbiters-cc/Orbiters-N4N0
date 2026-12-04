@@ -43,6 +43,8 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 
 /// How long a translation takes to appear, and to go.
 const FADE: Duration = Duration::from_millis(160);
+/// This process's role, as the service names it ([`crate::children::start`]): its footprint row holds the model (batch 1203).
+pub(crate) const ROLE: &str = "orbit-desktop"; // i18n: not shown (a process's role)
 /// What the follower found counts this long; older, it no longer follows (it stopped, or VRChat's frames stopped coming).
 const FOLLOW_FRESH: Duration = Duration::from_millis(200);
 /// Around a line, the part of the look its picture is cut from (pixels a side): some of what surrounds it, for texture.
@@ -429,6 +431,8 @@ struct Shared {
     /// The view moved since the last look: what was read is stale.
     moving: bool,
     status: TranslateStatus,
+    /// The built-in translator's model, when it is the one translating (batch 1203).
+    model: vr_translate::ModelTrack,
 }
 
 /// A translation on the screen: its window, the line it shows, where.
@@ -456,6 +460,8 @@ pub struct Host {
     shown: Vec<Shown>,
     last_turn: Option<Instant>,
     status_sent: Option<(Instant, TranslateStatus)>,
+    /// How long the state reported has lasted.
+    stage: vr_translate::StageClock,
     remote_set: bool,
     /// VRChat's window and its size the translations shown were placed in.
     placed_in: Option<(isize, [u32; 2])>,
@@ -487,7 +493,9 @@ impl Host {
                 self.stop_thread();
             }
             self.clear();
-            self.report(backend, TranslateStatus::default());
+            // The model is let go once the thread ends (within a look and a decoder step): the page sees it go (batch 1203).
+            let model = self.shared.locked().model.now(ROLE);
+            self.report(backend, TranslateStatus { model, ..Default::default() });
             return;
         }
         if !self.remote_set {
@@ -508,7 +516,7 @@ impl Host {
             s.pid = on.map_or(0, |o| o.pid);
             s.paused = covered;
             s.settings = Some((snap.settings.translate.clone(), vr_translate::target(&snap.settings)));
-            (s.scene.take(), s.moving, s.status.clone())
+            (s.scene.take(), s.moving, TranslateStatus { model: s.model.now(ROLE), ..s.status.clone() })
         };
         let followed = self.shared.locked().followed.clone();
         // A menu over the view, another window or another size: what showed was for a view that may not be there when it comes back (verify-r15).
@@ -658,7 +666,8 @@ impl Host {
         self.shown.clear();
     }
 
-    fn report(&mut self, backend: &Ctl, status: TranslateStatus) {
+    fn report(&mut self, backend: &Ctl, mut status: TranslateStatus) {
+        self.stage.stamp(&mut status);
         let due = self.status_sent.as_ref().is_none_or(|(at, last)| *last != status && at.elapsed() >= Duration::from_millis(500));
         if due {
             backend.translate_status(status.clone());
@@ -802,6 +811,8 @@ fn set_state(shared: &Mutex<Shared>, state: TranslateState) {
 /// The reading thread: the text reader (downloaded the first time), the translator the settings ask for, then looks at VRChat's window as long as it is on.
 fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
     vr_translate::lower_priority();
+    // The process's memory before anything of translation is in it: the model's share is told from it (batch 1203).
+    shared.locked().model.before_mb = vr_translate::own_memory_mb();
     if !orbiters_translate::models::missing().is_empty() {
         set_state(shared, TranslateState::Downloading { done: 0, total: orbiters_translate::models::missing_bytes() });
         let result = orbiters_translate::models::install(stop, &mut |done, total| set_state(shared, TranslateState::Downloading { done, total }));
@@ -835,6 +846,12 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         Ok(t) => (Core::new(Some(engine), t, reader_of(&settings, &target)), None),
         Err(state) => (Core::new(Some(engine), Box::new(Nobody), reader_of(&settings, &target)), Some(state)),
     };
+    {
+        let mut s = shared.locked();
+        s.model.watch = lan.builtin.clone();
+        // Reading starts now, the built-in model loading meanwhile on the translator's thread.
+        s.status.state = vr_translate::look_state(&translator_state, &s.model, false, &Activity::Looking);
+    }
     let started = Instant::now();
     core.clock = started;
     core.keep_cache(vr_translate::kept_translations());
@@ -895,6 +912,7 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
                         translator_state = Some(state);
                     }
                 }
+                shared.locked().model.watch = lan.builtin.clone();
             }
             if s != settings || t != target {
                 core.set_reader(reader_of(&s, &t));
@@ -910,13 +928,21 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         }
         vr_translate::take_logs(&mut core);
         let Some((hwnd, client)) = window.filter(|_| gpu.is_some()) else {
-            if gpu.is_none() {
-                set_state(shared, TranslateState::Problem { key: orbiters_i18n::mark("VRChat's window cannot be read here.").into(), detail: None });
-            }
+            set_state(
+                shared,
+                if gpu.is_none() { TranslateState::Problem { key: orbiters_i18n::mark("VRChat's window cannot be read here.").into(), detail: None } } else { TranslateState::NoVrchat },
+            );
             grab = None;
             std::thread::sleep(Duration::from_millis(60));
             continue;
         };
+        {
+            // VRChat's window is there again: back to what the translator is doing.
+            let mut s = shared.locked();
+            if s.status.state == TranslateState::NoVrchat {
+                s.status.state = vr_translate::look_state(&translator_state, &s.model, core.warm(), &Activity::Looking);
+            }
+        }
         if paused {
             let mut s = shared.locked();
             if !matches!(s.status.state, TranslateState::Problem { .. } | TranslateState::NeedsAgreement | TranslateState::NeedsAddress | TranslateState::NoLocalTranslator) {
@@ -933,6 +959,7 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             grab = gpu.as_ref().filter(|_| super::desktop::is_vrchat_window(HWND(hwnd as *mut _), pid)).and_then(|g| Grab::new(HWND(hwnd as *mut _), g).map_err(|e| log_warn!("desk translate: {e}", e = e)).ok()); // i18n: not shown (a log's line)
             reset_motion(&mut motion, shared);
             if grab.is_none() {
+                set_state(shared, TranslateState::Problem { key: orbiters_i18n::mark("VRChat's window cannot be read here.").into(), detail: None });
                 std::thread::sleep(Duration::from_millis(500));
                 continue;
             }
@@ -985,6 +1012,10 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
                 // Turned off during the read: what it found is never followed, nor asked for (verify-r15 B7).
                 let Some(scene) = follow_unless_stopped(&mut core, stop, now, &look, lines, timings, gaze) else { break };
                 quiet = !core.tracker.tracks.iter().any(|t| t.id > before);
+                s.status.looks += 1;
+                if s.status.first_line.is_none() {
+                    s.status.first_line = vr_translate::first_line(&core);
+                }
                 let fetch = fetching.locked().clone();
                 s.status.state = match (&translator_state, &scene.activity) {
                     (Some(TranslateState::NoLocalTranslator), _) if matches!(fetch, Some((_, _, None))) => {
@@ -995,11 +1026,7 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
                         key: orbiters_i18n::mark("The built-in translator could not be downloaded.").into(),
                         detail: fetch.and_then(|f| f.2).and_then(|r| r.err()),
                     },
-                    (Some(state), _) => state.clone(),
-                    (None, Activity::Failed(f)) => vr_translate::failure_state(f),
-                    (None, Activity::Translating(n)) => TranslateState::Translating(*n as u32),
-                    (None, Activity::Waking) => TranslateState::Waking,
-                    (None, Activity::Looking) => TranslateState::Looking,
+                    _ => vr_translate::look_state(&translator_state, &s.model, core.warm(), &scene.activity),
                 };
                 s.status.lines = scene.lines as u32;
                 s.status.look_ms = Some(cost.as_millis() as u32);

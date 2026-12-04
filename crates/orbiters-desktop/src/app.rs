@@ -947,7 +947,7 @@ impl App {
                 let work = tr(snap.busy_with().unwrap_or(mark("the running work")));
                 (tr("Waiting"), tr!("Version {version} installs once {work} ends (Settings, About)", version = version, work = work), None, false)
             }
-            UpdateState::Ready { version, notes } => {
+            UpdateState::Ready { version, notes, .. } => {
                 let first = notes.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| format!("\n{l}")).unwrap_or_default();
                 let tip = match snap.busy_with() {
                     Some(work) => tr!("Version {version} is ready: it installs once {work} ends{first}", version = version, work = tr(work), first = first),

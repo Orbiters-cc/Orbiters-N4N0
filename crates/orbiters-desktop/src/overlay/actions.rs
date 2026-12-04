@@ -63,6 +63,8 @@ const ACTIONS: &str = r#"{
     { "name": "/actions/orbit_block/in/trigger_right", "type": "boolean" },
     { "name": "/actions/orbit_block/in/pull_left", "type": "vector1" },
     { "name": "/actions/orbit_block/in/pull_right", "type": "vector1" },
+    { "name": "/actions/orbit_hold/in/grip_left", "type": "boolean" },
+    { "name": "/actions/orbit_hold/in/grip_right", "type": "boolean" },
     { "name": "/actions/grip/in/value_left", "type": "vector1" },
     { "name": "/actions/grip/in/value_right", "type": "vector1" },
     { "name": "/actions/small_view/in/stick_left", "type": "vector2" },
@@ -70,7 +72,7 @@ const ACTIONS: &str = r#"{
   ],
   "action_sets": [ { "name": "/actions/walk", "usage": "leftright" }, { "name": "/actions/menu", "usage": "leftright" }, { "name": "/actions/avatar", "usage": "leftright" },
     { "name": "/actions/panel", "usage": "leftright" }, { "name": "/actions/orbit", "usage": "leftright" }, { "name": "/actions/orbit_block", "usage": "leftright" },
-    { "name": "/actions/grip", "usage": "leftright" }, { "name": "/actions/small_view", "usage": "leftright" } ],
+    { "name": "/actions/grip", "usage": "leftright" }, { "name": "/actions/small_view", "usage": "leftright" }, { "name": "/actions/orbit_hold", "usage": "leftright" } ],
   "localization": [ { "language_tag": "en_US", "/actions/walk": "Walk boost",
     "/actions/walk/in/move_left": "Walking stick (left hand)", "/actions/walk/in/move_right": "Walking stick (right hand)",
     "/actions/menu": "N4N0's menu", "/actions/menu/in/open": "Open N4N0's menu (a press)",
@@ -93,6 +95,8 @@ const ACTIONS: &str = r#"{
     "/actions/orbit_block": "Trigger on the panels (taken from VRChat while pointing at them)",
     "/actions/orbit_block/in/trigger_left": "Press on a panel (left hand)", "/actions/orbit_block/in/trigger_right": "Press on a panel (right hand)",
     "/actions/orbit_block/in/pull_left": "Trigger's pull (left hand)", "/actions/orbit_block/in/pull_right": "Trigger's pull (right hand)",
+    "/actions/orbit_hold": "Grip on the standalone menu (taken from VRChat while pointing at it or holding it)",
+    "/actions/orbit_hold/in/grip_left": "Hold the standalone menu (left hand)", "/actions/orbit_hold/in/grip_right": "Hold the standalone menu (right hand)",
     "/actions/grip": "How far each grip is pulled (to grip VRChat's camera as VRChat does)",
     "/actions/grip/in/value_left": "Grip's pull (left hand)", "/actions/grip/in/value_right": "Grip's pull (right hand)",
     "/actions/small_view": "Stick on a 3D capture or its panel (taken from VRChat while pointing at them)",
@@ -161,9 +165,10 @@ fn bindings(controller: &str, input: &str, mode: &str) -> String {
     let orbit_block = orbit_block_bindings();
     let grip = grip_bindings();
     let small_view = small_view_bindings(input, mode);
+    let orbit_hold = orbit_hold_bindings(controller);
     format!(
         r#"{{ "controller_type": "{controller}", "name": "Orbiters", "description": "Walk boost's sticks; {opens} N4N0's menu; the triggers press on N4N0's screen and the Orbiters panel; the touchpads and sticks reach the avatar; the grips move the Orbiters panel",
-  "bindings": {{ "/actions/walk": {{ "sources": [ {}, {} ] }}, "/actions/menu": {{ "sources": [ {menu}, {}, {} ] }}, "/actions/avatar": {{ "sources": [ {avatar} ] }}, "/actions/panel": {panel}, "/actions/orbit": {orbit}, "/actions/orbit_block": {orbit_block}, "/actions/grip": {grip}, "/actions/small_view": {small_view} }} }}"#,
+  "bindings": {{ "/actions/walk": {{ "sources": [ {}, {} ] }}, "/actions/menu": {{ "sources": [ {menu}, {}, {} ] }}, "/actions/avatar": {{ "sources": [ {avatar} ] }}, "/actions/panel": {panel}, "/actions/orbit": {orbit}, "/actions/orbit_block": {orbit_block}, "/actions/grip": {grip}, "/actions/small_view": {small_view}, "/actions/orbit_hold": {orbit_hold} }} }}"#,
         source("left"),
         source("right"),
         press("left"),
@@ -216,6 +221,20 @@ fn orbit_block_bindings() -> String {
     let source = |hand: &str| {
         format!(r#"{{ "path": "/user/hand/{hand}/input/trigger", "mode": "trigger", "inputs": {{ "click": {{ "output": "/actions/orbit_block/in/trigger_{hand}" }}, "pull": {{ "output": "/actions/orbit_block/in/pull_{hand}" }} }} }}"#)
     };
+    format!(r#"{{ "sources": [ {}, {} ] }}"#, source("left"), source("right"))
+}
+
+/// Each hand's grip, as the floating panel's grab has it on each kind of controller ([`panel_bindings`]): this set made active at SteamVR's overlay priority
+/// takes that grip from VRChat for that hand while its laser is on the standalone menu and while it holds it (batch 1202 round 4), so a grip on the menu
+/// never also grabs something of VRChat's. A set of its own: a saved binding that predates it gets it whole ([`keep_saved_bindings_whole`]).
+fn orbit_hold_bindings(controller: &str) -> String {
+    let (mode, input) = match controller {
+        "knuckles" => ("grab", "grab"),
+        "vive_controller" => ("button", "click"),
+        _ => ("trigger", "click"),
+    };
+    let source =
+        |hand: &str| format!(r#"{{ "path": "/user/hand/{hand}/input/grip", "mode": "{mode}", "inputs": {{ "{input}": {{ "output": "/actions/orbit_hold/in/grip_{hand}" }} }} }}"#);
     format!(r#"{{ "sources": [ {}, {} ] }}"#, source("left"), source("right"))
 }
 
@@ -482,6 +501,11 @@ pub struct Actions {
     small_view: Option<(ActionSetHandle, [ActionHandle; 2])>,
     /// Hands whose stick is taken from VRChat from the next read on.
     sticks_taken: [bool; 2],
+    /// The set that takes a grip from VRChat on the standalone menu, and each hand's grip in it; the hands whose grip it takes from the next read on,
+    /// and each one's as last read through it ([`trigger_reading`]).
+    hold: Option<(ActionSetHandle, [ActionHandle; 2])>,
+    grips_taken: [bool; 2],
+    grip_known: std::cell::Cell<[(bool, Option<std::time::Instant>); 2]>,
     sets: Vec<ActionSetHandle>,
     /// The manifest could not be loaded: why (said once).
     pub failed: Option<Unavailable>,
@@ -572,10 +596,14 @@ impl Actions {
                 input.action_set("/actions/small_view").map_err(fail)?,
                 [input.action("/actions/small_view/in/stick_left").map_err(fail)?, input.action("/actions/small_view/in/stick_right").map_err(fail)?],
             );
-            Ok((walk, menu, presses, (avatar, pads), panel, (orbit_set, orbit), (grip_set, grip), small_view))
+            let hold = (
+                input.action_set("/actions/orbit_hold").map_err(fail)?,
+                [input.action("/actions/orbit_hold/in/grip_left").map_err(fail)?, input.action("/actions/orbit_hold/in/grip_right").map_err(fail)?],
+            );
+            Ok((walk, menu, presses, (avatar, pads), panel, (orbit_set, orbit), (grip_set, grip), small_view, hold))
         })();
         match loaded {
-            Ok((walk, menu, presses, (avatar, pads), (panel, lasers, grabs), (orbit_set, orbit), (grip_set, grip), small_view)) => Self {
+            Ok((walk, menu, presses, (avatar, pads), (panel, lasers, grabs), (orbit_set, orbit), (grip_set, grip), small_view, hold)) => Self {
                 walk: Some(walk),
                 menu: Some(menu),
                 taps: Taps::default(),
@@ -591,6 +619,9 @@ impl Actions {
                 blocked_active: Default::default(),
                 small_view: Some(small_view),
                 sticks_taken: [false; 2],
+                hold: Some(hold),
+                grips_taken: [false; 2],
+                grip_known: Default::default(),
                 sets: vec![walk.set, menu.0, avatar, panel, orbit_set, grip_set],
                 failed: None,
                 menu_down: false,
@@ -598,7 +629,7 @@ impl Actions {
             },
             Err(e) => {
                 log_warn!("SteamVR actions unavailable: {e}", e = e);
-                Self { walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
+                Self { walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
             }
         }
     }
@@ -621,7 +652,8 @@ impl Actions {
         let taken = [self.blocked[0] || self.pane_blocked[0], self.blocked[1] || self.pane_blocked[1]];
         let blocking = self.orbit.into_iter().flat_map(|orbit| blocked_sets(orbit.block, orbit.hands, taken));
         let sticks = self.orbit.zip(self.small_view).into_iter().flat_map(|(orbit, (set, _))| blocked_sets(set, orbit.hands, self.sticks_taken));
-        for (slot, set) in active.iter_mut().zip(own.chain(blocking).chain(sticks)) {
+        let grips = self.orbit.zip(self.hold).into_iter().flat_map(|(orbit, (set, _))| blocked_sets(set, orbit.hands, self.grips_taken));
+        for (slot, set) in active.iter_mut().zip(own.chain(blocking).chain(sticks).chain(grips)) {
             *slot = set;
             count += 1;
         }
@@ -645,6 +677,30 @@ impl Actions {
     /// ([`Actions::orbit_triggers`]).
     pub fn blocked_active(&self) -> [bool; 2] {
         self.blocked_active.get()
+    }
+
+    /// Which hands' grips VRChat does not get from the next read on: on the standalone menu (`overlay::orbit::standalone`). Said anew every turn, as
+    /// [`Actions::set_block`].
+    pub fn set_grip_block(&mut self, taken: [bool; 2]) {
+        self.grips_taken = if self.hold.is_some() { taken } else { [false; 2] };
+    }
+
+    /// Each hand's grip held (left, right). A hand whose grip is taken from VRChat (`taken`, as told before this read) reads it from the set that takes it
+    /// (it takes it from this application's lower sets too); a read that failed keeps the last state a moment, as a blocked trigger's.
+    pub fn orbit_grips(&self, steamvr: &vr::Client, taken: [bool; 2]) -> [bool; 2] {
+        let free = self.grabs(steamvr);
+        let (Some((_, grips)), Ok(input)) = (self.hold, steamvr.input()) else { return free };
+        let mut known = self.grip_known.get();
+        let now = std::time::Instant::now();
+        let out = std::array::from_fn(|hand| {
+            if !taken[hand] {
+                return free[hand];
+            }
+            let read = input.digital(grips[hand]).ok().filter(|d| d.active).map(|d| d.state);
+            trigger_reading(read, &mut known[hand], now)
+        });
+        self.grip_known.set(known);
+        out
     }
 
     /// Which hands' sticks VRChat does not get from the next read on ([`StickTake`]). Said anew at each read, as [`Actions::set_block`].
@@ -832,7 +888,7 @@ fn blocked_sets(set: ActionSetHandle, hands: [orbiters_openvr::input::InputSourc
 
 /// The sets made active in a turn at most: the six of [`Actions`], the one that takes a trigger from VRChat for
 /// each hand, and the one that takes a stick from it for each hand.
-const MOST_SETS: usize = 10;
+const MOST_SETS: usize = 12;
 
 /// Which hands' sticks are taken from VRChat, while a stick moves in a 3D capture or flips captures (Enzo, 2026-11-15: moving in the small capture "doesn't work
 /// at all" on his Touch controllers, whose sticks also walk and turn in VRChat). The same means and rules as a trigger's ([`super::orbit::block`]):
@@ -1084,6 +1140,40 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Batch 1202 round 4: every controller's grip can be taken from VRChat for the standalone menu, by the set the manifest names, bound as the floating
+    /// panel's grab is; a saved binding from before gets that set whole, and what it had stays.
+    #[test]
+    fn every_controller_s_grip_can_be_taken_for_the_standalone_menu() {
+        let dir = std::env::temp_dir().join(format!("orbit-hold-every-{}", std::process::id()));
+        let path = write_manifest(&dir).unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(manifest["action_sets"].as_array().unwrap().iter().any(|s| s["name"] == "/actions/orbit_hold"));
+        for hand in ["left", "right"] {
+            assert!(manifest["actions"].as_array().unwrap().iter().any(|a| a["name"] == format!("/actions/orbit_hold/in/grip_{hand}") && a["type"] == "boolean"));
+        }
+        for (controller, _, _) in CONTROLLERS {
+            let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("bindings_{controller}.json"))).unwrap()).unwrap();
+            let sources = value["bindings"]["/actions/orbit_hold"]["sources"].as_array().unwrap_or_else(|| panic!("{controller}"));
+            let grabs = value["bindings"]["/actions/panel"]["sources"].as_array().unwrap();
+            assert_eq!(sources.len(), 2, "{controller}");
+            for (n, hand) in ["left", "right"].into_iter().enumerate() {
+                assert_eq!(sources[n]["path"], format!("/user/hand/{hand}/input/grip"), "{controller}");
+                assert_eq!(sources[n]["mode"], grabs[n]["mode"], "{controller}: as the panel's grab");
+                let output = sources[n]["inputs"].as_object().unwrap().values().next().unwrap()["output"].clone();
+                assert_eq!(output, format!("/actions/orbit_hold/in/grip_{hand}"), "{controller}");
+            }
+        }
+        let ours = std::fs::read_to_string(dir.join("bindings_oculus_touch.json")).unwrap();
+        let saved = r#"{ "app_key": "cc.orbiters.n4n0", "controller_type": "oculus_touch", "bindings": {
+            "/actions/avatar": { "sources": [ { "path": "/user/hand/left/input/joystick", "mode": "joystick", "inputs": { "position": { "output": "/actions/avatar/in/stick_left" } } } ] },
+            "/actions/menu": { "sources": [] }, "/actions/panel": { "sources": [] }, "/actions/walk": { "sources": [] }, "/actions/orbit": { "sources": [] },
+            "/actions/orbit_block": { "sources": [] }, "/actions/grip": { "sources": [] }, "/actions/small_view": { "sources": [] } } }"#;
+        let merged: serde_json::Value = serde_json::from_str(&merged_binding(saved, &ours).expect("the new set lacks")).unwrap();
+        assert_eq!(merged["bindings"]["/actions/orbit_hold"]["sources"].as_array().map(Vec::len), Some(2));
+        assert_eq!(merged["bindings"]["/actions/avatar"]["sources"].as_array().map(Vec::len), Some(1), "what was saved stays as it was");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The stick's rules, as the trigger's: taken at rest only, kept while pushed, free once let go with nothing wanting it, and free when nothing shows.
     #[test]
     fn a_stick_is_taken_at_rest_kept_while_pushed_and_given_back() {
@@ -1096,7 +1186,7 @@ mod tests {
         assert_eq!(take.step([true, true], [0.6, 0.6], false), [false, false], "nothing shows: free at once");
         let sets: Vec<ActiveSet> = blocked_sets(9, [11, 22], [true, false]).collect();
         assert_eq!(sets, vec![ActiveSet { set: 9, device: 11, priority: OVERLAY_GLOBAL_PRIORITY_MIN + 1 }], "only that hand's stick, at the overlay's priority");
-        assert!(MOST_SETS >= 6 + 2 + 2, "room for both blocks");
+        assert!(MOST_SETS >= 6 + 2 + 2 + 2, "room for the trigger, stick and grip blocks");
     }
 
     #[test]
@@ -1111,7 +1201,8 @@ mod tests {
             }
         }
         let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(manifest["actions"].as_array().unwrap().len(), 34);
+        // 36 since batch 1202 round 4: each hand's grip on the standalone menu (`/actions/orbit_hold`).
+        assert_eq!(manifest["actions"].as_array().unwrap().len(), 36);
         // Every controller gives each grip's pull, for VRChat's own grab thresholds (`orbit::vrchat_grip`).
         for (controller, _, _) in CONTROLLERS {
             let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("bindings_{controller}.json"))).unwrap()).unwrap();

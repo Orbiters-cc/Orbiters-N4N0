@@ -1916,6 +1916,8 @@ mod tests {
         alive_by: Mutex<std::collections::HashMap<String, (Option<bool>, Duration)>>,
         /// By address: the picture VRChat answers with (none: it fails) and how long it takes.
         images: Mutex<std::collections::HashMap<String, (Option<Vec<u8>>, Duration)>>,
+        /// Orbiters sign-ins asked for (each opens the browser in the app).
+        sign_ins: Mutex<u32>,
     }
 
     /// The instance VRChat makes in these tests.
@@ -1988,7 +1990,9 @@ mod tests {
         fn stop_reconstruction(&self) {}
         fn unqueue_reconstruction(&self, _dir: PathBuf) {}
         fn send_to_mixer(&self, _dir: PathBuf, _title: String) {}
-        fn sign_in(&self) {}
+        fn sign_in(&self) {
+            *self.sign_ins.lock().unwrap() += 1;
+        }
         fn reopen_sign_in(&self) {}
         fn cancel_sign_in(&self) {}
         fn sign_out(&self) {}
@@ -2964,6 +2968,61 @@ mod tests {
             assert!(why.greyed() && why.says().contains("Unity projects"), "{why:?}: says how to add it");
         }
         assert!(!DropWhy::NoAvatarYet.greyed() && !DropWhy::Can.greyed());
+    }
+
+    /// b1203 (Enzo's friend pressed "Sign in to VRChat" here and ended on the Orbiters website): Home's "Your VRChat
+    /// profile" card without a VRChat session offers what can be done now, by its name. Not signed in to Orbiters: the
+    /// Orbiters sign-in, said as such (pressed: that sign-in, which opens the browser); waiting in the browser, or Orbiters
+    /// said no: said, nothing to press; signed in (answered or not yet: yes by default): "Sign in to VRChat", which never
+    /// starts the Orbiters sign-in.
+    #[test]
+    fn the_vrchat_profile_card_never_sends_to_the_browser_under_vrchat_s_name() {
+        use crate::pages::sign_in_words as words;
+        use crate::state::AccountState;
+        orbiters_ui::widgets::watch_controls();
+        let fresh = |account: AccountState, refused: bool| {
+            let mut h = Harness::new();
+            let mut data = orbiters_core::launcher::sample();
+            data.source = orbiters_core::launcher::Source::Nothing;
+            data.possible.play = true;
+            {
+                let l = h.state.launcher_mut();
+                l.set_data(Arc::new(data));
+                l.stand_in(1_795_000_000, "");
+            }
+            h.snap.account.state = account;
+            h.snap.vrchat_login.refused = refused;
+            h.settle();
+            h
+        };
+        let drawn = |h: &Harness, label: &str| orbiters_ui::widgets::control(&h.ctx, label).is_some();
+        let vrchat = orbiters_i18n::tr("Sign in to VRChat");
+        let orbiters = orbiters_i18n::tr(words::SIGN_IN_ORBITERS);
+
+        // (Home's friends column and Where keep their own "Sign in to VRChat", which open Settings' VRChat card: it says
+        // what stands in the way. This card is the one the friend pressed.)
+        let card_line = orbiters_i18n::tr("Sign in to change your status, bio, picture and banner from here.");
+        let mut h = fresh(AccountState::SignedOut, false);
+        assert!(drawn(&h, orbiters), "not signed in to Orbiters: the Orbiters sign-in, by its name");
+        assert!(!h.texts().contains(card_line));
+        assert!(h.texts().contains(orbiters_i18n::tr(words::HOME_ORBITERS_FIRST)));
+        click(&mut h, orbiters);
+        assert_eq!(*h.recorder.sign_ins.lock().unwrap(), 1);
+
+        let mut h = fresh(AccountState::SigningIn, false);
+        assert!(!drawn(&h, orbiters));
+        assert!(h.texts().contains(orbiters_i18n::tr(words::HOME_FINISH)));
+
+        let mut h = fresh(AccountState::SignedIn { username: "TestMember".into() }, true);
+        assert!(!drawn(&h, orbiters));
+        assert!(h.texts().contains(orbiters_i18n::tr(words::HOME_NOT_OPEN)));
+
+        let mut h = fresh(AccountState::SignedIn { username: "TestMember".into() }, false);
+        assert!(drawn(&h, vrchat) && !drawn(&h, orbiters), "signed in, Orbiters not answered yet: the VRChat sign-in (yes by default)");
+        assert!(h.texts().contains(card_line));
+        // Every "Sign in to VRChat" of the page (the card's, Where's, the friends column's): none starts the Orbiters sign-in.
+        click(&mut h, vrchat);
+        assert_eq!(*h.recorder.sign_ins.lock().unwrap(), 0, "Sign in to VRChat never starts the Orbiters sign-in");
     }
 
     fn click(h: &mut Harness, label: &str) {

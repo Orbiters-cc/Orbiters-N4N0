@@ -221,6 +221,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher
         Conv::Person(id) => Some(id.clone()),
         _ => None,
     };
+    // Round 8: while this conversation is in front of the person (the window has the focus), its notifications make no
+    // sound; said every two seconds.
+    if let (Conv::Person(id), true) = (&state.conv, ctx.input(|i| i.focused)) {
+        let asked = egui::Id::new("social-looking-said");
+        let now = ctx.input(|i| i.time);
+        if ctx.data(|d| d.get_temp::<f64>(asked)).is_none_or(|t| now - t >= 2.0 || now < t) {
+            ctx.data_mut(|d| d.insert_temp(asked, now));
+            cx.ctl.social_looking(Some(id.clone()));
+        }
+    }
     follow_send(state, cx, launcher, clock);
     // The top bar's field had the keyboard as Social opened: the composer here takes it, and the words typed when this is
     // N4N0's conversation too (the same one they were for); a friend's conversation leaves them in the top bar for later.

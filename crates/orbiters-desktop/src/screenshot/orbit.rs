@@ -713,6 +713,7 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     // Batch 1130 M round 10 (`ORBIT_ONLY_TRANSLATE`): the Translation sheet's scenes and VRChat's camera with its tiles, these alone.
     if std::env::var_os("ORBIT_ONLY_TRANSLATE").is_some() {
         translate_scenes(out, hd, &idle)?;
+        held_screen_shots(out)?;
         camera_scene(out, &idle)?;
         return camera_shots(out);
     }
@@ -831,6 +832,7 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     // The FPS booster's states. The figures are sample data for the picture, not measured.
     booster_scenes(out, hd, &idle)?;
     translate_scenes(out, hd, &idle)?;
+    held_screen_shots(out)?;
     qm_scene("orbit-sheet-tracking", out, hd, &Facts { sheet: Some(Sheet::Tracking), sheet_title: orbiters_i18n::tr("Smooth tracking").into(), tracking: Some((true, [0, 35, 78], "Smoothing your devices now".to_string())), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Tracking))?;
     qm_scene("orbit-sheet-talk", out, hd, &Facts { sheet: Some(Sheet::Social), sheet_title: "Ask N4N0".into(), talk_lines: lines.clone(), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Social))?;
     qm_scene("orbit-sheet-talk-listening", out, hd, &Facts { sheet: Some(Sheet::Social), sheet_title: "Ask N4N0".into(), talk_lines: lines.clone(), talk: crate::overlay::orbit::panels::TalkNow::Listening(0.6), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Social))?;
@@ -1203,6 +1205,11 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
         f.translate.status = crate::state::TranslateStatus { state: crate::state::TranslateState::Looking, shown: 2, lines: 3, ..Default::default() };
         f
     };
+    let translate_at = |state: crate::state::TranslateState, looks: u32, lines: u32, shown: u32| {
+        let mut f = translating.clone();
+        f.translate.status = crate::state::TranslateStatus { state, looks, lines, shown, ..Default::default() };
+        f
+    };
     let states: Vec<(&str, Facts, bool)> = vec![
         ("orbit-camera-idle", idle.clone(), false),
         ("orbit-camera-right", camera(&|c| c.on_the_right = true), true),
@@ -1231,6 +1238,14 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
         // Batch 1130 M round 10: Translate by the camera, on, two translations on its picture; and on the right.
         ("orbit-camera-translate", translating.clone(), false),
         ("orbit-camera-translate-right", Facts { camera: CameraNow { on_the_right: true, ..translating.camera.clone() }, ..translating.clone() }, true),
+        // Batch 1205: the tile and its card say each stage, as the page's On button, and a real problem (it said Stop while nothing was read).
+        ("orbit-camera-translate-starting", translate_at(crate::state::TranslateState::Starting, 0, 0, 0), false),
+        ("orbit-camera-translate-loading", translate_at(crate::state::TranslateState::LoadingTranslator, 0, 0, 0), false),
+        ("orbit-camera-translate-hold-still", translate_at(crate::state::TranslateState::Aim { camera: true }, 0, 0, 0), false),
+        ("orbit-camera-translate-reading", translate_at(crate::state::TranslateState::Looking, 0, 0, 0), false),
+        ("orbit-camera-translate-no-text", translate_at(crate::state::TranslateState::Looking, 4, 0, 0), false),
+        ("orbit-camera-translate-translating", translate_at(crate::state::TranslateState::Translating(2), 2, 2, 0), false),
+        ("orbit-camera-translate-no-picture", translate_at(crate::state::TranslateState::Problem { key: crate::translate_words::NO_CAMERA_PICTURE.into(), detail: Some(orbiters_n4n0_core::qr::no_camera_note(Some(true))) }, 0, 0, 0), false),
         ("orbit-camera-qr-no-picture", camera(&|c| c.qr = CameraQr::NoPicture(orbiters_i18n::tr(&orbiters_n4n0_core::qr::no_camera_note(Some(true))).into())), false),
         ("orbit-camera-qr-cut", camera(&|c| c.qr = CameraQr::Cut(Some(orbiters_n4n0::QrSide::Left))), false),
         ("orbit-camera-qr-unclear", camera(&|c| c.qr = CameraQr::Unclear), false),
@@ -1724,6 +1739,110 @@ fn vr_sheet(facts: &Facts, sheet: panels::Sheet, plane: &crate::overlay::orbit::
 
 /// Translation's sheet: reading with translations shown, Orbiters waiting for its notice to be accepted, the text
 /// reader downloading, and no AI app on the computer.
+/// Batch 1205: the held translation screen as its two overlays draw it, the screen with its strip under it. Aimed (glass over the room), its
+/// picture with the translations laid over the text (never over each other, also where the lines crowd), held, and when it found nothing.
+/// The room behind and the text on it are a stand-in; the translations' words are samples, painted by the reader's own painter.
+fn held_screen_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::translate_flat::{compose, lay_out, Label};
+    use crate::overlay::translate_screen::{glass, paint_strip, round_corners, CORNER, SCREEN_PX, STRIP_PX};
+    use crate::state::{TranslateState, TranslateStatus};
+    use orbiters_translate::paint::Painter;
+    use orbiters_translate::track::Colours;
+    use std::sync::Arc;
+    let [w, h] = SCREEN_PX;
+    // The room the screen is held up to: a wall, a sign and a poster in Japanese, a chat box.
+    let mut room = Canvas::new(w, h);
+    for _ in 0..2 {
+        room.paint(0.0, |p| {
+            let r = |x0: f32, y0: f32, x1: f32, y1: f32| egui::Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+            p.rect_filled(r(0.0, 0.0, w as f32, h as f32), 0.0, Color32::from_rgb(58, 66, 84));
+            p.rect_filled(r(0.0, 430.0, w as f32, h as f32), 0.0, Color32::from_rgb(40, 44, 54));
+            p.rect_filled(r(70.0, 60.0, 520.0, 170.0), 10.0, Color32::from_rgb(28, 120, 74));
+            p.text(pos2(295.0, 115.0), egui::Align2::CENTER_CENTER, "出口はこちら", egui::FontId::proportional(56.0), Color32::WHITE);
+            p.rect_filled(r(600.0, 50.0, 900.0, 400.0), 6.0, Color32::from_rgb(236, 228, 210));
+            p.text(pos2(750.0, 110.0), egui::Align2::CENTER_CENTER, "本日のイベント", egui::FontId::proportional(36.0), Color32::from_rgb(40, 30, 30));
+            p.text(pos2(750.0, 160.0), egui::Align2::CENTER_CENTER, "21:00 開始", egui::FontId::proportional(32.0), Color32::from_rgb(160, 40, 40));
+            p.text(pos2(750.0, 200.0), egui::Align2::CENTER_CENTER, "ダンスとライブ", egui::FontId::proportional(32.0), Color32::from_rgb(40, 30, 30));
+            p.rect_filled(r(60.0, 250.0, 540.0, 400.0), 8.0, Color32::from_rgba_unmultiplied(10, 12, 18, 220));
+            for (k, line) in ["ようこそ！", "どこから来ましたか？", "一緒に写真を撮ろう"].iter().enumerate() {
+                p.text(pos2(84.0, 282.0 + k as f32 * 42.0), egui::Align2::LEFT_CENTER, *line, egui::FontId::proportional(26.0), Color32::from_rgb(230, 232, 240));
+            }
+        });
+    }
+    // Straight alpha: the room is opaque.
+    let base: Vec<u8> = room.pixels().to_vec();
+    let mut painter = Painter::default();
+    let mut label = |track: u64, text: &str, background: [u8; 3], ink: [u8; 3], rect: [f32; 4]| -> Label {
+        let picture = painter.paint(text, Colours { background, text: ink }, (rect[2] - rect[0]) / 1000.0, (rect[3] - rect[1]) / 1000.0);
+        Label { track, rect: egui::Rect::from_min_max(pos2(rect[0], rect[1]), pos2(rect[2], rect[3])), picture: Arc::new(picture) }
+    };
+    let mut labels = vec![
+        label(1, "Exit this way", [28, 120, 74], [255, 255, 255], [96.0, 84.0, 494.0, 146.0]),
+        label(2, "Today's event", [236, 228, 210], [40, 30, 30], [622.0, 90.0, 878.0, 130.0]),
+        label(3, "Starts at 21:00", [236, 228, 210], [160, 40, 40], [650.0, 142.0, 850.0, 178.0]),
+        label(4, "Dance and live music", [236, 228, 210], [40, 30, 30], [640.0, 182.0, 860.0, 218.0]),
+        label(5, "Welcome!", [10, 12, 18], [230, 232, 240], [80.0, 266.0, 220.0, 298.0]),
+        label(6, "Where are you from?", [10, 12, 18], [230, 232, 240], [80.0, 308.0, 340.0, 340.0]),
+        label(7, "Let's take a picture together", [10, 12, 18], [230, 232, 240], [80.0, 350.0, 330.0, 382.0]),
+    ];
+    // Where lines crowd: the reader's boxes for two lines of the poster read larger than they are, over each other (Enzo's "stray words
+    // overlapping each other"); laid out, one moves below the other.
+    let mut crowded = labels.clone();
+    crowded[2].rect = egui::Rect::from_min_max(pos2(640.0, 128.0), pos2(860.0, 176.0));
+    crowded[3].rect = egui::Rect::from_min_max(pos2(640.0, 150.0), pos2(860.0, 200.0));
+    let bounds = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, h as f32));
+    labels = lay_out(labels, bounds);
+    let crowded = lay_out(crowded, bounds);
+    let radius = (w as f32 * CORNER).round() as u32;
+    let picture = |labels: &[Label]| {
+        let mut rgba = compose(Some(&base), SCREEN_PX, labels, SCREEN_PX);
+        round_corners(&mut rgba, SCREEN_PX, radius, 255);
+        rgba
+    };
+    // The glass over the room, as the headset shows it: the room darkened by its tint, its corners round.
+    let aimed = {
+        let tint = glass(w, h);
+        let mut rgba = base.clone();
+        for (px, t) in rgba.chunks_exact_mut(4).zip(tint.chunks_exact(4)) {
+            let a = t[3] as f32 / 255.0;
+            for c in 0..3 {
+                px[c] = (px[c] as f32 * (1.0 - a)).round() as u8;
+            }
+        }
+        rgba
+    };
+    let status = |state: TranslateState, shown: u32, lines: u32| TranslateStatus { state, shown, lines, looks: 6, ..Default::default() };
+    let both = |name: &str, screen: &[u8], straight: bool, status: TranslateStatus, shown: Option<u32>, hold: bool| -> anyhow::Result<()> {
+        let (words, tone) = crate::translate_words::screen_words(&status, shown, hold);
+        let mut strip = Canvas::new(STRIP_PX[0], STRIP_PX[1]);
+        for _ in 0..2 {
+            strip.paint(0.0, |p| paint_strip(p, &words, tone, "English", hold, None));
+        }
+        // The screen, its strip under it (the overlays' gap, 8 mm, in the screen's pixels: 27).
+        let (width, gap) = (w + 80, 27u32);
+        let height = h + gap + STRIP_PX[1] + 80;
+        let mut image = vec![0u8; (width * height * 4) as usize];
+        let premultiplied: Vec<u8> = if straight {
+            screen.chunks_exact(4).flat_map(|p| { let a = p[3] as u32; [(p[0] as u32 * a / 255) as u8, (p[1] as u32 * a / 255) as u8, (p[2] as u32 * a / 255) as u8, p[3]] }).collect()
+        } else {
+            screen.to_vec()
+        };
+        blit(&mut image, width, &premultiplied, SCREEN_PX, pos2(40.0, 40.0));
+        blit(&mut image, width, strip.pixels(), STRIP_PX, pos2(40.0 + (w - STRIP_PX[0]) as f32 / 2.0, (40 + h + gap) as f32));
+        let path = out.join(format!("{name}.png"));
+        save_png(&path, &over_ground(&image, width, height))?;
+        println!("{}", path.display());
+        Ok(())
+    };
+    both("translate-held-aimed", &aimed, true, status(TranslateState::Aim { camera: false }, 0, 0), None, false)?;
+    both("translate-held-reading", &aimed, true, TranslateStatus { looks: 0, ..status(TranslateState::Looking, 0, 0) }, None, false)?;
+    both("translate-held-picture", &picture(&labels), true, status(TranslateState::Translating(0), labels.len() as u32, labels.len() as u32), Some(labels.len() as u32), false)?;
+    both("translate-held-crowded", &picture(&crowded), true, status(TranslateState::Translating(0), crowded.len() as u32, crowded.len() as u32), Some(crowded.len() as u32), false)?;
+    both("translate-held-hold", &picture(&labels), true, status(TranslateState::Translating(0), labels.len() as u32, labels.len() as u32), Some(labels.len() as u32), true)?;
+    both("translate-held-no-text", &aimed, true, status(TranslateState::Looking, 0, 0), None, false)?;
+    Ok(())
+}
+
 fn translate_scenes(out: &std::path::Path, size: egui::Vec2, idle: &Facts) -> anyhow::Result<()> {
     use crate::state::{TranslateState, TranslateStatus};
     use orbiters_core::settings::TranslateProvider;

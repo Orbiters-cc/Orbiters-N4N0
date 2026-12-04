@@ -153,7 +153,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
             changed |= widgets::toggle(ui, "translate-english", &mut t.keep_english);
         });
         widgets::field(ui, tr("Where translations show"), Some(tr("Over all text in view, or only what a frame in your hand aims at")), 330.0, |ui| {
-            let options = [SegOption::new(TranslateShow::World, tr("In the world")), SegOption::new(TranslateShow::Hand, tr("Hand-held frame"))];
+            let options = [SegOption::new(TranslateShow::World, tr("In the world")), SegOption::new(TranslateShow::Hand, tr("Held screen"))];
             changed |= widgets::segmented(ui, "translate-show", &mut t.show, &options, true);
         });
         widgets::field(ui, tr("By VRChat's camera"), Some(tr("A Translate tile beside VRChat's camera: what its picture shows is translated on it.")), 48.0, |ui| {

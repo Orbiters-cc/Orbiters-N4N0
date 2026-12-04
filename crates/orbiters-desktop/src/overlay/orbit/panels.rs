@@ -4764,11 +4764,17 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             camera_tile_face(p, rect, Some(icons::QR_CODE), "", label, if looking { Color32::WHITE } else { theme::mix(tint, Color32::WHITE, 0.3) }, false);
         }
         Look::CameraTranslate => {
+            // The page's On button's stages on the tile (batch 1205: it said Stop while nothing was ever read); pressed, it still stops.
+            let tile = crate::translate_words::camera_tile(&facts.translate);
             let on = facts.translate.camera;
-            let tint = theme::INDIGO;
+            let tint = if tile.tone == crate::translate_words::OnTone::Problem { theme::WARN } else { theme::INDIGO };
             camera_tile_back(p, rect, hovered, pressed, on.then_some(tint), false);
-            let label = if on { tr_ctx("stop translating what the camera shows", "Stop") } else { tr_ctx("translate what the camera shows", "Translate") };
-            camera_tile_face(p, rect, Some(icons::TRANSLATE), "", label, if on { Color32::WHITE } else { theme::mix(tint, Color32::WHITE, 0.3) }, false);
+            let icon = match tile.tone {
+                crate::translate_words::OnTone::Busy => icons::CIRCLE_NOTCH,
+                crate::translate_words::OnTone::Problem => icons::WARNING,
+                _ => icons::TRANSLATE,
+            };
+            camera_tile_face(p, rect, Some(icon), "", &tile.word, if on { Color32::WHITE } else { theme::mix(tint, Color32::WHITE, 0.3) }, false);
         }
         Look::CameraAct => {
             let busy = facts.camera.demo == Some(DemoSwitch::Busy);
@@ -5787,10 +5793,10 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
         CameraQr::Off => {}
     }
     // Translating what the camera shows: what it does, in the status's words.
-    if facts.translate.camera && !facts.desktop && facts.translate.status.state != crate::state::TranslateState::Off {
-        let shown = facts.translate.status.shown;
-        let first = if shown > 0 { orbiters_i18n::tr_n("{count} translation on the camera", "{count} translations on the camera", shown as u64) } else { tr("Translating what the camera shows").into() };
-        return Some((first, status_words(&facts.translate)));
+    if facts.translate.camera && !facts.desktop {
+        if let Some(card) = crate::translate_words::camera_tile(&facts.translate).card {
+            return Some(card);
+        }
     }
     if facts.rec_stopping {
         return Some((tr("Stopping…").into(), tr("Saving the recording.").into()));

@@ -138,7 +138,7 @@ pub fn on_button(f: &TranslateFacts) -> OnButton {
         TranslateState::Waking => busy(tr("Waking the translator…").to_string(), tr("The AI app is loading its model: its first answer takes longer.").to_string()),
         TranslateState::Paused => on(mark("On: paused"), Some(tr("While a menu covers the view.").to_string())),
         // Through a pane (batch 1130 M round 10): on, waiting for it to be aimed and held still.
-        TranslateState::Aim { camera: false } => on(mark("On: through the frame"), Some(tr("Aim the frame in your free hand at text and hold it still.").to_string())),
+        TranslateState::Aim { camera: false } => on(mark("On: on the held screen"), Some(tr("Aim the screen at some text and hold it still.").to_string())),
         TranslateState::Aim { camera: true } => on(mark("On: by VRChat's camera"), Some(tr("Hold VRChat's camera still on the text: what its picture shows is translated on it.").to_string())),
         TranslateState::NeedsAgreement => problem(mark("Waiting for you"), tr("Agree below to translate with Orbiters, or choose This computer.").to_string()),
         TranslateState::NeedsAddress => problem(mark("No AI server address"), tr("Type it in Orbiters' Settings, Translation, or choose This computer.").to_string()),
@@ -160,6 +160,97 @@ pub fn on_button(f: &TranslateFacts) -> OnButton {
                 problem(mark("Stopped by a problem"), tr(k).to_string())
             }
         }
+    }
+}
+
+/// The problem VRChat's camera has when it sends no picture to read (its Spout stream off): the reader's [`TranslateState::Problem`] key.
+pub const NO_CAMERA_PICTURE: &str = mark("VRChat's camera sends no picture to read");
+
+/// The Translate tile by VRChat's camera (batch 1205, Enzo: it turned to Stop, the card under the camera said "Hold VRChat's camera still
+/// on the text", and nothing was ever translated): what it does as it happens. A word on the tile, the On button's stages in full on the
+/// card under the camera, and a real problem when it cannot work.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CameraTile {
+    /// On the tile (it stays the button that stops it).
+    pub word: String,
+    /// On the card under the camera: none while it is off.
+    pub card: Option<(String, String)>,
+    pub tone: OnTone,
+}
+
+/// The camera's Translate tile now.
+pub fn camera_tile(f: &TranslateFacts) -> CameraTile {
+    if !f.camera {
+        return CameraTile { word: tr_ctx("translate what the camera shows", "Translate").to_string(), card: None, tone: OnTone::Off };
+    }
+    let s = &f.status;
+    // The page's On button's stages, for the camera alone too.
+    let b = on_button(&TranslateFacts { enabled: true, ..f.clone() });
+    let full = |b: &OnButton| (b.title.clone(), b.detail.clone().unwrap_or_default());
+    let stop = || tr_ctx("stop translating what the camera shows", "Stop").to_string();
+    let (word, card, tone) = match &s.state {
+        TranslateState::Off | TranslateState::Starting => (tr("Starting…").to_string(), full(&b), OnTone::Busy),
+        TranslateState::Downloading { done, total } | TranslateState::DownloadingTranslator { done, total } => (format!("{} %", percent(*done, *total)), full(&b), OnTone::Busy),
+        TranslateState::LoadingTranslator => (tr_ctx("the camera's Translate tile", "Loading…").to_string(), full(&b), OnTone::Busy),
+        TranslateState::Waking => (tr_ctx("the camera's Translate tile", "Waking…").to_string(), full(&b), OnTone::Busy),
+        TranslateState::Aim { .. } => (
+            tr_ctx("the camera's Translate tile", "Hold still").to_string(),
+            (tr("Hold the camera still a moment").to_string(), tr("Its picture is read once it stops moving: the translations show on it then.").to_string()),
+            OnTone::Busy,
+        ),
+        TranslateState::Looking if s.looks == 0 => (
+            tr_ctx("the camera's Translate tile", "Reading…").to_string(),
+            (tr("Reading the camera's picture…").to_string(), orbiters_i18n::tr!("A first look: about {seconds} s, longer with much text in view", seconds = USUAL_LOOK_S)),
+            OnTone::Busy,
+        ),
+        TranslateState::Looking | TranslateState::Translating(_) if s.shown == 0 && s.lines == 0 => (
+            tr_ctx("the camera's Translate tile", "No text").to_string(),
+            (tr("No text in the camera's picture").to_string(), tr("Point the camera at a sign or the chat.").to_string()),
+            OnTone::On,
+        ),
+        TranslateState::Looking | TranslateState::Translating(_) if s.shown == 0 => {
+            let detail = match &s.first_line {
+                Some(line) => orbiters_i18n::tr!("Found “{line}”: its translation is on its way", line = line),
+                None => orbiters_i18n::tr_n("Translating {count} line…", "Translating {count} lines…", s.lines.max(1) as u64),
+            };
+            (tr_ctx("the camera's Translate tile", "Translating…").to_string(), (tr("Translating what the camera shows").to_string(), detail), OnTone::Busy)
+        }
+        TranslateState::Looking | TranslateState::Translating(_) => (
+            stop(),
+            (orbiters_i18n::tr_n("{count} translation on the camera", "{count} translations on the camera", s.shown as u64), tr("Move the camera and they follow its picture. Stop ends it.").to_string()),
+            OnTone::On,
+        ),
+        TranslateState::Paused => (stop(), (tr("On: paused").to_string(), tr("While a menu covers the view.").to_string()), OnTone::On),
+        TranslateState::Problem { key, detail } if key == NO_CAMERA_PICTURE => (
+            tr_ctx("the camera's Translate tile", "No picture").to_string(),
+            (tr(NO_CAMERA_PICTURE).to_string(), detail.as_deref().map(tr).unwrap_or_default().to_string()),
+            OnTone::Problem,
+        ),
+        TranslateState::Problem { .. } | TranslateState::NeedsAgreement | TranslateState::NeedsAddress | TranslateState::NoLocalTranslator | TranslateState::NoMemory { .. } | TranslateState::NoVrchat => {
+            (tr_ctx("the camera's Translate tile", "Problem").to_string(), full(&b), OnTone::Problem)
+        }
+    };
+    CameraTile { word, card: Some(card), tone }
+}
+
+/// What the held translation screen's strip says (batch 1205): what it does now, in the On button's stages, and what to do. `shown`: the
+/// translations on the picture it shows (none: it is glass, aimed); `hold`: its picture is held.
+pub fn screen_words(s: &TranslateStatus, shown: Option<u32>, hold: bool) -> (String, OnTone) {
+    let f = TranslateFacts { enabled: true, status: s.clone(), ..Default::default() };
+    let b = on_button(&f);
+    match (&s.state, shown) {
+        (TranslateState::Off | TranslateState::Starting | TranslateState::Downloading { .. } | TranslateState::DownloadingTranslator { .. } | TranslateState::LoadingTranslator | TranslateState::Waking, _) => (b.title, OnTone::Busy),
+        (TranslateState::Problem { .. } | TranslateState::NeedsAgreement | TranslateState::NeedsAddress | TranslateState::NoLocalTranslator | TranslateState::NoMemory { .. } | TranslateState::NoVrchat, _) => {
+            (b.detail.map_or(b.title.clone(), |d| format!("{} · {d}", b.title)), OnTone::Problem)
+        }
+        (TranslateState::Paused, _) => (tr("Paused while a menu is open.").to_string(), OnTone::On),
+        (TranslateState::Translating(n), Some(0)) => (orbiters_i18n::tr_n("Translating {count} line…", "Translating {count} lines…", (*n).max(1) as u64), OnTone::Busy),
+        (_, Some(0)) => (tr("Translating…").to_string(), OnTone::Busy),
+        (_, Some(n)) if hold => (orbiters_i18n::tr_n("Held · {count} translation", "Held · {count} translations", n as u64), OnTone::On),
+        (_, Some(n)) => (orbiters_i18n::tr_n("{count} translation · move the screen to read again", "{count} translations · move the screen to read again", n as u64), OnTone::On),
+        (TranslateState::Aim { .. }, None) => (tr("Hold the screen still on some text").to_string(), OnTone::Busy),
+        (TranslateState::Looking | TranslateState::Translating(_), None) if s.looks > 0 && s.lines == 0 => (tr("No text here: aim it at a sign or the chat").to_string(), OnTone::On),
+        (TranslateState::Looking | TranslateState::Translating(_), None) => (tr("Reading…").to_string(), OnTone::Busy),
     }
 }
 
@@ -244,7 +335,7 @@ pub fn status_words(f: &TranslateFacts) -> String {
         TranslateState::Waking => tr("Waking the translator: the AI app is loading its model.").to_string(),
         TranslateState::Paused => tr("Paused while a menu is open.").to_string(),
         TranslateState::Aim { camera: true } => tr("Hold VRChat's camera still on the text: what its picture shows is translated on it.").to_string(),
-        TranslateState::Aim { camera: false } => tr("Aim the frame in your free hand at text and hold it still.").to_string(),
+        TranslateState::Aim { camera: false } => tr("Aim the screen at some text and hold it still.").to_string(),
         TranslateState::NeedsAgreement => tr("Orbiters translates once you agree below.").to_string(),
         TranslateState::NeedsAddress => tr("Type the AI server's address in Orbiters' Settings, Translation.").to_string(),
         TranslateState::NoLocalTranslator => tr("No AI app answers on this computer. Start LM Studio or Ollama with a model, or choose Orbiters.").to_string(),
@@ -292,5 +383,57 @@ pub fn orbiters_notice_on(desktop: bool) -> &'static str {
         tr("With Orbiters, the text VRChat's window shows, other people's chat included, is sent to Orbiters to be translated.")
     } else {
         orbiters_notice()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn camera(state: TranslateState) -> TranslateFacts {
+        TranslateFacts { enabled: false, camera: true, status: TranslateStatus { state, ..Default::default() }, ..Default::default() }
+    }
+
+    /// Batch 1205: the camera's Translate tile went to Stop at once and the card asked to hold the camera still while nothing ever came.
+    /// Now it goes through the On button's stages (starting, downloading, loading, reading, translating or no text found) and says a real
+    /// problem when VRChat's camera sends no picture; Translation itself off (the camera alone) changes nothing of that.
+    #[test]
+    fn the_camera_tile_says_each_stage_and_a_real_problem() {
+        let off = TranslateFacts { camera: false, ..camera(TranslateState::Off) };
+        assert_eq!(camera_tile(&off), CameraTile { word: tr_ctx("translate what the camera shows", "Translate").to_string(), card: None, tone: OnTone::Off });
+        let stage = |state: TranslateState| camera_tile(&camera(state));
+        let pressed = stage(TranslateState::Off);
+        assert_eq!((pressed.word.as_str(), pressed.tone), (tr("Starting…"), OnTone::Busy), "pressed: starting, not Stop");
+        assert_eq!(stage(TranslateState::Downloading { done: 1, total: 4 }).word, "25 %");
+        assert_eq!(stage(TranslateState::LoadingTranslator).tone, OnTone::Busy);
+        let reading = stage(TranslateState::Looking);
+        assert_eq!((reading.word.as_str(), reading.tone), (tr_ctx("the camera's Translate tile", "Reading…"), OnTone::Busy), "no look yet");
+        let mut none = camera(TranslateState::Looking);
+        none.status.looks = 3;
+        let none = camera_tile(&none);
+        assert_eq!((none.word.as_str(), none.tone), (tr_ctx("the camera's Translate tile", "No text"), OnTone::On));
+        let mut found = camera(TranslateState::Translating(2));
+        (found.status.looks, found.status.lines) = (1, 2);
+        assert_eq!(camera_tile(&found).word, tr_ctx("the camera's Translate tile", "Translating…"));
+        found.status.shown = 2;
+        let on = camera_tile(&found);
+        assert_eq!((on.word.as_str(), on.tone), (tr_ctx("stop translating what the camera shows", "Stop"), OnTone::On), "translations on the camera: Stop");
+        let dark = stage(TranslateState::Problem { key: NO_CAMERA_PICTURE.into(), detail: Some("Choose Stream".into()) });
+        assert_eq!(dark.tone, OnTone::Problem);
+        assert_eq!(dark.card, Some((tr(NO_CAMERA_PICTURE).to_string(), "Choose Stream".to_string())));
+        assert_eq!(stage(TranslateState::NoLocalTranslator).tone, OnTone::Problem);
+        assert_eq!(stage(TranslateState::Aim { camera: true }).word, tr_ctx("the camera's Translate tile", "Hold still"), "moving: it says so, and reads once still");
+    }
+
+    /// The held screen's strip: glass says what to do, a picture says what is on it, a problem says what is wrong.
+    #[test]
+    fn the_screen_says_what_it_does() {
+        let status = |state: TranslateState, looks: u32, lines: u32| TranslateStatus { state, looks, lines, ..Default::default() };
+        assert_eq!(screen_words(&status(TranslateState::Aim { camera: false }, 0, 0), None, false).1, OnTone::Busy);
+        assert_eq!(screen_words(&status(TranslateState::Looking, 2, 0), None, false), (tr("No text here: aim it at a sign or the chat").to_string(), OnTone::On));
+        assert_eq!(screen_words(&status(TranslateState::Translating(3), 1, 3), Some(0), false).1, OnTone::Busy);
+        assert_eq!(screen_words(&status(TranslateState::Looking, 1, 3), Some(3), false).1, OnTone::On);
+        assert!(screen_words(&status(TranslateState::Looking, 1, 3), Some(3), true).0.contains('3'));
+        assert_eq!(screen_words(&status(TranslateState::NoLocalTranslator, 0, 0), None, false).1, OnTone::Problem);
     }
 }

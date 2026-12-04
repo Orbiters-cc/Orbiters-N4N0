@@ -30,6 +30,8 @@ pub mod offer_card;
 pub mod orbit;
 pub mod tab;
 pub mod translate;
+pub(crate) mod translate_flat;
+pub(crate) mod translate_screen;
 pub mod walk;
 pub mod world_motion;
 pub mod worlds;
@@ -1319,7 +1321,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         };
         let walk_hand = if snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left { 0 } else { 1 };
         orbit::block::step("live translation"); // i18n: not shown (a log's word)
-        t.translate.update(translate::Cx { overlay: &overlay, steamvr: &steamvr, presenter: &mut presenter, snap: &snap, backend: &backend, covered, covered_but_camera, frames: frames.fresh(), sticks, walk_hand, dashboard, locomotion: &locomotion });
+        t.translate.update(translate::Cx { overlay: &overlay, steamvr: &steamvr, presenter: &mut presenter, snap: &snap, backend: &backend, covered, covered_but_camera, frames: frames.fresh(), sticks, walk_hand, dashboard, locomotion: &locomotion, actions: &mut actions, input_read });
         orbit::block::step("the dashboard tab and the frame's end"); // i18n: not shown (a log's word)
         stall.note(began.elapsed(), || t.translate.doing());
         meter.add(crate::perf::Part::Translate, began);

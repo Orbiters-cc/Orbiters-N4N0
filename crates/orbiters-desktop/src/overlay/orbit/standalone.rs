@@ -62,6 +62,9 @@ pub struct Standalone {
     by_hand: bool,
     /// Where a hand last left it, for its next openings ([`Kept`]); kept when it closes.
     kept: Option<Kept>,
+    /// How far before the eyes and below them it opens, when not [`DISTANCE_M`] and [`BELOW_M`] (the translation screen, batch 1205,
+    /// held nearer as a camera's screen is); kept when it closes.
+    opens: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -127,6 +130,12 @@ pub fn held_frame(hand: &Matrix34, at_hand: V3, head: &Matrix34, was: &Matrix34)
 }
 
 impl Standalone {
+    /// One that opens `distance` before the eyes and `below` them: the same taking, carrying and keeping as the menu's (batch 1205: the
+    /// translation screen, Enzo: "reuse the common elements especially for how grabbing and moving it works").
+    pub fn opening_at(distance: f32, below: f32) -> Self {
+        Self { opens: Some([distance, below]), ..Self::default() }
+    }
+
     pub fn is_open(&self) -> bool {
         self.frame.is_some()
     }
@@ -154,12 +163,16 @@ impl Standalone {
 
     /// Where it opens, or is placed again: where a hand last left it, from the head now ([`Kept`]), or in front ([`place`]).
     fn opening(&self, head: &Matrix34) -> Matrix34 {
-        self.kept.map_or_else(|| place(head), |kept| kept.place(head))
+        match (self.kept, self.opens) {
+            (Some(kept), _) => kept.place(head),
+            (None, Some([distance, below])) => space::before_eyes(head, distance, below),
+            (None, None) => place(head),
+        }
     }
 
     /// Closed; where a hand last left it is kept for the next opening.
     pub fn close(&mut self) {
-        *self = Self { kept: self.kept, ..Self::default() };
+        *self = Self { kept: self.kept, opens: self.opens, ..Self::default() };
     }
 
     /// A turn: placed again when the person is far from it or it is behind them, unless a hand holds it or left it somewhere since it opened (that

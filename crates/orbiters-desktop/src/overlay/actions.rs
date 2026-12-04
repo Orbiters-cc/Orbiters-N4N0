@@ -496,6 +496,9 @@ pub struct Actions {
     /// view's (batch 1201 B); and those taken at the last read (what a read now goes through).
     blocked: [bool; 2],
     pane_blocked: [bool; 2],
+    /// The held translation screen's (batch 1205): the triggers and grips it takes from VRChat, by the panels' own rules.
+    screen_blocked: [bool; 2],
+    screen_grips: [bool; 2],
     blocked_active: std::cell::Cell<[bool; 2]>,
     /// The set that takes a stick from VRChat, and each hand's stick in it.
     small_view: Option<(ActionSetHandle, [ActionHandle; 2])>,
@@ -616,6 +619,8 @@ impl Actions {
                 grip: Some(grip),
                 blocked: [false; 2],
                 pane_blocked: [false; 2],
+                screen_blocked: [false; 2],
+                screen_grips: [false; 2],
                 blocked_active: Default::default(),
                 small_view: Some(small_view),
                 sticks_taken: [false; 2],
@@ -629,7 +634,7 @@ impl Actions {
             },
             Err(e) => {
                 log_warn!("SteamVR actions unavailable: {e}", e = e);
-                Self { walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
+                Self { walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], screen_blocked: [false; 2], screen_grips: [false; 2], blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
             }
         }
     }
@@ -649,10 +654,11 @@ impl Actions {
         let mut active = [ActiveSet::default(); MOST_SETS];
         let mut count = 0;
         let own = self.sets.iter().map(|&set| ActiveSet { set, ..Default::default() });
-        let taken = [self.blocked[0] || self.pane_blocked[0], self.blocked[1] || self.pane_blocked[1]];
+        let taken: [bool; 2] = std::array::from_fn(|h| self.blocked[h] || self.pane_blocked[h] || self.screen_blocked[h]);
+        let grips_taken: [bool; 2] = std::array::from_fn(|h| self.grips_taken[h] || self.screen_grips[h]);
         let blocking = self.orbit.into_iter().flat_map(|orbit| blocked_sets(orbit.block, orbit.hands, taken));
         let sticks = self.orbit.zip(self.small_view).into_iter().flat_map(|(orbit, (set, _))| blocked_sets(set, orbit.hands, self.sticks_taken));
-        let grips = self.orbit.zip(self.hold).into_iter().flat_map(|(orbit, (set, _))| blocked_sets(set, orbit.hands, self.grips_taken));
+        let grips = self.orbit.zip(self.hold).into_iter().flat_map(|(orbit, (set, _))| blocked_sets(set, orbit.hands, grips_taken));
         for (slot, set) in active.iter_mut().zip(own.chain(blocking).chain(sticks).chain(grips)) {
             *slot = set;
             count += 1;
@@ -671,6 +677,13 @@ impl Actions {
     /// ([`Actions::set_block`]). Said anew every turn, as that.
     pub fn set_pane_block(&mut self, blocked: [bool; 2]) {
         self.pane_blocked = blocked;
+    }
+
+    /// Which hands' triggers and grips the held translation screen takes from VRChat from the next read on (batch 1205), beside the panels' and
+    /// the standalone menu's. Said anew every turn, as those.
+    pub fn set_screen_block(&mut self, triggers: [bool; 2], grips: [bool; 2]) {
+        self.screen_blocked = triggers;
+        self.screen_grips = if self.hold.is_some() { grips } else { [false; 2] };
     }
 
     /// The hands whose trigger was taken from VRChat at the last read, whoever took it: a read of the trigger now goes through those

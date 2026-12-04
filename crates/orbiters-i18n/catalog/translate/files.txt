@@ -4,3 +4,5 @@ crates/orbiters-desktop/src/overlay/orbit/panels/translate_sheet.rs
 crates/orbiters-desktop/src/pages/translate_card.rs
 crates/orbiters-desktop/src/translate_words.rs
 crates/orbiters-desktop/src/controller/translate.rs
+crates/orbiters-desktop/src/overlay/translate_flat.rs
+crates/orbiters-desktop/src/overlay/translate_screen.rs
